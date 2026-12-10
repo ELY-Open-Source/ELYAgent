@@ -19,7 +19,7 @@
 
 ## 0 准备
 
-- [ ] T00 仓库：git init、.gitignore、agents.md、GitHub 私有仓库并 push；Mac、Omarchy 环境核对（huacnlee cargo、nsh 0.9.0、Go、Node）。
+- [x] T00 仓库：git init、.gitignore、agents.md、GitHub 私有仓库并 push；Mac、Omarchy 环境核对（huacnlee cargo、nsh 0.9.0、Go、Node）。
 
 ## 1 先验证（PRD「先验证」，9 个实验，结果写 `docs/experiments.md`）
 
