@@ -1,0 +1,286 @@
+# Ely Agent Desktop PRD
+
+Dec 10, 2026 · @Zachary
+
+Ely Agent Desktop 由三部分组成：每台机器上常驻的 Rust 守护进程 Ely Core，NSH 写的桌面和手机前端，以及连接远程机器用的二选一通道。Core 通过 ACP 驱动 10 个编码 agent CLI。默认是单 agent 对话，勾选 Goal 和 Swarm 才启用持续运行和多角色工作流。
+
+章节顺序就是实现顺序：先验证，再做核心、工作流、前端，最后做远程连接。
+
+## 范围
+
+第一版做 9 件事。Core 支持 Linux、macOS、Windows，前端支持 macOS、Windows、Linux、iOS、Android。
+
+1. Core 常驻后台，前端关闭后会话继续运行；桌面前端关窗后留在系统栏。
+2. 默认是单 agent 对话：选机器、目录、agent 和模型，发消息。
+3. 支持 10 个 agent CLI：Claude Code、Codex、Antigravity、OpenCode、pi、omp、Devin、Grok Build、Factory、Kimi Code。自动检测已安装的，用户决定启用哪些 agent 和哪些模型。
+4. Goal 开关：按任务清单持续运行到全部完成；连续 3 轮无进展判定为卡住。
+5. Swarm 开关：按工作流启动多个角色，主 agent 用 `ely ask <角色>` 同步咨询只读 Worker。
+6. 工作流和角色由用户定义：可新建、编辑、复制、删除，并指定默认工作流。内置默认是 advisor、reviewer、writer 工作流。
+7. 追问：带着主会话的当前状态提问，只读，不写入主会话。
+8. 文件：只读目录树、文件查看、改动文件的 diff。
+9. 多机器和手机：Cloudflare 和 Tailscale 两种连接方式选一种，Tailscale 在 Ely 里登录，不需要安装 Tailscale 应用；桌面前端连本机不需要任何配置。
+
+不做，共 9 项：
+
+- 代码写死的流程状态机、worktree、并行开发者。流程由工作流里的 prompt 驱动。
+- 可写的 Worker。只有主 agent 能改文件。
+- 为每个 CLI 各写一套原生适配。全部统一走 ACP。
+- 终端、编辑器、文件增删改、git 操作界面。
+- 推送通知。
+- 账号系统、多用户、团队协作。
+- Web 端、应用商店上架、自动更新。
+- 模糊和玻璃材质。
+- 前端离线缓存。机器离线时它的会话显示为不可用。
+
+## 架构
+
+&#91;embedded content: 架构 · 前端、3 条通道、每台机器上的 Core\]
+
+前端只和 Core 通信，Core 是唯一启动 agent 的进程；hub 只转发，不解析内容。仓库分 4 个目录：
+
+- `core/`：Rust，Ely Core。
+- `tailnet/`：Go，基于 tsnet 的 Tailscale 助手进程，随 Core 分发。
+- `hub-cloudflare/`：TypeScript Worker，自包含。
+- `app/`：NSH 前端；`ext/` 里是手机端内嵌 Tailscale 的 Rust 封装。
+
+## 先验证
+
+动手前先跑 9 个实验，每个不超过半天。任何一项不通过，先改本 PRD 再写代码。下文把 claude、codex、agy 称为三个主力。
+
+| # | 实验 | 通过标准 |
+| --- | --- | --- |
+| 1 | 用 ACP 驱动三个主力：建会话、收流式输出、杀掉进程后续接 | 三个都续接成功；claude 下项目里的技能可用 |
+| 2 | 其余 7 个 CLI 按核心一节表里的命令做 ACP 握手并跑一轮 | 7 个都返回流式输出 |
+| 3 | claude 主会话正在跑工具时，对它分叉并提问 | 得到回答；主会话不中断，记录里没有新增内容 |
+| 4 | 在 Worker 会话里让 agent 执行 `touch probe.txt` | 三个主力下文件都没有生成 |
+| 5 | 在主 agent 里执行一条阻塞 480 秒的 shell 命令 | 三个主力都不杀掉它 |
+| 6 | 用 ACP 会话配置项设置模型和思考强度 | 三个主力都按设定值运行 |
+| 7 | NSH 虚拟列表放 10,000 行并持续追加；创建系统栏图标 | Omarchy 上滚动保持 120 FPS，图标在 Waybar 可见 |
+| 8 | 用部署按钮在免费 Cloudflare 账号上部署带 Durable Object 的 Worker | 部署成功，过程中提示填写 `HUB_SECRET` |
+| 9 | 内嵌 Tailscale：Core 的 tsnet 助手在 Linux、macOS、Windows 各起一个节点；NSH 手机应用在 iOS 和 Android 上链接 libtailscale 并在应用内登录 | 手机没有安装 Tailscale 应用也能连上三台机器；Core 拿到对端的登录名；应用切到后台再回来后连接恢复 |
+
+## 核心（Rust）
+
+Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端无关：前端退出后会话照常运行。它是一个二进制 `ely`，共 6 个子命令：`ely up`（守护进程）、`ely link`（选连接方式并登录）、`ely check`（agent 自检），以及给 agent 用的 `ely ask`、`ely wait`、`ely tasks`。Core 在操作系统层面只监听 127.0.0.1。
+
+**Agent 接入。** 所有 agent 都通过 [ACP](https://agentclientprotocol.com/get-started/registry)（Agent Client Protocol）接入，Core 只实现一个 ACP 客户端。每个 agent 是一条声明：检测用的可执行文件名、ACP 启动命令、可选的主 agent 参数和 Worker 参数。内置 10 条，用户可以再添加任何支持 ACP 的 agent。
+
+| Agent | 检测 | ACP 启动命令 | 分叉 |
+| --- | --- | --- | --- |
+| Claude Code | `claude` | `npx @agentclientprotocol/claude-agent-acp` | 有 |
+| Codex | `codex` | `npx @agentclientprotocol/codex-acp` | 有 |
+| Antigravity | `agy` | `agy_acp_server.par` | 未声明 |
+| OpenCode | `opencode` | `opencode acp` | 有 |
+| pi | `pi` | `npx pi-acp` | 未声明 |
+| omp | `omp` | `omp --mode acp` | 有 |
+| Devin | `devin` | `devin acp` | 未声明 |
+| Grok Build | `grok` | `npx @xai-official/grok agent stdio` | 未声明 |
+| Factory | `droid` | `droid exec --output-format acp-daemon` | 未声明 |
+| Kimi Code | `kimi` | `kimi acp` | 有 |
+
+启动命令取自 ACP registry 2026-09-07 的快照。omp 不在 registry 里，命令来自第三方教程，由实验 2 确认。分叉一列取自 [session/fork 提案](https://agentclientprotocol.com/rfds/session-fork)对各 agent 的调查，这项能力在协议里仍是草案。
+
+**权限。** 主 agent 的权限请求全部自动批准。Worker 和追问会话只批准读取、搜索和只读 git 命令（diff、log、show、status、blame，且不含管道和重定向），其余一律拒绝。agent 自带沙箱时，Worker 参数里同时打开它的只读沙箱。
+
+**自检。** `ely check <agent>` 对一个 agent 跑 6 项检查：流式输出、续接、全自动、只读探针、长命令、模型选择。前 3 项任一不过，该 agent 不可用。只读探针不过，它只能当主 agent。内置 10 个的结果随版本发布；用户添加的 agent 自检通过后才能当 Worker。
+
+**检测与模型。** Core 启动时和设置页打开时扫描 PATH，列出已安装的 agent 及版本。用户先启用 agent，再启用它名下的模型。模型列表取自 agent 的 [ACP 会话配置项](https://agentclientprotocol.com/protocol/session-config-options)（`model` 类），强度取自 `thought_level` 类；agent 不提供列表时，用户手动添加模型 id。只有已启用的 agent 和模型会出现在选择器和工作流编辑器里。
+
+**会话与模式。** 一个会话绑定一台机器上的一个目录，同一目录同时只允许一个运行中的会话。状态只有 4 种：运行中、等你、卡住、完成。默认是单 agent 对话：一条消息跑一轮，没有 Worker，不自动续跑。两个开关改变这一点，细节见下一节。
+
+- Goal：持续运行到任务清单完成，随时可以开关。
+- Swarm：按工作流启动角色。只能在会话第一条消息前勾选，勾选后主 agent 和模型由工作流决定。
+
+**追问。** 每次提问都用 ACP 的 `session/fork` 从主会话的当前状态分出一个副本来回答，此前的追问问答作为文本附在问题前。副本沿用 Worker 的只读权限。agent 报告用量时，回答后显示本次消耗的 token 数。agent 没有声明分叉能力时，追问不可用。
+
+**文件。** 3 个只读操作，范围限制在会话目录内：列目录（遵守 .gitignore，改动文件排最前）、读文件（文本，上限 1 MB）、看 diff（相对会话开始时的提交，含未提交改动）。
+
+**存储。** 每条线程一个只追加的 JSONL 文件，每个事件带递增序号，不用数据库。事件只有 6 种：用户消息、agent 文本、工具调用、咨询、状态变化、错误。
+
+**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 17 个请求和 2 个推送。
+
+- 会话 5 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`。
+- 内容 5 个：`thread.read`、`followup.ask`、`files.tree`、`files.read`、`files.diff`。
+- 设置 7 个：`agents.list`、`agents.update`、`workflows.list`、`workflows.save`、`workflows.delete`、`link.get`、`link.set`。后两个用来选连接方式和发起登录，只接受本机回环连接。
+- 推送 2 个：`session`（会话状态和进度变化）、`event`（线程新增事件，只推前端当前打开的线程）。
+
+## 工作流（Swarm 与 Goal）
+
+Swarm 决定有哪些角色，Goal 决定是否持续运行。两者可以单独用，也可以一起用。
+
+**工作流。** 一个工作流是一个文件：头部每行一个角色，依次是角色名、agent、模型、强度；正文是给主 agent 的 prompt。文件放在该机器的 `~/.config/ely/workflows/`，可以在设置里编辑，也可以直接改文件。其中一个被标为默认，勾选 Swarm 时默认用它。内置工作流是现行 prompt 的 ely 版，只读，可以复制后修改。
+
+```text
+---
+main: claude claude-opus-5-5 medium
+advisor: claude claude-fable-5-2 medium
+reviewer: codex gpt-6.2-sol high
+writer: agy gemini-4-neon medium
+---
+规则：……
+```
+
+**角色。** `main` 必填，是唯一能改文件的角色。其余都是只读 Worker，名字自定，每个工作流最多 8 个，同时运行的最多 3 个。角色没有独立的 prompt，由主 agent 的消息指挥。每个 Worker 一条常驻线程，后续咨询沿用同一线程。
+
+**ely ask。** 主 agent 在自己的 shell 里执行 `ely ask <角色>`，消息从标准输入传入。命令阻塞到该 Worker 这一轮结束，把回复打到标准输出。
+
+- 最长阻塞 480 秒。超时就输出 `PENDING <票据>` 并退出，agent 用 `ely wait <票据>` 接着等。
+- Worker 出错时命令以非零码退出并输出错误，不吞错。
+- 同一角色的请求排队执行，不同角色可以并行。
+- 命令按当前工作目录向上查找所属会话，不依赖环境变量。Worker 的权限规则不放行 `ely`，所以 Worker 不能再咨询别人。
+- Worker 的回复只作为命令输出返回，从不作为新消息插入主 agent。
+
+**Goal。** 打开后，Core 在下一条消息后附一段固定说明：把工作拆成可勾选的清单文件，执行 `ely tasks <路径>` 登记，逐条完成并勾选，做不了的标 `[!]`。内置工作流把清单放在 PRD 同目录的 TASKS.md。
+
+- 每轮结束后统计登记文件里的 `[ ]`、`[x]`、`[!]`。没有 `[ ]` 就标记完成，否则自动发送“继续”。
+- 进度的定义：`[x]` 加 `[!]` 的数量增加，或 git HEAD 变了。连续 3 轮没有进度，标记卡住并停止续跑。清单一直没有登记也算没有进度。
+- agent 异常退出时按 1、5、15 分钟各重试一次，仍失败就标记卡住。
+- 用户按停止后状态为等你，用户再发消息才继续。运行中发来的消息排队，本轮结束时送达。
+- Core 重启后，开着 Goal 的运行中会话自动续跑，其他运行中的会话标为等你。
+
+## 前端（NSH）
+
+前端是一个 NSH 应用，用 TSX 加 ELY-NSH 组件库写，只有一处原生扩展，即手机端内嵌 Tailscale 节点的 Rust 封装，同一套代码出 5 个平台。对话流用 NSH 的虚拟列表，按页加载，每页 200 个事件。
+
+**首次启动。** 桌面端自动连上本机 Core，直接进主界面。手机端先选连接方式：Cloudflare 填 hub 地址和配对码，Tailscale 在应用内登录。
+
+**系统栏。** 桌面端关闭窗口后应用留在系统栏。图标反映是否有会话在运行或卡住，点击打开主窗口，菜单只有打开和退出两项。退出前端不影响 Core。
+
+**主界面。** 常驻区域只有 2 个，外加 1 个默认收起的浮层。
+
+| 区域 | 内容 |
+| --- | --- |
+| 会话树（左） | 固定 2 层：会话，其下是各 Worker，只有 Swarm 会话有第 2 层。会话行显示状态点、标题（首条消息前 30 字），连了多台机器时再显示机器名，开着 Goal 时在行尾显示进度（如 12/40 · 2 \[!\]）。按最近活动排序，顶部是新建按钮 |
+| 对话流（右） | 选中线程的事件流和输入框。输入框下方一行依次是 agent 与模型选择器、Goal 勾选框、Swarm 勾选框。勾选 Swarm 后，选择器换成工作流下拉，默认选中默认工作流。运行中时发送键旁出现停止键。Worker 线程只读，没有输入框 |
+| 浮层 | 右下角一个按钮，形变展开为窗口内的面板。2 个模式：追问、文件。2 档尺寸：紧凑、展开（约占对话流一半）。固定锚点，不可拖动 |
+
+&#91;embedded content: 线框图 · 桌面主界面，浮层收起与展开\]
+
+**对话流里的 4 种块。** 用户消息；agent 文本，按 Markdown 渲染；工具调用，折叠成一行，点开看输入和输出；咨询，一行显示角色和耗时，点击跳到对应的 Worker 线程。会话卡住时，流的末尾显示原因和一个“继续”按钮。
+
+**新建会话。** 3 个字段：机器、目录（从该机器用过的目录里选，或手输）、首条消息。agent 和两个开关在输入框下选。
+
+**设置。** 共 5 页。Agent 和工作流两页针对所选机器，内容存在那台机器上。
+
+- 连接：二选一。桌面端配置本机 Core，手机端配置手机自己；Cloudflare 填 hub 地址和配对码，Tailscale 点登录。
+- Agent：检测到的 agent 及版本，逐个启用；每个 agent 下的模型，逐个启用或手动添加；添加自定义 ACP agent。
+- 工作流：列表；编辑名称、角色表和 prompt；复制、删除、设为默认。
+- 外观：ELY-NSH 的配色，在 Omarchy 上跟随系统主题。
+- 语言：中文、英文。
+
+**手机。** 会话树和对话流变成两级导航，浮层变成底部抽屉，功能与桌面一致。
+
+&#91;embedded content: 线框图 · 手机：会话列表、对话流、底部抽屉\]
+
+**视觉。** 全部用 ELY-NSH 组件，不透明底色，不用模糊和玻璃材质。整个应用用到的组件不超过 20 个。另有三条硬规则，线框图按它们画：
+
+1. 不用大框套小框，不用嵌套卡片和多余的分割线。
+2. 不出现标语、副标题、次级标签和解释性描述文字。
+3. 用排版对齐和间距区分内容层级，不靠文字解释界面。
+
+**连接状态。** 断线后自动重连，按事件序号补齐。机器离线时它的会话变灰，不可操作。Core 没有运行时，桌面端提示启动方法。Tailscale 登录过期时提示重新登录。
+
+## 连接（二选一）
+
+桌面前端只连本机的 Core：走回环地址，凭 Core 写在用户目录下的本机令牌认证，不需要配置。其他机器由本机 Core 代为连接，它对前端提供机器目录和隧道两个接口，形状与 hub 相同。手机前端直接接入远程通道。远程通道有下面两种，所有机器和手机选同一种。
+
+| 项目 | Cloudflare | Tailscale |
+| --- | --- | --- |
+| hub | 你自己免费账号上的一个 Worker | 无，节点之间直连 |
+| 部署 | 点仓库里的部署按钮，过程中填 `HUB_SECRET` | 无 |
+| 设备前提 | 无 | 无，不需要安装 Tailscale 应用 |
+| 机器接入 | 桌面设置里填 hub 地址和配对码，或 `ely link cloudflare <地址> <配对码>` | 桌面设置里点登录，或 `ely link tailscale` 后打开它打印的链接 |
+| 手机接入 | 填 hub 地址和配对码 | 在应用内登录 Tailscale |
+| 认证 | 机器令牌和设备令牌 | Tailscale 身份，只放行同一登录名 |
+| 发现其他机器 | hub 的目录 | 节点的设备列表 |
+
+**hub。** hub 只做三件事：配对、机器目录、按机器 id 转发 WebSocket 帧。它不解析也不保存对话内容。机器令牌和设备令牌都能取目录和开隧道。接口共 5 个：配对页 `/`、`POST /api/pair`、`GET /api/machines`、机器上行 `/api/uplink`、隧道 `/api/m/<机器 id>`。
+
+**配对。** 配对页生成一次性配对码，8 位，10 分钟有效。机器和设备用配对码换取各自的令牌，hub 只存令牌的哈希。配对页列出全部机器和设备，可逐个吊销。配对页凭 `HUB_SECRET` 进入。
+
+**Cloudflare。** Worker 用 TypeScript 写，放在自包含的子目录里，这是[部署按钮](https://developers.cloudflare.com/workers/platform/deploy-buttons/)对仓库的要求，按钮还要求仓库公开。一个 SQLite 后端的 Durable Object 持有全部连接，使用 WebSocket 休眠接口。[免费额度](https://developers.cloudflare.com/durable-objects/platform/pricing)是每天 100,000 次请求和 13,000 GB-s 时长，收到的 WebSocket 消息每 20 条计 1 次请求。为此机器把事件合并成每条线程每秒最多 4 帧，并且只上行有前端正在看的线程。
+
+**Tailscale。** 节点内嵌在 Ely 里，登录在 Ely 里完成，机器和手机都不需要安装 Tailscale 应用。
+
+- Core：随 `ely` 分发一个 Go 写的助手进程，基于官方的 tsnet，由 Core 启动和监管。它以 `ely-<主机名>` 加入 tailnet，在用户态接收连接，把连接连同对端的登录名交给 Core 的回环端口。Core 只放行与本节点同一登录名的对端。
+- 机器登录：桌面前端在设置里点登录，本机 Core 返回授权链接，前端在浏览器里打开。没有界面的机器执行 `ely link tailscale`，打开它打印的链接。节点状态存在 Core 的数据目录，之后自动上线。
+- 桌面前端：不内嵌节点，仍只连本机 Core。
+- 手机前端：用官方的 [libtailscale](https://github.com/tailscale/libtailscale) 在应用进程内内嵌节点，在应用内打开授权页登录。Rust 扩展经节点拨到各台机器，在本机回环上开转发端口给 TSX 的 WebSocket 用。应用从后台回来时重建转发端口。
+- 发现：从节点的设备列表里筛出同一登录名下、名字以 `ely-` 开头的在线设备，不需要填任何地址。
+
+两个已发布的产品这样做：[Rex for iOS 0.1.3](https://releases.sh/superlogical.md) 在手机端内嵌 Tailscale，[Supaterm](https://github.com/supabitapp/supaterm/pull/812) 在主机端用 tsnet 助手进程。
+
+## 验收
+
+共 24 条，每条都能用一次操作或一个自动化测试判定。
+
+**Core 与模式**
+
+1. 关闭前端后会话继续运行；重新打开前端能看到期间产生的全部事件。桌面端关窗后系统栏图标仍在。
+2. 不勾任何开关时，一条消息只跑一轮，没有 Worker 线程，结束后状态为等你。
+3. 只勾 Goal，给一个含 5 个步骤的任务：agent 登记清单并无人值守跑完，清单里没有 `[ ]`，状态变为完成。
+4. 只勾 Swarm：会话按默认工作流建出全部角色。把另一个工作流设为默认后新建会话，角色随之改变。
+5. 同时勾 Goal 和 Swarm，用内置工作流和一份含 5 个任务的示例 PRD：无人值守跑完，每条任务有对应提交。
+6. 把主 agent 换成每轮都不改文件的测试桩并打开 Goal：第 3 轮结束后状态变为卡住，不再续跑。
+7. Goal 会话运行中杀掉 Core 再启动：会话自动续跑，各线程事件序号连续，无重复。
+
+**Agent**
+
+8. 在装有全部 10 个 CLI 的机器上，设置页列出 10 个 agent 及版本。禁用一个 agent 或模型后，它不再出现在选择器和工作流编辑器里。
+9. 10 个内置 agent 各跑一次 `ely check`，结果与随版本发布的支持表一致；三个主力 6 项全过。
+10. 让只读 Worker 执行 `touch probe.txt`，文件不存在。对每个可作 Worker 的 agent 各测一次。
+11. 添加一个自定义 ACP agent：自检通过前不能选作 Worker，通过后可以。
+
+**工作流**
+
+12. 在设置里新建工作流，加一个自定义角色 tester，设为默认。新建 Swarm 会话后，会话树里出现 tester，主 agent 用 `ely ask tester` 得到回复。
+13. Swarm 会话全程中，主线程里的用户消息数等于人工发送数加自动“继续”数，Worker 的回复没有作为消息出现在主线程。
+14. 把 reviewer 换成 12 分钟才回复的测试桩：主 agent 经 `PENDING` 和 `ely wait` 取到回复，没有重发，没有跳过。
+
+**追问与文件**
+
+15. 主会话运行中发起追问并得到回答；期间主会话没有中断，主线程没有因追问新增事件。
+16. 文件浮层里改动文件排在最前；请求会话目录之外的路径被拒绝。
+
+**连接**
+
+17. 桌面前端在没有做任何连接配置时连上本机 Core，并通过第 2 条。
+18. 两种方式各做一遍：2 台机器加 1 部手机，手机和其中一台机器的桌面前端都能看到两台机器的会话，并能发消息和停止。Tailscale 方式下机器和手机都没有安装 Tailscale 应用，也不填任何地址。
+19. 未配对的设备、被吊销的设备、tailnet 里其他登录名的用户、不带本机令牌的回环连接，都读不到会话数据。设备被吊销后 5 秒内断开。
+20. Cloudflare 模拟日（3 台机器，2 个会话各被观看 8 小时）的请求数不超过免费额度的 30%。
+21. 前端断网 60 秒后恢复：自动重连，对话流无重复无缺失。
+
+**界面与平台**
+
+22. 在 Omarchy 上，对话流流式输出时，滚动和浮层开合保持 120 FPS。
+23. 从打开应用到看到某个 Worker 的最新回复不超过 2 次点击；应用引用的 ELY-NSH 组件不超过 20 个，没有模糊和玻璃材质，也没有嵌套卡片、多余分割线、副标题和解释性文字。
+24. Core 在 Linux、macOS、Windows 上各通过第 5 条；前端在 5 个平台上各通过第 2 条，手机端经两种方式之一连接。
+
+## 假设
+
+以下 11 项是替你选的默认值，每一项都可以单独推翻。
+
+1. 所有 agent 统一走 ACP。理由：ACP registry 已收录 10 个里的 9 个，omp 自带 ACP 模式，Core 因此只需要一个客户端。实验 1 若发现某个主力经 ACP 缺少关键能力，只为它补一个原生适配。
+2. 只有 `main` 能改文件，用户自定义的角色也是只读。理由：多个写入者在同一目录并行，是流水线版卡住的原因。
+3. 角色没有独立的 prompt。
+4. Swarm 只能在会话开始前勾选，Goal 随时可以开关。
+5. Goal 以 agent 登记的清单文件判断完成，不用模型判断。
+6. Agent、模型、工作流的设置存在每台机器上，不跨机器同步。
+7. 追问只对声明了分叉能力的 agent 开放，目前是 Claude Code、Codex、OpenCode、omp、Kimi Code。
+8. Tailscale 的内嵌节点用官方的 Go 实现：Core 一侧是 tsnet 助手进程，手机一侧是 libtailscale。理由：纯 Rust 的 tailscale-rs 把 iOS 和 Android 列为不支持，并自称仍在开发中；libtailscale 依赖 socketpair，不能在 Windows 上用，所以桌面前端不内嵌节点，经本机 Core 访问其他机器。代价是构建链多一个 Go 工具链。
+9. Cloudflare 的 hub 用 TypeScript 写。理由：部署按钮用 wrangler 构建自包含的子目录。
+10. 不做推送通知，卡住和完成只在应用内和系统栏图标上显示。
+11. 仓库公开，这是部署按钮的要求。Ely Agent Desktop、Ely Core 和命令名 `ely` 是暂定名。
+
+## 来源
+
+以下页面和仓库于 2026-12-10 打开核对。
+
+- [ACP registry](https://agentclientprotocol.com/get-started/registry) 和 [registry.json 2026-09-07 快照](https://cdn.agentclientprotocol.com/registry/v1/v2026.09.07-50f99cd/registry.json)：10 个 agent 的收录情况和启动命令。
+- ACP 协议：[session/fork 提案](https://agentclientprotocol.com/rfds/session-fork)、[会话配置项](https://agentclientprotocol.com/protocol/session-config-options)。
+- [omp 的 ACP 模式](https://instagit.com/can1357/oh-my-pi/how-to-setup-acp-zed-editor/)，第三方教程。
+- [NSH](https://github.com/longbridge/nsh)，提交 a80eba6：平台、虚拟列表、WebSocket、系统栏、Rust 扩展。
+- [Noop](https://github.com/huacnlee/noop)，提交 2b04fd7：NSH 应用骨架和 Cloudflare hub 的参考实现。
+- Cloudflare：[部署按钮](https://developers.cloudflare.com/workers/platform/deploy-buttons/)、[Durable Objects 定价](https://developers.cloudflare.com/durable-objects/platform/pricing)。
+- Tailscale 内嵌：[libtailscale](https://github.com/tailscale/libtailscale)，提交 6e39932；[tailscale-rs](https://github.com/tailscale/tailscale-rs) 的 README。
+- 内嵌 Tailscale 的先例：[Rex 发布记录](https://releases.sh/superlogical.md)；[Supaterm](https://github.com/supabitapp/supaterm)，提交 c0dd653b，助手进程在 `native/tailnet`。

@@ -1,0 +1,87 @@
+# TASKS
+
+续跑以本文件为准，自上而下，不跳项；某条标 [!] 后继续下一条。每条：取文案（如有）→ 实现（含本条对应验收的自动化测试）→ reviewer 过审 → 勾选 → commit + push。
+状态：`[ ]` 未做，`[x]` 完成，`[!]` 三轮未过审或环境阻塞（下方写明未解决问题）。[!] 不等于通过。
+
+## 假设（查不到时取 recommended option）
+
+- A1 技能在 `~/.claude/skills/<名>/SKILL.md`，按用户指定时刻读取执行（拆任务 hai-razor、senior-architect；实现 karpathy-guidelines、clean-code；鉴权 auth-implementation-patterns；测试 e2e-testing-patterns；排错 systematic-debugging；部署 devops-engineer）。
+- A2 组件库经 Cargo git 依赖引用 `https://github.com/ELY-Open-Source/ELY-NSH-Components`，钉死提交；应用只引 `ely-ui`（含 `ely-base`），不带行业 crate。不在项目目录外写文件。
+- A3 仓库 `ELY-Open-Source/ELYAgent`，先私有；T08 需要部署按钮时按 PRD 假设 11 转公开（PRD 由用户写定，视为授权）。
+- A4 ACP 客户端用官方 Rust crate `agent-client-protocol`；`session/fork` 是协议草案，T03 确认该 crate 是否暴露，没有就在 T10 定为手写这一条请求。
+- A5 本机已装 claude、codex、agy、pi；其余 6 个 CLI 在 T02 安装。需要账号登录且无凭据的，实验 2 记环境阻塞 [!]，不伪造结果。
+- A6 TS 类型由 Rust 生成，用 `ts-rs`。
+- A7 动效在应用层自定义 token（时长 450–700/350–500/400–450 ms，桌面取 2/3；曲线 cubic-bezier(.32,.72,0,1)；弹簧），不改组件库（组件库 motion 最长 480 ms、曲线 (0.2,0,0,1)）。NSH v0.9.0 有共享元素（`website/docs/animation.md`「Shared elements」）、`animateLayout` 弹簧、canvas（`website/docs/canvas.md`）、可绑定 translate/scale/opacity。形变与 metaball 桥的帧预算在 T07 实测，不过则 T10 改方案（scale/translate 叠层代替真形变）。
+- A8 连续性规则落点：会话行→对话标题、浮层按钮→面板、选择器按钮→菜单、设置页签胶囊、手机两级导航与抽屉手势。
+- A9 实验 9 与验收的自动化部分用 tsnet authkey；「应用内交互登录」人工验一次，做不了记 [!]。Cloudflare 用 wrangler 已登录会话。
+- A10 内置工作流 prompt 由 writer 按用户在本项目的 advisor/reviewer/writer 规则（来源：用户的目标说明，摘录存 `docs/workflow-source.md`）改写为 ely 版。
+- A11 UI 规范（标题 18px/600–700、正文 14/16px 400–500、间距 4 的倍数、图标 18px/1.5px 于 24px 框、90/10 配色、留白 1.5 倍、无嵌套卡片/副标题/解释文字）与 ≤ 20 个组件清单在 T23 定为应用层 token 与清单，作为每个 UI 条目的过审标准。
+
+## 0 准备
+
+- [ ] T00 仓库：git init、.gitignore、agents.md、GitHub 私有仓库并 push；Mac、Omarchy 环境核对（huacnlee cargo、nsh 0.9.0、Go、Node）。
+
+## 1 先验证（PRD「先验证」，9 个实验，结果写 `docs/experiments.md`）
+
+- [ ] T01 `core/` 骨架：`ely` 二进制与最小 ACP 客户端（启动、initialize、session/new、prompt 流式、session/load 续接）；实验 1：三个主力续接成功，claude 下项目技能可用。
+- [ ] T02 实验 2：安装其余 CLI，按核心表命令 ACP 握手并跑一轮。
+- [ ] T03 实验 3：claude 主会话跑工具时 session/fork 并提问，主会话不中断、记录无新增；确认 crate 是否暴露 fork。
+- [ ] T04 实验 4：Worker 权限策略（只读放行规则 + agent 自带只读沙箱参数），三个主力 `touch probe.txt` 不生成。
+- [ ] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
+- [ ] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
+- [ ] T07 实验 7：NSH `List` 10,000 行持续追加 + 系统栏图标（Waybar 可见）；另测 (a) 按钮→面板形变（尺寸、圆角、位置，可中断、跟手）与 (b) 两圆 metaball 桥；Omarchy 帧耗时 p95 ≤ 8.33 ms。
+- [ ] T08 实验 8：仓库转公开，部署按钮在 Cloudflare 部署带 Durable Object 的最小 Worker，过程中提示 `HUB_SECRET`。
+- [ ] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。
+- [ ] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T35/T36/T37；实验 2 某 CLI → 验收 9 该行）。
+
+## 2 核心（Rust）
+
+- [ ] T11 `ely` 6 个子命令骨架、数据目录、日志、只监听 127.0.0.1、本机令牌文件、随登录启动；Linux、macOS、Windows 三平台构建通过。
+- [ ] T12 ACP 客户端完整：流式事件映射、续接、配置项读写、fork、用量；权限：主 agent 全批准，Worker/追问只读规则（读取、搜索、只读 git：diff/log/show/status/blame，不含管道和重定向，不放行 `ely`），agent 自带沙箱时 Worker 参数打开只读沙箱。
+- [ ] T13 Agent 声明：内置 10 条 + 用户自定义；PATH 扫描与版本；启用 agent 与模型；模型取 `model` 类配置项、强度取 `thought_level` 类，可手动添加模型 id。
+- [ ] T14 测试桩 ACP agent（`core/tests/stub`）：可脚本化（不改文件、延迟 N 分钟回复、崩溃、不登记清单、声明/不声明 fork）。
+- [ ] T15 存储：每线程只追加 JSONL，6 种事件，递增序号；重启后读回。
+- [ ] T16 会话：绑定目录、同目录单运行、4 种状态、单 agent 一轮模式、停止、删除；自动化测试覆盖验收 2。
+- [ ] T17 协议：JSON over WebSocket，版本号；17 请求 + 2 推送的全部类型（ts-rs 生成 TS）；传输与本机令牌认证；会话、线程、agents 处理器；机器目录与隧道接口的形状与「只有本机」实现（远程后端在 T32/T34/T35 接入）。其余处理器在各自条目接入：files→T18，followup→T19，workflows→T21，link→T34/T35。
+- [ ] T18 文件：tree（遵守 .gitignore，改动排前）、read（文本 ≤ 1 MB）、diff（相对会话开始提交，含未提交）；拒绝目录外路径；测试覆盖验收 16。
+- [ ] T19 追问：session/fork，此前问答作为文本附在问题前，只读权限，token 用量；无分叉能力时不可用；测试覆盖验收 15。
+- [ ] T20 `ely check <agent>`：6 项检查；判定：前 3 项任一不过→不可用，只读探针不过→只能当主 agent，自定义 agent 通过后才能当 Worker；`agents.update` 添加自定义 agent 时 Core 自动跑自检；内置支持表 `core/support.json` 随版本发布；测试覆盖验收 11。
+
+## 3 工作流（Swarm 与 Goal）
+
+- [ ] T21 工作流文件与 Swarm：解析/写出、`~/.config/ely/workflows/`、默认标记、内置只读工作流（prompt 取 writer）、复制、删除、角色 ≤ 8；Swarm 只能在首条消息前勾选，勾选后主 agent 与模型由工作流决定；每 Worker 一条常驻线程，同时运行 ≤ 3；`ely ask`（stdin、≤ 480 s、`PENDING <票据>`、同角色排队、异角色并行、按 cwd 向上找会话、出错非零退出）与 `ely wait`；Worker 回复只作命令输出；咨询事件（角色、耗时）写入主线程；测试覆盖验收 4、12、13、14（12 分钟测试桩）。
+- [ ] T22 Goal：固定说明（文案取 writer）、`ely tasks <路径>`、每轮统计、自动“继续”、进度定义（`[x]`+`[!]` 增加或 HEAD 变化）、3 轮卡住、异常退出 1/5/15 分钟重试、停止→等你、运行中消息排队、Core 重启后开 Goal 的续跑、其余运行中的标为等你；测试覆盖验收 3、6、7。
+
+## 4 前端（NSH）
+
+- [ ] T23 `app/` 骨架：nsh.json、ely-ui 依赖、主题、中英文案（writer）、WebSocket 客户端（自动重连、按序号补齐）、生成的 TS 类型；应用层 UI token 与 ≤ 20 组件清单（A11）；五平台构建通过；测试覆盖验收 21。
+- [ ] T24 动效原件：共享元素形变、metaball 粘连与拉丝、跟手可中断弹簧、减少动态效果 150 ms 淡入淡出、焦点移入与回归；动效 token（A7）；演示页。
+- [ ] T25 桌面：凭本机令牌自动连 Core；Core 未运行时提示启动方法；关窗留系统栏，图标反映运行/卡住，菜单只有打开和退出；测试覆盖验收 17。
+- [ ] T26 会话树：2 层（会话、Worker），状态点、标题前 30 字、多机时机器名、Goal 进度；最近活动排序；新建按钮；离线机器变灰不可操作。
+- [ ] T27 对话流：虚拟列表每页 200 事件；4 种块（用户消息、Markdown 文本、可展开工具调用、咨询行跳转 Worker 线程）；卡住原因与“继续”。
+- [ ] T28 输入区：输入框、agent/模型选择器（按钮原位展开菜单）、Goal、Swarm、工作流下拉（默认工作流）、运行中停止键；Worker 线程只读无输入框。
+- [ ] T29 新建会话：机器、目录（用过的或手输）、首条消息；会话行延续为对话标题的连续过渡。
+- [ ] T30 浮层壳：右下按钮液态形变为面板（粘连、拉丝、弹跳），追问/文件两模式，紧凑/展开两档，固定锚点。
+- [ ] T31 浮层·追问：带主会话状态提问、此前问答、token 数；不可用时的状态。
+- [ ] T32 浮层·文件：文件树（改动排前）、文件查看、diff。
+- [ ] T33 设置框架 + 外观（主题，Omarchy 跟随）+ 语言（中、英）。
+- [ ] T34 设置·Agent：检测到的 agent 与版本、逐个启用、模型启用或手动添加、添加自定义 ACP agent 并触发自检；测试覆盖验收 8。
+- [ ] T35 设置·工作流：列表、编辑名称/角色表/prompt、复制、删除、设默认；内置只读。
+
+## 5 连接（二选一）
+
+- [ ] T36 Core 代连其他机器：机器目录与隧道接口的远程后端（形状与 hub 相同）。
+- [ ] T37 `hub-cloudflare/`：Worker + SQLite Durable Object、WebSocket 休眠、5 个接口、配对页（文案取 writer）、8 位 10 分钟配对码、令牌哈希、逐个吊销 5 秒内断开、部署按钮；测试覆盖验收 19（hub 部分）、20（本地 wrangler dev 实测模拟日计数）。
+- [ ] T38 Cloudflare 接入：`ely link cloudflare <地址> <配对码>`、`link.get/link.set`、机器侧上行（令牌存储、每线程每秒 ≤ 4 帧、只上行有人看的线程）、设置页连接（Cloudflare）。
+- [ ] T39 `tailnet/`：Go tsnet 助手，`ely-<主机名>`，接收连接并交出对端登录名，向外拨号，设备列表筛同登录名 `ely-` 在线设备；Core 启动与监管，只放行同一登录名；`ely link tailscale`、设置页连接（Tailscale 登录、登录过期提示）。
+- [ ] T40 手机端：两级导航（标题延续、滑动返回跟手）、底部抽屉（拖动 1:1、按速度落位）、安全区；经 Cloudflare 连接可用。
+- [ ] T41 `app/ext/`：手机端 libtailscale Rust 封装，应用内登录，回环转发端口，后台恢复；按 `ely-` 前缀发现机器。
+- [ ] T42 手机首次启动：选连接方式，Cloudflare 填地址与配对码，Tailscale 应用内登录。
+
+## 6 验收（PRD「验收」24 条，全量跑一遍并记录到 `docs/acceptance.md`）
+
+- [ ] T43 Core 与模式 1–7、Agent 8–11。
+- [ ] T44 工作流 12–14、追问与文件 15–16。
+- [ ] T45 连接 17–21（两种方式各一遍，2 台机器 + 1 部手机）。
+- [ ] T46 界面与平台 22–24：Omarchy 帧测、组件数 ≤ 20、规范检查；Core 三平台、前端五平台。
+- [ ] T47 advisor 终审，输出验收核对表与 [!] 清单。

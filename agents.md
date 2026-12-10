@@ -1,0 +1,25 @@
+# agents.md
+
+## 技术栈
+
+- `core/`：Rust，Ely Core，二进制 `ely`。ACP 客户端用 `agent-client-protocol` crate。TS 类型由 `ts-rs` 从 Rust 生成。
+- `tailnet/`：Go，tsnet 助手进程，随 Core 分发。
+- `hub-cloudflare/`：TypeScript Worker + SQLite Durable Object，自包含。
+- `app/`：NSH v0.9.0 应用（TSX），UI 只用 ELY-NSH 组件库（`ely/ui`，Cargo git 依赖 `https://github.com/ELY-Open-Source/ELY-NSH-Components`，钉死提交）；`app/ext/` 是手机端 libtailscale 的 Rust 封装。
+- Rust 一律用 huacnlee cargo（https://huacnlee.github.io/cargo/），`cargo -V` 须含 `huacnlee/cargo`。
+- 风格：正交工业风（组件库 token）；动效：液态流动 + 连续性，应用层动效 token 见 TASKS.md A7，UI 规范见 A11。
+
+## 规则
+
+- 任务清单：`TASKS.md`，自上而下，不跳项。
+- 用户可见文案由 writer 提供，原样写入。
+- 单文件 ≤ 1000 行；注释 ≤ 1 行；无 dead code；错误不吞，关键路径留日志。
+- 只在本仓库目录内读写；临时文件放 `.tmp/`（不入库）。
+
+## 机器
+
+- 本机 Windows（RaidenMei）：windows target、Android 模拟器（见组件库 `docs/environment.md` 的独立 adb server）。
+- Mac（`python scripts/remote.py mac exec ...`）：macos、ios 模拟器。
+- Omarchy（`python scripts/remote.py omarchy exec ...`）：linux。
+- 网关主机、用户、端口与密码取自环境变量 `ELY_REMOTE_HOST`、`ELY_REMOTE_USER`、`ELY_REMOTE_PORT_MAC`、`ELY_REMOTE_PORT_OMARCHY`、`ELY_REMOTE_PASS`，不入库。
+- 三台机器已装 huacnlee cargo 0.103.0-2、nsh 0.9.0、Go、Node（2026-12-10 核对；Omarchy 的 Go 当日经 pacman 安装）。
