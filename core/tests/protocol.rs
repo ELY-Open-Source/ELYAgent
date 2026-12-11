@@ -21,9 +21,10 @@ const WAIT: Duration = Duration::from_secs(30);
 /// Core looks agents up on an empty directory, so agents.list runs no installed CLI; the stub is used by absolute path.
 async fn start(root: &Path) -> u16 {
     let (dir, bin) = (root.join("data"), root.join("bin"));
-    fs::create_dir(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
     fs::create_dir(&bin).unwrap();
     let core = Core::open(root, &dir, TOKEN.to_owned(), bin.into_os_string()).unwrap();
+    core.resume_checks().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(server::serve(listener, core));
@@ -55,6 +56,20 @@ fn refused(result: Result<WebSocketStream<MaybeTlsStream<TcpStream>>, WsError>) 
     match result {
         Err(WsError::Http(response)) => response.status().as_u16(),
         other => panic!("handshake not refused: {:?}", other.map(|_| ())),
+    }
+}
+
+/// The agent's entry once its self-check has ended.
+async fn checked(client: &mut Client, id: &str) -> Value {
+    let start = std::time::Instant::now();
+    loop {
+        let agents = client.ok("agents.list", json!({})).await;
+        let agent = agents["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == id).unwrap().clone();
+        if agent["checking"] == json!(false) {
+            return agent;
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "self-check of {id} did not end");
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
@@ -235,8 +250,13 @@ async fn sessions_threads_and_agents_over_the_socket() {
     let mut client = Client::connect(port).await;
     let mut other = Client::connect(port).await;
 
-    let decl = json!({"id": "stub", "name": "Stub", "detect": STUB, "command": [STUB, "--delay", "2"]});
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let decl = json!({"id": "stub", "name": "Stub", "detect": STUB, "command": [STUB, "--delay", "2", "--load", state, "--touch"]});
     client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    let fresh = client.ok("agents.list", json!({})).await;
+    let fresh = fresh["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == "stub").unwrap().clone();
+    assert_eq!((&fresh["checking"], &fresh["fit"], &fresh["checks"]), (&json!(true), &json!("main_only"), &Value::Null), "{fresh}");
     assert_eq!(client.fails("agents.update", Some(json!({"op": "add", "decl": decl}))).await, "duplicate");
     assert_eq!(client.fails("agents.update", Some(json!({"op": "remove", "id": "claude"}))).await, "builtin");
     let agents = client.ok("agents.list", json!({})).await;
@@ -253,6 +273,20 @@ async fn sessions_threads_and_agents_over_the_socket() {
     assert_eq!(client.fails("agents.list", Some(json!({"catalog": "odd"}))).await, "mode_missing");
     assert_eq!(client.fails("agents.update", Some(json!({"op": "model", "agent": "odd", "model": "m", "on": true}))).await, "agent_disabled");
     client.ok("agents.update", json!({"op": "remove", "id": "odd"})).await;
+    let again = json!({"id": "plain", "name": "Plain", "detect": STUB, "command": [STUB, "--delay", "2", "--load", state, "--touch"]});
+    client.ok("agents.update", json!({"op": "add", "decl": again})).await;
+    client.ok("agents.update", json!({"op": "remove", "id": "plain"})).await;
+    let plain = json!({"id": "plain", "name": "Plain", "detect": STUB, "command": [STUB]});
+    client.ok("agents.update", json!({"op": "add", "decl": plain})).await;
+    let stub = checked(&mut client, "stub").await;
+    assert_eq!(stub["fit"], "worker", "{stub}");
+    assert_eq!((&stub["checks"]["auto"]["result"], &stub["checks"]["long"]["result"]), (&json!("pass"), &json!("fail")));
+    let plain = checked(&mut client, "plain").await;
+    assert_eq!(plain["fit"], "unusable", "{plain}");
+    assert_eq!(client.fails("agents.update", Some(json!({"op": "enable", "id": "plain", "on": true}))).await, "unusable");
+    client.ok("agents.update", json!({"op": "remove", "id": "plain"})).await;
+    let pi = list.iter().find(|a| a["decl"]["id"] == "pi").unwrap();
+    assert_eq!((&pi["fit"], &pi["checks"]), (&json!("main_only"), &Value::Null));
 
     let create = |agent: &str, model: Option<&str>| {
         let mut p = json!({"dir": project, "agent": agent, "text": "hello there"});
@@ -318,5 +352,24 @@ async fn sessions_threads_and_agents_over_the_socket() {
     client.ok("agents.update", json!({"op": "remove", "id": "stub"})).await;
     assert_eq!(client.fails("agents.update", Some(json!({"op": "enable", "id": "stub", "on": true}))).await, "unknown_agent");
     assert!(Settings::load(&root.join("data")).unwrap().custom.is_empty());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn an_added_agent_without_results_is_checked_when_core_starts() {
+    let root = workdir("protocol-recheck");
+    let data = root.join("data");
+    fs::create_dir(&data).unwrap();
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let settings = json!({"custom": [{"id": "stub", "name": "Stub", "detect": STUB, "command": [STUB, "--load", state, "--touch"]}]});
+    fs::write(data.join("agents.json"), settings.to_string()).unwrap();
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+    let stub = checked(&mut client, "stub").await;
+    assert_eq!(stub["fit"], "worker", "{stub}");
+    let saved: Value = serde_json::from_slice(&fs::read(data.join("agents.json")).unwrap()).unwrap();
+    assert_eq!(saved["checks"]["stub"]["read_only"]["result"], "pass");
+    drop(client);
     fs::remove_dir_all(&root).unwrap();
 }

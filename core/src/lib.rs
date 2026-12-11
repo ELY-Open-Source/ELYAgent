@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod agents;
 pub mod autostart;
+pub mod check;
 pub mod files;
 pub mod home;
 #[cfg(windows)]

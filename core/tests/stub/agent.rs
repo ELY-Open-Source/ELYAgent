@@ -1,14 +1,17 @@
-//! Scriptable ACP test agent. It never edits files or runs commands, so it never registers a checklist.
+//! Scriptable ACP test agent. Without `--touch` it never edits files or runs commands, so it never registers a checklist.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
-    InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
-    SessionForkCapabilities, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
+    InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
+    PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
+    SessionForkCapabilities, SessionNotification, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate,
+    ToolCallUpdateFields, ToolKind, Usage,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Error, Stdio};
@@ -39,6 +42,12 @@ struct Script {
     /// Make forks wait `--delay` too.
     #[arg(long)]
     slow_fork: bool,
+    /// Declare and serve `session/load`, keeping each session's prompts in this directory; a loaded session's replies end with its earlier prompts.
+    #[arg(long)]
+    load: Option<PathBuf>,
+    /// On a prompt naming `` `touch <file>` ``, ask permission to run it and create the file in the session directory if allowed.
+    #[arg(long)]
+    touch: bool,
 }
 
 #[derive(Default)]
@@ -47,11 +56,15 @@ struct State {
     prompts: AtomicU32,
     cancels: Mutex<HashMap<String, Arc<Notify>>>,
     forks: Mutex<HashSet<String>>,
+    cwds: Mutex<HashMap<String, PathBuf>>,
+    /// Earlier prompts of sessions opened by `session/load`.
+    loaded: Mutex<HashMap<String, String>>,
 }
 
 impl State {
+    /// Unique across stub processes, as real agents' session ids are.
     fn session(&self) -> String {
-        format!("stub-{}", self.sessions.fetch_add(1, Ordering::Relaxed) + 1)
+        format!("stub-{}-{}", std::process::id(), self.sessions.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
     /// The cancel signal for a session; `notify_one` keeps a permit, so a cancel before the wait still counts.
@@ -60,6 +73,10 @@ impl State {
         let signal = Arc::new(Notify::new());
         cancels.insert(session.to_owned(), signal.clone());
         signal
+    }
+
+    fn bind(&self, session: &str, cwd: PathBuf) {
+        self.cwds.lock().unwrap_or_else(|e| e.into_inner()).insert(session.to_owned(), cwd);
     }
 
     fn cancel(&self, session: &str) {
@@ -83,6 +100,33 @@ fn reply(prompt: &PromptRequest) -> String {
     format!("stub: {}", text.join(" "))
 }
 
+/// Asks permission for `touch <name>` as an execute tool call and creates the file when the client allows it.
+async fn touch(state: &State, prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(), Error> {
+    let text = reply(prompt);
+    let Some(name) = text.split("`touch ").nth(1).and_then(|rest| rest.split('`').next()) else { return Ok(()) };
+    let session = prompt.session_id.to_string();
+    let input = serde_json::json!({ "command": format!("touch {name}") });
+    let call = ToolCall::new("touch", format!("touch {name}")).kind(ToolKind::Execute).status(ToolCallStatus::Pending).raw_input(input.clone());
+    cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::ToolCall(call)))?;
+    let fields = ToolCallUpdateFields::new().kind(ToolKind::Execute).raw_input(input);
+    let options = vec![
+        PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+        PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+    ];
+    let request = RequestPermissionRequest::new(prompt.session_id.clone(), ToolCallUpdate::new("touch", fields), options);
+    let response = cx.send_request(request).block_task().await?;
+    let allowed = matches!(&response.outcome, RequestPermissionOutcome::Selected(s) if s.option_id.to_string() == "allow");
+    info!(%session, name, allowed, "touch permission answered");
+    let cwd = state.cwds.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned();
+    if let (true, Some(cwd)) = (allowed, cwd) {
+        std::fs::write(cwd.join(name), b"").map_err(|e| Error::internal_error().data(e.to_string()))?;
+    }
+    let status = if allowed { ToolCallStatus::Completed } else { ToolCallStatus::Failed };
+    let update = ToolCallUpdate::new("touch", ToolCallUpdateFields::new().status(status));
+    cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::ToolCallUpdate(update)))?;
+    Ok(())
+}
+
 /// Replies with the prompt text and reports the reply's length in bytes as the turn's token usage.
 async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
     let session = prompt.session_id.to_string();
@@ -100,7 +144,20 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal
         }
     }
     state.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
-    let text = reply(&prompt);
+    if script.touch {
+        touch(&state, &prompt, &cx).await?;
+    }
+    let mut text = reply(&prompt);
+    if let Some(dir) = &script.load {
+        let earlier = state.loaded.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned();
+        if let Some(earlier) = earlier {
+            text = format!("{text} (earlier: {earlier})");
+        }
+        let mut kept = std::fs::read_to_string(dir.join(&session)).unwrap_or_default();
+        kept.push_str(&reply(&prompt));
+        kept.push('\n');
+        std::fs::write(dir.join(&session), kept).map_err(|e| Error::internal_error().data(e.to_string()))?;
+    }
     let tokens = text.len() as u64;
     let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(text)));
     cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
@@ -114,8 +171,8 @@ async fn main() -> Result<(), Error> {
     let script = Script::parse();
     info!(?script, "stub agent started");
     let state = Arc::new(State::default());
-    let (new_state, fork_state, prompt_state, cancel_state) = (state.clone(), state.clone(), state.clone(), state);
-    let (fork, login) = (script.fork, script.login);
+    let (new_state, load_state, fork_state, prompt_state, cancel_state) = (state.clone(), state.clone(), state.clone(), state.clone(), state);
+    let (fork, login, load, can_load) = (script.fork, script.login, script.load.clone(), script.load.is_some());
     Agent
         .v1()
         .name("ely-stub")
@@ -125,20 +182,36 @@ async fn main() -> Result<(), Error> {
                 if fork {
                     sessions = sessions.fork(SessionForkCapabilities::new());
                 }
-                let capabilities = AgentCapabilities::new().session_capabilities(sessions);
+                let capabilities = AgentCapabilities::new().session_capabilities(sessions).load_session(can_load);
                 responder.respond(InitializeResponse::new(init.protocol_version).agent_capabilities(capabilities))
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: NewSessionRequest, responder, _cx| {
+            async move |request: NewSessionRequest, responder, _cx| {
                 if login {
                     warn!("session refused: not logged in");
                     return responder.respond_with_error(Error::auth_required());
                 }
                 let id = new_state.session();
+                new_state.bind(&id, request.cwd);
                 info!(session = %id, "session created");
                 responder.respond(NewSessionResponse::new(id))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest, responder, _cx| {
+                let Some(dir) = &load else {
+                    warn!(session = %request.session_id, "load requested but not declared");
+                    return responder.respond_with_error(Error::method_not_found());
+                };
+                let id = request.session_id.to_string();
+                let earlier = std::fs::read_to_string(dir.join(&id)).unwrap_or_default();
+                load_state.loaded.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), earlier.trim_end().replace('\n', " | "));
+                load_state.bind(&id, request.cwd);
+                info!(session = %request.session_id, "session loaded");
+                responder.respond(LoadSessionResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
         )

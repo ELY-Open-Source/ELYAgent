@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -21,6 +22,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::acp::{AcpError, Choice};
 use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
+use crate::check::{self, Outcome};
 use crate::files::{self, FilesError};
 use crate::protocol::{AgentChange, AgentInfo, Agents, Call, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
 use crate::session::{self, New, Note, SessionError, Sessions};
@@ -54,6 +56,9 @@ pub struct Core {
     settings: tokio::sync::Mutex<Settings>,
     /// Model lists read by `agents.list` with the declaration and installed CLI they came from, checked when a model is turned on.
     catalogs: Mutex<HashMap<String, Cached>>,
+    /// Added agents whose self-check is running, with the number of that run; only that run may store results.
+    checking: Mutex<HashMap<String, u64>>,
+    runs: AtomicU64,
 }
 
 impl Core {
@@ -71,6 +76,8 @@ impl Core {
             sessions,
             settings: tokio::sync::Mutex::new(settings),
             catalogs: Mutex::default(),
+            checking: Mutex::default(),
+            runs: AtomicU64::new(0),
         }))
     }
 
@@ -91,7 +98,7 @@ impl Core {
         given.is_some_and(|g| same(g.as_bytes(), self.token.as_bytes()))
     }
 
-    async fn call(&self, call: Call) -> Result<Reply, Failure> {
+    async fn call(self: &Arc<Self>, call: Call) -> Result<Reply, Failure> {
         match call {
             Call::SessionsList => Ok(Reply::SessionsList(self.sessions.list())),
             Call::SessionCreate(c) => {
@@ -158,7 +165,10 @@ impl Core {
 
     /// Scans PATH on every call, as the settings page lists agents when it opens.
     async fn agents(&self, catalog: Option<String>) -> Result<Agents, Failure> {
-        let settings = self.settings.lock().await.clone();
+        let (settings, checking) = {
+            let settings = self.settings.lock().await;
+            (settings.clone(), lock(&self.checking).clone())
+        };
         let decls = settings.decls();
         let found = agents::scan(&decls, &self.path).await?;
         let catalog = match catalog {
@@ -172,6 +182,9 @@ impl Core {
                 builtin: builtin.contains(&decl.id),
                 found: found.iter().find(|f| f.id == decl.id).cloned(),
                 enabled: settings.agents.get(&decl.id).cloned().unwrap_or_default(),
+                checks: settings.checks(&decl.id),
+                fit: settings.fit(&decl.id),
+                checking: checking.contains_key(&decl.id),
                 decl,
             })
             .collect();
@@ -192,15 +205,19 @@ impl Core {
         found.into_iter().next().ok_or_else(|| AgentError::NotInstalled(decl.id.clone()).into())
     }
 
-    /// Applies one change to a copy, saves it, then hands the declarations to the sessions.
-    async fn update(&self, change: AgentChange) -> Result<(), Failure> {
+    /// Applies one change to a copy, saves it, then hands the declarations to the sessions; an added agent gets a self-check.
+    async fn update(self: &Arc<Self>, change: AgentChange) -> Result<(), Failure> {
         let mut settings = self.settings.lock().await;
         let mut next = settings.clone();
+        let (mut added, mut removed) = (None, None);
         match change {
-            AgentChange::Add { decl } => next.add_custom(decl)?,
+            AgentChange::Add { decl } => {
+                next.add_custom(decl.clone())?;
+                added = Some(decl);
+            }
             AgentChange::Remove { id } => {
                 next.remove_custom(&id)?;
-                lock(&self.catalogs).remove(&id);
+                removed = Some(id);
             }
             AgentChange::Enable { id, on } => {
                 let decls: Vec<_> = next.decls().into_iter().filter(|d| on && d.id == id).collect();
@@ -227,7 +244,62 @@ impl Core {
         next.save(&self.dir)?;
         self.sessions.set_settings(next.clone());
         *settings = next;
+        if let Some(id) = removed {
+            lock(&self.catalogs).remove(&id);
+            lock(&self.checking).remove(&id);
+        }
+        if let Some(decl) = added {
+            self.start_check(decl);
+        }
         Ok(())
+    }
+
+    /// Checks every added agent that has no results, as after a Core restart during its check.
+    pub async fn resume_checks(self: &Arc<Self>) {
+        let settings = self.settings.lock().await;
+        for decl in settings.custom.iter().filter(|d| !settings.checks.contains_key(&d.id)) {
+            info!(agent = %decl.id, "added agent has no self-check results; checking");
+            self.start_check(decl.clone());
+        }
+    }
+
+    /// Call with the settings lock held, so a listing sees the run as soon as the agent.
+    fn start_check(self: &Arc<Self>, decl: Decl) {
+        let run = self.runs.fetch_add(1, Ordering::Relaxed);
+        lock(&self.checking).insert(decl.id.clone(), run);
+        tokio::spawn(self.clone().check(decl, run));
+    }
+
+    /// Runs the self-check of an added agent in a fresh directory; only the current run of that agent stores results, and it clears the running flag under the settings lock, so a listing sees the flag or the results.
+    async fn check(self: Arc<Self>, decl: Decl, run: u64) {
+        let checks = match check::workdir(&self.dir, &decl.id) {
+            Ok(dir) => {
+                let checks = check::run(&decl, &dir).await;
+                check::remove(&dir);
+                checks
+            }
+            Err(e) => {
+                error!(agent = %decl.id, error = %format!("{e:#}"), "cannot create the check directory");
+                check::ITEMS.into_iter().map(|i| (i, Outcome::Fail { detail: format!("{e:#}") })).collect()
+            }
+        };
+        let mut settings = self.settings.lock().await;
+        if lock(&self.checking).get(&decl.id) != Some(&run) {
+            info!(agent = %decl.id, run, "agent removed or added again during its self-check; results dropped");
+            return;
+        }
+        lock(&self.checking).remove(&decl.id);
+        let mut next = settings.clone();
+        if next.set_checks(&decl, checks) {
+            match next.save(&self.dir) {
+                Ok(()) => info!(agent = %decl.id, fit = ?next.fit(&decl.id), "self-check stored"),
+                Err(e) => error!(agent = %decl.id, error = %format!("{e:#}"), "self-check kept in memory only; the next Core start checks again"),
+            }
+            self.sessions.set_settings(next.clone());
+            *settings = next;
+        } else {
+            error!(agent = %decl.id, run, "self-check run is current but its declaration is gone");
+        }
     }
 }
 

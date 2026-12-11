@@ -15,6 +15,7 @@ use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 use crate::acp::{AcpError, Choice, Connection, Policy, event};
+use crate::check::{self, Checks, Fit};
 use crate::home;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -212,6 +213,9 @@ pub struct Settings {
     pub custom: Vec<Decl>,
     #[serde(default)]
     pub agents: BTreeMap<String, Enabled>,
+    /// Self-check results of added agents.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, Checks>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +228,7 @@ pub enum AgentError {
     Disabled(String),
     UnknownModel { agent: String, model: String },
     ModelDisabled { agent: String, model: String },
+    Unusable(String),
 }
 
 impl fmt::Display for AgentError {
@@ -237,6 +242,7 @@ impl fmt::Display for AgentError {
             Self::Disabled(id) => write!(f, "agent {id} is not enabled"),
             Self::UnknownModel { agent, model } => write!(f, "agent {agent} has no model {model}"),
             Self::ModelDisabled { agent, model } => write!(f, "model {model} of agent {agent} is not enabled"),
+            Self::Unusable(id) => write!(f, "agent {id} failed streaming, resume or full-auto in its self-check"),
         }
     }
 }
@@ -299,6 +305,12 @@ impl Settings {
             entry.models.iter().chain(&entry.manual).try_for_each(|m| check_model(m))?;
             settings.agents.insert(id, entry);
         }
+        for (id, checks) in self.checks {
+            if !settings.custom.iter().any(|d| d.id == id) {
+                return Err(AgentError::Unknown(id));
+            }
+            settings.checks.insert(id, checks);
+        }
         Ok(settings)
     }
 
@@ -340,15 +352,40 @@ impl Settings {
             return Err(AgentError::Unknown(id.to_owned()));
         }
         self.agents.remove(id);
+        self.checks.remove(id);
         info!(agent = %id, "custom agent removed");
         Ok(())
     }
 
-    /// Turns an agent on or off; turning on needs it found on PATH. Model choices survive turning off.
+    /// Self-check results: shipped for built-in agents, stored for added ones; None when never checked.
+    pub fn checks(&self, id: &str) -> Option<Checks> {
+        match builtin().iter().any(|d| d.id == id) {
+            true => check::shipped(id),
+            false => self.checks.get(id).cloned(),
+        }
+    }
+
+    pub fn fit(&self, id: &str) -> Fit {
+        Fit::of(self.checks(id).as_ref())
+    }
+
+    /// Stores results for `decl` if it is still the added declaration with that id; false when it was removed or replaced.
+    pub fn set_checks(&mut self, decl: &Decl, checks: Checks) -> bool {
+        if !self.custom.contains(decl) {
+            return false;
+        }
+        self.checks.insert(decl.id.clone(), checks);
+        true
+    }
+
+    /// Turns an agent on or off; turning on needs it found on PATH and not failed by its self-check. Model choices survive turning off.
     pub fn set_agent(&mut self, id: &str, on: bool, found: &[Found]) -> Result<(), AgentError> {
         self.declared(id)?;
         if on && !found.iter().any(|f| f.id == id) {
             return Err(AgentError::NotInstalled(id.to_owned()));
+        }
+        if on && self.fit(id) == Fit::Unusable {
+            return Err(AgentError::Unusable(id.to_owned()));
         }
         self.agents.entry(id.to_owned()).or_default().on = on;
         info!(agent = %id, on, "agent enabled state set");
@@ -393,6 +430,9 @@ impl Settings {
     pub fn usable(&self, agent: &str, model: Option<&str>) -> Result<Decl, AgentError> {
         let decl = self.decls().into_iter().find(|d| d.id == agent).ok_or_else(|| AgentError::Unknown(agent.to_owned()))?;
         let entry = self.agents.get(agent).filter(|e| e.on).ok_or_else(|| AgentError::Disabled(agent.to_owned()))?;
+        if self.fit(agent) == Fit::Unusable {
+            return Err(AgentError::Unusable(agent.to_owned()));
+        }
         match model {
             Some(m) if !entry.models.iter().any(|x| x == m) => Err(AgentError::ModelDisabled { agent: agent.to_owned(), model: m.to_owned() }),
             _ => Ok(decl),
@@ -464,6 +504,33 @@ mod tests {
         s.set_agent("mine", true, &[found("mine")]).unwrap();
         s.remove_custom("mine").unwrap();
         assert_eq!((s.decls().len(), s.agents.get("mine")), (10, None));
+    }
+
+    #[test]
+    fn self_checks_belong_to_the_added_declaration_and_gate_enabling() {
+        let fail = || check::Outcome::Fail { detail: "x".into() };
+        let unusable: Checks = check::ITEMS.into_iter().map(|i| (i, if i == check::Item::Auto { fail() } else { check::Outcome::Pass })).collect();
+        let mut s = Settings::default();
+        s.add_custom(custom("mine")).unwrap();
+        assert_eq!(s.fit("mine"), Fit::MainOnly);
+        assert!(!s.set_checks(&custom("other"), unusable.clone()));
+        let mut replaced = custom("mine");
+        replaced.command.push("--x".into());
+        assert!(!s.set_checks(&replaced, unusable.clone()));
+        assert!(s.set_checks(&custom("mine"), unusable.clone()));
+        assert_eq!(s.fit("mine"), Fit::Unusable);
+        assert_eq!(s.set_agent("mine", true, &[found("mine")]), Err(AgentError::Unusable("mine".into())));
+        let body = serde_json::to_value(&s).unwrap();
+        assert_eq!(body["checks"]["mine"]["auto"], json!({"result": "fail", "detail": "x"}));
+        let back: Settings = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(back.checked().unwrap(), s);
+        s.remove_custom("mine").unwrap();
+        assert!(s.checks.is_empty());
+        let mut orphan = body;
+        orphan["custom"] = json!([]);
+        orphan["agents"] = json!({});
+        let orphan: Settings = serde_json::from_value(orphan).unwrap();
+        assert_eq!(orphan.checked(), Err(AgentError::Unknown("mine".into())));
     }
 
     #[test]

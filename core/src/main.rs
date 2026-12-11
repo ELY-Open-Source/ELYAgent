@@ -60,7 +60,7 @@ fn main() -> anyhow::Result<()> {
         Command::Up => return ely::up::run(),
         Command::Link { via: Link::Cloudflare { url: _, code: _ } } => "ely link cloudflare",
         Command::Link { via: Link::Tailscale } => "ely link tailscale",
-        Command::Check { agent: _ } => "ely check",
+        Command::Check { agent } => return ely::check::cli(&agent),
         Command::Ask { role: _ } => "ely ask",
         Command::Wait { ticket: _ } => "ely wait",
         Command::Tasks { path: _ } => "ely tasks",

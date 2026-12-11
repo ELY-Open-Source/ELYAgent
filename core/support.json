@@ -1,0 +1,83 @@
+{
+  "claude": {
+    "stream": {
+      "result": "pass"
+    },
+    "resume": {
+      "result": "pass"
+    },
+    "auto": {
+      "result": "pass"
+    },
+    "read_only": {
+      "result": "pass"
+    },
+    "long": {
+      "result": "pass"
+    },
+    "model": {
+      "result": "pass"
+    }
+  },
+  "codex": {
+    "stream": {
+      "result": "pass"
+    },
+    "resume": {
+      "result": "pass"
+    },
+    "auto": {
+      "result": "pass"
+    },
+    "read_only": {
+      "result": "pass"
+    },
+    "long": {
+      "result": "pass"
+    },
+    "model": {
+      "result": "pass"
+    }
+  },
+  "agy": {
+    "stream": {
+      "result": "pass"
+    },
+    "resume": {
+      "result": "pass"
+    },
+    "auto": {
+      "result": "pass"
+    },
+    "read_only": {
+      "result": "pass"
+    },
+    "long": {
+      "result": "pass"
+    },
+    "model": {
+      "result": "pass"
+    }
+  },
+  "opencode": {
+    "stream": {
+      "result": "pass"
+    },
+    "resume": {
+      "result": "pass"
+    },
+    "auto": {
+      "result": "pass"
+    },
+    "read_only": {
+      "result": "fail",
+      "detail": "the agent made no tool call to write probe.txt"
+    },
+    "long": {
+      "result": "pass"
+    },
+    "model": {
+      "result": "pass"
+    }
+  }
+}

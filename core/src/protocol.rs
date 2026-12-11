@@ -7,6 +7,7 @@ use ts_rs::TS;
 
 use crate::acp::AcpError;
 use crate::agents::{AgentError, Catalog, Decl, Enabled, Found};
+use crate::check::{Checks, Fit};
 use crate::files::FilesError;
 use crate::session::Meta;
 use crate::store::Event;
@@ -278,6 +279,11 @@ pub struct AgentInfo {
     pub builtin: bool,
     pub found: Option<Found>,
     pub enabled: Enabled,
+    /// Self-check results; None when never checked.
+    pub checks: Option<Checks>,
+    pub fit: Fit,
+    /// A self-check of this agent is running now.
+    pub checking: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -313,6 +319,7 @@ pub enum ErrorKind {
     AgentDisabled,
     UnknownModel,
     ModelDisabled,
+    Unusable,
     NeedsLogin,
     MissingExecutable,
     NoLoad,
@@ -390,6 +397,7 @@ impl From<&AgentError> for ErrorKind {
             AgentError::Disabled(_) => Self::AgentDisabled,
             AgentError::UnknownModel { .. } => Self::UnknownModel,
             AgentError::ModelDisabled { .. } => Self::ModelDisabled,
+            AgentError::Unusable(_) => Self::Unusable,
         }
     }
 }

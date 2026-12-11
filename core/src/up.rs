@@ -5,24 +5,31 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
+use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
 use crate::{autostart, home, server, text};
 
-pub fn run() -> anyhow::Result<()> {
-    let home = home::home()?;
-    let dir = home::data_dir(&home);
+/// Sends this process's log to `<dir>/logs/<prefix>.<date>.log` without colour codes; keep the guard until exit.
+pub fn log_to(dir: &Path, prefix: &str) -> anyhow::Result<WorkerGuard> {
     let logs = dir.join("logs");
     fs::create_dir_all(&logs)
         .with_context(|| text::ERR_DATA_DIR.replace("{path}", &logs.display().to_string()))?;
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("core")
+        .filename_prefix(prefix)
         .filename_suffix("log")
         .build(&logs)
         .with_context(|| logs.display().to_string())?;
-    let (writer, _guard) = tracing_appender::non_blocking(appender);
+    let (writer, guard) = tracing_appender::non_blocking(appender);
     tracing_subscriber::fmt().with_ansi(false).with_writer(writer).init();
+    Ok(guard)
+}
+
+pub fn run() -> anyhow::Result<()> {
+    let home = home::home()?;
+    let dir = home::data_dir(&home);
+    let _guard = log_to(&dir, "core")?;
     info!(version = env!("CARGO_PKG_VERSION"), dir = %dir.display(), "starting");
     start(&home, &dir).inspect_err(|e| error!("{e:#}"))
 }
@@ -59,6 +66,7 @@ async fn serve(home: &Path, dir: &Path) -> anyhow::Result<()> {
         Default::default()
     });
     let core = server::Core::open(home, dir, token.clone(), path)?;
+    core.resume_checks().await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context(text::ERR_LISTEN)?;
     let addr = listener.local_addr().context(text::ERR_LISTEN)?;
     let core_file = home::write_core_file(dir, addr.port(), &token)?;
