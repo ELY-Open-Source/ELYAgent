@@ -1,0 +1,415 @@
+//! Frames between the frontend and Core over one WebSocket per machine; `cargo test` writes their TypeScript to `app/src/protocol/`.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::acp::AcpError;
+use crate::agents::{AgentError, Catalog, Decl, Enabled, Found};
+use crate::session::Meta;
+use crate::store::Event;
+
+pub const VERSION: u32 = 1;
+/// The machine id this Core gives itself in its machine directory.
+pub const LOCAL: &str = "local";
+
+/// One entry of `GET /api/machines`, the same shape the hub returns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+}
+
+/// A frontend request: `{"id":1,"method":"session.send","params":{...}}`; `id` comes back on its reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Request {
+    pub id: u64,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+/// The 17 requests.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "method", content = "params")]
+#[ts(export)]
+pub enum Call {
+    #[serde(rename = "sessions.list")]
+    SessionsList,
+    #[serde(rename = "session.create")]
+    SessionCreate(Create),
+    #[serde(rename = "session.send")]
+    SessionSend(Send),
+    #[serde(rename = "session.stop")]
+    SessionStop(Target),
+    #[serde(rename = "session.delete")]
+    SessionDelete(Target),
+    /// Also makes this thread the one whose new events are pushed to this connection.
+    #[serde(rename = "thread.read")]
+    ThreadRead(ThreadRead),
+    #[serde(rename = "followup.ask")]
+    FollowupAsk(Followup),
+    #[serde(rename = "files.tree")]
+    FilesTree(Target),
+    #[serde(rename = "files.read")]
+    FilesRead(FilePath),
+    #[serde(rename = "files.diff")]
+    FilesDiff(Target),
+    #[serde(rename = "agents.list")]
+    AgentsList(AgentsList),
+    #[serde(rename = "agents.update")]
+    AgentsUpdate(AgentChange),
+    #[serde(rename = "workflows.list")]
+    WorkflowsList,
+    #[serde(rename = "workflows.save")]
+    WorkflowsSave(WorkflowSave),
+    #[serde(rename = "workflows.delete")]
+    WorkflowsDelete(Named),
+    /// Loopback connections only.
+    #[serde(rename = "link.get")]
+    LinkGet,
+    /// Loopback connections only.
+    #[serde(rename = "link.set")]
+    LinkSet(LinkChoice),
+}
+
+impl Call {
+    pub fn method(&self) -> &'static str {
+        match self {
+            Self::SessionsList => "sessions.list",
+            Self::SessionCreate(_) => "session.create",
+            Self::SessionSend(_) => "session.send",
+            Self::SessionStop(_) => "session.stop",
+            Self::SessionDelete(_) => "session.delete",
+            Self::ThreadRead(_) => "thread.read",
+            Self::FollowupAsk(_) => "followup.ask",
+            Self::FilesTree(_) => "files.tree",
+            Self::FilesRead(_) => "files.read",
+            Self::FilesDiff(_) => "files.diff",
+            Self::AgentsList(_) => "agents.list",
+            Self::AgentsUpdate(_) => "agents.update",
+            Self::WorkflowsList => "workflows.list",
+            Self::WorkflowsSave(_) => "workflows.save",
+            Self::WorkflowsDelete(_) => "workflows.delete",
+            Self::LinkGet => "link.get",
+            Self::LinkSet(_) => "link.set",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Create {
+    pub dir: PathBuf,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Send {
+    pub session: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Target {
+    pub session: String,
+}
+
+/// Up to 200 events: after `after`, before `before`, or the latest ones when neither is given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadRead {
+    pub session: String,
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Followup {
+    pub session: String,
+    pub question: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FilePath {
+    pub session: String,
+    /// Relative to the session directory.
+    pub path: String,
+}
+
+/// `catalog` names an agent whose models and levels are read by opening a session with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct AgentsList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AgentChange {
+    Add { decl: Decl },
+    Remove { id: String },
+    Enable { id: String, on: bool },
+    Model { agent: String, model: String, on: bool },
+    AddModel { agent: String, model: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Role {
+    pub name: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Workflow {
+    pub name: String,
+    pub roles: Vec<Role>,
+    pub prompt: String,
+    pub default: bool,
+    pub builtin: bool,
+}
+
+/// Saves `workflow`; `previous` is its old name when it is renamed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct WorkflowSave {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    pub workflow: Workflow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Named {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum LinkChoice {
+    Cloudflare { url: String, code: String },
+    Tailscale,
+}
+
+/// The result of each request, tagged with its method.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(tag = "method", content = "result")]
+#[ts(export)]
+pub enum Reply {
+    #[serde(rename = "sessions.list")]
+    SessionsList(Vec<Meta>),
+    #[serde(rename = "session.create")]
+    SessionCreate(Meta),
+    #[serde(rename = "session.send")]
+    SessionSend,
+    #[serde(rename = "session.stop")]
+    SessionStop,
+    #[serde(rename = "session.delete")]
+    SessionDelete,
+    #[serde(rename = "thread.read")]
+    ThreadRead(Vec<Event>),
+    #[serde(rename = "followup.ask")]
+    FollowupAsk(Answer),
+    #[serde(rename = "files.tree")]
+    FilesTree(Vec<FileEntry>),
+    #[serde(rename = "files.read")]
+    FilesRead(FileText),
+    #[serde(rename = "files.diff")]
+    FilesDiff(FileText),
+    #[serde(rename = "agents.list")]
+    AgentsList(Agents),
+    #[serde(rename = "agents.update")]
+    AgentsUpdate,
+    #[serde(rename = "workflows.list")]
+    WorkflowsList(Vec<Workflow>),
+    #[serde(rename = "workflows.save")]
+    WorkflowsSave,
+    #[serde(rename = "workflows.delete")]
+    WorkflowsDelete,
+    #[serde(rename = "link.get")]
+    LinkGet(Link),
+    /// `login` is the URL to open to sign in, when the choice needs one.
+    #[serde(rename = "link.set")]
+    LinkSet { login: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Answer {
+    pub text: String,
+    /// Tokens used, when the agent reports usage.
+    pub tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FileEntry {
+    pub path: String,
+    pub dir: bool,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FileText {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct Agents {
+    pub agents: Vec<AgentInfo>,
+    /// The catalog asked for in the request.
+    pub catalog: Option<Catalog>,
+}
+
+/// A declaration with its PATH scan result and the user's choices.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct AgentInfo {
+    pub decl: Decl,
+    pub builtin: bool,
+    pub found: Option<Found>,
+    pub enabled: Enabled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Link {
+    pub via: Option<LinkVia>,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum LinkVia {
+    Cloudflare { url: String },
+    Tailscale { login: String },
+}
+
+/// What a request failed on; the frontend picks the copy, `message` is the raw detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    BadRequest,
+    /// The method is not served by this version of Core.
+    Unavailable,
+    SessionNotFound,
+    ThreadNotFound,
+    NotDir,
+    DirBusy,
+    Running,
+    UnknownAgent,
+    Builtin,
+    Duplicate,
+    Invalid,
+    NotInstalled,
+    AgentDisabled,
+    UnknownModel,
+    ModelDisabled,
+    NeedsLogin,
+    MissingExecutable,
+    NoLoad,
+    NoFork,
+    ModeMissing,
+    WorkerModeRequired,
+    ConfigRejected,
+    AcpSession,
+    ModeLocked,
+    ModeLost,
+    ProcessGroup,
+    Agent,
+    Store,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Failure {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+/// Everything Core sends; the first frame on a connection is `hello`.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Frame {
+    Hello {
+        #[ts(type = "1")]
+        version: u32,
+    },
+    Reply { id: u64, reply: Reply },
+    /// `id` is 0 when the request had no readable id.
+    Fail { id: u64, error: Failure },
+    /// Push: a session changed, or was deleted when `session` is null.
+    Session { id: String, session: Option<Meta> },
+    /// Push: a new event of the thread this connection last read; it may repeat events that read returned.
+    Event { session: String, thread: String, event: Event },
+}
+
+impl From<&AcpError> for ErrorKind {
+    fn from(e: &AcpError) -> Self {
+        match e {
+            AcpError::NotFound(_) => Self::MissingExecutable,
+            AcpError::NeedsLogin(_) => Self::NeedsLogin,
+            AcpError::NoLoad => Self::NoLoad,
+            AcpError::NoFork => Self::NoFork,
+            AcpError::ModeMissing(_) => Self::ModeMissing,
+            AcpError::WorkerModeRequired => Self::WorkerModeRequired,
+            AcpError::ConfigRejected { .. } => Self::ConfigRejected,
+            AcpError::UnknownSession(_) | AcpError::SessionExists(_) => Self::AcpSession,
+            AcpError::ModeLocked(_) => Self::ModeLocked,
+            AcpError::ModeLost(_) => Self::ModeLost,
+            AcpError::ProcessGroup(_) => Self::ProcessGroup,
+            AcpError::Agent(_) => Self::Agent,
+        }
+    }
+}
+
+impl From<&AgentError> for ErrorKind {
+    fn from(e: &AgentError) -> Self {
+        match e {
+            AgentError::Unknown(_) => Self::UnknownAgent,
+            AgentError::Builtin(_) => Self::Builtin,
+            AgentError::Duplicate(_) => Self::Duplicate,
+            AgentError::Invalid { .. } => Self::Invalid,
+            AgentError::NotInstalled(_) => Self::NotInstalled,
+            AgentError::Disabled(_) => Self::AgentDisabled,
+            AgentError::UnknownModel { .. } => Self::UnknownModel,
+            AgentError::ModelDisabled { .. } => Self::ModelDisabled,
+        }
+    }
+}
+
+impl ErrorKind {
+    /// The kind of a turn error that came from the agent or the agent settings; other errors have none.
+    pub fn of(e: &anyhow::Error) -> Option<Self> {
+        e.downcast_ref::<AcpError>().map(Self::from).or_else(|| e.downcast_ref::<AgentError>().map(Self::from))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_type_carries_the_version() {
+        let decl = Frame::decl(&ts_rs::Config::from_env());
+        assert!(decl.contains(&format!("\"type\": \"hello\", version: {VERSION}, }}")), "{decl}");
+        assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION}));
+    }
+
+    #[test]
+    fn requests_without_params_parse_with_or_without_the_key() {
+        for text in [r#"{"id":3,"method":"sessions.list"}"#, r#"{"id":3,"method":"sessions.list","params":null}"#] {
+            assert_eq!(serde_json::from_str::<Request>(text).unwrap(), Request { id: 3, call: Call::SessionsList });
+        }
+        let call: Request = serde_json::from_str(r#"{"id":4,"method":"agents.update","params":{"op":"enable","id":"claude","on":true}}"#).unwrap();
+        assert_eq!(call.call, Call::AgentsUpdate(AgentChange::Enable { id: "claude".into(), on: true }));
+        assert_eq!(call.call.method(), "agents.update");
+    }
+}

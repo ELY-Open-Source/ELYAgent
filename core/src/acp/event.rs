@@ -7,6 +7,7 @@ use agent_client_protocol::v1::schema::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use ts_rs::TS;
 
 const LOGIN_MESSAGES: [&str; 2] = ["No model selected", "Please log in"];
 
@@ -20,20 +21,24 @@ pub enum Event {
 }
 
 /// One tool call or an update to it; None fields are unchanged since the last event.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Tool {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "\"read\" | \"edit\" | \"delete\" | \"move\" | \"search\" | \"execute\" | \"think\" | \"fetch\" | \"switch_mode\" | \"other\"")]
     pub kind: Option<ToolKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "\"pending\" | \"in_progress\" | \"completed\" | \"failed\"")]
     pub status: Option<ToolCallStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// ACP `ToolCallContent` blocks as the agent sent them.
+    #[ts(type = "Array<unknown>")]
     pub content: Option<Vec<ToolCallContent>>,
 }
 
@@ -96,7 +101,7 @@ pub fn value_text(value: &SessionConfigOptionValue) -> String {
 }
 
 /// One select value: its id for `set_config_option` and the agent's display name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct Choice {
     pub id: String,
     pub name: String,

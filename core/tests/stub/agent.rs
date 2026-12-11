@@ -30,6 +30,9 @@ struct Script {
     /// Declare and serve `session/fork`.
     #[arg(long)]
     fork: bool,
+    /// Refuse `session/new` with Authentication required, as an agent that is not logged in does.
+    #[arg(long)]
+    login: bool,
 }
 
 #[derive(Default)]
@@ -96,7 +99,7 @@ async fn main() -> Result<(), Error> {
     info!(?script, "stub agent started");
     let state = Arc::new(State::default());
     let (new_state, fork_state, prompt_state, cancel_state) = (state.clone(), state.clone(), state.clone(), state);
-    let fork = script.fork;
+    let (fork, login) = (script.fork, script.login);
     Agent
         .v1()
         .name("ely-stub")
@@ -113,6 +116,10 @@ async fn main() -> Result<(), Error> {
         )
         .on_receive_request(
             async move |_request: NewSessionRequest, responder, _cx| {
+                if login {
+                    warn!("session refused: not logged in");
+                    return responder.respond_with_error(Error::auth_required());
+                }
                 let id = new_state.session();
                 info!(session = %id, "session created");
                 responder.respond(NewSessionResponse::new(id))

@@ -4,10 +4,10 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use tokio::net::TcpListener;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
-use crate::{agents, autostart, home, session, text};
+use crate::{autostart, home, server, text};
 
 pub fn run() -> anyhow::Result<()> {
     let home = home::home()?;
@@ -47,37 +47,28 @@ fn start(home: &Path, dir: &Path) -> anyhow::Result<()> {
     }
 
     autostart::register(home)?;
-    tokio::runtime::Runtime::new()?.block_on(serve(dir))
+    tokio::runtime::Runtime::new()?.block_on(serve(home, dir))
 }
 
-async fn serve(dir: &Path) -> anyhow::Result<()> {
-    let decls = agents::Settings::load(dir)?.decls();
-    let _sessions = session::Sessions::open(&dir.join("sessions"), decls.clone())?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context(text::ERR_LISTEN)?;
-    let addr = listener.local_addr().context(text::ERR_LISTEN)?;
+async fn serve(home: &Path, dir: &Path) -> anyhow::Result<()> {
     let mut token = [0u8; 32];
     getrandom::fill(&mut token)?;
     let token: String = token.iter().map(|b| format!("{b:02x}")).collect();
+    let path = std::env::var_os("PATH").unwrap_or_else(|| {
+        warn!("PATH is not set; no agent will be found");
+        Default::default()
+    });
+    let core = server::Core::open(home, dir, token.clone(), path)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context(text::ERR_LISTEN)?;
+    let addr = listener.local_addr().context(text::ERR_LISTEN)?;
     let core_file = home::write_core_file(dir, addr.port(), &token)?;
     info!(%addr, file = %core_file.display(), "listening");
-    tokio::spawn(async move {
-        if let Err(e) = agents::scan(&decls).await {
-            error!("agent scan: {e}");
-        }
-    });
+    tokio::spawn(core.clone().scan());
     tokio::select! {
-        r = accept(&listener) => r,
+        r = server::serve(listener, core) => r.context(text::ERR_LISTEN),
         r = tokio::signal::ctrl_c() => {
             info!("stopping on ctrl-c");
             Ok(r?)
         }
-    }
-}
-
-async fn accept(listener: &TcpListener) -> anyhow::Result<()> {
-    loop {
-        let (stream, peer) = listener.accept().await?;
-        info!(%peer, "connection closed: protocol arrives in T17");
-        drop(stream);
     }
 }

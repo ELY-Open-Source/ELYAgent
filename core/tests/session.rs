@@ -3,9 +3,11 @@ mod common;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use ely::agents::{Decl, Params};
+use ely::agents::{Decl, Found, Params, Settings};
+use ely::protocol::ErrorKind;
 use ely::session::{Meta, New, SessionError, Sessions};
 use ely::store::{self, Kind, Status, Thread};
 use common::{STUB, workdir};
@@ -19,6 +21,17 @@ fn stub(id: &str, args: &[&str]) -> Decl {
         main: Params::default(),
         worker: Params::default(),
     }
+}
+
+/// Settings with these custom agents declared and enabled.
+fn enabled(decls: Vec<Decl>) -> Settings {
+    let mut settings = Settings::default();
+    for decl in decls {
+        let found = Found { id: decl.id.clone(), path: STUB.into(), version: Ok("stub".to_owned()) };
+        settings.add_custom(decl).unwrap();
+        settings.set_agent(&found.id, true, std::slice::from_ref(&found)).unwrap();
+    }
+    settings
 }
 
 fn new(dir: &Path, agent: &str, text: &str) -> New {
@@ -52,7 +65,7 @@ async fn one_message_runs_one_turn_without_workers_then_waits() {
     let root = workdir("session-one");
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
-    let sessions = Sessions::open(&root.join("sessions"), vec![stub("stub", &["--crash-on", "2"])]).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &["--crash-on", "2"])])).unwrap();
     let meta = sessions.create(new(&project, "stub", "hi")).unwrap();
     assert_eq!(meta.status, Status::Running);
     wait_for(&sessions, &meta.id, Status::Waiting).await;
@@ -82,7 +95,7 @@ async fn one_running_session_per_directory_and_stop_waits() {
     let root = workdir("session-busy");
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
-    let sessions = Sessions::open(&root.join("sessions"), vec![stub("slow", &["--delay", "60"]), stub("stub", &[])]).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "60"]), stub("stub", &[])])).unwrap();
     let unknown = sessions.create(new(&project, "nope", "x")).err();
     let not_dir = sessions.create(new(&root.join("missing"), "stub", "x")).err();
     let slow = sessions.create(new(&project, "slow", "long")).unwrap();
@@ -111,13 +124,36 @@ async fn one_running_session_per_directory_and_stop_waits() {
 #[tokio::test]
 async fn agent_crash_records_the_error_and_marks_stuck() {
     let root = workdir("session-crash");
-    let sessions = Sessions::open(&root.join("sessions"), vec![stub("stub", &["--crash-on", "1"])]).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &["--crash-on", "1"])])).unwrap();
     let meta = sessions.create(new(&root, "stub", "boom")).unwrap();
     wait_for(&sessions, &meta.id, Status::Stuck).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
-    assert!(matches!(events.as_slice(), [Kind::User { .. }, Kind::Status { status: Status::Running }, Kind::Error { .. }, Kind::Status { status: Status::Stuck }]), "{events:?}");
+    assert!(matches!(events.as_slice(), [Kind::User { .. }, Kind::Status { status: Status::Running }, Kind::Error { kind: Some(ErrorKind::Agent), .. }, Kind::Status { status: Status::Stuck }]), "{events:?}");
+}
+
+#[tokio::test]
+async fn login_and_disabled_agents_leave_a_typed_error() {
+    let root = workdir("session-typed");
+    let agents = || enabled(vec![stub("login", &["--login"]), stub("crash", &["--crash-on", "1"])]);
+    let sessions = Sessions::open(&root.join("sessions"), agents()).unwrap();
+    let login = sessions.create(new(&root, "login", "hi")).unwrap();
+    wait_for(&sessions, &login.id, Status::Stuck).await;
+    let login_events = kinds(&sessions, &login.id);
+    sessions.delete(&login.id).await.unwrap();
+    let meta = sessions.create(new(&root, "crash", "first")).unwrap();
+    wait_for(&sessions, &meta.id, Status::Stuck).await;
+    let mut off = agents();
+    off.set_agent("crash", false, &[]).unwrap();
+    sessions.set_settings(off);
+    sessions.send(&meta.id, "second".to_owned()).unwrap();
+    wait_for(&sessions, &meta.id, Status::Stuck).await;
+    let events = kinds(&sessions, &meta.id);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(login_events.iter().any(|k| matches!(k, Kind::Error { kind: Some(ErrorKind::NeedsLogin), message } if message.contains("Authentication required"))), "{login_events:?}");
+    assert!(matches!(events.as_slice(), [.., Kind::Error { kind: Some(ErrorKind::AgentDisabled), .. }, Kind::Status { status: Status::Stuck }]), "{events:?}");
 }
 
 fn seed(root: &Path, id: &str, status: Status, events: &[Kind]) {
@@ -153,7 +189,7 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
     seed(&root, empty, Status::Waiting, &[]);
     fs::create_dir(root.join("sessions").join(half)).unwrap();
     fs::write(root.join("sessions").join(half).join("main.jsonl"), "").unwrap();
-    let sessions: Arc<Sessions> = Sessions::open(&root.join("sessions"), vec![stub("stub", &[])]).unwrap();
+    let sessions: Arc<Sessions> = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
     let mut listed: Vec<(String, Status)> = sessions.list().into_iter().map(|m| (m.id, m.status)).collect();
     listed.sort_by(|a, b| a.0.cmp(&b.0));
     let lasts = [running, behind].map(|id| kinds(&sessions, id).last().cloned());
@@ -175,13 +211,13 @@ async fn reopen_rejects_foreign_names_and_mismatched_ids() {
     let mut meta: Meta = serde_json::from_slice(&fs::read(root.join("sessions").join(name).join("session.json")).unwrap()).unwrap();
     meta.id = other.into();
     fs::write(root.join("sessions").join(name).join("session.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
-    let mismatched = Sessions::open(&root.join("sessions"), vec![]).err().map(|e| format!("{e:#}"));
+    let mismatched = Sessions::open(&root.join("sessions"), Settings::default()).err().map(|e| format!("{e:#}"));
     fs::remove_dir_all(root.join("sessions").join(name)).unwrap();
     fs::create_dir(root.join("sessions").join("..x")).unwrap();
-    let foreign = Sessions::open(&root.join("sessions"), vec![]).err().map(|e| format!("{e:#}"));
+    let foreign = Sessions::open(&root.join("sessions"), Settings::default()).err().map(|e| format!("{e:#}"));
     fs::remove_dir_all(root.join("sessions").join("..x")).unwrap();
     fs::create_dir_all(root.join("sessions").join(name).join("session.json")).unwrap();
-    let not_file = Sessions::open(&root.join("sessions"), vec![]).err().map(|e| format!("{e:#}"));
+    let not_file = Sessions::open(&root.join("sessions"), Settings::default()).err().map(|e| format!("{e:#}"));
     let kept = root.join("sessions").join(name).exists();
     fs::remove_dir_all(&root).unwrap();
     assert!(not_file.as_ref().is_some_and(|e| e.contains("not a regular file")), "{not_file:?}");
@@ -193,7 +229,7 @@ async fn reopen_rejects_foreign_names_and_mismatched_ids() {
 #[tokio::test]
 async fn stop_and_delete_together_end_the_turn_and_remove_everything() {
     let root = workdir("session-race");
-    let sessions = Sessions::open(&root.join("sessions"), vec![stub("slow", &["--delay", "60"])]).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "60"])])).unwrap();
     let meta = sessions.create(new(&root.join("."), "slow", "long")).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (stopped, deleted) = tokio::join!(sessions.stop(&meta.id), sessions.delete(&meta.id));
@@ -212,10 +248,13 @@ async fn stop_and_delete_together_end_the_turn_and_remove_everything() {
 #[tokio::test]
 async fn abandoned_delete_leaves_the_session_usable() {
     let root = workdir("session-abandon");
-    let sessions = Sessions::open(&root.join("sessions"), vec![stub("slow", &["--delay", "60"])]).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "60"])])).unwrap();
     let meta = sessions.create(new(&root, "slow", "long")).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let abandoned = tokio::time::timeout(Duration::ZERO, sessions.delete(&meta.id)).await.is_err();
+    let abandoned = {
+        let mut delete = std::pin::pin!(sessions.delete(&meta.id));
+        std::future::poll_fn(|cx| Poll::Ready(delete.as_mut().poll(cx).is_pending())).await
+    };
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let resent = sessions.send(&meta.id, "again".into());
     tokio::time::sleep(Duration::from_millis(500)).await;

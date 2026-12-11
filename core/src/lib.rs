@@ -4,6 +4,8 @@ pub mod autostart;
 pub mod home;
 #[cfg(windows)]
 pub mod job;
+pub mod protocol;
+pub mod server;
 pub mod session;
 pub mod store;
 pub mod text;

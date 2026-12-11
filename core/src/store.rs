@@ -1,17 +1,22 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow, ensure};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use tracing::{debug, info, warn};
 
 use crate::acp::Tool;
+use crate::protocol::ErrorKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Bytes read per step when paging from the end of a thread.
+const CHUNK: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Running,
@@ -21,7 +26,7 @@ pub enum Status {
 }
 
 /// The 6 thread event types of the PRD.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
     User { text: String },
@@ -29,10 +34,17 @@ pub enum Kind {
     Tool(Tool),
     Consult { role: String, ms: u64 },
     Status { status: Status },
-    Error { message: String },
+    /// `kind` is set when the error has a protocol category, such as needs_login; lines written before it have none.
+    Error {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        kind: Option<ErrorKind>,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(rename = "ThreadEvent")]
 pub struct Event {
     pub seq: u64,
     /// Unix time in milliseconds.
@@ -198,6 +210,57 @@ pub fn read(path: &Path, after: u64, limit: usize) -> anyhow::Result<Vec<Event>>
     Ok(events)
 }
 
+/// Up to `limit` events with `seq < before`, or the newest without `before`, oldest first; it reads back from the end, so only the lines it passes are checked for a continuous sequence.
+pub fn read_before(path: &Path, before: Option<u64>, limit: usize) -> anyhow::Result<Vec<Event>> {
+    let mut file = open_regular(path, false)?;
+    let mut pos = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
+    let mut buf = Vec::new();
+    loop {
+        if let Some(i) = buf.iter().rposition(|&b| b == b'\n') {
+            buf.truncate(i + 1);
+            break;
+        }
+        if pos == 0 {
+            return Ok(Vec::new());
+        }
+        prepend(&mut file, path, &mut pos, &mut buf)?;
+    }
+    let (mut events, mut newer) = (Vec::new(), None::<u64>);
+    while events.len() < limit && !buf.is_empty() {
+        let start = match buf[..buf.len() - 1].iter().rposition(|&b| b == b'\n') {
+            Some(i) => i + 1,
+            None if pos == 0 => 0,
+            None => {
+                prepend(&mut file, path, &mut pos, &mut buf)?;
+                continue;
+            }
+        };
+        let at = pos + start as u64;
+        let event: Event = serde_json::from_slice(&buf[start..]).with_context(|| format!("{}: bad event at byte {at}", path.display()))?;
+        if let Some(newer) = newer {
+            ensure!(newer.checked_sub(1) == Some(event.seq), "{}: seq {} at byte {at} breaks the sequence", path.display(), event.seq);
+        }
+        newer = Some(event.seq);
+        buf.truncate(start);
+        if before.is_none_or(|b| event.seq < b) {
+            events.push(event);
+        }
+    }
+    events.reverse();
+    Ok(events)
+}
+
+/// Reads the chunk before `pos` in front of `buf`.
+fn prepend(file: &mut File, path: &Path, pos: &mut u64, buf: &mut Vec<u8>) -> anyhow::Result<()> {
+    let start = pos.saturating_sub(CHUNK);
+    let mut chunk = vec![0; usize::try_from(*pos - start).context("chunk size")?];
+    file.seek(SeekFrom::Start(start)).and_then(|_| file.read_exact(&mut chunk)).with_context(|| format!("read {}", path.display()))?;
+    chunk.append(buf);
+    *buf = chunk;
+    *pos = start;
+    Ok(())
+}
+
 /// Feeds complete lines to `keep` until it returns false; returns the event count and byte length read.
 fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow::Result<(u64, u64)> {
     let mut reader = BufReader::new(file);
@@ -240,7 +303,7 @@ mod tests {
             Kind::Tool(tool),
             Kind::Consult { role: "reviewer".into(), ms: 1500 },
             Kind::Status { status: Status::Waiting },
-            Kind::Error { message: "boom".into() },
+            Kind::Error { message: "boom".into(), kind: Some(ErrorKind::NeedsLogin) },
         ]
     }
 
@@ -280,6 +343,34 @@ mod tests {
         assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), [3, 4]);
         assert!(none.is_empty());
         assert_eq!(rest.iter().map(|e| e.seq).collect::<Vec<_>>(), [5]);
+    }
+
+    #[test]
+    fn read_before_pages_back_across_chunks_and_skips_a_cut_line() {
+        let dir = crate::repo_tmp("store-before");
+        let path = dir.join("t.jsonl");
+        let mut thread = Thread::open(&path).unwrap();
+        let long = "x".repeat(3 * CHUNK as usize);
+        for i in 1..=5 {
+            thread.append(Kind::Text { text: if i == 2 { long.clone() } else { i.to_string() } }).unwrap();
+        }
+        drop(thread);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(br#"{"seq":6,"at":1,"type":"te"#).unwrap();
+        drop(file);
+        let seqs = |before, limit| read_before(&path, before, limit).unwrap().iter().map(|e| e.seq).collect::<Vec<_>>();
+        let (newest, page, older, none) = (seqs(None, 2), seqs(Some(4), 2), seqs(Some(3), 200), seqs(Some(1), 200));
+        let all = read_before(&path, None, 200).unwrap();
+        let forward = read(&path, 0, 200).unwrap();
+        let (old_line, new_line) = (r#"{"seq":1,"at":1,"type":"user","text":"a"}"#, r#"{"seq":3,"at":1,"type":"user","text":"b"}"#);
+        let gap = dir.join("gap.jsonl");
+        fs::write(&gap, format!("{old_line}\n{new_line}\n")).unwrap();
+        let broken = read_before(&gap, None, 200).err().map(|e| format!("{e:#}"));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((newest, page, older, none), (vec![4, 5], vec![2, 3], vec![1, 2], vec![]));
+        assert_eq!(all, forward);
+        assert_eq!(all[1].kind, Kind::Text { text: long });
+        assert!(broken.as_ref().is_some_and(|e| e.contains("seq 1 at byte 0 breaks the sequence")), "{broken:?}");
     }
 
     #[test]

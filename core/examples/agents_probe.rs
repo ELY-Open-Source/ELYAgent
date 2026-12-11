@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
     let cwd = std::path::absolute(PathBuf::from(args.next().context(USAGE)?))?;
     let ids: Vec<String> = args.collect();
     let decls = agents::builtin();
-    let found = agents::scan(&decls).await?;
+    let found = agents::scan(&decls, &std::env::var_os("PATH").context("PATH is not set")?).await?;
     for f in &found {
         println!("FOUND {} {} {:?}", f.id, f.path.display(), f.version);
     }

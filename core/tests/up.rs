@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -91,7 +91,11 @@ fn up_listens_on_loopback_with_token_logs_and_autostart() {
     assert_eq!(token.len(), 64);
     assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
 
-    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("loopback connect");
+    let mut http = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("loopback connect");
+    write!(http, "GET /api/machines HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut response = String::new();
+    http.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200") && response.contains(r#""id":"local""#), "{response}");
     let lan = SocketAddr::from((lan_ip(), port));
     assert!(TcpStream::connect_timeout(&lan, Duration::from_secs(2)).is_err(), "reachable on {lan}");
 

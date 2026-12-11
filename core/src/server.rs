@@ -1,0 +1,429 @@
+//! The loopback HTTP surface, both routes behind the local token: the machine directory and the tunnel to this machine's protocol.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path as UrlPath, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde_json::Value;
+use tokio::net::TcpListener;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tracing::{debug, error, info, warn};
+
+use crate::acp::{AcpError, Choice};
+use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
+use crate::protocol::{AgentChange, AgentInfo, Agents, Call, ErrorKind, Failure, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
+use crate::session::{self, New, Note, SessionError, Sessions};
+use crate::store::{self, Event};
+
+const PAGE: usize = 200;
+/// Pushes held while a read runs; more means the frontend is not keeping up, as with a lagging receiver.
+const HELD: usize = 4096;
+
+/// The session and thread whose new events a connection receives.
+type Watch = Option<(String, String)>;
+
+/// A model list with the declaration and installed CLI it was read from.
+type Cached = (Decl, Found, Vec<Choice>);
+
+/// A thread.read running on the blocking pool, and the watch to put back if it fails.
+struct Reading {
+    id: u64,
+    previous: Watch,
+    task: JoinHandle<Result<Vec<Event>, Failure>>,
+}
+
+pub struct Core {
+    home: PathBuf,
+    dir: PathBuf,
+    token: String,
+    name: String,
+    /// The PATH agents are looked up on.
+    path: OsString,
+    sessions: Arc<Sessions>,
+    settings: tokio::sync::Mutex<Settings>,
+    /// Model lists read by `agents.list` with the declaration and installed CLI they came from, checked when a model is turned on.
+    catalogs: Mutex<HashMap<String, Cached>>,
+}
+
+impl Core {
+    /// Loads agent settings and sessions from the data directory; catalogs are read with `home` as working directory, agents found on `path`.
+    pub fn open(home: &Path, dir: &Path, token: String, path: OsString) -> anyhow::Result<Arc<Self>> {
+        let settings = Settings::load(dir)?;
+        let sessions = Sessions::open(&dir.join("sessions"), settings.clone())?;
+        let name = gethostname::gethostname().to_string_lossy().into_owned();
+        Ok(Arc::new(Self {
+            home: home.to_owned(),
+            dir: dir.to_owned(),
+            token,
+            name,
+            path,
+            sessions,
+            settings: tokio::sync::Mutex::new(settings),
+            catalogs: Mutex::default(),
+        }))
+    }
+
+    /// Logs which agents are installed.
+    pub async fn scan(self: Arc<Self>) {
+        let decls = self.settings.lock().await.decls();
+        if let Err(e) = agents::scan(&decls, &self.path).await {
+            error!("agent scan: {e}");
+        }
+    }
+
+    fn machine(&self) -> Machine {
+        Machine { id: LOCAL.to_owned(), name: self.name.clone(), online: true }
+    }
+
+    fn authorized(&self, headers: &HeaderMap) -> bool {
+        let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+        given.is_some_and(|g| same(g.as_bytes(), self.token.as_bytes()))
+    }
+
+    async fn call(&self, call: Call) -> Result<Reply, Failure> {
+        match call {
+            Call::SessionsList => Ok(Reply::SessionsList(self.sessions.list())),
+            Call::SessionCreate(c) => {
+                self.settings.lock().await.usable(&c.agent, c.model.as_deref())?;
+                let meta = self.sessions.create(New { dir: c.dir, agent: c.agent, model: c.model, level: c.level, text: c.text })?;
+                Ok(Reply::SessionCreate(meta))
+            }
+            Call::SessionSend(s) => {
+                self.sessions.send(&s.session, s.text)?;
+                Ok(Reply::SessionSend)
+            }
+            Call::SessionStop(t) => {
+                self.sessions.stop(&t.session).await?;
+                Ok(Reply::SessionStop)
+            }
+            Call::SessionDelete(t) => {
+                self.sessions.delete(&t.session).await?;
+                Ok(Reply::SessionDelete)
+            }
+            Call::ThreadRead(_) => unreachable!("thread.read is answered in order on its connection"),
+            Call::AgentsList(a) => self.agents(a.catalog).await.map(Reply::AgentsList),
+            Call::AgentsUpdate(change) => self.update(change).await.map(|()| Reply::AgentsUpdate),
+            c @ (Call::FollowupAsk(_)
+            | Call::FilesTree(_)
+            | Call::FilesRead(_)
+            | Call::FilesDiff(_)
+            | Call::WorkflowsList
+            | Call::WorkflowsSave(_)
+            | Call::WorkflowsDelete(_)
+            | Call::LinkGet
+            | Call::LinkSet(_)) => Err(failure(ErrorKind::Unavailable, format!("{} is not available in this version", c.method()))),
+        }
+    }
+
+    /// Checks the request, moves the watch to its thread first so no new event falls between, and reads the page on the blocking pool.
+    fn begin(&self, id: u64, r: ThreadRead, watch: &mut Watch) -> Result<Reading, Failure> {
+        if r.thread != session::MAIN_THREAD {
+            return Err(failure(ErrorKind::ThreadNotFound, format!("session {} has no thread {}", r.session, r.thread)));
+        }
+        let (after, before) = (r.after, r.before);
+        if after.is_some() && before.is_some() {
+            return Err(failure(ErrorKind::BadRequest, "thread.read takes after or before, not both".to_owned()));
+        }
+        let path = self.sessions.thread_path(&r.session)?;
+        let previous = watch.replace((r.session, r.thread));
+        let task = tokio::task::spawn_blocking(move || {
+            let page = match after {
+                Some(after) => store::read(&path, after, PAGE),
+                None => store::read_before(&path, before, PAGE),
+            };
+            page.map_err(Failure::from)
+        });
+        Ok(Reading { id, previous, task })
+    }
+
+    /// Scans PATH on every call, as the settings page lists agents when it opens.
+    async fn agents(&self, catalog: Option<String>) -> Result<Agents, Failure> {
+        let settings = self.settings.lock().await.clone();
+        let decls = settings.decls();
+        let found = agents::scan(&decls, &self.path).await?;
+        let catalog = match catalog {
+            Some(id) => Some(self.catalog(&settings, &id).await?),
+            None => None,
+        };
+        let builtin: Vec<String> = agents::builtin().into_iter().map(|d| d.id).collect();
+        let agents = decls
+            .into_iter()
+            .map(|decl| AgentInfo {
+                builtin: builtin.contains(&decl.id),
+                found: found.iter().find(|f| f.id == decl.id).cloned(),
+                enabled: settings.agents.get(&decl.id).cloned().unwrap_or_default(),
+                decl,
+            })
+            .collect();
+        Ok(Agents { agents, catalog })
+    }
+
+    async fn catalog(&self, settings: &Settings, id: &str) -> Result<Catalog, Failure> {
+        let decl = settings.decls().into_iter().find(|d| d.id == id).ok_or_else(|| AgentError::Unknown(id.to_owned()))?;
+        let found = self.installed(&decl).await?;
+        let catalog = agents::catalog(&decl, &self.home).await?;
+        lock(&self.catalogs).insert(id.to_owned(), (decl, found, catalog.models.clone()));
+        Ok(catalog)
+    }
+
+    /// Where the agent's CLI is now and its version, so a cached catalog of an upgraded CLI is read again.
+    async fn installed(&self, decl: &Decl) -> Result<Found, Failure> {
+        let found = agents::scan(std::slice::from_ref(decl), &self.path).await?;
+        found.into_iter().next().ok_or_else(|| AgentError::NotInstalled(decl.id.clone()).into())
+    }
+
+    /// Applies one change to a copy, saves it, then hands the declarations to the sessions.
+    async fn update(&self, change: AgentChange) -> Result<(), Failure> {
+        let mut settings = self.settings.lock().await;
+        let mut next = settings.clone();
+        match change {
+            AgentChange::Add { decl } => next.add_custom(decl)?,
+            AgentChange::Remove { id } => {
+                next.remove_custom(&id)?;
+                lock(&self.catalogs).remove(&id);
+            }
+            AgentChange::Enable { id, on } => {
+                let decls: Vec<_> = next.decls().into_iter().filter(|d| on && d.id == id).collect();
+                let found = agents::scan(&decls, &self.path).await?;
+                next.set_agent(&id, on, &found)?;
+            }
+            AgentChange::Model { agent, model, on } => {
+                let enabled = next.agents.get(&agent).is_some_and(|e| e.on);
+                let models = match next.decls().into_iter().find(|d| on && enabled && d.id == agent) {
+                    None => Vec::new(),
+                    Some(decl) => {
+                        let found = self.installed(&decl).await?;
+                        let cached = lock(&self.catalogs).get(&agent).filter(|(d, f, _)| *d == decl && *f == found).map(|(_, _, m)| m.clone());
+                        match cached {
+                            Some(models) => models,
+                            None => self.catalog(&next, &agent).await?.models,
+                        }
+                    }
+                };
+                next.set_model(&agent, &model, on, &models)?;
+            }
+            AgentChange::AddModel { agent, model } => next.add_model(&agent, &model)?,
+        }
+        next.save(&self.dir)?;
+        self.sessions.set_settings(next.clone());
+        *settings = next;
+        Ok(())
+    }
+}
+
+/// Serves until the listener fails.
+pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()> {
+    let app = Router::new()
+        .route("/api/machines", get(machines))
+        .route("/api/m/{id}", get(tunnel))
+        .with_state(core)
+        .into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, app).await
+}
+
+async fn machines(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if !core.authorized(&headers) {
+        warn!(%peer, "machine directory refused: missing or wrong token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(vec![core.machine()]).into_response()
+}
+
+async fn tunnel(
+    State(core): State<Arc<Core>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !core.authorized(&headers) {
+        warn!(%peer, "tunnel refused: missing or wrong token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if id != LOCAL {
+        warn!(%peer, machine = %id, "tunnel refused: unknown machine");
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    upgrade.on_upgrade(move |socket| connection(core, socket, peer))
+}
+
+/// Runs thread.read one at a time in order, since each moves the watch, and holds pushes until its reply is out; every other request runs in its own task so a slow stop holds up nothing.
+async fn connection(core: Arc<Core>, mut socket: WebSocket, peer: SocketAddr) {
+    info!(%peer, "frontend connected");
+    let mut notes = core.sessions.subscribe();
+    let mut watch: Watch = None;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut out = vec![Frame::Hello { version: VERSION }];
+    let (mut reads, mut reading, mut held) = (VecDeque::new(), None::<Reading>, Vec::new());
+    'connection: loop {
+        for frame in out.drain(..) {
+            let text = match serde_json::to_string(&frame) {
+                Ok(text) => text,
+                Err(e) => {
+                    error!(%peer, error = %e, "cannot encode frame; closing");
+                    break 'connection;
+                }
+            };
+            if let Err(e) = socket.send(Message::Text(text.into())).await {
+                debug!(%peer, error = %e, "send failed");
+                break 'connection;
+            }
+        }
+        if reading.is_none()
+            && let Some((id, r)) = reads.pop_front()
+        {
+            match core.begin(id, r, &mut watch) {
+                Ok(started) => reading = Some(started),
+                Err(error) => {
+                    out.push(answer(id, "thread.read", Err(error)));
+                    continue;
+                }
+            }
+        }
+        tokio::select! {
+            message = socket.recv() => match message {
+                Some(Ok(Message::Text(text))) => match parse(text.as_str()) {
+                    Err((id, error)) => out.push(fail(id, error)),
+                    Ok(Request { id, call: Call::ThreadRead(r) }) => reads.push_back((id, r)),
+                    Ok(Request { id, call }) => {
+                        let (core, tx) = (core.clone(), tx.clone());
+                        tokio::spawn(async move {
+                            let method = call.method();
+                            if tx.send(answer(id, method, core.call(call).await)).is_err() {
+                                debug!(id, method, "reply dropped: connection closed");
+                            }
+                        });
+                    }
+                },
+                Some(Ok(Message::Binary(_))) => out.push(Frame::Fail { id: 0, error: failure(ErrorKind::BadRequest, "frames are JSON text".to_owned()) }),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Err(e)) => {
+                    debug!(%peer, error = %e, "receive failed");
+                    break;
+                }
+            },
+            Some(frame) = rx.recv() => out.push(frame),
+            done = async {
+                match reading.as_mut() {
+                    Some(r) => (&mut r.task).await,
+                    None => std::future::pending().await,
+                }
+            }, if reading.is_some() => {
+                let Some(Reading { id, previous, .. }) = reading.take() else { continue };
+                let page = done.unwrap_or_else(|e| Err(failure(ErrorKind::Store, format!("thread read task failed: {e}"))));
+                if page.is_err() {
+                    watch = previous;
+                }
+                out.push(answer(id, "thread.read", page.map(Reply::ThreadRead)));
+                out.extend(held.drain(..).filter_map(|note| push(note, watch.as_ref())));
+            }
+            note = notes.recv() => match note {
+                Ok(note) if reading.is_some() => {
+                    if held.len() == HELD {
+                        warn!(%peer, held = HELD, "pushes piled up behind a thread read; closing so the frontend reconnects and reads again");
+                        break;
+                    }
+                    held.push(note);
+                }
+                Ok(note) => out.extend(push(note, watch.as_ref())),
+                Err(RecvError::Lagged(n)) => {
+                    warn!(%peer, missed = n, "frontend fell behind the pushes; closing so it reconnects and reads again");
+                    break;
+                }
+                Err(RecvError::Closed) => break,
+            },
+        }
+    }
+    info!(%peer, "frontend disconnected");
+}
+
+/// The request, or the id to answer and why the text is not one.
+fn parse(text: &str) -> Result<Request, (u64, Failure)> {
+    let value: Value = serde_json::from_str(text).map_err(|e| (0, failure(ErrorKind::BadRequest, e.to_string())))?;
+    let id = value.get("id").and_then(Value::as_u64).unwrap_or(0);
+    serde_json::from_value(value).map_err(|e| (id, failure(ErrorKind::BadRequest, e.to_string())))
+}
+
+fn answer(id: u64, method: &str, result: Result<Reply, Failure>) -> Frame {
+    match result {
+        Ok(reply) => {
+            info!(id, method, "request served");
+            Frame::Reply { id, reply }
+        }
+        Err(error) => {
+            warn!(id, method, kind = ?error.kind, message = %error.message, "request failed");
+            Frame::Fail { id, error }
+        }
+    }
+}
+
+fn fail(id: u64, error: Failure) -> Frame {
+    warn!(id, kind = ?error.kind, message = %error.message, "request refused");
+    Frame::Fail { id, error }
+}
+
+fn push(note: Note, watch: Option<&(String, String)>) -> Option<Frame> {
+    match note {
+        Note::Session { id, meta } => Some(Frame::Session { id, session: meta }),
+        Note::Event { session, thread, event } => {
+            let watched = matches!(watch, Some((s, t)) if *s == session && *t == thread);
+            watched.then_some(Frame::Event { session, thread, event })
+        }
+    }
+}
+
+fn failure(kind: ErrorKind, message: String) -> Failure {
+    Failure { kind, message }
+}
+
+impl From<SessionError> for Failure {
+    fn from(e: SessionError) -> Self {
+        let kind = match &e {
+            SessionError::NotFound(_) => ErrorKind::SessionNotFound,
+            SessionError::NotDir(_) => ErrorKind::NotDir,
+            SessionError::UnknownAgent(_) => ErrorKind::UnknownAgent,
+            SessionError::DirBusy { .. } => ErrorKind::DirBusy,
+            SessionError::Running(_) => ErrorKind::Running,
+            SessionError::Store(_) => ErrorKind::Store,
+        };
+        failure(kind, e.to_string())
+    }
+}
+
+impl From<AgentError> for Failure {
+    fn from(e: AgentError) -> Self {
+        failure(ErrorKind::from(&e), e.to_string())
+    }
+}
+
+impl From<AcpError> for Failure {
+    fn from(e: AcpError) -> Self {
+        failure(ErrorKind::from(&e), e.to_string())
+    }
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        failure(ErrorKind::Store, format!("{e:#}"))
+    }
+}
+
+/// Compares in time independent of where the first difference is.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}

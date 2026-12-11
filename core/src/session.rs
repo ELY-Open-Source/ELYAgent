@@ -9,23 +9,29 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue};
 use anyhow::{Context, anyhow, ensure};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, error, info, warn};
 
 use crate::acp::{self, AcpError, Connection, Policy};
-use crate::agents::Decl;
+use crate::agents::{AgentError, Decl, Settings};
 use crate::home;
+use crate::protocol;
 use crate::store::{self, Kind, Status, Thread};
 
 const META: &str = "session.json";
 const MAIN: &str = "main.jsonl";
+/// Name of the main thread in the protocol; Worker threads arrive in T21.
+pub const MAIN_THREAD: &str = "main";
+const NOTES: usize = 4096;
 const TITLE_CHARS: usize = 30;
 /// How long stop or delete waits for a cancelled turn before aborting it.
 const CANCEL_WAIT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(rename = "Session")]
 pub struct Meta {
     pub id: String,
     pub dir: PathBuf,
@@ -79,6 +85,14 @@ impl fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
+/// A change pushed to connected frontends.
+#[derive(Debug, Clone)]
+pub enum Note {
+    /// The session's metadata, or None once it is deleted.
+    Session { id: String, meta: Option<Meta> },
+    Event { session: String, thread: String, event: store::Event },
+}
+
 /// One agent process hosting one session's ACP session.
 struct Agent {
     conn: Connection,
@@ -96,15 +110,29 @@ struct Live {
     /// Number of the last turn that ended; stop and delete wait on it.
     ended: watch::Sender<u64>,
     deleting: bool,
+    notes: broadcast::Sender<Note>,
 }
 
 impl Live {
-    fn new(meta: Meta, thread: Thread) -> Self {
-        Self { meta, thread, agent: None, turn: None, started: 0, ended: watch::Sender::new(0), deleting: false }
+    fn new(meta: Meta, thread: Thread, notes: broadcast::Sender<Note>) -> Self {
+        Self { meta, thread, agent: None, turn: None, started: 0, ended: watch::Sender::new(0), deleting: false, notes }
     }
 
     fn record(&mut self, kind: Kind) -> anyhow::Result<()> {
-        self.thread.append(kind).map(drop)
+        let event = self.thread.append(kind)?;
+        self.publish(vec![event]);
+        Ok(())
+    }
+
+    /// Pushes new events of the main thread; a send fails only when no frontend is connected.
+    fn publish(&self, events: Vec<store::Event>) {
+        for event in events {
+            self.notes.send(Note::Event { session: self.meta.id.clone(), thread: MAIN_THREAD.to_owned(), event }).ok();
+        }
+    }
+
+    fn publish_meta(&self) {
+        self.notes.send(Note::Session { id: self.meta.id.clone(), meta: Some(self.meta.clone()) }).ok();
     }
 
     /// Saves the new status before recording it, so the metadata never claims less than the thread shows.
@@ -112,6 +140,7 @@ impl Live {
         let meta = Meta { status, active: now()?, ..self.meta.clone() };
         save(root, &meta)?;
         self.meta = meta;
+        self.publish_meta();
         self.record(Kind::Status { status })
     }
 
@@ -125,10 +154,11 @@ impl Live {
         });
         if let Err(e) = saved {
             error!(session = %id, error = %format!("{e:#}"), "cannot save the turn end; session.json still says running");
-            if let Err(w) = self.record(Kind::Error { message: format!("{e:#}") }) {
+            if let Err(w) = self.record(Kind::Error { message: format!("{e:#}"), kind: Some(protocol::ErrorKind::Store) }) {
                 error!(session = %id, error = %format!("{w:#}"), "cannot record the save failure");
             }
         }
+        self.publish_meta();
         match self.record(Kind::Status { status }) {
             Ok(()) => info!(session = %id, ?status, "turn ended"),
             Err(e) => error!(session = %id, error = %format!("{e:#}"), "cannot record turn end"),
@@ -157,15 +187,18 @@ impl Drop for Deleting<'_> {
 /// All sessions of this machine; each lives in `<root>/<id>/` with `session.json` and the main thread `main.jsonl`.
 pub struct Sessions {
     root: PathBuf,
-    decls: Vec<Decl>,
+    /// Checked each time an agent starts, so a turn never runs an agent or model the settings no longer allow.
+    settings: Mutex<Settings>,
     live: Mutex<HashMap<String, Live>>,
+    notes: broadcast::Sender<Note>,
 }
 
 impl Sessions {
     /// Loads every session under `root`; running sessions of a previous Core become waiting.
-    pub fn open(root: &Path, decls: Vec<Decl>) -> anyhow::Result<Arc<Self>> {
+    pub fn open(root: &Path, settings: Settings) -> anyhow::Result<Arc<Self>> {
         fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
         let mut live = HashMap::new();
+        let notes = broadcast::Sender::new(NOTES);
         for entry in fs::read_dir(root).with_context(|| format!("list {}", root.display()))? {
             let entry = entry.with_context(|| format!("list {}", root.display()))?;
             let dir = entry.path();
@@ -200,7 +233,7 @@ impl Sessions {
                 Kind::Status { status } => Some(status),
                 _ => None,
             });
-            let mut session = Live::new(meta, thread);
+            let mut session = Live::new(meta, thread, notes.clone());
             if session.meta.status == Status::Running {
                 session.set_status(root, Status::Waiting)?;
                 info!(session = %name, "running session from the last Core marked waiting");
@@ -211,7 +244,17 @@ impl Sessions {
             live.insert(name, session);
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
-        Ok(Arc::new(Self { root: root.to_owned(), decls, live: Mutex::new(live) }))
+        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes }))
+    }
+
+    /// Replaces the agent settings after they change; agents already running keep going until their session reconnects.
+    pub fn set_settings(&self, settings: Settings) {
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+    }
+
+    /// Every session change and new event from now on; a receiver that falls behind gets `Lagged`.
+    pub fn subscribe(&self) -> broadcast::Receiver<Note> {
+        self.notes.subscribe()
     }
 
     /// Sessions by most recent activity first.
@@ -230,7 +273,7 @@ impl Sessions {
 
     /// Creates a session bound to the resolved `new.dir` and sends its first message; session.json is the commit point.
     pub fn create(self: &Arc<Self>, new: New) -> Result<Meta, SessionError> {
-        if !self.decls.iter().any(|d| d.id == new.agent) {
+        if !self.settings.lock().unwrap_or_else(|e| e.into_inner()).decls().iter().any(|d| d.id == new.agent) {
             return Err(SessionError::UnknownAgent(new.agent));
         }
         let dir = canonical(&new.dir).map_err(|_| SessionError::NotDir(new.dir.clone()))?;
@@ -265,7 +308,7 @@ impl Sessions {
             SessionError::Store(e)
         })?;
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
-        live.insert(id.clone(), Live::new(meta, thread));
+        live.insert(id.clone(), Live::new(meta, thread, self.notes.clone()));
         if let Err(e) = self.start(&mut live, &id, new.text) {
             drop(live.remove(&id));
             if let Err(r) = discard(&home) {
@@ -292,13 +335,18 @@ impl Sessions {
         let before = session.meta.clone();
         let meta = Meta { status: Status::Running, active: now().map_err(SessionError::Store)?, ..before.clone() };
         save(&self.root, &meta).map_err(SessionError::Store)?;
-        if let Err(e) = session.thread.append_all(vec![Kind::User { text: text.clone() }, Kind::Status { status: Status::Running }]) {
-            if let Err(r) = save(&self.root, &before) {
-                error!(session = %id, error = %format!("{r:#}"), "cannot restore session.json after a failed start");
+        let events = match session.thread.append_all(vec![Kind::User { text: text.clone() }, Kind::Status { status: Status::Running }]) {
+            Ok(events) => events,
+            Err(e) => {
+                if let Err(r) = save(&self.root, &before) {
+                    error!(session = %id, error = %format!("{r:#}"), "cannot restore session.json after a failed start");
+                }
+                return Err(SessionError::Store(e));
             }
-            return Err(SessionError::Store(e));
-        }
+        };
         session.meta = meta;
+        session.publish(events);
+        session.publish_meta();
         session.started += 1;
         let n = session.started;
         let inner = tokio::spawn(self.clone().turn(id.to_owned(), text));
@@ -329,6 +377,7 @@ impl Sessions {
             live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?
         };
         guard.armed = false;
+        self.notes.send(Note::Session { id: id.to_owned(), meta: None }).ok();
         if let Some(agent) = session.agent {
             close(agent).await;
         }
@@ -374,16 +423,16 @@ impl Sessions {
     async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<()>>) {
         let (status, failure, aborted) = match inner.await {
             Ok(Ok(())) => (Status::Waiting, None, false),
-            Ok(Err(e)) => (Status::Stuck, Some(format!("{e:#}")), false),
+            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), false),
             Err(e) if e.is_cancelled() => (Status::Waiting, None, true),
-            Err(e) => (Status::Stuck, Some(format!("turn task failed: {e}")), false),
+            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), false),
         };
         let agent = {
             let mut live = self.lock();
             live.get_mut(&id).and_then(|s| {
-                if let Some(message) = &failure {
-                    error!(session = %id, turn = n, error = %message, "turn failed");
-                    if let Err(w) = s.record(Kind::Error { message: message.clone() }) {
+                if let Some((message, kind)) = &failure {
+                    error!(session = %id, turn = n, error = %message, ?kind, "turn failed");
+                    if let Err(w) = s.record(Kind::Error { message: message.clone(), kind: *kind }) {
                         error!(session = %id, error = %format!("{w:#}"), "cannot record turn error");
                     }
                 }
@@ -453,55 +502,57 @@ impl Sessions {
                 debug!(session = %id, "config update");
                 return Ok(());
             }
-            acp::Event::ModeLost(mode) => Kind::Error { message: AcpError::ModeLost(mode).to_string() },
+            acp::Event::ModeLost(mode) => Kind::Error { message: AcpError::ModeLost(mode).to_string(), kind: Some(protocol::ErrorKind::ModeLost) },
         };
         let mut live = self.lock();
         let session = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
         session.record(kind).context("record agent event")
     }
 
-    /// Starts the agent, opens or resumes its ACP session, applies the model and level, and keeps the agent.
-    async fn connect(&self, id: &str) -> Result<Arc<Agent>, AcpError> {
+    /// Checks the agent and model are still enabled, starts the agent, opens or resumes its ACP session, applies the model and level, and keeps the agent.
+    async fn connect(&self, id: &str) -> anyhow::Result<Arc<Agent>> {
         let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
-        let decl = self.decls.iter().find(|d| d.id == meta.agent).ok_or_else(|| AcpError::NotFound(meta.agent.clone()))?;
+        let decl = self.usable(&meta)?;
         let (tx, rx) = unbounded_channel();
         let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
-        let opened = open_session(&conn, &meta, decl).await;
+        let opened = open_session(&conn, &meta, &decl).await;
         let session = match opened {
             Ok(session) => session,
             Err(e) => {
                 if let Err(c) = conn.close().await {
                     warn!(session = %id, error = %c, "agent close after failed open");
                 }
-                return Err(e);
+                return Err(e.into());
             }
         };
         let agent = Arc::new(Agent { conn, session, events: tokio::sync::Mutex::new(rx) });
-        let kept = self.keep(id, &agent);
-        match kept {
-            Ok(()) => {
+        match self.keep(id, &agent)? {
+            true => {
                 info!(session = %id, acp = %agent.session, "agent connected");
                 Ok(agent)
             }
-            Err(e @ AcpError::UnknownSession(_)) => {
+            false => {
                 close(agent).await;
-                Err(e)
+                Err(AcpError::UnknownSession(id.to_owned()).into())
             }
-            Err(e) => Err(e),
         }
     }
 
-    /// Stores the agent and its ACP session id; the turn's error path closes the agent if saving fails.
-    fn keep(&self, id: &str, agent: &Arc<Agent>) -> Result<(), AcpError> {
+    fn usable(&self, meta: &Meta) -> Result<Decl, AgentError> {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&meta.agent, meta.model.as_deref())
+    }
+
+    /// Stores the agent and its ACP session id; false when the session is gone. The turn's error path closes the agent if saving fails.
+    fn keep(&self, id: &str, agent: &Arc<Agent>) -> anyhow::Result<bool> {
         let mut live = self.lock();
-        let s = live.get_mut(id).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+        let Some(s) = live.get_mut(id) else { return Ok(false) };
         s.agent = Some(agent.clone());
         if s.meta.acp.as_deref() != Some(agent.session.as_str()) {
             let meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
-            save(&self.root, &meta).map_err(|e| AcpError::Agent(format!("{e:#}")))?;
+            save(&self.root, &meta)?;
             s.meta = meta;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Live>> {

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -7,6 +8,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigOptionCategory};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 use tokio::process::Command;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinSet;
@@ -19,7 +21,7 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const SETTINGS: &str = "agents.json";
 
 /// Role settings: an ACP session mode (or `mode` config value) and extra start-command arguments.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Params {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -27,16 +29,22 @@ pub struct Params {
     pub args: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Decl {
     pub id: String,
     pub name: String,
     pub detect: String,
     pub command: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Params::is_unset")]
     pub main: Params,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Params::is_unset")]
     pub worker: Params,
+}
+
+impl Params {
+    fn is_unset(&self) -> bool {
+        self.mode.is_none() && self.args.is_empty()
+    }
 }
 
 fn decl(id: &str, name: &str, command: &[&str], mode: Option<&str>, args: &[&str]) -> Decl {
@@ -67,20 +75,20 @@ pub fn builtin() -> Vec<Decl> {
 }
 
 /// An agent whose detect executable resolved on PATH.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 pub struct Found {
     pub id: String,
     pub path: PathBuf,
     pub version: Result<String, String>,
 }
 
-/// Resolves every declaration's detect executable on PATH and reads `--version` concurrently.
-pub async fn scan(decls: &[Decl]) -> Result<Vec<Found>, AcpError> {
+/// Resolves every declaration's detect executable on `path` (a PATH value) and reads `--version` concurrently.
+pub async fn scan(decls: &[Decl], path: &OsStr) -> Result<Vec<Found>, AcpError> {
     #[cfg(windows)]
     crate::job::contain().map_err(AcpError::ProcessGroup)?;
     let mut jobs = JoinSet::new();
     for (i, d) in decls.iter().enumerate() {
-        match which::which(&d.detect) {
+        match which::which_in(&d.detect, Some(path), ".") {
             Ok(path) => {
                 let id = d.id.clone();
                 jobs.spawn(async move { (i, Found { version: version(&path, VERSION_TIMEOUT).await, id, path }) });
@@ -154,7 +162,7 @@ impl Drop for Group {
 }
 
 /// Models (`model` category) and the current model's thought levels (`thought_level` category).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
 pub struct Catalog {
     pub models: Vec<Choice>,
     pub current: Option<String>,
@@ -188,7 +196,7 @@ pub async fn catalog(decl: &Decl, cwd: &Path) -> Result<Catalog, AcpError> {
     Ok(catalog)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Enabled {
     pub on: bool,
     #[serde(default)]
@@ -215,6 +223,7 @@ pub enum AgentError {
     NotInstalled(String),
     Disabled(String),
     UnknownModel { agent: String, model: String },
+    ModelDisabled { agent: String, model: String },
 }
 
 impl fmt::Display for AgentError {
@@ -227,6 +236,7 @@ impl fmt::Display for AgentError {
             Self::NotInstalled(id) => write!(f, "agent {id} is not installed"),
             Self::Disabled(id) => write!(f, "agent {id} is not enabled"),
             Self::UnknownModel { agent, model } => write!(f, "agent {agent} has no model {model}"),
+            Self::ModelDisabled { agent, model } => write!(f, "model {model} of agent {agent} is not enabled"),
         }
     }
 }
@@ -379,6 +389,16 @@ impl Settings {
         Ok(())
     }
 
+    /// The declaration a session may start: an enabled agent and, if given, one of its enabled models.
+    pub fn usable(&self, agent: &str, model: Option<&str>) -> Result<Decl, AgentError> {
+        let decl = self.decls().into_iter().find(|d| d.id == agent).ok_or_else(|| AgentError::Unknown(agent.to_owned()))?;
+        let entry = self.agents.get(agent).filter(|e| e.on).ok_or_else(|| AgentError::Disabled(agent.to_owned()))?;
+        match model {
+            Some(m) if !entry.models.iter().any(|x| x == m) => Err(AgentError::ModelDisabled { agent: agent.to_owned(), model: m.to_owned() }),
+            _ => Ok(decl),
+        }
+    }
+
     /// Enabled agents that are installed, with their enabled models: what selectors may offer.
     pub fn selectable(&self, found: &[Found]) -> Vec<(String, Vec<String>)> {
         self.decls()
@@ -471,7 +491,12 @@ mod tests {
         s.set_agent("claude", false, &[]).unwrap();
         assert_eq!(s.agents["claude"].models.len(), 2);
         assert_eq!(s.selectable(&[found("claude")]), []);
+        assert_eq!(s.usable("claude", None), Err(AgentError::Disabled("claude".into())));
+        assert_eq!(s.usable("ghost", None), Err(AgentError::Unknown("ghost".into())));
         s.set_agent("claude", true, &[found("claude")]).unwrap();
+        assert_eq!(s.usable("claude", None).map(|d| d.id), Ok("claude".to_owned()));
+        assert_eq!(s.usable("claude", Some("opus")).map(|d| d.id), Ok("claude".to_owned()));
+        assert_eq!(s.usable("claude", Some("sonnet")), Err(AgentError::ModelDisabled { agent: "claude".into(), model: "sonnet".into() }));
         assert_eq!(s.selectable(&[found("claude")]), [("claude".to_owned(), vec!["opus".to_owned(), "opus-preview".to_owned()])]);
         assert_eq!(s.selectable(&[]), []);
     }
@@ -586,7 +611,7 @@ mod tests {
     async fn scan_reports_installed_agents_with_versions() {
         let cargo = decl("cargo", "Cargo", &["cargo"], None, &[]);
         let missing = decl("ely-missing-agent", "Missing", &["ely-missing-agent"], None, &[]);
-        let found = scan(&[missing, cargo]).await.unwrap();
+        let found = scan(&[missing, cargo], &std::env::var_os("PATH").unwrap()).await.unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "cargo");
         assert!(found[0].version.as_ref().is_ok_and(|v| v.starts_with("cargo ")), "{:?}", found[0].version);
