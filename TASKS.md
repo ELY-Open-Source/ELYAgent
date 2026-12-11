@@ -38,7 +38,10 @@
   - acp.rs `command`：JSON argv 拼成字符串再分词，路径参数内的文本可被当成必需选项；`cmd /c` 包装走同一检查，`^` 在 cmd 里是转义符。T13 改为按 argv 数组判定，并拒绝 cmd 包装。
   - worker_probe 写入尝试只看 Execute 命令是否含 probe.txt，不判断操作；`stat probe.txt` 会被算作尝试。
   - worker_probe git status 判定从参数中找 `git` 即开始，`echo git --no-optional-locks status` 会被算作执行。
-- [ ] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
+- [!] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
+  - 实测通过：claude、codex、agy 各跑 480 秒前台命令，脚本写出 blocked.txt，回复带 nonce，Execute 调用覆盖脚本起止；3 轮审查未过，遗留：
+  - `scripts/exp5-block.ps1:37` 候选调用只要命令里出现脚本名即可，未核对它启动并等待该脚本；读脚本的 Get-Content 调用若覆盖起止时间也会通过。
+  - `scripts/exp5-block.ps1:11` 删除前未解析目标真实路径；`.tmp` 若是指向仓库外的目录联接，递归删除会作用到仓库外。
 - [ ] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
 - [ ] T07 实验 7：NSH `List` 10,000 行持续追加 + 系统栏图标（Waybar 可见）；另测 (a) 按钮→面板形变（尺寸、圆角、位置，可中断、跟手）与 (b) 两圆 metaball 桥；Omarchy 帧耗时 p95 ≤ 8.33 ms。
 - [ ] T08 实验 8：仓库转公开，部署按钮在 Cloudflare 部署带 Durable Object 的最小 Worker，过程中提示 `HUB_SECRET`。

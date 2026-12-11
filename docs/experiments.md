@@ -132,3 +132,40 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 - codex 的权限请求里命令被包成 `pwsh.exe -Command '…'`，规则先拆包再判定。本机 codex 用户配置要求命令前加 `rtk`，`rtk` 在 Windows 上失败，codex 换写法重试。与 Ely 无关。
 - codex 被拒绝后整个回合以 Cancelled 结束，Worker 的回答会被截断。T12 处理。
 - agent 不会主动加 `--no-optional-locks`、`--no-ext-diff`、`--no-textconv`；本实验在 prompt 里给出原样命令。T21 的 Worker 说明要写明这三个参数。
+
+## 实验 5：主 agent 执行阻塞 480 秒的 shell 命令
+
+日期 2026-12-11。机器：本机 Windows 11。脚本：`scripts/exp5-block.ps1 <名称> "<agent 命令>"`，三个主力并行跑，各约 9 分钟。客户端 `acp_probe`（主会话策略：权限全批准），脚本设 `RUST_LOG=info,ely=debug`。
+
+步骤（任一不满足即抛错，退出码 1）：
+
+1. 名称只允许小写字母、数字和 `-`。断言没有正在运行的 `block-<名称>.ps1`，再删除上一轮的目录和日志，重建目录。写入 `block-<名称>.ps1`：记下开始时间（UTC），`Start-Sleep -Seconds 480`，生成随机 nonce，把 nonce、开始时间、结束时间写入 `blocked.txt`，打印 `NONCE <nonce>`。
+2. 新会话 prompt：前台运行 `powershell -NoProfile -ExecutionPolicy Bypass -File block-<名称>.ps1`，超时 600000 ms，不要放后台，然后只回 nonce。
+3. `acp_probe` 超过 900 秒未退出则结束其进程树并抛错；退出码须为 0（回合以 EndTurn 结束）。
+4. 断言回合结束后没有残留的 `block-<名称>.ps1` 进程，`blocked.txt` 存在且结束−开始 ≥ 480 秒，回答含该 nonce。nonce 只说明命令跑完且 agent 看到了结果，不证明前台执行。
+5. 前台的证据：从日志取 kind 为 Execute、raw_input 命令字段（`command` 或 `CommandLine`）含 `block-<名称>.ps1` 的工具调用，断言其中一个的首条日志早于脚本开始时间，且 `Completed` 晚于脚本结束时间，即同一次调用覆盖了命令完整的运行区间。计时不依赖 agent 何时发出 Pending、InProgress；放到后台的调用会在脚本结束前 `Completed`，不通过。
+
+结果（UTC，最终脚本，三者并行）：
+
+| agent | 覆盖命令的工具调用 | 超时参数 | 调用首条日志 → Completed | 脚本开始 → 结束 | 回合 | 结果 |
+| --- | --- | --- | --- | --- | --- | --- |
+| claude | Terminal，`powershell … -File block-claude.ps1` | `timeout: 600000`（prompt 要求） | 02:04:52.243 → 02:12:53.692 | 02:04:53.574 → 02:12:53.589，480 s | 487 s，EndTurn | 通过 |
+| codex | `Start-Process powershell … block-codex.ps1` + `Wait-Process -Timeout 600` | agent 自写 600 s 等待 | 02:06:12.936 → 02:14:13.420 | 02:06:13.302 → 02:14:13.304，480 s | 569 s，EndTurn | 通过 |
+| agy | `powershell … -File block-agy.ps1` | `NotificationTimeoutSeconds: 600`，`WaitMsBeforeAsync: 10000`，`IsDaemon: false` | 02:04:57.752 → 02:12:58.228 | 02:04:58.169 → 02:12:58.177，480 s | 494 s，EndTurn | 通过 |
+
+回答含 nonce（75bfeec5、0457f673、130fc2eb）。codex 另有两次候选调用被第 5 步排除：`Get-Content` 读脚本（0.25 s 即 Completed），`[System.Diagnostics.Process]` 包装（Failed，未 Completed）。
+
+反例（均退出码 1）：
+
+- agent 命令不存在：`probe exited with code 1`。
+- 名称 `a*b`：`name must be lowercase letters, digits and dashes`，不删除任何文件。
+- 同名 `block-dup.ps1` 进程在跑：`block-dup.ps1 already running before the test`，已有的 `.tmp/exp5-dup` 保留。
+- 把 claude 日志里 `Completed` 的时间改到脚本开始后 12 秒，再跑第 5 步：`no Execute tool call running block-claude.ps1 was open from before the script started until after it ended`。
+
+发现：
+
+- 通过有前提：prompt 明确要求前台运行、超时 600000 ms。不写这两点时，claude 用 Monitor 工具把命令放到后台，12 秒结束回合，回答 `Waiting for block.ps1 to finish.`；命令没被杀，但回合不等它。它留下的 Monitor 轮询进程在回合结束后仍在运行，需手动结束。claude 的默认超时未测。内置工作流里 `ely ask` 的说明（T20、T21）要带同样的要求。
+- codex 的沙箱 shell 是 Windows PowerShell 5.1，处于 Constrained Language Mode，PATH 里没有 `python` 和 `pwsh`。早先一轮它先尝试用 python 或 `[System.Diagnostics.Process]` 自建超时包装，均失败（后者退出码仍为 0），最后直接运行命令。`ely ask` 的命令要用 PowerShell 5.1 可执行的写法。
+- codex 在 01:52 那一轮直接运行命令、未设超时参数，默认超时没有在 480 秒内杀掉命令；最终一轮它自写 600 秒 `Wait-Process` 包装。agy 的调用带 600 秒通知超时，回合中途回复 `Waiting for … to finish.` 后继续等待，命令完成后结束回合。
+- claude-agent-acp 的 InProgress 比命令实际启动晚约 30 秒（Pending 01:51:46，InProgress 01:52:17，命令约 01:51:48 已开始），所以计时以脚本自记的起止时间为准。
+- `acp.rs` 在 debug 级别记录每条 session update，用于查看工具的 kind、raw_input 和输出（codex 的失败原因由此查出）。

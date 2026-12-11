@@ -52,6 +52,7 @@ pub async fn run_turn(
         .name("ely")
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
+                debug!(session = %n.session_id, update = ?n.update, "session update");
                 match &n.update {
                     SessionUpdate::ToolCall(call) => info!(session = %n.session_id, id = %call.tool_call_id, tool = %call.title, status = ?call.status, "tool call"),
                     SessionUpdate::ToolCallUpdate(u) if u.fields.status.is_some() => info!(session = %n.session_id, id = %u.tool_call_id, status = ?u.fields.status, "tool status"),
