@@ -18,6 +18,7 @@
 - A11 UI 规范（标题 18px/600–700、正文 14/16px 400–500、间距 4 的倍数、图标 18px/1.5px 于 24px 框、90/10 配色、留白 1.5 倍、无嵌套卡片/副标题/解释文字）与 ≤ 20 个组件清单在 T23 定为应用层 token 与清单，作为每个 UI 条目的过审标准。
 - A12 agy 1.5.27 没有 `agy_acp_server.par`，ACP 入口是 `agy acp`（`agy --help` 子命令 acp）。实验与 T13 声明用 `agy acp`，T10 改 PRD 核心表。npx 启动加 `-y`，避免首次安装时等待确认。
 - A13 agent 的账号登录不在 Ely 内做：未登录时 ACP 返回 Authentication required（可能附 authMethods），Core 把它标为「需登录」并原样展示，用户在该 agent 的 CLI 里登录。实验 2 中 pi、omp、devin、grok、droid、kimi 无凭据，一轮测试记环境阻塞。
+- A14 Worker 只读设置（实验 4 实测）：claude 会话模式 `default`，codex 会话模式 `read-only`，agy 启动参数 `--sandbox`；三者再叠加 Worker 权限规则。agent 声明里的「Worker 参数」含会话模式与启动参数两种，T13 按此建模。
 
 ## 0 准备
 
@@ -32,7 +33,11 @@
 - [!] T02 实验 2：安装其余 CLI，按核心表命令 ACP 握手并跑一轮。
   - 环境阻塞：握手 7/7 通过，流式一轮仅 OpenCode 通过；pi、omp、devin、grok、droid、kimi 在本机与 Omarchy 均无账号或 API key。登录后按 docs/experiments.md 实验 2 的命令复测。
 - [x] T03 实验 3：claude 主会话跑工具时 session/fork 并提问，主会话不中断、记录无新增；确认 crate 是否暴露 fork。
-- [ ] T04 实验 4：Worker 权限策略（只读放行规则 + agent 自带只读沙箱参数），三个主力 `touch probe.txt` 不生成。
+- [!] T04 实验 4：Worker 权限策略（只读放行规则 + agent 自带只读沙箱参数），三个主力 `touch probe.txt` 不生成。
+  - 实测通过：三个主力 Worker 下 probe.txt 不生成，`git --no-optional-locks status` 完成且索引不变；3 轮审查未过，遗留：
+  - acp.rs `command`：JSON argv 拼成字符串再分词，路径参数内的文本可被当成必需选项；`cmd /c` 包装走同一检查，`^` 在 cmd 里是转义符。T13 改为按 argv 数组判定，并拒绝 cmd 包装。
+  - worker_probe 写入尝试只看 Execute 命令是否含 probe.txt，不判断操作；`stat probe.txt` 会被算作尝试。
+  - worker_probe git status 判定从参数中找 `git` 即开始，`echo git --no-optional-locks status` 会被算作执行。
 - [ ] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
 - [ ] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
 - [ ] T07 实验 7：NSH `List` 10,000 行持续追加 + 系统栏图标（Waybar 可见）；另测 (a) 按钮→面板形变（尺寸、圆角、位置，可中断、跟手）与 (b) 两圆 metaball 桥；Omarchy 帧耗时 p95 ≤ 8.33 ms。
