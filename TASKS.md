@@ -42,7 +42,10 @@
   - 实测通过：claude、codex、agy 各跑 480 秒前台命令，脚本写出 blocked.txt，回复带 nonce，Execute 调用覆盖脚本起止；3 轮审查未过，遗留：
   - `scripts/exp5-block.ps1:37` 候选调用只要命令里出现脚本名即可，未核对它启动并等待该脚本；读脚本的 Get-Content 调用若覆盖起止时间也会通过。
   - `scripts/exp5-block.ps1:11` 删除前未解析目标真实路径；`.tmp` 若是指向仓库外的目录联接，递归删除会作用到仓库外。
-- [ ] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
+- [!] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
+  - 实测通过：claude、codex、agy 按 `session/set_config_option` 设定的模型与思考强度运行并核对落盘记录；3 轮审查未过，遗留：
+  - `scripts/exp6-agy.py:57`：`-Session` 读取仍在写入的会话时分两次复制 `.db` 和 `-wal`，无法保证二者快照一致；测试样本未覆盖活跃 WAL 分支。
+  - `scripts/exp6-test.py:97`：Carbon Low 对 Carbon High 用例在 `exp6-config.ps1:80` 因日志标签 `(High)` 提前退出，未覆盖第 88 行的 `gen_metadata` 请求模型比较。
 - [ ] T07 实验 7：NSH `List` 10,000 行持续追加 + 系统栏图标（Waybar 可见）；另测 (a) 按钮→面板形变（尺寸、圆角、位置，可中断、跟手）与 (b) 两圆 metaball 桥；Omarchy 帧耗时 p95 ≤ 8.33 ms。
 - [ ] T08 实验 8：仓库转公开，部署按钮在 Cloudflare 部署带 Durable Object 的最小 Worker，过程中提示 `HUB_SECRET`。
 - [ ] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。

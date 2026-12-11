@@ -169,3 +169,55 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 - codex 在 01:52 那一轮直接运行命令、未设超时参数，默认超时没有在 480 秒内杀掉命令；最终一轮它自写 600 秒 `Wait-Process` 包装。agy 的调用带 600 秒通知超时，回合中途回复 `Waiting for … to finish.` 后继续等待，命令完成后结束回合。
 - claude-agent-acp 的 InProgress 比命令实际启动晚约 30 秒（Pending 01:51:46，InProgress 01:52:17，命令约 01:51:48 已开始），所以计时以脚本自记的起止时间为准。
 - `acp.rs` 在 debug 级别记录每条 session update，用于查看工具的 kind、raw_input 和输出（codex 的失败原因由此查出）。
+
+## 实验 6：会话配置项设模型与思考强度
+
+日期 2026-12-11。机器：本机 Windows 11。客户端：`core/examples/config_probe.rs`（`config_probe <目录> [--set <配置项>=<值>]... -- <agent 命令>`）。脚本：`scripts/exp6-config.ps1 -Agent <claude|codex|agy> -Model <值> -Effort <值>`；`-Session <id>` 跳过运行，只核对已有会话的记录；`-Records <目录>` 指定记录根目录（默认用户目录）。agy 会话库由 `scripts/exp6-agy.py` 复制到仓库 `.tmp/` 后按 protobuf 字段解析。反例回归由 `scripts/exp6-test.py` 在 `.tmp/` 生成样本并验证。
+
+步骤（任一不满足即抛错，退出码 1）：
+
+1. `initialize`、`session/new`，记录全部配置项的 id、类别、当前值和可选值。
+2. 按参数 `session/set_config_option` 设模型和强度；断言响应里该配置项的当前值等于设定值。
+3. 跑一轮 prompt「Reply with only OK.」，断言以 EndTurn 结束，打印会话 id；脚本校验会话 id 仅含 `[A-Za-z0-9-]`。
+4. 按会话 id 读 agent 自己落盘的记录，期望值全部由设定参数推出（不接受独立的期望值参数）：
+   - claude：`~/.claude/projects/**/<id>.jsonl`。每条 `api-request` 的 `params.model` 等于设定模型、`params.output_config.effort` 等于强度；每条 `assistant` 回复的 `message.model`（API 返回值）等于设定模型。
+   - codex：`~/.codex/sessions/**/rollout-*-<id>.jsonl`。每条 `turn_context` 必须带非空字符串 `turn_id`，`model`、`effort` 等于设定值，且同一 `turn_id` 有 completed 的 assistant 回复、`output_tokens > 0` 的 `token_usage_record` 和 `task_complete`；每条带 reasoning 的 `configuration_update` 的 `reasoning.effort` 等于强度。
+   - agy：`~/.gemini/antigravity-cli/log/*.log` 里该会话的 `Switching model in session <id> to: <名称> (enum: <枚举>)` 命中须全部落在同一日志文件内，取最后一条；名称末尾的 `(<强度>)` 按不区分大小写匹配（`thought_level` 为小写 `low`，显示名为 `(Low)`）。`exp6-agy.py` 将 `conversations/<id>.db` 及同名 `-wal`（如有）复制到仓库 `.tmp/` 下的临时目录再用普通路径打开，读完删除副本，不在仓库外创建 `-shm`/`-wal` 辅助文件。每行 `gen_metadata` 按 protobuf 字段取值（字段位置由实测样本对照得出：3.28 请求模型，1.19 模型，1.20 键值表里的 `model_enum`，1.21 显示名，每个须恰好出现 1 次）：请求模型等于 `<模型>-<强度>`，模型等于设定模型，枚举与显示名等于日志里的值。
+
+配置项（`session/new` 返回）：
+
+| agent | 模型 id（类别 Model）默认值 | 强度 id（类别 ThoughtLevel）默认值与可选值 |
+| --- | --- | --- |
+| claude（claude-agent-acp 0.117.0） | `model`，`default`（记录里为 claude-opus-5-5） | `effort`，`medium`；default、low、medium、high、xhigh、max |
+| codex（codex-acp 2.13.0） | `model`，gpt-6.2-sol | `reasoning_effort`，`max`；low、medium、high、xhigh、max、ultra |
+| agy 1.5.27 | `model`，gemini-4-neon | `thought_level`，`high`；neon 为 low、medium、high、xhigh，carbon 为 low、medium、high |
+
+结果（每组完整运行，三个 agent 并行；最终脚本对三主力各完整重跑一次全部通过）：
+
+| agent | 设定 | 记录 | 结果 |
+| --- | --- | --- | --- |
+| claude | `model=claude-sonnet-5`、`effort=high` | api-request claude-sonnet-5 / high，回复 claude-sonnet-5 | 通过 |
+| claude | `model=claude-opus-5`、`effort=low` | api-request claude-opus-5 / low，回复 claude-opus-5 | 通过 |
+| codex | `model=gpt-6.1-terra`、`reasoning_effort=low` | turn_context gpt-6.1-terra / low，同一非空 turn_id 有回复与 task_complete，configuration_update low | 通过 |
+| codex | `model=gpt-6-luna`、`reasoning_effort=medium` | turn_context gpt-6-luna / medium，同一非空 turn_id 有回复与 task_complete，configuration_update medium | 通过 |
+| agy | `model=gemini-4-carbon`、`thought_level=low` | 请求 gemini-4-carbon-low，模型 gemini-4-carbon，MODEL_PLACEHOLDER_M438，Gemini 4 Carbon (Low) | 通过 |
+| agy | `model=gemini-4-neon`、`thought_level=low` | 请求 gemini-4-neon-low，模型 gemini-4-neon，MODEL_PLACEHOLDER_M534，Gemini 4 Neon (Low) | 通过 |
+
+结论：通过。三个主力都按 `session/set_config_option` 设定的模型和强度运行。
+
+反例与回归（`python -I scripts/exp6-test.py` 11 项全通过，失败用例均退出码 1）：
+
+- 真实会话反例：不设配置项的默认会话、设错模型或强度、codex 设 `model=gpt-nope`（`Invalid params`），均退出码 1。
+- 回归脚本 `scripts/exp6-test.py`：
+  - agy 路径含 `#` 的 WAL 库通过校验，且源目录前后文件列表一致（未在源目录生成 `-shm`/`-wal`）。
+  - agy 设 Carbon Low 对 Carbon High 记录失败；重复 `model_enum` 报 `expected 1 model_enum, found 2`；切换日志跨 2 个文件报 `span 2 log files`。
+  - codex 缺 `turn_id` 报 `turn_context missing turn_id`；模型不符失败；通配符 `-Session *` 报 `invalid session id`。
+  - claude 有效样本通过，模型不符失败。
+
+发现：
+
+- 配置项 id 各家不同（`effort`、`reasoning_effort`、`thought_level`），按类别 `model`、`thought_level` 取，不按 id。
+- 可选强度随模型变：agy 从 neon 切到 carbon 后，`thought_level` 的可选值少了 xhigh。设模型后要用 set 响应里的新列表刷新强度选项。
+- 观察：claude 的 `model` 列表同时含别名（`default`、`sonnet`、`opus`）与具体模型 id（`claude-sonnet-5`、`claude-opus-5`）；别名会由 agent 解析为最新小版本（如 `default` → `claude-opus-5-5`，`sonnet` → `claude-sonnet-5-5`）。
+- codex 记录的是请求侧设置，rollout 里没有 API 返回的模型名；claude 的 transcript 有。agy 的强度并入模型变体（`gemini-4-carbon-low`、枚举 M438）。
+- 记录位置在各 agent 的用户目录，脚本只读并把 SQLite 库复制到仓库 `.tmp/` 内再打开。
