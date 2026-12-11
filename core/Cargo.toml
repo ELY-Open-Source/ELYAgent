@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-agent-client-protocol = { version = "5.8.0", features = ["process"] }
+agent-client-protocol = { version = "5.8.0", features = ["process", "unstable_session_fork"] }
 anyhow = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 which = "8"
 

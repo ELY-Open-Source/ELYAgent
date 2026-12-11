@@ -32,7 +32,7 @@
 
 日期 2026-12-10。机器：本机 Windows 11 与 Omarchy（Arch Linux），结果一致。客户端同实验 1：`acp_probe <dir> new "Reply with only the word PONG." -- <命令>`，超时 180 秒。
 
-安装（Windows）：`npm i -g --allow-scripts=... opencode-ai @oh-my-pi/pi-coding-agent @xai-official/grok droid @moonshot-ai/kimi-code pi-acp`（postinstall 需放行才会下载二进制）；devin 取 ACP registry 的 Windows 压缩包，解到 `%LOCALAPPDATA%\devin`，`bin` 加入用户 PATH。pi 已装。
+安装（Windows）：`npm i -g --allow-scripts=... opencode-ai @oh-my-pi/pi-coding-agent @xai-official/grok droid @moonshot-ai/kimi-code pi-acp`（postinstall 需放行才会下载二进制）；devin 取 ACP registry 的 Windows 压缩包，解到 `%LOCALAPPDATA%\devin`，首次运行后可执行文件在 `cli\bin`，该目录加入用户 PATH。pi 已装。
 
 | Agent | 命令 | 版本 | initialize | loadSession | 一轮 |
 | --- | --- | --- | --- | --- | --- |
@@ -51,3 +51,36 @@
 - 7 个都支持 `session/load`。omp 命令（第三方教程）确认可用。
 - 未登录的 agent 在 `session/new` 或 `session/prompt` 返回 ACP 错误，部分附 `authMethods`（如 pi 的 terminal 登录）。Core 需把这类错误原样标为「需登录」，由用户在该 agent 自己的 CLI 里登录（TASKS A13）。
 - Linux 上 tracing 输出重定向到文件时仍带 ANSI 颜色码，Core 写日志文件时关掉 ANSI。
+
+## 实验 3：主会话跑工具时分叉并提问
+
+日期 2026-12-10。机器：本机 Windows 11。客户端：`core/examples/fork_probe.rs`（crate 特性 `unstable_session_fork`）。命令：`fork_probe <dir> -- <agent 命令>`。断言写在程序里，任一不满足即退出码 1。
+
+步骤：
+
+1. `initialize`，断言 `sessionCapabilities.fork` 存在。
+2. 主会话 prompt：记住 ORCHID-42，执行 `ping -n 60 127.0.0.1`，完成后只回 DONE。不等回复。
+3. 轮询该会话各工具调用的最新状态，出现 `InProgress` 后记下该调用 id；主回合先结束或 180 秒内未出现即失败。
+4. `session/fork` 主会话，在副本里问「FORK-ZETA：我让你记住的词，只回 FORKED- 加该词」。断言副本 EndTurn、回答含 FORKED-ORCHID-42、此刻主会话那个工具调用的最新状态仍是 `InProgress`。
+5. 等主回合结束：断言 EndTurn、该工具调用最终 `Completed`、主会话输出含 DONE 且不含 FORKED-。
+6. 新进程 `session/load` 主会话，只收回放不发 prompt：断言回放的用户消息全文等于第 2 步的提示，agent 消息全文等于第 5 步主会话的输出，工具调用 id 集合等于第 5 步主会话的集合。多出任何一条记录即失败。
+
+结果：claude（claude-agent-acp 0.117.0）连跑 2 次通过。工具 `Terminal` 处于 InProgress 时分叉，副本约 1 秒回答 FORKED-ORCHID-42，主回合约 30 秒后以 EndTurn 结束，工具 Completed，回放与主回合逐字一致：用户消息为原提示，agent 消息为 DONE，工具调用只有那一个。
+
+结论：通过。crate 5.8.0 暴露 `session/fork`（`ForkSessionRequest`，特性 `unstable_session_fork`），不需要手写请求。
+
+其余 agent 同一程序的结果（仅作 T10 修订分叉一列的依据）：
+
+| Agent | 声明 fork | 结果 |
+| --- | --- | --- |
+| agy 1.5.27 | 有 | 通过 |
+| OpenCode 1.19.6 | 有 | 通过 |
+| codex-acp 2.13.0 | 有 | 副本回答正确；主会话首个工具 `rtk ping` 失败，未过第 4 步。不分叉的对照运行里 `rtk ping` 同样失败，codex 随后改用 `PING.EXE` 完成。失败来自本机 codex 配置的 rtk 包装，与分叉无关 |
+| omp、droid、kimi | 有 | 无凭据，止于 session/new 或 prompt |
+| pi、grok、devin | 无 | 止于第 1 步 |
+
+发现：
+
+- PRD 分叉一列与实测不符：agy 与 Factory（droid）声明了 fork，PRD 写「未声明」。其余与 PRD 一致。T10 修订。
+- 实验 1 里 codex「PING 计数为 0」的原因查实：`rtk ping` 在 Windows 上失败，codex 换命令重跑。
+- 修正：实验 2 安装说明里 devin 的 PATH 目录应为 `cli\bin`，原先写的 `bin` 不存在，本机用户 PATH 已改正。

@@ -92,7 +92,7 @@ pub async fn run_turn(
         .map_err(|e| anyhow!("acp: {e}"))
 }
 
-fn approve(request: &RequestPermissionRequest) -> RequestPermissionResponse {
+pub fn approve(request: &RequestPermissionRequest) -> RequestPermissionResponse {
     let option = [
         PermissionOptionKind::AllowOnce,
         PermissionOptionKind::AllowAlways,

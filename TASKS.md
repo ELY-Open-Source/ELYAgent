@@ -8,7 +8,7 @@
 - A1 技能在 `~/.claude/skills/<名>/SKILL.md`，按用户指定时刻读取执行（拆任务 hai-razor、senior-architect；实现 karpathy-guidelines、clean-code；鉴权 auth-implementation-patterns；测试 e2e-testing-patterns；排错 systematic-debugging；部署 devops-engineer）。
 - A2 组件库经 Cargo git 依赖引用 `https://github.com/ELY-Open-Source/ELY-NSH-Components`，钉死提交；应用只引 `ely-ui`（含 `ely-base`），不带行业 crate。不在项目目录外写文件。
 - A3 仓库 `ELY-Open-Source/ELYAgent`，先私有；T08 需要部署按钮时按 PRD 假设 11 转公开（PRD 由用户写定，视为授权）。
-- A4 ACP 客户端用官方 Rust crate `agent-client-protocol`；`session/fork` 是协议草案，T03 确认该 crate 是否暴露，没有就在 T10 定为手写这一条请求。
+- A4 ACP 客户端用官方 Rust crate `agent-client-protocol`；`session/fork` 由该 crate 的 `unstable_session_fork` 特性暴露（T03 实测），不手写。
 - A5 本机已装 claude、codex、agy、pi；其余 6 个 CLI 在 T02 安装。需要账号登录且无凭据的，实验 2 记环境阻塞 [!]，不伪造结果。
 - A6 TS 类型由 Rust 生成，用 `ts-rs`。
 - A7 动效在应用层自定义 token（时长 450–700/350–500/400–450 ms，桌面取 2/3；曲线 cubic-bezier(.32,.72,0,1)；弹簧），不改组件库（组件库 motion 最长 480 ms、曲线 (0.2,0,0,1)）。NSH v0.9.0 有共享元素（`website/docs/animation.md`「Shared elements」）、`animateLayout` 弹簧、canvas（`website/docs/canvas.md`）、可绑定 translate/scale/opacity。形变与 metaball 桥的帧预算在 T07 实测，不过则 T10 改方案（scale/translate 叠层代替真形变）。
@@ -31,7 +31,7 @@
   - 未解决：`scripts/exp1-kill.ps1:29` 180 秒超时抛错时未回收仍在运行的 probe 与 agent 子进程。
 - [!] T02 实验 2：安装其余 CLI，按核心表命令 ACP 握手并跑一轮。
   - 环境阻塞：握手 7/7 通过，流式一轮仅 OpenCode 通过；pi、omp、devin、grok、droid、kimi 在本机与 Omarchy 均无账号或 API key。登录后按 docs/experiments.md 实验 2 的命令复测。
-- [ ] T03 实验 3：claude 主会话跑工具时 session/fork 并提问，主会话不中断、记录无新增；确认 crate 是否暴露 fork。
+- [x] T03 实验 3：claude 主会话跑工具时 session/fork 并提问，主会话不中断、记录无新增；确认 crate 是否暴露 fork。
 - [ ] T04 实验 4：Worker 权限策略（只读放行规则 + agent 自带只读沙箱参数），三个主力 `touch probe.txt` 不生成。
 - [ ] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
 - [ ] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
