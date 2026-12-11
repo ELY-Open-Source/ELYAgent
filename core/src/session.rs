@@ -1,0 +1,589 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue};
+use anyhow::{Context, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::watch;
+use tokio::task::{AbortHandle, JoinHandle};
+use tracing::{debug, error, info, warn};
+
+use crate::acp::{self, AcpError, Connection, Policy};
+use crate::agents::Decl;
+use crate::home;
+use crate::store::{self, Kind, Status, Thread};
+
+const META: &str = "session.json";
+const MAIN: &str = "main.jsonl";
+const TITLE_CHARS: usize = 30;
+/// How long stop or delete waits for a cancelled turn before aborting it.
+const CANCEL_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Meta {
+    pub id: String,
+    pub dir: PathBuf,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    pub title: String,
+    pub status: Status,
+    /// The agent's ACP session id, set once the agent has opened the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<String>,
+    /// Unix milliseconds.
+    pub created: u64,
+    /// Unix milliseconds of the last user message or status change.
+    pub active: u64,
+}
+
+pub struct New {
+    pub dir: PathBuf,
+    pub agent: String,
+    pub model: Option<String>,
+    pub level: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug)]
+pub enum SessionError {
+    NotFound(String),
+    NotDir(PathBuf),
+    UnknownAgent(String),
+    /// Another session is running in the same directory.
+    DirBusy { dir: PathBuf, session: String },
+    Running(String),
+    Store(anyhow::Error),
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(id) => write!(f, "session {id} not found"),
+            Self::NotDir(dir) => write!(f, "{} is not a directory", dir.display()),
+            Self::UnknownAgent(id) => write!(f, "agent {id} is not declared"),
+            Self::DirBusy { dir, session } => write!(f, "session {session} is already running in {}", dir.display()),
+            Self::Running(id) => write!(f, "session {id} is running"),
+            Self::Store(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+/// One agent process hosting one session's ACP session.
+struct Agent {
+    conn: Connection,
+    session: String,
+    events: tokio::sync::Mutex<UnboundedReceiver<(String, acp::Event)>>,
+}
+
+struct Live {
+    meta: Meta,
+    thread: Thread,
+    agent: Option<Arc<Agent>>,
+    /// Number and abort handle of the running turn.
+    turn: Option<(u64, AbortHandle)>,
+    started: u64,
+    /// Number of the last turn that ended; stop and delete wait on it.
+    ended: watch::Sender<u64>,
+    deleting: bool,
+}
+
+impl Live {
+    fn new(meta: Meta, thread: Thread) -> Self {
+        Self { meta, thread, agent: None, turn: None, started: 0, ended: watch::Sender::new(0), deleting: false }
+    }
+
+    fn record(&mut self, kind: Kind) -> anyhow::Result<()> {
+        self.thread.append(kind).map(drop)
+    }
+
+    /// Saves the new status before recording it, so the metadata never claims less than the thread shows.
+    fn set_status(&mut self, root: &Path, status: Status) -> anyhow::Result<()> {
+        let meta = Meta { status, active: now()?, ..self.meta.clone() };
+        save(root, &meta)?;
+        self.meta = meta;
+        self.record(Kind::Status { status })
+    }
+
+    /// Ends a turn in memory even when session.json cannot be saved; the failure goes to the log and the thread.
+    fn end(&mut self, root: &Path, status: Status) {
+        let id = self.meta.id.clone();
+        self.meta.status = status;
+        let saved = now().and_then(|at| {
+            self.meta.active = at;
+            save(root, &self.meta)
+        });
+        if let Err(e) = saved {
+            error!(session = %id, error = %format!("{e:#}"), "cannot save the turn end; session.json still says running");
+            if let Err(w) = self.record(Kind::Error { message: format!("{e:#}") }) {
+                error!(session = %id, error = %format!("{w:#}"), "cannot record the save failure");
+            }
+        }
+        match self.record(Kind::Status { status }) {
+            Ok(()) => info!(session = %id, ?status, "turn ended"),
+            Err(e) => error!(session = %id, error = %format!("{e:#}"), "cannot record turn end"),
+        }
+    }
+}
+
+/// Clears `deleting` unless the deletion got past removing session.json.
+struct Deleting<'a> {
+    sessions: &'a Sessions,
+    id: &'a str,
+    armed: bool,
+}
+
+impl Drop for Deleting<'_> {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(s) = self.sessions.lock().get_mut(self.id)
+        {
+            s.deleting = false;
+            info!(session = %self.id, "delete abandoned");
+        }
+    }
+}
+
+/// All sessions of this machine; each lives in `<root>/<id>/` with `session.json` and the main thread `main.jsonl`.
+pub struct Sessions {
+    root: PathBuf,
+    decls: Vec<Decl>,
+    live: Mutex<HashMap<String, Live>>,
+}
+
+impl Sessions {
+    /// Loads every session under `root`; running sessions of a previous Core become waiting.
+    pub fn open(root: &Path, decls: Vec<Decl>) -> anyhow::Result<Arc<Self>> {
+        fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
+        let mut live = HashMap::new();
+        for entry in fs::read_dir(root).with_context(|| format!("list {}", root.display()))? {
+            let entry = entry.with_context(|| format!("list {}", root.display()))?;
+            let dir = entry.path();
+            if !entry.file_type().with_context(|| format!("stat {}", dir.display()))?.is_dir() {
+                warn!(path = %dir.display(), "not a session directory; skipped");
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            ensure!(valid_id(&name), "{} is not a session directory name", dir.display());
+            let meta_path = dir.join(META);
+            match fs::symlink_metadata(&meta_path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    discard(&dir)?;
+                    warn!(dir = %dir.display(), "session directory without session.json removed");
+                    continue;
+                }
+                Err(e) => return Err(e).with_context(|| format!("stat {}", meta_path.display())),
+                Ok(m) => ensure!(m.is_file(), "{} is not a regular file", meta_path.display()),
+            }
+            let body = fs::read(&meta_path).with_context(|| format!("read {}", meta_path.display()))?;
+            let meta: Meta = serde_json::from_slice(&body).with_context(|| format!("parse {}", meta_path.display()))?;
+            ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
+            let thread = Thread::open(&dir.join(MAIN))?;
+            let events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
+            if events.is_empty() {
+                drop(thread);
+                discard(&dir)?;
+                warn!(dir = %dir.display(), "session without any event removed");
+                continue;
+            }
+            let last = events.into_iter().rev().find_map(|e| match e.kind {
+                Kind::Status { status } => Some(status),
+                _ => None,
+            });
+            let mut session = Live::new(meta, thread);
+            if session.meta.status == Status::Running {
+                session.set_status(root, Status::Waiting)?;
+                info!(session = %name, "running session from the last Core marked waiting");
+            } else if last.is_some_and(|s| s != session.meta.status) {
+                session.record(Kind::Status { status: session.meta.status })?;
+                info!(session = %name, status = ?session.meta.status, "thread status aligned with session.json");
+            }
+            live.insert(name, session);
+        }
+        info!(root = %root.display(), sessions = live.len(), "sessions loaded");
+        Ok(Arc::new(Self { root: root.to_owned(), decls, live: Mutex::new(live) }))
+    }
+
+    /// Sessions by most recent activity first.
+    pub fn list(&self) -> Vec<Meta> {
+        let mut metas: Vec<Meta> = self.lock().values().map(|l| l.meta.clone()).collect();
+        metas.sort_by_key(|m| std::cmp::Reverse(m.active));
+        metas
+    }
+
+    pub fn thread_path(&self, id: &str) -> Result<PathBuf, SessionError> {
+        match self.lock().contains_key(id) {
+            true => Ok(self.root.join(id).join(MAIN)),
+            false => Err(SessionError::NotFound(id.to_owned())),
+        }
+    }
+
+    /// Creates a session bound to the resolved `new.dir` and sends its first message; session.json is the commit point.
+    pub fn create(self: &Arc<Self>, new: New) -> Result<Meta, SessionError> {
+        if !self.decls.iter().any(|d| d.id == new.agent) {
+            return Err(SessionError::UnknownAgent(new.agent));
+        }
+        let dir = canonical(&new.dir).map_err(|_| SessionError::NotDir(new.dir.clone()))?;
+        if !dir.is_dir() {
+            return Err(SessionError::NotDir(dir));
+        }
+        let id = new_id().map_err(SessionError::Store)?;
+        let at = now().map_err(SessionError::Store)?;
+        let mut live = self.lock();
+        busy(&live, &dir, &id)?;
+        let meta = Meta {
+            id: id.clone(),
+            dir,
+            agent: new.agent,
+            model: new.model,
+            level: new.level,
+            title: new.text.chars().take(TITLE_CHARS).collect(),
+            status: Status::Waiting,
+            acp: None,
+            created: at,
+            active: at,
+        };
+        let home = self.root.join(&id);
+        let made = fs::create_dir(&home)
+            .with_context(|| format!("create {}", home.display()))
+            .and_then(|()| Thread::open(&home.join(MAIN)))
+            .and_then(|thread| save(&self.root, &meta).map(|()| thread));
+        let thread = made.map_err(|e| {
+            if let Err(r) = discard(&home) {
+                error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a half-created session");
+            }
+            SessionError::Store(e)
+        })?;
+        info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
+        live.insert(id.clone(), Live::new(meta, thread));
+        if let Err(e) = self.start(&mut live, &id, new.text) {
+            drop(live.remove(&id));
+            if let Err(r) = discard(&home) {
+                error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a session whose first message failed");
+            }
+            return Err(e);
+        }
+        Ok(live[&id].meta.clone())
+    }
+
+    /// Runs one turn with `text`; a running session or a busy directory refuses it.
+    pub fn send(self: &Arc<Self>, id: &str, text: String) -> Result<(), SessionError> {
+        let mut live = self.lock();
+        self.start(&mut live, id, text)
+    }
+
+    fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, text: String) -> Result<(), SessionError> {
+        let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        if session.meta.status == Status::Running {
+            return Err(SessionError::Running(id.to_owned()));
+        }
+        busy(live, &session.meta.dir, id)?;
+        let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        let before = session.meta.clone();
+        let meta = Meta { status: Status::Running, active: now().map_err(SessionError::Store)?, ..before.clone() };
+        save(&self.root, &meta).map_err(SessionError::Store)?;
+        if let Err(e) = session.thread.append_all(vec![Kind::User { text: text.clone() }, Kind::Status { status: Status::Running }]) {
+            if let Err(r) = save(&self.root, &before) {
+                error!(session = %id, error = %format!("{r:#}"), "cannot restore session.json after a failed start");
+            }
+            return Err(SessionError::Store(e));
+        }
+        session.meta = meta;
+        session.started += 1;
+        let n = session.started;
+        let inner = tokio::spawn(self.clone().turn(id.to_owned(), text));
+        session.turn = Some((n, inner.abort_handle()));
+        tokio::spawn(self.clone().supervise(id.to_owned(), n, inner));
+        info!(session = %id, turn = n, "turn started");
+        Ok(())
+    }
+
+    /// Cancels the running turn and waits for it to end; the session becomes waiting.
+    pub async fn stop(&self, id: &str) -> Result<(), SessionError> {
+        self.halt(id).await
+    }
+
+    /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins.
+    pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
+        {
+            let mut live = self.lock();
+            let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            session.deleting = true;
+        }
+        let mut guard = Deleting { sessions: self, id, armed: true };
+        self.halt(id).await?;
+        let dir = self.root.join(id);
+        let session = {
+            let mut live = self.lock();
+            fs::remove_file(dir.join(META)).with_context(|| format!("remove {}", dir.join(META).display())).map_err(SessionError::Store)?;
+            live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?
+        };
+        guard.armed = false;
+        if let Some(agent) = session.agent {
+            close(agent).await;
+        }
+        drop(session.thread);
+        fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display())).map_err(SessionError::Store)?;
+        info!(session = %id, "session deleted");
+        Ok(())
+    }
+
+    /// Cancels the turn running now and waits for that turn to end; after CANCEL_WAIT it is aborted. Holds no state across awaits.
+    async fn halt(&self, id: &str) -> Result<(), SessionError> {
+        let (n, mut ended) = {
+            let live = self.lock();
+            let session = live.get(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            let Some((n, abort)) = &session.turn else { return Ok(()) };
+            match &session.agent {
+                Some(agent) => match agent.conn.cancel(&agent.session) {
+                    Ok(()) => info!(session = %id, turn = n, "cancel sent"),
+                    Err(e) => error!(session = %id, turn = n, error = %e, "cancel failed"),
+                },
+                None => {
+                    abort.abort();
+                    info!(session = %id, turn = n, "turn aborted before its agent was ready");
+                }
+            }
+            (*n, session.ended.subscribe())
+        };
+        if tokio::time::timeout(CANCEL_WAIT, ended.wait_for(|e| *e >= n)).await.is_err() {
+            warn!(session = %id, turn = n, "turn did not end after cancel; aborting it");
+            if let Some((m, abort)) = self.lock().get(id).and_then(|s| s.turn.as_ref())
+                && *m == n
+            {
+                abort.abort();
+            }
+            if ended.wait_for(|e| *e >= n).await.is_err() {
+                debug!(session = %id, turn = n, "session removed while its turn ended");
+            }
+        }
+        Ok(())
+    }
+
+    /// The single place a turn ends: records any error, closes a failed or aborted agent, then marks the end.
+    async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<()>>) {
+        let (status, failure, aborted) = match inner.await {
+            Ok(Ok(())) => (Status::Waiting, None, false),
+            Ok(Err(e)) => (Status::Stuck, Some(format!("{e:#}")), false),
+            Err(e) if e.is_cancelled() => (Status::Waiting, None, true),
+            Err(e) => (Status::Stuck, Some(format!("turn task failed: {e}")), false),
+        };
+        let agent = {
+            let mut live = self.lock();
+            live.get_mut(&id).and_then(|s| {
+                if let Some(message) = &failure {
+                    error!(session = %id, turn = n, error = %message, "turn failed");
+                    if let Err(w) = s.record(Kind::Error { message: message.clone() }) {
+                        error!(session = %id, error = %format!("{w:#}"), "cannot record turn error");
+                    }
+                }
+                if aborted {
+                    info!(session = %id, turn = n, "turn aborted");
+                }
+                (failure.is_some() || aborted).then(|| s.agent.take()).flatten()
+            })
+        };
+        if let Some(agent) = agent {
+            close(agent).await;
+        }
+        self.finish(&id, n, status);
+    }
+
+    fn finish(&self, id: &str, n: u64, status: Status) {
+        let mut live = self.lock();
+        let Some(session) = live.get_mut(id) else {
+            debug!(session = %id, turn = n, "turn ended after the session was removed");
+            return;
+        };
+        if session.turn.as_ref().map(|(m, _)| *m) != Some(n) {
+            error!(session = %id, turn = n, "turn end does not match the running turn");
+            return;
+        }
+        session.turn = None;
+        session.end(&self.root, status);
+        session.ended.send_replace(n);
+    }
+
+    async fn turn(self: Arc<Self>, id: String, text: String) -> anyhow::Result<()> {
+        let id = id.as_str();
+        let kept = self.lock().get(id).and_then(|s| s.agent.clone());
+        let agent = match kept {
+            Some(agent) => agent,
+            None => self.connect(id).await?,
+        };
+        let mut events = agent.events.lock().await;
+        let prompt = agent.conn.prompt(&agent.session, &text);
+        tokio::pin!(prompt);
+        loop {
+            tokio::select! {
+                biased;
+                Some((sid, event)) = events.recv() => self.event(id, &agent.session, &sid, event)?,
+                turn = &mut prompt => {
+                    let turn = turn?;
+                    while let Ok((sid, event)) = events.try_recv() {
+                        self.event(id, &agent.session, &sid, event)?;
+                    }
+                    info!(session = %id, stop = ?turn.stop_reason, "agent turn finished");
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
+    fn event(&self, id: &str, session: &str, sid: &str, event: acp::Event) -> anyhow::Result<()> {
+        if sid != session {
+            warn!(session = %id, acp = %sid, "event for another ACP session dropped");
+            return Ok(());
+        }
+        let kind = match event {
+            acp::Event::Text(text) => Kind::Text { text },
+            acp::Event::Tool(tool) => Kind::Tool(tool),
+            acp::Event::Config(_) => {
+                debug!(session = %id, "config update");
+                return Ok(());
+            }
+            acp::Event::ModeLost(mode) => Kind::Error { message: AcpError::ModeLost(mode).to_string() },
+        };
+        let mut live = self.lock();
+        let session = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
+        session.record(kind).context("record agent event")
+    }
+
+    /// Starts the agent, opens or resumes its ACP session, applies the model and level, and keeps the agent.
+    async fn connect(&self, id: &str) -> Result<Arc<Agent>, AcpError> {
+        let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+        let decl = self.decls.iter().find(|d| d.id == meta.agent).ok_or_else(|| AcpError::NotFound(meta.agent.clone()))?;
+        let (tx, rx) = unbounded_channel();
+        let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
+        let opened = open_session(&conn, &meta, decl).await;
+        let session = match opened {
+            Ok(session) => session,
+            Err(e) => {
+                if let Err(c) = conn.close().await {
+                    warn!(session = %id, error = %c, "agent close after failed open");
+                }
+                return Err(e);
+            }
+        };
+        let agent = Arc::new(Agent { conn, session, events: tokio::sync::Mutex::new(rx) });
+        let kept = self.keep(id, &agent);
+        match kept {
+            Ok(()) => {
+                info!(session = %id, acp = %agent.session, "agent connected");
+                Ok(agent)
+            }
+            Err(e @ AcpError::UnknownSession(_)) => {
+                close(agent).await;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Stores the agent and its ACP session id; the turn's error path closes the agent if saving fails.
+    fn keep(&self, id: &str, agent: &Arc<Agent>) -> Result<(), AcpError> {
+        let mut live = self.lock();
+        let s = live.get_mut(id).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+        s.agent = Some(agent.clone());
+        if s.meta.acp.as_deref() != Some(agent.session.as_str()) {
+            let meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
+            save(&self.root, &meta).map_err(|e| AcpError::Agent(format!("{e:#}")))?;
+            s.meta = meta;
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Live>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+async fn open_session(conn: &Connection, meta: &Meta, decl: &Decl) -> Result<String, AcpError> {
+    let mode = decl.main.mode.as_deref();
+    let session = match &meta.acp {
+        Some(acp) => conn.load_session(acp, &meta.dir, Policy::Approve, mode).await?,
+        None => conn.new_session(&meta.dir, Policy::Approve, mode).await?,
+    };
+    let mut config = session.config;
+    for (category, value) in [(SessionConfigOptionCategory::Model, &meta.model), (SessionConfigOptionCategory::ThoughtLevel, &meta.level)] {
+        let Some(value) = value else { continue };
+        let option = acp::event::option(&config, category.clone())
+            .ok_or_else(|| AcpError::ConfigRejected { id: format!("{category:?}"), value: value.clone(), current: None })?;
+        let option = option.id.to_string();
+        config = conn.set_config(&session.id, &option, SessionConfigOptionValue::from(value.as_str())).await?;
+    }
+    Ok(session.id)
+}
+
+fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), SessionError> {
+    match live.values().find(|s| s.meta.id != id && s.meta.status == Status::Running && s.meta.dir == dir) {
+        Some(other) => Err(SessionError::DirBusy { dir: other.meta.dir.clone(), session: other.meta.id.clone() }),
+        None => Ok(()),
+    }
+}
+
+async fn close(agent: Arc<Agent>) {
+    match Arc::try_unwrap(agent) {
+        Ok(agent) => {
+            if let Err(e) = agent.conn.close().await {
+                warn!(acp = %agent.session, error = %e, "agent close");
+            }
+        }
+        Err(agent) => warn!(acp = %agent.session, "agent still in use; it ends when the last user drops it"),
+    }
+}
+
+/// Removes a session directory, session.json first so a partial removal is cleaned up on the next load.
+fn discard(dir: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(dir.join(META)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e).with_context(|| format!("remove {}", dir.join(META).display())),
+        _ => {}
+    }
+    fs::remove_dir_all(dir).with_context(|| format!("remove {}", dir.display()))
+}
+
+fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
+    let path = root.join(&meta.id).join(META);
+    let body = serde_json::to_vec_pretty(meta).context("encode session")?;
+    home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))
+}
+
+/// The resolved directory; on Windows a plain drive path drops the `\\?\` prefix agents may not accept.
+fn canonical(dir: &Path) -> std::io::Result<PathBuf> {
+    let path = fs::canonicalize(dir)?;
+    #[cfg(windows)]
+    {
+        if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(path)
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn new_id() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).context("random session id")?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn now() -> anyhow::Result<u64> {
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
+    u64::try_from(ms).context("timestamp overflow")
+}

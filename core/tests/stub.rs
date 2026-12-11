@@ -1,26 +1,13 @@
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::StopReason;
 use ely::acp::{AcpError, Connection, Event, Policy};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-const STUB: &str = env!("CARGO_BIN_EXE_ely-stub");
-
-/// A new, empty `<repo>/.tmp/stub-<name>-<pid>` directory; it must not exist yet and must resolve inside `.tmp`.
-fn workdir(name: &str) -> PathBuf {
-    let repo = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap();
-    let tmp = repo.join(".tmp");
-    fs::create_dir_all(&tmp).unwrap();
-    let tmp = fs::canonicalize(&tmp).unwrap();
-    assert!(tmp.starts_with(&repo) && tmp != repo, ".tmp resolves outside the repo: {}", tmp.display());
-    let dir = tmp.join(format!("stub-{name}-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let dir = fs::canonicalize(&dir).unwrap();
-    assert_eq!(dir.parent(), Some(tmp.as_path()), "workdir resolves outside .tmp: {}", dir.display());
-    dir
-}
+use common::{STUB, workdir};
 
 async fn start(args: &[&str]) -> (Connection, UnboundedReceiver<(String, Event)>) {
     let (tx, rx) = unbounded_channel();
@@ -39,7 +26,7 @@ fn texts(rx: &mut UnboundedReceiver<(String, Event)>) -> Vec<(String, String)> {
 
 #[tokio::test]
 async fn stub_replies_without_touching_files_or_forking() {
-    let dir = workdir("reply");
+    let dir = workdir("stub-reply");
     let (agent, mut rx) = start(&[]).await;
     assert!(!agent.can_fork());
     let session = agent.new_session(&dir, Policy::Approve, None).await.unwrap();
@@ -56,7 +43,7 @@ async fn stub_replies_without_touching_files_or_forking() {
 
 #[tokio::test]
 async fn stub_delays_replies_and_honours_cancel() {
-    let dir = workdir("delay");
+    let dir = workdir("stub-delay");
     let (agent, mut rx) = start(&["--delay", "2"]).await;
     let session = agent.new_session(&dir, Policy::Approve, None).await.unwrap();
     let started = Instant::now();
@@ -85,7 +72,7 @@ fn stub_rejects_crash_on_zero() {
 
 #[tokio::test]
 async fn stub_crashes_on_the_scripted_prompt() {
-    let dir = workdir("crash");
+    let dir = workdir("stub-crash");
     let (agent, _rx) = start(&["--crash-on", "2"]).await;
     let session = agent.new_session(&dir, Policy::Approve, None).await.unwrap();
     let first = agent.prompt(&session.id, "one").await;
@@ -100,7 +87,7 @@ async fn stub_crashes_on_the_scripted_prompt() {
 
 #[tokio::test]
 async fn stub_forks_when_declared() {
-    let dir = workdir("fork");
+    let dir = workdir("stub-fork");
     let (agent, mut rx) = start(&["--fork"]).await;
     assert!(agent.can_fork());
     let main = agent.new_session(&dir, Policy::Approve, None).await.unwrap();

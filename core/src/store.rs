@@ -50,15 +50,25 @@ enum Key {
     File(u64, u64),
 }
 
-struct Claim([Key; 2]);
+/// Registry keys held by one writer; the path is claimed before the file is opened or created.
+struct Claim(Vec<Key>);
 
 impl Claim {
-    fn take(path: &Path, file: &File) -> anyhow::Result<Self> {
-        let keys = [Key::Path(fs::canonicalize(path).with_context(|| format!("resolve {}", path.display()))?), identity(file, path)?];
-        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(!keys.iter().any(|k| open.contains(k)), "thread {} is already open", path.display());
-        open.extend(keys.iter().cloned());
-        Ok(Self(keys))
+    fn path(path: &Path) -> anyhow::Result<Self> {
+        let (dir, name) = (path.parent().unwrap_or(Path::new(".")), path.file_name().with_context(|| format!("no file name in {}", path.display()))?);
+        let key = fs::canonicalize(dir).with_context(|| format!("resolve {}", dir.display()))?.join(name);
+        #[cfg(any(windows, target_os = "macos"))]
+        let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+        let mut claim = Self(Vec::new());
+        claim.add(Key::Path(key), path)?;
+        Ok(claim)
+    }
+
+    fn add(&mut self, key: Key, path: &Path) -> anyhow::Result<()> {
+        let fresh = OPEN.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
+        ensure!(fresh, "thread {} is already open", path.display());
+        self.0.push(key);
+        Ok(())
     }
 }
 
@@ -125,11 +135,12 @@ impl Thread {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         }
+        let mut claim = Claim::path(path)?;
         let mut file = open_regular(path, true)?;
+        claim.add(identity(&file, path)?, path)?;
         #[cfg(unix)]
         file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .with_context(|| format!("chmod 600 {}", path.display()))?;
-        let claim = Claim::take(path, &file)?;
         let (count, len) = scan(&file, path, |_| true)?;
         let total = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
         if total > len {
@@ -142,22 +153,32 @@ impl Thread {
     }
 
     pub fn append(&mut self, kind: Kind) -> anyhow::Result<Event> {
+        let mut events = self.append_all(vec![kind])?;
+        events.pop().context("no event appended")
+    }
+
+    /// Appends all events in one write; on failure none of them stays in the file.
+    pub fn append_all(&mut self, kinds: Vec<Kind>) -> anyhow::Result<Vec<Event>> {
         ensure!(!self.broken, "thread {} must be reopened after a failed rollback", self.path.display());
         let at = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
-        let event = Event { seq: self.next, at: u64::try_from(at).context("timestamp overflow")?, kind };
-        let mut line = serde_json::to_vec(&event).context("encode event")?;
-        line.push(b'\n');
-        if let Err(e) = self.file.write_all(&line) {
+        let at = u64::try_from(at).context("timestamp overflow")?;
+        let events: Vec<Event> = kinds.into_iter().zip(self.next..).map(|(kind, seq)| Event { seq, at, kind }).collect();
+        let mut lines = Vec::new();
+        for event in &events {
+            serde_json::to_writer(&mut lines, event).context("encode event")?;
+            lines.push(b'\n');
+        }
+        if let Err(e) = self.file.write_all(&lines) {
             if let Err(r) = self.file.set_len(self.len).and_then(|()| self.file.seek(SeekFrom::Start(self.len))) {
                 self.broken = true;
                 return Err(anyhow!("append to {}: {e}; roll back failed: {r}", self.path.display()));
             }
             return Err(e).with_context(|| format!("append to {}", self.path.display()));
         }
-        self.len += line.len() as u64;
-        self.next += 1;
-        debug!(path = %self.path.display(), seq = event.seq, "event appended");
-        Ok(event)
+        self.len += lines.len() as u64;
+        self.next += events.len() as u64;
+        debug!(path = %self.path.display(), last = self.next - 1, count = events.len(), "events appended");
+        Ok(events)
     }
 }
 
@@ -233,12 +254,12 @@ mod tests {
         }
         drop(thread);
         let mut thread = Thread::open(&path).unwrap();
-        let seventh = thread.append(Kind::Status { status: Status::Done }).unwrap();
+        let more = thread.append_all(vec![Kind::Status { status: Status::Done }, Kind::Status { status: Status::Waiting }]).unwrap();
         let events = read(&path, 0, 200).unwrap();
         let body = fs::read_to_string(&path).unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(seventh.seq, 7);
-        assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), (1..=7).collect::<Vec<_>>());
+        assert_eq!(more.iter().map(|e| e.seq).collect::<Vec<_>>(), [7, 8]);
+        assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), (1..=8).collect::<Vec<_>>());
         assert_eq!(events[..6].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), all_kinds());
         assert!(body.lines().next().unwrap().starts_with(r#"{"seq":1,"at":"#), "{body}");
         assert!(body.contains(r#""type":"tool","id":"t1""#), "{body}");
@@ -322,6 +343,21 @@ mod tests {
         let first = Thread::open(&path).unwrap();
         fs::rename(&path, dir.join("moved.jsonl")).unwrap();
         let second = Thread::open(&path).err();
+        let created = path.exists();
+        drop(first);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(second.is_some_and(|e| e.to_string().contains("already open")));
+        assert!(!created, "a refused open created the thread file");
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn case_variant_of_a_replaced_file_gets_no_second_writer() {
+        let dir = crate::repo_tmp("store-case");
+        let path = dir.join("t.jsonl");
+        let first = Thread::open(&path).unwrap();
+        fs::rename(&path, dir.join("moved.jsonl")).unwrap();
+        let second = Thread::open(&dir.join("T.jsonl")).err();
         drop(first);
         fs::remove_dir_all(&dir).unwrap();
         assert!(second.is_some_and(|e| e.to_string().contains("already open")));

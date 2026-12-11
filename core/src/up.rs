@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
-use crate::{agents, autostart, home, text};
+use crate::{agents, autostart, home, session, text};
 
 pub fn run() -> anyhow::Result<()> {
     let home = home::home()?;
@@ -52,6 +52,7 @@ fn start(home: &Path, dir: &Path) -> anyhow::Result<()> {
 
 async fn serve(dir: &Path) -> anyhow::Result<()> {
     let decls = agents::Settings::load(dir)?.decls();
+    let _sessions = session::Sessions::open(&dir.join("sessions"), decls.clone())?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context(text::ERR_LISTEN)?;
     let addr = listener.local_addr().context(text::ERR_LISTEN)?;
     let mut token = [0u8; 32];
