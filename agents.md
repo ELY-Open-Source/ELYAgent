@@ -2,7 +2,7 @@
 
 ## 技术栈
 
-- `core/`：Rust，Ely Core，二进制 `ely`。ACP 客户端用 `agent-client-protocol` crate。TS 类型由 `ts-rs` 从 Rust 生成。
+- `core/`：Rust，Ely Core，二进制 `ely`。ACP 客户端用 `agent-client-protocol` crate，在 `core/src/acp/`：`client.rs` 一个 agent 进程一条连接（主会话与追问副本共用，按会话路由权限），`event.rs` 事件映射、配置项与错误类型，`permission.rs` 权限规则，`job.rs` Windows 上把 Core 与其 agent 进程放进强杀即回收的 Job Object。会话路由分加载、准备、就绪、丢失 Worker 模式四态，只有就绪会话接受 prompt。真实 agent 的端到端检查是 `core/examples/client_probe.rs`。TS 类型由 `ts-rs` 从 Rust 生成。
 - `tailnet/`：Go，tsnet 助手进程（tailscale.com v1.106.4），随 Core 分发。
 - `hub-cloudflare/`：TypeScript Worker + SQLite Durable Object，自包含。
 - `app/`：NSH v0.9.0 应用（TSX），UI 只用 ELY-NSH 组件库（`ely/ui`，Cargo git 依赖 `https://github.com/ELY-Open-Source/ELY-NSH-Components`，钉死提交）；`app/ext/` 是手机端 libtailscale（提交 6e39932；iOS `c-archive`，Android `c-shared` 打成三 ABI 的 AAR）的 Rust 封装，依赖 crates.io 的 `nsh-core` 0.9.0，目录放 `rust-toolchain.toml`（stable，NSH 0.9.0 要 rustc ≥ 1.97）。

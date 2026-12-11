@@ -1,0 +1,594 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ContentBlock, ForkSessionRequest, InitializeRequest, InitializeResponse, LoadSessionRequest,
+    NewSessionRequest, PromptRequest, RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigOptionValue, SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionModeRequest, StopReason, TextContent, Usage,
+};
+use agent_client_protocol::{AcpAgent, Agent, Client, JsonRpcRequest, LineDirection};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use super::event::{self, AcpError, Event};
+use super::permission;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    Approve,
+    ReadOnly,
+}
+
+pub struct Session {
+    pub id: String,
+    pub config: Vec<SessionConfigOption>,
+}
+
+#[derive(Debug)]
+pub struct Turn {
+    pub stop_reason: StopReason,
+    pub usage: Option<Usage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// session/load is in flight; updates are replayed history.
+    Loading,
+    /// The agent answered; the Worker mode is not applied yet.
+    Preparing,
+    Ready,
+    /// The agent left the Worker mode after Ready.
+    ModeLost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Via {
+    SessionMode,
+    Config(String),
+}
+
+/// The Worker mode a read-only session must keep, and the Mode-category option callers may not change.
+#[derive(Debug, Clone)]
+struct Worker {
+    mode: String,
+    via: Via,
+    option: Option<String>,
+}
+
+struct Route {
+    policy: Policy,
+    stage: Stage,
+    worker: Option<Worker>,
+}
+
+type Routes = Arc<Mutex<HashMap<String, Route>>>;
+
+/// Owns a route this call created; dropping it before `ready` removes the route.
+struct Claim {
+    routes: Routes,
+    id: String,
+    armed: bool,
+}
+
+impl Claim {
+    fn take(routes: &Routes, id: &str, policy: Policy, stage: Stage) -> Option<Self> {
+        let mut map = lock(routes);
+        if map.contains_key(id) {
+            warn!(session = %id, "session id already routed; claim refused");
+            return None;
+        }
+        map.insert(id.to_owned(), Route { policy, stage, worker: None });
+        Some(Self { routes: routes.clone(), id: id.to_owned(), armed: true })
+    }
+
+    fn ready(mut self, worker: Option<Worker>) {
+        if let Some(r) = lock(&self.routes).get_mut(&self.id) {
+            r.stage = Stage::Ready;
+            r.worker = worker;
+        }
+        self.armed = false;
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.armed {
+            lock(&self.routes).remove(&self.id);
+            debug!(session = %self.id, "unfinished session route removed");
+        }
+    }
+}
+
+/// One agent process; it hosts the main session and any forks of it.
+pub struct Connection {
+    cx: ConnectionTo<Agent>,
+    init: InitializeResponse,
+    routes: Routes,
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<Result<(), AcpError>>,
+}
+
+pub fn spawn(command: &[String]) -> Result<AcpAgent, AcpError> {
+    let (program, args) = command.split_first().ok_or_else(|| AcpError::NotFound(String::new()))?;
+    let resolved = which::which(program).map_err(|e| {
+        warn!(%program, error = %e, "agent executable not resolved");
+        AcpError::NotFound(program.clone())
+    })?;
+    info!(program = %resolved.display(), ?args, "spawn agent");
+    let argv = std::iter::once(resolved.to_string_lossy().into_owned()).chain(args.iter().cloned());
+    let agent = AcpAgent::from_args(argv).map_err(AcpError::from_acp)?;
+    Ok(agent.with_debug(|line, direction| {
+        if matches!(direction, LineDirection::Stderr) {
+            debug!(target: "agent_stderr", "{line}");
+        }
+    }))
+}
+
+fn log_update(n: &SessionNotification) {
+    debug!(session = %n.session_id, update = ?n.update, "session update");
+    match &n.update {
+        SessionUpdate::ToolCall(call) => info!(session = %n.session_id, id = %call.tool_call_id, tool = %call.title, status = ?call.status, "tool call"),
+        SessionUpdate::ToolCallUpdate(u) if u.fields.status.is_some() => info!(session = %n.session_id, id = %u.tool_call_id, status = ?u.fields.status, "tool status"),
+        _ => {}
+    }
+}
+
+fn switchable(modes: Option<&SessionModeState>, config: &[SessionConfigOption]) -> bool {
+    modes.is_some_and(|m| m.available_modes.len() > 1)
+        || event::option(config, SessionConfigOptionCategory::Mode).is_some_and(|o| event::values(o).len() > 1)
+}
+
+fn lock(routes: &Routes) -> std::sync::MutexGuard<'_, HashMap<String, Route>> {
+    routes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn route(routes: &Routes, n: &SessionNotification) -> bool {
+    let sid = n.session_id.to_string();
+    match lock(routes).get(&sid).map(|r| r.stage) {
+        Some(Stage::Loading) => {
+            debug!(session = %sid, update = ?n.update, "replayed update dropped");
+            false
+        }
+        Some(_) => true,
+        None => {
+            debug!(session = %sid, update = ?n.update, "update for unregistered session dropped");
+            false
+        }
+    }
+}
+
+/// Marks a Ready Worker session ModeLost when the agent reports a mode other than its Worker mode.
+fn drift(routes: &Routes, n: &SessionNotification) -> Option<String> {
+    let sid = n.session_id.to_string();
+    let mut map = lock(routes);
+    let r = map.get_mut(&sid).filter(|r| r.stage == Stage::Ready)?;
+    let w = r.worker.as_ref()?;
+    let now = match (&n.update, &w.via) {
+        (SessionUpdate::CurrentModeUpdate(u), Via::SessionMode) => u.current_mode_id.to_string(),
+        (SessionUpdate::ConfigOptionUpdate(u), Via::Config(id)) => u.config_options.iter().find(|o| o.id.to_string() == *id).and_then(event::current)?,
+        _ => return None,
+    };
+    if now == w.mode {
+        return None;
+    }
+    warn!(session = %sid, expected = %w.mode, current = %now, "worker mode lost; prompts refused");
+    r.stage = Stage::ModeLost;
+    Some(now)
+}
+
+fn answer(routes: &Routes, request: &RequestPermissionRequest) -> agent_client_protocol::v1::schema::RequestPermissionResponse {
+    let route = lock(routes).get(&request.session_id.to_string()).map(|r| (r.policy, r.stage));
+    match route {
+        Some((Policy::Approve, Stage::Ready)) => permission::approve(request),
+        Some((policy, stage)) => {
+            if policy == Policy::Approve {
+                info!(session = %request.session_id, ?stage, "permission before session ready; read-only rules apply");
+            }
+            permission::worker_permission(request)
+        }
+        None => {
+            warn!(session = %request.session_id, "permission request for unregistered session; read-only rules apply");
+            permission::worker_permission(request)
+        }
+    }
+}
+
+/// Prompts and config changes need a Ready session; cancel also reaches a ModeLost one.
+fn usable(routes: &Routes, session: &str, cancel: bool) -> Result<(), AcpError> {
+    match lock(routes).get(session).map(|r| r.stage) {
+        Some(Stage::Ready) => Ok(()),
+        Some(Stage::ModeLost) if cancel => Ok(()),
+        Some(Stage::ModeLost) => Err(AcpError::ModeLost(session.to_owned())),
+        _ => Err(AcpError::UnknownSession(session.to_owned())),
+    }
+}
+
+fn unlocked(routes: &Routes, session: &str, id: &str) -> Result<(), AcpError> {
+    match lock(routes).get(session).and_then(|r| r.worker.as_ref()) {
+        Some(w) if w.option.as_deref() == Some(id) => Err(AcpError::ModeLocked(id.to_owned())),
+        _ => Ok(()),
+    }
+}
+
+/// Moves a load route out of Loading only if the caller still owns it.
+fn advance(routes: &Routes, id: &str) {
+    match lock(routes).get_mut(id) {
+        Some(r) if r.stage == Stage::Loading => r.stage = Stage::Preparing,
+        _ => debug!(session = %id, "load answered after its caller left"),
+    }
+}
+
+impl Connection {
+    /// Spawns `command` plus `args`, initializes ACP, and forwards live events as (session id, event).
+    pub async fn start(command: &[String], args: &[String], events: UnboundedSender<(String, Event)>) -> Result<Self, AcpError> {
+        #[cfg(windows)]
+        super::job::contain()?;
+        let argv: Vec<String> = command.iter().chain(args).cloned().collect();
+        let agent = spawn(&argv)?;
+        let routes: Routes = Arc::default();
+        let (notify_routes, permit_routes) = (routes.clone(), routes.clone());
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (stop, stop_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            Client
+                .v1()
+                .name("ely")
+                .on_receive_notification(
+                    async move |n: SessionNotification, _cx| {
+                        log_update(&n);
+                        if route(&notify_routes, &n) {
+                            let sid = n.session_id.to_string();
+                            let lost = drift(&notify_routes, &n).map(Event::ModeLost);
+                            for e in event::map(n.update).into_iter().chain(lost) {
+                                if events.send((sid.clone(), e)).is_err() {
+                                    warn!("event receiver dropped");
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_request(
+                    async move |request: RequestPermissionRequest, responder, _cx| responder.respond(answer(&permit_routes, &request)),
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
+                    if ready_tx.send(cx).is_err() {
+                        return Ok(());
+                    }
+                    if stop_rx.await.is_err() {
+                        debug!("connection handle dropped");
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(AcpError::from_acp)
+        });
+        let cx = match ready_rx.await {
+            Ok(cx) => cx,
+            Err(_) => {
+                let ended = task.await.map_err(|e| AcpError::Agent(e.to_string()))?;
+                return Err(ended.err().unwrap_or_else(|| AcpError::Agent("connection ended before ready".into())));
+            }
+        };
+        let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await.map_err(AcpError::from_acp)?;
+        info!(agent = ?init.agent_info, load = init.agent_capabilities.load_session, fork = init.agent_capabilities.session_capabilities.fork.is_some(), "initialized");
+        Ok(Self { cx, init, routes, stop: Some(stop), task })
+    }
+
+    pub fn can_load(&self) -> bool {
+        self.init.agent_capabilities.load_session
+    }
+
+    pub fn can_fork(&self) -> bool {
+        self.init.agent_capabilities.session_capabilities.fork.is_some()
+    }
+
+    /// Sends a request whose response is handled inside the dispatch order, before later updates.
+    async fn ordered<Req, T>(&self, request: Req, on: impl FnOnce(&Req::Response) -> T + Send + 'static) -> Result<(Req::Response, T), AcpError>
+    where
+        Req: JsonRpcRequest,
+        Req::Response: Send + 'static,
+        T: Send + 'static,
+    {
+        let (tx, rx) = oneshot::channel();
+        let handler = move |r: Result<Req::Response, agent_client_protocol::Error>| {
+            let r = r.map(|response| {
+                let t = on(&response);
+                (response, t)
+            });
+            if tx.send(r).is_err() {
+                debug!("ordered response dropped by caller");
+            }
+            std::future::ready(Ok(()))
+        };
+        self.cx.prepare_request(request).on_receiving_result(handler).map_err(AcpError::from_acp)?;
+        let r = rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))?;
+        r.map_err(AcpError::from_acp)
+    }
+
+    pub async fn new_session(&self, cwd: &Path, policy: Policy, mode: Option<&str>) -> Result<Session, AcpError> {
+        let routes = self.routes.clone();
+        let request = NewSessionRequest::new(cwd.to_path_buf());
+        let (r, claim) = self.ordered(request, move |r| Claim::take(&routes, &r.session_id.to_string(), policy, Stage::Preparing)).await?;
+        let claim = claim.ok_or_else(|| AcpError::SessionExists(r.session_id.to_string()))?;
+        self.ready(claim, "new", policy, r.modes, r.config_options, mode).await
+    }
+
+    /// Resumes a session; history the agent replays during load is not forwarded.
+    pub async fn load_session(&self, id: &str, cwd: &Path, policy: Policy, mode: Option<&str>) -> Result<Session, AcpError> {
+        if !self.can_load() {
+            return Err(AcpError::NoLoad);
+        }
+        let claim = Claim::take(&self.routes, id, policy, Stage::Loading).ok_or_else(|| AcpError::SessionExists(id.to_owned()))?;
+        let (routes, sid) = (self.routes.clone(), id.to_owned());
+        let request = LoadSessionRequest::new(id.to_owned(), cwd.to_path_buf());
+        let (r, ()) = self.ordered(request, move |_| advance(&routes, &sid)).await?;
+        self.ready(claim, "load", policy, r.modes, r.config_options, mode).await
+    }
+
+    /// Forks a Ready session for a follow-up; the copy always runs under read-only rules.
+    pub async fn fork(&self, id: &str, cwd: &Path, mode: Option<&str>) -> Result<Session, AcpError> {
+        if !self.can_fork() {
+            return Err(AcpError::NoFork);
+        }
+        usable(&self.routes, id, false)?;
+        let routes = self.routes.clone();
+        let request = ForkSessionRequest::new(id.to_owned(), cwd.to_path_buf());
+        let (r, claim) = self.ordered(request, move |r| Claim::take(&routes, &r.session_id.to_string(), Policy::ReadOnly, Stage::Preparing)).await?;
+        let fork = r.session_id.to_string();
+        let claim = claim.ok_or_else(|| AcpError::SessionExists(fork.clone()))?;
+        info!(main = %id, fork = %fork, "forked");
+        self.ready(claim, "fork", Policy::ReadOnly, r.modes, r.config_options, mode).await
+    }
+
+    /// Read-only sessions on an agent with switchable modes must name their Worker mode.
+    async fn ready(
+        &self,
+        claim: Claim,
+        how: &str,
+        policy: Policy,
+        modes: Option<SessionModeState>,
+        config: Option<Vec<SessionConfigOption>>,
+        mode: Option<&str>,
+    ) -> Result<Session, AcpError> {
+        let id = claim.id.clone();
+        let mut config = config.unwrap_or_default();
+        let applied = match mode {
+            Some(mode) => self.apply_mode(&id, modes.as_ref(), &config, mode).await.map(Some),
+            None if policy == Policy::ReadOnly && switchable(modes.as_ref(), &config) => Err(AcpError::WorkerModeRequired),
+            None => Ok(None),
+        };
+        let via = match applied {
+            Ok(Some((via, updated))) => {
+                config = updated.unwrap_or(config);
+                Some(via)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                warn!(session = %id, how, error = %e, "session not ready");
+                return Err(e);
+            }
+        };
+        let worker = match (policy, mode, via) {
+            (Policy::ReadOnly, Some(mode), Some(via)) => {
+                let option = event::option(&config, SessionConfigOptionCategory::Mode).map(|o| o.id.to_string());
+                Some(Worker { mode: mode.to_owned(), via, option })
+            }
+            _ => None,
+        };
+        claim.ready(worker);
+        let available: Vec<String> = modes.iter().flat_map(|m| &m.available_modes).map(|m| m.id.to_string()).collect();
+        info!(session = %id, mode = how, ?policy, current = ?modes.as_ref().map(|m| m.current_mode_id.to_string()), ?available, "session ready");
+        Ok(Session { id, config })
+    }
+
+    /// Applies a Worker mode as an ACP session mode, or else as the `mode` category config option.
+    async fn apply_mode(
+        &self,
+        id: &str,
+        modes: Option<&SessionModeState>,
+        config: &[SessionConfigOption],
+        mode: &str,
+    ) -> Result<(Via, Option<Vec<SessionConfigOption>>), AcpError> {
+        if modes.is_some_and(|m| m.available_modes.iter().any(|a| a.id.to_string() == mode)) {
+            // session/set_mode answers with an empty result; success is the only confirmation ACP gives.
+            let request = SetSessionModeRequest::new(id.to_owned(), mode.to_owned());
+            self.cx.send_request(request).block_task().await.map_err(AcpError::from_acp)?;
+            info!(session = %id, %mode, via = "session mode", "mode set");
+            return Ok((Via::SessionMode, None));
+        }
+        match event::option(config, SessionConfigOptionCategory::Mode) {
+            Some(o) if event::values(o).iter().any(|v| v == mode) => {
+                let option = o.id.to_string();
+                let updated = self.send_config(id, &option, SessionConfigOptionValue::from(mode)).await?;
+                info!(session = %id, %mode, via = "config option", "mode set");
+                Ok((Via::Config(option), Some(updated)))
+            }
+            _ => Err(AcpError::ModeMissing(mode.to_owned())),
+        }
+    }
+
+    /// Sets one config option and returns the agent's new option list.
+    pub async fn set_config(&self, session: &str, id: &str, value: SessionConfigOptionValue) -> Result<Vec<SessionConfigOption>, AcpError> {
+        usable(&self.routes, session, false)?;
+        unlocked(&self.routes, session, id)?;
+        self.send_config(session, id, value).await
+    }
+
+    async fn send_config(&self, session: &str, id: &str, value: SessionConfigOptionValue) -> Result<Vec<SessionConfigOption>, AcpError> {
+        let request = SetSessionConfigOptionRequest::new(session.to_owned(), id.to_owned(), value.clone());
+        let r = self.cx.send_request(request).block_task().await.map_err(AcpError::from_acp)?;
+        let option = r.config_options.iter().find(|o| o.id.to_string() == id);
+        let applied = option.is_some_and(|o| event::applied(o, &value));
+        let value = event::value_text(&value);
+        if !applied {
+            return Err(AcpError::ConfigRejected { id: id.to_owned(), value, current: option.and_then(event::current) });
+        }
+        info!(%session, %id, %value, "config option set");
+        Ok(r.config_options)
+    }
+
+    pub async fn prompt(&self, session: &str, text: &str) -> Result<Turn, AcpError> {
+        usable(&self.routes, session, false)?;
+        let request = PromptRequest::new(session.to_owned(), vec![ContentBlock::Text(TextContent::new(text))]);
+        let r = self.cx.send_request(request).block_task().await.map_err(AcpError::from_acp)?;
+        info!(%session, stop = ?r.stop_reason, usage = ?r.usage, "turn finished");
+        Ok(Turn { stop_reason: r.stop_reason, usage: r.usage })
+    }
+
+    pub fn cancel(&self, session: &str) -> Result<(), AcpError> {
+        usable(&self.routes, session, true)?;
+        info!(%session, "cancel");
+        self.cx.send_notification(CancelNotification::new(session.to_owned())).map_err(AcpError::from_acp)
+    }
+
+    /// Ends the connection; the agent gets stdin EOF, then is terminated if it lingers.
+    pub async fn close(mut self) -> Result<(), AcpError> {
+        if let Some(stop) = self.stop.take()
+            && stop.send(()).is_err()
+        {
+            debug!("connection already ended");
+        }
+        (&mut self.task).await.map_err(|e| AcpError::Agent(e.to_string()))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{
+        ConfigOptionUpdate, CurrentModeUpdate, PermissionOption, PermissionOptionKind, RequestPermissionOutcome,
+        SessionConfigOptionCategory, SessionConfigSelectOption, SessionMode, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    };
+    use serde_json::json;
+
+    fn edit(session: &str) -> RequestPermissionRequest {
+        let fields = ToolCallUpdateFields::new().kind(ToolKind::Edit).raw_input(json!({"file_path": "a"}));
+        let options = vec![
+            PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+        ];
+        RequestPermissionRequest::new(session.to_owned(), ToolCallUpdate::new("t", fields), options)
+    }
+
+    fn chosen(routes: &Routes, session: &str) -> String {
+        match answer(routes, &edit(session)).outcome {
+            RequestPermissionOutcome::Selected(s) => s.option_id.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    fn put(routes: &Routes, id: &str, policy: Policy, stage: Stage, worker: Option<Worker>) {
+        lock(routes).insert(id.into(), Route { policy, stage, worker });
+    }
+
+    fn note(sid: &str, update: SessionUpdate) -> SessionNotification {
+        SessionNotification::new(sid.to_owned(), update)
+    }
+
+    fn usage(sid: &str) -> SessionNotification {
+        note(sid, SessionUpdate::UsageUpdate(agent_client_protocol::v1::schema::UsageUpdate::new(1, 2)))
+    }
+
+    #[test]
+    fn permission_follows_session_policy_and_stage() {
+        let routes: Routes = Arc::default();
+        put(&routes, "main", Policy::Approve, Stage::Ready, None);
+        put(&routes, "fork", Policy::ReadOnly, Stage::Ready, None);
+        put(&routes, "preparing", Policy::Approve, Stage::Preparing, None);
+        assert_eq!(chosen(&routes, "main"), "allow");
+        assert_eq!(chosen(&routes, "fork"), "reject");
+        assert_eq!(chosen(&routes, "preparing"), "reject");
+        assert_eq!(chosen(&routes, "unknown"), "reject");
+    }
+
+    #[test]
+    fn replayed_and_unknown_updates_are_dropped() {
+        let routes: Routes = Arc::default();
+        put(&routes, "loading", Policy::Approve, Stage::Loading, None);
+        put(&routes, "preparing", Policy::ReadOnly, Stage::Preparing, None);
+        put(&routes, "ready", Policy::Approve, Stage::Ready, None);
+        assert!(!route(&routes, &usage("loading")));
+        assert!(!route(&routes, &usage("other")));
+        assert!(route(&routes, &usage("preparing")));
+        assert!(route(&routes, &usage("ready")));
+    }
+
+    #[test]
+    fn prompts_wait_for_ready() {
+        let routes: Routes = Arc::default();
+        put(&routes, "loading", Policy::ReadOnly, Stage::Loading, None);
+        put(&routes, "preparing", Policy::ReadOnly, Stage::Preparing, None);
+        put(&routes, "ready", Policy::ReadOnly, Stage::Ready, None);
+        put(&routes, "lost", Policy::ReadOnly, Stage::ModeLost, None);
+        assert!(matches!(usable(&routes, "loading", false), Err(AcpError::UnknownSession(_))));
+        assert!(matches!(usable(&routes, "preparing", false), Err(AcpError::UnknownSession(_))));
+        assert!(matches!(usable(&routes, "preparing", true), Err(AcpError::UnknownSession(_))));
+        assert!(usable(&routes, "ready", false).is_ok());
+        assert!(matches!(usable(&routes, "lost", false), Err(AcpError::ModeLost(_))));
+        assert!(usable(&routes, "lost", true).is_ok());
+    }
+
+    #[test]
+    fn claim_never_replaces_an_existing_route() {
+        let routes: Routes = Arc::default();
+        put(&routes, "main", Policy::Approve, Stage::Ready, None);
+        assert!(Claim::take(&routes, "main", Policy::ReadOnly, Stage::Preparing).is_none());
+        let map = lock(&routes);
+        let main = map.get("main").expect("main route kept");
+        assert_eq!((main.policy, main.stage), (Policy::Approve, Stage::Ready));
+    }
+
+    #[test]
+    fn dropped_claims_leave_no_route() {
+        let routes: Routes = Arc::default();
+        drop(Claim::take(&routes, "new", Policy::ReadOnly, Stage::Preparing));
+        assert!(lock(&routes).get("new").is_none());
+        drop(Claim::take(&routes, "load", Policy::ReadOnly, Stage::Loading));
+        advance(&routes, "load");
+        assert!(lock(&routes).get("load").is_none());
+        let claim = Claim::take(&routes, "kept", Policy::ReadOnly, Stage::Preparing).expect("claim");
+        claim.ready(None);
+        assert_eq!(lock(&routes).get("kept").map(|r| r.stage), Some(Stage::Ready));
+    }
+
+    #[test]
+    fn worker_mode_option_is_locked_and_drift_stops_prompts() {
+        let routes: Routes = Arc::default();
+        let config = Worker { mode: "plan".into(), via: Via::Config("mode".into()), option: Some("mode".into()) };
+        let session = Worker { mode: "default".into(), via: Via::SessionMode, option: None };
+        put(&routes, "opencode", Policy::ReadOnly, Stage::Ready, Some(config));
+        put(&routes, "claude", Policy::ReadOnly, Stage::Ready, Some(session));
+        assert!(matches!(unlocked(&routes, "opencode", "mode"), Err(AcpError::ModeLocked(_))));
+        assert!(unlocked(&routes, "opencode", "model").is_ok());
+        let values = vec![SessionConfigSelectOption::new("build", "Build"), SessionConfigSelectOption::new("plan", "Plan")];
+        let option = |current: &'static str| SessionConfigOption::select("mode", "Mode", current, values.clone()).category(SessionConfigOptionCategory::Mode);
+        let config_update = |current| note("opencode", SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(vec![option(current)])));
+        assert_eq!(drift(&routes, &config_update("plan")), None);
+        assert_eq!(drift(&routes, &config_update("build")), Some("build".into()));
+        assert!(matches!(usable(&routes, "opencode", false), Err(AcpError::ModeLost(_))));
+        assert_eq!(drift(&routes, &note("claude", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("default")))), None);
+        assert_eq!(drift(&routes, &note("claude", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("auto")))), Some("auto".into()));
+        assert_eq!(lock(&routes).get("claude").map(|r| r.stage), Some(Stage::ModeLost));
+    }
+
+    #[test]
+    fn worker_mode_is_required_only_when_modes_switch() {
+        let two = SessionModeState::new("default", vec![SessionMode::new("default", "Default"), SessionMode::new("plan", "Plan")]);
+        let one = SessionModeState::new("default", vec![SessionMode::new("default", "Default")]);
+        assert!(switchable(Some(&two), &[]));
+        assert!(!switchable(Some(&one), &[]));
+        assert!(!switchable(None, &[]));
+        let values = vec![SessionConfigSelectOption::new("build", "Build"), SessionConfigSelectOption::new("plan", "Plan")];
+        let config = vec![SessionConfigOption::select("mode", "Mode", "build", values).category(SessionConfigOptionCategory::Mode)];
+        assert!(switchable(None, &config));
+    }
+}

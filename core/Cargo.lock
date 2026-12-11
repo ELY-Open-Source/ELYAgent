@@ -458,6 +458,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "which",
+ "windows-sys 0.101.0",
  "winreg",
 ]
 

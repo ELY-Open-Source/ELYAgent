@@ -96,7 +96,7 @@ async fn main() -> anyhow::Result<()> {
         .name("ely")
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
-                if let Some(text) = acp::chunk_text(&n.update) {
+                if let Some(acp::Event::Text(text)) = acp::event::map(n.update) {
                     print!("{text}");
                 }
                 Ok(())

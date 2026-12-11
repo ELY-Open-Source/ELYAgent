@@ -77,7 +77,7 @@ Ely Agent Desktop 由三部分组成：每台机器上常驻的 Rust 守护进�
 
 Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端无关：前端退出后会话照常运行。Core 启动的 agent 进程放进同一个进程组（Windows 用 Job Object），Core 退出时整组回收。它是一个二进制 `ely`，共 6 个子命令：`ely up`（守护进程）、`ely link`（选连接方式并登录）、`ely check`（agent 自检），以及给 agent 用的 `ely ask`、`ely wait`、`ely tasks`。Core 在操作系统层面只监听 127.0.0.1。日志文件不带 ANSI 颜色码。
 
-**Agent 接入。** 所有 agent 都通过 [ACP](https://agentclientprotocol.com/get-started/registry)（Agent Client Protocol）接入，Core 只实现一个 ACP 客户端。每个 agent 是一条声明：检测用的可执行文件名、ACP 启动命令、可选的主 agent 参数和 Worker 参数。参数有两种：ACP 会话模式和启动命令参数。启动前按 PATH 解析可执行文件（Windows 上 `npx` 是 `npx.cmd`）。内置 10 条，用户可以再添加任何支持 ACP 的 agent。
+**Agent 接入。** 所有 agent 都通过 [ACP](https://agentclientprotocol.com/get-started/registry)（Agent Client Protocol）接入，Core 只实现一个 ACP 客户端。每个 agent 是一条声明：检测用的可执行文件名、ACP 启动命令、可选的主 agent 参数和 Worker 参数。参数有两种：会话模式和启动命令参数。会话模式先按 ACP 会话模式设置，agent 不提供该模式时改设 `mode` 类配置项。启动前按 PATH 解析可执行文件（Windows 上 `npx` 是 `npx.cmd`）。内置 10 条，用户可以再添加任何支持 ACP 的 agent。
 
 | Agent | 检测 | ACP 启动命令 | 分叉 |
 | --- | --- | --- | --- |
@@ -99,7 +99,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 **权限。** 主 agent 的权限请求全部自动批准。Worker 和追问会话只批准读取、搜索和只读 git 命令，其余一律拒绝。
 
 - 只读 git 命令的语法：`git --no-optional-locks <diff|log|show|status|blame> <词>* [-- <路径>*]`，其余一律拒绝。`--` 之前的每个词只能是该子命令白名单里的选项，或修订号、路径（字母数字与 `._/~^@{}:-`，不以 `-` 开头）；log 另允许 `-<数字>`。白名单只收不带独立取值的选项，所以必需参数不会被前一个选项吞作取值；`-c`、`-C`、`--git-dir`、`--output`、`--no-index`、`--ext-diff`、`--textconv`、`-v` 不在白名单内。diff、log、show 在 `--` 之前必须有 `--no-ext-diff` 与 `--no-textconv`，blame 在 `--` 之前必须有 `--no-textconv`。命令取自工具调用的 `command`（字符串或数组）或 `CommandLine`（Antigravity）：数组按元素判定，字符串按空白切词后判定；`cmd` 包装一律拒绝；其他 shell 包装先拆出内层命令，拆完仍含引号、反斜杠、`|`、`>`、`<`、`;`、`&`、反引号、`$`、`(`、`)` 或换行的一律拒绝。`--no-optional-locks` 必须有，否则 git status 会回写索引，主会话的提交会撞上 `index.lock`。
-- 只靠权限规则不够：有的 agent 默认模式不发权限请求就执行命令。Worker 参数先把 agent 切到会发请求或只读的模式：Claude Code 用会话模式 `default`，Codex 用会话模式 `read-only`，Antigravity 用启动参数 `--sandbox`。agent 自带只读沙箱时，Worker 参数同时打开它，内置与用户添加的 agent 都一样。
+- 只靠权限规则不够：有的 agent 默认模式不发权限请求就执行命令。Worker 参数先把 agent 切到会发请求或只读的模式：Claude Code 用会话模式 `default`，Codex 用会话模式 `read-only`，OpenCode 用会话模式 `plan`（`mode` 类配置项），Antigravity 用会话模式 `default` 加启动参数 `--sandbox`。agent 有可切换的会话模式而 Worker 参数没给模式时，Core 不开 Worker 会话，也不开追问。agent 自带只读沙箱时，Worker 参数同时打开它，内置与用户添加的 agent 都一样。
 - agent 自带的沙箱不算独立屏障：Antigravity 在沙箱拦下写入后会申请绕过沙箱，拒绝仍靠 Worker 规则。
 - 规则只检查 agent 发来的命令，不防仓库自身的配置（如 `core.fsmonitor`、hooks）。
 - Codex 在 Worker 下（会话模式 `read-only`）的权限请求被拒后，整个回合以 Cancelled 结束，Worker 的回答会被截断。Core 把这种结束原样记为错误事件。
@@ -113,7 +113,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 - Goal：持续运行到任务清单完成，随时可以开关。
 - Swarm：按工作流启动角色。只能在会话第一条消息前勾选，勾选后主 agent 和模型由工作流决定。
 
-**追问。** 每次提问都用 ACP 的 `session/fork` 从主会话的当前状态分出一个副本来回答，此前的追问问答作为文本附在问题前。副本沿用 Worker 的只读权限。agent 报告用量时，回答后显示本次消耗的 token 数。agent 没有声明分叉能力时，追问不可用。
+**追问。** 每次提问都用 ACP 的 `session/fork` 从主会话的当前状态分出一个副本来回答，此前的追问问答作为文本附在问题前。副本沿用 Worker 的只读权限，分出后先切到该 agent 的 Worker 会话模式。启动参数属于主会话的进程，副本用不上。agent 报告用量时，回答后显示本次消耗的 token 数。agent 没有声明分叉能力时，追问不可用。
 
 **文件。** 3 个只读操作，范围限制在会话目录内：列目录（遵守 .gitignore，改动文件排最前）、读文件（文本，上限 1 MB）、看 diff（相对会话开始时的提交，含未提交改动）。
 

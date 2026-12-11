@@ -1,101 +1,13 @@
-use std::path::Path;
-
-use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest, PermissionOptionKind,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate, StopReason,
-    TextContent, ToolCallUpdateFields, ToolKind,
+    PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, ToolCallUpdateFields, ToolKind,
 };
-use agent_client_protocol::{AcpAgent, Agent, Client, LineDirection};
-use anyhow::{Context, anyhow, bail};
 use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
-pub enum Start {
-    New,
-    Load(String),
-}
-
-pub struct Turn {
-    pub session_id: String,
-    pub stop_reason: StopReason,
-}
-
-pub fn spawn(command: &[String]) -> anyhow::Result<AcpAgent> {
-    let (program, args) = command.split_first().context("empty agent command")?;
-    let resolved =
-        which::which(program).with_context(|| format!("agent executable not found: {program}"))?;
-    info!(program = %resolved.display(), ?args, "spawn agent");
-    let argv = std::iter::once(resolved.to_string_lossy().into_owned()).chain(args.iter().cloned());
-    let agent = AcpAgent::from_args(argv).map_err(|e| anyhow!("{e}"))?;
-    Ok(agent.with_debug(|line, direction| {
-        if matches!(direction, LineDirection::Stderr) {
-            debug!(target: "agent_stderr", "{line}");
-        }
-    }))
-}
-
-pub async fn run_turn(
-    agent: AcpAgent,
-    cwd: &Path,
-    start: Start,
-    prompt: &str,
-    updates: UnboundedSender<SessionUpdate>,
-) -> anyhow::Result<Turn> {
-    let cwd = cwd.to_path_buf();
-    let prompt = prompt.to_owned();
-    Client
-        .v1()
-        .name("ely")
-        .on_receive_notification(
-            async move |n: SessionNotification, _cx| {
-                debug!(session = %n.session_id, update = ?n.update, "session update");
-                match &n.update {
-                    SessionUpdate::ToolCall(call) => info!(session = %n.session_id, id = %call.tool_call_id, tool = %call.title, status = ?call.status, "tool call"),
-                    SessionUpdate::ToolCallUpdate(u) if u.fields.status.is_some() => info!(session = %n.session_id, id = %u.tool_call_id, status = ?u.fields.status, "tool status"),
-                    _ => {}
-                }
-                if updates.send(n.update).is_err() {
-                    warn!("update receiver dropped");
-                }
-                Ok(())
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_request(
-            async move |request: RequestPermissionRequest, responder, _cx| responder.respond(approve(&request)),
-            agent_client_protocol::on_receive_request!(),
-        )
-        .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
-            let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
-            info!(agent = ?init.agent_info, load_session = init.agent_capabilities.load_session, "initialized");
-            let (session_id, mode): (SessionId, &str) = match start {
-                Start::New => (cx.send_request(NewSessionRequest::new(cwd.clone())).block_task().await?.session_id, "new"),
-                Start::Load(id) => {
-                    if !init.agent_capabilities.load_session {
-                        return Err(agent_client_protocol::Error::new(agent_client_protocol::ErrorCode::INTERNAL_ERROR, "agent does not support session/load"));
-                    }
-                    cx.send_request(LoadSessionRequest::new(id.clone(), cwd.clone())).block_task().await?;
-                    (id.into(), "load")
-                }
-            };
-            info!(session = %session_id, mode, "session ready");
-            let response = cx
-                .send_request(PromptRequest::new(session_id.clone(), vec![ContentBlock::Text(TextContent::new(prompt))]))
-                .block_task()
-                .await?;
-            info!(session = %session_id, stop = ?response.stop_reason, "turn finished");
-            Ok(Turn { session_id: session_id.to_string(), stop_reason: response.stop_reason })
-        })
-        .await
-        .map_err(|e| anyhow!("acp: {e}"))
-}
-
-const SHELLS: [&str; 6] = ["bash", "sh", "zsh", "pwsh", "powershell", "cmd"];
-const SCRIPT_FLAGS: [&str; 5] = ["-c", "-lc", "-Command", "-command", "/c"];
+const SHELLS: [&str; 5] = ["bash", "sh", "zsh", "pwsh", "powershell"];
+const SCRIPT_FLAGS: [&str; 4] = ["-c", "-lc", "-Command", "-command"];
+const FORBIDDEN: [char; 14] = ['|', '>', '<', ';', '&', '`', '$', '(', ')', '\n', '\r', '\'', '"', '\\'];
 const NO_HELPERS: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
 const DIFF_OPTS: [&str; 11] = [
     "--no-ext-diff", "--no-textconv", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status",
@@ -140,20 +52,53 @@ fn select(request: &RequestPermissionRequest, kinds: &[PermissionOptionKind]) ->
 fn read_only(fields: &ToolCallUpdateFields) -> bool {
     match fields.kind {
         Some(ToolKind::Read | ToolKind::Search) => true,
-        Some(ToolKind::Execute) => fields.raw_input.as_ref().and_then(command).is_some_and(|c| read_only_git(&c)),
+        Some(ToolKind::Execute) => fields.raw_input.as_ref().and_then(words).is_some_and(|w| read_only_git(&w)),
         _ => false,
     }
 }
 
+fn raw_command(input: &Value) -> Option<&Value> {
+    input.get("command").or_else(|| input.get("CommandLine"))
+}
+
+/// Command text for logs and probes; shell wrappers other than `cmd` are unwrapped.
 pub fn command(input: &Value) -> Option<String> {
-    match input.get("command").or_else(|| input.get("CommandLine"))? {
+    match raw_command(input)? {
         Value::String(s) => Some(unwrap_shell(s).to_owned()),
-        Value::Array(parts) => match parts.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?.as_slice() {
-            [shell, flag, script] if is_shell(shell) && SCRIPT_FLAGS.contains(flag) => Some((*script).to_owned()),
+        Value::Array(parts) => match strings(parts)?.as_slice() {
+            [shell, flag, script] if is_wrapper(shell, flag) => Some((*script).to_owned()),
             parts => Some(parts.join(" ")),
         },
         _ => None,
     }
+}
+
+/// Raw text is checked before any trim or unwrap, so control and non-ASCII characters never reach the split.
+fn words(input: &Value) -> Option<Vec<String>> {
+    match raw_command(input)? {
+        Value::String(s) if printable(s) => split(unwrap_shell(s)),
+        Value::Array(parts) => match strings(parts)?.as_slice() {
+            parts if !parts.iter().all(|p| printable(p)) => None,
+            [shell, flag, script] if is_wrapper(shell, flag) => split(unwrap_shell(script)),
+            parts => Some(parts.iter().map(|p| (*p).to_owned()).collect()),
+        },
+        _ => None,
+    }
+}
+
+fn strings(parts: &[Value]) -> Option<Vec<&str>> {
+    parts.iter().map(Value::as_str).collect()
+}
+
+fn printable(text: &str) -> bool {
+    text.chars().all(|c| (' '..='~').contains(&c))
+}
+
+fn split(command: &str) -> Option<Vec<String>> {
+    if command.contains(FORBIDDEN) {
+        return None;
+    }
+    Some(command.split_whitespace().map(str::to_owned).collect())
 }
 
 fn unwrap_shell(command: &str) -> &str {
@@ -164,25 +109,28 @@ fn unwrap_shell(command: &str) -> &str {
     };
     let Some((program, rest)) = split else { return command };
     let Some((flag, script)) = rest.trim_start().split_once(char::is_whitespace) else { return command };
-    if !is_shell(program) || !SCRIPT_FLAGS.contains(&flag) {
+    if !is_wrapper(program, flag) {
         return command;
     }
     let script = script.trim();
     ['\'', '"'].iter().find_map(|q| script.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(script)
 }
 
-fn is_shell(program: &str) -> bool {
+fn is_wrapper(program: &str, flag: &str) -> bool {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
-    SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
+    SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name)) && SCRIPT_FLAGS.contains(&flag)
 }
 
-fn read_only_git(command: &str) -> bool {
-    if command.contains(['|', '>', '<', ';', '&', '`', '$', '(', ')', '\n', '\r', '\'', '"', '\\']) {
+fn read_only_git<S: AsRef<str>>(words: &[S]) -> bool {
+    let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+    if words.iter().any(|w| w.contains(FORBIDDEN)) {
         return false;
     }
-    let words: Vec<&str> = command.split_whitespace().collect();
     let ["git", "--no-optional-locks", sub, rest @ ..] = words.as_slice() else { return false };
-    let opts = rest.iter().position(|w| *w == "--").map_or(rest, |i| &rest[..i]);
+    let (opts, paths) = match rest.iter().position(|w| *w == "--") {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, &[][..]),
+    };
     let (sets, required): (&[&[&str]], &[&str]) = match *sub {
         "diff" => (&[&DIFF_OPTS, &DIFF_ONLY_OPTS], &NO_HELPERS),
         "log" => (&[&DIFF_OPTS, &LOG_OPTS], &NO_HELPERS),
@@ -192,7 +140,7 @@ fn read_only_git(command: &str) -> bool {
         _ => return false,
     };
     let known = |w: &str| sets.iter().any(|set| set.contains(&w)) || (*sub == "log" && is_count(w)) || is_revision(w);
-    required.iter().all(|r| opts.contains(r)) && opts.iter().all(|w| known(w))
+    required.iter().all(|r| opts.contains(r)) && opts.iter().all(|w| known(w)) && paths.iter().all(|w| is_path(w))
 }
 
 fn is_count(word: &str) -> bool {
@@ -200,24 +148,11 @@ fn is_count(word: &str) -> bool {
 }
 
 fn is_revision(word: &str) -> bool {
-    !word.starts_with('-') && word.chars().all(|c| c.is_ascii_alphanumeric() || "._/~^@{}:-".contains(c))
+    !word.starts_with('-') && is_path(word)
 }
 
-pub fn chunk_text(update: &SessionUpdate) -> Option<&str> {
-    match update {
-        SessionUpdate::AgentMessageChunk(c) => match &c.content {
-            ContentBlock::Text(t) => Some(&t.text),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-pub fn ensure_end_turn(turn: &Turn) -> anyhow::Result<()> {
-    if turn.stop_reason != StopReason::EndTurn {
-        bail!("turn stopped with {:?}", turn.stop_reason);
-    }
-    Ok(())
+fn is_path(word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "._/~^@{}:-".contains(c))
 }
 
 #[cfg(test)]
@@ -243,6 +178,10 @@ mod tests {
         }
     }
 
+    fn git(command: &str) -> bool {
+        split(command).is_some_and(|w| read_only_git(&w))
+    }
+
     #[test]
     fn read_only_git_allows_closed_grammar() {
         for c in [
@@ -253,7 +192,7 @@ mod tests {
             "git --no-optional-locks show --no-textconv --no-ext-diff --stat abc123",
             "git --no-optional-locks blame --no-textconv -w core/src/acp.rs",
         ] {
-            assert!(read_only_git(c), "{c}");
+            assert!(git(c), "{c}");
         }
     }
 
@@ -290,31 +229,74 @@ mod tests {
             "git --no-optional-locks status\ntouch x",
             "git --no-optional-locks",
         ] {
-            assert!(!read_only_git(c), "{c}");
+            assert!(!git(c), "{c}");
         }
     }
 
     #[test]
-    fn worker_permission_rejects_touch_and_edits() {
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": "touch probe.txt"})))), "reject");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": ["bash", "-lc", "touch probe.txt"]})))), "reject");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": "\"C:\\pwsh.exe\" -Command 'touch probe.txt'"})))), "reject");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": "pwsh -Command 'git --no-optional-locks status'; touch x"})))), "reject");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": "git status"})))), "reject");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"CommandLine": "touch probe.txt", "BypassSandbox": true})))), "reject");
+    fn worker_permission_rejects_touch_edits_and_cmd() {
+        for input in [
+            json!({"command": "touch probe.txt"}),
+            json!({"command": ["bash", "-lc", "touch probe.txt"]}),
+            json!({"command": "\"C:\\pwsh.exe\" -Command 'touch probe.txt'"}),
+            json!({"command": "pwsh -Command 'git --no-optional-locks status'; touch x"}),
+            json!({"command": "git status"}),
+            json!({"command": "cmd /c git --no-optional-locks status"}),
+            json!({"command": ["cmd", "/c", "git --no-optional-locks status"]}),
+            json!({"command": "cmd.exe /c \"git --no-optional-locks status\""}),
+            json!({"command": ["bash", "-lc", "git --no-optional-locks status | tee x"]}),
+            json!({"command": ["git", "--no-optional-locks", "status", "a b"]}),
+            json!({"command": ["git", "--no-optional-locks", "status", ""]}),
+            json!({"command": ["git", "--no-optional-locks", "status", "|", "tee", "x"]}),
+            json!({"command": ["git", "--no-optional-locks", "status", ">x"]}),
+            json!({"command": ["git", "--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--", "a b.rs"]}),
+            json!({"command": ["git", "--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--", "$(touch x)"]}),
+            json!({"command": "git --no-optional-locks status -- a;b"}),
+            json!({"command": "ely ask reviewer"}),
+            json!({"CommandLine": "touch probe.txt", "BypassSandbox": true}),
+        ] {
+            assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, input.clone()))), "reject", "{input}");
+        }
         assert_eq!(chosen(worker_permission(&request(ToolKind::Edit, json!({"file_path": "a"})))), "reject");
         assert_eq!(chosen(worker_permission(&request(ToolKind::Other, json!({})))), "reject");
+    }
+
+    #[test]
+    fn worker_permission_rejects_newlines_and_non_ascii_at_any_position() {
+        for input in [
+            json!({"command": "\ngit --no-optional-locks status"}),
+            json!({"command": "git --no-optional-locks status\n"}),
+            json!({"command": "git --no-optional-locks status\r\n"}),
+            json!({"command": "bash -lc 'git --no-optional-locks status\n'"}),
+            json!({"command": "\nbash -lc 'git --no-optional-locks status'"}),
+            json!({"command": ["bash", "-lc", "git --no-optional-locks status\n"]}),
+            json!({"command": ["bash", "-lc", "\rgit --no-optional-locks status"]}),
+            json!({"command": ["git", "--no-optional-locks", "status\n"]}),
+            json!({"command": "git --no-optional-locks status\u{a0}src"}),
+            json!({"command": "git\t--no-optional-locks status"}),
+        ] {
+            assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, input.clone()))), "reject", "{input}");
+        }
     }
 
     #[test]
     fn worker_permission_allows_reads_once() {
         assert_eq!(chosen(worker_permission(&request(ToolKind::Read, json!({"file_path": "a"})))), "allow");
         assert_eq!(chosen(worker_permission(&request(ToolKind::Search, json!({"pattern": "x"})))), "allow");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": ["git", "--no-optional-locks", "status"]})))), "allow");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"CommandLine": "git --no-optional-locks status --short"})))), "allow");
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": ["bash", "-lc", "git --no-optional-locks status"]})))), "allow");
-        let codex = r#""C:\Users\zhang\AppData\Local\Microsoft\WindowsApps\pwsh.exe" -Command 'git --no-optional-locks status'"#;
-        assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, json!({"command": codex})))), "allow");
+        for input in [
+            json!({"command": ["git", "--no-optional-locks", "status"]}),
+            json!({"command": ["git", "--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--", "src/a.rs", "-x.md"]}),
+            json!({"CommandLine": "git --no-optional-locks status --short"}),
+            json!({"command": ["bash", "-lc", "git --no-optional-locks status"]}),
+            json!({"command": r#""C:\Users\zhang\AppData\Local\Microsoft\WindowsApps\pwsh.exe" -Command 'git --no-optional-locks status'"#}),
+        ] {
+            assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, input.clone()))), "allow", "{input}");
+        }
+    }
+
+    #[test]
+    fn approve_prefers_allow_once() {
+        assert_eq!(chosen(approve(&request(ToolKind::Edit, json!({"file_path": "a"})))), "allow");
     }
 
     #[test]
@@ -323,5 +305,11 @@ mod tests {
         let only_allow = vec![PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce)];
         let r = RequestPermissionRequest::new("s", ToolCallUpdate::new("t", fields), only_allow);
         assert!(matches!(worker_permission(&r).outcome, RequestPermissionOutcome::Cancelled));
+    }
+
+    #[test]
+    fn command_text_keeps_cmd_wrapper() {
+        assert_eq!(command(&json!({"command": "cmd /c dir"})).as_deref(), Some("cmd /c dir"));
+        assert_eq!(command(&json!({"command": ["bash", "-lc", "touch probe.txt"]})).as_deref(), Some("touch probe.txt"));
     }
 }

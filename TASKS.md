@@ -24,6 +24,9 @@
 - A17 Core 数据目录在三个平台都是 `~/.config/ely/`（与 PRD 的 `~/.config/ely/workflows/` 同根；home 取 `std::env::home_dir`）：`core.json`（端口与本机令牌，Unix 权限 0600）、`core.lock`（单实例文件锁）、`logs/`（按天滚动，无 ANSI）。端口由系统分配（绑定 `127.0.0.1:0`），写入 `core.json`，前端与 `ely` 子命令都从这里读。令牌 32 字节随机数的十六进制，每次 `ely up` 重新生成。
 - A18 随登录启动由 `ely up` 每次启动时登记（幂等）：Linux 写 systemd 用户单元 `~/.config/systemd/user/ely.service` 并在 `default.target.wants/` 建链接；macOS 写 `~/Library/LaunchAgents/dev.ely.core.plist`（RunAtLoad）；Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Ely` 值。不加 install 子命令（PRD 只有 6 个）。
 - A19 `ely` 命令行的帮助与报错只用英文（面向 agent 与终端）；前端文案中英两套。
+- A20 Core 不持有面向界面的文案：ACP 错误归为类型（需登录、找不到可执行文件、不支持续接、不支持分叉、缺少 Worker 模式、配置项未生效、agent 原样报错），带 agent 原文；界面上的中英文案在前端（T23 起由 writer 提供）。
+- A21 Worker 会话模式（T12 实测）：agent 在 `modes` 里提供该模式时用 `session/set_mode`，否则用 `mode` 类配置项。OpenCode 2.5.1 没有 ACP 会话模式，`mode` 类配置项取值 `build`、`plan`；默认 `build` 不发权限请求就执行 `touch`，`plan` 下不写文件。追问副本分出后也切到 Worker 模式。agy 1.5.27 的会话模式有 `default`、`accept-edits`、`auto`、`plan`，默认 `default` 会发权限请求，Worker 参数用 `default`。只读会话（Worker、追问）在 agent 有 2 个以上会话模式或 `mode` 类取值、却没给 Worker 模式时，Core 拒绝开会话（`WorkerModeRequired`）。
+- A22 Windows 上 Core 首次启动 agent 前把自身放进带 KILL_ON_JOB_CLOSE 的 Job Object，agent 及其子进程继承它，Core 退出（含被强杀）时整组回收；实测 codex 一组 33 个进程在强杀后无残留。SDK 在单条连接关闭时只结束直接子进程。例外：MSIX 打包应用（如 Microsoft Store 版 pwsh，路径在 `C:\Program Files\WindowsApps`）由系统激活，不进 Job Object；Claude Code 用它跑命令时，强杀后 pwsh 及其子进程残留，直到命令自行结束。Core 无法回收这类进程，实测见 T12。
 
 ## 0 准备
 
@@ -70,7 +73,12 @@
   - `core/tests/up.rs:84`、`:205` Windows 测试改写真实 HKCU Run 的 `Ely` 值；测试进程被强杀时不恢复；两次测试并行时，后一次可能把前一次的测试路径当原值保存。
   - `core/tests/up.rs:205` Drop 恢复时调用会 `unwrap()` 的 `run_key()`，打开 Run 键失败会在展开中二次 panic，进程中止。
   - `core/src/up.rs:32` Unix 上 `core.lock` 若是 FIFO，只写打开会阻塞，`ely up` 既不取锁也不报错。
-- [ ] T12 ACP 客户端完整：流式事件映射、续接、配置项读写、fork、用量；权限：主 agent 全批准，Worker/追问只读规则（读取、搜索、只读 git：diff/log/show/status/blame，不含管道和重定向，不放行 `ely`），agent 自带沙箱时 Worker 参数打开只读沙箱。
+- [!] T12 ACP 客户端完整：流式事件映射、续接、配置项读写、fork、用量；权限：主 agent 全批准，Worker/追问只读规则（读取、搜索、只读 git：diff/log/show/status/blame，不含管道和重定向，不放行 `ely`），agent 自带沙箱时 Worker 参数打开只读沙箱。
+  - 实测通过：Windows、Mac、Omarchy `cargo test --lib` 20 项全过；client_probe 在 Windows 跑 claude、codex、agy、opencode，Mac 跑 claude、codex，Omarchy 跑 opencode，全部通过（未给 Worker 模式的 fork 被拒，Worker 权限请求被拒，未写出 probe.txt）；Job Object 强杀 codex 一组 33 个进程无残留。3 轮审查未过，遗留：
+  - `core/src/acp/client.rs:220` 续接响应只按会话 ID 把加载推进到准备；取消后立即重试同一会话时，旧响应可提前推进新请求，第二次续接的历史回放进入实时事件流。
+  - `core/src/acp/client.rs:170` 准备阶段不检查模式变化，会话随后仍标为就绪；就绪后检测到模式丢失只拒绝后续 prompt，当前回合继续运行。
+  - `core/src/acp/client.rs:426` 设置配置项的响应带完整选项列表，只校验本次设置的选项；改模型时响应若同时移除、替换或改回 Worker 模式，会话仍为就绪。
+  - `PRD.md:78` 未写 Windows MSIX 限制：系统单独激活的工具进程（如 Store 版 pwsh）不进 Job Object，Core 退出后可继续运行（A22 已记实测）。
 - [ ] T13 Agent 声明：内置 10 条 + 用户自定义；PATH 扫描与版本；启用 agent 与模型；模型取 `model` 类配置项、强度取 `thought_level` 类，可手动添加模型 id。
 - [ ] T14 测试桩 ACP agent（`core/tests/stub`）：可脚本化（不改文件、延迟 N 分钟回复、崩溃、不登记清单、声明/不声明 fork）。
 - [ ] T15 存储：每线程只追加 JSONL，6 种事件，递增序号；重启后读回。

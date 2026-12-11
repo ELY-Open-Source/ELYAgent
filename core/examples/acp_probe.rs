@@ -1,44 +1,44 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use ely::acp::{self, Start};
+use agent_client_protocol::v1::schema::StopReason;
+use anyhow::{bail, ensure};
+use ely::acp::{Connection, Event, Policy};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy();
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .init();
+    let filter = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into()).from_env_lossy();
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let sep = args.iter().position(|a| a == "--").ok_or_else(|| {
-        anyhow::anyhow!("usage: acp_probe <cwd> <new|SESSION_ID> <prompt> -- <agent command...>")
-    })?;
-    let [cwd, session, prompt] = <[String; 3]>::try_from(args[..sep].to_vec())
-        .map_err(|_| anyhow::anyhow!("expected <cwd> <new|SESSION_ID> <prompt>"))?;
-    let start = if session == "new" {
-        Start::New
-    } else {
-        Start::Load(session)
+    let Some(sep) = args.iter().position(|a| a == "--") else {
+        bail!("usage: acp_probe <cwd> <new|SESSION_ID> <prompt> -- <agent command...>");
+    };
+    let Ok([cwd, session, prompt]) = <[String; 3]>::try_from(args[..sep].to_vec()) else {
+        bail!("expected <cwd> <new|SESSION_ID> <prompt>");
     };
     let cwd = std::path::absolute(PathBuf::from(cwd))?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let printer = tokio::spawn(async move {
         let mut out = std::io::stdout();
-        while let Some(update) = rx.recv().await {
-            if let Some(text) = acp::chunk_text(&update) {
+        while let Some((_, event)) = rx.recv().await {
+            if let Event::Text(text) = event {
                 write!(out, "{text}")?;
                 out.flush()?;
             }
         }
         anyhow::Ok(())
     });
-    let turn = acp::run_turn(acp::spawn(&args[sep + 1..])?, &cwd, start, &prompt, tx).await?;
+    let agent = Connection::start(&args[sep + 1..], &[], tx).await?;
+    let session = match session.as_str() {
+        "new" => agent.new_session(&cwd, Policy::Approve, None).await?,
+        id => agent.load_session(id, &cwd, Policy::Approve, None).await?,
+    };
+    let turn = agent.prompt(&session.id, &prompt).await?;
+    agent.close().await?;
     printer.await??;
-    println!("\nSESSION {} STOP {:?}", turn.session_id, turn.stop_reason);
-    acp::ensure_end_turn(&turn)
+    println!("\nSESSION {} STOP {:?}", session.id, turn.stop_reason);
+    ensure!(turn.stop_reason == StopReason::EndTurn, "turn stopped with {:?}", turn.stop_reason);
+    Ok(())
 }

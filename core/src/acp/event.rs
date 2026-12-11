@@ -1,0 +1,231 @@
+use std::fmt;
+
+use agent_client_protocol::ErrorCode;
+use agent_client_protocol::v1::schema::{
+    ContentBlock, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
+};
+use serde_json::Value;
+
+const LOGIN_MESSAGES: [&str; 2] = ["No model selected", "Please log in"];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Text(String),
+    Tool(Tool),
+    Config(Vec<SessionConfigOption>),
+    /// The agent left the Worker mode of a read-only session; the session takes no more prompts.
+    ModeLost(String),
+}
+
+/// One tool call or an update to it; None fields are unchanged since the last event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tool {
+    pub id: String,
+    pub title: Option<String>,
+    pub kind: Option<ToolKind>,
+    pub status: Option<ToolCallStatus>,
+    pub input: Option<Value>,
+    pub output: Option<Value>,
+    pub content: Option<Vec<ToolCallContent>>,
+}
+
+/// Maps one ACP update to an Ely stream event; updates Ely does not show return None.
+pub fn map(update: SessionUpdate) -> Option<Event> {
+    match update {
+        SessionUpdate::AgentMessageChunk(c) => match c.content {
+            ContentBlock::Text(t) => Some(Event::Text(t.text)),
+            _ => None,
+        },
+        SessionUpdate::ToolCall(c) => Some(Event::Tool(Tool {
+            id: c.tool_call_id.to_string(),
+            title: Some(c.title),
+            kind: Some(c.kind),
+            status: Some(c.status),
+            input: c.raw_input,
+            output: c.raw_output,
+            content: Some(c.content),
+        })),
+        SessionUpdate::ToolCallUpdate(u) => Some(Event::Tool(Tool {
+            id: u.tool_call_id.to_string(),
+            title: u.fields.title,
+            kind: u.fields.kind,
+            status: u.fields.status,
+            input: u.fields.raw_input,
+            output: u.fields.raw_output,
+            content: u.fields.content,
+        })),
+        SessionUpdate::ConfigOptionUpdate(u) => Some(Event::Config(u.config_options)),
+        _ => None,
+    }
+}
+
+pub fn option(options: &[SessionConfigOption], category: SessionConfigOptionCategory) -> Option<&SessionConfigOption> {
+    options.iter().find(|o| o.category.as_ref() == Some(&category))
+}
+
+pub fn current(option: &SessionConfigOption) -> Option<String> {
+    match &option.kind {
+        SessionConfigKind::Select(s) => Some(s.current_value.to_string()),
+        SessionConfigKind::Boolean(b) => Some(b.current_value.to_string()),
+        _ => None,
+    }
+}
+
+/// True when the option's current value has the same type and value as `value`.
+pub fn applied(option: &SessionConfigOption, value: &SessionConfigOptionValue) -> bool {
+    match (&option.kind, value) {
+        (SessionConfigKind::Select(s), SessionConfigOptionValue::ValueId { value }) => s.current_value == *value,
+        (SessionConfigKind::Boolean(b), SessionConfigOptionValue::Boolean { value }) => b.current_value == *value,
+        _ => false,
+    }
+}
+
+pub fn value_text(value: &SessionConfigOptionValue) -> String {
+    match value {
+        SessionConfigOptionValue::Boolean { value } => value.to_string(),
+        other => other.as_value_id().map_or_else(|| format!("{other:?}"), ToString::to_string),
+    }
+}
+
+pub fn values(option: &SessionConfigOption) -> Vec<String> {
+    match &option.kind {
+        SessionConfigKind::Select(s) => match &s.options {
+            SessionConfigSelectOptions::Ungrouped(o) => o.iter().map(|v| v.value.to_string()).collect(),
+            SessionConfigSelectOptions::Grouped(g) => g.iter().flat_map(|g| &g.options).map(|v| v.value.to_string()).collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AcpError {
+    NotFound(String),
+    NeedsLogin(String),
+    NoLoad,
+    NoFork,
+    ModeMissing(String),
+    WorkerModeRequired,
+    ConfigRejected { id: String, value: String, current: Option<String> },
+    UnknownSession(String),
+    SessionExists(String),
+    ModeLocked(String),
+    ModeLost(String),
+    ProcessGroup(String),
+    Agent(String),
+}
+
+impl AcpError {
+    pub fn from_acp(e: agent_client_protocol::Error) -> Self {
+        let message = match &e.data {
+            Some(data) => format!("{}: {data}", e.message),
+            None => e.message.clone(),
+        };
+        if e.code == ErrorCode::AUTH_REQUIRED || LOGIN_MESSAGES.iter().any(|m| e.message.contains(m)) {
+            Self::NeedsLogin(message)
+        } else {
+            Self::Agent(message)
+        }
+    }
+}
+
+impl fmt::Display for AcpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(p) => write!(f, "agent executable not found: {p}"),
+            Self::NeedsLogin(m) => write!(f, "agent needs login: {m}"),
+            Self::NoLoad => write!(f, "agent does not support session/load"),
+            Self::NoFork => write!(f, "agent does not advertise session/fork"),
+            Self::ModeMissing(m) => write!(f, "agent does not offer session mode {m}"),
+            Self::WorkerModeRequired => write!(f, "agent has switchable modes but no Worker mode was given"),
+            Self::ConfigRejected { id, value, current } => write!(f, "{id}: agent reports {current:?} after set {value}"),
+            Self::UnknownSession(s) => write!(f, "session {s} is not open on this connection"),
+            Self::SessionExists(s) => write!(f, "session {s} is already open on this connection"),
+            Self::ModeLocked(id) => write!(f, "{id} holds the Worker mode of a read-only session"),
+            Self::ModeLost(m) => write!(f, "agent switched a read-only session to mode {m}"),
+            Self::ProcessGroup(m) => write!(f, "cannot contain agent processes: {m}"),
+            Self::Agent(m) => write!(f, "acp: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for AcpError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{
+        ConfigOptionUpdate, ContentChunk, SessionConfigSelectOption, TextContent, ToolCall, ToolCallUpdate,
+        ToolCallUpdateFields, UsageUpdate,
+    };
+    use serde_json::json;
+
+    fn select(id: &'static str, category: SessionConfigOptionCategory, current: &'static str, values: &[&'static str]) -> SessionConfigOption {
+        let options: Vec<SessionConfigSelectOption> = values.iter().map(|v| SessionConfigSelectOption::new(*v, *v)).collect();
+        SessionConfigOption::select(id, id, current, options).category(category)
+    }
+
+    #[test]
+    fn maps_text_tools_and_config() {
+        let text = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("hi"))));
+        assert_eq!(map(text), Some(Event::Text("hi".into())));
+        let call = ToolCall::new("t1", "Read a.rs").kind(ToolKind::Read).status(ToolCallStatus::InProgress).raw_input(json!({"path": "a.rs"}));
+        let Some(Event::Tool(t)) = map(SessionUpdate::ToolCall(call)) else { panic!("tool call not mapped") };
+        assert_eq!((t.id.as_str(), t.title.as_deref(), t.kind, t.status), ("t1", Some("Read a.rs"), Some(ToolKind::Read), Some(ToolCallStatus::InProgress)));
+        assert_eq!(t.input, Some(json!({"path": "a.rs"})));
+        let fields = ToolCallUpdateFields::new().status(ToolCallStatus::Completed).raw_output(json!("fn main")).content(vec![ToolCallContent::from("fn main")]);
+        let Some(Event::Tool(t)) = map(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new("t1", fields))) else { panic!("tool update not mapped") };
+        assert_eq!((t.title, t.kind, t.status, t.input), (None, None, Some(ToolCallStatus::Completed), None));
+        assert_eq!(t.output, Some(json!("fn main")));
+        assert_eq!(t.content.map(|c| c.len()), Some(1));
+        let model = select("model", SessionConfigOptionCategory::Model, "a", &["a", "b"]);
+        assert_eq!(map(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(vec![model.clone()]))), Some(Event::Config(vec![model])));
+    }
+
+    #[test]
+    fn drops_replayed_user_text_thoughts_and_usage() {
+        let user = SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("q"))));
+        let thought = SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("t"))));
+        assert_eq!(map(user), None);
+        assert_eq!(map(thought), None);
+        assert_eq!(map(SessionUpdate::UsageUpdate(UsageUpdate::new(10, 100))), None);
+    }
+
+    #[test]
+    fn finds_options_by_category_not_id() {
+        let options = vec![
+            select("model", SessionConfigOptionCategory::Model, "gpt", &["gpt", "mini"]),
+            select("reasoning_effort", SessionConfigOptionCategory::ThoughtLevel, "high", &["low", "high"]),
+        ];
+        let effort = option(&options, SessionConfigOptionCategory::ThoughtLevel).expect("thought level");
+        assert_eq!(effort.id.to_string(), "reasoning_effort");
+        assert_eq!(current(effort).as_deref(), Some("high"));
+        assert_eq!(values(effort), ["low", "high"]);
+        assert!(option(&options, SessionConfigOptionCategory::Mode).is_none());
+        assert_eq!(value_text(&SessionConfigOptionValue::boolean(true)), "true");
+        assert_eq!(value_text(&SessionConfigOptionValue::from("low")), "low");
+    }
+
+    #[test]
+    fn applied_compares_value_types() {
+        let effort = select("effort", SessionConfigOptionCategory::ThoughtLevel, "true", &["true", "false"]);
+        assert!(applied(&effort, &SessionConfigOptionValue::from("true")));
+        assert!(!applied(&effort, &SessionConfigOptionValue::boolean(true)));
+        let flag = SessionConfigOption::boolean("fast", "Fast", true);
+        assert!(applied(&flag, &SessionConfigOptionValue::boolean(true)));
+        assert!(!applied(&flag, &SessionConfigOptionValue::from("true")));
+        assert!(!applied(&flag, &SessionConfigOptionValue::boolean(false)));
+    }
+
+    #[test]
+    fn classifies_login_errors_and_keeps_raw_message() {
+        let auth = agent_client_protocol::Error::auth_required().data("authMethods");
+        assert!(matches!(AcpError::from_acp(auth), AcpError::NeedsLogin(m) if m.contains("authMethods")));
+        let omp = agent_client_protocol::Error::internal_error().data("x");
+        assert!(matches!(AcpError::from_acp(omp), AcpError::Agent(_)));
+        let mut omp = agent_client_protocol::Error::internal_error();
+        omp.message = "No model selected".into();
+        assert_eq!(AcpError::from_acp(omp), AcpError::NeedsLogin("No model selected".into()));
+    }
+}
