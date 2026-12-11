@@ -13,6 +13,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "async-process",
+ "blocking",
  "futures",
  "futures-concurrency",
  "rustc-hash",

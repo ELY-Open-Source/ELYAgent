@@ -543,6 +543,20 @@ mod tests {
         assert_eq!(read(&[]), Catalog::default());
     }
 
+    #[cfg(windows)]
+    fn write_script(path: &Path, body: &str) {
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// Writes through `sh`: a write handle in this test process leaks into concurrent forks, and exec then fails with ETXTBSY.
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        use std::io::Write;
+        let mut sh = std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+        sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        assert!(sh.wait().unwrap().success(), "cannot write {}", path.display());
+    }
+
     /// Runs a probe whose shim and its child both write a marker after 4 s; `cancel` drops the probe future instead of timing out.
     async fn probe_leaves_no_process(name: &str, cancel: bool) -> Result<String, String> {
         let dir = repo_tmp(name);
@@ -551,9 +565,7 @@ mod tests {
         let (agent, body) = (dir.join("slow.cmd"), "@start /b cmd /c \"ping -n 5 127.0.0.1 >nul & echo late > \"%~dp0marker\"\"\r\n@ping -n 6 127.0.0.1 >nul\r\n@echo late > \"%~dp0marker\"\r\n");
         #[cfg(unix)]
         let (agent, body) = (dir.join("slow"), "#!/bin/sh\n(sleep 4; touch \"$(dirname \"$0\")/marker\") &\nsleep 4\ntouch \"$(dirname \"$0\")/marker\"\n");
-        std::fs::write(&agent, body).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        write_script(&agent, body);
         let started = std::time::Instant::now();
         let r = if cancel {
             let cancelled = tokio::time::timeout(Duration::from_secs(1), version(&agent, Duration::from_secs(30))).await;

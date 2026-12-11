@@ -2,9 +2,19 @@
 name = "ely"
 version = "0.1.0"
 edition = "2024"
+default-run = "ely"
+
+[[bin]]
+name = "ely"
+path = "src/main.rs"
+
+[[bin]]
+name = "ely-stub"
+path = "tests/stub/agent.rs"
+test = false
 
 [dependencies]
-agent-client-protocol = { version = "5.8.0", features = ["process", "unstable_end_turn_token_usage", "unstable_session_fork"] }
+agent-client-protocol = { version = "5.8.0", features = ["process", "stdio", "unstable_end_turn_token_usage", "unstable_session_fork"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 getrandom = { version = "0.3", features = ["std"] }

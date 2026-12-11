@@ -29,6 +29,7 @@
 - A22 Windows 上 Core 首次启动 agent 前把自身放进带 KILL_ON_JOB_CLOSE 的 Job Object，agent 及其子进程继承它，Core 退出（含被强杀）时整组回收；实测 codex 一组 33 个进程在强杀后无残留。SDK 在单条连接关闭时只结束直接子进程。例外：MSIX 打包应用（如 Microsoft Store 版 pwsh，路径在 `C:\Program Files\WindowsApps`）由系统激活，不进 Job Object；Claude Code 用它跑命令时，强杀后 pwsh 及其子进程残留，直到命令自行结束。Core 无法回收这类进程，实测见 T12。
 - A23 Agent 设置存 `~/.config/ely/agents.json`（Unix 0600，先写 `.tmp` 再改名）：用户添加的 agent 声明，每个 agent 的启用开关、已启用模型、手动添加的模型 id。关掉 agent 保留它的模型选择。启用 agent 要求 PATH 扫描找到它；启用模型要求它在该 agent 的模型列表里或已手动添加。版本取 `<检测文件> --version` 的首个非空行（stdout 为空时取 stderr），15 秒超时，失败原样记错；超时、出错或被取消时结束探测的整个进程树。保存前与读入走同一套校验，模型 id 一律为不含空白的 ASCII 可见字符。内置 10 条里 pi、omp、devin、grok、droid、kimi 的 Worker 参数没有实测，留空；它们有可切换模式时 Core 按 A21 拒开 Worker 会话。
 - A24 模型列表一次读：开一个主会话，取 `model` 类配置项的全部取值、当前模型和当前模型的 `thought_level` 取值。不逐个切模型读强度：实测 Claude Code 切到账号无额度的模型返回 429。强度在会话里设好模型后，从 `session/set_config_option` 响应的新列表刷新（实测 agy gemini-4-carbon 3 档、gemini-4-neon 4 档；OpenCode big-pickle 无强度、deepseek 4 档）。
+- A25 测试桩只回复文字，不改文件、不跑命令，所以「不改文件」「不登记清单」是它的固定行为，不另设开关。延迟按秒给（12 分钟写 `--delay 720`），`session/cancel` 结束等待并回 `cancelled`。崩溃是第 N 条 prompt 到达时以退出码 3 退出，不回复。fork 只在 `--fork` 时声明并受理，否则回 method not found。不支持 `session/load`；T22 若需要再加。
 
 ## 0 准备
 
@@ -85,7 +86,7 @@
   - 实测通过：Windows `cargo test` lib 28、up 2 全过；Mac、Omarchy lib 28、up 3 全过；agents_probe 在 Windows 跑 claude（找到 9 个 agent 及版本），Mac 跑 codex，Omarchy 跑 opencode，读到模型、强度并在设模型后刷新强度。变异检查：去掉 Windows 挂起入 Job 或 Unix 进程组守卫，对应的整树回收测试失败。3 轮审查未过，遗留：
   - `core/src/agents.rs:125` Unix 在 `wait_with_output()` 返回后即解除进程组守卫，再检查退出码与输出；shim 启动关闭了输出管道的后台子进程后以非零码退出时，探测报错，子进程仍运行，与 A23「出错时结束整个进程树」不符。
   - `core/src/agents.rs:417` 测试助手 `repo_tmp` 只校验 `.tmp` 在仓库内，末级 `<name>-<pid>` 目录用 `create_dir_all` 接受既有目录；它若是指向仓库外的目录联接，三个测试会把夹具写到仓库外。
-- [ ] T14 测试桩 ACP agent（`core/tests/stub`）：可脚本化（不改文件、延迟 N 分钟回复、崩溃、不登记清单、声明/不声明 fork）。
+- [x] T14 测试桩 ACP agent（`core/tests/stub`）：可脚本化（不改文件、延迟 N 分钟回复、崩溃、不登记清单、声明/不声明 fork）。
 - [ ] T15 存储：每线程只追加 JSONL，6 种事件，递增序号；重启后读回。
 - [ ] T16 会话：绑定目录、同目录单运行、4 种状态、单 agent 一轮模式、停止、删除；自动化测试覆盖验收 2。
 - [ ] T17 协议：JSON over WebSocket，版本号；17 请求 + 2 推送的全部类型（ts-rs 生成 TS）；传输与本机令牌认证；会话、线程、agents 处理器；机器目录与隧道接口的形状与「只有本机」实现（远程后端在 T32/T34/T35 接入）。其余处理器在各自条目接入：files→T18，followup→T19，workflows→T21，link→T34/T35。
