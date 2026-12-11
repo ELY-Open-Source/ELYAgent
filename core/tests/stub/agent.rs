@@ -1,7 +1,7 @@
 //! Scriptable ACP test agent. Without `--touch` it never edits files or runs commands, so it never registers a checklist.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,6 +16,7 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Error, Stdio};
 use clap::Parser;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
@@ -48,6 +49,15 @@ struct Script {
     /// On a prompt naming `` `touch <file>` ``, ask permission to run it and create the file in the session directory if allowed.
     #[arg(long)]
     touch: bool,
+    /// Seconds a prompt starting with `SLOW` waits on top of `--delay`.
+    #[arg(long, default_value_t = 0)]
+    slow: u64,
+    /// The `ely` binary run for each `` `ask <role>: <message>` `` in a prompt, following `PENDING` with `ely wait`.
+    #[arg(long)]
+    ask: Option<PathBuf>,
+    /// HOME and USERPROFILE for `--ask`, where `ely` finds core.json.
+    #[arg(long)]
+    home: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -127,11 +137,59 @@ async fn touch(state: &State, prompt: &PromptRequest, cx: &ConnectionTo<Client>)
     Ok(())
 }
 
+/// Runs `ely ask` for each `` `ask <role>: <message>` `` in the prompt and `ely wait` after each `PENDING`; returns ` [ask <role> -> <step>; wait -> <step>]` per ask.
+async fn consult(script: &Script, state: &State, prompt: &PromptRequest, ely: &Path) -> String {
+    let text = reply(prompt);
+    let cwd = state.cwds.lock().unwrap_or_else(|e| e.into_inner()).get(&prompt.session_id.to_string()).cloned();
+    let mut out = String::new();
+    for part in text.split("`ask ").skip(1) {
+        let Some((role, message)) = part.split_once('`').and_then(|(call, _)| call.split_once(": ")) else { continue };
+        let mut steps = Vec::new();
+        let mut args = vec!["ask".to_owned(), role.to_owned()];
+        loop {
+            let mut command = tokio::process::Command::new(ely);
+            command.args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            if let Some(home) = &script.home {
+                command.env("HOME", home).env("USERPROFILE", home);
+            }
+            if let Some(cwd) = &cwd {
+                command.current_dir(cwd);
+            }
+            let mut child = command.spawn().expect("spawn ely");
+            let mut stdin = child.stdin.take().expect("ely stdin");
+            if args[0] == "ask" {
+                stdin.write_all(message.as_bytes()).await.expect("write ely stdin");
+            }
+            drop(stdin);
+            let output = child.wait_with_output().await.expect("run ely");
+            let stdout = String::from_utf8_lossy(&output.stdout).trim_end().to_owned();
+            info!(?args, status = %output.status, %stdout, "ely ran");
+            if !output.status.success() {
+                steps.push(format!("failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+                break;
+            }
+            match stdout.strip_prefix("PENDING ") {
+                Some(ticket) => {
+                    steps.push("PENDING".to_owned());
+                    args = vec!["wait".to_owned(), ticket.to_owned()];
+                }
+                None => {
+                    steps.push(stdout);
+                    break;
+                }
+            }
+        }
+        out.push_str(&format!(" [ask {role} -> {}]", steps.join("; wait -> ")));
+    }
+    out
+}
+
 /// Replies with the prompt text and reports the reply's length in bytes as the turn's token usage.
 async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
     let session = prompt.session_id.to_string();
     let forked = state.forks.lock().unwrap_or_else(|e| e.into_inner()).contains(&session);
     let delay = if forked && !script.slow_fork { 0 } else { script.delay };
+    let delay = if reply(&prompt).starts_with("stub: SLOW") { delay + script.slow } else { delay };
     if script.ack && !forked {
         let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new("stub: started")));
         cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
@@ -148,6 +206,9 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal
         touch(&state, &prompt, &cx).await?;
     }
     let mut text = reply(&prompt);
+    if let Some(ely) = &script.ask {
+        text.push_str(&consult(&script, &state, &prompt, ely).await);
+    }
     if let Some(dir) = &script.load {
         let earlier = state.loaded.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned();
         if let Some(earlier) = earlier {

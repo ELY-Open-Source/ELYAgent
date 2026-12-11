@@ -102,10 +102,14 @@ impl Call {
     }
 }
 
+/// Either `agent` with an optional model and level, or `workflow` for a Swarm session whose roles pick them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Create {
     pub dir: PathBuf,
-    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,6 +316,9 @@ pub enum ErrorKind {
     DirBusy,
     Running,
     UnknownAgent,
+    WorkflowNotFound,
+    /// A Worker role names an agent that has not passed the self-check for Worker use.
+    NotWorker,
     Builtin,
     Duplicate,
     Invalid,

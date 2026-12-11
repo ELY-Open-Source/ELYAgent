@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod agents;
+pub mod ask;
 pub mod autostart;
 pub mod check;
 pub mod files;
@@ -12,6 +13,7 @@ pub mod session;
 pub mod store;
 pub mod text;
 pub mod up;
+pub mod workflow;
 
 /// A fresh `<repo>/.tmp/<name>-<pid>` directory; links are removed, never followed, so tests stay inside the repo.
 #[cfg(test)]

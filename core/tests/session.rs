@@ -35,7 +35,7 @@ fn enabled(decls: Vec<Decl>) -> Settings {
 }
 
 fn new(dir: &Path, agent: &str, text: &str) -> New {
-    New { dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned() }
+    New { dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None }
 }
 
 fn status(sessions: &Sessions, id: &str) -> Status {
@@ -51,7 +51,7 @@ async fn wait_for(sessions: &Sessions, id: &str, want: Status) {
 }
 
 fn kinds(sessions: &Sessions, id: &str) -> Vec<Kind> {
-    store::read(&sessions.thread_path(id).unwrap(), 0, 1000).unwrap().into_iter().map(|e| e.kind).collect()
+    store::read(&sessions.thread_path(id, "main").unwrap(), 0, 1000).unwrap().into_iter().map(|e| e.kind).collect()
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -208,6 +208,8 @@ fn seed(root: &Path, id: &str, status: Status, events: &[Kind]) {
         status,
         acp: Some("stub-1".into()),
         base: None,
+        workflow: None,
+        workers: Vec::new(),
         created: 1,
         active: 1,
     };

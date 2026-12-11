@@ -1,0 +1,449 @@
+//! Swarm Workers: one persistent read-only thread and agent per role, consulted from the main agent's shell with `ely ask`.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use agent_client_protocol::v1::schema::StopReason;
+use anyhow::{Context, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::{Semaphore, watch};
+use tracing::{debug, error, info, warn};
+use ts_rs::TS;
+
+use super::{Agent, Live, Meta, Note, Sessions, canonical, close, open_session, save, unrouted, valid_id};
+use crate::acp::{self, AcpError, Connection, Policy};
+use crate::check::Fit;
+use crate::protocol::Role;
+use crate::store::{self, Kind, Status, Thread};
+use crate::text;
+use crate::workflow::WorkflowError;
+
+/// At most this many Workers of one session run a turn at once.
+pub const RUNNING: usize = 3;
+/// How long `ely ask` and `ely wait` block at most before printing `PENDING <ticket>`; also the longest wait Core grants.
+pub const BLOCK: Duration = Duration::from_secs(480);
+
+/// A Worker role of a Swarm session and its agent's ACP session id once opened.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Worker {
+    pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<String>,
+}
+
+/// What a Swarm session is created from: the workflow's name, its Worker roles and the prompt sent before the first message.
+pub struct Swarm {
+    pub workflow: String,
+    pub workers: Vec<Role>,
+    pub prompt: String,
+}
+
+pub(super) struct Seat {
+    thread: Thread,
+    agent: Option<Arc<Agent>>,
+    /// Consults in the order asked; one runner task takes them one by one while `running`.
+    pending: VecDeque<Pending>,
+    running: bool,
+}
+
+struct Pending {
+    message: String,
+    asked: Instant,
+    done: watch::Sender<Outcome>,
+}
+
+type Outcome = Option<Result<String, String>>;
+
+/// A consult's result; reading it does not remove it. It lives until its session is deleted, or until the main turn after it finished ends.
+pub(super) struct Ticket {
+    session: String,
+    role: String,
+    done: watch::Receiver<Outcome>,
+}
+
+pub enum Asked {
+    Reply(String),
+    Pending(String),
+}
+
+impl Ticket {
+    fn finished(&self) -> bool {
+        self.done.borrow().is_some() || self.done.has_changed().is_err()
+    }
+}
+
+#[derive(Debug)]
+pub enum AskError {
+    NoSession(PathBuf),
+    NotSwarm(String),
+    NoRole(String),
+    NoTicket(String),
+    /// The ticket the command made is malformed or already in use.
+    BadTicket(String),
+    Worker { role: String, error: String },
+}
+
+impl fmt::Display for AskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let line = match self {
+            Self::NoSession(path) => text::ERR_NO_SESSION.replace("{path}", &path.display().to_string()),
+            Self::NotSwarm(session) => text::ERR_NOT_SWARM.replace("{session}", session),
+            Self::NoRole(role) => text::ERR_NO_ROLE.replace("{role}", role),
+            Self::NoTicket(ticket) => text::ERR_NO_TICKET.replace("{ticket}", ticket),
+            Self::BadTicket(ticket) => text::ERR_BAD_TICKET.replace("{ticket}", ticket),
+            Self::Worker { role, error } => text::ERR_WORKER.replace("{role}", role).replace("{error}", error),
+        };
+        f.write_str(&line)
+    }
+}
+
+impl std::error::Error for AskError {}
+
+/// The thread file of a Worker role.
+pub(super) fn thread_file(role: &str) -> String {
+    format!("{role}.jsonl")
+}
+
+/// Opens each Worker's thread in `home`; a thread left running by a previous Core is marked waiting.
+pub(super) fn seats(home: &Path, workers: &[Worker]) -> anyhow::Result<HashMap<String, Seat>> {
+    let mut seats = HashMap::new();
+    for w in workers {
+        let path = home.join(thread_file(&w.role.name));
+        let mut thread = Thread::open(&path)?;
+        let last = store::read(&path, 0, usize::MAX)?.into_iter().rev().find_map(|e| match e.kind {
+            Kind::Status { status } => Some(status),
+            _ => None,
+        });
+        if last == Some(Status::Running) {
+            thread.append(Kind::Status { status: Status::Waiting })?;
+            info!(thread = %path.display(), "Worker thread running in the last Core marked waiting");
+        }
+        seats.insert(w.role.name.clone(), Seat { thread, agent: None, pending: VecDeque::new(), running: false });
+    }
+    Ok(seats)
+}
+
+pub(super) fn slots() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(RUNNING))
+}
+
+impl Live {
+    fn record_seat(&mut self, role: &str, kinds: Vec<Kind>) -> anyhow::Result<()> {
+        let seat = self.seats.get_mut(role).ok_or_else(|| anyhow!("session {} has no Worker {role}", self.meta.id))?;
+        for event in seat.thread.append_all(kinds)? {
+            self.notes.send(Note::Event { session: self.meta.id.clone(), thread: role.to_owned(), event }).ok();
+        }
+        Ok(())
+    }
+
+    /// Stops every Worker agent and hands them back to be closed outside the lock.
+    pub(super) fn stop_seats(&mut self) -> Vec<Arc<Agent>> {
+        let agents: Vec<Arc<Agent>> = self.seats.values_mut().filter_map(|s| s.agent.take()).collect();
+        for agent in &agents {
+            agent.conn.stop();
+        }
+        agents
+    }
+}
+
+impl Sessions {
+    /// The running session whose directory is `cwd` or its nearest ancestor holding one.
+    fn owner(&self, cwd: &Path) -> Result<String, AskError> {
+        let dir = canonical(cwd).map_err(|_| AskError::NoSession(cwd.to_owned()))?;
+        let live = self.lock();
+        dir.ancestors()
+            .find_map(|at| live.values().find(|s| !s.deleting && s.meta.status == Status::Running && s.meta.dir == at))
+            .map(|s| s.meta.id.clone())
+            .ok_or(AskError::NoSession(dir))
+    }
+
+    /// Registers `ticket` and queues a consult of `role` in the session running in `cwd`; the reply is read with `wait`.
+    pub fn ask(self: &Arc<Self>, cwd: &Path, role: &str, ticket: &str, message: String) -> Result<(), AskError> {
+        if !valid_id(ticket) {
+            return Err(AskError::BadTicket(ticket.to_owned()));
+        }
+        let id = self.owner(cwd)?;
+        let (done, rx) = watch::channel(None);
+        let mut live = self.lock();
+        let s = live.get_mut(&id).ok_or_else(|| AskError::NoSession(cwd.to_owned()))?;
+        if s.seats.is_empty() {
+            return Err(AskError::NotSwarm(id));
+        }
+        let seat = s.seats.get_mut(role).ok_or_else(|| AskError::NoRole(role.to_owned()))?;
+        let mut tickets = self.tickets();
+        if tickets.contains_key(ticket) {
+            return Err(AskError::BadTicket(ticket.to_owned()));
+        }
+        tickets.insert(ticket.to_owned(), Ticket { session: id.clone(), role: role.to_owned(), done: rx });
+        seat.pending.push_back(Pending { message, asked: Instant::now(), done });
+        if !seat.running {
+            seat.running = true;
+            tokio::spawn(self.clone().runner(id.clone(), role.to_owned()));
+        }
+        info!(session = %id, role, %ticket, "Worker consulted");
+        Ok(())
+    }
+
+    /// Waits up to `limit` (at most BLOCK) for a consult; the result stays readable, so a lost answer can be read again.
+    pub async fn wait(&self, ticket: &str, limit: Duration) -> Result<Asked, AskError> {
+        let (role, mut done) = {
+            let tickets = self.tickets();
+            let t = tickets.get(ticket).ok_or_else(|| AskError::NoTicket(ticket.to_owned()))?;
+            (t.role.clone(), t.done.clone())
+        };
+        let outcome = match tokio::time::timeout(limit.min(BLOCK), done.wait_for(Option::is_some)).await {
+            Err(_) => {
+                info!(%ticket, %role, "consult still running; ticket handed out");
+                return Ok(Asked::Pending(ticket.to_owned()));
+            }
+            Ok(Ok(outcome)) => outcome.clone().unwrap_or_else(|| Err("no reply".to_owned())),
+            Ok(Err(_)) => Err("the consult ended without a reply; its session was removed".to_owned()),
+        };
+        info!(%ticket, %role, ok = outcome.is_ok(), "consult result read");
+        outcome.map(Asked::Reply).map_err(|error| AskError::Worker { role, error })
+    }
+
+    /// Drops the session's tickets: all of them, or only finished ones when `finished_only`.
+    pub(super) fn drop_tickets(&self, id: &str, finished_only: bool) {
+        let mut tickets = self.tickets();
+        let before = tickets.len();
+        tickets.retain(|_, t| t.session != id || (finished_only && !t.finished()));
+        if tickets.len() != before {
+            info!(session = %id, dropped = before - tickets.len(), "consult tickets dropped");
+        }
+    }
+
+    /// Starts a runner for every Worker with queued consults and none running, as after a delete is abandoned.
+    pub(super) fn resume_runners(self: &Arc<Self>, id: &str, s: &mut Live) {
+        for (role, seat) in &mut s.seats {
+            if !seat.running && !seat.pending.is_empty() {
+                seat.running = true;
+                tokio::spawn(self.clone().runner(id.to_owned(), role.clone()));
+                info!(session = %id, %role, "Worker queue resumed");
+            }
+        }
+    }
+
+    /// Runs the role's consults one by one in the order asked; stops while a delete is pending without taking any, since only the delete commit fails the queue.
+    async fn runner(self: Arc<Self>, id: String, role: String) {
+        loop {
+            let next = {
+                let mut live = self.lock();
+                let Some(s) = live.get_mut(&id) else {
+                    debug!(session = %id, %role, "session removed; Worker queue dropped");
+                    return;
+                };
+                let deleting = s.deleting;
+                let Some(seat) = s.seats.get_mut(&role) else { return };
+                match seat.pending.front().is_some() && !deleting {
+                    true => seat.pending.pop_front().expect("queue checked non-empty under the lock"),
+                    false => {
+                        seat.running = false;
+                        return;
+                    }
+                }
+            };
+            let outcome = self.consult(&id, &role, next.message, next.asked).await;
+            next.done.send_replace(Some(outcome.map_err(|e| format!("{e:#}"))));
+        }
+    }
+
+    /// Runs one consult and records it in the main thread with its time from asking to reply; a reply whose records fail is an error.
+    async fn consult(&self, id: &str, role: &str, message: String, asked: Instant) -> anyhow::Result<String> {
+        let outcome = self.consulted(id, role, message).await;
+        let ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let recorded = match self.lock().get_mut(id) {
+            Some(s) => s.record(Kind::Consult { role: role.to_owned(), ms }),
+            None => Err(anyhow!("session {id} removed during a consult")),
+        };
+        match (outcome, recorded) {
+            (Ok(reply), Ok(())) => {
+                info!(session = %id, %role, ms, "Worker replied");
+                Ok(reply)
+            }
+            (Ok(_), Err(e)) => {
+                error!(session = %id, %role, ms, error = %format!("{e:#}"), "cannot record the consult; the reply is withheld");
+                Err(e.context("record the consult"))
+            }
+            (Err(e), recorded) => {
+                if let Err(r) = recorded {
+                    error!(session = %id, %role, error = %format!("{r:#}"), "cannot record the failed consult");
+                }
+                error!(session = %id, %role, ms, error = %format!("{e:#}"), "Worker failed");
+                Err(e)
+            }
+        }
+    }
+
+    /// Waits for a free slot, then runs the Worker's turn; an error closes its agent and a failed end record fails the consult.
+    async fn consulted(&self, id: &str, role: &str, message: String) -> anyhow::Result<String> {
+        let slots = self.lock().get(id).map(|s| s.slots.clone()).with_context(|| format!("session {id} removed"))?;
+        let _slot = slots.acquire_owned().await.context("Worker slots closed")?;
+        self.seat_record(id, role, vec![Kind::User { text: message.clone() }, Kind::Status { status: Status::Running }])?;
+        let reply = self.worker_turn(id, role, &message).await;
+        let status = match &reply {
+            Ok(_) => Status::Waiting,
+            Err(e) => {
+                let kind = crate::protocol::ErrorKind::of(e);
+                if let Err(w) = self.seat_record(id, role, vec![Kind::Error { message: format!("{e:#}"), kind }]) {
+                    error!(session = %id, %role, error = %format!("{w:#}"), "cannot record the Worker error");
+                }
+                let agent = self.lock().get_mut(id).and_then(|s| s.seats.get_mut(role)).and_then(|seat| seat.agent.take());
+                if let Some(agent) = agent {
+                    agent.conn.stop();
+                    close(&agent).await;
+                }
+                Status::Stuck
+            }
+        };
+        let ended = self.seat_record(id, role, vec![Kind::Status { status }]);
+        match (reply, ended) {
+            (Ok(reply), Ok(())) => Ok(reply),
+            (Ok(_), Err(e)) => Err(e.context("record the Worker turn end")),
+            (Err(e), ended) => {
+                if let Err(w) = ended {
+                    error!(session = %id, %role, error = %format!("{w:#}"), "cannot record the Worker turn end");
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn seat_record(&self, id: &str, role: &str, kinds: Vec<Kind>) -> anyhow::Result<()> {
+        let mut live = self.lock();
+        let s = live.get_mut(id).with_context(|| format!("session {id} removed during a consult"))?;
+        s.record_seat(role, kinds)
+    }
+
+    async fn worker_turn(&self, id: &str, role: &str, message: &str) -> anyhow::Result<String> {
+        let agent = self.seat_agent(id, role).await?;
+        let mut events = agent.events.lock().await;
+        let prompt = agent.conn.prompt(&agent.session, message);
+        tokio::pin!(prompt);
+        let mut reply = String::new();
+        let turn = loop {
+            tokio::select! {
+                biased;
+                Some(event) = events.recv() => self.worker_event(id, role, &agent, event, &mut reply)?,
+                turn = &mut prompt => break turn?,
+            }
+        };
+        while let Ok(event) = events.try_recv() {
+            self.worker_event(id, role, &agent, event, &mut reply)?;
+        }
+        if turn.stop_reason != StopReason::EndTurn {
+            bail!(AcpError::Agent(format!("the Worker ended with {:?} instead of a reply", turn.stop_reason)));
+        }
+        Ok(reply)
+    }
+
+    /// Records one Worker event; text joins the reply, a lost Worker mode cancels the turn and fails it.
+    fn worker_event(&self, id: &str, role: &str, agent: &Agent, event: acp::Event, reply: &mut String) -> anyhow::Result<()> {
+        let kind = match event {
+            acp::Event::Text(t) => {
+                reply.push_str(&t);
+                Kind::Text { text: t }
+            }
+            acp::Event::Tool(tool) => Kind::Tool(tool),
+            acp::Event::Config(_) => {
+                debug!(session = %id, %role, "Worker config update");
+                return Ok(());
+            }
+            acp::Event::ModeLost(mode) => {
+                if let Err(e) = agent.conn.cancel(&agent.session) {
+                    error!(session = %id, %role, error = %e, "cancel of a Worker that lost its mode failed");
+                }
+                return Err(AcpError::ModeLost(mode).into());
+            }
+        };
+        self.seat_record(id, role, vec![kind]).context("record Worker event")
+    }
+
+    /// The role's agent, started read-only with the declaration's Worker parameters if there is none; only its consult queue calls this.
+    async fn seat_agent(&self, id: &str, role: &str) -> anyhow::Result<Arc<Agent>> {
+        let (meta, worker, mut closed) = {
+            let live = self.lock();
+            let s = live.get(id).with_context(|| format!("session {id} removed"))?;
+            if let Some(agent) = s.seats.get(role).and_then(|seat| seat.agent.clone()) {
+                return Ok(agent);
+            }
+            let worker = s.meta.workers.iter().find(|w| w.role.name == role).cloned().with_context(|| format!("session {id} has no Worker {role}"))?;
+            (s.meta.clone(), worker, s.closed.subscribe())
+        };
+        let decl = {
+            let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let decl = settings.usable(&worker.role.agent, worker.role.model.as_deref())?;
+            if settings.fit(&decl.id) != Fit::Worker {
+                bail!(WorkflowError::NotWorker { role: role.to_owned(), agent: decl.id });
+            }
+            decl
+        };
+        let started = async {
+            let (tx, raw) = unbounded_channel();
+            let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
+            tokio::spawn(unrouted(raw));
+            let mode = decl.worker.mode.as_deref();
+            match open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, mode, [&worker.role.model, &worker.role.level]).await {
+                Ok(session) => Ok((conn, session)),
+                Err(e) => {
+                    if let Err(c) = conn.close().await {
+                        warn!(session = %id, %role, error = %c, "Worker agent close after failed open");
+                    }
+                    Err(e)
+                }
+            }
+        };
+        let (conn, session) = tokio::select! {
+            started = started => started?,
+            _ = closed.wait_for(|c| *c) => bail!("session {id} removed while its Worker {role} started; the agent gets stdin EOF"),
+        };
+        let (to_seat, rx) = unbounded_channel();
+        conn.deliver(&session, to_seat);
+        let agent = Arc::new(Agent::new(conn, session, rx, decl.worker.mode.clone(), None));
+        let kept = {
+            let mut live = self.lock();
+            match live.get_mut(id).filter(|s| !s.deleting) {
+                None => Ok(false),
+                Some(s) => {
+                    if let Some(seat) = s.seats.get_mut(role) {
+                        seat.agent = Some(agent.clone());
+                    }
+                    self.keep_worker(s, role, &agent.session).map(|()| true)
+                }
+            }
+        };
+        match kept {
+            Ok(true) => {
+                info!(session = %id, %role, acp = %agent.session, "Worker agent connected");
+                Ok(agent)
+            }
+            Ok(false) => {
+                close(&agent).await;
+                bail!("session {id} removed while its Worker {role} started")
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Saves the Worker's ACP session id when it changed, so a later Core resumes the same thread.
+    fn keep_worker(&self, s: &mut Live, role: &str, acp: &str) -> anyhow::Result<()> {
+        let mut meta: Meta = s.meta.clone();
+        let Some(w) = meta.workers.iter_mut().find(|w| w.role.name == role) else { return Ok(()) };
+        if w.acp.as_deref() == Some(acp) {
+            return Ok(());
+        }
+        w.acp = Some(acp.to_owned());
+        save(&self.root, &meta)?;
+        s.meta = meta;
+        s.publish_meta();
+        Ok(())
+    }
+
+    fn tickets(&self) -> std::sync::MutexGuard<'_, HashMap<String, Ticket>> {
+        self.tickets.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}

@@ -1,4 +1,4 @@
-//! The loopback HTTP surface, both routes behind the local token: the machine directory and the tunnel to this machine's protocol.
+//! The loopback HTTP surface, every route behind the local token: the machine directory, the tunnel to this machine's protocol, and `ely ask` and `ely wait`.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -6,12 +6,13 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -21,11 +22,13 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
 use crate::acp::{AcpError, Choice};
+use crate::ask::{AskReply, AskRequest, WaitRequest};
 use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
 use crate::check::{self, Outcome};
 use crate::files::{self, FilesError};
-use crate::protocol::{AgentChange, AgentInfo, Agents, Call, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
-use crate::session::{self, New, Note, SessionError, Sessions};
+use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
+use crate::session::{New, Note, SessionError, Sessions, Swarm};
+use crate::workflow::{self, WorkflowError};
 use crate::store::{self, Event};
 
 const PAGE: usize = 200;
@@ -102,8 +105,7 @@ impl Core {
         match call {
             Call::SessionsList => Ok(Reply::SessionsList(self.sessions.list())),
             Call::SessionCreate(c) => {
-                self.settings.lock().await.usable(&c.agent, c.model.as_deref())?;
-                let (sessions, new) = (self.sessions.clone(), New { dir: c.dir, agent: c.agent, model: c.model, level: c.level, text: c.text });
+                let (sessions, new) = (self.sessions.clone(), self.new_session(c).await?);
                 Ok(Reply::SessionCreate(blocking("session.create", move || sessions.create(new).map_err(Failure::from)).await?))
             }
             Call::SessionSend(s) => {
@@ -134,24 +136,64 @@ impl Core {
                 blocking("files.diff", move || files::diff(&dir, base.as_deref()).map_err(Failure::from)).await.map(|text| Reply::FilesDiff(FileText { text }))
             }
             Call::FollowupAsk(f) => Ok(Reply::FollowupAsk(self.sessions.followup(&f.session, f.question).await?)),
-            c @ (Call::WorkflowsList
-            | Call::WorkflowsSave(_)
-            | Call::WorkflowsDelete(_)
-            | Call::LinkGet
-            | Call::LinkSet(_)) => Err(failure(ErrorKind::Unavailable, format!("{} is not available in this version", c.method()))),
+            Call::WorkflowsList => {
+                let _settings = self.settings.lock().await;
+                let dir = self.workflows();
+                blocking("workflows.list", move || workflow::list(&dir).map_err(Failure::from)).await.map(Reply::WorkflowsList)
+            }
+            Call::WorkflowsSave(w) => {
+                let settings = self.settings.lock().await;
+                if w.workflow.name != workflow::BUILTIN {
+                    workflow::check_agents(&w.workflow, &settings)?;
+                }
+                let dir = self.workflows();
+                blocking("workflows.save", move || workflow::save(&dir, w.previous.as_deref(), w.workflow).map_err(Failure::from)).await?;
+                Ok(Reply::WorkflowsSave)
+            }
+            Call::WorkflowsDelete(n) => {
+                let _settings = self.settings.lock().await;
+                let dir = self.workflows();
+                blocking("workflows.delete", move || workflow::delete(&dir, &n.name).map_err(Failure::from)).await?;
+                Ok(Reply::WorkflowsDelete)
+            }
+            c @ (Call::LinkGet | Call::LinkSet(_)) => Err(failure(ErrorKind::Unavailable, format!("{} is not available in this version", c.method()))),
+        }
+    }
+
+    fn workflows(&self) -> PathBuf {
+        self.dir.join("workflows")
+    }
+
+    /// The agent's session, or a Swarm session whose main role picks agent, model and level; every role must be usable now. Holds the settings lock, so workflow saves wait.
+    async fn new_session(&self, c: Create) -> Result<New, Failure> {
+        let settings = self.settings.lock().await;
+        match (c.agent, c.workflow) {
+            (Some(agent), None) => {
+                settings.usable(&agent, c.model.as_deref())?;
+                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, swarm: None })
+            }
+            (None, Some(name)) if c.model.is_none() && c.level.is_none() => {
+                let w = workflow::get(&self.workflows(), &name)?;
+                workflow::check_agents(&w, &settings)?;
+                for r in &w.roles {
+                    settings.usable(&r.agent, r.model.as_deref())?;
+                }
+                let (main, workers): (Vec<_>, Vec<_>) = w.roles.into_iter().partition(|r| r.name == workflow::MAIN);
+                let main = main.into_iter().next().ok_or_else(|| failure(ErrorKind::Invalid, format!("workflow {name} has no main role")))?;
+                let swarm = Swarm { workflow: w.name, workers, prompt: w.prompt };
+                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, swarm: Some(swarm) })
+            }
+            _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model and level, or a workflow alone".to_owned())),
         }
     }
 
     /// Checks the request, moves the watch to its thread first so no new event falls between, and reads the page on the blocking pool.
     fn begin(&self, id: u64, r: ThreadRead, watch: &mut Watch) -> Result<Reading, Failure> {
-        if r.thread != session::MAIN_THREAD {
-            return Err(failure(ErrorKind::ThreadNotFound, format!("session {} has no thread {}", r.session, r.thread)));
-        }
         let (after, before) = (r.after, r.before);
         if after.is_some() && before.is_some() {
             return Err(failure(ErrorKind::BadRequest, "thread.read takes after or before, not both".to_owned()));
         }
-        let path = self.sessions.thread_path(&r.session)?;
+        let path = self.sessions.thread_path(&r.session, &r.thread)?;
         let previous = watch.replace((r.session, r.thread));
         let task = tokio::task::spawn_blocking(move || {
             let page = match after {
@@ -308,6 +350,8 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()
     let app = Router::new()
         .route("/api/machines", get(machines))
         .route("/api/m/{id}", get(tunnel))
+        .route("/api/ask", post(ask))
+        .route("/api/wait", post(wait))
         .with_state(core)
         .into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app).await
@@ -337,6 +381,24 @@ async fn tunnel(
         return StatusCode::NOT_FOUND.into_response();
     }
     upgrade.on_upgrade(move |socket| connection(core, socket, peer))
+}
+
+async fn ask(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<AskRequest>) -> Response {
+    if !core.authorized(&headers) {
+        warn!(%peer, "ask refused: missing or wrong token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    info!(%peer, role = %r.role, ticket = %r.ticket, cwd = %r.cwd.display(), "ely ask");
+    Json(AskReply::from(core.sessions.ask(&r.cwd, &r.role, &r.ticket, r.message))).into_response()
+}
+
+async fn wait(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<WaitRequest>) -> Response {
+    if !core.authorized(&headers) {
+        warn!(%peer, "wait refused: missing or wrong token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    info!(%peer, ticket = %r.ticket, ms = r.ms, "ely wait");
+    Json(AskReply::from(core.sessions.wait(&r.ticket, Duration::from_millis(r.ms)).await)).into_response()
 }
 
 /// Runs thread.read one at a time in order, since each moves the watch, and holds pushes until its reply is out; every other request runs in its own task so a slow stop holds up nothing.
@@ -473,6 +535,7 @@ impl From<SessionError> for Failure {
     fn from(e: SessionError) -> Self {
         let kind = match &e {
             SessionError::NotFound(_) => ErrorKind::SessionNotFound,
+            SessionError::NoThread { .. } => ErrorKind::ThreadNotFound,
             SessionError::NotDir(_) => ErrorKind::NotDir,
             SessionError::UnknownAgent(_) => ErrorKind::UnknownAgent,
             SessionError::DirBusy { .. } => ErrorKind::DirBusy,
@@ -480,6 +543,20 @@ impl From<SessionError> for Failure {
             SessionError::Files(f) => ErrorKind::from(f),
             SessionError::Agent(a) => ErrorKind::of(a).unwrap_or(ErrorKind::Store),
             SessionError::Store(_) => ErrorKind::Store,
+        };
+        failure(kind, e.to_string())
+    }
+}
+
+impl From<WorkflowError> for Failure {
+    fn from(e: WorkflowError) -> Self {
+        let kind = match &e {
+            WorkflowError::NotFound(_) => ErrorKind::WorkflowNotFound,
+            WorkflowError::Builtin(_) => ErrorKind::Builtin,
+            WorkflowError::Exists(_) => ErrorKind::Duplicate,
+            WorkflowError::Invalid { .. } => ErrorKind::Invalid,
+            WorkflowError::NotWorker { .. } => ErrorKind::NotWorker,
+            WorkflowError::Io(_) => ErrorKind::Io,
         };
         failure(kind, e.to_string())
     }

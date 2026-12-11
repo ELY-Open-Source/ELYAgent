@@ -11,7 +11,7 @@ use anyhow::{Context, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{Semaphore, broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, error, info, warn};
 
@@ -22,9 +22,15 @@ use crate::home;
 use crate::protocol;
 use crate::store::{self, Kind, Status, Thread};
 
+mod swarm;
+
+pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
+
 const META: &str = "session.json";
 const MAIN: &str = "main.jsonl";
-/// Name of the main thread in the protocol; Worker threads arrive in T21.
+/// The workflow prompt of a Swarm session, sent before the first message of each new main ACP session.
+const PROMPT: &str = "prompt.md";
+/// Name of the main thread in the protocol; Worker threads are named by their role.
 pub const MAIN_THREAD: &str = "main";
 const NOTES: usize = 4096;
 const TITLE_CHARS: usize = 30;
@@ -49,6 +55,11 @@ pub struct Meta {
     /// The commit `files.diff` compares against, taken when the session was created; None outside a git work tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The workflow a Swarm session was created from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<Worker>,
     /// Unix milliseconds.
     pub created: u64,
     /// Unix milliseconds of the last user message or status change.
@@ -61,11 +72,13 @@ pub struct New {
     pub model: Option<String>,
     pub level: Option<String>,
     pub text: String,
+    pub swarm: Option<Swarm>,
 }
 
 #[derive(Debug)]
 pub enum SessionError {
     NotFound(String),
+    NoThread { session: String, thread: String },
     NotDir(PathBuf),
     UnknownAgent(String),
     /// Another session is running in the same directory.
@@ -81,6 +94,7 @@ impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(id) => write!(f, "session {id} not found"),
+            Self::NoThread { session, thread } => write!(f, "session {session} has no thread {thread}"),
             Self::NotDir(dir) => write!(f, "{} is not a directory", dir.display()),
             Self::UnknownAgent(id) => write!(f, "agent {id} is not declared"),
             Self::DirBusy { dir, session } => write!(f, "session {session} is already running in {}", dir.display()),
@@ -108,6 +122,14 @@ struct Agent {
     events: tokio::sync::Mutex<UnboundedReceiver<acp::Event>>,
     /// Worker mode of the declaration this process started from; follow-up forks switch to it.
     worker: Option<String>,
+    /// The workflow prompt, taken by the first turn of a new main ACP session.
+    preface: Mutex<Option<String>>,
+}
+
+impl Agent {
+    fn new(conn: Connection, session: String, events: UnboundedReceiver<acp::Event>, worker: Option<String>, preface: Option<String>) -> Self {
+        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, preface: Mutex::new(preface) }
+    }
 }
 
 type Reply = oneshot::Sender<Result<protocol::Answer, SessionError>>;
@@ -149,13 +171,22 @@ struct Live {
     /// Follow-ups waiting in the order asked; one task answers them while `asking`.
     asks: VecDeque<(String, Reply)>,
     asking: bool,
+    /// Worker threads and agents by role; empty outside Swarm.
+    seats: HashMap<String, swarm::Seat>,
+    /// Turns of Workers running at once.
+    slots: Arc<Semaphore>,
+    /// Set once delete removes the session, so Worker agents still starting give up.
+    closed: watch::Sender<bool>,
 }
 
 impl Live {
-    fn new(meta: Meta, thread: Thread, notes: broadcast::Sender<Note>) -> Self {
+    fn new(meta: Meta, thread: Thread, seats: HashMap<String, swarm::Seat>, notes: broadcast::Sender<Note>) -> Self {
         Self {
             meta,
             thread,
+            seats,
+            slots: swarm::slots(),
+            closed: watch::Sender::new(false),
             agent: None,
             turn: None,
             started: 0,
@@ -219,7 +250,7 @@ impl Live {
 
 /// Clears `deleting` unless the deletion got past removing session.json.
 struct Deleting<'a> {
-    sessions: &'a Sessions,
+    sessions: &'a Arc<Sessions>,
     id: &'a str,
     armed: bool,
 }
@@ -231,6 +262,7 @@ impl Drop for Deleting<'_> {
         {
             s.deleting = false;
             info!(session = %self.id, "delete abandoned");
+            self.sessions.resume_runners(self.id, s);
         }
     }
 }
@@ -242,6 +274,8 @@ pub struct Sessions {
     settings: Mutex<Settings>,
     live: Mutex<HashMap<String, Live>>,
     notes: broadcast::Sender<Note>,
+    /// Consults asked with `ely ask` whose result is not yet claimed.
+    tickets: Mutex<HashMap<String, swarm::Ticket>>,
 }
 
 impl Sessions {
@@ -284,7 +318,8 @@ impl Sessions {
                 Kind::Status { status } => Some(status),
                 _ => None,
             });
-            let mut session = Live::new(meta, thread, notes.clone());
+            let seats = swarm::seats(&dir, &meta.workers)?;
+            let mut session = Live::new(meta, thread, seats, notes.clone());
             if session.meta.status == Status::Running {
                 session.set_status(root, Status::Waiting)?;
                 info!(session = %name, "running session from the last Core marked waiting");
@@ -295,7 +330,7 @@ impl Sessions {
             live.insert(name, session);
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
-        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes }))
+        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default() }))
     }
 
     /// Replaces the agent settings after they change; agents already running keep going until their session reconnects.
@@ -322,10 +357,14 @@ impl Sessions {
         Ok((meta.dir.clone(), meta.base.clone()))
     }
 
-    pub fn thread_path(&self, id: &str) -> Result<PathBuf, SessionError> {
-        match self.lock().contains_key(id) {
-            true => Ok(self.root.join(id).join(MAIN)),
-            false => Err(SessionError::NotFound(id.to_owned())),
+    /// The file of the main thread or of a Worker role's thread.
+    pub fn thread_path(&self, id: &str, thread: &str) -> Result<PathBuf, SessionError> {
+        let live = self.lock();
+        let s = live.get(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        match thread {
+            MAIN_THREAD => Ok(self.root.join(id).join(MAIN)),
+            role if s.seats.contains_key(role) => Ok(self.root.join(id).join(swarm::thread_file(role))),
+            _ => Err(SessionError::NoThread { session: id.to_owned(), thread: thread.to_owned() }),
         }
     }
 
@@ -353,22 +392,30 @@ impl Sessions {
             status: Status::Waiting,
             acp: None,
             base,
+            workflow: new.swarm.as_ref().map(|s| s.workflow.clone()),
+            workers: new.swarm.iter().flat_map(|s| &s.workers).map(|role| Worker { role: role.clone(), acp: None }).collect(),
             created: at,
             active: at,
         };
         let home = self.root.join(&id);
+        let prompt = new.swarm.map(|s| s.prompt);
         let made = fs::create_dir(&home)
             .with_context(|| format!("create {}", home.display()))
             .and_then(|()| Thread::open(&home.join(MAIN)))
-            .and_then(|thread| save(&self.root, &meta).map(|()| thread));
-        let thread = made.map_err(|e| {
+            .and_then(|thread| match &prompt {
+                Some(p) => home::write_file(&home.join(PROMPT), p.as_bytes()).with_context(|| format!("write {}", home.join(PROMPT).display())).map(|()| thread),
+                None => Ok(thread),
+            })
+            .and_then(|thread| swarm::seats(&home, &meta.workers).map(|seats| (thread, seats)))
+            .and_then(|made| save(&self.root, &meta).map(|()| made));
+        let (thread, seats) = made.map_err(|e| {
             if let Err(r) = discard(&home) {
                 error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a half-created session");
             }
             SessionError::Store(e)
         })?;
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
-        live.insert(id.clone(), Live::new(meta, thread, self.notes.clone()));
+        live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone()));
         if let Err(e) = self.start(&mut live, &id, new.text) {
             drop(live.remove(&id));
             if let Err(r) = discard(&home) {
@@ -422,7 +469,7 @@ impl Sessions {
     }
 
     /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins.
-    pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
+    pub async fn delete(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
         {
             let mut live = self.lock();
             let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
@@ -433,26 +480,30 @@ impl Sessions {
         let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let _held = link.lock().await;
         let dir = self.root.join(id);
-        let mut session = {
+        let (mut session, workers) = {
             let mut live = self.lock();
             fs::remove_file(dir.join(META)).with_context(|| format!("remove {}", dir.join(META).display())).map_err(SessionError::Store)?;
-            let session = live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            let mut session = live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if let Some(agent) = &session.agent {
                 agent.conn.stop();
             }
-            session
+            let workers = session.stop_seats();
+            session.closed.send_replace(true);
+            (session, workers)
         };
         guard.armed = false;
+        self.drop_tickets(id, false);
         for (_, reply) in session.asks.drain(..) {
             if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
                 debug!(session = %id, "queued follow-up left before delete");
             }
         }
         self.notes.send(Note::Session { id: id.to_owned(), meta: None }).ok();
-        if let Some(agent) = session.agent {
-            close(&agent).await;
+        for agent in session.agent.iter().chain(&workers) {
+            close(agent).await;
         }
         drop(session.thread);
+        drop(session.seats);
         fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display())).map_err(SessionError::Store)?;
         info!(session = %id, "session deleted");
         Ok(())
@@ -542,6 +593,7 @@ impl Sessions {
         session.turn = None;
         session.end(&self.root, status);
         session.ended.send_replace(n);
+        self.drop_tickets(id, true);
     }
 
     /// The session's running agent, started first if there is none.
@@ -559,6 +611,11 @@ impl Sessions {
         let id = id.as_str();
         let agent = self.agent(id).await?;
         let mut events = agent.events.lock().await;
+        let preface = agent.preface.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let text = match preface {
+            Some(prompt) => format!("{prompt}\n\n{text}"),
+            None => text,
+        };
         let prompt = agent.conn.prompt(&agent.session, &text);
         tokio::pin!(prompt);
         loop {
@@ -680,7 +737,8 @@ impl Sessions {
         let (tx, raw) = unbounded_channel();
         let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
         tokio::spawn(unrouted(raw));
-        let opened = open_session(&conn, &meta, &decl).await;
+        let mode = decl.main.mode.as_deref();
+        let opened = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level]).await;
         let session = match opened {
             Ok(session) => session,
             Err(e) => {
@@ -690,9 +748,24 @@ impl Sessions {
                 return Err(e.into());
             }
         };
+        let preface = match (&meta.workflow, &meta.acp) {
+            (Some(_), None) => {
+                let path = self.root.join(id).join(PROMPT);
+                match fs::read_to_string(&path).with_context(|| format!("read {}", path.display())) {
+                    Ok(prompt) => Some(prompt),
+                    Err(e) => {
+                        if let Err(c) = conn.close().await {
+                            warn!(session = %id, error = %c, "agent close after the workflow prompt could not be read");
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            _ => None,
+        };
         let (to_main, rx) = unbounded_channel();
         conn.deliver(&session, to_main);
-        let agent = Arc::new(Agent { conn, session, events: tokio::sync::Mutex::new(rx), worker: decl.worker.mode.clone() });
+        let agent = Arc::new(Agent::new(conn, session, rx, decl.worker.mode.clone(), preface));
         match self.keep(id, &agent)? {
             true => {
                 info!(session = %id, acp = %agent.session, "agent connected");
@@ -752,14 +825,14 @@ fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut
     Ok(())
 }
 
-async fn open_session(conn: &Connection, meta: &Meta, decl: &Decl) -> Result<String, AcpError> {
-    let mode = decl.main.mode.as_deref();
-    let session = match &meta.acp {
-        Some(acp) => conn.load_session(acp, &meta.dir, Policy::Approve, mode).await?,
-        None => conn.new_session(&meta.dir, Policy::Approve, mode).await?,
+/// Resumes `acp` or opens a new session in `dir`, then applies the model and level.
+async fn open_session(conn: &Connection, dir: &Path, acp: Option<&str>, policy: Policy, mode: Option<&str>, [model, level]: [&Option<String>; 2]) -> Result<String, AcpError> {
+    let session = match acp {
+        Some(acp) => conn.load_session(acp, dir, policy, mode).await?,
+        None => conn.new_session(dir, policy, mode).await?,
     };
     let mut config = session.config;
-    for (category, value) in [(SessionConfigOptionCategory::Model, &meta.model), (SessionConfigOptionCategory::ThoughtLevel, &meta.level)] {
+    for (category, value) in [(SessionConfigOptionCategory::Model, model), (SessionConfigOptionCategory::ThoughtLevel, level)] {
         let Some(value) = value else { continue };
         let option = acp::event::option(&config, category.clone())
             .ok_or_else(|| AcpError::ConfigRejected { id: format!("{category:?}"), value: value.clone(), current: None })?;
@@ -816,7 +889,8 @@ fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn new_id() -> anyhow::Result<String> {
+/// 16 random bytes in hex; session ids and `ely ask` tickets.
+pub(crate) fn new_id() -> anyhow::Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).context("random session id")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

@@ -1,0 +1,197 @@
+//! `ely ask` registers a ticket with Core over loopback HTTP, then waits like `ely wait`; `PENDING <ticket>` only once Core holds it.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::session::{AskError, Asked, BLOCK, new_id};
+use crate::{home, text};
+
+/// Core is asked to answer this much before the command's limit, so its answer arrives in time.
+const MARGIN: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AskRequest {
+    /// Made by the command, so after a lost acknowledgement it can still ask Core whether the consult was queued.
+    pub ticket: String,
+    pub cwd: PathBuf,
+    pub role: String,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WaitRequest {
+    pub ticket: String,
+    /// How long Core may wait for the reply; at most 480 s.
+    pub ms: u64,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskReply {
+    /// The ticket is registered and the consult queued.
+    Accepted,
+    Reply(String),
+    Pending(String),
+    Error(String),
+    NoTicket(String),
+}
+
+impl From<Result<Asked, AskError>> for AskReply {
+    fn from(r: Result<Asked, AskError>) -> Self {
+        match r {
+            Ok(Asked::Reply(text)) => Self::Reply(text),
+            Ok(Asked::Pending(ticket)) => Self::Pending(ticket),
+            Err(e @ AskError::NoTicket(_)) => Self::NoTicket(e.to_string()),
+            Err(e) => Self::Error(e.to_string()),
+        }
+    }
+}
+
+impl From<Result<(), AskError>> for AskReply {
+    fn from(r: Result<(), AskError>) -> Self {
+        match r {
+            Ok(()) => Self::Accepted,
+            Err(e) => Self::from(Err::<Asked, _>(e)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CoreFile {
+    port: u16,
+    token: String,
+}
+
+/// How one request ended.
+enum Sent {
+    Answer(AskReply),
+    /// The request went out whole but no answer came: `timed_out` when the deadline passed.
+    Unanswered { timed_out: bool, error: anyhow::Error },
+}
+
+pub fn ask(role: &str) -> anyhow::Result<()> {
+    let deadline = Instant::now() + BLOCK;
+    let message = stdin(deadline)?;
+    if message.trim().is_empty() {
+        bail!(text::ERR_EMPTY_MESSAGE);
+    }
+    let core = core()?;
+    let cwd = std::env::current_dir().context("current directory")?;
+    let ticket = new_id()?;
+    let body = serde_json::to_string(&AskRequest { ticket: ticket.clone(), cwd, role: role.to_owned(), message })?;
+    match post(&core, "/api/ask", &body, deadline)? {
+        Sent::Answer(AskReply::Accepted) => {}
+        Sent::Answer(AskReply::Error(e) | AskReply::NoTicket(e)) => bail!(e),
+        Sent::Answer(other) => bail!("unexpected answer from Core to ely ask: {other:?}"),
+        Sent::Unanswered { error, .. } => match wait_until(&core, &ticket, deadline)? {
+            Sent::Answer(AskReply::NoTicket(_)) => return Err(error.context("Core did not queue the request")),
+            sent => return show(sent, &ticket),
+        },
+    }
+    show(wait_until(&core, &ticket, deadline)?, &ticket)
+}
+
+pub fn wait(ticket: &str) -> anyhow::Result<()> {
+    let deadline = Instant::now() + BLOCK;
+    let core = core()?;
+    show(wait_until(&core, ticket, deadline)?, ticket)
+}
+
+fn wait_until(core: &CoreFile, ticket: &str, deadline: Instant) -> anyhow::Result<Sent> {
+    let ms = left(deadline).map_or(0, |d| d.saturating_sub(MARGIN).as_millis());
+    let body = serde_json::to_string(&WaitRequest { ticket: ticket.to_owned(), ms: u64::try_from(ms)? })?;
+    post(core, "/api/wait", &body, deadline)
+}
+
+/// Prints the reply, or `PENDING <ticket>` when the deadline passed; any other end exits non-zero.
+fn show(sent: Sent, ticket: &str) -> anyhow::Result<()> {
+    match sent {
+        Sent::Answer(AskReply::Reply(text)) => println!("{text}"),
+        Sent::Answer(AskReply::Pending(_)) | Sent::Unanswered { timed_out: true, .. } => println!("PENDING {ticket}"),
+        Sent::Answer(AskReply::Error(e) | AskReply::NoTicket(e)) => bail!(e),
+        Sent::Answer(AskReply::Accepted) => bail!("unexpected answer from Core to ely wait: accepted"),
+        Sent::Unanswered { error, .. } => return Err(error),
+    }
+    Ok(())
+}
+
+fn left(deadline: Instant) -> Option<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+}
+
+/// Reads all of stdin; input still open at the deadline is an error and nothing is sent.
+fn stdin(deadline: Instant) -> anyhow::Result<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut message = String::new();
+        let read = std::io::stdin().read_to_string(&mut message).map(|_| message);
+        tx.send(read).ok();
+    });
+    match rx.recv_timeout(left(deadline).unwrap_or_default()) {
+        Ok(read) => read.context("read stdin"),
+        Err(_) => bail!(text::ERR_STDIN_OPEN.replace("{secs}", &BLOCK.as_secs().to_string())),
+    }
+}
+
+fn core() -> anyhow::Result<CoreFile> {
+    let file = home::data_dir(&home::home()?).join("core.json");
+    match std::fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parse {}", file.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => bail!(text::ERR_CORE_DOWN),
+        Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
+    }
+}
+
+/// Sends one request within `deadline`; failing to send it whole is an error, failing after is `Unanswered`.
+fn post(core: &CoreFile, path: &str, body: &str, deadline: Instant) -> anyhow::Result<Sent> {
+    let timeout = || anyhow::anyhow!("no answer from Core within {} s", BLOCK.as_secs());
+    let limit = left(deadline).ok_or_else(timeout)?;
+    let mut stream = match TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, core.port)), limit) {
+        Ok(stream) => stream,
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => bail!(text::ERR_CORE_DOWN),
+        Err(e) => return Err(e).context(format!("connect to 127.0.0.1:{}", core.port)),
+    };
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        core.token,
+        body.len()
+    );
+    let mut rest = request.as_bytes();
+    while !rest.is_empty() {
+        stream.set_write_timeout(Some(left(deadline).ok_or_else(timeout)?)).context("set write timeout")?;
+        match stream.write(rest) {
+            Ok(0) => bail!("Core closed the connection while the request was sent"),
+            Ok(n) => rest = &rest[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e).context("send request to Core"),
+        }
+    }
+    let mut response = Vec::new();
+    loop {
+        let Some(limit) = left(deadline) else { return Ok(Sent::Unanswered { timed_out: true, error: timeout() }) };
+        stream.set_read_timeout(Some(limit)).context("set read timeout")?;
+        let mut chunk = [0u8; 8192];
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => response.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Ok(Sent::Unanswered { timed_out: true, error: timeout() }),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Ok(Sent::Unanswered { timed_out: false, error: anyhow::Error::new(e).context("read the answer from Core") }),
+        }
+    }
+    let response = String::from_utf8(response).context("answer from Core is not UTF-8")?;
+    let Some((head, body)) = response.split_once("\r\n\r\n") else {
+        return Ok(Sent::Unanswered { timed_out: false, error: anyhow::anyhow!("incomplete answer from Core: {response:?}") });
+    };
+    let status = head.lines().next().unwrap_or_default();
+    if status.split_whitespace().nth(1) != Some("200") {
+        bail!("Core answered {status}: {body}");
+    }
+    serde_json::from_str(body).map(Sent::Answer).with_context(|| format!("parse the answer from Core: {body}"))
+}

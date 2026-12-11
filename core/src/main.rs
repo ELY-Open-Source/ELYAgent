@@ -61,8 +61,8 @@ fn main() -> anyhow::Result<()> {
         Command::Link { via: Link::Cloudflare { url: _, code: _ } } => "ely link cloudflare",
         Command::Link { via: Link::Tailscale } => "ely link tailscale",
         Command::Check { agent } => return ely::check::cli(&agent),
-        Command::Ask { role: _ } => "ely ask",
-        Command::Wait { ticket: _ } => "ely wait",
+        Command::Ask { role } => return ely::ask::ask(&role),
+        Command::Wait { ticket } => return ely::ask::wait(&ticket),
         Command::Tasks { path: _ } => "ely tasks",
     };
     bail!(text::ERR_NOT_READY.replace("{command}", command))

@@ -235,9 +235,7 @@ fn check_autostart(_home: &Path) {
 fn unimplemented_commands_report_not_ready() {
     let home = fresh_home("not_ready");
     for (args, name) in [
-        (&["ask", "reviewer"][..], "ely ask"),
-        (&["wait", "t1"], "ely wait"),
-        (&["tasks", "TASKS.md"], "ely tasks"),
+        (&["tasks", "TASKS.md"][..], "ely tasks"),
         (&["link", "tailscale"], "ely link tailscale"),
         (&["link", "cloudflare", "https://hub.example", "ABCD1234"], "ely link cloudflare"),
     ] {
@@ -245,6 +243,9 @@ fn unimplemented_commands_report_not_ready() {
         assert!(!out.status.success());
         assert!(stderr(&out).contains(&text::ERR_NOT_READY.replace("{command}", name)), "{}", stderr(&out));
     }
+    let out = ely(&home).args(["wait", "t1"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(text::ERR_CORE_DOWN), "{}", stderr(&out));
     let out = ely(&home).args(["check", "nosuch"]).output().unwrap();
     assert!(!out.status.success());
     assert!(stderr(&out).contains(&text::ERR_UNKNOWN_AGENT.replace("{agent}", "nosuch")), "{}", stderr(&out));

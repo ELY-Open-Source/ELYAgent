@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+const ELY: &str = env!("CARGO_BIN_EXE_ely");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -221,9 +222,6 @@ async fn bad_frames_and_later_methods_fail_with_a_kind() {
     client.ws.send(Message::Binary(vec![1, 2].into())).await.unwrap();
     assert_eq!(client.answer(0).await["error"]["kind"], "bad_request");
     let later = [
-        ("workflows.list", None),
-        ("workflows.save", Some(json!({"workflow": {"name": "w", "roles": [], "prompt": "", "default": false, "builtin": false}}))),
-        ("workflows.delete", Some(json!({"name": "w"}))),
         ("link.get", None),
         ("link.set", Some(json!({"via": "tailscale"}))),
     ];
@@ -371,5 +369,228 @@ async fn an_added_agent_without_results_is_checked_when_core_starts() {
     let saved: Value = serde_json::from_slice(&fs::read(data.join("agents.json")).unwrap()).unwrap();
     assert_eq!(saved["checks"]["stub"]["read_only"]["result"], "pass");
     drop(client);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A Core that `ely` finds through `<root>/.config/ely/core.json`, with two checked and enabled stub agents: `main` runs `ely ask` for each `` `ask <role>: <message>` `` it is sent, `quick` waits `slow` seconds on a message starting with SLOW.
+async fn swarm(root: &Path, slow: u64) -> (u16, Client) {
+    let port = start(root).await;
+    let config = ely::home::data_dir(root);
+    fs::create_dir_all(&config).unwrap();
+    ely::home::write_core_file(&config, port, TOKEN).unwrap();
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let mut client = Client::connect(port).await;
+    let main = json!({"id": "main", "name": "Main", "detect": STUB, "command": [STUB, "--load", state, "--touch", "--ask", ELY, "--home", root]});
+    let quick = json!({"id": "quick", "name": "Quick", "detect": STUB, "command": [STUB, "--load", state, "--touch", "--slow", slow.to_string()]});
+    for decl in [main, quick] {
+        let id = decl["id"].as_str().unwrap().to_owned();
+        client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+        assert_eq!(checked(&mut client, &id).await["fit"], "worker");
+        client.ok("agents.update", json!({"op": "enable", "id": id, "on": true})).await;
+    }
+    (port, client)
+}
+
+fn workflow(name: &str, roles: &[(&str, &str)], default: bool) -> Value {
+    let roles: Vec<Value> = roles.iter().map(|(role, agent)| json!({"name": role, "agent": agent})).collect();
+    json!({"name": name, "roles": roles, "prompt": "PROMPT-MARK\n", "default": default, "builtin": false})
+}
+
+/// A raw HTTP/1.1 POST of JSON; returns the status code and body.
+async fn post(port: u16, path: &str, token: Option<&str>, body: &Value) -> (u16, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let body = body.to_string();
+    let request = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status = response[9..12].parse().unwrap();
+    (status, response.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default())
+}
+
+/// Runs `ely <args>` with `home` as home directory in `dir`; blocks a runtime thread, so callers use the multi-thread runtime.
+fn ely(home: &Path, dir: &Path, args: &[&str], stdin: &str) -> (bool, String, String) {
+    use std::io::Write;
+    let mut child = std::process::Command::new(ELY)
+        .args(args)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// Polls until the session is waiting; pushes may be minutes apart, longer than one frame wait.
+async fn waiting(client: &mut Client, id: &str, limit: Duration) {
+    let start = std::time::Instant::now();
+    loop {
+        let list = client.ok("sessions.list", Value::Null).await;
+        if list.as_array().unwrap().iter().any(|m| m["id"] == id && m["status"] == "waiting") {
+            return;
+        }
+        assert!(start.elapsed() < limit, "session {id} still running");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn thread(client: &mut Client, id: &str, thread: &str) -> Vec<Value> {
+    client.ok("thread.read", json!({"session": id, "thread": thread})).await.as_array().unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swarm_sessions_consult_workers_with_ely_ask() {
+    let root = workdir("protocol-swarm");
+    let project = root.join("project");
+    fs::create_dir_all(project.join("sub")).unwrap();
+    let (port, mut client) = swarm(&root, 3).await;
+
+    let list = client.ok("workflows.list", Value::Null).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!((&list[0]["name"], &list[0]["default"], &list[0]["builtin"]), (&json!("ely"), &json!(true), &json!(true)));
+    let mut ely_flow = list[0].clone();
+    ely_flow["prompt"] = json!("changed");
+    assert_eq!(client.fails("workflows.save", Some(json!({"workflow": ely_flow}))).await, "builtin");
+    assert_eq!(client.fails("workflows.delete", Some(json!({"name": "ely"}))).await, "builtin");
+    let pair = workflow("pair", &[("main", "main"), ("tester", "quick")], true);
+    client.ok("workflows.save", json!({"workflow": pair})).await;
+    assert_eq!(client.fails("workflows.save", Some(json!({"workflow": pair}))).await, "duplicate");
+    let helper = workflow("bad", &[("main", "main"), ("helper", "pi")], false);
+    assert_eq!(client.fails("workflows.save", Some(json!({"workflow": helper}))).await, "not_worker");
+    let nine: Vec<(String, &str)> = (0..9).map(|i| (format!("w{i}"), "quick")).collect();
+    let mut roles: Vec<(&str, &str)> = nine.iter().map(|(r, a)| (r.as_str(), *a)).collect();
+    roles.push(("main", "main"));
+    assert_eq!(client.fails("workflows.save", Some(json!({"workflow": workflow("big", &roles, false)}))).await, "invalid");
+    client.ok("workflows.save", json!({"workflow": workflow("trio", &[("main", "main"), ("a", "quick"), ("b", "quick")], false)})).await;
+    let list = client.ok("workflows.list", Value::Null).await;
+    let default = list.as_array().unwrap().iter().find(|w| w["default"] == true).unwrap()["name"].as_str().unwrap().to_owned();
+    assert_eq!(default, "pair");
+
+    let start = |workflow: &str, text: &str| json!({"dir": project, "workflow": workflow, "text": text});
+    assert_eq!(client.fails("session.create", Some(json!({"dir": project, "agent": "main", "workflow": "pair", "text": "x"}))).await, "bad_request");
+    assert_eq!(client.fails("session.create", Some(start("ghost", "x"))).await, "workflow_not_found");
+    let meta = client.ok("session.create", start(&default, "`ask tester: hello`")).await;
+    let id = meta["id"].as_str().unwrap().to_owned();
+    assert_eq!((&meta["agent"], &meta["workflow"], &meta["workers"][0]["role"]["name"]), (&json!("main"), &json!("pair"), &json!("tester")));
+    assert_eq!(meta["workers"].as_array().unwrap().len(), 1);
+    waiting(&mut client, &id, WAIT).await;
+    let main = thread(&mut client, &id, "main").await;
+    assert_eq!(types(&json!(main)), ["1:user", "2:status", "3:consult", "4:text", "5:status"]);
+    assert_eq!((&main[0]["text"], &main[2]["role"]), (&json!("`ask tester: hello`"), &json!("tester")));
+    let said = main[3]["text"].as_str().unwrap();
+    assert!(said.starts_with("stub: PROMPT-MARK") && said.ends_with("[ask tester -> stub: hello]"), "{said}");
+    let tester = thread(&mut client, &id, "tester").await;
+    assert_eq!(types(&json!(tester)), ["1:user", "2:status", "3:text", "4:status"]);
+    assert_eq!((&tester[0]["text"], &tester[2]["text"]), (&json!("hello"), &json!("stub: hello")));
+    assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "a"}))).await, "thread_not_found");
+
+    client.ok("session.send", json!({"session": id, "text": "`ask ghost: hi` `ask tester: again`"})).await;
+    waiting(&mut client, &id, WAIT).await;
+    let main = thread(&mut client, &id, "main").await;
+    let said = main.iter().rev().find(|e| e["type"] == "text").unwrap()["text"].as_str().unwrap();
+    let no_role = ely::text::ERR_NO_ROLE.replace("{role}", "ghost");
+    assert!(!said.contains("PROMPT-MARK") && said.contains(&format!("[ask ghost -> failed: Error: {no_role}]")) && said.ends_with("[ask tester -> stub: again]"), "{said}");
+    let users: Vec<&Value> = main.iter().filter(|e| e["type"] == "user").collect();
+    assert_eq!(users.len(), 2, "user messages are the two sent");
+    assert!(users.iter().all(|u| !u["text"].as_str().unwrap().contains("stub:")));
+    assert_eq!(main.iter().filter(|e| e["type"] == "consult").count(), 2);
+    assert_eq!(thread(&mut client, &id, "tester").await.len(), 8);
+
+    let (ok, _, err) = ely(&root, &project.join("sub"), &["ask", "tester"], "hi");
+    assert!(!ok && err.contains(&ely::text::ERR_NO_SESSION.replace("{path}", "")[..17]), "{err}");
+    let (ok, _, err) = ely(&root, &project, &["ask", "tester"], " \n");
+    assert!(!ok && err.contains(ely::text::ERR_EMPTY_MESSAGE), "{err}");
+    let (ok, _, err) = ely(&root, &project, &["wait", "0123"], "");
+    assert!(!ok && err.contains(&ely::text::ERR_NO_TICKET.replace("{ticket}", "0123")), "{err}");
+    let nobody = root.join("nobody");
+    fs::create_dir(&nobody).unwrap();
+    let (ok, _, err) = ely(&nobody, &project, &["ask", "tester"], "hi");
+    assert!(!ok && err.contains(ely::text::ERR_CORE_DOWN), "{err}");
+    assert_eq!(post(port, "/api/ask", None, &json!({"ticket": "0".repeat(32), "cwd": project, "role": "tester", "message": "hi"})).await.0, 401);
+
+    client.ok("workflows.save", json!({"previous": "trio", "workflow": workflow("trio", &[("main", "main"), ("a", "quick"), ("b", "quick")], true)})).await;
+    let list = client.ok("workflows.list", Value::Null).await;
+    let default = list.as_array().unwrap().iter().find(|w| w["default"] == true).unwrap()["name"].as_str().unwrap().to_owned();
+    assert_eq!(default, "trio");
+    let trio = client.ok("session.create", start(&default, "plain")).await;
+    let names: Vec<&Value> = trio["workers"].as_array().unwrap().iter().map(|w| &w["role"]["name"]).collect();
+    assert_eq!(names, [&json!("a"), &json!("b")]);
+    waiting(&mut client, trio["id"].as_str().unwrap(), WAIT).await;
+
+    let five: Vec<(String, &str)> = (1..=5).map(|i| (format!("w{i}"), "quick")).collect();
+    let mut roles: Vec<(&str, &str)> = five.iter().map(|(r, a)| (r.as_str(), *a)).collect();
+    roles.insert(0, ("main", "main"));
+    client.ok("workflows.save", json!({"workflow": workflow("five", &roles, false)})).await;
+    let busy = client.ok("session.create", start("five", "`ask w1: SLOW first`")).await;
+    let busy = busy["id"].as_str().unwrap().to_owned();
+    let submit = |role: &str, message: &str, ticket: String| {
+        let body = json!({"ticket": ticket, "cwd": project.join("sub"), "role": role, "message": message});
+        async move { serde_json::from_str::<Value>(&post(port, "/api/ask", Some(TOKEN), &body).await.1).unwrap() }
+    };
+    let read = |ticket: String| async move { serde_json::from_str::<Value>(&post(port, "/api/wait", Some(TOKEN), &json!({"ticket": ticket, "ms": 60_000})).await.1).unwrap() };
+    let mut asks = Vec::new();
+    for (n, (role, message)) in [("w2", "SLOW 2"), ("w1", "SLOW 1"), ("w3", "SLOW 3"), ("w1", "SLOW 1b"), ("w4", "SLOW 4"), ("w1", "SLOW 1c"), ("w5", "SLOW 5")].into_iter().enumerate() {
+        let ticket = format!("{n:032x}");
+        assert_eq!(submit(role, message, ticket.clone()).await, json!("accepted"));
+        asks.push((message, tokio::spawn(read(ticket))));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let bad_ticket = ely::text::ERR_BAD_TICKET.replace("{ticket}", &format!("{:032x}", 0));
+    assert_eq!(submit("w2", "again", format!("{:032x}", 0)).await, json!({"error": bad_ticket}));
+    assert!(submit("w2", "again", "../x".to_owned()).await["error"].is_string());
+    for (message, ask) in asks {
+        assert_eq!(ask.await.unwrap(), json!({"reply": format!("stub: {message}")}));
+    }
+    waiting(&mut client, &busy, WAIT).await;
+    let last = format!("{:032x}", 6);
+    assert_eq!(read(last.clone()).await, json!({"reply": "stub: SLOW 5"}), "a result can be read again");
+    client.ok("session.send", json!({"session": busy, "text": "plain"})).await;
+    waiting(&mut client, &busy, WAIT).await;
+    assert_eq!(read(last.clone()).await, json!({"no_ticket": ely::text::ERR_NO_TICKET.replace("{ticket}", &last)}), "finished tickets end with the next main turn");
+    let w1: Vec<Value> = thread(&mut client, &busy, "w1").await.into_iter().filter(|e| e["type"] == "user" && e["text"] != "SLOW first").map(|e| e["text"].clone()).collect();
+    assert_eq!(w1, [json!("SLOW 1"), json!("SLOW 1b"), json!("SLOW 1c")], "one role runs its consults in the order asked");
+    let mut spans = Vec::new();
+    for i in 1..=5 {
+        let events = thread(&mut client, &busy, &format!("w{i}")).await;
+        let at: Vec<u64> = events.iter().filter(|e| e["type"] == "status").map(|e| e["at"].as_u64().unwrap()).collect();
+        assert_eq!(at.len(), if i == 1 { 8 } else { 2 }, "w{i}: {events:?}");
+        assert!(at.windows(2).all(|w| w[0] <= w[1]), "w{i} turns overlap: {at:?}");
+        spans.extend(at.chunks(2).map(|c| (c[0], c[1])));
+    }
+    let most = spans.iter().map(|(s, _)| spans.iter().filter(|(a, b)| a <= s && s < b).count()).max().unwrap();
+    assert_eq!(most, 3, "{spans:?}");
+
+    for s in client.ok("sessions.list", Value::Null).await.as_array().unwrap().clone() {
+        client.ok("session.delete", json!({"session": s["id"]})).await;
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "takes 12 minutes; run with --ignored"]
+async fn a_slow_worker_is_waited_for_through_pending_and_ely_wait() {
+    let root = workdir("protocol-slow");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let (_port, mut client) = swarm(&root, 720).await;
+    client.ok("workflows.save", json!({"workflow": workflow("slow", &[("main", "main"), ("reviewer", "quick")], true)})).await;
+    let meta = client.ok("session.create", json!({"dir": project, "workflow": "slow", "text": "`ask reviewer: SLOW review`"})).await;
+    let id = meta["id"].as_str().unwrap().to_owned();
+    waiting(&mut client, &id, Duration::from_secs(900)).await;
+    let main = thread(&mut client, &id, "main").await;
+    let said = main.iter().find(|e| e["type"] == "text").unwrap()["text"].as_str().unwrap();
+    assert!(said.ends_with("[ask reviewer -> PENDING; wait -> stub: SLOW review]"), "{said}");
+    let consult = main.iter().find(|e| e["type"] == "consult").unwrap();
+    assert!(consult["ms"].as_u64().unwrap() >= 720_000, "{consult}");
+    let reviewer = thread(&mut client, &id, "reviewer").await;
+    assert_eq!(reviewer.iter().filter(|e| e["type"] == "user").count(), 1, "the request was sent once");
+    client.ok("session.delete", json!({"session": id})).await;
     fs::remove_dir_all(&root).unwrap();
 }
