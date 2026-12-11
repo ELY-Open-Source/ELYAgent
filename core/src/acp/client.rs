@@ -68,6 +68,8 @@ struct Route {
 }
 
 type Routes = Arc<Mutex<HashMap<String, Route>>>;
+/// Per-session event receivers; a session without one goes to the connection's shared event channel.
+type Sinks = Arc<Mutex<HashMap<String, UnboundedSender<Event>>>>;
 
 /// Owns a route this call created; dropping it before `ready` removes the route.
 struct Claim {
@@ -110,8 +112,9 @@ pub struct Connection {
     cx: ConnectionTo<Agent>,
     init: InitializeResponse,
     routes: Routes,
-    stop: Option<oneshot::Sender<()>>,
-    task: JoinHandle<Result<(), AcpError>>,
+    sinks: Sinks,
+    stop: Mutex<Option<oneshot::Sender<()>>>,
+    task: Mutex<Option<JoinHandle<Result<(), AcpError>>>>,
 }
 
 pub fn spawn(command: &[String]) -> Result<AcpAgent, AcpError> {
@@ -225,14 +228,15 @@ fn advance(routes: &Routes, id: &str) {
 }
 
 impl Connection {
-    /// Spawns `command` plus `args`, initializes ACP, and forwards live events as (session id, event).
+    /// Spawns `command` plus `args`, initializes ACP, and forwards live events as (session id, event), or to the session's own receiver once `deliver` set one; both keep the agent's order relative to responses.
     pub async fn start(command: &[String], args: &[String], events: UnboundedSender<(String, Event)>) -> Result<Self, AcpError> {
         #[cfg(windows)]
         crate::job::contain().map_err(AcpError::ProcessGroup)?;
         let argv: Vec<String> = command.iter().chain(args).cloned().collect();
         let agent = spawn(&argv)?;
         let routes: Routes = Arc::default();
-        let (notify_routes, permit_routes) = (routes.clone(), routes.clone());
+        let sinks: Sinks = Arc::default();
+        let (notify_routes, permit_routes, notify_sinks) = (routes.clone(), routes.clone(), sinks.clone());
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop, stop_rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -245,9 +249,14 @@ impl Connection {
                         if route(&notify_routes, &n) {
                             let sid = n.session_id.to_string();
                             let lost = drift(&notify_routes, &n).map(Event::ModeLost);
+                            let sink = notify_sinks.lock().unwrap_or_else(PoisonError::into_inner).get(&sid).cloned();
                             for e in event::map(n.update).into_iter().chain(lost) {
-                                if events.send((sid.clone(), e)).is_err() {
-                                    warn!("event receiver dropped");
+                                let sent = match &sink {
+                                    Some(sink) => sink.send(e).is_ok(),
+                                    None => events.send((sid.clone(), e)).is_ok(),
+                                };
+                                if !sent {
+                                    warn!(session = %sid, "event receiver dropped");
                                 }
                             }
                         }
@@ -280,7 +289,17 @@ impl Connection {
         };
         let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await.map_err(AcpError::from_acp)?;
         info!(agent = ?init.agent_info, load = init.agent_capabilities.load_session, fork = init.agent_capabilities.session_capabilities.fork.is_some(), "initialized");
-        Ok(Self { cx, init, routes, stop: Some(stop), task })
+        Ok(Self { cx, init, routes, sinks, stop: Mutex::new(Some(stop)), task: Mutex::new(Some(task)) })
+    }
+
+    /// Sends the session's later events to `to` instead of the shared channel.
+    pub fn deliver(&self, session: &str, to: UnboundedSender<Event>) {
+        self.sinks.lock().unwrap_or_else(PoisonError::into_inner).insert(session.to_owned(), to);
+    }
+
+    /// Stops delivering the session's events to its own receiver.
+    pub fn undeliver(&self, session: &str) {
+        self.sinks.lock().unwrap_or_else(PoisonError::into_inner).remove(session);
     }
 
     pub fn can_load(&self) -> bool {
@@ -450,14 +469,23 @@ impl Connection {
         self.cx.send_notification(CancelNotification::new(session.to_owned())).map_err(AcpError::from_acp)
     }
 
-    /// Ends the connection; the agent gets stdin EOF, then is terminated if it lingers.
-    pub async fn close(mut self) -> Result<(), AcpError> {
-        if let Some(stop) = self.stop.take()
+    /// Starts ending the connection: requests still waiting fail, the agent gets stdin EOF, then is terminated if it lingers.
+    pub fn stop(&self) {
+        if let Some(stop) = self.stop.lock().unwrap_or_else(PoisonError::into_inner).take()
             && stop.send(()).is_err()
         {
             debug!("connection already ended");
         }
-        (&mut self.task).await.map_err(|e| AcpError::Agent(e.to_string()))?
+    }
+
+    /// Stops the connection and waits for the agent to exit; a second call returns at once.
+    pub async fn close(&self) -> Result<(), AcpError> {
+        self.stop();
+        let task = self.task.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match task {
+            Some(task) => task.await.map_err(|e| AcpError::Agent(e.to_string()))?,
+            None => Ok(()),
+        }
     }
 }
 

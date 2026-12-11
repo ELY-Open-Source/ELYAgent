@@ -206,7 +206,6 @@ async fn bad_frames_and_later_methods_fail_with_a_kind() {
     client.ws.send(Message::Binary(vec![1, 2].into())).await.unwrap();
     assert_eq!(client.answer(0).await["error"]["kind"], "bad_request");
     let later = [
-        ("followup.ask", Some(json!({"session": "s", "question": "q"}))),
         ("workflows.list", None),
         ("workflows.save", Some(json!({"workflow": {"name": "w", "roles": [], "prompt": "", "default": false, "builtin": false}}))),
         ("workflows.delete", Some(json!({"name": "w"}))),
@@ -219,6 +218,7 @@ async fn bad_frames_and_later_methods_fail_with_a_kind() {
     assert_eq!(client.fails("session.send", Some(json!({"session": "0".repeat(32), "text": "hi"}))).await, "session_not_found");
     assert_eq!(client.fails("thread.read", Some(json!({"session": "0".repeat(32), "thread": "main"}))).await, "session_not_found");
     assert_eq!(client.fails("files.tree", Some(json!({"session": "0".repeat(32)}))).await, "session_not_found");
+    assert_eq!(client.fails("followup.ask", Some(json!({"session": "0".repeat(32), "question": "q"}))).await, "session_not_found");
     fs::remove_dir_all(&root).unwrap();
 }
 

@@ -1,6 +1,6 @@
 //! Scriptable ACP test agent. It never edits files or runs commands, so it never registers a checklist.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
     InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionCapabilities,
-    SessionForkCapabilities, SessionNotification, SessionUpdate, StopReason, TextContent,
+    SessionForkCapabilities, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Error, Stdio};
@@ -21,7 +21,7 @@ const CRASH: i32 = 3;
 
 #[derive(Parser, Debug, Clone)]
 struct Script {
-    /// Seconds to wait before each reply; `session/cancel` ends the wait.
+    /// Seconds to wait before each reply in a session from `session/new`; forks reply at once unless `--slow-fork`. `session/cancel` ends the wait.
     #[arg(long, default_value_t = 0)]
     delay: u64,
     /// Exit with code 3 on the Nth prompt, counted from 1 across sessions, without replying.
@@ -33,6 +33,12 @@ struct Script {
     /// Refuse `session/new` with Authentication required, as an agent that is not logged in does.
     #[arg(long)]
     login: bool,
+    /// Send `stub: started` as soon as a prompt in a session from `session/new` arrives.
+    #[arg(long)]
+    ack: bool,
+    /// Make forks wait `--delay` too.
+    #[arg(long)]
+    slow_fork: bool,
 }
 
 #[derive(Default)]
@@ -40,6 +46,7 @@ struct State {
     sessions: AtomicU64,
     prompts: AtomicU32,
     cancels: Mutex<HashMap<String, Arc<Notify>>>,
+    forks: Mutex<HashSet<String>>,
 }
 
 impl State {
@@ -76,20 +83,29 @@ fn reply(prompt: &PromptRequest) -> String {
     format!("stub: {}", text.join(" "))
 }
 
-async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<StopReason, Error> {
+/// Replies with the prompt text and reports the reply's length in bytes as the turn's token usage.
+async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
     let session = prompt.session_id.to_string();
+    let forked = state.forks.lock().unwrap_or_else(|e| e.into_inner()).contains(&session);
+    let delay = if forked && !script.slow_fork { 0 } else { script.delay };
+    if script.ack && !forked {
+        let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new("stub: started")));
+        cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
+    }
     tokio::select! {
-        () = tokio::time::sleep(Duration::from_secs(script.delay)) => {}
+        () = tokio::time::sleep(Duration::from_secs(delay)) => {}
         () = signal.notified() => {
             info!(%session, "prompt cancelled");
-            return Ok(StopReason::Cancelled);
+            return Ok(PromptResponse::new(StopReason::Cancelled));
         }
     }
     state.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
-    let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(reply(&prompt))));
+    let text = reply(&prompt);
+    let tokens = text.len() as u64;
+    let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(text)));
     cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
-    info!(%session, "prompt answered");
-    Ok(StopReason::EndTurn)
+    info!(%session, forked, "prompt answered");
+    Ok(PromptResponse::new(StopReason::EndTurn).usage(Usage::new(tokens, 0, tokens)))
 }
 
 #[tokio::main]
@@ -133,6 +149,7 @@ async fn main() -> Result<(), Error> {
                     return responder.respond_with_error(Error::method_not_found());
                 }
                 let id = fork_state.session();
+                fork_state.forks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
                 info!(main = %request.session_id, fork = %id, "session forked");
                 responder.respond(ForkSessionResponse::new(id))
             },
@@ -148,8 +165,7 @@ async fn main() -> Result<(), Error> {
                 let signal = prompt_state.cancel_signal(&prompt.session_id.to_string());
                 let (script, state, connection) = (script.clone(), prompt_state.clone(), cx.clone());
                 cx.spawn(async move {
-                    let stop = answer(script, state, prompt, signal, connection).await;
-                    responder.respond_with_result(stop.map(PromptResponse::new))
+                    responder.respond_with_result(answer(script, state, prompt, signal, connection).await)
                 })
             },
             agent_client_protocol::on_receive_request!(),

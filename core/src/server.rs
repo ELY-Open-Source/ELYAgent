@@ -126,8 +126,8 @@ impl Core {
                 let (dir, base) = self.sessions.files(&t.session)?;
                 blocking("files.diff", move || files::diff(&dir, base.as_deref()).map_err(Failure::from)).await.map(|text| Reply::FilesDiff(FileText { text }))
             }
-            c @ (Call::FollowupAsk(_)
-            | Call::WorkflowsList
+            Call::FollowupAsk(f) => Ok(Reply::FollowupAsk(self.sessions.followup(&f.session, f.question).await?)),
+            c @ (Call::WorkflowsList
             | Call::WorkflowsSave(_)
             | Call::WorkflowsDelete(_)
             | Call::LinkGet
@@ -406,6 +406,7 @@ impl From<SessionError> for Failure {
             SessionError::DirBusy { .. } => ErrorKind::DirBusy,
             SessionError::Running(_) => ErrorKind::Running,
             SessionError::Files(f) => ErrorKind::from(f),
+            SessionError::Agent(a) => ErrorKind::of(a).unwrap_or(ErrorKind::Store),
             SessionError::Store(_) => ErrorKind::Store,
         };
         failure(kind, e.to_string())

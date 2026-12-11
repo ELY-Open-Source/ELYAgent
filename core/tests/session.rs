@@ -122,6 +122,46 @@ async fn one_running_session_per_directory_and_stop_waits() {
 }
 
 #[tokio::test]
+async fn followup_answers_from_a_fork_while_the_main_turn_runs() {
+    let root = workdir("session-followup");
+    let (project, other) = (root.join("project"), root.join("other"));
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(&other).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "3", "--fork", "--ack"]), stub("plain", &[])])).unwrap();
+    let main = sessions.create(new(&project, "slow", "long")).unwrap();
+    let start = Instant::now();
+    while !kinds(&sessions, &main.id).contains(&Kind::Text { text: "stub: started".into() }) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the agent never got the main prompt");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let before = kinds(&sessions, &main.id);
+    let first = sessions.followup(&main.id, "first?".into()).await.unwrap();
+    let running = status(&sessions, &main.id);
+    let (second, third) = tokio::join!(sessions.followup(&main.id, "second?".into()), sessions.followup(&main.id, "third?".into()));
+    let (second, third) = (second.unwrap(), third.unwrap());
+    let during = kinds(&sessions, &main.id);
+    wait_for(&sessions, &main.id, Status::Waiting).await;
+    let after = kinds(&sessions, &main.id);
+    let plain = sessions.create(new(&other, "plain", "hi")).unwrap();
+    wait_for(&sessions, &plain.id, Status::Waiting).await;
+    let no_fork = sessions.followup(&plain.id, "why?".into()).await.err();
+    let missing = sessions.followup(&"0".repeat(32), "q".into()).await.err();
+    for id in [&main.id, &plain.id] {
+        sessions.delete(id).await.unwrap();
+    }
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!((first.text.as_str(), first.tokens), ("stub: first?", Some(12)));
+    assert_eq!(running, Status::Running, "the main turn was interrupted");
+    assert_eq!(second.text, "stub: Earlier follow-up questions and answers:\n\nQuestion: first?\nAnswer: stub: first?\n\nQuestion: second?");
+    assert!(third.text.ends_with("Question: second?\nAnswer: stub: Earlier follow-up questions and answers:\n\nQuestion: first?\nAnswer: stub: first?\n\nQuestion: second?\n\nQuestion: third?"), "{}", third.text);
+    assert_eq!(during, before, "the follow-up added events to the main thread");
+    let finished = [Kind::Text { text: "stub: long".into() }, Kind::Status { status: Status::Waiting }];
+    assert_eq!(after, [before.as_slice(), &finished].concat(), "the main turn did not finish on its own");
+    assert!(matches!(&no_fork, Some(SessionError::Agent(e)) if ErrorKind::of(e) == Some(ErrorKind::NoFork)), "{no_fork:?}");
+    assert!(matches!(missing, Some(SessionError::NotFound(_))), "{missing:?}");
+}
+
+#[tokio::test]
 async fn agent_crash_records_the_error_and_marks_stuck() {
     let root = workdir("session-crash");
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &["--crash-on", "1"])])).unwrap();
@@ -272,4 +312,25 @@ async fn abandoned_delete_leaves_the_session_usable() {
     assert_eq!(events.iter().filter(|k| matches!(k, Kind::User { .. })).count(), 2, "{events:?}");
     assert_eq!(events.last(), Some(&Kind::Status { status: Status::Waiting }));
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn delete_ends_a_waiting_followup() {
+    let root = workdir("session-followup-delete");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "60", "--fork", "--slow-fork"])])).unwrap();
+    let main = sessions.create(new(&project, "slow", "long")).unwrap();
+    let asking = tokio::spawn({
+        let (sessions, id) = (sessions.clone(), main.id.clone());
+        async move { sessions.followup(&id, "q".into()).await }
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let start = Instant::now();
+    sessions.delete(&main.id).await.unwrap();
+    let answer = asking.await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20), "delete waited for the follow-up");
+    assert!(matches!(answer, Err(SessionError::NotFound(_))), "{answer:?}");
+    assert!(!root.join("sessions").join(&main.id).exists());
+    fs::remove_dir_all(&root).unwrap();
 }

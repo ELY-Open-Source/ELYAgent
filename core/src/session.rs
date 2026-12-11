@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue};
+use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue, StopReason};
 use anyhow::{Context, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, error, info, warn};
 
@@ -72,6 +72,8 @@ pub enum SessionError {
     DirBusy { dir: PathBuf, session: String },
     Running(String),
     Files(FilesError),
+    /// Starting the agent, forking or prompting failed.
+    Agent(anyhow::Error),
     Store(anyhow::Error),
 }
 
@@ -84,7 +86,7 @@ impl fmt::Display for SessionError {
             Self::DirBusy { dir, session } => write!(f, "session {session} is already running in {}", dir.display()),
             Self::Running(id) => write!(f, "session {id} is running"),
             Self::Files(e) => write!(f, "{e}"),
-            Self::Store(e) => write!(f, "{e:#}"),
+            Self::Agent(e) | Self::Store(e) => write!(f, "{e:#}"),
         }
     }
 }
@@ -99,11 +101,34 @@ pub enum Note {
     Event { session: String, thread: String, event: store::Event },
 }
 
-/// One agent process hosting one session's ACP session.
+/// One agent process hosting one session's ACP session and the follow-up forks of it.
 struct Agent {
     conn: Connection,
     session: String,
-    events: tokio::sync::Mutex<UnboundedReceiver<(String, acp::Event)>>,
+    events: tokio::sync::Mutex<UnboundedReceiver<acp::Event>>,
+    /// Worker mode of the declaration this process started from; follow-up forks switch to it.
+    worker: Option<String>,
+}
+
+type Reply = oneshot::Sender<Result<protocol::Answer, SessionError>>;
+
+/// Logs events the connection delivered to no session receiver: those sent before a receiver was set; ends with the connection.
+async fn unrouted(mut raw: UnboundedReceiver<(String, acp::Event)>) {
+    while let Some((sid, event)) = raw.recv().await {
+        debug!(acp = %sid, ?event, "event before its session receiver was set dropped");
+    }
+}
+
+/// Stops delivering a fork's events when its follow-up ends, however it ends.
+struct Delivery<'a> {
+    conn: &'a Connection,
+    fork: String,
+}
+
+impl Drop for Delivery<'_> {
+    fn drop(&mut self) {
+        self.conn.undeliver(&self.fork);
+    }
 }
 
 struct Live {
@@ -117,11 +142,31 @@ struct Live {
     ended: watch::Sender<u64>,
     deleting: bool,
     notes: broadcast::Sender<Note>,
+    /// Held while the agent is started or closed, so the session never has two agent processes.
+    link: Arc<tokio::sync::Mutex<()>>,
+    /// Earlier follow-up questions and answers of this Core run; they are not part of any thread.
+    followups: Vec<(String, String)>,
+    /// Follow-ups waiting in the order asked; one task answers them while `asking`.
+    asks: VecDeque<(String, Reply)>,
+    asking: bool,
 }
 
 impl Live {
     fn new(meta: Meta, thread: Thread, notes: broadcast::Sender<Note>) -> Self {
-        Self { meta, thread, agent: None, turn: None, started: 0, ended: watch::Sender::new(0), deleting: false, notes }
+        Self {
+            meta,
+            thread,
+            agent: None,
+            turn: None,
+            started: 0,
+            ended: watch::Sender::new(0),
+            deleting: false,
+            notes,
+            link: Arc::default(),
+            followups: Vec::new(),
+            asks: VecDeque::new(),
+            asking: false,
+        }
     }
 
     fn record(&mut self, kind: Kind) -> anyhow::Result<()> {
@@ -385,16 +430,27 @@ impl Sessions {
         }
         let mut guard = Deleting { sessions: self, id, armed: true };
         self.halt(id).await?;
+        let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        let _held = link.lock().await;
         let dir = self.root.join(id);
-        let session = {
+        let mut session = {
             let mut live = self.lock();
             fs::remove_file(dir.join(META)).with_context(|| format!("remove {}", dir.join(META).display())).map_err(SessionError::Store)?;
-            live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?
+            let session = live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if let Some(agent) = &session.agent {
+                agent.conn.stop();
+            }
+            session
         };
         guard.armed = false;
+        for (_, reply) in session.asks.drain(..) {
+            if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
+                debug!(session = %id, "queued follow-up left before delete");
+            }
+        }
         self.notes.send(Note::Session { id: id.to_owned(), meta: None }).ok();
         if let Some(agent) = session.agent {
-            close(agent).await;
+            close(&agent).await;
         }
         drop(session.thread);
         fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display())).map_err(SessionError::Store)?;
@@ -442,6 +498,12 @@ impl Sessions {
             Err(e) if e.is_cancelled() => (Status::Waiting, None, true),
             Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), false),
         };
+        let closing = failure.is_some() || aborted;
+        let link = self.lock().get(&id).map(|s| s.link.clone()).filter(|_| closing);
+        let _held = match &link {
+            Some(link) => Some(link.lock().await),
+            None => None,
+        };
         let agent = {
             let mut live = self.lock();
             live.get_mut(&id).and_then(|s| {
@@ -454,11 +516,15 @@ impl Sessions {
                 if aborted {
                     info!(session = %id, turn = n, "turn aborted");
                 }
-                (failure.is_some() || aborted).then(|| s.agent.take()).flatten()
+                let agent = closing.then(|| s.agent.take()).flatten();
+                if let Some(agent) = &agent {
+                    agent.conn.stop();
+                }
+                agent
             })
         };
         if let Some(agent) = agent {
-            close(agent).await;
+            close(&agent).await;
         }
         self.finish(&id, n, status);
     }
@@ -478,24 +544,31 @@ impl Sessions {
         session.ended.send_replace(n);
     }
 
+    /// The session's running agent, started first if there is none.
+    async fn agent(&self, id: &str) -> anyhow::Result<Arc<Agent>> {
+        let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+        let _held = link.lock().await;
+        let kept = self.lock().get(id).and_then(|s| s.agent.clone());
+        match kept {
+            Some(agent) => Ok(agent),
+            None => self.connect(id).await,
+        }
+    }
+
     async fn turn(self: Arc<Self>, id: String, text: String) -> anyhow::Result<()> {
         let id = id.as_str();
-        let kept = self.lock().get(id).and_then(|s| s.agent.clone());
-        let agent = match kept {
-            Some(agent) => agent,
-            None => self.connect(id).await?,
-        };
+        let agent = self.agent(id).await?;
         let mut events = agent.events.lock().await;
         let prompt = agent.conn.prompt(&agent.session, &text);
         tokio::pin!(prompt);
         loop {
             tokio::select! {
                 biased;
-                Some((sid, event)) = events.recv() => self.event(id, &agent.session, &sid, event)?,
+                Some(event) = events.recv() => self.event(id, event)?,
                 turn = &mut prompt => {
                     let turn = turn?;
-                    while let Ok((sid, event)) = events.try_recv() {
-                        self.event(id, &agent.session, &sid, event)?;
+                    while let Ok(event) = events.try_recv() {
+                        self.event(id, event)?;
                     }
                     info!(session = %id, stop = ?turn.stop_reason, "agent turn finished");
                     return Ok(());
@@ -504,12 +577,88 @@ impl Sessions {
         }
     }
 
-    /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
-    fn event(&self, id: &str, session: &str, sid: &str, event: acp::Event) -> anyhow::Result<()> {
-        if sid != session {
-            warn!(session = %id, acp = %sid, "event for another ACP session dropped");
-            return Ok(());
+    /// Answers `question` in a read-only fork of the main session's current state, after every follow-up asked before it; the main thread gets no event.
+    pub async fn followup(self: &Arc<Self>, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut live = self.lock();
+            let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            s.asks.push_back((question, tx));
+            if !s.asking {
+                s.asking = true;
+                tokio::spawn(self.clone().asker(id.to_owned()));
+            }
         }
+        rx.await.map_err(|_| SessionError::Agent(anyhow!("follow-up task ended without an answer")))?
+    }
+
+    /// Answers the session's follow-ups one by one until none is waiting; an error once the session is deleted becomes not found.
+    async fn asker(self: Arc<Self>, id: String) {
+        loop {
+            let (question, reply) = {
+                let mut live = self.lock();
+                let Some(s) = live.get_mut(&id) else { return };
+                match s.asks.pop_front() {
+                    Some(next) => next,
+                    None => {
+                        s.asking = false;
+                        return;
+                    }
+                }
+            };
+            let answer = match self.answer(&id, question).await {
+                Err(e) if self.lock().get(&id).is_none_or(|s| s.deleting) => {
+                    info!(session = %id, error = %e, "follow-up ended by delete");
+                    Err(SessionError::NotFound(id.clone()))
+                }
+                answer => answer,
+            };
+            if reply.send(answer).is_err() {
+                debug!(session = %id, "follow-up answered after its caller left");
+            }
+        }
+    }
+
+    async fn answer(&self, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
+        let (meta, earlier) = {
+            let live = self.lock();
+            let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            (s.meta.clone(), s.followups.clone())
+        };
+        self.usable(&meta).map_err(|e| SessionError::Agent(e.into()))?;
+        let agent = self.agent(id).await.map_err(SessionError::Agent)?;
+        let fork = agent.conn.fork(&agent.session, &meta.dir, agent.worker.as_deref()).await.map_err(|e| SessionError::Agent(e.into()))?;
+        let (tx, mut events) = unbounded_channel();
+        agent.conn.deliver(&fork.id, tx);
+        let _delivery = Delivery { conn: &agent.conn, fork: fork.id.clone() };
+        let asked = ask(&earlier, &question);
+        let prompt = agent.conn.prompt(&fork.id, &asked);
+        tokio::pin!(prompt);
+        let mut text = String::new();
+        let turn = loop {
+            tokio::select! {
+                biased;
+                Some(event) = events.recv() => forked(id, &fork.id, &agent.conn, event, &mut text)?,
+                turn = &mut prompt => break turn.map_err(|e| SessionError::Agent(e.into()))?,
+            }
+        };
+        while let Ok(event) = events.try_recv() {
+            forked(id, &fork.id, &agent.conn, event, &mut text)?;
+        }
+        let tokens = turn.usage.map(|u| u.total_tokens);
+        if turn.stop_reason != StopReason::EndTurn {
+            warn!(session = %id, fork = %fork.id, stop = ?turn.stop_reason, "follow-up did not end its turn; answer dropped");
+            return Err(SessionError::Agent(AcpError::Agent(format!("the follow-up ended with {:?} instead of an answer", turn.stop_reason)).into()));
+        }
+        info!(session = %id, fork = %fork.id, ?tokens, earlier = earlier.len(), "follow-up answered");
+        if let Some(s) = self.lock().get_mut(id) {
+            s.followups.push((question, text.clone()));
+        }
+        Ok(protocol::Answer { text, tokens })
+    }
+
+    /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
+    fn event(&self, id: &str, event: acp::Event) -> anyhow::Result<()> {
         let kind = match event {
             acp::Event::Text(text) => Kind::Text { text },
             acp::Event::Tool(tool) => Kind::Tool(tool),
@@ -528,8 +677,9 @@ impl Sessions {
     async fn connect(&self, id: &str) -> anyhow::Result<Arc<Agent>> {
         let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
         let decl = self.usable(&meta)?;
-        let (tx, rx) = unbounded_channel();
+        let (tx, raw) = unbounded_channel();
         let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
+        tokio::spawn(unrouted(raw));
         let opened = open_session(&conn, &meta, &decl).await;
         let session = match opened {
             Ok(session) => session,
@@ -540,14 +690,16 @@ impl Sessions {
                 return Err(e.into());
             }
         };
-        let agent = Arc::new(Agent { conn, session, events: tokio::sync::Mutex::new(rx) });
+        let (to_main, rx) = unbounded_channel();
+        conn.deliver(&session, to_main);
+        let agent = Arc::new(Agent { conn, session, events: tokio::sync::Mutex::new(rx), worker: decl.worker.mode.clone() });
         match self.keep(id, &agent)? {
             true => {
                 info!(session = %id, acp = %agent.session, "agent connected");
                 Ok(agent)
             }
             false => {
-                close(agent).await;
+                close(&agent).await;
                 Err(AcpError::UnknownSession(id.to_owned()).into())
             }
         }
@@ -575,6 +727,31 @@ impl Sessions {
     }
 }
 
+/// The follow-up prompt: earlier questions and answers as text, then the question.
+fn ask(earlier: &[(String, String)], question: &str) -> String {
+    if earlier.is_empty() {
+        return question.to_owned();
+    }
+    let history: Vec<String> = earlier.iter().map(|(q, a)| format!("Question: {q}\nAnswer: {a}")).collect();
+    format!("Earlier follow-up questions and answers:\n\n{}\n\nQuestion: {question}", history.join("\n\n"))
+}
+
+/// Takes one event of a follow-up fork: text joins the answer; a lost Worker mode cancels the fork and fails the follow-up.
+fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut String) -> Result<(), SessionError> {
+    match event {
+        acp::Event::Text(t) => text.push_str(&t),
+        acp::Event::Tool(tool) => debug!(session = %id, %fork, ?tool, "follow-up tool call"),
+        acp::Event::Config(_) => debug!(session = %id, %fork, "follow-up config update"),
+        acp::Event::ModeLost(mode) => {
+            if let Err(e) = conn.cancel(fork) {
+                error!(session = %id, %fork, error = %e, "cancel of a follow-up that lost its Worker mode failed");
+            }
+            return Err(SessionError::Agent(AcpError::ModeLost(mode).into()));
+        }
+    }
+    Ok(())
+}
+
 async fn open_session(conn: &Connection, meta: &Meta, decl: &Decl) -> Result<String, AcpError> {
     let mode = decl.main.mode.as_deref();
     let session = match &meta.acp {
@@ -599,14 +776,10 @@ fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), Sessio
     }
 }
 
-async fn close(agent: Arc<Agent>) {
-    match Arc::try_unwrap(agent) {
-        Ok(agent) => {
-            if let Err(e) = agent.conn.close().await {
-                warn!(acp = %agent.session, error = %e, "agent close");
-            }
-        }
-        Err(agent) => warn!(acp = %agent.session, "agent still in use; it ends when the last user drops it"),
+/// Ends the agent process and waits for it to exit; follow-ups still using it fail with a closed connection.
+async fn close(agent: &Agent) {
+    if let Err(e) = agent.conn.close().await {
+        warn!(acp = %agent.session, error = %e, "agent close");
     }
 }
 
