@@ -406,18 +406,6 @@ mod tests {
         Choice { id: id.to_owned(), name: id.to_uppercase() }
     }
 
-    /// A fresh `<repo>/.tmp/<name>-<pid>` directory, after checking `.tmp` resolves inside the repo.
-    fn repo_tmp(name: &str) -> PathBuf {
-        let repo = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap();
-        let tmp = repo.join(".tmp");
-        std::fs::create_dir_all(&tmp).unwrap();
-        let tmp = std::fs::canonicalize(&tmp).unwrap();
-        assert!(tmp.starts_with(&repo) && tmp != repo, ".tmp resolves outside the repo: {}", tmp.display());
-        let dir = tmp.join(format!("{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
     fn builtin_matches_prd_table_and_worker_params() {
         let all = builtin();
@@ -490,7 +478,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_reject_invalid_files() {
-        let dir = repo_tmp("agents-settings");
+        let dir = crate::repo_tmp("agents-settings");
         assert_eq!(Settings::load(&dir).unwrap(), Settings::default());
         let mut s = Settings::default();
         s.add_custom(custom("mine")).unwrap();
@@ -559,7 +547,7 @@ mod tests {
 
     /// Runs a probe whose shim and its child both write a marker after 4 s; `cancel` drops the probe future instead of timing out.
     async fn probe_leaves_no_process(name: &str, cancel: bool) -> Result<String, String> {
-        let dir = repo_tmp(name);
+        let dir = crate::repo_tmp(name);
         let marker = dir.join("marker");
         #[cfg(windows)]
         let (agent, body) = (dir.join("slow.cmd"), "@start /b cmd /c \"ping -n 5 127.0.0.1 >nul & echo late > \"%~dp0marker\"\"\r\n@ping -n 6 127.0.0.1 >nul\r\n@echo late > \"%~dp0marker\"\r\n");

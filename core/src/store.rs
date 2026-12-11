@@ -1,0 +1,377 @@
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use tracing::{debug, info, warn};
+
+use crate::acp::Tool;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Running,
+    Waiting,
+    Stuck,
+    Done,
+}
+
+/// The 6 thread event types of the PRD.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Kind {
+    User { text: String },
+    Text { text: String },
+    Tool(Tool),
+    Consult { role: String, ms: u64 },
+    Status { status: Status },
+    Error { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: u64,
+    /// Unix time in milliseconds.
+    pub at: u64,
+    #[serde(flatten)]
+    pub kind: Kind,
+}
+
+/// Canonical paths and file identities of the threads open for writing here; `core.lock` keeps other processes out.
+static OPEN: Mutex<BTreeSet<Key>> = Mutex::new(BTreeSet::new());
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Path(PathBuf),
+    File(u64, u64),
+}
+
+struct Claim([Key; 2]);
+
+impl Claim {
+    fn take(path: &Path, file: &File) -> anyhow::Result<Self> {
+        let keys = [Key::Path(fs::canonicalize(path).with_context(|| format!("resolve {}", path.display()))?), identity(file, path)?];
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!keys.iter().any(|k| open.contains(k)), "thread {} is already open", path.display());
+        open.extend(keys.iter().cloned());
+        Ok(Self(keys))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        for key in &self.0 {
+            open.remove(key);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn identity(file: &File, path: &Path) -> anyhow::Result<Key> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().with_context(|| format!("stat {}", path.display()))?;
+    Ok(Key::File(meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn identity(file: &File, path: &Path) -> anyhow::Result<Key> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("file id of {}", path.display()));
+    }
+    Ok(Key::File(u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+/// Opens a regular thread file without following a last-component link or blocking on a FIFO.
+fn open_regular(path: &Path, write: bool) -> anyhow::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    if write {
+        options.write(true).create(true).truncate(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.open(path).with_context(|| format!("open thread {}", path.display()))?;
+    let meta = file.metadata().with_context(|| format!("stat {}", path.display()))?;
+    ensure!(meta.is_file(), "thread {} is not a regular file", path.display());
+    Ok(file)
+}
+
+/// The only writer of one append-only JSONL thread file.
+pub struct Thread {
+    path: PathBuf,
+    file: File,
+    len: u64,
+    next: u64,
+    broken: bool,
+    _claim: Claim,
+}
+
+impl Thread {
+    /// Opens or creates a thread; a last line without a newline is a write cut by a crash and is dropped.
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let mut file = open_regular(path, true)?;
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .with_context(|| format!("chmod 600 {}", path.display()))?;
+        let claim = Claim::take(path, &file)?;
+        let (count, len) = scan(&file, path, |_| true)?;
+        let total = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
+        if total > len {
+            warn!(path = %path.display(), kept = len, dropped = total - len, "dropping incomplete last line");
+            file.set_len(len).with_context(|| format!("truncate {}", path.display()))?;
+        }
+        file.seek(SeekFrom::Start(len)).with_context(|| format!("seek {}", path.display()))?;
+        info!(path = %path.display(), events = count, "thread opened");
+        Ok(Self { path: path.to_owned(), file, len, next: count + 1, broken: false, _claim: claim })
+    }
+
+    pub fn append(&mut self, kind: Kind) -> anyhow::Result<Event> {
+        ensure!(!self.broken, "thread {} must be reopened after a failed rollback", self.path.display());
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
+        let event = Event { seq: self.next, at: u64::try_from(at).context("timestamp overflow")?, kind };
+        let mut line = serde_json::to_vec(&event).context("encode event")?;
+        line.push(b'\n');
+        if let Err(e) = self.file.write_all(&line) {
+            if let Err(r) = self.file.set_len(self.len).and_then(|()| self.file.seek(SeekFrom::Start(self.len))) {
+                self.broken = true;
+                return Err(anyhow!("append to {}: {e}; roll back failed: {r}", self.path.display()));
+            }
+            return Err(e).with_context(|| format!("append to {}", self.path.display()));
+        }
+        self.len += line.len() as u64;
+        self.next += 1;
+        debug!(path = %self.path.display(), seq = event.seq, "event appended");
+        Ok(event)
+    }
+}
+
+/// Up to `limit` events with `seq > after`; a line still being written is not returned.
+pub fn read(path: &Path, after: u64, limit: usize) -> anyhow::Result<Vec<Event>> {
+    let file = open_regular(path, false)?;
+    let mut events = Vec::new();
+    scan(&file, path, |e| {
+        if events.len() == limit {
+            return false;
+        }
+        if e.seq > after {
+            events.push(e);
+        }
+        true
+    })?;
+    Ok(events)
+}
+
+/// Feeds complete lines to `keep` until it returns false; returns the event count and byte length read.
+fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow::Result<(u64, u64)> {
+    let mut reader = BufReader::new(file);
+    let (mut count, mut len, mut line) = (0u64, 0u64, Vec::new());
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).with_context(|| format!("read {}", path.display()))?;
+        if n == 0 || line.last() != Some(&b'\n') {
+            return Ok((count, len));
+        }
+        let event: Event = serde_json::from_slice(&line).with_context(|| format!("{}:{}: bad event", path.display(), count + 1))?;
+        ensure!(event.seq == count + 1, "{}:{}: seq {} breaks the sequence", path.display(), count + 1, event.seq);
+        count += 1;
+        len += n as u64;
+        if !keep(event) {
+            return Ok((count, len));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{ToolCallStatus, ToolKind};
+    use serde_json::json;
+
+    fn all_kinds() -> Vec<Kind> {
+        let tool = Tool {
+            id: "t1".into(),
+            title: Some("Read a.txt".into()),
+            kind: Some(ToolKind::Read),
+            status: Some(ToolCallStatus::Completed),
+            input: Some(json!({"path": "a.txt"})),
+            output: Some(json!("hi")),
+            content: None,
+        };
+        vec![
+            Kind::User { text: "go".into() },
+            Kind::Text { text: "**ok**".into() },
+            Kind::Tool(tool),
+            Kind::Consult { role: "reviewer".into(), ms: 1500 },
+            Kind::Status { status: Status::Waiting },
+            Kind::Error { message: "boom".into() },
+        ]
+    }
+
+    #[test]
+    fn six_kinds_round_trip_and_seq_continues_after_reopen() {
+        let dir = crate::repo_tmp("store-reopen");
+        let path = dir.join("s/main.jsonl");
+        let mut thread = Thread::open(&path).unwrap();
+        for kind in all_kinds() {
+            thread.append(kind).unwrap();
+        }
+        drop(thread);
+        let mut thread = Thread::open(&path).unwrap();
+        let seventh = thread.append(Kind::Status { status: Status::Done }).unwrap();
+        let events = read(&path, 0, 200).unwrap();
+        let body = fs::read_to_string(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(seventh.seq, 7);
+        assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), (1..=7).collect::<Vec<_>>());
+        assert_eq!(events[..6].iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), all_kinds());
+        assert!(body.lines().next().unwrap().starts_with(r#"{"seq":1,"at":"#), "{body}");
+        assert!(body.contains(r#""type":"tool","id":"t1""#), "{body}");
+    }
+
+    #[test]
+    fn read_pages_by_seq() {
+        let dir = crate::repo_tmp("store-page");
+        let path = dir.join("t.jsonl");
+        let mut thread = Thread::open(&path).unwrap();
+        for i in 0..5 {
+            thread.append(Kind::Text { text: i.to_string() }).unwrap();
+        }
+        let page = read(&path, 2, 2).unwrap();
+        let none = read(&path, 0, 0).unwrap();
+        let rest = read(&path, 4, 200).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), [3, 4]);
+        assert!(none.is_empty());
+        assert_eq!(rest.iter().map(|e| e.seq).collect::<Vec<_>>(), [5]);
+    }
+
+    #[test]
+    fn cut_last_line_is_dropped_and_overwritten() {
+        let dir = crate::repo_tmp("store-cut");
+        let path = dir.join("t.jsonl");
+        let mut thread = Thread::open(&path).unwrap();
+        thread.append(Kind::User { text: "a".into() }).unwrap();
+        drop(thread);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(format!(r#"{{"seq":2,"at":1,"type":"text","text":"{}"#, "x".repeat(200)).as_bytes()).unwrap();
+        drop(file);
+        let unseen = read(&path, 0, 200).unwrap();
+        let mut thread = Thread::open(&path).unwrap();
+        let second = thread.append(Kind::Text { text: "b".into() }).unwrap();
+        let events = read(&path, 0, 200).unwrap();
+        let body = fs::read_to_string(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(body.lines().count(), 2, "{body}");
+        assert!(body.ends_with("\"b\"}\n"), "{body}");
+        assert_eq!(unseen.len(), 1);
+        assert_eq!(second.seq, 2);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, Kind::Text { text: "b".into() });
+    }
+
+    #[test]
+    fn bad_lines_and_seq_gaps_are_errors() {
+        let dir = crate::repo_tmp("store-bad");
+        let (bad, gap) = (dir.join("bad.jsonl"), dir.join("gap.jsonl"));
+        fs::write(&bad, "{\"seq\":1,\"at\":1,\"type\":\"user\",\"text\":\"a\"}\nnot json\n").unwrap();
+        fs::write(&gap, "{\"seq\":1,\"at\":1,\"type\":\"user\",\"text\":\"a\"}\n{\"seq\":3,\"at\":1,\"type\":\"user\",\"text\":\"b\"}\n").unwrap();
+        let errors = [Thread::open(&bad).err(), read(&bad, 0, 200).err(), Thread::open(&gap).err(), read(&gap, 0, 200).err()];
+        fs::remove_dir_all(&dir).unwrap();
+        let errors: Vec<String> = errors.into_iter().map(|e| format!("{:#}", e.unwrap())).collect();
+        assert!(errors[0].contains("bad.jsonl:2: bad event") && errors[1].contains("bad.jsonl:2: bad event"), "{errors:?}");
+        assert!(errors[2].contains("gap.jsonl:2: seq 3") && errors[3].contains("gap.jsonl:2: seq 3"), "{errors:?}");
+    }
+
+    #[test]
+    fn one_writer_per_thread() {
+        let dir = crate::repo_tmp("store-writer");
+        let path = dir.join("t.jsonl");
+        let first = Thread::open(&path).unwrap();
+        fs::hard_link(&path, dir.join("hard.jsonl")).unwrap();
+        let dotted = Thread::open(&dir.join(".").join("t.jsonl")).err();
+        let linked = Thread::open(&dir.join("hard.jsonl")).err();
+        drop(first);
+        let again = Thread::open(&path).map(drop);
+        fs::remove_dir_all(&dir).unwrap();
+        for e in [dotted, linked] {
+            assert!(e.as_ref().is_some_and(|e| e.to_string().contains("already open")), "{e:?}");
+        }
+        again.unwrap();
+    }
+
+    #[test]
+    fn replaced_file_gets_no_second_writer() {
+        let dir = crate::repo_tmp("store-replace");
+        let path = dir.join("t.jsonl");
+        let first = Thread::open(&path).unwrap();
+        fs::rename(&path, dir.join("moved.jsonl")).unwrap();
+        let second = Thread::open(&path).err();
+        drop(first);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(second.is_some_and(|e| e.to_string().contains("already open")));
+    }
+
+    #[test]
+    fn links_and_directories_are_not_opened() {
+        let dir = crate::repo_tmp("store-link");
+        let (target, link, sub) = (dir.join("other.jsonl"), dir.join("t.jsonl"), dir.join("d.jsonl"));
+        fs::write(&target, "{\"seq\":1,\"at\":1,\"type\":\"user\",\"text\":\"keep\"}\n").unwrap();
+        fs::create_dir(&sub).unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&target, &link);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &link);
+        made.expect("symlink needs Developer Mode on Windows");
+        let errors = [Thread::open(&link).err(), read(&link, 0, 200).err(), Thread::open(&sub).err(), read(&sub, 0, 200).err()];
+        let kept = fs::read_to_string(&target).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(errors.iter().all(Option::is_some), "{errors:?}");
+        assert!(kept.contains("keep"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_read_fails_without_blocking() {
+        let dir = crate::repo_tmp("store-fifo");
+        let fifo = dir.join("t.jsonl");
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || tx.send(read(&path, 0, 200).is_err()).unwrap());
+        let failed = rx.recv_timeout(std::time::Duration::from_secs(5));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(failed, Ok(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn thread_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::repo_tmp("store-mode");
+        let (fresh, old) = (dir.join("t.jsonl"), dir.join("old.jsonl"));
+        fs::write(&old, "").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+        Thread::open(&fresh).unwrap();
+        Thread::open(&old).unwrap();
+        let modes = [&fresh, &old].map(|p| fs::metadata(p).unwrap().permissions().mode() & 0o777);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(modes, [0o600, 0o600]);
+    }
+}

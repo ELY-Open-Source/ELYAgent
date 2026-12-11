@@ -5,6 +5,7 @@ use agent_client_protocol::v1::schema::{
     ContentBlock, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
     SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const LOGIN_MESSAGES: [&str; 2] = ["No model selected", "Please log in"];
@@ -19,14 +20,20 @@ pub enum Event {
 }
 
 /// One tool call or an update to it; None fields are unchanged since the last event.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ToolKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ToolCallStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<Vec<ToolCallContent>>,
 }
 
