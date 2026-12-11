@@ -17,6 +17,7 @@
 - A10 内置工作流 prompt 由 writer 按用户在本项目的 advisor/reviewer/writer 规则（来源：用户的目标说明，摘录存 `docs/workflow-source.md`）改写为 ely 版。
 - A11 UI 规范（标题 18px/600–700、正文 14/16px 400–500、间距 4 的倍数、图标 18px/1.5px 于 24px 框、90/10 配色、留白 1.5 倍、无嵌套卡片/副标题/解释文字）与 ≤ 20 个组件清单在 T23 定为应用层 token 与清单，作为每个 UI 条目的过审标准。
 - A12 agy 1.5.27 没有 `agy_acp_server.par`，ACP 入口是 `agy acp`（`agy --help` 子命令 acp）。实验与 T13 声明用 `agy acp`，T10 改 PRD 核心表。npx 启动加 `-y`，避免首次安装时等待确认。
+- A13 agent 的账号登录不在 Ely 内做：未登录时 ACP 返回 Authentication required（可能附 authMethods），Core 把它标为「需登录」并原样展示，用户在该 agent 的 CLI 里登录。实验 2 中 pi、omp、devin、grok、droid、kimi 无凭据，一轮测试记环境阻塞。
 
 ## 0 准备
 
@@ -28,7 +29,8 @@
   - 未解决（reviewer 第 3 轮）：`scripts/exp1-kill.ps1:43` 续接断言把 `session/load` 回放与本轮回答合在一起匹配，历史含 KESTREL-19 时本轮答错也会通过。
   - 未解决：`scripts/exp1-kill.ps1:26` 任意一条 `InProgress` 即停止等待，未核对同一工具调用的最新状态（`InProgress → Completed` 也会判为执行中）。
   - 未解决：`scripts/exp1-kill.ps1:29` 180 秒超时抛错时未回收仍在运行的 probe 与 agent 子进程。
-- [ ] T02 实验 2：安装其余 CLI，按核心表命令 ACP 握手并跑一轮。
+- [!] T02 实验 2：安装其余 CLI，按核心表命令 ACP 握手并跑一轮。
+  - 环境阻塞：握手 7/7 通过，流式一轮仅 OpenCode 通过；pi、omp、devin、grok、droid、kimi 在本机与 Omarchy 均无账号或 API key。登录后按 docs/experiments.md 实验 2 的命令复测。
 - [ ] T03 实验 3：claude 主会话跑工具时 session/fork 并提问，主会话不中断、记录无新增；确认 crate 是否暴露 fork。
 - [ ] T04 实验 4：Worker 权限策略（只读放行规则 + agent 自带只读沙箱参数），三个主力 `touch probe.txt` 不生成。
 - [ ] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
