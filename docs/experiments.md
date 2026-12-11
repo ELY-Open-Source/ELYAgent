@@ -221,3 +221,53 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 - 观察：claude 的 `model` 列表同时含别名（`default`、`sonnet`、`opus`）与具体模型 id（`claude-sonnet-5`、`claude-opus-5`）；别名会由 agent 解析为最新小版本（如 `default` → `claude-opus-5-5`，`sonnet` → `claude-sonnet-5-5`）。
 - codex 记录的是请求侧设置，rollout 里没有 API 返回的模型名；claude 的 transcript 有。agy 的强度并入模型变体（`gemini-4-carbon-low`、枚举 M438）。
 - 记录位置在各 agent 的用户目录，脚本只读并把 SQLite 库复制到仓库 `.tmp/` 内再打开。
+
+## 实验 7：NSH 长列表、系统栏图标、形变与 metaball 帧预算
+
+日期 2026-12-11。机器：Omarchy（Hyprland 0.56.2，Quickshell 顶栏，virtio GPU 虚拟显示器 Virtual-1，原生 1280x800@74.99），Waybar 0.16.0（pacman 安装，作第二条栏）。NSH 0.9.0。实验应用 `scripts/exp7/App.tsx`，4 个场景由 `Storage` 键 `scene` 选择；测试 `scripts/exp7/exp7.test.tsx`，只在 Linux 跑（`dragAndHold` 只支持 headless、Linux、iOS）。
+
+脚本：
+
+- `scripts/exp7-perf.py --hz <刷新率> [--budget 8.33] [--json-out <文件>]`：跑 `nsh -v test exp7.test.tsx --fps`，按 `@@perf <名称>` 与 `@@perf -` 切出三个场景的 `nsh::fps` 1 秒窗口（场景名与顺序必须是 list_10k_append、morph_panel、metaball_bridge；场景嵌套、无开始的结束标记、截图重名都报错）。每个窗口的刷新率必须等于 `--hz`；只用画了帧的窗口算 p50/p95/max（取各窗最大值），全无帧即失败。列表场景另查持续帧率：去掉首尾两个跨边界窗口，至少剩 2 个窗口，每个 ≥ 0.95 × 刷新率。`over` 是帧耗时超过一个刷新周期的帧占比，记作 over_refresh，不当掉帧率。测试里的 `@@shot` 截图由同一脚本用 Pillow 量形状（见步骤）。
+- `scripts/exp7-omarchy.sh`：读 Virtual-1 当前分辨率与刷新率，以该刷新率跑上一个脚本；Hyprland 实例查询失败即退出。
+- `scripts/exp7-tray-omarchy.sh`：起 Waybar（项目内临时配置：底栏、仅 tray、背景 #111111），`nsh build --release` 后用 `nsh-linux-host` 启动托盘场景；用 `busctl` 读 watcher 与新条目属性；悬停 Quickshell 托盘展开抽屉，`grim` 截 Quickshell 抽屉与 Waybar 栏前后两组图，用 `scripts/exp7-iconmatch.py` 在图中找条目自己的 `IconPixmap` 形状；退出后核对条目注销。
+- `scripts/exp7-iconmatch.py <before> <after> <pixmap.json>`：把 `IconPixmap` 各档 alpha 缩放到 8–32 px 二值化，在截图上滑窗按窗内明暗中值二值化比对，取不匹配像素比例最小处；要求 after ≤ 0.05 < before，且前景与背景亮度差 ≥ 80。
+
+步骤与断言：
+
+1. 列表：10,000 行 `List`（行高 48）。按下追加，等行数 ≥ 10,015（至少 3 次追加）；再按 SCROLL，`requestAnimationFrame` 每帧 `scrollToOffset` 匀速 1.2 pt/ms 滚 4 秒，期间每 250 ms 追加 5 行。应用在滚动开始与结束时记录行数，随 `SCROLL:` 文本给出。断言滚动距离 > 4,500 pt、滚动期间追加 ≥ 60 行、按 offset 算出的可视行（offset/48 起、列表高/48 行）全部渲染在屏上。
+2. 形变：圆形按钮（56×56，圆角 28）经 `sharedBounds` + 弹簧 `sharedTransition` 变为面板（340×380，圆角 8）。三组连拍各 6 张（与按下并发）：打开、关闭、打断（按下后 120 ms 应用内再次切换）。截图断言：静止按钮与面板的绘制框与 `layout` 框相差 ≤ 3 px，圆角量值（框顶下第 2 行左侧空白宽）按钮 ≥ 10、面板 ≤ 5；每组至少 1 张是中间态（宽度、高度都在两端之间，右下角对齐，圆角量值在两端之间；弹簧有过冲，只要求至少 1 张）；打断组任何一张的宽、高都未到面板 − 8。按住拖动面板 50 pt：宽度比 0.95 ± 0.02、水平中心不变、顶边与底边符合下移 50 pt 并绕中心缩放（底边被舞台裁切处按舞台底边算）；松手回弹后与面板相差 ≤ 3 px；拖 120 pt 收回按钮后与按钮相差 ≤ 3 px。断言 `MORPH:CLOSED:6`。
+3. metaball：`Canvas` 画两圆与贝塞尔桥，桥由 25 档预计算表经动画值插值，分离 82%–90% 处淡出。截图断言：融合态中线 x 70–140 全暗；按住拖 60 pt（拉伸到一半）中线 x 70–184 全暗且 x 133 处竖向颈宽 4–40 px；分离、融合、拖动 90 pt、分离后中线 x 126–184 至少 40 px 亮、两圆心暗。断言状态先 `META:SPLIT`，按融合后 `META:FUSED`。
+4. 托盘：`Tray.set` 设 SVG 图标、提示 `Ely Exp7`、菜单 Open/Quit。断言新条目 `Status=Active`、`IconPixmap` 非空、`ToolTip` 含 `Ely Exp7`、dbusmenu 含 Open 与 Quit；Quickshell 抽屉与 Waybar 栏的 after 图找到图标形状、before 图找不到；退出后条目注销。
+
+结果（Omarchy 1280x800@75，帧耗时单位 ms，预算 8.33）：
+
+| 场景 | 帧数 | 每秒帧数 | p50 / p95 / max | over_refresh |
+| --- | --- | --- | --- | --- |
+| list_10k_append | 304 | 43, 74, 74, 74, 39（中间 3 窗 ≥ 71.25） | 2.32 / 3.27 / 6.36 | 0% |
+| morph_panel | 309 | 7–63（动画间有静止） | 1.42 / 3.65 / 8.07 | 0% |
+| metaball_bridge | 149 | 1–38（动画间有静止） | 1.19 / 1.83 / 3.67 | 0% |
+
+列表：offset 4814 pt，滚动期间行数 10040 → 10120，可视行 101–114 全部渲染（渲染范围 86–130）。
+
+形变截图（px，绘制框 x0,y0,x1,y1 / 圆角量值）：按钮 1176,671,1232,727 / 16；面板 892,347,1232,727 / 2；打开组宽 294、349、345、341、339、340（首张 294×328、圆角量值 4 为中间态，随后弹簧过冲回落）；关闭组宽 103、48、51、55、56、56（首张 103×110、圆角量值 14）；打断组宽 280、72、47、53、56、56，最大 280×311 未到面板 340×380；拖动框 901,407,1223,727，宽度比 0.947，顶边 407 与预期一致，底边被舞台裁切于 727；回弹、收回均与静止框一致。metaball：拉伸颈宽 20 px，分离间隙 58 px。
+
+托盘：条目 `org.kde.StatusNotifierItem-<pid>-1/StatusNotifierItem`，`Status=Active`，`IconPixmap` 16/24/32 三档共 7424 字节，`ToolTip` 标题 `Ely Exp7`，`/MenuBar` 含 Open、Quit。图标形状不匹配比例：Quickshell 抽屉 before 0.186、after 0.010（16 px 档缩到 10 px）；Waybar before 0.314、after 0.000（24 px 档原尺寸）。退出后条目注销。`TRAY_VERIFY_PASS`。
+
+结论：环境阻塞（[!]），分三项：
+
+- 列表、形变、metaball 的截图几何与状态断言，托盘在 Quickshell 与 Waybar 可见：通过。形变的尺寸、圆角、位置连续变化，可打断、跟手；metaball 桥实际绘制。A7 的真形变与 metaball 桥可用，T10 不需改为叠层方案。
+- 替代指标：已测。三个场景帧耗时 p95 ≤ 8.33 ms；列表滚动加追加时原生 75 Hz 下持续满帧。p95 只量帧耗时，不含呈现，不等于能呈现 120 FPS。
+- 120 FPS：未测成，缺 ≥ 120 Hz 实体屏证据。需真机复测或由用户接受替代指标。
+
+发现：
+
+- 虚拟显示器呈现上限：自定义 1920x1080@120 设成功（hyprctl 报 120.0），NSH 实测每秒 59–60 帧、帧间隔 16.7 ms；同次 1920x1080 下列表 p95 5.61 ms。原生 74.99 模式下每秒 74–75 帧。Hyprland headless 输出（`hyprctl output create headless`，`hl.monitor` 设 1920x1080@120，hyprctl 报 120.0）上 NSH 报刷新率 60，实测每秒 66–77 帧、帧间隔中位约 14.3 ms，也不是 120 FPS。
+- NSH `sharedBounds` 中间帧：两端视图的内容交叉淡化（`+` 与 `PANEL` 同时可见），面板内容按终态布局、未被形变框裁切（中间帧里底部文字画到框外）。T10 起正式实现时内容需裁切，变尺寸文字需缩放而非交叉淡化。
+- NSH 测试步骤在应用静止后才返回（按下约 290 ms），截图约 48 ms；拍中间帧要与按下并发。
+- NSH Linux 托盘把 SVG 当模板：系统深色时涂白、浅色时涂黑，不看栏的颜色。浅色背景的栏在深色系统上看不到图标（Waybar 白底时实测几乎不可见）。
+- NSH Linux 托盘先注册再异步加载图标：Quickshell 首次 `GetAll` 拿到空 `IconPixmap`，日志打 4 次 `Unable to create pixmap for tray icon`；约 20 ms 后 NSH 发 `NewIcon`，Quickshell 重读后正常显示。
+- Omarchy 顶栏是 Quickshell（`quickshell -p /usr/share/omarchy/shell`），不是 Waybar；托盘在右侧，新条目进入抽屉，悬停 `<` 才展开，图标约 10 px。Quickshell 自己充当 `org.kde.StatusNotifierWatcher`，Waybar 作为 host 接入同一 watcher。
+- 用 `nsh-linux-host --bundle` 直接启动时，条目 `Id` 为 `com.longbridge.nsh.host`、`Title` 为 `nsh`，不是应用 id；打包后的应用需复核。
+- `--fps` 在窗口右上角画性能面板，截图测量要避开该区域。
+- Hyprland 0.56 的 `hyprctl dispatch` 改为 Lua：移动光标写 `hl.dsp.cursor.move({x=..,y=..})`；`/run/user/<uid>/hypr` 下会残留旧实例目录，实例签名从 `hyprctl -j instances` 取。

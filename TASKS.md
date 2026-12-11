@@ -19,6 +19,7 @@
 - A12 agy 1.5.27 没有 `agy_acp_server.par`，ACP 入口是 `agy acp`（`agy --help` 子命令 acp）。实验与 T13 声明用 `agy acp`，T10 改 PRD 核心表。npx 启动加 `-y`，避免首次安装时等待确认。
 - A13 agent 的账号登录不在 Ely 内做：未登录时 ACP 返回 Authentication required（可能附 authMethods），Core 把它标为「需登录」并原样展示，用户在该 agent 的 CLI 里登录。实验 2 中 pi、omp、devin、grok、droid、kimi 无凭据，一轮测试记环境阻塞。
 - A14 Worker 只读设置（实验 4 实测）：claude 会话模式 `default`，codex 会话模式 `read-only`，agy 启动参数 `--sandbox`；三者再叠加 Worker 权限规则。agent 声明里的「Worker 参数」含会话模式与启动参数两种，T13 按此建模。
+- A15 Omarchy 测试机是虚拟机（virtio GPU，显示器 Virtual-1，原生 1280x800@74.99）：自定义 1920x1080@120 可设，实际呈现 60 FPS；Hyprland headless 输出设 120 Hz，NSH 报刷新率 60、实测每秒 66–77 帧。所有测试机都没有 ≥ 120 Hz 的实体屏，「120 FPS」无法实测。这台机器上另测两项替代指标：帧耗时 p95 ≤ 8.33 ms（只量帧耗时，不含呈现），原生 75 Hz 下滚动持续满帧。替代指标不等于 120 FPS 通过；改不改 PRD 的标准由用户定（T10 记录）。Omarchy 顶栏是 Quickshell，不是 Waybar；「Waybar 可见」按 pacman 装的 Waybar（项目内临时配置）另起一条栏验证。
 
 ## 0 准备
 
@@ -46,7 +47,10 @@
   - 实测通过：claude、codex、agy 按 `session/set_config_option` 设定的模型与思考强度运行并核对落盘记录；3 轮审查未过，遗留：
   - `scripts/exp6-agy.py:57`：`-Session` 读取仍在写入的会话时分两次复制 `.db` 和 `-wal`，无法保证二者快照一致；测试样本未覆盖活跃 WAL 分支。
   - `scripts/exp6-test.py:97`：Carbon Low 对 Carbon High 用例在 `exp6-config.ps1:80` 因日志标签 `(High)` 提前退出，未覆盖第 88 行的 `gen_metadata` 请求模型比较。
-- [ ] T07 实验 7：NSH `List` 10,000 行持续追加 + 系统栏图标（Waybar 可见）；另测 (a) 按钮→面板形变（尺寸、圆角、位置，可中断、跟手）与 (b) 两圆 metaball 桥；Omarchy 帧耗时 p95 ≤ 8.33 ms。
+- [!] T07 实验 7：NSH `List` 10,000 行持续追加 + 系统栏图标（Waybar 可见）；另测 (a) 按钮→面板形变（尺寸、圆角、位置，可中断、跟手）与 (b) 两圆 metaball 桥；Omarchy 帧耗时 p95 ≤ 8.33 ms。
+  - 环境阻塞：120 FPS 未测成。Omarchy 虚拟显示器 120 Hz 模式只呈现 60 FPS，headless 120 Hz 输出约 70 FPS，其余测试机无 ≥ 120 Hz 实体屏。需要：一台 ≥ 120 Hz 实体屏的 Linux 机器复测（`scripts/exp7-perf.py --hz 120`），或用户接受替代指标并在 T10 改 PRD。验收 22 同此。
+  - 已通过：列表、形变、metaball 的截图几何与状态断言；托盘在 Quickshell 与 Waybar 可见；替代指标（p95 ≤ 8.33 ms、75 Hz 持续满帧）。
+  - 未解决（reviewer 第 3 轮）：`scripts/exp7/exp7.test.tsx:37` 可视行数取 floor(列表高/48)，漏掉 offset 不在行边界时额外进入视口的行（offset 4814、列表高 710 时第 115 行在视口内但未被要求）。应取 floor(offset/48)+1 到 ceil((offset+列表高)/48)。
 - [ ] T08 实验 8：仓库转公开，部署按钮在 Cloudflare 部署带 Durable Object 的最小 Worker，过程中提示 `HUB_SECRET`。
 - [ ] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。
 - [ ] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T35/T36/T37；实验 2 某 CLI → 验收 9 该行）。
