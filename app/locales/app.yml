@@ -11,3 +11,18 @@ conn.reconnecting:
 conn.offline:
   en: Offline
   zh-CN: 离线
+motion.title:
+  en: Motion Demo
+  zh-CN: 动效演示
+motion.card:
+  en: Fix token refresh
+  zh-CN: 修复令牌刷新
+motion.body:
+  en: Checked auth.rs. Expired tokens returned 401 before reconnect ran, leaving the socket idle. Adding a refresh pass next.
+  zh-CN: 已排查 auth.rs。令牌过期时在重连前直接返回 401，导致连接挂起。下一步补上刷新流程。
+motion.close:
+  en: Close
+  zh-CN: 关闭
+motion.drop:
+  en: Pull drop
+  zh-CN: 拉出液滴
