@@ -34,6 +34,8 @@ use crate::{home, text};
 use crate::store::{self, Event};
 
 const PAGE: usize = 200;
+/// Serialized bytes of events in one thread.read page, half the 8 MiB message limit of NSH's WebSocket.
+const PAGE_BYTES: usize = 4 << 20;
 /// Pushes held while a read runs; more means the frontend is not keeping up, as with a lagging receiver.
 const HELD: usize = 4096;
 
@@ -203,8 +205,8 @@ impl Core {
         let previous = watch.replace((r.session, r.thread));
         let task = tokio::task::spawn_blocking(move || {
             let page = match after {
-                Some(after) => store::read(&path, after, PAGE),
-                None => store::read_before(&path, before, PAGE),
+                Some(after) => store::read(&path, after, PAGE).and_then(|events| fit(events, true)),
+                None => store::read_before(&path, before, PAGE).and_then(|events| fit(events, false)),
             };
             page.map_err(Failure::from)
         });
@@ -634,4 +636,41 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Cuts a page to `PAGE_BYTES` of serialized events from its oldest end or its newest, keeping at least one.
+fn fit(mut events: Vec<Event>, oldest: bool) -> anyhow::Result<Vec<Event>> {
+    if !oldest {
+        events.reverse();
+    }
+    let (mut total, mut keep) = (0, 0);
+    for event in &events {
+        total += serde_json::to_vec(event)?.len();
+        if keep > 0 && total > PAGE_BYTES {
+            break;
+        }
+        keep += 1;
+    }
+    events.truncate(keep);
+    if !oldest {
+        events.reverse();
+    }
+    Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Kind;
+
+    #[test]
+    fn fit_caps_a_page_by_bytes_and_keeps_one_oversized_event() {
+        let big = |seq, mib: usize| Event { seq, at: 0, kind: Kind::Text { text: "x".repeat(mib * 512 * 1024) } };
+        let seqs = |events: Vec<Event>| events.iter().map(|e| e.seq).collect::<Vec<_>>();
+        let page = || (1..=4).map(|seq| big(seq, 3)).collect::<Vec<_>>();
+        assert_eq!(seqs(fit(page(), true).unwrap()), [1, 2]);
+        assert_eq!(seqs(fit(page(), false).unwrap()), [3, 4]);
+        assert_eq!(seqs(fit(vec![big(7, 20)], true).unwrap()), [7]);
+        assert_eq!(seqs(fit((1..=200).map(|seq| big(seq, 0)).collect(), true).unwrap()).len(), 200);
+    }
 }

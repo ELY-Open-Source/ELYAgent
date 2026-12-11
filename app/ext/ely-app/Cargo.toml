@@ -1,0 +1,14 @@
+[package]
+name = "ely-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ely-ui = { git = "https://github.com/ELY-Open-Source/ELY-NSH-Components", rev = "8aa2cd34bae760c3e616ffb269ff305aa109ae35" }
+nsh-core = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }

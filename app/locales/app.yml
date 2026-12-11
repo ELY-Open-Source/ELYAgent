@@ -1,0 +1,13 @@
+_version: 2
+app.name:
+  en: Ely
+  zh-CN: Ely
+conn.connecting:
+  en: Connecting
+  zh-CN: 连接中
+conn.reconnecting:
+  en: Reconnecting
+  zh-CN: 重连中
+conn.offline:
+  en: Offline
+  zh-CN: 离线

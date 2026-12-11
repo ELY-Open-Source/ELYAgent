@@ -1,0 +1,393 @@
+import { effect } from "nsh";
+import { expect, test } from "nsh/test";
+import { Core, type Link } from "./core";
+import type { Session } from "../protocol/Session";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
+
+const SESSION = "s1";
+const OUTAGE = 60_000;
+
+/** A Core stand-in: threads whose events keep growing, each link pushed the thread it read last, as the real Core does. */
+class FakeCore {
+  threads = new Map<string, ThreadEvent[]>();
+  links = new Set<FakeLink>();
+  now = 0;
+  down = false;
+  downUntil = 0;
+  /** While true, `sessions.list` waits for `answer`. */
+  holdList = false;
+  listed: { link: FakeLink; id: number }[] = [];
+  /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead. */
+  faults: (((id: number) => unknown) | null)[] = [];
+  /** Most events in one page, as Core caps pages by bytes too. */
+  pageSize = 200;
+
+  get events(): ThreadEvent[] {
+    return this.thread("main");
+  }
+
+  thread(name: string): ThreadEvent[] {
+    if (!this.threads.has(name)) this.threads.set(name, []);
+    return this.threads.get(name)!;
+  }
+
+  append(count: number, name = "main"): void {
+    const events = this.thread(name);
+    for (let i = 0; i < count; i++) {
+      const event: ThreadEvent = { seq: events.length + 1, at: this.now, type: "text", text: `e${events.length + 1}` };
+      events.push(event);
+      for (const link of this.links) if (link.watch === name) link.push({ type: "event", session: SESSION, thread: name, event });
+    }
+  }
+
+  dial = async (): Promise<Link> => {
+    if (this.down && this.now < this.downUntil) throw new Error("network unreachable");
+    this.down = false;
+    const link = new FakeLink(this);
+    this.links.add(link);
+    link.push({ type: "hello", version: 1 });
+    return link;
+  };
+
+  /** Drops every link; dials fail until `ms` of the injected clock pass. */
+  cut(ms: number): void {
+    this.down = true;
+    this.downUntil = this.now + ms;
+    for (const link of this.links) link.end();
+    this.links.clear();
+  }
+}
+
+class FakeLink implements Link {
+  queue: (string | null)[] = [];
+  wake: (() => void) | null = null;
+  watch: string | null = null;
+  closed = false;
+  constructor(private core: FakeCore) {}
+
+  push(frame: unknown): void {
+    this.queue.push(JSON.stringify(frame));
+    this.wake?.();
+  }
+
+  end(): void {
+    this.queue.push(null);
+    this.wake?.();
+  }
+
+  async write(data: string): Promise<void> {
+    const request = JSON.parse(data) as { id: number; method: string; params?: { thread: string; after?: number | null } };
+    if (request.method === "sessions.list") {
+      if (this.core.holdList) this.core.listed.push({ link: this, id: request.id });
+      else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: [] } });
+      return;
+    }
+    const { thread, after } = request.params!;
+    const fault = this.core.faults.shift();
+    if (fault) {
+      this.push(fault(request.id));
+      return;
+    }
+    const events = this.core.thread(thread);
+    const size = this.core.pageSize;
+    const page = after == null ? events.slice(-size) : events.filter((e) => e.seq > after).slice(0, size);
+    this.watch = thread;
+    this.push({ type: "reply", id: request.id, reply: { method: "thread.read", result: page } });
+  }
+
+  async read(): Promise<string | null> {
+    while (!this.queue.length) await new Promise<void>((done) => (this.wake = done));
+    return this.queue.shift()!;
+  }
+
+  close(): void {
+    this.closed = true;
+    this.end();
+  }
+}
+
+function session(id: string, title: string): Session {
+  return { id, dir: "/w", agent: "stub", title, status: "done", goal: false, created: 0, active: 0 };
+}
+
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 2000 && !check(); i++) await new Promise((done) => setTimeout(done, 1));
+  expect(check()).toBe(true);
+}
+
+test("acceptance 21: after 60 s offline the client reconnects and the thread has every event once", async () => {
+  const fake = new FakeCore();
+  fake.append(250);
+  const pauses: number[] = [];
+  const core = new Core(fake.dial, async (ms) => {
+    pauses.push(ms);
+    fake.now += ms;
+  });
+  const states: string[] = [];
+  effect(() => {
+    states.push(core.state());
+  });
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 250);
+  fake.append(10);
+  await until(() => view.last() === 260);
+
+  fake.cut(OUTAGE);
+  fake.append(450);
+  await until(() => view.last() === fake.events.length);
+  core.close();
+
+  const seqs = view.events().map((e) => e.seq);
+  const first = seqs[0];
+  expect(first).toBe(51);
+  expect(states).toEqual(["connecting", "open", "reconnecting", "open"]);
+  expect(seqs).toEqual(Array.from({ length: fake.events.length - first + 1 }, (_, i) => first + i));
+  expect(pauses.reduce((a, b) => a + b, 0) >= OUTAGE).toBe(true);
+  expect(Math.max(...pauses)).toBe(8000);
+});
+
+test("a pushed event past a gap makes the client read the missing ones", async () => {
+  const fake = new FakeCore();
+  fake.append(5);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 5);
+  const link = [...fake.links][0];
+  link.watch = null;
+  fake.append(2);
+  link.watch = "main";
+  link.push({ type: "event", session: SESSION, thread: "main", event: fake.events[6] });
+  await until(() => view.last() === 7);
+  core.close();
+  expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});
+
+test("an event pushed before the first read does not cut the history before it", async () => {
+  const fake = new FakeCore();
+  fake.append(3);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const link = [...fake.links][0];
+  link.watch = "main";
+  const view = core.watch(SESSION, "main");
+  fake.append(1);
+  await until(() => view.last() === 4);
+  core.close();
+  expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+});
+
+test("a Core that closes before hello is dialled again only after a wait", async () => {
+  let dials = 0;
+  const pauses: number[] = [];
+  const core = new Core(async () => {
+    dials += 1;
+    const link: Link = { write: async () => {}, read: async () => null, close: () => {} };
+    return link;
+  }, async (ms) => {
+    pauses.push(ms);
+    if (pauses.length === 3) core.close();
+  });
+  await core.run();
+  expect(dials).toBe(3);
+  expect(pauses).toEqual([500, 1000, 2000]);
+});
+
+test("opening a thread again makes it live again, and a reconnect keeps the open one live", async () => {
+  const fake = new FakeCore();
+  fake.append(2, "a");
+  fake.append(2, "b");
+  const core = new Core(fake.dial, async (ms) => {
+    fake.now += ms;
+  });
+  core.run();
+  await until(() => core.state() === "open");
+  const a = core.watch(SESSION, "a");
+  await until(() => a.last() === 2);
+  const b = core.watch(SESSION, "b");
+  await until(() => b.last() === 2);
+  fake.append(1, "a");
+  expect(core.watch(SESSION, "a")).toBe(a);
+  await until(() => a.last() === 3);
+  fake.append(1, "a");
+  await until(() => a.last() === 4);
+
+  core.watch(SESSION, "b");
+  await until(() => [...fake.links][0].watch === "b");
+  fake.cut(0);
+  await until(() => [...fake.links].some((link) => link.watch === "b"));
+  fake.append(2, "b");
+  await until(() => b.last() === 4);
+  core.close();
+  expect(a.events().map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+  expect(b.events().map((e) => e.seq)).toEqual([1, 2, 3, 4]);
+});
+
+test("a link that goes silent is probed, then dropped and dialled again", async () => {
+  const silent: string[] = [];
+  let dials = 0;
+  const core = new Core(async () => {
+    dials += 1;
+    if (dials > 1) return new FakeCore().dial();
+    let hello = true;
+    return {
+      write: async (data: string) => {
+        silent.push(JSON.parse(data).method);
+      },
+      read: () => (hello ? ((hello = false), Promise.resolve(JSON.stringify({ type: "hello", version: 1 }))) : new Promise<null>(() => {})),
+      close: () => {},
+    };
+  }, async () => {}, 20);
+  core.run();
+  await until(() => dials === 2 && core.state() === "open");
+  core.close();
+  expect(silent).toEqual(["sessions.list", "sessions.list"]);
+});
+
+test("a request whose send fails rejects at once", async () => {
+  let link: FakeLink | null = null;
+  const fake = new FakeCore();
+  const core = new Core(async () => (link = (await fake.dial()) as FakeLink), async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  link!.write = async () => {
+    throw new Error("ERR_NSH_QUOTA_EXCEEDED");
+  };
+  let error = "";
+  await core.call("workflows.list").catch((e) => (error = String(e)));
+  core.close();
+  expect(error).toBe("Error: ERR_NSH_QUOTA_EXCEEDED");
+});
+
+test("a JSON null frame drops the connection, a rejected close is logged, and the client dials again", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const first = [...fake.links][0];
+  first.close = () => {
+    first.closed = true;
+    first.end();
+    return Promise.reject(new Error("ERR_SOCKET_CLOSED"));
+  };
+  const warn = console.warn;
+  const warned: string[] = [];
+  console.warn = (...args: unknown[]) => warned.push(args.join(" "));
+  try {
+    first.queue.push("null");
+    first.wake?.();
+    await until(() => first.closed && fake.links.size === 2 && core.state() === "open");
+    await until(() => warned.includes("core: closing the connection failed: Error: ERR_SOCKET_CLOSED"));
+  } finally {
+    console.warn = warn;
+  }
+  core.close();
+});
+
+test("a failed thread.read drops the connection, the next one reads again, and the waits grow until a resync succeeds", async () => {
+  const fake = new FakeCore();
+  fake.append(3);
+  fake.faults = [
+    (id) => ({ type: "reply", id, reply: { method: "thread.read" } }),
+    (id) => ({ type: "fail", id, error: { kind: "store", message: "disk busy" } }),
+  ];
+  const pauses: number[] = [];
+  const core = new Core(fake.dial, async (ms) => {
+    pauses.push(ms);
+  });
+  const view = core.watch(SESSION, "main");
+  core.run();
+  await until(() => view.last() === 3);
+  const links = [...fake.links];
+  core.close();
+  expect(links.map((link) => link.closed)).toEqual([true, true, false]);
+  expect(pauses).toEqual([500, 1000]);
+  expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3]);
+});
+
+test("a thread Core no longer has is left without dropping the connection", async () => {
+  const fake = new FakeCore();
+  fake.append(3);
+  fake.faults = [(id) => ({ type: "fail", id, error: { kind: "thread_not_found", message: "gone" } })];
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => !fake.faults.length);
+  core.watch(SESSION, "main");
+  await until(() => view.last() === 3);
+  const link = [...fake.links][0];
+  expect(fake.links.size).toBe(1);
+  expect(link.closed).toBe(false);
+  core.close();
+});
+
+test("pages cut short by Core's byte cap are read on until an empty page", async () => {
+  const fake = new FakeCore();
+  fake.append(3);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 3);
+  const link = [...fake.links][0];
+  link.watch = null;
+  fake.append(5);
+  fake.pageSize = 2;
+  link.watch = "main";
+  link.push({ type: "event", session: SESSION, thread: "main", event: fake.events[7] });
+  await until(() => view.last() === 8);
+  core.close();
+  expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test("a page that does not continue the thread drops the connection", async () => {
+  const fake = new FakeCore();
+  fake.append(3);
+  fake.faults = [null, (id) => ({ type: "reply", id, reply: { method: "thread.read", result: fake.events.slice(0, 1) } })];
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => fake.links.size === 2 && core.state() === "open" && !fake.faults.length);
+  const first = [...fake.links][0];
+  await until(() => [...fake.links][1].watch === "main");
+  core.close();
+  expect(first.closed).toBe(true);
+  expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3]);
+});
+
+test("a session pushed while sessions.list is answered is not undone by the reply", async () => {
+  const fake = new FakeCore();
+  fake.holdList = true;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => fake.listed.length === 1);
+  const { link, id } = fake.listed[0];
+  link.push({ type: "session", id: "gone", session: null });
+  link.push({ type: "session", id: "new", session: session("new", "fresh") });
+  link.push({ type: "reply", id, reply: { method: "sessions.list", result: [session("gone", "old"), session("kept", "kept"), session("new", "stale")] } });
+  await until(() => core.sessions().length === 2);
+  core.close();
+  expect(core.sessions().map((s) => `${s.id}:${s.title}`)).toEqual(["new:fresh", "kept:kept"]);
+});
+
+test("closing while a dial is pending closes the link it returns", async () => {
+  const fake = new FakeCore();
+  let finish: (() => void) | null = null;
+  const core = new Core(async () => {
+    await new Promise<void>((done) => (finish = done));
+    return fake.dial();
+  }, async () => {});
+  const running = core.run();
+  await until(() => finish !== null);
+  core.close();
+  finish!();
+  await running;
+  expect([...fake.links][0].closed).toBe(true);
+  expect(core.state()).toBe("connecting");
+});

@@ -1,0 +1,40 @@
+{
+  "name": "Ely",
+  "id": "dev.ely.agent",
+  "version": "0.1.0",
+  "build": 1,
+  "nsh": ">=0.9, <0.10",
+  "entry": "src/App.tsx",
+  "rust": "ext/ely-app",
+  "theme": "themes/orthographic.json",
+  "window": {
+    "title": "Ely",
+    "defaultSize": {
+      "width": 1200,
+      "height": 800
+    },
+    "minSize": {
+      "width": 720,
+      "height": 480
+    }
+  },
+  "capabilities": {
+    "homeDir": true,
+    "fs": {
+      "read": [
+        "${homeDir}/.config/ely"
+      ]
+    },
+    "network": {
+      "hosts": [
+        "127.0.0.1"
+      ]
+    },
+    "windows": {
+      "kinds": [
+        "normal"
+      ],
+      "max": 1
+    }
+  }
+}

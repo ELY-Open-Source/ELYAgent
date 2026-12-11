@@ -1,0 +1,316 @@
+import { signal } from "nsh";
+import { readFile } from "fs/promises";
+import { homedir } from "os";
+import { connect } from "websocket";
+import type { Failure } from "../protocol/Failure";
+import type { Frame } from "../protocol/Frame";
+import type { Reply } from "../protocol/Reply";
+import type { Request } from "../protocol/Request";
+import type { Session } from "../protocol/Session";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
+
+/** One text connection to a Core; `read` gives null once it closes. */
+export type Link = { write(data: string): Promise<void>; read(): Promise<string | Uint8Array | null>; close(): unknown };
+export type Dial = () => Promise<Link>;
+export type ConnState = "connecting" | "open" | "reconnecting";
+
+type Method = Request["method"];
+type Params<M extends Method> = Extract<Request, { method: M }> extends { params: infer P } ? P : undefined;
+type Result<M extends Method> = Extract<Reply, { method: M }> extends { result: infer R } ? R : undefined;
+type Waiter = { resolve: (reply: Reply) => void; reject: (error: Error) => void };
+
+const VERSION = 1;
+const BACKOFF = [500, 1000, 2000, 4000, 8000];
+/** The protocol has no ping: after this much silence the client asks for `sessions.list`, and drops the link when that stays unanswered as long. */
+const QUIET = 15_000;
+
+export class Failed extends Error {
+  constructor(readonly failure: Failure) {
+    super(failure.message);
+  }
+}
+
+/** The events of one thread in sequence order, each once. */
+export class ThreadView {
+  readonly events = signal<ThreadEvent[]>([]);
+  /** Pushes that arrive before the first read are held, so they cannot become the start of the thread. */
+  private held: ThreadEvent[] | null = [];
+  constructor(readonly session: string, readonly thread: string) {}
+
+  /** Adds a pushed event; false when it leaves a gap. */
+  push(event: ThreadEvent): boolean {
+    if (this.held) {
+      this.held.push(event);
+      return true;
+    }
+    return this.add([event]);
+  }
+
+  /** Adds a page read from Core, then any pushes held before the first read. */
+  page(events: ThreadEvent[]): boolean {
+    const held = this.held ?? [];
+    this.held = null;
+    return this.add([...events, ...held]);
+  }
+
+  last(): number | null {
+    const events = this.events();
+    return events.length ? events[events.length - 1].seq : null;
+  }
+
+  /** Appends the events that continue the sequence; false when one leaves a gap. */
+  add(events: ThreadEvent[]): boolean {
+    let last = this.last();
+    const fresh: ThreadEvent[] = [];
+    for (const event of events) {
+      if (last !== null && event.seq <= last) continue;
+      if (last !== null && event.seq !== last + 1) {
+        this.events.set([...this.events(), ...fresh]);
+        return false;
+      }
+      fresh.push(event);
+      last = event.seq;
+    }
+    if (fresh.length) this.events.set([...this.events(), ...fresh]);
+    return true;
+  }
+}
+
+/** A Core over one machine's tunnel: reconnects on its own and keeps the open thread filled from the last sequence it holds. */
+export class Core {
+  readonly state = signal<ConnState>("connecting");
+  readonly sessions = signal<Session[]>([]);
+  private link: Link | null = null;
+  private next = 1;
+  private waiting = new Map<number, Waiter>();
+  private threads = new Map<string, ThreadView>();
+  /** Core pushes the events of the thread a connection read last, so only this view is live. */
+  private current: ThreadView | null = null;
+  private filling = new Map<string, Promise<boolean>>();
+  /** Session pushes that arrive while a `sessions.list` is answered, newer than its snapshot. */
+  private listing = new Set<Map<string, Session | null>>();
+  private stopped = false;
+  private attempt = 0;
+
+  constructor(
+    private readonly dial: Dial,
+    private readonly pause: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+    private readonly quiet = QUIET,
+  ) {}
+
+  /** Connects and reconnects until `close`, waiting 0.5–8 s before each attempt after one that failed or closed before its resync finished. */
+  async run(): Promise<void> {
+    while (!this.stopped) {
+      if (this.attempt > 0) {
+        await this.pause(BACKOFF[Math.min(this.attempt - 1, BACKOFF.length - 1)]);
+        if (this.stopped) return;
+      }
+      this.attempt += 1;
+      let link: Link;
+      try {
+        link = await this.dial();
+      } catch (e) {
+        console.warn(`core: connect attempt ${this.attempt} failed: ${e}`);
+        continue;
+      }
+      if (this.stopped) {
+        this.drop(link);
+        return;
+      }
+      this.link = link;
+      await this.pump(link);
+      this.link = null;
+      for (const waiter of this.waiting.values()) waiter.reject(new Error("core: connection closed"));
+      this.waiting.clear();
+      if (!this.stopped) {
+        console.warn("core: connection closed, reconnecting");
+        this.state.set("reconnecting");
+      }
+    }
+  }
+
+  close(): void {
+    this.stopped = true;
+    if (this.link) this.drop(this.link);
+  }
+
+  /** Opens the thread: reads it after its last event, which also makes it the thread Core pushes, now and after every reconnect. */
+  watch(session: string, thread: string): ThreadView {
+    const key = `${session}/${thread}`;
+    let view = this.threads.get(key);
+    if (!view) {
+      view = new ThreadView(session, thread);
+      this.threads.set(key, view);
+    }
+    this.current = view;
+    if (this.state() === "open") this.fill(view);
+    return view;
+  }
+
+  async call<M extends Method>(method: M, ...params: Params<M> extends undefined ? [] : [Params<M>]): Promise<Result<M>> {
+    const link = this.link;
+    if (!link || this.state() !== "open") throw new Error(`core: ${method} while not connected`);
+    const id = this.next++;
+    const reply = new Promise<Reply>((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+    try {
+      await link.write(JSON.stringify(params.length ? { id, method, params: params[0] } : { id, method }));
+    } catch (e) {
+      this.waiting.delete(id);
+      console.error(`core: sending ${method} failed: ${e}`);
+      throw e;
+    }
+    return ((await reply) as { result?: Result<M> }).result as Result<M>;
+  }
+
+  /** Reads frames until the link closes, fails, sends something unusable, or stays silent through a probe. */
+  private async pump(link: Link): Promise<void> {
+    let next = link.read();
+    let probed = false;
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const silent = new Promise<"silent">((done) => (timer = setTimeout(() => done("silent"), this.quiet)));
+      let data: string | Uint8Array | null | "silent";
+      try {
+        data = await Promise.race([next, silent]);
+      } catch (e) {
+        console.warn(`core: read failed: ${e}`);
+        return;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (data === "silent") {
+        if (probed || this.state() !== "open") {
+          console.warn(`core: no frame for ${this.quiet} ms, dropping the connection`);
+          next.then(() => {}, (e) => console.warn(`core: read on the dropped connection failed: ${e}`));
+          this.drop(link);
+          return;
+        }
+        probed = true;
+        this.list().catch((e) => console.warn(`core: probe failed: ${e}`));
+        continue;
+      }
+      if (data === null) return;
+      probed = false;
+      next = link.read();
+      try {
+        this.handle(link, JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as Frame);
+      } catch (e) {
+        console.error(`core: unusable frame, dropping the connection: ${e}`);
+        next.then(() => {}, (e) => console.warn(`core: read on the dropped connection failed: ${e}`));
+        this.drop(link);
+        return;
+      }
+    }
+  }
+
+  private handle(link: Link, frame: Frame): void {
+    switch (frame.type) {
+      case "hello":
+        if (frame.version !== VERSION) {
+          console.error(`core: protocol version ${frame.version}, this app speaks ${VERSION}`);
+          this.drop(link);
+          return;
+        }
+        this.state.set("open");
+        this.resync(link);
+        return;
+      case "reply":
+        this.settle(frame.id, (w) => w.resolve(frame.reply));
+        return;
+      case "fail":
+        this.settle(frame.id, (w) => w.reject(new Failed(frame.error)));
+        return;
+      case "session": {
+        for (const pushed of this.listing) pushed.set(frame.id, frame.session);
+        const rest = this.sessions().filter((s) => s.id !== frame.id);
+        this.sessions.set(frame.session ? [frame.session, ...rest] : rest);
+        return;
+      }
+      case "event": {
+        const view = this.current;
+        if (view?.session === frame.session && view.thread === frame.thread && !view.push(frame.event)) this.fill(view);
+        return;
+      }
+      default:
+        throw new Error(`unknown frame type ${(frame as { type?: unknown }).type}`);
+    }
+  }
+
+  private settle(id: number, how: (waiter: Waiter) => void): void {
+    const waiter = this.waiting.get(id);
+    if (!waiter) {
+      console.error(`core: reply to unknown request ${id}`);
+      return;
+    }
+    this.waiting.delete(id);
+    how(waiter);
+  }
+
+  /** Lists sessions and fills the open thread; only once both succeed do the reconnect waits start from 0.5 s again. */
+  private async resync(link: Link): Promise<void> {
+    try {
+      await this.list();
+    } catch (e) {
+      console.error(`core: sessions.list after connect failed, dropping the connection: ${e}`);
+      this.drop(link);
+      return;
+    }
+    if (this.current && !(await this.fill(this.current))) return;
+    if (this.link === link) this.attempt = 0;
+  }
+
+  /** Replaces the session list with Core's, keeping the pushes that arrived while it was answered. */
+  private async list(): Promise<void> {
+    const pushed = new Map<string, Session | null>();
+    this.listing.add(pushed);
+    try {
+      const listed = (await this.call("sessions.list")).filter((s) => !pushed.has(s.id));
+      const changed = [...pushed.values()].filter((s): s is Session => s !== null);
+      this.sessions.set([...changed, ...listed]);
+    } finally {
+      this.listing.delete(pushed);
+    }
+  }
+
+  /** Reads the thread after its last event until Core sends an empty page, one fill per thread at a time, until another thread is opened; false when it dropped the link. */
+  private fill(view: ThreadView): Promise<boolean> {
+    const key = `${view.session}/${view.thread}`;
+    const run = (this.filling.get(key) ?? Promise.resolve(true)).then(async () => {
+      for (;;) {
+        if (this.current !== view) return true;
+        const link = this.link;
+        try {
+          const last = view.last();
+          const page = await this.call("thread.read", { session: view.session, thread: view.thread, after: last });
+          const continuous = view.page(page);
+          if (!page.length && continuous) return true;
+          if (page.length && view.last() === last) throw new Error(`a page after ${last} did not continue the thread`);
+        } catch (e) {
+          if (e instanceof Failed && (e.failure.kind === "session_not_found" || e.failure.kind === "thread_not_found")) {
+            console.warn(`core: reading ${key} failed: ${e.failure.kind}`);
+            return true;
+          }
+          console.error(`core: reading ${key} failed, dropping the connection: ${e}`);
+          if (link) this.drop(link);
+          return false;
+        }
+      }
+    });
+    this.filling.set(key, run);
+    return run;
+  }
+
+  /** Closes a link; NSH's close rejects when the close handshake fails, and the read side ends the link either way. */
+  private drop(link: Link): void {
+    Promise.resolve()
+      .then(() => link.close())
+      .catch((e) => console.warn(`core: closing the connection failed: ${e}`));
+  }
+}
+
+/** Dials this machine's Core with the port and token it wrote to ~/.config/ely/core.json, read again on every attempt. */
+export const local: Dial = async () => {
+  const file = `${homedir()}/.config/ely/core.json`;
+  const core = JSON.parse(await readFile(file, "utf8")) as { port: number; token: string };
+  return connect(`ws://127.0.0.1:${core.port}/api/m/local`, { headers: { Authorization: `Bearer ${core.token}` } });
+};
