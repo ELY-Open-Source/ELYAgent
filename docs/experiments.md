@@ -271,3 +271,33 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 - 用 `nsh-linux-host --bundle` 直接启动时，条目 `Id` 为 `com.longbridge.nsh.host`、`Title` 为 `nsh`，不是应用 id；打包后的应用需复核。
 - `--fps` 在窗口右上角画性能面板，截图测量要避开该区域。
 - Hyprland 0.56 的 `hyprctl dispatch` 改为 Lua：移动光标写 `hl.dsp.cursor.move({x=..,y=..})`；`/run/user/<uid>/hypr` 下会残留旧实例目录，实例签名从 `hyprctl -j instances` 取。
+
+## 实验 8：部署按钮部署带 Durable Object 的 Worker
+
+日期 2026-12-11。仓库 `ELY-Open-Source/ELYAgent` 已转公开（PRD 假设 11、TASKS A3）。转公开前用 `git grep` 扫描全部历史：无密码、令牌、私钥；`scripts/remote.py` 只读环境变量。
+
+Worker：`hub-cloudflare/`，自包含（自己的 `package.json`、`package-lock.json`、`wrangler.jsonc`、`tsconfig.json`）。
+
+- `wrangler.jsonc`：Durable Object 绑定 `HUB` → 类 `Hub`，迁移 `v1` 用 `new_sqlite_classes`（SQLite 后端）。
+- `src/index.ts`：未设 `HUB_SECRET` 返回 500 并打错误日志；`Authorization: Bearer <HUB_SECRET>` 不符返回 401；相符时调 `Hub.hit()`，在 Durable Object 的 SQLite 表里记一行并返回累计数。
+- `.dev.vars.example`：`HUB_SECRET=`。Cloudflare 文档：部署按钮从 `.dev.vars.example` 或 `.env.example` 读取需要提示的密钥，说明取自 `package.json` 的 `cloudflare.bindings.HUB_SECRET.description`（文案由 writer 提供）。
+- 部署按钮（下行即可点击的按钮）：
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ELY-Open-Source/ELYAgent/tree/main/hub-cloudflare)
+
+
+步骤与结果：
+
+1. 本地 `npx tsc --noEmit` 无错。`wrangler dev`：无 `.dev.vars` 时 500「HUB_SECRET is not set」；有 `HUB_SECRET` 时无头 401，带正确头 200，`hits` 1 → 2。
+2. 按部署按钮的做法（子目录视为仓库根，未设 deploy 脚本时运行 `npx wrangler deploy`；本仓库 deploy 脚本即 `wrangler deploy`）：从 GitHub 公开仓库新克隆，进入 `hub-cloudflare/`，`npm ci`，`npx wrangler deploy` 部署到用户 Cloudflare 账号。输出绑定 `env.HUB (Hub) Durable Object`，部署到 `ely-hub.<账号子域>.workers.dev`。
+3. 设密钥前请求返回 500；`wrangler secret put HUB_SECRET`（`openssl rand -hex 32`）后：无头 401、错误口令 401、正确口令 200 且 `hits` 1 → 2（Durable Object SQLite 持久）。`wrangler secret list` 含 `HUB_SECRET`（secret_text）。
+4. 测试后 `wrangler delete` 删除 Worker，再请求返回 404。
+
+未完成：部署按钮的网页流程（`deploy.workers.cloudflare.com` 的设置页、`HUB_SECRET` 输入框与说明显示、按钮触发的 Workers Builds）没有实测。原因：浏览器自动化使用用户 Chrome 配置的副本，Chrome 正在运行，配置被锁（`PROFILE_LOCKED`）；该流程需要已登录 Cloudflare 的浏览器。账号套餐：用 wrangler 的 OAuth 令牌查 `GET /accounts/{id}/subscriptions`，该账号订阅了 `workers_paid`（Workers Paid，5 美元/月），不是免费账号；SQLite Durable Object 在 Free 与 Paid 都可部署，本次部署不能证明 PRD 实验 8 的「免费 Cloudflare 账号」条件。
+
+结论：环境阻塞（[!]）。带 SQLite Durable Object 的 Worker 从公开仓库子目录按按钮的命令部署成功，`HUB_SECRET` 声明齐全；按钮网页流程与密钥提示未实测，需要在已登录 Workers Free 账号（无 `workers_paid` 订阅）的浏览器里点一次按钮复验。
+
+发现：
+
+- npm 11.20 默认不运行依赖的安装脚本（`workerd` 的 postinstall 被跳过并提示 `npm install-scripts approve`）；`wrangler dev` 与 `wrangler deploy` 仍正常。
+- `@cloudflare/workers-types` 与 TypeScript 7 默认 DOM 库冲突，`tsconfig.json` 需写 `"lib": ["es2022"]`。

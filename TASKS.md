@@ -51,7 +51,8 @@
   - 环境阻塞：120 FPS 未测成。Omarchy 虚拟显示器 120 Hz 模式只呈现 60 FPS，headless 120 Hz 输出约 70 FPS，其余测试机无 ≥ 120 Hz 实体屏。需要：一台 ≥ 120 Hz 实体屏的 Linux 机器复测（`scripts/exp7-perf.py --hz 120`），或用户接受替代指标并在 T10 改 PRD。验收 22 同此。
   - 已通过：列表、形变、metaball 的截图几何与状态断言；托盘在 Quickshell 与 Waybar 可见；替代指标（p95 ≤ 8.33 ms、75 Hz 持续满帧）。
   - 未解决（reviewer 第 3 轮）：`scripts/exp7/exp7.test.tsx:37` 可视行数取 floor(列表高/48)，漏掉 offset 不在行边界时额外进入视口的行（offset 4814、列表高 710 时第 115 行在视口内但未被要求）。应取 floor(offset/48)+1 到 ceil((offset+列表高)/48)。
-- [ ] T08 实验 8：仓库转公开，部署按钮在 Cloudflare 部署带 Durable Object 的最小 Worker，过程中提示 `HUB_SECRET`。
+- [!] T08 实验 8：仓库转公开，部署按钮在 Cloudflare 部署带 Durable Object 的最小 Worker，过程中提示 `HUB_SECRET`。
+  - 环境阻塞：部署按钮网页流程未实测（浏览器自动化复制用户 Chrome 配置，Chrome 运行中配置被锁）。已实测：仓库公开；从公开仓库子目录按按钮命令 `npm ci` + `npx wrangler deploy` 部署成功，SQLite Durable Object 计数持久，`HUB_SECRET` 未设 500、错误 401、正确 200。免费套餐未证明：部署用的账号订阅了 Workers Paid（`/accounts/{id}/subscriptions` 含 `workers_paid`）。需要：在已登录 Workers Free 账号（订阅列表无 `workers_paid`）的浏览器里点一次按钮，确认设置页提示 `HUB_SECRET` 并部署成功。
 - [ ] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。
 - [ ] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T35/T36/T37；实验 2 某 CLI → 验收 9 该行）。
 
