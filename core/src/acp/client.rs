@@ -228,7 +228,7 @@ impl Connection {
     /// Spawns `command` plus `args`, initializes ACP, and forwards live events as (session id, event).
     pub async fn start(command: &[String], args: &[String], events: UnboundedSender<(String, Event)>) -> Result<Self, AcpError> {
         #[cfg(windows)]
-        super::job::contain()?;
+        crate::job::contain().map_err(AcpError::ProcessGroup)?;
         let argv: Vec<String> = command.iter().chain(args).cloned().collect();
         let agent = spawn(&argv)?;
         let routes: Routes = Arc::default();

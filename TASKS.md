@@ -27,6 +27,8 @@
 - A20 Core 不持有面向界面的文案：ACP 错误归为类型（需登录、找不到可执行文件、不支持续接、不支持分叉、缺少 Worker 模式、配置项未生效、agent 原样报错），带 agent 原文；界面上的中英文案在前端（T23 起由 writer 提供）。
 - A21 Worker 会话模式（T12 实测）：agent 在 `modes` 里提供该模式时用 `session/set_mode`，否则用 `mode` 类配置项。OpenCode 2.5.1 没有 ACP 会话模式，`mode` 类配置项取值 `build`、`plan`；默认 `build` 不发权限请求就执行 `touch`，`plan` 下不写文件。追问副本分出后也切到 Worker 模式。agy 1.5.27 的会话模式有 `default`、`accept-edits`、`auto`、`plan`，默认 `default` 会发权限请求，Worker 参数用 `default`。只读会话（Worker、追问）在 agent 有 2 个以上会话模式或 `mode` 类取值、却没给 Worker 模式时，Core 拒绝开会话（`WorkerModeRequired`）。
 - A22 Windows 上 Core 首次启动 agent 前把自身放进带 KILL_ON_JOB_CLOSE 的 Job Object，agent 及其子进程继承它，Core 退出（含被强杀）时整组回收；实测 codex 一组 33 个进程在强杀后无残留。SDK 在单条连接关闭时只结束直接子进程。例外：MSIX 打包应用（如 Microsoft Store 版 pwsh，路径在 `C:\Program Files\WindowsApps`）由系统激活，不进 Job Object；Claude Code 用它跑命令时，强杀后 pwsh 及其子进程残留，直到命令自行结束。Core 无法回收这类进程，实测见 T12。
+- A23 Agent 设置存 `~/.config/ely/agents.json`（Unix 0600，先写 `.tmp` 再改名）：用户添加的 agent 声明，每个 agent 的启用开关、已启用模型、手动添加的模型 id。关掉 agent 保留它的模型选择。启用 agent 要求 PATH 扫描找到它；启用模型要求它在该 agent 的模型列表里或已手动添加。版本取 `<检测文件> --version` 的首个非空行（stdout 为空时取 stderr），15 秒超时，失败原样记错；超时、出错或被取消时结束探测的整个进程树。保存前与读入走同一套校验，模型 id 一律为不含空白的 ASCII 可见字符。内置 10 条里 pi、omp、devin、grok、droid、kimi 的 Worker 参数没有实测，留空；它们有可切换模式时 Core 按 A21 拒开 Worker 会话。
+- A24 模型列表一次读：开一个主会话，取 `model` 类配置项的全部取值、当前模型和当前模型的 `thought_level` 取值。不逐个切模型读强度：实测 Claude Code 切到账号无额度的模型返回 429。强度在会话里设好模型后，从 `session/set_config_option` 响应的新列表刷新（实测 agy gemini-4-carbon 3 档、gemini-4-neon 4 档；OpenCode big-pickle 无强度、deepseek 4 档）。
 
 ## 0 准备
 
@@ -79,7 +81,10 @@
   - `core/src/acp/client.rs:170` 准备阶段不检查模式变化，会话随后仍标为就绪；就绪后检测到模式丢失只拒绝后续 prompt，当前回合继续运行。
   - `core/src/acp/client.rs:426` 设置配置项的响应带完整选项列表，只校验本次设置的选项；改模型时响应若同时移除、替换或改回 Worker 模式，会话仍为就绪。
   - `PRD.md:78` 未写 Windows MSIX 限制：系统单独激活的工具进程（如 Store 版 pwsh）不进 Job Object，Core 退出后可继续运行（A22 已记实测）。
-- [ ] T13 Agent 声明：内置 10 条 + 用户自定义；PATH 扫描与版本；启用 agent 与模型；模型取 `model` 类配置项、强度取 `thought_level` 类，可手动添加模型 id。
+- [!] T13 Agent 声明：内置 10 条 + 用户自定义；PATH 扫描与版本；启用 agent 与模型；模型取 `model` 类配置项、强度取 `thought_level` 类，可手动添加模型 id。
+  - 实测通过：Windows `cargo test` lib 28、up 2 全过；Mac、Omarchy lib 28、up 3 全过；agents_probe 在 Windows 跑 claude（找到 9 个 agent 及版本），Mac 跑 codex，Omarchy 跑 opencode，读到模型、强度并在设模型后刷新强度。变异检查：去掉 Windows 挂起入 Job 或 Unix 进程组守卫，对应的整树回收测试失败。3 轮审查未过，遗留：
+  - `core/src/agents.rs:125` Unix 在 `wait_with_output()` 返回后即解除进程组守卫，再检查退出码与输出；shim 启动关闭了输出管道的后台子进程后以非零码退出时，探测报错，子进程仍运行，与 A23「出错时结束整个进程树」不符。
+  - `core/src/agents.rs:417` 测试助手 `repo_tmp` 只校验 `.tmp` 在仓库内，末级 `<name>-<pid>` 目录用 `create_dir_all` 接受既有目录；它若是指向仓库外的目录联接，三个测试会把夹具写到仓库外。
 - [ ] T14 测试桩 ACP agent（`core/tests/stub`）：可脚本化（不改文件、延迟 N 分钟回复、崩溃、不登记清单、声明/不声明 fork）。
 - [ ] T15 存储：每线程只追加 JSONL，6 种事件，递增序号；重启后读回。
 - [ ] T16 会话：绑定目录、同目录单运行、4 种状态、单 agent 一轮模式、停止、删除；自动化测试覆盖验收 2。

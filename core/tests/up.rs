@@ -11,7 +11,7 @@ const ELY: &str = env!("CARGO_BIN_EXE_ely");
 
 fn ely(home: &Path) -> Command {
     let mut cmd = Command::new(ELY);
-    cmd.env("HOME", home).env("USERPROFILE", home);
+    cmd.env("HOME", home).env("USERPROFILE", home).env("PATH", home);
     cmd
 }
 
@@ -114,26 +114,19 @@ fn up_listens_on_loopback_with_token_logs_and_autostart() {
     }
     assert!(log.contains("listening"), "{log}");
     assert!(log.contains("login autostart registered"), "{log}");
+    assert!(log.contains("agent not installed agent=claude"), "{log}");
     assert!(!log.contains('\x1b'), "ANSI escape in log");
     remove_home("up");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn plant_stale_files(home: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let tmp = home.join(".config/ely/core.json.tmp");
-    fs::create_dir_all(tmp.parent().unwrap()).unwrap();
-    fs::write(&tmp, "stale").unwrap();
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).unwrap();
-    #[cfg(target_os = "linux")]
-    {
-        let wants = home.join(".config/systemd/user/default.target.wants");
-        fs::create_dir_all(&wants).unwrap();
-        std::os::unix::fs::symlink("../other.service", wants.join("ely.service")).unwrap();
-    }
+    let wants = home.join(".config/systemd/user/default.target.wants");
+    fs::create_dir_all(&wants).unwrap();
+    std::os::unix::fs::symlink("../other.service", wants.join("ely.service")).unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 fn plant_stale_files(_home: &Path) {}
 
 #[cfg(target_os = "linux")]

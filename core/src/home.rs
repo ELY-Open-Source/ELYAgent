@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 
@@ -15,12 +16,23 @@ pub fn data_dir(home: &Path) -> PathBuf {
 
 pub fn write_core_file(dir: &Path, port: u16, token: &str) -> anyhow::Result<PathBuf> {
     let path = dir.join("core.json");
-    let tmp = dir.join("core.json.tmp");
     let body = serde_json::json!({ "port": port, "token": token }).to_string();
-    let err = || text::ERR_TOKEN.replace("{path}", &path.display().to_string());
-    write_private(&tmp, body.as_bytes()).with_context(err)?;
-    fs::rename(&tmp, &path).with_context(err)?;
+    write_file(&path, body.as_bytes()).with_context(|| text::ERR_TOKEN.replace("{path}", &path.display().to_string()))?;
     Ok(path)
+}
+
+/// Writes an owner-only temporary file unique to this call, then renames it over `path`.
+pub fn write_file(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = PathBuf::from(tmp);
+    write_private(&tmp, body)?;
+    fs::rename(&tmp, path).inspect_err(|_| {
+        if let Err(e) = fs::remove_file(&tmp) {
+            tracing::warn!(path = %tmp.display(), error = %e, "temporary file left after failed rename");
+        }
+    })
 }
 
 fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {

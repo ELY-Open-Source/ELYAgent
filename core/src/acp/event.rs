@@ -3,7 +3,7 @@ use std::fmt;
 use agent_client_protocol::ErrorCode;
 use agent_client_protocol::v1::schema::{
     ContentBlock, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
+    SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use serde_json::Value;
 
@@ -88,15 +88,27 @@ pub fn value_text(value: &SessionConfigOptionValue) -> String {
     }
 }
 
-pub fn values(option: &SessionConfigOption) -> Vec<String> {
-    match &option.kind {
+/// One select value: its id for `set_config_option` and the agent's display name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn choices(option: &SessionConfigOption) -> Vec<Choice> {
+    let all: Vec<&SessionConfigSelectOption> = match &option.kind {
         SessionConfigKind::Select(s) => match &s.options {
-            SessionConfigSelectOptions::Ungrouped(o) => o.iter().map(|v| v.value.to_string()).collect(),
-            SessionConfigSelectOptions::Grouped(g) => g.iter().flat_map(|g| &g.options).map(|v| v.value.to_string()).collect(),
+            SessionConfigSelectOptions::Ungrouped(o) => o.iter().collect(),
+            SessionConfigSelectOptions::Grouped(g) => g.iter().flat_map(|g| &g.options).collect(),
             _ => Vec::new(),
         },
         _ => Vec::new(),
-    }
+    };
+    all.into_iter().map(|v| Choice { id: v.value.to_string(), name: v.name.clone() }).collect()
+}
+
+pub fn values(option: &SessionConfigOption) -> Vec<String> {
+    choices(option).into_iter().map(|c| c.id).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -156,7 +168,7 @@ impl std::error::Error for AcpError {}
 mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{
-        ConfigOptionUpdate, ContentChunk, SessionConfigSelectOption, TextContent, ToolCall, ToolCallUpdate,
+        ConfigOptionUpdate, ContentChunk, TextContent, ToolCall, ToolCallUpdate,
         ToolCallUpdateFields, UsageUpdate,
     };
     use serde_json::json;
