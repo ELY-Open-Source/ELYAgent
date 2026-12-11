@@ -20,6 +20,7 @@
 - A13 agent 的账号登录不在 Ely 内做：未登录时 ACP 返回 Authentication required（可能附 authMethods），Core 把它标为「需登录」并原样展示，用户在该 agent 的 CLI 里登录。实验 2 中 pi、omp、devin、grok、droid、kimi 无凭据，一轮测试记环境阻塞。
 - A14 Worker 只读设置（实验 4 实测）：claude 会话模式 `default`，codex 会话模式 `read-only`，agy 启动参数 `--sandbox`；三者再叠加 Worker 权限规则。agent 声明里的「Worker 参数」含会话模式与启动参数两种，T13 按此建模。
 - A15 Omarchy 测试机是虚拟机（virtio GPU，显示器 Virtual-1，原生 1280x800@74.99）：自定义 1920x1080@120 可设，实际呈现 60 FPS；Hyprland headless 输出设 120 Hz，NSH 报刷新率 60、实测每秒 66–77 帧。所有测试机都没有 ≥ 120 Hz 的实体屏，「120 FPS」无法实测。这台机器上另测两项替代指标：帧耗时 p95 ≤ 8.33 ms（只量帧耗时，不含呈现），原生 75 Hz 下滚动持续满帧。替代指标不等于 120 FPS 通过；改不改 PRD 的标准由用户定（T10 记录）。Omarchy 顶栏是 Quickshell，不是 Waybar；「Waybar 可见」按 pacman 装的 Waybar（项目内临时配置）另起一条栏验证。
+- A16 实验 9 没有 Tailscale 账号与 authkey（三台机器与本机都未登录 Tailscale；用户的浏览器配置被锁，无法代登录）。自动化部分改用自建 Headscale v0.29.8 作控制面（Mac 局域网 `http://192.168.31.101:8080`，DERP 用 Tailscale 公共 DERP 表，用户 `ely`，可复用 preauth key 只放 `.tmp/`）。tsnet 与 libtailscale 都用官方 Go 实现，只改 ControlURL；官方控制面、应用内交互登录与真实登录名留给人工复验，T09 记 [!]。
 
 ## 0 准备
 
@@ -53,7 +54,9 @@
   - 未解决（reviewer 第 3 轮）：`scripts/exp7/exp7.test.tsx:37` 可视行数取 floor(列表高/48)，漏掉 offset 不在行边界时额外进入视口的行（offset 4814、列表高 710 时第 115 行在视口内但未被要求）。应取 floor(offset/48)+1 到 ceil((offset+列表高)/48)。
 - [!] T08 实验 8：仓库转公开，部署按钮在 Cloudflare 部署带 Durable Object 的最小 Worker，过程中提示 `HUB_SECRET`。
   - 环境阻塞：部署按钮网页流程未实测（浏览器自动化复制用户 Chrome 配置，Chrome 运行中配置被锁）。已实测：仓库公开；从公开仓库子目录按按钮命令 `npm ci` + `npx wrangler deploy` 部署成功，SQLite Durable Object 计数持久，`HUB_SECRET` 未设 500、错误 401、正确 200。免费套餐未证明：部署用的账号订阅了 Workers Paid（`/accounts/{id}/subscriptions` 含 `workers_paid`）。需要：在已登录 Workers Free 账号（订阅列表无 `workers_paid`）的浏览器里点一次按钮，确认设置页提示 `HUB_SECRET` 并部署成功。
-- [ ] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。
+- [!] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。
+  - 环境阻塞：没有 Tailscale 账号，官方控制面与应用内交互登录未测（A16）。已实测（Headscale 控制面）：三台机器 tsnet 节点在线；Android 15 模拟器与 iOS 27.2 模拟器内嵌 libtailscale，无 Tailscale 应用，连上三台机器；助手拿到对端登录名；后台 30 秒切回后三台都恢复。需要：一个 Tailscale 账号；本实验应用只走 authkey，不含授权页流程，官方控制面与应用内登录在 T39/T41 实现后用真机人工复验。
+  - Review 3 轮未过，未解决：(1) `scripts/exp9/drive.sh` 在 `nsh test` 未打出 `@@bg` 就以 0 退出时，跳过后台与恢复流程仍返回 0；(2) Android 恢复 `stay_on_while_plugged_in` 的命令失败时，`finish` 仍写 restored 并沿用测试的退出码。
 - [ ] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T35/T36/T37；实验 2 某 CLI → 验收 9 该行）。
 
 ## 2 核心（Rust）

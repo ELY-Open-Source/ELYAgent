@@ -1,0 +1,29 @@
+server_url: http://192.168.31.101:8080
+listen_addr: 0.0.0.0:8080
+metrics_listen_addr: 127.0.0.1:9090
+grpc_listen_addr: 127.0.0.1:50443
+noise:
+  private_key_path: .tmp/exp9/noise_private.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  server:
+    enabled: false
+  urls:
+    - https://controlplane.tailscale.com/derpmap/default
+  auto_update_enabled: false
+disable_check_updates: true
+database:
+  type: sqlite
+  sqlite:
+    path: .tmp/exp9/db.sqlite
+log:
+  level: info
+dns:
+  magic_dns: true
+  base_domain: ely.internal
+  override_local_dns: false
+unix_socket: .tmp/exp9/headscale.sock
+unix_socket_permission: "0770"

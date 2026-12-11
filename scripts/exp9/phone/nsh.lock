@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "exp9-tailnet",
+      "version": "0.1.0",
+      "path": "ext/exp9-tailnet",
+      "module": "exp9-tailnet"
+    }
+  ]
+}

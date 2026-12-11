@@ -1,0 +1,12 @@
+{
+  "name": "Ely Exp9",
+  "id": "dev.ely.exp9",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "exp9-tailnet": { "path": "ext/exp9-tailnet" }
+  },
+  "capabilities": {
+    "process": { "env": ["EXP9_CONTROL_URL", "EXP9_AUTHKEY", "EXP9_MACHINES"] }
+  }
+}

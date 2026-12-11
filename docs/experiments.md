@@ -301,3 +301,37 @@ Worker：`hub-cloudflare/`，自包含（自己的 `package.json`、`package-loc
 
 - npm 11.20 默认不运行依赖的安装脚本（`workerd` 的 postinstall 被跳过并提示 `npm install-scripts approve`）；`wrangler dev` 与 `wrangler deploy` 仍正常。
 - `@cloudflare/workers-types` 与 TypeScript 7 默认 DOM 库冲突，`tsconfig.json` 需写 `"lib": ["es2022"]`。
+
+## 实验 9：内嵌 Tailscale（tsnet 助手 + 手机 libtailscale）
+
+日期 2026-12-11。没有 Tailscale 账号与 authkey（TASKS A16），控制面用自建 Headscale v0.29.8（`scripts/exp9/headscale.yaml`，Mac 局域网 `http://192.168.31.101:8080`，DERP 用 Tailscale 公共 DERP 表），用户 `ely`，可复用 preauth key 只放 `.tmp/`。节点一侧全是官方 Go 实现，只换 ControlURL。
+
+文件：
+
+- `scripts/exp9/tailnet/`：tsnet 助手（tailscale.com v1.106.4）。以 `ely-<主机名>` 入网，tailnet 内监听 7710；每个连接用 LocalClient `WhoIs` 取对端登录名，写日志，回一行 `<本机节点名> <对端登录名>`。
+- `scripts/exp9/build-libtailscale.sh`：libtailscale 提交 6e39932。iOS 模拟器 `go build -buildmode=c-archive`（arm64-apple-ios16.0-simulator）；Android 三个 ABI `-buildmode=c-shared`（NDK 28.1，soname `libtailscale.so`，16 KB 页对齐），打成 AAR。
+- `scripts/exp9/android.go`：构建时拷入 libtailscale，Android 专用，见发现 2、3。
+- `scripts/exp9/phone/`：NSH 应用。`ext/exp9-tailnet` 是 Rust nshm：`build.rs` 链接 libtailscale（iOS 静态，加 CoreFoundation、Security、resolv；Android 动态），`Cargo.toml` 的 `[package.metadata.nsh.android] libraries` 带上 AAR。模块 `Tailnet.up/machines/probe`：起节点；从 `tailscale_status_json` 取在线且名字以 `ely-` 开头的对端；经节点拨 `<Tailscale IP>:7710` 读回复。`App.tsx` 按 `EXP9_MACHINES`（三台助手节点名，逗号分隔）逐台探测，回复行带被探测的节点名；启动时一轮，`lifecycle()` 从 background 回到 active 时再一轮。`exp9.test.tsx` 先核对本机 `up` 行有 IP 与登录名、期望名单是三个不同节点名；每轮再核对：回复的节点集合等于这三台，回复里的节点名等于被探测的节点名，对端登录名等于本机登录名。
+- `scripts/exp9/drive.sh`：跑 `exp9.test.tsx`；测试打出 `@@bg` 后把应用切到后台 30 秒再切回（Android：HOME 键，`am start -f 0x10020000` 回到原任务；iOS：打开设置，`simctl launch` 回到应用）。退出码取 `nsh test` 的退出码。收尾在 EXIT trap 里：任何一步失败都终止仍在运行的 `nsh test`，Android 把 `stay_on_while_plugged_in` 恢复为开始前的值，最后输出两份日志。8 条路径用桩验证过（两端各：@@bg 前失败、@@bg 后失败、成功、找不到应用），退出码、终止 `nsh test`、恢复设置都符合。
+
+步骤与结果：
+
+1. 三台机器各起一个助手：`ely-leidianyayis-mac-mini`（Mac，100.64.0.1）、`ely-omarchy-lazycat`（Omarchy，100.64.0.2）、`ely-raidenmei`（Windows，100.64.0.3），登录名都是 `ely`。
+2. Android 模拟器 `ely_api35_x86_64`（Android 15）：`drive.sh android` 退出码 0，测试通过（35.3 s）。节点 `exp9-android` 100.64.0.4；启动轮与后台 30 秒切回后的 resume 轮，三台都回复 `<节点名> <节点名> ely`。`stay_on_while_plugged_in` 前后都是 0。
+3. iOS 模拟器 iPhone 18 Pro Max（iOS 27.2）：`drive.sh ios` 退出码 0，测试通过（34.7 s）。节点 `exp9-ios` 100.64.0.5；启动轮与 resume 轮三台都回复 `<节点名> <节点名> ely`。
+4. 三台助手的日志各有 4 行 `peer`：`node=exp9-android login=ely`、`node=exp9-ios login=ely` 各 2 行（启动轮与 resume 轮）。Core 一侧拿到对端登录名。
+5. 模拟器与 iOS 模拟器里没有安装 Tailscale 应用（`pm list packages`、`simctl listapps` 无 tailscale）。
+
+未完成：官方控制面（login.tailscale.com）、应用内交互登录（授权页）与真实账号登录名没有测，原因是没有账号；真机未测，只测了模拟器。
+
+结论：环境阻塞（[!]）。在 Headscale 控制面下，三条通过标准都满足：手机没有 Tailscale 应用也连上三台机器；Core 拿到对端登录名；切到后台再回来后连接恢复。官方控制面与交互登录需要人工复验。
+
+发现：
+
+1. Go 不支持 `android/*` 的 `c-archive`，Android 只能用 `c-shared`。NSH 不打包散装 `.so`，要放进 AAR，经 nshm 的 `android.libraries` 带入 APK；AAR 必须带齐包内全部 ABI（arm64-v8a、armeabi-v7a、x86_64），否则打包失败。每个 ABI 未裁剪约 41–43 MB。
+2. Android 15 不许应用绑定 NETLINK_ROUTE（`avc: denied { bind } … netlink_route_socket`），tsnet 启动报 `route ip+net: netlinkrib: permission denied`。tailscale.com 自带 `feature/androidbin`（接口回退与无 resolv.conf 的 DNS），tsnet 默认不带，要空导入。
+3. Go 在库加载时复制环境变量，早于 NSH 给 Android 应用设 `HOME`、`TMPDIR`；logpolicy 找不到可写目录，崩溃 `panic: no safe place found to store log state`。解决：libtailscale 里加导出函数 `tailscale_exp9_setenv`，Rust 在 `tailscale_up` 前把 `TS_LOGS_DIR` 设到应用数据目录。iOS 进程启动时已有 `HOME`，没有这个问题。
+4. ext 里的 nshm 要用 crates.io 的 `nsh-core = "0.9.0"`：用 git 依赖时，`nsh check` 生成的 describe 程序出现两个 `Registry` 类型，编译失败。NSH 0.9.0 要 rustc ≥ 1.97，本机默认 1.95，应用与 nshm 目录放 `rust-toolchain.toml`（stable）。
+5. `nsh test` 每次 `open` 用新的数据目录，所以每轮都注册一个新节点；同一 Headscale 上重复运行时节点名会加后缀（`exp9-android-1`…）。正式应用的数据目录会保留。
+6. 本机 Git Bash 下两个进程用 `>>` 追加同一文件会互相覆盖（追加不是原子操作），所以驱动行单独写 `<log>.drive`。模拟器息屏会让应用进入 background，驱动开始时设 `svc power stayon true`，退出时（含失败）恢复原值。
+7. Headscale 在 Mac 上用 `launchctl submit` 托管时，任务退出码为 1，原因未定位；改为跟随一条常驻 SSH 会话运行。
