@@ -12,7 +12,8 @@ import type { ThreadEvent } from "../protocol/ThreadEvent";
 /** One text connection to a Core; `read` gives null once it closes. */
 export type Link = { write(data: string): Promise<void>; read(): Promise<string | Uint8Array | null>; close(): unknown };
 export type Dial = () => Promise<Link>;
-export type ConnState = "connecting" | "open" | "reconnecting";
+/** `unreachable`: the last attempt found no Core: no core.json, or nothing listening on its port. */
+export type ConnState = "connecting" | "open" | "reconnecting" | "unreachable";
 
 type Method = Request["method"];
 type Params<M extends Method> = Extract<Request, { method: M }> extends { params: infer P } ? P : undefined;
@@ -20,6 +21,8 @@ type Result<M extends Method> = Extract<Reply, { method: M }> extends { result: 
 type Waiter = { resolve: (reply: Reply) => void; reject: (error: Error) => void };
 
 const VERSION = 1;
+/** Dial errors that mean no Core runs; others (a refused token) keep the waiting state. */
+const NO_CORE = ["ENOENT", "ECONNREFUSED"];
 const BACKOFF = [500, 1000, 2000, 4000, 8000];
 /** The protocol has no ping: after this much silence the client asks for `sessions.list`, and drops the link when that stays unanswered as long. */
 const QUIET = 15_000;
@@ -80,6 +83,8 @@ export class ThreadView {
 export class Core {
   readonly state = signal<ConnState>("connecting");
   readonly sessions = signal<Session[]>([]);
+  /** True once this connection's `sessions.list` came back; until then `sessions` may be an earlier Core's. */
+  readonly listed = signal(false);
   private link: Link | null = null;
   private next = 1;
   private waiting = new Map<number, Waiter>();
@@ -111,6 +116,7 @@ export class Core {
         link = await this.dial();
       } catch (e) {
         console.warn(`core: connect attempt ${this.attempt} failed: ${e}`);
+        this.state.set(NO_CORE.includes((e as { code?: string }).code ?? "") ? "unreachable" : this.state() === "unreachable" ? "reconnecting" : this.state());
         continue;
       }
       if (this.stopped) {
@@ -120,6 +126,7 @@ export class Core {
       this.link = link;
       await this.pump(link);
       this.link = null;
+      this.listed.set(false);
       for (const waiter of this.waiting.values()) waiter.reject(new Error("core: connection closed"));
       this.waiting.clear();
       if (!this.stopped) {
@@ -255,6 +262,7 @@ export class Core {
       this.drop(link);
       return;
     }
+    if (this.link === link) this.listed.set(true);
     if (this.current && !(await this.fill(this.current))) return;
     if (this.link === link) this.attempt = 0;
   }

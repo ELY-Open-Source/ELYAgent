@@ -11,6 +11,9 @@ conn.reconnecting:
 conn.offline:
   en: Offline
   zh-CN: 离线
+conn.unreachable:
+  en: Core offline. Run %{command}
+  zh-CN: Core 未运行，执行 %{command}
 motion.title:
   en: Motion Demo
   zh-CN: 动效演示
@@ -26,3 +29,9 @@ motion.close:
 motion.drop:
   en: Pull drop
   zh-CN: 拉出液滴
+tray.open:
+  en: Open
+  zh-CN: 打开
+tray.quit:
+  en: Quit
+  zh-CN: 退出

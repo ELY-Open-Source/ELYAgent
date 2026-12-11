@@ -696,3 +696,36 @@ async fn a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn() {
     assert_eq!(plain_meta["status"], "waiting");
     assert_eq!(untouched.len(), 3, "{untouched:?}");
 }
+
+/// Acceptance 17: with `root` as home and Core started there, the app's end-to-end test connects with no setup and sends one message to the `stub` agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_desktop_app_connects_with_no_setup() {
+    let root = workdir("desktop");
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let decl = json!({"id": "stub", "name": "Stub", "detect": STUB, "command": [STUB, "--load", state, "--touch", "--delay", "1"]});
+    client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    assert_eq!(checked(&mut client, "stub").await["fit"], "worker");
+    client.ok("agents.update", json!({"op": "enable", "id": "stub", "on": true})).await;
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).unwrap();
+    let cargo = std::env::var_os("CARGO_HOME").map_or(home.join(".cargo"), std::path::PathBuf::from);
+    let rustup = std::env::var_os("RUSTUP_HOME").map_or(home.join(".rustup"), std::path::PathBuf::from);
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app");
+    let mut nsh = tokio::process::Command::new("nsh");
+    nsh.args(["test", "src/.e2e/desktop.test.tsx"]).current_dir(app);
+    for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("CARGO") || k.starts_with("RUST") || k == "OUT_DIR")) {
+        nsh.env_remove(key);
+    }
+    let home_dir = root.to_str().unwrap().trim_start_matches(r"\\?\");
+    let run = nsh.env("HOME", home_dir).env("USERPROFILE", home_dir).env("CARGO_HOME", cargo).env("RUSTUP_HOME", rustup).output().await.unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "nsh test failed:\n{out}");
+    let list = client.ok("sessions.list", Value::Null).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let prompts = fs::read_to_string(state.join(list[0]["acp"].as_str().unwrap())).unwrap();
+    assert_eq!(prompts, "stub: hello\n", "the stub got one prompt");
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+}

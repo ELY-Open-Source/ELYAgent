@@ -41,7 +41,7 @@ class FakeCore {
   }
 
   dial = async (): Promise<Link> => {
-    if (this.down && this.now < this.downUntil) throw new Error("network unreachable");
+    if (this.down && this.now < this.downUntil) throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
     this.down = false;
     const link = new FakeLink(this);
     this.links.add(link);
@@ -142,7 +142,7 @@ test("acceptance 21: after 60 s offline the client reconnects and the thread has
   const seqs = view.events().map((e) => e.seq);
   const first = seqs[0];
   expect(first).toBe(51);
-  expect(states).toEqual(["connecting", "open", "reconnecting", "open"]);
+  expect(states).toEqual(["connecting", "open", "reconnecting", "unreachable", "open"]);
   expect(seqs).toEqual(Array.from({ length: fake.events.length - first + 1 }, (_, i) => first + i));
   expect(pauses.reduce((a, b) => a + b, 0) >= OUTAGE).toBe(true);
   expect(Math.max(...pauses)).toBe(8000);
@@ -390,4 +390,34 @@ test("closing while a dial is pending closes the link it returns", async () => {
   await running;
   expect([...fake.links][0].closed).toBe(true);
   expect(core.state()).toBe("connecting");
+});
+
+test("a dial Core refuses, such as a stale token, is not shown as Core not running", async () => {
+  const states: string[] = [];
+  let dials = 0;
+  const core = new Core(async () => {
+    dials += 1;
+    throw Object.assign(new Error(dials === 1 ? "connection refused" : "handshake rejected: 401"), { code: dials === 1 ? "ECONNREFUSED" : "EPROTO" });
+  }, async () => {
+    states.push(core.state());
+    if (dials === 3) core.close();
+  });
+  await core.run();
+  expect(states).toEqual(["unreachable", "reconnecting", "reconnecting"]);
+});
+
+test("after a reconnect the session list counts as listed only once the new Core answers sessions.list", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+  fake.holdList = true;
+  fake.cut(0);
+  await until(() => fake.listed.length === 1);
+  expect(core.state()).toBe("open");
+  expect(core.listed()).toBe(false);
+  const { link, id } = fake.listed[0];
+  link.push({ type: "reply", id, reply: { method: "sessions.list", result: [] } });
+  await until(() => core.listed());
+  core.close();
 });
