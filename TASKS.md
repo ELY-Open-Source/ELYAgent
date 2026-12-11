@@ -57,7 +57,8 @@
 - [!] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。
   - 环境阻塞：没有 Tailscale 账号，官方控制面与应用内交互登录未测（A16）。已实测（Headscale 控制面）：三台机器 tsnet 节点在线；Android 15 模拟器与 iOS 27.2 模拟器内嵌 libtailscale，无 Tailscale 应用，连上三台机器；助手拿到对端登录名；后台 30 秒切回后三台都恢复。需要：一个 Tailscale 账号；本实验应用只走 authkey，不含授权页流程，官方控制面与应用内登录在 T39/T41 实现后用真机人工复验。
   - Review 3 轮未过，未解决：(1) `scripts/exp9/drive.sh` 在 `nsh test` 未打出 `@@bg` 就以 0 退出时，跳过后台与恢复流程仍返回 0；(2) Android 恢复 `stay_on_while_plugged_in` 的命令失败时，`finish` 仍写 restored 并沿用测试的退出码。
-- [ ] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T35/T36/T37；实验 2 某 CLI → 验收 9 该行）。
+- [!] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T39/T41/T42 与验收 18、19 的 Tailscale 部分；实验 8 → T37 部署按钮；实验 7 → 验收 22；实验 2 某 CLI → 验收 9、10 该行）。
+  - Review 3 轮未过。第 3 轮打回：PRD 权限段删掉了「agent 自带只读沙箱时 Worker 参数同时打开它」的通用要求（覆盖用户添加的 agent）。已在 PRD 权限段补回，未经复审。
 
 ## 2 核心（Rust）
 

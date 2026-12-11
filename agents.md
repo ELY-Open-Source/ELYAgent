@@ -3,9 +3,9 @@
 ## 技术栈
 
 - `core/`：Rust，Ely Core，二进制 `ely`。ACP 客户端用 `agent-client-protocol` crate。TS 类型由 `ts-rs` 从 Rust 生成。
-- `tailnet/`：Go，tsnet 助手进程，随 Core 分发。
+- `tailnet/`：Go，tsnet 助手进程（tailscale.com v1.106.4），随 Core 分发。
 - `hub-cloudflare/`：TypeScript Worker + SQLite Durable Object，自包含。
-- `app/`：NSH v0.9.0 应用（TSX），UI 只用 ELY-NSH 组件库（`ely/ui`，Cargo git 依赖 `https://github.com/ELY-Open-Source/ELY-NSH-Components`，钉死提交）；`app/ext/` 是手机端 libtailscale 的 Rust 封装。
+- `app/`：NSH v0.9.0 应用（TSX），UI 只用 ELY-NSH 组件库（`ely/ui`，Cargo git 依赖 `https://github.com/ELY-Open-Source/ELY-NSH-Components`，钉死提交）；`app/ext/` 是手机端 libtailscale（提交 6e39932；iOS `c-archive`，Android `c-shared` 打成三 ABI 的 AAR）的 Rust 封装，依赖 crates.io 的 `nsh-core` 0.9.0，目录放 `rust-toolchain.toml`（stable，NSH 0.9.0 要 rustc ≥ 1.97）。
 - Rust 一律用 huacnlee cargo（https://huacnlee.github.io/cargo/），`cargo -V` 须含 `huacnlee/cargo`。
 - 风格：正交工业风（组件库 token）；动效：液态流动 + 连续性，应用层动效 token 见 TASKS.md A7，UI 规范见 A11。
 
