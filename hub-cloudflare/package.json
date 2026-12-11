@@ -1,0 +1,22 @@
+{
+  "name": "ely-hub",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261209.1",
+    "typescript": "7.0.2",
+    "wrangler": "4.173.1"
+  },
+  "cloudflare": {
+    "bindings": {
+      "HUB_SECRET": {
+        "description": "Passcode to access the hub pairing page. Generate a random value with `openssl rand -hex 32`."
+      }
+    }
+  }
+}
