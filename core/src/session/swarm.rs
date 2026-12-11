@@ -152,7 +152,7 @@ impl Live {
 
 impl Sessions {
     /// The running session whose directory is `cwd` or its nearest ancestor holding one.
-    fn owner(&self, cwd: &Path) -> Result<String, AskError> {
+    pub(super) fn owner(&self, cwd: &Path) -> Result<String, AskError> {
         let dir = canonical(cwd).map_err(|_| AskError::NoSession(cwd.to_owned()))?;
         let live = self.lock();
         dir.ancestors()

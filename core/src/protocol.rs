@@ -49,6 +49,8 @@ pub enum Call {
     SessionStop(Target),
     #[serde(rename = "session.delete")]
     SessionDelete(Target),
+    #[serde(rename = "session.goal")]
+    SessionGoal(GoalSwitch),
     /// Also makes this thread the one whose new events are pushed to this connection.
     #[serde(rename = "thread.read")]
     ThreadRead(ThreadRead),
@@ -86,6 +88,7 @@ impl Call {
             Self::SessionSend(_) => "session.send",
             Self::SessionStop(_) => "session.stop",
             Self::SessionDelete(_) => "session.delete",
+            Self::SessionGoal(_) => "session.goal",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
             Self::FilesTree(_) => "files.tree",
@@ -115,6 +118,14 @@ pub struct Create {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     pub text: String,
+    #[serde(default)]
+    pub goal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GoalSwitch {
+    pub session: String,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -216,13 +227,15 @@ pub enum Reply {
     #[serde(rename = "sessions.list")]
     SessionsList(Vec<Meta>),
     #[serde(rename = "session.create")]
-    SessionCreate(Meta),
+    SessionCreate(Box<Meta>),
     #[serde(rename = "session.send")]
     SessionSend,
     #[serde(rename = "session.stop")]
     SessionStop,
     #[serde(rename = "session.delete")]
     SessionDelete,
+    #[serde(rename = "session.goal")]
+    SessionGoal,
     #[serde(rename = "thread.read")]
     ThreadRead(Vec<Event>),
     #[serde(rename = "followup.ask")]
@@ -315,6 +328,8 @@ pub enum ErrorKind {
     NotDir,
     DirBusy,
     Running,
+    /// A Goal session made no progress in 3 turns in a row.
+    NoProgress,
     UnknownAgent,
     WorkflowNotFound,
     /// A Worker role names an agent that has not passed the self-check for Worker use.

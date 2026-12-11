@@ -111,8 +111,8 @@ pub(crate) fn identity(file: &File, path: &Path) -> anyhow::Result<Key> {
     Ok(Key::File(u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
 }
 
-/// Opens a regular thread file without following a last-component link or blocking on a FIFO.
-fn open_regular(path: &Path, write: bool) -> anyhow::Result<File> {
+/// Opens a regular file without following a last-component link or blocking on a FIFO.
+pub(crate) fn open_regular(path: &Path, write: bool) -> anyhow::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     if write {
@@ -125,9 +125,9 @@ fn open_regular(path: &Path, write: bool) -> anyhow::Result<File> {
     }
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    let file = options.open(path).with_context(|| format!("open thread {}", path.display()))?;
+    let file = options.open(path).with_context(|| format!("open {}", path.display()))?;
     let meta = file.metadata().with_context(|| format!("stat {}", path.display()))?;
-    ensure!(meta.is_file(), "thread {} is not a regular file", path.display());
+    ensure!(meta.is_file(), "{} is not a regular file", path.display());
     Ok(file)
 }
 

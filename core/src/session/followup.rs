@@ -1,0 +1,132 @@
+//! Follow-up questions: each is answered in a read-only fork of the main session, one at a time per session.
+
+use std::sync::Arc;
+
+use agent_client_protocol::v1::schema::StopReason;
+use anyhow::anyhow;
+use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::oneshot;
+use tracing::{debug, error, info, warn};
+
+use super::{SessionError, Sessions};
+use crate::acp::{self, AcpError, Connection};
+use crate::protocol;
+
+/// Stops delivering a fork's events when its follow-up ends, however it ends.
+struct Delivery<'a> {
+    conn: &'a Connection,
+    fork: String,
+}
+
+impl Drop for Delivery<'_> {
+    fn drop(&mut self) {
+        self.conn.undeliver(&self.fork);
+    }
+}
+
+impl Sessions {
+    /// Answers `question` in a read-only fork of the main session's current state, after every follow-up asked before it; the main thread gets no event.
+    pub async fn followup(self: &Arc<Self>, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut live = self.lock();
+            let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            s.asks.push_back((question, tx));
+            if !s.asking {
+                s.asking = true;
+                tokio::spawn(self.clone().asker(id.to_owned()));
+            }
+        }
+        rx.await.map_err(|_| SessionError::Agent(anyhow!("follow-up task ended without an answer")))?
+    }
+
+    /// Answers the session's follow-ups one by one until none is waiting; an error once the session is deleted becomes not found.
+    async fn asker(self: Arc<Self>, id: String) {
+        loop {
+            let (question, reply) = {
+                let mut live = self.lock();
+                let Some(s) = live.get_mut(&id) else { return };
+                match s.asks.pop_front() {
+                    Some(next) => next,
+                    None => {
+                        s.asking = false;
+                        return;
+                    }
+                }
+            };
+            let answer = match self.answer(&id, question).await {
+                Err(e) if self.lock().get(&id).is_none_or(|s| s.deleting) => {
+                    info!(session = %id, error = %e, "follow-up ended by delete");
+                    Err(SessionError::NotFound(id.clone()))
+                }
+                answer => answer,
+            };
+            if reply.send(answer).is_err() {
+                debug!(session = %id, "follow-up answered after its caller left");
+            }
+        }
+    }
+
+    async fn answer(&self, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
+        let (meta, earlier) = {
+            let live = self.lock();
+            let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            (s.meta.clone(), s.followups.clone())
+        };
+        self.usable(&meta).map_err(|e| SessionError::Agent(e.into()))?;
+        let agent = self.agent(id).await.map_err(SessionError::Agent)?;
+        let fork = agent.conn.fork(&agent.session, &meta.dir, agent.worker.as_deref()).await.map_err(|e| SessionError::Agent(e.into()))?;
+        let (tx, mut events) = unbounded_channel();
+        agent.conn.deliver(&fork.id, tx);
+        let _delivery = Delivery { conn: &agent.conn, fork: fork.id.clone() };
+        let asked = ask(&earlier, &question);
+        let prompt = agent.conn.prompt(&fork.id, &asked);
+        tokio::pin!(prompt);
+        let mut text = String::new();
+        let turn = loop {
+            tokio::select! {
+                biased;
+                Some(event) = events.recv() => forked(id, &fork.id, &agent.conn, event, &mut text)?,
+                turn = &mut prompt => break turn.map_err(|e| SessionError::Agent(e.into()))?,
+            }
+        };
+        while let Ok(event) = events.try_recv() {
+            forked(id, &fork.id, &agent.conn, event, &mut text)?;
+        }
+        let tokens = turn.usage.map(|u| u.total_tokens);
+        if turn.stop_reason != StopReason::EndTurn {
+            warn!(session = %id, fork = %fork.id, stop = ?turn.stop_reason, "follow-up did not end its turn; answer dropped");
+            return Err(SessionError::Agent(AcpError::Agent(format!("the follow-up ended with {:?} instead of an answer", turn.stop_reason)).into()));
+        }
+        info!(session = %id, fork = %fork.id, ?tokens, earlier = earlier.len(), "follow-up answered");
+        if let Some(s) = self.lock().get_mut(id) {
+            s.followups.push((question, text.clone()));
+        }
+        Ok(protocol::Answer { text, tokens })
+    }
+}
+
+/// The follow-up prompt: earlier questions and answers as text, then the question.
+fn ask(earlier: &[(String, String)], question: &str) -> String {
+    if earlier.is_empty() {
+        return question.to_owned();
+    }
+    let history: Vec<String> = earlier.iter().map(|(q, a)| format!("Question: {q}\nAnswer: {a}")).collect();
+    format!("Earlier follow-up questions and answers:\n\n{}\n\nQuestion: {question}", history.join("\n\n"))
+}
+
+/// Takes one event of a follow-up fork: text joins the answer; a lost Worker mode cancels the fork and fails the follow-up.
+fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut String) -> Result<(), SessionError> {
+    match event {
+        acp::Event::Text(t) => text.push_str(&t),
+        acp::Event::Tool(tool) => debug!(session = %id, %fork, ?tool, "follow-up tool call"),
+        acp::Event::Config(_) => debug!(session = %id, %fork, "follow-up config update"),
+        acp::Event::ModeLost(mode) => {
+            if let Err(e) = conn.cancel(fork) {
+                error!(session = %id, %fork, error = %e, "cancel of a follow-up that lost its Worker mode failed");
+            }
+            return Err(SessionError::Agent(AcpError::ModeLost(mode).into()));
+        }
+    }
+    Ok(())
+}

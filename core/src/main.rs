@@ -63,7 +63,7 @@ fn main() -> anyhow::Result<()> {
         Command::Check { agent } => return ely::check::cli(&agent),
         Command::Ask { role } => return ely::ask::ask(&role),
         Command::Wait { ticket } => return ely::ask::wait(&ticket),
-        Command::Tasks { path: _ } => "ely tasks",
+        Command::Tasks { path } => return ely::ask::tasks(&path),
     };
     bail!(text::ERR_NOT_READY.replace("{command}", command))
 }

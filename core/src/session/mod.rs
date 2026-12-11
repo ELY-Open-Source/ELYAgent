@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue, StopReason};
+use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue};
 use anyhow::{Context, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -22,8 +22,12 @@ use crate::home;
 use crate::protocol;
 use crate::store::{self, Kind, Status, Thread};
 
+mod followup;
+mod goal;
 mod swarm;
 
+pub use goal::{Progress, Run, TasksError};
+use goal::Origin;
 pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
 
 const META: &str = "session.json";
@@ -60,6 +64,18 @@ pub struct Meta {
     pub workflow: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Worker>,
+    #[serde(default)]
+    pub goal: bool,
+    /// The checklist registered with `ely tasks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<PathBuf>,
+    /// The checklist's counts after the last turn or registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
+    /// Kept in session.json by `save`, never sent to the app.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub run: Run,
     /// Unix milliseconds.
     pub created: u64,
     /// Unix milliseconds of the last user message or status change.
@@ -73,6 +89,7 @@ pub struct New {
     pub level: Option<String>,
     pub text: String,
     pub swarm: Option<Swarm>,
+    pub goal: bool,
 }
 
 #[derive(Debug)]
@@ -141,18 +158,6 @@ async fn unrouted(mut raw: UnboundedReceiver<(String, acp::Event)>) {
     }
 }
 
-/// Stops delivering a fork's events when its follow-up ends, however it ends.
-struct Delivery<'a> {
-    conn: &'a Connection,
-    fork: String,
-}
-
-impl Drop for Delivery<'_> {
-    fn drop(&mut self) {
-        self.conn.undeliver(&self.fork);
-    }
-}
-
 struct Live {
     meta: Meta,
     thread: Thread,
@@ -177,6 +182,16 @@ struct Live {
     slots: Arc<Semaphore>,
     /// Set once delete removes the session, so Worker agents still starting give up.
     closed: watch::Sender<bool>,
+    /// Stop or delete asked the running turn to end; only messages sent after the stop follow it.
+    stopping: bool,
+    /// Messages sent while a turn runs, sent together when it ends; a stop drops those sent before it.
+    queued: Vec<String>,
+    /// The running turn still waits out its delay; stop aborts it at once.
+    delayed: bool,
+    /// The running turn's prompt carries the Goal brief.
+    carried: bool,
+    /// Bumped by each `ely tasks`, so a count taken before a registration is dropped.
+    registered: u64,
 }
 
 impl Live {
@@ -187,6 +202,11 @@ impl Live {
             seats,
             slots: swarm::slots(),
             closed: watch::Sender::new(false),
+            stopping: false,
+            queued: Vec::new(),
+            delayed: false,
+            carried: false,
+            registered: 0,
             agent: None,
             turn: None,
             started: 0,
@@ -274,7 +294,7 @@ pub struct Sessions {
     settings: Mutex<Settings>,
     live: Mutex<HashMap<String, Live>>,
     notes: broadcast::Sender<Note>,
-    /// Consults asked with `ely ask` whose result is not yet claimed.
+    /// Consults asked with `ely ask`, by ticket.
     tickets: Mutex<HashMap<String, swarm::Ticket>>,
 }
 
@@ -304,7 +324,8 @@ impl Sessions {
                 Ok(m) => ensure!(m.is_file(), "{} is not a regular file", meta_path.display()),
             }
             let body = fs::read(&meta_path).with_context(|| format!("read {}", meta_path.display()))?;
-            let meta: Meta = serde_json::from_slice(&body).with_context(|| format!("parse {}", meta_path.display()))?;
+            let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&body).with_context(|| format!("parse {}", meta_path.display()))?;
+            meta.run = run;
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
             let thread = Thread::open(&dir.join(MAIN))?;
             let events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
@@ -321,8 +342,9 @@ impl Sessions {
             let seats = swarm::seats(&dir, &meta.workers)?;
             let mut session = Live::new(meta, thread, seats, notes.clone());
             if session.meta.status == Status::Running {
+                session.meta.run.resume = session.meta.goal;
                 session.set_status(root, Status::Waiting)?;
-                info!(session = %name, "running session from the last Core marked waiting");
+                info!(session = %name, goal = session.meta.goal, "running session from the last Core marked waiting");
             } else if last.is_some_and(|s| s != session.meta.status) {
                 session.record(Kind::Status { status: session.meta.status })?;
                 info!(session = %name, status = ?session.meta.status, "thread status aligned with session.json");
@@ -394,6 +416,10 @@ impl Sessions {
             base,
             workflow: new.swarm.as_ref().map(|s| s.workflow.clone()),
             workers: new.swarm.iter().flat_map(|s| &s.workers).map(|role| Worker { role: role.clone(), acp: None }).collect(),
+            goal: new.goal,
+            tasks: None,
+            progress: None,
+            run: Run { brief: new.goal, ..Run::default() },
             created: at,
             active: at,
         };
@@ -416,7 +442,7 @@ impl Sessions {
         })?;
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
         live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone()));
-        if let Err(e) = self.start(&mut live, &id, new.text) {
+        if let Err(e) = self.start(&mut live, &id, vec![new.text], Duration::ZERO, Origin::User) {
             drop(live.remove(&id));
             if let Err(r) = discard(&home) {
                 error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a session whose first message failed");
@@ -426,23 +452,43 @@ impl Sessions {
         Ok(live[&id].meta.clone())
     }
 
-    /// Runs one turn with `text`; a running session or a busy directory refuses it.
+    /// Runs one turn with `text`; while a turn runs the message waits and goes out when that turn ends.
     pub fn send(self: &Arc<Self>, id: &str, text: String) -> Result<(), SessionError> {
         let mut live = self.lock();
-        self.start(&mut live, id, text)
+        let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        if s.meta.status == Status::Running {
+            s.queued.push(text);
+            info!(session = %id, queued = s.queued.len(), "message queued until the turn ends");
+            return Ok(());
+        }
+        self.start(&mut live, id, vec![text], Duration::ZERO, Origin::User)
     }
 
-    fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, text: String) -> Result<(), SessionError> {
+    /// Runs one turn with the messages after `delay`; user messages restart Goal's counts, a retry's messages are already in the thread. A running session or a busy directory refuses it.
+    fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, texts: Vec<String>, delay: Duration, origin: Origin) -> Result<(), SessionError> {
         let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        if session.meta.status == Status::Running {
+        if session.turn.is_some() {
             return Err(SessionError::Running(id.to_owned()));
         }
         busy(live, &session.meta.dir, id)?;
         let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let before = session.meta.clone();
-        let meta = Meta { status: Status::Running, active: now().map_err(SessionError::Store)?, ..before.clone() };
+        let mut meta = Meta { status: Status::Running, active: now().map_err(SessionError::Store)?, ..before.clone() };
+        (meta.run.pending, meta.run.resume) = (texts.clone(), false);
+        if origin == Origin::User {
+            (meta.run.idle, meta.run.failures) = (0, 0);
+        }
         save(&self.root, &meta).map_err(SessionError::Store)?;
-        let events = match session.thread.append_all(vec![Kind::User { text: text.clone() }, Kind::Status { status: Status::Running }]) {
+        let mut prompt = texts.join("\n\n");
+        if before.run.brief {
+            prompt = format!("{prompt}\n\n{}", goal::BRIEF);
+        }
+        let mut kinds: Vec<Kind> = match origin {
+            Origin::Retry => Vec::new(),
+            _ => texts.into_iter().map(|text| Kind::User { text }).collect(),
+        };
+        kinds.push(Kind::Status { status: Status::Running });
+        let events = match session.thread.append_all(kinds) {
             Ok(events) => events,
             Err(e) => {
                 if let Err(r) = save(&self.root, &before) {
@@ -452,14 +498,25 @@ impl Sessions {
             }
         };
         session.meta = meta;
+        session.carried = before.run.brief;
         session.publish(events);
         session.publish_meta();
         session.started += 1;
         let n = session.started;
-        let inner = tokio::spawn(self.clone().turn(id.to_owned(), text));
+        let (sessions, owned) = (self.clone(), id.to_owned());
+        let inner = tokio::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+                if let Some(s) = sessions.lock().get_mut(&owned) {
+                    s.delayed = false;
+                }
+            }
+            sessions.turn(owned, prompt).await
+        });
         session.turn = Some((n, inner.abort_handle()));
+        session.delayed = !delay.is_zero();
         tokio::spawn(self.clone().supervise(id.to_owned(), n, inner));
-        info!(session = %id, turn = n, "turn started");
+        info!(session = %id, turn = n, ?origin, delay_s = delay.as_secs(), "turn started");
         Ok(())
     }
 
@@ -512,10 +569,21 @@ impl Sessions {
     /// Cancels the turn running now and waits for that turn to end; after CANCEL_WAIT it is aborted. Holds no state across awaits.
     async fn halt(&self, id: &str) -> Result<(), SessionError> {
         let (n, mut ended) = {
-            let live = self.lock();
-            let session = live.get(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            let mut live = self.lock();
+            let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if session.turn.is_some() {
+                session.stopping = true;
+                if !session.queued.is_empty() {
+                    info!(session = %id, dropped = session.queued.len(), "stop drops the messages queued before it");
+                    session.queued.clear();
+                }
+            }
             let Some((n, abort)) = &session.turn else { return Ok(()) };
             match &session.agent {
+                _ if session.delayed => {
+                    abort.abort();
+                    info!(session = %id, turn = n, "turn aborted during its delay");
+                }
                 Some(agent) => match agent.conn.cancel(&agent.session) {
                     Ok(()) => info!(session = %id, turn = n, "cancel sent"),
                     Err(e) => error!(session = %id, turn = n, error = %e, "cancel failed"),
@@ -577,10 +645,22 @@ impl Sessions {
         if let Some(agent) = agent {
             close(&agent).await;
         }
-        self.finish(&id, n, status);
+        self.finish(&id, n, status).await;
     }
 
-    fn finish(&self, id: &str, n: u64, status: Status) {
+    /// Ends the turn and starts what follows it: queued messages, or Goal's next turn after reading its checklist off the lock.
+    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status) {
+        let meta = self.lock().get(id).filter(|s| s.meta.goal && !s.stopping && status == Status::Waiting).map(|s| (s.meta.clone(), s.registered));
+        let seen = match meta {
+            Some((meta, registered)) => match tokio::task::spawn_blocking(move || goal::see(&meta, registered)).await {
+                Ok(seen) => Some(seen),
+                Err(e) => {
+                    error!(session = %id, error = %e, "Goal count task failed");
+                    None
+                }
+            },
+            None => None,
+        };
         let mut live = self.lock();
         let Some(session) = live.get_mut(id) else {
             debug!(session = %id, turn = n, "turn ended after the session was removed");
@@ -591,9 +671,22 @@ impl Sessions {
             return;
         }
         session.turn = None;
-        session.end(&self.root, status);
+        let next = session.next(status, seen);
         session.ended.send_replace(n);
         self.drop_tickets(id, true);
+        let Some((texts, delay, origin)) = next.start else {
+            session.end(&self.root, next.status);
+            return;
+        };
+        if let Err(e) = self.start(&mut live, id, texts, delay, origin) {
+            error!(session = %id, error = %e, "cannot start the next turn");
+            if let Some(s) = live.get_mut(id) {
+                if let Err(w) = s.record(Kind::Error { message: e.to_string(), kind: None }) {
+                    error!(session = %id, error = %format!("{w:#}"), "cannot record the failed next turn");
+                }
+                s.end(&self.root, Status::Stuck);
+            }
+        }
     }
 
     /// The session's running agent, started first if there is none.
@@ -632,86 +725,6 @@ impl Sessions {
                 }
             }
         }
-    }
-
-    /// Answers `question` in a read-only fork of the main session's current state, after every follow-up asked before it; the main thread gets no event.
-    pub async fn followup(self: &Arc<Self>, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut live = self.lock();
-            let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            s.asks.push_back((question, tx));
-            if !s.asking {
-                s.asking = true;
-                tokio::spawn(self.clone().asker(id.to_owned()));
-            }
-        }
-        rx.await.map_err(|_| SessionError::Agent(anyhow!("follow-up task ended without an answer")))?
-    }
-
-    /// Answers the session's follow-ups one by one until none is waiting; an error once the session is deleted becomes not found.
-    async fn asker(self: Arc<Self>, id: String) {
-        loop {
-            let (question, reply) = {
-                let mut live = self.lock();
-                let Some(s) = live.get_mut(&id) else { return };
-                match s.asks.pop_front() {
-                    Some(next) => next,
-                    None => {
-                        s.asking = false;
-                        return;
-                    }
-                }
-            };
-            let answer = match self.answer(&id, question).await {
-                Err(e) if self.lock().get(&id).is_none_or(|s| s.deleting) => {
-                    info!(session = %id, error = %e, "follow-up ended by delete");
-                    Err(SessionError::NotFound(id.clone()))
-                }
-                answer => answer,
-            };
-            if reply.send(answer).is_err() {
-                debug!(session = %id, "follow-up answered after its caller left");
-            }
-        }
-    }
-
-    async fn answer(&self, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
-        let (meta, earlier) = {
-            let live = self.lock();
-            let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            (s.meta.clone(), s.followups.clone())
-        };
-        self.usable(&meta).map_err(|e| SessionError::Agent(e.into()))?;
-        let agent = self.agent(id).await.map_err(SessionError::Agent)?;
-        let fork = agent.conn.fork(&agent.session, &meta.dir, agent.worker.as_deref()).await.map_err(|e| SessionError::Agent(e.into()))?;
-        let (tx, mut events) = unbounded_channel();
-        agent.conn.deliver(&fork.id, tx);
-        let _delivery = Delivery { conn: &agent.conn, fork: fork.id.clone() };
-        let asked = ask(&earlier, &question);
-        let prompt = agent.conn.prompt(&fork.id, &asked);
-        tokio::pin!(prompt);
-        let mut text = String::new();
-        let turn = loop {
-            tokio::select! {
-                biased;
-                Some(event) = events.recv() => forked(id, &fork.id, &agent.conn, event, &mut text)?,
-                turn = &mut prompt => break turn.map_err(|e| SessionError::Agent(e.into()))?,
-            }
-        };
-        while let Ok(event) = events.try_recv() {
-            forked(id, &fork.id, &agent.conn, event, &mut text)?;
-        }
-        let tokens = turn.usage.map(|u| u.total_tokens);
-        if turn.stop_reason != StopReason::EndTurn {
-            warn!(session = %id, fork = %fork.id, stop = ?turn.stop_reason, "follow-up did not end its turn; answer dropped");
-            return Err(SessionError::Agent(AcpError::Agent(format!("the follow-up ended with {:?} instead of an answer", turn.stop_reason)).into()));
-        }
-        info!(session = %id, fork = %fork.id, ?tokens, earlier = earlier.len(), "follow-up answered");
-        if let Some(s) = self.lock().get_mut(id) {
-            s.followups.push((question, text.clone()));
-        }
-        Ok(protocol::Answer { text, tokens })
     }
 
     /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
@@ -800,31 +813,6 @@ impl Sessions {
     }
 }
 
-/// The follow-up prompt: earlier questions and answers as text, then the question.
-fn ask(earlier: &[(String, String)], question: &str) -> String {
-    if earlier.is_empty() {
-        return question.to_owned();
-    }
-    let history: Vec<String> = earlier.iter().map(|(q, a)| format!("Question: {q}\nAnswer: {a}")).collect();
-    format!("Earlier follow-up questions and answers:\n\n{}\n\nQuestion: {question}", history.join("\n\n"))
-}
-
-/// Takes one event of a follow-up fork: text joins the answer; a lost Worker mode cancels the fork and fails the follow-up.
-fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut String) -> Result<(), SessionError> {
-    match event {
-        acp::Event::Text(t) => text.push_str(&t),
-        acp::Event::Tool(tool) => debug!(session = %id, %fork, ?tool, "follow-up tool call"),
-        acp::Event::Config(_) => debug!(session = %id, %fork, "follow-up config update"),
-        acp::Event::ModeLost(mode) => {
-            if let Err(e) = conn.cancel(fork) {
-                error!(session = %id, %fork, error = %e, "cancel of a follow-up that lost its Worker mode failed");
-            }
-            return Err(SessionError::Agent(AcpError::ModeLost(mode).into()));
-        }
-    }
-    Ok(())
-}
-
 /// Resumes `acp` or opens a new session in `dir`, then applies the model and level.
 async fn open_session(conn: &Connection, dir: &Path, acp: Option<&str>, policy: Policy, mode: Option<&str>, [model, level]: [&Option<String>; 2]) -> Result<String, AcpError> {
     let session = match acp {
@@ -865,9 +853,18 @@ fn discard(dir: &Path) -> anyhow::Result<()> {
     fs::remove_dir_all(dir).with_context(|| format!("remove {}", dir.display()))
 }
 
+/// session.json: the session as the app sees it plus Goal's own state.
+#[derive(Serialize, Deserialize)]
+struct Stored<M> {
+    #[serde(flatten)]
+    meta: M,
+    #[serde(flatten)]
+    run: Run,
+}
+
 fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
     let path = root.join(&meta.id).join(META);
-    let body = serde_json::to_vec_pretty(meta).context("encode session")?;
+    let body = serde_json::to_vec_pretty(&Stored { meta, run: meta.run.clone() }).context("encode session")?;
     home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))
 }
 

@@ -1,4 +1,4 @@
-//! `ely ask` registers a ticket with Core over loopback HTTP, then waits like `ely wait`; `PENDING <ticket>` only once Core holds it.
+//! `ely ask`, `ely wait` and `ely tasks` talk to Core over loopback HTTP; `ely ask` prints `PENDING <ticket>` only once Core holds the ticket.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::session::{AskError, Asked, BLOCK, new_id};
@@ -29,6 +30,20 @@ pub struct WaitRequest {
     pub ticket: String,
     /// How long Core may wait for the reply; at most 480 s.
     pub ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TasksRequest {
+    pub cwd: PathBuf,
+    /// As given on the command line; relative paths start at `cwd`.
+    pub path: PathBuf,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TasksReply {
+    Registered { path: PathBuf, open: u32, done: u32, failed: u32 },
+    Error(String),
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -69,8 +84,8 @@ struct CoreFile {
 }
 
 /// How one request ended.
-enum Sent {
-    Answer(AskReply),
+enum Sent<T = AskReply> {
+    Answer(T),
     /// The request went out whole but no answer came: `timed_out` when the deadline passed.
     Unanswered { timed_out: bool, error: anyhow::Error },
 }
@@ -101,6 +116,22 @@ pub fn wait(ticket: &str) -> anyhow::Result<()> {
     let deadline = Instant::now() + BLOCK;
     let core = core()?;
     show(wait_until(&core, ticket, deadline)?, ticket)
+}
+
+pub fn tasks(path: &std::path::Path) -> anyhow::Result<()> {
+    let deadline = Instant::now() + BLOCK;
+    let core = core()?;
+    let cwd = std::env::current_dir().context("current directory")?;
+    let body = serde_json::to_string(&TasksRequest { cwd, path: path.to_owned() })?;
+    match post(&core, "/api/tasks", &body, deadline)? {
+        Sent::Answer(TasksReply::Registered { path, open, done, failed }) => {
+            let line = text::TASKS_REGISTERED.replace("{path}", &path.display().to_string());
+            println!("{}", line.replace("{open}", &open.to_string()).replace("{done}", &done.to_string()).replace("{failed}", &failed.to_string()));
+            Ok(())
+        }
+        Sent::Answer(TasksReply::Error(e)) => bail!(e),
+        Sent::Unanswered { error, .. } => Err(error),
+    }
 }
 
 fn wait_until(core: &CoreFile, ticket: &str, deadline: Instant) -> anyhow::Result<Sent> {
@@ -149,7 +180,7 @@ fn core() -> anyhow::Result<CoreFile> {
 }
 
 /// Sends one request within `deadline`; failing to send it whole is an error, failing after is `Unanswered`.
-fn post(core: &CoreFile, path: &str, body: &str, deadline: Instant) -> anyhow::Result<Sent> {
+fn post<T: DeserializeOwned>(core: &CoreFile, path: &str, body: &str, deadline: Instant) -> anyhow::Result<Sent<T>> {
     let timeout = || anyhow::anyhow!("no answer from Core within {} s", BLOCK.as_secs());
     let limit = left(deadline).ok_or_else(timeout)?;
     let mut stream = match TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, core.port)), limit) {

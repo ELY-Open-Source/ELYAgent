@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,16 +19,18 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use anyhow::Context;
 use tracing::{debug, error, info, warn};
 
 use crate::acp::{AcpError, Choice};
-use crate::ask::{AskReply, AskRequest, WaitRequest};
+use crate::ask::{AskReply, AskRequest, TasksReply, TasksRequest, WaitRequest};
 use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
 use crate::check::{self, Outcome};
 use crate::files::{self, FilesError};
 use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
 use crate::session::{New, Note, SessionError, Sessions, Swarm};
 use crate::workflow::{self, WorkflowError};
+use crate::{home, text};
 use crate::store::{self, Event};
 
 const PAGE: usize = 200;
@@ -106,7 +108,7 @@ impl Core {
             Call::SessionsList => Ok(Reply::SessionsList(self.sessions.list())),
             Call::SessionCreate(c) => {
                 let (sessions, new) = (self.sessions.clone(), self.new_session(c).await?);
-                Ok(Reply::SessionCreate(blocking("session.create", move || sessions.create(new).map_err(Failure::from)).await?))
+                Ok(Reply::SessionCreate(Box::new(blocking("session.create", move || sessions.create(new).map_err(Failure::from)).await?)))
             }
             Call::SessionSend(s) => {
                 self.sessions.send(&s.session, s.text)?;
@@ -115,6 +117,10 @@ impl Core {
             Call::SessionStop(t) => {
                 self.sessions.stop(&t.session).await?;
                 Ok(Reply::SessionStop)
+            }
+            Call::SessionGoal(g) => {
+                self.sessions.set_goal(&g.session, g.on)?;
+                Ok(Reply::SessionGoal)
             }
             Call::SessionDelete(t) => {
                 self.sessions.delete(&t.session).await?;
@@ -170,7 +176,7 @@ impl Core {
         match (c.agent, c.workflow) {
             (Some(agent), None) => {
                 settings.usable(&agent, c.model.as_deref())?;
-                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, swarm: None })
+                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, swarm: None, goal: c.goal })
             }
             (None, Some(name)) if c.model.is_none() && c.level.is_none() => {
                 let w = workflow::get(&self.workflows(), &name)?;
@@ -181,7 +187,7 @@ impl Core {
                 let (main, workers): (Vec<_>, Vec<_>) = w.roles.into_iter().partition(|r| r.name == workflow::MAIN);
                 let main = main.into_iter().next().ok_or_else(|| failure(ErrorKind::Invalid, format!("workflow {name} has no main role")))?;
                 let swarm = Swarm { workflow: w.name, workers, prompt: w.prompt };
-                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, swarm: Some(swarm) })
+                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, swarm: Some(swarm), goal: c.goal })
             }
             _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model and level, or a workflow alone".to_owned())),
         }
@@ -296,6 +302,16 @@ impl Core {
         Ok(())
     }
 
+    /// Listens on a loopback port, names it with the token in `<dir>/core.json`, then continues the Goal sessions the last Core left running, so their `ely tasks` reaches this Core.
+    pub async fn listen(&self, dir: &Path) -> anyhow::Result<TcpListener> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context(text::ERR_LISTEN)?;
+        let addr = listener.local_addr().context(text::ERR_LISTEN)?;
+        let file = home::write_core_file(dir, addr.port(), &self.token)?;
+        info!(%addr, file = %file.display(), "listening");
+        self.sessions.resume();
+        Ok(listener)
+    }
+
     /// Checks every added agent that has no results, as after a Core restart during its check.
     pub async fn resume_checks(self: &Arc<Self>) {
         let settings = self.settings.lock().await;
@@ -352,6 +368,7 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()
         .route("/api/m/{id}", get(tunnel))
         .route("/api/ask", post(ask))
         .route("/api/wait", post(wait))
+        .route("/api/tasks", post(tasks))
         .with_state(core)
         .into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app).await
@@ -399,6 +416,22 @@ async fn wait(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<Sock
     }
     info!(%peer, ticket = %r.ticket, ms = r.ms, "ely wait");
     Json(AskReply::from(core.sessions.wait(&r.ticket, Duration::from_millis(r.ms)).await)).into_response()
+}
+
+async fn tasks(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<TasksRequest>) -> Response {
+    if !core.authorized(&headers) {
+        warn!(%peer, "tasks refused: missing or wrong token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    info!(%peer, path = %r.path.display(), cwd = %r.cwd.display(), "ely tasks");
+    let sessions = core.sessions.clone();
+    let reply = tokio::task::spawn_blocking(move || sessions.register(&r.cwd, &r.path)).await;
+    let reply = match reply {
+        Ok(Ok((path, p))) => TasksReply::Registered { path, open: p.open, done: p.done, failed: p.failed },
+        Ok(Err(e)) => TasksReply::Error(e.to_string()),
+        Err(e) => TasksReply::Error(format!("ely tasks task failed: {e}")),
+    };
+    Json(reply).into_response()
 }
 
 /// Runs thread.read one at a time in order, since each moves the watch, and holds pushes until its reply is out; every other request runs in its own task so a slow stop holds up nothing.

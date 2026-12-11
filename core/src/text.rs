@@ -43,3 +43,6 @@ pub const ERR_EMPTY_MESSAGE: &str = "No message provided on stdin";
 pub const ERR_WORKER: &str = "Worker {role} failed: {error}";
 pub const ERR_STDIN_OPEN: &str = "Stdin did not close within {secs}s; nothing was sent to the Worker";
 pub const ERR_BAD_TICKET: &str = "Core rejected ticket {ticket} as invalid or already in use; run ely ask again";
+pub const CONTINUE: &str = "Continue";
+pub const TASKS_REGISTERED: &str = "Registered {path} ({open} open, {done} done, {failed} failed)";
+pub const ERR_TASKS_NOT_FILE: &str = "Path {path} does not exist or is not a regular file";

@@ -3,4 +3,4 @@
 /**
  * Either `agent` with an optional model and level, or `workflow` for a Swarm session whose roles pick them.
  */
-export type Create = { dir: string, agent?: string | null, workflow?: string | null, model?: string | null, level?: string | null, text: string, };
+export type Create = { dir: string, agent?: string | null, workflow?: string | null, model?: string | null, level?: string | null, text: string, goal: boolean, };

@@ -1,4 +1,4 @@
-//! Scriptable ACP test agent. Without `--touch` it never edits files or runs commands, so it never registers a checklist.
+//! Scriptable ACP test agent. Without `--touch` or `--tasks` it never edits files or runs commands, so it never registers a checklist.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -55,9 +55,12 @@ struct Script {
     /// The `ely` binary run for each `` `ask <role>: <message>` `` in a prompt, following `PENDING` with `ely wait`.
     #[arg(long)]
     ask: Option<PathBuf>,
-    /// HOME and USERPROFILE for `--ask`, where `ely` finds core.json.
+    /// HOME and USERPROFILE for `--ask` and `--tasks`, where `ely` finds core.json.
     #[arg(long)]
     home: Option<PathBuf>,
+    /// The `ely` binary for Goal: a prompt naming `ely tasks` writes TASKS.md with 5 open items and registers it; later prompts tick one item each.
+    #[arg(long)]
+    tasks: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -184,6 +187,28 @@ async fn consult(script: &Script, state: &State, prompt: &PromptRequest, ely: &P
     out
 }
 
+/// Writes and registers TASKS.md on the Goal brief, else ticks its first open item; returns ` [tasks -> <step>]`.
+async fn checklist(script: &Script, state: &State, prompt: &PromptRequest, ely: &Path) -> String {
+    let Some(cwd) = state.cwds.lock().unwrap_or_else(|e| e.into_inner()).get(&prompt.session_id.to_string()).cloned() else { return String::new() };
+    let file = cwd.join("TASKS.md");
+    if !reply(prompt).contains("ely tasks") {
+        let Ok(body) = std::fs::read_to_string(&file) else { return String::new() };
+        std::fs::write(&file, body.replacen("- [ ]", "- [x]", 1)).expect("tick TASKS.md");
+        return " [tasks -> ticked]".to_owned();
+    }
+    let items: String = (1..=5).map(|i| format!("- [ ] step {i}\n")).collect();
+    std::fs::write(&file, format!("# Tasks\n\n{items}")).expect("write TASKS.md");
+    let mut command = tokio::process::Command::new(ely);
+    command.args(["tasks", "TASKS.md"]).current_dir(&cwd).stdin(std::process::Stdio::null());
+    if let Some(home) = &script.home {
+        command.env("HOME", home).env("USERPROFILE", home);
+    }
+    let output = command.output().await.expect("run ely tasks");
+    info!(status = %output.status, "ely tasks ran");
+    let out = if output.status.success() { &output.stdout } else { &output.stderr };
+    format!(" [tasks -> {}]", String::from_utf8_lossy(out).trim())
+}
+
 /// Replies with the prompt text and reports the reply's length in bytes as the turn's token usage.
 async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
     let session = prompt.session_id.to_string();
@@ -208,6 +233,9 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal
     let mut text = reply(&prompt);
     if let Some(ely) = &script.ask {
         text.push_str(&consult(&script, &state, &prompt, ely).await);
+    }
+    if let Some(ely) = &script.tasks {
+        text.push_str(&checklist(&script, &state, &prompt, ely).await);
     }
     if let Some(dir) = &script.load {
         let earlier = state.loaded.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned();

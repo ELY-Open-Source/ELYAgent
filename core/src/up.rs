@@ -1,9 +1,7 @@
 use std::fs::{self, File, TryLockError};
-use std::net::Ipv4Addr;
 use std::path::Path;
 
 use anyhow::{Context, bail};
-use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -65,12 +63,9 @@ async fn serve(home: &Path, dir: &Path) -> anyhow::Result<()> {
         warn!("PATH is not set; no agent will be found");
         Default::default()
     });
-    let core = server::Core::open(home, dir, token.clone(), path)?;
+    let core = server::Core::open(home, dir, token, path)?;
     core.resume_checks().await;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context(text::ERR_LISTEN)?;
-    let addr = listener.local_addr().context(text::ERR_LISTEN)?;
-    let core_file = home::write_core_file(dir, addr.port(), &token)?;
-    info!(%addr, file = %core_file.display(), "listening");
+    let listener = core.listen(dir).await?;
     tokio::spawn(core.clone().scan());
     tokio::select! {
         r = server::serve(listener, core) => r.context(text::ERR_LISTEN),
