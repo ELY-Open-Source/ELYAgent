@@ -57,7 +57,7 @@ pub struct Event {
 static OPEN: Mutex<BTreeSet<Key>> = Mutex::new(BTreeSet::new());
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Key {
+pub(crate) enum Key {
     Path(PathBuf),
     File(u64, u64),
 }
@@ -94,14 +94,14 @@ impl Drop for Claim {
 }
 
 #[cfg(unix)]
-fn identity(file: &File, path: &Path) -> anyhow::Result<Key> {
+pub(crate) fn identity(file: &File, path: &Path) -> anyhow::Result<Key> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata().with_context(|| format!("stat {}", path.display()))?;
     Ok(Key::File(meta.dev(), meta.ino()))
 }
 
 #[cfg(windows)]
-fn identity(file: &File, path: &Path) -> anyhow::Result<Key> {
+pub(crate) fn identity(file: &File, path: &Path) -> anyhow::Result<Key> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };

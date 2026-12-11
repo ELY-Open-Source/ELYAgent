@@ -17,6 +17,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::agents::{AgentError, Decl, Settings};
+use crate::files::{self, FilesError};
 use crate::home;
 use crate::protocol;
 use crate::store::{self, Kind, Status, Thread};
@@ -45,6 +46,9 @@ pub struct Meta {
     /// The agent's ACP session id, set once the agent has opened the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<String>,
+    /// The commit `files.diff` compares against, taken when the session was created; None outside a git work tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// Unix milliseconds.
     pub created: u64,
     /// Unix milliseconds of the last user message or status change.
@@ -67,6 +71,7 @@ pub enum SessionError {
     /// Another session is running in the same directory.
     DirBusy { dir: PathBuf, session: String },
     Running(String),
+    Files(FilesError),
     Store(anyhow::Error),
 }
 
@@ -78,6 +83,7 @@ impl fmt::Display for SessionError {
             Self::UnknownAgent(id) => write!(f, "agent {id} is not declared"),
             Self::DirBusy { dir, session } => write!(f, "session {session} is already running in {}", dir.display()),
             Self::Running(id) => write!(f, "session {id} is running"),
+            Self::Files(e) => write!(f, "{e}"),
             Self::Store(e) => write!(f, "{e:#}"),
         }
     }
@@ -264,6 +270,13 @@ impl Sessions {
         metas
     }
 
+    /// The directory and diff base of a session, for the file views.
+    pub fn files(&self, id: &str) -> Result<(PathBuf, Option<String>), SessionError> {
+        let live = self.lock();
+        let meta = &live.get(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.meta;
+        Ok((meta.dir.clone(), meta.base.clone()))
+    }
+
     pub fn thread_path(&self, id: &str) -> Result<PathBuf, SessionError> {
         match self.lock().contains_key(id) {
             true => Ok(self.root.join(id).join(MAIN)),
@@ -280,6 +293,7 @@ impl Sessions {
         if !dir.is_dir() {
             return Err(SessionError::NotDir(dir));
         }
+        let base = files::base(&dir).map_err(SessionError::Files)?;
         let id = new_id().map_err(SessionError::Store)?;
         let at = now().map_err(SessionError::Store)?;
         let mut live = self.lock();
@@ -293,6 +307,7 @@ impl Sessions {
             title: new.text.chars().take(TITLE_CHARS).collect(),
             status: Status::Waiting,
             acp: None,
+            base,
             created: at,
             active: at,
         };
@@ -611,7 +626,7 @@ fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
 }
 
 /// The resolved directory; on Windows a plain drive path drops the `\\?\` prefix agents may not accept.
-fn canonical(dir: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn canonical(dir: &Path) -> std::io::Result<PathBuf> {
     let path = fs::canonicalize(dir)?;
     #[cfg(windows)]
     {

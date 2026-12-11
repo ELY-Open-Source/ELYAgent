@@ -7,6 +7,10 @@ export type Session = { id: string, dir: string, agent: string, model?: string |
  */
 acp?: string | null, 
 /**
+ * The commit `files.diff` compares against, taken when the session was created; None outside a git work tree.
+ */
+base?: string | null, 
+/**
  * Unix milliseconds.
  */
 created: number, 

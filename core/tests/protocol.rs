@@ -151,6 +151,21 @@ fn session_push(id: &str, status: Option<&str>) -> impl Fn(&Value) -> bool {
     }
 }
 
+fn git(dir: &Path, args: &[&str]) {
+    let local = std::process::Command::new("git").args(["rev-parse", "--local-env-vars"]).output().unwrap().stdout;
+    let mut cmd = std::process::Command::new("git");
+    for name in String::from_utf8(local).unwrap().lines() {
+        cmd.env_remove(name);
+    }
+    let out = cmd
+        .args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=no-hooks"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
 fn types(events: &Value) -> Vec<String> {
     events.as_array().unwrap().iter().map(|e| format!("{}:{}", e["seq"], e["type"].as_str().unwrap())).collect()
 }
@@ -192,9 +207,6 @@ async fn bad_frames_and_later_methods_fail_with_a_kind() {
     assert_eq!(client.answer(0).await["error"]["kind"], "bad_request");
     let later = [
         ("followup.ask", Some(json!({"session": "s", "question": "q"}))),
-        ("files.tree", Some(json!({"session": "s"}))),
-        ("files.read", Some(json!({"session": "s", "path": "a"}))),
-        ("files.diff", Some(json!({"session": "s"}))),
         ("workflows.list", None),
         ("workflows.save", Some(json!({"workflow": {"name": "w", "roles": [], "prompt": "", "default": false, "builtin": false}}))),
         ("workflows.delete", Some(json!({"name": "w"}))),
@@ -206,6 +218,7 @@ async fn bad_frames_and_later_methods_fail_with_a_kind() {
     }
     assert_eq!(client.fails("session.send", Some(json!({"session": "0".repeat(32), "text": "hi"}))).await, "session_not_found");
     assert_eq!(client.fails("thread.read", Some(json!({"session": "0".repeat(32), "thread": "main"}))).await, "session_not_found");
+    assert_eq!(client.fails("files.tree", Some(json!({"session": "0".repeat(32)}))).await, "session_not_found");
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -214,6 +227,10 @@ async fn sessions_threads_and_agents_over_the_socket() {
     let root = workdir("protocol-flow");
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
+    fs::write(project.join("kept.txt"), "kept\n").unwrap();
+    git(&project, &["init", "-q"]);
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-qm", "init"]);
     let port = start(&root).await;
     let mut client = Client::connect(port).await;
     let mut other = Client::connect(port).await;
@@ -271,6 +288,14 @@ async fn sessions_threads_and_agents_over_the_socket() {
     assert_eq!(types(&client.ok("thread.read", json!({"session": id, "thread": "main", "before": 1000})).await).len(), 4);
     assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "main", "after": 1, "before": 3}))).await, "bad_request");
     assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "reviewer"}))).await, "thread_not_found");
+    fs::write(project.join("made.txt"), "made\n").unwrap();
+    let tree = client.ok("files.tree", json!({"session": id})).await;
+    assert_eq!(tree, json!([{"path": "made.txt", "dir": false, "changed": true}, {"path": "kept.txt", "dir": false, "changed": false}]));
+    assert_eq!(client.ok("files.read", json!({"session": id, "path": "kept.txt"})).await, json!({"text": "kept\n"}));
+    assert_eq!(client.fails("files.read", Some(json!({"session": id, "path": "../data/agents.json"}))).await, "outside_dir");
+    assert_eq!(client.fails("files.read", Some(json!({"session": id, "path": "gone.txt"}))).await, "file_not_found");
+    let diff = client.ok("files.diff", json!({"session": id})).await;
+    assert!(diff["text"].as_str().is_some_and(|d| d.contains("+++ b/made.txt") && !d.contains("kept.txt")), "{diff}");
     let listed = client.ok("sessions.list", Value::Null).await;
     assert_eq!((listed.as_array().unwrap().len(), &listed[0]["id"]), (1, &json!(id)));
 

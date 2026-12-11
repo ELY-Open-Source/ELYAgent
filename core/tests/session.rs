@@ -167,6 +167,7 @@ fn seed(root: &Path, id: &str, status: Status, events: &[Kind]) {
         title: "t".into(),
         status,
         acp: Some("stub-1".into()),
+        base: None,
         created: 1,
         active: 1,
     };

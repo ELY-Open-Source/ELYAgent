@@ -21,7 +21,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::acp::{AcpError, Choice};
 use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
-use crate::protocol::{AgentChange, AgentInfo, Agents, Call, ErrorKind, Failure, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
+use crate::files::{self, FilesError};
+use crate::protocol::{AgentChange, AgentInfo, Agents, Call, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
 use crate::session::{self, New, Note, SessionError, Sessions};
 use crate::store::{self, Event};
 
@@ -95,8 +96,8 @@ impl Core {
             Call::SessionsList => Ok(Reply::SessionsList(self.sessions.list())),
             Call::SessionCreate(c) => {
                 self.settings.lock().await.usable(&c.agent, c.model.as_deref())?;
-                let meta = self.sessions.create(New { dir: c.dir, agent: c.agent, model: c.model, level: c.level, text: c.text })?;
-                Ok(Reply::SessionCreate(meta))
+                let (sessions, new) = (self.sessions.clone(), New { dir: c.dir, agent: c.agent, model: c.model, level: c.level, text: c.text });
+                Ok(Reply::SessionCreate(blocking("session.create", move || sessions.create(new).map_err(Failure::from)).await?))
             }
             Call::SessionSend(s) => {
                 self.sessions.send(&s.session, s.text)?;
@@ -113,10 +114,19 @@ impl Core {
             Call::ThreadRead(_) => unreachable!("thread.read is answered in order on its connection"),
             Call::AgentsList(a) => self.agents(a.catalog).await.map(Reply::AgentsList),
             Call::AgentsUpdate(change) => self.update(change).await.map(|()| Reply::AgentsUpdate),
+            Call::FilesTree(t) => {
+                let (dir, base) = self.sessions.files(&t.session)?;
+                blocking("files.tree", move || files::tree(&dir, base.as_deref()).map_err(Failure::from)).await.map(Reply::FilesTree)
+            }
+            Call::FilesRead(f) => {
+                let (dir, _) = self.sessions.files(&f.session)?;
+                blocking("files.read", move || files::read(&dir, &f.path).map_err(Failure::from)).await.map(|text| Reply::FilesRead(FileText { text }))
+            }
+            Call::FilesDiff(t) => {
+                let (dir, base) = self.sessions.files(&t.session)?;
+                blocking("files.diff", move || files::diff(&dir, base.as_deref()).map_err(Failure::from)).await.map(|text| Reply::FilesDiff(FileText { text }))
+            }
             c @ (Call::FollowupAsk(_)
-            | Call::FilesTree(_)
-            | Call::FilesRead(_)
-            | Call::FilesDiff(_)
             | Call::WorkflowsList
             | Call::WorkflowsSave(_)
             | Call::WorkflowsDelete(_)
@@ -395,10 +405,25 @@ impl From<SessionError> for Failure {
             SessionError::UnknownAgent(_) => ErrorKind::UnknownAgent,
             SessionError::DirBusy { .. } => ErrorKind::DirBusy,
             SessionError::Running(_) => ErrorKind::Running,
+            SessionError::Files(f) => ErrorKind::from(f),
             SessionError::Store(_) => ErrorKind::Store,
         };
         failure(kind, e.to_string())
     }
+}
+
+impl From<FilesError> for Failure {
+    fn from(e: FilesError) -> Self {
+        failure(ErrorKind::from(&e), e.to_string())
+    }
+}
+
+/// Runs a request's file or process work on the blocking pool; a panic there fails the request.
+async fn blocking<T: Send + 'static>(method: &'static str, work: impl FnOnce() -> Result<T, Failure> + Send + 'static) -> Result<T, Failure> {
+    tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
+        error!(method, error = %e, "blocking task failed");
+        Err(failure(ErrorKind::Io, format!("{method} task failed: {e}")))
+    })
 }
 
 impl From<AgentError> for Failure {

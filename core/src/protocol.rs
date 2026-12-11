@@ -7,6 +7,7 @@ use ts_rs::TS;
 
 use crate::acp::AcpError;
 use crate::agents::{AgentError, Catalog, Decl, Enabled, Found};
+use crate::files::FilesError;
 use crate::session::Meta;
 use crate::store::Event;
 
@@ -325,6 +326,14 @@ pub enum ErrorKind {
     ProcessGroup,
     Agent,
     Store,
+    FileNotFound,
+    OutsideDir,
+    NotFile,
+    TooLarge,
+    NotText,
+    NoGit,
+    Git,
+    Io,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -381,6 +390,21 @@ impl From<&AgentError> for ErrorKind {
             AgentError::Disabled(_) => Self::AgentDisabled,
             AgentError::UnknownModel { .. } => Self::UnknownModel,
             AgentError::ModelDisabled { .. } => Self::ModelDisabled,
+        }
+    }
+}
+
+impl From<&FilesError> for ErrorKind {
+    fn from(e: &FilesError) -> Self {
+        match e {
+            FilesError::NotFound(_) => Self::FileNotFound,
+            FilesError::Outside(_) => Self::OutsideDir,
+            FilesError::NotFile(_) => Self::NotFile,
+            FilesError::TooLarge { .. } => Self::TooLarge,
+            FilesError::NotText(_) => Self::NotText,
+            FilesError::NoGit => Self::NoGit,
+            FilesError::Git(_) => Self::Git,
+            FilesError::Io(_) => Self::Io,
         }
     }
 }
