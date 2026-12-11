@@ -21,6 +21,9 @@
 - A14 Worker 只读设置（实验 4 实测）：claude 会话模式 `default`，codex 会话模式 `read-only`，agy 启动参数 `--sandbox`；三者再叠加 Worker 权限规则。agent 声明里的「Worker 参数」含会话模式与启动参数两种，T13 按此建模。
 - A15 Omarchy 测试机是虚拟机（virtio GPU，显示器 Virtual-1，原生 1280x800@74.99）：自定义 1920x1080@120 可设，实际呈现 60 FPS；Hyprland headless 输出设 120 Hz，NSH 报刷新率 60、实测每秒 66–77 帧。所有测试机都没有 ≥ 120 Hz 的实体屏，「120 FPS」无法实测。这台机器上另测两项替代指标：帧耗时 p95 ≤ 8.33 ms（只量帧耗时，不含呈现），原生 75 Hz 下滚动持续满帧。替代指标不等于 120 FPS 通过；改不改 PRD 的标准由用户定（T10 记录）。Omarchy 顶栏是 Quickshell，不是 Waybar；「Waybar 可见」按 pacman 装的 Waybar（项目内临时配置）另起一条栏验证。
 - A16 实验 9 没有 Tailscale 账号与 authkey（三台机器与本机都未登录 Tailscale；用户的浏览器配置被锁，无法代登录）。自动化部分改用自建 Headscale v0.29.8 作控制面（Mac 局域网 `http://192.168.31.101:8080`，DERP 用 Tailscale 公共 DERP 表，用户 `ely`，可复用 preauth key 只放 `.tmp/`）。tsnet 与 libtailscale 都用官方 Go 实现，只改 ControlURL；官方控制面、应用内交互登录与真实登录名留给人工复验，T09 记 [!]。
+- A17 Core 数据目录在三个平台都是 `~/.config/ely/`（与 PRD 的 `~/.config/ely/workflows/` 同根；home 取 `std::env::home_dir`）：`core.json`（端口与本机令牌，Unix 权限 0600）、`core.lock`（单实例文件锁）、`logs/`（按天滚动，无 ANSI）。端口由系统分配（绑定 `127.0.0.1:0`），写入 `core.json`，前端与 `ely` 子命令都从这里读。令牌 32 字节随机数的十六进制，每次 `ely up` 重新生成。
+- A18 随登录启动由 `ely up` 每次启动时登记（幂等）：Linux 写 systemd 用户单元 `~/.config/systemd/user/ely.service` 并在 `default.target.wants/` 建链接；macOS 写 `~/Library/LaunchAgents/dev.ely.core.plist`（RunAtLoad）；Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Ely` 值。不加 install 子命令（PRD 只有 6 个）。
+- A19 `ely` 命令行的帮助与报错只用英文（面向 agent 与终端）；前端文案中英两套。
 
 ## 0 准备
 
@@ -62,7 +65,11 @@
 
 ## 2 核心（Rust）
 
-- [ ] T11 `ely` 6 个子命令骨架、数据目录、日志、只监听 127.0.0.1、本机令牌文件、随登录启动；Linux、macOS、Windows 三平台构建通过。
+- [!] T11 `ely` 6 个子命令骨架、数据目录、日志、只监听 127.0.0.1、本机令牌文件、随登录启动；Linux、macOS、Windows 三平台构建通过。
+  - 实测通过：Windows、Omarchy、Mac `cargo test --test up` 全过（loopback 可连、局域网 IP 不可连、单实例、令牌 64 位 hex 与 Unix 0600、日志无 ANSI、三平台登录启动产物、5 个未实现子命令报错）；systemd-analyze verify、plutil -lint 通过；Windows 经 `conhost.exe --headless` 无窗口启动。3 轮审查未过，遗留：
+  - `core/tests/up.rs:84`、`:205` Windows 测试改写真实 HKCU Run 的 `Ely` 值；测试进程被强杀时不恢复；两次测试并行时，后一次可能把前一次的测试路径当原值保存。
+  - `core/tests/up.rs:205` Drop 恢复时调用会 `unwrap()` 的 `run_key()`，打开 Run 键失败会在展开中二次 panic，进程中止。
+  - `core/src/up.rs:32` Unix 上 `core.lock` 若是 FIFO，只写打开会阻塞，`ely up` 既不取锁也不报错。
 - [ ] T12 ACP 客户端完整：流式事件映射、续接、配置项读写、fork、用量；权限：主 agent 全批准，Worker/追问只读规则（读取、搜索、只读 git：diff/log/show/status/blame，不含管道和重定向，不放行 `ely`），agent 自带沙箱时 Worker 参数打开只读沙箱。
 - [ ] T13 Agent 声明：内置 10 条 + 用户自定义；PATH 扫描与版本；启用 agent 与模型；模型取 `model` 类配置项、强度取 `thought_level` 类，可手动添加模型 id。
 - [ ] T14 测试桩 ACP agent（`core/tests/stub`）：可脚本化（不改文件、延迟 N 分钟回复、崩溃、不登记清单、声明/不声明 fork）。
