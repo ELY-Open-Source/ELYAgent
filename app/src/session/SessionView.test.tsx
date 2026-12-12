@@ -594,6 +594,23 @@ test("the folder browser works from the keyboard: arrows move through rows, Ente
   await app.waitFor("id:new-dir:panel");
 });
 
+test("Escape closes the innermost open thing first: the folder menu, then the sidebar search", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:new-dir");
+  await app.press("id:search");
+  await app.type("id:search-input", "retry");
+  await app.waitUntil(() => !app.shows("text:Audit SQL migrations"));
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(app.shows("id:search-input")).toBe(true);
+  expect(app.shows("text:Audit SQL migrations")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  await app.waitFor("text:Audit SQL migrations");
+});
+
 test("the folder browser waits for a slow listing, drops a listing that arrives after closing, and stays on its button in a short window", async () => {
   const app = await open("./SessionView.fixture.tsx", { ...VIEW, height: 400 });
   await app.waitFor("id:new-dir");

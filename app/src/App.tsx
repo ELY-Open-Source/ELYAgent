@@ -426,7 +426,6 @@ function App() {
             {isDraft() ? null : (
               <FloatPanel
                 area={flowArea}
-                suspended={settingsOpen}
                 followup={() => (
                   <FollowupPanel
                     target={() => {

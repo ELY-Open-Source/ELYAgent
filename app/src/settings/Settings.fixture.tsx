@@ -167,7 +167,7 @@ function Fixture() {
           <Text>Hidden probe</Text>
         </View>
         <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
-          <FloatPanel area={flowArea} suspended={open} followup={() => <Text testID="panel-body">Followup body</Text>} />
+          <FloatPanel area={flowArea} followup={() => <Text testID="panel-body">Followup body</Text>} />
         </View>
       </View>
     </View>

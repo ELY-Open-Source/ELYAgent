@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 
 const SIZE = { width: 960, height: 640, platform: "windows" } as const;
 const PAY = "folder:local:/work/pay";
@@ -71,7 +71,7 @@ test("a folder collapses and expands from its row and keeps the selection inside
   expect(app.accessibility("id:session:local:swarm")!.selected).toBe(true);
 });
 
-test("rows a change takes out fade where they were while the rest close up; with reduced motion they go at once", async () => {
+test("rows a change takes out fade where they were while the rest close up; with reduced motion they fade in 150 ms", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, clock: {}, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
   const top = app.layout("id:session-rows")!.y;
@@ -83,10 +83,217 @@ test("rows a change takes out fade where they were while the rest close up; with
   await app.clock!.runFor(300);
   await app.waitUntil(() => !app.shows("id:session:local:swarm") && !app.shows("id:session:local:older"));
 
-  const still = await open("./SessionTree.fixture.tsx", { ...SIZE, reducedMotion: true, storage: { scenario: "single" } });
+  const still = await open("./SessionTree.fixture.tsx", { ...SIZE, clock: {}, reducedMotion: true, storage: { scenario: "single" } });
   await still.waitFor("id:session:local:swarm");
+  const base = still.layout("id:session-rows")!.y;
+  still.clock!.pause();
   await still.press(`id:${PAY}:toggle`);
-  expect(still.shows("id:session:local:swarm")).toBe(false);
+  expect(still.layout("id:session:local:swarm")!.y - base).toBe(28);
+  expect(still.layout(`id:${TOOLS}`)!.y - base).toBe(36);
+  await still.clock!.runFor(160);
+  await still.waitUntil(() => !still.shows("id:session:local:swarm"));
+});
+
+test("Search turns into a field in place and takes the top; matches by title in any case close up while the rest fade where they were; Escape brings it all back and returns the focus", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, clock: {}, storage: { scenario: "single" } });
+  await app.waitFor("id:session:local:swarm");
+  const head = app.layout("id:new-session")!.y;
+  const rowsTop = app.layout("id:session-rows")!.y;
+  expect(app.layout("id:search")!.y).toBe(head + 32);
+  expect(app.accessibility("id:search")!.role).toBe("button");
+
+  await app.press("id:search");
+  await app.waitFor("id:search-input");
+  expect(app.layout("id:search")!.y).toBe(head);
+  expect(app.layout("id:session-rows")!.y).toBe(rowsTop - 32);
+  expect(app.accessibility("id:new-session")).toBeNull();
+  expect(app.accessibility("id:search-input")!.label).toBe("Search");
+
+  const top = app.layout("id:session-rows")!.y;
+  app.clock!.pause();
+  await app.type("id:search-input", "SAND");
+  expect(app.layout(`id:${PLAY}`)!.y - top).toBe(0);
+  expect(app.layout("id:session:local:dup")!.y - top).toBe(28);
+  expect(app.layout("id:session:local:older")!.y - top).toBe(56);
+  expect(app.layout(`id:${TOOLS}`)!.y - top).toBe(92);
+  await app.clock!.runFor(300);
+  await app.waitUntil(() => !app.shows("id:session:local:older") && !app.shows(`id:${TOOLS}`) && !app.shows(`id:${PAY}`));
+  expect(app.shows("id:session:local:dup")).toBe(true);
+  app.clock!.resume();
+
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  expect(app.layout("id:search")!.y).toBe(head + 32);
+  await app.waitFor("id:session:local:older");
+  expect(app.layout("id:session:local:older")!.y - rowsTop).toBe(56);
+  expect(app.accessibility("id:new-session")!.label).toBe("New session");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:search-input");
+});
+
+test("a search left empty goes back when the field loses the focus; one with text stays, and folders folded before show their matches until it ends", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:session:local:swarm");
+  await app.press("id:search");
+  await app.waitFor("id:search-input");
+  await app.press("id:session:local:older");
+  await app.waitFor("text:local:older:main");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  expect(app.accessibility("id:new-session")!.label).toBe("New session");
+
+  await app.press(`id:${PLAY}:toggle`);
+  await app.waitUntil(() => !app.shows("id:session:local:dup"));
+  await app.press("id:search");
+  await app.type("id:search-input", "sand");
+  await app.waitFor("id:session:local:dup");
+  expect(app.accessibility(`id:${PLAY}:toggle`)!.expanded).toBe(true);
+  await app.press("id:session:local:dup");
+  await app.waitFor("text:local:dup:main");
+  expect(app.shows("id:search-input")).toBe(true);
+  await app.waitUntil(() => !app.shows("id:session:local:older"));
+
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  await app.waitFor("id:session:local:older");
+  expect(app.accessibility(`id:${PLAY}:toggle`)!.expanded).toBe(false);
+  await app.waitUntil(() => !app.shows("id:session:local:dup"));
+});
+
+test("Escape closes the newest open layer from any text field: the float panel opened over the search first, then the search, which returns the focus to its row", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:session:local:swarm");
+  await app.press("id:search");
+  await app.type("id:search-input", "sand");
+  await app.waitUntil(() => !app.shows("id:session:local:older"));
+  await app.press("id:panel-toggle");
+  await app.waitUntil(() => app.layout("id:float-panel")!.width > 40);
+
+  // Typing puts the focus back in the search field.
+  await app.type("id:search-input", "b");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.layout("id:float-panel")!.width === 40);
+  expect(app.shows("id:search-input")).toBe(true);
+  expect(app.shows("id:session:local:dup")).toBe(true);
+
+  await app.type("id:note", "n");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  await app.waitFor("id:session:local:older");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:search-input");
+});
+
+test("Settings opened over the search takes Escape until it closes: a text field outside the search keeps it, the search's own field still closes the search", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:session:local:swarm");
+  await app.press("id:search");
+  await app.type("id:search-input", "sand");
+  await app.press("id:open-settings");
+  await app.waitFor("text:settings:true");
+
+  await app.type("id:note", "n");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:search-input")).toBe(true);
+  expect(app.shows("text:settings:true")).toBe(true);
+
+  await app.type("id:search-input", "b");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  expect(app.shows("text:settings:true")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("text:settings:false");
+});
+
+type Layer = "settings" | "panel" | "search";
+/** Every order the three layers can open in, oldest first. */
+const ORDERS: Layer[][] = [
+  ["settings", "panel", "search"],
+  ["settings", "search", "panel"],
+  ["panel", "settings", "search"],
+  ["panel", "search", "settings"],
+  ["search", "settings", "panel"],
+  ["search", "panel", "settings"],
+];
+
+/** The fixture with Settings, the float panel and a search for "san" opened in `order`. */
+async function layered(order: Layer[]) {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:session:local:swarm");
+  for (const layer of order) {
+    if (layer === "settings") {
+      await app.press("id:open-settings");
+      await app.waitFor("text:settings:true");
+    } else if (layer === "panel") {
+      await app.press("id:panel-toggle");
+      await app.waitUntil(() => app.layout("id:float-panel")!.width > 40);
+    } else {
+      await app.press("id:search");
+      await app.type("id:search-input", "san");
+      await app.waitUntil(() => !app.shows("id:session:local:older"));
+    }
+  }
+  return app;
+}
+
+const opened = (app: App) => ({
+  settings: app.shows("text:settings:true"),
+  panel: app.layout("id:float-panel")!.width > 40,
+  search: app.shows("id:search-input"),
+});
+
+/** Escape closes `layer` and nothing else, or nothing when `layer` is null. */
+async function escapes(app: App, layer: Layer | null, order: Layer[]) {
+  await app.keyboard.press("escape");
+  if (layer) await app.waitUntil(() => !opened(app)[layer]);
+  await app.wait(400);
+  expect({ order, ...opened(app) }).toEqual({ order, settings: layer !== "settings", panel: layer !== "panel", search: layer !== "search" });
+}
+
+test("out of a text field Escape closes the newest of Settings, the float panel and the search, whatever order they opened in", async () => {
+  for (const order of ORDERS) {
+    const app = await layered(order);
+    await app.press("id:session:local:dup");
+    await escapes(app, order[2], order);
+  }
+});
+
+test("from the search field Escape closes the newest layer, and the search under a Settings opened after it", async () => {
+  const closes: Layer[] = ["search", "panel", "search", "search", "panel", "search"];
+  for (const [i, order] of ORDERS.entries()) {
+    const app = await layered(order);
+    await app.type("id:search-input", "d");
+    await escapes(app, closes[i], order);
+  }
+});
+
+test("from another text field Escape closes the newest layer above Settings; with none, it leaves the field and the next Escape closes Settings", async () => {
+  const closes: (Layer | null)[] = ["search", "panel", "search", null, "panel", null];
+  for (const [i, order] of ORDERS.entries()) {
+    const app = await layered(order);
+    await app.type("id:note", "n");
+    await escapes(app, closes[i], order);
+    if (!closes[i]) await escapes(app, "settings", order);
+  }
+});
+
+test("Settings closed in between leaves the others in the order they opened in", async () => {
+  const first = await layered(["panel", "settings", "search"]);
+  await first.press("id:open-settings");
+  await first.waitFor("text:settings:false");
+  await first.keyboard.press("escape");
+  await first.waitUntil(() => !first.shows("id:search-input"));
+  expect(first.layout("id:float-panel")!.width > 40).toBe(true);
+  await first.keyboard.press("escape");
+  await first.waitUntil(() => first.layout("id:float-panel")!.width === 40);
+
+  const second = await layered(["search", "panel", "settings"]);
+  await second.press("id:open-settings");
+  await second.waitFor("text:settings:false");
+  await second.keyboard.press("escape");
+  await second.waitUntil(() => second.layout("id:float-panel")!.width === 40);
+  expect(second.shows("id:search-input")).toBe(true);
+  await second.keyboard.press("escape");
+  await second.waitUntil(() => !second.shows("id:search-input"));
 });
 
 test("a folder's ＋ shows on hover or keyboard focus and starts a session in that folder", async () => {
@@ -104,8 +311,8 @@ test("a folder's ＋ shows on hover or keyboard focus and starts a session in th
   await app.hover("id:sel");
   await app.waitUntil(() => app.viewStyle(`id:${TOOLS}:new`)!.opacity === 0);
   expect(app.viewStyle(`id:${PAY}:new`)!.opacity).toBe(0);
-  await app.keyboard.press("tab");
-  await app.keyboard.press("tab");
+  // New session, Search, then the first folder.
+  for (let i = 0; i < 3; i++) await app.keyboard.press("tab");
   await app.waitUntil(() => app.viewStyle(`id:${PAY}:new`)!.opacity === 1);
   expect(app.viewStyle(`id:${TOOLS}:new`)!.opacity).toBe(0);
 });
@@ -154,8 +361,8 @@ test("New session is disabled when every machine is offline; Settings sits at th
 test("a row with the keyboard focus keeps it while another session's activity moves above it", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
-  // New session, the folder, its ＋, then the first session.
-  for (let i = 0; i < 4; i++) await app.keyboard.press("tab");
+  // New session, Search, the folder, its ＋, then the first session.
+  for (let i = 0; i < 5; i++) await app.keyboard.press("tab");
   await app.host.send("bump");
   await app.waitUntil(() => app.layout("id:session:local:older")!.y < app.layout("id:session:local:swarm")!.y);
   await app.keyboard.press("enter");

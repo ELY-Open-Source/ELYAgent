@@ -39,6 +39,9 @@ export type SidebarRow =
 /** A row's key starts with its kind; machine ids, session ids and role names hold no `:` (Core checks them), so no two rows share a key. */
 export const folderKey = (machine: string, dir: string) => `folder:${machine}:${dir}`;
 
+/** Case folding for the title search, a code point at a time with no locale: lower, upper, then lower, so `ς`, `σ` and `Σ` fold alike, and `ß`, `ẞ` and `ss`. */
+const fold = (text: string) => Array.from(text, (c) => c.toLowerCase().toUpperCase().toLowerCase()).join("");
+
 const byActivity = (a: Session, b: Session) => b.active - a.active || b.created - a.created || a.id.localeCompare(b.id);
 
 /** A machine's sessions by folder: newest activity first, among folders and within each. */
@@ -52,8 +55,9 @@ function folders(sessions: readonly Session[]): { dir: string; sessions: Session
   return [...by].map(([dir, list]) => ({ dir, sessions: list }));
 }
 
-/** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's while that is collapsed. */
-export function sidebarRows(groups: readonly MachineSessions[], selected: ThreadSelection | null, collapsed: ReadonlySet<string>) {
+/** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's while that is collapsed. A query keeps the sessions whose title holds it in any case, with their folders and machines. */
+export function sidebarRows(groups: readonly MachineSessions[], selected: ThreadSelection | null, collapsed: ReadonlySet<string>, query = "") {
+  const q = fold(query);
   const rows: SidebarRow[] = [];
   let target: string | null = null;
   let y = 0;
@@ -63,9 +67,11 @@ export function sidebarRows(groups: readonly MachineSessions[], selected: Thread
   };
   const at = (pad: number) => ({ pad, y: y + pad });
   for (const { machine, sessions } of groups) {
+    const kept = q ? sessions.filter((s) => fold(s.title).includes(q)) : sessions;
+    if (q && !kept.length) continue;
     if (groups.length > 1) push({ kind: "machine", key: `machine:${machine.id}`, machine, ...at(rows.length ? MACHINE_GAP : 0) });
-    const list = folders(sessions);
-    const dirs = list.map((f) => f.dir);
+    const list = folders(kept);
+    const dirs = sessions.map((s) => s.dir);
     for (const folder of list) {
       const key = folderKey(machine.id, folder.dir);
       const open = !collapsed.has(key);

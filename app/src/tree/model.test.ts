@@ -105,6 +105,59 @@ test("no two rows share a key, so a session named like another machine still get
   expect(rows.find((r) => r.key === target)?.kind).toBe("session");
 });
 
+test("a query keeps the sessions whose title holds it in any case, with their folders and machines, and folder names stay as without it", () => {
+  const groups = [
+    {
+      machine: mac,
+      sessions: [
+        makeSession({ id: "auth", dir: "/a/app", title: "Fix AUTH retries", active: 30 }),
+        makeSession({ id: "docs", dir: "/b/app", title: "Write docs", active: 20 }),
+        makeSession({ id: "ui", dir: "/a/app", title: "Polish UI", active: 10 }),
+      ],
+    },
+    { machine: box, sessions: [makeSession({ id: "far", dir: "/x", title: "Auth on the box", active: 5 })] },
+    { machine: { id: "none", name: "None", online: true }, sessions: [makeSession({ id: "z", title: "Zebra" })] },
+  ];
+  const found = sidebarRows(groups, { machine: "mac", session: "auth", thread: "main" }, none, "aUtH");
+  expect(found.rows.map((r) => [r.key, r.pad, r.y])).toEqual([
+    ["machine:mac", 0, 0],
+    [folderKey("mac", "/a/app"), 0, 28],
+    ["session:mac:auth", 0, 56],
+    ["machine:box", 16, 100],
+    [folderKey("box", "/x"), 0, 128],
+    ["session:box:far", 0, 156],
+  ]);
+  expect(found.rows[1].kind === "folder" && found.rows[1].label).toBe("a/app");
+  expect(found.target).toBe("session:mac:auth");
+  expect(sidebarRows(groups, { machine: "mac", session: "docs", thread: "main" }, none, "auth").target).toBeNull();
+  expect(sidebarRows(groups, null, none, "nothing").rows).toEqual([]);
+});
+
+test("the title search folds case a code point at a time: a final sigma matches σ and Σ, also inside a word, and ß, ẞ and ss match each other", () => {
+  const groups = [
+    {
+      machine: mac,
+      sessions: [
+        makeSession({ id: "greek", title: "ΟΣ", active: 4 }),
+        makeSession({ id: "word", title: "ΣΟΦΟΣΑ", active: 3 }),
+        makeSession({ id: "street", title: "Straße", active: 2 }),
+        makeSession({ id: "upper", title: "STRAẞE", active: 1 }),
+      ],
+    },
+  ];
+  const found = (query: string) => sidebarRows(groups, null, none, query).rows.filter((r) => r.kind === "session").map((r) => r.key);
+  expect(found("ος")).toEqual(["session:mac:greek", "session:mac:word"]);
+  expect(found("ΟΣ")).toEqual(["session:mac:greek", "session:mac:word"]);
+  expect(found("ΣΟΦΟΣ")).toEqual(["session:mac:word"]);
+  expect(found("σοφος")).toEqual(["session:mac:word"]);
+  const streets = ["session:mac:street", "session:mac:upper"];
+  expect(found("STRAẞE")).toEqual(streets);
+  expect(found("straße")).toEqual(streets);
+  expect(found("STRASSE")).toEqual(streets);
+  expect(found("ẞ")).toEqual(streets);
+  expect(found("ß")).toEqual(streets);
+});
+
 test("rows stack at 28 with 8 above a later folder; more than one machine adds a header per machine, in directory order, 16 above the later ones", () => {
   const one = sidebarRows(
     [{ machine: mac, sessions: [makeSession({ id: "x", dir: "/x", active: 20 }), makeSession({ id: "y", dir: "/y", active: 10 })] }],

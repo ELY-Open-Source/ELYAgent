@@ -71,3 +71,38 @@ test("settings opens from the sidebar, switches language live across UI and tray
   await app.keyboard.press("enter");
   await app.waitFor("id:settings-screen");
 });
+
+test("Escape takes the newest of Settings and the sidebar search: Settings opened over the search closes first unless the search field has the focus, and a search opened over Settings goes first", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
+  await app.waitFor("id:conn");
+  await app.press("id:search");
+  await app.type("id:search-input", "x");
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-screen");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  expect(app.shows("id:search-input")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+
+  await app.press("id:search");
+  await app.type("id:search-input", "x");
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-screen");
+  await app.type("id:search-input", "y");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  expect(app.shows("id:settings-screen")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-screen");
+  await app.press("id:search");
+  await app.type("id:search-input", "x");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+  expect(app.shows("id:settings-screen")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+});

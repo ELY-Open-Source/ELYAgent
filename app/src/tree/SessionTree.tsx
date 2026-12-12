@@ -5,6 +5,7 @@ import {
   effect,
   reduceMotion,
   Scroll,
+  setAccessibilityFocus,
   signal,
   Text,
   token,
@@ -16,9 +17,10 @@ import {
 } from "nsh";
 import { t } from "nsh/i18n";
 import { titleShareId } from "../session/model";
+import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
-import { Icon, StatusDot } from "../ui/kit";
-import { curve, duration, early, late, shift, slide } from "../ui/motion";
+import { Icon, Input, StatusDot } from "../ui/kit";
+import { curve, duration, early, fade, late, shift, slide } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
 import { ago, formatProgress, isSelected, ROW, sidebarRows, STATUS_KEY, statusVariant, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
@@ -245,7 +247,14 @@ export function SessionTree(props: SessionTreeProps) {
   const tick = setInterval(() => now.set(Date.now()), MINUTE);
   cleanup(() => clearInterval(tick));
 
-  const model = computed(() => sidebarRows(props.machines(), props.selected(), collapsed()));
+  const query = signal("");
+  const searching = signal(false);
+  const fieldFocus = signal(false);
+  /** Folders folded while a query is on: each search starts with every match in view. */
+  const folded = signal<ReadonlySet<string>>(new Set());
+  const shut = () => (query() ? folded : collapsed);
+
+  const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query()));
   const spot = computed<Spot | null>(
     () => {
       const { rows: all, target } = model();
@@ -261,7 +270,7 @@ export function SessionTree(props: SessionTreeProps) {
     sweep();
     const rows = model().rows;
     const keep = new Set(rows.map((r) => r.key));
-    const out = before && !untracked(reduceMotion) ? before.filter((i) => !keep.has(i.row.key) && !ended.has(i.row)) : [];
+    const out = before ? before.filter((i) => !keep.has(i.row.key) && !ended.has(i.row)) : [];
     ended.clear();
     return [...out.map((i) => (i.gone ? i : { row: i.row, gone: true })), ...rows.map((row) => ({ row, gone: false }))];
   });
@@ -270,40 +279,91 @@ export function SessionTree(props: SessionTreeProps) {
     sweep.set(sweep() + 1);
   };
 
-  let list: ViewRef | undefined;
+  let tree: ViewRef | undefined;
   let shown = false;
   effect(() => {
     model();
+    searching();
     untracked(() => {
-      if (shown && !reduceMotion()) list?.animateLayout(shift(duration("sheet")));
+      if (shown && !reduceMotion()) tree?.animateLayout(shift(duration("sheet")));
       shown = true;
     });
   });
 
   const toggle = (key: string) => {
-    const next = new Set(collapsed());
+    const set = shut();
+    const next = new Set(set());
     if (!next.delete(key)) next.add(key);
-    collapsed.set(next);
+    set.set(next);
   };
 
-  const canCreate = () => props.machines().some((m) => m.machine.online);
   const settingsOpen = () => props.settingsOpen?.() ?? false;
+
+  let searchRow: ViewRef | undefined;
+  const search = () => {
+    folded.set(new Set());
+    searching.set(true);
+  };
+  const restore = (refocus: boolean) => {
+    query.set("");
+    searching.set(false);
+    fieldFocus.set(false);
+    if (!refocus || !searchRow) return;
+    searchRow.focus();
+    setAccessibilityFocus(searchRow);
+  };
+  /** An open layer from any text field, and from its own field even under Settings opened after it. */
+  effect(() => {
+    if (searching()) escapeLayer({ close: () => restore(true), text: true, own: fieldFocus });
+  });
+  /** The New session row while the search holds the top, the search row and the list that reduced motion fades in where they land, and the search field's frame. */
+  const newShown = createAnimatedValue(1);
+  const searchShown = createAnimatedValue(1);
+  const listShown = createAnimatedValue(1);
+  const frame = createAnimatedValue(0);
+  let started = false;
+  effect(() => {
+    const on = searching();
+    untracked(() => {
+      if (!started) return void (started = true);
+      const ms = duration("sheet");
+      if (reduceMotion()) {
+        searchShown.set(0);
+        listShown.set(0);
+        void fade(searchShown, 1);
+        void fade(listShown, 1);
+        void fade(newShown, on ? 0 : 1);
+        void fade(frame, on ? 1 : 0);
+      } else {
+        void (on ? early(newShown, ms) : late(newShown, ms));
+        void (on ? late(frame, ms) : early(frame, ms));
+      }
+    });
+  });
+
+  const canCreate = () => props.machines().some((m) => m.machine.online);
   const threadProps = { selected: props.selected, flying: props.flying, onSelect: props.onSelect };
 
   return (
-    <View testID="session-tree" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
+    <View ref={(r) => (tree = r)} testID="session-tree" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
       <View>
         <View
           testID="new-session"
           role="button"
           accessibilityLabel={t("session.new")}
-          disabled={!canCreate()}
-          focusable={canCreate()}
+          accessibilityElementsHidden={searching()}
+          importantForAccessibility={searching() ? "no-hide-descendants" : "auto"}
+          disabled={!canCreate() || searching()}
+          focusable={canCreate() && !searching()}
           onPress={() => props.onNew(null)}
           class="text-foreground"
           hoverStyle={{ backgroundColor: wash() }}
           focusVisibleStyle={{ backgroundColor: lit() }}
-          style={{ ...line(rows.control), opacity: canCreate() ? 1 : dim }}
+          style={{
+            ...line(rows.control),
+            ...(searching() ? { position: "absolute", top: 0, left: 0, right: 0, pointerEvents: "none" } : null),
+            opacity: canCreate() ? newShown : newShown.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }),
+          }}
         >
           <View style={box}>
             <Icon glyph="plus" size="small" />
@@ -312,32 +372,72 @@ export function SessionTree(props: SessionTreeProps) {
             {t("session.new")}
           </Text>
         </View>
-        <View testID="search" style={line(rows.control)}>
+        <View
+          ref={(r) => (searchRow = r)}
+          testID="search"
+          role={searching() ? undefined : "button"}
+          accessibilityLabel={searching() ? undefined : t("tree.search")}
+          focusable={!searching()}
+          onPress={searching() ? undefined : search}
+          hoverStyle={searching() ? undefined : { backgroundColor: wash() }}
+          focusVisibleStyle={{ backgroundColor: lit() }}
+          style={{ ...line(rows.control), opacity: searchShown }}
+        >
+          <View
+            testID="search-frame"
+            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderWidth: 1, borderRadius: R, borderColor: token(fieldFocus() ? "ring" : "border"), opacity: frame, pointerEvents: "none" }}
+          />
           <View style={box}>
             <Icon glyph="search" size="small" variant="muted" />
           </View>
-          <Text class="text-muted-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.body.weight }}>
-            {t("tree.search")}
-          </Text>
+          {searching() ? (
+            <Input
+              testID="search-input"
+              autoFocus
+              accessibilityLabel={t("tree.search")}
+              placeholder={t("tree.search")}
+              value={query()}
+              onChange={(e) => query.set(e.value)}
+              onFocus={() => fieldFocus.set(true)}
+              onBlur={() => {
+                fieldFocus.set(false);
+                if (!query()) restore(false);
+              }}
+              class="text-foreground"
+              style={{ ...body, flex: 1, minWidth: 0, placeholderColor: token("muted-foreground"), caretColor: token("ring") }}
+            />
+          ) : (
+            <Text class="text-muted-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.body.weight }}>
+              {t("tree.search")}
+            </Text>
+          )}
         </View>
       </View>
-      {props.notice?.() ? <View style={{ paddingHorizontal: space(2) }}>{props.notice()}</View> : null}
-      <Scroll testID="session-list" style={{ flex: 1, minHeight: 0 }}>
-        <View ref={(r) => (list = r)} testID="session-rows">
+      {props.notice?.() ? <View style={{ paddingHorizontal: space(2), opacity: listShown }}>{props.notice()}</View> : null}
+      <Scroll testID="session-list" style={{ flex: 1, minHeight: 0, opacity: listShown }}>
+        <View testID="session-rows">
           <Highlight testID="session-highlight" target={spot} />
           <Each of={drawn()} key={(i) => i.row.key}>
             {(item) => {
-              const fresh = shown && !reduceMotion();
-              const fade = createAnimatedValue(fresh ? 0 : 1);
-              if (fresh) void late(fade, duration("sheet"));
+              const seen = createAnimatedValue(shown ? 0 : 1);
+              const show = () => (reduceMotion() ? fade(seen, 1) : late(seen, duration("sheet")));
+              const hide = () => (reduceMotion() ? fade(seen, 0) : early(seen, duration("sheet")));
+              if (shown) void show();
               let was = false;
+              let at = untracked(() => item().row.y);
               effect(() => {
                 const gone = item().gone;
+                const y = item().row.y;
                 untracked(() => {
                   const row = item().row;
-                  if (gone) void early(fade, duration("sheet")).then((end) => end.finished && away(row));
-                  else if (was) void late(fade, duration("sheet"));
+                  if (gone) void hide().then((end) => end.finished && away(row));
+                  else if (was) void show();
+                  else if (y !== at && reduceMotion()) {
+                    seen.set(0);
+                    void show();
+                  }
                   was = gone;
+                  at = y;
                 });
               });
               const row = () => item().row;
@@ -348,8 +448,8 @@ export function SessionTree(props: SessionTreeProps) {
                   importantForAccessibility={item().gone ? "no-hide-descendants" : "auto"}
                   style={
                     item().gone
-                      ? { position: "absolute", left: 0, right: 0, top: row().y - row().pad, opacity: fade, pointerEvents: "none" }
-                      : { opacity: fade }
+                      ? { position: "absolute", left: 0, right: 0, top: row().y - row().pad, opacity: seen, pointerEvents: "none" }
+                      : { opacity: seen }
                   }
                 >
                   {kind === "machine" ? (

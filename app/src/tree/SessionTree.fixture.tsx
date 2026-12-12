@@ -1,6 +1,9 @@
 import { host, mount, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
+import { FloatPanel } from "../panel/FloatPanel";
 import type { Session } from "../protocol/Session";
+import { escapeLayer } from "../ui/escape";
+import { Input } from "../ui/kit";
 import { SessionTree } from "./SessionTree";
 import type { MachineSessions, ThreadSelection } from "./model";
 import { space } from "../ui/tokens";
@@ -92,11 +95,18 @@ const ALL_OFFLINE: MachineSessions[] = [
   },
 ];
 
+/** Settings' Escape as the app makes it: not from a text field. */
+function SettingsEscape(props: { onClose: () => void }) {
+  escapeLayer({ close: props.onClose, text: false });
+  return null;
+}
+
 function Fixture() {
   const mode = signal<"single" | "multi" | "all-offline">("single");
   const selected = signal<ThreadSelection | null>(null);
   const created = signal({ count: 0, at: "none" });
   const settings = signal(false);
+  const area = signal({ width: 0, height: 0 });
   Storage.getItem("scenario").then((v) => {
     if (v === "single" || v === "multi" || v === "all-offline") mode.set(v);
   });
@@ -120,10 +130,15 @@ function Fixture() {
           settingsOpen={settings}
         />
       </View>
-      <View class="flex-1" style={{ padding: space(4), gap: space(2) }}>
-        <Text testID="sel" class="text-foreground">{selected() ? `${selected()!.machine}:${selected()!.session}:${selected()!.thread}` : "none"}</Text>
-        <Text testID="new-count" class="text-foreground">{`new:${created().count}:${created().at}`}</Text>
-        <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
+      <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => area.set(e.bounds.size)}>
+        <View style={{ padding: space(4), gap: space(2) }}>
+          <Text testID="sel" class="text-foreground">{selected() ? `${selected()!.machine}:${selected()!.session}:${selected()!.thread}` : "none"}</Text>
+          <Text testID="new-count" class="text-foreground">{`new:${created().count}:${created().at}`}</Text>
+          <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
+          <Input testID="note" accessibilityLabel="Note" class="text-foreground" />
+          {settings() ? <SettingsEscape onClose={() => settings.set(false)} /> : null}
+        </View>
+        <FloatPanel area={area} followup={() => <Text class="text-foreground">Follow-up slot</Text>} files={() => <Text class="text-foreground">Files slot</Text>} />
       </View>
     </View>
   );

@@ -2,7 +2,6 @@ import {
   cleanup,
   computed,
   createAnimatedValue,
-  keymap,
   platform,
   reduceMotion,
   setAccessibilityFocus,
@@ -14,6 +13,7 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
+import { escapeLayer } from "../ui/escape";
 import { Icon, IconButton } from "../ui/kit";
 import { Liquid } from "../ui/liquid";
 import { bounce, BOUNCE_CSS, crossFade, duration, early, land, late } from "../ui/motion";
@@ -27,8 +27,6 @@ export type FloatPanelProps = {
   followup?: () => JSX.Element | null;
   /** Optional content rendered for the Files mode (T32). */
   files?: () => JSX.Element | null;
-  /** True while an outer view (e.g. Settings) hides this pane, suspending global Escape handling. */
-  suspended?: () => boolean;
 };
 
 const MAX_TAB_WIDTH = 104;
@@ -39,7 +37,7 @@ const HEADER_BUTTONS = space(8) * 2 + space(1) + space(2);
 const LIQUID_BRIDGE = { r1: 8, r2: 5, reach: 48, width: 68, height: 22 } as const;
 
 function EscapeKey(props: { onClose: () => void }) {
-  keymap.bind({ escape: props.onClose });
+  escapeLayer({ close: props.onClose, text: true });
   return null;
 }
 
@@ -217,7 +215,7 @@ export function FloatPanel(props: FloatPanelProps) {
       testID="float-anchor"
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "box-none" }}
     >
-      {openTarget() && !props.suspended?.() ? <EscapeKey onClose={() => setOpen(false)} /> : null}
+      {openTarget() ? <EscapeKey onClose={() => setOpen(false)} /> : null}
       {bridging() && !reduceMotion() ? (
         <View
           testID="float-liquid-bridge"

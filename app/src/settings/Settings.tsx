@@ -2,7 +2,6 @@ import {
   cleanup,
   computed,
   createAnimatedValue,
-  keymap,
   reduceMotion,
   setAccessibilityFocus,
   signal,
@@ -13,6 +12,7 @@ import {
 } from "nsh";
 import { t } from "nsh/i18n";
 import type { Machine } from "../protocol/Machine";
+import { escapeLayer } from "../ui/escape";
 import { Button, IconButton, List, Select, Switch } from "../ui/kit";
 import { crossFade, duration, glide, land } from "../ui/motion";
 import { space, type } from "../ui/tokens";
@@ -44,8 +44,9 @@ export type SettingsProps = {
   workflows?: (machineId: () => string | null) => JSX.Element | null;
 };
 
+/** Not from a text field: the workflow editor keeps an unsaved draft that leaving does not ask about. */
 function EscapeKey(props: { onClose: () => void }) {
-  keymap.bind({ escape: props.onClose });
+  escapeLayer({ close: props.onClose, text: false });
   return null;
 }
 
