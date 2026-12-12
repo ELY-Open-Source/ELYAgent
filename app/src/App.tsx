@@ -19,7 +19,7 @@ import type { Machine } from "./protocol/Machine";
 import type { Session } from "./protocol/Session";
 import type { Workflow } from "./protocol/Workflow";
 import type { WorkflowSave } from "./protocol/WorkflowSave";
-import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId } from "./session/model";
+import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId, usedDirectories } from "./session/model";
 import { NewSession, type NewSessionError } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
@@ -340,6 +340,21 @@ function App() {
     }
   });
 
+  effect(() => {
+    const d = draft();
+    if (d.dir !== "") return;
+    const id = resolvedMachine()?.id ?? null;
+    const recent = usedDirectories(machines(), id)[0];
+    if (recent) draft.set({ ...d, owner: id, dir: recent });
+  });
+
+  const listDirs = (path: string | null) => {
+    const id = resolvedMachine()?.id;
+    const core = coreFor(id);
+    if (!core) return Promise.reject(new Error(`machine ${id ?? "none"} offline`));
+    return core.call("dirs.list", { path });
+  };
+
   const closeSettings = (restoreFocus: boolean) => {
     if (!settingsOpen()) return;
     settingsOpen.set(false);
@@ -627,7 +642,10 @@ function App() {
           onSelect={pickFromTree}
           onNew={() => {
             settingsOpen.set(false);
+            const at = selected()?.machine ?? null;
+            const from = session();
             leave();
+            if (at && from) draft.set({ ...draft(), machine: at, owner: at, dir: from.dir });
           }}
           onSettings={toggleSettings}
           settingsOpen={settingsOpen}
@@ -678,6 +696,7 @@ function App() {
               busy={isCreating}
               onMachine={(id) => draft.set({ ...draft(), machine: id, owner: id, dir: "", agent: null, model: null, workflow: null, error: null })}
               onDir={(dir) => draft.set({ ...draft(), owner: ownerForDraft(), dir, error: null })}
+              list={listDirs}
               onRefreshMachines={refreshMachines}
             />
           ) : (

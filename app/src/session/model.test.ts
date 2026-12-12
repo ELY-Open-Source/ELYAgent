@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Session } from "../protocol/Session";
 import type { MachineSessions } from "../tree/model";
-import { backShareId, classifyCreateError, createErrorKey, createRequest, onlineMachines, pickMachine, titleShareId, usedDirectories } from "./model";
+import { backShareId, classifyCreateError, createErrorKey, createRequest, dirsErrorKey, folderLabel, folderName, onlineMachines, pickMachine, titleShareId, usedDirectories } from "./model";
 
 const mkSession = (id: string, dir: string, active: number): Session => ({
   id,
@@ -85,4 +85,35 @@ test("titleShareId and backShareId produce distinct deterministic shared-bounds 
   expect(titleShareId("m1", "s1", "main")).toBe("title:m1:s1:main");
   expect(titleShareId("m1", "s1", "reviewer")).toBe("title:m1:s1:reviewer");
   expect(backShareId("m1", "s1")).toBe("title-back:m1:s1");
+});
+
+test("folderName takes the last part of a Windows or Unix path, keeps a backslash inside a Unix name, and keeps drive roots and /", () => {
+  expect(folderName("/work/pay")).toBe("pay");
+  expect(folderName("/work/pay/")).toBe("pay");
+  expect(folderName("/work/new ")).toBe("new ");
+  expect(folderName("C:\\Users\\dev")).toBe("dev");
+  expect(folderName("C:\\Users\\dev\\")).toBe("dev");
+  expect(folderName("C:\\")).toBe("C:");
+  expect(folderName("/")).toBe("/");
+  expect(folderName("/home/dev/a\\b")).toBe("a\\b");
+  expect(folderName("/home/dev/a\\")).toBe("a\\");
+  expect(folderName("C:\\Users/dev")).toBe("dev");
+});
+
+test("folderLabel adds the parent folder only when another folder has the same name", () => {
+  const among = ["/work/a/app", "/home/b/app", "/work/pay", "C:\\x\\app"];
+  expect(folderLabel("/work/pay", among)).toBe("pay");
+  expect(folderLabel("/work/a/app", among)).toBe("a/app");
+  expect(folderLabel("C:\\x\\app", among)).toBe("x/app");
+  expect(folderLabel("/app", ["/app", "/x/app"])).toBe("/app");
+  expect(folderLabel("/work/pay", ["/work/pay", "/work/pay"])).toBe("pay");
+  expect(folderLabel("/x\\y/app", ["/x\\y/app", "/z/app"])).toBe("x\\y/app");
+});
+
+test("dirsErrorKey names missing, unreadable and oversized folders and falls back to generic copy", () => {
+  expect(dirsErrorKey("not_dir")).toBe("new.dir.error.not_dir");
+  expect(dirsErrorKey("io")).toBe("new.dir.error.io");
+  expect(dirsErrorKey("too_large")).toBe("new.dir.error.too_large");
+  expect(dirsErrorKey("bad_request")).toBe("new.dir.error.failed");
+  expect(dirsErrorKey(null)).toBe("new.dir.error.failed");
 });

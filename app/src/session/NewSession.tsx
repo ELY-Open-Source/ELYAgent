@@ -1,9 +1,10 @@
-import { computed, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Picker } from "../composer/Picker";
+import type { Dirs } from "../protocol/Dirs";
 import type { MachineSessions } from "../tree/model";
-import { TextField } from "../ui/kit";
 import { space, type } from "../ui/tokens";
+import { FolderPicker } from "./FolderPicker";
 import { onlineMachines, pickMachine, usedDirectories } from "./model";
 
 export type NewSessionError = {
@@ -20,17 +21,18 @@ export type NewSessionProps = {
   busy: () => boolean;
   onMachine: (id: string) => void;
   onDir: (dir: string) => void;
+  /** `dirs.list` on the chosen machine. */
+  list: (path: string | null) => Promise<Dirs>;
   onRefreshMachines?: () => void;
 };
 
 const FORM_MAX_WIDTH = 560;
 
-/** New session form: online machine picker, directory input with recent-directory menu, and inline error state. */
+/** New session form: online machine picker, folder picker, and inline error state. */
 export function NewSession(props: NewSessionProps) {
   const online = () => onlineMachines(props.machines());
   const resolved = () => pickMachine(props.machines(), props.machine());
   const used = () => usedDirectories(props.machines(), resolved()?.id ?? null);
-  const hasUsed = computed(() => used().length > 0);
   const canEdit = () => props.online() && !props.busy() && resolved() !== null;
   const dirError = () => (props.error()?.field === "dir" ? props.error()!.message : null);
   const formError = () => (props.error()?.field === "form" ? props.error()!.message : null);
@@ -75,35 +77,24 @@ export function NewSession(props: NewSessionProps) {
             onOpen={props.onRefreshMachines}
           />
         </View>
-        <View style={{ gap: space(1) }}>
-          <TextField
+        <View style={{ gap: space(1), alignItems: "flex-start" }}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight }}>
+            {t("new.dir")}
+          </Text>
+          <FolderPicker
             testID="new-dir"
-            label={t("new.dir")}
-            placeholder={t("new.dir.placeholder")}
-            value={props.dir()}
-            invalid={dirError() !== null}
-            hint={dirError() ?? ""}
-            disabled={!canEdit()}
-            onChange={(e) => props.onDir(e.value)}
+            placement="bottom"
+            machine={() => resolved()?.id ?? null}
+            used={used}
+            value={props.dir}
+            disabled={() => !canEdit()}
+            list={props.list}
+            onSelect={props.onDir}
           />
-          {hasUsed() ? (
-            <View style={{ alignItems: "flex-start" }}>
-              <Picker
-                testID="new-dir-used"
-                sharedId="new-dir-used"
-                placement="bottom"
-                label={() => t("new.dir.used")}
-                display={() => t("new.dir.used")}
-                empty={() => ""}
-                items={() => used().map((d) => ({ value: d, label: d }))}
-                value={() => {
-                  const cur = props.dir();
-                  return used().includes(cur) ? cur : null;
-                }}
-                disabled={() => !canEdit()}
-                onSelect={props.onDir}
-              />
-            </View>
+          {dirError() !== null ? (
+            <Text testID="new-dir-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, fontWeight: type.small.weight }}>
+              {dirError()!}
+            </Text>
           ) : null}
         </View>
         {formError() !== null ? (

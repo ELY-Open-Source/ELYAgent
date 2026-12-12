@@ -30,11 +30,11 @@ type MenuRow =
   | { kind: "group"; key: string; label: string; gap: boolean }
   | { kind: "item"; key: string; item: PickerItem; index: number; gap: boolean };
 
-const MIN_MENU_WIDTH = 220;
-const MAX_MENU_WIDTH = 360;
-const MAX_MENU_HEIGHT = 320;
+export const MIN_MENU_WIDTH = 220;
+export const MAX_MENU_WIDTH = 360;
+export const MAX_MENU_HEIGHT = 320;
 const GROUP_HEIGHT = space(7);
-const ITEM_HEIGHT = space(9);
+export const ITEM_HEIGHT = space(9);
 const GROUP_GAP = space(2);
 
 /** Builds flat virtual-list rows and exact row indexes (accounting for group headers) for a menu. */
@@ -59,23 +59,18 @@ function buildLayout(list: readonly PickerItem[]) {
   return { rows, itemRowIndex, listHeight: Math.min(MAX_MENU_HEIGHT, totalHeight) };
 }
 
-type MenuPanelProps = {
+export type MenuListProps = {
   testID: string;
-  sharedId: string;
-  label: () => string;
   items: () => readonly PickerItem[];
   value: () => string | null;
-  anchor: ViewRef | undefined;
-  box: () => { width: number; height: number };
-  shell: AnimatedValue;
+  /** The most the list may take: the room the overlay leaves. */
+  maxHeight: () => number;
   reveal: AnimatedValue;
-  placement: "top" | "bottom";
   onChoose: (value: string) => void;
-  onClose: () => void;
 };
 
-/** Expanded menu overlay; stays mounted while `items()` refreshes so List cells and keyboard focus survive updates. */
-function MenuPanel(props: MenuPanelProps) {
+/** Menu rows with arrow keys; stays mounted while `items()` refreshes so List cells and keyboard focus survive updates. */
+export function MenuList(props: MenuListProps) {
   const layout = computed(() => buildLayout(props.items()));
   const initialItems = props.items();
   const initialIdx = Math.max(0, initialItems.findIndex((i) => i.value === props.value()));
@@ -149,8 +144,123 @@ function MenuPanel(props: MenuPanelProps) {
     },
   });
 
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
+  return (
+    <List
+      ref={(r) => (listRef = r)}
+      each={layout().rows}
+      keyExtractor={(row) => row.key}
+      initialScrollIndex={initialRow}
+      style={{ height: Math.min(layout().listHeight, props.maxHeight()), opacity: props.reveal }}
+      contentStyle={{ paddingVertical: space(1) }}
+    >
+      {(row) => {
+        const kind = computed(() => row().kind);
+        const group = () => row() as Extract<MenuRow, { kind: "group" }>;
+        const entry = () => row() as Extract<MenuRow, { kind: "item" }>;
+        const selected = () => entry().item.value === props.value();
+        let itemEl: ViewRef | undefined;
+        effect(() => {
+          if (!itemEl) return;
+          if (kind() !== "item") {
+            mounted.delete(itemEl);
+            return;
+          }
+          const val = entry().item.value;
+          mounted.set(itemEl, val);
+          if (pendingFocus === val) focusNode(itemEl, val);
+        });
+        cleanup(() => {
+          if (itemEl) mounted.delete(itemEl);
+        });
+        return (
+          <View>
+            {kind() === "group" ? (
+              <View style={{ height: GROUP_HEIGHT + (group().gap ? GROUP_GAP : 0), justifyContent: "flex-end", paddingHorizontal: space(3), paddingBottom: space(1) }}>
+                <Text
+                  class="text-muted-foreground"
+                  style={{
+                    fontSize: type.small.size,
+                    fontWeight: type.smallStrong.weight,
+                    numberOfLines: 1,
+                  }}
+                >
+                  {group().label}
+                </Text>
+              </View>
+            ) : (
+              <View style={entry().gap ? { paddingTop: GROUP_GAP } : undefined}>
+                <View
+                  ref={(el) => {
+                    if (itemEl && itemEl !== el) mounted.delete(itemEl);
+                    itemEl = el;
+                    if (!el) return;
+                    const val = entry().item.value;
+                    mounted.set(el, val);
+                    if (pendingFocus === val) focusNode(el, val);
+                  }}
+                  testID={`${props.testID}:item:${entry().index}`}
+                  role="menuitem"
+                  focusable
+                  accessibilityLabel={entry().item.label}
+                  accessibilityState={{ selected: selected() }}
+                  hoverStyle={{ backgroundColor: token("muted") }}
+                  focusVisibleStyle={{ backgroundColor: token("muted") }}
+                  onFocus={() => {
+                    focusedValue = entry().item.value;
+                    focusedIndex = entry().index;
+                  }}
+                  onPress={() => props.onChoose(entry().item.value)}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space(2),
+                    height: ITEM_HEIGHT,
+                    paddingHorizontal: space(3),
+                  }}
+                >
+                  <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+                    {selected() ? <Icon glyph="check" variant="accent" size="small" label={null} /> : null}
+                  </View>
+                  <Text
+                    class={selected() ? "text-foreground" : "text-muted-foreground"}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      numberOfLines: 1,
+                      fontSize: type.small.size,
+                      fontWeight: selected() ? type.smallStrong.weight : type.small.weight,
+                    }}
+                  >
+                    {entry().item.label}
+                  </Text>
+                </View>
+              </View>
+            )}
+          </View>
+        );
+      }}
+    </List>
+  );
+}
 
+type MenuPanelProps = {
+  testID: string;
+  sharedId: string;
+  label: () => string;
+  items: () => readonly PickerItem[];
+  value: () => string | null;
+  anchor: ViewRef | undefined;
+  box: () => { width: number; height: number };
+  shell: AnimatedValue;
+  reveal: AnimatedValue;
+  placement: "top" | "bottom";
+  onChoose: (value: string) => void;
+  onClose: () => void;
+};
+
+/** Expanded menu overlay grown from the trigger by shared bounds. */
+function MenuPanel(props: MenuPanelProps) {
+  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
   return (
     <Overlay
       anchor={props.anchor}
@@ -176,101 +286,7 @@ function MenuPanel(props: MenuPanelProps) {
           opacity: props.shell,
         }}
       >
-        <List
-          ref={(r) => (listRef = r)}
-          each={layout().rows}
-          keyExtractor={(row) => row.key}
-          initialScrollIndex={initialRow}
-          style={{ height: layout().listHeight, opacity: props.reveal }}
-          contentStyle={{ paddingVertical: space(1) }}
-        >
-          {(row) => {
-            const kind = computed(() => row().kind);
-            const group = () => row() as Extract<MenuRow, { kind: "group" }>;
-            const entry = () => row() as Extract<MenuRow, { kind: "item" }>;
-            const selected = () => entry().item.value === props.value();
-            let itemEl: ViewRef | undefined;
-            effect(() => {
-              if (!itemEl) return;
-              if (kind() !== "item") {
-                mounted.delete(itemEl);
-                return;
-              }
-              const val = entry().item.value;
-              mounted.set(itemEl, val);
-              if (pendingFocus === val) focusNode(itemEl, val);
-            });
-            cleanup(() => {
-              if (itemEl) mounted.delete(itemEl);
-            });
-            return (
-              <View>
-                {kind() === "group" ? (
-                  <View style={{ height: GROUP_HEIGHT + (group().gap ? GROUP_GAP : 0), justifyContent: "flex-end", paddingHorizontal: space(3), paddingBottom: space(1) }}>
-                    <Text
-                      class="text-muted-foreground"
-                      style={{
-                        fontSize: type.small.size,
-                        fontWeight: type.smallStrong.weight,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {group().label}
-                    </Text>
-                  </View>
-                ) : (
-                  <View style={entry().gap ? { paddingTop: GROUP_GAP } : undefined}>
-                    <View
-                      ref={(el) => {
-                        if (itemEl && itemEl !== el) mounted.delete(itemEl);
-                        itemEl = el;
-                        if (!el) return;
-                        const val = entry().item.value;
-                        mounted.set(el, val);
-                        if (pendingFocus === val) focusNode(el, val);
-                      }}
-                      testID={`${props.testID}:item:${entry().index}`}
-                      role="menuitem"
-                      focusable
-                      accessibilityLabel={entry().item.label}
-                      accessibilityState={{ selected: selected() }}
-                      hoverStyle={{ backgroundColor: token("muted") }}
-                      focusVisibleStyle={{ backgroundColor: token("muted") }}
-                      onFocus={() => {
-                        focusedValue = entry().item.value;
-                        focusedIndex = entry().index;
-                      }}
-                      onPress={() => props.onChoose(entry().item.value)}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: space(2),
-                        height: ITEM_HEIGHT,
-                        paddingHorizontal: space(3),
-                      }}
-                    >
-                      <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-                        {selected() ? <Icon glyph="check" variant="accent" size="small" label={null} /> : null}
-                      </View>
-                      <Text
-                        class={selected() ? "text-foreground" : "text-muted-foreground"}
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          numberOfLines: 1,
-                          fontSize: type.small.size,
-                          fontWeight: selected() ? type.smallStrong.weight : type.small.weight,
-                        }}
-                      >
-                        {entry().item.label}
-                      </Text>
-                    </View>
-                  </View>
-                )}
-              </View>
-            );
-          }}
-        </List>
+        <MenuList testID={props.testID} items={props.items} value={props.value} maxHeight={() => MAX_MENU_HEIGHT} reveal={props.reveal} onChoose={props.onChoose} />
       </View>
     </Overlay>
   );

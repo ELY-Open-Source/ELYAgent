@@ -2,11 +2,24 @@ import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 1120, height: 720, platform: "windows" } as const;
 
-test("new session selects online machines only, deduplicates recent dirs per machine, clears dir on machine switch, and gates Send on non-blank dir", async () => {
+const folder = (app: Awaited<ReturnType<typeof open>>) => app.accessibility("id:new-dir")!.value;
+const title = (app: Awaited<ReturnType<typeof open>>) => app.accessibility("id:new-dir:title")?.label;
+
+/** Opens the folder menu and turns it into the browser at the home folder. */
+async function browse(app: Awaited<ReturnType<typeof open>>, browseIndex: number) {
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  await app.press(`id:new-dir:item:${browseIndex}`);
+  await app.waitUntil(() => title(app) === "dev");
+  await app.waitUntil(() => !app.shows("id:new-dir:item:0"));
+}
+
+test("new session lists online machines, starts in the machine's most recent folder, offers its used folders, and refills the folder on machine switch", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
   await app.waitFor("id:new-session-form");
   expect(app.shows("text:New session")).toBe(true);
   expect(app.shows("text:Workstation")).toBe(true);
+  expect(folder(app)).toBe("pay");
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
   // Machine menu lists only online machines (Offline-Box is excluded).
@@ -14,129 +27,428 @@ test("new session selects online machines only, deduplicates recent dirs per mac
   await app.waitFor("id:new-machine:menu");
   expect(app.accessibility("id:new-machine:item:0")!.label).toBe("Workstation");
   expect(app.accessibility("id:new-machine:item:1")!.label).toBe("Mac-M4");
-  expect(app.shows("id:new-machine:item:2")).toBe(false);
+  expect(app.accessibility("id:new-machine:item:2")!.label).toBe("Linux-Box");
+  expect(app.shows("id:new-machine:item:3")).toBe(false);
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:new-machine:menu"));
 
-  // Typing message without dir keeps Send disabled.
+  // The default folder lets a typed message go out.
   await app.type("id:composer-input", "Build feature");
-  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
-
-  // Recent directory menu for Workstation shows deduplicated /work/pay, /work/sql.
-  await app.press("id:new-dir-used");
-  await app.waitFor("id:new-dir-used:menu");
-  expect(app.accessibility("id:new-dir-used:item:0")!.label).toBe("/work/pay");
-  expect(app.accessibility("id:new-dir-used:item:1")!.label).toBe("/work/sql");
-  expect(app.shows("id:new-dir-used:item:2")).toBe(false);
-  await app.press("id:new-dir-used:item:0");
-  await app.waitUntil(() => !app.shows("id:new-dir-used:menu"));
   await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
 
-  // Switching to Mac-M4 clears the directory and updates recent dirs to Mac-M4's list.
+  // The folder menu lists Workstation's used folders once each, then the browser entry.
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  expect(app.accessibility("id:new-dir")!.expanded).toBe(true);
+  expect(app.accessibility("id:new-dir:item:0")!.label).toBe("pay");
+  expect(app.accessibility("id:new-dir:item:1")!.label).toBe("sql");
+  expect(app.accessibility("id:new-dir:item:2")!.label).toBe("Choose folder…");
+  expect(app.shows("id:new-dir:item:3")).toBe(false);
+  await app.press("id:new-dir:item:1");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("sql");
+
+  // Switching to Mac-M4 takes Mac-M4's most recent folder.
   await app.press("id:new-machine");
   await app.waitFor("id:new-machine:menu");
   await app.press("id:new-machine:item:1");
   await app.waitUntil(() => !app.shows("id:new-machine:menu"));
-  await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === true);
-  await app.press("id:new-dir-used");
-  await app.waitFor("id:new-dir-used:menu");
-  expect(app.accessibility("id:new-dir-used:item:0")!.label).toBe("/Users/dev/app");
-  expect(app.shows("id:new-dir-used:item:1")).toBe(false);
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:new-dir-used:menu"));
+  await app.waitUntil(() => folder(app) === "app");
 
-  // All-offline dip preserves draft owner; falling back to another machine clears the previous machine's dir.
+  // A machine without sessions has no folder, so Send waits; its button opens straight into the browser.
   await app.press("id:new-machine");
   await app.waitFor("id:new-machine:menu");
-  await app.press("id:new-machine:item:0");
+  await app.press("id:new-machine:item:2");
   await app.waitUntil(() => !app.shows("id:new-machine:menu"));
-  await app.type("id:new-dir", "/work/m1-only");
+  await app.waitUntil(() => folder(app) === "Choose folder");
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
+  await app.press("id:new-dir");
+  await app.waitUntil(() => title(app) === "dev");
+  expect(app.shows("id:new-dir:item:0")).toBe(false);
+  expect(app.shows("text:dirs:m3:home")).toBe(true);
+  await app.press("id:new-dir:open");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("dev");
   await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
+
+  // All-offline dip keeps the draft's machine; falling back to another machine takes that machine's recent folder.
   await app.press("id:btn-all-offline");
   await app.waitUntil(() => app.accessibility("id:new-machine")!.disabled === true);
+  expect(app.accessibility("id:new-dir")!.disabled).toBe(true);
   await app.press("id:btn-only-m2");
   await app.waitUntil(() => app.accessibility("id:new-machine")!.disabled === false);
-  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
+  await app.waitUntil(() => folder(app) === "app");
 });
 
-test("creating a single-agent or Swarm session preserves directory and message whitespace, locks in flight, opens session, and resets draft", async () => {
+test("creating a single-agent or Swarm session sends the chosen folder and the message verbatim, locks in flight, and New starts in the open session's folder", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
   await app.waitFor("id:new-session-form");
 
-  const dirWithSpace = "/work/custom ";
-  await app.type("id:new-dir", dirWithSpace);
+  await browse(app, 2);
+  await app.press("id:new-dir:row:app");
+  await app.waitUntil(() => title(app) === "app");
+  await app.press("id:new-dir:open");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
   const code = "  fn run() {}\n";
   await app.type("id:composer-input", code);
   await app.press("role:checkbox[Goal]");
   await app.press("id:btn-hold");
   await app.press("id:composer-send");
 
-  // While in flight, machine, dir, recent picker, and composer controls are locked.
+  // While in flight, machine, folder and composer controls are locked.
   await app.waitUntil(() => app.accessibility("id:new-machine")!.disabled === true);
-  expect(app.accessibility("id:new-dir-used")!.disabled).toBe(true);
+  expect(app.accessibility("id:new-dir")!.disabled).toBe(true);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
   await app.press("id:btn-resolve");
   await app.waitFor("id:thread-header");
   expect(
     app.shows(
-      `text:created:${JSON.stringify({ machine: "m1", req: { dir: dirWithSpace, agent: "claude", model: "opus", text: code, goal: true } })}`,
+      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "C:\\Users\\dev\\app", agent: "claude", model: "opus", text: code, goal: true } })}`,
     ),
   ).toBe(true);
   expect(app.shows("id:new-session-form")).toBe(false);
   expect(app.shows("text:fn run() {}")).toBe(true);
 
-  // Clicking New resets all fields and allows creating a Swarm session with the default workflow.
+  // New resets the fields, keeps the open session's machine and folder, and sends a Swarm session with the default workflow.
+  await app.press("id:session:m1:s2");
+  await app.waitUntil(() => app.accessibility("id:thread-title")?.label === "Audit SQL migrations");
   await app.press("id:new-session");
   await app.waitFor("id:new-session-form");
+  expect(folder(app)).toBe("sql");
   expect(app.accessibility("role:checkbox[Goal]")!.checked).toBe("false");
   expect(app.accessibility("role:checkbox[Swarm]")!.checked).toBe("false");
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
-  await app.type("id:new-dir", "/work/swarm");
   await app.press("role:checkbox[Swarm]");
   await app.type("id:composer-input", "Ship swarm");
   await app.press("id:composer-send");
   await app.waitFor("id:thread-header");
   expect(
     app.shows(
-      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/swarm", workflow: "ely", text: "Ship swarm", goal: false } })}`,
+      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/sql", workflow: "ely", text: "Ship swarm", goal: false } })}`,
     ),
   ).toBe(true);
+
+  // A session on another machine carries its machine into the new draft.
+  await app.press("id:session:m2:s4");
+  await app.waitUntil(() => app.accessibility("id:thread-title")?.label === "Build iOS archive");
+  await app.press("id:new-session");
+  await app.waitFor("id:new-session-form");
+  expect(app.shows("text:Mac-M4")).toBe(true);
+  expect(folder(app)).toBe("app");
 });
 
-test("create errors preserve draft inputs, and a background ACP needs_login error displays the agent verbatim text in Flow", async () => {
+test("create errors keep the draft and show under the folder or the form, choosing a folder clears them, and a background ACP needs_login error displays the agent verbatim text in Flow", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
   await app.waitFor("id:new-session-form");
 
-  await app.type("id:new-dir", "/work/missing");
   await app.type("id:composer-input", "Keep this prompt");
   await app.press("id:btn-fail-not-dir");
   await app.press("id:composer-send");
-  await app.waitFor("text:Path is not a directory");
+  await app.waitFor("id:new-dir-error");
+  expect(app.shows("text:Folder not found or not a folder")).toBe(true);
+  expect(app.accessibility("id:new-dir-error")!.role).toBe("alert");
   expect(app.shows("id:new-session-form")).toBe(true);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
 
-  // dir_busy error while held unlocks and displays directory busy message.
+  // Choosing a folder clears the folder error.
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  await app.press("id:new-dir:item:1");
+  await app.waitUntil(() => !app.shows("id:new-dir-error"));
+  expect(folder(app)).toBe("sql");
+
+  // dir_busy error while held unlocks and shows the folder busy message.
   await app.press("id:btn-hold");
   await app.press("id:composer-send");
   await app.waitUntil(() => app.accessibility("id:new-machine")!.disabled === true);
   await app.press("id:btn-reject-busy");
-  await app.waitFor("text:Directory already has a running session");
+  await app.waitFor("text:Folder already has a running session");
   expect(app.accessibility("id:new-machine")!.disabled).toBe(false);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
 
-  // workflow_not_found shows form-level error without marking dir invalid.
+  // workflow_not_found shows form-level error without a folder error.
   await app.press("id:btn-fail-workflow");
   await app.press("id:composer-send");
   await app.waitFor("id:new-error");
   expect(app.shows("text:Selected workflow not found")).toBe(true);
+  expect(app.shows("id:new-dir-error")).toBe(false);
 
   // Background ACP login failure enters the session and shows the agent's verbatim login error in Flow.
   await app.press("id:btn-login-stuck");
   await app.press("id:composer-send");
   await app.waitFor("id:stuck-detail");
   expect(app.shows("text:Authentication required")).toBe(true);
+});
+
+test("the folder browser goes into and out of folders, lists drives, explains empty, unreadable, oversized and missing folders, and opens the folder it shows", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:new-session-form");
+  await browse(app, 2);
+  expect(app.shows("text:dirs:m1:home")).toBe(true);
+  expect(app.accessibility("id:new-dir:back")!.label).toBe("Parent folder");
+  expect(app.shows("text:Users")).toBe(true);
+  expect(app.shows("id:new-dir:row:locked")).toBe(true);
+  expect(app.shows("id:new-dir:open")).toBe(true);
+
+  // An empty folder says so; the back key returns to its parent.
+  await app.press("id:new-dir:row:empty");
+  await app.waitFor("id:new-dir:empty");
+  expect(title(app)).toBe("empty");
+  expect(app.shows("text:No subfolders")).toBe(true);
+  await app.press("id:new-dir:back");
+  await app.waitFor("id:new-dir:row:empty");
+  expect(title(app)).toBe("dev");
+
+  // An unreadable folder cannot be opened and keeps its back key; an oversized one can be opened.
+  await app.press("id:new-dir:row:locked");
+  await app.waitFor("text:Cannot read this folder");
+  expect(title(app)).toBe("locked");
+  expect(app.accessibility("id:new-dir:error")!.role).toBe("alert");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+  await app.press("id:new-dir:back");
+  await app.waitFor("id:new-dir:row:big");
+  await app.press("id:new-dir:row:big");
+  await app.waitFor("text:Too many subfolders to list");
+  expect(app.shows("id:new-dir:open")).toBe(true);
+  await app.press("id:new-dir:back");
+  await app.waitFor("id:new-dir:row:big");
+
+  // Up into an oversized parent keeps its Open and back key; past the drive root are the drives, which have no parent and cannot be opened.
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "Users");
+  await app.waitFor("text:Too many subfolders to list");
+  expect(app.shows("id:new-dir:open")).toBe(true);
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "C:");
+  await app.waitFor("id:new-dir:row:Users");
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "Drives");
+  await app.waitFor("id:new-dir:row:D:");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+  expect(app.shows("id:new-dir:back")).toBe(false);
+
+  // Down from a drive; a folder that is gone cannot be opened, the drive can.
+  await app.press("id:new-dir:row:D:");
+  await app.waitFor("id:new-dir:row:gone");
+  await app.press("id:new-dir:row:gone");
+  await app.waitFor("text:Folder not found or not a folder");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "D:");
+  await app.waitFor("id:new-dir:row:gone");
+  await app.press("id:new-dir:open");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("D:");
+});
+
+test("the folder browser shows Open only once a folder's listing is in, so a folder cannot be chosen before it says it is unreadable", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:new-session-form");
+  await app.press("id:btn-hold-locked");
+  await browse(app, 2);
+  await app.press("id:new-dir:row:locked");
+  await app.waitUntil(() => title(app) === "locked");
+  await app.waitFor("id:new-dir:loading");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  await app.press("id:btn-release-dirs");
+  expect(folder(app)).toBe("pay");
+});
+
+test("the folder browser shows a folder's earlier rows at once on a new visit, but offers Open only once this visit's listing is in", async () => {
+  const app = await open("./SessionView.fixture.tsx", { ...VIEW, host: {} });
+  await app.waitFor("id:new-session-form");
+  await browse(app, 2);
+  await app.press("id:new-dir:row:app");
+  await app.waitFor("id:new-dir:open");
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "dev");
+
+  // app turns unreadable: its earlier rows show without Open while the listing is on the way, then give way to the error.
+  await app.host.send("unreadable", "C:\\Users\\dev\\app");
+  await app.host.send("hold-dirs");
+  await app.press("id:new-dir:row:app");
+  await app.waitUntil(() => title(app) === "app");
+  await app.waitFor("id:new-dir:row:src");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+  await app.host.send("release-dirs");
+  await app.waitFor("text:Cannot read this folder");
+  expect(app.shows("id:new-dir:row:src")).toBe(false);
+  expect(app.shows("id:new-dir:open")).toBe(false);
+
+  // Back in dev, its earlier rows show at once and Open comes with dev's new listing.
+  await app.host.send("hold-dirs");
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "dev");
+  await app.waitFor("id:new-dir:row:app");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+  await app.host.send("release-dirs");
+  await app.waitFor("id:new-dir:open");
+  await app.press("id:new-dir:open");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("dev");
+});
+
+test("the folder browser forgets a folder's earlier rows once its listing fails", async () => {
+  const app = await open("./SessionView.fixture.tsx", { ...VIEW, host: {} });
+  await app.waitFor("id:new-session-form");
+  await browse(app, 2);
+  await app.press("id:new-dir:row:app");
+  await app.waitFor("id:new-dir:row:src");
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "dev");
+
+  // app is gone: the error replaces its earlier rows, and the next visit waits for the listing instead of showing them again.
+  await app.host.send("gone", "C:\\Users\\dev\\app");
+  await app.press("id:new-dir:row:app");
+  await app.waitFor("text:Folder not found or not a folder");
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "dev");
+  await app.host.send("hold-dirs");
+  await app.press("id:new-dir:row:app");
+  await app.waitUntil(() => title(app) === "app");
+  await app.waitFor("id:new-dir:loading");
+  expect(app.shows("id:new-dir:row:src")).toBe(false);
+  await app.host.send("release-dirs");
+  await app.waitFor("text:Folder not found or not a folder");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+});
+
+test("the folder browser belongs to its machine: it closes when the machine drops out, drops that machine's late listing, and keeps a backslash in a Unix folder name", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:new-session-form");
+  await app.press("id:btn-hold-dirs");
+  await app.press("id:btn-offline-on-list");
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  await app.press("id:new-dir:item:2");
+
+  // Workstation goes offline while its home folder is on the way: the browser closes and the draft moves to Mac-M4's folder.
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(app.shows("text:dirs:m1:home")).toBe(true);
+  await app.waitUntil(() => folder(app) === "app");
+
+  // Workstation's late listing changes nothing; Mac-M4's own folders show next.
+  await app.press("id:btn-release-dirs");
+  expect(folder(app)).toBe("app");
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  expect(app.accessibility("id:new-dir:item:0")!.label).toBe("app");
+  expect(app.shows("id:new-dir:title")).toBe(false);
+  await app.press("id:new-dir:item:1");
+  await app.waitUntil(() => title(app) === "dev");
+  expect(app.shows("text:dirs:m2:home")).toBe(true);
+  await app.press("id:new-dir:row:a\\b");
+  await app.waitUntil(() => title(app) === "a\\b");
+  await app.press("id:new-dir:open");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("a\\b");
+});
+
+test("the folder browser keeps a folder's name, back key and Open when it has too many subfolders to list, and its back key when it cannot be read", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:new-session-form");
+  await app.press("id:new-machine");
+  await app.waitFor("id:new-machine:menu");
+  await app.press("id:new-machine:item:2");
+  await app.waitUntil(() => folder(app) === "Choose folder");
+
+  // Linux-Box's home folder lists no subfolders as there are too many, yet has its name, its parent and Open.
+  await app.press("id:new-dir");
+  await app.waitUntil(() => title(app) === "dev");
+  await app.waitFor("text:Too many subfolders to list");
+  expect(app.shows("id:new-dir:open")).toBe(true);
+
+  // Its parent cannot be read: no Open, and the way up stays.
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "home");
+  await app.waitFor("text:Cannot read this folder");
+  expect(app.shows("id:new-dir:open")).toBe(false);
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "/");
+  await app.waitFor("id:new-dir:row:home");
+  expect(app.shows("id:new-dir:back")).toBe(false);
+  await app.press("id:new-dir:open");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("/");
+});
+
+test("the folder browser works from the keyboard: arrows move through rows, Enter goes in, focus lands on the title, Escape closes back to the button", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:new-session-form");
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  await app.keyboard.press("end");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => title(app) === "dev");
+  await app.waitUntil(() => !app.shows("id:new-dir:item:0"));
+
+  // From the title: down, down, up lands on the first row; Enter goes into it.
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => title(app) === "app");
+
+  // Focus is on the new title, so Tab reaches Open next.
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("app");
+
+  // Focus is back on the button: Enter reopens the menu at the chosen folder and Escape closes it.
+  await app.keyboard.press("enter");
+  await app.waitFor("id:new-dir:panel");
+  expect(app.accessibility("id:new-dir:item:0")!.label).toBe("pay");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  await app.keyboard.press("enter");
+  await app.waitFor("id:new-dir:panel");
+});
+
+test("the folder browser waits for a slow listing, drops a listing that arrives after closing, and stays on its button in a short window", async () => {
+  const app = await open("./SessionView.fixture.tsx", { ...VIEW, height: 400 });
+  await app.waitFor("id:new-session-form");
+  await app.press("id:btn-hold-dirs");
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  await app.press("id:new-dir:item:2");
+  await app.waitFor("id:new-dir:loading");
+  expect(app.shows("id:new-dir:row:app")).toBe(false);
+
+  // A reply after closing does not reach the next opening.
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  await app.press("id:btn-release-dirs");
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:panel");
+  expect(app.shows("id:new-dir:item:0")).toBe(true);
+  expect(app.shows("id:new-dir:title")).toBe(false);
+
+  await app.press("id:new-dir:item:2");
+  await app.waitFor("id:new-dir:row:app");
+  await app.waitUntil(() => !app.shows("id:new-dir:item:0"));
+  // The panel keeps its top edge on the button and shrinks to the room below instead of sliding up.
+  const panel = app.layout("id:new-dir:panel")!;
+  expect(Math.abs(panel.y - app.layout("id:new-dir")!.y)).toBeLessThan(1);
+  expect(panel.y + panel.height).toBeLessThanOrEqual(400);
+});
+
+test("with reduced motion the folder browser cross-fades between folders and still opens the chosen one", async () => {
+  const app = await open("./SessionView.fixture.tsx", { ...VIEW, reducedMotion: true });
+  await app.waitFor("id:new-session-form");
+  await browse(app, 2);
+  await app.press("id:new-dir:row:app");
+  await app.waitUntil(() => title(app) === "app");
+  await app.waitFor("id:new-dir:row:src");
+  await app.press("id:new-dir:back");
+  await app.waitUntil(() => title(app) === "dev");
+  await app.press("id:new-dir:open");
+  await app.waitUntil(() => !app.shows("id:new-dir:panel"));
+  expect(folder(app)).toBe("dev");
 });
 
 test("row title pairs via sharedElement, hides the source title during flight, handles rapid interruption, and Worker back glides back", async () => {

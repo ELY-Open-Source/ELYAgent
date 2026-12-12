@@ -1,10 +1,13 @@
-import { computed, effect, mount, signal, Text, View } from "nsh";
+import { computed, effect, host, mount, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Composer } from "../composer/Composer";
 import { agentChoices, pickAgent, pickWorkflow } from "../composer/model";
 import { Flow } from "../flow/Flow";
+import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Create } from "../protocol/Create";
+import type { Dir } from "../protocol/Dir";
+import type { Dirs } from "../protocol/Dirs";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Session } from "../protocol/Session";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -12,7 +15,7 @@ import type { Workflow } from "../protocol/Workflow";
 import { isSelected, type MachineSessions, type ThreadSelection } from "../tree/model";
 import { SessionTree } from "../tree/SessionTree";
 import { space, type } from "../ui/tokens";
-import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId } from "./model";
+import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId, usedDirectories } from "./model";
 import { NewSession, type NewSessionError } from "./NewSession";
 import { ThreadHeader } from "./ThreadHeader";
 
@@ -65,7 +68,45 @@ const INITIAL_MACHINES = (): MachineSessions[] => [
     machine: { id: "m2", name: "Mac-M4", online: true },
     sessions: [{ id: "s4", dir: "/Users/dev/app", agent: "claude", model: "opus", title: "Build iOS archive", status: "running", goal: true, created: 400, active: 400 }],
   },
+  { machine: { id: "m3", name: "Linux-Box", online: true }, sessions: [] },
 ];
+
+const HOME = "C:\\Users\\dev";
+const sub = (parent: string, names: string[]) => names.map((name) => ({ name, path: `${parent}${parent.endsWith("\\") ? "" : "\\"}${name}` }));
+const listing = (path: string, parent: string | null, dirs: Dir[], unlisted: ErrorKind | null = null): Dirs => ({ path, parent, dirs, unlisted });
+
+/** Each machine's folders as `dirs.list` answers them, from its home; a folder not here is gone (`not_dir`). */
+const FOLDERS: Record<string, { home: string; dirs: Record<string, Dirs> }> = {
+  m1: {
+    home: HOME,
+    dirs: {
+      "": listing("", null, [{ name: "C:", path: "C:\\" }, { name: "D:", path: "D:\\" }]),
+      "C:\\": listing("C:\\", "", sub("C:\\", ["Users"])),
+      "C:\\Users": listing("C:\\Users", "C:\\", [], "too_large"),
+      "D:\\": listing("D:\\", "", sub("D:\\", ["gone"])),
+      [HOME]: listing(HOME, "C:\\Users", sub(HOME, ["app", "big", "empty", "locked"])),
+      [`${HOME}\\app`]: listing(`${HOME}\\app`, HOME, sub(`${HOME}\\app`, ["src"])),
+      [`${HOME}\\empty`]: listing(`${HOME}\\empty`, HOME, []),
+      [`${HOME}\\big`]: listing(`${HOME}\\big`, HOME, [], "too_large"),
+      [`${HOME}\\locked`]: listing(`${HOME}\\locked`, HOME, [], "io"),
+    },
+  },
+  m2: {
+    home: "/Users/dev",
+    dirs: {
+      "/Users/dev": listing("/Users/dev", "/Users", [{ name: "a\\b", path: "/Users/dev/a\\b" }]),
+      "/Users/dev/a\\b": listing("/Users/dev/a\\b", "/Users/dev", []),
+    },
+  },
+  m3: {
+    home: "/home/dev",
+    dirs: {
+      "/": listing("/", null, [{ name: "home", path: "/home" }]),
+      "/home": listing("/home", "/", [], "io"),
+      "/home/dev": listing("/home/dev", "/home", [], "too_large"),
+    },
+  },
+};
 
 type Draft = {
   machine: string | null;
@@ -112,6 +153,11 @@ function Fixture() {
   let nextLoginStuck = false;
   let holdCreate = false;
   let pendingCreate: { resolve: () => void; reject: (e: { kind: ErrorKind; message: string }) => void } | null = null;
+  const dirsAsked = signal("none");
+  let holdDirs = false;
+  let holdPath: string | null = null;
+  let releaseDirs: (() => void) | null = null;
+  let offlineOnList = false;
   let seqId = 10;
 
   const online = () => machines().some((m) => m.machine.online);
@@ -128,6 +174,43 @@ function Fixture() {
       draft.set({ ...d, machine: cur, owner: cur, dir: "", agent: null, model: null, workflow: null, error: null });
     }
   });
+
+  effect(() => {
+    const d = draft();
+    if (d.dir !== "") return;
+    const id = resolvedMachine()?.id ?? null;
+    const recent = usedDirectories(machines(), id)[0];
+    if (recent) draft.set({ ...d, owner: id, dir: recent });
+  });
+
+  const onlyM2 = () => machines.set(machines().map((m) => ({ ...m, machine: { ...m.machine, online: m.machine.id === "m2" } })));
+
+  const releaseHeld = () => {
+    holdDirs = false;
+    holdPath = null;
+    releaseDirs?.();
+    releaseDirs = null;
+  };
+  /** A test steers the listings with host events while a panel is open, as a press outside would close it. */
+  host.on("hold-dirs", () => (holdDirs = true));
+  host.on("release-dirs", releaseHeld);
+  host.on<string>("unreadable", (path) => (FOLDERS.m1.dirs[path] = { ...FOLDERS.m1.dirs[path], dirs: [], unlisted: "io" }));
+  host.on<string>("gone", (path) => delete FOLDERS.m1.dirs[path]);
+
+  const listDirs = async (path: string | null) => {
+    const machine = resolvedMachine()?.id ?? "none";
+    dirsAsked.set(`${machine}:${path ?? "home"}`);
+    if (offlineOnList) {
+      offlineOnList = false;
+      void Promise.resolve().then(onlyM2);
+    }
+    const folders = FOLDERS[machine];
+    const at = path ?? folders?.home ?? "";
+    if (holdDirs || at === holdPath) await new Promise<void>((resolve) => (releaseDirs = resolve));
+    const found = folders?.dirs[at];
+    if (!found) throw new Failed({ kind: "not_dir", message: `${at} is missing on ${machine}` });
+    return found;
+  };
 
   const currentSession = (): Session | null => {
     const cur = selected();
@@ -163,6 +246,13 @@ function Fixture() {
     nav.set(null);
     flying.set(null);
     draft.set(freshDraft(draft().rev + 1));
+  };
+
+  const startNew = () => {
+    const at = selected()?.machine ?? null;
+    const from = currentSession();
+    leave();
+    if (at && from) draft.set({ ...draft(), machine: at, owner: at, dir: from.dir });
   };
 
   const createSession = async (text: string) => {
@@ -243,7 +333,7 @@ function Fixture() {
   return (
     <View testID="fixture" class="flex-1 flex-row bg-background">
       <View testID="sidebar" style={{ width: 280, padding: space(4), gap: space(2) }}>
-        <SessionTree machines={machines} selected={selected} onSelect={pickFromTree} onNew={leave} flying={flying} />
+        <SessionTree machines={machines} selected={selected} onSelect={pickFromTree} onNew={startNew} flying={flying} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(1) }}>
           <View testID="btn-hold" role="button" onPress={() => (holdCreate = true)}>
             <Text style={{ fontSize: 10 }}>hold</Text>
@@ -270,14 +360,23 @@ function Fixture() {
           >
             <Text style={{ fontSize: 10 }}>alloff</Text>
           </View>
-          <View
-            testID="btn-only-m2"
-            role="button"
-            onPress={() => machines.set(machines().map((m) => ({ ...m, machine: { ...m.machine, online: m.machine.id === "m2" } })))}
-          >
+          <View testID="btn-only-m2" role="button" onPress={onlyM2}>
             <Text style={{ fontSize: 10 }}>m2on</Text>
           </View>
+          <View testID="btn-hold-dirs" role="button" onPress={() => (holdDirs = true)}>
+            <Text style={{ fontSize: 10 }}>holddirs</Text>
+          </View>
+          <View testID="btn-hold-locked" role="button" onPress={() => (holdPath = `${HOME}\\locked`)}>
+            <Text style={{ fontSize: 10 }}>holdlocked</Text>
+          </View>
+          <View testID="btn-release-dirs" role="button" onPress={releaseHeld}>
+            <Text style={{ fontSize: 10 }}>dirsok</Text>
+          </View>
+          <View testID="btn-offline-on-list" role="button" onPress={() => (offlineOnList = true)}>
+            <Text style={{ fontSize: 10 }}>offlist</Text>
+          </View>
         </View>
+        <Text testID="status-dirs" style={{ fontSize: 10 }}>{`dirs:${dirsAsked()}`}</Text>
         <Text testID="status-create" style={{ fontSize: 10 }}>{`created:${lastCreate()}`}</Text>
         <Text testID="status-flying" style={{ fontSize: 10 }}>{`flying:${flying() ?? "none"}`}</Text>
       </View>
@@ -292,6 +391,7 @@ function Fixture() {
             busy={isCreating}
             onMachine={(id) => draft.set({ ...draft(), machine: id, owner: id, dir: "", agent: null, model: null, workflow: null, error: null })}
             onDir={(dir) => draft.set({ ...draft(), owner: resolvedMachine()?.id ?? draft().owner, dir, error: null })}
+            list={listDirs}
           />
         ) : (
           <View class="flex-1">

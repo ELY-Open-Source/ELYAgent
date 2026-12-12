@@ -53,6 +53,34 @@ export function usedDirectories(machines: readonly MachineSessions[], machineId:
   return out;
 }
 
+/** An absolute path from a Unix machine starts with `/` and splits only at `/`, as `\` may be part of a name there; a Windows path splits at either. */
+const unix = (path: string) => path.startsWith("/");
+const trimEnd = (path: string) => path.replace(unix(path) ? /\/+$/ : /[\\/]+$/, "");
+const lastSeparator = (path: string) => (unix(path) ? path.lastIndexOf("/") : Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
+
+/** The last part of a folder path; a drive root keeps its colon (`C:`) and `/` stays `/`. */
+export function folderName(path: string): string {
+  const trimmed = trimEnd(path);
+  if (trimmed === "") return path;
+  return trimmed.slice(lastSeparator(trimmed) + 1);
+}
+
+/** What a folder button or row shows: its name, or `parent/name` when another of `among` has the same name (A42). */
+export function folderLabel(path: string, among: readonly string[]): string {
+  const name = folderName(path);
+  if (!among.some((p) => p !== path && folderName(p) === name)) return name;
+  const trimmed = trimEnd(path);
+  return `${folderName(trimmed.slice(0, lastSeparator(trimmed)))}/${name}`;
+}
+
+export type DirsErrorKey = "new.dir.error.not_dir" | "new.dir.error.io" | "new.dir.error.too_large" | "new.dir.error.failed";
+
+/** The copy for a failed `dirs.list`: not a folder, unreadable, a reply over the frame cap, anything else. */
+export function dirsErrorKey(kind: ErrorKind | null): DirsErrorKey {
+  if (kind === "not_dir" || kind === "io" || kind === "too_large") return `new.dir.error.${kind}`;
+  return "new.dir.error.failed";
+}
+
 export type CreateError = {
   field: "dir" | "form";
   key?: CreateErrorKey;

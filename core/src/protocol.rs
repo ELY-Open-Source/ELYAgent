@@ -300,6 +300,8 @@ pub struct Dirs {
     /// The folder above; "" above a drive root on Windows, none above `/` and above the drives.
     pub parent: Option<String>,
     pub dirs: Vec<Dir>,
+    /// Why `dirs` is empty for a folder that exists: `io` when it cannot be read, `too_large` when its subfolders do not fit in one reply.
+    pub unlisted: Option<ErrorKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

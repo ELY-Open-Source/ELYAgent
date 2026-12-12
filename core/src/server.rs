@@ -38,6 +38,8 @@ use crate::store::{self, Event};
 const PAGE: usize = 200;
 /// Serialized byte cap for one reply frame (and one thread.read page), half the 8 MiB message limit of NSH's WebSocket.
 pub(crate) const PAGE_BYTES: usize = 4 << 20;
+/// Room a reply frame keeps for its envelope around the result.
+pub(crate) const ENVELOPE: usize = 256;
 /// Pushes held while a read runs; more means the frontend is not keeping up, as with a lagging receiver.
 const HELD: usize = 4096;
 
@@ -769,7 +771,7 @@ fn fit(mut events: Vec<Event>, oldest: bool) -> anyhow::Result<Vec<Event>> {
     if !oldest {
         events.reverse();
     }
-    let (mut total, mut keep) = (256usize, 0);
+    let (mut total, mut keep) = (ENVELOPE, 0);
     for event in &events {
         total += serde_json::to_vec(event)?.len() + 1;
         if keep > 0 && total > PAGE_BYTES {

@@ -8,14 +8,15 @@ use tracing::warn;
 
 use crate::home;
 use crate::protocol::{Dir, Dirs, ErrorKind, Failure};
+use crate::server::{ENVELOPE, PAGE_BYTES};
 use crate::session::canonical;
 
-/// The subfolders of `path`, links followed; none lists the home folder, and on Windows "" lists the drives.
+/// The subfolders of `path` (none: the home folder; "" on Windows: the drives), links followed; a folder whose subfolders cannot be read or sent lists none.
 pub fn list(path: Option<&str>) -> Result<Dirs, Failure> {
     let asked = match path {
         None => home::home().map_err(|e| fail(ErrorKind::Io, format!("{e:#}")))?,
         #[cfg(windows)]
-        Some("") => return drives().map(|dirs| Dirs { path: String::new(), parent: None, dirs }),
+        Some("") => return drives().map(|dirs| Dirs { path: String::new(), parent: None, dirs, unlisted: None }),
         Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
         Some(p) => return Err(fail(ErrorKind::BadRequest, format!("{p:?} is not an absolute path"))),
     };
@@ -23,9 +24,31 @@ pub fn list(path: Option<&str>) -> Result<Dirs, Failure> {
     if !fs::metadata(&dir).map_err(|e| reach_fail(&dir, &e))?.is_dir() {
         return Err(fail(ErrorKind::NotDir, format!("{} is not a directory", dir.display())));
     }
+    let parent = match dir.parent() {
+        Some(p) => Some(text(p)?),
+        None if cfg!(windows) => Some(String::new()),
+        None => None,
+    };
+    let (dirs, unlisted) = rows(subfolders(&dir));
+    capped(Dirs { path: text(&dir)?, parent, dirs, unlisted })
+}
+
+/// The rows of a listing and why they are missing, when its subfolders could not be read.
+fn rows(found: Result<Vec<Dir>, Failure>) -> (Vec<Dir>, Option<ErrorKind>) {
+    match found {
+        Ok(dirs) => (dirs, None),
+        Err(e) => {
+            warn!(kind = ?e.kind, message = %e.message, "folder listed without its subfolders");
+            (Vec::new(), Some(e.kind))
+        }
+    }
+}
+
+/// The subfolders of `dir`, sorted by name without case.
+fn subfolders(dir: &Path) -> Result<Vec<Dir>, Failure> {
     let mut dirs = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(|e| io_fail(&dir, &e))? {
-        let entry = entry.map_err(|e| io_fail(&dir, &e))?;
+    for entry in fs::read_dir(dir).map_err(|e| io_fail(dir, &e))? {
+        let entry = entry.map_err(|e| io_fail(dir, &e))?;
         if !is_dir(&entry) {
             continue;
         }
@@ -35,12 +58,18 @@ pub fn list(path: Option<&str>) -> Result<Dirs, Failure> {
         }
     }
     dirs.sort_by_cached_key(|d| (d.name.to_lowercase(), d.name.clone()));
-    let parent = match dir.parent() {
-        Some(p) => Some(text(p)?),
-        None if cfg!(windows) => Some(String::new()),
-        None => None,
-    };
-    Ok(Dirs { path: text(&dir)?, parent, dirs })
+    Ok(dirs)
+}
+
+/// Drops the subfolders of a listing whose reply would pass the frame cap, as the whole reply would fail otherwise.
+fn capped(mut listed: Dirs) -> Result<Dirs, Failure> {
+    let bytes = serde_json::to_vec(&listed).map_err(|e| fail(ErrorKind::Io, format!("dirs.list reply for {}: {e}", listed.path)))?.len();
+    if bytes + ENVELOPE > PAGE_BYTES {
+        warn!(path = %listed.path, count = listed.dirs.len(), bytes, limit = PAGE_BYTES, "too many subfolders for one reply; listed without them");
+        listed.dirs = Vec::new();
+        listed.unlisted = Some(ErrorKind::TooLarge);
+    }
+    Ok(listed)
 }
 
 /// Whether `entry` is a folder, through a link; an entry that cannot be checked is logged and left out.
@@ -111,7 +140,28 @@ mod tests {
         assert_eq!(names(&listed), [".hidden", "A", "a2", "b", "C"]);
         assert_eq!(listed.dirs[1].path, root.join("A").to_str().unwrap());
         assert_eq!(listed.parent.as_deref(), root.parent().and_then(Path::to_str));
+        assert_eq!(listed.unlisted, None);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_listing_over_the_frame_cap_keeps_its_folder_without_subfolders() {
+        let listed = |count: usize| Dirs {
+            path: "/big".into(),
+            parent: Some("/".into()),
+            dirs: (0..count).map(|i| Dir { name: format!("{i:0>200}"), path: format!("/big/{i:0>200}") }).collect(),
+            unlisted: None,
+        };
+        assert_eq!(capped(listed(100)).unwrap(), listed(100));
+        let big = capped(listed(20_000)).unwrap();
+        assert_eq!((big.path.as_str(), big.parent.as_deref(), big.dirs.len(), big.unlisted), ("/big", Some("/"), 0, Some(ErrorKind::TooLarge)));
+    }
+
+    #[test]
+    fn subfolders_that_cannot_be_read_leave_no_rows_and_say_why() {
+        let dir = Dir { name: "a".into(), path: "/x/a".into() };
+        assert_eq!(rows(Ok(vec![dir.clone()])), (vec![dir], None));
+        assert_eq!(rows(Err(fail(ErrorKind::Io, "/x: Permission denied".into()))), (Vec::new(), Some(ErrorKind::Io)));
     }
 
     #[cfg(unix)]

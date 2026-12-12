@@ -150,20 +150,47 @@ new.machine.none:
   en: "No online machines"
   zh-CN: "无在线机器"
 new.dir:
-  en: "Directory"
-  zh-CN: "目录"
-new.dir.placeholder:
-  en: "Directory path"
-  zh-CN: "输入目录路径"
-new.dir.used:
-  en: "Recent"
-  zh-CN: "最近目录"
+  en: "Folder"
+  zh-CN: "文件夹"
+new.dir.choose:
+  en: "Choose folder"
+  zh-CN: "选择文件夹"
+new.dir.browse:
+  en: "Choose folder…"
+  zh-CN: "选择文件夹…"
+new.dir.open:
+  en: "Open"
+  zh-CN: "打开"
+new.dir.up:
+  en: "Parent folder"
+  zh-CN: "返回上一级"
+new.dir.drives:
+  en: "Drives"
+  zh-CN: "磁盘"
+new.dir.loading:
+  en: "Loading"
+  zh-CN: "加载中"
+new.dir.empty:
+  en: "No subfolders"
+  zh-CN: "无子文件夹"
+new.dir.error.not_dir:
+  en: "Folder not found or not a folder"
+  zh-CN: "文件夹不存在或不是文件夹"
+new.dir.error.io:
+  en: "Cannot read this folder"
+  zh-CN: "无法读取该文件夹"
+new.dir.error.too_large:
+  en: "Too many subfolders to list"
+  zh-CN: "子文件夹过多，无法列出"
+new.dir.error.failed:
+  en: "Failed to list folders"
+  zh-CN: "无法列出文件夹"
 new.error.not_dir:
-  en: "Path is not a directory"
-  zh-CN: "目录不存在或不是目录"
+  en: "Folder not found or not a folder"
+  zh-CN: "文件夹不存在或不是文件夹"
 new.error.dir_busy:
-  en: "Directory already has a running session"
-  zh-CN: "该目录已有运行中的会话"
+  en: "Folder already has a running session"
+  zh-CN: "该文件夹已有运行中的会话"
 new.error.agent_disabled:
   en: "Selected agent is disabled"
   zh-CN: "所选 agent 已停用"
