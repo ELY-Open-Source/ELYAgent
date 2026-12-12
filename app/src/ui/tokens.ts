@@ -27,6 +27,9 @@ export const icon = { box: platform.desktop ? 20 : 24 } as const;
 /** Desktop row heights (A11): a row of text, and a row that holds a 32 pt control. */
 export const row = { text: 28, control: 32 } as const;
 
+/** The input card's and the follow-up field's height in lines: 2 when empty, 8 before it scrolls. */
+export const lines = { min: 2, max: 8 } as const;
+
 /** The width the conversation and its input card share, centered in the main column. */
 export const content = 720;
 

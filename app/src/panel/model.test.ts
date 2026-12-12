@@ -32,8 +32,34 @@ test("panelGeometry keeps expanded near half flow width and strictly wider than 
   expect(nc.height).toBeLessThanOrEqual(maxH);
   expect(ne.width).toBeLessThanOrEqual(maxW);
   expect(ne.height).toBeLessThanOrEqual(maxH);
-  expect(ne.width).toBeGreaterThan(nc.width);
+  // Half of 320 (160) is under the narrowest panel (166), so both sizes take that width and the expanded one is taller.
+  expect([nc.width, ne.width]).toEqual([166, 166]);
   expect(ne.height).toBeGreaterThan(nc.height);
+});
+
+/** The phone's floor (unit tests run with the phone's tokens): border 2, padding 12 each side, two 32 tabs and the 76 of header buttons wide; border 2, padding, header 32, gap 16 and the Files bar 32, gap 12 and a 40 row high. */
+const FLOOR_WIDTH = 2 + 12 * 2 + 32 * 2 + 76;
+const floorHeight = (width: number) => 2 + (width < 260 ? 12 : 20) * 2 + 32 + 16 + 32 + 12 + 40;
+
+test("an open panel never falls below the floor its header and either body need, and never past the room the flow has", () => {
+  expect([FLOOR_WIDTH, floorHeight(166), floorHeight(260)]).toEqual([166, 158, 174]);
+  for (const width of [160, 206, 240, 320, 390, 440, 600, 920, 1200]) {
+    for (const height of [100, 186, 214, 240, 300, 480, 640, 844]) {
+      const roomW = Math.max(FAB_SIZE, width - PANEL_MARGIN * 2);
+      const roomH = Math.max(FAB_SIZE, height - PANEL_MARGIN * 2);
+      const compact = panelGeometry({ width, height }, true, "compact", 6);
+      const expanded = panelGeometry({ width, height }, true, "expanded", 6);
+      for (const box of [compact, expanded]) {
+        expect([box.width <= roomW, box.height <= roomH]).toEqual([true, true]);
+        expect(box.width).toBe(Math.max(box.width, Math.min(roomW, FLOOR_WIDTH)));
+        expect(box.height).toBe(Math.max(box.height, Math.min(roomH, floorHeight(box.width))));
+      }
+      expect([expanded.width >= compact.width, expanded.height >= compact.height]).toEqual([true, true]);
+    }
+  }
+  // The reviewer's flow: 186 high leaves 146 of room, under the phone's 174 floor, so the panel takes all of it.
+  expect(panelGeometry({ width: 920, height: 186 }, true, "compact", 6).height).toBe(146);
+  expect(panelGeometry({ width: 390, height: 240 }, true, "compact", 6)).toEqual({ width: 166, height: 158, radius: 6 });
 });
 
 test("nextPanelSize toggles between compact and expanded", () => {

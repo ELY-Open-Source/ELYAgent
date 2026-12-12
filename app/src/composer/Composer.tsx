@@ -4,7 +4,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
 import { Checkbox, Icon, Input } from "../ui/kit";
-import { content, row, space, type } from "../ui/tokens";
+import { content, lines, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, formatAgentChoice, pickAgent, pickWorkflow, workflowChoices } from "./model";
 import { Picker } from "./Picker";
 
@@ -45,12 +45,30 @@ export type ComposerProps = {
 const PAD = platform.desktop ? space(4) : space(6);
 /** Space inside the card around the input and its row. */
 const INSET = platform.desktop ? space(3) : space(4);
-/** The input grows from 2 lines to 8, then scrolls. */
-const LINES = { min: 2, max: 8 } as const;
 /** The side of Send and Stop. */
 const KEY = platform.desktop ? space(7) : space(9);
 /** A control row's height; the kit draws the box 8 in from its edge, so it moves out like a menu button's text and keeps the same gaps. */
 const CHECK = { minHeight: row.control, justifyContent: "center", marginLeft: -space(2), marginRight: space(2) } as const;
+
+/** Send or Stop, also the follow-up panel's Ask: filled with the accent when `primary` can act, muted when it cannot, outlined when not `primary`. */
+export const actionKey = (testID: string, glyph: "send" | "stop", label: string, enabled: boolean, primary: boolean, press: () => void) => (
+  <View
+    testID={testID}
+    role="button"
+    accessibilityLabel={label}
+    accessibilityState={{ disabled: !enabled }}
+    disabled={!enabled}
+    focusable={enabled}
+    onPress={press}
+    class={primary && enabled ? "bg-primary text-primary-foreground" : primary ? "bg-muted text-muted-foreground" : "border border-border text-foreground"}
+    hoverStyle={enabled ? { opacity: 0.85 } : undefined}
+    activeStyle={enabled ? { opacity: 0.7 } : undefined}
+    focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
+    style={{ width: KEY, height: KEY, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: token("radius") }}
+  >
+    <Icon glyph={glyph} size="small" label={null} />
+  </View>
+);
 
 /** Puts the caret in a composer's input now, or as soon as the input mounts when it is not there yet. */
 export function caret() {
@@ -209,25 +227,6 @@ export function Composer(props: ComposerProps) {
     props.onWorkflow?.(name);
   };
 
-  const key = (testID: string, glyph: "send" | "stop", label: string, enabled: boolean, primary: boolean, press: () => void) => (
-    <View
-      testID={testID}
-      role="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled: !enabled }}
-      disabled={!enabled}
-      focusable={enabled}
-      onPress={press}
-      class={primary && enabled ? "bg-primary text-primary-foreground" : primary ? "bg-muted text-muted-foreground" : "border border-border text-foreground"}
-      hoverStyle={enabled ? { opacity: 0.85 } : undefined}
-      activeStyle={enabled ? { opacity: 0.7 } : undefined}
-      focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
-      style={{ width: KEY, height: KEY, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: token("radius") }}
-    >
-      <Icon glyph={glyph} size="small" label={null} />
-    </View>
-  );
-
   return (
     <View testID="composer" style={{ paddingHorizontal: PAD, paddingBottom: PAD, alignItems: "center" }}>
       <View style={{ width: "100%", maxWidth: content, gap: space(2) }}>
@@ -255,8 +254,8 @@ export function Composer(props: ComposerProps) {
             style={{
               fontSize: type.body.size,
               lineHeight: type.body.line,
-              minHeight: type.body.line * LINES.min,
-              maxHeight: type.body.line * LINES.max,
+              minHeight: type.body.line * lines.min,
+              maxHeight: type.body.line * lines.max,
               placeholderColor: token("muted-foreground"),
               caretColor: token("ring"),
             }}
@@ -311,8 +310,8 @@ export function Composer(props: ComposerProps) {
               />
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.control }}>
-              {props.status() === "running" ? key("composer-stop", "stop", t("composer.stop"), props.online() && !isStopping(), false, () => void halt()) : null}
-              {key("composer-send", "send", t("composer.send"), sendable(), true, () => void submit())}
+              {props.status() === "running" ? actionKey("composer-stop", "stop", t("composer.stop"), props.online() && !isStopping(), false, () => void halt()) : null}
+              {actionKey("composer-send", "send", t("composer.send"), sendable(), true, () => void submit())}
             </View>
           </View>
         </View>

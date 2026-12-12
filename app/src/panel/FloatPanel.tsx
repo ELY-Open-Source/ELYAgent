@@ -2,7 +2,6 @@ import {
   cleanup,
   computed,
   createAnimatedValue,
-  platform,
   reduceMotion,
   setAccessibilityFocus,
   signal,
@@ -18,7 +17,7 @@ import { Icon, IconButton } from "../ui/kit";
 import { Liquid } from "../ui/liquid";
 import { bounce, BOUNCE_CSS, crossFade, duration, early, land, late } from "../ui/motion";
 import { icon, space, type } from "../ui/tokens";
-import { FAB_SIZE, nextPanelSize, PANEL_MARGIN, panelGeometry, type PanelMode, type PanelSize } from "./model";
+import { BORDER, CONTROL, FAB_SIZE, HEADER_BUTTONS, nextPanelSize, PANEL_GAP, PANEL_MARGIN, panelGeometry, panelPad, type PanelMode, type PanelSize } from "./model";
 
 export type FloatPanelProps = {
   /** Available viewport size of the conversation flow container. */
@@ -31,9 +30,6 @@ export type FloatPanelProps = {
 
 const MAX_TAB_WIDTH = 104;
 const TAB_TEXT_MIN_WIDTH = 68;
-const TAB_HEIGHT = space(8);
-/** Horizontal budget reserved in the panel header for the action buttons and gap. */
-const HEADER_BUTTONS = space(8) * 2 + space(1) + space(2);
 const LIQUID_BRIDGE = { r1: 8, r2: 5, reach: 48, width: 68, height: 22 } as const;
 
 function EscapeKey(props: { onClose: () => void }) {
@@ -78,9 +74,11 @@ export function FloatPanel(props: FloatPanelProps) {
   };
 
   const openBox = () => panelGeometry(props.area(), true, size(), panelRadius());
+  /** The open content's box: the open panel inside its border; the header and body size from it. */
+  const contentBox = () => ({ width: openBox().width - BORDER * 2, height: openBox().height - BORDER * 2 });
   const box = () => (open() ? openBox() : panelGeometry(props.area(), false, size(), panelRadius()));
-  const panelPad = () => (openBox().width < 260 ? space(3) : platform.desktop ? space(4) : space(5));
-  const tabWidth = () => Math.max(space(8), Math.min(MAX_TAB_WIDTH, Math.floor((openBox().width - panelPad() * 2 - HEADER_BUTTONS) / 2)));
+  const pad = () => panelPad(openBox().width);
+  const tabWidth = () => Math.max(CONTROL, Math.min(MAX_TAB_WIDTH, Math.floor((contentBox().width - pad() * 2 - HEADER_BUTTONS) / 2)));
   const showTabText = () => tabWidth() >= TAB_TEXT_MIN_WIDTH;
   const activeTabRef = () => (mode() === "followup" ? followupTabRef : filesTabRef);
 
@@ -238,8 +236,9 @@ export function FloatPanel(props: FloatPanelProps) {
       <View
         ref={(r) => (shellRef = r)}
         testID="float-panel"
-        class="bg-card border border-border"
+        class="bg-card border-border"
         style={{
+          borderWidth: BORDER,
           position: "absolute",
           right: PANEL_MARGIN,
           bottom: PANEL_MARGIN,
@@ -269,8 +268,8 @@ export function FloatPanel(props: FloatPanelProps) {
             position: "absolute",
             right: 0,
             bottom: 0,
-            width: FAB_SIZE,
-            height: FAB_SIZE,
+            width: FAB_SIZE - BORDER * 2,
+            height: FAB_SIZE - BORDER * 2,
             alignItems: "center",
             justifyContent: "center",
             opacity: fabShown,
@@ -289,10 +288,10 @@ export function FloatPanel(props: FloatPanelProps) {
             position: "absolute",
             top: 0,
             left: 0,
-            width: openBox().width,
-            height: openBox().height,
-            padding: panelPad(),
-            gap: platform.desktop ? space(3) : space(4),
+            width: contentBox().width,
+            height: contentBox().height,
+            padding: pad(),
+            gap: PANEL_GAP,
             opacity: !open() && !lifted() ? 0 : reveal,
             pointerEvents: hit() === "panel" ? "auto" : "none",
           }}
@@ -301,7 +300,7 @@ export function FloatPanel(props: FloatPanelProps) {
             <View
               testID="panel-tabs"
               role="tablist"
-              style={{ position: "relative", flexDirection: "row", alignItems: "center", width: tabWidth() * 2, height: TAB_HEIGHT }}
+              style={{ position: "relative", flexDirection: "row", alignItems: "center", width: tabWidth() * 2, height: CONTROL }}
             >
               <View
                 testID="panel-tab-pill"
@@ -328,7 +327,7 @@ export function FloatPanel(props: FloatPanelProps) {
                 onPress={() => selectMode("followup")}
                 style={{
                   width: tabWidth(),
-                  height: TAB_HEIGHT,
+                  height: CONTROL,
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
@@ -357,7 +356,7 @@ export function FloatPanel(props: FloatPanelProps) {
                 onPress={() => selectMode("files")}
                 style={{
                   width: tabWidth(),
-                  height: TAB_HEIGHT,
+                  height: CONTROL,
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",

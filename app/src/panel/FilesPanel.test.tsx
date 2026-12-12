@@ -2,6 +2,32 @@ import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
 
+test("in the lowest panel the flow allows, Files shows its bar and one whole row inside the panel's padding, compact and expanded, on the desktop and the phone", async () => {
+  for (const [view, heights] of [
+    [{ width: 920, height: 186, platform: "windows" }, [146, 154]],
+    [{ width: 390, height: 240, platform: "ios" }, [158, 200]],
+  ] as const) {
+    const app = await open("./FilesPanel.fixture.tsx", view);
+    await app.waitFor("id:panel-toggle");
+    await app.press("id:panel-toggle");
+    await app.waitFor("id:panel-tab-files");
+    await app.press("id:panel-tab-files");
+    await app.waitFor("id:files-row-c:src/auth.rs");
+    for (const [i, press] of [[0, false], [1, true]] as const) {
+      if (press) await app.press("id:panel-size");
+      await app.waitUntil(() => app.layout("id:float-panel")!.height === heights[i]);
+      const panel = app.layout("id:float-panel")!;
+      const inset = app.layout("id:panel-tabs")!.x - panel.x;
+      const right = panel.x + panel.width - inset;
+      const close = app.layout("id:panel-close")!;
+      const refresh = app.layout("id:files-refresh")!;
+      const row = app.layout("id:files-row-c:src/auth.rs")!;
+      expect([close.x + close.width, refresh.x + refresh.width]).toEqual([right, right]);
+      expect(row.y + row.height).toBeLessThanOrEqual(panel.y + panel.height - inset);
+    }
+  }
+});
+
 test("files panel lists changed files first, expands folders, opens file text, and renders flat unified diff lines", async () => {
   const app = await open("./FilesPanel.fixture.tsx", VIEW);
   await app.waitFor("id:panel-toggle");

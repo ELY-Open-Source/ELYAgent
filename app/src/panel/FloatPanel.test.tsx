@@ -81,6 +81,23 @@ test("a short window caps the expanded panel at the desktop margin on every side
   expect(expanded.x + expanded.width).toBe(short.width - MARGIN);
 });
 
+test("the header keeps the same room left of the tabs, above them and right of the close button at even and odd panel widths, compact and expanded", async () => {
+  for (const [width, compact, expanded] of [[440, 176, 220], [442, 177, 221]] as const) {
+    const app = await open("./FloatPanel.fixture.tsx", { width, height: 400, platform: "windows" });
+    await app.waitFor("id:panel-toggle");
+    await app.press("id:panel-toggle");
+    for (const [want, press] of [[compact, false], [expanded, true]] as const) {
+      if (press) await app.press("id:panel-size");
+      await app.waitUntil(() => app.layout("id:float-panel")!.width === want);
+      const panel = app.layout("id:float-panel")!;
+      const tabs = app.layout("id:panel-tabs")!;
+      const close = app.layout("id:panel-close")!;
+      const left = tabs.x - panel.x;
+      expect([tabs.y - panel.y, panel.x + panel.width - (close.x + close.width)]).toEqual([left, left]);
+    }
+  }
+});
+
 test("fixed anchor cannot be dragged away from bottom-right corner", async () => {
   const app = await open("./FloatPanel.fixture.tsx", VIEW);
   await app.waitFor("id:panel-toggle");
@@ -158,9 +175,9 @@ test("reduced motion keeps tab indicator aligned when size and mode cross-fades 
   expect(app.layout("id:float-panel")!.width).toBe(220);
   expect(app.shows("id:slot-files")).toBe(true);
   expect(app.accessibility("id:panel-tab-files")!.selected).toBe(true);
-  // Pill width and tab width reflect the expanded 220 px panel (tabWidth = 60, pill = 44), and normalized pill=1 maps to 60 px.
-  expect(app.layout("id:panel-tab-files")!.width).toBe(60);
-  expect(app.layout("id:panel-tab-pill")!.width).toBe(44);
+  // Pill width and tab width reflect the expanded 220 px panel inside its border (tabWidth = 59, pill = 43), and normalized pill=1 maps to 59 px.
+  expect(app.layout("id:panel-tab-files")!.width).toBe(59);
+  expect(app.layout("id:panel-tab-pill")!.width).toBe(43);
 });
 
 test("toggling size during open transition still unmounts the liquid bridge cleanly", async () => {

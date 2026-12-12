@@ -20,6 +20,7 @@ import {
   type FilesTarget,
   type TreeRow,
 } from "./files";
+import { FILE_ROW_PAD, FILES_GAP } from "./model";
 
 export type FilesPanelProps = {
   /** Machine and session whose directory is browsed; null when no session is selected. */
@@ -85,7 +86,7 @@ function TreeRowView(props: {
         alignItems: "center",
         gap: space(2),
         paddingLeft: space(4) * props.row().depth,
-        paddingVertical: platform.desktop ? space(1) : space(2),
+        paddingVertical: FILE_ROW_PAD,
         opacity: disabled() ? dim : 1,
       }}
     >
@@ -376,7 +377,7 @@ export function FilesPanel(props: FilesPanelProps) {
   );
 
   return (
-    <View testID="files-panel" class="flex-1" style={{ minHeight: 0, gap: platform.desktop ? space(2) : space(3) }}>
+    <View testID="files-panel" class="flex-1" style={{ minHeight: 0, gap: FILES_GAP }}>
       {openPath() !== null ? (
         <View testID="files-viewer-bar" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
           <IconButton testID="files-back" glyph="previous" label={t("files.back")} variant="quiet" size="small" onPress={closeFile} />

@@ -1,10 +1,12 @@
-import { computed, platform, reduceMotion, Text, View } from "nsh";
+import { computed, reduceMotion, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
+import { actionKey } from "../composer/Composer";
 import type { Answer } from "../protocol/Answer";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
-import { IconButton, List, Spinner, TextArea, TextView } from "../ui/kit";
-import { space, type } from "../ui/tokens";
+import { Input, List, Spinner, TextView } from "../ui/kit";
+import { lines, space, type } from "../ui/tokens";
 import { sessionFollowupKey, type FollowupEntry, type FollowupStore, type FollowupTarget } from "./followup";
+import { PANEL_GAP } from "./model";
 
 export type FollowupPanelProps = {
   /** Machine and session owning the follow-up history and draft; null when no session is selected. */
@@ -119,7 +121,7 @@ export function FollowupPanel(props: FollowupPanelProps) {
   };
 
   return (
-    <View testID="followup-panel" class="flex-1" style={{ minHeight: 0, gap: platform.desktop ? space(2) : space(3) }}>
+    <View testID="followup-panel" class="flex-1" style={{ minHeight: 0, gap: PANEL_GAP }}>
       {entries().length > 0 ? (
         <List
           testID="followup-list"
@@ -129,36 +131,36 @@ export function FollowupPanel(props: FollowupPanelProps) {
           initialScrollAtEnd
           alignment="bottom"
           maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
-          contentStyle={{ gap: platform.desktop ? space(3) : space(4) }}
+          contentStyle={{ gap: PANEL_GAP }}
         >
           {(entry) => <FollowupRow entry={entry} />}
         </List>
       ) : (
         <View class="flex-1" />
       )}
-      <View testID="followup-bar" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <TextArea
-            testID="followup-input"
-            label={t("followup.input")}
-            placeholder={t("followup.placeholder")}
-            value={draft()}
-            variant="grow"
-            disabled={disabled()}
-            onChange={(e) => props.store.setDraft(key(), e.value)}
-          />
-        </View>
-        <View style={{ paddingBottom: space(6) }}>
-          <IconButton
-            testID="followup-ask"
-            glyph="send"
-            label={t("followup.ask")}
-            variant="primary"
-            size="small"
-            disabled={!canAsk()}
-            onPress={submit}
-          />
-        </View>
+      <View testID="followup-bar" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2), flexShrink: 1, minHeight: 0 }}>
+        <Input
+          testID="followup-input"
+          multiline
+          accessibilityLabel={t("followup.input")}
+          placeholder={t("followup.placeholder")}
+          value={draft()}
+          disabled={disabled()}
+          onChange={(e) => props.store.setDraft(key(), e.value)}
+          class="text-card-foreground"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            alignSelf: "stretch",
+            fontSize: type.body.size,
+            lineHeight: type.body.line,
+            minHeight: type.body.line * lines.min,
+            maxHeight: type.body.line * lines.max,
+            placeholderColor: token("muted-foreground"),
+            caretColor: token("ring"),
+          }}
+        />
+        {actionKey("followup-ask", "send", t("followup.ask"), canAsk(), true, submit)}
       </View>
     </View>
   );
