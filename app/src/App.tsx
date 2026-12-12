@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, mount, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
 import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { Composer } from "./composer/Composer";
@@ -19,6 +19,8 @@ import type { Workflow } from "./protocol/Workflow";
 import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId } from "./session/model";
 import { NewSession, type NewSessionError } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
+import { PrefsStore } from "./settings/prefs";
+import { Settings } from "./settings/Settings";
 import { trayIcon } from "./tray/icon";
 import { isSelected, selectionExists, type MachineSessions, type ThreadSelection } from "./tree/model";
 import { SessionTree } from "./tree/SessionTree";
@@ -85,6 +87,10 @@ function App() {
   const peersVersion = signal(0);
   const directory = signal<Machine[]>([]);
   const followups = new FollowupStore();
+  const prefs = new PrefsStore();
+  void prefs.restore();
+  const settingsOpen = signal(false);
+  let settingsBtnRef: ViewRef | undefined;
 
   cleanup(() => {
     localCore.close();
@@ -242,6 +248,23 @@ function App() {
     }
   });
 
+  const closeSettings = (restoreFocus: boolean) => {
+    if (!settingsOpen()) return;
+    settingsOpen.set(false);
+    if (restoreFocus && settingsBtnRef) {
+      settingsBtnRef.focus();
+      setAccessibilityFocus(settingsBtnRef);
+    }
+  };
+
+  const toggleSettings = () => {
+    if (settingsOpen()) {
+      closeSettings(true);
+    } else {
+      settingsOpen.set(true);
+    }
+  };
+
   const leave = () => {
     nav.set(null);
     view.set(null);
@@ -296,6 +319,7 @@ function App() {
   };
 
   const pickFromTree = (next: ThreadSelection) => {
+    settingsOpen.set(false);
     pick(next, {
       share: titleShareId(next.machine, next.session, next.thread),
       fontSize: next.thread === "main" ? type.body.size : type.small.size,
@@ -463,111 +487,135 @@ function App() {
   return (
     <View testID="main" class="flex-1 flex-row bg-background">
       <View testID="sidebar" style={{ width: SIDEBAR, padding: space(4) }}>
-        <SessionTree machines={machines} selected={selected} onSelect={pickFromTree} onNew={leave} flying={flying} notice={notice} />
+        <SessionTree
+          machines={machines}
+          selected={selected}
+          onSelect={pickFromTree}
+          onNew={() => {
+            settingsOpen.set(false);
+            leave();
+          }}
+          onSettings={toggleSettings}
+          settingsOpen={settingsOpen}
+          settingsRef={(r) => (settingsBtnRef = r)}
+          flying={flying}
+          notice={notice}
+        />
       </View>
       <View testID="thread" class="flex-1" style={{ zIndex: flying() !== null ? 2 : 0 }}>
-        {isDraft() ? (
-          <NewSession
-            machines={machines}
-            machine={() => draft().machine}
-            dir={() => draft().dir}
-            error={() => draft().error}
-            online={online}
-            busy={isCreating}
-            onMachine={(id) => draft.set({ ...draft(), machine: id, owner: id, dir: "", agent: null, model: null, workflow: null, error: null })}
-            onDir={(dir) => draft.set({ ...draft(), owner: ownerForDraft(), dir, error: null })}
-            onRefreshMachines={refreshMachines}
-          />
-        ) : (
-          <View class="flex-1">
-            <ThreadHeader
-              transitionKey={() => {
-                const cur = nav();
-                return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : "";
-              }}
-              shareKey={() => nav()?.share ?? null}
-              originFontSize={() => nav()?.fontSize ?? type.title.size}
-              title={() => {
-                const cur = selected();
-                if (!cur) return "";
-                return cur.thread === "main" ? (session()?.title ?? "") : cur.thread;
-              }}
-              parentTitle={() => {
-                const cur = selected();
-                if (!cur || cur.thread === "main") return null;
-                return session()?.title ?? "";
-              }}
-              backShareKey={() => {
-                const cur = selected();
-                return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
-              }}
-              onBack={() => {
-                const cur = selected();
-                if (cur && cur.thread !== "main") {
-                  pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
-                }
-              }}
-              onFlying={(k) => flying.set(k)}
-            />
-            <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
-              {flow()}
-              <FloatPanel
-                area={flowArea}
-                followup={() => (
-                  <FollowupPanel
-                    target={() => {
-                      const cur = selected();
-                      return cur ? { machine: cur.machine, session: cur.session } : null;
-                    }}
-                    store={followups}
-                    online={online}
-                    onAsk={askFollowup}
-                  />
-                )}
-                files={() => (
-                  <FilesPanel
-                    target={() => {
-                      const cur = selected();
-                      return cur ? { machine: cur.machine, session: cur.session } : null;
-                    }}
-                    online={online}
-                    onTree={listFiles}
-                    onRead={readFile}
-                    onDiff={diffFiles}
-                  />
-                )}
-              />
-            </View>
-          </View>
-        )}
-        {showComposer() ? (
-          <Composer
-            sessionKey={() => selected()?.session ?? `new:${draft().rev}`}
-            locked={() => selected() !== null}
-            status={status}
-            goal={() => (selected() ? (session()?.goal ?? false) : draft().goal)}
-            swarm={() => (selected() ? session()?.workflow != null : draft().swarm)}
-            agent={() => (selected() ? (session()?.agent ?? null) : draft().agent)}
-            model={() => (selected() ? (session()?.model ?? null) : draft().model)}
-            workflow={() => (selected() ? (session()?.workflow ?? null) : draft().workflow)}
-            agents={activeAgents}
-            workflows={activeWorkflows}
-            online={online}
-            canSubmit={() => {
-              if (selected() !== null) return true;
-              const target = resolvedMachine();
-              const cat = catalog();
-              return online() && target !== null && cat?.machine === target.id && draft().dir.trim().length > 0 && !isCreating();
-            }}
-            onSend={sendMessage}
-            onStop={stopTurn}
-            onGoal={switchGoal}
-            onSwarm={(on) => draft.set({ ...draft(), owner: ownerForDraft(), swarm: on, error: null })}
-            onAgent={(a, m) => draft.set({ ...draft(), owner: ownerForDraft(), agent: a, model: m, error: null })}
-            onWorkflow={(w) => draft.set({ ...draft(), owner: ownerForDraft(), workflow: w, error: null })}
-            onRefresh={refreshCatalogs}
-          />
+        {settingsOpen() ? (
+          <Settings prefs={prefs} machines={() => machines().map((m) => m.machine)} onClose={() => closeSettings(true)} />
         ) : null}
+        <View
+          class="flex-1"
+          accessibilityElementsHidden={settingsOpen()}
+          importantForAccessibility={settingsOpen() ? "no-hide-descendants" : "auto"}
+          style={{ display: settingsOpen() ? "none" : "flex", minHeight: 0 }}
+        >
+          {isDraft() ? (
+            <NewSession
+              machines={machines}
+              machine={() => draft().machine}
+              dir={() => draft().dir}
+              error={() => draft().error}
+              online={online}
+              busy={isCreating}
+              onMachine={(id) => draft.set({ ...draft(), machine: id, owner: id, dir: "", agent: null, model: null, workflow: null, error: null })}
+              onDir={(dir) => draft.set({ ...draft(), owner: ownerForDraft(), dir, error: null })}
+              onRefreshMachines={refreshMachines}
+            />
+          ) : (
+            <View class="flex-1">
+              <ThreadHeader
+                transitionKey={() => {
+                  const cur = nav();
+                  return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : "";
+                }}
+                shareKey={() => nav()?.share ?? null}
+                originFontSize={() => nav()?.fontSize ?? type.title.size}
+                title={() => {
+                  const cur = selected();
+                  if (!cur) return "";
+                  return cur.thread === "main" ? (session()?.title ?? "") : cur.thread;
+                }}
+                parentTitle={() => {
+                  const cur = selected();
+                  if (!cur || cur.thread === "main") return null;
+                  return session()?.title ?? "";
+                }}
+                backShareKey={() => {
+                  const cur = selected();
+                  return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
+                }}
+                onBack={() => {
+                  const cur = selected();
+                  if (cur && cur.thread !== "main") {
+                    pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
+                  }
+                }}
+                onFlying={(k) => flying.set(k)}
+              />
+              <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
+                {flow()}
+                <FloatPanel
+                  area={flowArea}
+                  suspended={settingsOpen}
+                  followup={() => (
+                    <FollowupPanel
+                      target={() => {
+                        const cur = selected();
+                        return cur ? { machine: cur.machine, session: cur.session } : null;
+                      }}
+                      store={followups}
+                      online={online}
+                      onAsk={askFollowup}
+                    />
+                  )}
+                  files={() => (
+                    <FilesPanel
+                      target={() => {
+                        const cur = selected();
+                        return cur ? { machine: cur.machine, session: cur.session } : null;
+                      }}
+                      online={online}
+                      onTree={listFiles}
+                      onRead={readFile}
+                      onDiff={diffFiles}
+                    />
+                  )}
+                />
+              </View>
+            </View>
+          )}
+          {showComposer() ? (
+            <Composer
+              sessionKey={() => selected()?.session ?? `new:${draft().rev}`}
+              locked={() => selected() !== null}
+              status={status}
+              goal={() => (selected() ? (session()?.goal ?? false) : draft().goal)}
+              swarm={() => (selected() ? session()?.workflow != null : draft().swarm)}
+              agent={() => (selected() ? (session()?.agent ?? null) : draft().agent)}
+              model={() => (selected() ? (session()?.model ?? null) : draft().model)}
+              workflow={() => (selected() ? (session()?.workflow ?? null) : draft().workflow)}
+              agents={activeAgents}
+              workflows={activeWorkflows}
+              online={online}
+              canSubmit={() => {
+                if (selected() !== null) return true;
+                const target = resolvedMachine();
+                const cat = catalog();
+                return online() && target !== null && cat?.machine === target.id && draft().dir.trim().length > 0 && !isCreating();
+              }}
+              onSend={sendMessage}
+              onStop={stopTurn}
+              onGoal={switchGoal}
+              onSwarm={(on) => draft.set({ ...draft(), owner: ownerForDraft(), swarm: on, error: null })}
+              onAgent={(a, m) => draft.set({ ...draft(), owner: ownerForDraft(), agent: a, model: m, error: null })}
+              onWorkflow={(w) => draft.set({ ...draft(), owner: ownerForDraft(), workflow: w, error: null })}
+              onRefresh={refreshCatalogs}
+            />
+          ) : null}
+        </View>
       </View>
     </View>
   );

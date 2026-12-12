@@ -41,3 +41,32 @@ test("closing the window hides it and keeps the app running; a reopen shows it a
   expect(app.window("main").state()!.visible).toBe(true);
   expect(app.window("main").state()!.focused).toBe(true);
 });
+
+test("settings opens from the sidebar, switches language live across UI and tray, and Escape closes and restores focus", async () => {
+  const trays: { icon: { url: string }; tooltip: string; menu: { label: string; role?: string }[] }[] = [];
+  const app = await open("./App.tsx", {
+    width: 1200,
+    height: 800,
+    platform: "windows",
+    modules: { ...NO_CORE, "nsh/desktop": { "Tray.set": (options: (typeof trays)[number]) => void trays.push(options) } },
+  });
+  await app.waitFor("id:open-settings");
+  await app.type("id:composer-input", "keep this draft");
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-screen");
+  expect(app.shows("id:composer")).toBe(false);
+
+  await app.press("id:settings-tab-language");
+  await app.waitFor("id:lang-zh-CN");
+  await app.press("id:lang-zh-CN");
+  await app.waitFor("text:Core 未运行，执行 ely up");
+  expect(trays[trays.length - 1].menu).toEqual([{ label: "打开" }, { label: "退出", role: "quit" }]);
+
+  // Escape closes Settings, keeps unsent composer text intact, and returns focus to the sidebar gear button.
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  expect(app.shows("id:composer")).toBe(true);
+  expect(app.shows("text:keep this draft")).toBe(true);
+  await app.keyboard.press("enter");
+  await app.waitFor("id:settings-screen");
+});

@@ -26,6 +26,8 @@ export type FloatPanelProps = {
   followup?: () => JSX.Element | null;
   /** Optional content rendered for the Files mode (T32). */
   files?: () => JSX.Element | null;
+  /** True while an outer view (e.g. Settings) hides this pane, suspending global Escape handling. */
+  suspended?: () => boolean;
 };
 
 const MAX_TAB_WIDTH = 104;
@@ -214,7 +216,7 @@ export function FloatPanel(props: FloatPanelProps) {
       testID="float-anchor"
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "box-none" }}
     >
-      {openTarget() ? <EscapeKey onClose={() => setOpen(false)} /> : null}
+      {openTarget() && !props.suspended?.() ? <EscapeKey onClose={() => setOpen(false)} /> : null}
       {bridging() && !reduceMotion() ? (
         <View
           testID="float-liquid-bridge"

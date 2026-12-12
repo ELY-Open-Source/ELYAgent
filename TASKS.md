@@ -199,7 +199,10 @@
   - 已测：Windows `cargo test --lib` 59/59（含 `encode_turns_an_oversized_reply_into_too_large`、`diff_pins_submodule_short_even_when_repo_sets_submodule_log`、`a_diff_over_the_frame_cap_returns_too_large`）、`cargo clippy --tests` 0 新警告、`cargo test --test protocol` 8/8（1 ignored）；`nsh check .` 通过，`panel/files.test.ts` 4/4、`panel/FilesPanel.test.tsx` 2/2、`App.test.tsx` 3/3 通过；`--target windows` 实拍核对目录树、等宽代码查看与无嵌套卡片的平铺 unified diff。第 2 次打回后按 advisor（`nl72tvb98roi4ekm0lxwlmc6`）在 `server.rs` 统一 `encode` 守卫回复帧上限、`files.rs` 钉死 `--submodule=short` 与 `diff.suppressBlankEmpty=false`、`files.ts` 补全 Git `quote.c` 转义与 `copy to` 并收敛头部同名解析。
   - 未解决（reviewer 第 3 轮）：`core/src/server.rs:648`、`app/src/net/core.ts:382` 4 MiB 统一回复上限会把 `fit()` 保留的 5 MiB 单条历史事件转为 `too_large`，客户端收到后主动断线并在重连后用同一序号反复补读。
   - 未解决：`core/src/server.rs:648`、`app/src/panel/files.ts:82` 900 KiB 全 U+0001 控制字符文本符合 `files.read` ≤ 1 MiB 校验，但 JSON 序列化达 5.5 MiB 被 `encode` 拒为 `too_large` 并误报「文件超过 1 MB 上限」。
-- [ ] T33 设置框架 + 外观（主题，Omarchy 跟随）+ 语言（中、英）。
+- [!] T33 设置框架 + 外观（主题，Omarchy 跟随）+ 语言（中、英）。
+  - 已测：`nsh check .` 通过，`settings/prefs.test.ts` 8/8、`settings/Settings.test.tsx` 3/3、`panel/FloatPanel.test.tsx` 6/6、`tree/SessionTree.test.tsx` 4/4、`App.test.tsx` 4/4 通过；`--target windows` 实拍核对英文外观、Cobalt 主题、中文语言、中文外观、Agent 机器选择器及 `PILL_BASE = 100` 像素对齐的液态页签指示条。第 2 次打回后按 advisor（`oa53iumpbwd9rvpkkzh0nj90`）改为隐藏而非卸载对话主区、暂停隐藏态 FloatPanel Escape 监听、重复点当前主题不重启监听并暴露存储读写错误。
+  - 未解决（reviewer 第 3 轮）：`app/src/settings/prefs.ts:252` 保存任意一项成功都会清除全局 `storageError`，即使前一项（如主题）尚未保存成功，重启后会丢失前一项变更。
+  - 未解决：`app/src/settings/prefs.ts:190`、`:194` 组件库 `follow(false)` 先停监听再查 Omarchy 状态目录，若运行期目录失效导致其返回 `false`，离开 Omarchy 被中止后界面仍高亮 `omarchy` 而实际监听已停。
 - [ ] T34 设置·Agent：检测到的 agent 与版本、逐个启用、模型启用或手动添加、添加自定义 ACP agent 并触发自检；测试覆盖验收 8。
 - [ ] T35 设置·工作流：列表、编辑名称/角色表/prompt、复制、删除、设默认；内置只读。
 

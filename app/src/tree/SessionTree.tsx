@@ -1,4 +1,4 @@
-import { computed, reduceMotion, Text, View, type JSX } from "nsh";
+import { computed, reduceMotion, Text, View, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { titleShareId } from "../session/model";
 import { IconButton, List, StatusDot } from "../ui/kit";
@@ -11,6 +11,9 @@ export type SessionTreeProps = {
   selected: () => ThreadSelection | null;
   onSelect: (selection: ThreadSelection) => void;
   onNew: () => void;
+  onSettings?: () => void;
+  settingsOpen?: () => boolean;
+  settingsRef?: (ref: ViewRef) => void;
   /** Shared-bounds key currently flying into the conversation header, so the source title hides until it lands. */
   flying?: () => string | null;
   notice?: () => JSX.Element | null;
@@ -185,6 +188,17 @@ export function SessionTree(props: SessionTreeProps) {
           disabled={!canCreate()}
           onPress={props.onNew}
         />
+        {props.onSettings ? (
+          <IconButton
+            ref={props.settingsRef}
+            testID="open-settings"
+            glyph="settings"
+            variant={props.settingsOpen?.() ? "primary" : "quiet"}
+            size="small"
+            label={t("settings.title")}
+            onPress={props.onSettings}
+          />
+        ) : null}
       </View>
       {props.notice ? props.notice() : null}
       <List testID="session-list" class="flex-1" each={rows()} keyExtractor={(row) => row.key} contentStyle={{ gap: space(1) }}>
