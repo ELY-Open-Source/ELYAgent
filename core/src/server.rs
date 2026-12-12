@@ -26,6 +26,7 @@ use crate::acp::{AcpError, Choice};
 use crate::ask::{AskReply, AskRequest, TasksReply, TasksRequest, WaitRequest};
 use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
 use crate::check::{self, Outcome};
+use crate::dirs;
 use crate::files::{self, FilesError};
 use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
 use crate::remote::{MAX_WS_BYTES, Remote, RemoteError, relay, sanitize_peers, valid_machine_id};
@@ -151,6 +152,7 @@ impl Core {
                 self.sessions.set_goal(&g.session, g.on)?;
                 Ok(Reply::SessionGoal)
             }
+            Call::DirsList(d) => blocking("dirs.list", move || dirs::list(d.path.as_deref())).await.map(Reply::DirsList),
             Call::SessionDelete(t) => {
                 self.sessions.delete(&t.session).await?;
                 Ok(Reply::SessionDelete)

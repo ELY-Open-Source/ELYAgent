@@ -2,6 +2,7 @@
 import type { AgentChange } from "./AgentChange";
 import type { AgentsList } from "./AgentsList";
 import type { Create } from "./Create";
+import type { DirsList } from "./DirsList";
 import type { FilePath } from "./FilePath";
 import type { Followup } from "./Followup";
 import type { GoalSwitch } from "./GoalSwitch";
@@ -13,6 +14,6 @@ import type { ThreadRead } from "./ThreadRead";
 import type { WorkflowSave } from "./WorkflowSave";
 
 /**
- * The 17 requests.
+ * The 19 requests.
  */
-export type Call = { "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": Target } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice };
+export type Call = { "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "dirs.list", "params": DirsList } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": Target } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice };

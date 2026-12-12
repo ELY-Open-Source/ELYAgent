@@ -237,6 +237,21 @@ async fn bad_frames_and_later_methods_fail_with_a_kind() {
 }
 
 #[tokio::test]
+async fn dirs_list_answers_with_subfolders_over_the_socket() {
+    let root = workdir("protocol-dirs");
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+    let listed = client.ok("dirs.list", json!({"path": root.to_str().unwrap()})).await;
+    let names: Vec<&str> = listed["dirs"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(names, [".config", "bin", "data"], "{listed}");
+    let path = Path::new(listed["path"].as_str().unwrap());
+    assert_eq!(listed["dirs"][1]["path"], path.join("bin").to_str().unwrap());
+    assert_eq!(client.fails("dirs.list", Some(json!({"path": "relative"}))).await, "bad_request");
+    assert!(client.ok("dirs.list", json!({})).await["path"].as_str().is_some_and(|p| !p.is_empty()));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
 async fn sessions_threads_and_agents_over_the_socket() {
     let root = workdir("protocol-flow");
     let project = root.join("project");

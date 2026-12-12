@@ -3,6 +3,7 @@ pub mod agents;
 pub mod ask;
 pub mod autostart;
 pub mod check;
+pub mod dirs;
 pub mod files;
 pub mod home;
 #[cfg(windows)]

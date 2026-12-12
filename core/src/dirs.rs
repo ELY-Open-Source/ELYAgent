@@ -1,0 +1,173 @@
+//! `dirs.list`: the folders of this machine a new session can be bound to.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use tracing::warn;
+
+use crate::home;
+use crate::protocol::{Dir, Dirs, ErrorKind, Failure};
+use crate::session::canonical;
+
+/// The subfolders of `path`, links followed; none lists the home folder, and on Windows "" lists the drives.
+pub fn list(path: Option<&str>) -> Result<Dirs, Failure> {
+    let asked = match path {
+        None => home::home().map_err(|e| fail(ErrorKind::Io, format!("{e:#}")))?,
+        #[cfg(windows)]
+        Some("") => return drives().map(|dirs| Dirs { path: String::new(), parent: None, dirs }),
+        Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
+        Some(p) => return Err(fail(ErrorKind::BadRequest, format!("{p:?} is not an absolute path"))),
+    };
+    let dir = canonical(&asked).map_err(|e| reach_fail(&asked, &e))?;
+    if !fs::metadata(&dir).map_err(|e| reach_fail(&dir, &e))?.is_dir() {
+        return Err(fail(ErrorKind::NotDir, format!("{} is not a directory", dir.display())));
+    }
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|e| io_fail(&dir, &e))? {
+        let entry = entry.map_err(|e| io_fail(&dir, &e))?;
+        if !is_dir(&entry) {
+            continue;
+        }
+        match entry.file_name().into_string() {
+            Ok(name) => dirs.push(Dir { path: text(&dir.join(&name))?, name }),
+            Err(name) => warn!(dir = %dir.display(), ?name, "folder name is not UTF-8; not listed"),
+        }
+    }
+    dirs.sort_by_cached_key(|d| (d.name.to_lowercase(), d.name.clone()));
+    let parent = match dir.parent() {
+        Some(p) => Some(text(p)?),
+        None if cfg!(windows) => Some(String::new()),
+        None => None,
+    };
+    Ok(Dirs { path: text(&dir)?, parent, dirs })
+}
+
+/// Whether `entry` is a folder, through a link; an entry that cannot be checked is logged and left out.
+fn is_dir(entry: &fs::DirEntry) -> bool {
+    let checked = entry.file_type().and_then(|t| if t.is_symlink() { fs::metadata(entry.path()).map(|m| m.is_dir()) } else { Ok(t.is_dir()) });
+    checked.unwrap_or_else(|e| {
+        if e.kind() != io::ErrorKind::NotFound {
+            warn!(path = %entry.path().display(), error = %e, "cannot tell whether this is a folder; not listed");
+        }
+        false
+    })
+}
+
+#[cfg(windows)]
+fn drives() -> Result<Vec<Dir>, Failure> {
+    // SAFETY: GetLogicalDrives takes no arguments and only returns a bit mask.
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    if mask == 0 {
+        return Err(fail(ErrorKind::Io, format!("GetLogicalDrives: {}", io::Error::last_os_error())));
+    }
+    Ok((0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| char::from(b'A' + i)).map(|l| Dir { name: format!("{l}:"), path: format!("{l}:\\") }).collect())
+}
+
+fn text(path: &Path) -> Result<String, Failure> {
+    path.to_str().map(str::to_owned).ok_or_else(|| fail(ErrorKind::Io, format!("{} is not UTF-8", path.display())))
+}
+
+/// A path that is missing or runs through a file is `not_dir`; any other failure to reach it is `io`.
+fn reach_fail(path: &Path, e: &io::Error) -> Failure {
+    match e.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => fail(ErrorKind::NotDir, format!("{}: {e}", path.display())),
+        _ => io_fail(path, e),
+    }
+}
+
+fn io_fail(path: &Path, e: &io::Error) -> Failure {
+    fail(ErrorKind::Io, format!("{}: {e}", path.display()))
+}
+
+fn fail(kind: ErrorKind, message: String) -> Failure {
+    Failure { kind, message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(d: &Dirs) -> Vec<&str> {
+        d.dirs.iter().map(|d| d.name.as_str()).collect()
+    }
+
+    #[test]
+    fn no_path_lists_the_home_folder() {
+        let home = canonical(&home::home().unwrap()).unwrap();
+        let listed = list(None).unwrap();
+        assert_eq!(listed.path, home.to_str().unwrap());
+        assert!(listed.dirs.iter().all(|d| Path::new(&d.path).parent() == Some(home.as_path()) && Path::new(&d.path).is_dir()), "{listed:?}");
+    }
+
+    #[test]
+    fn lists_only_folders_dot_folders_included_sorted_without_case() {
+        let root = canonical(&crate::repo_tmp("dirs-sorted")).unwrap();
+        for d in ["b", "C", "A", ".hidden", "a2"] {
+            fs::create_dir(root.join(d)).unwrap();
+        }
+        fs::write(root.join("c.txt"), "file").unwrap();
+        let listed = list(Some(root.to_str().unwrap())).unwrap();
+        assert_eq!(names(&listed), [".hidden", "A", "a2", "b", "C"]);
+        assert_eq!(listed.dirs[1].path, root.join("A").to_str().unwrap());
+        assert_eq!(listed.parent.as_deref(), root.parent().and_then(Path::to_str));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_to_folders_are_listed_and_broken_links_are_not() {
+        let root = crate::repo_tmp("dirs-links");
+        fs::create_dir(root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("gone"), root.join("broken")).unwrap();
+        assert_eq!(names(&list(Some(root.to_str().unwrap())).unwrap()), ["link", "real"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn folders_with_names_that_are_not_utf8_are_left_out() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = crate::repo_tmp("dirs-bytes");
+        fs::create_dir(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
+        fs::create_dir(root.join("good")).unwrap();
+        assert_eq!(names(&list(Some(root.to_str().unwrap())).unwrap()), ["good"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_root_folder_has_no_parent() {
+        assert_eq!(list(Some("/")).unwrap().parent, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_empty_path_lists_the_drives_above_each_drive_root() {
+        let drives = list(Some("")).unwrap();
+        assert_eq!((drives.path.as_str(), drives.parent.as_deref()), ("", None));
+        let system = std::env::var("SystemDrive").unwrap();
+        assert!(drives.dirs.iter().any(|d| d.name == system && d.path == format!("{system}\\")), "{drives:?}");
+        assert_eq!(list(Some(&format!("{system}\\"))).unwrap().parent.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn each_bad_path_fails_with_its_kind() {
+        let root = crate::repo_tmp("dirs-errors");
+        let file = root.join("f.txt");
+        fs::write(&file, "file").unwrap();
+        let kind = |p: &Path| list(Some(p.to_str().unwrap())).unwrap_err().kind;
+        assert_eq!(kind(Path::new("relative/path")), ErrorKind::BadRequest);
+        for p in [root.join("missing"), file.clone(), file.join(""), file.join("child")] {
+            assert_eq!(kind(&p), ErrorKind::NotDir, "{p:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("loop-b"), root.join("loop-a")).unwrap();
+            std::os::unix::fs::symlink(root.join("loop-a"), root.join("loop-b")).unwrap();
+            assert_eq!(kind(&root.join("loop-a")), ErrorKind::Io);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

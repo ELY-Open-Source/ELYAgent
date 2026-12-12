@@ -34,7 +34,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 17 requests.
+/// The 19 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -51,6 +51,8 @@ pub enum Call {
     SessionDelete(Target),
     #[serde(rename = "session.goal")]
     SessionGoal(GoalSwitch),
+    #[serde(rename = "dirs.list")]
+    DirsList(DirsList),
     /// Also makes this thread the one whose new events are pushed to this connection.
     #[serde(rename = "thread.read")]
     ThreadRead(ThreadRead),
@@ -89,6 +91,7 @@ impl Call {
             Self::SessionStop(_) => "session.stop",
             Self::SessionDelete(_) => "session.delete",
             Self::SessionGoal(_) => "session.goal",
+            Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
             Self::FilesTree(_) => "files.tree",
@@ -240,6 +243,8 @@ pub enum Reply {
     SessionDelete,
     #[serde(rename = "session.goal")]
     SessionGoal,
+    #[serde(rename = "dirs.list")]
+    DirsList(Dirs),
     #[serde(rename = "thread.read")]
     ThreadRead(Vec<Event>),
     #[serde(rename = "followup.ask")]
@@ -279,6 +284,28 @@ pub struct Answer {
 pub struct FollowupTurn {
     pub question: String,
     pub answer: String,
+}
+
+/// None lists the home folder; on Windows "" lists the drives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DirsList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Dirs {
+    /// The listed folder; "" is the list of drives on Windows.
+    pub path: String,
+    /// The folder above; "" above a drive root on Windows, none above `/` and above the drives.
+    pub parent: Option<String>,
+    pub dirs: Vec<Dir>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Dir {
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
