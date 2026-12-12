@@ -8,6 +8,7 @@
 - `app/`：NSH v0.9.0 应用（TSX），`nsh.json` 在 `app/`，入口 `app/src/App.tsx`（`src/tsconfig.json` 继承 `src/.nsh/tsconfig.json`），文案在 `app/locales/app.yml`（`t()`，en 与 zh-CN），主题 `app/themes/orthographic.json`（取自组件库）。UI 只用 ELY-NSH 组件库（`ely/ui`）：`app/ext/ely-app` 是应用自己的 crate，Cargo git 依赖组件库（钉死提交）并把 `nsh-core` 指向同一 git tag v0.9.0，避免图里出现两份 `nsh-core`；屏幕只从 `app/src/ui/kit.ts`（≤ 20 个组件）引组件，尺寸取 `app/src/ui/tokens.ts`。`app/src/net/core.ts` 是 Core 客户端：读 `~/.config/ely/core.json` 连 `/api/m/local`，断线退避重连，每条打开的线程按最后序号补齐。`app/src/protocol/` 是生成的 TS 类型。手机端 libtailscale（提交 6e39932；iOS `c-archive`，Android `c-shared` 打成三 ABI 的 AAR）的 Rust 封装在 T39/T41 放进 `app/ext/`，依赖 `nsh-core` 0.9.0。`app/` 与其 crate 放 `rust-toolchain.toml`（stable，NSH 0.9.0 要 rustc ≥ 1.97）。测试：`nsh test .`（无头）；看真实画面加 `--target windows|macos|linux`；五平台构建 `nsh package --target windows|android|macos|ios|linux`。
 - Rust 一律用 huacnlee cargo（https://huacnlee.github.io/cargo/），`cargo -V` 须含 `huacnlee/cargo`。
 - 风格：正交工业风（组件库 token）；动效：液态流动 + 连续性，应用层动效 token 见 TASKS.md A7，UI 规范见 A11。
+- 布局（2026-12-12 重做，A42）：左侧栏（新会话、搜索、按文件夹分组的会话、设置），右主栏（路径式标题、居中对话流、输入卡片）；设置也是侧栏；新建会话的文件夹经目标机器 Core 的 `dirs.list` 浏览选择，不手输路径。
 
 ## 规则
 
