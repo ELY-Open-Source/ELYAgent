@@ -17,7 +17,7 @@ use axum::{Json, Router};
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use anyhow::Context;
 use tracing::{debug, error, info, warn};
@@ -28,6 +28,7 @@ use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
 use crate::check::{self, Outcome};
 use crate::files::{self, FilesError};
 use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
+use crate::remote::{MAX_WS_BYTES, Remote, RemoteError, relay, sanitize_peers, valid_machine_id};
 use crate::session::{New, Note, SessionError, Sessions, Swarm};
 use crate::workflow::{self, WorkflowError};
 use crate::{home, text};
@@ -52,6 +53,14 @@ struct Reading {
     task: JoinHandle<Result<Vec<Event>, Failure>>,
 }
 
+struct RemoteSlot {
+    epoch: u64,
+    dir_seq: u64,
+    known_seq: u64,
+    backend: Option<Arc<dyn Remote>>,
+    known: Vec<Machine>,
+}
+
 pub struct Core {
     home: PathBuf,
     dir: PathBuf,
@@ -66,6 +75,10 @@ pub struct Core {
     /// Added agents whose self-check is running, with the number of that run; only that run may store results.
     checking: Mutex<HashMap<String, u64>>,
     runs: AtomicU64,
+    /// Active remote backend (Cloudflare or Tailscale) and its last known peer list.
+    remote: Mutex<RemoteSlot>,
+    /// Epoch signal notified whenever `set_remote` swaps or clears the remote backend so active tunnels close.
+    remote_epoch: watch::Sender<u64>,
 }
 
 impl Core {
@@ -74,6 +87,7 @@ impl Core {
         let settings = Settings::load(dir)?;
         let sessions = Sessions::open(&dir.join("sessions"), settings.clone())?;
         let name = gethostname::gethostname().to_string_lossy().into_owned();
+        let (remote_epoch, _) = watch::channel(0u64);
         Ok(Arc::new(Self {
             home: home.to_owned(),
             dir: dir.to_owned(),
@@ -85,7 +99,20 @@ impl Core {
             catalogs: Mutex::default(),
             checking: Mutex::default(),
             runs: AtomicU64::new(0),
+            remote: Mutex::new(RemoteSlot { epoch: 0, dir_seq: 0, known_seq: 0, backend: None, known: Vec::new() }),
+            remote_epoch,
         }))
+    }
+
+    /// Installs or clears the remote backend used to list and tunnel to other machines; active remote tunnels close immediately.
+    pub fn set_remote(&self, backend: Option<Arc<dyn Remote>>) {
+        let mut slot = lock(&self.remote);
+        slot.epoch += 1;
+        slot.dir_seq = 0;
+        slot.known_seq = 0;
+        slot.backend = backend;
+        slot.known.clear();
+        self.remote_epoch.send_replace(slot.epoch);
     }
 
     /// Logs which agents are installed.
@@ -396,7 +423,41 @@ async fn machines(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<
         warn!(%peer, "machine directory refused: missing or wrong token");
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    Json(vec![core.machine()]).into_response()
+    let mut list = vec![core.machine()];
+    let (epoch, seq, backend) = {
+        let mut slot = lock(&core.remote);
+        slot.dir_seq += 1;
+        (slot.epoch, slot.dir_seq, slot.backend.clone())
+    };
+    if let Some(remote) = backend {
+        match remote.machines().await {
+            Ok(peers) => {
+                let clean = sanitize_peers(peers, None);
+                let mut slot = lock(&core.remote);
+                if slot.epoch == epoch {
+                    if seq >= slot.known_seq {
+                        slot.known_seq = seq;
+                        slot.known = clean.clone();
+                    }
+                    list.extend(slot.known.iter().cloned());
+                }
+            }
+            Err(e) => {
+                warn!(%peer, error = %e, "remote machine directory failed");
+                let mut slot = lock(&core.remote);
+                if slot.epoch == epoch {
+                    if seq >= slot.known_seq {
+                        slot.known_seq = seq;
+                        for m in &mut slot.known {
+                            m.online = false;
+                        }
+                    }
+                    list.extend(slot.known.iter().cloned());
+                }
+            }
+        }
+    }
+    Json(list).into_response()
 }
 
 async fn tunnel(
@@ -410,11 +471,46 @@ async fn tunnel(
         warn!(%peer, "tunnel refused: missing or wrong token");
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if id != LOCAL {
+    if id == LOCAL {
+        return upgrade.max_message_size(MAX_WS_BYTES).on_upgrade(move |socket| connection(core, socket, peer));
+    }
+    if !valid_machine_id(&id) {
+        warn!(%peer, machine = %id, "tunnel refused: invalid machine id");
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let (epoch, backend) = {
+        let slot = lock(&core.remote);
+        (slot.epoch, slot.backend.clone())
+    };
+    let Some(remote) = backend else {
         warn!(%peer, machine = %id, "tunnel refused: unknown machine");
         return StatusCode::NOT_FOUND.into_response();
+    };
+    let upstream = match remote.tunnel(&id).await {
+        Ok(stream) => stream,
+        Err(RemoteError::NotFound(m)) => {
+            warn!(%peer, machine = %id, detail = %m, "remote tunnel not found");
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        Err(RemoteError::Offline(m)) => {
+            warn!(%peer, machine = %id, detail = %m, "remote machine offline");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        Err(RemoteError::InvalidId(m)) => {
+            warn!(%peer, machine = %id, detail = %m, "remote tunnel invalid id");
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        Err(e @ (RemoteError::Unauthorized(_) | RemoteError::Upstream(_))) => {
+            warn!(%peer, machine = %id, error = %e, "remote tunnel dial failed");
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    let mut epoch_rx = core.remote_epoch.subscribe();
+    if *epoch_rx.borrow_and_update() != epoch {
+        warn!(%peer, machine = %id, "remote backend changed while dialing tunnel");
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    upgrade.on_upgrade(move |socket| connection(core, socket, peer))
+    upgrade.max_message_size(MAX_WS_BYTES).on_upgrade(move |socket| relay(socket, upstream, id, peer, epoch_rx))
 }
 
 async fn ask(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<AskRequest>) -> Response {
@@ -713,5 +809,38 @@ mod tests {
         assert!(encoded.len() <= PAGE_BYTES, "encoded fail must fit in the frame limit");
         let parsed: Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!((&parsed["type"], &parsed["id"], &parsed["error"]["kind"]), (&serde_json::json!("fail"), &serde_json::json!(9), &serde_json::json!("too_large")));
+    }
+
+    #[test]
+    fn concurrent_set_remote_never_desyncs_watch_epoch() {
+        let dir = crate::repo_tmp("server-epoch");
+        let core = Core::open(&dir, &dir, "tok".to_owned(), OsString::new()).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let (c1, c2, b1, b2) = (core.clone(), core.clone(), barrier.clone(), barrier.clone());
+        let t1 = std::thread::spawn(move || {
+            for _ in 0..6000 {
+                b1.wait();
+                c1.set_remote(None);
+                b1.wait();
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for _ in 0..6000 {
+                b2.wait();
+                c2.set_remote(None);
+                b2.wait();
+            }
+        });
+        for round in 0..6000 {
+            barrier.wait();
+            barrier.wait();
+            let slot_epoch = lock(&core.remote).epoch;
+            let watch_epoch = *core.remote_epoch.borrow();
+            assert_eq!(watch_epoch, slot_epoch, "watch epoch desynced at round {round}");
+        }
+        t1.join().unwrap();
+        t2.join().unwrap();
+        drop(core);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -216,7 +216,10 @@
 
 ## 5 连接（二选一）
 
-- [ ] T36 Core 代连其他机器：机器目录与隧道接口的远程后端（形状与 hub 相同）。
+- [!] T36 Core 代连其他机器：机器目录与隧道接口的远程后端（形状与 hub 相同）。
+  - 实现：`core/src/remote.rs` 的 `Remote` trait 与 `HttpRemote`（hub 形状的 `GET /api/machines` 与 `/api/m/<id>` 隧道，8 MiB 帧上限）、`relay` 双向转发；`server.rs` 的 `set_remote`（epoch 换代即关闭在用隧道）、机器目录合并本机与对端（目录失败时沿用上次列表并标离线）、隧道错误映射 400/404/502/503。
+  - 已测：Windows `cargo test` 全过（lib 63、check 2、protocol 10 + 1 忽略、remote 4、session 18、stub 5、up 2），clippy 无告警；Mac、Omarchy lib 66、remote 4 全过。变异检查：`set_remote` 锁外通知时 6000 回合单测 5 次失败 3 次；relay 改回「客户端写失败不排空」时，排空与停读超时两测在三台各 3 次全失败（48 帧只到 2–6 帧）。第 2 次打回后按 advisor 结论：客户端一侧没了（读端结束或写失败）统一给 5 秒排空，正常连接不给上游写入加超时。第 3 轮第 1 项（单测临时目录改用 `repo_tmp`、删除不吞错）在审后修复，未复审。
+  - 未解决（reviewer 第 3 轮）：`core/src/remote.rs:221`、`:231`、`:312`、`:338` 上游停读且不回帧时，客户端在 64 槽队列装满后才发 Close，`c2u` 卡在 `tx.send` 读不到 Close，5 秒排空不启动；上游一直静默时隧道与队列一直占用。停读测试只发 40 帧，未覆盖队列满。
 - [ ] T37 `hub-cloudflare/`：Worker + SQLite Durable Object、WebSocket 休眠、5 个接口、配对页（文案取 writer）、8 位 10 分钟配对码、令牌哈希、逐个吊销 5 秒内断开、部署按钮；测试覆盖验收 19（hub 部分）、20（本地 wrangler dev 实测模拟日计数）。
 - [ ] T38 Cloudflare 接入：`ely link cloudflare <地址> <配对码>`、`link.get/link.set`、机器侧上行（令牌存储、每线程每秒 ≤ 4 帧、只上行有人看的线程）、设置页连接（Cloudflare）。
 - [ ] T39 `tailnet/`：Go tsnet 助手，`ely-<主机名>`，接收连接并交出对端登录名，向外拨号，设备列表筛同登录名 `ely-` 在线设备；Core 启动与监管，只放行同一登录名；`ely link tailscale`、设置页连接（Tailscale 登录、登录过期提示）。

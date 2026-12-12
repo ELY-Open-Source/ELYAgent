@@ -1,0 +1,407 @@
+//! Remote backend for Core: lists peer machines and dials WebSocket tunnels with the same HTTP/WS shape as the hub.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket};
+use axum::http::header;
+use futures_util::{SinkExt, StreamExt};
+use reqwest::StatusCode;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::Error as WsError;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+use tracing::{debug, info, warn};
+
+use crate::protocol::{LOCAL, Machine};
+
+/// Maximum WebSocket message and frame size relayed through Core (matches NSH's 8 MiB limit).
+pub const MAX_WS_BYTES: usize = 8 << 20;
+/// Maximum HTTP response body for `GET /api/machines`.
+const MAX_DIR_BYTES: usize = 4 << 20;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type Upstream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteError {
+    InvalidId(String),
+    NotFound(String),
+    Offline(String),
+    Unauthorized(String),
+    Upstream(String),
+}
+
+impl fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidId(m) => write!(f, "invalid machine id: {m}"),
+            Self::NotFound(m) => write!(f, "machine not found: {m}"),
+            Self::Offline(m) => write!(f, "machine offline: {m}"),
+            Self::Unauthorized(m) => write!(f, "remote authorization failed: {m}"),
+            Self::Upstream(m) => write!(f, "remote backend failed: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for RemoteError {}
+
+/// Remote machine directory and tunnel dialer; Cloudflare (T38) and Tailscale (T39) plug into Core through this trait.
+pub trait Remote: Send + Sync {
+    fn machines(&self) -> BoxFuture<'_, Result<Vec<Machine>, RemoteError>>;
+    fn tunnel<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Upstream, RemoteError>>;
+}
+
+/// Validates a machine ID path segment: ASCII letters, digits, `-`, `_`, `.` (never `.`, `..`, empty, or over 128 bytes).
+pub fn valid_machine_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Normalizes a remote HTTP(S) base URL and strips trailing slashes; rejects credentials, queries, and fragments.
+pub fn normalize_base(raw: &str) -> Result<String, RemoteError> {
+    let trimmed = raw.trim();
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| RemoteError::Upstream(format!("remote URL must use http:// or https://: {raw:?}")))?;
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return Err(RemoteError::Upstream(format!("invalid remote URL: {raw:?}")));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| RemoteError::Upstream(format!("invalid remote URL {raw:?}: {e}")))?;
+    if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(RemoteError::Upstream(format!("invalid remote URL: {raw:?}")));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+/// Converts an `http://` or `https://` base URL to `ws://` or `wss://` with `/api/m/<id>`.
+pub fn tunnel_url(base: &str, id: &str) -> Result<String, RemoteError> {
+    if !valid_machine_id(id) {
+        return Err(RemoteError::InvalidId(id.to_owned()));
+    }
+    let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return Err(RemoteError::Upstream(format!("invalid remote base: {base:?}")));
+    };
+    Ok(format!("{ws_base}/api/m/{id}"))
+}
+
+/// Hub-shaped HTTP + WebSocket remote backend (`GET /api/machines`, `WS /api/m/<id>`).
+pub struct HttpRemote {
+    base: String,
+    token: Option<String>,
+    self_id: Option<String>,
+    http: reqwest::Client,
+}
+
+impl HttpRemote {
+    pub fn new(base: &str, token: Option<String>, self_id: Option<String>) -> Result<Self, RemoteError> {
+        let base = normalize_base(base)?;
+        if let Some(id) = &self_id
+            && !valid_machine_id(id)
+        {
+            return Err(RemoteError::InvalidId(id.clone()));
+        }
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(REQUEST_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|e| RemoteError::Upstream(format!("build http client: {e}")))?;
+        Ok(Self { base, token, self_id, http })
+    }
+
+    fn bearer(&self) -> Option<String> {
+        self.token.as_ref().map(|t| format!("Bearer {t}"))
+    }
+}
+
+impl Remote for HttpRemote {
+    fn machines(&self) -> BoxFuture<'_, Result<Vec<Machine>, RemoteError>> {
+        Box::pin(async move {
+            let url = format!("{}/api/machines", self.base);
+            let mut req = self.http.get(&url);
+            if let Some(auth) = self.bearer() {
+                req = req.header(header::AUTHORIZATION, auth);
+            }
+            let mut res = req.send().await.map_err(|e| RemoteError::Upstream(format!("GET {url}: {e}")))?;
+            let status = res.status();
+            if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+                return Err(RemoteError::Unauthorized(format!("GET {url}: {status}")));
+            }
+            if !status.is_success() {
+                return Err(RemoteError::Upstream(format!("GET {url}: {status}")));
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = res.chunk().await.map_err(|e| RemoteError::Upstream(format!("read {url}: {e}")))? {
+                if body.len() + chunk.len() > MAX_DIR_BYTES {
+                    return Err(RemoteError::Upstream(format!("machine directory exceeds {MAX_DIR_BYTES} bytes")));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            let raw: Vec<Machine> = serde_json::from_slice(&body)
+                .map_err(|e| RemoteError::Upstream(format!("parse machine directory: {e}")))?;
+            Ok(sanitize_peers(raw, self.self_id.as_deref()))
+        })
+    }
+
+    fn tunnel<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Upstream, RemoteError>> {
+        Box::pin(async move {
+            if id == LOCAL || self.self_id.as_deref() == Some(id) {
+                return Err(RemoteError::NotFound(id.to_owned()));
+            }
+            let url = tunnel_url(&self.base, id)?;
+            let mut req = url.as_str().into_client_request().map_err(|e| RemoteError::Upstream(format!("build ws request: {e}")))?;
+            if let Some(auth) = self.bearer() {
+                let value = auth.parse().map_err(|e| RemoteError::Upstream(format!("invalid bearer token header: {e}")))?;
+                req.headers_mut().insert(header::AUTHORIZATION, value);
+            }
+            let mut config = WebSocketConfig::default();
+            config.max_message_size = Some(MAX_WS_BYTES);
+            config.max_frame_size = Some(MAX_WS_BYTES);
+            let dialed = timeout(REQUEST_TIMEOUT, connect_async_with_config(req, Some(config), false))
+                .await
+                .map_err(|_| RemoteError::Upstream(format!("tunnel dial timed out for {id}")))?;
+            match dialed {
+                Ok((stream, _)) => Ok(stream),
+                Err(WsError::Http(resp)) => match resp.status().as_u16() {
+                    404 => Err(RemoteError::NotFound(id.to_owned())),
+                    503 => Err(RemoteError::Offline(id.to_owned())),
+                    401 | 403 => Err(RemoteError::Unauthorized(format!("tunnel {id}: {}", resp.status()))),
+                    code => Err(RemoteError::Upstream(format!("tunnel {id}: HTTP {code}"))),
+                },
+                Err(e) => Err(RemoteError::Upstream(format!("tunnel {id}: {e}"))),
+            }
+        })
+    }
+}
+
+/// Drops invalid IDs, `local`, self ID, and duplicate entries while keeping peer order.
+pub fn sanitize_peers(raw: Vec<Machine>, self_id: Option<&str>) -> Vec<Machine> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for m in raw {
+        if m.id == LOCAL || self_id == Some(m.id.as_str()) || !valid_machine_id(&m.id) {
+            continue;
+        }
+        if seen.insert(m.id.clone()) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// Why the upstream-to-client relay half stopped.
+enum U2cStop {
+    UpstreamClosed,
+    ClientWriteFailed,
+}
+
+/// Transparently relays protocol WebSocket frames between the local frontend and a remote machine's upstream tunnel.
+pub(crate) async fn relay(client: WebSocket, upstream: Upstream, machine: String, peer: SocketAddr, mut epoch_rx: watch::Receiver<u64>) {
+    info!(%peer, %machine, "remote tunnel connected");
+    let (mut c_tx, mut c_rx) = client.split();
+    let (mut u_tx, mut u_rx) = upstream.split();
+    let (c_out_tx, mut c_out_rx) = mpsc::channel::<WsMsg>(64);
+    let (pong_tx, mut pong_rx) = mpsc::channel::<WsMsg>(8);
+
+    let drain_timed_out = {
+        let m = machine.as_str();
+        let c2u = async {
+            let tx = c_out_tx;
+            while let Some(item) = c_rx.next().await {
+                match item {
+                    Ok(Message::Text(text)) => {
+                        if tx.send(WsMsg::Text(text.as_str().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Message::Binary(bin)) => {
+                        if tx.send(WsMsg::Binary(bin)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Message::Ping(_) | Message::Pong(_)) => {}
+                    Ok(Message::Close(_)) => break,
+                    Err(e) => {
+                        debug!(%peer, machine = m, error = %e, "tunnel client recv failed");
+                        break;
+                    }
+                }
+            }
+            drop(tx);
+            Ok::<(), ()>(())
+        };
+
+        let u_writer = async {
+            let mut pong_open = true;
+            loop {
+                let msg = tokio::select! {
+                    biased;
+                    item = c_out_rx.recv() => match item {
+                        Some(msg) => msg,
+                        None => return Ok::<(), ()>(()),
+                    },
+                    item = pong_rx.recv(), if pong_open => match item {
+                        Some(pong) => pong,
+                        None => {
+                            pong_open = false;
+                            continue;
+                        }
+                    },
+                };
+                if let Err(e) = u_tx.send(msg).await {
+                    debug!(%peer, machine = m, error = %e, "tunnel upstream send failed");
+                    return Err(());
+                }
+            }
+        };
+
+        tokio::pin!(c2u);
+        tokio::pin!(u_writer);
+
+        let (need_drain, drain_c2u) = {
+            let u2c = async {
+                let pong = pong_tx;
+                while let Some(item) = u_rx.next().await {
+                    match item {
+                        Ok(WsMsg::Text(text)) => {
+                            if let Err(e) = c_tx.send(Message::Text(text.as_str().into())).await {
+                                debug!(%peer, machine = m, error = %e, "tunnel client send failed");
+                                return U2cStop::ClientWriteFailed;
+                            }
+                        }
+                        Ok(WsMsg::Binary(bin)) => {
+                            if let Err(e) = c_tx.send(Message::Binary(bin)).await {
+                                debug!(%peer, machine = m, error = %e, "tunnel client send failed");
+                                return U2cStop::ClientWriteFailed;
+                            }
+                        }
+                        Ok(WsMsg::Ping(payload)) => {
+                            let _ = pong.try_send(WsMsg::Pong(payload));
+                        }
+                        Ok(WsMsg::Pong(_) | WsMsg::Frame(_)) => {}
+                        Ok(WsMsg::Close(_)) => return U2cStop::UpstreamClosed,
+                        Err(e) => {
+                            debug!(%peer, machine = m, error = %e, "tunnel upstream recv failed");
+                            return U2cStop::UpstreamClosed;
+                        }
+                    }
+                }
+                U2cStop::UpstreamClosed
+            };
+            tokio::pin!(u2c);
+
+            tokio::select! {
+                _ = &mut c2u => (true, false),
+                _ = &mut u_writer => (false, false),
+                stop = &mut u2c => match stop {
+                    U2cStop::ClientWriteFailed => (true, true),
+                    U2cStop::UpstreamClosed => (false, false),
+                },
+                _ = epoch_rx.changed() => {
+                    info!(%peer, %machine, "remote backend changed; closing tunnel");
+                    (false, false)
+                }
+            }
+        };
+
+        if need_drain {
+            let discard = async {
+                while u_rx.next().await.is_some() {}
+                std::future::pending::<()>().await;
+            };
+            let drain = async {
+                if drain_c2u {
+                    let _ = tokio::try_join!(&mut c2u, &mut u_writer);
+                } else {
+                    let _ = (&mut u_writer).await;
+                }
+            };
+            tokio::select! {
+                res = timeout(Duration::from_secs(5), async {
+                    tokio::select! {
+                        _ = drain => {}
+                        _ = discard => {}
+                    }
+                }) => {
+                    if res.is_err() {
+                        warn!(%peer, %machine, "tunnel drain timed out; closing");
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ = epoch_rx.changed() => {
+                    info!(%peer, %machine, "remote backend changed; closing tunnel");
+                    false
+                }
+            }
+        } else {
+            false
+        }
+    };
+
+    let _ = timeout(Duration::from_secs(2), c_tx.send(Message::Close(None))).await;
+    if !drain_timed_out {
+        let _ = timeout(Duration::from_secs(2), u_tx.send(WsMsg::Close(None))).await;
+    }
+    info!(%peer, %machine, "remote tunnel closed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_machine_ids_and_urls() {
+        assert!(valid_machine_id("mac-studio_01.local"));
+        for bad in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "a%2fb", "a b", &"x".repeat(129)] {
+            assert!(!valid_machine_id(bad), "expected invalid: {bad:?}");
+        }
+        assert_eq!(normalize_base("https://hub.example.com///").unwrap(), "https://hub.example.com");
+        assert!(normalize_base("ws://hub.example.com").is_err());
+        assert!(normalize_base("https://hub.example.com?x=1").is_err());
+        assert!(normalize_base("https://user:pass@hub.example.com").is_err());
+        assert!(normalize_base("http:///only-path").is_err());
+        assert_eq!(tunnel_url("http://127.0.0.1:9000", "peer-1").unwrap(), "ws://127.0.0.1:9000/api/m/peer-1");
+        assert_eq!(tunnel_url("https://hub.example.com", "peer-1").unwrap(), "wss://hub.example.com/api/m/peer-1");
+        assert!(matches!(tunnel_url("https://hub.example.com", "../etc"), Err(RemoteError::InvalidId(_))));
+    }
+
+    #[test]
+    fn sanitize_peers_filters_local_self_invalid_and_duplicates() {
+        let peers = vec![
+            Machine { id: "local".into(), name: "Spoof".into(), online: true },
+            Machine { id: "self-id".into(), name: "Self".into(), online: true },
+            Machine { id: "../bad".into(), name: "Bad".into(), online: true },
+            Machine { id: "mac".into(), name: "Mac".into(), online: true },
+            Machine { id: "mac".into(), name: "Mac Dup".into(), online: false },
+            Machine { id: "linux".into(), name: "Omarchy".into(), online: false },
+        ];
+        let clean = sanitize_peers(peers, Some("self-id"));
+        assert_eq!(
+            clean,
+            vec![
+                Machine { id: "mac".into(), name: "Mac".into(), online: true },
+                Machine { id: "linux".into(), name: "Omarchy".into(), online: false },
+            ]
+        );
+    }
+}

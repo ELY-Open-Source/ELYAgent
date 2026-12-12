@@ -1,0 +1,534 @@
+mod common;
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+use ely::protocol::Machine;
+use ely::remote::HttpRemote;
+use ely::server::{Core, serve};
+
+const LOCAL_TOKEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const REMOTE_TOKEN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const HUB_TOKEN: &str = "hub-secret-token";
+
+struct HubState {
+    token: String,
+    fail_dir: bool,
+    peers: Vec<Machine>,
+    targets: HashMap<String, (u16, String)>,
+}
+
+async fn start_hub(state: Arc<Mutex<HubState>>) -> u16 {
+    let app = Router::new()
+        .route("/api/machines", get(hub_machines))
+        .route("/api/m/{id}", get(hub_tunnel))
+        .with_state(state);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    port
+}
+
+fn hub_auth(headers: &HeaderMap, expected: &str) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        == Some(expected)
+}
+
+async fn hub_machines(State(state): State<Arc<Mutex<HubState>>>, headers: HeaderMap) -> Response {
+    let (expected, fail, peers) = {
+        let g = state.lock().unwrap();
+        (g.token.clone(), g.fail_dir, g.peers.clone())
+    };
+    if !hub_auth(&headers, &expected) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if fail {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    Json(peers).into_response()
+}
+
+async fn hub_tunnel(
+    State(state): State<Arc<Mutex<HubState>>>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let (expected, peer, target) = {
+        let g = state.lock().unwrap();
+        (g.token.clone(), g.peers.iter().find(|m| m.id == id).cloned(), g.targets.get(&id).cloned())
+    };
+    if !hub_auth(&headers, &expected) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(peer) = peer else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !peer.online {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let Some((port, core_token)) = target else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let url = format!("ws://127.0.0.1:{port}/api/m/local");
+    let mut req = url.into_client_request().unwrap();
+    req.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {core_token}").parse().unwrap());
+    let (upstream, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    upgrade.on_upgrade(move |client| pump(client, upstream))
+}
+
+async fn pump(
+    client: WebSocket,
+    upstream: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) {
+    let (mut c_tx, mut c_rx) = client.split();
+    let (mut u_tx, mut u_rx) = upstream.split();
+    let c2u = async {
+        while let Some(Ok(msg)) = c_rx.next().await {
+            match msg {
+                Message::Text(t) if u_tx.send(WsMsg::Text(t.as_str().into())).await.is_err() => break,
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+    let u2c = async {
+        while let Some(Ok(msg)) = u_rx.next().await {
+            match msg {
+                WsMsg::Text(t) if c_tx.send(Message::Text(t.as_str().into())).await.is_err() => break,
+                WsMsg::Close(_) => break,
+                _ => {}
+            }
+        }
+    };
+    tokio::select! { _ = c2u => {}, _ = u2c => {} }
+}
+
+async fn start_core(root: &Path, token: &str) -> (u16, Arc<Core>) {
+    let dir = root.join(".config").join("ely");
+    let core = Core::open(root, &dir, token.to_owned(), OsString::new()).unwrap();
+    let listener = core.listen(&dir).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = core.clone();
+    tokio::spawn(async move {
+        let _ = serve(listener, served).await;
+    });
+    (port, core)
+}
+
+async fn get_machines(port: u16, token: Option<&str>) -> (StatusCode, Vec<Machine>) {
+    let client = reqwest::Client::new();
+    let mut req = client.get(format!("http://127.0.0.1:{port}/api/machines"));
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status();
+    let list = if status.is_success() { res.json::<Vec<Machine>>().await.unwrap() } else { Vec::new() };
+    (status, list)
+}
+
+async fn dial_ws(
+    port: u16,
+    id: &str,
+    token: Option<&str>,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    u16,
+> {
+    let mut req = format!("ws://127.0.0.1:{port}/api/m/{id}").into_client_request().unwrap();
+    if let Some(t) = token {
+        req.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {t}").parse().unwrap());
+    }
+    match tokio_tungstenite::connect_async(req).await {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => Err(resp.status().as_u16()),
+        Err(e) => panic!("unexpected ws error: {e}"),
+    }
+}
+
+async fn next_frame(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) -> WsMsg {
+    tokio::time::timeout(Duration::from_secs(10), ws.next())
+        .await
+        .expect("timed out waiting for frame")
+        .expect("stream closed")
+        .expect("ws frame error")
+}
+
+async fn next_json(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+) -> Value {
+    serde_json::from_str(next_frame(ws).await.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn core_proxies_remote_machine_directory_and_protocol_tunnels() {
+    let root = common::workdir("remote-proxy");
+    let home_a = root.join("core-a");
+    let home_b = root.join("core-b");
+    let project_b = root.join("project-b");
+    std::fs::create_dir_all(&home_a).unwrap();
+    std::fs::create_dir_all(&home_b).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+
+    let (port_a, core_a) = start_core(&home_a, LOCAL_TOKEN).await;
+    let (port_b, _core_b) = start_core(&home_b, REMOTE_TOKEN).await;
+
+    // Without remote backend configured, Core A lists only `local` and rejects remote tunnels with 404.
+    assert_eq!(get_machines(port_a, None).await.0, StatusCode::UNAUTHORIZED);
+    let (status, only_local) = get_machines(port_a, Some(LOCAL_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(only_local.len(), 1);
+    assert_eq!(only_local[0].id, "local");
+    assert_eq!(dial_ws(port_a, "mac-b", Some(LOCAL_TOKEN)).await.unwrap_err(), 404);
+
+    // Start mock hub backed by Core B, plus an offline machine and Core A's own self ID (which must be filtered out).
+    let mut targets = HashMap::new();
+    targets.insert("mac-b".to_owned(), (port_b, REMOTE_TOKEN.to_owned()));
+    let hub_state = Arc::new(Mutex::new(HubState {
+        token: HUB_TOKEN.to_owned(),
+        fail_dir: false,
+        peers: vec![
+            Machine { id: "self-a".into(), name: "SelfA".into(), online: true },
+            Machine { id: "mac-b".into(), name: "MacB".into(), online: true },
+            Machine { id: "linux-c".into(), name: "LinuxC".into(), online: false },
+        ],
+        targets,
+    }));
+    let hub_port = start_hub(hub_state.clone()).await;
+
+    let remote = HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), Some("self-a".to_owned())).unwrap();
+    core_a.set_remote(Some(Arc::new(remote)));
+
+    // Core A directory returns `local` + remote peers (excluding `self-a`).
+    let (status, list) = get_machines(port_a, Some(LOCAL_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["local", "mac-b", "linux-c"]);
+    assert!(list[1].online);
+    assert!(!list[2].online);
+
+    // Error status mapping: missing local token -> 401, unknown peer -> 404, self id -> 404, offline peer -> 503, bad id -> 400.
+    assert_eq!(dial_ws(port_a, "mac-b", None).await.unwrap_err(), 401);
+    assert_eq!(dial_ws(port_a, "ghost", Some(LOCAL_TOKEN)).await.unwrap_err(), 404);
+    assert_eq!(dial_ws(port_a, "self-a", Some(LOCAL_TOKEN)).await.unwrap_err(), 404);
+    assert_eq!(dial_ws(port_a, "linux-c", Some(LOCAL_TOKEN)).await.unwrap_err(), 503);
+    assert_eq!(dial_ws(port_a, "..", Some(LOCAL_TOKEN)).await.unwrap_err(), 400);
+
+    // Open a tunnel to Core B THROUGH Core A using only Core A's local token, and run a full ACP session round on Core B.
+    let mut ws = dial_ws(port_a, "mac-b", Some(LOCAL_TOKEN)).await.unwrap();
+    assert_eq!(next_json(&mut ws).await, json!({"type": "hello", "version": 1}));
+
+    let state_b = root.join("state-b");
+    std::fs::create_dir_all(&state_b).unwrap();
+    let decl = json!({"id": "stub", "name": "Stub", "detect": common::STUB, "command": [common::STUB, "--load", state_b, "--touch"]});
+    ws.send(WsMsg::Text(json!({"id": 1, "method": "agents.update", "params": {"op": "add", "decl": decl}}).to_string().into())).await.unwrap();
+    let added = next_json(&mut ws).await;
+    assert_eq!(added["type"], "reply", "unexpected add reply: {added}");
+
+    // Wait for stub self-check to finish on Core B via the proxied tunnel.
+    for id in 2..120u64 {
+        ws.send(WsMsg::Text(json!({"id": id, "method": "agents.list", "params": {}}).to_string().into())).await.unwrap();
+        let reply = next_json(&mut ws).await;
+        assert_eq!(reply["type"], "reply", "unexpected list reply: {reply}");
+        let stub = reply["reply"]["result"]["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == "stub").unwrap();
+        if stub["checking"] == json!(false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    ws.send(WsMsg::Text(json!({"id": 200, "method": "agents.update", "params": {"op": "enable", "id": "stub", "on": true}}).to_string().into())).await.unwrap();
+    let enabled = next_json(&mut ws).await;
+    assert_eq!(enabled["type"], "reply", "unexpected enable reply: {enabled}");
+
+    ws.send(WsMsg::Text(json!({"id": 201, "method": "session.create", "params": {"dir": project_b, "agent": "stub", "text": "hello remote"}}).to_string().into())).await.unwrap();
+    let mut early = Vec::new();
+    let (session_id, initial_status) = loop {
+        let f = next_json(&mut ws).await;
+        if f["type"] == "reply" && f["id"] == 201 {
+            let res = &f["reply"]["result"];
+            break (res["id"].as_str().unwrap().to_owned(), res["status"].as_str().unwrap_or("").to_owned());
+        }
+        early.push(f);
+    };
+
+    // Wait for stub reply push through the proxied tunnel, including any push that arrived before the create reply.
+    let mut saw_waiting = initial_status == "waiting"
+        || early.iter().any(|f| f["type"] == "session" && f["id"] == session_id && f["session"]["status"] == "waiting");
+    for _ in 0..20 {
+        if saw_waiting {
+            break;
+        }
+        let f = next_json(&mut ws).await;
+        if f["type"] == "session" && f["id"] == session_id && f["session"]["status"] == "waiting" {
+            saw_waiting = true;
+            break;
+        }
+    }
+    assert!(saw_waiting, "expected remote session to reach waiting via Core A tunnel");
+
+    // Verify Core A itself has 0 sessions while Core B has the created session.
+    let mut local_ws = dial_ws(port_a, "local", Some(LOCAL_TOKEN)).await.unwrap();
+    assert_eq!(next_json(&mut local_ws).await["type"], "hello");
+    local_ws.send(WsMsg::Text(json!({"id": 1, "method": "sessions.list"}).to_string().into())).await.unwrap();
+    assert_eq!(next_json(&mut local_ws).await["reply"]["result"].as_array().unwrap().len(), 0);
+
+    // When the hub temporarily errors on /api/machines, Core A still returns local + last known peers marked offline.
+    hub_state.lock().unwrap().fail_dir = true;
+    let (status, degraded) = get_machines(port_a, Some(LOCAL_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(degraded.len(), 3);
+    assert!(degraded[0].online);
+    assert!(!degraded[1].online);
+    assert!(!degraded[2].online);
+
+    // Upstream auth rejection maps to 502 (never 401 so local client auth is distinct).
+    hub_state.lock().unwrap().token = "rotated-token".to_owned();
+    assert_eq!(dial_ws(port_a, "mac-b", Some(LOCAL_TOKEN)).await.unwrap_err(), 502);
+
+    // Clearing remote backend closes the active remote tunnel promptly and reverts directory to `local` only.
+    core_a.set_remote(None);
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(item) = ws.next().await {
+            if matches!(item, Ok(WsMsg::Close(_)) | Err(_)) {
+                return true;
+            }
+        }
+        true
+    })
+    .await
+    .expect("active remote tunnel did not close after set_remote(None)");
+    assert!(closed);
+
+    let (status, after_clear) = get_machines(port_a, Some(LOCAL_TOKEN)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after_clear.len(), 1);
+    assert_eq!(after_clear[0].id, "local");
+
+    drop(ws);
+    drop(local_ws);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_set_remote_keeps_watch_epoch_synchronized() {
+    let root = common::workdir("remote-epoch");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+
+    let app = Router::new().route(
+        "/api/m/{id}",
+        get(|upgrade: WebSocketUpgrade| async move {
+            upgrade.on_upgrade(|mut ws| async move {
+                let _ = ws.send(Message::Text("ok".into())).await;
+            })
+        }),
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let hub_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let remote: Arc<dyn ely::remote::Remote> =
+        Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap());
+
+    // Run independent Barrier-synchronized rounds without any trailing serial set_remote.
+    for round in 0..40 {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let (c1, r1, b1) = (core.clone(), remote.clone(), barrier.clone());
+        let (c2, r2, b2) = (core.clone(), remote.clone(), barrier);
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            c1.set_remote(Some(r1));
+        });
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            c2.set_remote(Some(r2));
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let mut ws = dial_ws(port, "peer-1", Some(LOCAL_TOKEN))
+            .await
+            .unwrap_or_else(|code| panic!("round {round}: tunnel failed with HTTP {code}"));
+        let frame = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap().unwrap().unwrap();
+        assert_eq!(frame, WsMsg::Text("ok".into()));
+        drop(ws);
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_drains_client_frames_after_client_closes_even_when_upstream_replies_early() {
+    let root = common::workdir("remote-drain");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    const COUNT: usize = 48;
+    const PAYLOAD_BYTES: usize = 512 * 1024;
+    let received = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+    let gate_rx = Arc::new(tokio::sync::Mutex::new(Some(gate_rx)));
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let done_tx = Arc::new(Mutex::new(Some(done_tx)));
+
+    let rec = received.clone();
+    let app = Router::new().route(
+        "/api/m/{id}",
+        get(move |upgrade: WebSocketUpgrade| {
+            let rec = rec.clone();
+            let gate_rx = gate_rx.clone();
+            let done_tx = done_tx.clone();
+            async move {
+                upgrade.on_upgrade(move |mut ws| async move {
+                    // Holds off reading until relay has queued the client's burst and read its Close.
+                    if let Some(rx) = gate_rx.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                    // Replies before reading, so relay writes to a client that already sent Close while frames are still queued.
+                    for i in 0..4 {
+                        let _ = ws.send(Message::Text(format!("ack-{i}").into())).await;
+                    }
+                    while let Some(Ok(msg)) = ws.next().await {
+                        match msg {
+                            Message::Text(t) => {
+                                let idx: usize = t[..4].parse().unwrap();
+                                assert_eq!(t.len(), PAYLOAD_BYTES);
+                                rec.lock().unwrap().push(idx);
+                            }
+                            Message::Close(_) => break,
+                            _ => {}
+                        }
+                    }
+                    if let Some(tx) = done_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                })
+            }
+        }),
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let hub_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    core.set_remote(Some(Arc::new(
+        HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap(),
+    )));
+
+    let mut ws = dial_ws(port, "peer-drain", Some(LOCAL_TOKEN)).await.unwrap();
+    let pad = "x".repeat(PAYLOAD_BYTES - 4);
+    for i in 0..COUNT {
+        ws.send(WsMsg::Text(format!("{i:04}{pad}").into())).await.unwrap();
+    }
+    // Relay answers the Ping only after reading every frame before it, so the Close is all it has left to read.
+    ws.send(WsMsg::Ping(Vec::new().into())).await.unwrap();
+    match next_frame(&mut ws).await {
+        WsMsg::Pong(_) => {}
+        other => panic!("expected the relay's Pong, got {other:?}"),
+    }
+    ws.send(WsMsg::Close(None)).await.unwrap();
+    // Gives relay time to read the Close before the upstream replies; the test passes in either order.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = gate_tx.send(());
+    // The client stays connected, so a failed write to it comes from its Close, not from a reset socket.
+    let client = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws.next().await {
+            if matches!(msg, WsMsg::Close(_)) {
+                break;
+            }
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), done_rx)
+        .await
+        .expect("upstream did not observe EOF after drain")
+        .unwrap();
+    let expected: Vec<usize> = (0..COUNT).collect();
+    assert_eq!(*received.lock().unwrap(), expected);
+    tokio::time::timeout(Duration::from_secs(5), client).await.expect("relay did not close the client").unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_times_out_drain_when_upstream_stops_reading_after_client_close() {
+    let root = common::workdir("remote-drain-timeout");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    const COUNT: usize = 40;
+    const PAYLOAD_BYTES: usize = 512 * 1024;
+    let received = Arc::new(Mutex::new(0usize));
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let done_tx = Arc::new(Mutex::new(Some(done_tx)));
+
+    let rec = received.clone();
+    let app = Router::new().route(
+        "/api/m/{id}",
+        get(move |upgrade: WebSocketUpgrade| {
+            let rec = rec.clone();
+            let done_tx = done_tx.clone();
+            async move {
+                upgrade.on_upgrade(move |mut ws| async move {
+                    // Never read or write for 6s so relay's 5s post-close drain timeout must close upstream.
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    while let Some(item) = ws.next().await {
+                        match item {
+                            Ok(Message::Text(_)) => *rec.lock().unwrap() += 1,
+                            Ok(Message::Close(_)) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                    if let Some(tx) = done_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                })
+            }
+        }),
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let hub_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    core.set_remote(Some(Arc::new(
+        HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap(),
+    )));
+
+    let mut ws = dial_ws(port, "peer-stall", Some(LOCAL_TOKEN)).await.unwrap();
+    let pad = "y".repeat(PAYLOAD_BYTES - 4);
+    for i in 0..COUNT {
+        ws.send(WsMsg::Text(format!("{i:04}{pad}").into())).await.unwrap();
+    }
+    let _ = ws.send(WsMsg::Close(None)).await;
+    drop(ws);
+
+    tokio::time::timeout(Duration::from_secs(12), done_rx)
+        .await
+        .expect("stalled upstream should hit EOF after relay 5s drain timeout")
+        .unwrap();
+    let got = *received.lock().unwrap();
+    assert!(got < COUNT, "expected relay 5s drain timeout to abort stalled upstream, but all {got}/{COUNT} frames arrived");
+    std::fs::remove_dir_all(&root).unwrap();
+}

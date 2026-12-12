@@ -8,6 +8,7 @@ pub mod home;
 #[cfg(windows)]
 pub mod job;
 pub mod protocol;
+pub mod remote;
 pub mod server;
 pub mod session;
 pub mod store;
