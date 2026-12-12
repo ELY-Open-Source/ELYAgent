@@ -1,7 +1,7 @@
-import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, reduceMotion, setAccessibilityFocus, signal, Text, token, View, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, View, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
 import { Icon, List } from "../ui/kit";
 import { crossFade, curve, duration, late } from "../ui/motion";
-import { dim, icon, space, type } from "../ui/tokens";
+import { dim, icon, row, space, type } from "../ui/tokens";
 
 export type PickerItem = {
   value: string;
@@ -33,8 +33,10 @@ type MenuRow =
 export const MIN_MENU_WIDTH = 220;
 export const MAX_MENU_WIDTH = 360;
 export const MAX_MENU_HEIGHT = 320;
-const GROUP_HEIGHT = space(7);
-export const ITEM_HEIGHT = space(9);
+const GROUP_HEIGHT = platform.desktop ? space(6) : space(7);
+export const ITEM_HEIGHT = platform.desktop ? row.text : space(9);
+/** Space before a menu row's mark and after its label. */
+export const ROW_INSET = platform.desktop ? space(2) : space(3);
 const GROUP_GAP = space(2);
 
 /** Builds flat virtual-list rows and exact row indexes (accounting for group headers) for a menu. */
@@ -175,11 +177,12 @@ export function MenuList(props: MenuListProps) {
         return (
           <View>
             {kind() === "group" ? (
-              <View style={{ height: GROUP_HEIGHT + (group().gap ? GROUP_GAP : 0), justifyContent: "flex-end", paddingHorizontal: space(3), paddingBottom: space(1) }}>
+              <View style={{ height: GROUP_HEIGHT + (group().gap ? GROUP_GAP : 0), justifyContent: "flex-end", paddingHorizontal: ROW_INSET, paddingBottom: space(1) }}>
                 <Text
                   class="text-muted-foreground"
                   style={{
                     fontSize: type.small.size,
+                    lineHeight: type.small.line,
                     fontWeight: type.smallStrong.weight,
                     numberOfLines: 1,
                   }}
@@ -215,7 +218,7 @@ export function MenuList(props: MenuListProps) {
                     alignItems: "center",
                     gap: space(2),
                     height: ITEM_HEIGHT,
-                    paddingHorizontal: space(3),
+                    paddingHorizontal: ROW_INSET,
                   }}
                 >
                   <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
@@ -228,6 +231,7 @@ export function MenuList(props: MenuListProps) {
                       minWidth: 0,
                       numberOfLines: 1,
                       fontSize: type.small.size,
+                      lineHeight: type.small.line,
                       fontWeight: selected() ? type.smallStrong.weight : type.small.weight,
                     }}
                   >
@@ -390,6 +394,7 @@ export function Picker(props: PickerProps) {
           class={muted() ? "text-muted-foreground" : "text-foreground"}
           style={{
             fontSize: type.small.size,
+            lineHeight: type.small.line,
             fontWeight: type.smallStrong.weight,
             numberOfLines: 1,
           }}

@@ -16,6 +16,7 @@ test("draft mode: agent/model menu expands in place with only enabled agents, up
   expect(app.shows("text:OpenCode")).toBe(true);
   expect(app.shows("text:Codex")).toBe(false);
   expect(app.accessibility("id:composer-agent")!.expanded).toBe(true);
+  expect(app.spanStyle("text:sonnet").lineHeight).toBe(16);
 
   await app.press("id:composer-agent:item:1");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));

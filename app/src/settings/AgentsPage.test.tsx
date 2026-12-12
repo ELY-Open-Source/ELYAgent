@@ -6,6 +6,7 @@ test("Acceptance 8: lists all 10 installed agents with versions, and disabling a
   const app = await open("./AgentsPage.fixture.tsx", VIEW);
   await app.waitFor("id:settings-agents");
   await app.waitFor("id:agent-row-claude");
+  expect(app.spanStyle("id:agent-version-claude >> text:2.1.114").lineHeight).toBe(16);
 
   // All 10 built-in agents and their detected versions appear in the Agents page.
   const expected: Array<[string, string]> = [

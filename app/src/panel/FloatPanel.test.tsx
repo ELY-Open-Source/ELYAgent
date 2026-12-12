@@ -1,7 +1,9 @@
 import { expect, open, test } from "nsh/test";
-import { FAB_SIZE, PANEL_MARGIN } from "./model";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
+/** The desktop's collapsed button and its margin from the window's corner (T52). */
+const FAB = 40;
+const MARGIN = 16;
 
 test("collapsed bottom-right button morphs into opaque panel, keeps fixed anchor across compact/expanded, switches Follow-up/Files, and closes with Escape", async () => {
   const app = await open("./FloatPanel.fixture.tsx", VIEW);
@@ -9,10 +11,10 @@ test("collapsed bottom-right button morphs into opaque panel, keeps fixed anchor
 
   // Collapsed button sits at bottom-right anchor and does not block background interactions.
   const fab = app.layout("id:float-panel")!;
-  expect(fab.width).toBe(FAB_SIZE);
-  expect(fab.height).toBe(FAB_SIZE);
-  expect(fab.x + fab.width).toBe(VIEW.width - PANEL_MARGIN);
-  expect(fab.y + fab.height).toBe(VIEW.height - PANEL_MARGIN);
+  expect(fab.width).toBe(FAB);
+  expect(fab.height).toBe(FAB);
+  expect(fab.x + fab.width).toBe(VIEW.width - MARGIN);
+  expect(fab.y + fab.height).toBe(VIEW.height - MARGIN);
   expect(app.accessibility("id:panel-toggle")!.expanded).toBe(false);
   expect(app.viewStyle("id:panel-content")!.opacity).toBe(0);
 
@@ -23,13 +25,14 @@ test("collapsed bottom-right button morphs into opaque panel, keeps fixed anchor
   await app.press("id:panel-toggle");
   await app.waitUntil(() => app.layout("id:float-panel")!.width === 360);
   const compact = app.layout("id:float-panel")!;
-  expect(compact.x + compact.width).toBe(VIEW.width - PANEL_MARGIN);
-  expect(compact.y + compact.height).toBe(VIEW.height - PANEL_MARGIN);
+  expect(compact.x + compact.width).toBe(VIEW.width - MARGIN);
+  expect(compact.y + compact.height).toBe(VIEW.height - MARGIN);
   expect(app.viewStyle("id:float-panel")!.opacity).toBe(1);
   expect(app.shows("id:slot-followup")).toBe(true);
   expect(app.shows("id:slot-files")).toBe(false);
   expect(app.accessibility("id:panel-tab-followup")!.selected).toBe(true);
   expect(app.accessibility("id:panel-tab-files")!.selected).toBe(false);
+  expect(app.spanStyle("id:panel-tab-followup >> text:Follow-up").lineHeight).toBe(16);
 
   // Switching to Files mode updates selection and slot content.
   await app.press("id:panel-tab-files");
@@ -42,8 +45,8 @@ test("collapsed bottom-right button morphs into opaque panel, keeps fixed anchor
   await app.press("id:panel-size");
   await app.waitUntil(() => app.layout("id:float-panel")!.width === Math.round(VIEW.width * 0.5));
   const expanded = app.layout("id:float-panel")!;
-  expect(expanded.x + expanded.width).toBe(VIEW.width - PANEL_MARGIN);
-  expect(expanded.y + expanded.height).toBe(VIEW.height - PANEL_MARGIN);
+  expect(expanded.x + expanded.width).toBe(VIEW.width - MARGIN);
+  expect(expanded.y + expanded.height).toBe(VIEW.height - MARGIN);
   expect(expanded.height).toBeGreaterThan(compact.height);
 
   // Toggling size again returns to compact at the same anchor.
@@ -52,7 +55,7 @@ test("collapsed bottom-right button morphs into opaque panel, keeps fixed anchor
 
   // Escape closes the panel and restores keyboard focus to the collapsed button (Enter re-opens it).
   await app.keyboard.press("escape");
-  await app.waitUntil(() => app.layout("id:float-panel")!.width === FAB_SIZE);
+  await app.waitUntil(() => app.layout("id:float-panel")!.width === FAB);
   expect(app.accessibility("id:panel-toggle")!.expanded).toBe(false);
   await app.keyboard.press("enter");
   await app.waitUntil(() => app.layout("id:float-panel")!.width === 360);
@@ -61,7 +64,21 @@ test("collapsed bottom-right button morphs into opaque panel, keeps fixed anchor
 
   // Close button collapses back to FAB.
   await app.press("id:panel-close");
-  await app.waitUntil(() => app.layout("id:float-panel")!.width === FAB_SIZE);
+  await app.waitUntil(() => app.layout("id:float-panel")!.width === FAB);
+});
+
+test("a short window caps the expanded panel at the desktop margin on every side", async () => {
+  const short = { width: 440, height: 200, platform: "windows" } as const;
+  const app = await open("./FloatPanel.fixture.tsx", short);
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.waitUntil(() => app.layout("id:float-panel")!.width === 176);
+  await app.press("id:panel-size");
+  await app.waitUntil(() => app.layout("id:float-panel")!.width === 220);
+  const expanded = app.layout("id:float-panel")!;
+  expect(expanded.y).toBe(MARGIN);
+  expect(expanded.y + expanded.height).toBe(short.height - MARGIN);
+  expect(expanded.x + expanded.width).toBe(short.width - MARGIN);
 });
 
 test("fixed anchor cannot be dragged away from bottom-right corner", async () => {
@@ -85,11 +102,11 @@ test("reduced motion uses 150 ms cross-fade without liquid bridge and supports r
   // Rapid double press cancels opening mid cross-fade.
   await app.press("id:panel-toggle");
   await app.clock!.runFor(30);
-  expect(app.layout("id:float-panel")!.width).toBe(FAB_SIZE);
+  expect(app.layout("id:float-panel")!.width).toBe(FAB);
   expect(app.shows("id:float-liquid-bridge")).toBe(false);
   await app.press("id:panel-toggle");
   await app.clock!.runFor(200);
-  expect(app.layout("id:float-panel")!.width).toBe(FAB_SIZE);
+  expect(app.layout("id:float-panel")!.width).toBe(FAB);
   expect(app.viewStyle("id:float-panel")!.opacity).toBe(1);
 
   // Opening completes after 150 ms without mounting the liquid bridge.
@@ -109,7 +126,7 @@ test("reduced motion uses 150 ms cross-fade without liquid bridge and supports r
   await app.clock!.runFor(30);
   await app.keyboard.press("escape");
   await app.clock!.runFor(200);
-  expect(app.layout("id:float-panel")!.width).toBe(FAB_SIZE);
+  expect(app.layout("id:float-panel")!.width).toBe(FAB);
 
   await app.press("id:panel-toggle");
   await app.clock!.runFor(200);
@@ -171,6 +188,6 @@ test("pressing the still-visible collapsed button during the opening early fade 
   // FAB is still visible (< 30% of 280 ms) and still receives the second press to reverse open.
   await app.press("id:panel-toggle");
   await app.clock!.runFor(320);
-  expect(app.layout("id:float-panel")!.width).toBe(FAB_SIZE);
+  expect(app.layout("id:float-panel")!.width).toBe(FAB);
   expect(app.accessibility("id:panel-toggle")!.expanded).toBe(false);
 });

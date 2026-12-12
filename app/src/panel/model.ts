@@ -1,10 +1,11 @@
+import { platform } from "nsh";
 import { space } from "../ui/tokens";
 
 export type PanelMode = "followup" | "files";
 export type PanelSize = "compact" | "expanded";
 
-export const PANEL_MARGIN = space(5);
-export const FAB_SIZE = space(12);
+export const PANEL_MARGIN = platform.desktop ? space(4) : space(5);
+export const FAB_SIZE = platform.desktop ? space(10) : space(12);
 export const FAB_RADIUS = FAB_SIZE / 2;
 
 const COMPACT_WIDTH = 360;

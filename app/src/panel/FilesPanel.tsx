@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, platform, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { FileEntry } from "../protocol/FileEntry";
@@ -41,7 +41,7 @@ function ErrorNotice(props: { testID: string; error: () => FilesError }) {
     <View testID={props.testID} selectable style={{ gap: space(1), paddingVertical: space(2) }}>
       <Text
         class="text-destructive"
-        style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5) }}
+        style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line }}
       >
         {t(props.error().key)}
       </Text>
@@ -49,7 +49,7 @@ function ErrorNotice(props: { testID: string; error: () => FilesError }) {
         <Text
           testID={`${props.testID}-detail`}
           class="text-muted-foreground"
-          style={{ fontSize: type.small.size, lineHeight: space(5) }}
+          style={{ fontSize: type.small.size, lineHeight: type.small.line }}
         >
           {props.error().raw}
         </Text>
@@ -85,7 +85,7 @@ function TreeRowView(props: {
         alignItems: "center",
         gap: space(2),
         paddingLeft: space(4) * props.row().depth,
-        paddingVertical: space(2),
+        paddingVertical: platform.desktop ? space(1) : space(2),
         opacity: disabled() ? dim : 1,
       }}
     >
@@ -104,7 +104,7 @@ function TreeRowView(props: {
           minWidth: 0,
           fontSize: type.small.size,
           fontWeight: props.row().changed ? type.smallStrong.weight : type.small.weight,
-          lineHeight: space(5),
+          lineHeight: type.small.line,
           numberOfLines: 1,
         }}
       >
@@ -130,21 +130,21 @@ function DiffRowView(props: { row: () => DiffRow }) {
           return (
             <View
               testID={`files-diff-file-${item.path}`}
-              style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingTop: space(3), paddingBottom: space(1) }}
+              style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingTop: platform.desktop ? space(2) : space(3), paddingBottom: space(1) }}
             >
               <Text
                 class="text-foreground"
-                style={{ flex: 1, minWidth: 0, fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5), numberOfLines: 1 }}
+                style={{ flex: 1, minWidth: 0, fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line, numberOfLines: 1 }}
               >
                 {item.path}
               </Text>
               {item.added > 0 ? (
-                <Text class="font-mono text-primary" style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5) }}>
+                <Text class="font-mono text-primary" style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line }}>
                   {t("files.diff.added").replace("{n}", String(item.added))}
                 </Text>
               ) : null}
               {item.removed > 0 ? (
-                <Text class="font-mono text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
+                <Text class="font-mono text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
                   {t("files.diff.removed").replace("{n}", String(item.removed))}
                 </Text>
               ) : null}
@@ -156,7 +156,7 @@ function DiffRowView(props: { row: () => DiffRow }) {
             <Text
               testID={`files-diff-note-${item.key}`}
               class="font-mono text-muted-foreground"
-              style={{ fontSize: type.small.size, lineHeight: space(5), paddingVertical: space(1) }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line, paddingVertical: space(1) }}
             >
               {item.text}
             </Text>
@@ -175,7 +175,7 @@ function DiffRowView(props: { row: () => DiffRow }) {
           >
             <View class={sign === "+" ? "bg-primary" : undefined} style={{ width: space(1) }} />
             {marker.length > 0 ? (
-              <Text class="font-mono text-muted-foreground" style={{ width: space(4), fontSize: type.small.size, lineHeight: space(5) }}>
+              <Text class="font-mono text-muted-foreground" style={{ width: space(4), fontSize: type.small.size, lineHeight: type.small.line }}>
                 {marker}
               </Text>
             ) : null}
@@ -185,7 +185,7 @@ function DiffRowView(props: { row: () => DiffRow }) {
                 flex: 1,
                 minWidth: 0,
                 fontSize: type.small.size,
-                lineHeight: space(5),
+                lineHeight: type.small.line,
                 textDecorationLine: sign === "-" ? "line-through" : undefined,
               }}
             >
@@ -359,16 +359,16 @@ export function FilesPanel(props: FilesPanelProps) {
   });
 
   const renderFileLine = (line: () => FileLine) => (
-    <View testID={`files-line-${line().number}`} selectable style={{ flexDirection: "row", gap: space(3) }}>
+    <View testID={`files-line-${line().number}`} selectable style={{ flexDirection: "row", gap: platform.desktop ? space(2) : space(3) }}>
       <Text
         class="font-mono text-muted-foreground"
-        style={{ width: space(10), textAlign: "right", fontSize: type.small.size, lineHeight: space(5) }}
+        style={{ width: space(10), textAlign: "right", fontSize: type.small.size, lineHeight: type.small.line }}
       >
         {String(line().number)}
       </Text>
       <Text
         class="font-mono text-foreground"
-        style={{ flex: 1, minWidth: 0, fontSize: type.small.size, lineHeight: space(5) }}
+        style={{ flex: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line }}
       >
         {line().text}
       </Text>
@@ -376,14 +376,14 @@ export function FilesPanel(props: FilesPanelProps) {
   );
 
   return (
-    <View testID="files-panel" class="flex-1" style={{ minHeight: 0, gap: space(3) }}>
+    <View testID="files-panel" class="flex-1" style={{ minHeight: 0, gap: platform.desktop ? space(2) : space(3) }}>
       {openPath() !== null ? (
         <View testID="files-viewer-bar" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
           <IconButton testID="files-back" glyph="previous" label={t("files.back")} variant="quiet" size="small" onPress={closeFile} />
           <Text
             testID="files-viewer-path"
             class="text-foreground"
-            style={{ flex: 1, minWidth: 0, fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5), numberOfLines: 1 }}
+            style={{ flex: 1, minWidth: 0, fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line, numberOfLines: 1 }}
           >
             {openPath()!}
           </Text>
@@ -399,7 +399,7 @@ export function FilesPanel(props: FilesPanelProps) {
         </View>
       ) : (
         <View testID="files-subbar" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
-          <View style={{ flexDirection: "row", gap: space(4) }}>
+          <View style={{ flexDirection: "row", gap: platform.desktop ? space(3) : space(4) }}>
             {(["tree", "diff"] as const).map((view) => {
               const active = () => subView() === view;
               return (
@@ -417,7 +417,7 @@ export function FilesPanel(props: FilesPanelProps) {
                     style={{
                       fontSize: type.small.size,
                       fontWeight: active() ? type.smallStrong.weight : type.small.weight,
-                      lineHeight: space(5),
+                      lineHeight: type.small.line,
                     }}
                   >
                     {t(view === "tree" ? "files.view.tree" : "files.view.diff")}
@@ -466,7 +466,7 @@ export function FilesPanel(props: FilesPanelProps) {
           <ErrorNotice testID="files-tree-error" error={() => treeError()!} />
         ) : visibleTree().length === 0 ? (
           <View testID="files-empty" class="flex-1" style={{ justifyContent: "center" }}>
-            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
+            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
               {t("files.empty")}
             </Text>
           </View>
@@ -496,7 +496,7 @@ export function FilesPanel(props: FilesPanelProps) {
         <ErrorNotice testID="files-diff-error" error={() => diffError()!} />
       ) : diffRows().length === 0 ? (
         <View testID="files-diff-empty" class="flex-1" style={{ justifyContent: "center" }}>
-          <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
             {t("files.diff.empty")}
           </Text>
         </View>

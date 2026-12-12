@@ -1,16 +1,31 @@
-/** App-level UI tokens every screen is reviewed against: type, 4 px spacing, 18 px icons in 24 px boxes, one accent. */
-export const type = {
-  title: { size: 18, weight: 600 },
-  titleStrong: { size: 18, weight: 700 },
-  body: { size: 16, weight: 400 },
-  bodyStrong: { size: 16, weight: 500 },
-  small: { size: 14, weight: 400 },
-  smallStrong: { size: 14, weight: 500 },
-} as const;
+import { platform } from "nsh";
+
+/** App-level UI tokens every screen is reviewed against (A11): type with its line height, 4 px spacing, icon boxes, one accent; the desktop's are compact (T52). */
+export const type = platform.desktop
+  ? ({
+      title: { size: 15, weight: 600, line: 20 },
+      titleStrong: { size: 15, weight: 700, line: 20 },
+      body: { size: 13, weight: 400, line: 20 },
+      bodyStrong: { size: 13, weight: 500, line: 20 },
+      small: { size: 12, weight: 400, line: 16 },
+      smallStrong: { size: 12, weight: 500, line: 16 },
+    } as const)
+  : ({
+      title: { size: 18, weight: 600, line: 28 },
+      titleStrong: { size: 18, weight: 700, line: 28 },
+      body: { size: 16, weight: 400, line: 24 },
+      bodyStrong: { size: 16, weight: 500, line: 24 },
+      small: { size: 14, weight: 400, line: 20 },
+      smallStrong: { size: 14, weight: 500, line: 20 },
+    } as const);
 
 export const space = (steps: number): number => steps * 4;
 
-export const icon = { size: 18, stroke: 1.5, box: 24 } as const;
+/** The box a 16 pt glyph (`Icon size="small"`) is centered in. */
+export const icon = { box: platform.desktop ? 20 : 24 } as const;
+
+/** Desktop row heights (A11): a row of text, and a row that holds a 32 pt control. */
+export const row = { text: 28, control: 32 } as const;
 
 /** Neutral surfaces carry 90% of the screen; the theme's `primary` is the single 10% accent. */
 export const color = { accent: "primary", surface: "background", text: "foreground", muted: "muted-foreground" } as const;

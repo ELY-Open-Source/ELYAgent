@@ -1,4 +1,4 @@
-import { computed, reduceMotion, Text, View } from "nsh";
+import { computed, platform, reduceMotion, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { Answer } from "../protocol/Answer";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
@@ -15,8 +15,8 @@ export type FollowupPanelProps = {
 };
 
 const ANSWER_TEXT = {
-  root: { fontSize: type.small.size, fontWeight: type.small.weight, lineHeight: space(5) },
-  heading: { fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: space(6) },
+  root: { fontSize: type.small.size, fontWeight: type.small.weight, lineHeight: type.small.line },
+  heading: { fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: type.body.line },
 } as const;
 
 function FollowupRow(props: { entry: () => FollowupEntry }) {
@@ -40,7 +40,7 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
         <Text
           testID={`followup-question-${props.entry().id}`}
           class="text-foreground"
-          style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5) }}
+          style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line }}
         >
           {props.entry().question}
         </Text>
@@ -62,7 +62,7 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
             <Text
               testID={`followup-tokens-${props.entry().id}`}
               class="text-muted-foreground"
-              style={{ fontSize: type.small.size, lineHeight: space(5) }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line }}
             >
               {t("followup.tokens", { count: tokens()! })}
             </Text>
@@ -77,7 +77,7 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
             style={{
               fontSize: type.small.size,
               fontWeight: error()!.unavailable ? type.small.weight : type.smallStrong.weight,
-              lineHeight: space(5),
+              lineHeight: type.small.line,
             }}
           >
             {t(error()!.key)}
@@ -86,7 +86,7 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
             <Text
               testID={`followup-error-detail-${props.entry().id}`}
               class="text-muted-foreground"
-              style={{ fontSize: type.small.size, lineHeight: space(5) }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line }}
             >
               {error()!.raw}
             </Text>
@@ -119,7 +119,7 @@ export function FollowupPanel(props: FollowupPanelProps) {
   };
 
   return (
-    <View testID="followup-panel" class="flex-1" style={{ minHeight: 0, gap: space(3) }}>
+    <View testID="followup-panel" class="flex-1" style={{ minHeight: 0, gap: platform.desktop ? space(2) : space(3) }}>
       {entries().length > 0 ? (
         <List
           testID="followup-list"
@@ -129,7 +129,7 @@ export function FollowupPanel(props: FollowupPanelProps) {
           initialScrollAtEnd
           alignment="bottom"
           maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
-          contentStyle={{ gap: space(4) }}
+          contentStyle={{ gap: platform.desktop ? space(3) : space(4) }}
         >
           {(entry) => <FollowupRow entry={entry} />}
         </List>

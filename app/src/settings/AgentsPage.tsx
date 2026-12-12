@@ -1,11 +1,11 @@
-import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, platform, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Catalog } from "../protocol/Catalog";
 import { Button, Checkbox, StatusDot, TextField } from "../ui/kit";
-import { dim, space, type } from "../ui/tokens";
+import { dim, row, space, type } from "../ui/tokens";
 import {
   agentModels,
   buildCustomDecl,
@@ -20,6 +20,10 @@ import {
 } from "./agents";
 
 const CHECK_POLL_MS = 2000;
+
+/** Space between the page's sections and between a form's fields. */
+const SECTION_GAP = platform.desktop ? space(4) : space(6);
+const FIELD_GAP = platform.desktop ? space(3) : space(4);
 
 function renderAgentError(err: AgentErrorDisplay): string {
   return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
@@ -87,8 +91,8 @@ function AgentRow(props: AgentRowProps) {
   };
 
   return (
-    <View testID={`agent-row-${props.id}`} style={{ gap: space(3), opacity: installed() ? 1 : dim }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(4) }}>
+    <View testID={`agent-row-${props.id}`} style={{ gap: platform.desktop ? space(2) : space(3), opacity: installed() ? 1 : dim }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(4), minHeight: platform.desktop ? row.control : 0 }}>
         <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space(3), flexWrap: "wrap" }}>
           <Checkbox
             testID={`agent-enable-${props.id}`}
@@ -101,7 +105,7 @@ function AgentRow(props: AgentRowProps) {
           <Text
             testID={`agent-version-${props.id}`}
             class="text-muted-foreground"
-            style={{ fontSize: type.small.size, fontWeight: type.small.weight }}
+            style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
           >
             {versionText()}
           </Text>
@@ -111,7 +115,7 @@ function AgentRow(props: AgentRowProps) {
             <Text
               testID={`agent-fit-${props.id}`}
               class={fit() === "unusable" ? "text-destructive" : "text-muted-foreground"}
-              style={{ fontSize: type.small.size, fontWeight: type.small.weight }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
             >
               {t(fitKey(fit()))}
             </Text>
@@ -142,7 +146,7 @@ function AgentRow(props: AgentRowProps) {
       </View>
 
       {isExpanded() ? (
-        <View testID={`agent-models-${props.id}`} style={{ paddingLeft: space(6), gap: space(3) }}>
+        <View testID={`agent-models-${props.id}`} style={{ paddingLeft: space(6), gap: platform.desktop ? space(2) : space(3) }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(3) }}>
             <Button
               testID={`agent-load-models-${props.id}`}
@@ -158,14 +162,14 @@ function AgentRow(props: AgentRowProps) {
             <Text
               testID={`agent-models-error-${props.id}`}
               class="text-destructive"
-              style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
             >
               {renderAgentError(modelError()!)}
             </Text>
           ) : null}
 
           {models().length === 0 ? (
-            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, fontWeight: type.small.weight }}>
+            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
               {t("agents.models.empty")}
             </Text>
           ) : (
@@ -494,15 +498,15 @@ export function AgentsPage(props: AgentsPageProps) {
   const isOnline = () => props.online(machine());
 
   return (
-    <View testID="settings-agents-root" style={{ gap: space(6) }}>
+    <View testID="settings-agents-root" style={{ gap: SECTION_GAP }}>
       {!machine() || !isOnline() ? (
         <View testID="agents-offline" style={{ paddingVertical: space(2) }}>
-          <Text class="text-muted-foreground" style={{ fontSize: type.body.size, fontWeight: type.body.weight }}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight }}>
             {t("agents.offline")}
           </Text>
         </View>
       ) : (
-        <View testID="settings-agents" style={{ gap: space(6) }}>
+        <View testID="settings-agents" style={{ gap: SECTION_GAP }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(3) }}>
             <Button
               testID="agents-refresh"
@@ -528,8 +532,8 @@ export function AgentsPage(props: AgentsPageProps) {
           </View>
 
           {customOpen() ? (
-            <View testID="agents-custom-form" style={{ gap: space(4), maxWidth: space(140) }}>
-              <View style={{ flexDirection: "row", gap: space(4) }}>
+            <View testID="agents-custom-form" style={{ gap: FIELD_GAP, maxWidth: space(140) }}>
+              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
                 <View style={{ flex: 1 }}>
                   <TextField
                     testID="custom-agent-id"
@@ -547,7 +551,7 @@ export function AgentsPage(props: AgentsPageProps) {
                   />
                 </View>
               </View>
-              <View style={{ flexDirection: "row", gap: space(4) }}>
+              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
                 <View style={{ flex: 1 }}>
                   <TextField
                     testID="custom-agent-detect"
@@ -565,7 +569,7 @@ export function AgentsPage(props: AgentsPageProps) {
                   />
                 </View>
               </View>
-              <View style={{ flexDirection: "row", gap: space(4) }}>
+              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
                 <View style={{ flex: 1 }}>
                   <TextField
                     testID="custom-agent-main-mode"
@@ -583,7 +587,7 @@ export function AgentsPage(props: AgentsPageProps) {
                   />
                 </View>
               </View>
-              <View style={{ flexDirection: "row", gap: space(4) }}>
+              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
                 <View style={{ flex: 1 }}>
                   <TextField
                     testID="custom-agent-worker-mode"
@@ -605,7 +609,7 @@ export function AgentsPage(props: AgentsPageProps) {
                 <Text
                   testID="agents-custom-error"
                   class="text-destructive"
-                  style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight }}
+                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
                 >
                   {renderAgentError(customError()!)}
                 </Text>
@@ -627,7 +631,7 @@ export function AgentsPage(props: AgentsPageProps) {
             <Text
               testID="agents-error"
               class="text-destructive"
-              style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
             >
               {renderAgentError(pageError()!)}
             </Text>
@@ -638,7 +642,7 @@ export function AgentsPage(props: AgentsPageProps) {
               <StatusDot label={t("agents.loading")} variant="busy" size="small" />
             </View>
           ) : (
-            <View testID="agents-list" style={{ gap: space(5) }}>
+            <View testID="agents-list" style={{ gap: platform.desktop ? space(1) : space(5) }}>
               {agentIds().map((id) => (
                 <AgentRow
                   id={id}

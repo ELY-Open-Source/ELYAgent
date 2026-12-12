@@ -3,6 +3,7 @@ import {
   computed,
   createAnimatedValue,
   keymap,
+  platform,
   reduceMotion,
   setAccessibilityFocus,
   signal,
@@ -80,7 +81,7 @@ export function FloatPanel(props: FloatPanelProps) {
 
   const openBox = () => panelGeometry(props.area(), true, size(), panelRadius());
   const box = () => (open() ? openBox() : panelGeometry(props.area(), false, size(), panelRadius()));
-  const panelPad = () => (openBox().width < 260 ? space(3) : space(5));
+  const panelPad = () => (openBox().width < 260 ? space(3) : platform.desktop ? space(4) : space(5));
   const tabWidth = () => Math.max(space(8), Math.min(MAX_TAB_WIDTH, Math.floor((openBox().width - panelPad() * 2 - HEADER_BUTTONS) / 2)));
   const showTabText = () => tabWidth() >= TAB_TEXT_MIN_WIDTH;
   const activeTabRef = () => (mode() === "followup" ? followupTabRef : filesTabRef);
@@ -293,7 +294,7 @@ export function FloatPanel(props: FloatPanelProps) {
             width: openBox().width,
             height: openBox().height,
             padding: panelPad(),
-            gap: space(4),
+            gap: platform.desktop ? space(3) : space(4),
             opacity: !open() && !lifted() ? 0 : reveal,
             pointerEvents: hit() === "panel" ? "auto" : "none",
           }}
@@ -342,7 +343,7 @@ export function FloatPanel(props: FloatPanelProps) {
                 {showTabText() ? (
                   <Text
                     class={mode() === "followup" ? "text-foreground" : "text-muted-foreground"}
-                    style={{ fontSize: type.small.size, fontWeight: mode() === "followup" ? type.smallStrong.weight : type.small.weight, numberOfLines: 1 }}
+                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: mode() === "followup" ? type.smallStrong.weight : type.small.weight, numberOfLines: 1 }}
                   >
                     {t("panel.mode.followup")}
                   </Text>
@@ -371,7 +372,7 @@ export function FloatPanel(props: FloatPanelProps) {
                 {showTabText() ? (
                   <Text
                     class={mode() === "files" ? "text-foreground" : "text-muted-foreground"}
-                    style={{ fontSize: type.small.size, fontWeight: mode() === "files" ? type.smallStrong.weight : type.small.weight, numberOfLines: 1 }}
+                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: mode() === "files" ? type.smallStrong.weight : type.small.weight, numberOfLines: 1 }}
                   >
                     {t("panel.mode.files")}
                   </Text>

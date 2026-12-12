@@ -1,11 +1,11 @@
-import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, platform, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import { Button, IconButton, Select, TextArea, TextField } from "../ui/kit";
-import { space, type } from "../ui/tokens";
+import { row, space, type } from "../ui/tokens";
 import {
   buildWorkflow,
   classifyWorkflowError,
@@ -526,14 +526,14 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   const isDefaultDraft = computed(() => draft()?.default ?? false);
 
   return (
-    <View testID="settings-workflows" style={{ gap: space(6) }}>
+    <View testID="settings-workflows" style={{ gap: platform.desktop ? space(4) : space(6) }}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(4) }}>
         {!isOnline() ? (
-          <Text testID="workflows-offline" class="text-muted-foreground" style={{ fontSize: type.body.size }}>
+          <Text testID="workflows-offline" class="text-muted-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line }}>
             {t("workflows.offline")}
           </Text>
         ) : loading() && workflows().length === 0 ? (
-          <Text testID="workflows-loading" class="text-muted-foreground" style={{ fontSize: type.body.size }}>
+          <Text testID="workflows-loading" class="text-muted-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line }}>
             {t("workflows.loading")}
           </Text>
         ) : (
@@ -550,7 +550,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
       </View>
 
       {pageError() !== null ? (
-        <Text testID="workflows-page-error" class="text-destructive" style={{ fontSize: type.small.size }}>
+        <Text testID="workflows-page-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
           {t(pageError()!)}
         </Text>
       ) : null}
@@ -571,9 +571,10 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  paddingHorizontal: space(3),
-                  paddingVertical: space(2),
-                  gap: space(4),
+                  minHeight: platform.desktop ? row.text : 0,
+                  paddingHorizontal: platform.desktop ? space(2) : space(3),
+                  paddingVertical: platform.desktop ? space(1) : space(2),
+                  gap: platform.desktop ? space(3) : space(4),
                 }}
                 onPress={() => selectWorkflow(w)}
               >
@@ -581,6 +582,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                   class={selected() ? "text-foreground" : "text-muted-foreground"}
                   style={{
                     fontSize: type.body.size,
+                    lineHeight: type.body.line,
                     fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
                   }}
                 >
@@ -591,7 +593,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                     <Text
                       testID={`workflow-builtin-${w.name}`}
                       class="text-muted-foreground"
-                      style={{ fontSize: type.small.size }}
+                      style={{ fontSize: type.small.size, lineHeight: type.small.line }}
                     >
                       {t("workflows.builtin")}
                     </Text>
@@ -600,7 +602,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                     <Text
                       testID={`workflow-default-${w.name}`}
                       class="text-primary"
-                      style={{ fontSize: type.small.size, fontWeight: type.bodyStrong.weight }}
+                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.bodyStrong.weight }}
                     >
                       {t("workflows.default")}
                     </Text>
@@ -613,21 +615,21 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
       ) : null}
 
       {editorMode() === "readonly" ? (
-        <View testID="workflow-readonly" style={{ gap: space(5) }}>
+        <View testID="workflow-readonly" style={{ gap: platform.desktop ? space(4) : space(5) }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(4), flexWrap: "wrap" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(3) }}>
               <Text
                 testID="workflow-readonly-name"
                 class="text-foreground"
-                style={{ fontSize: type.title.size, fontWeight: type.title.weight }}
+                style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight }}
               >
                 {draft()?.name ?? ""}
               </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>
+              <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
                 {t("workflows.builtin")}
               </Text>
               {isDefaultDraft() ? (
-                <Text class="text-primary" style={{ fontSize: type.small.size, fontWeight: type.bodyStrong.weight }}>
+                <Text class="text-primary" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.bodyStrong.weight }}>
                   {t("workflows.default")}
                 </Text>
               ) : null}
@@ -655,7 +657,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
           </View>
 
           <View style={{ gap: space(2) }}>
-            <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight }}>
+            <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.bodyStrong.weight }}>
               {t("workflows.roles")}
             </Text>
             {(draft()?.roles ?? []).map((r) => (
@@ -663,16 +665,16 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                 testID={`workflow-readonly-role-${r.name}`}
                 style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(3) }}
               >
-                <Text class="text-foreground font-mono" style={{ width: space(22), fontSize: type.small.size }}>
+                <Text class="text-foreground font-mono" style={{ width: space(22), fontSize: type.small.size, lineHeight: type.small.line }}>
                   {r.name}
                 </Text>
-                <Text class="text-muted-foreground font-mono" style={{ width: space(20), fontSize: type.small.size }}>
+                <Text class="text-muted-foreground font-mono" style={{ width: space(20), fontSize: type.small.size, lineHeight: type.small.line }}>
                   {r.agent}
                 </Text>
-                <Text class="text-muted-foreground font-mono" style={{ flexGrow: 1, minWidth: space(28), fontSize: type.small.size }}>
+                <Text class="text-muted-foreground font-mono" style={{ flexGrow: 1, minWidth: space(28), fontSize: type.small.size, lineHeight: type.small.line }}>
                   {r.model || t("workflows.role.model.default")}
                 </Text>
-                <Text class="text-muted-foreground font-mono" style={{ width: space(16), fontSize: type.small.size }}>
+                <Text class="text-muted-foreground font-mono" style={{ width: space(16), fontSize: type.small.size, lineHeight: type.small.line }}>
                   {r.level}
                 </Text>
               </View>
@@ -680,20 +682,20 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
           </View>
 
           <View style={{ gap: space(2) }}>
-            <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight }}>
+            <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.bodyStrong.weight }}>
               {t("workflows.prompt")}
             </Text>
             <Text
               testID="workflow-readonly-prompt"
               class="text-muted-foreground font-mono"
-              style={{ fontSize: type.small.size, lineHeight: space(5) }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line }}
             >
               {draft()?.prompt ?? ""}
             </Text>
           </View>
 
           {formError() !== null ? (
-            <Text testID="workflow-form-error" class="text-destructive" style={{ fontSize: type.small.size }}>
+            <Text testID="workflow-form-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
               {t(formError()!)}
             </Text>
           ) : null}
@@ -701,7 +703,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
       ) : null}
 
       {editorMode() === "editable" ? (
-        <View testID="workflow-editor" style={{ gap: space(5) }}>
+        <View testID="workflow-editor" style={{ gap: platform.desktop ? space(4) : space(5) }}>
           <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(3), flexWrap: "wrap" }}>
             <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: space(44), minWidth: space(40) }}>
               <TextField
@@ -766,7 +768,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
 
           <View style={{ gap: space(3) }}>
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(4) }}>
-              <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight }}>
+              <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.bodyStrong.weight }}>
                 {t("workflows.roles")}
               </Text>
               <Button
@@ -802,7 +804,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
           />
 
           {formError() !== null ? (
-            <Text testID="workflow-form-error" class="text-destructive" style={{ fontSize: type.small.size }}>
+            <Text testID="workflow-form-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
               {t(formError()!)}
             </Text>
           ) : null}

@@ -1,10 +1,10 @@
-import { computed, createAnimatedValue, effect, reduceMotion, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, View, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
 import { Button, CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
 import { curve, duration, early, glide, land, late } from "../ui/motion";
-import { dim, icon, space, type } from "../ui/tokens";
+import { dim, icon, row as rows, space, type } from "../ui/tokens";
 import { blocks, contentText, duration as took, shown, stuckReason, type Block, type Took } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -23,12 +23,18 @@ export type FlowProps = {
 };
 
 const FADE = 150;
-/** Agent text at the app's body and title sizes instead of the text view's own 15 pt. */
+/** Agent text at the app's body and title sizes instead of the text view's own; its code at the small size on the desktop. */
 const TEXT = {
-  root: { fontSize: type.body.size, fontWeight: type.body.weight, lineHeight: space(6) },
-  heading: { fontSize: type.title.size, fontWeight: type.title.weight, lineHeight: space(7) },
+  root: { fontSize: type.body.size, fontWeight: type.body.weight, lineHeight: type.body.line },
+  heading: { fontSize: type.title.size, fontWeight: type.title.weight, lineHeight: type.title.line },
+  ...(platform.desktop ? { code: { fontSize: type.small.size }, codeBlockCode: { fontSize: type.small.size, lineHeight: type.small.line } } : {}),
 } as const;
-const PAD = space(6);
+const PAD = platform.desktop ? space(4) : space(6);
+/** Space between the thread's blocks. */
+const BLOCK_GAP = platform.desktop ? space(4) : space(5);
+/** Space between a block's own parts. */
+const PART_GAP = platform.desktop ? space(2) : space(3);
+const ROW_HEIGHT = platform.desktop ? rows.text : space(8);
 
 /** Opens and closes tool calls; per-item state lives here, since list cells are reused for other items. */
 class Toggles {
@@ -72,8 +78,8 @@ type BlockOf<K extends Block["type"]> = () => Extract<Block, { type: K }>;
 
 function UserBlock(props: { block: BlockOf<"user"> }) {
   return (
-    <View class="bg-muted" selectable style={{ alignSelf: "flex-end", maxWidth: "80%", paddingHorizontal: space(4), paddingVertical: space(3), borderRadius: space(1) }}>
-      <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: space(6) }}>
+    <View class="bg-muted" selectable style={{ alignSelf: "flex-end", maxWidth: "80%", paddingHorizontal: platform.desktop ? space(3) : space(4), paddingVertical: platform.desktop ? space(2) : space(3), borderRadius: space(1) }}>
+      <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: type.body.line }}>
         {props.block().text}
       </Text>
     </View>
@@ -110,7 +116,7 @@ function ToolDetail(props: { tool: () => Tool; toggles: Toggles; onGone: () => v
     return tool.output ?? (tool.content?.length ? contentText(tool.content) : null);
   };
   return (
-    <View style={{ gap: space(3), paddingLeft: icon.box + space(2), opacity }}>
+    <View style={{ gap: PART_GAP, paddingLeft: icon.box + space(2), opacity }}>
       {props.tool().input != null ? <CodeBlock testID={`input:${id}`} variant="panel" title={t("flow.tool.input")} code={shown(props.tool().input)} /> : null}
       {output() != null ? <CodeBlock testID={`output:${id}`} variant="panel" title={t("flow.tool.output")} code={shown(output())} /> : null}
     </View>
@@ -146,7 +152,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
   const title = () => tool().title || t(`tool.kind.${tool().kind ?? "other"}` as const);
   const status = () => tool().status;
   return (
-    <View ref={(r) => (row = r)} style={{ gap: space(3) }}>
+    <View ref={(r) => (row = r)} style={{ gap: PART_GAP }}>
       <View
         testID={`tool:${id()}`}
         role="button"
@@ -154,12 +160,12 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
         accessibilityLabel={title()}
         accessibilityState={{ expanded: open() }}
         onPress={toggle}
-        style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: space(8) }}
+        style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT }}
       >
         <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }] }}>
           <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
         </View>
-        <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, fontWeight: type.smallStrong.weight }}>
+        <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
           {title()}
         </Text>
         {props.online() && (status() === "pending" || status() === "in_progress") ? <Spinner label={title()} variant="dots" size="small" /> : null}
@@ -182,12 +188,12 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
       accessibilityLabel={t("flow.consult.open", { role: role() })}
       accessibilityState={{ disabled: !props.online() }}
       onPress={() => props.onOpen(role())}
-      style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: space(8), opacity: props.online() ? 1 : dim }}
+      style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT, opacity: props.online() ? 1 : dim }}
     >
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
         <Icon glyph="arrowUpRight" variant="muted" size="small" label={null} />
       </View>
-      <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, fontWeight: type.small.weight }}>
+      <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
         {t("flow.consult", { role: role(), duration: said(took_()) })}
       </Text>
     </View>
@@ -205,17 +211,17 @@ function StuckFooter(props: { events: () => readonly ThreadEvent[]; online: () =
     return r ?? { key: "flow.stuck.failed", detail: null };
   };
   return (
-    <View testID="stuck" style={{ gap: space(3), paddingTop: space(4), opacity }}>
+    <View testID="stuck" style={{ gap: PART_GAP, paddingTop: platform.desktop ? space(3) : space(4), opacity }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
         <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
           <Icon glyph="alert" variant="accent" size="small" label={null} />
         </View>
-        <Text testID="stuck-reason" class="text-foreground" style={{ flex: 1, fontSize: type.body.size, fontWeight: type.bodyStrong.weight }}>
+        <Text testID="stuck-reason" class="text-foreground" style={{ flex: 1, fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.bodyStrong.weight }}>
           {t(reason().key)}
         </Text>
       </View>
       {reason().detail ? (
-        <Text testID="stuck-detail" class="text-muted-foreground" style={{ paddingLeft: icon.box + space(2), fontSize: type.small.size, fontWeight: type.small.weight, lineHeight: space(5) }}>
+        <Text testID="stuck-detail" class="text-muted-foreground" style={{ paddingLeft: icon.box + space(2), fontSize: type.small.size, fontWeight: type.small.weight, lineHeight: type.small.line }}>
           {reason().detail!}
         </Text>
       ) : null}
@@ -292,7 +298,7 @@ export function Flow(props: FlowProps) {
       alignment="bottom"
       maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
       onLoadMoreAtStart={() => void pull(true)}
-      contentStyle={{ padding: PAD, gap: space(5) }}
+      contentStyle={{ padding: PAD, gap: BLOCK_GAP }}
       footer={() => <View>{props.status() === "stuck" ? <StuckFooter events={props.events} online={props.online} onContinue={props.onContinue} /> : null}</View>}
     >
       {(block, index) => {

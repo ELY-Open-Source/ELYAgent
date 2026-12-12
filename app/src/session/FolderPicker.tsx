@@ -1,6 +1,6 @@
-import { batch, cleanup, computed, createAnimatedValue, effect, keymap, Overlay, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, type Bounds, type ListRef, type ViewRef } from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, type Bounds, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
-import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MAX_MENU_WIDTH, MenuList, MIN_MENU_WIDTH } from "../composer/Picker";
+import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MAX_MENU_WIDTH, MenuList, MIN_MENU_WIDTH, ROW_INSET } from "../composer/Picker";
 import { Failed } from "../net/core";
 import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
@@ -33,7 +33,7 @@ type Place = {
 
 /** The menu's last row, which turns the menu into the browser; no folder path is empty. */
 const BROWSE = "";
-const HEADER = space(12);
+const HEADER = platform.desktop ? space(10) : space(12);
 const BACK_MAX_WIDTH = 128;
 /** A listing shows its spinner only once it takes this long. */
 const SPINNER_DELAY = 240;
@@ -396,13 +396,13 @@ export function FolderPicker(props: FolderPickerProps) {
         focusVisibleStyle={{ backgroundColor: token("muted") }}
         onFocus={() => (focused = d().path)}
         onPress={() => down(d())}
-        style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: ITEM_HEIGHT, paddingHorizontal: space(3), opacity: rowsShown }}
+        style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: ITEM_HEIGHT, paddingHorizontal: ROW_INSET, opacity: rowsShown }}
       >
         <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
           <Icon glyph="folder" variant="muted" size="small" label={null} />
         </View>
         <View sharedElement={share(d().path)} sharedTransition={transition()} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-          <Text class="text-foreground" style={{ fontSize: type.small.size, fontWeight: type.small.weight, numberOfLines: 1 }}>
+          <Text class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}>
             {d().name}
           </Text>
         </View>
@@ -437,7 +437,7 @@ export function FolderPicker(props: FolderPickerProps) {
       </View>
       <View sharedElement={share(path)} sharedTransition={transition()} style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
         <View style={{ transformOrigin: "left center", scale: backScale }}>
-          <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, fontWeight: type.smallStrong.weight }}>
+          <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
             {place()?.back?.title ?? ""}
           </Text>
         </View>
@@ -449,7 +449,7 @@ export function FolderPicker(props: FolderPickerProps) {
     nav();
     const path = untracked(place)?.path ?? null;
     return (
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: HEADER, paddingHorizontal: space(3) }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: HEADER, paddingHorizontal: ROW_INSET }}>
         {backPath() !== null ? backKey(backPath()!) : null}
         <View
           ref={(el) => {
@@ -469,7 +469,7 @@ export function FolderPicker(props: FolderPickerProps) {
           style={{ flex: 1, minWidth: 0, overflow: "hidden" }}
         >
           <View style={{ transformOrigin: "left center", scale: titleScale }}>
-            <Text class="text-foreground" style={{ fontSize: type.title.size, fontWeight: type.title.weight, numberOfLines: 1 }}>
+            <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
               {place()?.title ?? ""}
             </Text>
           </View>
@@ -482,7 +482,7 @@ export function FolderPicker(props: FolderPickerProps) {
             style={{ position: "absolute", pointerEvents: "none", left: leaving()!.at.origin.x, top: leaving()!.at.origin.y, width: leaving()!.at.size.width, height: leaving()!.at.size.height, justifyContent: "center", opacity: leaveShown }}
           >
             <View style={{ transformOrigin: "left center", translate: [0, leaveY], scale: leaveScale }}>
-              <Text class="text-foreground" style={{ fontSize: type.title.size, fontWeight: type.title.weight, numberOfLines: 1 }}>
+              <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
                 {leaving()!.text}
               </Text>
             </View>
@@ -497,7 +497,7 @@ export function FolderPicker(props: FolderPickerProps) {
       testID={`${props.testID}:${alert ? "error" : "empty"}`}
       role={alert ? "alert" : undefined}
       class={alert ? "text-destructive" : "text-muted-foreground"}
-      style={{ fontSize: type.small.size, fontWeight: type.small.weight, paddingHorizontal: space(3), paddingTop: space(2), opacity: rowsShown }}
+      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, paddingHorizontal: ROW_INSET, paddingTop: space(2), opacity: rowsShown }}
     >
       {text}
     </Text>
@@ -512,7 +512,7 @@ export function FolderPicker(props: FolderPickerProps) {
         ) : state() === "empty" ? (
           note(t("new.dir.empty"), false)
         ) : state() === "loading" ? (
-          <View testID={`${props.testID}:loading`} style={{ paddingHorizontal: space(3), paddingTop: space(2), opacity: spin }}>
+          <View testID={`${props.testID}:loading`} style={{ paddingHorizontal: ROW_INSET, paddingTop: space(2), opacity: spin }}>
             <Spinner label={t("new.dir.loading")} variant="dots" size="small" />
           </View>
         ) : (
@@ -579,7 +579,7 @@ export function FolderPicker(props: FolderPickerProps) {
           opacity: open() ? 0 : canOpen() ? shell : dim,
         }}
       >
-        <Text class={props.value() ? "text-foreground" : "text-muted-foreground"} style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
+        <Text class={props.value() ? "text-foreground" : "text-muted-foreground"} style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
           {label()}
         </Text>
         <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>

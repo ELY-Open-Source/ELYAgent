@@ -622,7 +622,7 @@ function App() {
     const state = localCore.state();
     if (state === "unreachable") {
       return (
-        <Text testID="conn" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
+        <Text testID="conn" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
           {t("conn.unreachable", { command: START })}
         </Text>
       );

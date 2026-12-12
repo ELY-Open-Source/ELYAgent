@@ -5,6 +5,8 @@ const VIEW = { width: 1024, height: 820, platform: "windows" } as const;
 test("built-in ely is read-only and can be duplicated into an editable workflow", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
   await app.waitFor("id:workflow-readonly");
+  expect(app.spanStyle("id:workflow-readonly-name >> text:ely").lineHeight).toBe(20);
+  expect(app.spanStyle("id:workflow-builtin-ely >> text:Built-in").lineHeight).toBe(16);
 
   expect(app.shows("id:workflow-editor")).toBe(false);
   expect(app.shows("id:workflow-delete")).toBe(false);

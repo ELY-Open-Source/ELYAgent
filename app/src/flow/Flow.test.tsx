@@ -1,6 +1,12 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
+
+/** Whether any part of the view `selector` names lies inside the window. */
+function inView(app: App, selector: string): boolean {
+  const box = app.layout(selector);
+  return box !== null && box.y + box.height > 0 && box.y < VIEW.height;
+}
 
 test("the 4 blocks: user message, joined Markdown text, a tool call that opens to its input and output, a consult row that opens its Worker", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "blocks" } });
@@ -58,10 +64,22 @@ test("a failure with no copy of its own shows the raw error under the reason", a
   expect(app.shows("text:agent exited with code 1")).toBe(true);
 });
 
+test("the desktop sets the thread in the compact type, the phone keeps its larger type", async () => {
+  const desktop = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "blocks" } });
+  await desktop.waitFor("text:Fix the login timeout");
+  expect(desktop.spanStyle("text:Fix the login timeout").fontSize).toBe(13);
+  expect(desktop.spanStyle("text:Fix the login timeout").lineHeight).toBe(20);
+  expect(desktop.spanStyle("text:No progress for 3 turns").lineHeight).toBe(20);
+  const phone = await open("./Flow.fixture.tsx", { width: 390, height: 844, platform: "ios", storage: { scenario: "blocks" } });
+  await phone.waitFor("text:Fix the login timeout");
+  expect(phone.spanStyle("text:Fix the login timeout").fontSize).toBe(16);
+  expect(phone.spanStyle("text:Fix the login timeout").lineHeight).toBe(24);
+});
+
 test("the flow opens at the newest page and reads the page before it near the top", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "long" } });
   await app.waitFor("text:message 60");
-  expect(app.shows("text:message 31")).toBe(false);
+  expect(inView(app, "text:message 31")).toBe(false);
   expect(app.shows("text:older:0")).toBe(true);
   for (let i = 0; i < 20 && !app.shows("text:message 1"); i++) await app.scroll("id:flow", -1000);
   expect(app.shows("text:older:0")).toBe(false);

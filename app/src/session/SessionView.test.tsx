@@ -191,12 +191,15 @@ test("the folder browser goes into and out of folders, lists drives, explains em
   expect(app.shows("text:Users")).toBe(true);
   expect(app.shows("id:new-dir:row:locked")).toBe(true);
   expect(app.shows("id:new-dir:open")).toBe(true);
+  expect(app.spanStyle("text:Users").lineHeight).toBe(16);
+  expect(app.spanStyle("id:new-dir:title >> text:dev").lineHeight).toBe(20);
 
   // An empty folder says so; the back key returns to its parent.
   await app.press("id:new-dir:row:empty");
   await app.waitFor("id:new-dir:empty");
   expect(title(app)).toBe("empty");
   expect(app.shows("text:No subfolders")).toBe(true);
+  expect(app.spanStyle("text:No subfolders").lineHeight).toBe(16);
   await app.press("id:new-dir:back");
   await app.waitFor("id:new-dir:row:empty");
   expect(title(app)).toBe("dev");
