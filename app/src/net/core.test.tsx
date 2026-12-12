@@ -19,6 +19,8 @@ class FakeCore {
   listed: { link: FakeLink; id: number }[] = [];
   /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead, or undefined to send nothing. */
   faults: (((id: number) => unknown) | null)[] = [];
+  /** The thread.read requests in order. */
+  reads: { after: number | null; before: number | null }[] = [];
   /** Most events in one page, as Core caps pages by bytes too. */
   pageSize = 200;
 
@@ -76,13 +78,14 @@ class FakeLink implements Link {
   }
 
   async write(data: string): Promise<void> {
-    const request = JSON.parse(data) as { id: number; method: string; params?: { thread: string; after?: number | null } };
+    const request = JSON.parse(data) as { id: number; method: string; params?: { thread: string; after?: number | null; before?: number | null } };
     if (request.method === "sessions.list") {
       if (this.core.holdList) this.core.listed.push({ link: this, id: request.id });
       else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: [] } });
       return;
     }
-    const { thread, after } = request.params!;
+    const { thread, after, before } = request.params!;
+    this.core.reads.push({ after: after ?? null, before: before ?? null });
     const fault = this.core.faults.shift();
     if (fault) {
       const frame = fault(request.id);
@@ -91,7 +94,7 @@ class FakeLink implements Link {
     }
     const events = this.core.thread(thread);
     const size = this.core.pageSize;
-    const page = after == null ? events.slice(-size) : events.filter((e) => e.seq > after).slice(0, size);
+    const page = after != null ? events.filter((e) => e.seq > after).slice(0, size) : events.filter((e) => before == null || e.seq < before).slice(-size);
     this.watch = thread;
     this.push({ type: "reply", id: request.id, reply: { method: "thread.read", result: page } });
   }
@@ -386,8 +389,8 @@ test("a page that does not continue the thread drops the connection", async () =
 for (const [answer, frame] of [
   ["an error", (id: number) => ({ type: "fail", id, error: { kind: "store", message: "disk busy" } })],
   ["a page that does not continue", (id: number, fake: FakeCore) => ({ type: "reply", id, reply: { method: "thread.read", result: fake.events.slice(0, 1) } })],
-] as const) {
-  test(`${answer} for a thread read before it was left keeps the connection`, async () => {
+] as const) for (const again of [false, true]) {
+  test(`${answer} for a thread read before it was left${again ? " and opened again" : ""} keeps the connection`, async () => {
     const fake = new FakeCore();
     fake.append(3);
     const core = new Core(fake.dial, async () => {});
@@ -404,14 +407,80 @@ for (const [answer, frame] of [
     link.push({ type: "event", session: SESSION, thread: "main", event: fake.events[4] });
     await until(() => held !== null);
     core.leave();
+    if (again) core.watch(SESSION, "main");
     link.push(frame(held!, fake));
+    if (again) await until(() => view.last() === 5);
     await core.call("sessions.list");
     const kept = !link.closed && fake.links.size === 1;
     core.close();
     expect(kept).toBe(true);
-    expect(view.last()).toBe(3);
+    expect(view.last()).toBe(again ? 5 : 3);
   });
 }
+
+test("older pages are read before the first event until the thread's start, then no more", async () => {
+  const fake = new FakeCore();
+  fake.append(5);
+  fake.pageSize = 2;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 5 && fake.reads.length === 2);
+  expect(view.events().map((e) => e.seq)).toEqual([4, 5]);
+  expect(view.complete()).toBe(false);
+  await core.older(view);
+  await core.older(view);
+  expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3, 4, 5]);
+  expect(view.complete()).toBe(true);
+  await core.older(view);
+  core.close();
+  expect(fake.reads.filter((r) => r.before !== null)).toEqual([
+    { after: null, before: 4 },
+    { after: null, before: 2 },
+  ]);
+});
+
+test("an older page that does not end right before the first event drops the connection", async () => {
+  const fake = new FakeCore();
+  fake.append(5);
+  fake.pageSize = 2;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 5 && fake.reads.length === 2);
+  const link = [...fake.links][0];
+  fake.faults = [(id) => ({ type: "reply", id, reply: { method: "thread.read", result: fake.events.slice(0, 1) } })];
+  await core.older(view);
+  const closed = link.closed;
+  core.close();
+  expect(closed).toBe(true);
+  expect(view.events().map((e) => e.seq)).toEqual([4, 5]);
+});
+
+test("an older page answered after the thread was left changes nothing and keeps the connection", async () => {
+  const fake = new FakeCore();
+  fake.append(5);
+  fake.pageSize = 2;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 5 && fake.reads.length === 2);
+  const link = [...fake.links][0];
+  let held: number | null = null;
+  fake.faults = [(id) => void (held = id)];
+  const reading = core.older(view);
+  await until(() => held !== null);
+  core.leave();
+  link.push({ type: "fail", id: held!, error: { kind: "store", message: "disk busy" } });
+  await reading;
+  const closed = link.closed;
+  core.close();
+  expect(closed).toBe(false);
+  expect(view.events().map((e) => e.seq)).toEqual([4, 5]);
+});
 
 test("a session pushed while sessions.list is answered is not undone by the reply", async () => {
   const fake = new FakeCore();

@@ -1,7 +1,7 @@
 import { computed, Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { IconButton, List, StatusDot } from "../ui/kit";
-import { icon, space, type } from "../ui/tokens";
+import { dim, icon, space, type } from "../ui/tokens";
 import { formatProgress, isSelected, STATUS_KEY, statusVariant, treeRows, type MachineSessions, type ThreadSelection, type TreeRow } from "./model";
 
 export type SessionTreeProps = {
@@ -11,8 +11,6 @@ export type SessionTreeProps = {
   onNew: () => void;
   notice?: () => JSX.Element | null;
 };
-
-const DIM = 0.45;
 
 type RowProps = {
   row: () => TreeRow;
@@ -55,7 +53,7 @@ function SessionRow(props: RowProps) {
         paddingVertical: space(3),
         gap: space(2),
         borderRadius: space(1),
-        opacity: online() ? 1 : DIM,
+        opacity: online() ? 1 : dim,
       }}
     >
       <View
@@ -119,7 +117,7 @@ function WorkerRow(props: RowProps) {
         paddingRight: space(3),
         paddingVertical: space(2),
         borderRadius: space(1),
-        opacity: online() ? 1 : DIM,
+        opacity: online() ? 1 : dim,
       }}
     >
       <Text

@@ -1,0 +1,328 @@
+import { computed, createAnimatedValue, effect, reduceMotion, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { t } from "nsh/i18n";
+import type { Status } from "../protocol/Status";
+import type { Tool } from "../protocol/Tool";
+import { Button, CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
+import { curve, duration, early, glide, land, late } from "../ui/motion";
+import { dim, icon, space, type } from "../ui/tokens";
+import { blocks, contentText, duration as took, shown, stuckReason, type Block, type Took } from "./model";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
+
+export type FlowProps = {
+  events: () => readonly ThreadEvent[];
+  /** The session's status on its main thread; null on a Worker thread, which never shows Continue. */
+  status: () => Status | null;
+  onOpen: (role: string) => void;
+  /** Core is connected; actions that ask Core (Continue, consult rows, older pages) wait for it, and nothing shows as running. */
+  online: () => boolean;
+  onContinue: () => void;
+  /** Reads the page before the first event; resolves when the read ends, whatever its result. */
+  onOlder: () => Promise<void>;
+  /** The thread has events before the first one held. */
+  more: () => boolean;
+};
+
+const FADE = 150;
+/** Agent text at the app's body and title sizes instead of the text view's own 15 pt. */
+const TEXT = {
+  root: { fontSize: type.body.size, fontWeight: type.body.weight, lineHeight: space(6) },
+  heading: { fontSize: type.title.size, fontWeight: type.title.weight, lineHeight: space(7) },
+} as const;
+const PAD = space(6);
+
+/** Opens and closes tool calls; per-item state lives here, since list cells are reused for other items. */
+class Toggles {
+  readonly open = signal<ReadonlySet<string>>(new Set());
+  readonly closing = signal<ReadonlySet<string>>(new Set());
+  /** Calls the user just opened, so their details fade in rather than show at once when scrolled back. */
+  private fresh = new Set<string>();
+  /** Moves per tool call: a newer press takes over and an older step that finds a newer count does nothing. */
+  private moves = new Map<string, number>();
+
+  move(id: string): number {
+    const n = (this.moves.get(id) ?? 0) + 1;
+    this.moves.set(id, n);
+    return n;
+  }
+
+  current(id: string, n: number): boolean {
+    return this.moves.get(id) === n;
+  }
+
+  opened(id: string): void {
+    this.move(id);
+    this.fresh.add(id);
+    this.set("closing", id, false);
+    this.set("open", id, true);
+  }
+
+  takeFresh(id: string): boolean {
+    return this.fresh.delete(id);
+  }
+
+  set(which: "open" | "closing", id: string, on: boolean): void {
+    const next = new Set(this[which]());
+    if (on) next.add(id);
+    else next.delete(id);
+    this[which].set(next);
+  }
+}
+
+type BlockOf<K extends Block["type"]> = () => Extract<Block, { type: K }>;
+
+function UserBlock(props: { block: BlockOf<"user"> }) {
+  return (
+    <View class="bg-muted" selectable style={{ alignSelf: "flex-end", maxWidth: "80%", paddingHorizontal: space(4), paddingVertical: space(3), borderRadius: space(1) }}>
+      <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: space(6) }}>
+        {props.block().text}
+      </Text>
+    </View>
+  );
+}
+
+/** A tool call's input and output: fades in over the second half of the row's growth, out in the first 30% before the row shrinks. */
+function ToolDetail(props: { tool: () => Tool; toggles: Toggles; onGone: () => void }) {
+  const id = props.tool().id;
+  const fresh = props.toggles.takeFresh(id);
+  const opacity = createAnimatedValue(fresh ? 0 : 1);
+  if (fresh) reduceMotion() ? opacity.timing(1, { duration: FADE }) : late(opacity, duration("sheet"));
+  let fading = false;
+  effect(() => {
+    if (!props.toggles.closing().has(id)) {
+      if (fading) {
+        fading = false;
+        glide(opacity, 1, reduceMotion() ? FADE : duration("sheet") / 2);
+      }
+      return;
+    }
+    if (fading) return;
+    fading = true;
+    const n = props.toggles.move(id);
+    (reduceMotion() ? opacity.timing(0, { duration: FADE }) : early(opacity, duration("sheet"))).then(() => {
+      if (!props.toggles.current(id, n)) return;
+      props.onGone();
+      props.toggles.set("closing", id, false);
+      props.toggles.set("open", id, false);
+    });
+  });
+  const output = () => {
+    const tool = props.tool();
+    return tool.output ?? (tool.content?.length ? contentText(tool.content) : null);
+  };
+  return (
+    <View style={{ gap: space(3), paddingLeft: icon.box + space(2), opacity }}>
+      {props.tool().input != null ? <CodeBlock testID={`input:${id}`} variant="panel" title={t("flow.tool.input")} code={shown(props.tool().input)} /> : null}
+      {output() != null ? <CodeBlock testID={`output:${id}`} variant="panel" title={t("flow.tool.output")} code={shown(output())} /> : null}
+    </View>
+  );
+}
+
+function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: () => boolean }) {
+  let row: ViewRef | undefined;
+  const tool = () => props.block().tool;
+  const id = () => tool().id;
+  const open = () => props.toggles.open().has(id()) && !props.toggles.closing().has(id());
+  const turn = createAnimatedValue(open() ? 1 : 0);
+  let shownId = id();
+  effect(() => {
+    if (id() === shownId) return;
+    shownId = id();
+    turn.set(open() ? 1 : 0);
+  });
+  const grow = () => {
+    if (!reduceMotion()) row?.animateLayout(curve(duration("sheet")));
+  };
+  const toggle = () => {
+    const opening = !open();
+    if (reduceMotion()) turn.set(opening ? 1 : 0);
+    else land(turn, opening ? 1 : 0);
+    if (opening) {
+      grow();
+      props.toggles.opened(id());
+    } else {
+      props.toggles.set("closing", id(), true);
+    }
+  };
+  const title = () => tool().title || t(`tool.kind.${tool().kind ?? "other"}` as const);
+  const status = () => tool().status;
+  return (
+    <View ref={(r) => (row = r)} style={{ gap: space(3) }}>
+      <View
+        testID={`tool:${id()}`}
+        role="button"
+        focusable
+        accessibilityLabel={title()}
+        accessibilityState={{ expanded: open() }}
+        onPress={toggle}
+        style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: space(8) }}
+      >
+        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }] }}>
+          <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+        </View>
+        <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, fontWeight: type.smallStrong.weight }}>
+          {title()}
+        </Text>
+        {props.online() && (status() === "pending" || status() === "in_progress") ? <Spinner label={title()} variant="dots" size="small" /> : null}
+        {status() === "failed" ? <Icon testID={`failed:${id()}`} glyph="alert" variant="accent" size="small" label={null} /> : null}
+      </View>
+      {props.toggles.open().has(id()) ? <ToolDetail tool={tool} toggles={props.toggles} onGone={grow} /> : null}
+    </View>
+  );
+}
+
+function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean; onOpen: (role: string) => void }) {
+  const role = () => props.block().role;
+  const took_ = () => took(props.block().ms);
+  return (
+    <View
+      testID={`consult:${props.block().key}`}
+      role="button"
+      disabled={!props.online()}
+      focusable={props.online()}
+      accessibilityLabel={t("flow.consult.open", { role: role() })}
+      accessibilityState={{ disabled: !props.online() }}
+      onPress={() => props.onOpen(role())}
+      style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: space(8), opacity: props.online() ? 1 : dim }}
+    >
+      <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+        <Icon glyph="arrowUpRight" variant="muted" size="small" label={null} />
+      </View>
+      <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, fontWeight: type.small.weight }}>
+        {t("flow.consult", { role: role(), duration: said(took_()) })}
+      </Text>
+    </View>
+  );
+}
+
+const said = (d: Took): string => (d.key === "time.seconds" ? t(d.key, d.values) : t(d.key, d.values));
+
+function StuckFooter(props: { events: () => readonly ThreadEvent[]; online: () => boolean; onContinue: () => void }) {
+  const opacity = createAnimatedValue(0);
+  reduceMotion() ? opacity.timing(1, { duration: FADE }) : late(opacity, duration("sheet"));
+  const reason = () => {
+    const r = stuckReason(props.events());
+    if (!r) console.warn("flow: stuck session without an error event");
+    return r ?? { key: "flow.stuck.failed", detail: null };
+  };
+  return (
+    <View testID="stuck" style={{ gap: space(3), paddingTop: space(4), opacity }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+          <Icon glyph="alert" variant="accent" size="small" label={null} />
+        </View>
+        <Text testID="stuck-reason" class="text-foreground" style={{ flex: 1, fontSize: type.body.size, fontWeight: type.bodyStrong.weight }}>
+          {t(reason().key)}
+        </Text>
+      </View>
+      {reason().detail ? (
+        <Text testID="stuck-detail" class="text-muted-foreground" style={{ paddingLeft: icon.box + space(2), fontSize: type.small.size, fontWeight: type.small.weight, lineHeight: space(5) }}>
+          {reason().detail!}
+        </Text>
+      ) : null}
+      <View style={{ paddingLeft: icon.box + space(2), flexDirection: "row" }}>
+        <Button testID="continue" label={t("flow.continue")} variant="primary" size="small" disabled={!props.online()} onPress={props.onContinue} />
+      </View>
+    </View>
+  );
+}
+
+/** The selected thread's events as 4 kinds of blocks in a virtual list that opens at the end, reads older pages near the top, and ends with the stuck reason and Continue. */
+export function Flow(props: FlowProps) {
+  const toggles = new Toggles();
+  const items = () => blocks(props.events());
+  const last = () => items()[items().length - 1]?.key;
+  let list: ListRef | undefined;
+  let reading = false;
+  /** The first row has its real size; before that the list measures by estimates and every row looks near the top. */
+  let laid = false;
+  /** The viewport starts less than one viewport below the thread's top, the same reach as `onLoadMoreAtStart`. */
+  const near = async () => {
+    const at = await list?.measureScrollPosition();
+    if (!at || at.index > 0) return false;
+    const box = await list?.measure();
+    return !!box && at.offset < box.bounds.size.height;
+  };
+  const cells: { ref?: ViewRef; key: () => string }[] = [];
+  /** A row's height as laid out now; null when no cell shows it. */
+  const height = async (key: string) => {
+    const cell = cells.find((c) => c.key() === key);
+    return (await cell?.ref?.measure())?.bounds.size.height ?? null;
+  };
+  /** An older page's text joined into the row the viewport started in: that row has a new key and grew at its top, so scroll back to the text that was shown. */
+  const keep = async (head: Extract<Block, { type: "text" }>, offset: number, h0: number) => {
+    const k = items().findIndex((b) => b.type === "text" && b.from < head.from && b.to >= head.from);
+    if (k < 0) return;
+    await list?.measureScrollPosition();
+    const h1 = await height(items()[k].key);
+    if (h1 === null) return console.warn(`flow: no cell for joined row ${items()[k].key}; position not kept`);
+    list?.scrollToIndex({ index: k, viewOffset: -(offset + h1 - h0), animated: false });
+  };
+  /** Reads a page when the list approaches its start, then more while the viewport stays in reach of the top; asked again when the first row is laid out and on reconnecting. */
+  const pull = async (approached = false) => {
+    if (!laid || !props.online() || reading) return;
+    reading = true;
+    try {
+      for (let read = approached; props.online() && props.more() && (read || (await near())); read = false) {
+        const first = props.events()[0]?.seq;
+        const at = await list?.measureScrollPosition();
+        const head = items()[0];
+        const h0 = at?.index === 0 && head?.type === "text" ? await height(head.key) : null;
+        await props.onOlder();
+        if (props.events()[0]?.seq === first) return;
+        if (at && h0 !== null && head.type === "text") await keep(head, at.offset, h0);
+      }
+    } finally {
+      reading = false;
+    }
+  };
+  let was = props.online();
+  effect(() => {
+    const now = props.online();
+    if (now && !was) void pull();
+    was = now;
+  });
+  return (
+    <List
+      ref={(r) => (list = r)}
+      testID="flow"
+      class="flex-1"
+      each={items()}
+      keyExtractor={(block) => block.key}
+      initialScrollAtEnd
+      alignment="bottom"
+      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
+      onLoadMoreAtStart={() => void pull(true)}
+      contentStyle={{ padding: PAD, gap: space(5) }}
+      footer={() => <View>{props.status() === "stuck" ? <StuckFooter events={props.events} online={props.online} onContinue={props.onContinue} /> : null}</View>}
+    >
+      {(block, index) => {
+        const kind = computed(() => block().type);
+        const cell: (typeof cells)[number] = { key: () => block().key };
+        cells.push(cell);
+        return (
+          <View
+            ref={(r) => (cell.ref = r)}
+            onLayout={() => {
+              if (index() > 0) return;
+              laid = true;
+              void pull();
+            }}
+          >
+            {kind() === "user" ? <UserBlock block={block as BlockOf<"user">} /> : null}
+            {kind() === "text" ? (
+              <TextView
+                testID={`text:${block().key}`}
+                markdown={(block() as Extract<Block, { type: "text" }>).text}
+                options={{ streaming: props.online() && props.status() === "running" && block().key === last() }}
+                selectable
+                styles={TEXT}
+              />
+            ) : null}
+            {kind() === "tool" ? <ToolBlock block={block as BlockOf<"tool">} toggles={toggles} online={props.online} /> : null}
+            {kind() === "consult" ? <ConsultBlock block={block as BlockOf<"consult">} online={props.online} onOpen={props.onOpen} /> : null}
+          </View>
+        );
+      }}
+    </List>
+  );
+}

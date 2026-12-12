@@ -36,6 +36,8 @@ export class Failed extends Error {
 /** The events of one thread in sequence order, each once. */
 export class ThreadView {
   readonly events = signal<ThreadEvent[]>([]);
+  /** True once the view holds the thread's first event. */
+  readonly complete = signal(false);
   /** Pushes that arrive before the first read are held, so they cannot become the start of the thread. */
   private held: ThreadEvent[] | null = [];
   constructor(readonly session: string, readonly thread: string) {}
@@ -53,7 +55,22 @@ export class ThreadView {
   page(events: ThreadEvent[]): boolean {
     const held = this.held ?? [];
     this.held = null;
+    if (this.last() === null && (!events.length || events[0].seq === 1)) this.complete.set(true);
     return this.add([...events, ...held]);
+  }
+
+  /** Puts a page read before the first event in front; false when it does not end right before it. */
+  prepend(events: ThreadEvent[]): boolean {
+    const first = this.first();
+    if (first === null || !events.length || events[events.length - 1].seq !== first - 1) return false;
+    if (events[0].seq === 1) this.complete.set(true);
+    this.events.set([...events, ...this.events()]);
+    return true;
+  }
+
+  first(): number | null {
+    const events = this.events();
+    return events.length ? events[0].seq : null;
   }
 
   last(): number | null {
@@ -91,6 +108,10 @@ export class Core {
   private threads = new Map<string, ThreadView>();
   /** Core pushes the events of the thread a connection read last, so only this view is live. */
   private current: ThreadView | null = null;
+  /** Counts opens and leaves, so a read sent before one is ignored even when the same view is opened again. */
+  private opened = 0;
+  /** The open count of the older-page read in flight. */
+  private reading: number | null = null;
   private filling = new Map<string, Promise<boolean>>();
   /** Session pushes that arrive while a `sessions.list` is answered, newer than its snapshot. */
   private listing = new Set<Map<string, Session | null>>();
@@ -150,6 +171,7 @@ export class Core {
       this.threads.set(key, view);
     }
     this.current = view;
+    this.opened += 1;
     if (this.state() === "open") this.fill(view);
     return view;
   }
@@ -157,6 +179,33 @@ export class Core {
   /** Closes the open thread: its pushes are dropped and no reconnect reads it again. */
   leave(): void {
     this.current = null;
+    this.opened += 1;
+  }
+
+  /** Reads the page before the open thread's first event, one page at a time, until the thread's start. */
+  async older(view: ThreadView): Promise<void> {
+    const first = view.first();
+    if (this.current !== view || this.reading === this.opened || view.complete() || first === null || this.state() !== "open") return;
+    const key = `${view.session}/${view.thread}`;
+    const opened = this.opened;
+    const link = this.link;
+    this.reading = opened;
+    try {
+      const page = await this.call("thread.read", { session: view.session, thread: view.thread, before: first });
+      if (this.opened !== opened) return;
+      if (!view.prepend(page)) throw new Error(`a page before ${first} did not end right before it`);
+    } catch (e) {
+      if (this.opened !== opened) {
+        console.warn(`core: reading before ${first} in ${key} failed after it was left: ${e}`);
+      } else if (e instanceof Failed && (e.failure.kind === "session_not_found" || e.failure.kind === "thread_not_found")) {
+        console.warn(`core: reading before ${first} in ${key} failed: ${e.failure.kind}`);
+      } else {
+        console.error(`core: reading before ${first} in ${key} failed, dropping the connection: ${e}`);
+        if (link) this.drop(link);
+      }
+    } finally {
+      if (this.reading === opened) this.reading = null;
+    }
   }
 
   async call<M extends Method>(method: M, ...params: Params<M> extends undefined ? [] : [Params<M>]): Promise<Result<M>> {
@@ -285,22 +334,23 @@ export class Core {
     }
   }
 
-  /** Reads the thread after its last event until Core sends an empty page, one fill per thread at a time, until another thread is opened; false when it dropped the link. */
+  /** Reads the thread after its last event until Core sends an empty page, one fill per thread at a time, until a thread is opened or left again; false when it dropped the link. */
   private fill(view: ThreadView): Promise<boolean> {
     const key = `${view.session}/${view.thread}`;
+    const opened = this.opened;
     const run = (this.filling.get(key) ?? Promise.resolve(true)).then(async () => {
       for (;;) {
-        if (this.current !== view) return true;
+        if (this.opened !== opened) return true;
         const link = this.link;
         try {
           const last = view.last();
           const page = await this.call("thread.read", { session: view.session, thread: view.thread, after: last });
-          if (this.current !== view) return true;
+          if (this.opened !== opened) return true;
           const continuous = view.page(page);
           if (!page.length && continuous) return true;
           if (page.length && view.last() === last) throw new Error(`a page after ${last} did not continue the thread`);
         } catch (e) {
-          if (this.current !== view) {
+          if (this.opened !== opened) {
             console.warn(`core: reading ${key} failed after it was left: ${e}`);
             return true;
           }

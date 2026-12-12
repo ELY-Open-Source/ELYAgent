@@ -14,3 +14,6 @@ export const icon = { size: 18, stroke: 1.5, box: 24 } as const;
 
 /** Neutral surfaces carry 90% of the screen; the theme's `primary` is the single 10% accent. */
 export const color = { accent: "primary", surface: "background", text: "foreground", muted: "muted-foreground" } as const;
+
+/** Opacity of a control that is disabled because its machine is offline. */
+export const dim = 0.45;

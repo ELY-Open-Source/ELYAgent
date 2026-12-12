@@ -1,7 +1,9 @@
 import { cleanup, effect, mount, signal, Text, View } from "nsh";
 import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { Core, local } from "./net/core";
+import { Flow } from "./flow/Flow";
+import { CONTINUE } from "./flow/model";
+import { Core, local, type ThreadView } from "./net/core";
 import { trayIcon } from "./tray/icon";
 import { selectionExists, type MachineSessions, type ThreadSelection } from "./tree/model";
 import { SessionTree } from "./tree/SessionTree";
@@ -21,6 +23,7 @@ function App() {
   core.run();
   cleanup(() => core.close());
   const selected = signal<ThreadSelection | null>(null);
+  const view = signal<ThreadView | null>(null);
   const machines = (): MachineSessions[] => [
     {
       machine: { id: "local", name: "local", online: core.state() === "open" && core.listed() },
@@ -29,6 +32,7 @@ function App() {
   ];
   const leave = () => {
     selected.set(null);
+    view.set(null);
     core.leave();
   };
   effect(() => {
@@ -49,7 +53,32 @@ function App() {
   cleanup(() => Tray.set(null));
   const pick = (next: ThreadSelection) => {
     selected.set(next);
-    core.watch(next.session, next.thread);
+    view.set(core.watch(next.session, next.thread));
+  };
+  const status = () => {
+    const current = selected();
+    if (!current || current.thread !== "main") return null;
+    return core.sessions().find((s) => s.id === current.session)?.status ?? null;
+  };
+  const resume = () => {
+    const current = selected();
+    if (!current) return;
+    core.call("session.send", { session: current.session, text: CONTINUE }).catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`));
+  };
+  const flow = () => {
+    const current = view();
+    if (!current) return null;
+    return (
+      <Flow
+        events={current.events}
+        status={status}
+        onOpen={(role) => pick({ ...selected()!, thread: role })}
+        online={() => core.state() === "open" && core.listed()}
+        onContinue={resume}
+        onOlder={() => core.older(current)}
+        more={() => !current.complete()}
+      />
+    );
   };
   const notice = () => {
     const state = core.state();
@@ -68,7 +97,9 @@ function App() {
       <View testID="sidebar" style={{ width: SIDEBAR, padding: space(4) }}>
         <SessionTree machines={machines} selected={selected} onSelect={pick} onNew={leave} notice={notice} />
       </View>
-      <View testID="thread" class="flex-1" />
+      <View testID="thread" class="flex-1">
+        {flow()}
+      </View>
     </View>
   );
 }

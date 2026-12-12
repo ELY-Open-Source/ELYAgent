@@ -1,0 +1,105 @@
+import { mount, signal, Storage, Text, View } from "nsh";
+import { Window } from "nsh/desktop";
+import type { Status } from "../protocol/Status";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
+import { space } from "../ui/tokens";
+import { Flow } from "./Flow";
+
+let seq = 0;
+const at = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
+
+const BLOCKS: ThreadEvent[] = [
+  at({ type: "user", text: "Fix the login timeout" }),
+  at({ type: "status", status: "running" }),
+  at({ type: "text", text: "Looking at " }),
+  at({ type: "text", text: "**auth.rs** first." }),
+  at({ type: "tool", id: "t1", title: "Read auth.rs", kind: "read", status: "in_progress", input: { path: "src/auth.rs" } }),
+  at({ type: "tool", id: "t1", status: "completed", output: "fn refresh() {}" }),
+  at({ type: "consult", role: "reviewer", ms: 75_000 }),
+  at({ type: "tool", id: "t2", kind: "execute", status: "failed", content: [{ type: "content", content: { type: "text", text: "exit 1" } }] }),
+  at({ type: "error", message: "no progress in 3 turns", kind: "no_progress" }),
+  at({ type: "status", status: "stuck" }),
+];
+
+const FAILED: ThreadEvent[] = [at({ type: "user", text: "Go" }), at({ type: "error", message: "agent exited with code 1", kind: "agent" }), at({ type: "status", status: "stuck" })];
+
+/** 60 user messages: the flow starts with the newest 30 and reads the first 30 when scrolled near the top. */
+const LONG: ThreadEvent[] = Array.from({ length: 60 }, (_, i) => ({ seq: i + 1, at: 0, type: "user", text: `message ${i + 1}` }) as ThreadEvent);
+
+/** A user message, then 600 short chunks of one reply: every page of 200 joins into one row that fits the window. */
+const MERGED: ThreadEvent[] = [
+  { seq: 1, at: 0, type: "user", text: "first message" } as ThreadEvent,
+  ...Array.from({ length: 600 }, (_, i) => ({ seq: i + 2, at: 0, type: "text", text: i === 0 ? "early " : "x" }) as ThreadEvent),
+];
+
+/** 600 paragraphs of one reply: the newest page alone is one row several viewports tall. */
+const TALL: ThreadEvent[] = Array.from({ length: 600 }, (_, i) => ({ seq: i + 1, at: 0, type: "text", text: `paragraph ${i + 1}\n\n` }) as ThreadEvent);
+
+/** Two replies of paragraphs: the page before the newest brings the second question and the start of its reply, which joins the newest page's row at index 1. */
+const MIXED: ThreadEvent[] = Array.from(
+  { length: 600 },
+  (_, i) => ({ seq: i + 1, at: 0, ...(i === 0 || i === 200 ? { type: "user", text: `question ${i + 1}` } : { type: "text", text: `paragraph ${i + 1}\n\n` }) }) as ThreadEvent,
+);
+
+const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
+  long: { all: LONG, page: 30 },
+  merged: { all: MERGED, page: 200 },
+  tall: { all: TALL, page: 200 },
+  mixed: { all: MIXED, page: 200 },
+};
+
+function Fixture() {
+  const events = signal<readonly ThreadEvent[]>([]);
+  const status = signal<Status | null>(null);
+  const opened = signal("none");
+  const continued = signal(0);
+  const older = signal(0);
+  const online = signal(true);
+  let paged: { all: ThreadEvent[]; page: number } | null = null;
+  Storage.getItem("scenario").then((v) => {
+    if (v === "blocks") {
+      events.set(BLOCKS);
+      status.set("stuck");
+    } else if (v === "failed") {
+      events.set(FAILED);
+      status.set("stuck");
+    } else if (v === "offline") {
+      online.set(false);
+      events.set(BLOCKS);
+      status.set("stuck");
+    } else if (v && PAGES[v.replace(/-offline$/, "")]) {
+      online.set(!v.endsWith("-offline"));
+      paged = PAGES[v.replace(/-offline$/, "")];
+      events.set(paged.all.slice(-paged.page));
+      status.set("waiting");
+    }
+  });
+  const more = () => paged !== null && (events()[0]?.seq ?? 1) > 1;
+  const loadOlder = async () => {
+    older.set(older() + 1);
+    if (!paged) return;
+    const start = paged.all.findIndex((e) => e.seq === events()[0]?.seq);
+    events.set([...paged.all.slice(Math.max(0, start - paged.page), start), ...events()]);
+  };
+  return (
+    <View class="flex-1 flex-row bg-background">
+      <View class="flex-1">
+        <Flow events={events} status={status} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} />
+      </View>
+      <View style={{ width: 160, padding: space(4), gap: space(2) }}>
+        <Text class="text-foreground">{`opened:${opened()}`}</Text>
+        <Text class="text-foreground">{`continue:${continued()}`}</Text>
+        <Text class="text-foreground">{`older:${older()}`}</Text>
+        <View testID="reconnect" role="button" onPress={() => online.set(true)}>
+          <Text class="text-foreground">reconnect</Text>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+mount(() => (
+  <Window id="main" title="Flow">
+    <Fixture />
+  </Window>
+));

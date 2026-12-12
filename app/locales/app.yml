@@ -50,3 +50,66 @@ status.stuck:
 status.done:
   en: Done
   zh-CN: 完成
+flow.continue:
+  en: "Continue"
+  zh-CN: "继续"
+flow.stuck.no_progress:
+  en: "No progress for 3 turns"
+  zh-CN: "连续 3 轮无进度"
+flow.stuck.needs_login:
+  en: "Agent requires sign-in"
+  zh-CN: "需要登录 agent"
+flow.stuck.mode_lost:
+  en: "Agent left read-only mode"
+  zh-CN: "agent 脱离了只读模式"
+flow.stuck.failed:
+  en: "Agent failed; session stopped"
+  zh-CN: "agent 出错，已停止"
+flow.consult:
+  en: "Asked %{role} · %{duration}"
+  zh-CN: "咨询 %{role} · %{duration}"
+time.seconds:
+  en: "%{s}s"
+  zh-CN: "%{s}秒"
+time.minutes:
+  en: "%{m}m %{s}s"
+  zh-CN: "%{m}分%{s}秒"
+flow.tool.input:
+  en: "Input"
+  zh-CN: "输入"
+flow.tool.output:
+  en: "Output"
+  zh-CN: "输出"
+flow.consult.open:
+  en: "Open %{role} thread"
+  zh-CN: "打开 %{role} 线程"
+tool.kind.read:
+  en: "Read"
+  zh-CN: "读取"
+tool.kind.edit:
+  en: "Edit"
+  zh-CN: "编辑"
+tool.kind.delete:
+  en: "Delete"
+  zh-CN: "删除"
+tool.kind.move:
+  en: "Move"
+  zh-CN: "移动"
+tool.kind.search:
+  en: "Search"
+  zh-CN: "搜索"
+tool.kind.execute:
+  en: "Run command"
+  zh-CN: "执行命令"
+tool.kind.think:
+  en: "Think"
+  zh-CN: "思考"
+tool.kind.fetch:
+  en: "Fetch web"
+  zh-CN: "抓取网页"
+tool.kind.switch_mode:
+  en: "Switch mode"
+  zh-CN: "切换模式"
+tool.kind.other:
+  en: "Other tool"
+  zh-CN: "其他工具"
