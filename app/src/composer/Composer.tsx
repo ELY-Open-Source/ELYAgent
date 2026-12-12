@@ -165,10 +165,6 @@ export function Composer(props: ComposerProps) {
   const toggleSwarm = (e: { value: boolean }) => {
     if (props.locked() || draftSending() || !props.online()) return;
     props.onSwarm?.(e.value);
-    if (e.value && !props.workflow()) {
-      const wf = pickWorkflow(props.workflows(), null);
-      if (wf) props.onWorkflow?.(wf);
-    }
   };
 
   const selectAgent = (encoded: string) => {

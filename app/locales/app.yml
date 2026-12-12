@@ -143,3 +143,42 @@ composer.workflow:
 composer.workflow.none:
   en: "No workflows"
   zh-CN: "无可用工作流"
+new.machine:
+  en: "Machine"
+  zh-CN: "机器"
+new.machine.none:
+  en: "No online machines"
+  zh-CN: "无在线机器"
+new.dir:
+  en: "Directory"
+  zh-CN: "目录"
+new.dir.placeholder:
+  en: "Directory path"
+  zh-CN: "输入目录路径"
+new.dir.used:
+  en: "Recent"
+  zh-CN: "最近目录"
+new.error.not_dir:
+  en: "Path is not a directory"
+  zh-CN: "目录不存在或不是目录"
+new.error.dir_busy:
+  en: "Directory already has a running session"
+  zh-CN: "该目录已有运行中的会话"
+new.error.agent_disabled:
+  en: "Selected agent is disabled"
+  zh-CN: "所选 agent 已停用"
+new.error.model_disabled:
+  en: "Selected model is disabled"
+  zh-CN: "所选模型已停用"
+new.error.unusable:
+  en: "Selected agent is unusable"
+  zh-CN: "所选 agent 不可用"
+new.error.workflow_not_found:
+  en: "Selected workflow not found"
+  zh-CN: "所选工作流不存在"
+new.error.failed:
+  en: "Failed to create session"
+  zh-CN: "创建会话失败"
+thread.back:
+  en: "Back to main session"
+  zh-CN: "返回主会话"

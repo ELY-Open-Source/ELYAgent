@@ -40,7 +40,10 @@ test("tool updates merge into the call where it started, leaving out fields they
 test("the stuck reason is the last error: its own copy for known kinds, the raw message otherwise", () => {
   seq = 0;
   expect(stuckReason([ev({ type: "error", message: "x", kind: "store" }), ev({ type: "error", message: "late", kind: "no_progress" })])).toEqual({ key: "flow.stuck.no_progress", detail: null });
-  expect(stuckReason([ev({ type: "error", message: "login", kind: "needs_login" })])).toEqual({ key: "flow.stuck.needs_login", detail: null });
+  expect(stuckReason([ev({ type: "error", message: "Authentication required", kind: "needs_login" })])).toEqual({
+    key: "flow.stuck.needs_login",
+    detail: "Authentication required",
+  });
   expect(stuckReason([ev({ type: "error", message: "boom" })])).toEqual({ key: "flow.stuck.failed", detail: "boom" });
   expect(stuckReason([ev({ type: "user", text: "hi" })])).toBeNull();
 });

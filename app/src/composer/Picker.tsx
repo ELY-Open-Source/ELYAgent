@@ -22,6 +22,8 @@ export type PickerProps = {
   onSelect: (value: string) => void;
   /** Called immediately when the menu opens, so the caller can refresh choices without delaying the expansion. */
   onOpen?: () => void;
+  /** Which side of the trigger the expanded menu grows toward; defaults to "top". */
+  placement?: "top" | "bottom";
 };
 
 type MenuRow =
@@ -67,6 +69,7 @@ type MenuPanelProps = {
   box: () => { width: number; height: number };
   shell: AnimatedValue;
   reveal: AnimatedValue;
+  placement: "top" | "bottom";
   onChoose: (value: string) => void;
   onClose: () => void;
 };
@@ -151,7 +154,7 @@ function MenuPanel(props: MenuPanelProps) {
   return (
     <Overlay
       anchor={props.anchor}
-      placement="top"
+      placement={props.placement}
       align="start"
       offset={-props.box().height}
       margin={space(3)}
@@ -392,6 +395,7 @@ export function Picker(props: PickerProps) {
           box={box}
           shell={shell}
           reveal={reveal}
+          placement={props.placement ?? "top"}
           onChoose={choose}
           onClose={() => setOpen(false, true)}
         />

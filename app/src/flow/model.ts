@@ -78,6 +78,7 @@ export function stuckReason(events: readonly ThreadEvent[]): Stuck | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
     if (event.type !== "error") continue;
+    if (event.kind === "needs_login") return { key: "flow.stuck.needs_login", detail: event.message || null };
     const key = event.kind ? STUCK[event.kind] : undefined;
     return key ? { key, detail: null } : { key: "flow.stuck.failed", detail: event.message };
   }

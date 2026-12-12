@@ -8,6 +8,8 @@ test("without Core the sidebar says how to start it", async () => {
   await app.waitFor("text:Core offline. Run ely up");
   expect(app.layout("id:sidebar")?.width).toBe(280);
   await expect(app.press("id:new-session")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  expect(app.shows("id:new-session-form")).toBe(true);
+  expect(app.accessibility("id:new-machine")!.disabled).toBe(true);
   expect(app.shows("id:composer")).toBe(true);
   expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
   expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(true);

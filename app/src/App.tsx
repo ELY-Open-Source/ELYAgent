@@ -2,13 +2,19 @@ import { cleanup, computed, effect, mount, signal, Text, View } from "nsh";
 import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { Composer } from "./composer/Composer";
+import { agentChoices, pickAgent, pickWorkflow } from "./composer/model";
 import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
-import { Core, local, type ThreadView } from "./net/core";
+import { Core, Failed, local, localDial, localMachines, type ThreadView } from "./net/core";
 import type { AgentInfo } from "./protocol/AgentInfo";
+import type { Machine } from "./protocol/Machine";
+import type { Session } from "./protocol/Session";
 import type { Workflow } from "./protocol/Workflow";
+import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId } from "./session/model";
+import { NewSession, type NewSessionError } from "./session/NewSession";
+import { ThreadHeader } from "./session/ThreadHeader";
 import { trayIcon } from "./tray/icon";
-import { selectionExists, type MachineSessions, type ThreadSelection } from "./tree/model";
+import { isSelected, selectionExists, type MachineSessions, type ThreadSelection } from "./tree/model";
 import { SessionTree } from "./tree/SessionTree";
 import { StatusDot } from "./ui/kit";
 import { space, type } from "./ui/tokens";
@@ -19,139 +25,383 @@ const WAITING = { connecting: "conn.connecting", reconnecting: "conn.reconnectin
 const START = "ely up";
 
 type Draft = {
+  machine: string | null;
+  /** Machine id that owns `dir`, `agent`, `model`, `workflow`; preserved across all-offline dips so a fallback machine never inherits stale values. */
+  owner: string | null;
+  dir: string;
   goal: boolean;
   swarm: boolean;
   agent: string | null;
   model: string | null;
   workflow: string | null;
+  error: NewSessionError | null;
   rev: number;
 };
 
-const freshDraft = (rev: number): Draft => ({ goal: false, swarm: false, agent: null, model: null, workflow: null, rev });
+type TitleTransition = {
+  share: string | null;
+  fontSize: number;
+};
+
+type NavState = {
+  selection: ThreadSelection;
+  share: string | null;
+  fontSize: number;
+  seq: number;
+};
+
+type MachineCatalog = {
+  machine: string;
+  agents: AgentInfo[];
+  workflows: Workflow[];
+};
+
+const freshDraft = (rev: number): Draft => ({
+  machine: null,
+  owner: null,
+  dir: "",
+  goal: false,
+  swarm: false,
+  agent: null,
+  model: null,
+  workflow: null,
+  error: null,
+  rev,
+});
 
 let window: WindowRef | undefined;
 const show = () => window?.focus();
 
 function App() {
-  const core = new Core(local);
-  core.run();
-  cleanup(() => core.close());
-  const selected = signal<ThreadSelection | null>(null);
-  const view = signal<ThreadView | null>(null);
-  const agents = signal<AgentInfo[]>([]);
-  const workflows = signal<Workflow[]>([]);
-  const draft = signal<Draft>(freshDraft(0));
-  let catalogSeq = 0;
+  const localCore = new Core(local);
+  localCore.run();
+  const peers = new Map<string, Core>();
+  const peersVersion = signal(0);
+  const directory = signal<Machine[]>([]);
 
-  const refreshCatalogs = () => {
-    if (!core.listed()) return;
-    const seq = ++catalogSeq;
-    core.call("agents.list", {}).then(
-      (res) => {
-        if (seq === catalogSeq) agents.set(res.agents);
+  cleanup(() => {
+    localCore.close();
+    for (const peer of peers.values()) peer.close();
+    peers.clear();
+  });
+
+  const nav = signal<NavState | null>(null);
+  const selected = () => nav()?.selection ?? null;
+  const view = signal<ThreadView | null>(null);
+  const catalog = signal<MachineCatalog | null>(null);
+  const draft = signal<Draft>(freshDraft(0));
+  const creatingRev = signal<number | null>(null);
+  const flying = signal<string | null>(null);
+  let navSeq = 0;
+  let watchedMachine: string | null = null;
+  let catalogSeq = 0;
+  let machinesSeq = 0;
+
+  const coreFor = (machineId: string | null | undefined): Core | null => {
+    if (!machineId) return null;
+    if (machineId === "local") return localCore;
+    return peers.get(machineId) ?? null;
+  };
+
+  /** Peer Cores follow directory membership rather than online state, preserving cached sessions and ThreadView resync across offline periods. */
+  const syncPeers = (list: readonly Machine[]) => {
+    const keep = new Set(list.filter((m) => m.id !== "local").map((m) => m.id));
+    let changed = false;
+    for (const [id, peer] of peers) {
+      if (!keep.has(id)) {
+        peer.close();
+        peers.delete(id);
+        changed = true;
+      }
+    }
+    for (const id of keep) {
+      if (!peers.has(id)) {
+        const peer = new Core(localDial(id));
+        peer.run();
+        peers.set(id, peer);
+        changed = true;
+      }
+    }
+    if (changed) peersVersion.set(peersVersion() + 1);
+  };
+
+  const refreshMachines = () => {
+    if (!localCore.listed()) return;
+    const seq = ++machinesSeq;
+    localMachines().then(
+      (list) => {
+        if (seq !== machinesSeq) return;
+        directory.set(list);
+        syncPeers(list);
       },
-      (e) => console.error(`app: agents.list failed: ${e}`),
-    );
-    core.call("workflows.list").then(
-      (res) => {
-        if (seq === catalogSeq) workflows.set(res);
-      },
-      (e) => console.error(`app: workflows.list failed: ${e}`),
+      (e) => console.error(`app: GET /api/machines failed: ${e}`),
     );
   };
 
   effect(() => {
-    if (!core.listed()) {
+    if (!localCore.listed()) {
+      ++machinesSeq;
+      return;
+    }
+    refreshMachines();
+  });
+
+  const machines = (): MachineSessions[] => {
+    peersVersion();
+    const localOnline = localCore.state() === "open" && localCore.listed();
+    const list = directory();
+    if (!list.length) {
+      if (!localOnline) return [];
+      return [{ machine: { id: "local", name: "local", online: true }, sessions: localCore.sessions() }];
+    }
+    return list.map((m) => {
+      if (m.id === "local") {
+        return { machine: { ...m, online: m.online && localOnline }, sessions: localCore.sessions() };
+      }
+      const peer = peers.get(m.id);
+      const peerOnline = localOnline && m.online && peer?.state() === "open" && peer.listed();
+      return { machine: { ...m, online: peerOnline }, sessions: peer?.sessions() ?? [] };
+    });
+  };
+
+  const resolvedMachine = () => pickMachine(machines(), draft().machine);
+  const activeMachineId = () => selected()?.machine ?? resolvedMachine()?.id ?? null;
+  const activeCore = () => coreFor(activeMachineId());
+  const activeAgents = () => {
+    const cur = catalog();
+    const id = activeMachineId();
+    return cur && id && cur.machine === id ? cur.agents : [];
+  };
+  const activeWorkflows = () => {
+    const cur = catalog();
+    const id = activeMachineId();
+    return cur && id && cur.machine === id ? cur.workflows : [];
+  };
+  const isCreating = () => creatingRev() === draft().rev;
+
+  const refreshCatalogs = () => {
+    const targetId = activeMachineId();
+    const target = coreFor(targetId);
+    if (!targetId || !target || !target.listed()) return;
+    const seq = ++catalogSeq;
+    target.call("agents.list", {}).then(
+      (res) => {
+        if (seq !== catalogSeq) return;
+        const prev = catalog();
+        catalog.set({ machine: targetId, agents: res.agents, workflows: prev?.machine === targetId ? prev.workflows : [] });
+      },
+      (e) => console.error(`app: agents.list failed for ${targetId}: ${e}`),
+    );
+    target.call("workflows.list").then(
+      (res) => {
+        if (seq !== catalogSeq) return;
+        const prev = catalog();
+        catalog.set({ machine: targetId, agents: prev?.machine === targetId ? prev.agents : [], workflows: res });
+      },
+      (e) => console.error(`app: workflows.list failed for ${targetId}: ${e}`),
+    );
+  };
+
+  effect(() => {
+    const targetId = activeMachineId();
+    const target = coreFor(targetId);
+    if (!targetId || !target || !target.listed()) {
       ++catalogSeq;
       return;
     }
     refreshCatalogs();
   });
 
-  const machines = (): MachineSessions[] => [
-    {
-      machine: { id: "local", name: "local", online: core.state() === "open" && core.listed() },
-      sessions: core.sessions(),
-    },
-  ];
+  effect(() => {
+    const cur = resolvedMachine()?.id ?? null;
+    if (!cur) return;
+    const d = draft();
+    if (d.owner !== null && d.owner !== cur) {
+      draft.set({ ...d, machine: cur, owner: cur, dir: "", agent: null, model: null, workflow: null, error: null });
+    }
+  });
+
   const leave = () => {
-    selected.set(null);
+    nav.set(null);
     view.set(null);
+    flying.set(null);
     draft.set(freshDraft(draft().rev + 1));
-    core.leave();
+    coreFor(watchedMachine)?.leave();
+    watchedMachine = null;
   };
+
   effect(() => {
     const current = selected();
-    if (current && core.listed() && !selectionExists(machines(), current)) leave();
+    if (!current) return;
+    const target = coreFor(current.machine);
+    if (!target) {
+      leave();
+      return;
+    }
+    if (target.listed() && !selectionExists(machines(), current)) leave();
   });
-  effect(() =>
+
+  effect(() => {
+    const allOnline = machines().filter((m) => m.machine.online);
+    const listed = localCore.listed() || allOnline.length > 0;
+    const sessions = allOnline.flatMap((m) => m.sessions);
     Tray.set({
-      icon: trayIcon(core.listed(), core.sessions()),
+      icon: trayIcon(listed, sessions),
       tooltip: t("app.name"),
       menu: [
         { label: t("tray.open"), onSelect: show },
         { label: t("tray.quit"), role: "quit" },
       ],
       onClick: show,
-    }),
-  );
+    });
+  });
   cleanup(() => Tray.set(null));
-  const pick = (next: ThreadSelection) => {
-    selected.set(next);
-    view.set(core.watch(next.session, next.thread));
+
+  const pick = (next: ThreadSelection, transition?: TitleTransition) => {
+    if (isSelected(selected(), next.machine, next.session, next.thread)) return;
+    const target = coreFor(next.machine);
+    if (!target) return;
+    if (watchedMachine && watchedMachine !== next.machine) {
+      coreFor(watchedMachine)?.leave();
+    }
+    watchedMachine = next.machine;
+    nav.set({
+      selection: next,
+      share: transition?.share ?? null,
+      fontSize: transition?.fontSize ?? type.title.size,
+      seq: ++navSeq,
+    });
+    view.set(target.watch(next.session, next.thread));
   };
-  const session = () => {
+
+  const pickFromTree = (next: ThreadSelection) => {
+    pick(next, {
+      share: titleShareId(next.machine, next.session, next.thread),
+      fontSize: next.thread === "main" ? type.body.size : type.small.size,
+    });
+  };
+
+  const session = (): Session | null => {
     const current = selected();
     if (!current) return null;
-    return core.sessions().find((s) => s.id === current.session) ?? null;
+    return coreFor(current.machine)?.sessions().find((s) => s.id === current.session) ?? null;
   };
+
   const status = () => {
     const current = selected();
     if (!current || current.thread !== "main") return null;
     return session()?.status ?? null;
   };
-  const online = () => core.state() === "open" && core.listed();
+
+  const online = () => {
+    const id = activeMachineId();
+    if (!id) return false;
+    return machines().some((m) => m.machine.id === id && m.machine.online);
+  };
+
+  const isDraft = computed(() => selected() === null);
   const showComposer = computed(() => selected() === null || selected()!.thread === "main");
+
   const resume = () => {
     const current = selected();
     if (!current) return;
-    core.call("session.send", { session: current.session, text: CONTINUE }).catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`));
+    coreFor(current.machine)
+      ?.call("session.send", { session: current.session, text: CONTINUE })
+      .catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`));
   };
+
   const flow = () => {
     const current = view();
-    if (!current) return null;
+    const sel = selected();
+    if (!current || !sel) return null;
     return (
       <Flow
         events={current.events}
         status={status}
-        onOpen={(role) => pick({ ...selected()!, thread: role })}
+        onOpen={(role) => pick({ ...sel, thread: role })}
         online={online}
         onContinue={resume}
-        onOlder={() => core.older(current)}
+        onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
         more={() => !current.complete()}
       />
     );
   };
+
+  const createSession = async (text: string) => {
+    const d = draft();
+    const targetMachine = resolvedMachine();
+    const targetCore = coreFor(targetMachine?.id);
+    const cat = catalog();
+    if (!targetMachine || !targetCore) throw new Error("no online machine");
+    if (!cat || cat.machine !== targetMachine.id) throw new Error("catalog not ready for target machine");
+    const pickedAgent = pickAgent(agentChoices(cat.agents), d.agent, d.model);
+    const pickedWorkflow = pickWorkflow(cat.workflows, d.workflow);
+    const req = createRequest({
+      dir: d.dir,
+      text,
+      goal: d.goal,
+      swarm: d.swarm,
+      agent: pickedAgent?.agent ?? null,
+      model: pickedAgent?.model ?? null,
+      workflow: pickedWorkflow,
+    });
+    if (!req) throw new Error("incomplete create request");
+    const reqRev = d.rev;
+    creatingRev.set(reqRev);
+    draft.set({ ...d, error: null });
+    try {
+      const { session: created, live } = await targetCore.create(req);
+      if (selected() === null && draft().rev === reqRev) {
+        draft.set(freshDraft(draft().rev + 1));
+        if (live) {
+          pick({ machine: targetMachine.id, session: created.id, thread: "main" });
+        }
+      }
+      return created;
+    } catch (e) {
+      console.error(`app: session.create failed: ${e}`);
+      if (draft().rev === reqRev) {
+        const kind = e instanceof Failed ? e.failure.kind : null;
+        const detail = e instanceof Failed ? e.failure.message : null;
+        const classified = classifyCreateError(kind, detail);
+        const message = classified.raw ?? t(classified.key ?? "new.error.failed");
+        draft.set({ ...draft(), error: { field: classified.field, message } });
+      }
+      throw e;
+    } finally {
+      if (creatingRev() === reqRev) creatingRev.set(null);
+    }
+  };
+
   const sendMessage = (text: string) => {
-    const id = selected()?.session;
-    if (!id) return Promise.reject(new Error("no session selected"));
-    return core.call("session.send", { session: id, text });
+    const current = selected();
+    if (!current) return createSession(text);
+    const target = coreFor(current.machine);
+    if (!target) return Promise.reject(new Error("machine offline"));
+    return target.call("session.send", { session: current.session, text });
   };
+
   const stopTurn = () => {
-    const id = selected()?.session;
-    if (!id) return Promise.reject(new Error("no session selected"));
-    return core.call("session.stop", { session: id });
+    const current = selected();
+    if (!current) return Promise.reject(new Error("no session selected"));
+    const target = coreFor(current.machine);
+    if (!target) return Promise.reject(new Error("machine offline"));
+    return target.call("session.stop", { session: current.session });
   };
+
   const switchGoal = (on: boolean) => {
-    const id = selected()?.session;
-    if (!id) {
+    const current = selected();
+    if (!current) {
       draft.set({ ...draft(), goal: on });
       return;
     }
-    return core.call("session.goal", { session: id, on });
+    const target = coreFor(current.machine);
+    if (!target) return Promise.reject(new Error("machine offline"));
+    return target.call("session.goal", { session: current.session, on });
   };
+
   const notice = () => {
-    const state = core.state();
+    const state = localCore.state();
     if (state === "unreachable") {
       return (
         <Text testID="conn" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
@@ -162,13 +412,61 @@ function App() {
     if (state === "open") return null;
     return <StatusDot testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
   };
+
+  const ownerForDraft = () => resolvedMachine()?.id ?? draft().owner;
+
   return (
     <View testID="main" class="flex-1 flex-row bg-background">
       <View testID="sidebar" style={{ width: SIDEBAR, padding: space(4) }}>
-        <SessionTree machines={machines} selected={selected} onSelect={pick} onNew={leave} notice={notice} />
+        <SessionTree machines={machines} selected={selected} onSelect={pickFromTree} onNew={leave} flying={flying} notice={notice} />
       </View>
-      <View testID="thread" class="flex-1">
-        <View class="flex-1">{flow()}</View>
+      <View testID="thread" class="flex-1" style={{ zIndex: flying() !== null ? 2 : 0 }}>
+        {isDraft() ? (
+          <NewSession
+            machines={machines}
+            machine={() => draft().machine}
+            dir={() => draft().dir}
+            error={() => draft().error}
+            online={online}
+            busy={isCreating}
+            onMachine={(id) => draft.set({ ...draft(), machine: id, owner: id, dir: "", agent: null, model: null, workflow: null, error: null })}
+            onDir={(dir) => draft.set({ ...draft(), owner: ownerForDraft(), dir, error: null })}
+            onRefreshMachines={refreshMachines}
+          />
+        ) : (
+          <View class="flex-1">
+            <ThreadHeader
+              transitionKey={() => {
+                const cur = nav();
+                return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : "";
+              }}
+              shareKey={() => nav()?.share ?? null}
+              originFontSize={() => nav()?.fontSize ?? type.title.size}
+              title={() => {
+                const cur = selected();
+                if (!cur) return "";
+                return cur.thread === "main" ? (session()?.title ?? "") : cur.thread;
+              }}
+              parentTitle={() => {
+                const cur = selected();
+                if (!cur || cur.thread === "main") return null;
+                return session()?.title ?? "";
+              }}
+              backShareKey={() => {
+                const cur = selected();
+                return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
+              }}
+              onBack={() => {
+                const cur = selected();
+                if (cur && cur.thread !== "main") {
+                  pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
+                }
+              }}
+              onFlying={(k) => flying.set(k)}
+            />
+            <View class="flex-1">{flow()}</View>
+          </View>
+        )}
         {showComposer() ? (
           <Composer
             sessionKey={() => selected()?.session ?? `new:${draft().rev}`}
@@ -179,16 +477,21 @@ function App() {
             agent={() => (selected() ? (session()?.agent ?? null) : draft().agent)}
             model={() => (selected() ? (session()?.model ?? null) : draft().model)}
             workflow={() => (selected() ? (session()?.workflow ?? null) : draft().workflow)}
-            agents={agents}
-            workflows={workflows}
+            agents={activeAgents}
+            workflows={activeWorkflows}
             online={online}
-            canSubmit={() => selected() !== null}
+            canSubmit={() => {
+              if (selected() !== null) return true;
+              const target = resolvedMachine();
+              const cat = catalog();
+              return online() && target !== null && cat?.machine === target.id && draft().dir.trim().length > 0 && !isCreating();
+            }}
             onSend={sendMessage}
             onStop={stopTurn}
             onGoal={switchGoal}
-            onSwarm={(on) => draft.set({ ...draft(), swarm: on })}
-            onAgent={(a, m) => draft.set({ ...draft(), agent: a, model: m })}
-            onWorkflow={(w) => draft.set({ ...draft(), workflow: w })}
+            onSwarm={(on) => draft.set({ ...draft(), owner: ownerForDraft(), swarm: on, error: null })}
+            onAgent={(a, m) => draft.set({ ...draft(), owner: ownerForDraft(), agent: a, model: m, error: null })}
+            onWorkflow={(w) => draft.set({ ...draft(), owner: ownerForDraft(), workflow: w, error: null })}
             onRefresh={refreshCatalogs}
           />
         ) : null}

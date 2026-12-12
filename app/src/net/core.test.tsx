@@ -17,6 +17,7 @@ class FakeCore {
   /** While true, `sessions.list` waits for `answer`. */
   holdList = false;
   listed: { link: FakeLink; id: number }[] = [];
+  created: { link: FakeLink; id: number; params: unknown }[] = [];
   /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead, or undefined to send nothing. */
   faults: (((id: number) => unknown) | null)[] = [];
   /** The thread.read requests in order. */
@@ -82,6 +83,10 @@ class FakeLink implements Link {
     if (request.method === "sessions.list") {
       if (this.core.holdList) this.core.listed.push({ link: this, id: request.id });
       else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: [] } });
+      return;
+    }
+    if (request.method === "session.create") {
+      this.core.created.push({ link: this, id: request.id, params: request.params });
       return;
     }
     const { thread, after, before } = request.params!;
@@ -540,5 +545,37 @@ test("after a reconnect the session list counts as listed only once the new Core
   const { link, id } = fake.listed[0];
   link.push({ type: "reply", id, reply: { method: "sessions.list", result: [] } });
   await until(() => core.listed());
+  core.close();
+});
+
+test("create does not re-insert a session deleted by push before the session.create reply arrives", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+
+  // Case 1: create push then delete push arrive before the session.create reply.
+  const first = core.create({ dir: "/w", agent: "stub", model: null, text: "hi", goal: false });
+  await until(() => fake.created.length === 1);
+  const c1 = fake.created[0];
+  const s1 = session("s-del", "hi");
+  c1.link.push({ type: "session", id: s1.id, session: s1 });
+  await until(() => core.sessions().some((s) => s.id === s1.id));
+  c1.link.push({ type: "session", id: s1.id, session: null });
+  await until(() => !core.sessions().some((s) => s.id === s1.id));
+  c1.link.push({ type: "reply", id: c1.id, reply: { method: "session.create", result: s1 } });
+  const r1 = await first;
+  expect(r1.live).toBe(false);
+  expect(core.sessions().some((s) => s.id === s1.id)).toBe(false);
+
+  // Case 2: reply arrives before any push -> inserted immediately and marked live.
+  const second = core.create({ dir: "/w", agent: "stub", model: null, text: "go", goal: false });
+  await until(() => fake.created.length === 2);
+  const c2 = fake.created[1];
+  const s2 = session("s-live", "go");
+  c2.link.push({ type: "reply", id: c2.id, reply: { method: "session.create", result: s2 } });
+  const r2 = await second;
+  expect(r2.live).toBe(true);
+  expect(core.sessions().map((s) => s.id)).toEqual(["s-live"]);
   core.close();
 });

@@ -2,8 +2,10 @@ import { signal } from "nsh";
 import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { connect } from "websocket";
+import type { Create } from "../protocol/Create";
 import type { Failure } from "../protocol/Failure";
 import type { Frame } from "../protocol/Frame";
+import type { Machine } from "../protocol/Machine";
 import type { Reply } from "../protocol/Reply";
 import type { Request } from "../protocol/Request";
 import type { Session } from "../protocol/Session";
@@ -208,6 +210,25 @@ export class Core {
     }
   }
 
+  /** Creates a session while tracking concurrent pushes so a session deleted before the reply arrives is never re-inserted. */
+  async create(req: Create): Promise<{ session: Session; live: boolean }> {
+    const pushed = new Map<string, Session | null>();
+    this.listing.add(pushed);
+    try {
+      const created = await this.call("session.create", req);
+      if (pushed.has(created.id)) {
+        const latest = pushed.get(created.id);
+        return latest ? { session: latest, live: true } : { session: created, live: false };
+      }
+      if (!this.sessions().some((s) => s.id === created.id)) {
+        this.sessions.set([created, ...this.sessions()]);
+      }
+      return { session: created, live: true };
+    } finally {
+      this.listing.delete(pushed);
+    }
+  }
+
   async call<M extends Method>(method: M, ...params: Params<M> extends undefined ? [] : [Params<M>]): Promise<Result<M>> {
     const link = this.link;
     if (!link || this.state() !== "open") throw new Error(`core: ${method} while not connected`);
@@ -376,9 +397,30 @@ export class Core {
   }
 }
 
-/** Dials this machine's Core with the port and token it wrote to ~/.config/ely/core.json, read again on every attempt. */
-export const local: Dial = async () => {
+async function readCore(): Promise<{ port: number; token: string }> {
   const file = `${homedir()}/.config/ely/core.json`;
-  const core = JSON.parse(await readFile(file, "utf8")) as { port: number; token: string };
-  return connect(`ws://127.0.0.1:${core.port}/api/m/local`, { headers: { Authorization: `Bearer ${core.token}` } });
-};
+  return JSON.parse(await readFile(file, "utf8")) as { port: number; token: string };
+}
+
+/** Reads the machine directory from this machine's Core (`GET /api/machines`). */
+export async function localMachines(): Promise<Machine[]> {
+  const core = await readCore();
+  const res = await fetch(`http://127.0.0.1:${core.port}/api/machines`, {
+    headers: { Authorization: `Bearer ${core.token}` },
+  });
+  if (!res.ok) throw new Error(`core: GET /api/machines returned ${res.status}`);
+  return (await res.json()) as Machine[];
+}
+
+/** Dials one machine's tunnel on this machine's Core, reading core.json again on every attempt. */
+export function localDial(machineId: string): Dial {
+  return async () => {
+    const core = await readCore();
+    return connect(`ws://127.0.0.1:${core.port}/api/m/${encodeURIComponent(machineId)}`, {
+      headers: { Authorization: `Bearer ${core.token}` },
+    });
+  };
+}
+
+/** Dials this machine's Core with the port and token it wrote to ~/.config/ely/core.json, read again on every attempt. */
+export const local: Dial = localDial("local");
