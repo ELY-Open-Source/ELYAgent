@@ -144,7 +144,7 @@ function Fixture() {
         class="flex-1"
         accessibilityElementsHidden={open()}
         importantForAccessibility={open() ? "no-hide-descendants" : "auto"}
-        style={{ display: open() ? "none" : "flex", minHeight: 0 }}
+        style={{ display: open() ? "none" : undefined, minHeight: 0 }}
       >
         <ThreadHeader
           transitionKey={() => "local:s1:main:1"}

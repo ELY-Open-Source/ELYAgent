@@ -43,6 +43,29 @@ test("closing the window hides it and keeps the app running; a reopen shows it a
   expect(app.window("main").state()!.focused).toBe(true);
 });
 
+/** The main column stacks the title, the thread and the input card, the card at the bottom, centered and at most 720 wide. */
+function expectColumn(app: Awaited<ReturnType<typeof open>>) {
+  const thread = app.layout("id:thread")!;
+  const header = app.layout("id:thread-header")!;
+  const card = app.layout("id:composer-card")!;
+  expect([header.x, header.y, header.width]).toEqual([thread.x, thread.y, thread.width]);
+  expect(card.y).toBeGreaterThan(header.y + header.height);
+  expect(card.width).toBe(Math.min(720, thread.width - 32));
+  expect(card.x + card.width / 2).toBe(thread.x + thread.width / 2);
+  expect(thread.y + thread.height - (card.y + card.height)).toBe(16);
+}
+
+test("the main column stacks the title, the thread and the input card, before and after Settings hides it", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
+  await app.waitFor("id:composer-card");
+  expectColumn(app);
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-screen");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  expectColumn(app);
+});
+
 test("settings opens from the sidebar, switches language live across UI and tray, and Escape closes and restores focus", async () => {
   const trays: { icon: { url: string }; tooltip: string; menu: { label: string; role?: string }[] }[] = [];
   const app = await open("./App.tsx", {

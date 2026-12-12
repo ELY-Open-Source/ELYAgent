@@ -385,7 +385,7 @@ function App() {
           class="flex-1"
           accessibilityElementsHidden={settingsOpen()}
           importantForAccessibility={settingsOpen() ? "no-hide-descendants" : "auto"}
-          style={{ display: settingsOpen() ? "none" : "flex", minHeight: 0 }}
+          style={{ display: settingsOpen() ? "none" : undefined, minHeight: 0 }}
         >
           <ThreadHeader
             transitionKey={() => {
