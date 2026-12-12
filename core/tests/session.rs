@@ -7,7 +7,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use ely::agents::{Decl, Found, Params, Settings};
-use ely::protocol::ErrorKind;
+use ely::protocol::{ErrorKind, FollowupTurn};
 use ely::session::{Meta, New, Progress, Run, SessionError, Sessions};
 use ely::text;
 use ely::store::{self, Kind, Status, Thread};
@@ -150,17 +150,17 @@ async fn followup_answers_from_a_fork_while_the_main_turn_runs() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let before = kinds(&sessions, &main.id);
-    let first = sessions.followup(&main.id, "first?".into()).await.unwrap();
+    let first = sessions.followup(&main.id, "first?".into(), Vec::new()).await.unwrap();
     let running = status(&sessions, &main.id);
-    let (second, third) = tokio::join!(sessions.followup(&main.id, "second?".into()), sessions.followup(&main.id, "third?".into()));
-    let (second, third) = (second.unwrap(), third.unwrap());
+    let history = vec![FollowupTurn { question: "first?".into(), answer: first.text.clone() }];
+    let second = sessions.followup(&main.id, "second?".into(), history).await.unwrap();
     let during = kinds(&sessions, &main.id);
     wait_for(&sessions, &main.id, Status::Waiting).await;
     let after = kinds(&sessions, &main.id);
     let plain = sessions.create(new(&other, "plain", "hi")).unwrap();
     wait_for(&sessions, &plain.id, Status::Waiting).await;
-    let no_fork = sessions.followup(&plain.id, "why?".into()).await.err();
-    let missing = sessions.followup(&"0".repeat(32), "q".into()).await.err();
+    let no_fork = sessions.followup(&plain.id, "why?".into(), Vec::new()).await.err();
+    let missing = sessions.followup(&"0".repeat(32), "q".into(), Vec::new()).await.err();
     for id in [&main.id, &plain.id] {
         sessions.delete(id).await.unwrap();
     }
@@ -168,7 +168,6 @@ async fn followup_answers_from_a_fork_while_the_main_turn_runs() {
     assert_eq!((first.text.as_str(), first.tokens), ("stub: first?", Some(12)));
     assert_eq!(running, Status::Running, "the main turn was interrupted");
     assert_eq!(second.text, "stub: Earlier follow-up questions and answers:\n\nQuestion: first?\nAnswer: stub: first?\n\nQuestion: second?");
-    assert!(third.text.ends_with("Question: second?\nAnswer: stub: Earlier follow-up questions and answers:\n\nQuestion: first?\nAnswer: stub: first?\n\nQuestion: second?\n\nQuestion: third?"), "{}", third.text);
     assert_eq!(during, before, "the follow-up added events to the main thread");
     let finished = [Kind::Text { text: "stub: long".into() }, Kind::Status { status: Status::Waiting }];
     assert_eq!(after, [before.as_slice(), &finished].concat(), "the main turn did not finish on its own");
@@ -360,7 +359,7 @@ async fn delete_ends_a_waiting_followup() {
     let main = sessions.create(new(&project, "slow", "long")).unwrap();
     let asking = tokio::spawn({
         let (sessions, id) = (sessions.clone(), main.id.clone());
-        async move { sessions.followup(&id, "q".into()).await }
+        async move { sessions.followup(&id, "q".into(), Vec::new()).await }
     });
     tokio::time::sleep(Duration::from_secs(1)).await;
     let start = Instant::now();

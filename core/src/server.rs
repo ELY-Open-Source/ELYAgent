@@ -143,7 +143,7 @@ impl Core {
                 let (dir, base) = self.sessions.files(&t.session)?;
                 blocking("files.diff", move || files::diff(&dir, base.as_deref()).map_err(Failure::from)).await.map(|text| Reply::FilesDiff(FileText { text }))
             }
-            Call::FollowupAsk(f) => Ok(Reply::FollowupAsk(self.sessions.followup(&f.session, f.question).await?)),
+            Call::FollowupAsk(f) => Ok(Reply::FollowupAsk(self.sessions.followup(&f.session, f.question, f.earlier).await?)),
             Call::WorkflowsList => {
                 let _settings = self.settings.lock().await;
                 let dir = self.workflows();

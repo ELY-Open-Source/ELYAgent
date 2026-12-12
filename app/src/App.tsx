@@ -7,7 +7,10 @@ import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
 import { Core, Failed, local, localDial, localMachines, type ThreadView } from "./net/core";
 import { FloatPanel } from "./panel/FloatPanel";
+import { FollowupStore, type FollowupTarget } from "./panel/followup";
+import { FollowupPanel } from "./panel/FollowupPanel";
 import type { AgentInfo } from "./protocol/AgentInfo";
+import type { FollowupTurn } from "./protocol/FollowupTurn";
 import type { Machine } from "./protocol/Machine";
 import type { Session } from "./protocol/Session";
 import type { Workflow } from "./protocol/Workflow";
@@ -79,6 +82,7 @@ function App() {
   const peers = new Map<string, Core>();
   const peersVersion = signal(0);
   const directory = signal<Machine[]>([]);
+  const followups = new FollowupStore();
 
   cleanup(() => {
     localCore.close();
@@ -113,6 +117,7 @@ function App() {
       if (!keep.has(id)) {
         peer.close();
         peers.delete(id);
+        followups.clearMachine(id);
         changed = true;
       }
     }
@@ -165,6 +170,18 @@ function App() {
       return { machine: { ...m, online: peerOnline }, sessions: peer?.sessions() ?? [] };
     });
   };
+
+  effect(() => {
+    for (const entry of machines()) {
+      const c = coreFor(entry.machine.id);
+      if (c && c.listed()) {
+        followups.pruneMachine(
+          entry.machine.id,
+          entry.sessions.map((s) => s.id),
+        );
+      }
+    }
+  });
 
   const resolvedMachine = () => pickMachine(machines(), draft().machine);
   const activeMachineId = () => selected()?.machine ?? resolvedMachine()?.id ?? null;
@@ -391,6 +408,12 @@ function App() {
     return target.call("session.stop", { session: current.session });
   };
 
+  const askFollowup = (target: FollowupTarget, question: string, earlier: FollowupTurn[]) => {
+    const core = coreFor(target.machine);
+    if (!core) return Promise.reject(new Error("machine offline"));
+    return core.call("followup.ask", { session: target.session, question, earlier });
+  };
+
   const switchGoal = (on: boolean) => {
     const current = selected();
     if (!current) {
@@ -468,7 +491,20 @@ function App() {
             />
             <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
               {flow()}
-              <FloatPanel area={flowArea} />
+              <FloatPanel
+                area={flowArea}
+                followup={() => (
+                  <FollowupPanel
+                    target={() => {
+                      const cur = selected();
+                      return cur ? { machine: cur.machine, session: cur.session } : null;
+                    }}
+                    store={followups}
+                    online={online}
+                    onAsk={askFollowup}
+                  />
+                )}
+              />
             </View>
           </View>
         )}

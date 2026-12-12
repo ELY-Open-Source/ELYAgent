@@ -1,0 +1,165 @@
+import { computed, reduceMotion, Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import type { Answer } from "../protocol/Answer";
+import type { FollowupTurn } from "../protocol/FollowupTurn";
+import { IconButton, List, Spinner, TextArea, TextView } from "../ui/kit";
+import { space, type } from "../ui/tokens";
+import { sessionFollowupKey, type FollowupEntry, type FollowupStore, type FollowupTarget } from "./followup";
+
+export type FollowupPanelProps = {
+  /** Machine and session owning the follow-up history and draft; null when no session is selected. */
+  target: () => FollowupTarget | null;
+  store: FollowupStore;
+  online: () => boolean;
+  onAsk: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) => Promise<Answer>;
+};
+
+const ANSWER_TEXT = {
+  root: { fontSize: type.small.size, fontWeight: type.small.weight, lineHeight: space(5) },
+  heading: { fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: space(6) },
+} as const;
+
+function FollowupRow(props: { entry: () => FollowupEntry }) {
+  const status = computed(() => props.entry().status);
+  const tokens = computed(() => props.entry().tokens);
+  const error = computed(() => props.entry().error);
+
+  return (
+    <View testID={`followup-item-${props.entry().id}`} style={{ gap: space(2) }}>
+      <View
+        class="bg-muted"
+        selectable
+        style={{
+          alignSelf: "flex-end",
+          maxWidth: "85%",
+          paddingHorizontal: space(3),
+          paddingVertical: space(2),
+          borderRadius: space(1),
+        }}
+      >
+        <Text
+          testID={`followup-question-${props.entry().id}`}
+          class="text-foreground"
+          style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5) }}
+        >
+          {props.entry().question}
+        </Text>
+      </View>
+      {status() === "pending" ? (
+        <View testID={`followup-pending-${props.entry().id}`} style={{ paddingVertical: space(1) }}>
+          <Spinner label={t("status.running")} variant="dots" size="small" />
+        </View>
+      ) : null}
+      {status() === "answered" ? (
+        <View style={{ gap: space(1) }}>
+          <TextView
+            testID={`followup-answer-${props.entry().id}`}
+            markdown={props.entry().answer ?? ""}
+            selectable
+            styles={ANSWER_TEXT}
+          />
+          {tokens() !== null ? (
+            <Text
+              testID={`followup-tokens-${props.entry().id}`}
+              class="text-muted-foreground"
+              style={{ fontSize: type.small.size, lineHeight: space(5) }}
+            >
+              {t("followup.tokens", { count: tokens()! })}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {status() === "failed" && error() !== null ? (
+        <View selectable style={{ gap: space(1) }}>
+          <Text
+            testID={`followup-error-${props.entry().id}`}
+            class={error()!.unavailable ? "text-muted-foreground" : "text-destructive"}
+            style={{
+              fontSize: type.small.size,
+              fontWeight: error()!.unavailable ? type.small.weight : type.smallStrong.weight,
+              lineHeight: space(5),
+            }}
+          >
+            {t(error()!.key)}
+          </Text>
+          {error()!.raw !== null ? (
+            <Text
+              testID={`followup-error-detail-${props.entry().id}`}
+              class="text-muted-foreground"
+              style={{ fontSize: type.small.size, lineHeight: space(5) }}
+            >
+              {error()!.raw}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Follow-up mode inside the floating panel: asks against the main session's fork, carries earlier Q&A, and renders token usage or failures. */
+export function FollowupPanel(props: FollowupPanelProps) {
+  const key = computed(() => {
+    const t = props.target();
+    return t ? sessionFollowupKey(t.machine, t.session) : "";
+  });
+  const entries = computed(() => props.store.entries(key()));
+  const draft = computed(() => props.store.draft(key()));
+  const disabled = () => !props.online() || props.target() === null;
+  const canAsk = () => !disabled() && draft().trim().length > 0;
+
+  const submit = () => {
+    if (!canAsk()) return;
+    const target = props.target();
+    if (!target) return;
+    const question = draft();
+    void props.store.ask(sessionFollowupKey(target.machine, target.session), question, (q, earlier) =>
+      props.onAsk(target, q, earlier),
+    );
+  };
+
+  return (
+    <View testID="followup-panel" class="flex-1" style={{ minHeight: 0, gap: space(3) }}>
+      {entries().length > 0 ? (
+        <List
+          testID="followup-list"
+          class="flex-1"
+          each={entries()}
+          keyExtractor={(e) => e.key}
+          initialScrollAtEnd
+          alignment="bottom"
+          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
+          contentStyle={{ gap: space(4) }}
+        >
+          {(entry) => <FollowupRow entry={entry} />}
+        </List>
+      ) : (
+        <View class="flex-1" />
+      )}
+      <View testID="followup-bar" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <TextArea
+            testID="followup-input"
+            label={t("followup.input")}
+            placeholder={t("followup.placeholder")}
+            value={draft()}
+            variant="grow"
+            disabled={disabled()}
+            onChange={(e) => props.store.setDraft(key(), e.value)}
+          />
+        </View>
+        <View style={{ paddingBottom: space(6) }}>
+          <IconButton
+            testID="followup-ask"
+            glyph="send"
+            label={t("followup.ask")}
+            variant="primary"
+            size="small"
+            disabled={!canAsk()}
+            onPress={submit}
+          />
+        </View>
+      </View>
+    </View>
+  );
+}

@@ -171,10 +171,8 @@ struct Live {
     notes: broadcast::Sender<Note>,
     /// Held while the agent is started or closed, so the session never has two agent processes.
     link: Arc<tokio::sync::Mutex<()>>,
-    /// Earlier follow-up questions and answers of this Core run; they are not part of any thread.
-    followups: Vec<(String, String)>,
     /// Follow-ups waiting in the order asked; one task answers them while `asking`.
-    asks: VecDeque<(String, Reply)>,
+    asks: VecDeque<(String, Vec<protocol::FollowupTurn>, Reply)>,
     asking: bool,
     /// Worker threads and agents by role; empty outside Swarm.
     seats: HashMap<String, swarm::Seat>,
@@ -214,7 +212,6 @@ impl Live {
             deleting: false,
             notes,
             link: Arc::default(),
-            followups: Vec::new(),
             asks: VecDeque::new(),
             asking: false,
         }
@@ -556,7 +553,7 @@ impl Sessions {
         };
         guard.armed = false;
         self.drop_tickets(id, false);
-        for (_, reply) in session.asks.drain(..) {
+        for (_, _, reply) in session.asks.drain(..) {
             if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
                 debug!(session = %id, "queued follow-up left before delete");
             }

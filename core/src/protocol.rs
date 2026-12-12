@@ -154,6 +154,8 @@ pub struct ThreadRead {
 pub struct Followup {
     pub session: String,
     pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<FollowupTurn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -268,6 +270,13 @@ pub struct Answer {
     pub text: String,
     /// Tokens used, when the agent reports usage.
     pub tokens: Option<u64>,
+}
+
+/// One earlier follow-up question and answer sent along with the next question.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FollowupTurn {
+    pub question: String,
+    pub answer: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

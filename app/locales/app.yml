@@ -200,3 +200,27 @@ panel.expand:
 panel.compact:
   en: "Compact"
   zh-CN: "紧凑"
+followup.input:
+  en: "Follow-up question"
+  zh-CN: "追问内容"
+followup.placeholder:
+  en: "Ask a follow-up"
+  zh-CN: "输入追问"
+followup.ask:
+  en: "Ask"
+  zh-CN: "提问"
+followup.tokens:
+  en: "%{count} tokens"
+  zh-CN: "%{count} tokens"
+followup.unavailable.no_fork:
+  en: "Agent does not support session fork"
+  zh-CN: "当前 agent 不支持分叉，追问不可用"
+followup.unavailable.worker_mode:
+  en: "Agent has no read-only Worker mode"
+  zh-CN: "当前 agent 缺少只读 Worker 模式，追问不可用"
+followup.error.no_load:
+  en: "Agent does not support session resume"
+  zh-CN: "当前 agent 不支持续接，无法追问"
+followup.error.failed:
+  en: "Follow-up failed"
+  zh-CN: "追问失败"

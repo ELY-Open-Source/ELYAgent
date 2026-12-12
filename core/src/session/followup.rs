@@ -26,12 +26,12 @@ impl Drop for Delivery<'_> {
 
 impl Sessions {
     /// Answers `question` in a read-only fork of the main session's current state, after every follow-up asked before it; the main thread gets no event.
-    pub async fn followup(self: &Arc<Self>, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
+    pub async fn followup(self: &Arc<Self>, id: &str, question: String, earlier: Vec<protocol::FollowupTurn>) -> Result<protocol::Answer, SessionError> {
         let (tx, rx) = oneshot::channel();
         {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            s.asks.push_back((question, tx));
+            s.asks.push_back((question, earlier, tx));
             if !s.asking {
                 s.asking = true;
                 tokio::spawn(self.clone().asker(id.to_owned()));
@@ -43,7 +43,7 @@ impl Sessions {
     /// Answers the session's follow-ups one by one until none is waiting; an error once the session is deleted becomes not found.
     async fn asker(self: Arc<Self>, id: String) {
         loop {
-            let (question, reply) = {
+            let (question, earlier, reply) = {
                 let mut live = self.lock();
                 let Some(s) = live.get_mut(&id) else { return };
                 match s.asks.pop_front() {
@@ -54,7 +54,7 @@ impl Sessions {
                     }
                 }
             };
-            let answer = match self.answer(&id, question).await {
+            let answer = match self.answer(&id, question, earlier).await {
                 Err(e) if self.lock().get(&id).is_none_or(|s| s.deleting) => {
                     info!(session = %id, error = %e, "follow-up ended by delete");
                     Err(SessionError::NotFound(id.clone()))
@@ -67,11 +67,11 @@ impl Sessions {
         }
     }
 
-    async fn answer(&self, id: &str, question: String) -> Result<protocol::Answer, SessionError> {
-        let (meta, earlier) = {
+    async fn answer(&self, id: &str, question: String, earlier: Vec<protocol::FollowupTurn>) -> Result<protocol::Answer, SessionError> {
+        let meta = {
             let live = self.lock();
             let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            (s.meta.clone(), s.followups.clone())
+            s.meta.clone()
         };
         self.usable(&meta).map_err(|e| SessionError::Agent(e.into()))?;
         let agent = self.agent(id).await.map_err(SessionError::Agent)?;
@@ -98,20 +98,21 @@ impl Sessions {
             warn!(session = %id, fork = %fork.id, stop = ?turn.stop_reason, "follow-up did not end its turn; answer dropped");
             return Err(SessionError::Agent(AcpError::Agent(format!("the follow-up ended with {:?} instead of an answer", turn.stop_reason)).into()));
         }
-        info!(session = %id, fork = %fork.id, ?tokens, earlier = earlier.len(), "follow-up answered");
-        if let Some(s) = self.lock().get_mut(id) {
-            s.followups.push((question, text.clone()));
+        if self.lock().get(id).is_none_or(|s| s.deleting) {
+            info!(session = %id, fork = %fork.id, "follow-up finished after delete started");
+            return Err(SessionError::NotFound(id.to_owned()));
         }
+        info!(session = %id, fork = %fork.id, ?tokens, earlier = earlier.len(), "follow-up answered");
         Ok(protocol::Answer { text, tokens })
     }
 }
 
 /// The follow-up prompt: earlier questions and answers as text, then the question.
-fn ask(earlier: &[(String, String)], question: &str) -> String {
+fn ask(earlier: &[protocol::FollowupTurn], question: &str) -> String {
     if earlier.is_empty() {
         return question.to_owned();
     }
-    let history: Vec<String> = earlier.iter().map(|(q, a)| format!("Question: {q}\nAnswer: {a}")).collect();
+    let history: Vec<String> = earlier.iter().map(|t| format!("Question: {}\nAnswer: {}", t.question, t.answer)).collect();
     format!("Earlier follow-up questions and answers:\n\n{}\n\nQuestion: {question}", history.join("\n\n"))
 }
 

@@ -207,6 +207,7 @@ export function FloatPanel(props: FloatPanelProps) {
   });
 
   const isFollowup = computed(() => mode() === "followup");
+  const showBody = computed(() => open() || lifted());
 
   return (
     <View
@@ -397,7 +398,7 @@ export function FloatPanel(props: FloatPanelProps) {
             </View>
           </View>
           <View testID="panel-body" class="flex-1" style={{ minHeight: 0, opacity: bodyShown }}>
-            {isFollowup() ? (props.followup ? props.followup() : null) : (props.files ? props.files() : null)}
+            {showBody() ? (isFollowup() ? (props.followup ? props.followup() : null) : (props.files ? props.files() : null)) : null}
           </View>
         </View>
       </View>
