@@ -18,6 +18,12 @@ export function duration(kind: keyof typeof PHONE): number {
 
 export const curve = (ms: number) => ({ type: "bezier", bezier: EASE, duration: ms }) as const;
 export const bounce = (ms: number) => ({ type: "bezier", bezier: BOUNCE, duration: ms }) as const;
+/** Moves within a screen (rows making room) ease in and out, frames and values on the same curve. */
+const SHIFT: [number, number, number, number] = [0.42, 0, 0.58, 1];
+export const shift = (ms: number) => ({ type: "bezier", bezier: SHIFT, duration: ms }) as const;
+export const slide = (value: AnimatedValue, to: number, ms: number) => value.timing(to, { duration: ms, easing: SHIFT });
+/** Reduced motion's short fade, in or out. */
+export const fade = (opacity: AnimatedValue, to: number) => opacity.timing(to, { duration: FADE });
 export const BOUNCE_CSS = `cubic-bezier(${BOUNCE[0]}, ${BOUNCE[1]}, ${BOUNCE[2]}, ${BOUNCE[3]})` as const;
 
 /** Moves a value along the A7 curve: text that changes size scales with its box. */

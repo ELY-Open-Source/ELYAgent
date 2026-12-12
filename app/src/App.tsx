@@ -334,17 +334,18 @@ function App() {
 
   return (
     <View testID="main" class="flex-1 flex-row bg-background">
-      <View testID="sidebar" style={{ width: SIDEBAR, padding: space(4) }}>
+      <View testID="sidebar" style={{ width: SIDEBAR, paddingHorizontal: space(2), paddingVertical: space(4) }}>
         <SessionTree
           machines={machines}
           selected={selected}
           onSelect={pickFromTree}
-          onNew={() => {
+          onNew={(at) => {
             settingsOpen.set(false);
-            const at = selected()?.machine ?? null;
-            const from = session();
+            const open = selected();
+            const dir = session()?.dir;
+            const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
             leave();
-            if (at && from) draft.seed(at, from.dir);
+            if (from) draft.seed(from.machine, from.dir);
             input.focus();
           }}
           onSettings={toggleSettings}

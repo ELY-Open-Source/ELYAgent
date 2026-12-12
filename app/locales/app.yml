@@ -38,6 +38,12 @@ tray.quit:
 session.new:
   en: "New session"
   zh-CN: "新会话"
+tree.search:
+  en: "Search"
+  zh-CN: "搜索"
+tree.folder.new:
+  en: "New session in %{folder}"
+  zh-CN: "在 %{folder} 中新建会话"
 status.running:
   en: Running
   zh-CN: 运行中
@@ -74,6 +80,21 @@ time.seconds:
 time.minutes:
   en: "%{m}m %{s}s"
   zh-CN: "%{m}分%{s}秒"
+time.ago.now:
+  en: "now"
+  zh-CN: "刚刚"
+time.ago.minutes:
+  en: "%{n}m"
+  zh-CN: "%{n}分钟"
+time.ago.hours:
+  en: "%{n}h"
+  zh-CN: "%{n}小时"
+time.ago.days:
+  en: "%{n}d"
+  zh-CN: "%{n}天"
+time.ago.weeks:
+  en: "%{n}w"
+  zh-CN: "%{n}周"
 flow.tool.input:
   en: "Input"
   zh-CN: "输入"

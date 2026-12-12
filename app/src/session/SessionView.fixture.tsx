@@ -71,6 +71,12 @@ const INITIAL_MACHINES = (): MachineSessions[] => [
   { machine: { id: "m3", name: "Linux-Box", online: true }, sessions: [] },
 ];
 
+/** The reviewer Worker's thread in s1, its latest reply last (acceptance 23). */
+const REVIEWER: ThreadEvent[] = [
+  { seq: 1, at: 1, type: "user", text: "Review the callback change." },
+  { seq: 2, at: 2, type: "text", text: "Two retries lack a timeout." },
+];
+
 const HOME = "C:\\Users\\dev";
 /** A folder name too long for the folder button. */
 const LONG = "customer-portal-redesign-2026-migration-staging";
@@ -125,7 +131,7 @@ function Fixture() {
   const flying = signal<string | null>(null);
   let navSeq = 0;
   const lastCreate = signal<string>("none");
-  const eventsBySession = signal<Record<string, ThreadEvent[]>>({});
+  const eventsBySession = signal<Record<string, ThreadEvent[]>>({ "s1:reviewer": REVIEWER });
   let nextCreateError: { kind: ErrorKind; message: string } | null = null;
   let nextLoginStuck = false;
   let holdCreate = false;
@@ -214,11 +220,12 @@ function Fixture() {
   };
 
   const input = caret();
-  const startNew = () => {
-    const at = selected()?.machine ?? null;
-    const from = currentSession();
+  const startNew = (at: { machine: string; dir: string } | null) => {
+    const open = selected();
+    const dir = currentSession()?.dir;
+    const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
     leave();
-    if (at && from) draft.seed(at, from.dir);
+    if (from) draft.seed(from.machine, from.dir);
     input.focus();
   };
 

@@ -219,6 +219,18 @@ test("a create on the way when its machine drops out lands on neither the draft 
   expect(folder(app)).toBe("pay");
 });
 
+test("a Worker's latest reply shows two clicks after the app opens: its session, then the Worker", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:session:m1:s1");
+  expect(app.shows("id:worker:m1:s1:reviewer")).toBe(false);
+  expect(app.shows("text:Two retries lack a timeout.")).toBe(false);
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:worker:m1:s1:reviewer");
+  await app.press("id:worker:m1:s1:reviewer");
+  await app.waitFor("text:Two retries lack a timeout.");
+  expect(app.accessibility("id:thread-title")!.label).toBe("reviewer");
+});
+
 test("the header reads folder / title, a draft's New session and a Worker's back key; the conversation and the input card share one centered column with Send at the row's end", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
   await app.waitFor("id:new-dir");
@@ -651,6 +663,12 @@ test("row title pairs via sharedElement, hides the source title during flight, h
   await app.clock!.runFor(350);
   expect(app.shows("text:flying:none")).toBe(true);
   expect(app.viewStyle("id:title:m1:s2")!.opacity).toBe(1);
+
+  // Workers list under the selected session only: back to s1, then its reviewer.
+  await app.press("id:session:m1:s1");
+  await app.waitUntil(() => app.accessibility("id:thread-title")!.label === "Refactor payment callback");
+  await app.clock!.runFor(350);
+  expect(app.shows("text:flying:none")).toBe(true);
 
   // Clicking a Worker row hides its source title during flight and shows back button; pressing back returns synchronously.
   await app.press("id:worker:m1:s1:reviewer");

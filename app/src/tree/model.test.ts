@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { formatProgress, isSelected, selectionExists, sortSessions, statusVariant, treeRows } from "./model";
+import { ago, folderKey, formatProgress, isSelected, selectionExists, sidebarRows, statusVariant } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -17,6 +17,10 @@ function makeSession(overrides: Partial<Session> = {}): Session {
   };
 }
 
+const mac: Machine = { id: "mac", name: "Mac", online: true };
+const box: Machine = { id: "box", name: "Box", online: false };
+const none = new Set<string>();
+
 test("formatProgress formats Goal counts only when Goal is enabled and progress exists", () => {
   expect(formatProgress(makeSession({ goal: true, progress: { open: 26, done: 12, failed: 2 } }))).toBe("12/40 · 2 [!]");
   expect(formatProgress(makeSession({ goal: true, progress: { open: 9, done: 3, failed: 0 } }))).toBe("3/12");
@@ -24,14 +28,131 @@ test("formatProgress formats Goal counts only when Goal is enabled and progress 
   expect(formatProgress(makeSession({ goal: false, progress: { open: 5, done: 5, failed: 1 } }))).toBeNull();
 });
 
-test("sortSessions orders sessions across machines by most recent activity first", () => {
-  const m1: Machine = { id: "m1", name: "Mac", online: true };
-  const m2: Machine = { id: "m2", name: "Linux", online: false };
-  const sorted = sortSessions([
-    { machine: m1, sessions: [makeSession({ id: "old", active: 10, created: 10 }), makeSession({ id: "tie-b", active: 50, created: 20 })] },
-    { machine: m2, sessions: [makeSession({ id: "newest", active: 90, created: 30 }), makeSession({ id: "tie-a", active: 50, created: 25 })] },
+test("sidebarRows groups a machine's sessions by folder, newest folder and session first, and names same-named folders by their parent", () => {
+  const { rows, target } = sidebarRows(
+    [
+      {
+        machine: mac,
+        sessions: [
+          makeSession({ id: "a1", dir: "/a/app", active: 10 }),
+          makeSession({ id: "lib", dir: "/c/lib", active: 50 }),
+          makeSession({ id: "b1", dir: "/b/app", active: 30 }),
+          makeSession({ id: "a2", dir: "/a/app", active: 40, created: 5 }),
+          makeSession({ id: "a3", dir: "/a/app", active: 40, created: 9 }),
+        ],
+      },
+    ],
+    null,
+    none,
+  );
+  expect(rows.map((r) => r.key)).toEqual([
+    folderKey("mac", "/c/lib"),
+    "session:mac:lib",
+    folderKey("mac", "/a/app"),
+    "session:mac:a3",
+    "session:mac:a2",
+    "session:mac:a1",
+    folderKey("mac", "/b/app"),
+    "session:mac:b1",
   ]);
-  expect(sorted.map((e) => `${e.machine.id}:${e.session.id}`)).toEqual(["m2:newest", "m2:tie-a", "m1:tie-b", "m1:old"]);
+  expect(rows.filter((r) => r.kind === "folder").map((r) => (r.kind === "folder" ? r.label : ""))).toEqual(["lib", "a/app", "b/app"]);
+  expect(target).toBeNull();
+});
+
+test("sidebarRows lists Workers under the selected session only and lights the selected thread's row", () => {
+  const swarm = makeSession({ id: "sw", active: 20, workers: [{ role: { name: "advisor", agent: "claude" } }, { role: { name: "reviewer", agent: "codex" } }] });
+  const other = makeSession({ id: "ot", active: 10, workers: [{ role: { name: "writer", agent: "agy" } }] });
+  const groups = [{ machine: mac, sessions: [swarm, other] }];
+
+  const plain = sidebarRows(groups, null, none);
+  expect(plain.rows.some((r) => r.kind === "worker")).toBe(false);
+
+  const main = sidebarRows(groups, { machine: "mac", session: "sw", thread: "main" }, none);
+  expect(main.rows.map((r) => r.key)).toEqual([folderKey("mac", "/repo"), "session:mac:sw", "worker:mac:sw:advisor", "worker:mac:sw:reviewer", "session:mac:ot"]);
+  expect(main.target).toBe("session:mac:sw");
+
+  const worker = sidebarRows(groups, { machine: "mac", session: "sw", thread: "reviewer" }, none);
+  expect(worker.target).toBe("worker:mac:sw:reviewer");
+});
+
+test("a collapsed folder hides its sessions and their Workers, and the highlight of a selection inside it lands on the folder", () => {
+  const groups = [
+    {
+      machine: mac,
+      sessions: [
+        makeSession({ id: "in", dir: "/work", active: 30, workers: [{ role: { name: "reviewer", agent: "codex" } }] }),
+        makeSession({ id: "out", dir: "/play", active: 20 }),
+      ],
+    },
+  ];
+  const shut = new Set([folderKey("mac", "/work")]);
+  const main = sidebarRows(groups, { machine: "mac", session: "in", thread: "main" }, shut);
+  expect(main.rows.map((r) => r.key)).toEqual([folderKey("mac", "/work"), folderKey("mac", "/play"), "session:mac:out"]);
+  expect(main.rows[0].kind === "folder" && main.rows[0].open).toBe(false);
+  expect(main.target).toBe(folderKey("mac", "/work"));
+  expect(sidebarRows(groups, { machine: "mac", session: "in", thread: "reviewer" }, shut).target).toBe(folderKey("mac", "/work"));
+  expect(sidebarRows(groups, { machine: "mac", session: "out", thread: "main" }, shut).target).toBe("session:mac:out");
+});
+
+test("no two rows share a key, so a session named like another machine still gets the highlight", () => {
+  const hex = "0123456789abcdef0123456789abcdef";
+  const groups = [
+    { machine: { id: hex, name: "Hex", online: true }, sessions: [] },
+    { machine: { id: "machine", name: "Plain", online: true }, sessions: [makeSession({ id: hex })] },
+  ];
+  const { rows, target } = sidebarRows(groups, { machine: "machine", session: hex, thread: "main" }, none);
+  expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
+  expect(rows.find((r) => r.key === target)?.kind).toBe("session");
+});
+
+test("rows stack at 28 with 8 above a later folder; more than one machine adds a header per machine, in directory order, 16 above the later ones", () => {
+  const one = sidebarRows(
+    [{ machine: mac, sessions: [makeSession({ id: "x", dir: "/x", active: 20 }), makeSession({ id: "y", dir: "/y", active: 10 })] }],
+    null,
+    none,
+  );
+  expect(one.rows.map((r) => [r.key, r.pad, r.y])).toEqual([
+    [folderKey("mac", "/x"), 0, 0],
+    ["session:mac:x", 0, 28],
+    [folderKey("mac", "/y"), 8, 64],
+    ["session:mac:y", 0, 92],
+  ]);
+
+  const two = sidebarRows(
+    [
+      { machine: mac, sessions: [makeSession({ id: "old", dir: "/m", active: 1 })] },
+      { machine: box, sessions: [makeSession({ id: "new", dir: "/b", active: 99 })] },
+      { machine: { id: "empty", name: "Empty", online: true }, sessions: [] },
+    ],
+    null,
+    none,
+  );
+  expect(two.rows.map((r) => [r.key, r.pad, r.y])).toEqual([
+    ["machine:mac", 0, 0],
+    [folderKey("mac", "/m"), 0, 28],
+    ["session:mac:old", 0, 56],
+    ["machine:box", 16, 100],
+    [folderKey("box", "/b"), 0, 128],
+    ["session:box:new", 0, 156],
+    ["machine:empty", 16, 200],
+  ]);
+});
+
+test("ago steps through now, minutes, hours, days and weeks", () => {
+  const MIN = 60_000;
+  const at = 1_000_000_000_000;
+  const step = (gone: number) => ago(at - gone, at);
+  expect(step(0)).toEqual({ key: "time.ago.now", n: 0 });
+  expect(step(-5 * MIN)).toEqual({ key: "time.ago.now", n: 0 });
+  expect(step(MIN - 1)).toEqual({ key: "time.ago.now", n: 0 });
+  expect(step(MIN)).toEqual({ key: "time.ago.minutes", n: 1 });
+  expect(step(60 * MIN - 1)).toEqual({ key: "time.ago.minutes", n: 59 });
+  expect(step(60 * MIN)).toEqual({ key: "time.ago.hours", n: 1 });
+  expect(step(24 * 60 * MIN - 1)).toEqual({ key: "time.ago.hours", n: 23 });
+  expect(step(24 * 60 * MIN)).toEqual({ key: "time.ago.days", n: 1 });
+  expect(step(7 * 24 * 60 * MIN - 1)).toEqual({ key: "time.ago.days", n: 6 });
+  expect(step(7 * 24 * 60 * MIN)).toEqual({ key: "time.ago.weeks", n: 1 });
+  expect(step(30 * 24 * 60 * MIN)).toEqual({ key: "time.ago.weeks", n: 4 });
 });
 
 test("statusVariant maps online states and forces offline machines to offline", () => {
@@ -61,22 +182,4 @@ test("selectionExists checks both main and worker threads", () => {
   expect(selectionExists(groups, { machine: "local", session: "missing", thread: "main" })).toBe(false);
   expect(isSelected({ machine: "local", session: "s1", thread: "main" }, "local", "s1", "main")).toBe(true);
   expect(isSelected(null, "local", "s1", "main")).toBe(false);
-});
-
-test("treeRows puts each session's Worker rows right after it, keyed by machine, session and role", () => {
-  const m: Machine = { id: "m", name: "Mac", online: true };
-  const rows = treeRows([
-    {
-      machine: m,
-      sessions: [
-        makeSession({ id: "old", active: 10 }),
-        makeSession({ id: "new", active: 20, workers: [{ role: { name: "reviewer", agent: "codex" } }] }),
-      ],
-    },
-  ]);
-  expect(rows.map((r) => [r.key, r.worker])).toEqual([
-    ["m:new", null],
-    ["m:new:reviewer", "reviewer"],
-    ["m:old", null],
-  ]);
 });

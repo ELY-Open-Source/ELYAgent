@@ -1,6 +1,8 @@
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
 import type { Status } from "../protocol/Status";
+import { folderLabel } from "../session/model";
+import { row as rowSize, space } from "../ui/tokens";
 
 export type MachineSessions = {
   machine: Machine;
@@ -13,16 +15,82 @@ export type ThreadSelection = {
   thread: string;
 };
 
-export type SessionEntry = {
+/** Every sidebar row is one text row high (A11). */
+export const ROW = rowSize.text;
+/** Room above a folder that follows another folder's rows, and above a later machine's name. */
+const FOLDER_GAP = space(2);
+const MACHINE_GAP = space(4);
+
+type RowBase = {
+  key: string;
   machine: Machine;
-  session: Session;
+  /** Room above the row, then where the row's box starts in the list. */
+  pad: number;
+  y: number;
 };
 
-/** One row of the tree: a session, or one of its Swarm Workers when `worker` is set; `key` names it across updates. */
-export type TreeRow = SessionEntry & {
-  key: string;
-  worker: string | null;
-};
+/** A row of the sidebar list: a machine's name (with more than one machine), a folder, a session in it, or a Worker of the selected session. */
+export type SidebarRow =
+  | (RowBase & { kind: "machine" })
+  | (RowBase & { kind: "folder"; dir: string; label: string; open: boolean })
+  | (RowBase & { kind: "session"; session: Session })
+  | (RowBase & { kind: "worker"; session: Session; role: string });
+
+/** A row's key starts with its kind; machine ids, session ids and role names hold no `:` (Core checks them), so no two rows share a key. */
+export const folderKey = (machine: string, dir: string) => `folder:${machine}:${dir}`;
+
+const byActivity = (a: Session, b: Session) => b.active - a.active || b.created - a.created || a.id.localeCompare(b.id);
+
+/** A machine's sessions by folder: newest activity first, among folders and within each. */
+function folders(sessions: readonly Session[]): { dir: string; sessions: Session[] }[] {
+  const by = new Map<string, Session[]>();
+  for (const session of [...sessions].sort(byActivity)) {
+    const list = by.get(session.dir);
+    if (list) list.push(session);
+    else by.set(session.dir, [session]);
+  }
+  return [...by].map(([dir, list]) => ({ dir, sessions: list }));
+}
+
+/** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's while that is collapsed. */
+export function sidebarRows(groups: readonly MachineSessions[], selected: ThreadSelection | null, collapsed: ReadonlySet<string>) {
+  const rows: SidebarRow[] = [];
+  let target: string | null = null;
+  let y = 0;
+  const push = (row: SidebarRow) => {
+    rows.push(row);
+    y = row.y + ROW;
+  };
+  const at = (pad: number) => ({ pad, y: y + pad });
+  for (const { machine, sessions } of groups) {
+    if (groups.length > 1) push({ kind: "machine", key: `machine:${machine.id}`, machine, ...at(rows.length ? MACHINE_GAP : 0) });
+    const list = folders(sessions);
+    const dirs = list.map((f) => f.dir);
+    for (const folder of list) {
+      const key = folderKey(machine.id, folder.dir);
+      const open = !collapsed.has(key);
+      const after = rows.length > 0 && rows[rows.length - 1].kind !== "machine";
+      push({ kind: "folder", key, machine, dir: folder.dir, label: folderLabel(folder.dir, dirs), open, ...at(after ? FOLDER_GAP : 0) });
+      const holds = selected?.machine === machine.id && folder.sessions.some((s) => s.id === selected.session);
+      if (!open) {
+        if (holds) target = key;
+        continue;
+      }
+      for (const session of folder.sessions) {
+        const own = `${machine.id}:${session.id}`;
+        push({ kind: "session", key: `session:${own}`, machine, session, ...at(0) });
+        if (selected?.machine !== machine.id || selected.session !== session.id) continue;
+        if (selected.thread === "main") target = `session:${own}`;
+        for (const worker of session.workers ?? []) {
+          const role = worker.role.name;
+          push({ kind: "worker", key: `worker:${own}:${role}`, machine, session, role, ...at(0) });
+          if (selected.thread === role) target = `worker:${own}:${role}`;
+        }
+      }
+    }
+  }
+  return { rows, target };
+}
 
 /** Goal progress shown at the end of a session row while Goal is on and a checklist is registered. */
 export function formatProgress(session: Session): string | null {
@@ -32,28 +100,19 @@ export function formatProgress(session: Session): string | null {
   return failed > 0 ? `${done}/${total} · ${failed} [!]` : `${done}/${total}`;
 }
 
-/** Flattens sessions across machines ordered by most recent activity first. */
-export function sortSessions(groups: readonly MachineSessions[]): SessionEntry[] {
-  const entries: SessionEntry[] = [];
-  for (const group of groups) {
-    for (const session of group.sessions) entries.push({ machine: group.machine, session });
-  }
-  return entries.sort(
-    (a, b) =>
-      b.session.active - a.session.active ||
-      b.session.created - a.session.created ||
-      a.session.id.localeCompare(b.session.id) ||
-      a.machine.id.localeCompare(b.machine.id),
-  );
-}
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const WEEK = 7 * DAY;
 
-/** Sessions by recent activity, each followed by its Worker rows. */
-export function treeRows(groups: readonly MachineSessions[]): TreeRow[] {
-  return sortSessions(groups).flatMap((entry) => {
-    const key = `${entry.machine.id}:${entry.session.id}`;
-    const workers = (entry.session.workers ?? []).map((w) => ({ ...entry, key: `${key}:${w.role.name}`, worker: w.role.name }));
-    return [{ ...entry, key, worker: null }, ...workers];
-  });
+/** How long ago `active` was at `now`, in the largest of 5 steps it reaches (A42): under a minute, minutes, hours, days, weeks. */
+export function ago(active: number, now: number) {
+  const gone = Math.max(0, now - active);
+  if (gone < MINUTE) return { key: "time.ago.now", n: 0 } as const;
+  if (gone < HOUR) return { key: "time.ago.minutes", n: Math.floor(gone / MINUTE) } as const;
+  if (gone < DAY) return { key: "time.ago.hours", n: Math.floor(gone / HOUR) } as const;
+  if (gone < WEEK) return { key: "time.ago.days", n: Math.floor(gone / DAY) } as const;
+  return { key: "time.ago.weeks", n: Math.floor(gone / WEEK) } as const;
 }
 
 /** Maps a session status on an online machine to a StatusDot variant; offline machines always render offline. */
