@@ -203,7 +203,10 @@
   - 已测：`nsh check .` 通过，`settings/prefs.test.ts` 8/8、`settings/Settings.test.tsx` 3/3、`panel/FloatPanel.test.tsx` 6/6、`tree/SessionTree.test.tsx` 4/4、`App.test.tsx` 4/4 通过；`--target windows` 实拍核对英文外观、Cobalt 主题、中文语言、中文外观、Agent 机器选择器及 `PILL_BASE = 100` 像素对齐的液态页签指示条。第 2 次打回后按 advisor（`oa53iumpbwd9rvpkkzh0nj90`）改为隐藏而非卸载对话主区、暂停隐藏态 FloatPanel Escape 监听、重复点当前主题不重启监听并暴露存储读写错误。
   - 未解决（reviewer 第 3 轮）：`app/src/settings/prefs.ts:252` 保存任意一项成功都会清除全局 `storageError`，即使前一项（如主题）尚未保存成功，重启后会丢失前一项变更。
   - 未解决：`app/src/settings/prefs.ts:190`、`:194` 组件库 `follow(false)` 先停监听再查 Omarchy 状态目录，若运行期目录失效导致其返回 `false`，离开 Omarchy 被中止后界面仍高亮 `omarchy` 而实际监听已停。
-- [ ] T34 设置·Agent：检测到的 agent 与版本、逐个启用、模型启用或手动添加、添加自定义 ACP agent 并触发自检；测试覆盖验收 8。
+- [!] T34 设置·Agent：检测到的 agent 与版本、逐个启用、模型启用或手动添加、添加自定义 ACP agent 并触发自检；测试覆盖验收 8。
+  - 已测：`cargo clippy --tests -- -D warnings` 无新增告警，`cargo test --test protocol` 9/9 通过（1 ignored）；`nsh check .` 通过，`settings/agents.test.ts` 4/4、`settings/AgentsPage.test.tsx` 5/5、`App.test.tsx` 4/4 通过（含验收 8：10 个 agent 与版本、禁用 agent/模型后输入区选择器同步移除，手动添加模型、未登录原文提示、自定义 agent 自检轮询与重添 ID 缓存失效）；`--target windows` 实拍核对 10 项 agent 列表、模型展开区对齐与双列自定义表单。第 2 次打回后按 advisor（`e1nx552e6voknv5avu9ijq3s`）收敛为共享 `fetchAgentsList`、拉取失败续排轮询与 `invalidateCatalog`。
+  - 未解决（reviewer 第 3 轮）：`app/src/App.tsx:222`、`app/src/settings/AgentsPage.tsx:307` 共享序号只拦截写入 Composer 缓存，过期 `agents.list` 响应仍返回给设置页；当设置页的旧 Rescan 在 App 的较新刷新之后返回时，Composer 显示已禁用而设置页显示已启用。
+  - 未解决：`app/src/settings/AgentsPage.tsx:357`、`:394`、`app/src/App.tsx:484` 提交禁用后在 Core 回复前关闭设置或切换设置页签会递增 `machineGen` 跳过页面刷新，而 `App` 的更新回调不负责同步，导致 Core 已禁用但 Composer 缓存仍保留旧选项直到下次刷新。
 - [ ] T35 设置·工作流：列表、编辑名称/角色表/prompt、复制、删除、设默认；内置只读。
 
 ## 5 连接（二选一）

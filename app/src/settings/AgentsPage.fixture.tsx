@@ -1,0 +1,328 @@
+import { Themes } from "ely/ui";
+import { locale, mount, signal, Text, View } from "nsh";
+import { setLocale } from "nsh/i18n";
+import { Composer } from "../composer/Composer";
+import { agentChoices } from "../composer/model";
+import { Failed } from "../net/core";
+import type { AgentChange } from "../protocol/AgentChange";
+import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Agents } from "../protocol/Agents";
+import type { Catalog } from "../protocol/Catalog";
+import type { Machine } from "../protocol/Machine";
+import { space, type } from "../ui/tokens";
+import { AgentsPage } from "./AgentsPage";
+import { PrefsStore, type PrefsStorage } from "./prefs";
+import { Settings } from "./Settings";
+
+const BUILTIN_TEN: Array<[string, string, string, "worker" | "main_only"]> = [
+  ["claude", "Claude Code", "2.1.114", "worker"],
+  ["codex", "Codex", "0.118.0", "worker"],
+  ["agy", "Antigravity", "1.5.27", "worker"],
+  ["opencode", "OpenCode", "2.5.1", "main_only"],
+  ["pi", "pi", "0.4.2", "main_only"],
+  ["omp", "omp", "0.9.0", "main_only"],
+  ["devin", "Devin", "1.2.0", "main_only"],
+  ["grok", "Grok Build", "0.3.1", "main_only"],
+  ["droid", "Factory", "0.7.4", "main_only"],
+  ["kimi", "Kimi Code", "1.0.5", "main_only"],
+];
+
+const CATALOGS: Record<string, Catalog> = {
+  claude: {
+    models: [
+      { id: "claude-opus-4-6", name: "Claude Opus 4.6" },
+      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    ],
+    current: "claude-opus-4-6",
+    levels: [],
+  },
+  codex: {
+    models: [{ id: "gpt-5.4", name: "GPT-5.4" }],
+    current: "gpt-5.4",
+    levels: [],
+  },
+};
+
+function makeInitialTen(): AgentInfo[] {
+  return BUILTIN_TEN.map(([id, name, ver, fit]) => ({
+    decl: { id, name, detect: id, command: [id, "acp"] },
+    builtin: true,
+    found: { id, path: `/usr/bin/${id}`, version: { Ok: ver } },
+    enabled: {
+      on: id === "claude" || id === "codex",
+      models: id === "claude" ? ["claude-opus-4-6", "claude-sonnet-4-6"] : id === "codex" ? ["gpt-5.4"] : [],
+      manual: [],
+    },
+    checks: null,
+    fit,
+    checking: false,
+  }));
+}
+
+function Fixture() {
+  const machines = signal<Machine[]>([
+    { id: "local", name: "RaidenMei", online: true },
+    { id: "mac", name: "MacBook", online: false },
+  ]);
+
+  const storeByMachine: Record<string, AgentInfo[]> = {
+    local: makeInitialTen(),
+    mac: [
+      {
+        decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude", "acp"] },
+        builtin: true,
+        found: { id: "claude", path: "/opt/homebrew/bin/claude", version: { Ok: "2.1.120" } },
+        enabled: { on: true, models: ["claude-opus-4-6"], manual: [] },
+        checks: null,
+        fit: "worker",
+        checking: false,
+      },
+    ],
+  };
+
+  const syncedLocal = signal<AgentInfo[]>(makeInitialTen());
+  const checkPolls = new Map<string, number>();
+  const holdCatalog = signal(false);
+  const holdList = signal(false);
+  const failNextPoll = signal(false);
+  const failNextListAny = signal(false);
+  const pollErrors = signal(0);
+  const catalogCalls = signal(0);
+  let releaseCatalog: (() => void) | null = null;
+  const heldLists: Array<() => void> = [];
+  let localAgentsSeq = 0;
+
+  const cloneAgents = (list: AgentInfo[]): AgentInfo[] =>
+    list.map((a) => ({
+      ...a,
+      enabled: { on: a.enabled.on, models: [...a.enabled.models], manual: [...a.enabled.manual] },
+    }));
+
+  // Mirrors App.tsx's single shared fetchAgentsList: both App refresh and AgentsPage share `localAgentsSeq`.
+  const fetchLocalShared = async (): Promise<Agents> => {
+    const seq = ++localAgentsSeq;
+    const res = await rawList("local");
+    if (seq === localAgentsSeq) syncedLocal.set(res.agents);
+    return res;
+  };
+
+  const rawList = async (machineId: string, catalogId?: string): Promise<Agents> => {
+    const list = storeByMachine[machineId] ?? [];
+    if (!catalogId && failNextListAny()) {
+      failNextListAny.set(false);
+      pollErrors.set(pollErrors() + 1);
+      throw new Failed({ kind: "unavailable", message: "transient list error" });
+    }
+    // Fail the 2nd poll while any agent is checking when armed, simulating a transient error mid-self-check.
+    if (!catalogId && failNextPoll() && list.some((a) => a.checking && (checkPolls.get(a.decl.id) ?? 0) >= 1)) {
+      failNextPoll.set(false);
+      pollErrors.set(pollErrors() + 1);
+      throw new Failed({ kind: "unavailable", message: "transient error" });
+    }
+    // Snapshot agents before slow catalog probe, matching Core's server.rs:221 timing.
+    const snapshot = cloneAgents(list);
+    if (!catalogId && holdList()) {
+      await new Promise<void>((r) => heldLists.push(r));
+      return { agents: snapshot, catalog: null };
+    }
+    if (catalogId) {
+      catalogCalls.set(catalogCalls() + 1);
+      if (holdCatalog()) {
+        await new Promise<void>((r) => (releaseCatalog = r));
+      }
+    }
+    if (!catalogId) {
+      // Simulate background self-check completing on the 2nd successful poll after a custom agent is added.
+      for (const item of list) {
+        if (item.checking) {
+          const count = (checkPolls.get(item.decl.id) ?? 0) + 1;
+          checkPolls.set(item.decl.id, count);
+          if (count >= 2) {
+            item.checking = false;
+            item.fit = "worker";
+          }
+        }
+      }
+    }
+    let catalog: Catalog | null = null;
+    if (catalogId) {
+      if (catalogId === "pi") {
+        throw new Failed({ kind: "needs_login", message: "Authentication required" });
+      }
+      const entry = list.find((a) => a.decl.id === catalogId);
+      if (entry && !entry.builtin) {
+        // Return distinct models per custom command so reusing an ID exposes any stale catalog cache.
+        const tag = entry.decl.command.join(" ");
+        catalog = { models: [{ id: `m-${tag}`, name: `Model (${tag})` }], current: null, levels: [] };
+      } else {
+        catalog = CATALOGS[catalogId] ?? { models: [], current: null, levels: [] };
+      }
+    }
+    return {
+      agents: catalogId ? snapshot : cloneAgents(list),
+      catalog,
+    };
+  };
+
+  const onList = (machineId: string, catalogId?: string): Promise<Agents> => {
+    if (!catalogId && machineId === "local") return fetchLocalShared();
+    return rawList(machineId, catalogId);
+  };
+
+  const onUpdate = async (machineId: string, change: AgentChange): Promise<void> => {
+    const list = storeByMachine[machineId] ?? [];
+    switch (change.op) {
+      case "enable": {
+        const entry = list.find((a) => a.decl.id === change.id);
+        if (!entry) throw new Failed({ kind: "unknown_agent", message: change.id });
+        if (change.on && !entry.found) throw new Failed({ kind: "not_installed", message: change.id });
+        if (change.on && entry.fit === "unusable") throw new Failed({ kind: "unusable", message: change.id });
+        entry.enabled.on = change.on;
+        return;
+      }
+      case "model": {
+        const entry = list.find((a) => a.decl.id === change.agent);
+        if (!entry || !entry.enabled.on) throw new Failed({ kind: "agent_disabled", message: change.agent });
+        entry.enabled.models = entry.enabled.models.filter((m) => m !== change.model);
+        if (change.on) entry.enabled.models.push(change.model);
+        return;
+      }
+      case "add_model": {
+        const entry = list.find((a) => a.decl.id === change.agent);
+        if (!entry || !entry.enabled.on) throw new Failed({ kind: "agent_disabled", message: change.agent });
+        if (!entry.enabled.manual.includes(change.model)) entry.enabled.manual.push(change.model);
+        if (!entry.enabled.models.includes(change.model)) entry.enabled.models.push(change.model);
+        return;
+      }
+      case "add": {
+        if (list.some((a) => a.decl.id === change.decl.id)) {
+          throw new Failed({ kind: "duplicate", message: change.decl.id });
+        }
+        checkPolls.set(change.decl.id, 0);
+        list.push({
+          decl: change.decl,
+          builtin: false,
+          found: { id: change.decl.id, path: `/usr/local/bin/${change.decl.detect}`, version: { Ok: "0.1.0" } },
+          enabled: { on: false, models: [], manual: [] },
+          checks: null,
+          fit: "unusable",
+          checking: true,
+        });
+        return;
+      }
+      case "remove": {
+        const idx = list.findIndex((a) => a.decl.id === change.id);
+        if (idx >= 0) list.splice(idx, 1);
+        return;
+      }
+    }
+  };
+
+  const mem = new Map<string, string>();
+  const storage: PrefsStorage = {
+    getItem: async (k) => mem.get(k) ?? null,
+    setItem: async (k, v) => void mem.set(k, v),
+  };
+  const prefs = new PrefsStore({
+    storage,
+    themes: Themes,
+    currentLocale: locale,
+    setLocale: (tag) => setLocale(tag),
+  });
+
+  const choicesSummary = () =>
+    agentChoices(syncedLocal())
+      .map((c) => (c.model ? `${c.agent}:${c.model}` : c.agent))
+      .join(",");
+
+  const machineOnline = (id: string | null) => machines().some((m) => m.id === id && m.online);
+
+  return (
+    <View testID="fixture" class="flex-1 bg-background">
+      <View style={{ flexDirection: "row", gap: space(3), padding: space(2), alignItems: "center" }}>
+        <View
+          testID="toggle-mac-online"
+          role="button"
+          focusable
+          onPress={() => machines.set(machines().map((m) => (m.id === "mac" ? { ...m, online: !m.online } : m)))}
+        >
+          <Text style={{ fontSize: type.small.size }}>mac-online:{String(machineOnline("mac"))}</Text>
+        </View>
+        <View testID="toggle-hold-catalog" role="button" focusable onPress={() => holdCatalog.set(!holdCatalog())}>
+          <Text style={{ fontSize: type.small.size }}>hold-cat:{String(holdCatalog())}</Text>
+        </View>
+        <View
+          testID="release-catalog"
+          role="button"
+          focusable
+          onPress={() => {
+            releaseCatalog?.();
+            releaseCatalog = null;
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>release-cat</Text>
+        </View>
+        <View testID="arm-fail-poll" role="button" focusable onPress={() => failNextPoll.set(true)}>
+          <Text style={{ fontSize: type.small.size }}>fail-poll</Text>
+        </View>
+        <View testID="arm-fail-any" role="button" focusable onPress={() => failNextListAny.set(true)}>
+          <Text style={{ fontSize: type.small.size }}>fail-any</Text>
+        </View>
+        <View testID="toggle-hold-list" role="button" focusable onPress={() => holdList.set(!holdList())}>
+          <Text style={{ fontSize: type.small.size }}>hold-list:{String(holdList())}</Text>
+        </View>
+        <View testID="release-list" role="button" focusable onPress={() => heldLists.shift()?.()}>
+          <Text style={{ fontSize: type.small.size }}>release-list</Text>
+        </View>
+        <View testID="app-refresh" role="button" focusable onPress={() => void fetchLocalShared()}>
+          <Text style={{ fontSize: type.small.size }}>app-refresh</Text>
+        </View>
+        <Text testID="poll-errors" accessibilityLabel={String(pollErrors())} style={{ fontSize: type.small.size }}>
+          pe:{pollErrors()}
+        </Text>
+        <Text testID="catalog-calls" accessibilityLabel={String(catalogCalls())} style={{ fontSize: type.small.size }}>
+          cc:{catalogCalls()}
+        </Text>
+        <Text testID="composer-choices" accessibilityLabel={choicesSummary()} style={{ fontSize: type.small.size }}>
+          choices:{choicesSummary()}
+        </Text>
+      </View>
+
+      <View class="flex-1" style={{ minHeight: 0 }}>
+        <Settings
+          prefs={prefs}
+          machines={machines}
+          initialTab="agents"
+          onClose={() => {}}
+          agents={(machineId) => (
+            <AgentsPage
+              machineId={machineId}
+              online={machineOnline}
+              onList={onList}
+              onUpdate={onUpdate}
+              pollMs={50}
+            />
+          )}
+        />
+      </View>
+
+      <Composer
+        sessionKey={() => "draft"}
+        locked={() => false}
+        status={() => null}
+        goal={() => false}
+        swarm={() => false}
+        agent={() => null}
+        model={() => null}
+        workflow={() => null}
+        agents={syncedLocal}
+        workflows={() => []}
+        online={() => true}
+        onSend={async () => {}}
+        onGoal={() => {}}
+      />
+    </View>
+  );
+}
+
+mount(() => <Fixture />);

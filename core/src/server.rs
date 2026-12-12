@@ -279,7 +279,8 @@ impl Core {
             }
             AgentChange::Model { agent, model, on } => {
                 let enabled = next.agents.get(&agent).is_some_and(|e| e.on);
-                let models = match next.decls().into_iter().find(|d| on && enabled && d.id == agent) {
+                let is_manual = next.agents.get(&agent).is_some_and(|e| e.manual.iter().any(|m| m == &model));
+                let models = match next.decls().into_iter().find(|d| on && enabled && !is_manual && d.id == agent) {
                     None => Vec::new(),
                     Some(decl) => {
                         let found = self.installed(&decl).await?;

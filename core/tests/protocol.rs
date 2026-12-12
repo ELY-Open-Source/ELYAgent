@@ -379,6 +379,35 @@ async fn an_added_agent_without_results_is_checked_when_core_starts() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+#[tokio::test]
+async fn re_enabling_a_manual_model_does_not_probe_the_acp_catalog() {
+    let root = workdir("protocol-manual-model");
+    let data = root.join("data");
+    fs::create_dir(&data).unwrap();
+    // Seed a custom agent whose ACP command always demands login, with a passing self-check so it can be enabled.
+    let pass = json!({"result": "pass"});
+    let settings = json!({
+        "custom": [{"id": "gated", "name": "Gated", "detect": STUB, "command": [STUB, "--login"]}],
+        "agents": {"gated": {"on": true, "models": [], "manual": []}},
+        "checks": {"gated": {"stream": pass, "resume": pass, "auto": pass, "read_only": pass, "long": pass, "model": pass}}
+    });
+    fs::write(data.join("agents.json"), settings.to_string()).unwrap();
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+
+    // Probing the live catalog fails with needs_login, while add_model -> disable -> re-enable succeeds without probing.
+    assert_eq!(client.fails("agents.list", Some(json!({"catalog": "gated"}))).await, "needs_login");
+    client.ok("agents.update", json!({"op": "add_model", "agent": "gated", "model": "manual-1"})).await;
+    client.ok("agents.update", json!({"op": "model", "agent": "gated", "model": "manual-1", "on": false})).await;
+    client.ok("agents.update", json!({"op": "model", "agent": "gated", "model": "manual-1", "on": true})).await;
+
+    let listed = client.ok("agents.list", json!({})).await;
+    let gated = listed["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == "gated").unwrap();
+    assert_eq!(gated["enabled"]["models"], json!(["manual-1"]));
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+}
+
 /// A Core that `ely` finds through `<root>/.config/ely/core.json`, with two checked and enabled stub agents: `main` runs `ely ask` for each `` `ask <role>: <message>` `` it is sent, `quick` waits `slow` seconds on a message starting with SLOW.
 async fn swarm(root: &Path, slow: u64) -> (u16, Client) {
     let port = start(root).await;

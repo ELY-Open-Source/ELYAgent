@@ -11,6 +11,7 @@ import { type FilesTarget } from "./panel/files";
 import { FilesPanel } from "./panel/FilesPanel";
 import { FollowupStore, type FollowupTarget } from "./panel/followup";
 import { FollowupPanel } from "./panel/FollowupPanel";
+import type { AgentChange } from "./protocol/AgentChange";
 import type { AgentInfo } from "./protocol/AgentInfo";
 import type { FollowupTurn } from "./protocol/FollowupTurn";
 import type { Machine } from "./protocol/Machine";
@@ -19,6 +20,7 @@ import type { Workflow } from "./protocol/Workflow";
 import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId } from "./session/model";
 import { NewSession, type NewSessionError } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
+import { AgentsPage } from "./settings/AgentsPage";
 import { PrefsStore } from "./settings/prefs";
 import { Settings } from "./settings/Settings";
 import { trayIcon } from "./tray/icon";
@@ -108,7 +110,8 @@ function App() {
   const flowArea = signal({ width: 0, height: 0 });
   let navSeq = 0;
   let watchedMachine: string | null = null;
-  let catalogSeq = 0;
+  let agentsSeq = 0;
+  let workflowsSeq = 0;
   let machinesSeq = 0;
 
   const coreFor = (machineId: string | null | undefined): Core | null => {
@@ -206,22 +209,29 @@ function App() {
   };
   const isCreating = () => creatingRev() === draft().rev;
 
+  const fetchAgentsList = (targetId: string) => {
+    const target = coreFor(targetId);
+    if (!target) return Promise.reject(new Error("machine offline"));
+    const syncActive = targetId === activeMachineId();
+    const seq = syncActive ? ++agentsSeq : 0;
+    return target.call("agents.list", {}).then((res) => {
+      if (syncActive && seq === agentsSeq && activeMachineId() === targetId) {
+        const prev = catalog();
+        catalog.set({ machine: targetId, agents: res.agents, workflows: prev?.machine === targetId ? prev.workflows : [] });
+      }
+      return res;
+    });
+  };
+
   const refreshCatalogs = () => {
     const targetId = activeMachineId();
     const target = coreFor(targetId);
     if (!targetId || !target || !target.listed()) return;
-    const seq = ++catalogSeq;
-    target.call("agents.list", {}).then(
-      (res) => {
-        if (seq !== catalogSeq) return;
-        const prev = catalog();
-        catalog.set({ machine: targetId, agents: res.agents, workflows: prev?.machine === targetId ? prev.workflows : [] });
-      },
-      (e) => console.error(`app: agents.list failed for ${targetId}: ${e}`),
-    );
+    fetchAgentsList(targetId).catch((e) => console.error(`app: agents.list failed for ${targetId}: ${e}`));
+    const wseq = ++workflowsSeq;
     target.call("workflows.list").then(
       (res) => {
-        if (seq !== catalogSeq) return;
+        if (wseq !== workflowsSeq) return;
         const prev = catalog();
         catalog.set({ machine: targetId, agents: prev?.machine === targetId ? prev.agents : [], workflows: res });
       },
@@ -233,7 +243,8 @@ function App() {
     const targetId = activeMachineId();
     const target = coreFor(targetId);
     if (!targetId || !target || !target.listed()) {
-      ++catalogSeq;
+      ++agentsSeq;
+      ++workflowsSeq;
       return;
     }
     refreshCatalogs();
@@ -458,6 +469,24 @@ function App() {
     return core.call("files.diff", { session: target.session });
   };
 
+  const machineOnline = (id: string | null) => {
+    if (!id) return false;
+    return machines().some((m) => m.machine.id === id && m.machine.online);
+  };
+
+  const listAgentsFor = (machineId: string, catalogId?: string) => {
+    if (!catalogId) return fetchAgentsList(machineId);
+    const core = coreFor(machineId);
+    if (!core) return Promise.reject(new Error("machine offline"));
+    return core.call("agents.list", { catalog: catalogId });
+  };
+
+  const updateAgentFor = (machineId: string, change: AgentChange) => {
+    const core = coreFor(machineId);
+    if (!core) return Promise.reject(new Error("machine offline"));
+    return core.call("agents.update", change);
+  };
+
   const switchGoal = (on: boolean) => {
     const current = selected();
     if (!current) {
@@ -504,7 +533,19 @@ function App() {
       </View>
       <View testID="thread" class="flex-1" style={{ zIndex: flying() !== null ? 2 : 0 }}>
         {settingsOpen() ? (
-          <Settings prefs={prefs} machines={() => machines().map((m) => m.machine)} onClose={() => closeSettings(true)} />
+          <Settings
+            prefs={prefs}
+            machines={() => machines().map((m) => m.machine)}
+            onClose={() => closeSettings(true)}
+            agents={(machineId) => (
+              <AgentsPage
+                machineId={machineId}
+                online={machineOnline}
+                onList={listAgentsFor}
+                onUpdate={updateAgentFor}
+              />
+            )}
+          />
         ) : null}
         <View
           class="flex-1"

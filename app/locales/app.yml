@@ -320,3 +320,105 @@ settings.language.zh:
 settings.language.en:
   en: "English"
   zh-CN: "英文"
+agents.loading:
+  en: "Loading"
+  zh-CN: "加载中"
+agents.refresh:
+  en: "Rescan"
+  zh-CN: "重新扫描"
+agents.offline:
+  en: "Machine offline"
+  zh-CN: "机器已离线"
+agents.not_installed:
+  en: "Not installed"
+  zh-CN: "未安装"
+agents.version.unknown:
+  en: "Unknown version"
+  zh-CN: "版本未知"
+agents.checking:
+  en: "Checking"
+  zh-CN: "自检中"
+agents.fit.worker:
+  en: "Main and Worker"
+  zh-CN: "主用与 Worker"
+agents.fit.main_only:
+  en: "Main only"
+  zh-CN: "仅主用"
+agents.fit.unusable:
+  en: "Unusable"
+  zh-CN: "不可用"
+agents.enable:
+  en: "Enable agent"
+  zh-CN: "启用 agent"
+agents.models:
+  en: "Models"
+  zh-CN: "模型"
+agents.models.load:
+  en: "Load models"
+  zh-CN: "获取模型"
+agents.models.loading:
+  en: "Loading models"
+  zh-CN: "获取模型中"
+agents.models.empty:
+  en: "No models"
+  zh-CN: "无模型"
+agents.models.add_placeholder:
+  en: "Model ID"
+  zh-CN: "输入模型 ID"
+agents.models.add:
+  en: "Add"
+  zh-CN: "添加"
+agents.remove:
+  en: "Remove"
+  zh-CN: "移除"
+agents.custom.open:
+  en: "Add custom agent"
+  zh-CN: "添加自定义"
+agents.custom.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+agents.custom.submit:
+  en: "Add agent"
+  zh-CN: "确认添加"
+agents.custom.id:
+  en: "ID"
+  zh-CN: "ID"
+agents.custom.name:
+  en: "Name"
+  zh-CN: "名称"
+agents.custom.detect:
+  en: "Executable"
+  zh-CN: "检测可执行文件"
+agents.custom.command:
+  en: "ACP command"
+  zh-CN: "ACP 启动命令"
+agents.custom.main_mode:
+  en: "Main mode (optional)"
+  zh-CN: "主会话模式（可选）"
+agents.custom.main_args:
+  en: "Main args (optional)"
+  zh-CN: "主启动参数（可选）"
+agents.custom.worker_mode:
+  en: "Worker mode (optional)"
+  zh-CN: "Worker 模式（可选）"
+agents.custom.worker_args:
+  en: "Worker args (optional)"
+  zh-CN: "Worker 参数（可选）"
+agents.error.duplicate:
+  en: "Agent ID already exists"
+  zh-CN: "agent ID 已存在"
+agents.error.invalid:
+  en: "Invalid field value"
+  zh-CN: "字段格式无效"
+agents.error.not_installed:
+  en: "Agent is not installed"
+  zh-CN: "agent 未安装，无法启用"
+agents.error.unusable:
+  en: "Self-check failed; cannot enable"
+  zh-CN: "自检未通过，无法启用"
+agents.error.needs_login:
+  en: "Sign in via the agent CLI first"
+  zh-CN: "请先在命令行登录该 agent"
+agents.error.failed:
+  en: "Request failed"
+  zh-CN: "请求失败"
