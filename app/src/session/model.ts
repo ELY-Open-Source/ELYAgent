@@ -81,25 +81,17 @@ export function dirsErrorKey(kind: ErrorKind | null): DirsErrorKey {
   return "new.dir.error.failed";
 }
 
-export type CreateError = {
-  field: "dir" | "form";
-  key?: CreateErrorKey;
-  raw?: string;
-};
+/** What a failed `session.create` says: copy by error kind, or a login error in the agent's own words. */
+export type CreateError = { key: CreateErrorKey } | { raw: string };
 
 export function createErrorKey(kind: ErrorKind | null | undefined): CreateErrorKey {
   return (kind && ERROR_KEYS[kind]) || "new.error.failed";
 }
 
-/** Classifies a `session.create` failure into a directory-level or form-level message; login errors keep the agent's verbatim text. */
+/** Classifies a `session.create` failure; login errors keep the agent's verbatim text. */
 export function classifyCreateError(kind: ErrorKind | null | undefined, message?: string | null): CreateError {
-  if (kind === "not_dir" || kind === "dir_busy") {
-    return { field: "dir", key: createErrorKey(kind) };
-  }
-  if (kind === "needs_login" && message?.trim()) {
-    return { field: "form", raw: message.trim() };
-  }
-  return { field: "form", key: createErrorKey(kind) };
+  if (kind === "needs_login" && message?.trim()) return { raw: message.trim() };
+  return { key: createErrorKey(kind) };
 }
 
 /** Shared-element key pairing a sidebar row title with the conversation header title. */

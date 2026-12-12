@@ -211,6 +211,35 @@ test("running session locks Swarm and agent selector, shows Stop beside Send, ke
   await app.waitUntil(() => !app.shows("id:composer-stop"));
 });
 
+test("Send and Stop take the keyboard: Tab reaches them past disabled controls, and Enter and Space press them", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "running" } });
+  await app.waitFor("id:composer-stop");
+  expect(app.accessibility("id:composer-input")!.label).toBe("Message");
+
+  // From the input, Tab goes to Goal, Stop, then Send; the locked agent and Swarm take no Tab stop.
+  await app.type("id:composer-input", "by Enter");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitFor('text:sent:s1:"by Enter"');
+  expect(app.value("id:composer-input")).toBe("");
+
+  await app.type("id:composer-input", "by Space");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("space");
+  await app.waitFor('text:sent:s1:"by Space"');
+
+  await app.type("id:composer-input", "x");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:stops:1");
+  expect(app.value("id:composer-input")).toBe("x");
+});
+
 test("Goal checkbox follows Core's latest push even when an older Goal reply resolves afterward", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "swarm-locked" } });
   await app.waitFor("role:checkbox[Goal]");

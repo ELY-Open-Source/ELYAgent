@@ -148,9 +148,11 @@ function Fixture() {
       >
         <ThreadHeader
           transitionKey={() => "local:s1:main:1"}
+          draft={() => false}
           shareKey={() => null}
           originFontSize={() => type.title.size}
           title={() => "Real Session Title"}
+          folder={() => null}
           parentTitle={() => null}
           backShareKey={() => null}
           onBack={() => {}}

@@ -1,6 +1,6 @@
 import { batch, cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, type Bounds, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
-import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MAX_MENU_WIDTH, MenuList, MIN_MENU_WIDTH, ROW_INSET } from "../composer/Picker";
+import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MENU_MARGIN, MenuList, menuSide, MIN_MENU_WIDTH, ROW_INSET, spotOf, TRIGGER, TRIGGER_WIDTH } from "../composer/Picker";
 import { Failed } from "../net/core";
 import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
@@ -85,6 +85,8 @@ export function FolderPicker(props: FolderPickerProps) {
   const cache = new Map<string, Dirs>();
   const mounted = new Map<string, ViewRef>();
   let trigger: ViewRef | undefined;
+  const { spot, locate } = spotOf(() => trigger);
+  const across = computed(() => menuSide(spot()));
   let root: ViewRef | undefined;
   let panel: ViewRef | undefined;
   let listRef: ListRef | undefined;
@@ -275,6 +277,8 @@ export function FolderPicker(props: FolderPickerProps) {
       go(home);
     });
   };
+
+  const toggle = () => void locate().then(() => setOpen(!target, true));
 
   const setOpen = (next: boolean, refocus: boolean) => {
     if (next && !canOpen()) return;
@@ -561,7 +565,7 @@ export function FolderPicker(props: FolderPickerProps) {
   };
 
   return (
-    <View>
+    <View style={TRIGGER}>
       <View
         ref={(r) => (trigger = r)}
         testID={props.testID}
@@ -576,19 +580,20 @@ export function FolderPicker(props: FolderPickerProps) {
         hoverStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
         focusVisibleStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
         onLayout={(e) => box.set(e.bounds.size)}
-        onPress={() => setOpen(!target, true)}
+        onPress={toggle}
         style={{
           flexDirection: "row",
           alignItems: "center",
           gap: space(1),
           minHeight: space(8),
+          maxWidth: TRIGGER_WIDTH,
           marginLeft: -space(2),
           paddingHorizontal: space(2),
           borderRadius: token("radius"),
           opacity: open() ? 0 : canOpen() ? shell : dim,
         }}
       >
-        <Text class={props.value() ? "text-foreground" : "text-muted-foreground"} style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
+        <Text class={props.value() ? "text-foreground" : "text-muted-foreground"} style={{ flexShrink: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
           {label()}
         </Text>
         <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
@@ -599,12 +604,13 @@ export function FolderPicker(props: FolderPickerProps) {
         <Overlay
           anchor={trigger}
           placement={props.placement}
-          align="start"
+          align={across().align}
           offset={-box().height}
-          margin={space(3)}
+          margin={MENU_MARGIN}
           onPosition={(e) => {
             room.set(e.available.height);
             side.set(e.placement);
+            void locate();
           }}
           onPressOutside={() => setOpen(false, true)}
           onCancel={() => setOpen(false, true)}
@@ -614,7 +620,7 @@ export function FolderPicker(props: FolderPickerProps) {
             testID={`${props.testID}:frame`}
             style={
               framed()
-                ? { width: MAX_MENU_WIDTH, height: HEADER + bodyHeight() + BORDERS, alignItems: "flex-start", justifyContent: side() === "top" ? "flex-end" : "flex-start" }
+                ? { width: across().room, height: HEADER + bodyHeight() + BORDERS, alignItems: across().align === "end" ? "flex-end" : "flex-start", justifyContent: side() === "top" ? "flex-end" : "flex-start" }
                 : undefined
             }
           >
@@ -628,8 +634,8 @@ export function FolderPicker(props: FolderPickerProps) {
               class="bg-card border border-border"
               style={{
                 overflow: "hidden",
-                minWidth: browsing() ? MAX_MENU_WIDTH : Math.max(box().width, MIN_MENU_WIDTH),
-                maxWidth: MAX_MENU_WIDTH,
+                minWidth: browsing() ? across().room : Math.min(Math.max(box().width, MIN_MENU_WIDTH), across().room),
+                maxWidth: across().room,
                 borderRadius: token("radius"),
                 opacity: shell,
               }}

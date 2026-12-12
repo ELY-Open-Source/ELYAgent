@@ -27,6 +27,9 @@ export const icon = { box: platform.desktop ? 20 : 24 } as const;
 /** Desktop row heights (A11): a row of text, and a row that holds a 32 pt control. */
 export const row = { text: 28, control: 32 } as const;
 
+/** The width the conversation and its input card share, centered in the main column. */
+export const content = 720;
+
 /** Neutral surfaces carry 90% of the screen; the theme's `primary` is the single 10% accent. */
 export const color = { accent: "primary", surface: "background", text: "foreground", muted: "muted-foreground" } as const;
 

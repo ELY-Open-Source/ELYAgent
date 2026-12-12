@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, View, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
 import { Icon, List } from "../ui/kit";
 import { crossFade, curve, duration, late } from "../ui/motion";
 import { dim, icon, row, space, type } from "../ui/tokens";
@@ -32,7 +32,30 @@ type MenuRow =
 
 export const MIN_MENU_WIDTH = 220;
 export const MAX_MENU_WIDTH = 360;
+/** The room a menu keeps from the window's edges. */
+export const MENU_MARGIN = space(3);
+/** A menu button's page x and width. */
+export type Spot = { x: number; width: number };
+/** A menu grows from its button's left edge, or from its right edge when the right lacks the widest menu and the left has more room; `room` keeps it inside the window, which NSH 0.9.0's Windows host does not do across. */
+export function menuSide(at: Spot) {
+  const right = windowSize().width - MENU_MARGIN - at.x;
+  const left = at.x + at.width - MENU_MARGIN;
+  return right < MAX_MENU_WIDTH && left > right ? { align: "end" as const, room: Math.min(MAX_MENU_WIDTH, left) } : { align: "start" as const, room: Math.min(MAX_MENU_WIDTH, right) };
+}
+/** Where a menu button sits; `locate` measures it as the menu opens and each time the overlay is placed again, as when the button moves to another line. */
+export function spotOf(trigger: () => ViewRef | undefined) {
+  const spot = signal<Spot>({ x: 0, width: 0 }, { equals: (a, b) => a.x === b.x && a.width === b.width });
+  const locate = async () => {
+    const laid = await trigger()?.measure();
+    if (laid) spot.set({ x: laid.pagePosition.x, width: laid.bounds.size.width });
+  };
+  return { spot, locate };
+}
 export const MAX_MENU_HEIGHT = 320;
+/** A menu button's slot in its row: it shrinks only when the button has a line to itself and still does not fit. */
+export const TRIGGER = { flexShrink: 1, minWidth: 0 } as const;
+/** The widest a menu button gets; a longer name ends in an ellipsis. */
+export const TRIGGER_WIDTH = 240;
 const GROUP_HEIGHT = platform.desktop ? space(6) : space(7);
 export const ITEM_HEIGHT = platform.desktop ? row.text : space(9);
 /** Space before a menu row's mark and after its label. */
@@ -255,6 +278,9 @@ type MenuPanelProps = {
   value: () => string | null;
   anchor: ViewRef | undefined;
   box: () => { width: number; height: number };
+  side: () => ReturnType<typeof menuSide>;
+  /** The overlay was placed again: the trigger may have moved. */
+  onPosition: () => void;
   shell: AnimatedValue;
   reveal: AnimatedValue;
   placement: "top" | "bottom";
@@ -269,9 +295,10 @@ function MenuPanel(props: MenuPanelProps) {
     <Overlay
       anchor={props.anchor}
       placement={props.placement}
-      align="start"
+      align={props.side().align}
       offset={-props.box().height}
-      margin={space(3)}
+      margin={MENU_MARGIN}
+      onPosition={props.onPosition}
       onPressOutside={props.onClose}
       onCancel={props.onClose}
     >
@@ -284,8 +311,8 @@ function MenuPanel(props: MenuPanelProps) {
         class="bg-card border border-border"
         style={{
           overflow: "hidden",
-          minWidth: Math.max(props.box().width, MIN_MENU_WIDTH),
-          maxWidth: MAX_MENU_WIDTH,
+          minWidth: Math.min(Math.max(props.box().width, MIN_MENU_WIDTH), props.side().room),
+          maxWidth: props.side().room,
           borderRadius: token("radius"),
           opacity: props.shell,
         }}
@@ -303,6 +330,7 @@ export function Picker(props: PickerProps) {
   const shell = createAnimatedValue(1);
   const reveal = createAnimatedValue(1);
   let trigger: ViewRef | undefined;
+  const { spot, locate } = spotOf(() => trigger);
   let moves = 0;
   /** Target open state, updated ahead of reduced-motion cross-fade so rapid presses reverse immediately. */
   let target = false;
@@ -344,6 +372,8 @@ export function Picker(props: PickerProps) {
     }
   };
 
+  const toggle = () => void locate().then(() => setOpen(!target, true));
+
   effect(() => {
     if (!canOpen() && (open() || target)) {
       ++moves;
@@ -364,7 +394,7 @@ export function Picker(props: PickerProps) {
   const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
 
   return (
-    <View>
+    <View style={TRIGGER}>
       <View
         ref={(r) => (trigger = r)}
         testID={props.testID}
@@ -378,12 +408,13 @@ export function Picker(props: PickerProps) {
         hoverStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
         focusVisibleStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
         onLayout={(e) => box.set(e.bounds.size)}
-        onPress={() => setOpen(!target, true)}
+        onPress={toggle}
         style={{
           flexDirection: "row",
           alignItems: "center",
           gap: space(1),
           minHeight: space(8),
+          maxWidth: TRIGGER_WIDTH,
           marginLeft: -space(2),
           paddingHorizontal: space(2),
           borderRadius: token("radius"),
@@ -393,6 +424,8 @@ export function Picker(props: PickerProps) {
         <Text
           class={muted() ? "text-muted-foreground" : "text-foreground"}
           style={{
+            flexShrink: 1,
+            minWidth: 0,
             fontSize: type.small.size,
             lineHeight: type.small.line,
             fontWeight: type.smallStrong.weight,
@@ -414,6 +447,8 @@ export function Picker(props: PickerProps) {
           value={props.value}
           anchor={trigger}
           box={box}
+          side={() => menuSide(spot())}
+          onPosition={() => void locate()}
           shell={shell}
           reveal={reveal}
           placement={props.placement ?? "top"}

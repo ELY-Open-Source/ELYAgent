@@ -1,11 +1,10 @@
-import { computed, effect, host, mount, signal, Text, View } from "nsh";
+import { computed, host, mount, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Composer } from "../composer/Composer";
-import { agentChoices, pickAgent, pickWorkflow } from "../composer/model";
+import { caret, Composer } from "../composer/Composer";
 import { Flow } from "../flow/Flow";
+import type { Catalog } from "../net/catalog";
 import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
-import type { Create } from "../protocol/Create";
 import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
 import type { ErrorKind } from "../protocol/ErrorKind";
@@ -15,8 +14,9 @@ import type { Workflow } from "../protocol/Workflow";
 import { isSelected, type MachineSessions, type ThreadSelection } from "../tree/model";
 import { SessionTree } from "../tree/SessionTree";
 import { space, type } from "../ui/tokens";
-import { backShareId, classifyCreateError, createRequest, pickMachine, titleShareId, usedDirectories } from "./model";
-import { NewSession, type NewSessionError } from "./NewSession";
+import { newDraft } from "./draft";
+import { backShareId, folderName, titleShareId } from "./model";
+import { NewSession } from "./NewSession";
 import { ThreadHeader } from "./ThreadHeader";
 
 const AGENTS: AgentInfo[] = [
@@ -72,6 +72,8 @@ const INITIAL_MACHINES = (): MachineSessions[] => [
 ];
 
 const HOME = "C:\\Users\\dev";
+/** A folder name too long for the folder button. */
+const LONG = "customer-portal-redesign-2026-migration-staging";
 const sub = (parent: string, names: string[]) => names.map((name) => ({ name, path: `${parent}${parent.endsWith("\\") ? "" : "\\"}${name}` }));
 const listing = (path: string, parent: string | null, dirs: Dir[], unlisted: ErrorKind | null = null): Dirs => ({ path, parent, dirs, unlisted });
 
@@ -84,7 +86,9 @@ const FOLDERS: Record<string, { home: string; dirs: Record<string, Dirs> }> = {
       "C:\\": listing("C:\\", "", sub("C:\\", ["Users"])),
       "C:\\Users": listing("C:\\Users", "C:\\", [], "too_large"),
       "D:\\": listing("D:\\", "", sub("D:\\", ["gone"])),
-      [HOME]: listing(HOME, "C:\\Users", sub(HOME, ["app", "big", "empty", "locked"])),
+      [HOME]: listing(HOME, "C:\\Users", sub(HOME, ["app", "big", "empty", "locked", LONG])),
+      [`${HOME}\\${LONG}`]: listing(`${HOME}\\${LONG}`, HOME, sub(`${HOME}\\${LONG}`, ["src"])),
+      [`${HOME}\\${LONG}\\src`]: listing(`${HOME}\\${LONG}\\src`, `${HOME}\\${LONG}`, []),
       [`${HOME}\\app`]: listing(`${HOME}\\app`, HOME, sub(`${HOME}\\app`, ["src"])),
       [`${HOME}\\empty`]: listing(`${HOME}\\empty`, HOME, []),
       [`${HOME}\\big`]: listing(`${HOME}\\big`, HOME, [], "too_large"),
@@ -108,43 +112,16 @@ const FOLDERS: Record<string, { home: string; dirs: Record<string, Dirs> }> = {
   },
 };
 
-type Draft = {
-  machine: string | null;
-  owner: string | null;
-  dir: string;
-  goal: boolean;
-  swarm: boolean;
-  agent: string | null;
-  model: string | null;
-  workflow: string | null;
-  error: NewSessionError | null;
-  rev: number;
-};
-
 type TitleTransition = {
   share: string | null;
   fontSize: number;
 };
 
-const freshDraft = (rev: number): Draft => ({
-  machine: null,
-  owner: null,
-  dir: "",
-  goal: false,
-  swarm: false,
-  agent: null,
-  model: null,
-  workflow: null,
-  error: null,
-  rev,
-});
-
 function Fixture() {
   const machines = signal<MachineSessions[]>(INITIAL_MACHINES());
   const nav = signal<{ selection: ThreadSelection; share: string | null; fontSize: number; seq: number } | null>(null);
   const selected = () => nav()?.selection ?? null;
-  const draft = signal<Draft>(freshDraft(0));
-  const creatingRev = signal<number | null>(null);
+  const draft = newDraft(machines, () => selected() === null);
   const flying = signal<string | null>(null);
   let navSeq = 0;
   const lastCreate = signal<string>("none");
@@ -152,7 +129,7 @@ function Fixture() {
   let nextCreateError: { kind: ErrorKind; message: string } | null = null;
   let nextLoginStuck = false;
   let holdCreate = false;
-  let pendingCreate: { resolve: () => void; reject: (e: { kind: ErrorKind; message: string }) => void } | null = null;
+  let pendingCreate: { resolve: () => void; reject: (e: Failed) => void } | null = null;
   const dirsAsked = signal("none");
   let holdDirs = false;
   let holdPath: string | null = null;
@@ -161,29 +138,14 @@ function Fixture() {
   let seqId = 10;
 
   const online = () => machines().some((m) => m.machine.online);
-  const resolvedMachine = () => pickMachine(machines(), draft().machine);
-  const isCreating = () => creatingRev() === draft().rev;
+  const catalog = (): Catalog | null => {
+    const id = draft.machine()?.id;
+    return id ? { machine: id, agents: AGENTS, workflows: WORKFLOWS } : null;
+  };
   const isDraft = computed(() => selected() === null);
   const showComposer = computed(() => selected() === null || selected()!.thread === "main");
 
-  effect(() => {
-    const cur = resolvedMachine()?.id ?? null;
-    if (!cur) return;
-    const d = draft();
-    if (d.owner !== null && d.owner !== cur) {
-      draft.set({ ...d, machine: cur, owner: cur, dir: "", agent: null, model: null, workflow: null, error: null });
-    }
-  });
-
-  effect(() => {
-    const d = draft();
-    if (d.dir !== "") return;
-    const id = resolvedMachine()?.id ?? null;
-    const recent = usedDirectories(machines(), id)[0];
-    if (recent) draft.set({ ...d, owner: id, dir: recent });
-  });
-
-  const onlyM2 = () => machines.set(machines().map((m) => ({ ...m, machine: { ...m.machine, online: m.machine.id === "m2" } })));
+  const only = (id: string) => machines.set(machines().map((m) => ({ ...m, machine: { ...m.machine, online: m.machine.id === id } })));
 
   const releaseHeld = () => {
     holdDirs = false;
@@ -193,16 +155,19 @@ function Fixture() {
   };
   /** A test steers the listings with host events while a panel is open, as a press outside would close it. */
   host.on("hold-dirs", () => (holdDirs = true));
+  host.on<string>("only", only);
+  host.on<string>("dir", (dir) => draft.edit({ dir }));
+  host.on<string>("rename", (name) => machines.set(machines().map((m) => (m.machine.id === "m1" ? { ...m, machine: { ...m.machine, name } } : m))));
   host.on("release-dirs", releaseHeld);
   host.on<string>("unreadable", (path) => (FOLDERS.m1.dirs[path] = { ...FOLDERS.m1.dirs[path], dirs: [], unlisted: "io" }));
   host.on<string>("gone", (path) => delete FOLDERS.m1.dirs[path]);
 
   const listDirs = async (path: string | null) => {
-    const machine = resolvedMachine()?.id ?? "none";
+    const machine = draft.machine()?.id ?? "none";
     dirsAsked.set(`${machine}:${path ?? "home"}`);
     if (offlineOnList) {
       offlineOnList = false;
-      void Promise.resolve().then(onlyM2);
+      void Promise.resolve().then(() => only("m2"));
     }
     const folders = FOLDERS[machine];
     const at = path ?? folders?.home ?? "";
@@ -245,36 +210,20 @@ function Fixture() {
   const leave = () => {
     nav.set(null);
     flying.set(null);
-    draft.set(freshDraft(draft().rev + 1));
+    draft.reset();
   };
 
+  const input = caret();
   const startNew = () => {
     const at = selected()?.machine ?? null;
     const from = currentSession();
     leave();
-    if (at && from) draft.set({ ...draft(), machine: at, owner: at, dir: from.dir });
+    if (at && from) draft.seed(at, from.dir);
+    input.focus();
   };
 
   const createSession = async (text: string) => {
-    const d = draft();
-    const target = resolvedMachine();
-    if (!target) throw new Error("no machine");
-    const pickedAgent = pickAgent(agentChoices(AGENTS), d.agent, d.model);
-    const pickedWorkflow = pickWorkflow(WORKFLOWS, d.workflow);
-    const req: Create | null = createRequest({
-      dir: d.dir,
-      text,
-      goal: d.goal,
-      swarm: d.swarm,
-      agent: pickedAgent?.agent ?? null,
-      model: pickedAgent?.model ?? null,
-      workflow: pickedWorkflow,
-    });
-    if (!req) throw new Error("incomplete");
-    const reqRev = d.rev;
-    creatingRev.set(reqRev);
-    draft.set({ ...d, error: null });
-    try {
+    const created = await draft.create(text, catalog(), async (machine, req) => {
       if (holdCreate) {
         await new Promise<void>((resolve, reject) => {
           pendingCreate = { resolve, reject };
@@ -283,12 +232,12 @@ function Fixture() {
       if (nextCreateError) {
         const err = nextCreateError;
         nextCreateError = null;
-        throw err;
+        throw new Failed(err);
       }
-      lastCreate.set(JSON.stringify({ machine: target.id, req }));
+      lastCreate.set(JSON.stringify({ machine, req }));
       const loginFail = nextLoginStuck;
       nextLoginStuck = false;
-      const created: Session = {
+      const session: Session = {
         id: `created-${++seqId}`,
         dir: req.dir,
         agent: req.agent ?? "claude",
@@ -303,31 +252,17 @@ function Fixture() {
       if (loginFail) {
         eventsBySession.set({
           ...eventsBySession(),
-          [`${created.id}:main`]: [
+          [`${session.id}:main`]: [
             { seq: 1, at: 1, type: "user", text },
             { seq: 2, at: 2, type: "error", kind: "needs_login", message: "Authentication required" },
             { seq: 3, at: 3, type: "status", status: "stuck" },
           ],
         });
       }
-      machines.set(
-        machines().map((m) => (m.machine.id === target.id ? { ...m, sessions: [created, ...m.sessions] } : m)),
-      );
-      if (selected() === null && draft().rev === reqRev) {
-        draft.set(freshDraft(draft().rev + 1));
-        pick({ machine: target.id, session: created.id, thread: "main" });
-      }
-    } catch (e) {
-      const err = e as { kind?: ErrorKind; message?: string };
-      if (draft().rev === reqRev) {
-        const classified = classifyCreateError(err.kind ?? null, err.message ?? null);
-        const message = classified.raw ?? t(classified.key ?? "new.error.failed");
-        draft.set({ ...draft(), error: { field: classified.field, message } });
-      }
-      throw e;
-    } finally {
-      if (creatingRev() === reqRev) creatingRev.set(null);
-    }
+      machines.set(machines().map((m) => (m.machine.id === machine ? { ...m, sessions: [session, ...m.sessions] } : m)));
+      return { session, live: true };
+    });
+    if (created.current) pick({ machine: created.machine, session: created.session.id, thread: "main" });
   };
 
   return (
@@ -341,7 +276,7 @@ function Fixture() {
           <View testID="btn-resolve" role="button" onPress={() => { holdCreate = false; pendingCreate?.resolve(); pendingCreate = null; }}>
             <Text style={{ fontSize: 10 }}>ok</Text>
           </View>
-          <View testID="btn-reject-busy" role="button" onPress={() => { holdCreate = false; pendingCreate?.reject({ kind: "dir_busy", message: "busy" }); pendingCreate = null; }}>
+          <View testID="btn-reject-busy" role="button" onPress={() => { holdCreate = false; pendingCreate?.reject(new Failed({ kind: "dir_busy", message: "busy" })); pendingCreate = null; }}>
             <Text style={{ fontSize: 10 }}>busy</Text>
           </View>
           <View testID="btn-fail-not-dir" role="button" onPress={() => (nextCreateError = { kind: "not_dir", message: "missing" })}>
@@ -360,7 +295,7 @@ function Fixture() {
           >
             <Text style={{ fontSize: 10 }}>alloff</Text>
           </View>
-          <View testID="btn-only-m2" role="button" onPress={onlyM2}>
+          <View testID="btn-only-m2" role="button" onPress={() => only("m2")}>
             <Text style={{ fontSize: 10 }}>m2on</Text>
           </View>
           <View testID="btn-hold-dirs" role="button" onPress={() => (holdDirs = true)}>
@@ -381,85 +316,92 @@ function Fixture() {
         <Text testID="status-flying" style={{ fontSize: 10 }}>{`flying:${flying() ?? "none"}`}</Text>
       </View>
       <View testID="thread" class="flex-1" style={{ zIndex: flying() !== null ? 2 : 0 }}>
-        {isDraft() ? (
-          <NewSession
-            machines={machines}
-            machine={() => draft().machine}
-            dir={() => draft().dir}
-            error={() => draft().error}
-            online={online}
-            busy={isCreating}
-            onMachine={(id) => draft.set({ ...draft(), machine: id, owner: id, dir: "", agent: null, model: null, workflow: null, error: null })}
-            onDir={(dir) => draft.set({ ...draft(), owner: resolvedMachine()?.id ?? draft().owner, dir, error: null })}
-            list={listDirs}
-          />
-        ) : (
-          <View class="flex-1">
-            <ThreadHeader
-              transitionKey={() => {
-                const cur = nav();
-                return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : "";
-              }}
-              shareKey={() => nav()?.share ?? null}
-              originFontSize={() => nav()?.fontSize ?? type.title.size}
-              title={() => {
-                const cur = selected();
-                if (!cur) return "";
-                return cur.thread === "main" ? (currentSession()?.title ?? "") : cur.thread;
-              }}
-              parentTitle={() => {
-                const cur = selected();
-                if (!cur || cur.thread === "main") return null;
-                return currentSession()?.title ?? "";
-              }}
-              backShareKey={() => {
-                const cur = selected();
-                return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
-              }}
-              onBack={() => {
-                const cur = selected();
-                if (cur && cur.thread !== "main") {
-                  pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
-                }
-              }}
-              onFlying={(k) => flying.set(k)}
+        <ThreadHeader
+          transitionKey={() => {
+            const cur = nav();
+            return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : `new:${draft.current().rev}`;
+          }}
+          draft={isDraft}
+          shareKey={() => nav()?.share ?? null}
+          originFontSize={() => nav()?.fontSize ?? type.title.size}
+          title={() => {
+            const cur = selected();
+            if (!cur) return t("session.new");
+            return cur.thread === "main" ? (currentSession()?.title ?? "") : cur.thread;
+          }}
+          folder={() => {
+            const dir = selected()?.thread === "main" ? currentSession()?.dir : undefined;
+            return dir ? folderName(dir) : null;
+          }}
+          parentTitle={() => {
+            const cur = selected();
+            if (!cur || cur.thread === "main") return null;
+            return currentSession()?.title ?? "";
+          }}
+          backShareKey={() => {
+            const cur = selected();
+            return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
+          }}
+          onBack={() => {
+            const cur = selected();
+            if (cur && cur.thread !== "main") {
+              pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
+            }
+          }}
+          onFlying={(k) => flying.set(k)}
+        />
+        <View testID="thread-body" class="flex-1">
+          {isDraft() ? null : (
+            <Flow
+              events={currentEvents}
+              status={() => (selected()?.thread === "main" ? (currentSession()?.status ?? null) : null)}
+              onOpen={(role) => pick({ ...selected()!, thread: role })}
+              online={online}
+              onContinue={() => {}}
+              onOlder={async () => {}}
+              more={() => false}
             />
-            <View testID="thread-body" class="flex-1">
-              <Flow
-                events={currentEvents}
-                status={() => (selected()?.thread === "main" ? (currentSession()?.status ?? null) : null)}
-                onOpen={(role) => pick({ ...selected()!, thread: role })}
-                online={online}
-                onContinue={() => {}}
-                onOlder={async () => {}}
-                more={() => false}
-              />
-            </View>
-          </View>
-        )}
+          )}
+        </View>
         {showComposer() ? (
           <Composer
-            sessionKey={() => selected()?.session ?? `new:${draft().rev}`}
+            sessionKey={() => selected()?.session ?? `new:${draft.current().rev}`}
             locked={() => selected() !== null}
             status={() => (selected()?.thread === "main" ? (currentSession()?.status ?? null) : null)}
-            goal={() => (selected() ? (currentSession()?.goal ?? false) : draft().goal)}
-            swarm={() => (selected() ? currentSession()?.workflow != null : draft().swarm)}
-            agent={() => (selected() ? (currentSession()?.agent ?? null) : draft().agent)}
-            model={() => (selected() ? (currentSession()?.model ?? null) : draft().model)}
-            workflow={() => (selected() ? (currentSession()?.workflow ?? null) : draft().workflow)}
+            goal={() => (selected() ? (currentSession()?.goal ?? false) : draft.current().goal)}
+            swarm={() => (selected() ? currentSession()?.workflow != null : draft.current().swarm)}
+            agent={() => (selected() ? (currentSession()?.agent ?? null) : draft.current().agent)}
+            model={() => (selected() ? (currentSession()?.model ?? null) : draft.current().model)}
+            workflow={() => (selected() ? (currentSession()?.workflow ?? null) : draft.current().workflow)}
             agents={() => AGENTS}
             workflows={() => WORKFLOWS}
             online={online}
-            canSubmit={() => (selected() !== null ? true : online() && resolvedMachine() !== null && draft().dir.trim().length > 0 && !isCreating())}
+            canSubmit={() => selected() !== null || (online() && draft.ready(catalog()))}
             onSend={async (text) => {
               if (selected() === null) await createSession(text);
             }}
             onGoal={(on) => {
-              if (selected() === null) draft.set({ ...draft(), goal: on });
+              if (selected() === null) draft.goal(on);
             }}
-            onSwarm={(on) => draft.set({ ...draft(), swarm: on, error: null })}
-            onAgent={(a, m) => draft.set({ ...draft(), agent: a, model: m, error: null })}
-            onWorkflow={(w) => draft.set({ ...draft(), workflow: w, error: null })}
+            onSwarm={(swarm) => draft.edit({ swarm })}
+            onAgent={(agent, model) => draft.edit({ agent, model })}
+            onWorkflow={(workflow) => draft.edit({ workflow })}
+            lead={() =>
+              isDraft() ? (
+                <NewSession
+                  machines={machines}
+                  machine={() => draft.current().machine}
+                  dir={() => draft.current().dir}
+                  online={online}
+                  busy={draft.busy}
+                  onMachine={draft.choose}
+                  onDir={(dir) => draft.edit({ dir })}
+                  list={listDirs}
+                />
+              ) : null
+            }
+            error={() => (isDraft() ? draft.current().error : null)}
+            inputRef={input.ref}
           />
         ) : null}
       </View>

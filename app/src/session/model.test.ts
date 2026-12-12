@@ -53,11 +53,11 @@ test("createErrorKey maps known create errors and falls back to generic failure 
   expect(createErrorKey("io")).toBe("new.error.failed");
   expect(createErrorKey(null)).toBe("new.error.failed");
 
-  expect(classifyCreateError("not_dir", "missing")).toEqual({ field: "dir", key: "new.error.not_dir" });
-  expect(classifyCreateError("dir_busy", "busy")).toEqual({ field: "dir", key: "new.error.dir_busy" });
-  expect(classifyCreateError("needs_login", "  Authentication required  ")).toEqual({ field: "form", raw: "Authentication required" });
-  expect(classifyCreateError("needs_login", "   ")).toEqual({ field: "form", key: "new.error.failed" });
-  expect(classifyCreateError("workflow_not_found", "missing")).toEqual({ field: "form", key: "new.error.workflow_not_found" });
+  expect(classifyCreateError("not_dir", "missing")).toEqual({ key: "new.error.not_dir" });
+  expect(classifyCreateError("dir_busy", "busy")).toEqual({ key: "new.error.dir_busy" });
+  expect(classifyCreateError("needs_login", "  Authentication required  ")).toEqual({ raw: "Authentication required" });
+  expect(classifyCreateError("needs_login", "   ")).toEqual({ key: "new.error.failed" });
+  expect(classifyCreateError("workflow_not_found", "missing")).toEqual({ key: "new.error.workflow_not_found" });
 });
 
 test("createRequest builds single-agent or Swarm payloads and preserves both directory and message whitespace", () => {

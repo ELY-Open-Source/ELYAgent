@@ -1,10 +1,10 @@
-import { computed, effect, signal, View } from "nsh";
+import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, View, type InputRef, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
-import { Checkbox, IconButton, TextArea } from "../ui/kit";
-import { space } from "../ui/tokens";
+import { Checkbox, Icon, Input } from "../ui/kit";
+import { content, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, formatAgentChoice, pickAgent, pickWorkflow, workflowChoices } from "./model";
 import { Picker } from "./Picker";
 
@@ -33,9 +33,41 @@ export type ComposerProps = {
   onWorkflow?: (workflow: string) => void;
   /** Refreshes agent/workflow catalogs when a selector menu opens. */
   onRefresh?: () => void;
+  /** A draft's machine and folder buttons, first in the row under the input. */
+  lead?: () => JSX.Element | null;
+  /** Why the draft could not be sent, over the card. */
+  error?: () => string | null;
+  /** Receives the input while it is mounted and `undefined` after, so the caller can put the caret in it. */
+  inputRef?: (ref: InputRef | undefined) => void;
 };
 
-const PAD = space(6);
+/** Space around the card, matching the conversation's. */
+const PAD = platform.desktop ? space(4) : space(6);
+/** Space inside the card around the input and its row. */
+const INSET = platform.desktop ? space(3) : space(4);
+/** The input grows from 2 lines to 8, then scrolls. */
+const LINES = { min: 2, max: 8 } as const;
+/** The side of Send and Stop. */
+const KEY = platform.desktop ? space(7) : space(9);
+/** A control row's height; the kit draws the box 8 in from its edge, so it moves out like a menu button's text and keeps the same gaps. */
+const CHECK = { minHeight: row.control, justifyContent: "center", marginLeft: -space(2), marginRight: space(2) } as const;
+
+/** Puts the caret in a composer's input now, or as soon as the input mounts when it is not there yet. */
+export function caret() {
+  let input: InputRef | undefined;
+  let pending = false;
+  const focus = () => {
+    pending = !input;
+    if (!input) return;
+    input.focus();
+    setAccessibilityFocus(input);
+  };
+  const ref = (next: InputRef | undefined) => {
+    input = next;
+    if (next && pending) focus();
+  };
+  return { ref, focus };
+}
 
 /** Message input with Send/Stop, in-place expanding agent/model or workflow menu, Goal, and Swarm. */
 export function Composer(props: ComposerProps) {
@@ -57,6 +89,7 @@ export function Composer(props: ComposerProps) {
   effect(() => {
     if (!props.online() && pendingGoal().size > 0) pendingGoal.set(new Map());
   });
+  cleanup(() => props.inputRef?.(undefined));
 
   const choices = () => agentChoices(props.agents());
   const workflows = () => workflowChoices(props.workflows());
@@ -176,87 +209,113 @@ export function Composer(props: ComposerProps) {
     props.onWorkflow?.(name);
   };
 
+  const key = (testID: string, glyph: "send" | "stop", label: string, enabled: boolean, primary: boolean, press: () => void) => (
+    <View
+      testID={testID}
+      role="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !enabled }}
+      disabled={!enabled}
+      focusable={enabled}
+      onPress={press}
+      class={primary && enabled ? "bg-primary text-primary-foreground" : primary ? "bg-muted text-muted-foreground" : "border border-border text-foreground"}
+      hoverStyle={enabled ? { opacity: 0.85 } : undefined}
+      activeStyle={enabled ? { opacity: 0.7 } : undefined}
+      focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
+      style={{ width: KEY, height: KEY, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: token("radius") }}
+    >
+      <Icon glyph={glyph} size="small" label={null} />
+    </View>
+  );
+
   return (
-    <View testID="composer" class="bg-background" style={{ paddingHorizontal: PAD, paddingTop: space(3), paddingBottom: space(5), gap: space(3) }}>
-      <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <TextArea
+    <View testID="composer" style={{ paddingHorizontal: PAD, paddingBottom: PAD, alignItems: "center" }}>
+      <View style={{ width: "100%", maxWidth: content, gap: space(2) }}>
+        {props.error?.() ? (
+          <Text testID="composer-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+            {props.error!()!}
+          </Text>
+        ) : null}
+        <View
+          testID="composer-card"
+          class="bg-card border border-border"
+          focusWithinStyle={{ borderColor: token("ring") }}
+          style={{ borderRadius: token("radius"), paddingTop: INSET, paddingHorizontal: INSET, paddingBottom: space(2), gap: space(2) }}
+        >
+          <Input
+            ref={(r) => props.inputRef?.(r)}
             testID="composer-input"
-            label={t("composer.input")}
+            multiline
+            accessibilityLabel={t("composer.input")}
             placeholder={t("composer.placeholder")}
             value={text()}
-            variant="grow"
             disabled={!props.online() || draftSending()}
             onChange={onInput}
+            class="text-card-foreground"
+            style={{
+              fontSize: type.body.size,
+              lineHeight: type.body.line,
+              minHeight: type.body.line * LINES.min,
+              maxHeight: type.body.line * LINES.max,
+              placeholderColor: token("muted-foreground"),
+              caretColor: token("ring"),
+            }}
           />
+          <View testID="composer-controls" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(4), minHeight: row.control }}>
+              {props.lead?.()}
+              {isSwarm() ? (
+                <Picker
+                  testID="composer-workflow"
+                  sharedId="composer-selector"
+                  label={() => t("composer.workflow")}
+                  display={() => resolvedWorkflow() ?? ""}
+                  empty={() => t("composer.workflow.none")}
+                  items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
+                  value={resolvedWorkflow}
+                  disabled={() => props.locked() || draftSending() || !props.online()}
+                  onSelect={selectWorkflow}
+                  onOpen={props.onRefresh}
+                />
+              ) : (
+                <Picker
+                  testID="composer-agent"
+                  sharedId="composer-selector"
+                  label={() => t("composer.agent")}
+                  display={agentDisplay}
+                  empty={() => t("composer.agent.none")}
+                  items={() => choices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
+                  value={agentValue}
+                  disabled={() => props.locked() || draftSending() || !props.online()}
+                  onSelect={selectAgent}
+                  onOpen={props.onRefresh}
+                />
+              )}
+              <Checkbox
+                testID="composer-goal"
+                label={t("composer.goal")}
+                checked={goalChecked()}
+                size="small"
+                style={CHECK}
+                disabled={!props.online() || goalPending() || draftSending()}
+                onChange={(e) => void toggleGoal(e)}
+              />
+              <Checkbox
+                testID="composer-swarm"
+                label={t("composer.swarm")}
+                checked={props.swarm()}
+                size="small"
+                style={CHECK}
+                disabled={props.locked() || draftSending() || !props.online()}
+                onChange={toggleSwarm}
+              />
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.control }}>
+              {props.status() === "running" ? key("composer-stop", "stop", t("composer.stop"), props.online() && !isStopping(), false, () => void halt()) : null}
+              {key("composer-send", "send", t("composer.send"), sendable(), true, () => void submit())}
+            </View>
+          </View>
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingBottom: space(6) }}>
-          <IconButton
-            testID="composer-send"
-            glyph="send"
-            label={t("composer.send")}
-            variant="primary"
-            size="default"
-            disabled={!sendable()}
-            onPress={() => void submit()}
-          />
-          {props.status() === "running" ? (
-            <IconButton
-              testID="composer-stop"
-              glyph="stop"
-              label={t("composer.stop")}
-              variant="outline"
-              size="default"
-              disabled={!props.online() || isStopping()}
-              onPress={() => void halt()}
-            />
-          ) : null}
-        </View>
-      </View>
-      <View testID="composer-controls" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(5) }}>
-        {isSwarm() ? (
-          <Picker
-            testID="composer-workflow"
-            sharedId="composer-selector"
-            label={() => t("composer.workflow")}
-            display={() => resolvedWorkflow() ?? ""}
-            empty={() => t("composer.workflow.none")}
-            items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
-            value={resolvedWorkflow}
-            disabled={() => props.locked() || draftSending() || !props.online()}
-            onSelect={selectWorkflow}
-            onOpen={props.onRefresh}
-          />
-        ) : (
-          <Picker
-            testID="composer-agent"
-            sharedId="composer-selector"
-            label={() => t("composer.agent")}
-            display={agentDisplay}
-            empty={() => t("composer.agent.none")}
-            items={() => choices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
-            value={agentValue}
-            disabled={() => props.locked() || draftSending() || !props.online()}
-            onSelect={selectAgent}
-            onOpen={props.onRefresh}
-          />
-        )}
-        <Checkbox
-          testID="composer-goal"
-          label={t("composer.goal")}
-          checked={goalChecked()}
-          size="small"
-          disabled={!props.online() || goalPending() || draftSending()}
-          onChange={(e) => void toggleGoal(e)}
-        />
-        <Checkbox
-          testID="composer-swarm"
-          label={t("composer.swarm")}
-          checked={props.swarm()}
-          size="small"
-          disabled={props.locked() || draftSending() || !props.online()}
-          onChange={toggleSwarm}
-        />
       </View>
     </View>
   );

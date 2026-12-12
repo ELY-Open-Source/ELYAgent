@@ -4,7 +4,7 @@ import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
 import { Button, CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
 import { curve, duration, early, glide, land, late } from "../ui/motion";
-import { dim, icon, row as rows, space, type } from "../ui/tokens";
+import { content, dim, icon, row as rows, space, type } from "../ui/tokens";
 import { blocks, contentText, duration as took, shown, stuckReason, type Block, type Took } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -35,6 +35,8 @@ const BLOCK_GAP = platform.desktop ? space(4) : space(5);
 /** Space between a block's own parts. */
 const PART_GAP = platform.desktop ? space(2) : space(3);
 const ROW_HEIGHT = platform.desktop ? rows.text : space(8);
+/** Each block sits in the column's centered width, which the input card shares. */
+const CENTERED = { width: "100%", maxWidth: content, alignSelf: "center" } as const;
 
 /** Opens and closes tool calls; per-item state lives here, since list cells are reused for other items. */
 class Toggles {
@@ -299,7 +301,7 @@ export function Flow(props: FlowProps) {
       maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
       onLoadMoreAtStart={() => void pull(true)}
       contentStyle={{ padding: PAD, gap: BLOCK_GAP }}
-      footer={() => <View>{props.status() === "stuck" ? <StuckFooter events={props.events} online={props.online} onContinue={props.onContinue} /> : null}</View>}
+      footer={() => <View style={CENTERED}>{props.status() === "stuck" ? <StuckFooter events={props.events} online={props.online} onContinue={props.onContinue} /> : null}</View>}
     >
       {(block, index) => {
         const kind = computed(() => block().type);
@@ -308,6 +310,8 @@ export function Flow(props: FlowProps) {
         return (
           <View
             ref={(r) => (cell.ref = r)}
+            testID={`block:${block().key}`}
+            style={CENTERED}
             onLayout={() => {
               if (index() > 0) return;
               laid = true;

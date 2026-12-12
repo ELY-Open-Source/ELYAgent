@@ -36,8 +36,8 @@ tray.quit:
   en: Quit
   zh-CN: 退出
 session.new:
-  en: New session
-  zh-CN: 新建会话
+  en: "New session"
+  zh-CN: "新会话"
 status.running:
   en: Running
   zh-CN: 运行中
