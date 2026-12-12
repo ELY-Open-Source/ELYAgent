@@ -1,0 +1,516 @@
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import { Failed } from "../net/core";
+import type { FileEntry } from "../protocol/FileEntry";
+import type { FileText } from "../protocol/FileText";
+import { Icon, IconButton, List, Spinner } from "../ui/kit";
+import { dim, icon, space, type } from "../ui/tokens";
+import {
+  buildVisibleTree,
+  classifyFilesError,
+  filesTargetKey,
+  flattenDiffRows,
+  parseUnifiedDiff,
+  splitFileLines,
+  type DiffRow,
+  type FileLine,
+  type FilesError,
+  type FilesErrorContext,
+  type FilesSubView,
+  type FilesTarget,
+  type TreeRow,
+} from "./files";
+
+export type FilesPanelProps = {
+  /** Machine and session whose directory is browsed; null when no session is selected. */
+  target: () => FilesTarget | null;
+  online: () => boolean;
+  onTree: (target: FilesTarget) => Promise<FileEntry[]>;
+  onRead: (target: FilesTarget, path: string) => Promise<FileText>;
+  onDiff: (target: FilesTarget) => Promise<FileText>;
+};
+
+function toFilesError(err: unknown, context: FilesErrorContext): FilesError {
+  const kind = err instanceof Failed ? err.failure.kind : null;
+  const detail = err instanceof Failed ? err.failure.message : err instanceof Error ? err.message : String(err);
+  return classifyFilesError(kind, detail, context);
+}
+
+function ErrorNotice(props: { testID: string; error: () => FilesError }) {
+  return (
+    <View testID={props.testID} selectable style={{ gap: space(1), paddingVertical: space(2) }}>
+      <Text
+        class="text-destructive"
+        style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5) }}
+      >
+        {t(props.error().key)}
+      </Text>
+      {props.error().raw !== null ? (
+        <Text
+          testID={`${props.testID}-detail`}
+          class="text-muted-foreground"
+          style={{ fontSize: type.small.size, lineHeight: space(5) }}
+        >
+          {props.error().raw}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function TreeRowView(props: {
+  row: () => TreeRow;
+  online: () => boolean;
+  onToggleDir: (path: string) => void;
+  onOpenFile: (path: string) => void;
+}) {
+  const disabled = () => !props.row().dir && !props.online();
+  return (
+    <View
+      testID={`files-row-${props.row().key}`}
+      role="button"
+      focusable={!disabled()}
+      accessibilityLabel={props.row().path}
+      accessibilityState={{ expanded: props.row().dir ? props.row().expanded : undefined, disabled: disabled() }}
+      onPress={() => {
+        const item = props.row();
+        if (item.dir) {
+          props.onToggleDir(item.path);
+        } else if (props.online()) {
+          props.onOpenFile(item.path);
+        }
+      }}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space(2),
+        paddingLeft: space(4) * props.row().depth,
+        paddingVertical: space(2),
+        opacity: disabled() ? dim : 1,
+      }}
+    >
+      <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+        <Icon
+          glyph={props.row().dir ? (props.row().expanded ? "chevronDown" : "folder") : "file"}
+          variant={props.row().changed ? "accent" : "muted"}
+          size="small"
+          label={null}
+        />
+      </View>
+      <Text
+        class="text-foreground"
+        style={{
+          flex: 1,
+          minWidth: 0,
+          fontSize: type.small.size,
+          fontWeight: props.row().changed ? type.smallStrong.weight : type.small.weight,
+          lineHeight: space(5),
+          numberOfLines: 1,
+        }}
+      >
+        {props.row().label}
+      </Text>
+      {props.row().changed ? (
+        <View
+          testID={`files-changed-${props.row().key}`}
+          class="bg-primary"
+          style={{ width: space(2), height: space(2), borderRadius: space(1) }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function DiffRowView(props: { row: () => DiffRow }) {
+  return (
+    <View>
+      {(() => {
+        const item = props.row();
+        if (item.kind === "file") {
+          return (
+            <View
+              testID={`files-diff-file-${item.path}`}
+              style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingTop: space(3), paddingBottom: space(1) }}
+            >
+              <Text
+                class="text-foreground"
+                style={{ flex: 1, minWidth: 0, fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5), numberOfLines: 1 }}
+              >
+                {item.path}
+              </Text>
+              {item.added > 0 ? (
+                <Text class="font-mono text-primary" style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5) }}>
+                  {t("files.diff.added").replace("{n}", String(item.added))}
+                </Text>
+              ) : null}
+              {item.removed > 0 ? (
+                <Text class="font-mono text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
+                  {t("files.diff.removed").replace("{n}", String(item.removed))}
+                </Text>
+              ) : null}
+            </View>
+          );
+        }
+        if (item.kind === "note") {
+          return (
+            <Text
+              testID={`files-diff-note-${item.key}`}
+              class="font-mono text-muted-foreground"
+              style={{ fontSize: type.small.size, lineHeight: space(5), paddingVertical: space(1) }}
+            >
+              {item.text}
+            </Text>
+          );
+        }
+        const sign = item.line.sign;
+        const body = item.line.crlf ? `${item.line.text}␍` : item.line.text;
+        const muted = sign === "-" || sign === "@" || sign === "\\";
+        const marker = sign === "-" ? "−" : sign === "@" || sign === "\\" ? "" : sign;
+        return (
+          <View
+            testID={`files-diff-line-${item.key}`}
+            selectable
+            class={sign === "-" ? "bg-muted" : undefined}
+            style={{ flexDirection: "row", alignItems: "stretch", gap: space(2) }}
+          >
+            <View class={sign === "+" ? "bg-primary" : undefined} style={{ width: space(1) }} />
+            {marker.length > 0 ? (
+              <Text class="font-mono text-muted-foreground" style={{ width: space(4), fontSize: type.small.size, lineHeight: space(5) }}>
+                {marker}
+              </Text>
+            ) : null}
+            <Text
+              class={muted ? "font-mono text-muted-foreground" : "font-mono text-foreground"}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: type.small.size,
+                lineHeight: space(5),
+                textDecorationLine: sign === "-" ? "line-through" : undefined,
+              }}
+            >
+              {body}
+            </Text>
+          </View>
+        );
+      })()}
+    </View>
+  );
+}
+
+/** Files mode inside the floating panel: read-only directory tree (changed files first), file viewer, and unified git diff. */
+export function FilesPanel(props: FilesPanelProps) {
+  const subView = signal<FilesSubView>("tree");
+  const entries = signal<FileEntry[]>([]);
+  const expanded = signal<Set<string>>(new Set());
+  const treeLoaded = signal(false);
+  const treeLoading = signal(false);
+  const treeError = signal<FilesError | null>(null);
+
+  const openPath = signal<string | null>(null);
+  const fileLines = signal<FileLine[]>([]);
+  const fileLoading = signal(false);
+  const fileError = signal<FilesError | null>(null);
+
+  const diffRows = signal<DiffRow[]>([]);
+  const diffLoaded = signal(false);
+  const diffLoading = signal(false);
+  const diffError = signal<FilesError | null>(null);
+
+  let activeKey = "";
+  let treeReq = 0;
+  let readReq = 0;
+  let diffReq = 0;
+
+  cleanup(() => {
+    treeReq++;
+    readReq++;
+    diffReq++;
+  });
+
+  const visibleTree = computed(() => buildVisibleTree(entries(), expanded()));
+
+  const loadTree = async (target: FilesTarget) => {
+    const key = filesTargetKey(target);
+    const req = ++treeReq;
+    treeLoading.set(true);
+    treeError.set(null);
+    try {
+      const list = await props.onTree(target);
+      if (req !== treeReq || activeKey !== key) return;
+      entries.set(list);
+      treeLoaded.set(true);
+      treeLoading.set(false);
+    } catch (err) {
+      console.error(`files: tree failed for ${key}: ${err}`);
+      if (req !== treeReq || activeKey !== key) return;
+      treeError.set(toFilesError(err, "tree"));
+      treeLoading.set(false);
+    }
+  };
+
+  const loadDiff = async (target: FilesTarget) => {
+    const key = filesTargetKey(target);
+    const req = ++diffReq;
+    diffLoading.set(true);
+    diffError.set(null);
+    try {
+      const res = await props.onDiff(target);
+      if (req !== diffReq || activeKey !== key) return;
+      diffRows.set(flattenDiffRows(parseUnifiedDiff(res.text)));
+      diffLoaded.set(true);
+      diffLoading.set(false);
+    } catch (err) {
+      console.error(`files: diff failed for ${key}: ${err}`);
+      if (req !== diffReq || activeKey !== key) return;
+      diffError.set(toFilesError(err, "diff"));
+      diffLoading.set(false);
+    }
+  };
+
+  const openFile = async (path: string) => {
+    const target = props.target();
+    if (!target || !props.online()) return;
+    const key = filesTargetKey(target);
+    const req = ++readReq;
+    openPath.set(path);
+    fileLines.set([]);
+    fileError.set(null);
+    fileLoading.set(true);
+    try {
+      const res = await props.onRead(target, path);
+      if (req !== readReq || activeKey !== key) return;
+      fileLines.set(splitFileLines(res.text));
+      fileLoading.set(false);
+    } catch (err) {
+      console.error(`files: read failed for ${key} (${path}): ${err}`);
+      if (req !== readReq || activeKey !== key) return;
+      fileError.set(toFilesError(err, "read"));
+      fileLoading.set(false);
+    }
+  };
+
+  const closeFile = () => {
+    readReq++;
+    openPath.set(null);
+    fileLines.set([]);
+    fileError.set(null);
+    fileLoading.set(false);
+  };
+
+  const toggleDir = (path: string) => {
+    const next = new Set(expanded());
+    if (next.has(path)) {
+      next.delete(path);
+    } else {
+      next.add(path);
+    }
+    expanded.set(next);
+  };
+
+  const refresh = () => {
+    const target = props.target();
+    if (!target || !props.online()) return;
+    const opened = openPath();
+    if (opened !== null) {
+      void openFile(opened);
+      return;
+    }
+    if (subView() === "tree") {
+      void loadTree(target);
+    } else {
+      void loadDiff(target);
+    }
+  };
+
+  // Reset per-session state on session switch; auto-load only unattempted views so errors never trigger reconnect loops.
+  effect(() => {
+    const target = props.target();
+    const key = filesTargetKey(target);
+    const isOnline = props.online();
+    const view = subView();
+
+    if (key !== activeKey) {
+      activeKey = key;
+      treeReq++;
+      readReq++;
+      diffReq++;
+      entries.set([]);
+      expanded.set(new Set());
+      treeLoaded.set(false);
+      treeLoading.set(false);
+      treeError.set(null);
+      openPath.set(null);
+      fileLines.set([]);
+      fileLoading.set(false);
+      fileError.set(null);
+      diffRows.set([]);
+      diffLoaded.set(false);
+      diffLoading.set(false);
+      diffError.set(null);
+    }
+
+    if (!target || !isOnline || openPath() !== null) return;
+    if (view === "tree" && !treeLoaded() && !treeLoading() && treeError() === null) {
+      void loadTree(target);
+    } else if (view === "diff" && !diffLoaded() && !diffLoading() && diffError() === null) {
+      void loadDiff(target);
+    }
+  });
+
+  const renderFileLine = (line: () => FileLine) => (
+    <View testID={`files-line-${line().number}`} selectable style={{ flexDirection: "row", gap: space(3) }}>
+      <Text
+        class="font-mono text-muted-foreground"
+        style={{ width: space(10), textAlign: "right", fontSize: type.small.size, lineHeight: space(5) }}
+      >
+        {String(line().number)}
+      </Text>
+      <Text
+        class="font-mono text-foreground"
+        style={{ flex: 1, minWidth: 0, fontSize: type.small.size, lineHeight: space(5) }}
+      >
+        {line().text}
+      </Text>
+    </View>
+  );
+
+  return (
+    <View testID="files-panel" class="flex-1" style={{ minHeight: 0, gap: space(3) }}>
+      {openPath() !== null ? (
+        <View testID="files-viewer-bar" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+          <IconButton testID="files-back" glyph="previous" label={t("files.back")} variant="quiet" size="small" onPress={closeFile} />
+          <Text
+            testID="files-viewer-path"
+            class="text-foreground"
+            style={{ flex: 1, minWidth: 0, fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: space(5), numberOfLines: 1 }}
+          >
+            {openPath()!}
+          </Text>
+          <IconButton
+            testID="files-refresh"
+            glyph="loop"
+            label={t("files.refresh")}
+            variant="quiet"
+            size="small"
+            disabled={!props.online()}
+            onPress={refresh}
+          />
+        </View>
+      ) : (
+        <View testID="files-subbar" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
+          <View style={{ flexDirection: "row", gap: space(4) }}>
+            {(["tree", "diff"] as const).map((view) => {
+              const active = () => subView() === view;
+              return (
+                <View
+                  testID={`files-sub-${view}`}
+                  role="tab"
+                  focusable
+                  accessibilityLabel={t(view === "tree" ? "files.view.tree" : "files.view.diff")}
+                  accessibilityState={{ selected: active() }}
+                  onPress={() => subView.set(view)}
+                  style={{ gap: space(1) }}
+                >
+                  <Text
+                    class={active() ? "text-foreground" : "text-muted-foreground"}
+                    style={{
+                      fontSize: type.small.size,
+                      fontWeight: active() ? type.smallStrong.weight : type.small.weight,
+                      lineHeight: space(5),
+                    }}
+                  >
+                    {t(view === "tree" ? "files.view.tree" : "files.view.diff")}
+                  </Text>
+                  <View class={active() ? "bg-primary" : undefined} style={{ height: 2 }} />
+                </View>
+              );
+            })}
+          </View>
+          <IconButton
+            testID="files-refresh"
+            glyph="loop"
+            label={t("files.refresh")}
+            variant="quiet"
+            size="small"
+            disabled={!props.online()}
+            onPress={refresh}
+          />
+        </View>
+      )}
+
+      {openPath() !== null ? (
+        fileLoading() ? (
+          <View testID="files-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
+            <Spinner label={t("files.loading")} variant="dots" size="small" />
+          </View>
+        ) : fileError() !== null ? (
+          <ErrorNotice testID="files-read-error" error={() => fileError()!} />
+        ) : (
+          <List
+            testID="files-content"
+            class="flex-1"
+            each={fileLines()}
+            keyExtractor={(l) => String(l.number)}
+            contentStyle={{ gap: 0 }}
+          >
+            {(line) => renderFileLine(line)}
+          </List>
+        )
+      ) : subView() === "tree" ? (
+        treeLoading() && !treeLoaded() ? (
+          <View testID="files-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
+            <Spinner label={t("files.loading")} variant="dots" size="small" />
+          </View>
+        ) : treeError() !== null ? (
+          <ErrorNotice testID="files-tree-error" error={() => treeError()!} />
+        ) : visibleTree().length === 0 ? (
+          <View testID="files-empty" class="flex-1" style={{ justifyContent: "center" }}>
+            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
+              {t("files.empty")}
+            </Text>
+          </View>
+        ) : (
+          <List
+            testID="files-tree"
+            class="flex-1"
+            each={visibleTree()}
+            keyExtractor={(r) => r.key}
+            contentStyle={{ gap: space(1) }}
+          >
+            {(row) => (
+              <TreeRowView
+                row={row}
+                online={props.online}
+                onToggleDir={toggleDir}
+                onOpenFile={(path) => void openFile(path)}
+              />
+            )}
+          </List>
+        )
+      ) : diffLoading() && !diffLoaded() ? (
+        <View testID="files-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
+          <Spinner label={t("files.loading")} variant="dots" size="small" />
+        </View>
+      ) : diffError() !== null ? (
+        <ErrorNotice testID="files-diff-error" error={() => diffError()!} />
+      ) : diffRows().length === 0 ? (
+        <View testID="files-diff-empty" class="flex-1" style={{ justifyContent: "center" }}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: space(5) }}>
+            {t("files.diff.empty")}
+          </Text>
+        </View>
+      ) : (
+        <List
+          testID="files-diff-list"
+          class="flex-1"
+          each={diffRows()}
+          keyExtractor={(r) => r.key}
+          contentStyle={{ gap: space(1) }}
+        >
+          {(row) => <DiffRowView row={row} />}
+        </List>
+      )}
+    </View>
+  );
+}

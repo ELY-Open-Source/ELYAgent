@@ -224,3 +224,57 @@ followup.error.no_load:
 followup.error.failed:
   en: "Follow-up failed"
   zh-CN: "追问失败"
+files.view.tree:
+  en: "Tree"
+  zh-CN: "目录"
+files.view.diff:
+  en: "Diff"
+  zh-CN: "改动"
+files.refresh:
+  en: "Refresh"
+  zh-CN: "刷新"
+files.back:
+  en: "Back to files"
+  zh-CN: "返回目录"
+files.loading:
+  en: "Loading"
+  zh-CN: "加载中"
+files.empty:
+  en: "No files"
+  zh-CN: "无文件"
+files.diff.empty:
+  en: "No changes"
+  zh-CN: "无改动"
+files.diff.added:
+  en: "+{n}"
+  zh-CN: "+{n}"
+files.diff.removed:
+  en: "-{n}"
+  zh-CN: "-{n}"
+files.error.not_found:
+  en: "File not found"
+  zh-CN: "文件不存在"
+files.error.outside_dir:
+  en: "Path is outside the session directory"
+  zh-CN: "路径超出会话目录"
+files.error.not_file:
+  en: "Not a regular file"
+  zh-CN: "不是普通文件"
+files.error.too_large:
+  en: "File exceeds 1 MB limit"
+  zh-CN: "文件超过 1 MB 上限"
+files.error.diff_too_large:
+  en: "Diff exceeds 4 MB limit"
+  zh-CN: "差异超过 4 MB 上限"
+files.error.tree_too_large:
+  en: "File list exceeds 4 MB limit"
+  zh-CN: "文件列表超过 4 MB 上限"
+files.error.not_text:
+  en: "File is not UTF-8 text"
+  zh-CN: "文件不是 UTF-8 文本"
+files.error.no_git:
+  en: "Not a git repository"
+  zh-CN: "不是 git 仓库"
+files.error.failed:
+  en: "Failed to load files"
+  zh-CN: "加载文件失败"

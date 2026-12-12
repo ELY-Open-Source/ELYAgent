@@ -331,6 +331,10 @@ async fn sessions_threads_and_agents_over_the_socket() {
     assert_eq!(client.fails("files.read", Some(json!({"session": id, "path": "gone.txt"}))).await, "file_not_found");
     let diff = client.ok("files.diff", json!({"session": id})).await;
     assert!(diff["text"].as_str().is_some_and(|d| d.contains("+++ b/made.txt") && !d.contains("kept.txt")), "{diff}");
+    // 2.5 MiB of quotes fits raw PAGE_BYTES but JSON-escapes to > 5 MiB, exercising server.rs's unified reply size guard without closing the socket.
+    fs::write(project.join("quotes.txt"), format!("{}\n", "\"".repeat(200)).repeat(13_000)).unwrap();
+    assert_eq!(client.fails("files.diff", Some(json!({"session": id}))).await, "too_large");
+    fs::remove_file(project.join("quotes.txt")).unwrap();
     let listed = client.ok("sessions.list", Value::Null).await;
     assert_eq!((listed.as_array().unwrap().len(), &listed[0]["id"]), (1, &json!(id)));
 

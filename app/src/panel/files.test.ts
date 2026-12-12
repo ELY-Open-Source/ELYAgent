@@ -1,0 +1,143 @@
+import { expect, test } from "nsh/test";
+import type { FileEntry } from "../protocol/FileEntry";
+import {
+  buildVisibleTree,
+  classifyFilesError,
+  flattenDiffRows,
+  parseUnifiedDiff,
+  splitFileLines,
+} from "./files";
+
+test("classifyFilesError maps every Core file error kind, distinguishes diff too_large, and preserves raw detail", () => {
+  expect(classifyFilesError("file_not_found", "missing")).toEqual({ key: "files.error.not_found", raw: null });
+  expect(classifyFilesError("outside_dir", "../secret is outside")).toEqual({ key: "files.error.outside_dir", raw: null });
+  expect(classifyFilesError("not_file", "src")).toEqual({ key: "files.error.not_file", raw: null });
+  expect(classifyFilesError("too_large", "2000000", "read")).toEqual({ key: "files.error.too_large", raw: null });
+  expect(classifyFilesError("too_large", "9000000", "diff")).toEqual({ key: "files.error.diff_too_large", raw: null });
+  expect(classifyFilesError("too_large", "11000000", "tree")).toEqual({ key: "files.error.tree_too_large", raw: null });
+  expect(classifyFilesError("not_text", "bin")).toEqual({ key: "files.error.not_text", raw: null });
+  expect(classifyFilesError("no_git", "not a repo")).toEqual({ key: "files.error.no_git", raw: null });
+  expect(classifyFilesError("git", "fatal: bad revision")).toEqual({ key: "files.error.failed", raw: "fatal: bad revision" });
+});
+
+test("buildVisibleTree pins changed files first without duplicating changed root files and expands folders on demand", () => {
+  const entries: FileEntry[] = [
+    { path: "README.md", dir: false, changed: true },
+    { path: "src/auth.rs", dir: false, changed: true },
+    { path: "Cargo.toml", dir: false, changed: false },
+    { path: "src", dir: true, changed: false },
+    { path: "src/main.rs", dir: false, changed: false },
+  ];
+
+  const collapsed = buildVisibleTree(entries, new Set());
+  expect(collapsed.map((r) => ({ key: r.key, label: r.label, dir: r.dir, changed: r.changed, depth: r.depth }))).toEqual([
+    { key: "c:README.md", label: "README.md", dir: false, changed: true, depth: 0 },
+    { key: "c:src/auth.rs", label: "src/auth.rs", dir: false, changed: true, depth: 0 },
+    { key: "t:src", label: "src", dir: true, changed: false, depth: 0 },
+    { key: "t:Cargo.toml", label: "Cargo.toml", dir: false, changed: false, depth: 0 },
+  ]);
+
+  const open = buildVisibleTree(entries, new Set(["src"]));
+  expect(open.map((r) => ({ key: r.key, label: r.label, depth: r.depth }))).toEqual([
+    { key: "c:README.md", label: "README.md", depth: 0 },
+    { key: "c:src/auth.rs", label: "src/auth.rs", depth: 0 },
+    { key: "t:src", label: "src", depth: 0 },
+    { key: "t:src/auth.rs", label: "auth.rs", depth: 1 },
+    { key: "t:src/main.rs", label: "main.rs", depth: 1 },
+    { key: "t:Cargo.toml", label: "Cargo.toml", depth: 0 },
+  ]);
+});
+
+test("splitFileLines normalizes CRLF and strips one trailing newline", () => {
+  expect(splitFileLines("")).toEqual([]);
+  expect(splitFileLines("a\r\nb\r\n")).toEqual([
+    { number: 1, text: "a" },
+    { number: 2, text: "b" },
+  ]);
+  expect(splitFileLines("single")).toEqual([{ number: 1, text: "single" }]);
+});
+
+test("parseUnifiedDiff preserves mode changes, EOF newline markers, CRLF->LF differences, binary paths with ' b/', and trailing spaces", () => {
+  const sample = [
+    "diff --git a/run.sh b/run.sh",
+    "old mode 100644",
+    "new mode 100755",
+    "diff --git a/eof.txt b/eof.txt",
+    "--- a/eof.txt",
+    "+++ b/eof.txt",
+    "@@ -1 +1 @@",
+    "-hello",
+    "\\ No newline at end of file",
+    "+hello",
+    "diff --git a/crlf.txt b/crlf.txt",
+    "--- a/crlf.txt",
+    "+++ b/crlf.txt",
+    "@@ -1 +1 @@",
+    "-line\r",
+    "+line",
+    "diff --git a/my b/file.bin b/my b/file.bin",
+    "Binary files a/my b/file.bin and b/my b/file.bin differ",
+    "diff --git a/trail  b/trail ",
+    "--- a/trail \t",
+    "+++ b/trail \t",
+    "@@ -1 +1 @@",
+    "-a",
+    "+b",
+    'diff --git "a/dir/\\344\\270\\255\\346\\226\\207.txt" "b/dir/\\344\\270\\255\\346\\226\\207.txt"',
+    '--- "a/dir/\\344\\270\\255\\346\\226\\207.txt"',
+    '+++ "b/dir/\\344\\270\\255\\346\\226\\207.txt"',
+    "@@ -1 +1 @@",
+    "-x",
+    "+y",
+    'diff --git "a/tool\\vname" "b/tool\\vname"',
+    'Binary files "a/tool\\vname" and "b/tool\\vname" differ',
+    'diff --git a/source "b/target b/name\\t.bin"',
+    "similarity index 100%",
+    "copy from source",
+    'copy to "target b/name\\t.bin"',
+    'diff --git "a/dir/a\\fb.bin" "b/dir/a\\fb.bin"',
+    'Binary files "a/dir/a\\fb.bin" and "b/dir/a\\fb.bin" differ',
+    "diff --git a//dev/null b/new b/pic.bin",
+    "new file mode 100644",
+    "Binary files /dev/null and b/new b/pic.bin differ",
+  ].join("\n");
+
+  const parsed = parseUnifiedDiff(sample);
+  expect(parsed.map((f) => f.path)).toEqual([
+    "run.sh",
+    "eof.txt",
+    "crlf.txt",
+    "my b/file.bin",
+    "trail ",
+    "dir/中文.txt",
+    "tool\vname",
+    "target b/name\t.bin",
+    "dir/a\fb.bin",
+    "new b/pic.bin",
+  ]);
+
+  // Mode-only change preserves both old mode and new mode notes.
+  expect(parsed[0].notes).toEqual(["old mode 100644", "new mode 100755"]);
+  expect(parsed[0].lines).toEqual([]);
+
+  // EOF newline addition keeps the `\ No newline at end of file` marker and counts +1/-1.
+  expect(parsed[1].added).toBe(1);
+  expect(parsed[1].removed).toBe(1);
+  expect(parsed[1].lines.map((l) => [l.sign, l.text])).toEqual([
+    ["@", "@@ -1 +1 @@"],
+    ["-", "hello"],
+    ["\\", "\\ No newline at end of file"],
+    ["+", "hello"],
+  ]);
+
+  // CRLF -> LF marks the removed line with crlf=true while added line has crlf=false.
+  expect(parsed[2].lines[1]).toMatchObject({ sign: "-", text: "line", crlf: true });
+  expect(parsed[2].lines[2]).toMatchObject({ sign: "+", text: "line", crlf: false });
+
+  // Binary file containing `" b/"` keeps its full path and binary note.
+  expect(parsed[3].notes).toEqual(["Binary files a/my b/file.bin and b/my b/file.bin differ"]);
+
+  const rows = flattenDiffRows(parsed);
+  expect(rows.some((r) => r.kind === "note" && r.text === "old mode 100644")).toBe(true);
+  expect(rows.some((r) => r.kind === "note" && r.text === "new mode 100755")).toBe(true);
+});

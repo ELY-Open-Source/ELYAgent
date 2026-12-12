@@ -12,6 +12,7 @@ use ignore::WalkBuilder;
 use tracing::{debug, info, warn};
 
 use crate::protocol::FileEntry;
+use crate::server::PAGE_BYTES;
 use crate::session::canonical;
 use crate::store::identity;
 
@@ -24,7 +25,7 @@ pub enum FilesError {
     /// The path leaves the session directory, lexically or through a link.
     Outside(String),
     NotFile(String),
-    TooLarge { path: String, len: u64 },
+    TooLarge { path: String, len: u64, limit: u64 },
     NotText(String),
     /// The session has no base commit: its directory was not in a git work tree when it was created.
     NoGit,
@@ -38,7 +39,7 @@ impl fmt::Display for FilesError {
             Self::NotFound(p) => write!(f, "{p} does not exist"),
             Self::Outside(p) => write!(f, "{p} is outside the session directory"),
             Self::NotFile(p) => write!(f, "{p} is not a regular file"),
-            Self::TooLarge { path, len } => write!(f, "{path} is {len} bytes; the limit is {MAX_READ}"),
+            Self::TooLarge { path, len, limit } => write!(f, "{path} is {len} bytes; the limit is {limit}"),
             Self::NotText(p) => write!(f, "{p} is not UTF-8 text"),
             Self::NoGit => write!(f, "the session directory was not in a git work tree when the session began"),
             Self::Git(m) => write!(f, "git: {m}"),
@@ -264,12 +265,12 @@ pub fn read(dir: &Path, rel: &str) -> Result<String, FilesError> {
         return Err(FilesError::Outside(rel.to_owned()));
     }
     if meta.len() > MAX_READ {
-        return Err(FilesError::TooLarge { path: rel.to_owned(), len: meta.len() });
+        return Err(FilesError::TooLarge { path: rel.to_owned(), len: meta.len(), limit: MAX_READ });
     }
     let mut bytes = Vec::new();
     file.take(MAX_READ + 1).read_to_end(&mut bytes).map_err(io(format!("read {rel}")))?;
     if bytes.len() as u64 > MAX_READ {
-        return Err(FilesError::TooLarge { path: rel.to_owned(), len: bytes.len() as u64 });
+        return Err(FilesError::TooLarge { path: rel.to_owned(), len: bytes.len() as u64, limit: MAX_READ });
     }
     if bytes.contains(&0) {
         return Err(FilesError::NotText(rel.to_owned()));
@@ -307,10 +308,20 @@ fn open(path: &Path) -> io::Result<File> {
 pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
     let base = base.ok_or(FilesError::NoGit)?;
     pinned(dir, || {
-        let mut out = run(dir, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--relative", base, "--"], &[0])?;
+        let mut out = run(
+            dir,
+            ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "--relative", base, "--"],
+            &[0],
+        )?;
+        if out.len() > PAGE_BYTES {
+            warn!(dir = %dir.display(), bytes = out.len(), limit = PAGE_BYTES, "diff exceeds size limit");
+            return Err(FilesError::TooLarge { path: "diff".into(), len: out.len() as u64, limit: PAGE_BYTES as u64 });
+        }
         let new = untracked(dir)?;
         for path in &new {
-            let mut args = ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null"].map(OsStr::new).to_vec();
+            let mut args = ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null"]
+                .map(OsStr::new)
+                .to_vec();
             args.push(path);
             let new_file = git(dir, &args).map_err(|e| FilesError::Git(format!("run git diff --no-index {}: {e}", path.to_string_lossy())))?;
             let stderr = String::from_utf8_lossy(&new_file.stderr);
@@ -321,6 +332,10 @@ pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
                 warn!(dir = %dir.display(), path = %path.to_string_lossy(), stderr = %stderr.trim(), "git diff --no-index warned");
             }
             out.extend(new_file.stdout);
+            if out.len() > PAGE_BYTES {
+                warn!(dir = %dir.display(), bytes = out.len(), limit = PAGE_BYTES, "diff exceeds size limit");
+                return Err(FilesError::TooLarge { path: "diff".into(), len: out.len() as u64, limit: PAGE_BYTES as u64 });
+            }
         }
         info!(dir = %dir.display(), %base, untracked = new.len(), bytes = out.len(), "diff taken");
         Ok(String::from_utf8_lossy(&out).into_owned())
@@ -499,5 +514,44 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert!(entries.as_ref().is_ok_and(|e| e.len() == 4 && e.iter().all(|e| !e.changed && !e.path.contains('\u{fffd}'))), "{entries:?}");
         assert!(diff.as_ref().is_ok_and(|d| d.contains("+++ \"b/bad\\377.txt\"")), "{diff:?}");
+    }
+
+    #[test]
+    fn a_diff_over_the_frame_cap_returns_too_large() {
+        let dir = repo("files-big-diff");
+        git_ok(&dir, &["add", "-A"]);
+        git_ok(&dir, &["commit", "-qm", "init"]);
+        let base = base(&dir).unwrap();
+        let line = format!("{}\n", "x".repeat(200));
+        fs::write(dir.join("big.txt"), line.repeat(22_000)).unwrap();
+        let res = diff(&dir, base.as_deref());
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(res, Err(FilesError::TooLarge { limit, .. }) if limit == PAGE_BYTES as u64), "{res:?}");
+    }
+
+    #[test]
+    fn diff_pins_submodule_short_even_when_repo_sets_submodule_log() {
+        let dir = repo("files-submod-parent");
+        let sub = tmp("files-submod-child");
+        git_ok(&sub, &["init", "-q"]);
+        fs::write(sub.join("a.txt"), "one\n").unwrap();
+        git_ok(&sub, &["add", "-A"]);
+        git_ok(&sub, &["commit", "-qm", "sub1"]);
+        git_ok(&dir, &["add", "-A"]);
+        git_ok(&dir, &["commit", "-qm", "init"]);
+        git_ok(&dir, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.to_str().unwrap(), "sub"]);
+        git_ok(&dir, &["commit", "-qm", "add sub"]);
+        git_ok(&dir, &["config", "diff.submodule", "log"]);
+        let base = base(&dir).unwrap();
+        let work = dir.join("sub");
+        fs::write(work.join("a.txt"), "two\n").unwrap();
+        git_ok(&work, &["add", "-A"]);
+        git_ok(&work, &["commit", "-qm", "sub2"]);
+        let out = diff(&dir, base.as_deref()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&sub).unwrap();
+        assert!(out.contains("diff --git a/sub b/sub"), "{out}");
+        assert!(out.contains("-Subproject commit ") && out.contains("+Subproject commit "), "{out}");
+        assert!(!out.starts_with("Submodule "), "{out}");
     }
 }

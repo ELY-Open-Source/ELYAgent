@@ -7,6 +7,8 @@ import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
 import { Core, Failed, local, localDial, localMachines, type ThreadView } from "./net/core";
 import { FloatPanel } from "./panel/FloatPanel";
+import { type FilesTarget } from "./panel/files";
+import { FilesPanel } from "./panel/FilesPanel";
 import { FollowupStore, type FollowupTarget } from "./panel/followup";
 import { FollowupPanel } from "./panel/FollowupPanel";
 import type { AgentInfo } from "./protocol/AgentInfo";
@@ -414,6 +416,24 @@ function App() {
     return core.call("followup.ask", { session: target.session, question, earlier });
   };
 
+  const listFiles = (target: FilesTarget) => {
+    const core = coreFor(target.machine);
+    if (!core) return Promise.reject(new Error("machine offline"));
+    return core.call("files.tree", { session: target.session });
+  };
+
+  const readFile = (target: FilesTarget, path: string) => {
+    const core = coreFor(target.machine);
+    if (!core) return Promise.reject(new Error("machine offline"));
+    return core.call("files.read", { session: target.session, path });
+  };
+
+  const diffFiles = (target: FilesTarget) => {
+    const core = coreFor(target.machine);
+    if (!core) return Promise.reject(new Error("machine offline"));
+    return core.call("files.diff", { session: target.session });
+  };
+
   const switchGoal = (on: boolean) => {
     const current = selected();
     if (!current) {
@@ -502,6 +522,18 @@ function App() {
                     store={followups}
                     online={online}
                     onAsk={askFollowup}
+                  />
+                )}
+                files={() => (
+                  <FilesPanel
+                    target={() => {
+                      const cur = selected();
+                      return cur ? { machine: cur.machine, session: cur.session } : null;
+                    }}
+                    online={online}
+                    onTree={listFiles}
+                    onRead={readFile}
+                    onDiff={diffFiles}
                   />
                 )}
               />

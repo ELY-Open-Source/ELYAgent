@@ -34,8 +34,8 @@ use crate::{home, text};
 use crate::store::{self, Event};
 
 const PAGE: usize = 200;
-/// Serialized bytes of events in one thread.read page, half the 8 MiB message limit of NSH's WebSocket.
-const PAGE_BYTES: usize = 4 << 20;
+/// Serialized byte cap for one reply frame (and one thread.read page), half the 8 MiB message limit of NSH's WebSocket.
+pub(crate) const PAGE_BYTES: usize = 4 << 20;
 /// Pushes held while a read runs; more means the frontend is not keeping up, as with a lagging receiver.
 const HELD: usize = 4096;
 
@@ -449,7 +449,7 @@ async fn connection(core: Arc<Core>, mut socket: WebSocket, peer: SocketAddr) {
     let (mut reads, mut reading, mut held) = (VecDeque::new(), None::<Reading>, Vec::new());
     'connection: loop {
         for frame in out.drain(..) {
-            let text = match serde_json::to_string(&frame) {
+            let text = match encode(&frame) {
                 Ok(text) => text,
                 Err(e) => {
                     error!(%peer, error = %e, "cannot encode frame; closing");
@@ -641,14 +641,27 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Cuts a page to `PAGE_BYTES` of serialized events from its oldest end or its newest, keeping at least one.
+/// Encodes a frame; any reply larger than `PAGE_BYTES` becomes `too_large` so the WebSocket stays open.
+fn encode(frame: &Frame) -> Result<String, serde_json::Error> {
+    let text = serde_json::to_string(frame)?;
+    if let Frame::Reply { id, .. } = frame
+        && text.len() > PAGE_BYTES
+    {
+        warn!(id, bytes = text.len(), limit = PAGE_BYTES, "reply exceeds frame limit");
+        let fail = Frame::Fail { id: *id, error: failure(ErrorKind::TooLarge, format!("reply is {} bytes; the limit is {PAGE_BYTES}", text.len())) };
+        return serde_json::to_string(&fail);
+    }
+    Ok(text)
+}
+
+/// Cuts a page to `PAGE_BYTES` of serialized events (leaving room for the reply envelope) from its oldest or newest end, keeping at least one.
 fn fit(mut events: Vec<Event>, oldest: bool) -> anyhow::Result<Vec<Event>> {
     if !oldest {
         events.reverse();
     }
-    let (mut total, mut keep) = (0, 0);
+    let (mut total, mut keep) = (256usize, 0);
     for event in &events {
-        total += serde_json::to_vec(event)?.len();
+        total += serde_json::to_vec(event)?.len() + 1;
         if keep > 0 && total > PAGE_BYTES {
             break;
         }
@@ -664,6 +677,7 @@ fn fit(mut events: Vec<Event>, oldest: bool) -> anyhow::Result<Vec<Event>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::FileEntry;
     use crate::store::Kind;
 
     #[test]
@@ -675,5 +689,17 @@ mod tests {
         assert_eq!(seqs(fit(page(), false).unwrap()), [3, 4]);
         assert_eq!(seqs(fit(vec![big(7, 20)], true).unwrap()), [7]);
         assert_eq!(seqs(fit((1..=200).map(|seq| big(seq, 0)).collect(), true).unwrap()).len(), 200);
+    }
+
+    #[test]
+    fn encode_turns_an_oversized_reply_into_too_large() {
+        let entries: Vec<FileEntry> = (0..60_000)
+            .map(|i| FileEntry { path: format!("dir/sub/{i:06}/{}", "a".repeat(64)), dir: false, changed: false })
+            .collect();
+        let frame = Frame::Reply { id: 9, reply: Reply::FilesTree(entries) };
+        let encoded = encode(&frame).unwrap();
+        assert!(encoded.len() <= PAGE_BYTES, "encoded fail must fit in the frame limit");
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!((&parsed["type"], &parsed["id"], &parsed["error"]["kind"]), (&serde_json::json!("fail"), &serde_json::json!(9), &serde_json::json!("too_large")));
     }
 }
