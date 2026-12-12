@@ -1,0 +1,401 @@
+import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, reduceMotion, setAccessibilityFocus, signal, Text, token, View, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
+import { Icon, List } from "../ui/kit";
+import { crossFade, curve, duration, late } from "../ui/motion";
+import { dim, icon, space, type } from "../ui/tokens";
+
+export type PickerItem = {
+  value: string;
+  label: string;
+  group?: string | null;
+};
+
+export type PickerProps = {
+  testID: string;
+  /** Shared element key matching the closed button and the expanded menu panel. */
+  sharedId: string;
+  label: () => string;
+  display: () => string;
+  empty: () => string;
+  items: () => readonly PickerItem[];
+  value: () => string | null;
+  disabled: () => boolean;
+  onSelect: (value: string) => void;
+  /** Called immediately when the menu opens, so the caller can refresh choices without delaying the expansion. */
+  onOpen?: () => void;
+};
+
+type MenuRow =
+  | { kind: "group"; key: string; label: string; gap: boolean }
+  | { kind: "item"; key: string; item: PickerItem; index: number; gap: boolean };
+
+const MIN_MENU_WIDTH = 220;
+const MAX_MENU_WIDTH = 360;
+const MAX_MENU_HEIGHT = 320;
+const GROUP_HEIGHT = space(7);
+const ITEM_HEIGHT = space(9);
+const GROUP_GAP = space(2);
+
+/** Builds flat virtual-list rows and exact row indexes (accounting for group headers) for a menu. */
+function buildLayout(list: readonly PickerItem[]) {
+  const rows: MenuRow[] = [];
+  const itemRowIndex = new Map<string, number>();
+  let lastGroup: string | null | undefined;
+  let totalHeight = space(2);
+  list.forEach((item, index) => {
+    const groupChanged = index > 0 && item.group !== lastGroup;
+    const showGroup = item.group != null && item.group !== lastGroup;
+    lastGroup = item.group;
+    if (showGroup) {
+      rows.push({ kind: "group", key: `g:${index}:${item.group}`, label: item.group!, gap: groupChanged });
+      totalHeight += GROUP_HEIGHT + (groupChanged ? GROUP_GAP : 0);
+    }
+    const itemGap = groupChanged && !showGroup;
+    itemRowIndex.set(item.value, rows.length);
+    rows.push({ kind: "item", key: `i:${item.value}`, item, index, gap: itemGap });
+    totalHeight += ITEM_HEIGHT + (itemGap ? GROUP_GAP : 0);
+  });
+  return { rows, itemRowIndex, listHeight: Math.min(MAX_MENU_HEIGHT, totalHeight) };
+}
+
+type MenuPanelProps = {
+  testID: string;
+  sharedId: string;
+  label: () => string;
+  items: () => readonly PickerItem[];
+  value: () => string | null;
+  anchor: ViewRef | undefined;
+  box: () => { width: number; height: number };
+  shell: AnimatedValue;
+  reveal: AnimatedValue;
+  onChoose: (value: string) => void;
+  onClose: () => void;
+};
+
+/** Expanded menu overlay; stays mounted while `items()` refreshes so List cells and keyboard focus survive updates. */
+function MenuPanel(props: MenuPanelProps) {
+  const layout = computed(() => buildLayout(props.items()));
+  const initialItems = props.items();
+  const initialIdx = Math.max(0, initialItems.findIndex((i) => i.value === props.value()));
+  const initialVal = initialItems[initialIdx]?.value ?? null;
+  const initialRow = initialVal !== null ? (layout().itemRowIndex.get(initialVal) ?? 0) : 0;
+
+  let listRef: ListRef | undefined;
+  let focusedValue: string | null = initialVal;
+  let focusedIndex = initialIdx;
+  let pendingFocus: string | null = initialVal;
+  const mounted = new Map<ViewRef, string>();
+
+  const focusNode = (el: ViewRef, val: string) => {
+    pendingFocus = null;
+    focusedValue = val;
+    focusedIndex = Math.max(0, props.items().findIndex((i) => i.value === val));
+    el.focus();
+    setAccessibilityFocus(el);
+  };
+
+  const focusItem = (val: string) => {
+    const list = props.items();
+    const idx = list.findIndex((i) => i.value === val);
+    if (idx < 0) return;
+    focusedValue = val;
+    focusedIndex = idx;
+    const rowIdx = layout().itemRowIndex.get(val);
+    if (rowIdx !== undefined) listRef?.scrollToIndex({ index: rowIdx, animated: false });
+    for (const [el, shown] of mounted) {
+      if (shown === val) {
+        focusNode(el, val);
+        return;
+      }
+    }
+    pendingFocus = val;
+  };
+
+  effect(() => {
+    const list = props.items();
+    if (!list.length) return;
+    if (focusedValue !== null) {
+      const kept = list.findIndex((i) => i.value === focusedValue);
+      if (kept >= 0) {
+        focusedIndex = kept;
+        return;
+      }
+    }
+    const next = list[Math.min(Math.max(0, focusedIndex), list.length - 1)];
+    if (next) focusItem(next.value);
+  });
+
+  const step = (delta: number) => {
+    const list = props.items();
+    if (!list.length) return;
+    const cur = focusedValue !== null ? list.findIndex((i) => i.value === focusedValue) : -1;
+    const next = cur < 0 ? (delta > 0 ? 0 : list.length - 1) : (cur + delta + list.length) % list.length;
+    focusItem(list[next].value);
+  };
+
+  keymap.bind({
+    down: () => step(1),
+    up: () => step(-1),
+    home: () => {
+      const first = props.items()[0];
+      if (first) focusItem(first.value);
+    },
+    end: () => {
+      const list = props.items();
+      const last = list[list.length - 1];
+      if (last) focusItem(last.value);
+    },
+  });
+
+  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
+
+  return (
+    <Overlay
+      anchor={props.anchor}
+      placement="top"
+      align="start"
+      offset={-props.box().height}
+      margin={space(3)}
+      onPressOutside={props.onClose}
+      onCancel={props.onClose}
+    >
+      <View
+        testID={`${props.testID}:menu`}
+        role="menu"
+        accessibilityLabel={props.label()}
+        sharedBounds={props.sharedId}
+        sharedTransition={transition()}
+        class="bg-card border border-border"
+        style={{
+          overflow: "hidden",
+          minWidth: Math.max(props.box().width, MIN_MENU_WIDTH),
+          maxWidth: MAX_MENU_WIDTH,
+          borderRadius: token("radius"),
+          opacity: props.shell,
+        }}
+      >
+        <List
+          ref={(r) => (listRef = r)}
+          each={layout().rows}
+          keyExtractor={(row) => row.key}
+          initialScrollIndex={initialRow}
+          style={{ height: layout().listHeight, opacity: props.reveal }}
+          contentStyle={{ paddingVertical: space(1) }}
+        >
+          {(row) => {
+            const kind = computed(() => row().kind);
+            const group = () => row() as Extract<MenuRow, { kind: "group" }>;
+            const entry = () => row() as Extract<MenuRow, { kind: "item" }>;
+            const selected = () => entry().item.value === props.value();
+            let itemEl: ViewRef | undefined;
+            effect(() => {
+              if (!itemEl) return;
+              if (kind() !== "item") {
+                mounted.delete(itemEl);
+                return;
+              }
+              const val = entry().item.value;
+              mounted.set(itemEl, val);
+              if (pendingFocus === val) focusNode(itemEl, val);
+            });
+            cleanup(() => {
+              if (itemEl) mounted.delete(itemEl);
+            });
+            return (
+              <View>
+                {kind() === "group" ? (
+                  <View style={{ height: GROUP_HEIGHT + (group().gap ? GROUP_GAP : 0), justifyContent: "flex-end", paddingHorizontal: space(3), paddingBottom: space(1) }}>
+                    <Text
+                      class="text-muted-foreground"
+                      style={{
+                        fontSize: type.small.size,
+                        fontWeight: type.smallStrong.weight,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {group().label}
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={entry().gap ? { paddingTop: GROUP_GAP } : undefined}>
+                    <View
+                      ref={(el) => {
+                        if (itemEl && itemEl !== el) mounted.delete(itemEl);
+                        itemEl = el;
+                        if (!el) return;
+                        const val = entry().item.value;
+                        mounted.set(el, val);
+                        if (pendingFocus === val) focusNode(el, val);
+                      }}
+                      testID={`${props.testID}:item:${entry().index}`}
+                      role="menuitem"
+                      focusable
+                      accessibilityLabel={entry().item.label}
+                      accessibilityState={{ selected: selected() }}
+                      hoverStyle={{ backgroundColor: token("muted") }}
+                      focusVisibleStyle={{ backgroundColor: token("muted") }}
+                      onFocus={() => {
+                        focusedValue = entry().item.value;
+                        focusedIndex = entry().index;
+                      }}
+                      onPress={() => props.onChoose(entry().item.value)}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: space(2),
+                        height: ITEM_HEIGHT,
+                        paddingHorizontal: space(3),
+                      }}
+                    >
+                      <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+                        {selected() ? <Icon glyph="check" variant="accent" size="small" label={null} /> : null}
+                      </View>
+                      <Text
+                        class={selected() ? "text-foreground" : "text-muted-foreground"}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          numberOfLines: 1,
+                          fontSize: type.small.size,
+                          fontWeight: selected() ? type.smallStrong.weight : type.small.weight,
+                        }}
+                      >
+                        {entry().item.label}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </View>
+            );
+          }}
+        </List>
+      </View>
+    </Overlay>
+  );
+}
+
+/** Button that expands in place into an opaque menu via shared bounds, with late item reveal and 150 ms cross-fade under reduced motion. */
+export function Picker(props: PickerProps) {
+  const open = signal(false);
+  const box = signal({ width: 0, height: 0 });
+  const shell = createAnimatedValue(1);
+  const reveal = createAnimatedValue(1);
+  let trigger: ViewRef | undefined;
+  let moves = 0;
+  /** Target open state, updated ahead of reduced-motion cross-fade so rapid presses reverse immediately. */
+  let target = false;
+
+  const canOpen = () => !props.disabled() && props.items().length > 0;
+
+  const restoreFocus = () => {
+    if (props.disabled() || !trigger) return;
+    trigger.focus();
+    setAccessibilityFocus(trigger);
+  };
+
+  const setOpen = (next: boolean, refocus: boolean) => {
+    if (next && !canOpen()) return;
+    if (next === target) return;
+    target = next;
+    const id = ++moves;
+    if (next) props.onOpen?.();
+    if (reduceMotion()) {
+      void crossFade(shell, () => id === moves, () => {
+        if (next && !canOpen()) {
+          target = false;
+          return;
+        }
+        reveal.set(1);
+        open.set(next);
+        if (!next && refocus) restoreFocus();
+      });
+      return;
+    }
+    shell.set(1);
+    if (next) {
+      reveal.set(0);
+      open.set(true);
+      void late(reveal, duration("sheet"));
+    } else {
+      open.set(false);
+      if (refocus) restoreFocus();
+    }
+  };
+
+  effect(() => {
+    if (!canOpen() && (open() || target)) {
+      ++moves;
+      target = false;
+      shell.set(1);
+      reveal.set(1);
+      open.set(false);
+    }
+  });
+
+  const choose = (value: string) => {
+    props.onSelect(value);
+    setOpen(false, true);
+  };
+
+  const current = () => props.display() || props.empty();
+  const muted = () => !props.display();
+  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
+
+  return (
+    <View>
+      <View
+        ref={(r) => (trigger = r)}
+        testID={props.testID}
+        role="button"
+        disabled={!canOpen()}
+        focusable={canOpen()}
+        accessibilityLabel={props.label()}
+        accessibilityState={{ expanded: open(), disabled: !canOpen() }}
+        sharedBounds={open() ? undefined : props.sharedId}
+        sharedTransition={transition()}
+        hoverStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
+        focusVisibleStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
+        onLayout={(e) => box.set(e.bounds.size)}
+        onPress={() => setOpen(!target, true)}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space(1),
+          minHeight: space(8),
+          marginLeft: -space(2),
+          paddingHorizontal: space(2),
+          borderRadius: token("radius"),
+          opacity: open() ? 0 : canOpen() ? shell : dim,
+        }}
+      >
+        <Text
+          class={muted() ? "text-muted-foreground" : "text-foreground"}
+          style={{
+            fontSize: type.small.size,
+            fontWeight: type.smallStrong.weight,
+            numberOfLines: 1,
+          }}
+        >
+          {current()}
+        </Text>
+        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+          <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+        </View>
+      </View>
+      {open() ? (
+        <MenuPanel
+          testID={props.testID}
+          sharedId={props.sharedId}
+          label={props.label}
+          items={props.items}
+          value={props.value}
+          anchor={trigger}
+          box={box}
+          shell={shell}
+          reveal={reveal}
+          onChoose={choose}
+          onClose={() => setOpen(false, true)}
+        />
+      ) : null}
+    </View>
+  );
+}

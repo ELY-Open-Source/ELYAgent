@@ -113,3 +113,33 @@ tool.kind.switch_mode:
 tool.kind.other:
   en: "Other tool"
   zh-CN: "其他工具"
+composer.input:
+  en: "Message"
+  zh-CN: "消息"
+composer.placeholder:
+  en: "Send a message"
+  zh-CN: "输入消息"
+composer.send:
+  en: "Send"
+  zh-CN: "发送"
+composer.stop:
+  en: "Stop"
+  zh-CN: "停止"
+composer.goal:
+  en: "Goal"
+  zh-CN: "Goal"
+composer.swarm:
+  en: "Swarm"
+  zh-CN: "Swarm"
+composer.agent:
+  en: "Agent and model"
+  zh-CN: "agent 与模型"
+composer.agent.none:
+  en: "No enabled agents"
+  zh-CN: "无已启用 agent"
+composer.workflow:
+  en: "Workflow"
+  zh-CN: "工作流"
+composer.workflow.none:
+  en: "No workflows"
+  zh-CN: "无可用工作流"

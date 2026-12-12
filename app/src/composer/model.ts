@@ -1,0 +1,102 @@
+import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Workflow } from "../protocol/Workflow";
+
+/** One menu item in the agent/model selector; `model` is null when an enabled agent has no enabled models listed. */
+export type AgentChoice = {
+  value: string;
+  agent: string;
+  model: string | null;
+  label: string;
+  group: string | null;
+  display: string;
+};
+
+export type WorkflowChoice = {
+  value: string;
+  label: string;
+  isDefault: boolean;
+};
+
+const SEP = "\0";
+
+/** Encodes an agent and optional model as a collision-free option value. */
+export const agentKey = (agent: string, model: string | null | undefined): string => `${agent}${SEP}${model ?? ""}`;
+
+/** Selectable agent/model pairs matching Core's `usable`: installed, enabled, fit != unusable, enabled models only. */
+export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
+  const out: AgentChoice[] = [];
+  for (const a of agents) {
+    if (!a.found || !a.enabled.on || a.fit === "unusable") continue;
+    if (a.enabled.models.length > 0) {
+      for (const model of a.enabled.models) {
+        out.push({
+          value: agentKey(a.decl.id, model),
+          agent: a.decl.id,
+          model,
+          label: model,
+          group: a.decl.name,
+          display: `${a.decl.name} / ${model}`,
+        });
+      }
+    } else {
+      out.push({
+        value: agentKey(a.decl.id, null),
+        agent: a.decl.id,
+        model: null,
+        label: a.decl.name,
+        group: null,
+        display: a.decl.name,
+      });
+    }
+  }
+  return out;
+}
+
+/** Human-readable label for a session's agent and optional model. */
+export function formatAgentChoice(agent: string, model: string | null | undefined, agents: readonly AgentInfo[]): string {
+  const name = agents.find((a) => a.decl.id === agent)?.decl.name ?? agent;
+  return model ? `${name} / ${model}` : name;
+}
+
+export function workflowChoices(workflows: readonly Workflow[]): WorkflowChoice[] {
+  return workflows.map((w) => ({ value: w.name, label: w.name, isDefault: w.default }));
+}
+
+/** The workflow marked default, or the first available workflow when none is flagged. */
+export function defaultWorkflow(workflows: readonly Workflow[]): string | null {
+  return (workflows.find((w) => w.default) ?? workflows[0])?.name ?? null;
+}
+
+/** Resolves the active draft agent/model against currently enabled choices. */
+export function pickAgent(choices: readonly AgentChoice[], agent: string | null, model: string | null): AgentChoice | null {
+  if (!choices.length) return null;
+  if (agent) {
+    const exact = choices.find((c) => c.agent === agent && c.model === model);
+    if (exact) return exact;
+    const sameAgent = choices.find((c) => c.agent === agent);
+    if (sameAgent) return sameAgent;
+  }
+  return choices[0];
+}
+
+/** Resolves the active draft workflow against available workflows, falling back to the default workflow. */
+export function pickWorkflow(workflows: readonly Workflow[], current: string | null): string | null {
+  if (current && workflows.some((w) => w.name === current)) return current;
+  return defaultWorkflow(workflows);
+}
+
+/** True when Send should accept presses: online, permitted by caller, non-blank text, not mid-request, and a valid target exists. */
+export function canSend(params: {
+  text: string;
+  online: boolean;
+  sending: boolean;
+  locked: boolean;
+  swarm: boolean;
+  agent: string | null;
+  workflow: string | null;
+  ready?: boolean;
+}): boolean {
+  if (params.ready === false || !params.online || params.sending || params.text.trim().length === 0) return false;
+  if (params.locked) return true;
+  return params.swarm ? params.workflow !== null : params.agent !== null;
+}
