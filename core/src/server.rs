@@ -174,6 +174,9 @@ impl Core {
 
     /// The agent's session, or a Swarm session whose main role picks agent, model and level; every role must be usable now. Holds the settings lock, so workflow saves wait.
     async fn new_session(&self, c: Create) -> Result<New, Failure> {
+        if c.text.split_whitespace().next().is_none() {
+            return Err(failure(ErrorKind::BadRequest, "session.create needs a first message with text".to_owned()));
+        }
         let settings = self.settings.lock().await;
         match (c.agent, c.workflow) {
             (Some(agent), None) => {

@@ -17,7 +17,7 @@ class FakeCore {
   /** While true, `sessions.list` waits for `answer`. */
   holdList = false;
   listed: { link: FakeLink; id: number }[] = [];
-  /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead. */
+  /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead, or undefined to send nothing. */
   faults: (((id: number) => unknown) | null)[] = [];
   /** Most events in one page, as Core caps pages by bytes too. */
   pageSize = 200;
@@ -85,7 +85,8 @@ class FakeLink implements Link {
     const { thread, after } = request.params!;
     const fault = this.core.faults.shift();
     if (fault) {
-      this.push(fault(request.id));
+      const frame = fault(request.id);
+      if (frame !== undefined) this.push(frame);
       return;
     }
     const events = this.core.thread(thread);
@@ -227,6 +228,27 @@ test("opening a thread again makes it live again, and a reconnect keeps the open
   expect(b.events().map((e) => e.seq)).toEqual([1, 2, 3, 4]);
 });
 
+test("a left thread takes no pushes and is not read again after a reconnect", async () => {
+  const fake = new FakeCore();
+  fake.append(2, "a");
+  const core = new Core(fake.dial, async (ms) => {
+    fake.now += ms;
+  });
+  core.run();
+  await until(() => core.state() === "open");
+  const a = core.watch(SESSION, "a");
+  await until(() => a.last() === 2);
+  core.leave();
+  fake.append(1, "a");
+  fake.cut(0);
+  await until(() => fake.links.size === 1 && core.listed());
+  fake.append(1, "a");
+  await core.call("sessions.list");
+  core.close();
+  expect(a.last()).toBe(2);
+  expect([...fake.links].some((link) => link.watch === "a")).toBe(false);
+});
+
 test("a link that goes silent is probed, then dropped and dialled again", async () => {
   const silent: string[] = [];
   let dials = 0;
@@ -360,6 +382,36 @@ test("a page that does not continue the thread drops the connection", async () =
   expect(first.closed).toBe(true);
   expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3]);
 });
+
+for (const [answer, frame] of [
+  ["an error", (id: number) => ({ type: "fail", id, error: { kind: "store", message: "disk busy" } })],
+  ["a page that does not continue", (id: number, fake: FakeCore) => ({ type: "reply", id, reply: { method: "thread.read", result: fake.events.slice(0, 1) } })],
+] as const) {
+  test(`${answer} for a thread read before it was left keeps the connection`, async () => {
+    const fake = new FakeCore();
+    fake.append(3);
+    const core = new Core(fake.dial, async () => {});
+    core.run();
+    await until(() => core.state() === "open");
+    const view = core.watch(SESSION, "main");
+    await until(() => view.last() === 3);
+    const link = [...fake.links][0];
+    let held: number | null = null;
+    fake.faults = [(id) => void (held = id)];
+    link.watch = null;
+    fake.append(2);
+    link.watch = "main";
+    link.push({ type: "event", session: SESSION, thread: "main", event: fake.events[4] });
+    await until(() => held !== null);
+    core.leave();
+    link.push(frame(held!, fake));
+    await core.call("sessions.list");
+    const kept = !link.closed && fake.links.size === 1;
+    core.close();
+    expect(kept).toBe(true);
+    expect(view.last()).toBe(3);
+  });
+}
 
 test("a session pushed while sessions.list is answered is not undone by the reply", async () => {
   const fake = new FakeCore();

@@ -298,6 +298,11 @@ pub struct Sessions {
     tickets: Mutex<HashMap<String, swarm::Ticket>>,
 }
 
+/// The first message with whitespace runs collapsed, cut to TITLE_CHARS characters; applied on create and on load.
+fn title(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect()
+}
+
 impl Sessions {
     /// Loads every session under `root`; running sessions of a previous Core become waiting.
     pub fn open(root: &Path, settings: Settings) -> anyhow::Result<Arc<Self>> {
@@ -326,6 +331,7 @@ impl Sessions {
             let body = fs::read(&meta_path).with_context(|| format!("read {}", meta_path.display()))?;
             let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&body).with_context(|| format!("parse {}", meta_path.display()))?;
             meta.run = run;
+            meta.title = title(&meta.title);
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
             let thread = Thread::open(&dir.join(MAIN))?;
             let events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
@@ -410,7 +416,7 @@ impl Sessions {
             agent: new.agent,
             model: new.model,
             level: new.level,
-            title: new.text.chars().take(TITLE_CHARS).collect(),
+            title: title(&new.text),
             status: Status::Waiting,
             acp: None,
             base,

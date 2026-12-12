@@ -301,6 +301,9 @@ async fn sessions_threads_and_agents_over_the_socket() {
     let mut bad = create("stub", None).unwrap();
     bad["dir"] = json!(project.join("missing"));
     assert_eq!(client.fails("session.create", Some(bad)).await, "not_dir");
+    let mut blank = create("stub", None).unwrap();
+    blank["text"] = json!(" \n\t ");
+    assert_eq!(client.fails("session.create", Some(blank)).await, "bad_request");
 
     let meta = client.ok("session.create", create("stub", None).unwrap()).await;
     let id = meta["id"].as_str().unwrap().to_owned();

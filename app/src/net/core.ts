@@ -154,6 +154,11 @@ export class Core {
     return view;
   }
 
+  /** Closes the open thread: its pushes are dropped and no reconnect reads it again. */
+  leave(): void {
+    this.current = null;
+  }
+
   async call<M extends Method>(method: M, ...params: Params<M> extends undefined ? [] : [Params<M>]): Promise<Result<M>> {
     const link = this.link;
     if (!link || this.state() !== "open") throw new Error(`core: ${method} while not connected`);
@@ -290,10 +295,15 @@ export class Core {
         try {
           const last = view.last();
           const page = await this.call("thread.read", { session: view.session, thread: view.thread, after: last });
+          if (this.current !== view) return true;
           const continuous = view.page(page);
           if (!page.length && continuous) return true;
           if (page.length && view.last() === last) throw new Error(`a page after ${last} did not continue the thread`);
         } catch (e) {
+          if (this.current !== view) {
+            console.warn(`core: reading ${key} failed after it was left: ${e}`);
+            return true;
+          }
           if (e instanceof Failed && (e.failure.kind === "session_not_found" || e.failure.kind === "thread_not_found")) {
             console.warn(`core: reading ${key} failed: ${e.failure.kind}`);
             return true;

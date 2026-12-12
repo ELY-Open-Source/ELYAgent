@@ -35,3 +35,18 @@ tray.open:
 tray.quit:
   en: Quit
   zh-CN: 退出
+session.new:
+  en: New session
+  zh-CN: 新建会话
+status.running:
+  en: Running
+  zh-CN: 运行中
+status.waiting:
+  en: Waiting
+  zh-CN: 等你
+status.stuck:
+  en: Stuck
+  zh-CN: 卡住
+status.done:
+  en: Done
+  zh-CN: 完成

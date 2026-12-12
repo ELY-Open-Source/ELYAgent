@@ -92,6 +92,19 @@ async fn one_message_runs_one_turn_without_workers_then_waits() {
 }
 
 #[tokio::test]
+async fn the_title_is_the_first_30_characters_after_whitespace_collapses() {
+    let root = workdir("session-title");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
+    let meta = sessions.create(new(&project, "stub", " Fix auth\n                        refresh across devices")).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(meta.title, "Fix auth refresh across device");
+}
+
+#[tokio::test]
 async fn one_running_session_per_directory_and_stop_waits() {
     let root = workdir("session-busy");
     let project = root.join("project");
@@ -250,6 +263,22 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
     assert_eq!(lasts, [Some(Kind::Status { status: Status::Waiting }), Some(Kind::Status { status: Status::Waiting })]);
     assert_eq!(saved.status, Status::Waiting);
     assert_eq!(left, [running, behind]);
+}
+
+#[tokio::test]
+async fn reopen_collapses_titles_saved_before_the_rule() {
+    let root = workdir("session-old-title");
+    let id = "0123456789abcdef0123456789abcdef";
+    seed(&root, id, Status::Waiting, false, &[Kind::User { text: "t".into() }]);
+    let path = root.join("sessions").join(id).join("session.json");
+    let mut meta: Meta = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    meta.title = format!("{}Fix auth", " ".repeat(30));
+    fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
+    let titles: Vec<String> = sessions.list().into_iter().map(|m| m.title).collect();
+    drop(sessions);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(titles, ["Fix auth"]);
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@ test("without Core the sidebar says how to start it", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
   await app.waitFor("text:Core offline. Run ely up");
   expect(app.layout("id:sidebar")?.width).toBe(280);
+  await expect(app.press("id:new-session")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
 });
 
 test("the tray icon shows no work and its menu has only Open and Quit", async () => {
