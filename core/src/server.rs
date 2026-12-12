@@ -151,10 +151,21 @@ impl Core {
             }
             Call::WorkflowsSave(w) => {
                 let settings = self.settings.lock().await;
+                let dir = self.workflows();
+                if w.default_only == Some(true) {
+                    if !w.workflow.default {
+                        return Err(failure(ErrorKind::BadRequest, "default_only requires workflow.default = true".to_owned()));
+                    }
+                    let name = w.workflow.name;
+                    blocking("workflows.save", move || workflow::set_default(&dir, &name).map_err(Failure::from)).await?;
+                    return Ok(Reply::WorkflowsSave);
+                }
                 if w.workflow.name != workflow::BUILTIN {
                     workflow::check_agents(&w.workflow, &settings)?;
+                    for r in &w.workflow.roles {
+                        settings.usable(&r.agent, r.model.as_deref())?;
+                    }
                 }
-                let dir = self.workflows();
                 blocking("workflows.save", move || workflow::save(&dir, w.previous.as_deref(), w.workflow).map_err(Failure::from)).await?;
                 Ok(Reply::WorkflowsSave)
             }

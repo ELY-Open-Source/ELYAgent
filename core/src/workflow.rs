@@ -319,6 +319,17 @@ pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), W
     Ok(())
 }
 
+/// Moves only the `.default` marker to an existing workflow (or built-in `ely`) without touching its file.
+pub fn set_default(dir: &Path, name: &str) -> Result<(), WorkflowError> {
+    named(name)?;
+    if name != BUILTIN && !path(dir, name).is_file() {
+        return Err(WorkflowError::NotFound(name.to_owned()));
+    }
+    mark(dir, name)?;
+    info!(workflow = %name, "workflow default mark saved");
+    Ok(())
+}
+
 fn mark(dir: &Path, name: &str) -> Result<(), WorkflowError> {
     let marker = dir.join(DEFAULT);
     let written = match name {
@@ -448,5 +459,21 @@ mod tests {
         assert!(matches!(check_agents(&pi, &settings), Err(WorkflowError::NotWorker { .. })));
         assert!(check_agents(&flow("w", &[("main", "pi")], false), &settings).is_ok());
         assert!(matches!(check_agents(&flow("w", &[("main", "ghost")], false), &settings), Err(WorkflowError::Invalid { .. })));
+    }
+
+    #[test]
+    fn set_default_only_updates_marker_without_overwriting_file() {
+        let dir = crate::repo_tmp("workflows-default-only").join("workflows");
+        save(&dir, None, flow("mine", &[("main", "claude")], false)).unwrap();
+        let updated = Workflow { prompt: "Updated by B.\n".to_owned(), ..get(&dir, "mine").unwrap() };
+        save(&dir, Some("mine"), updated).unwrap();
+        set_default(&dir, "mine").unwrap();
+        let after = get(&dir, "mine").unwrap();
+        assert!(after.default);
+        assert_eq!(after.prompt, "Updated by B.\n");
+        set_default(&dir, BUILTIN).unwrap();
+        assert!(get(&dir, BUILTIN).unwrap().default);
+        assert!(matches!(set_default(&dir, "missing"), Err(WorkflowError::NotFound(_))));
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }

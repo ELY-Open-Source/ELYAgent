@@ -422,3 +422,114 @@ agents.error.needs_login:
 agents.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"
+workflows.loading:
+  en: "Loading"
+  zh-CN: "加载中"
+workflows.offline:
+  en: "Machine offline"
+  zh-CN: "机器已离线"
+workflows.new:
+  en: "New workflow"
+  zh-CN: "新建工作流"
+workflows.default:
+  en: "Default"
+  zh-CN: "默认"
+workflows.builtin:
+  en: "Built-in"
+  zh-CN: "内置"
+workflows.set_default:
+  en: "Set default"
+  zh-CN: "设为默认"
+workflows.duplicate:
+  en: "Duplicate"
+  zh-CN: "复制"
+workflows.delete:
+  en: "Delete"
+  zh-CN: "删除"
+workflows.save:
+  en: "Save"
+  zh-CN: "保存"
+workflows.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+workflows.name:
+  en: "Name"
+  zh-CN: "名称"
+workflows.name.placeholder:
+  en: "my-workflow"
+  zh-CN: "my-workflow"
+workflows.roles:
+  en: "Roles"
+  zh-CN: "角色"
+workflows.role.name:
+  en: "Role"
+  zh-CN: "角色名"
+workflows.role.name.placeholder:
+  en: "tester"
+  zh-CN: "tester"
+workflows.role.agent:
+  en: "Agent"
+  zh-CN: "Agent"
+workflows.role.model:
+  en: "Model"
+  zh-CN: "模型"
+workflows.role.model.default:
+  en: "Default"
+  zh-CN: "默认"
+workflows.role.level:
+  en: "Level"
+  zh-CN: "强度"
+workflows.role.level.placeholder:
+  en: "medium"
+  zh-CN: "medium"
+workflows.role.add:
+  en: "Add role"
+  zh-CN: "添加角色"
+workflows.role.remove:
+  en: "Remove role"
+  zh-CN: "删除角色"
+workflows.role.none_agent:
+  en: "No enabled agents"
+  zh-CN: "无已启用 agent"
+workflows.role.none_worker:
+  en: "No Worker agents"
+  zh-CN: "无可用 Worker agent"
+workflows.prompt:
+  en: "Prompt"
+  zh-CN: "Prompt"
+workflows.prompt.placeholder:
+  en: "Instructions for main"
+  zh-CN: "给 main 的指令"
+workflows.error.name:
+  en: "Use lowercase letters, digits, and -"
+  zh-CN: "仅限小写字母、数字和 -"
+workflows.error.role_name:
+  en: "Role name is invalid or duplicate"
+  zh-CN: "角色名无效或重复"
+workflows.error.role_agent:
+  en: "Select an agent for each role"
+  zh-CN: "每个角色须选择 agent"
+workflows.error.role_field:
+  en: "Model and level must be single words, not -"
+  zh-CN: "模型与强度须为单个词且不能是 -"
+workflows.error.max_workers:
+  en: "Up to 8 Worker roles allowed"
+  zh-CN: "最多 8 个 Worker 角色"
+workflows.error.duplicate:
+  en: "Workflow name already exists"
+  zh-CN: "同名工作流已存在"
+workflows.error.not_worker:
+  en: "Agent did not pass Worker check"
+  zh-CN: "该 agent 未通过 Worker 自检"
+workflows.error.builtin:
+  en: "Built-in workflow is read-only"
+  zh-CN: "内置工作流只读"
+workflows.error.not_found:
+  en: "Workflow not found"
+  zh-CN: "工作流不存在"
+workflows.error.invalid:
+  en: "Invalid workflow configuration"
+  zh-CN: "工作流配置无效"
+workflows.error.failed:
+  en: "Request failed"
+  zh-CN: "请求失败"

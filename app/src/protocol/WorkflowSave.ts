@@ -2,6 +2,6 @@
 import type { Workflow } from "./Workflow";
 
 /**
- * Saves `workflow`; `previous` is its old name when it is renamed.
+ * Saves `workflow`; `previous` is its old name when it is renamed, and `default_only` moves only the `.default` marker without touching the file.
  */
-export type WorkflowSave = { previous?: string | null, workflow: Workflow, };
+export type WorkflowSave = { previous?: string | null, workflow: Workflow, default_only?: boolean | null, };

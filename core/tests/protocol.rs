@@ -765,3 +765,52 @@ async fn the_desktop_app_connects_with_no_setup() {
     drop(client);
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workflow_default_only_preserves_edits_and_save_checks_usable_under_lock() {
+    let root = workdir("protocol-workflow-default-only");
+    let (_port, mut client) = swarm(&root, 1).await;
+
+    let initial = workflow("mine", &[("main", "main"), ("tester", "quick")], false);
+    client.ok("workflows.save", json!({"workflow": initial})).await;
+
+    // Client B updates `mine`'s prompt while Client A still holds the old `initial` copy.
+    let mut updated = initial.clone();
+    updated["prompt"] = json!("Updated by B.\n");
+    client.ok("workflows.save", json!({"previous": "mine", "workflow": updated})).await;
+
+    // Client A sets `mine` as default with `default_only: true` using its stale copy; Core must preserve B's prompt.
+    let mut stale = initial.clone();
+    stale["default"] = json!(true);
+    client.ok("workflows.save", json!({"previous": "mine", "workflow": stale, "default_only": true})).await;
+
+    let list = client.ok("workflows.list", Value::Null).await;
+    let mine = list.as_array().unwrap().iter().find(|w| w["name"] == "mine").unwrap();
+    assert_eq!(mine["default"], json!(true));
+    assert_eq!(mine["prompt"], json!("Updated by B.\n"));
+
+    // Built-in `ely` also switches default via `default_only: true`, and missing workflows return `workflow_not_found`.
+    let ely = list.as_array().unwrap().iter().find(|w| w["name"] == "ely").unwrap().clone();
+    let mut ely_default = ely.clone();
+    ely_default["default"] = json!(true);
+    client.ok("workflows.save", json!({"previous": "ely", "workflow": ely_default, "default_only": true})).await;
+    assert_eq!(client.fails("workflows.save", Some(json!({"workflow": workflow("ghost", &[("main", "main")], true), "default_only": true}))).await, "workflow_not_found");
+
+    // Disabling a manual model or an agent causes `workflows.save` to reject atomically under Core's settings lock.
+    client.ok("agents.update", json!({"op": "add_model", "agent": "main", "model": "m-temp"})).await;
+    client.ok("agents.update", json!({"op": "model", "agent": "main", "model": "m-temp", "on": false})).await;
+    let with_disabled_model = json!({
+        "name": "bad-model",
+        "roles": [{"name": "main", "agent": "main", "model": "m-temp", "level": null}],
+        "prompt": "Go.\n",
+        "default": false,
+        "builtin": false
+    });
+    assert_eq!(client.fails("workflows.save", Some(json!({"workflow": with_disabled_model}))).await, "model_disabled");
+
+    client.ok("agents.update", json!({"op": "enable", "id": "quick", "on": false})).await;
+    assert_eq!(client.fails("workflows.save", Some(json!({"workflow": workflow("bad-agent", &[("main", "main"), ("tester", "quick")], false)}))).await, "agent_disabled");
+
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+}

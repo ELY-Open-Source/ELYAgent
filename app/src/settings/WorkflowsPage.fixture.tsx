@@ -1,0 +1,376 @@
+import { Themes } from "ely/ui";
+import { locale, mount, signal, Text, View } from "nsh";
+import { setLocale } from "nsh/i18n";
+import { Composer } from "../composer/Composer";
+import { pickWorkflow } from "../composer/model";
+import { Failed } from "../net/core";
+import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Agents } from "../protocol/Agents";
+import type { Machine } from "../protocol/Machine";
+import type { Workflow } from "../protocol/Workflow";
+import type { WorkflowSave } from "../protocol/WorkflowSave";
+import { space, type } from "../ui/tokens";
+import { PrefsStore, type PrefsStorage } from "./prefs";
+import { Settings } from "./Settings";
+import { WorkflowsPage } from "./WorkflowsPage";
+
+const BUILTIN_ELY: Workflow = {
+  name: "ely",
+  roles: [
+    { name: "main", agent: "claude", model: "claude-opus-4-6", level: "medium" },
+    { name: "reviewer", agent: "codex", model: "gpt-5.4", level: "high" },
+    { name: "writer", agent: "agy", model: "gemini-4-neon", level: "medium" },
+  ],
+  prompt: "Work through TASKS.md in order.\nUse `ely ask <role>` for Workers.\n",
+  default: true,
+  builtin: true,
+};
+
+function makeAgents(): AgentInfo[] {
+  return [
+    {
+      decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude", "acp"] },
+      builtin: true,
+      found: { id: "claude", path: "/usr/bin/claude", version: { Ok: "2.1.114" } },
+      enabled: { on: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"], manual: [] },
+      checks: null,
+      fit: "worker",
+      checking: false,
+    },
+    {
+      decl: { id: "codex", name: "Codex", detect: "codex", command: ["codex", "acp"] },
+      builtin: true,
+      found: { id: "codex", path: "/usr/bin/codex", version: { Ok: "0.118.0" } },
+      enabled: { on: true, models: ["gpt-5.4"], manual: [] },
+      checks: null,
+      fit: "worker",
+      checking: false,
+    },
+    {
+      decl: { id: "pi", name: "pi", detect: "pi", command: ["pi", "acp"] },
+      builtin: true,
+      found: { id: "pi", path: "/usr/bin/pi", version: { Ok: "0.4.2" } },
+      enabled: { on: true, models: ["pi-1"], manual: [] },
+      checks: null,
+      fit: "main_only",
+      checking: false,
+    },
+    {
+      decl: { id: "agy", name: "Antigravity", detect: "agy", command: ["agy", "acp"] },
+      builtin: true,
+      found: { id: "agy", path: "/usr/bin/agy", version: { Ok: "1.5.27" } },
+      enabled: { on: false, models: ["gemini-4-neon"], manual: [] },
+      checks: null,
+      fit: "worker",
+      checking: false,
+    },
+  ];
+}
+
+function cloneWorkflows(list: readonly Workflow[]): Workflow[] {
+  return list.map((w) => ({ ...w, roles: w.roles.map((r) => ({ ...r })) }));
+}
+
+function cloneAgents(list: readonly AgentInfo[]): AgentInfo[] {
+  return list.map((a) => ({
+    ...a,
+    enabled: { on: a.enabled.on, models: [...a.enabled.models], manual: [...a.enabled.manual] },
+  }));
+}
+
+function Fixture() {
+  const machines = signal<Machine[]>([
+    { id: "local", name: "RaidenMei", online: true },
+    { id: "mac", name: "MacBook", online: false },
+  ]);
+
+  const workflowsByMachine: Record<string, Workflow[]> = {
+    local: cloneWorkflows([BUILTIN_ELY]),
+    mac: cloneWorkflows([BUILTIN_ELY]),
+  };
+  const agentsByMachine: Record<string, AgentInfo[]> = {
+    local: makeAgents(),
+    mac: makeAgents(),
+  };
+
+  const syncedLocal = signal<Workflow[]>(cloneWorkflows(workflowsByMachine.local));
+  const syncedAgents = signal<AgentInfo[]>(cloneAgents(agentsByMachine.local));
+  const settingsOpen = signal(true);
+  const holdSave = signal(false);
+  const holdNextLoad = signal(false);
+  const holdNextAgents = signal(false);
+  let releaseSave: (() => void) | null = null;
+  let releaseLoad: (() => void) | null = null;
+  let releaseAgents: (() => void) | null = null;
+  let workflowSeq = 0;
+
+  const listWorkflows = async (machineId: string): Promise<Workflow[]> => {
+    const seq = machineId === "local" ? ++workflowSeq : 0;
+    const snap = cloneWorkflows(workflowsByMachine[machineId] ?? []);
+    if (holdNextLoad()) {
+      holdNextLoad.set(false);
+      await new Promise<void>((resolve) => {
+        releaseLoad = resolve;
+      });
+    }
+    if (machineId === "local" && seq === workflowSeq) syncedLocal.set(snap);
+    return snap;
+  };
+
+  const listAgents = async (machineId: string): Promise<Agents> => {
+    if (holdNextAgents()) {
+      holdNextAgents.set(false);
+      await new Promise<void>((resolve) => {
+        releaseAgents = resolve;
+      });
+    }
+    return {
+      agents: cloneAgents(agentsByMachine[machineId] ?? []),
+      catalog: null,
+    };
+  };
+
+  const applySave = (machineId: string, req: WorkflowSave) => {
+    const list = workflowsByMachine[machineId] ?? [];
+    const w = req.workflow;
+    if (req.default_only) {
+      if (!w.default) throw new Failed({ kind: "bad_request", message: "default_only requires default=true" });
+      if (!list.some((x) => x.name === w.name)) {
+        throw new Failed({ kind: "workflow_not_found", message: "missing" });
+      }
+      workflowsByMachine[machineId] = list.map((x) => ({ ...x, default: x.name === w.name }));
+      return;
+    }
+    if (w.name === "ely" || req.previous === "ely") {
+      if (req.previous !== "ely" || w.name !== "ely") {
+        throw new Failed({ kind: "builtin", message: "ely is built-in" });
+      }
+      if (w.default) {
+        workflowsByMachine[machineId] = list.map((x) => ({ ...x, default: x.name === "ely" }));
+      }
+      return;
+    }
+    const agentList = agentsByMachine[machineId] ?? [];
+    for (const r of w.roles) {
+      const a = agentList.find((x) => x.decl.id === r.agent);
+      if (!a || !a.enabled.on) throw new Failed({ kind: "agent_disabled", message: r.agent });
+      if (r.model && !a.enabled.models.includes(r.model)) {
+        throw new Failed({ kind: "model_disabled", message: r.model });
+      }
+    }
+    if ((req.previous ?? null) !== w.name && list.some((x) => x.name === w.name)) {
+      throw new Failed({ kind: "duplicate", message: "exists" });
+    }
+    const next: Workflow = { ...w, builtin: false, roles: w.roles.map((r) => ({ ...r })) };
+    const withoutOld = list.filter((x) => x.name !== (req.previous ?? w.name));
+    const merged = [...withoutOld, next].sort((a, b) =>
+      a.builtin ? -1 : b.builtin ? 1 : a.name.localeCompare(b.name),
+    );
+    workflowsByMachine[machineId] = next.default
+      ? merged.map((x) => ({ ...x, default: x.name === next.name }))
+      : merged;
+  };
+
+  const saveWorkflow = async (machineId: string, req: WorkflowSave) => {
+    if (holdSave()) {
+      await new Promise<void>((resolve) => {
+        releaseSave = resolve;
+      });
+    }
+    applySave(machineId, req);
+    return { workflows: await listWorkflows(machineId) };
+  };
+
+  const deleteWorkflow = async (machineId: string, name: string) => {
+    if (name === "ely") throw new Failed({ kind: "builtin", message: "ely is built-in" });
+    const list = workflowsByMachine[machineId] ?? [];
+    const target = list.find((x) => x.name === name);
+    if (!target) throw new Failed({ kind: "workflow_not_found", message: "missing" });
+    const remaining = list.filter((x) => x.name !== name);
+    workflowsByMachine[machineId] = target.default
+      ? remaining.map((x) => ({ ...x, default: x.name === "ely" }))
+      : remaining;
+    return { workflows: await listWorkflows(machineId) };
+  };
+
+  const mem = new Map<string, string>();
+  const storage: PrefsStorage = {
+    getItem: async (k) => mem.get(k) ?? null,
+    setItem: async (k, v) => void mem.set(k, v),
+  };
+  const prefs = new PrefsStore({
+    storage,
+    themes: Themes,
+    currentLocale: locale,
+    setLocale: (tag) => setLocale(tag),
+  });
+
+  const machineOnline = (id: string | null) => machines().some((m) => m.id === id && m.online);
+  const defaultSummary = () => `default:${pickWorkflow(syncedLocal(), null) ?? "none"}`;
+  const namesSummary = () => `names:${syncedLocal().map((w) => w.name).join(",")}`;
+  const qaPromptSummary = () => {
+    const qa = workflowsByMachine.local.find((w) => w.name === "qa-flow");
+    return `qa-prompt:${qa?.prompt ?? "none"}`;
+  };
+  const qaPrompt = signal(qaPromptSummary());
+
+  return (
+    <View testID="workflows-fixture" class="flex-1 bg-background" style={{ gap: space(3), padding: space(3) }}>
+      <View style={{ flexDirection: "row", gap: space(3), alignItems: "center", flexWrap: "wrap" }}>
+        <View testID="composer-default-workflow" accessibilityLabel={defaultSummary()}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>
+            {defaultSummary()}
+          </Text>
+        </View>
+        <View testID="composer-workflow-names" accessibilityLabel={namesSummary()}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>
+            {namesSummary()}
+          </Text>
+        </View>
+        <View testID="server-qa-prompt" accessibilityLabel={qaPrompt()}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>
+            {qaPrompt()}
+          </Text>
+        </View>
+        <View
+          testID="fixture-toggle-settings"
+          role="button"
+          focusable
+          onPress={() => settingsOpen.set(!settingsOpen())}
+        >
+          <Text style={{ fontSize: type.small.size }}>toggle-settings</Text>
+        </View>
+        <View testID="fixture-hold-save" role="button" focusable onPress={() => holdSave.set(true)}>
+          <Text style={{ fontSize: type.small.size }}>hold-save</Text>
+        </View>
+        <View
+          testID="fixture-release-save"
+          role="button"
+          focusable
+          onPress={() => {
+            holdSave.set(false);
+            releaseSave?.();
+            releaseSave = null;
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>release-save</Text>
+        </View>
+        <View
+          testID="fixture-external-edit-qa"
+          role="button"
+          focusable
+          onPress={() => {
+            workflowsByMachine.local = workflowsByMachine.local.map((w) =>
+              w.name === "qa-flow" ? { ...w, prompt: "Updated by client B." } : w,
+            );
+            qaPrompt.set(qaPromptSummary());
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>ext-edit-qa</Text>
+        </View>
+        <View
+          testID="fixture-external-disable-sonnet"
+          role="button"
+          focusable
+          onPress={() => {
+            agentsByMachine.local = agentsByMachine.local.map((a) =>
+              a.decl.id === "claude"
+                ? { ...a, enabled: { ...a.enabled, models: ["claude-opus-4-6"] } }
+                : a,
+            );
+            syncedAgents.set(cloneAgents(agentsByMachine.local));
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>ext-disable-sonnet</Text>
+        </View>
+        <View
+          testID="fixture-reconnect-held"
+          role="button"
+          focusable
+          onPress={() => {
+            holdNextLoad.set(true);
+            machines.set(machines().map((m) => (m.id === "local" ? { ...m, online: false } : m)));
+            setTimeout(() => {
+              machines.set(machines().map((m) => (m.id === "local" ? { ...m, online: true } : m)));
+            }, 0);
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>reconnect-held</Text>
+        </View>
+        <View
+          testID="fixture-release-load"
+          role="button"
+          focusable
+          onPress={() => {
+            releaseLoad?.();
+            releaseLoad = null;
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>release-load</Text>
+        </View>
+        <View
+          testID="fixture-hold-agents"
+          role="button"
+          focusable
+          onPress={() => holdNextAgents.set(true)}
+        >
+          <Text style={{ fontSize: type.small.size }}>hold-agents</Text>
+        </View>
+        <View
+          testID="fixture-release-agents"
+          role="button"
+          focusable
+          onPress={() => {
+            releaseAgents?.();
+            releaseAgents = null;
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>release-agents</Text>
+        </View>
+      </View>
+
+      <View class="flex-1" style={{ minHeight: 0 }}>
+        {settingsOpen() ? (
+          <Settings
+            prefs={prefs}
+            machines={machines}
+            initialTab="workflows"
+            onClose={() => settingsOpen.set(false)}
+            workflows={(machineId) => (
+              <WorkflowsPage
+                machineId={machineId}
+                online={machineOnline}
+                onListWorkflows={listWorkflows}
+                onListAgents={listAgents}
+                onSave={async (id, req) => {
+                  const res = await saveWorkflow(id, req);
+                  qaPrompt.set(qaPromptSummary());
+                  return res;
+                }}
+                onDelete={deleteWorkflow}
+              />
+            )}
+          />
+        ) : (
+          <Composer
+            sessionKey={() => "draft"}
+            locked={() => false}
+            status={() => null}
+            goal={() => false}
+            swarm={() => true}
+            agent={() => null}
+            model={() => null}
+            workflow={() => null}
+            agents={syncedAgents}
+            workflows={syncedLocal}
+            online={() => true}
+            onSend={async () => {}}
+            onGoal={() => {}}
+          />
+        )}
+      </View>
+    </View>
+  );
+}
+
+mount(() => <Fixture />);
