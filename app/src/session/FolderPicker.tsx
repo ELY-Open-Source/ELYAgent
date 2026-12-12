@@ -62,6 +62,8 @@ export function FolderPicker(props: FolderPickerProps) {
   const answered = signal(false);
   /** The menu, fading out over the browser it turned into. */
   const ghost = signal(false);
+  /** The overlay's root holds the browser's box a frame before the panel grows into it: a root that grows under `animateLayout` keeps its old box in NSH, drawn so on macOS and measured so on Linux. */
+  const framed = signal(false);
   /** The folder going up came from: the parent's list opens scrolled to it. */
   const arriving = signal<string | null>(null);
   /** The title going up leaves, sinking toward the list as it fades; a list row cannot take it, as List cells mount after the commit. */
@@ -83,6 +85,7 @@ export function FolderPicker(props: FolderPickerProps) {
   const cache = new Map<string, Dirs>();
   const mounted = new Map<string, ViewRef>();
   let trigger: ViewRef | undefined;
+  let root: ViewRef | undefined;
   let panel: ViewRef | undefined;
   let listRef: ListRef | undefined;
   let moves = 0;
@@ -138,6 +141,7 @@ export function FolderPicker(props: FolderPickerProps) {
       failure.set(null);
       answered.set(false);
       ghost.set(false);
+      framed.set(false);
       arriving.set(null);
       leaving.set(null);
     });
@@ -255,7 +259,12 @@ export function FolderPicker(props: FolderPickerProps) {
   /** Turns the menu into the browser at the home folder; the panel grows to fit as the menu fades out over it. */
   const browse = (morph: boolean) => {
     wantTitle = true;
-    if (morph) {
+    const home = { path: null, title: "", back: null };
+    if (!morph) return go(home);
+    const id = moves;
+    framed.set(true);
+    void root?.measure().then((laid) => {
+      if (!laid || id !== moves) return;
       const ms = duration("sheet");
       panel?.animateLayout(bounce(ms));
       ghost.set(true);
@@ -263,8 +272,8 @@ export function FolderPicker(props: FolderPickerProps) {
       void early(menuShown, ms).then(() => ghost.set(false));
       content.set(0);
       cover(late(content, ms));
-    }
-    go({ path: null, title: "", back: null });
+      go(home);
+    });
   };
 
   const setOpen = (next: boolean, refocus: boolean) => {
@@ -601,24 +610,34 @@ export function FolderPicker(props: FolderPickerProps) {
           onCancel={() => setOpen(false, true)}
         >
           <View
-            ref={(r) => (panel = r)}
-            testID={`${props.testID}:panel`}
-            role={browsing() ? undefined : "menu"}
-            accessibilityLabel={t("new.dir")}
-            sharedBounds={`${props.testID}:panel`}
-            sharedTransition={transition()}
-            class="bg-card border border-border"
-            style={{
-              overflow: "hidden",
-              minWidth: browsing() ? MAX_MENU_WIDTH : Math.max(box().width, MIN_MENU_WIDTH),
-              maxWidth: MAX_MENU_WIDTH,
-              borderRadius: token("radius"),
-              opacity: shell,
-            }}
+            ref={(r) => (root = r)}
+            testID={`${props.testID}:frame`}
+            style={
+              framed()
+                ? { width: MAX_MENU_WIDTH, height: HEADER + bodyHeight() + BORDERS, alignItems: "flex-start", justifyContent: side() === "top" ? "flex-end" : "flex-start" }
+                : undefined
+            }
           >
-            <View style={{ opacity: reveal }}>
-              {browsing() ? browser() : null}
-              {menuUp() ? menu() : null}
+            <View
+              ref={(r) => (panel = r)}
+              testID={`${props.testID}:panel`}
+              role={browsing() ? undefined : "menu"}
+              accessibilityLabel={t("new.dir")}
+              sharedBounds={`${props.testID}:panel`}
+              sharedTransition={transition()}
+              class="bg-card border border-border"
+              style={{
+                overflow: "hidden",
+                minWidth: browsing() ? MAX_MENU_WIDTH : Math.max(box().width, MIN_MENU_WIDTH),
+                maxWidth: MAX_MENU_WIDTH,
+                borderRadius: token("radius"),
+                opacity: shell,
+              }}
+            >
+              <View style={{ opacity: reveal }}>
+                {browsing() ? browser() : null}
+                {menuUp() ? menu() : null}
+              </View>
             </View>
           </View>
         </Overlay>

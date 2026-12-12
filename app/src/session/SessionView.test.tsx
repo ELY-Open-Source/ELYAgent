@@ -5,13 +5,14 @@ const VIEW = { width: 1120, height: 720, platform: "windows" } as const;
 const folder = (app: Awaited<ReturnType<typeof open>>) => app.accessibility("id:new-dir")!.value;
 const title = (app: Awaited<ReturnType<typeof open>>) => app.accessibility("id:new-dir:title")?.label;
 
-/** Opens the folder menu and turns it into the browser at the home folder. */
+/** Opens the folder menu and turns it into the browser at the home folder, the overlay's root holding exactly the panel's box. */
 async function browse(app: Awaited<ReturnType<typeof open>>, browseIndex: number) {
   await app.press("id:new-dir");
   await app.waitFor("id:new-dir:panel");
   await app.press(`id:new-dir:item:${browseIndex}`);
   await app.waitUntil(() => title(app) === "dev");
   await app.waitUntil(() => !app.shows("id:new-dir:item:0"));
+  expect(app.layout("id:new-dir:frame")).toEqual(app.layout("id:new-dir:panel"));
 }
 
 test("new session lists online machines, starts in the machine's most recent folder, offers its used folders, and refills the folder on machine switch", async () => {
@@ -430,6 +431,7 @@ test("the folder browser waits for a slow listing, drops a listing that arrives 
   await app.waitFor("id:new-dir:panel");
   expect(app.shows("id:new-dir:item:0")).toBe(true);
   expect(app.shows("id:new-dir:title")).toBe(false);
+  expect(app.layout("id:new-dir:frame")).toEqual(app.layout("id:new-dir:panel"));
 
   await app.press("id:new-dir:item:2");
   await app.waitFor("id:new-dir:row:app");
@@ -438,6 +440,7 @@ test("the folder browser waits for a slow listing, drops a listing that arrives 
   const panel = app.layout("id:new-dir:panel")!;
   expect(Math.abs(panel.y - app.layout("id:new-dir")!.y)).toBeLessThan(1);
   expect(panel.y + panel.height).toBeLessThanOrEqual(400);
+  expect(app.layout("id:new-dir:frame")).toEqual(panel);
 });
 
 test("with reduced motion the folder browser cross-fades between folders and still opens the chosen one", async () => {
