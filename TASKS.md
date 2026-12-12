@@ -11,7 +11,7 @@
 - A4 ACP 客户端用官方 Rust crate `agent-client-protocol`；`session/fork` 由该 crate 的 `unstable_session_fork` 特性暴露（T03 实测），不手写。
 - A5 本机已装 claude、codex、agy、pi；其余 6 个 CLI 在 T02 安装。需要账号登录且无凭据的，实验 2 记环境阻塞 [!]，不伪造结果。
 - A6 TS 类型由 Rust 生成，用 `ts-rs`。
-- A7 动效在应用层自定义 token（时长 450–700/350–500/400–450 ms，桌面取 2/3；曲线 cubic-bezier(.32,.72,0,1)；弹簧），不改组件库（组件库 motion 最长 480 ms、曲线 (0.2,0,0,1)）。NSH v0.9.0 有共享元素（`website/docs/animation.md`「Shared elements」）、`animateLayout` 弹簧、canvas（`website/docs/canvas.md`）、可绑定 translate/scale/opacity。形变与 metaball 桥的帧预算在 T07 实测，不过则 T10 改方案（scale/translate 叠层代替真形变）。
+- A7 动效在应用层自定义 token（时长 450–700/350–500/400–450 ms，桌面取 2/3；曲线 cubic-bezier(.32,.72,0,1)；形变落点带一次轻微过冲 `cubic-bezier(.32,.72,.2,1.22)`，时长不变；弹簧），不改组件库（组件库 motion 最长 480 ms、曲线 (0.2,0,0,1)）。NSH v0.9.0 有共享元素（`website/docs/animation.md`「Shared elements」）、`animateLayout` 弹簧、canvas（`website/docs/canvas.md`）、可绑定 translate/scale/opacity。形变与 metaball 桥的帧预算在 T07 实测，不过则 T10 改方案（scale/translate 叠层代替真形变）。
 - A8 连续性规则落点：会话行→对话标题、浮层按钮→面板、选择器按钮→菜单、设置页签胶囊、手机两级导航与抽屉手势。
 - A9 实验 9 与验收的自动化部分用 tsnet authkey；「应用内交互登录」人工验一次，做不了记 [!]。Cloudflare 用 wrangler 已登录会话。
 - A10 内置工作流 prompt 由 writer 按用户在本项目的 advisor/reviewer/writer 规则（来源：用户的目标说明，摘录存 `docs/workflow-source.md`）改写为 ely 版。
@@ -188,7 +188,10 @@
   - 未解决（reviewer 第 3 轮）：`app/src/App.tsx:162` 本机连接不断、机器目录曾返回某 peer 为 `online:false` 而该 peer 隧道随后重连并 `listed=true` 时，因仍与旧目录 `m.online` 相与且 peer 重连不触发 `refreshMachines()`，侧栏仍显示离线。
   - 未解决：`app/src/App.tsx:237` 已离线的选中 peer 从目录移除时，`effect` 未读取 `machines()` 且 `coreFor()` 不跟踪 `peersVersion`，未清除选中项；该 peer 重新加入后再点同一会话被 `:261` 提前返回，新 `Core` 不触发 `watch`。
   - 未解决：`app/src/App.tsx:363` 与 `:220` 创建在途时机器自动回退清空路径并改 `owner` 但保留了 `rev`，旧机器失败回调只核对 `rev` 会把旧机错误写进新机表单。
-- [ ] T30 浮层壳：右下按钮液态形变为面板（粘连、拉丝、弹跳），追问/文件两模式，紧凑/展开两档，固定锚点。
+- [!] T30 浮层壳：右下按钮液态形变为面板（粘连、拉丝、弹跳），追问/文件两模式，紧凑/展开两档，固定锚点。
+  - 已测：Windows `nsh check .` 通过，`ui/motion.test.ts` 2/2、`panel/model.test.ts` 3/3、`panel/FloatPanel.test.tsx` 6/6、`App.test.tsx` 3/3 通过；`--target windows` 暂停时钟实拍核对 35 ms 圆角连续过渡与 metaball 液态桥、175 ms 过冲弹跳、300 ms 准确落位、440×400 窄桌面紧凑/展开两档及减少动态重叠加态页签指示条对齐。第 2 次打回后按 advisor（`vonwqx7rz5ylzot9vev2dpu3`）采用过冲 Bézier、归一化 `pill` 与单一命中状态 `hit`。
+  - 未解决（reviewer 第 3 轮）：`app/src/panel/FloatPanel.tsx:135,138` 普通展开时，圆按钮在 30% 淡完后即把命中交给面板，但面板内容到 50% 才开始淡入，84–140 ms 期间透明的尺寸/关闭按钮已可命中。
+  - 未解决：`app/src/panel/FloatPanel.tsx:158` 开场前 30% 内经键盘或辅助功能触发尺寸按钮会递增 `moves` 并作废 `:135` 的命中交接，面板展开可见后 `hit` 仍停在 `fab`，导致面板控件无法鼠标操作。
 - [ ] T31 浮层·追问：带主会话状态提问、此前问答、token 数；不可用时的状态。
 - [ ] T32 浮层·文件：文件树（改动排前）、文件查看、diff。
 - [ ] T33 设置框架 + 外观（主题，Omarchy 跟随）+ 语言（中、英）。

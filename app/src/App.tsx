@@ -6,6 +6,7 @@ import { agentChoices, pickAgent, pickWorkflow } from "./composer/model";
 import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
 import { Core, Failed, local, localDial, localMachines, type ThreadView } from "./net/core";
+import { FloatPanel } from "./panel/FloatPanel";
 import type { AgentInfo } from "./protocol/AgentInfo";
 import type { Machine } from "./protocol/Machine";
 import type { Session } from "./protocol/Session";
@@ -92,6 +93,7 @@ function App() {
   const draft = signal<Draft>(freshDraft(0));
   const creatingRev = signal<number | null>(null);
   const flying = signal<string | null>(null);
+  const flowArea = signal({ width: 0, height: 0 });
   let navSeq = 0;
   let watchedMachine: string | null = null;
   let catalogSeq = 0;
@@ -464,7 +466,10 @@ function App() {
               }}
               onFlying={(k) => flying.set(k)}
             />
-            <View class="flex-1">{flow()}</View>
+            <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
+              {flow()}
+              <FloatPanel area={flowArea} />
+            </View>
           </View>
         )}
         {showComposer() ? (

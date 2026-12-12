@@ -2,6 +2,8 @@ import { inputModality, platform, type AnimatedValue } from "nsh";
 
 /** Ely's own motion (A7); the component library keeps its 480 ms tokens. */
 const EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
+/** Morph landing curve (A7): fast start with a single ~4% liquid bounce inside the exact duration. */
+const BOUNCE: [number, number, number, number] = [0.32, 0.72, 0.2, 1.22];
 const PHONE = { screen: 560, sheet: 420, indicator: 420 } as const;
 const FADE = 150;
 /** Gesture releases and liquid landings: overshoots once, so a landing bounces. */
@@ -15,6 +17,8 @@ export function duration(kind: keyof typeof PHONE): number {
 }
 
 export const curve = (ms: number) => ({ type: "bezier", bezier: EASE, duration: ms }) as const;
+export const bounce = (ms: number) => ({ type: "bezier", bezier: BOUNCE, duration: ms }) as const;
+export const BOUNCE_CSS = `cubic-bezier(${BOUNCE[0]}, ${BOUNCE[1]}, ${BOUNCE[2]}, ${BOUNCE[3]})` as const;
 
 /** Moves a value along the A7 curve: text that changes size scales with its box. */
 export const glide = (value: AnimatedValue, to: number, ms: number) => value.timing(to, { duration: ms, easing: EASE });

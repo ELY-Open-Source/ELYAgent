@@ -182,3 +182,21 @@ new.error.failed:
 thread.back:
   en: "Back to main session"
   zh-CN: "返回主会话"
+panel.open:
+  en: "Open panel"
+  zh-CN: "打开面板"
+panel.close:
+  en: "Close panel"
+  zh-CN: "关闭面板"
+panel.mode.followup:
+  en: "Follow-up"
+  zh-CN: "追问"
+panel.mode.files:
+  en: "Files"
+  zh-CN: "文件"
+panel.expand:
+  en: "Expand"
+  zh-CN: "展开"
+panel.compact:
+  en: "Compact"
+  zh-CN: "紧凑"
