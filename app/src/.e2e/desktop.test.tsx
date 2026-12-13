@@ -1,11 +1,13 @@
 import { homedir } from "os";
 import { expect, open, test } from "nsh/test";
 import { Core, local } from "../net/core";
+import { assertIsolatedCore } from "./guard";
 
 const IDLE = "asset:/src/tray/idle.svg";
 const RUNNING = "asset:/src/tray/running.svg";
 
 test("acceptance 17: with no setup the app connects to this machine's Core, and one message runs one turn", async () => {
+  await assertIsolatedCore();
   const icons: string[] = [];
   const record = (options: { icon: { url: string } }) => void (icons[icons.length - 1] === options.icon.url || icons.push(options.icon.url));
   const app = await open("../App.tsx", { width: 1200, height: 800, platform: "windows", network: "live", modules: { "nsh/desktop": { "Tray.set": record } } });

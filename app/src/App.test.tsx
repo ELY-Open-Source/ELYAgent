@@ -32,15 +32,32 @@ test("the tray icon shows no work and its menu has only Open and Quit", async ()
   expect(tray.menu).toEqual([{ label: "Open" }, { label: "Quit", role: "quit" }]);
 });
 
-test("closing the window hides it and keeps the app running; a reopen shows it again", async () => {
-  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
+test("closing the window hides it while keeping the tray icon and app alive; a reopen shows it again", async () => {
+  const trays: ({ icon: { url: string }; tooltip: string; menu: { label: string; role?: string }[] } | null)[] = [];
+  const app = await open("./App.tsx", {
+    width: 1200,
+    height: 800,
+    platform: "windows",
+    modules: { ...NO_CORE, "nsh/desktop": { "Tray.set": (options: (typeof trays)[number]) => void trays.push(options) } },
+  });
   await app.waitFor("id:conn");
+  const before = trays[trays.length - 1];
+  expect(before).not.toBeNull();
+  expect(before!.icon.url).toBe("asset:/src/tray/idle.svg");
+
   await app.window("main").pressClose();
   expect(app.window("main").state()!.visible).toBe(false);
   expect(app.quit()).toBe(false);
+  // Closing the window must leave the tray icon registered (never cleared with Tray.set(null)).
+  const afterClose = trays[trays.length - 1];
+  expect(afterClose).not.toBeNull();
+  expect(afterClose!.icon.url).toBe("asset:/src/tray/idle.svg");
+  expect(afterClose!.menu.map((m) => m.label)).toEqual(["Open", "Quit"]);
+
   await app.reopen();
   expect(app.window("main").state()!.visible).toBe(true);
   expect(app.window("main").state()!.focused).toBe(true);
+  expect(trays[trays.length - 1]).not.toBeNull();
 });
 
 /** The main column stacks the title, the thread and the input card, the card at the bottom, centered and at most 720 wide. */

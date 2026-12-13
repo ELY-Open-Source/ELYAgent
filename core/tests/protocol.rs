@@ -763,6 +763,8 @@ async fn the_desktop_app_connects_with_no_setup() {
     for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("CARGO") || k.starts_with("RUST") || k == "OUT_DIR")) {
         nsh.env_remove(key);
     }
+    let cfg = ely::home::data_dir(&root);
+    fs::copy(cfg.join("core.json"), cfg.join("e2e.json")).unwrap();
     let home_dir = root.to_str().unwrap().trim_start_matches(r"\\?\");
     let run = nsh.env("HOME", home_dir).env("USERPROFILE", home_dir).env("CARGO_HOME", cargo).env("RUSTUP_HOME", rustup).output().await.unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
