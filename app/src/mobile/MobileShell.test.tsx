@@ -1,0 +1,365 @@
+import { expect, open, test, type App } from "nsh/test";
+import { swipeBackDecision } from "./MobileShell";
+
+type Offsets = { detail: number; worker: number; dir: number; page: number };
+
+const HOST = {};
+
+const IPHONE = {
+  width: 390,
+  height: 844,
+  platform: "ios" as const,
+  safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+  host: HOST,
+};
+
+const ANDROID = {
+  width: 390,
+  height: 844,
+  platform: "android" as const,
+  safeArea: { top: 36, bottom: 24, left: 0, right: 0 },
+  host: HOST,
+};
+
+let nextOffsetSeq = 0;
+
+async function readOffsets(app: App): Promise<Offsets> {
+  const prev = app.texts().find((s) => s.startsWith("offsets:")) ?? "";
+  nextOffsetSeq += 1;
+  await app.host.send("read-offsets", nextOffsetSeq);
+  await app.waitUntil(() => {
+    const cur = app.texts().find((s) => s.startsWith("offsets:")) ?? "";
+    return cur.length > 0 && cur !== prev;
+  });
+  const line = app.texts().find((s) => s.startsWith("offsets:"))!;
+  return JSON.parse(line.slice(line.indexOf("{"))) as Offsets;
+}
+
+test("swipeBackDecision projects release velocity 0.2 s ahead across screen width", () => {
+  expect(swipeBackDecision(40, 0, 390)).toBe("stay");
+  expect(swipeBackDecision(60, 900, 390)).toBe("pop");
+  expect(swipeBackDecision(230, 0, 390)).toBe("pop");
+  expect(swipeBackDecision(210, -400, 390)).toBe("stay");
+});
+
+test("two-level phone navigation keeps unselected Swarm Workers collapsed (A42), reaches Workers in 2 taps, and reveals main thread on Worker swipe-back", async () => {
+  const app = await open("./MobileShell.fixture.tsx", IPHONE);
+  await app.waitFor("id:session:m1:s1");
+
+  // Level 1 respects top & bottom safe areas, uses phone 44 pt rows, and does NOT expand Workers when unselected (A42).
+  const newBtn = app.layout("id:new-session")!;
+  const settingsBtn = app.layout("id:open-settings")!;
+  const sessionRow = app.layout("id:session:m1:s1")!;
+  expect(newBtn.y).toBeGreaterThanOrEqual(IPHONE.safeArea.top);
+  expect(settingsBtn.y + settingsBtn.height).toBeLessThanOrEqual(IPHONE.height - IPHONE.safeArea.bottom);
+  expect(sessionRow.height).toBe(44);
+  expect(app.shows("id:worker:m1:s1:reviewer")).toBe(false);
+  expect(app.spanStyle("id:title:m1:s1 >> text:Ship phone UI").fontSize).toBe(16);
+  expect(app.viewStyle("id:folder:m1:/work/ely:new")!.opacity).toBe(1);
+  expect(app.shows("id:mobile-detail")).toBe(false);
+
+  // Two-tap path (Acceptance 23): tap Swarm session -> Level 2 Main opens with horizontal WorkerStrip.
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:mobile-detail");
+  await app.waitFor("id:main-marker");
+  const header = app.layout("id:thread-header")!;
+  const composer = app.layout("id:composer")!;
+  const fab = app.layout("id:panel-toggle")!;
+  expect(header.y).toBeGreaterThanOrEqual(IPHONE.safeArea.top);
+  expect(composer.y + composer.height).toBeLessThanOrEqual(IPHONE.height - IPHONE.safeArea.bottom);
+  expect(fab.y + fab.height).toBeLessThan(composer.y);
+  expect(app.accessibility("id:thread-title")!.label).toBe("Ship phone UI");
+  expect(app.spanStyle("id:thread-title >> text:Ship phone UI").fontSize).toBe(18);
+  expect(app.accessibility("id:thread-back")!.label).toBe("Back");
+  expect(app.shows("id:worker-jump:reviewer")).toBe(true);
+
+  // Open BottomDrawer from FAB, verify slot, close it.
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:bottom-drawer");
+  expect(app.shows("id:drawer-followup")).toBe(true);
+  await app.press("id:panel-close");
+  await app.waitUntil(() => !app.shows("id:bottom-drawer"));
+
+  // Tap 2: open Worker overlay on top of mounted Main thread; dragging left edge reveals opaque Main thread underneath.
+  await app.press("id:worker-jump:reviewer");
+  await app.waitFor("id:mobile-worker");
+  await app.waitFor("text:thread:reviewer");
+  expect(app.accessibility("id:mobile-worker >> id:thread-title")!.label).toBe("reviewer");
+  expect(app.texts()).toContain("Ship phone UI");
+
+  await app.dragAndHold("id:worker-edge-probe", { x: 140 });
+  await app.wait(60);
+  const midWorker = await readOffsets(app);
+  expect(midWorker.worker).toBeGreaterThan(80);
+  expect(app.shows("id:mock-flow")).toBe(true);
+  expect(app.viewStyle("id:mock-flow")!.effectiveOpacity).toBe(1);
+  await app.drop();
+  await app.wait(300);
+  expect(app.shows("id:mobile-worker")).toBe(true);
+  expect((await readOffsets(app)).worker).toBe(0);
+
+  // Back button on Worker overlay animates it out cleanly back to Main.
+  await app.press("id:mobile-worker >> id:thread-back");
+  await app.waitUntil(() => !app.shows("id:mobile-worker"));
+  expect(app.shows("id:mobile-detail")).toBe(true);
+
+  // Back from Main closes Level 2 and invokes leave().
+  await app.press("id:mobile-detail >> id:thread-back");
+  await app.waitUntil(() => !app.shows("id:mobile-detail"));
+  await app.waitFor("text:leaves:1 sends:0");
+});
+
+test("unsent drafts persist and in-flight sends stay locked across unmount/remount, clearing when the send settles", async () => {
+  const app = await open("./MobileShell.fixture.tsx", IPHONE);
+  await app.waitFor("id:session:m1:s1");
+
+  // Type an unsent draft in session A, leave to Level 1, visit B, return to A.
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "draft for A");
+  await app.press("id:mobile-detail >> id:thread-back");
+  await app.waitUntil(() => !app.shows("id:mobile-detail"));
+
+  await app.press("id:session:m1:s2");
+  await app.waitFor("id:composer-input");
+  expect(app.value("id:composer-input")).toBe("");
+  await app.type("id:composer-input", "draft for B");
+  await app.press("id:mobile-detail >> id:thread-back");
+  await app.waitUntil(() => !app.shows("id:mobile-detail"));
+
+  // Reopen A -> hold send -> press Send -> leave & re-enter A -> Send must stay disabled; releasing send clears input once.
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:composer-input");
+  expect(app.value("id:composer-input")).toBe("draft for A");
+  await app.host.send("hold-send", true);
+  await app.press("id:composer-send");
+  await app.waitFor("text:main-session:s1 sends:1");
+  expect(app.enabled("id:composer-send")).toBe(false);
+
+  await app.press("id:mobile-detail >> id:thread-back");
+  await app.waitUntil(() => !app.shows("id:mobile-detail"));
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:composer-input");
+  expect(app.value("id:composer-input")).toBe("draft for A");
+  expect(app.enabled("id:composer-send")).toBe(false);
+
+  // Resolving the held send clears the remounted Composer input without a duplicate send.
+  await app.host.send("release-send");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+  expect(app.shows("text:main-session:s1 sends:1")).toBe(true);
+});
+
+test("8 long Swarm worker roles stay single-row in portrait+keyboard and yield to composer in landscape+keyboard", async () => {
+  // Portrait 390x844, top=59, keyboard=336: WorkerStrip stays a single horizontal row and Send/Stop stay above keyboard.
+  const portrait = await open("./MobileShell.fixture.tsx", IPHONE);
+  await portrait.waitFor("id:session:m1:s3");
+  await portrait.press("id:session:m1:s3");
+  await portrait.waitFor("id:worker-strip");
+  await portrait.host.send("keyboard", 336);
+  await portrait.wait(60);
+
+  const strip = portrait.layout("id:worker-strip")!;
+  const pSend = portrait.layout("id:composer-send")!;
+  const pStop = portrait.layout("id:composer-stop")!;
+  expect(strip.height).toBeLessThanOrEqual(44);
+  expect(pSend.y + pSend.height).toBeLessThanOrEqual(IPHONE.height - 336);
+  expect(pStop.y + pStop.height).toBeLessThanOrEqual(IPHONE.height - 336);
+  expect(pSend.clipped).toBe(false);
+  expect(pStop.clipped).toBe(false);
+
+  // Landscape 844x390, top=0, keyboard=220: WorkerStrip yields so Composer Send/Stop stay strictly above y=170.
+  const LANDSCAPE = { width: 844, height: 390, platform: "ios" as const, safeArea: { top: 0, bottom: 0, left: 0, right: 0 }, host: HOST };
+  const land = await open("./MobileShell.fixture.tsx", LANDSCAPE);
+  await land.waitFor("id:session:m1:s3");
+  await land.press("id:session:m1:s3");
+  await land.waitFor("id:composer-send");
+  await land.host.send("keyboard", 220);
+  await land.waitUntil(() => !land.shows("id:worker-strip"));
+
+  const lSend = land.layout("id:composer-send")!;
+  const lStop = land.layout("id:composer-stop")!;
+  expect(lSend.y + lSend.height).toBeLessThanOrEqual(LANDSCAPE.height - 220);
+  expect(lStop.y + lStop.height).toBeLessThanOrEqual(LANDSCAPE.height - 220);
+  expect(lSend.clipped).toBe(false);
+  expect(lStop.clipped).toBe(false);
+});
+
+test("320 pt narrow phone caps long folder name so ThreadHeader keeps session title visible", async () => {
+  const NARROW = { width: 320, height: 640, platform: "ios" as const, safeArea: { top: 24, bottom: 16, left: 0, right: 0 }, host: HOST };
+  const app = await open("./MobileShell.fixture.tsx", NARROW);
+  await app.waitFor("id:session:m1:s2");
+  await app.press("id:session:m1:s2");
+  await app.waitFor("id:thread-title");
+
+  const folder = app.layout("id:thread-folder")!;
+  const title = app.layout("id:thread-title")!;
+  expect(folder.width).toBeLessThanOrEqual(120);
+  expect(title.width).toBeGreaterThanOrEqual(100);
+  expect(title.clipped).toBe(false);
+  expect(title.x + title.width).toBeLessThanOrEqual(NARROW.width - 24);
+});
+
+test("swiping Settings directory and Settings page continuously reveals underlying list and Settings heading mid-drag", async () => {
+  const app = await open("./MobileShell.fixture.tsx", IPHONE);
+  await app.waitFor("id:open-settings");
+
+  await app.press("id:open-settings");
+  await app.waitFor("id:mobile-settings-dir");
+  await app.wait(300);
+
+  await app.dragAndHold("id:dir-edge-probe", { x: 110 });
+  await app.wait(60);
+  expect((await readOffsets(app)).dir).toBeGreaterThan(60);
+  expect(app.viewStyle("id:new-session")!.effectiveOpacity).toBe(1);
+  expect(app.viewStyle("id:open-settings-title")!.effectiveOpacity).toBe(1);
+  expect(app.shows("id:open-settings-title >> text:Settings")).toBe(true);
+  await app.drop();
+  await app.wait(300);
+  expect(app.shows("id:mobile-settings-dir")).toBe(true);
+  expect((await readOffsets(app)).dir).toBe(0);
+
+  await app.press("id:settings-tab-connection");
+  await app.waitFor("id:mobile-settings-page");
+  await app.waitFor("id:page-edge-probe");
+  await app.wait(300);
+  await app.dragAndHold("id:page-edge-probe", { x: 110 });
+  await app.wait(60);
+  expect((await readOffsets(app)).page).toBeGreaterThan(60);
+  expect(app.shows("id:settings-title >> text:Settings")).toBe(true);
+  await app.drop();
+  await app.wait(300);
+
+  await app.drag("id:page-edge-probe", { x: 260 });
+  await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
+  expect(app.shows("id:mobile-settings-dir")).toBe(true);
+  await app.drag("id:dir-edge-probe", { x: 260 });
+  await app.waitUntil(() => !app.shows("id:mobile-settings-dir"));
+  expect(app.shows("id:session:m1:s1")).toBe(true);
+});
+
+test("Android predictive back tracks real AnimatedValue offsets and resets them to 0 across Settings page, Settings dir, and Worker", async () => {
+  const app = await open("./MobileShell.fixture.tsx", ANDROID);
+  await app.waitFor("id:open-settings");
+
+  // 1. Settings page predictive back: moves to ~0.6 * width, then resets to 0 on commit.
+  await app.press("id:open-settings");
+  await app.waitFor("id:mobile-settings-dir");
+  await app.press("id:settings-tab-connection");
+  await app.waitFor("id:mobile-settings-page");
+  await app.wait(250);
+
+  await app.host.send("back", { kind: "progress", event: { phase: "start", progress: 0.1 } });
+  await app.host.send("back", { kind: "progress", event: { phase: "move", progress: 0.6 } });
+  expect(Math.round((await readOffsets(app)).page)).toBe(Math.round(ANDROID.width * 0.6));
+  await app.host.send("back", { kind: "progress", event: { phase: "end", progress: 0.6 } });
+  await app.host.send("back", { kind: "press" });
+  await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
+  expect((await readOffsets(app)).page).toBe(0);
+
+  // 2. Settings dir predictive back: moves to ~0.5 * width, reveals list, resets to 0 on commit and reopen.
+  await app.host.send("back", { kind: "progress", event: { phase: "start", progress: 0.1 } });
+  await app.host.send("back", { kind: "progress", event: { phase: "move", progress: 0.5 } });
+  expect(Math.round((await readOffsets(app)).dir)).toBe(Math.round(ANDROID.width * 0.5));
+  expect(app.viewStyle("id:new-session")!.effectiveOpacity).toBe(1);
+  await app.host.send("back", { kind: "progress", event: { phase: "end", progress: 0.5 } });
+  await app.host.send("back", { kind: "press" });
+  await app.waitUntil(() => !app.shows("id:mobile-settings-dir"));
+  expect((await readOffsets(app)).dir).toBe(0);
+
+  await app.press("id:open-settings");
+  await app.waitFor("id:mobile-settings-dir");
+  await app.wait(250);
+  expect((await readOffsets(app)).dir).toBe(0);
+  await app.press("id:settings-close");
+  await app.waitUntil(() => !app.shows("id:mobile-settings-dir"));
+
+  // 3. Worker overlay predictive back: moves workerSwipe to ~0.6 * width, then resets both worker & detail to 0.
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:worker-jump:reviewer");
+  await app.press("id:worker-jump:reviewer");
+  await app.waitFor("id:mobile-worker");
+  await app.host.send("back", { kind: "progress", event: { phase: "start", progress: 0.1 } });
+  await app.host.send("back", { kind: "progress", event: { phase: "move", progress: 0.6 } });
+  expect(Math.round((await readOffsets(app)).worker)).toBe(Math.round(ANDROID.width * 0.6));
+  await app.host.send("back", { kind: "progress", event: { phase: "end", progress: 0.6 } });
+  await app.host.send("back", { kind: "press" });
+  await app.waitUntil(() => !app.shows("id:mobile-worker"));
+  const afterWorker = await readOffsets(app);
+  expect(afterWorker.worker).toBe(0);
+  expect(afterWorker.detail).toBe(0);
+});
+
+test("cancelling predictive back mid-animateOut restores interactivity and opacity under normal and reduced motion", async () => {
+  for (const reducedMotion of [false, true]) {
+    const app = await open("./MobileShell.fixture.tsx", { ...ANDROID, clock: {}, reducedMotion });
+    await app.waitFor("id:session:m1:s1");
+    app.clock!.pause();
+
+    await app.press("id:session:m1:s1");
+    await app.clock!.runFor(600);
+    expect(app.shows("id:mobile-detail")).toBe(true);
+
+    // Start back exit animation, then interrupt it with a cancelled predictive back gesture.
+    await app.press("id:mobile-detail >> id:thread-back");
+    await app.clock!.runFor(40);
+    await app.host.send("back", { kind: "progress", event: { phase: "start", progress: 0.1 } });
+    await app.host.send("back", { kind: "progress", event: { phase: "move", progress: 0.3 } });
+    await app.host.send("back", { kind: "progress", event: { phase: "cancel", progress: 0.3 } });
+    await app.clock!.runFor(600);
+
+    // Detail stays visible, opaque, interactive (not locked by stale closing=true), and next back press pops cleanly.
+    expect(app.shows("id:mobile-detail")).toBe(true);
+    expect(app.viewStyle("id:mobile-detail")!.effectiveOpacity).toBe(1);
+    await app.type("id:composer-input", "still interactive");
+    expect(app.value("id:composer-input")).toBe("still interactive");
+
+    await app.press("id:mobile-detail >> id:thread-back");
+    await app.clock!.runFor(700);
+    expect(app.shows("id:mobile-detail")).toBe(false);
+  }
+});
+
+test("left-edge swipe tracks real 1:1 AnimatedValue displacement, springs back on short slow drag, pops on far drag, and ignores mid-screen drags", async () => {
+  const app = await open("./MobileShell.fixture.tsx", IPHONE);
+  await app.waitFor("id:session:m1:s1");
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:mobile-detail");
+  await app.waitFor("id:detail-edge-probe");
+
+  // Dragging from middle of screen (not the left edge) must not displace or pop the screen.
+  await app.drag("id:mock-flow", { x: 240 });
+  await app.wait(200);
+  expect(app.shows("id:mobile-detail")).toBe(true);
+  expect((await readOffsets(app)).detail).toBe(0);
+
+  // Short slow drag from left edge tracks 1:1 displacement while held and springs back to 0 on release.
+  await app.dragAndHold("id:detail-edge-probe", { x: 80 });
+  await app.wait(120);
+  expect((await readOffsets(app)).detail).toBeGreaterThan(50);
+  expect(app.shows("id:mobile-detail")).toBe(true);
+  await app.drop();
+  await app.wait(250);
+  expect(app.shows("id:mobile-detail")).toBe(true);
+  expect((await readOffsets(app)).detail).toBe(0);
+
+  // Far drag from left edge pops Level 2 back to Level 1 and calls leave().
+  await app.drag("id:detail-edge-probe", { x: 260 });
+  await app.waitUntil(() => !app.shows("id:mobile-detail"));
+  await app.waitFor("text:leaves:1 sends:0");
+});
+
+test("folder + button opens draft Level 2 without BottomDrawer and reduced motion cross-fades cleanly", async () => {
+  const app = await open("./MobileShell.fixture.tsx", { ...IPHONE, clock: {}, reducedMotion: true });
+  await app.waitFor("id:folder:m1:/work/ely:new");
+  app.clock!.pause();
+
+  await app.press("id:folder:m1:/work/ely:new");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:mobile-detail")).toBe(true);
+  expect(app.shows("id:panel-toggle")).toBe(false);
+  expect(app.accessibility("id:thread-title")!.label).toBe("New session");
+
+  await app.press("id:mobile-detail >> id:thread-back");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:mobile-detail")).toBe(false);
+});

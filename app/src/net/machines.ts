@@ -29,6 +29,7 @@ export function connectMachines(onDrop: (id: string) => void) {
   });
 
   const coreFor = (machineId: string | null | undefined): Core | null => {
+    peersVersion();
     if (!machineId) return null;
     if (machineId === "local") return localCore;
     return peers.get(machineId) ?? null;

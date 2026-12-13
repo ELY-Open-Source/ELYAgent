@@ -4,6 +4,7 @@ import {
   createAnimatedValue,
   effect,
   inputModality,
+  platform,
   reduceMotion,
   Scroll,
   setAccessibilityFocus,
@@ -34,6 +35,8 @@ export type SessionTreeProps = {
   onNew: (at: { machine: string; dir: string } | null) => void;
   onSettings?: () => void;
   settingsOpen?: () => boolean;
+  /** True while phone Settings directory is being dragged away, revealing the underlying tree including its Settings label. */
+  settingsRevealed?: () => boolean;
   settingsRef?: (ref: ViewRef) => void;
   /** Shared-element key handing the bottom Settings label to SettingsSidebar and back. */
   settingsShare?: string;
@@ -50,6 +53,8 @@ type Item = { row: SidebarRow; gone: boolean };
 
 const R = space(1);
 const MINUTE = 60_000;
+const ROW_H = platform.desktop ? ROW : space(11);
+const CTRL_H = platform.desktop ? rows.control : space(11);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
 const line = (height: number, pad = 0) =>
   ({ height, marginTop: pad, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(2), borderRadius: R }) as const;
@@ -71,7 +76,7 @@ function MachineRow(props: { row: () => Kind<"machine"> }) {
       testID={`machine:${machine().id}`}
       role="header"
       accessibilityLabel={machine().online ? machine().name : `${machine().name}, ${t("conn.offline")}`}
-      style={{ ...line(ROW, props.row().pad), opacity: machine().online ? 1 : dim }}
+      style={{ ...line(ROW_H, props.row().pad), opacity: machine().online ? 1 : dim }}
     >
       <Text class="text-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
         {machine().name}
@@ -96,7 +101,7 @@ function FolderRow(props: FolderProps) {
     const to = props.row().open ? 1 : 0;
     untracked(() => (reduceMotion() ? turn.set(to) : void slide(turn, to, duration("sheet"))));
   });
-  const plus = () => props.near() === key() || props.inside() === key();
+  const plus = () => (platform.desktop ? props.near() === key() || props.inside() === key() : online());
   return (
     <View
       testID={key()}
@@ -105,7 +110,7 @@ function FolderRow(props: FolderProps) {
       onFocusIn={() => props.inside.set(key())}
       onFocusOut={() => props.inside() === key() && props.inside.set(null)}
       hoverStyle={online() ? { backgroundColor: wash() } : undefined}
-      style={{ ...line(ROW, props.row().pad), paddingHorizontal: 0, gap: 0, opacity: online() ? 1 : dim }}
+      style={{ ...line(ROW_H, props.row().pad), paddingHorizontal: 0, gap: 0, opacity: online() ? 1 : dim }}
     >
       <View
         testID={`${key()}:toggle`}
@@ -116,7 +121,7 @@ function FolderRow(props: FolderProps) {
         focusable={online()}
         onPress={() => props.onToggle(key())}
         focusVisibleStyle={{ backgroundColor: lit() }}
-        style={{ ...line(ROW), flex: 1, minWidth: 0 }}
+        style={{ ...line(ROW_H), flex: 1, minWidth: 0 }}
       >
         <View style={{ ...box, rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }}>
           <Icon glyph="chevronDown" size="small" variant="muted" />
@@ -131,6 +136,7 @@ function FolderRow(props: FolderProps) {
         accessibilityLabel={t("tree.folder.new", { folder: props.row().label })}
         disabled={!online()}
         focusable={online()}
+        hitSlop={platform.desktop ? undefined : 10}
         onPress={() => props.onNew({ machine: props.row().machine.id, dir: props.row().dir })}
         focusVisibleStyle={{ backgroundColor: lit() }}
         style={{ ...box, marginRight: space(2), borderRadius: R, opacity: plus() ? 1 : 0 }}
@@ -178,7 +184,7 @@ function SessionRow(props: ThreadProps & { row: () => Kind<"session">; now: () =
       onPress={() => props.onSelect({ machine: machine().id, session: session().id, thread: "main" })}
       hoverStyle={{ backgroundColor: wash() }}
       focusVisibleStyle={{ backgroundColor: lit() }}
-      style={{ ...line(ROW), opacity: online() ? 1 : dim }}
+      style={{ ...line(ROW_H), opacity: online() ? 1 : dim }}
     >
       <View accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={box}>
         <View style={{ marginLeft: space(2) }}>
@@ -229,7 +235,7 @@ function WorkerRow(props: ThreadProps & { row: () => Kind<"worker"> }) {
       onPress={() => props.onSelect({ machine: machine().id, session: session().id, thread: role() })}
       hoverStyle={{ backgroundColor: wash() }}
       focusVisibleStyle={{ backgroundColor: lit() }}
-      style={{ ...line(ROW), paddingLeft: space(2) + icon.box + space(2) + space(3), opacity: online() ? 1 : dim }}
+      style={{ ...line(ROW_H), paddingLeft: space(2) + icon.box + space(2) + space(3), opacity: online() ? 1 : dim }}
     >
       <View testID={`worker-title:${machine().id}:${session().id}:${role()}`} style={{ flex: 1, minWidth: 0, opacity: hidden() ? 0 : 1 }}>
         {chosen() ? (
@@ -260,12 +266,12 @@ export function SessionTree(props: SessionTreeProps) {
   const folded = signal<ReadonlySet<string>>(new Set());
   const shut = () => (query() ? folded : collapsed);
 
-  const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query()));
+  const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H));
   const spot = computed<Spot | null>(
     () => {
       const { rows: all, target } = model();
       const found = all.find((r) => r.key === target);
-      return found ? { key: found.key, y: found.y, h: ROW } : null;
+      return found ? { key: found.key, y: found.y, h: ROW_H } : null;
     },
     { equals: (a, b) => a?.key === b?.key && a?.y === b?.y },
   );
@@ -389,7 +395,7 @@ export function SessionTree(props: SessionTreeProps) {
           hoverStyle={{ backgroundColor: wash() }}
           focusVisibleStyle={{ backgroundColor: lit() }}
           style={{
-            ...line(rows.control),
+            ...line(CTRL_H),
             ...(searching() ? { position: "absolute", top: 0, left: 0, right: 0, pointerEvents: "none" } : null),
             opacity: canCreate() ? newShown : newShown.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }),
           }}
@@ -410,7 +416,7 @@ export function SessionTree(props: SessionTreeProps) {
           onPress={searching() ? undefined : search}
           hoverStyle={searching() ? undefined : { backgroundColor: wash() }}
           focusVisibleStyle={{ backgroundColor: lit() }}
-          style={{ ...line(rows.control), opacity: searchShown }}
+          style={{ ...line(CTRL_H), opacity: searchShown }}
         >
           <View
             testID="search-frame"
@@ -511,7 +517,7 @@ export function SessionTree(props: SessionTreeProps) {
           onFocus={() => settingsFocus.set(true)}
           onBlur={() => settingsFocus.set(false)}
           class="text-foreground"
-          style={line(rows.control)}
+          style={line(CTRL_H)}
         >
           <View
             style={{
@@ -541,7 +547,13 @@ export function SessionTree(props: SessionTreeProps) {
             style={{ flex: 1, minWidth: 0, opacity: props.settingsShare && reduceMotion() ? props.chromeOpacity : 1 }}
           >
             {props.settingsShare && !reduceMotion() ? (
-              settingsOpen() ? null : (
+              settingsOpen() ? (
+                props.settingsRevealed?.() ? (
+                  <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.body.weight, opacity: props.chromeOpacity }}>
+                    {t("settings.title")}
+                  </Text>
+                ) : null
+              ) : (
                 <View
                   sharedElement={props.settingsShare}
                   sharedTransition={curve(duration("sheet"))}

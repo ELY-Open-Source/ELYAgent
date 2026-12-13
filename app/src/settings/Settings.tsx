@@ -67,7 +67,7 @@ export type SettingsNav = {
   returnScale: AnimatedValue;
   select: (tab: SettingsTab) => void;
   show: (tab?: SettingsTab) => void;
-  close: (after?: () => void) => void;
+  close: (after?: () => void, immediate?: boolean) => void;
 };
 
 /** Coordinates the session <-> settings transition across both columns, shared title scale, early/late fades, and 150 ms reduced-motion cross-fade. */
@@ -136,11 +136,24 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
     });
   };
 
-  const close = (after?: () => void) => {
-    if (!wanted()) return;
+  const close = (after?: () => void, immediate = false) => {
+    if (!wanted() && !open()) return;
     wanted.set(false);
     const id = ++moves;
     const ms = duration("sheet");
+    if (immediate) {
+      batch(() => {
+        open.set(false);
+        navMounted.set(false);
+        treeParked.set(false);
+      });
+      titleScale.set(1);
+      returnScale.set(1);
+      treeOpacity.set(1);
+      navOpacity.set(0);
+      after?.();
+      return;
+    }
     if (!open()) {
       // Interrupted during Session's fade-out half: restore Session without swapping.
       titleScale.set(1);
@@ -214,11 +227,20 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
 export type SettingsSidebarProps = {
   /** False while fading out on close so sharedElement detaches and focus/input stop while Highlight keeps running. */
   active: () => boolean;
+  /** True on phone when Settings directory stays mounted under a Settings Level 2 page so the heading stays visible on swipe-back. */
+  covered?: () => boolean;
   tab: () => SettingsTab;
   onSelect: (tab: SettingsTab) => void;
   onClose: () => void;
   chromeOpacity?: AnimatedValue;
   titleScale?: AnimatedValue;
+  /** False on phone Level 1 settings directory where rows push Level 2 pages instead of highlighting one beside it. */
+  showSelection?: boolean;
+  /** Optional shared-element key per row for phone Level 1 -> Level 2 settings page title continuity. */
+  pageShare?: (tab: SettingsTab) => string | undefined;
+  /** Optional scale animated value for a row label returning from a phone Level 2 settings page. */
+  pageReturnScale?: AnimatedValue;
+  returningTab?: () => SettingsTab | null;
 };
 
 /** Left sidebar directory when Settings is open: back button + shared "Settings" heading + 5 vertical pages with liquid highlight. */
@@ -293,14 +315,32 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 </Text>
               </View>
             </View>
+          ) : props.covered?.() ? (
+            <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
+              {t("settings.title")}
+            </Text>
           ) : null}
         </View>
       </View>
 
       <View testID="settings-tabs" role="tablist" style={{ position: "relative", opacity: props.chromeOpacity }}>
-        <Highlight testID="settings-tab-pill" target={spot} />
+        {props.showSelection !== false ? <Highlight testID="settings-tab-pill" target={spot} /> : null}
         {SETTINGS_TABS.map((item) => {
-          const selected = () => props.tab() === item;
+          const selected = () => props.showSelection !== false && props.tab() === item;
+          const share = () => (reduceMotion() ? undefined : props.pageShare?.(item));
+          const labelNode = () => (
+            <Text
+              class={selected() || props.showSelection === false ? "text-foreground" : "text-muted-foreground"}
+              style={{
+                fontSize: type.body.size,
+                lineHeight: type.body.line,
+                fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
+                numberOfLines: 1,
+              }}
+            >
+              {t(TAB_LABEL_KEY[item])}
+            </Text>
+          );
           return (
             <View
               testID={`settings-tab-${item}`}
@@ -313,6 +353,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 if (props.active()) props.onSelect(item);
               }}
               hoverStyle={!props.active() || selected() ? undefined : { backgroundColor: wash() }}
+              activeStyle={props.active() ? { opacity: 0.65 } : undefined}
               focusVisibleStyle={{ backgroundColor: lit() }}
               style={{
                 height: NAV_ROW,
@@ -323,17 +364,21 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 borderRadius: R,
               }}
             >
-              <Text
-                class={selected() ? "text-foreground" : "text-muted-foreground"}
-                style={{
-                  fontSize: type.body.size,
-                  lineHeight: type.body.line,
-                  fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
-                  numberOfLines: 1,
-                }}
-              >
-                {t(TAB_LABEL_KEY[item])}
-              </Text>
+              {share() ? (
+                <View sharedElement={share()} sharedTransition={transition()} style={{ overflow: "hidden", flex: 1, minWidth: 0 }}>
+                  <View
+                    style={
+                      props.pageReturnScale && props.returningTab?.() === item
+                        ? { transformOrigin: "left center", scale: props.pageReturnScale }
+                        : undefined
+                    }
+                  >
+                    {labelNode()}
+                  </View>
+                </View>
+              ) : (
+                labelNode()
+              )}
             </View>
           );
         })}
@@ -353,6 +398,12 @@ export type SettingsPaneProps = {
   machines: () => readonly Machine[];
   tab: () => SettingsTab;
   paneOpacity?: AnimatedValue;
+  /** Optional back handler on phone Level 2 settings pages, rendering a back arrow beside the title. */
+  onBack?: () => void;
+  /** Optional shared-element key pairing the tapped Settings directory row with this page's heading. */
+  titleShare?: () => string | undefined;
+  titleScale?: AnimatedValue;
+  contentOpacity?: AnimatedValue;
   /** Slots filled by T38/T39, T34, and T35. */
   connection?: () => JSX.Element | null;
   agents?: (machineId: () => string | null) => JSX.Element | null;
@@ -399,22 +450,65 @@ export function SettingsPane(props: SettingsPaneProps) {
 
   const needsMachine = computed(() => shownTab() === "agents" || shownTab() === "workflows");
   const lang = () => props.prefs.language();
+  const titleTransition = () => (reduceMotion() ? null : curve(duration("screen")));
+  const titleShare = () => (reduceMotion() ? undefined : props.titleShare?.());
 
   return (
     <View testID="settings-screen" class="flex-1 bg-background" style={{ minHeight: 0, opacity: props.paneOpacity }}>
       <View style={{ paddingHorizontal: PAD, paddingTop: space(4), paddingBottom: space(2) }}>
-        <View style={{ width: "100%", maxWidth: content, alignSelf: "center", minHeight: rows.control, justifyContent: "center" }}>
-          <Text
-            testID="settings-page-title"
-            class="text-foreground"
-            style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
-          >
-            {t(TAB_LABEL_KEY[shownTab()])}
-          </Text>
+        <View style={{ width: "100%", maxWidth: content, alignSelf: "center", minHeight: rows.control, flexDirection: "row", alignItems: "center", gap: space(2) }}>
+          {props.onBack ? (
+            <View
+              testID="settings-page-back"
+              role="button"
+              focusable
+              hitSlop={8}
+              accessibilityLabel={t("nav.back")}
+              activeStyle={{ opacity: 0.6 }}
+              focusVisibleStyle={{ backgroundColor: lit() }}
+              onPress={props.onBack}
+              style={{
+                width: icon.box + space(3),
+                height: icon.box + space(3),
+                marginLeft: -space(2),
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: R,
+                opacity: props.contentOpacity,
+              }}
+            >
+              <View style={{ ...box, rotate: "180deg" }}>
+                <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+              </View>
+            </View>
+          ) : null}
+          {titleShare() ? (
+            <View sharedElement={titleShare()} sharedTransition={titleTransition()} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
+              <View style={props.titleScale ? { transformOrigin: "left center", scale: props.titleScale } : undefined}>
+                <Text
+                  testID="settings-page-title"
+                  role="header"
+                  class="text-foreground"
+                  style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
+                >
+                  {t(TAB_LABEL_KEY[shownTab()])}
+                </Text>
+              </View>
+            </View>
+          ) : (
+            <Text
+              testID="settings-page-title"
+              role="header"
+              class="text-foreground"
+              style={{ flex: 1, minWidth: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
+            >
+              {t(TAB_LABEL_KEY[shownTab()])}
+            </Text>
+          )}
         </View>
       </View>
 
-      <Scroll class="flex-1" style={{ minHeight: 0 }}>
+      <Scroll class="flex-1" style={{ minHeight: 0, opacity: props.contentOpacity }}>
         <View style={{ paddingHorizontal: PAD, paddingTop: space(2), paddingBottom: space(6) }}>
           <View
             testID={`settings-page-${shownTab()}`}

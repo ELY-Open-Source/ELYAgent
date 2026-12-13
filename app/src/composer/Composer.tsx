@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, View, type InputRef, type JSX } from "nsh";
+import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, type InputRef, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Status } from "../protocol/Status";
@@ -8,9 +8,97 @@ import { content, lines, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, formatAgentChoice, pickAgent, pickWorkflow, workflowChoices } from "./model";
 import { Picker } from "./Picker";
 
+export type ComposerState = {
+  draft: (key: string) => string;
+  setDraft: (key: string, value: string) => void;
+  clearDraftIf: (key: string, expected: string) => void;
+  prunePrefix: (prefix: string, keep?: ReadonlySet<string>) => void;
+  sending: () => ReadonlySet<string>;
+  setSending: (key: string, on: boolean) => void;
+  stopping: () => ReadonlySet<string>;
+  setStopping: (key: string, on: boolean) => void;
+  pendingGoal: () => ReadonlyMap<string, boolean>;
+  setPendingGoal: (key: string, value: boolean | null) => void;
+  clearPendingGoals: () => void;
+};
+
+/** Per-session reactive state shared across Composer mounts so drafts and in-flight sends survive phone navigation. */
+export function createComposerState(): ComposerState {
+  const drafts = signal<ReadonlyMap<string, string>>(new Map());
+  const sending = signal<ReadonlySet<string>>(new Set());
+  const stopping = signal<ReadonlySet<string>>(new Set());
+  const pendingGoal = signal<ReadonlyMap<string, boolean>>(new Map());
+
+  const setDraft = (key: string, value: string) => {
+    const cur = drafts();
+    if ((cur.get(key) ?? "") === value) return;
+    const next = new Map(cur);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    drafts.set(next);
+  };
+
+  const clearDraftIf = (key: string, expected: string) => {
+    const cur = drafts();
+    if (cur.get(key) !== expected) return;
+    const next = new Map(cur);
+    next.delete(key);
+    drafts.set(next);
+  };
+
+  const prunePrefix = (prefix: string, keep?: ReadonlySet<string>) => {
+    const cur = drafts();
+    let changed = false;
+    const next = new Map(cur);
+    for (const key of cur.keys()) {
+      if (key.startsWith(prefix) && (!keep || !keep.has(key))) {
+        next.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) drafts.set(next);
+  };
+
+  const setFlag = (sig: typeof sending, key: string, on: boolean) => {
+    const cur = sig();
+    if (cur.has(key) === on) return;
+    const next = new Set(cur);
+    if (on) next.add(key);
+    else next.delete(key);
+    sig.set(next);
+  };
+
+  const setPendingGoal = (key: string, value: boolean | null) => {
+    const next = new Map(pendingGoal());
+    if (value === null) next.delete(key);
+    else next.set(key, value);
+    pendingGoal.set(next);
+  };
+
+  return {
+    draft: (key) => drafts().get(key) ?? "",
+    setDraft,
+    clearDraftIf,
+    prunePrefix,
+    sending,
+    setSending: (key, on) => setFlag(sending, key, on),
+    stopping,
+    setStopping: (key, on) => setFlag(stopping, key, on),
+    pendingGoal,
+    setPendingGoal,
+    clearPendingGoals: () => {
+      if (pendingGoal().size > 0) pendingGoal.set(new Map());
+    },
+  };
+}
+
 export type ComposerProps = {
   /** Identifies which session or draft owns the current text, so switching sessions keeps drafts separate. */
   sessionKey: () => string;
+  /** Optional external reactive composer state kept across Composer unmounts (e.g. phone Level 2 <-> Level 1 navigation). */
+  state?: ComposerState;
+  /** Compact single-line inset layout on tight landscape viewports with a soft keyboard open. */
+  compact?: () => boolean;
   /** True on an existing session: agent/model, workflow and Swarm are fixed; Goal remains live. */
   locked: () => boolean;
   /** Running shows the Stop button beside Send; null in draft mode. */
@@ -48,7 +136,9 @@ const INSET = platform.desktop ? space(3) : space(4);
 /** The side of Send and Stop. */
 const KEY = platform.desktop ? space(7) : space(9);
 /** A control row's height; the kit draws the box 8 in from its edge, so it moves out like a menu button's text and keeps the same gaps. */
-const CHECK = { minHeight: row.control, justifyContent: "center", marginLeft: -space(2), marginRight: space(2) } as const;
+const CHECK = platform.desktop
+  ? ({ minHeight: row.control, justifyContent: "center", marginLeft: -space(2), marginRight: space(2) } as const)
+  : ({ minHeight: row.control, justifyContent: "center", marginLeft: -space(2), marginRight: space(2), paddingTop: space(3), marginBottom: -space(3) } as const);
 
 /** Send or Stop, also the follow-up panel's Ask: filled with the accent when `primary` can act, muted when it cannot, outlined when not `primary`. */
 export const actionKey = (testID: string, glyph: "send" | "stop", label: string, enabled: boolean, primary: boolean, press: () => void) => (
@@ -89,23 +179,19 @@ export function caret() {
 
 /** Message input with Send/Stop, in-place expanding agent/model or workflow menu, Goal, and Swarm. */
 export function Composer(props: ComposerProps) {
-  const drafts = new Map<string, string>();
-  const text = signal("");
-  const sending = signal<ReadonlySet<string>>(new Set());
-  const stopping = signal<ReadonlySet<string>>(new Set());
-  const pendingGoal = signal<ReadonlyMap<string, boolean>>(new Map());
+  const state = props.state ?? createComposerState();
+  const text = () => state.draft(props.sessionKey());
 
-  let activeKey = props.sessionKey();
+  let activeKey = untracked(props.sessionKey);
   effect(() => {
     const next = props.sessionKey();
     if (next === activeKey) return;
-    if (activeKey.startsWith("new:") && next.startsWith("new:")) drafts.delete(activeKey);
+    if (activeKey.startsWith("new:") && next.startsWith("new:")) state.setDraft(activeKey, "");
     activeKey = next;
-    text.set(drafts.get(next) ?? "");
   });
 
   effect(() => {
-    if (!props.online() && pendingGoal().size > 0) pendingGoal.set(new Map());
+    if (!props.online()) state.clearPendingGoals();
   });
   cleanup(() => props.inputRef?.(undefined));
 
@@ -136,11 +222,11 @@ export function Composer(props: ComposerProps) {
   };
 
   const isSwarm = computed(() => props.swarm());
-  const isSending = () => sending().has(props.sessionKey());
+  const isSending = () => state.sending().has(props.sessionKey());
   const draftSending = () => !props.locked() && isSending();
-  const isStopping = () => stopping().has(props.sessionKey());
-  const goalPending = () => pendingGoal().has(props.sessionKey());
-  const goalChecked = () => pendingGoal().get(props.sessionKey()) ?? props.goal();
+  const isStopping = () => state.stopping().has(props.sessionKey());
+  const goalPending = () => state.pendingGoal().has(props.sessionKey());
+  const goalChecked = () => state.pendingGoal().get(props.sessionKey()) ?? props.goal();
 
   const sendable = () =>
     canSend({
@@ -154,62 +240,48 @@ export function Composer(props: ComposerProps) {
       ready: props.canSubmit ? props.canSubmit() : true,
     });
 
-  const setKeyFlag = (sig: typeof sending, key: string, on: boolean) => {
-    const next = new Set(sig());
-    if (on) next.add(key);
-    else next.delete(key);
-    sig.set(next);
-  };
-
   const onInput = (e: { value: string }) => {
-    const key = props.sessionKey();
-    drafts.set(key, e.value);
-    text.set(e.value);
+    state.setDraft(props.sessionKey(), e.value);
   };
 
   const submit = async () => {
     if (!sendable()) return;
     const key = props.sessionKey();
     const raw = text();
-    setKeyFlag(sending, key, true);
+    state.setSending(key, true);
     try {
       await props.onSend(raw);
-      if (drafts.get(key) === raw) drafts.set(key, "");
-      if (props.sessionKey() === key && text() === raw) text.set("");
+      state.clearDraftIf(key, raw);
     } catch (e) {
       console.error(`composer: send failed for ${key}: ${e}`);
     } finally {
-      setKeyFlag(sending, key, false);
+      state.setSending(key, false);
     }
   };
 
   const halt = async () => {
     if (!props.onStop || !props.online() || isStopping()) return;
     const key = props.sessionKey();
-    setKeyFlag(stopping, key, true);
+    state.setStopping(key, true);
     try {
       await props.onStop();
     } catch (e) {
       console.error(`composer: stop failed for ${key}: ${e}`);
     } finally {
-      setKeyFlag(stopping, key, false);
+      state.setStopping(key, false);
     }
   };
 
   const toggleGoal = async (e: { value: boolean }) => {
     if (!props.online() || goalPending() || draftSending()) return;
     const key = props.sessionKey();
-    const nextMap = new Map(pendingGoal());
-    nextMap.set(key, e.value);
-    pendingGoal.set(nextMap);
+    state.setPendingGoal(key, e.value);
     try {
       await props.onGoal(e.value);
     } catch (err) {
       console.error(`composer: goal toggle failed for ${key}: ${err}`);
     } finally {
-      const done = new Map(pendingGoal());
-      done.delete(key);
-      pendingGoal.set(done);
+      state.setPendingGoal(key, null);
     }
   };
 
@@ -227,8 +299,10 @@ export function Composer(props: ComposerProps) {
     props.onWorkflow?.(name);
   };
 
+  const compact = () => Boolean(props.compact?.());
+
   return (
-    <View testID="composer" style={{ paddingHorizontal: PAD, paddingBottom: PAD, alignItems: "center" }}>
+    <View testID="composer" style={{ paddingHorizontal: PAD, paddingBottom: compact() ? space(2) : PAD, alignItems: "center" }}>
       <View style={{ width: "100%", maxWidth: content, gap: space(2) }}>
         {props.error?.() ? (
           <Text testID="composer-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
@@ -239,7 +313,7 @@ export function Composer(props: ComposerProps) {
           testID="composer-card"
           class="bg-card border border-border"
           focusWithinStyle={{ borderColor: token("ring") }}
-          style={{ borderRadius: token("radius"), paddingTop: INSET, paddingHorizontal: INSET, paddingBottom: space(2), gap: space(2) }}
+          style={{ borderRadius: token("radius"), paddingTop: compact() ? space(2) : INSET, paddingHorizontal: INSET, paddingBottom: space(2), gap: space(2) }}
         >
           <Input
             ref={(r) => props.inputRef?.(r)}
@@ -254,8 +328,8 @@ export function Composer(props: ComposerProps) {
             style={{
               fontSize: type.body.size,
               lineHeight: type.body.line,
-              minHeight: type.body.line * lines.min,
-              maxHeight: type.body.line * lines.max,
+              minHeight: type.body.line * (compact() ? 1 : lines.min),
+              maxHeight: type.body.line * (compact() ? 2 : lines.max),
               placeholderColor: token("muted-foreground"),
               caretColor: token("ring"),
             }}
@@ -309,7 +383,7 @@ export function Composer(props: ComposerProps) {
                 onChange={toggleSwarm}
               />
             </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.control }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: Math.max(row.control, KEY) }}>
               {props.status() === "running" ? actionKey("composer-stop", "stop", t("composer.stop"), props.online() && !isStopping(), false, () => void halt()) : null}
               {actionKey("composer-send", "send", t("composer.send"), sendable(), true, () => void submit())}
             </View>

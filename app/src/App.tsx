@@ -1,12 +1,15 @@
-import { cleanup, computed, effect, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
-import { Application, Tray, Window, type WindowRef } from "nsh/desktop";
+import { batch, cleanup, computed, effect, mount, platform, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
+import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { caret, Composer } from "./composer/Composer";
+import { caret, Composer, createComposerState } from "./composer/Composer";
 import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
-import type { ThreadView } from "./net/core";
+import { MobileShell } from "./mobile/MobileShell";
+import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
+import type { ThreadView } from "./net/core";
 import { connectMachines } from "./net/machines";
+import { connectMobileMachines } from "./net/mobile";
 import { FloatPanel } from "./panel/FloatPanel";
 import { type FilesTarget } from "./panel/files";
 import { FilesPanel } from "./panel/FilesPanel";
@@ -25,7 +28,7 @@ import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
 import { PrefsStore } from "./settings/prefs";
-import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar } from "./settings/Settings";
+import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
 import { isSelected, selectionExists, type ThreadSelection } from "./tree/model";
@@ -54,24 +57,37 @@ let window: WindowRef | undefined;
 const show = () => window?.focus();
 
 function App() {
+  const desktop = platform.desktop;
   const followups = new FollowupStore();
+  const composerState = createComposerState();
   const prefs = new PrefsStore();
   void prefs.restore();
   let settingsBtnRef: ViewRef | undefined;
   const settings = createSettingsNav({ onEscape: () => closeSettings(true) });
 
   const nav = signal<NavState | null>(null);
+  const mainNav = signal<NavState | null>(null);
   const selected = () => nav()?.selection ?? null;
   const view = signal<ThreadView | null>(null);
+  const mainView = signal<ThreadView | null>(null);
   const flying = signal<string | null>(null);
   const flowArea = signal({ width: 0, height: 0 });
+  const detailOpen = signal(false);
+  const settingsPageOpen = signal(false);
   let navSeq = 0;
   let watchedMachine: string | null = null;
 
-  const { local: localCore, coreFor, machines, refresh: refreshMachines } = connectMachines((id) => {
+  const onDropMachine = (id: string) => {
     followups.clearMachine(id);
     catalogs.drop(id);
-  });
+    composerState.prunePrefix(`${id}:`);
+  };
+  const desktopConn = desktop ? connectMachines(onDropMachine) : null;
+  const mobileConn = desktop ? null : connectMobileMachines(onDropMachine);
+  const coreFor = desktopConn ? desktopConn.coreFor : mobileConn!.coreFor;
+  const machines = desktopConn ? desktopConn.machines : mobileConn!.machines;
+  const refreshMachines = desktopConn ? desktopConn.refresh : () => mobileConn!.refresh(true);
+
   const draft = newDraft(machines, () => selected() === null);
   const activeMachineId = () => selected()?.machine ?? draft.machine()?.id ?? null;
   const catalogs = machineCatalogs(coreFor, activeMachineId);
@@ -81,10 +97,10 @@ function App() {
     for (const entry of machines()) {
       const c = coreFor(entry.machine.id);
       if (c && c.listed()) {
-        followups.pruneMachine(
-          entry.machine.id,
-          entry.sessions.map((s) => s.id),
-        );
+        const liveIds = entry.sessions.map((s) => s.id);
+        followups.pruneMachine(entry.machine.id, liveIds);
+        const live = new Set(liveIds.map((s) => `${entry.machine.id}:${s}`));
+        composerState.prunePrefix(`${entry.machine.id}:`, live);
       }
     }
   });
@@ -96,7 +112,8 @@ function App() {
     return core.call("dirs.list", { path });
   };
 
-  const closeSettings = (restoreFocus: boolean) => {
+  const closeSettings = (restoreFocus: boolean, immediate = false) => {
+    settingsPageOpen.set(false);
     settings.close(
       restoreFocus
         ? () => {
@@ -106,27 +123,46 @@ function App() {
             }
           }
         : undefined,
+      immediate,
     );
+  };
+
+  const openConnectionSettings = () => {
+    if (settings.wanted()) {
+      settings.select("connection");
+    } else {
+      settings.show("connection");
+    }
+    if (!desktop) settingsPageOpen.set(true);
   };
 
   const toggleSettings = () => {
     if (settings.wanted()) {
       closeSettings(true);
     } else {
+      settingsPageOpen.set(false);
       settings.show();
     }
   };
 
-  const leave = () => {
+  const leave = (keepDetailOpen = false) => {
     nav.set(null);
+    mainNav.set(null);
     view.set(null);
+    mainView.set(null);
     flying.set(null);
     draft.reset();
+    composerState.prunePrefix("new:");
     coreFor(watchedMachine)?.leave();
     watchedMachine = null;
+    if (!desktop && !keepDetailOpen) detailOpen.set(false);
   };
 
   effect(() => {
+    if (!desktop && mobileConn && mobileConn.revoked() && detailOpen()) {
+      leave();
+      return;
+    }
     const current = selected();
     if (!current) return;
     const target = coreFor(current.machine);
@@ -137,21 +173,23 @@ function App() {
     if (target.listed() && !selectionExists(machines(), current)) leave();
   });
 
-  effect(() => {
-    const allOnline = machines().filter((m) => m.machine.online);
-    const listed = localCore.listed() || allOnline.length > 0;
-    const sessions = allOnline.flatMap((m) => m.sessions);
-    Tray.set({
-      icon: trayIcon(listed, sessions),
-      tooltip: t("app.name"),
-      menu: [
-        { label: t("tray.open"), onSelect: show },
-        { label: t("tray.quit"), role: "quit" },
-      ],
-      onClick: show,
+  if (desktop && desktopConn && desktopAvailable) {
+    effect(() => {
+      const allOnline = machines().filter((m) => m.machine.online);
+      const listed = desktopConn.local.listed() || allOnline.length > 0;
+      const sessions = allOnline.flatMap((m) => m.sessions);
+      Tray.set({
+        icon: trayIcon(listed, sessions),
+        tooltip: t("app.name"),
+        menu: [
+          { label: t("tray.open"), onSelect: show },
+          { label: t("tray.quit"), role: "quit" },
+        ],
+        onClick: show,
+      });
     });
-  });
-  cleanup(() => Tray.set(null));
+    cleanup(() => Tray.set(null));
+  }
 
   const pick = (next: ThreadSelection, transition?: TitleTransition) => {
     if (isSelected(selected(), next.machine, next.session, next.thread)) return;
@@ -161,21 +199,46 @@ function App() {
       coreFor(watchedMachine)?.leave();
     }
     watchedMachine = next.machine;
-    nav.set({
+    const nextNav: NavState = {
       selection: next,
       share: transition?.share ?? null,
       fontSize: transition?.fontSize ?? type.title.size,
       seq: ++navSeq,
-    });
-    view.set(target.watch(next.session, next.thread));
+    };
+    const nextView = target.watch(next.session, next.thread);
+    nav.set(nextNav);
+    view.set(nextView);
+    if (next.thread === "main") {
+      const prevMain = mainNav();
+      if (!prevMain || prevMain.selection.machine !== next.machine || prevMain.selection.session !== next.session) {
+        mainNav.set(nextNav);
+      }
+      mainView.set(nextView);
+    }
   };
 
   const pickFromTree = (next: ThreadSelection) => {
-    closeSettings(false);
-    pick(next, {
-      share: titleShareId(next.machine, next.session, next.thread),
-      fontSize: next.thread === "main" ? type.body.size : type.small.size,
+    batch(() => {
+      closeSettings(false);
+      pick(next, {
+        share: titleShareId(next.machine, next.session, next.thread),
+        fontSize: next.thread === "main" ? type.body.size : type.small.size,
+      });
+      if (!desktop) detailOpen.set(true);
     });
+  };
+
+  const startNewSession = (at: { machine: string; dir: string } | null) => {
+    batch(() => {
+      closeSettings(false);
+      const open = selected();
+      const dir = session()?.dir;
+      const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
+      leave(!desktop);
+      if (from) draft.seed(from.machine, from.dir);
+      if (!desktop) detailOpen.set(true);
+    });
+    input.focus();
   };
 
   const session = (): Session | null => {
@@ -197,6 +260,10 @@ function App() {
   };
 
   const isDraft = computed(() => selected() === null);
+  const isWorker = computed(() => {
+    const cur = selected();
+    return cur !== null && cur.thread !== "main";
+  });
   const showComposer = computed(() => selected() === null || selected()!.thread === "main");
 
   const resume = () => {
@@ -216,6 +283,40 @@ function App() {
         events={current.events}
         status={status}
         onOpen={(role) => pick({ ...sel, thread: role })}
+        online={online}
+        onContinue={resume}
+        onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
+        more={() => !current.complete()}
+      />
+    );
+  };
+
+  const mobileMainFlow = () => {
+    const current = mainView();
+    const sel = selected();
+    if (!current || !sel) return null;
+    return (
+      <Flow
+        events={current.events}
+        status={() => session()?.status ?? null}
+        onOpen={(role) => pick({ ...sel, thread: role })}
+        online={online}
+        onContinue={resume}
+        onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
+        more={() => !current.complete()}
+      />
+    );
+  };
+
+  const mobileWorkerFlow = () => {
+    const current = view();
+    const sel = selected();
+    if (!current || !sel || sel.thread === "main") return null;
+    return (
+      <Flow
+        events={current.events}
+        status={() => null}
+        onOpen={() => {}}
         online={online}
         onContinue={resume}
         onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
@@ -278,7 +379,8 @@ function App() {
     return machines().some((m) => m.machine.id === id && m.machine.online);
   };
 
-  const localOnline = () => localCore.state() === "open" && localCore.listed();
+  // Desktop polls local Core for Tailscale expiry; mobile manages its remote hub link directly.
+  const localOnline = () => Boolean(desktopConn && desktopConn.local.state() === "open" && desktopConn.local.listed());
   const tailscaleExpired = signal(false);
   let linkSeq = 0;
   let linkTimer: ReturnType<typeof setInterval> | null = null;
@@ -299,29 +401,32 @@ function App() {
     ++linkSeq;
     if (localOnline()) applyLinkStatus(st);
   };
-  const checkLink = () => {
-    if (!localOnline()) return;
-    const seq = ++linkSeq;
-    void localCore
-      .call("link.get")
-      .then((st) => {
-        if (seq === linkSeq && localOnline()) applyLinkStatus(st);
-      })
-      .catch((e) => console.warn(`app: link.get failed: ${e}`));
-  };
-  effect(() => {
-    clearLinkTimer();
-    if (!localOnline()) {
-      ++linkSeq;
-      tailscaleExpired.set(false);
-      return;
-    }
-    checkLink();
-    linkTimer = setInterval(checkLink, 30_000);
-  });
-  cleanup(clearLinkTimer);
-  const getLink = () => localCore.call("link.get");
-  const setLink = (choice: LinkChoice) => localCore.call("link.set", choice);
+  if (desktop && desktopConn) {
+    const checkLink = () => {
+      if (!localOnline()) return;
+      const seq = ++linkSeq;
+      void desktopConn.local
+        .call("link.get")
+        .then((st) => {
+          if (seq === linkSeq && localOnline()) applyLinkStatus(st);
+        })
+        .catch((e) => console.warn(`app: link.get failed: ${e}`));
+    };
+    effect(() => {
+      clearLinkTimer();
+      if (!localOnline()) {
+        ++linkSeq;
+        tailscaleExpired.set(false);
+        return;
+      }
+      checkLink();
+      linkTimer = setInterval(checkLink, 30_000);
+    });
+    cleanup(clearLinkTimer);
+  }
+  const connOnline = () => (desktop ? localOnline() : true);
+  const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
+  const setLink = (choice: LinkChoice) => (desktopConn ? desktopConn.local.call("link.set", choice) : mobileConn!.setLink(choice));
 
   const listAgentsFor = (machineId: string, catalogId?: string) => {
     if (!catalogId) return catalogs.fetchAgents(machineId);
@@ -372,7 +477,32 @@ function App() {
   };
 
   const notice = () => {
-    const state = localCore.state();
+    if (!desktop && mobileConn) {
+      const state = mobileConn.connState();
+      if (state === "open") return null;
+      if (state === "unlinked" || state === "revoked") {
+        const key = state === "revoked" ? "conn.mobile.revoked" : "conn.mobile.unlinked";
+        return (
+          <View
+            testID={state === "revoked" ? "conn-mobile-revoked" : "conn-mobile-unlinked"}
+            role="button"
+            focusable
+            accessibilityLabel={t(key)}
+            onPress={openConnectionSettings}
+            style={{ paddingVertical: space(1) }}
+          >
+            <Text
+              class={state === "revoked" ? "text-destructive" : "text-muted-foreground"}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
+            >
+              {t(key)}
+            </Text>
+          </View>
+        );
+      }
+      return <StatusDot testID="conn" label={t(WAITING[state])} variant="busy" />;
+    }
+    const state = desktopConn!.local.state();
     if (state === "unreachable") {
       return (
         <Text testID="conn" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
@@ -388,13 +518,7 @@ function App() {
           role="button"
           focusable
           accessibilityLabel={t("conn.tailscale_expired")}
-          onPress={() => {
-            if (settings.wanted()) {
-              settings.select("connection");
-            } else {
-              settings.show("connection");
-            }
-          }}
+          onPress={openConnectionSettings}
         >
           <Text class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
             {t("conn.tailscale_expired")}
@@ -404,6 +528,283 @@ function App() {
     }
     return <StatusDot testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
   };
+
+  const handleDetailBack = () => {
+    const cur = selected();
+    if (desktop && cur && cur.thread !== "main") {
+      pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
+      return;
+    }
+    if (!desktop) leave();
+  };
+
+  const handleWorkerBack = () => {
+    const cur = selected();
+    if (cur && cur.thread !== "main") pick({ ...cur, thread: "main" });
+  };
+
+  const renderMainHeader = (onBack: () => void) => (
+    <ThreadHeader
+      transitionKey={() => {
+        const cur = mainNav();
+        return cur ? `${cur.selection.machine}:${cur.selection.session}:main:${cur.seq}` : `new:${draft.current().rev}`;
+      }}
+      draft={isDraft}
+      shareKey={() => mainNav()?.share ?? null}
+      originFontSize={() => mainNav()?.fontSize ?? type.title.size}
+      title={() => (selected() ? (session()?.title ?? "") : t("session.new"))}
+      folder={() => (selected() && session() ? folderName(session()!.dir) : null)}
+      parentTitle={() => null}
+      backShareKey={() => null}
+      showBack={() => true}
+      focusOnMount
+      onBack={onBack}
+      onFlying={(k) => flying.set(k)}
+    />
+  );
+
+  const renderWorkerHeader = (onBack: () => void) => (
+    <ThreadHeader
+      transitionKey={() => {
+        const cur = nav();
+        return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : "worker:none";
+      }}
+      draft={() => false}
+      shareKey={() => nav()?.share ?? null}
+      originFontSize={() => nav()?.fontSize ?? type.small.size}
+      title={() => selected()?.thread ?? ""}
+      folder={() => null}
+      parentTitle={() => session()?.title ?? ""}
+      backShareKey={() => null}
+      showBack={() => false}
+      focusOnMount
+      onBack={onBack}
+      onFlying={(k) => flying.set(k)}
+    />
+  );
+
+  const renderHeader = (onBack: () => void) => (
+    <ThreadHeader
+      transitionKey={() => {
+        const cur = nav();
+        return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : `new:${draft.current().rev}`;
+      }}
+      draft={isDraft}
+      shareKey={() => nav()?.share ?? null}
+      originFontSize={() => nav()?.fontSize ?? type.title.size}
+      title={() => {
+        const cur = selected();
+        if (!cur) return t("session.new");
+        return cur.thread === "main" ? (session()?.title ?? "") : cur.thread;
+      }}
+      folder={() => {
+        const dir = selected()?.thread === "main" ? session()?.dir : undefined;
+        return dir ? folderName(dir) : null;
+      }}
+      parentTitle={() => {
+        const cur = selected();
+        if (!cur || cur.thread === "main") return null;
+        return session()?.title ?? "";
+      }}
+      backShareKey={() => {
+        const cur = selected();
+        return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
+      }}
+      onBack={onBack}
+      onFlying={(k) => flying.set(k)}
+    />
+  );
+
+  const renderFollowup = () => (
+    <FollowupPanel
+      target={() => {
+        const cur = selected();
+        return cur ? { machine: cur.machine, session: cur.session } : null;
+      }}
+      store={followups}
+      online={online}
+      onAsk={askFollowup}
+    />
+  );
+
+  const renderFiles = () => (
+    <FilesPanel
+      target={() => {
+        const cur = selected();
+        return cur ? { machine: cur.machine, session: cur.session } : null;
+      }}
+      online={online}
+      onTree={listFiles}
+      onRead={readFile}
+      onDiff={diffFiles}
+    />
+  );
+
+  const renderComposer = (compact?: () => boolean) => (
+    <Composer
+      sessionKey={() => {
+        const cur = selected();
+        return cur ? `${cur.machine}:${cur.session}` : `new:${draft.current().rev}`;
+      }}
+      state={composerState}
+      compact={compact}
+      locked={() => selected() !== null}
+      status={() => (selected() ? (session()?.status ?? null) : null)}
+      goal={() => (selected() ? (session()?.goal ?? false) : draft.current().goal)}
+      swarm={() => (selected() ? session()?.workflow != null : draft.current().swarm)}
+      agent={() => (selected() ? (session()?.agent ?? null) : draft.current().agent)}
+      model={() => (selected() ? (session()?.model ?? null) : draft.current().model)}
+      workflow={() => (selected() ? (session()?.workflow ?? null) : draft.current().workflow)}
+      agents={catalogs.agents}
+      workflows={catalogs.workflows}
+      online={online}
+      canSubmit={() => selected() !== null || draft.ready(catalogs.catalog())}
+      onSend={sendMessage}
+      onStop={stopTurn}
+      onGoal={switchGoal}
+      onSwarm={(swarm) => draft.edit({ swarm })}
+      onAgent={(agent, model) => draft.edit({ agent, model })}
+      onWorkflow={(workflow) => draft.edit({ workflow })}
+      onRefresh={catalogs.refresh}
+      lead={() =>
+        isDraft() ? (
+          <NewSession
+            machines={machines}
+            machine={() => draft.current().machine}
+            dir={() => draft.current().dir}
+            online={online}
+            busy={draft.busy}
+            onMachine={draft.choose}
+            onDir={(dir) => draft.edit({ dir })}
+            list={listDirs}
+            onRefreshMachines={refreshMachines}
+          />
+        ) : null
+      }
+      error={() => (isDraft() ? draft.current().error : null)}
+      inputRef={input.ref}
+    />
+  );
+
+  const renderConnection = () => (
+    <ConnectionPage
+      online={connOnline}
+      onGet={getLink}
+      onSet={setLink}
+      onLinked={() => (mobileConn ? mobileConn.refresh(false) : refreshMachines())}
+      onStatus={desktop ? syncLinkStatus : undefined}
+    />
+  );
+
+  const renderAgents = (machineId: () => string | null) => (
+    <AgentsPage machineId={machineId} online={machineOnline} onList={listAgentsFor} onUpdate={updateAgentFor} />
+  );
+
+  const renderWorkflows = (machineId: () => string | null) => (
+    <WorkflowsPage
+      machineId={machineId}
+      online={machineOnline}
+      onListWorkflows={catalogs.fetchWorkflows}
+      onListAgents={(id) => listAgentsFor(id)}
+      onSave={saveWorkflowFor}
+      onDelete={deleteWorkflowFor}
+    />
+  );
+
+  const renderWorkerBar = () => (
+    <WorkerStrip
+      machine={() => selected()?.machine ?? null}
+      session={() => selected()?.session ?? null}
+      workers={() => session()?.workers ?? []}
+      activeWorker={() => (isWorker() ? selected()!.thread : null)}
+      online={online}
+      onOpen={(role, shareKey) => {
+        const cur = selected();
+        if (cur) pick({ ...cur, thread: role }, { share: shareKey, fontSize: type.small.size });
+      }}
+    />
+  );
+
+  const renderSessionTree = (settingsRevealed?: () => boolean) => (
+    <SessionTree
+      machines={machines}
+      selected={selected}
+      onSelect={pickFromTree}
+      onNew={startNewSession}
+      onSettings={toggleSettings}
+      settingsOpen={settings.wanted}
+      settingsRevealed={settingsRevealed}
+      settingsRef={(r) => (settingsBtnRef = r)}
+      settingsShare={SETTINGS_SHARE}
+      settingsScale={settings.returnScale}
+      chromeOpacity={settings.treeOpacity}
+      flying={flying}
+      notice={notice}
+    />
+  );
+
+  if (!desktop) {
+    return (
+      <MobileShell
+        detailOpen={detailOpen}
+        isDraft={isDraft}
+        isWorker={isWorker}
+        workerHasShare={() => Boolean(nav()?.share)}
+        showComposer={() => true}
+        flying={flying}
+        settings={settings}
+        settingsPageOpen={settingsPageOpen}
+        onDetailBack={handleDetailBack}
+        onWorkerBack={handleWorkerBack}
+        onSettingsClose={(fromSwipe) => closeSettings(true, Boolean(fromSwipe))}
+        onSettingsPageOpen={(tab: SettingsTab) => {
+          batch(() => {
+            settings.select(tab);
+            settingsPageOpen.set(true);
+          });
+        }}
+        onSettingsPageBack={() => settingsPageOpen.set(false)}
+        list={({ settingsRevealed }) => renderSessionTree(settingsRevealed)}
+        header={({ onBack }) => renderMainHeader(onBack)}
+        workerBar={renderWorkerBar}
+        flow={mobileMainFlow}
+        composer={({ compact }) => renderComposer(compact)}
+        workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
+        workerFlow={mobileWorkerFlow}
+        followup={renderFollowup}
+        files={renderFiles}
+        settingsDir={({ pageShare, pageReturnScale, returningTab, onOpenPage }) => (
+          <SettingsSidebar
+            active={() => settings.wanted() && !settingsPageOpen()}
+            covered={() => settings.wanted() && settingsPageOpen()}
+            tab={settings.tab}
+            onSelect={onOpenPage}
+            onClose={() => closeSettings(true)}
+            chromeOpacity={settings.navOpacity}
+            titleScale={settings.titleScale}
+            showSelection={false}
+            pageShare={pageShare}
+            pageReturnScale={pageReturnScale}
+            returningTab={returningTab}
+          />
+        )}
+        settingsPage={({ onBack, titleShare, titleScale, contentOpacity }) => (
+          <SettingsPane
+            prefs={prefs}
+            machines={() => machines().map((m) => m.machine)}
+            tab={settings.tab}
+            onBack={onBack}
+            titleShare={titleShare}
+            titleScale={titleScale}
+            contentOpacity={contentOpacity}
+            connection={renderConnection}
+            agents={renderAgents}
+            workflows={renderWorkflows}
+          />
+        )}
+      />
+    );
+  }
 
   return (
     <View testID="main" class="flex-1 flex-row bg-background">
@@ -420,28 +821,7 @@ function App() {
                   : { flex: 1, minHeight: 0, zIndex: 1 }
             }
           >
-            <SessionTree
-              machines={machines}
-              selected={selected}
-              onSelect={pickFromTree}
-              onNew={(at) => {
-                closeSettings(false);
-                const open = selected();
-                const dir = session()?.dir;
-                const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
-                leave();
-                if (from) draft.seed(from.machine, from.dir);
-                input.focus();
-              }}
-              onSettings={toggleSettings}
-              settingsOpen={settings.wanted}
-              settingsRef={(r) => (settingsBtnRef = r)}
-              settingsShare={SETTINGS_SHARE}
-              settingsScale={settings.returnScale}
-              chromeOpacity={settings.treeOpacity}
-              flying={flying}
-              notice={notice}
-            />
+            {renderSessionTree()}
           </View>
           {settings.navMounted() ? (
             <View
@@ -481,33 +861,9 @@ function App() {
               machines={() => machines().map((m) => m.machine)}
               tab={settings.tab}
               paneOpacity={settings.navOpacity}
-              connection={() => (
-                <ConnectionPage
-                  online={localOnline}
-                  onGet={getLink}
-                  onSet={setLink}
-                  onLinked={refreshMachines}
-                  onStatus={syncLinkStatus}
-                />
-              )}
-              agents={(machineId) => (
-                <AgentsPage
-                  machineId={machineId}
-                  online={machineOnline}
-                  onList={listAgentsFor}
-                  onUpdate={updateAgentFor}
-                />
-              )}
-              workflows={(machineId) => (
-                <WorkflowsPage
-                  machineId={machineId}
-                  online={machineOnline}
-                  onListWorkflows={catalogs.fetchWorkflows}
-                  onListAgents={(id) => listAgentsFor(id)}
-                  onSave={saveWorkflowFor}
-                  onDelete={deleteWorkflowFor}
-                />
-              )}
+              connection={renderConnection}
+              agents={renderAgents}
+              workflows={renderWorkflows}
             />
           </View>
         ) : null}
@@ -523,111 +879,12 @@ function App() {
                 : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, ...(settings.wanted() ? { pointerEvents: "none" } : null) }
           }
         >
-          <ThreadHeader
-            transitionKey={() => {
-              const cur = nav();
-              return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : `new:${draft.current().rev}`;
-            }}
-            draft={isDraft}
-            shareKey={() => nav()?.share ?? null}
-            originFontSize={() => nav()?.fontSize ?? type.title.size}
-            title={() => {
-              const cur = selected();
-              if (!cur) return t("session.new");
-              return cur.thread === "main" ? (session()?.title ?? "") : cur.thread;
-            }}
-            folder={() => {
-              const dir = selected()?.thread === "main" ? session()?.dir : undefined;
-              return dir ? folderName(dir) : null;
-            }}
-            parentTitle={() => {
-              const cur = selected();
-              if (!cur || cur.thread === "main") return null;
-              return session()?.title ?? "";
-            }}
-            backShareKey={() => {
-              const cur = selected();
-              return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
-            }}
-            onBack={() => {
-              const cur = selected();
-              if (cur && cur.thread !== "main") {
-                pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
-              }
-            }}
-            onFlying={(k) => flying.set(k)}
-          />
+          {renderHeader(handleDetailBack)}
           <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
             {flow()}
-            {isDraft() ? null : (
-              <FloatPanel
-                area={flowArea}
-                followup={() => (
-                  <FollowupPanel
-                    target={() => {
-                      const cur = selected();
-                      return cur ? { machine: cur.machine, session: cur.session } : null;
-                    }}
-                    store={followups}
-                    online={online}
-                    onAsk={askFollowup}
-                  />
-                )}
-                files={() => (
-                  <FilesPanel
-                    target={() => {
-                      const cur = selected();
-                      return cur ? { machine: cur.machine, session: cur.session } : null;
-                    }}
-                    online={online}
-                    onTree={listFiles}
-                    onRead={readFile}
-                    onDiff={diffFiles}
-                  />
-                )}
-              />
-            )}
+            {isDraft() ? null : <FloatPanel area={flowArea} followup={renderFollowup} files={renderFiles} />}
           </View>
-          {showComposer() ? (
-            <Composer
-              sessionKey={() => selected()?.session ?? `new:${draft.current().rev}`}
-              locked={() => selected() !== null}
-              status={status}
-              goal={() => (selected() ? (session()?.goal ?? false) : draft.current().goal)}
-              swarm={() => (selected() ? session()?.workflow != null : draft.current().swarm)}
-              agent={() => (selected() ? (session()?.agent ?? null) : draft.current().agent)}
-              model={() => (selected() ? (session()?.model ?? null) : draft.current().model)}
-              workflow={() => (selected() ? (session()?.workflow ?? null) : draft.current().workflow)}
-              agents={catalogs.agents}
-              workflows={catalogs.workflows}
-              online={online}
-              canSubmit={() => selected() !== null || draft.ready(catalogs.catalog())}
-              onSend={sendMessage}
-              onStop={stopTurn}
-              onGoal={switchGoal}
-              onSwarm={(swarm) => draft.edit({ swarm })}
-              onAgent={(agent, model) => draft.edit({ agent, model })}
-              onWorkflow={(workflow) => draft.edit({ workflow })}
-              onRefresh={catalogs.refresh}
-              lead={() =>
-                isDraft() ? (
-                  <NewSession
-                    machines={machines}
-                    machine={() => draft.current().machine}
-                    dir={() => draft.current().dir}
-                    online={online}
-                    busy={draft.busy}
-                    onMachine={draft.choose}
-                    onDir={(dir) => draft.edit({ dir })}
-                    list={listDirs}
-                    onRefreshMachines={refreshMachines}
-                  />
-                ) : null
-              }
-              error={() => (isDraft() ? draft.current().error : null)}
-              inputRef={input.ref}
-            />
-          ) : null}
+          {showComposer() ? renderComposer() : null}
         </View>
       </View>
     </View>
@@ -635,6 +892,7 @@ function App() {
 }
 
 mount(() => {
+  if (!desktopAvailable) return <App />;
   Application.on("reopen", show);
   return (
     <Window id="main" title={t("app.name")} closeOnPress={false} onClosePress={() => window?.hide()} ref={(w) => (window = w)}>

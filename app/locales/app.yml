@@ -17,6 +17,18 @@ conn.unreachable:
 conn.tailscale_expired:
   en: Tailscale expired. Sign in again
   zh-CN: Tailscale 登录已过期，重新登录
+conn.mobile.unlinked:
+  en: Not connected. Set up connection
+  zh-CN: 未连接，前往连接设置
+conn.mobile.revoked:
+  en: Device revoked. Pair again
+  zh-CN: 设备已被吊销，请重新配对
+nav.back:
+  en: Back
+  zh-CN: 返回
+panel.grab:
+  en: Drag to close
+  zh-CN: 下拉关闭面板
 motion.title:
   en: Motion Demo
   zh-CN: 动效演示

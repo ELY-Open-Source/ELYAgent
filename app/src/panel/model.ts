@@ -74,3 +74,41 @@ export function panelGeometry(
 export function nextPanelSize(size: PanelSize): PanelSize {
   return size === "compact" ? "expanded" : "compact";
 }
+
+export type DrawerDetent = "expanded" | "half" | "closed";
+
+export type DrawerGeometry = {
+  expandedHeight: number;
+  halfHeight: number;
+  halfY: number;
+  closedY: number;
+};
+
+/** Computes phone bottom-drawer snap heights clear of the top safe area and past the bottom safe area when closed. */
+export function drawerGeometry(viewportHeight: number, topInset: number, bottomInset: number): DrawerGeometry {
+  const top = Math.max(0, Math.ceil(topInset));
+  const bottom = Math.max(0, Math.ceil(bottomInset));
+  const avail = Math.max(0, Math.floor(viewportHeight - top));
+  const usable = Math.max(0, avail - space(6));
+  const cap = usable > 0 ? usable : avail;
+  const expandedHeight = Math.min(cap, Math.max(Math.min(240, cap), Math.round(cap * 0.88)));
+  const maxHalf = Math.max(0, expandedHeight - space(16));
+  const halfHeight =
+    expandedHeight <= 200
+      ? expandedHeight
+      : Math.min(expandedHeight, Math.max(Math.min(200, expandedHeight), Math.min(maxHalf, Math.round(cap * 0.56))));
+  const halfY = Math.max(0, expandedHeight - halfHeight);
+  const closedY = expandedHeight + bottom;
+  return { expandedHeight, halfHeight, halfY, closedY };
+}
+
+/** Projects a drawer drag release 0.2 s ahead (A7) and picks the nearest of expanded (0), half, or closed. */
+export function drawerDetent(y: number, velocityY: number, halfY: number, closedY: number): DrawerDetent {
+  const ahead = y + velocityY * 0.2;
+  const dExp = Math.abs(ahead);
+  const dHalf = Math.abs(ahead - halfY);
+  const dClosed = Math.abs(ahead - closedY);
+  if (dClosed <= dHalf && dClosed <= dExp) return "closed";
+  if (dExp <= dHalf) return "expanded";
+  return "half";
+}

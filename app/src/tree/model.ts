@@ -56,14 +56,20 @@ function folders(sessions: readonly Session[]): { dir: string; sessions: Session
 }
 
 /** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's while that is collapsed. A query keeps the sessions whose title holds it in any case, with their folders and machines. */
-export function sidebarRows(groups: readonly MachineSessions[], selected: ThreadSelection | null, collapsed: ReadonlySet<string>, query = "") {
+export function sidebarRows(
+  groups: readonly MachineSessions[],
+  selected: ThreadSelection | null,
+  collapsed: ReadonlySet<string>,
+  query = "",
+  rowHeight: number = ROW,
+) {
   const q = fold(query);
   const rows: SidebarRow[] = [];
   let target: string | null = null;
   let y = 0;
   const push = (row: SidebarRow) => {
     rows.push(row);
-    y = row.y + ROW;
+    y = row.y + rowHeight;
   };
   const at = (pad: number) => ({ pad, y: y + pad });
   for (const { machine, sessions } of groups) {

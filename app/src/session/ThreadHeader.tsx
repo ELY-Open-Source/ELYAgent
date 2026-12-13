@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, type ViewRef } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, safeAreaInsets, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Icon } from "../ui/kit";
 import { crossFade, curve, duration, glide, late } from "../ui/motion";
@@ -20,6 +20,10 @@ export type ThreadHeaderProps = {
   parentTitle: () => string | null;
   /** Shared-bounds key held by the Worker back button so returning continues into the main title. */
   backShareKey: () => string | null;
+  /** When true on phone Level 2, shows a back arrow even without a Worker parentTitle. */
+  showBack?: () => boolean;
+  /** Moves focus to the title on initial mount (used for phone overlays so focus leaves the covered layer). */
+  focusOnMount?: boolean;
   onBack?: () => void;
   /** Called with the active `shareKey` while the title is gliding, and `null` once settled. */
   onFlying?: (shareKey: string | null) => void;
@@ -32,6 +36,7 @@ const PAD = platform.desktop ? space(4) : space(6);
 
 /** Conversation header paired via NSH `sharedElement` with sidebar rows and the Worker back trigger, scaling text without cross-fading. */
 export function ThreadHeader(props: ThreadHeaderProps) {
+  const insets = safeAreaInsets();
   const displayedTitle = signal(props.title());
   const displayedParent = signal(props.parentTitle());
   const displayedFolder = signal(props.folder());
@@ -85,7 +90,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
     lastKey = key;
     const id = ++moves;
     const share = props.shareKey();
-    if (prevKey !== null && !props.draft()) focusTitle();
+    if ((prevKey !== null || props.focusOnMount) && !props.draft()) focusTitle();
 
     if (reduceMotion()) {
       sc.set(1);
@@ -136,7 +141,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
     sc.set(startScale);
     props.onFlying?.(share);
     const anims: Promise<unknown>[] = [glide(sc, 1, ms)];
-    if (nextParent !== null) {
+    if (nextParent !== null || props.showBack?.()) {
       backShown.set(0);
       anims.push(late(backShown, ms));
     } else {
@@ -168,6 +173,19 @@ export function ThreadHeader(props: ThreadHeaderProps) {
     return share;
   };
 
+  const innerWidth = () =>
+    Math.max(160, (windowSize().width || 390) - Math.max(0, insets().left) - Math.max(0, insets().right) - PAD * 2);
+
+  const folderMaxWidth = () => {
+    if (platform.desktop) return FOLDER_MAX_WIDTH;
+    return Math.max(space(16), Math.min(120, Math.round(innerWidth() * 0.35)));
+  };
+
+  const backMaxWidth = () => {
+    if (platform.desktop) return BACK_MAX_WIDTH;
+    return Math.max(space(20), Math.min(160, Math.round(innerWidth() * 0.45)));
+  };
+
   return (
     <View testID="thread-header" style={{ paddingHorizontal: PAD, paddingTop: space(4), paddingBottom: space(2) }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: row.control }}>
@@ -176,6 +194,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
             testID="thread-back"
             role="button"
             focusable
+            hitSlop={platform.desktop ? undefined : 8}
             accessibilityLabel={t("thread.back")}
             hoverStyle={{ backgroundColor: token("muted") }}
             focusVisibleStyle={{ backgroundColor: token("muted") }}
@@ -184,7 +203,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
               flexDirection: "row",
               alignItems: "center",
               gap: space(1),
-              maxWidth: BACK_MAX_WIDTH,
+              maxWidth: backMaxWidth(),
               minHeight: space(8),
               marginLeft: -space(2),
               paddingHorizontal: space(2),
@@ -213,13 +232,50 @@ export function ThreadHeader(props: ThreadHeaderProps) {
               </Text>
             </View>
           </View>
+        ) : props.showBack?.() ? (
+          <View
+            testID="thread-back"
+            role="button"
+            focusable
+            hitSlop={8}
+            accessibilityLabel={t("nav.back")}
+            activeStyle={{ opacity: 0.6 }}
+            focusVisibleStyle={{ backgroundColor: token("muted") }}
+            onPress={() => props.onBack?.()}
+            style={{
+              width: icon.box + space(3),
+              height: icon.box + space(3),
+              marginLeft: -space(2),
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: token("radius"),
+              opacity: backShown,
+            }}
+          >
+            <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
+              <Icon glyph="arrowRight" variant="muted" size="small" label={null} />
+            </View>
+          </View>
         ) : null}
         {displayedFolder() !== null ? (
-          <View testID="thread-folder" accessible accessibilityLabel={displayedFolder()!} style={{ flexDirection: "row", alignItems: "center", gap: space(2), flexShrink: 0, maxWidth: FOLDER_MAX_WIDTH, opacity: folderShown }}>
+          <View
+            testID="thread-folder"
+            accessible
+            accessibilityLabel={displayedFolder()!}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: space(2),
+              flexShrink: platform.desktop ? 0 : 1,
+              minWidth: 0,
+              maxWidth: folderMaxWidth(),
+              opacity: folderShown,
+            }}
+          >
             <Text class="text-muted-foreground" style={{ flexShrink: 1, numberOfLines: 1, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
               {displayedFolder()!}
             </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
+            <Text class="text-muted-foreground" style={{ flexShrink: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
               /
             </Text>
           </View>

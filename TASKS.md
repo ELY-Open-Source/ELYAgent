@@ -277,7 +277,13 @@
   - 未解决：`core/src/link/mod.rs:196–208`、`:313–335` `stop_link()` 清后端后未更换 `s.online`，监管任务在 `update_tailscale_status` 等 `state` 锁的旧 `online=true` 状态仍可通过 `Arc::ptr_eq` 且不核对已清空的 `helper_token`/`port`，把旧 `HttpRemote` 重新装回。
   - 未解决：`app/src/settings/ConnectionPage.tsx:144–155`、`:201–235` `openBrowser` 改为异步放行后只核对 `gen` 与 `method() === "tailscale"`，第一次迟到返回 `opened=false` 会在第二次登录等待期间甚至已连接后挂出“无法打开浏览器”错误。
   - 未解决：`tailnet/tailnet_test.go:621–635` `peer_login_change` 用 3 秒 `rctx` 读连接并把任意错误当作服务端断开，即使服务端未断开，3 秒后客户端自身超时也会关套接字使 `handlerDone`/`coreClosed` 假通过。
-- [ ] T40 手机端：两级导航（标题延续、滑动返回跟手）、底部抽屉（拖动 1:1、按速度落位）、安全区；经 Cloudflare 连接可用。
+- [!] T40 手机端：两级导航（标题延续、滑动返回跟手）、底部抽屉（拖动 1:1、按速度落位）、安全区；经 Cloudflare 连接可用。
+  - 实现：`app/src/mobile/{MobileShell.tsx,WorkerStrip.tsx}`（两级导航：会话列表 ↔ 主线程/草稿 ↔ 独立 Worker 覆盖层，设置目录 ↔ 设置子页；共享标题连续过渡、1:1 左缘滑动返回与 Android 预测返回、`createSwipeLayer` 统一接管防中断锁死、固定单行横滚 `WorkerStrip`、横屏窄键盘让位与 `Composer` 紧凑态、四边安全区与软键盘避让）、`app/src/panel/BottomDrawer.tsx` 与 `app/src/panel/model.ts`（底部抽屉 1:1 竖向拖动、0.2 s 速度预测落位、`detent`/`shownDetent` 分离、安全区与软键盘抬升）、`app/src/net/mobile.ts`（手机直连 Cloudflare Hub：`/api/pair` `kind="device"`、Storage 凭据恢复、`/api/machines` 轮询与前景恢复、直连 `/api/m/<id>` 隧道、吊销 5 秒内断连与迟到 200 守卫）、`app/src/composer/Composer.tsx`（外提响应式 `createComposerState()`，跨导航保留草稿与在途锁）、`app/src/App.tsx` / `SessionTree.tsx` / `ThreadHeader.tsx` / `Settings.tsx` / `app/locales/app.yml`（文案取 writer）。第 2 轮打回后按 advisor（`eurcr5irbo85t0sip9m7phj2`）收口全部 9 项。
+  - 已测（Windows）：`app/` `nsh check .` 通过、`nsh test .` 237/237 全过（含 `net/mobile.test.ts` 8/8、`mobile/MobileApp.test.tsx` 2/2、`mobile/MobileShell.test.tsx` 10/10 含 `AnimatedValue.getValue()` 真实位移与正常/减弱动效中断回归、`panel/BottomDrawer.test.tsx` 6/6、`panel/model.test.ts` 6/6）；第 2 轮已跑真实 `hub-cloudflare` + 真实 `ely.exe` 跨栈 E2E（配对、收发消息、追问/文件抽屉、草稿保留、吊销 5 秒内断连）及 Android 15 模拟器（`emulator-5554`）实拍 4 态核对（安全区、软键盘抬升、抽屉与设置）。
+  - 未解决（reviewer 第 3 轮）：`app/src/mobile/MobileShell.tsx:263,619–641`、`app/src/composer/Composer.tsx:305–338,386–388` 在 320×640、`top=24`、软键盘 312 pt 下，剩余高度 304 ≥ 280 未触发紧凑让位，运行中的 Swarm 主线程输入 8 行时发送/停止键底边落到 y=376，被键盘（y=328 起）遮住。
+  - 未解决：`app/src/panel/BottomDrawer.tsx:114–125,132,162–176` 减弱动效下从展开切回半高的 75 ms 淡出期内键盘弹起（0 → 336），几何 `effect` 已在淡出期间运行过，中点回调仍把淡出前捕获的旧 `halfY=244` 写入 `sheetY`（新 `halfY=136`），导致追问栏多下移 108 落到键盘下。
+  - 未解决：`app/src/panel/BottomDrawer.tsx:166–171,228–239` 减弱动效下，半高抽屉向下拖动 40 pt 后停住松手或拖动取消，落点仍为 `half` 时命中 `next === shownDetent()` 分支，在完全可见时直接 `sheetY.set(destY)` 瞬移回位，未走淡出后再回位。
+  - 未解决：`app/src/mobile/MobileShell.tsx:404–412,429–432,802–837` 减弱动效下设置目录进入子页时只淡入内容与按钮、不透明背景和标题立即覆盖目录，点返回直接清 `settingsPageOpen` 一帧卸载，缺少 150 ms 交叉淡化。
 - [ ] T41 `app/ext/`：手机端 libtailscale Rust 封装，应用内登录，回环转发端口，后台恢复；按 `ely-` 前缀发现机器。
 - [ ] T42 手机首次启动：选连接方式，Cloudflare 填地址与配对码，Tailscale 应用内登录。
 
