@@ -5,12 +5,14 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 test/hub.test.mjs test/day.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261209.1",
     "typescript": "7.0.2",
-    "wrangler": "4.173.1"
+    "wrangler": "4.173.1",
+    "ws": "8.23.1"
   },
   "cloudflare": {
     "bindings": {
