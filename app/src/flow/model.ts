@@ -26,12 +26,9 @@ const STUCK: Partial<Record<ErrorKind, StuckKey>> = {
   mode_lost: "flow.stuck.mode_lost",
 };
 
-/** Turns events into blocks: text chunks of one reply join, updates of a tool call merge into the call; status and error events show no block. */
-export function blocks(events: readonly ThreadEvent[]): Block[] {
-  const out: Block[] = [];
-  const tools = new Map<string, number>();
-  let joining = false;
-  for (const event of events) {
+function appendEvents(out: Block[], tools: Map<string, number>, joining: boolean, events: readonly ThreadEvent[], start: number): boolean {
+  for (let i = start; i < events.length; i++) {
+    const event = events[i];
     switch (event.type) {
       case "user":
         out.push({ type: "user", key: `user:${event.seq}`, text: event.text });
@@ -64,7 +61,50 @@ export function blocks(events: readonly ThreadEvent[]): Block[] {
         joining = false;
     }
   }
+  return joining;
+}
+
+/** Turns events into blocks: text chunks of one reply join, updates of a tool call merge into the call; status and error events show no block. */
+export function blocks(events: readonly ThreadEvent[]): Block[] {
+  const out: Block[] = [];
+  appendEvents(out, new Map(), false, events, 0);
   return out;
+}
+
+function samePrefix(prev: readonly ThreadEvent[], next: readonly ThreadEvent[]): boolean {
+  if (next.length < prev.length) return false;
+  for (let i = 0; i < prev.length; i++) if (next[i] !== prev[i]) return false;
+  return true;
+}
+
+/** Incremental block builder that keeps earlier block references intact when new events append at the end. */
+export class BlockCache {
+  private prev: readonly ThreadEvent[] = [];
+  private out: Block[] = [];
+  private tools = new Map<string, number>();
+  private joining = false;
+
+  update(events: readonly ThreadEvent[]): Block[] {
+    if (events === this.prev) return this.out;
+    const n = this.prev.length;
+    if (n > 0 && samePrefix(this.prev, events)) {
+      if (events.length === n) {
+        this.prev = events;
+        return this.out;
+      }
+      const next = this.out.slice();
+      this.joining = appendEvents(next, this.tools, this.joining, events, n);
+      this.prev = events;
+      this.out = next;
+      return next;
+    }
+    this.tools.clear();
+    const next: Block[] = [];
+    this.joining = appendEvents(next, this.tools, false, events, 0);
+    this.prev = events;
+    this.out = next;
+    return next;
+  }
 }
 
 /** Fields an update leaves out or sends as null are unchanged. */

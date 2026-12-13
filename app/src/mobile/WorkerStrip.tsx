@@ -26,6 +26,7 @@ export function WorkerStrip(props: WorkerStripProps) {
         <Scroll
           horizontal
           scrollbar={false}
+          keyboardShouldPersistTaps="handled"
           testID="worker-strip"
           style={{ height: space(8) + space(2), flexShrink: 0 }}
           contentStyle={{

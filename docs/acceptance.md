@@ -169,3 +169,41 @@
   - 恢复代理后前端自动重连（不重启、不刷新），自动补齐断网期间的全部 3 轮事件，并在线发送第 6 轮（`after-reconnect`）收到回复。
   - 校验 `id:flow` 中全部 12 条消息文本均恰好出现 1 次且纵坐标严格递增（无重复、无缺失、无乱序），磁盘 `main.jsonl` 经 `ely::store::read` 校验共 24 条事件、序号连续 `1..=24`。
 - 补充实测（Windows）：`core/tests/remote.rs` 4/4 与 `app/src/net/core.test.tsx` 通过。
+
+## 界面与平台（22–24）
+
+### 22. Omarchy 上对话流流式输出时，滚动和浮层开合保持 120 FPS — `[!]`
+
+- 环境阻塞说明（同 PRD 实验 7 / TASKS A15）：Omarchy 虚拟机 Hyprland `Virtual-1` 显示器 `availableModes` 最高原生刷新率为 `1280 × 800 @ 74.99 Hz`（无 ≥ 120 Hz 实体屏，不能产生 120 Hz 物理呈现），按 PRD 记 `[!]`；以下在原生 `1280 × 800 @ 74.99 Hz` 模式下实测持续满帧表现与 120 FPS 单帧渲染耗时预算（`8.33 ms`）。
+- 实测（Linux Omarchy，Wayland + Hyprland `Virtual-1` 经 `hyprctl eval` 切至原生 `1280×800 @ 74.99 Hz`，`1024×720` 窗口，`CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false`）：`app/src/.e2e/t46_perf_omarchy.test.tsx`（`t46_perf_omarchy.fixture.tsx` 挂载真实 `Flow` 预填 120 轮 + 20 Hz 实时流式输出 + 真实 `FloatPanel`，`nsh -v test src/.e2e/t46_perf_omarchy.test.tsx --target linux --fps`）`1 passed, 0 failed`（58.9 s），经严格日志校验脚本核验 `@@perf` 顺序闭合、全部窗口 `hz=75`、中间窗 ≥ 71.25 且全部窗 `p95 ≤ 8.33 ms`（`STRICT_PERF_PASS`）：
+  - 性能定位与修复：初测发现 `Flow.tsx` 中 `items`/`last` 未使用 `computed` 且每次流式追加重建全部既有块对象，导致 `js` 达 `52–120 ms`、`engine` 满载 `100%`；在 `app/src/flow/model.ts` 新增 `BlockCache` 增量构建并在 `app/src/flow/Flow.tsx` 对 `items`/`last` 使用 `computed`（配套单测 `app/src/flow/model.test.ts`）后，`js` 降至 `≤ 0.60 ms`。
+  - 真实行为断言：滚动阶段用 `requestAnimationFrame` 驱动真实 `Flow` 的 `ListRef` 连续往返滚动 4.5 秒，起点/中点/终点三次 `measureScrollPosition()` 均拒收 `null` 与异常（起点为空不打 `@@perf` 直接报错），实测断言 `start - mid >= 20`、`end - mid >= 20`、`Math.abs(end - start) <= 8`；流式增长直接从 `Flow` 渲染文本提取最大 `token-<n>` 核验（滚动后 `n1 - n0 >= 30`、每轮浮层开合/缩放/切 tab 后 `>= 10`、停流后渲染出的最大 `token-<n>` 与顶栏计数精确相等且 `>= n1 + 20`）。
+  - 场景 1（`stream_scroll`，5 个 1 秒 `nsh::fps` 窗口 @ `75 Hz`，120 轮对话 + 20 Hz 流式输出 + 4.5 s 连续往返滚动）：`fps/hz` **`27, 74, 74, 75, 75 / 75`**（去掉首尾跨边界窗口后中间 3 窗 **`74, 74, 75 ≥ 71.25 = 0.95 × 75`**，持续满原生 75 Hz 帧率），`frame` 均值 `1.42–3.75 ms`、p50 `1.27–3.40 ms`、**p95 `2.47–4.94 ms`（全部 5 窗 ≤ `8.33 ms`）**、max `28.34 ms`（3/5 窗 `over 0%`，2 个含起步峰值滑动窗 `over 1%`）；`js` p50/p95 ≤ `0.29 / 0.32 ms`，`core` p50/p95 ≤ `0.59 / 1.53 ms`。
+  - 场景 2（`stream_panel`，42 个 1 秒 `nsh::fps` 窗口 @ `75 Hz`，20 Hz 流式输出 + 2 轮 `FloatPanel` 展开/缩放/切换追问与文件/收起）：`fps/hz` `21–64 / 75`（面板过渡动画间为 20 Hz 流式节奏，动画期间升至 64/75），`frame` 均值 `1.98–4.76 ms`、p50 `2.20–4.50 ms`、**p95 `3.33–8.25 ms`（全部 42 窗 ≤ `8.33 ms`）**、max `15.69 ms`（31/42 窗 `over 0%`，11 个滑动窗记 `over 1%`）；`js` p50/p95 ≤ `0.42 / 0.60 ms`，`core` p50/p95 ≤ `7.67 / 11.65 ms`。
+  - 说明：`frame p95 ≤ 8.33 ms` 仅度量帧渲染耗时，不等同于 120 Hz 实际呈现；原生 75 Hz 持续满帧已达成，120 FPS 呈现需在 ≥ 120 Hz 实体屏复验。
+  - reviewer 第 3 轮遗留（T46 标 `[!]`）：（1）`t46_perf_omarchy.fixture.tsx:104–116` 在结束 rAF 计时后先执行 `scrollToEnd` 再测终点索引，未先量回程终点再跳底；（2）`t46_perf_omarchy.test.tsx:49–63、69–85` 用操作后 10 s `waitUntil` 判定流式增量，未在滚动与浮层开合边界冻结已追加序号以排除结束后补齐。
+
+### 23. 启动到看到 Worker 最新回复 ≤ 2 次点击；ELY-NSH 组件 ≤ 20；无模糊/玻璃/嵌套卡片/多余分割线/副标题/解释性文字 — `[x]`
+
+- ≤ 2 次点击看到 Worker 最新回复（且最新回复位于 Worker 对话流可见区内）：
+  - 桌面端三平台真窗口实测：`core/tests/acceptance_t46.rs` `acceptance_23_and_24_desktop_native_target`（驱动 `app/src/.e2e/t46_platform_desktop.test.tsx`，带 `assertIsolatedCore()` 守卫，独立单跑 `EXIT=1`）在 Windows（`--target windows`，18.01 s）、macOS（`--target macos`，236.26 s）、Linux Omarchy（`--target linux`，12.75 s）全部通过：`reviewer` 拥有早期与最新两条不同回复（`earlier check 01`、`latest check 99`），启动后第 1 次点击选 Swarm 会话（`id:session:local:<sid>`），第 2 次点击点开 `reviewer` 行（`id:worker-title:local:<sid>:reviewer`），断言 `id:flow` 渲染出 `stub: latest check 99` 且其布局框位于 `id:flow` 可见区内（未裁切）。
+  - 手机端竖屏与横屏真实 `App.tsx` + `mobileWorkerFlow` 实测：`core/tests/acceptance_t46.rs` `acceptance_23_mobile_two_taps_to_worker_latest_reply`（驱动 `app/src/.e2e/t46_mobile_worker_2taps.test.tsx`，独立单跑 `EXIT=1`）在 Windows（11.53 s）、macOS（133.08 s）、Linux Omarchy（195.45 s）三平台全部通过。测试通过进程内回环 Hub 代理连接真实隔离 `ChildCore`（`reviewer` 连续跑完 5 轮，含早期 `earlier review 01..04` 与最新 `latest review 99`），直接启动真实 `App.tsx` 分别测竖屏（`390×844` Android）与横屏（`812×375` iOS，安全区左右 44、底 21）：两方向均无中间抽屉操作，直接第 1 次点会话行、第 2 次点 `id:worker-jump:reviewer`，断言 `id:mobile-worker >> id:flow` 可见区内直接呈现最新回复 `stub: latest review 99`（未裁切）。配套修复 `app/src/mobile/MobileShell.tsx:633` 仅在键盘弹出且紧凑高度时隐藏 `WorkerStrip`（`app/src/mobile/MobileShell.test.tsx` 亦通过）。
+- 组件数 ≤ 20 与隔离导入：
+  - `app/src/ui/acceptance23.test.tsx`（`nsh test .` 304/304 通过）断言 `app/src/ui/kit.ts` 精确导出 **10** 个组件（7 个来自 `ely/ui`：`Button`、`CodeBlock`、`Dialog`、`Icon`、`IconButton`、`Spinner`、`StatusDot`；3 个来自 `nsh`/`nsh/base`：`List`、`Input`、`TextView`）。
+  - 静态扫描 `app/src/` 确认除 `kit.ts` 外无任何直接导入 `ely/ui` 组件（仅 3 处 `import type { IconGlyph }` 与 `app/src/settings/prefs.ts` 1 处主题表 `Themes`）。
+- 视觉与文案规范静态核查：
+  - 全量扫描手写 `app/src/**/*.{ts,tsx}` 确认 `backdropFilter`、`backdrop-blur`、`linear-gradient`、`radial-gradient`、`boxShadow`、`shadowColor/Opacity/Radius/Offset`、`blurRadius`、`glassEffect`、`glassTintColor`、`shadow-` 全部为 **0 命中**。
+  - 各页面采用单层不透明 `bg-card` 表面与必要行间 `SettingsSeam`（无嵌套卡片与多余分割线）；核查 `app/locales/app.yml`（全部由 `writer` 提供），无副标题与解释性说明段落。（注：320×568 极窄屏弹键盘压缩等非本条范围的边缘限制见 `TASKS.md` T50d / T58 `[!]` 说明。）
+
+### 24. Core 在 Linux、macOS、Windows 各通过第 5 条；前端 5 平台各通过第 2 条，手机经两种方式之一连接 — `[x]`
+
+- Core 三平台（均使用 `huacnlee/cargo 0.103.0-2`）：
+  - Release 编译通过：Windows（`core/target/release/ely.exe`，15.3 MB）、macOS（`core/target/release/ely`，17 MB）、Linux Omarchy（`core/target/release/ely`）。
+  - 验收 5（`core/tests/acceptance.rs` `acceptance_5_goal_and_swarm_builtin_workflow_five_tasks_with_commits`）已在 Windows、macOS、Linux Omarchy 三平台全部通过（见第 5 条记录，`core/src/` 自 `8ff828a` 未改动）。
+- 前端五平台打包（`nsh package`，五平台均以最终代码重新打包为 `293.0 KB js, 402.5 KB bytecode`，含 `\0` → `\u001f` 修复以通过 `nsh package` CString 校验）与真原生目标验收 2 实测（`core/tests/acceptance_t46.rs`，三平台 `cargo clippy --test acceptance_t46 -- -D warnings` 0 告警；`t46_platform_desktop.test.tsx`、`t46_platform_mobile.test.tsx` 与 `t46_mobile_worker_2taps.test.tsx` 独立单跑均被守卫拒绝 `EXIT=1`）：
+  1. **Windows**：`nsh package --target windows` → `.nsh\out\Ely`、`.nsh\out\Ely.zip`；`acceptance_23_and_24_desktop_native_target`（`--target windows` 真窗口）通过（18.01 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
+  2. **macOS**：`nsh package --target macos` → `.nsh/out/Ely.app`；`acceptance_23_and_24_desktop_native_target`（`--target macos` 真窗口）通过（236.26 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
+  3. **Linux（Omarchy）**：`nsh package --target linux` → `.nsh/out/Ely`、`.nsh/out/Ely.tar.gz`；`acceptance_23_and_24_desktop_native_target`（`--target linux` Wayland 真窗口）通过（12.75 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
+  4. **Android**：`nsh package --target android` → `.nsh\out\Ely.apk`（`arm64-v8a`、`armeabi-v7a`）；`acceptance_24_mobile_native_target_via_cloudflare`（`--target android --device emulator-5554`，真 Android 15 模拟器经真实 Cloudflare Wrangler Hub 配对连接；统一读取 `ANDROID_ADB_SERVER_PORT` 默认 `5039` 与 `ELY_ANDROID_DEVICE` 默认 `emulator-5554` 同步传给 `adb` 与 `nsh`，并改用 `adb reverse --no-rebind` 冲突自动换端口、退出仅清理本次绑定，实测运行前后 `adb reverse --list` 均为空）通过（19.66 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
+  5. **iOS**：`nsh package --target ios` → `.nsh/out/Ely.app`（链接实编 `prebuilt/ios/libtailscale.a`）；`acceptance_24_mobile_native_target_via_cloudflare`（`--target ios`，真 `iPhone 18 Pro Max` 模拟器经真实 Cloudflare Wrangler Hub 配对连接）通过（154.95 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
+- 实机联调修复：针对真实 iOS/Android 模拟器暴露的软键盘吞首次点击问题，为 `MobileOnboarding.tsx`、`Settings.tsx`、`SessionTree.tsx`、`WorkerStrip.tsx`、`Picker.tsx`、`FolderPicker.tsx` 的可交互 `Scroll`/`List` 补加 `keyboardShouldPersistTaps="handled"`，并在双移动模拟器实测一次点击即可提交与选择。

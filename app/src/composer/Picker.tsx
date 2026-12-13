@@ -172,6 +172,7 @@ export function MenuList(props: MenuListProps) {
   return (
     <List
       ref={(r) => (listRef = r)}
+      keyboardShouldPersistTaps="handled"
       each={layout().rows}
       keyExtractor={(row) => row.key}
       initialScrollIndex={initialRow}

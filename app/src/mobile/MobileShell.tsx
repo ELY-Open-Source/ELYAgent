@@ -630,7 +630,7 @@ export function MobileShell(props: MobileShellProps) {
             }}
           >
             {props.header({ onBack: () => handleDetailBack(false) })}
-            {!props.isDraft() && !tightHeight() && props.workerBar ? (
+            {!props.isDraft() && !(kb() > 0 && tightHeight()) && props.workerBar ? (
               <View style={{ opacity: detailBody }}>{props.workerBar()}</View>
             ) : null}
             <View class="flex-1" style={{ minHeight: 0, opacity: detailBody }}>

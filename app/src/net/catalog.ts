@@ -12,7 +12,7 @@ export type Catalog = {
   workflows: readonly Workflow[];
 };
 
-const catalogKey = (machineId: string, agentId: string) => `${machineId}\0${agentId}`;
+const catalogKey = (machineId: string, agentId: string) => `${machineId}\u001f${agentId}`;
 
 /** Fingerprint of an agent's declaration and installed CLI so recreated or upgraded agents invalidate cached catalogs. */
 function agentSignature(info: AgentInfo): string {

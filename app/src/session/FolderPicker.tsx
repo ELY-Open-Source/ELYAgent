@@ -532,6 +532,7 @@ export function FolderPicker(props: FolderPickerProps) {
           <List
             ref={(r) => (listRef = r)}
             testID={`${props.testID}:rows`}
+            keyboardShouldPersistTaps="handled"
             each={listing()?.dirs ?? []}
             keyExtractor={(d) => d.path}
             initialScrollIndex={untracked(() => Math.max(0, (listing()?.dirs ?? []).findIndex((d) => d.path === arriving())))}

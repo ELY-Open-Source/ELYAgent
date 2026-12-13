@@ -6,7 +6,7 @@ import { ActionKey, rowFocus, rowHover } from "../settings/controls";
 import { CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
 import { curve, duration, early, glide, land, late } from "../ui/motion";
 import { columnPadX, content, dim, icon, row as rows, space, type } from "../ui/tokens";
-import { blocks, contentText, duration as took, shown, stuckReason, toolGlyph, toolTitle, type Block, type Took } from "./model";
+import { BlockCache, contentText, duration as took, shown, stuckReason, toolGlyph, toolTitle, type Block, type Took } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
 export type FlowProps = {
@@ -21,6 +21,8 @@ export type FlowProps = {
   onOlder: () => Promise<void>;
   /** The thread has events before the first one held. */
   more: () => boolean;
+  /** Optional handle to the underlying virtual list (used by Omarchy FPS benchmarks). */
+  listRef?: (ref: ListRef | undefined) => void;
 };
 
 const FADE = 150;
@@ -269,8 +271,9 @@ function StuckFooter(props: { events: () => readonly ThreadEvent[]; online: () =
 /** The selected thread's events as 4 kinds of blocks in a virtual list that opens at the end, reads older pages near the top, and ends with the stuck reason and Continue. */
 export function Flow(props: FlowProps) {
   const toggles = new Toggles();
-  const items = () => blocks(props.events());
-  const last = () => items()[items().length - 1]?.key;
+  const cache = new BlockCache();
+  const items = computed(() => cache.update(props.events()));
+  const last = computed(() => items()[items().length - 1]?.key);
   let list: ListRef | undefined;
   let reading = false;
   /** The first row has its real size; before that the list measures by estimates and every row looks near the top. */
@@ -323,7 +326,10 @@ export function Flow(props: FlowProps) {
   });
   return (
     <List
-      ref={(r) => (list = r)}
+      ref={(r) => {
+        list = r;
+        props.listRef?.(r);
+      }}
       testID="flow"
       class="flex-1"
       each={items()}

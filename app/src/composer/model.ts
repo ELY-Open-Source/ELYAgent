@@ -19,9 +19,9 @@ export type WorkflowChoice = {
   isDefault: boolean;
 };
 
-const SEP = "\0";
+const SEP = "\u001f";
 /** Sentinel menu value for leaving the agent's default thinking level untouched. */
-export const DEFAULT_LEVEL = "\0";
+export const DEFAULT_LEVEL = "\u001f";
 
 /** Encodes an agent and optional model as a collision-free option value. */
 export const agentKey = (agent: string, model: string | null | undefined): string => `${agent}${SEP}${model ?? ""}`;

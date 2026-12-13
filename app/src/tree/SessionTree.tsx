@@ -529,7 +529,7 @@ export function SessionTree(props: SessionTreeProps) {
         </View>
       </View>
       {props.notice?.() ? <View style={{ paddingHorizontal: space(2), opacity: listShown }}>{props.notice()}</View> : null}
-      <Scroll testID="session-list" style={{ flex: 1, minHeight: 0, opacity: listShown }}>
+      <Scroll testID="session-list" keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0, opacity: listShown }}>
         <View testID="session-rows">
           <Highlight testID="session-highlight" target={spot} />
           <Each of={drawn()} key={(i) => i.row.key}>

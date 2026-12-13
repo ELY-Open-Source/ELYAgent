@@ -601,7 +601,7 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
               </View>
             </View>
 
-            <Scroll testID="onboarding-scroll" class="flex-1" style={{ minHeight: 0, opacity: detailContentOpacity }}>
+            <Scroll testID="onboarding-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0, opacity: detailContentOpacity }}>
               <View
                 style={{
                   width: "100%",

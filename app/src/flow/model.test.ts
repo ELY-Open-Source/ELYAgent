@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import { blocks, contentText, duration, stuckReason, toolGlyph, toolTitle } from "./model";
+import { BlockCache, blocks, contentText, duration, stuckReason, toolGlyph, toolTitle } from "./model";
 
 let seq = 0;
 const ev = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
@@ -85,4 +85,27 @@ test("toolGlyph maps every tool kind to an Orthographic icon glyph", () => {
   expect(toolGlyph("switch_mode")).toBe("loop");
   expect(toolGlyph("other")).toBe("grid");
   expect(toolGlyph(undefined)).toBe("grid");
+});
+
+test("BlockCache keeps earlier block references on streaming append and rebuilds cleanly on prepend or replacement", () => {
+  seq = 0;
+  const cache = new BlockCache();
+  const u1 = ev({ type: "user", text: "first" });
+  const t1 = ev({ type: "text", text: "hello" });
+  const t2 = ev({ type: "text", text: " world" });
+  const b1 = cache.update([u1, t1]);
+  const b2 = cache.update([u1, t1, t2]);
+  expect(b2[0]).toBe(b1[0]);
+  expect(b2[1]).toEqual({ type: "text", key: "text:2", text: "hello world", from: 2, to: 3 });
+
+  // Prepending an older page rebuilds from scratch.
+  const older = { seq: 0, at: 0, type: "user", text: "older" } as ThreadEvent;
+  const b3 = cache.update([older, u1, t1, t2]);
+  expect(b3.map((b) => b.key)).toEqual(["user:0", "user:1", "text:2"]);
+  expect(b3).toEqual(blocks([older, u1, t1, t2]));
+
+  // Replacing an interior event rebuilds instead of returning stale blocks.
+  const alt = { ...u1, text: "changed" } as ThreadEvent;
+  const b4 = cache.update([older, alt, t1, t2]);
+  expect(b4[1]).toEqual({ type: "user", key: "user:1", text: "changed" });
 });

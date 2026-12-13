@@ -390,3 +390,26 @@ test("MobileShell draft with real 312pt keyboard on 320x640 phone keeps Extra Hi
     expect(box.x + box.width).toBeLessThanOrEqual(NARROW.width);
   }
 });
+
+test("acceptance 23: landscape phone (812x375) with closed keyboard keeps WorkerStrip visible so any Worker is <= 2 taps away, and hides it only while keyboard is open", async () => {
+  const LANDSCAPE = { width: 812, height: 375, platform: "ios" as const, safeArea: { top: 0, bottom: 21, left: 44, right: 44 }, host: HOST };
+  const app = await open("./MobileShell.fixture.tsx", LANDSCAPE);
+  await app.waitFor("id:session:m1:s1");
+
+  // Tap 1: open Swarm session. WorkerStrip stays visible because keyboard is closed.
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:mobile-detail");
+  await app.waitFor("id:worker-strip");
+  await app.waitFor("id:worker-jump:reviewer");
+
+  // Keyboard open on tight landscape height hides WorkerStrip to leave room for Composer, then closing keyboard restores it.
+  await app.host.send("keyboard", 180);
+  await app.waitUntil(() => !app.shows("id:worker-strip"));
+  await app.host.send("keyboard", 0);
+  await app.waitFor("id:worker-strip");
+
+  // Tap 2: jump directly into reviewer thread (<= 2 taps from app launch).
+  await app.press("id:worker-jump:reviewer");
+  await app.waitFor("id:mobile-worker");
+  expect(app.accessibility("id:mobile-worker >> id:thread-title")!.label).toBe("reviewer");
+});

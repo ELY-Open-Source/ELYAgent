@@ -718,7 +718,7 @@ export function SettingsPane(props: SettingsPaneProps) {
         </View>
       </View>
 
-      <Scroll class="flex-1" style={{ minHeight: 0, opacity: props.contentOpacity }}>
+      <Scroll keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0, opacity: props.contentOpacity }}>
         <View style={{ paddingHorizontal: PAD, paddingTop: space(2), paddingBottom: space(6) }}>
           <View
             testID={`settings-page-${shownTab()}`}
