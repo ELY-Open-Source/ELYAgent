@@ -1,11 +1,10 @@
 import {
   cleanup,
-  createAnimatedValue,
+  computed,
   effect,
   openUrl,
   Overlay,
   platform,
-  reduceMotion,
   safeAreaInsets,
   signal,
   Text,
@@ -17,17 +16,15 @@ import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
-import { Button, IconButton, StatusDot, TextField } from "../ui/kit";
-import { crossFade, duration, glide, land } from "../ui/motion";
-import { dim, row, space, type } from "../ui/tokens";
+import { IconButton, StatusDot } from "../ui/kit";
+import { row, space, type } from "../ui/tokens";
 import { classifyLinkError, normalizeHubUrl, normalizePairingCode, type LinkErrorDisplay } from "./connection";
+import { ActionKey, hairline, InlineInput, SegmentedPill, SettingsGroup, SettingsSeam } from "./controls";
 
 const LINK_POLL_MS = 2000;
 const LINK_IDLE_POLL_MS = 4000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
 const FIELD_GAP = platform.desktop ? space(3) : space(4);
-const BAR_BASE = 100;
-const BAR_REACH = space(2);
 
 type Method = "cloudflare" | "tailscale";
 
@@ -62,7 +59,7 @@ export type ConnectionPageProps = {
   pollMs?: number;
 };
 
-/** Settings -> Connection page: two-choice Cloudflare pairing or Tailscale sign-in with live status and expiry notice. */
+/** Settings -> Connection page: liquid Cloudflare / Tailscale selector, single-layer form group, and live status. */
 export function ConnectionPage(props: ConnectionPageProps) {
   const link = signal<Link | null>(null);
   const method = signal<Method>(props.fixedMethod ?? "cloudflare");
@@ -75,9 +72,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const pendingAuthUrl = signal<string | null>(null);
   const inAppAuth = signal<{ url: string; seq: number } | null>(null);
   const insets = safeAreaInsets();
-  const barLeft = createAnimatedValue(0);
-  const barRight = createAnimatedValue(1);
-  const barShown = createAnimatedValue(0);
 
   let urlDirty = false;
   let methodDirty = false;
@@ -87,83 +81,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
   let webviewFailed = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let wasOnline: boolean | null = null;
-  let tabRects: Partial<Record<Method, { x: number; w: number }>> = {};
-  let barPlaced = false;
-  let barAnimating = false;
-  let barMoves = 0;
-  let lastBarLeft = Number.NaN;
-  let lastBarRight = Number.NaN;
-
-  const snapIndicator = (choice: Method) => {
-    const rect = tabRects[choice];
-    if (!rect) return;
-    const left = rect.x;
-    const right = rect.x + Math.max(1, rect.w);
-    if (barPlaced && !barAnimating && lastBarLeft === left && lastBarRight === right) return;
-    lastBarLeft = left;
-    lastBarRight = right;
-    barLeft.set(left);
-    barRight.set(right);
-    barShown.set(1);
-    barPlaced = true;
-    barAnimating = false;
-  };
-
-  const animateIndicator = (from: Method, to: Method) => {
-    const start = tabRects[from];
-    const end = tabRects[to];
-    if (!end) return;
-    if (!start || !barPlaced) {
-      snapIndicator(to);
-      return;
-    }
-    const id = ++barMoves;
-    barAnimating = true;
-    const targetOf = () => {
-      const latest = tabRects[to] ?? end;
-      const w = Math.max(1, latest.w);
-      return { left: latest.x, right: latest.x + w };
-    };
-    const initial = targetOf();
-    if (reduceMotion()) {
-      void crossFade(barShown, () => id === barMoves, () => {
-        const t = targetOf();
-        lastBarLeft = t.left;
-        lastBarRight = t.right;
-        barLeft.set(t.left);
-        barRight.set(t.right);
-      }).then(() => {
-        if (id === barMoves) barAnimating = false;
-      });
-      return;
-    }
-    const rightward = initial.left >= start.x;
-    const ms = duration("indicator");
-    const first = Math.round(ms * 0.35);
-    const [lead, tail] = rightward ? [barRight, barLeft] : [barLeft, barRight];
-    const leadInit = rightward ? initial.right : initial.left;
-    const reach = rightward ? leadInit + BAR_REACH : Math.max(0, leadInit - BAR_REACH);
-    void glide(lead, reach, first).then(() => {
-      if (id !== barMoves) return;
-      const t = targetOf();
-      const leadTarget = rightward ? t.right : t.left;
-      const tailTarget = rightward ? t.left : t.right;
-      void Promise.all([land(lead, leadTarget), glide(tail, tailTarget, ms - first)]).then(() => {
-        if (id === barMoves) snapIndicator(to);
-      });
-    });
-  };
-
-  const updateTabRect = (choice: Method, x: number, w: number) => {
-    const prev = tabRects[choice];
-    if (prev && prev.x === x && prev.w === w) return;
-    tabRects[choice] = { x, w };
-    if (choice !== method()) return;
-    if (!barPlaced || !barAnimating) {
-      ++barMoves;
-      snapIndicator(choice);
-    }
-  };
 
   effect(() => {
     props.onSavingChange?.(saving());
@@ -223,9 +140,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
       props.onStatus?.(next);
       if (!props.fixedMethod && !methodDirty && next.via && method() !== next.via.via) {
         method.set(next.via.via);
-        ++barMoves;
-        barAnimating = false;
-        snapIndicator(next.via.via);
       }
       if (!urlDirty && next.via?.via === "cloudflare") {
         urlInput.set(next.via.url);
@@ -284,7 +198,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
     ++gen;
     ++loadSeq;
     ++openSeq;
-    ++barMoves;
     clearPoll();
     props.onSavingChange?.(false);
     props.onAuthOverlayChange?.(false);
@@ -292,12 +205,10 @@ export function ConnectionPage(props: ConnectionPageProps) {
 
   const selectMethod = (next: Method) => {
     if (props.fixedMethod || saving() || method() === next) return;
-    const prev = method();
     methodDirty = true;
     closeInAppAuth();
     webviewFailed = false;
     method.set(next);
-    animateIndicator(prev, next);
     submitError.set(null);
   };
 
@@ -429,6 +340,8 @@ export function ConnectionPage(props: ConnectionPageProps) {
     }
   };
 
+  const isOnline = computed(() => props.online());
+  const isCloudflare = computed(() => method() === "cloudflare");
   const error = () => submitError() ?? loadError();
 
   const statusVariant = (): "online" | "busy" | "offline" => {
@@ -457,213 +370,218 @@ export function ConnectionPage(props: ConnectionPageProps) {
     return cur.expired ? "connection.status.expired" : "connection.status.offline";
   };
 
-  const linkedUrl = () => {
+  const linkedUrl = computed(() => {
     const cur = link();
     return cur?.via?.via === "cloudflare" && !cur.revoked ? cur.via.url : null;
-  };
+  });
+  const showLinkedUrl = computed(() => !props.fixedMethod && linkedUrl() !== null);
 
-  const tailscaleLogin = () => {
+  const tailscaleLogin = computed(() => {
     const cur = link();
     return cur?.via?.via === "tailscale" && cur.via.login ? cur.via.login : null;
-  };
+  });
+  const hasTailscaleLogin = computed(() => tailscaleLogin() !== null);
 
-  const tailscaleExpired = () => {
+  const tailscaleExpired = computed(() => {
     const cur = link();
     return Boolean(cur?.via?.via === "tailscale" && cur.expired);
-  };
+  });
+  const hasPendingUrl = computed(() => pendingAuthUrl() !== null);
+  const showFixedStatus = computed(() => Boolean(props.fixedMethod && (link()?.via?.via === props.fixedMethod || pendingAuthUrl())));
+  const showLoadingDot = computed(() => loading() && !link());
+  const hasLink = computed(() => link() !== null);
+
+  const methodOptions = [
+    {
+      id: "cloudflare" as const,
+      testID: "connection-method-cloudflare",
+      label: () => t("connection.cloudflare"),
+      disabled: () => saving() && method() !== "cloudflare",
+    },
+    {
+      id: "tailscale" as const,
+      testID: "connection-method-tailscale",
+      label: () => t("connection.tailscale"),
+      disabled: () => saving() && method() !== "tailscale",
+    },
+  ] as const;
 
   return (
     <View testID="settings-connection-root" style={{ gap: SECTION_GAP }}>
-      {!props.online() ? (
+      {!isOnline() ? (
         <View testID="connection-offline" style={{ paddingVertical: space(2) }}>
           <Text class="text-muted-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight }}>
             {t("connection.offline")}
           </Text>
         </View>
       ) : (
-        <View testID="settings-connection" style={{ gap: SECTION_GAP, width: "100%", maxWidth: space(120) }}>
+        <View testID="settings-connection" style={{ gap: SECTION_GAP, width: "100%" }}>
           {!props.fixedMethod ? (
-            <View style={{ gap: space(1) }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(3), minHeight: row.control }}>
-                <View style={{ flexDirection: "row", gap: platform.desktop ? space(4) : space(5), position: "relative", paddingBottom: space(1) }}>
-                  {(["cloudflare", "tailscale"] as const).map((choice) => {
-                    const active = () => method() === choice;
-                    const disabled = () => saving() && !active();
-                    const labelKey = choice === "cloudflare" ? "connection.cloudflare" : "connection.tailscale";
-                    return (
-                      <View
-                        testID={`connection-method-${choice}`}
-                        role="tab"
-                        focusable
-                        accessibilityLabel={t(labelKey)}
-                        accessibilityState={{ selected: active(), disabled: disabled() }}
-                        onPress={() => selectMethod(choice)}
-                        onLayout={(e) => updateTabRect(choice, e.bounds.origin.x, e.bounds.size.width)}
-                        style={{ paddingVertical: space(1), opacity: disabled() ? dim : 1 }}
-                      >
-                        <Text
-                          class={active() ? "text-foreground" : "text-muted-foreground"}
-                          style={{
-                            fontSize: type.bodyStrong.size,
-                            lineHeight: type.bodyStrong.line,
-                            fontWeight: active() ? type.bodyStrong.weight : type.body.weight,
-                          }}
-                        >
-                          {t(labelKey)}
-                        </Text>
-                      </View>
-                    );
-                  })}
-                  <View
-                    testID="connection-method-indicator"
-                    accessibilityElementsHidden={true}
-                    importantForAccessibility="no-hide-descendants"
-                    class="bg-primary"
-                    style={{
-                      position: "absolute",
-                      left: 0,
-                      bottom: 0,
-                      width: BAR_BASE,
-                      height: 2,
-                      borderRadius: 1,
-                      transformOrigin: "0px 50%",
-                      opacity: barShown,
-                      pointerEvents: "none",
-                      translate: [barLeft, 0],
-                      scale: [barRight.sub(barLeft).div(BAR_BASE), 1],
-                    }}
-                  />
-                </View>
-                {loading() && !link() ? (
-                  <StatusDot testID="connection-loading" label={t("connection.loading")} variant="busy" size="small" />
-                ) : link() ? (
-                  <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
-                ) : null}
-              </View>
-              {method() === "cloudflare" && linkedUrl() ? (
-                <Text
-                  testID="connection-linked-url"
-                  class="text-muted-foreground"
-                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
-                >
-                  {linkedUrl()!}
-                </Text>
-              ) : null}
-              {method() === "tailscale" && tailscaleLogin() ? (
-                <Text
-                  testID="connection-tailscale-account"
-                  class="text-muted-foreground"
-                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
-                >
-                  {tailscaleLogin()!}
-                </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: space(3) }}>
+              <SegmentedPill
+                indicatorTestID="connection-method-indicator"
+                items={methodOptions}
+                value={method}
+                onChange={selectMethod}
+              />
+              {showLoadingDot() ? (
+                <StatusDot testID="connection-loading" label={t("connection.loading")} variant="busy" size="small" />
+              ) : hasLink() ? (
+                <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
               ) : null}
             </View>
-          ) : link()?.via?.via === props.fixedMethod || pendingAuthUrl() ? (
-            <View style={{ gap: space(1) }}>
+          ) : showFixedStatus() ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
               <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
-              {method() === "tailscale" && tailscaleLogin() ? (
-                <Text
-                  testID="connection-tailscale-account"
-                  class="text-muted-foreground"
-                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
-                >
-                  {tailscaleLogin()!}
-                </Text>
-              ) : null}
             </View>
           ) : null}
 
-          {method() === "cloudflare" ? (
-            <View style={{ gap: FIELD_GAP }}>
-              <TextField
-                testID="connection-url"
-                label={t("connection.url")}
-                placeholder={t("connection.url.placeholder")}
-                value={urlInput()}
-                disabled={saving()}
-                onChange={(e) => {
-                  urlDirty = true;
-                  urlInput.set(e.value);
-                  if (submitError() !== null) submitError.set(null);
-                }}
-              />
-              <TextField
-                testID="connection-code"
-                label={t("connection.code")}
-                placeholder={t("connection.code.placeholder")}
-                value={codeInput()}
-                disabled={saving()}
-                onChange={(e) => {
-                  codeInput.set(e.value);
-                  if (submitError() !== null) submitError.set(null);
-                }}
-              />
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space(3), paddingTop: space(1) }}>
-                <Button
-                  testID="connection-submit"
-                  label={t(saving() ? "connection.connecting" : "connection.connect")}
-                  variant="primary"
-                  disabled={saving() || !props.online()}
-                  onPress={() => void submitCloudflare()}
-                />
-              </View>
-            </View>
-          ) : (
-            <View style={{ gap: FIELD_GAP }}>
-              {tailscaleExpired() ? (
-                <Text
-                  testID="connection-tailscale-expired"
-                  role="alert"
-                  class="text-destructive"
-                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
-                >
-                  {t("connection.tailscale.expired")}
-                </Text>
-              ) : null}
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space(3), paddingTop: space(1) }}>
-                <Button
-                  testID="connection-tailscale-signin"
-                  label={t(
-                    saving()
-                      ? "connection.tailscale.signing_in"
-                      : tailscaleExpired()
-                        ? "connection.tailscale.resignin"
-                        : "connection.tailscale.signin",
-                  )}
-                  variant={link()?.via?.via === "tailscale" && link()?.online && !tailscaleExpired() ? "outline" : "primary"}
-                  disabled={saving() || !props.online()}
-                  onPress={() => void signInTailscale()}
-                />
-                {pendingAuthUrl() ? (
-                  <Button
-                    testID="connection-tailscale-open"
-                    label={t("connection.tailscale.open_link")}
-                    variant="outline"
-                    disabled={saving() || !props.online()}
-                    onPress={() => {
-                      if (props.suppressSubmit?.()) return;
-                      const url = pendingAuthUrl();
-                      if (url) {
-                        submitError.set(null);
-                        void launchAuthPage(url, gen, webviewFailed);
-                      }
-                    }}
-                  />
-                ) : null}
-              </View>
-              {pendingAuthUrl() ? (
-                <View selectable>
-                  <Text
-                    testID="connection-tailscale-url"
-                    class="text-muted-foreground font-mono"
-                    style={{ fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 2 }}
-                  >
-                    {pendingAuthUrl()!}
-                  </Text>
+          {isCloudflare() ? (
+            <SettingsGroup>
+              {showLinkedUrl() ? (
+                <View>
+                  <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
+                    <Text
+                      testID="connection-linked-url"
+                      class="text-muted-foreground font-mono"
+                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
+                    >
+                      {linkedUrl()!}
+                    </Text>
+                  </View>
+                  <SettingsSeam />
                 </View>
               ) : null}
-            </View>
+              <View style={{ padding: space(4), gap: FIELD_GAP }}>
+                <View style={{ gap: space(1) }}>
+                  <Text
+                    class="text-muted-foreground"
+                    style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
+                  >
+                    {t("connection.url")}
+                  </Text>
+                  <InlineInput
+                    testID="connection-url"
+                    insideCard
+                    mono
+                    accessibilityLabel={t("connection.url")}
+                    placeholder={t("connection.url.placeholder")}
+                    value={urlInput}
+                    disabled={saving()}
+                    onChange={(v) => {
+                      urlDirty = true;
+                      urlInput.set(v);
+                      if (submitError() !== null) submitError.set(null);
+                    }}
+                    onSubmit={() => void submitCloudflare()}
+                  />
+                </View>
+                <View style={{ gap: space(1) }}>
+                  <Text
+                    class="text-muted-foreground"
+                    style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
+                  >
+                    {t("connection.code")}
+                  </Text>
+                  <InlineInput
+                    testID="connection-code"
+                    insideCard
+                    mono
+                    accessibilityLabel={t("connection.code")}
+                    placeholder={t("connection.code.placeholder")}
+                    value={codeInput}
+                    disabled={saving()}
+                    onChange={(v) => {
+                      codeInput.set(v);
+                      if (submitError() !== null) submitError.set(null);
+                    }}
+                    onSubmit={() => void submitCloudflare()}
+                  />
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingTop: space(1) }}>
+                  <ActionKey
+                    testID="connection-submit"
+                    label={t(saving() ? "connection.connecting" : "connection.connect")}
+                    variant="primary"
+                    disabled={saving() || !props.online()}
+                    onPress={() => void submitCloudflare()}
+                  />
+                </View>
+              </View>
+            </SettingsGroup>
+          ) : (
+            <SettingsGroup>
+              {hasTailscaleLogin() ? (
+                <View>
+                  <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
+                    <Text
+                      testID="connection-tailscale-account"
+                      class="text-foreground font-mono"
+                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}
+                    >
+                      {tailscaleLogin()!}
+                    </Text>
+                  </View>
+                  <SettingsSeam />
+                </View>
+              ) : null}
+              <View style={{ padding: space(4), gap: FIELD_GAP }}>
+                {tailscaleExpired() ? (
+                  <Text
+                    testID="connection-tailscale-expired"
+                    role="alert"
+                    class="text-destructive"
+                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
+                  >
+                    {t("connection.tailscale.expired")}
+                  </Text>
+                ) : null}
+                <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(2) }}>
+                  <ActionKey
+                    testID="connection-tailscale-signin"
+                    label={t(
+                      saving()
+                        ? "connection.tailscale.signing_in"
+                        : tailscaleExpired()
+                          ? "connection.tailscale.resignin"
+                          : "connection.tailscale.signin",
+                    )}
+                    variant={link()?.via?.via === "tailscale" && link()?.online && !tailscaleExpired() ? "subtle" : "primary"}
+                    insideCard
+                    disabled={saving() || !props.online()}
+                    onPress={() => void signInTailscale()}
+                  />
+                  {hasPendingUrl() ? (
+                    <ActionKey
+                      testID="connection-tailscale-open"
+                      label={t("connection.tailscale.open_link")}
+                      variant="subtle"
+                      insideCard
+                      disabled={saving() || !props.online()}
+                      onPress={() => {
+                        if (props.suppressSubmit?.()) return;
+                        const url = pendingAuthUrl();
+                        if (url) {
+                          submitError.set(null);
+                          void launchAuthPage(url, gen, webviewFailed);
+                        }
+                      }}
+                    />
+                  ) : null}
+                </View>
+                {hasPendingUrl() ? (
+                  <View selectable>
+                    <Text
+                      testID="connection-tailscale-url"
+                      class="text-muted-foreground font-mono"
+                      style={{ fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 2 }}
+                    >
+                      {pendingAuthUrl()!}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </SettingsGroup>
           )}
 
           {error() ? (
@@ -700,7 +618,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
             >
               <View
                 testID="tailscale-auth-bar"
-                class="border-b border-border"
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
@@ -709,6 +626,8 @@ export function ConnectionPage(props: ConnectionPageProps) {
                   paddingHorizontal: space(4),
                   paddingVertical: space(2),
                   minHeight: row.control + space(4),
+                  borderBottomWidth: 1,
+                  borderBottomColor: hairline(),
                 }}
               >
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), flex: 1, minWidth: 0 }}>
@@ -727,10 +646,10 @@ export function ConnectionPage(props: ConnectionPageProps) {
                     {t("connection.tailscale")}
                   </Text>
                 </View>
-                <Button
+                <ActionKey
                   testID="tailscale-auth-external"
                   label={t("connection.tailscale.open_link")}
-                  variant="outline"
+                  variant="subtle"
                   onPress={() => {
                     closeInAppAuth();
                     void launchAuthPage(url, gen, true);

@@ -1,4 +1,5 @@
 import {
+  cleanup,
   colorScheme,
   createAnimatedValue,
   effect,
@@ -14,7 +15,7 @@ import {
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
 import { Icon, Input } from "../ui/kit";
-import { duration, slide } from "../ui/motion";
+import { crossFade, duration, glide, land, slide } from "../ui/motion";
 import { dim, icon, row, space, type } from "../ui/tokens";
 
 const SWITCH_W = platform.desktop ? 36 : 44;
@@ -276,20 +277,26 @@ export type InlineInputProps = {
   accessibilityLabel: string;
   disabled?: boolean;
   insideCard?: boolean;
+  mono?: boolean;
+  multiline?: boolean;
+  minHeight?: number;
+  maxHeight?: number;
   onChange: (value: string) => void;
   onSubmit?: () => void;
 };
 
-/** Clean single-line recessed Inter input without forced ALL-CAPS header labels. */
+/** Clean recessed input (single-line or multiline) without forced ALL-CAPS header labels. */
 export function InlineInput(props: InlineInputProps) {
   const focused = signal(false);
   const off = () => Boolean(props.disabled);
+  const multi = Boolean(props.multiline);
   return (
     <View
       style={{
-        minHeight: KEY_H,
-        justifyContent: "center",
+        minHeight: multi ? undefined : KEY_H,
+        justifyContent: multi ? "flex-start" : "center",
         paddingHorizontal: space(3),
+        paddingVertical: multi ? space(2) : 0,
         borderRadius: KEY_R,
         backgroundColor: props.insideCard ? token("background") : token("card"),
         borderWidth: 1,
@@ -299,6 +306,7 @@ export function InlineInput(props: InlineInputProps) {
     >
       <Input
         testID={props.testID}
+        multiline={multi}
         accessibilityLabel={props.accessibilityLabel}
         placeholder={props.placeholder}
         value={props.value()}
@@ -306,16 +314,244 @@ export function InlineInput(props: InlineInputProps) {
         onFocus={() => focused.set(true)}
         onBlur={() => focused.set(false)}
         onChange={(e) => props.onChange(e.value)}
-        onSubmit={off() ? undefined : props.onSubmit}
+        onSubmit={off() || multi ? undefined : props.onSubmit}
         class="text-foreground"
         style={{
-          fontSize: type.body.size,
-          lineHeight: type.body.line,
+          ...(props.mono ? { fontFamily: token("font-mono") } : null),
+          fontSize: props.mono && multi ? type.small.size : type.body.size,
+          lineHeight: props.mono && multi ? type.small.line : type.body.line,
           fontWeight: type.body.weight,
+          ...(props.minHeight !== undefined ? { minHeight: props.minHeight } : null),
+          ...(props.maxHeight !== undefined ? { maxHeight: props.maxHeight } : null),
           placeholderColor: token("muted-foreground"),
           caretColor: token("ring"),
         }}
       />
+    </View>
+  );
+}
+
+const PILL_INSET = 3;
+const PILL_R = 5;
+const PILL_BASE = 100;
+const PILL_REACH = space(2);
+
+export type SegmentedOption<T extends string> = {
+  id: T;
+  label: () => string;
+  testID?: string;
+  disabled?: () => boolean;
+};
+
+export type SegmentedPillProps<T extends string> = {
+  indicatorTestID?: string;
+  items: readonly SegmentedOption<T>[];
+  value: () => T;
+  onChange: (next: T) => void;
+};
+
+/** Horizontal segmented control whose concentric capsule stretches toward the chosen tab, then settles (A7). */
+export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
+  const pillLeft = createAnimatedValue(PILL_INSET);
+  const pillRight = createAnimatedValue(PILL_INSET + PILL_R * 2 + 1);
+  const pillShown = createAnimatedValue(0);
+
+  const rects = new Map<T, { x: number; w: number }>();
+  let trackWidth = 0;
+  let placed = false;
+  let animating = false;
+  let moves = 0;
+  let lastLeft = Number.NaN;
+  let lastRight = Number.NaN;
+  let lastValue: T = untracked(props.value);
+  let animatedTarget: T | null = null;
+
+  const snap = (id: T) => {
+    const r = rects.get(id);
+    if (!r) return;
+    const left = r.x;
+    const right = r.x + Math.max(PILL_R * 2 + 1, r.w);
+    if (placed && !animating && lastLeft === left && lastRight === right) return;
+    lastLeft = left;
+    lastRight = right;
+    pillLeft.set(left);
+    pillRight.set(right);
+    pillShown.set(1);
+    placed = true;
+    animating = false;
+  };
+
+  const animateTo = (from: T, to: T) => {
+    const start = rects.get(from);
+    const end = rects.get(to);
+    if (!end) return;
+    if (!start || !placed) {
+      snap(to);
+      return;
+    }
+    const moveId = ++moves;
+    animating = true;
+    const targetOf = () => {
+      const latest = rects.get(to) ?? end;
+      return { left: latest.x, right: latest.x + Math.max(PILL_R * 2 + 1, latest.w) };
+    };
+    const initial = targetOf();
+    if (reduceMotion()) {
+      void crossFade(pillShown, () => moveId === moves, () => {
+        const t = targetOf();
+        lastLeft = t.left;
+        lastRight = t.right;
+        pillLeft.set(t.left);
+        pillRight.set(t.right);
+      }).then(() => {
+        if (moveId === moves) animating = false;
+      });
+      return;
+    }
+    const rightward = initial.left >= start.x;
+    const ms = duration("indicator");
+    const first = Math.round(ms * 0.35);
+    const [lead, tail] = rightward ? [pillRight, pillLeft] : [pillLeft, pillRight];
+    const leadInit = rightward ? initial.right : initial.left;
+    const maxRight = trackWidth > 0 ? Math.max(leadInit, trackWidth - PILL_INSET) : leadInit + PILL_REACH;
+    const reach = rightward ? Math.min(maxRight, leadInit + PILL_REACH) : Math.max(PILL_INSET, leadInit - PILL_REACH);
+    void glide(lead, reach, first).then(() => {
+      if (moveId !== moves) return;
+      const t = targetOf();
+      const leadTarget = rightward ? t.right : t.left;
+      const tailTarget = rightward ? t.left : t.right;
+      void Promise.all([land(lead, leadTarget), glide(tail, tailTarget, ms - first)]).then(() => {
+        if (moveId === moves) snap(to);
+      });
+    });
+  };
+
+  effect(() => {
+    const next = props.value();
+    untracked(() => {
+      if (next === lastValue) return;
+      const prev = lastValue;
+      lastValue = next;
+      if (animatedTarget === next) {
+        animatedTarget = null;
+        animateTo(prev, next);
+      } else {
+        ++moves;
+        animating = false;
+        snap(next);
+      }
+    });
+  });
+
+  cleanup(() => {
+    ++moves;
+  });
+
+  const updateRect = (id: T, x: number, w: number) => {
+    const prev = rects.get(id);
+    if (prev && prev.x === x && prev.w === w) return;
+    rects.set(id, { x, w });
+    if (id !== props.value()) return;
+    if (!placed || !animating) {
+      ++moves;
+      snap(id);
+    }
+  };
+
+  const trackBg = () => (colorScheme() === "dark" ? token("card") : token("muted"));
+  const capsuleBg = () => (colorScheme() === "dark" ? token("background") : token("card"));
+  const part = { position: "absolute", top: PILL_INSET, bottom: PILL_INSET, left: 0 } as const;
+
+  return (
+    <View
+      role="tablist"
+      onLayout={(e) => {
+        if (e.bounds.size.width > 0) trackWidth = e.bounds.size.width;
+      }}
+      style={{
+        position: "relative",
+        flexDirection: "row",
+        alignSelf: "flex-start",
+        maxWidth: "100%",
+        padding: PILL_INSET,
+        borderRadius: token("radius"),
+        backgroundColor: trackBg(),
+        borderWidth: 1,
+        borderColor: hairline(),
+      }}
+    >
+      <View
+        testID={props.indicatorTestID}
+        accessibilityElementsHidden={true}
+        importantForAccessibility="no-hide-descendants"
+        style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: pillShown, pointerEvents: "none" }}
+      >
+        <View style={{ ...part, width: PILL_R * 2, borderRadius: PILL_R, backgroundColor: capsuleBg(), translate: [pillLeft, 0] }} />
+        <View
+          style={{
+            ...part,
+            width: PILL_BASE,
+            backgroundColor: capsuleBg(),
+            transformOrigin: "0px 50%",
+            translate: [pillLeft.add(PILL_R), 0],
+            scale: [pillRight.sub(pillLeft).sub(PILL_R * 2).div(PILL_BASE), 1],
+          }}
+        />
+        <View
+          style={{
+            ...part,
+            width: PILL_R * 2,
+            borderRadius: PILL_R,
+            backgroundColor: capsuleBg(),
+            translate: [pillRight.sub(PILL_R * 2), 0],
+          }}
+        />
+      </View>
+      {props.items.map((item) => {
+        const active = () => props.value() === item.id;
+        const off = () => Boolean(item.disabled?.());
+        return (
+          <View
+            testID={item.testID}
+            role="tab"
+            focusable={!off()}
+            disabled={off()}
+            accessibilityLabel={item.label()}
+            accessibilityState={{ selected: active(), disabled: off() }}
+            onPress={() => {
+              if (off() || active()) return;
+              const before = untracked(props.value);
+              animatedTarget = item.id;
+              props.onChange(item.id);
+              if (untracked(props.value) === before) animatedTarget = null;
+            }}
+            onLayout={(e) => updateRect(item.id, e.bounds.origin.x, e.bounds.size.width)}
+            hoverStyle={active() || off() ? undefined : { opacity: 0.85 }}
+            focusVisibleStyle={{ borderWidth: 2, borderColor: token("ring") }}
+            style={{
+              minHeight: platform.desktop ? space(7) : space(9),
+              paddingHorizontal: platform.desktop ? space(3) : space(4),
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: PILL_R,
+              zIndex: 1,
+              opacity: off() ? dim : 1,
+            }}
+          >
+            <Text
+              class={active() ? "text-foreground" : "text-muted-foreground"}
+              style={{
+                fontSize: type.smallStrong.size,
+                lineHeight: type.smallStrong.line,
+                fontWeight: active() ? type.smallStrong.weight : type.small.weight,
+                numberOfLines: 1,
+              }}
+            >
+              {item.label()}
+            </Text>
+          </View>
+        );
+      })}
     </View>
   );
 }

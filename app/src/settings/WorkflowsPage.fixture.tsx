@@ -327,6 +327,34 @@ function Fixture() {
         >
           <Text style={{ fontSize: type.small.size }}>release-agents</Text>
         </View>
+        <View
+          testID="fixture-only-main"
+          role="button"
+          focusable
+          onPress={() => {
+            agentsByMachine.local = agentsByMachine.local.map((a) =>
+              a.decl.id === "pi"
+                ? { ...a, enabled: { on: true, models: ["-", "pi-1"], manual: ["-"] } }
+                : { ...a, enabled: { ...a.enabled, on: false } },
+            );
+            syncedAgents.set(cloneAgents(agentsByMachine.local));
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>only-main</Text>
+        </View>
+        <View
+          testID="fixture-enable-worker"
+          role="button"
+          focusable
+          onPress={() => {
+            agentsByMachine.local = agentsByMachine.local.map((a) =>
+              a.decl.id === "codex" ? { ...a, enabled: { ...a.enabled, on: true } } : a,
+            );
+            syncedAgents.set(cloneAgents(agentsByMachine.local));
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>enable-worker</Text>
+        </View>
       </View>
 
       <View class="flex-1" style={{ minHeight: 0 }}>

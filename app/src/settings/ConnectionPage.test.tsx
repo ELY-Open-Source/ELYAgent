@@ -87,7 +87,7 @@ test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, an
   // Switching to zh-CN updates all copy cleanly, and offline Core shows offline state.
   await app.press("id:fixture-lang-zh");
   await app.waitFor("text:已连接");
-  expect(app.shows("text:HUB 地址")).toBe(true);
+  expect(app.shows("text:Hub 地址")).toBe(true);
   expect(app.shows("text:配对码")).toBe(true);
 
   await app.press("id:fixture-toggle-online");
@@ -134,7 +134,7 @@ test("ConnectionPage handles Tailscale sign-in, browser open, expiry alert, re-s
   await app.waitFor("text:EXPIRED");
   await app.waitFor("id:connection-tailscale-expired");
   expect(app.shows("text:Tailscale sign-in expired")).toBe(true);
-  expect(app.shows("text:SIGN IN AGAIN")).toBe(true);
+  expect(app.shows("text:Sign in again")).toBe(true);
 
   // zh-CN expired copy updates live.
   await app.press("id:fixture-lang-zh");
@@ -167,7 +167,7 @@ test("ConnectionPage disables method switching while link.set is in flight and k
   await app.press("id:fixture-ts-start-fail");
   await app.press("id:fixture-hold-set");
   await app.press("id:connection-tailscale-signin");
-  await app.waitFor("text:SIGNING IN");
+  await app.waitFor("text:Signing in");
 
   expect(app.accessibility("id:connection-method-cloudflare")!.disabled).toBe(true);
   await expect(app.press("id:connection-method-cloudflare")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
@@ -187,7 +187,7 @@ test("ConnectionPage disables method switching while link.set is in flight and k
   await app.type("id:connection-url", "https://down.example.com");
   await app.type("id:connection-code", "ABCD-2345");
   await app.press("id:connection-submit");
-  await app.waitFor("text:CONNECTING");
+  await app.waitFor("text:Connecting");
 
   expect(app.accessibility("id:connection-method-tailscale")!.disabled).toBe(true);
   await expect(app.press("id:connection-method-tailscale")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
@@ -292,4 +292,30 @@ test("ConnectionPage liquid tab indicator tracks Cloudflare and Tailscale switch
   await app.press("id:connection-method-cloudflare");
   await app.waitFor("id:connection-url");
   expect(app.shows("id:connection-method-indicator")).toBe(true);
+});
+
+test("320 pt phone ConnectionPage fits segmented pill, status, Cloudflare inputs, and Tailscale actions within viewport", async () => {
+  const app = await open("./ConnectionPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
+  await app.waitFor("id:settings-connection");
+  await app.waitFor("id:connection-url");
+
+  for (const id of ["connection-method-cloudflare", "connection-method-tailscale", "connection-status", "connection-url", "connection-code", "connection-submit"]) {
+    const rect = app.layout(`id:${id}`)!;
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(320);
+  }
+
+  // Pressing Enter in pairing code submits Cloudflare pairing directly.
+  await app.type("id:connection-url", "https://hub.example.com");
+  await app.type("id:connection-code", "ABCD-2345");
+  await app.submit("id:connection-code");
+  await app.waitFor("text:CONNECTED");
+
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  const signin = app.layout("id:connection-tailscale-signin")!;
+  expect(signin.width).toBeGreaterThan(0);
+  expect(signin.x + signin.width).toBeLessThanOrEqual(320);
 });

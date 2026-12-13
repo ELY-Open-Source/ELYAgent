@@ -154,7 +154,7 @@ test("MobileOnboarding supports back button, predictive back, in-flight lock, an
   await app.type("id:connection-url", "https://hub.example.com");
   await app.type("id:connection-code", "AB23-CD45");
   await app.press("id:connection-submit");
-  await app.waitFor("text:CONNECTING");
+  await app.waitFor("text:Connecting");
 
   await app.press("id:ctl-back-press");
   await app.waitFor("text:back=true");

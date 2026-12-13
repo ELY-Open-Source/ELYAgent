@@ -89,19 +89,19 @@ test("Worker role dropdown excludes disabled and main-only agents, and external 
   await app.press("id:workflow-role-add");
   await app.waitFor("id:workflow-role-agent-5");
 
-  // Open Worker role's agent dropdown: Claude Code and Codex appear; main-only `pi` and disabled `Antigravity` do not.
+  // Open Worker role's agent picker: Claude Code and Codex appear; main-only `pi` and disabled `Antigravity` do not.
   await app.press("id:workflow-role-agent-5");
-  await app.waitFor("text:CODEX");
-  expect(app.shows("text:CLAUDE CODE")).toBe(true);
-  expect(app.shows("text:CODEX")).toBe(true);
-  expect(app.shows("text:ANTIGRAVITY")).toBe(false);
-  expect(app.shows("text:PI")).toBe(false);
-  await app.press("text:CLAUDE CODE");
+  await app.waitFor("id:workflow-role-agent-5:menu");
+  expect(app.shows("id:workflow-role-agent-5:menu >> text:Claude Code")).toBe(true);
+  expect(app.shows("id:workflow-role-agent-5:menu >> text:Codex")).toBe(true);
+  expect(app.shows("id:workflow-role-agent-5:menu >> text:Antigravity")).toBe(false);
+  expect(app.shows("id:workflow-role-agent-5:menu >> text:pi")).toBe(false);
+  await app.press("id:workflow-role-agent-5:menu >> text:Claude Code");
 
   // Pick claude-sonnet-4-6 on main role, then externally disable it while editor stays open.
   await app.press("id:workflow-role-model-main");
-  await app.waitFor("text:CLAUDE-SONNET-4-6");
-  await app.press("text:CLAUDE-SONNET-4-6");
+  await app.waitFor("id:workflow-role-model-main:menu");
+  await app.press("id:workflow-role-model-main:menu >> text:claude-sonnet-4-6");
 
   await app.type("id:workflow-name", "model-check");
   await app.type("id:workflow-role-name-5", "reviewer");
@@ -112,11 +112,12 @@ test("Worker role dropdown excludes disabled and main-only agents, and external 
   await app.waitFor("id:workflow-form-error");
   expect(app.shows("id:workflow-item-model-check")).toBe(false);
 
-  // Re-opening Model dropdown no longer lists claude-sonnet-4-6; choosing Default lets Save succeed.
+  // Re-opening Model picker no longer lists claude-sonnet-4-6; choosing Default lets Save succeed.
   await app.press("id:workflow-role-model-main");
-  await app.waitFor("text:CLAUDE-OPUS-4-6");
-  expect(app.shows("text:CLAUDE-SONNET-4-6")).toBe(false);
-  await app.press("text:DEFAULT");
+  await app.waitFor("id:workflow-role-model-main:menu");
+  expect(app.shows("id:workflow-role-model-main:menu >> text:claude-opus-4-6")).toBe(true);
+  expect(app.shows("id:workflow-role-model-main:menu >> text:claude-sonnet-4-6")).toBe(false);
+  await app.press("id:workflow-role-model-main:menu >> text:Default");
   await app.press("id:workflow-save");
   await app.waitFor("id:workflow-item-model-check");
 });
@@ -225,4 +226,110 @@ test("Duplicate stays disabled until initial agents.list arrives so copied roles
   await app.waitFor("id:workflow-editor");
   expect(app.shows("text:Claude Code")).toBe(true);
   expect(app.shows("text:Codex")).toBe(true);
+});
+
+test("320 pt phone WorkflowsPage fits selector pills, read-only roles, and editable role rows cleanly without overlap", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
+  await app.waitFor("id:workflow-readonly");
+
+  for (const id of ["workflow-item-ely", "workflows-new", "workflow-readonly-name", "workflow-duplicate", "workflow-readonly-role-main"]) {
+    const rect = app.layout(`id:${id}`)!;
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(320);
+  }
+
+  // Selector pill and New workflow button must not overlap on 320 pt viewport.
+  const elyPill = app.layout("id:workflow-item-ely")!;
+  const newBtn = app.layout("id:workflows-new")!;
+  const noOverlap =
+    elyPill.x + elyPill.width <= newBtn.x ||
+    newBtn.x + newBtn.width <= elyPill.x ||
+    elyPill.y + elyPill.height <= newBtn.y ||
+    newBtn.y + newBtn.height <= elyPill.y;
+  expect(noOverlap).toBe(true);
+
+  // Built-in ely shows Built-in / Default once in the selector strip, never duplicated in the read-only header.
+  expect(app.count("text:Built-in")).toBe(1);
+  expect(app.count("text:Default")).toBe(1);
+
+  await app.press("id:workflows-new");
+  await app.waitFor("id:workflow-editor");
+  await app.press("id:workflow-role-add");
+  await app.waitFor("id:workflow-role-remove-5");
+
+  for (const id of [
+    "workflow-name",
+    "workflow-save",
+    "workflow-role-name-main",
+    "workflow-role-name-5",
+    "workflow-role-level-5",
+    "workflow-role-agent-5",
+    "workflow-role-model-5",
+    "workflow-role-remove-5",
+    "workflow-prompt",
+  ]) {
+    const rect = app.layout(`id:${id}`)!;
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(320);
+  }
+});
+
+test("64-char workflow name truncates inside pill on 390 pt phone without clipping or overlapping New workflow", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await app.waitFor("id:workflow-readonly");
+
+  const longName = "w".repeat(64);
+  await app.press("id:workflows-new");
+  await app.waitFor("id:workflow-editor");
+  await app.type("id:workflow-name", longName);
+  await app.press("id:workflow-save");
+  await app.waitFor(`id:workflow-item-${longName}`);
+
+  const pill = app.layout(`id:workflow-item-${longName}`)!;
+  const newBtn = app.layout("id:workflows-new")!;
+  expect(pill.x).toBeGreaterThanOrEqual(0);
+  expect(pill.x + pill.width).toBeLessThanOrEqual(390);
+  expect(pill.clipped).toBe(false);
+  const separated =
+    pill.x + pill.width <= newBtn.x ||
+    newBtn.x + newBtn.width <= pill.x ||
+    pill.y + pill.height <= newBtn.y ||
+    newBtn.y + newBtn.height <= pill.y;
+  expect(separated).toBe(true);
+});
+
+test("clicking an empty Worker agent picker refreshes agents live, and reserved manual model '-' is excluded from workflow picker", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-readonly");
+
+  // Disable Worker agents so only main-only `pi` (with manual model "-" and "pi-1") remains enabled.
+  await app.press("id:fixture-only-main");
+  await app.press("id:workflows-new");
+  await app.waitFor("id:workflow-editor");
+  await app.press("id:workflow-role-add");
+  await app.waitFor("id:workflow-role-agent-5");
+  await app.waitFor("text:No Worker agents");
+
+  // Select `pi` on main role; its Model menu lists Default and pi-1, never a duplicate/colliding "-" entry.
+  await app.press("id:workflow-role-agent-main");
+  await app.waitFor("id:workflow-role-agent-main:menu");
+  await app.press("id:workflow-role-agent-main:menu >> text:pi");
+  await app.press("id:workflow-role-model-main");
+  await app.waitFor("id:workflow-role-model-main:menu");
+  expect(app.shows("id:workflow-role-model-main:menu >> text:Default")).toBe(true);
+  expect(app.shows("id:workflow-role-model-main:menu >> text:pi-1")).toBe(true);
+  expect(app.shows("id:workflow-role-model-main:menu >> text:-")).toBe(false);
+  await app.keyboard.press("escape");
+
+  // Another client enables Codex (Worker-capable); clicking the empty Worker agent cell refreshes agents and unlocks Codex.
+  await app.press("id:fixture-enable-worker");
+  await app.press("id:workflow-role-agent-5");
+  await app.waitUntil(() => !app.shows("text:No Worker agents"));
+  await app.press("id:workflow-role-agent-5");
+  await app.waitFor("id:workflow-role-agent-5:menu");
+  expect(app.shows("id:workflow-role-agent-5:menu >> text:Codex")).toBe(true);
 });

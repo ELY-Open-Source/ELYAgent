@@ -9,7 +9,7 @@ for (const reducedMotion of [false, true]) {
     await app.waitFor("id:settings-connection", { timeout: 5000 });
     await app.waitFor("id:connection-tailscale-expired", { timeout: 5000 });
     expect(app.shows("id:connection-tailscale-signin")).toBe(true);
-    expect(app.shows("text:SIGN IN AGAIN")).toBe(true);
+    expect(app.shows("text:Sign in again")).toBe(true);
     expect(app.shows("id:settings-appearance")).toBe(false);
   });
 }

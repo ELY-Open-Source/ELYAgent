@@ -58,6 +58,10 @@ describe("settings workflows model", () => {
     expect(selectableModels(agents, "claude")).toEqual(["claude-opus-5-5"]);
     expect(selectableModels(agents, "codex")).toEqual([]);
     expect(selectableModels(agents, "missing")).toEqual([]);
+
+    // Core workflow format forbids "-" and whitespace model IDs; selectableModels filters them so Default ("-") never collides.
+    const withReserved = [makeAgent("claude", "worker", true, ["-", "bad model", "claude-opus-5-5"])];
+    expect(selectableModels(withReserved, "claude")).toEqual(["claude-opus-5-5"]);
   });
 
   test("duplicateDraft picks a unique valid name and strips unavailable agents/models", () => {

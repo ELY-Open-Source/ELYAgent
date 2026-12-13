@@ -60,10 +60,10 @@ export function selectableAgents(agents: readonly AgentInfo[], isMain: boolean):
   return agents.filter((a) => a.enabled.on && (isMain ? a.fit !== "unusable" : a.fit === "worker"));
 }
 
-/** Models selectable for an agent in the workflow editor: only enabled models of an enabled agent. */
+/** Models selectable for an agent in the workflow editor: only enabled single-word models valid in Core workflow format. */
 export function selectableModels(agents: readonly AgentInfo[], agentId: string): string[] {
   const info = agents.find((a) => a.decl.id === agentId && a.enabled.on);
-  return info ? [...info.enabled.models] : [];
+  return info ? info.enabled.models.filter(isValidSingleWord) : [];
 }
 
 /** Converts a saved workflow into an editable draft with stable role keys, keeping `main` first. */
