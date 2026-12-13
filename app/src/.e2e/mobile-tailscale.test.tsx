@@ -22,13 +22,12 @@ test(
 );
 
 test(
-  "phone App starts embedded libtailscale and opens real Tailscale sign-in inside the in-app WebView overlay",
+  "phone App first launch chooses Tailscale, starts embedded libtailscale, and opens real sign-in inside the in-app WebView overlay",
   async () => {
     const app = await open("../App.tsx", { network: "live" });
-    await app.waitFor("id:conn-mobile-unlinked", { timeout: 15_000 });
-    await app.press("id:conn-mobile-unlinked");
-    await app.waitFor("id:connection-method-tailscale", { timeout: 10_000 });
-    await app.press("id:connection-method-tailscale");
+    await app.waitFor("id:mobile-onboarding", { timeout: 15_000 });
+    await app.waitFor("id:onboarding-choose-tailscale", { timeout: 10_000 });
+    await app.press("id:onboarding-choose-tailscale");
     await app.waitFor("id:connection-tailscale-signin", { timeout: 10_000 });
     await app.press("id:connection-tailscale-signin");
     await app.waitFor("id:tailscale-auth-sheet", { timeout: 30_000 });
@@ -38,6 +37,7 @@ test(
     await app.press("id:tailscale-auth-close");
     await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"), { timeout: 5_000 });
     await app.waitFor("id:connection-tailscale-open", { timeout: 5_000 });
+    expect(app.shows("id:mobile-onboarding")).toBe(true);
   },
   120_000,
 );

@@ -1,8 +1,24 @@
-import { cleanup, effect, openUrl, Overlay, platform, safeAreaInsets, signal, Text, View, WebView, type JSX } from "nsh";
+import {
+  cleanup,
+  createAnimatedValue,
+  effect,
+  openUrl,
+  Overlay,
+  platform,
+  reduceMotion,
+  safeAreaInsets,
+  signal,
+  Text,
+  View,
+  WebView,
+  type JSX,
+} from "nsh";
 import { t } from "nsh/i18n";
+import { Failed } from "../net/core";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
 import { Button, IconButton, StatusDot, TextField } from "../ui/kit";
+import { crossFade, duration, glide, land } from "../ui/motion";
 import { dim, row, space, type } from "../ui/tokens";
 import { classifyLinkError, normalizeHubUrl, normalizePairingCode, type LinkErrorDisplay } from "./connection";
 
@@ -10,6 +26,8 @@ const LINK_POLL_MS = 2000;
 const LINK_IDLE_POLL_MS = 4000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
 const FIELD_GAP = platform.desktop ? space(3) : space(4);
+const BAR_BASE = 100;
+const BAR_REACH = space(2);
 
 type Method = "cloudflare" | "tailscale";
 
@@ -30,6 +48,16 @@ export type ConnectionPageProps = {
   inAppAuth?: () => Promise<boolean>;
   /** Optional custom in-app WebView renderer for headless tests. */
   renderAuthWebView?: (url: string, onError: (detail: string) => void) => JSX.Element;
+  /** Lock to a single connection method and hide the method switcher (used by mobile first-launch step 2). */
+  fixedMethod?: Method;
+  /** Invoked when pairing or Tailscale sign-in completes so first-launch can transition into the main workspace. */
+  onComplete?: () => void;
+  /** Reports whether a pairing or sign-in request is currently in flight. */
+  onSavingChange?: (saving: boolean) => void;
+  /** Reports whether the full-screen in-app Tailscale auth WebView overlay is open. */
+  onAuthOverlayChange?: (open: boolean) => void;
+  /** Suppresses submissions while a containing mobile layer is dragging or closing. */
+  suppressSubmit?: () => boolean;
   /** Override poll interval for live status sync (tests use a short interval). */
   pollMs?: number;
 };
@@ -37,7 +65,7 @@ export type ConnectionPageProps = {
 /** Settings -> Connection page: two-choice Cloudflare pairing or Tailscale sign-in with live status and expiry notice. */
 export function ConnectionPage(props: ConnectionPageProps) {
   const link = signal<Link | null>(null);
-  const method = signal<Method>("cloudflare");
+  const method = signal<Method>(props.fixedMethod ?? "cloudflare");
   const loading = signal(false);
   const saving = signal(false);
   const loadError = signal<LinkErrorDisplay | null>(null);
@@ -47,6 +75,9 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const pendingAuthUrl = signal<string | null>(null);
   const inAppAuth = signal<{ url: string; seq: number } | null>(null);
   const insets = safeAreaInsets();
+  const barLeft = createAnimatedValue(0);
+  const barRight = createAnimatedValue(1);
+  const barShown = createAnimatedValue(0);
 
   let urlDirty = false;
   let methodDirty = false;
@@ -56,6 +87,91 @@ export function ConnectionPage(props: ConnectionPageProps) {
   let webviewFailed = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let wasOnline: boolean | null = null;
+  let tabRects: Partial<Record<Method, { x: number; w: number }>> = {};
+  let barPlaced = false;
+  let barAnimating = false;
+  let barMoves = 0;
+  let lastBarLeft = Number.NaN;
+  let lastBarRight = Number.NaN;
+
+  const snapIndicator = (choice: Method) => {
+    const rect = tabRects[choice];
+    if (!rect) return;
+    const left = rect.x;
+    const right = rect.x + Math.max(1, rect.w);
+    if (barPlaced && !barAnimating && lastBarLeft === left && lastBarRight === right) return;
+    lastBarLeft = left;
+    lastBarRight = right;
+    barLeft.set(left);
+    barRight.set(right);
+    barShown.set(1);
+    barPlaced = true;
+    barAnimating = false;
+  };
+
+  const animateIndicator = (from: Method, to: Method) => {
+    const start = tabRects[from];
+    const end = tabRects[to];
+    if (!end) return;
+    if (!start || !barPlaced) {
+      snapIndicator(to);
+      return;
+    }
+    const id = ++barMoves;
+    barAnimating = true;
+    const targetOf = () => {
+      const latest = tabRects[to] ?? end;
+      const w = Math.max(1, latest.w);
+      return { left: latest.x, right: latest.x + w };
+    };
+    const initial = targetOf();
+    if (reduceMotion()) {
+      void crossFade(barShown, () => id === barMoves, () => {
+        const t = targetOf();
+        lastBarLeft = t.left;
+        lastBarRight = t.right;
+        barLeft.set(t.left);
+        barRight.set(t.right);
+      }).then(() => {
+        if (id === barMoves) barAnimating = false;
+      });
+      return;
+    }
+    const rightward = initial.left >= start.x;
+    const ms = duration("indicator");
+    const first = Math.round(ms * 0.35);
+    const [lead, tail] = rightward ? [barRight, barLeft] : [barLeft, barRight];
+    const leadInit = rightward ? initial.right : initial.left;
+    const reach = rightward ? leadInit + BAR_REACH : Math.max(0, leadInit - BAR_REACH);
+    void glide(lead, reach, first).then(() => {
+      if (id !== barMoves) return;
+      const t = targetOf();
+      const leadTarget = rightward ? t.right : t.left;
+      const tailTarget = rightward ? t.left : t.right;
+      void Promise.all([land(lead, leadTarget), glide(tail, tailTarget, ms - first)]).then(() => {
+        if (id === barMoves) snapIndicator(to);
+      });
+    });
+  };
+
+  const updateTabRect = (choice: Method, x: number, w: number) => {
+    const prev = tabRects[choice];
+    if (prev && prev.x === x && prev.w === w) return;
+    tabRects[choice] = { x, w };
+    if (choice !== method()) return;
+    if (!barPlaced || !barAnimating) {
+      ++barMoves;
+      snapIndicator(choice);
+    }
+  };
+
+  effect(() => {
+    props.onSavingChange?.(saving());
+  });
+
+  effect(() => {
+    props.onAuthOverlayChange?.(inAppAuth() !== null);
+  });
 
   const closeInAppAuth = () => {
     ++openSeq;
@@ -105,13 +221,17 @@ export function ConnectionPage(props: ConnectionPageProps) {
       link.set(next);
       loadError.set(null);
       props.onStatus?.(next);
-      if (!methodDirty && next.via) {
+      if (!props.fixedMethod && !methodDirty && next.via && method() !== next.via.via) {
         method.set(next.via.via);
+        ++barMoves;
+        barAnimating = false;
+        snapIndicator(next.via.via);
       }
       if (!urlDirty && next.via?.via === "cloudflare") {
         urlInput.set(next.via.url);
       }
-      if (next.via?.via === "tailscale" && next.online && !next.expired) {
+      const tailscaleReady = next.via?.via === "tailscale" && next.online && !next.expired;
+      if (tailscaleReady) {
         pendingAuthUrl.set(null);
         closeInAppAuth();
         webviewFailed = false;
@@ -124,10 +244,15 @@ export function ConnectionPage(props: ConnectionPageProps) {
       }
       const changed = prev ? linkSnapshotKey(prev) !== linkSnapshotKey(next) : next.online || next.expired;
       if (changed) props.onLinked();
+      if (tailscaleReady && method() === "tailscale" && props.onComplete) {
+        props.onComplete();
+        return;
+      }
       schedulePoll(currentGen, next);
     } catch (e) {
       console.error(`settings.connection: link.get failed: ${e}`);
       if (currentGen !== gen || seq !== loadSeq) return;
+      if (e instanceof Failed && e.failure.kind === "io") closeInAppAuth();
       loadError.set(classifyLinkError(e, method()));
       schedulePoll(currentGen, link());
     } finally {
@@ -159,15 +284,20 @@ export function ConnectionPage(props: ConnectionPageProps) {
     ++gen;
     ++loadSeq;
     ++openSeq;
+    ++barMoves;
     clearPoll();
+    props.onSavingChange?.(false);
+    props.onAuthOverlayChange?.(false);
   });
 
   const selectMethod = (next: Method) => {
-    if (saving() || method() === next) return;
+    if (props.fixedMethod || saving() || method() === next) return;
+    const prev = method();
     methodDirty = true;
     closeInAppAuth();
     webviewFailed = false;
     method.set(next);
+    animateIndicator(prev, next);
     submitError.set(null);
   };
 
@@ -206,7 +336,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
   };
 
   const submitCloudflare = async () => {
-    if (!props.online() || saving()) return;
+    if (!props.online() || saving() || props.suppressSubmit?.()) return;
     const url = normalizeHubUrl(urlInput());
     if (!url) {
       submitError.set({ key: "connection.error.url", raw: null });
@@ -240,6 +370,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
       link.set(next);
       props.onStatus?.(next);
       props.onLinked();
+      props.onComplete?.();
       ok = true;
     } catch (e) {
       console.error(`settings.connection: link.set(cloudflare) failed: ${e}`);
@@ -250,11 +381,11 @@ export function ConnectionPage(props: ConnectionPageProps) {
         if (!ok && props.online() && pollTimer === null) schedulePoll(currentGen, link());
       }
     }
-    if (ok && currentGen === gen) void fetchLink(false);
+    if (ok && currentGen === gen && !props.onComplete) void fetchLink(false);
   };
 
   const signInTailscale = async () => {
-    if (!props.online() || saving()) return;
+    if (!props.online() || saving() || props.suppressSubmit?.()) return;
     const currentGen = gen;
     ++loadSeq;
     ++openSeq;
@@ -277,6 +408,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
       link.set(next);
       props.onStatus?.(next);
       props.onLinked();
+      if (loginUrl === null) props.onComplete?.();
       ok = true;
     } catch (e) {
       console.error(`settings.connection: link.set(tailscale) failed: ${e}`);
@@ -288,8 +420,12 @@ export function ConnectionPage(props: ConnectionPageProps) {
       }
     }
     if (ok && currentGen === gen) {
-      if (loginUrl) void launchAuthPage(loginUrl, currentGen);
-      void fetchLink(false);
+      if (loginUrl) {
+        void launchAuthPage(loginUrl, currentGen);
+        void fetchLink(false);
+      } else if (!props.onComplete) {
+        void fetchLink(false);
+      }
     }
   };
 
@@ -346,63 +482,97 @@ export function ConnectionPage(props: ConnectionPageProps) {
         </View>
       ) : (
         <View testID="settings-connection" style={{ gap: SECTION_GAP, width: "100%", maxWidth: space(120) }}>
-          <View style={{ gap: space(1) }}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(3), minHeight: row.control }}>
-              <View style={{ flexDirection: "row", gap: platform.desktop ? space(4) : space(5) }}>
-                {(["cloudflare", "tailscale"] as const).map((choice) => {
-                  const active = () => method() === choice;
-                  const disabled = () => saving() && !active();
-                  const labelKey = choice === "cloudflare" ? "connection.cloudflare" : "connection.tailscale";
-                  return (
-                    <View
-                      testID={`connection-method-${choice}`}
-                      role="tab"
-                      focusable
-                      accessibilityLabel={t(labelKey)}
-                      accessibilityState={{ selected: active(), disabled: disabled() }}
-                      onPress={() => selectMethod(choice)}
-                      style={{ gap: space(1), paddingVertical: space(1), opacity: disabled() ? dim : 1 }}
-                    >
-                      <Text
-                        class={active() ? "text-foreground" : "text-muted-foreground"}
-                        style={{
-                          fontSize: type.bodyStrong.size,
-                          lineHeight: type.bodyStrong.line,
-                          fontWeight: active() ? type.bodyStrong.weight : type.body.weight,
-                        }}
+          {!props.fixedMethod ? (
+            <View style={{ gap: space(1) }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(3), minHeight: row.control }}>
+                <View style={{ flexDirection: "row", gap: platform.desktop ? space(4) : space(5), position: "relative", paddingBottom: space(1) }}>
+                  {(["cloudflare", "tailscale"] as const).map((choice) => {
+                    const active = () => method() === choice;
+                    const disabled = () => saving() && !active();
+                    const labelKey = choice === "cloudflare" ? "connection.cloudflare" : "connection.tailscale";
+                    return (
+                      <View
+                        testID={`connection-method-${choice}`}
+                        role="tab"
+                        focusable
+                        accessibilityLabel={t(labelKey)}
+                        accessibilityState={{ selected: active(), disabled: disabled() }}
+                        onPress={() => selectMethod(choice)}
+                        onLayout={(e) => updateTabRect(choice, e.bounds.origin.x, e.bounds.size.width)}
+                        style={{ paddingVertical: space(1), opacity: disabled() ? dim : 1 }}
                       >
-                        {t(labelKey)}
-                      </Text>
-                      <View class={active() ? "bg-primary" : undefined} style={{ height: 2 }} />
-                    </View>
-                  );
-                })}
+                        <Text
+                          class={active() ? "text-foreground" : "text-muted-foreground"}
+                          style={{
+                            fontSize: type.bodyStrong.size,
+                            lineHeight: type.bodyStrong.line,
+                            fontWeight: active() ? type.bodyStrong.weight : type.body.weight,
+                          }}
+                        >
+                          {t(labelKey)}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                  <View
+                    testID="connection-method-indicator"
+                    accessibilityElementsHidden={true}
+                    importantForAccessibility="no-hide-descendants"
+                    class="bg-primary"
+                    style={{
+                      position: "absolute",
+                      left: 0,
+                      bottom: 0,
+                      width: BAR_BASE,
+                      height: 2,
+                      borderRadius: 1,
+                      transformOrigin: "0px 50%",
+                      opacity: barShown,
+                      pointerEvents: "none",
+                      translate: [barLeft, 0],
+                      scale: [barRight.sub(barLeft).div(BAR_BASE), 1],
+                    }}
+                  />
+                </View>
+                {loading() && !link() ? (
+                  <StatusDot testID="connection-loading" label={t("connection.loading")} variant="busy" size="small" />
+                ) : link() ? (
+                  <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
+                ) : null}
               </View>
-              {loading() && !link() ? (
-                <StatusDot testID="connection-loading" label={t("connection.loading")} variant="busy" size="small" />
-              ) : link() ? (
-                <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
+              {method() === "cloudflare" && linkedUrl() ? (
+                <Text
+                  testID="connection-linked-url"
+                  class="text-muted-foreground"
+                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
+                >
+                  {linkedUrl()!}
+                </Text>
+              ) : null}
+              {method() === "tailscale" && tailscaleLogin() ? (
+                <Text
+                  testID="connection-tailscale-account"
+                  class="text-muted-foreground"
+                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
+                >
+                  {tailscaleLogin()!}
+                </Text>
               ) : null}
             </View>
-            {method() === "cloudflare" && linkedUrl() ? (
-              <Text
-                testID="connection-linked-url"
-                class="text-muted-foreground"
-                style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
-              >
-                {linkedUrl()!}
-              </Text>
-            ) : null}
-            {method() === "tailscale" && tailscaleLogin() ? (
-              <Text
-                testID="connection-tailscale-account"
-                class="text-muted-foreground"
-                style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
-              >
-                {tailscaleLogin()!}
-              </Text>
-            ) : null}
-          </View>
+          ) : link()?.via?.via === props.fixedMethod || pendingAuthUrl() ? (
+            <View style={{ gap: space(1) }}>
+              <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
+              {method() === "tailscale" && tailscaleLogin() ? (
+                <Text
+                  testID="connection-tailscale-account"
+                  class="text-muted-foreground"
+                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
+                >
+                  {tailscaleLogin()!}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
 
           {method() === "cloudflare" ? (
             <View style={{ gap: FIELD_GAP }}>
@@ -472,6 +642,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                     variant="outline"
                     disabled={saving() || !props.online()}
                     onPress={() => {
+                      if (props.suppressSubmit?.()) return;
                       const url = pendingAuthUrl();
                       if (url) {
                         submitError.set(null);

@@ -75,10 +75,12 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
       });
       return;
     }
+    closing.set(true);
     if (reduceMotion()) {
       void crossFade(shown, () => id === moves, () => {
         x.set(0);
         dragging.set(false);
+        closing.set(false);
         onPop();
       });
       return;
@@ -86,6 +88,7 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
     void land(x, w, e.velocity.x).then(() => {
       if (id === moves) {
         dragging.set(false);
+        closing.set(false);
         x.set(0);
         onPop();
       }

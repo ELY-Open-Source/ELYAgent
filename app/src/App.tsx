@@ -1,9 +1,24 @@
-import { batch, cleanup, computed, effect, mount, platform, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
+import {
+  batch,
+  cleanup,
+  computed,
+  createAnimatedValue,
+  effect,
+  mount,
+  platform,
+  reduceMotion,
+  setAccessibilityFocus,
+  signal,
+  Text,
+  View,
+  type ViewRef,
+} from "nsh";
 import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { caret, Composer, createComposerState } from "./composer/Composer";
 import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
+import { MobileOnboarding } from "./mobile/MobileOnboarding";
 import { MobileShell } from "./mobile/MobileShell";
 import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
@@ -74,6 +89,10 @@ function App() {
   const flowArea = signal({ width: 0, height: 0 });
   const detailOpen = signal(false);
   const settingsPageOpen = signal(false);
+  const onboardingReady = signal(desktop);
+  const onboarding = signal(false);
+  const onboardingRevealing = signal(false);
+  const shellOpacity = createAnimatedValue(1);
   let navSeq = 0;
   let watchedMachine: string | null = null;
 
@@ -87,6 +106,34 @@ function App() {
   const coreFor = desktopConn ? desktopConn.coreFor : mobileConn!.coreFor;
   const machines = desktopConn ? desktopConn.machines : mobileConn!.machines;
   const refreshMachines = desktopConn ? desktopConn.refresh : () => mobileConn!.refresh(true);
+
+  if (!desktop && mobileConn) {
+    effect(() => {
+      if (onboardingReady() || !mobileConn.restored()) return;
+      batch(() => {
+        onboardingReady.set(true);
+        if (mobileConn.saved() === null) onboarding.set(true);
+      });
+    });
+  }
+
+  const revealMobileShell = () => {
+    shellOpacity.set(reduceMotion() ? 0 : 1);
+    onboardingRevealing.set(true);
+  };
+
+  const finishOnboarding = () => {
+    batch(() => {
+      onboarding.set(false);
+      onboardingRevealing.set(false);
+    });
+    if (reduceMotion()) {
+      shellOpacity.set(0);
+      void shellOpacity.timing(1, { duration: 75 });
+    } else {
+      shellOpacity.set(1);
+    }
+  };
 
   const draft = newDraft(machines, () => selected() === null);
   const activeMachineId = () => selected()?.machine ?? draft.machine()?.id ?? null;
@@ -479,20 +526,10 @@ function App() {
   const notice = () => {
     if (!desktop && mobileConn) {
       const state = mobileConn.connState();
-      if (state === "open") return null;
-      if (state === "unlinked" || state === "revoked" || state === "expired") {
-        const key =
-          state === "revoked"
-            ? "conn.mobile.revoked"
-            : state === "expired"
-              ? "conn.tailscale_expired"
-              : "conn.mobile.unlinked";
-        const id =
-          state === "revoked"
-            ? "conn-mobile-revoked"
-            : state === "expired"
-              ? "conn-mobile-expired"
-              : "conn-mobile-unlinked";
+      if (state === "open" || state === "unlinked") return null;
+      if (state === "revoked" || state === "expired") {
+        const key = state === "revoked" ? "conn.mobile.revoked" : "conn.tailscale_expired";
+        const id = state === "revoked" ? "conn-mobile-revoked" : "conn-mobile-expired";
         return (
           <View
             testID={id}
@@ -503,7 +540,7 @@ function App() {
             style={{ paddingVertical: space(1) }}
           >
             <Text
-              class={state === "unlinked" ? "text-muted-foreground" : "text-destructive"}
+              class="text-destructive"
               style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
             >
               {t(key)}
@@ -756,64 +793,90 @@ function App() {
 
   if (!desktop) {
     return (
-      <MobileShell
-        detailOpen={detailOpen}
-        isDraft={isDraft}
-        isWorker={isWorker}
-        workerHasShare={() => Boolean(nav()?.share)}
-        showComposer={() => true}
-        flying={flying}
-        settings={settings}
-        settingsPageOpen={settingsPageOpen}
-        onDetailBack={handleDetailBack}
-        onWorkerBack={handleWorkerBack}
-        onSettingsClose={(fromSwipe) => closeSettings(true, Boolean(fromSwipe))}
-        onSettingsPageOpen={(tab: SettingsTab) => {
-          batch(() => {
-            settings.select(tab);
-            settingsPageOpen.set(true);
-          });
-        }}
-        onSettingsPageBack={() => settingsPageOpen.set(false)}
-        list={({ settingsRevealed }) => renderSessionTree(settingsRevealed)}
-        header={({ onBack }) => renderMainHeader(onBack)}
-        workerBar={renderWorkerBar}
-        flow={mobileMainFlow}
-        composer={({ compact }) => renderComposer(compact)}
-        workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
-        workerFlow={mobileWorkerFlow}
-        followup={renderFollowup}
-        files={renderFiles}
-        settingsDir={({ pageShare, pageReturnScale, returningTab, onOpenPage }) => (
-          <SettingsSidebar
-            active={() => settings.wanted() && !settingsPageOpen()}
-            covered={() => settings.wanted() && settingsPageOpen()}
-            tab={settings.tab}
-            onSelect={onOpenPage}
-            onClose={() => closeSettings(true)}
-            chromeOpacity={settings.navOpacity}
-            titleScale={settings.titleScale}
-            showSelection={false}
-            pageShare={pageShare}
-            pageReturnScale={pageReturnScale}
-            returningTab={returningTab}
-          />
+      <View class="flex-1 bg-background" style={{ position: "relative" }}>
+        {!onboardingReady() ? (
+          <View testID="mobile-boot" class="flex-1 bg-background" />
+        ) : (
+          <>
+            {!onboarding() || onboardingRevealing() ? (
+              <View
+                class="flex-1"
+                accessibilityElementsHidden={onboarding()}
+                importantForAccessibility={onboarding() ? "no-hide-descendants" : "auto"}
+                style={{ flex: 1, minHeight: 0, opacity: shellOpacity, pointerEvents: onboarding() ? "none" : "auto" }}
+              >
+                <MobileShell
+                  detailOpen={detailOpen}
+                  isDraft={isDraft}
+                  isWorker={isWorker}
+                  workerHasShare={() => Boolean(nav()?.share)}
+                  showComposer={() => true}
+                  flying={flying}
+                  settings={settings}
+                  settingsPageOpen={settingsPageOpen}
+                  onDetailBack={handleDetailBack}
+                  onWorkerBack={handleWorkerBack}
+                  onSettingsClose={(fromSwipe) => closeSettings(true, Boolean(fromSwipe))}
+                  onSettingsPageOpen={(tab: SettingsTab) => {
+                    batch(() => {
+                      settings.select(tab);
+                      settingsPageOpen.set(true);
+                    });
+                  }}
+                  onSettingsPageBack={() => settingsPageOpen.set(false)}
+                  list={({ settingsRevealed }) => renderSessionTree(settingsRevealed)}
+                  header={({ onBack }) => renderMainHeader(onBack)}
+                  workerBar={renderWorkerBar}
+                  flow={mobileMainFlow}
+                  composer={({ compact }) => renderComposer(compact)}
+                  workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
+                  workerFlow={mobileWorkerFlow}
+                  followup={renderFollowup}
+                  files={renderFiles}
+                  settingsDir={({ pageShare, pageReturnScale, returningTab, onOpenPage }) => (
+                    <SettingsSidebar
+                      active={() => settings.wanted() && !settingsPageOpen()}
+                      covered={() => settings.wanted() && settingsPageOpen()}
+                      tab={settings.tab}
+                      onSelect={onOpenPage}
+                      onClose={() => closeSettings(true)}
+                      chromeOpacity={settings.navOpacity}
+                      titleScale={settings.titleScale}
+                      showSelection={false}
+                      pageShare={pageShare}
+                      pageReturnScale={pageReturnScale}
+                      returningTab={returningTab}
+                    />
+                  )}
+                  settingsPage={({ onBack, titleShare, titleScale, contentOpacity }) => (
+                    <SettingsPane
+                      prefs={prefs}
+                      machines={() => machines().map((m) => m.machine)}
+                      tab={settings.tab}
+                      onBack={onBack}
+                      titleShare={titleShare}
+                      titleScale={titleScale}
+                      contentOpacity={contentOpacity}
+                      connection={renderConnection}
+                      agents={renderAgents}
+                      workflows={renderWorkflows}
+                    />
+                  )}
+                />
+              </View>
+            ) : null}
+            {onboarding() ? (
+              <MobileOnboarding
+                onGet={getLink}
+                onSet={setLink}
+                onLinked={() => mobileConn!.refresh(false)}
+                onRevealing={revealMobileShell}
+                onDone={finishOnboarding}
+              />
+            ) : null}
+          </>
         )}
-        settingsPage={({ onBack, titleShare, titleScale, contentOpacity }) => (
-          <SettingsPane
-            prefs={prefs}
-            machines={() => machines().map((m) => m.machine)}
-            tab={settings.tab}
-            onBack={onBack}
-            titleShare={titleShare}
-            titleScale={titleScale}
-            contentOpacity={contentOpacity}
-            connection={renderConnection}
-            agents={renderAgents}
-            workflows={renderWorkflows}
-          />
-        )}
-      />
+      </View>
     );
   }
 

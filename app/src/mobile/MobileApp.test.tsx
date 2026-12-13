@@ -8,7 +8,7 @@ const PHONE = {
   safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
 };
 
-test("phone App starts unlinked, jumps to Settings -> Connection, pairs Cloudflare into Storage, and switches language across two-level Settings", async () => {
+test("phone App first launch chooses Cloudflare, pairs into Storage, transitions into MobileShell, and switches language across two-level Settings", async () => {
   let pairCount = 0;
   let machinesCalls = 0;
   const app = await open("../App.tsx", {
@@ -30,32 +30,33 @@ test("phone App starts unlinked, jumps to Settings -> Connection, pairs Cloudfla
     },
   });
 
-  // Unlinked mobile startup renders mobile shell (no desktop sidebar) with safe-area padding and clickable notice.
-  await app.waitFor("id:conn-mobile-unlinked");
+  // Unlinked mobile first launch renders two-choice onboarding with safe-area padding (no desktop sidebar, no main list yet).
+  await app.waitFor("id:mobile-onboarding");
+  await app.waitFor("id:onboarding-choose-cloudflare");
+  await app.waitFor("id:onboarding-choose-tailscale");
   expect(app.shows("id:sidebar")).toBe(false);
-  expect(app.shows("text:Not connected. Set up connection")).toBe(true);
-  expect(app.layout("id:new-session")!.y).toBeGreaterThanOrEqual(PHONE.safeArea.top);
-  expect(app.layout("id:open-settings")!.y + app.layout("id:open-settings")!.height).toBeLessThanOrEqual(
-    PHONE.height - PHONE.safeArea.bottom,
-  );
+  expect(app.shows("id:new-session")).toBe(false);
+  expect(app.layout("id:onboarding-title")!.y).toBeGreaterThanOrEqual(PHONE.safeArea.top);
 
-  // Tapping unlinked notice opens Settings -> Connection Level 2 directly.
-  await app.press("id:conn-mobile-unlinked");
-  await app.waitFor("id:mobile-settings-page");
-  await app.waitFor("id:settings-connection");
+  // Choosing Cloudflare transitions into Step 2 pairing form.
+  await app.press("id:onboarding-choose-cloudflare");
+  await app.waitFor("id:onboarding-detail");
+  await app.waitFor("id:connection-url");
 
-  // Invalid code surfaces writer error copy without saving credentials.
+  // Invalid code surfaces writer error copy without saving credentials or leaving onboarding.
   await app.type("id:connection-url", "https://hub.test");
   await app.type("id:connection-code", "BD22-2222");
   await app.press("id:connection-submit");
   await app.waitFor("text:Pairing code is invalid or expired");
   expect(app.storage()[MOBILE_LINK_KEY]).toBeUndefined();
+  expect(app.shows("id:mobile-onboarding")).toBe(true);
 
-  // Valid pairing code pairs device, persists credentials to Storage, polls /api/machines, and reaches CONNECTED.
+  // Valid pairing code saves credentials, polls /api/machines, and transitions continuously into MobileShell.
   await app.clear("id:connection-code");
   await app.type("id:connection-code", "AB23-CD45");
   await app.press("id:connection-submit");
-  await app.waitFor("text:CONNECTED");
+  await app.waitUntil(() => !app.shows("id:mobile-onboarding"));
+  await app.waitFor("id:new-session");
   expect(pairCount).toBe(2);
   expect(machinesCalls).toBeGreaterThanOrEqual(1);
   expect(JSON.parse(app.storage()[MOBILE_LINK_KEY])).toEqual({
@@ -64,8 +65,17 @@ test("phone App starts unlinked, jumps to Settings -> Connection, pairs Cloudfla
     id: "dev-phone",
     token: "phone-tok",
   });
+  expect(app.layout("id:new-session")!.y).toBeGreaterThanOrEqual(PHONE.safeArea.top);
+  expect(app.layout("id:open-settings")!.y + app.layout("id:open-settings")!.height).toBeLessThanOrEqual(
+    PHONE.height - PHONE.safeArea.bottom,
+  );
 
-  // Return to Settings directory, switch language to zh-CN, and verify mobile copy updates cleanly.
+  // Open two-level Settings, verify Connection shows CONNECTED, switch language to zh-CN, and return to session list.
+  await app.press("id:open-settings");
+  await app.waitFor("id:mobile-settings-dir");
+  await app.press("id:settings-tab-connection");
+  await app.waitFor("id:settings-connection");
+  await app.waitFor("text:CONNECTED");
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
   await app.press("id:settings-tab-language");
@@ -77,10 +87,9 @@ test("phone App starts unlinked, jumps to Settings -> Connection, pairs Cloudfla
   await app.press("id:settings-close");
   await app.waitUntil(() => !app.shows("id:mobile-settings-dir"));
   await app.waitFor("text:新会话");
-  expect(app.shows("id:conn-mobile-unlinked")).toBe(false);
 });
 
-test("phone App surfaces revoked device notice when stored Cloudflare credentials return 401 and opens Connection with URL prefilled", async () => {
+test("phone App skips onboarding when Cloudflare credentials exist, surfaces revoked notice on 401, and opens Connection prefilled", async () => {
   const app = await open("../App.tsx", {
     ...PHONE,
     platform: "android",
@@ -98,10 +107,23 @@ test("phone App surfaces revoked device notice when stored Cloudflare credential
   });
 
   await app.waitFor("id:conn-mobile-revoked");
+  expect(app.shows("id:mobile-onboarding")).toBe(false);
   expect(app.shows("text:Device revoked. Pair again")).toBe(true);
   await app.press("id:conn-mobile-revoked");
   await app.waitFor("id:mobile-settings-page");
   await app.waitFor("id:connection-url");
   expect(app.value("id:connection-url")).toBe("https://hub.revoked");
   expect(app.shows("text:NOT CONNECTED")).toBe(true);
+});
+
+test("phone App skips onboarding when Tailscale link is already saved in Storage", async () => {
+  const app = await open("../App.tsx", {
+    ...PHONE,
+    storage: {
+      [MOBILE_LINK_KEY]: JSON.stringify({ via: "tailscale" }),
+    },
+  });
+
+  await app.waitFor("id:new-session");
+  expect(app.shows("id:mobile-onboarding")).toBe(false);
 });

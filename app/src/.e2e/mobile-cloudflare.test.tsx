@@ -29,25 +29,19 @@ test(
 
       const app = await open("../App.tsx", { ...PHONE, network: "live" });
 
-      // Unlinked startup -> tap notice -> Settings Connection.
-      await app.waitFor("id:conn-mobile-unlinked", { timeout: 10_000 });
-      await app.press("id:conn-mobile-unlinked");
-      await app.waitFor("id:mobile-settings-page", { timeout: 5_000 });
-      await app.waitFor("id:settings-connection", { timeout: 5_000 });
+      // First-launch onboarding -> choose Cloudflare -> pair with real hub-cloudflare.
+      await app.waitFor("id:onboarding-choose-cloudflare", { timeout: 10_000 });
+      await app.press("id:onboarding-choose-cloudflare");
+      await app.waitFor("id:connection-url", { timeout: 5_000 });
 
-      // Pair phone with real hub-cloudflare.
       await app.type("id:connection-url", cfg.hubUrl);
       await app.type("id:connection-code", cfg.phoneCode);
       await app.press("id:connection-submit");
-      await app.waitFor("text:CONNECTED", { timeout: 15_000 });
+      await app.waitUntil(() => !app.shows("id:mobile-onboarding"), { timeout: 15_000 });
       const saved = JSON.parse(app.storage()[MOBILE_LINK_KEY]) as { id: string; token: string };
       expect(saved.id.length).toBeGreaterThan(0);
 
-      // Return to Level 1 and see real Core session from paired machine.
-      await app.press("id:settings-page-back");
-      await app.waitUntil(() => !app.shows("id:mobile-settings-page"), { timeout: 5_000 });
-      await app.press("id:settings-close");
-      await app.waitUntil(() => !app.shows("id:mobile-settings-dir"), { timeout: 5_000 });
+      // Transitions automatically to Level 1 session list showing real Core session from paired machine.
       const rowId = `id:session:${cfg.machineId}:${cfg.sessionId}`;
       await app.waitFor(rowId, { timeout: 15_000 });
 

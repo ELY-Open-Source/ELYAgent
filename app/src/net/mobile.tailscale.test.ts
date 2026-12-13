@@ -12,10 +12,12 @@ function jsonResponse(status: number, body: unknown): Response {
 
 class MemoryStorage implements MobileStorage {
   readonly data = new Map<string, string>();
+  failSet: Error | null = null;
   async getItem(key: string): Promise<string | null> {
     return this.data.get(key) ?? null;
   }
   async setItem(key: string, value: string): Promise<void> {
+    if (this.failSet) throw this.failSet;
     this.data.set(key, value);
   }
 }
@@ -157,12 +159,12 @@ test("connectMobileMachines supports Tailscale login, ely- discovery over loopba
   try {
     await waitFor(() => mgr.connState() === "unlinked");
 
-    // Interactive sign-in returns auth URL and persists Tailscale mode.
+    // Interactive sign-in returns auth URL without persisting Tailscale to Storage until auth finishes.
     const reply = await mgr.setLink({ via: "tailscale" });
     expect(reply).toEqual({ login: "https://login.tailscale.com/a/mob-1" });
-    expect(parseMobileLink(storage.data.get(MOBILE_LINK_KEY) ?? null)).toEqual({ via: "tailscale" });
+    expect(storage.data.get(MOBILE_LINK_KEY)).toBeUndefined();
 
-    // Completing auth exposes same-login ely- machines over authenticated loopback forwarder.
+    // Completing auth persists Tailscale to Storage and exposes same-login ely- machines over authenticated loopback forwarder.
     snap = {
       state: "Running",
       online: true,
@@ -178,6 +180,7 @@ test("connectMobileMachines supports Tailscale login, ely- discovery over loopba
     };
     const linkInfo = await mgr.getLink();
     expect(linkInfo).toEqual({ via: { via: "tailscale", login: "alice@example.com" }, online: true, revoked: false, expired: false });
+    expect(parseMobileLink(storage.data.get(MOBILE_LINK_KEY) ?? null)).toEqual({ via: "tailscale" });
     await waitFor(() => mgr.machines().length === 2 && mgr.machines().every((m) => m.machine.online));
     expect(dialed.slice(0, 2)).toEqual([
       { url: "http://127.0.0.1:41001", token: "loop-tok-1", id: "ely-mac" },
@@ -718,6 +721,241 @@ test("switching Tailscale -> Cloudflare -> Tailscale serializes a slow stop ahea
     const info = await mgr.getLink();
     expect(info.online).toBe(true);
     await waitFor(() => mgr.connState() === "open" && mgr.machines().length === 1);
+  } finally {
+    mgr.dispose();
+  }
+});
+
+test("cold restart after killing app mid-Tailscale-auth stays unlinked instead of skipping onboarding", async () => {
+  const storage = new MemoryStorage();
+  const fetchFn: MobileFetch = async () => new Response("[]", { status: 200 });
+  const dial = () => () => Promise.reject(new Error("unused"));
+
+  let snap: TailnetSnapshot = {
+    state: "NeedsLogin",
+    online: false,
+    expired: false,
+    login: "",
+    authUrl: "https://login.tailscale.com/a/pending",
+    machines: [],
+    port: 41099,
+    token: "tok-pending",
+  };
+  const makeTailnet = (): MobileTailnet => ({
+    available: () => true,
+    start: async () => ({ ...snap }),
+    status: async () => ({ ...snap }),
+    login: async () => ({ ...snap }),
+    resume: async () => ({ ...snap }),
+    stop: async () => {},
+  });
+
+  // First launch: user taps Tailscale Sign in, gets auth URL, kills app before finishing login.
+  const first = connectMobileMachines(() => {}, {
+    storage,
+    fetch: fetchFn,
+    dial,
+    tailnet: makeTailnet(),
+    pollMs: 60_000,
+    watchLifecycle: false,
+  });
+  await waitFor(() => first.restored());
+  expect(first.saved()).toBeNull();
+  const reply = await first.setLink({ via: "tailscale" });
+  expect(reply.login).toBe("https://login.tailscale.com/a/pending");
+  expect(storage.data.get(MOBILE_LINK_KEY)).toBeUndefined();
+  first.dispose();
+
+  // Cold restart before login completed: restored() is true and saved() is STILL null (must show onboarding again).
+  const second = connectMobileMachines(() => {}, {
+    storage,
+    fetch: fetchFn,
+    dial,
+    tailnet: makeTailnet(),
+    pollMs: 60_000,
+    watchLifecycle: false,
+  });
+  try {
+    await waitFor(() => second.restored());
+    expect(second.saved()).toBeNull();
+    expect(second.connState()).toBe("unlinked");
+
+    // Once user actually finishes login, Storage persists { via: "tailscale" }.
+    await second.setLink({ via: "tailscale" });
+    snap = { ...snap, state: "Running", online: true, login: "alice@example.com", authUrl: "" };
+    const info = await second.getLink();
+    expect(info.online).toBe(true);
+    expect(parseMobileLink(storage.data.get(MOBILE_LINK_KEY) ?? null)).toEqual({ via: "tailscale" });
+  } finally {
+    second.dispose();
+  }
+
+  // Subsequent cold restart while offline STILL skips onboarding and restores { via: "tailscale" }.
+  snap = { ...snap, state: "Starting", online: false };
+  const third = connectMobileMachines(() => {}, {
+    storage,
+    fetch: fetchFn,
+    dial,
+    tailnet: makeTailnet(),
+    pollMs: 60_000,
+    watchLifecycle: false,
+  });
+  try {
+    await waitFor(() => third.restored());
+    expect(third.saved()).toEqual({ via: "tailscale" });
+    expect(third.connState()).toBe("connecting");
+  } finally {
+    third.dispose();
+  }
+});
+
+test("Tailscale getLink throws io error when first-time Storage persist fails and recovers on next poll", async () => {
+  const storage = new MemoryStorage();
+  const fetchFn: MobileFetch = async () => new Response("[]", { status: 200 });
+  const dial = () => () => Promise.reject(new Error("unused"));
+
+  let snap: TailnetSnapshot = {
+    state: "NeedsLogin",
+    online: false,
+    expired: false,
+    login: "",
+    authUrl: "https://login.tailscale.com/a/diskfull",
+    machines: [],
+    port: 41101,
+    token: "tok-diskfull",
+  };
+  const fakeTailnet: MobileTailnet = {
+    available: () => true,
+    start: async () => ({ ...snap }),
+    status: async () => ({ ...snap }),
+    login: async () => ({ ...snap }),
+    resume: async () => ({ ...snap }),
+    stop: async () => {},
+  };
+
+  const mgr = connectMobileMachines(() => {}, {
+    storage,
+    fetch: fetchFn,
+    dial,
+    tailnet: fakeTailnet,
+    pollMs: 60_000,
+    watchLifecycle: false,
+  });
+  try {
+    await waitFor(() => mgr.connState() === "unlinked");
+    const loginReply = await mgr.setLink({ via: "tailscale" });
+    expect(loginReply.login).toBe("https://login.tailscale.com/a/diskfull");
+
+    // Simulate Storage full when Tailscale transitions to Running: getLink must throw io (never report online:true).
+    storage.failSet = new Error("ENOSPC");
+    snap = { ...snap, state: "Running", online: true, login: "alice@example.com", authUrl: "" };
+    let caught: unknown = null;
+    try {
+      await mgr.getLink();
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught instanceof Failed).toBe(true);
+    expect((caught as Failed).failure.kind).toBe("io");
+    expect(storage.data.get(MOBILE_LINK_KEY)).toBeUndefined();
+
+    // Once storage recovers, next getLink persists { via: "tailscale" } and reports online:true.
+    storage.failSet = null;
+    const recovered = await mgr.getLink();
+    expect(recovered).toEqual({
+      via: { via: "tailscale", login: "alice@example.com" },
+      online: true,
+      revoked: false,
+      expired: false,
+    });
+    expect(parseMobileLink(storage.data.get(MOBILE_LINK_KEY) ?? null)).toEqual({ via: "tailscale" });
+  } finally {
+    mgr.dispose();
+  }
+});
+
+test("stale getLink online response arriving after newer refresh applied expired returns expired and writes zero storage", async () => {
+  const storage = new MemoryStorage();
+  const fetchFn: MobileFetch = async () => new Response("[]", { status: 200 });
+  const dial = () => () => Promise.reject(new Error("unused"));
+
+  let statusCall = 0;
+  let releaseStaleOnline: (() => void) | null = null;
+  let loginSnap: TailnetSnapshot = {
+    state: "NeedsLogin",
+    online: false,
+    expired: false,
+    login: "",
+    authUrl: "https://login.tailscale.com/a/race",
+    machines: [],
+    port: 41102,
+    token: "tok-race",
+  };
+  const fakeTailnet: MobileTailnet = {
+    available: () => true,
+    start: async () => ({ ...loginSnap }),
+    login: async () => ({ ...loginSnap }),
+    resume: async () => ({ ...loginSnap }),
+    stop: async () => {},
+    status: async () => {
+      statusCall += 1;
+      if (statusCall === 1) {
+        // First status call from getLink() is held while a newer refresh(true) applies expired:true.
+        await new Promise<void>((r) => {
+          releaseStaleOnline = r;
+        });
+        return {
+          state: "Running",
+          online: true,
+          expired: false,
+          login: "alice@example.com",
+          authUrl: "",
+          machines: [],
+          port: 41102,
+          token: "tok-race",
+        };
+      }
+      return {
+        state: "NeedsLogin",
+        online: false,
+        expired: true,
+        login: "alice@example.com",
+        authUrl: "",
+        machines: [],
+        port: 41102,
+        token: "tok-race",
+      };
+    },
+  };
+
+  const mgr = connectMobileMachines(() => {}, {
+    storage,
+    fetch: fetchFn,
+    dial,
+    tailnet: fakeTailnet,
+    pollMs: 60_000,
+    watchLifecycle: false,
+  });
+  try {
+    await waitFor(() => mgr.connState() === "unlinked");
+    await mgr.setLink({ via: "tailscale" });
+    // Let the initial effect refresh settle first, then hold the next getLink status call.
+    await waitFor(() => statusCall >= 1);
+    statusCall = 0;
+
+    const pendingGetLink = mgr.getLink();
+    await waitFor(() => releaseStaleOnline !== null);
+
+    // Newer refresh(true) resolves immediately with expired:true.
+    mgr.refresh(true);
+    await waitFor(() => mgr.connState() === "expired");
+
+    // Releasing the stale online response must NOT return online:true or write to Storage.
+    releaseStaleOnline!();
+    const res = await pendingGetLink;
+    expect(res.online).toBe(false);
+    expect(res.expired).toBe(true);
+    expect(storage.data.get(MOBILE_LINK_KEY)).toBeUndefined();
   } finally {
     mgr.dispose();
   }

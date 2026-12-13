@@ -276,3 +276,20 @@ test("phone ConnectionPage ignores stale inAppAuth callbacks after switching tab
   expect(app.shows("id:tailscale-auth-sheet")).toBe(true);
   expect(app.shows("id:connection-error")).toBe(false);
 });
+
+test("ConnectionPage liquid tab indicator tracks Cloudflare and Tailscale switches cleanly", async () => {
+  const app = await open("./ConnectionPage.fixture.tsx", VIEW);
+  await app.waitFor("id:connection-method-indicator");
+
+  const cf = app.layout("id:connection-method-cloudflare")!;
+  const ts = app.layout("id:connection-method-tailscale")!;
+  expect(ts.x).toBeGreaterThan(cf.x);
+
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  expect(app.shows("id:connection-method-indicator")).toBe(true);
+
+  await app.press("id:connection-method-cloudflare");
+  await app.waitFor("id:connection-url");
+  expect(app.shows("id:connection-method-indicator")).toBe(true);
+});
