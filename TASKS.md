@@ -107,7 +107,7 @@
   - `core/src/up.rs:32` Unix 上 `core.lock` 若是 FIFO，只写打开会阻塞，`ely up` 既不取锁也不报错。
 - [!] T12 ACP 客户端完整：流式事件映射、续接、配置项读写、fork、用量；权限：主 agent 全批准，Worker/追问只读规则（读取、搜索、只读 git：diff/log/show/status/blame，不含管道和重定向，不放行 `ely`），agent 自带沙箱时 Worker 参数打开只读沙箱。
   - 实测通过：Windows、Mac、Omarchy `cargo test --lib` 20 项全过；client_probe 在 Windows 跑 claude、codex、agy、opencode，Mac 跑 claude、codex，Omarchy 跑 opencode，全部通过（未给 Worker 模式的 fork 被拒，Worker 权限请求被拒，未写出 probe.txt）；Job Object 强杀 codex 一组 33 个进程无残留。3 轮审查未过，遗留：
-  - `core/src/acp/client.rs:220` 续接响应只按会话 ID 把加载推进到准备；取消后立即重试同一会话时，旧响应可提前推进新请求，第二次续接的历史回放进入实时事件流。
+  - （已在 T55 修复：`ROUTE_EPOCH` 续接代际守卫）`core/src/acp/client.rs:220` 续接响应只按会话 ID 把加载推进到准备；取消后立即重试同一会话时，旧响应可提前推进新请求，第二次续接的历史回放进入实时事件流。
   - `core/src/acp/client.rs:170` 准备阶段不检查模式变化，会话随后仍标为就绪；就绪后检测到模式丢失只拒绝后续 prompt，当前回合继续运行。
   - `core/src/acp/client.rs:426` 设置配置项的响应带完整选项列表，只校验本次设置的选项；改模型时响应若同时移除、替换或改回 Worker 模式，会话仍为就绪。
   - `PRD.md:78` 未写 Windows MSIX 限制：系统单独激活的工具进程（如 Store 版 pwsh）不进 Job Object，Core 退出后可继续运行（A22 已记实测）。
@@ -121,12 +121,12 @@
   - （T16 已修：先登记路径再打开文件，测试检查被拒后原路径仍不存在）`core/src/store.rs:97` `Thread::open` 先以 `create(true)` 打开再查写者登记；原文件被移走而旧写者仍在时，第二次打开报 `already open`，但已在原路径建出空文件，之后 `read` 把它当成空线程，旧写者的事件只在移走的文件里。测试只查错误，没查原路径仍不存在。
 - [!] T16 会话：绑定目录、同目录单运行、4 种状态、单 agent 一轮模式、停止、删除；自动化测试覆盖验收 2。
   - 已测：Windows、Mac、Omarchy 上 lib、session 7、stub 5、up 全过；会话测试覆盖一条消息一轮后转等你（验收 2）、同目录单运行、停止 5 秒内转等你、agent 崩溃记 error 转卡住、重启时运行中转等你与状态对齐、残留与空会话清理、非法目录名与 id 不符报错、停止与删除并发、删除被中途放弃后会话仍可用。3 轮复审未过，以下未解决：
-  - `core/src/session.rs:348`、`:425` 复用已有 agent 时，新轮登记为运行中后内层任务才发 `session/prompt`。`send` 后立即 `stop` 时 `session/cancel` 先到空闲 agent，被忽略，之后 prompt 仍发出并完整执行；轮次号只约束了等待和超时中止，没约束首个 prompt 是否发出。
-  - `core/src/session.rs:257` `create` 中 `create_dir` 自身失败（目录已存在）也走 `discard`，会删掉本次没有创建的目录及其中的 `session.json`。
+  - （已在 T55 修复：同步 `start_prompt` 与取消守卫；单测覆盖遗留见 T55）`core/src/session.rs:348`、`:425` 复用已有 agent 时，新轮登记为运行中后内层任务才发 `session/prompt`。`send` 后立即 `stop` 时 `session/cancel` 先到空闲 agent，被忽略，之后 prompt 仍发出并完整执行；轮次号只约束了等待和超时中止，没约束首个 prompt 是否发出。
+  - （已在 T55 修复：`session/disk.rs` `init_home` 先 `create_dir` 再入清理链）`core/src/session.rs:257` `create` 中 `create_dir` 自身失败（目录已存在）也走 `discard`，会删掉本次没有创建的目录及其中的 `session.json`。
 - [!] T17 协议：JSON over WebSocket，版本号；17 请求 + 2 推送的全部类型（ts-rs 生成 TS）；传输与本机令牌认证；会话、线程、agents 处理器；机器目录与隧道接口的形状与「只有本机」实现（远程后端在 T36/T38/T39 接入）。其余处理器在各自条目接入：files→T18，followup→T19，workflows→T21，link→T38/T39。
   - 已测：Windows（连续 3 次全量）、Mac、Omarchy 上 lib、protocol 3、session 8、stub 5、up 3 全过；clippy 无新警告。协议测试覆盖令牌校验、坏帧、unavailable 方法、会话与 agent 设置往返、需登录与停用 agent 的错误类别。3 轮复审未过，以下未解决：
-  - `core/src/server.rs:202`–`213` 重新启用手动添加的模型时仍先探测并在无缓存时读 ACP 模型目录；agent 登录失效时开启该模型先报 needs_login，而 A23 允许手动模型直接通过。
-  - `core/src/server.rs:332`–`337` 读盘期间压住的推送包含所有线程的事件；另一线程在读的期间追加超过 4096 条事件，连接即被关闭，尽管这些事件不会推给该连接。
+  - （已在 T55 修复：`server/mod.rs` 手动模型重启用跳过 ACP 探测）`core/src/server.rs:202`–`213` 重新启用手动添加的模型时仍先探测并在无缓存时读 ACP 模型目录；agent 登录失效时开启该模型先报 needs_login，而 A23 允许手动模型直接通过。
+  - （已在 T55 修复：`relevant_while_reading` 仅压住当前订阅线程推送）`core/src/server.rs:332`–`337` 读盘期间压住的推送包含所有线程的事件；另一线程在读的期间追加超过 4096 条事件，连接即被关闭，尽管这些事件不会推给该连接。
   - `core/src/server.rs:206` 版本探测两次返回相同的错误时仍命中缓存；不支持 `--version` 的自定义 CLI 原地升级后，旧模型目录仍用于校验。
   - `core/src/store.rs:238`–`243` 从末尾往前读到文件起点时只查相邻序号，不查首条是否为 1；只有 seq=2 的文件，最新页读成功，after=0 却报缺第 1 条。
   - `core/src/up.rs:57`–`59`、`core/src/agents.rs:91` PATH 未设置时把空串交给 `which_in`；which 8.0.7 在 Unix 把空项解析为当前目录，同名 CLI 存在时会被执行 `--version`。
@@ -138,7 +138,7 @@
   - 未解决：`core/src/files.rs:307-309` 没有基准的会话目录后来变成外部链接时，files.diff 在校验目录前回 `no_git`，A29 约定应回 `outside_dir`。
 - [!] T19 追问：session/fork，此前问答作为文本附在问题前，只读权限，token 用量；无分叉能力时不可用；测试覆盖验收 15。
   - 已测：Windows、Mac、Omarchy 上 lib、protocol 3、session 10、stub 5、up 全过。第 2 次打回后按 advisor 结论：关闭按引用真关、启动与关闭共用每会话启动锁、追问每会话一个 FIFO 队列、进程记住启动时的 Worker 模式（见 A30）。3 轮复审未过，以下未解决：
-  - 未解决：`core/src/session.rs:432-441,472-486,548-554` 追问启动或续接 agent 时持有启动锁直到 ACP 握手完成；握手不返回时 delete 拿不到锁也拿不到可停的连接，主轮被中止后监督任务等同一把锁，stop 和 delete 可能一直挂住。
+  - 未解决（已在 T55 修复：`session/followup.rs` 握手期间响应取消并暂缓后续追问）：`core/src/session.rs:432-441,472-486,548-554` 追问启动或续接 agent 时持有启动锁直到 ACP 握手完成；握手不返回时 delete 拿不到锁也拿不到可停的连接，主轮被中止后监督任务等同一把锁，stop 和 delete 可能一直挂住。
   - 未解决：`core/src/session.rs:609-616,653-657` 删除只把错误结果改成 `session_not_found`；副本已 EndTurn 而删除在入历史前移走会话时，追问仍回成功答案。
   - 未解决：`core/src/session.rs:600-610,622-626` asker 在删除未提交时仍取走队首并回 `session_not_found`；删除随后被取消或删 session.json 失败时，会话仍在，这条追问已丢失。
   - 未解决：`core/src/server.rs:129,308-312` 同一 WebSocket 上的追问先各自 spawn 再入队，先到的请求晚调度会排到后面，颠倒历史；测试直接调用 Sessions，没经过该入口。
@@ -163,7 +163,7 @@
   - 未解决：`core/src/workflow.rs:218` Unix 上扩展名为 .md 而文件名主体非 UTF-8 的工作流被静默跳过，A32 要求整个列表报错。
 - [!] T22 Goal：固定说明（文案取 writer）、`ely tasks <路径>`、每轮统计、自动“继续”、进度定义（`[x]`+`[!]` 增加或 HEAD 变化）、3 轮卡住、异常退出 1/5/15 分钟重试、停止→等你、运行中消息排队、Core 重启后开 Goal 的续跑、其余运行中的标为等你；测试覆盖验收 3、6、7。
   - 已测：Windows、Mac、Omarchy 上 lib、check 2、protocol 7（另有标 ignore 的验收 14 测试，Windows 约 722 秒通过）、session 16、stub 5、up 全过；clippy 无新警告。验收 3 由 `goal_runs_a_registered_checklist_to_done`（经真实 `ely tasks`）覆盖，验收 6 由 `goal_without_progress_is_stuck_after_the_third_turn` 覆盖，验收 7 由 `a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn`（经 `Core::listen` 启动）与 `a_restarted_core_continues_running_goal_sessions_only` 覆盖。
-  - 未解决：`core/src/session/mod.rs:481,487`、`goal.rs:208` `start()` 先存带 pending 的 Running 再写 user 事件；两步之间 Core 被杀，重启以 Retry 重发这些消息而线程里没有对应 user 事件。
+  - 未解决（已在 T55 修复：`pending_seq` 提交点与重启对账；单测覆盖遗留见 T55）：`core/src/session/mod.rs:481,487`、`goal.rs:208` `start()` 先存带 pending 的 Running 再写 user 事件；两步之间 Core 被杀，重启以 Retry 重发这些消息而线程里没有对应 user 事件。
   - 未解决：`core/src/session/goal.rs:140,229`、`mod.rs:501` `carried` 不区分 Goal 的哪一次开启；带说明的一轮运行中关掉再打开 Goal，该轮正常结束会清掉新一次开启待发的说明。
   - 未解决：`core/src/session/mod.rs:509`、`goal.rs:271` 重试等待只在内存的 sleep 里；等待中 Core 重启后 `resume()` 立即重发，跳过 1/5/15 分钟等待。
 
@@ -198,12 +198,12 @@
   - 未解决（reviewer 第 3 轮）：`app/src/composer/Picker.tsx:287,296` 目录为空时触发按钮禁用，无法触发打开刷新，他端随后启用首个 agent 时须重连才能刷出。
   - 未解决：`app/src/composer/Picker.tsx:300,335` 刷新请求发出但未返回前，旧缓存里的模型仍可被选中提交。
   - 未解决：`app/src/composer/Composer.tsx:169` 勾选 Swarm 时将当时缓存的默认工作流写死进用户选择，刷新后默认工作流变更时不会自动跟随新默认。
-  - 未解决：`app/src/composer/Composer.tsx:42` 与 `app/src/App.tsx:172` 草稿文本存在输入区实例内，切到 Worker 线程卸载输入区后再回原主线程时未发送文本丢失。
+  - 未解决（已在 T40 修复：外提响应式 `createComposerState()` 跨导航保留草稿）：`app/src/composer/Composer.tsx:42` 与 `app/src/App.tsx:172` 草稿文本存在输入区实例内，切到 Worker 线程卸载输入区后再回原主线程时未发送文本丢失。
 - [!] T29 新建会话：机器、目录（用过的或手输）、首条消息；会话行延续为对话标题的连续过渡。
   - 已测：Windows `nsh check .` 通过，`session/model.test.ts` 5/5、`flow/model.test.ts` 5/5、`net/core.test.tsx` 全过（含创建与删除推送竞态）、`session/SessionView.test.tsx` 5/5、`tree/SessionTree.test.tsx` 4/4、`composer/Composer.test.tsx` 12/12、`App.test.tsx` 3/3 通过；`--target windows` 暂停时钟 `t = 40 ms` 实拍核对 `sharedElement` 首切与再切两帧全不透明跨缝飞行无重影，以及新建表单、菜单与登录错误原文展示。
   - 未解决（reviewer 第 3 轮）：`app/src/App.tsx:162` 本机连接不断、机器目录曾返回某 peer 为 `online:false` 而该 peer 隧道随后重连并 `listed=true` 时，因仍与旧目录 `m.online` 相与且 peer 重连不触发 `refreshMachines()`，侧栏仍显示离线。
-  - 未解决：`app/src/App.tsx:237` 已离线的选中 peer 从目录移除时，`effect` 未读取 `machines()` 且 `coreFor()` 不跟踪 `peersVersion`，未清除选中项；该 peer 重新加入后再点同一会话被 `:261` 提前返回，新 `Core` 不触发 `watch`。
-  - 未解决：`app/src/App.tsx:363` 与 `:220` 创建在途时机器自动回退清空路径并改 `owner` 但保留了 `rev`，旧机器失败回调只核对 `rev` 会把旧机错误写进新机表单。
+  - 未解决（已在 T40 修复：`coreFor` 响应式跟踪吊销与移除，见 `mobile.test.ts`）：`app/src/App.tsx:237` 已离线的选中 peer 从目录移除时，`effect` 未读取 `machines()` 且 `coreFor()` 不跟踪 `peersVersion`，未清除选中项；该 peer 重新加入后再点同一会话被 `:261` 提前返回，新 `Core` 不触发 `watch`。
+  - 未解决（旧新建表单已在 T49b 删除，改为草稿内按钮并校验 `creating`）：`app/src/App.tsx:363` 与 `:220` 创建在途时机器自动回退清空路径并改 `owner` 但保留了 `rev`，旧机器失败回调只核对 `rev` 会把旧机错误写进新机表单。
 - [!] T30 浮层壳：右下按钮液态形变为面板（粘连、拉丝、弹跳），追问/文件两模式，紧凑/展开两档，固定锚点。
   - 已测：Windows `nsh check .` 通过，`ui/motion.test.ts` 2/2、`panel/model.test.ts` 3/3、`panel/FloatPanel.test.tsx` 6/6、`App.test.tsx` 3/3 通过；`--target windows` 暂停时钟实拍核对 35 ms 圆角连续过渡与 metaball 液态桥、175 ms 过冲弹跳、300 ms 准确落位、440×400 窄桌面紧凑/展开两档及减少动态重叠加态页签指示条对齐。第 2 次打回后按 advisor（`vonwqx7rz5ylzot9vev2dpu3`）采用过冲 Bézier、归一化 `pill` 与单一命中状态 `hit`。
   - 未解决（reviewer 第 3 轮）：`app/src/panel/FloatPanel.tsx:135,138` 普通展开时，圆按钮在 30% 淡完后即把命中交给面板，但面板内容到 50% 才开始淡入，84–140 ms 期间透明的尺寸/关闭按钮已可命中。
@@ -322,7 +322,7 @@
 - [!] T58 主工作区 UI/UX 打磨（侧栏单边细线与桌面会话悬停/键盘删除确认、输入卡片 Goal/Swarm 触感切换胶囊与缓存思考强度选择器、对话流多行工具标题清洗与类型图标；Windows 真窗口实拍核对）。
   - 实现：`app/src/tree/SessionTree.tsx`（桌面会话行 hover/焦点将行尾时间/进度换为垃圾桶删除键，离线机禁用，手机端省略）与 `app/src/session/DeleteDialog.tsx`（基于 `ely/ui` `Dialog` 与 `ActionKey` 的模态删除确认、`escapeLayer` 作用域、取消默认聚焦、在途锁与失败原位报错）；`app/src/tree/Notice.tsx`（拆出侧栏连接提示保持 `App.tsx` 964 行 ≤ 1000）；`app/src/net/catalog.ts`（按 `(machine, agent)` 缓存显式探测得到的 `AgentCatalog`，按 `agentSignature` 校验读取与刷新，不自动探测）；`app/src/session/{draft,model}.ts` 与 `app/src/composer/{Composer,model}.tsx`（输入卡片 1px `hairline()` 细边框、缓存思考强度选择器、按 `(levelAgent, levelModel)` 归属草稿强度防自动回退串强度且重复选同模型不丢强度、复用 `settings/controls.tsx` `TogglePill`）；`app/src/flow/{Flow,model}.tsx`（多行含单 `\r` 工具标题首行清洗、10 类工具 16 px 类型图标、悬停/焦点微洗与 `StuckFooter` 换 `ActionKey`）；`app/src/ui/tokens.ts`（共用 `columnPadX` 与 `isCompactHeight`，对齐 `ThreadHeader`/`WorkerStrip`/`Flow`/`Composer`）；`app/src/ui/kit.ts`（移除 6 个无引用导出，降至 10 组件）；`app/locales/app.yml`（全部新增文案取自 writer）。第 2 轮打回后按 advisor（`bz6swduo1aqxdr9r0b1ounch`）收口 4 项根因。
   - 已测（Windows）：`git diff --check` 通过，全部改动与新增手写文件 ≤ 1000 行；`app/` `nsh check .` 通过，`nsh test .` 301/301 全过（含新增 `catalog.test.ts` 4/4、`Composer.test.tsx` 16/16、`SessionView.test.tsx` 24/24、`MobileShell.test.tsx` 11/11、`SessionTree.test.tsx` 19/19、`Flow.test.tsx`）；Windows `--target windows` 1200×800 亮/暗实拍核对草稿+悬停删除+缓存强度+胶囊、删除确认对话框、活跃对话流清洗与工具图标。
-  - 未解决（reviewer 第 3 轮）：`app/src/mobile/MobileShell.tsx:265–266、633` 将 360 pt 紧凑阈值同时用于隐藏 `WorkerStrip` 且移除了 `kb() > 0` 条件，横屏未弹键盘（812×375、底部安全区 21、可用高 354 < 360）会隐藏 Swarm Worker 快捷条，主线程无对应咨询行时无法两次点击看到 Worker 回复（验收 23）。
+  - 未解决（reviewer 第 3 轮；已在 T46 中修复 `MobileShell.tsx:633` 仅在 `kb() > 0 && tightHeight()` 时隐藏并经横屏真 `App.tsx` 测试与 reviewer 第 3 轮核验）：`app/src/mobile/MobileShell.tsx:265–266、633` 将 360 pt 紧凑阈值同时用于隐藏 `WorkerStrip` 且移除了 `kb() > 0` 条件，横屏未弹键盘（812×375、底部安全区 21、可用高 354 < 360）会隐藏 Swarm Worker 快捷条，主线程无对应咨询行时无法两次点击看到 Worker 回复（验收 23）。
   - 未解决：`app/src/composer/Composer.tsx:377、383–390、444–454` 320 pt 窄屏在更高软键盘下（320×640 `top=24` 键盘 336 剩 280 pt，或 320×568 `top=20` 键盘 288 剩 260 pt），紧凑态仍占 2 行输入高度，选 `Extra High` 多折一行控件后 `Send` 与 `Swarm` 底边仍落到键盘上沿下方。
 
 ## 6 验收（PRD「验收」24 条，全量跑一遍并记录到 `docs/acceptance.md`）
@@ -337,4 +337,5 @@
   - 实现与修复：`app/src/flow/{model.ts,Flow.tsx,model.test.ts}` 新增 `BlockCache` + `computed` 修复流式追加 O(N²) 卡顿（`js` `52–120 ms` 降至 `≤ 0.60 ms`）；`app/src/composer/model.ts` 与 `app/src/net/catalog.ts` 将 `\0` 改为 `\u001f` 修复五平台 `nsh package` Rust `CString` 失败；`app/src/mobile/MobileShell.tsx:633` 与 `MobileShell.test.tsx` 仅在键盘弹出且紧凑高度时隐藏 `WorkerStrip`（顺带修复 T58 横屏 `WorkerStrip` 回归）；`MobileOnboarding`/`Settings`/`SessionTree`/`WorkerStrip`/`Picker`/`FolderPicker` 补 `keyboardShouldPersistTaps="handled"` 修复双移动模拟器软键盘吞首次点击；新增 `app/src/ui/acceptance23.test.tsx`、`app/src/.e2e/t46_*` 与 `core/tests/acceptance_t46.rs`（845 行，三平台 `cargo clippy -- -D warnings` 0 告警）。
   - 已测：详见 `docs/acceptance.md` 22–24。验收 23（桌面三平台真窗口与手机竖屏 390×844 / 横屏 812×375 真实 `App.tsx` + `mobileWorkerFlow` 连点 2 次见最新回复位于可见区、`kit.ts` 精确 10 组件、零模糊/玻璃/渐变/阴影/嵌套卡片/副标题）与验收 24（Core Windows/macOS/Linux release 编译与验收 5；前端 Windows/macOS/Linux/Android/iOS 五平台 `nsh package` 均打至最终 `293.0 KB js, 402.5 KB bytecode` 与五平台真原生目标验收 2，Android 统一 `ANDROID_ADB_SERVER_PORT` 与 `adb reverse --no-rebind` 且前后映射表为空；`nsh check .` 与 `nsh test .` 304/304 全过）经 reviewer 第 3 轮核对均无阻塞项。验收 22 在 Omarchy 原生 `1280×800@74.99Hz` 实测 `stream_scroll` 中间 3 窗 `74, 74, 75 / 75`、`p95 2.47–4.94 ms`，`stream_panel` `p95 3.33–8.25 ms`（无 ≥ 120 Hz 实体屏按 PRD A15 记 `[!]`）。第 2 轮打回后已咨询 advisor（`a7798h6hg36luz7g984bcxfq`）。
   - 未解决（reviewer 第 3 轮，仅限验收 22 `t46_perf_omarchy` 测试夹具两处假阳性）：（1）`app/src/.e2e/t46_perf_omarchy.fixture.tsx:104–116` 与 `t46_perf_omarchy.test.tsx:58–60` 结束计时后先调用 `scrollToEnd` 再量终点索引，需先采集回程终点再跳底读取最新回复；（2）`app/src/.e2e/t46_perf_omarchy.test.tsx:49–63、69–85` 允许结束后 10 秒 `waitUntil` 补齐 `+30`/`+10` 增量，需在滚动与浮层开合边界冻结已追加序号直接断言区间增量，再等 `Flow` 渲染追上冻结终值。
-- [ ] T47 advisor 终审，输出验收核对表与 [!] 清单。
+- [x] T47 advisor 终审，输出验收核对表与 [!] 清单。
+  - 终审结论（advisor，report_id `sntr1tce6fn0ze1glx2y7v6r`，2026-12-13，基线 `836134a`，只读未重跑）：可以交付；已按终审意见修正 `docs/acceptance.md` 口径（统一 `[!]` 定义，将验收 19 改标 `[!]`，写明验收 2–7/12–15 基于 `ely-stub`、验收 18 为单机模拟且正式 Tailscale 跨机通路未经验证、验收 22 浮层在 75 Hz 亦未满帧、验收 23 视觉规则待实拍复核与 `kit.ts` 10 组件设计变更、验收 24 手机为模拟器）并完成 `TASKS.md` 已修复 `[!]` 项对账标注。全部 44 项 `[!]` 任务与 5 项 `[!]` 验收条目（9、10、18、19、22）在最终交付报告中单列呈现。

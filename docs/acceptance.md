@@ -1,14 +1,15 @@
 # 验收记录
 
-日期：2026-12-13。基线提交：`5092af6`（及后续各验收条目的自动化补充）。
-状态：`[x]` 通过，`[!]` 环境阻塞或存在限制（见说明）。
+日期：2026-12-13。终审基线提交：`836134a`（各批次实测提交：T43 `8ff828a`、T44 `3872948`、T45 `ea8ad77`、T46 `836134a`；`core/src/` 自 `8ff828a` 未改动）。
+状态：`[x]` 在所述测试场景下通过，`[!]` 不等于通过（未过审、环境阻塞或证据不足，见各条说明）。
+说明：本表 2–7、12–15 的全流程端到端自动化均在 `ely-stub` 测试桩上运行；真实 agent CLI 仅出现在第 8 条（版本扫描与禁用）、第 9/10 条（`ely check`）与 `client_probe` 握手，尚未用真实 `claude`/`codex`/`agy` 跑完一次端到端 Goal 或 Swarm。
 
 ## Core 与模式（1–7）
 
 ### 1. 关闭前端后会话继续运行；重开看到全部事件；桌面关窗系统栏仍在 — `[x]`
 
 - 实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_1_session_continues_after_frontend_disconnects` 三平台通过。客户端 1 发起 `--delay 2 --ack` 会话，收到 `stub: started` 时先确认会话仍为 `running` 且无 `waiting` 事件再关闭唯一 WebSocket；零客户端连接期间直接轮询磁盘 `session.json` 与 `main.jsonl` 确认 Core 自主跑至 `waiting` 并落盘完整回复；随后客户端 2 重连，立即（不等待）断言状态为 `waiting` 且主线程恰好含 5 条连续序号事件（`1:user`、`2:status(running)`、`3:text(stub: started)`、`4:text(stub: run while disconnected)`、`5:status(waiting)`）。
-- 实测（Windows）：`app/src/App.test.tsx`「closing the window hides it while keeping the tray icon and app alive; a reopen shows it again」通过。测试监听 `Tray.set` 全部调用，确认关窗前、调用 `pressClose()` 后（`visible: false`、`quit: false`）与 `reopen()` 恢复显示后系统栏图标始终保持非空（`asset:/src/tray/idle.svg`，菜单为 `["Open", "Quit"]`）。
+- 实测（Windows）：`app/src/App.test.tsx`「closing the window hides it while keeping the tray icon and app alive; a reopen shows it again」通过（无头测试监听 `Tray.set` 全部调用，确认关窗前、`pressClose()` 后（`visible: false`、`quit: false`）与 `reopen()` 恢复显示后系统栏图标始终非空 `asset:/src/tray/idle.svg`、菜单 `["Open", "Quit"]`；未实拍 Windows 真系统托盘，Linux 真托盘 Waybar/Quickshell 可见性见 `docs/experiments.md` 实验 7）。
 
 ### 2. 不勾开关：一条消息一轮、无 Worker 线程、结束转等你 — `[x]`
 
@@ -73,7 +74,7 @@
 | `droid` | fail（`agent needs login`） | fail | fail | fail | fail | fail | 环境阻塞 | 未收录（无凭据） |
 | `kimi` | fail（`agent needs login`） | fail | fail | fail | fail | fail | 环境阻塞 | 未收录（无凭据） |
 
-- 跨平台 agent 握手补充（macOS / Linux，2026-12-13 `client_probe`）：macOS 上 `claude`、`codex`、`agy` 3/3 完成流式、配置项、分叉、`session/load`、取消运行中工具及只读分叉探针（`probe.txt` 不存在）；Linux Omarchy 上 `opencode` 2.5.1 全流程通过，`claude`、`codex`、`agy` 完成 ACP 握手（`load=true, fork=true`）因该机未登录而报 `Authentication required`。
+- 跨平台 agent 握手补充（macOS / Linux，2026-12-13 `client_probe`）：macOS 上 `claude`、`codex`、`agy` 3/3 完成流式、配置项、分叉、`session/load`、取消运行中工具及只读分叉探针（`probe.txt` 不存在）；Linux Omarchy 上 `opencode` `v2.5.1`（该机 Arch/Omarchy 包版本，非笔误；Windows npm 版为 `1.19.6`）全流程通过，`claude`、`codex`、`agy` 完成 ACP 握手（`load=true, fork=true`）因该机未登录而报 `Authentication required`。
 
 ### 10. 只读 Worker 执行 `touch probe.txt` 文件不存在（每个可作 Worker 的 agent 各测一次）— `[!]`
 
@@ -138,27 +139,29 @@
 
 ### 18. 两种方式各做一遍：2 台机器 + 1 部手机，双方均见两机会话并可发消息与停止；Tailscale 无应用、无地址 — `[!]`
 
-- **Cloudflare 方式（已通过）**：`core/tests/acceptance_t45.rs` `acceptance_18_and_19_cloudflare_two_machines_and_one_phone` 在 Windows 上启动真实 `hub-cloudflare`（本地 `wrangler dev` Durable Object）与 2 个独立隔离数据目录的真实 `ely` Core 进程（Machine A 与 Machine B，各配 `--slow 10 --ack` 测试桩），分别用真实 `ely link cloudflare` 命令行完成在线配对与上行连接，确认 Machine A 的 `/api/machines` 合并返回本机 `local` 与在线的 Machine B：
+- **Cloudflare 方式（单机多进程模拟通过；未在 2 台独立物理机 + 真机复测）**：`core/tests/acceptance_t45.rs` `acceptance_18_and_19_cloudflare_two_machines_and_one_phone` 在同一台 Windows 上启动真实 `hub-cloudflare`（本地 `wrangler dev` Durable Object）与 2 个独立隔离数据目录的真实 `ely` Core 进程（Machine A 与 Machine B，各配 `--slow 10 --ack` 测试桩），分别用真实 `ely link cloudflare` 命令行完成在线配对与上行连接，确认 Machine A 的 `/api/machines` 合并返回本机 `local` 与在线的 Machine B：
   - 桌面前端（`app/src/.e2e/t45_cloudflare_desktop.test.tsx`，连 Machine A）在侧栏同时看到 Machine A 与 Machine B 的会话；先后选中 Machine B 与 Machine A 会话，各执行：发送 `SLOW ...` → 确认本轮 `user` 后出现本轮 `stub: started` 且显示 `composer-stop` 后点击停止并确认未产生被取消回复 → 发送正常消息并收到完整回复。
-  - 手机前端（`app/src/.e2e/t45_cloudflare_mobile.test.tsx`，390×844 Android 视口）经首次启动引导页填 Hub 地址与配对码完成配对，会话列表同时看到 Machine A 与 Machine B 的会话；先后进入两机会话，各完成发慢消息、确认本轮 `stub: started` 后中途点停止并再发收回复。事后逐条核对两机 `main` 线程全部 23 条事件序列，确认 4 次停止均严格为 `user(SLOW ...) -> status(running) -> text(stub: started) -> status(waiting)`（无最终回复）且桌面与手机正常消息全部落盘。（说明：两台 Core 与本地 Wrangler Hub 在同一 Windows 宿主机以独立数据目录模拟 2 机；真实 Cloudflare 远端部署已在实验 8 核验。）
-- **Tailscale 方式（内嵌节点、无应用、无地址均已实测；官方控制面跨机登录环境阻塞，记 `[!]`）**：
+  - 手机前端（`app/src/.e2e/t45_cloudflare_mobile.test.tsx`，390×844 无头 Android 视口）经首次启动引导页填 Hub 地址与配对码完成配对，会话列表同时看到 Machine A 与 Machine B 的会话；先后进入两机会话，各完成发慢消息、确认本轮 `stub: started` 后中途点停止并再发收回复。事后逐条核对两机 `main` 线程全部 23 条事件序列，确认 4 次停止均严格为 `user(SLOW ...) -> status(running) -> text(stub: started) -> status(waiting)`（无最终回复）且桌面与手机正常消息全部落盘。（注：T08 `[!]` 仅用 Workers Paid 账号实测了 `npm ci` + `npx wrangler deploy` 远端部署与 DO 持久计数，未实测一键部署按钮网页流程，也未在 Workers Free 免费套餐上实测。）
+- **Tailscale 方式（正式代码的跨机数据通路未经端到端验证，记 `[!]`）**：
   - 无 Tailscale 应用核实：Windows（`Get-Command`/`Test-Path` 无）、macOS（`which tailscale` 无、`/Applications/Tailscale.app` 不存在）、Linux Omarchy（`which tailscale` 无）、Android 15 模拟器 `emulator-5554`（`pm list packages` 244 包中匹配 0）、iOS 模拟器 `iPhone 18 Pro Max`（`simctl listapps` 匹配 0）均未安装 Tailscale 应用。
   - 无地址输入核实：`t45_cloudflare_mobile.test.tsx` 实测手机首次启动进入 Tailscale 页后不存在 `id:connection-url`；`app/src/settings/ConnectionPage.tsx` 与 `tailnet/main.go` 均不提供地址或控制面 URL 字段。
-  - 内嵌节点实测：`tailnet/` `go vet ./...` 与 `go test -v ./...` 7/7 通过；`core/tests/tailscale.rs` 通过（含 `app/src/.e2e/tailscale.test.tsx`）；`app/ext/ely-tailscale` `cargo test` 13/13 通过；真模拟器实跑 `app/src/.e2e/mobile-tailscale.test.tsx` 在 Android 15 模拟器（`emulator-5554`，2/2 通过，1m 20s）与 Mac iOS 模拟器（`iPhone 18 Pro Max`，2/2 通过，17.2s）均验证内嵌 `libtailscale` 启动、401 回环鉴权、拉取真实登录页并在应用内 `WebView` 展示、后台恢复重建回环端口。
-  - 环境阻塞（同 PRD A16 / 实验 9）：测试环境无官方 Tailscale 账号与 authkey，且生产 `tailnet/` 按验收 18 不接受自定义控制面地址，无法在官方 Tailscale 控制面完成 2 机 + 1 手机真实交互登录后的跨机联调；需持官方 Tailscale 账号复验。
+  - 内嵌节点局部实测：`tailnet/` `go vet ./...` 与 `go test -v ./...` 7/7 通过；`core/tests/tailscale.rs` 通过（含 `app/src/.e2e/tailscale.test.tsx`）；`app/ext/ely-tailscale` `cargo test` 13/13 通过；真模拟器实跑 `app/src/.e2e/mobile-tailscale.test.tsx` 在 Android 15 模拟器（`emulator-5554`，2/2 通过，1m 20s）与 Mac iOS 模拟器（`iPhone 18 Pro Max`，2/2 通过，17.2s）均验证内嵌 `libtailscale` 启动、401 回环鉴权、拉取真实登录页并在应用内 `WebView` 展示、后台恢复重建回环端口。
+  - 未验证说明（同 PRD A16 / 实验 9）：测试环境无官方 Tailscale 账号与 authkey，且正式代码按验收 18 不接受自定义控制面地址；Headscale 上跑通的是实验 9 的实验程序，并非 T39/T41 正式代码，因此正式产品的 Tailscale 跨机数据通路从未端到端跑通过，必须持官方 Tailscale 账号实测验证。
 
-### 19. 未配对/被吊销设备、tailnet 其他登录名、无本机令牌回环连接均读不到数据；吊销 5 秒内断开 — `[x]`
+### 19. 未配对/被吊销设备、tailnet 其他登录名、无本机令牌回环连接均读不到数据；吊销 5 秒内断开 — `[!]`
 
-- 未配对/被吊销设备与 ≤ 5 秒断开（Windows）：
+- 未配对/被吊销设备与 ≤ 5 秒断开（Cloudflare 部分已实测通过，Windows）：
   - `hub-cloudflare/` `npm test` 5/5 通过：未带/错误/被吊销令牌访问 `/api/machines` 与 `/api/m/<id>` 全部返回 `401`；`/api/uplink` 在未带或已吊销机器令牌时返回 `401`，设备令牌越权连上行返回 `403`；活跃设备、仅 `"ping"` 保活设备与机器被吊销后均在 ≤ 5 秒内收到 `Close(4001)` 并进入 `CLOSED` 态，0 帧静默连接在 5 秒内收到 wire `Close(4001)` 并立即拦截后续数据（见 T37 `workerd` 说明）。
   - `core/tests/acceptance_t45.rs` `acceptance_18_and_19_cloudflare_two_machines_and_one_phone` 实测手机端真 UI 在 Hub 吊销后 **305.46 ms**（≤ 5 秒）断开并显示 `id:conn-mobile-revoked`、清掉两台机器会话行；未配对请求访问 Hub `/api/machines` 返回 `401`。
   - `core/tests/link.rs` 4/4 通过：验证 Core 上行收握手 `401` 或 `Close(4001)` 即停止重连并清除远程后端。
-- tailnet 其他登录名用户（Windows）：`tailnet/` `go test -v ./...` 7/7（`TestIncomingAndOutboundWSRelay` 拒收不同登录名入站，`TestIncomingRelayClosesOnIdentityChangeAndPausedPeerExpiry` 每秒 `WhoIs` 复查并在登录名变更或过期时强制 `CloseNow()` 断连）、`core/tests/tailscale.rs`（`/api/tailnet` 同登录名门禁）与 `app/ext/ely-tailscale` `cargo test` 13/13（`lookup_rejects_other_login_offline_and_expired_peers`）全部通过。
-- 不带本机令牌的回环连接（Windows）：`core/tests/protocol.rs` `machine_directory_and_tunnel_need_the_local_token`、`core/tests/acceptance_t45.rs` 与 Android/iOS `mobile-tailscale.test.tsx` 均实测无令牌或错令牌访问回环接口返回 `401`。
+- tailnet 其他登录名用户（初次拒连有测试；存续期间登录名变更断开证据不足且有已知竞态，记 `[!]`）：
+  - 初次接入拒收不同登录名：`tailnet/` `TestIncomingAndOutboundWSRelay`、`core/tests/tailscale.rs`（`/api/tailnet` 同登录名门禁）与 `app/ext/ely-tailscale` `lookup_rejects_other_login_offline_and_expired_peers` 通过。
+  - 未过审/证据不足（见 `TASKS.md` T39 未解决）：`tailnet/tailnet_test.go:621–635` `TestIncomingRelayClosesOnIdentityChangeAndPausedPeerExpiry` 被 reviewer 第 3 轮认定客户端 3 秒读超时自断会造成假通过，不能证明服务端在存续期间登录名变更后主动断开；且 T39 另有两处旧状态快照写回竞态（`tailnet/main.go:168–221`、`core/src/link/mod.rs:196–208`）未修复。
+- 不带本机令牌的回环连接（已通过，Windows）：`core/tests/protocol.rs` `machine_directory_and_tunnel_need_the_local_token`、`core/tests/acceptance_t45.rs` 与 Android/iOS `mobile-tailscale.test.tsx` 均实测无令牌或错令牌访问回环接口返回 `401`。
 
 ### 20. Cloudflare 模拟日（3 台机器，2 个会话各观看 8 小时）请求数 ≤ 免费额度 30% — `[x]`
 
-- 实测（Windows）：`hub-cloudflare/` `npm run check`、`npx wrangler deploy --dry-run`（42.06 KiB / gzip 11.28 KiB）与 `npm test` 5/5 全部通过；`test/day.test.mjs` 在本地 `wrangler dev` 实跑全量模拟日（124.54 s），实测：`http=109, ws=231400 (0 from 300 pings), billed=11679/100000 (11.68% <= 30%)`。
+- 实测（Windows）：`hub-cloudflare/` `npm run check`、`npx wrangler deploy --dry-run`（42.06 KiB / gzip 11.28 KiB）与 `npm test` 5/5 全部通过；`test/day.test.mjs` 在本地 `wrangler dev` 实跑全量模拟日（124.54 s），本地请求计数按 Cloudflare 公开计费规则（WebSocket 消息 20:1 换算、休眠 ping 不计费；非 Cloudflare 线上账单数字）换算为 `http=109, ws=231400 (0 from 300 pings), billed=11679/100000 (11.68% <= 30%)`。
 - 补充实测（Windows）：`core/tests/link.rs` `uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_threads` 通过，确认 Core 上行按线程跨隧道合并 ≤ 4 帧/秒且不上行无人观看的线程。
 
 ### 21. 前端断网 60 秒后恢复：自动重连，对话流无重复无缺失 — `[x]`
@@ -174,13 +177,13 @@
 
 ### 22. Omarchy 上对话流流式输出时，滚动和浮层开合保持 120 FPS — `[!]`
 
-- 环境阻塞说明（同 PRD 实验 7 / TASKS A15）：Omarchy 虚拟机 Hyprland `Virtual-1` 显示器 `availableModes` 最高原生刷新率为 `1280 × 800 @ 74.99 Hz`（无 ≥ 120 Hz 实体屏，不能产生 120 Hz 物理呈现），按 PRD 记 `[!]`；以下在原生 `1280 × 800 @ 74.99 Hz` 模式下实测持续满帧表现与 120 FPS 单帧渲染耗时预算（`8.33 ms`）。
-- 实测（Linux Omarchy，Wayland + Hyprland `Virtual-1` 经 `hyprctl eval` 切至原生 `1280×800 @ 74.99 Hz`，`1024×720` 窗口，`CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false`）：`app/src/.e2e/t46_perf_omarchy.test.tsx`（`t46_perf_omarchy.fixture.tsx` 挂载真实 `Flow` 预填 120 轮 + 20 Hz 实时流式输出 + 真实 `FloatPanel`，`nsh -v test src/.e2e/t46_perf_omarchy.test.tsx --target linux --fps`）`1 passed, 0 failed`（58.9 s），经严格日志校验脚本核验 `@@perf` 顺序闭合、全部窗口 `hz=75`、中间窗 ≥ 71.25 且全部窗 `p95 ≤ 8.33 ms`（`STRICT_PERF_PASS`）：
+- 未达成与环境阻塞说明（并非纯环境阻塞）：（1）Omarchy 虚拟机 Hyprland `Virtual-1` 最高原生刷新率 `1280 × 800 @ 74.99 Hz`，缺 ≥ 120 Hz 实体屏；（2）实测使用虚拟机内开启优化的开发构建（`CARGO_PROFILE_DEV_OPT_LEVEL=3`），非 `nsh package` 发布包；（3）浮层开合场景在 75 Hz 下最高仅 64/75（85%），未设定也未证明持续满帧；（4）T46 第 3 轮 reviewer 留下两处测试夹具假阳性（见下），故本条整体记 `[!]`。
+- 实测（Linux Omarchy 虚拟机，Wayland + Hyprland `Virtual-1` 经 `hyprctl eval` 切至原生 `1280×800 @ 74.99 Hz`，`1024×720` 窗口，`CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false` 开发构建）：`app/src/.e2e/t46_perf_omarchy.test.tsx`（`t46_perf_omarchy.fixture.tsx` 挂载真实 `Flow` 预填 120 轮 + 20 Hz 实时流式输出 + 真实 `FloatPanel`，`nsh -v test src/.e2e/t46_perf_omarchy.test.tsx --target linux --fps`）`1 passed, 0 failed`（58.9 s），经日志校验脚本核验 `@@perf` 顺序闭合、全部窗口 `hz=75`、滚动中间窗 ≥ 71.25 且两场景全部窗 `p95 ≤ 8.33 ms`（`STRICT_PERF_PASS`）：
   - 性能定位与修复：初测发现 `Flow.tsx` 中 `items`/`last` 未使用 `computed` 且每次流式追加重建全部既有块对象，导致 `js` 达 `52–120 ms`、`engine` 满载 `100%`；在 `app/src/flow/model.ts` 新增 `BlockCache` 增量构建并在 `app/src/flow/Flow.tsx` 对 `items`/`last` 使用 `computed`（配套单测 `app/src/flow/model.test.ts`）后，`js` 降至 `≤ 0.60 ms`。
   - 真实行为断言：滚动阶段用 `requestAnimationFrame` 驱动真实 `Flow` 的 `ListRef` 连续往返滚动 4.5 秒，起点/中点/终点三次 `measureScrollPosition()` 均拒收 `null` 与异常（起点为空不打 `@@perf` 直接报错），实测断言 `start - mid >= 20`、`end - mid >= 20`、`Math.abs(end - start) <= 8`；流式增长直接从 `Flow` 渲染文本提取最大 `token-<n>` 核验（滚动后 `n1 - n0 >= 30`、每轮浮层开合/缩放/切 tab 后 `>= 10`、停流后渲染出的最大 `token-<n>` 与顶栏计数精确相等且 `>= n1 + 20`）。
-  - 场景 1（`stream_scroll`，5 个 1 秒 `nsh::fps` 窗口 @ `75 Hz`，120 轮对话 + 20 Hz 流式输出 + 4.5 s 连续往返滚动）：`fps/hz` **`27, 74, 74, 75, 75 / 75`**（去掉首尾跨边界窗口后中间 3 窗 **`74, 74, 75 ≥ 71.25 = 0.95 × 75`**，持续满原生 75 Hz 帧率），`frame` 均值 `1.42–3.75 ms`、p50 `1.27–3.40 ms`、**p95 `2.47–4.94 ms`（全部 5 窗 ≤ `8.33 ms`）**、max `28.34 ms`（3/5 窗 `over 0%`，2 个含起步峰值滑动窗 `over 1%`）；`js` p50/p95 ≤ `0.29 / 0.32 ms`，`core` p50/p95 ≤ `0.59 / 1.53 ms`。
-  - 场景 2（`stream_panel`，42 个 1 秒 `nsh::fps` 窗口 @ `75 Hz`，20 Hz 流式输出 + 2 轮 `FloatPanel` 展开/缩放/切换追问与文件/收起）：`fps/hz` `21–64 / 75`（面板过渡动画间为 20 Hz 流式节奏，动画期间升至 64/75），`frame` 均值 `1.98–4.76 ms`、p50 `2.20–4.50 ms`、**p95 `3.33–8.25 ms`（全部 42 窗 ≤ `8.33 ms`）**、max `15.69 ms`（31/42 窗 `over 0%`，11 个滑动窗记 `over 1%`）；`js` p50/p95 ≤ `0.42 / 0.60 ms`，`core` p50/p95 ≤ `7.67 / 11.65 ms`。
-  - 说明：`frame p95 ≤ 8.33 ms` 仅度量帧渲染耗时，不等同于 120 Hz 实际呈现；原生 75 Hz 持续满帧已达成，120 FPS 呈现需在 ≥ 120 Hz 实体屏复验。
+  - 场景 1（`stream_scroll`，5 个 1 秒 `nsh::fps` 窗口 @ `75 Hz`，120 轮对话 + 20 Hz 流式输出 + 4.5 s 连续往返滚动）：`fps/hz` **`27, 74, 74, 75, 75 / 75`**（去掉首尾跨边界窗口后中间 3 窗 **`74, 74, 75 ≥ 71.25 = 0.95 × 75`**），`frame` 均值 `1.42–3.75 ms`、p50 `1.27–3.40 ms`、**p95 `2.47–4.94 ms`（全部 5 窗 ≤ `8.33 ms`）**、max `28.34 ms`（3/5 窗 `over 0%`，2 个含起步峰值滑动窗 `over 1%`）；`js` p50/p95 ≤ `0.29 / 0.32 ms`，`core` p50/p95 ≤ `0.59 / 1.53 ms`。
+  - 场景 2（`stream_panel`，42 个 1 秒 `nsh::fps` 窗口 @ `75 Hz`，20 Hz 流式输出 + 2 轮 `FloatPanel` 展开/缩放/切换追问与文件/收起）：`fps/hz` `21–64 / 75`（最高 64/75 = 85%，75 Hz 下未证明持续满帧），`frame` 均值 `1.98–4.76 ms`、p50 `2.20–4.50 ms`、**p95 `3.33–8.25 ms`（全部 42 窗 ≤ `8.33 ms`）**、max `15.69 ms`（31/42 窗 `over 0%`，11 个滑动窗记 `over 1%`）；`js` p50/p95 ≤ `0.42 / 0.60 ms`，`core` p50/p95 ≤ `7.67 / 11.65 ms`。
+  - 说明：`frame p95 ≤ 8.33 ms` 仅度量帧渲染耗时，不等同于 120 Hz 实际呈现；浮层在 75 Hz 下亦未证明满帧，120 FPS 需在 ≥ 120 Hz 实体屏以发布包复验。
   - reviewer 第 3 轮遗留（T46 标 `[!]`）：（1）`t46_perf_omarchy.fixture.tsx:104–116` 在结束 rAF 计时后先执行 `scrollToEnd` 再测终点索引，未先量回程终点再跳底；（2）`t46_perf_omarchy.test.tsx:49–63、69–85` 用操作后 10 s `waitUntil` 判定流式增量，未在滚动与浮层开合边界冻结已追加序号以排除结束后补齐。
 
 ### 23. 启动到看到 Worker 最新回复 ≤ 2 次点击；ELY-NSH 组件 ≤ 20；无模糊/玻璃/嵌套卡片/多余分割线/副标题/解释性文字 — `[x]`
@@ -189,18 +192,18 @@
   - 桌面端三平台真窗口实测：`core/tests/acceptance_t46.rs` `acceptance_23_and_24_desktop_native_target`（驱动 `app/src/.e2e/t46_platform_desktop.test.tsx`，带 `assertIsolatedCore()` 守卫，独立单跑 `EXIT=1`）在 Windows（`--target windows`，18.01 s）、macOS（`--target macos`，236.26 s）、Linux Omarchy（`--target linux`，12.75 s）全部通过：`reviewer` 拥有早期与最新两条不同回复（`earlier check 01`、`latest check 99`），启动后第 1 次点击选 Swarm 会话（`id:session:local:<sid>`），第 2 次点击点开 `reviewer` 行（`id:worker-title:local:<sid>:reviewer`），断言 `id:flow` 渲染出 `stub: latest check 99` 且其布局框位于 `id:flow` 可见区内（未裁切）。
   - 手机端竖屏与横屏真实 `App.tsx` + `mobileWorkerFlow` 实测：`core/tests/acceptance_t46.rs` `acceptance_23_mobile_two_taps_to_worker_latest_reply`（驱动 `app/src/.e2e/t46_mobile_worker_2taps.test.tsx`，独立单跑 `EXIT=1`）在 Windows（11.53 s）、macOS（133.08 s）、Linux Omarchy（195.45 s）三平台全部通过。测试通过进程内回环 Hub 代理连接真实隔离 `ChildCore`（`reviewer` 连续跑完 5 轮，含早期 `earlier review 01..04` 与最新 `latest review 99`），直接启动真实 `App.tsx` 分别测竖屏（`390×844` Android）与横屏（`812×375` iOS，安全区左右 44、底 21）：两方向均无中间抽屉操作，直接第 1 次点会话行、第 2 次点 `id:worker-jump:reviewer`，断言 `id:mobile-worker >> id:flow` 可见区内直接呈现最新回复 `stub: latest review 99`（未裁切）。配套修复 `app/src/mobile/MobileShell.tsx:633` 仅在键盘弹出且紧凑高度时隐藏 `WorkerStrip`（`app/src/mobile/MobileShell.test.tsx` 亦通过）。
 - 组件数 ≤ 20 与隔离导入：
-  - `app/src/ui/acceptance23.test.tsx`（`nsh test .` 304/304 通过）断言 `app/src/ui/kit.ts` 精确导出 **10** 个组件（7 个来自 `ely/ui`：`Button`、`CodeBlock`、`Dialog`、`Icon`、`IconButton`、`Spinner`、`StatusDot`；3 个来自 `nsh`/`nsh/base`：`List`、`Input`、`TextView`）。
+  - `app/src/ui/acceptance23.test.tsx`（`nsh test .` 304/304 通过）断言 `app/src/ui/kit.ts` 精确导出 **10** 个组件（7 个来自 `ely/ui`：`Button`、`CodeBlock`、`Dialog`、`Icon`、`IconButton`、`Spinner`、`StatusDot`；3 个来自 `nsh`/`nsh/base`：`List`、`Input`、`TextView`）。（设计变更说明：T56–T58 重做中开关、勾选胶囊、分段控件、输入行与下拉收口为 `app/src/settings/controls.tsx` 与 `app/src/composer/Picker.tsx` 应用层自绘原件，组件数合规但偏离 PRD「UI 只用 ELY-NSH 组件库」的字面口径。）
   - 静态扫描 `app/src/` 确认除 `kit.ts` 外无任何直接导入 `ely/ui` 组件（仅 3 处 `import type { IconGlyph }` 与 `app/src/settings/prefs.ts` 1 处主题表 `Themes`）。
-- 视觉与文案规范静态核查：
-  - 全量扫描手写 `app/src/**/*.{ts,tsx}` 确认 `backdropFilter`、`backdrop-blur`、`linear-gradient`、`radial-gradient`、`boxShadow`、`shadowColor/Opacity/Radius/Offset`、`blurRadius`、`glassEffect`、`glassTintColor`、`shadow-` 全部为 **0 命中**。
-  - 各页面采用单层不透明 `bg-card` 表面与必要行间 `SettingsSeam`（无嵌套卡片与多余分割线）；核查 `app/locales/app.yml`（全部由 `writer` 提供），无副标题与解释性说明段落。（注：320×568 极窄屏弹键盘压缩等非本条范围的边缘限制见 `TASKS.md` T50d / T58 `[!]` 说明。）
+- 视觉与文案规范核查（需用户看实拍最终确认）：
+  - 全量静态扫描手写 `app/src/**/*.{ts,tsx}` 确认 `backdropFilter`、`backdrop-blur`、`linear-gradient`、`radial-gradient`、`boxShadow`、`shadowColor/Opacity/Radius/Offset`、`blurRadius`、`glassEffect`、`glassTintColor`、`shadow-` 全部为 **0 命中**。
+  - 无嵌套卡片、无多余分割线与无副标题/解释性文字基于代码审阅与 `app/locales/app.yml`（全部由 `writer` 提供）自查，最终观感需由用户验收实际渲染画面确认。（注：320×568 极窄屏弹键盘压缩等边缘限制见 `TASKS.md` T50d / T58 `[!]` 说明。）
 
 ### 24. Core 在 Linux、macOS、Windows 各通过第 5 条；前端 5 平台各通过第 2 条，手机经两种方式之一连接 — `[x]`
 
 - Core 三平台（均使用 `huacnlee/cargo 0.103.0-2`）：
   - Release 编译通过：Windows（`core/target/release/ely.exe`，15.3 MB）、macOS（`core/target/release/ely`，17 MB）、Linux Omarchy（`core/target/release/ely`）。
   - 验收 5（`core/tests/acceptance.rs` `acceptance_5_goal_and_swarm_builtin_workflow_five_tasks_with_commits`）已在 Windows、macOS、Linux Omarchy 三平台全部通过（见第 5 条记录，`core/src/` 自 `8ff828a` 未改动）。
-- 前端五平台打包（`nsh package`，五平台均以最终代码重新打包为 `293.0 KB js, 402.5 KB bytecode`，含 `\0` → `\u001f` 修复以通过 `nsh package` CString 校验）与真原生目标验收 2 实测（`core/tests/acceptance_t46.rs`，三平台 `cargo clippy --test acceptance_t46 -- -D warnings` 0 告警；`t46_platform_desktop.test.tsx`、`t46_platform_mobile.test.tsx` 与 `t46_mobile_worker_2taps.test.tsx` 独立单跑均被守卫拒绝 `EXIT=1`）：
+- 前端五平台打包（`nsh package`，五平台均以最终代码重新打包为 `293.0 KB js, 402.5 KB bytecode`，含 `\0` → `\u001f` 修复以通过 `nsh package` CString 校验）与真原生目标验收 2 实测（`core/tests/acceptance_t46.rs`，三平台 `cargo clippy --test acceptance_t46 -- -D warnings` 0 告警；`t46_platform_desktop.test.tsx`、`t46_platform_mobile.test.tsx` 与 `t46_mobile_worker_2taps.test.tsx` 独立单跑均被守卫拒绝 `EXIT=1`；手机端为 Android 模拟器与 iOS 模拟器，非实体手机）：
   1. **Windows**：`nsh package --target windows` → `.nsh\out\Ely`、`.nsh\out\Ely.zip`；`acceptance_23_and_24_desktop_native_target`（`--target windows` 真窗口）通过（18.01 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
   2. **macOS**：`nsh package --target macos` → `.nsh/out/Ely.app`；`acceptance_23_and_24_desktop_native_target`（`--target macos` 真窗口）通过（236.26 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
   3. **Linux（Omarchy）**：`nsh package --target linux` → `.nsh/out/Ely`、`.nsh/out/Ely.tar.gz`；`acceptance_23_and_24_desktop_native_target`（`--target linux` Wayland 真窗口）通过（12.75 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
