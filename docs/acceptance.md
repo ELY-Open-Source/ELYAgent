@@ -88,3 +88,41 @@
 
 - 实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_11_custom_agent_blocked_as_worker_before_self_check_and_allowed_after` 三平台全部通过。添加带 `--delay 1` 的自定义 ACP agent 后立即调用 `workflows.save` 将其作为 Worker 角色被拒绝（`not_worker`）；待 Core 自动后台自检完成（`checking = false, fit = worker`）后启用并再次保存工作流通过。
 - 前端与 Core 补充实测：`core/tests/check.rs` 2/2、`core/tests/protocol.rs` `an_added_agent_without_results_is_checked_when_core_starts`、`app/src/settings/AgentsPage.test.tsx` 自定义 agent 添加/自检轮询/解锁测试均通过。
+
+## 工作流（12–14）
+
+### 12. 设置新建工作流加自定义角色 `tester` 并设默认；新建 Swarm 会话后侧栏出现 `tester` 且主 agent 用 `ely ask tester` 得回复 — `[x]`
+
+- 实测（Windows）：`core/tests/acceptance_t44.rs` `acceptance_12_and_13_custom_tester_workflow_and_main_user_counts` 驱动真实隔离 Core（随机 64 位令牌 + `e2e.json` 守卫）与真实 `App.tsx`（`app/src/.e2e/t44_workflow.test.tsx`）全栈通过：
+  - 在设置 → 工作流界面新建 `qa-tester`，添加自定义角色 `tester`（选 `Tester Stub`）、填写 prompt、保存并点击设为默认（`id:workflow-default-qa-tester`）。
+  - 关闭设置后在主输入区通过真实文件夹浏览器选 `project-swarm`、勾选 Swarm（确认默认工作流为 `qa-tester`）并发出 `` `ask tester: verify login flow` ``。
+  - 确认侧栏会话下出现 `tester` 行（`id:worker-title:local:<sid>:tester`），主线程显示 `Asked tester` 与回复 `[ask tester -> stub: verify login flow]`；点击 `tester` 行后顶栏显示返回键（`id:thread-back`）与标题 `tester`（`id:thread-title`），主线程 `[ask tester ->` 包装消失，显示 `tester` 线程独有的原始提问与回复且无输入框。
+- 补充实测（Windows）：`core/tests/protocol.rs` `swarm_sessions_consult_workers_with_ely_ask` 与 `app/src/settings/WorkflowsPage.test.tsx` 通过。
+
+### 13. Swarm 会话全程中主线程用户消息数 = 人工发送数 + 自动「继续」数，Worker 回复未作为消息出现在主线程 — `[x]`
+
+- 实测（Windows）：`core/tests/acceptance_t44.rs` `acceptance_12_and_13_custom_tester_workflow_and_main_user_counts` 同时校验两种会话的主线程逐轮事件结构：
+  - 纯 Swarm 会话（经真实 UI 人工发送 2 条、均咨询 `tester`）：主线程恰好 10 条事件（`["user","status","consult","text","status"]` 重复 2 轮），`type == "user"` 恰好 2 条、`type == "text"` 恰好 2 条（每轮仅主 agent 自身 1 条回复，无作为独立 `user` 或 `text` 事件插入的 Worker 回复）；`tester` 线程独立记录 2 条回复（`stub: verify login flow`、`stub: verify checkout flow`）。
+  - Goal + Swarm 5 任务会话（2 次人工发送 + 5 次自动 `Continue`，跨 `advisor`/`writer`/`reviewer` 咨询）：主线程 `type == "user"` 恰好 7 条（`["Finish all 5 tasks", "Continue" × 5, "`ask reviewer: final sanity check`"]`），逐轮事件检查确认恰好 7 轮且每轮仅 1 条主 agent `text`（无独立插入的 Worker 回复、无 `failed:`、末轮主回复以 `[ask reviewer -> stub: final sanity check]` 结尾）；`advisor`/`writer`/`reviewer` 各自线程记录其全部回复（含末轮 `stub: final sanity check`）。
+- 补充实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_5` 与 `core/tests/protocol.rs` `swarm_sessions_consult_workers_with_ely_ask` 均通过。
+
+### 14. `reviewer` 换 12 分钟回复的测试桩：主 agent 经 `PENDING` 与 `ely wait` 取到回复，无重发、无跳过 — `[x]`
+
+- 实测（Windows）：`core/tests/protocol.rs` `a_slow_worker_is_waited_for_through_pending_and_ely_wait`（`--ignored`，真实耗时 **723.23 s**，PASS）。`reviewer` 使用 `--slow 720`（12 分钟）测试桩，主 agent 调 `ely ask reviewer` 在 480 s 阻塞上限后收到 `PENDING <ticket>`，继而调 `ely wait <ticket>` 取回回复 `[ask reviewer -> PENDING; wait -> stub: SLOW review]`；`consult.ms >= 720_000`；`reviewer` 线程内 `type == "user"` 恰好 1 条（未重发、未跳过）。
+
+## 追问与文件（15–16）
+
+### 15. 主会话运行中发起追问并得到回答；主会话未中断，主线程未因追问新增事件 — `[x]`
+
+- 实测（Windows）：`core/tests/acceptance_t44.rs` `acceptance_15_and_16_live_followup_and_files_overlay_security` 驱动真实隔离 Core（`--fork --delay 5 --ack`）与真实 `App.tsx`（`app/src/.e2e/t44_panel.test.tsx`）全栈通过：
+  - 主会话启动后进入运行态（显示 `stub: started` 与 `id:composer-stop`）。
+  - 运行期间打开右下浮层追问并提交 `"side question while busy"`，追问回复 `stub: side question while busy` 与 token 计数（`30 tokens`）返回时 `id:composer-stop` 仍在（主会话未中断）。
+  - 主会话随后自然跑完至 `waiting`，核对主线程仅含恰好 5 条事件（`1:user`、`2:status(running)`、`3:text(stub: started)`、`4:text(stub: long running main task)`、`5:status(waiting)`），零追问事件混入主线程。
+- 补充实测（Windows）：`core/tests/session.rs` `followup_answers_from_a_fork_while_the_main_turn_runs` 通过。
+
+### 16. 文件浮层改动文件排最前；请求会话目录之外路径被拒绝 — `[x]`
+
+- 实测（Windows）：`core/tests/acceptance_t44.rs` `acceptance_15_and_16_live_followup_and_files_overlay_security` 驱动真实 Core（隔离 `git` 路径）与真实 `App.tsx`（`app/src/.e2e/t44_panel.test.tsx`）全栈通过：
+  - 仓库基线含干净文件 `a-clean.txt`、`m-clean.txt`，工作区改动/新增字典序靠后的 `z-changed.txt`。切至文件浮层后，`id:files-row-c:z-changed.txt` 布局纵坐标位于 `a-clean.txt` 与 `m-clean.txt` 之上且带改动标记，点击可打开查看内容 `"modified line"`。
+  - 经真实 Core WebSocket 请求目录外文件（`../outside-secret.txt`、`sub/../../outside-secret.txt` 以及目录外绝对路径）全部返回 `outside_dir` 拒绝，目录内 `z-changed.txt` 正常读取。
+- 补充实测：macOS（10/10）与 Linux Omarchy（11/11）通过 `core/src/files.rs` 含 `#[cfg(unix)]` 符号链接逃逸拒绝单测（`read_returns_text_and_refuses_paths_outside_the_directory` 与 `a_session_directory_turned_into_a_link_is_refused`）；Windows 通过 `core/tests/protocol.rs` `sessions_threads_and_agents_over_the_socket`、`core/src/files.rs` 非 Unix 单测与 `app/src/panel/FilesPanel.test.tsx`。

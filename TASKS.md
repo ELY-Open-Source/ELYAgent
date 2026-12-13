@@ -329,7 +329,8 @@
 
 - [x] T43 Core 与模式 1–7、Agent 8–11。
   - 已测：详见 `docs/acceptance.md` 1–11。Windows、macOS、Linux Omarchy 上 `core/tests/acceptance.rs` 5/5 全过（含验收 1 断连磁盘自主完成、验收 4 默认工作流切换、验收 5 内置 `ely` 工作流 PRD 5 提交逐项校验、验收 7 Goal+Swarm 4 线程跨强杀重启前缀与连续序号、验收 11 自定义 ACP 自检解锁）；Windows 上 `acceptance_8_real_ten_clis_in_settings_ui`（真实系统 PATH 10 CLI 真 UI E2E + `app/src/.e2e/guard.ts` 隔离守卫）、`app/src/App.test.tsx`（6/6 含关窗系统栏保持）、`protocol`/`tailscale`/`stub`/`session` 全过；真实 `ely.exe check <agent>` 跑完 10 个内置 agent（`claude`/`codex`/`agy` 6/6 全过含 `ReadOnly` 权限拒绝日志，`opencode` 5/6 `MainOnly` 与 `core/support.json` 一致，其余 6 个无凭据阻塞按 PRD 记 `[!]`）。第 2 轮打回后按 advisor（`m3sq4rj8r7s8h2qtf6iprugc`）收口全部 3 项，第 3 轮过审。
-- [ ] T44 工作流 12–14、追问与文件 15–16。
+- [x] T44 工作流 12–14、追问与文件 15–16。
+  - 已测：详见 `docs/acceptance.md` 12–16。Windows 上 `core/tests/acceptance_t44.rs` 2/2 通过（39.85 s，驱动 `app/src/.e2e/t44_workflow.test.tsx` 与 `t44_panel.test.tsx` 含隔离守卫）：验收 12 设置页新建 `qa-tester` 加自定义 `tester` 设默认并在主界面新建 Swarm 会话、侧栏现 `tester`、`ely ask tester` 得回复且切换只读 `tester` 线程核实；验收 13 核验纯 Swarm（2 人工 + 0 Continue = 2）与 Goal+Swarm（2 人工 + 5 Continue = 7）逐轮结构（每轮仅 1 条主 `text`，无独立插入的 Worker 消息，含第 7 轮末次咨询校验）；验收 14 实跑 `core/tests/protocol.rs` `a_slow_worker_is_waited_for_through_pending_and_ely_wait -- --ignored` 12 分钟（723.23 s）通过；验收 15 真 UI 运行中发起追问得答且 `composer-stop` 未中断、主线程零新增；验收 16 真 UI 文件浮层改动文件排首且目录外路径返 `outside_dir`，macOS（10/10）与 Linux Omarchy（11/11）另通过含 `#[cfg(unix)]` 符号链接逃逸单测。第 2 轮过审。
 - [ ] T45 连接 17–21（两种方式各一遍，2 台机器 + 1 部手机）。
 - [ ] T46 界面与平台 22–24：Omarchy 帧测、组件数 ≤ 20、规范检查；Core 三平台、前端五平台。
 - [ ] T47 advisor 终审，输出验收核对表与 [!] 清单。
