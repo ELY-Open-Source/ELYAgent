@@ -6,7 +6,7 @@ use tracing::{error, info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
-use crate::{autostart, home, server, text};
+use crate::{autostart, home, link, server, text};
 
 /// Sends this process's log to `<dir>/logs/<prefix>.<date>.log` without colour codes; keep the guard until exit.
 pub fn log_to(dir: &Path, prefix: &str) -> anyhow::Result<WorkerGuard> {
@@ -34,12 +34,7 @@ pub fn run() -> anyhow::Result<()> {
 
 fn start(home: &Path, dir: &Path) -> anyhow::Result<()> {
     let lock_path = dir.join("core.lock");
-    let lock = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .with_context(|| lock_path.display().to_string())?;
+    let lock = link::open_lock(&lock_path).with_context(|| lock_path.display().to_string())?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
@@ -66,12 +61,23 @@ async fn serve(home: &Path, dir: &Path) -> anyhow::Result<()> {
     let core = server::Core::open(home, dir, token, path)?;
     core.resume_checks().await;
     let listener = core.listen(dir).await?;
+    let live_path = dir.join("core.live.lock");
+    let _live_lock = tokio::task::spawn_blocking(move || {
+        let file = link::open_lock(&live_path)?;
+        file.lock()?;
+        Ok::<File, std::io::Error>(file)
+    })
+    .await?
+    .with_context(|| dir.join("core.live.lock").display().to_string())?;
+    core.start_link();
     tokio::spawn(core.clone().scan());
-    tokio::select! {
-        r = server::serve(listener, core) => r.context(text::ERR_LISTEN),
+    let result = tokio::select! {
+        r = server::serve(listener, core.clone()) => r.context(text::ERR_LISTEN),
         r = tokio::signal::ctrl_c() => {
             info!("stopping on ctrl-c");
             Ok(r?)
         }
-    }
+    };
+    core.stop_link();
+    result
 }

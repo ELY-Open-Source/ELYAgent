@@ -14,6 +14,7 @@ import { FollowupStore, type FollowupTarget } from "./panel/followup";
 import { FollowupPanel } from "./panel/FollowupPanel";
 import type { AgentChange } from "./protocol/AgentChange";
 import type { FollowupTurn } from "./protocol/FollowupTurn";
+import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import type { WorkflowSave } from "./protocol/WorkflowSave";
 import { newDraft } from "./session/draft";
@@ -21,6 +22,7 @@ import { backShareId, folderName, titleShareId } from "./session/model";
 import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
+import { ConnectionPage } from "./settings/ConnectionPage";
 import { PrefsStore } from "./settings/prefs";
 import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
@@ -275,6 +277,10 @@ function App() {
     return machines().some((m) => m.machine.id === id && m.machine.online);
   };
 
+  const localOnline = () => localCore.state() === "open" && localCore.listed();
+  const getLink = () => localCore.call("link.get");
+  const setLink = (choice: LinkChoice) => localCore.call("link.set", choice);
+
   const listAgentsFor = (machineId: string, catalogId?: string) => {
     if (!catalogId) return catalogs.fetchAgents(machineId);
     const core = coreFor(machineId);
@@ -412,6 +418,14 @@ function App() {
               machines={() => machines().map((m) => m.machine)}
               tab={settings.tab}
               paneOpacity={settings.navOpacity}
+              connection={() => (
+                <ConnectionPage
+                  online={localOnline}
+                  onGet={getLink}
+                  onSet={setLink}
+                  onLinked={refreshMachines}
+                />
+              )}
               agents={(machineId) => (
                 <AgentsPage
                   machineId={machineId}

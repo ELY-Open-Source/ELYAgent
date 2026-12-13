@@ -58,7 +58,7 @@ enum Link {
 fn main() -> anyhow::Result<()> {
     let command = match Cli::parse().command {
         Command::Up => return ely::up::run(),
-        Command::Link { via: Link::Cloudflare { url: _, code: _ } } => "ely link cloudflare",
+        Command::Link { via: Link::Cloudflare { url, code } } => return ely::link::cli_cloudflare(&url, &code),
         Command::Link { via: Link::Tailscale } => "ely link tailscale",
         Command::Check { agent } => return ely::check::cli(&agent),
         Command::Ask { role } => return ely::ask::ask(&role),

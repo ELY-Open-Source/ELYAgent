@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -17,21 +17,23 @@ use axum::{Json, Router};
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use anyhow::Context;
 use tracing::{debug, error, info, warn};
 
-use crate::acp::{AcpError, Choice};
+use crate::acp::Choice;
 use crate::ask::{AskReply, AskRequest, TasksReply, TasksRequest, WaitRequest};
 use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
 use crate::check::{self, Outcome};
 use crate::dirs;
-use crate::files::{self, FilesError};
+use crate::files;
+use crate::link::{COALESCE_WINDOW, EventCoalescer, LinkManager, PushError, TunnelIn, UplinkOut};
 use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
 use crate::remote::{MAX_WS_BYTES, Remote, RemoteError, relay, sanitize_peers, valid_machine_id};
-use crate::session::{New, Note, SessionError, Sessions, Swarm};
-use crate::workflow::{self, WorkflowError};
+use crate::session::{New, Sessions, Swarm};
+use crate::workflow;
 use crate::{home, text};
 use crate::store::{self, Event};
 
@@ -82,6 +84,8 @@ pub struct Core {
     remote: Mutex<RemoteSlot>,
     /// Epoch signal notified whenever `set_remote` swaps or clears the remote backend so active tunnels close.
     remote_epoch: watch::Sender<u64>,
+    /// Persisted remote link credentials and active uplink supervisor.
+    link: LinkManager,
 }
 
 impl Core {
@@ -89,6 +93,7 @@ impl Core {
     pub fn open(home: &Path, dir: &Path, token: String, path: OsString) -> anyhow::Result<Arc<Self>> {
         let settings = Settings::load(dir)?;
         let sessions = Sessions::open(&dir.join("sessions"), settings.clone())?;
+        let link = LinkManager::open(dir)?;
         let name = gethostname::gethostname().to_string_lossy().into_owned();
         let (remote_epoch, _) = watch::channel(0u64);
         Ok(Arc::new(Self {
@@ -104,7 +109,31 @@ impl Core {
             runs: AtomicU64::new(0),
             remote: Mutex::new(RemoteSlot { epoch: 0, dir_seq: 0, known_seq: 0, backend: None, known: Vec::new() }),
             remote_epoch,
+            link,
         }))
+    }
+
+    pub fn machine_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Starts the persisted remote link (if configured) by installing its remote backend and launching its uplink.
+    pub fn start_link(self: &Arc<Self>) {
+        self.link.start(self);
+    }
+
+    /// Stops any active remote uplink task cleanly.
+    pub fn stop_link(&self) {
+        self.link.stop();
+    }
+
+    pub(crate) fn mark_link_revoked(&self, flag: &Arc<AtomicBool>) {
+        self.link.mark_revoked(self, flag);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_remote(&self) -> bool {
+        lock(&self.remote).backend.is_some()
     }
 
     /// Installs or clears the remote backend used to list and tunnel to other machines; active remote tunnels close immediately.
@@ -135,7 +164,7 @@ impl Core {
         given.is_some_and(|g| same(g.as_bytes(), self.token.as_bytes()))
     }
 
-    async fn call(self: &Arc<Self>, call: Call) -> Result<Reply, Failure> {
+    async fn call(self: &Arc<Self>, call: Call, loopback: bool) -> Result<Reply, Failure> {
         match call {
             Call::SessionsList => Ok(Reply::SessionsList(self.sessions.list())),
             Call::SessionCreate(c) => {
@@ -206,7 +235,18 @@ impl Core {
                 blocking("workflows.delete", move || workflow::delete(&dir, &n.name).map_err(Failure::from)).await?;
                 Ok(Reply::WorkflowsDelete)
             }
-            c @ (Call::LinkGet | Call::LinkSet(_)) => Err(failure(ErrorKind::Unavailable, format!("{} is not available in this version", c.method()))),
+            Call::LinkGet => {
+                if !loopback {
+                    return Err(failure(ErrorKind::Forbidden, "link.get is only allowed on loopback".to_owned()));
+                }
+                Ok(Reply::LinkGet(self.link.get()))
+            }
+            Call::LinkSet(choice) => {
+                if !loopback {
+                    return Err(failure(ErrorKind::Forbidden, "link.set is only allowed on loopback".to_owned()));
+                }
+                self.link.set(self, &self.dir, &self.name, choice).await.map(|(login, id)| Reply::LinkSet { login, id })
+            }
         }
     }
 
@@ -551,31 +591,116 @@ async fn tasks(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<Soc
     Json(reply).into_response()
 }
 
+enum Peer {
+    Ws(Box<WebSocket>),
+    Tunnel { conn_id: String, generation: u64, rx: mpsc::Receiver<TunnelIn>, tx: mpsc::Sender<UplinkOut> },
+}
+
+enum PeerMsg {
+    Text(String),
+    Binary,
+    Ignore,
+    Closed,
+    Err(String),
+}
+
+impl Peer {
+    async fn send_text(&mut self, text: String) -> Result<(), String> {
+        match self {
+            Self::Ws(socket) => socket.send(Message::Text(text.into())).await.map_err(|e| e.to_string()),
+            Self::Tunnel { conn_id, generation, tx, .. } => tx
+                .send(UplinkOut::Text { conn_id: conn_id.clone(), generation: *generation, text })
+                .await
+                .map_err(|_| "uplink channel closed".to_owned()),
+        }
+    }
+
+    async fn send_event(&mut self, thread: (String, String), text: String) -> Result<Option<oneshot::Receiver<()>>, String> {
+        match self {
+            Self::Ws(socket) => socket.send(Message::Text(text.into())).await.map(|()| None).map_err(|e| e.to_string()),
+            Self::Tunnel { conn_id, generation, tx, .. } => {
+                let (ack_tx, ack_rx) = oneshot::channel();
+                tx.send(UplinkOut::Event { conn_id: conn_id.clone(), generation: *generation, thread, text, ack: ack_tx })
+                    .await
+                    .map(|()| Some(ack_rx))
+                    .map_err(|_| "uplink channel closed".to_owned())
+            }
+        }
+    }
+
+    async fn recv(&mut self) -> PeerMsg {
+        match self {
+            Self::Ws(socket) => match socket.recv().await {
+                Some(Ok(Message::Text(text))) => PeerMsg::Text(text.as_str().to_owned()),
+                Some(Ok(Message::Binary(_))) => PeerMsg::Binary,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => PeerMsg::Ignore,
+                Some(Ok(Message::Close(_))) | None => PeerMsg::Closed,
+                Some(Err(e)) => PeerMsg::Err(e.to_string()),
+            },
+            Self::Tunnel { rx, .. } => match rx.recv().await {
+                Some(TunnelIn::Text(text)) => PeerMsg::Text(text),
+                Some(TunnelIn::Binary) => PeerMsg::Binary,
+                None => PeerMsg::Closed,
+            },
+        }
+    }
+}
+
+/// Serves one remote tunnel multiplexed over Cloudflare `/api/uplink` (non-loopback, <= 4 frames/s/thread).
+pub(crate) async fn serve_tunnel(
+    core: Arc<Core>,
+    conn_id: String,
+    generation: u64,
+    rx: mpsc::Receiver<TunnelIn>,
+    tx: mpsc::Sender<UplinkOut>,
+) {
+    let label = format!("uplink:{conn_id}");
+    run_connection(core, Peer::Tunnel { conn_id: conn_id.clone(), generation, rx, tx: tx.clone() }, label, false, Some(COALESCE_WINDOW)).await;
+    let _ = tx.send(UplinkOut::Closed { conn_id, generation }).await;
+}
+
 /// Runs thread.read one at a time in order, since each moves the watch, and holds pushes until its reply is out; every other request runs in its own task so a slow stop holds up nothing.
-async fn connection(core: Arc<Core>, mut socket: WebSocket, peer: SocketAddr) {
-    info!(%peer, "frontend connected");
+async fn connection(core: Arc<Core>, socket: WebSocket, peer: SocketAddr) {
+    run_connection(core, Peer::Ws(Box::new(socket)), peer.to_string(), true, None).await;
+}
+
+async fn run_connection(core: Arc<Core>, mut peer: Peer, label: String, loopback: bool, coalesce: Option<Duration>) {
+    info!(peer = %label, loopback, "frontend connected");
     let mut notes = core.sessions.subscribe();
     let mut watch: Watch = None;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut out = vec![Frame::Hello { version: VERSION }];
-    let (mut reads, mut reading, mut held) = (VecDeque::new(), None::<Reading>, Vec::new());
+    let (mut reads, mut reading, mut held) = (VecDeque::<(u64, ThreadRead)>::new(), None::<Reading>, Vec::new());
+    let mut coalescer = EventCoalescer::new(coalesce);
+    let mut event_in_flight: Option<oneshot::Receiver<()>> = None;
     'connection: loop {
         for frame in out.drain(..) {
             let text = match encode(&frame) {
                 Ok(text) => text,
                 Err(e) => {
-                    error!(%peer, error = %e, "cannot encode frame; closing");
+                    error!(peer = %label, error = %e, "cannot encode frame; closing");
                     break 'connection;
                 }
             };
-            if let Err(e) = socket.send(Message::Text(text.into())).await {
-                debug!(%peer, error = %e, "send failed");
+            if let Err(e) = peer.send_text(text).await {
+                debug!(peer = %label, error = %e, "send failed");
                 break 'connection;
             }
         }
         if reading.is_none()
             && let Some((id, r)) = reads.pop_front()
         {
+            if r.unwatch == Some(true) {
+                if r.after.is_some() || r.before.is_some() {
+                    out.push(answer(id, "thread.read", Err(failure(ErrorKind::BadRequest, "thread.read unwatch does not take after or before".to_owned()))));
+                } else {
+                    watch = None;
+                    coalescer.clear();
+                    event_in_flight = None;
+                    out.push(answer(id, "thread.read", Ok(Reply::ThreadRead(Vec::new()))));
+                }
+                continue;
+            }
             match core.begin(id, r, &mut watch) {
                 Ok(started) => reading = Some(started),
                 Err(error) => {
@@ -585,25 +710,25 @@ async fn connection(core: Arc<Core>, mut socket: WebSocket, peer: SocketAddr) {
             }
         }
         tokio::select! {
-            message = socket.recv() => match message {
-                Some(Ok(Message::Text(text))) => match parse(text.as_str()) {
+            message = peer.recv() => match message {
+                PeerMsg::Text(text) => match parse(&text) {
                     Err((id, error)) => out.push(fail(id, error)),
                     Ok(Request { id, call: Call::ThreadRead(r) }) => reads.push_back((id, r)),
                     Ok(Request { id, call }) => {
                         let (core, tx) = (core.clone(), tx.clone());
                         tokio::spawn(async move {
                             let method = call.method();
-                            if tx.send(answer(id, method, core.call(call).await)).is_err() {
+                            if tx.send(answer(id, method, core.call(call, loopback).await)).is_err() {
                                 debug!(id, method, "reply dropped: connection closed");
                             }
                         });
                     }
                 },
-                Some(Ok(Message::Binary(_))) => out.push(Frame::Fail { id: 0, error: failure(ErrorKind::BadRequest, "frames are JSON text".to_owned()) }),
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_))) | None => break,
-                Some(Err(e)) => {
-                    debug!(%peer, error = %e, "receive failed");
+                PeerMsg::Binary => out.push(Frame::Fail { id: 0, error: failure(ErrorKind::BadRequest, "frames are JSON text".to_owned()) }),
+                PeerMsg::Ignore => {}
+                PeerMsg::Closed => break,
+                PeerMsg::Err(e) => {
+                    debug!(peer = %label, error = %e, "receive failed");
                     break;
                 }
             },
@@ -618,28 +743,82 @@ async fn connection(core: Arc<Core>, mut socket: WebSocket, peer: SocketAddr) {
                 let page = done.unwrap_or_else(|e| Err(failure(ErrorKind::Store, format!("thread read task failed: {e}"))));
                 if page.is_err() {
                     watch = previous;
+                } else if previous != watch {
+                    event_in_flight = None;
                 }
+                coalescer.retain_watch(watch.as_ref());
                 out.push(answer(id, "thread.read", page.map(Reply::ThreadRead)));
-                out.extend(held.drain(..).filter_map(|note| push(note, watch.as_ref())));
+                for note in held.drain(..) {
+                    if !push_note(&mut coalescer, note, watch.as_ref(), &mut out, &label) {
+                        break 'connection;
+                    }
+                }
+            }
+            _ = coalescer.wait_flush(), if coalescer.armed() && reading.is_none() && event_in_flight.is_none() => {
+                if let Some((session, thread, frame)) = coalescer.flush() {
+                    let text = match encode(&frame) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            error!(peer = %label, error = %e, "cannot encode coalesced frame; closing");
+                            break;
+                        }
+                    };
+                    match peer.send_event((session, thread), text).await {
+                        Ok(ack) => event_in_flight = ack,
+                        Err(e) => {
+                            debug!(peer = %label, error = %e, "coalesced event send failed");
+                            break;
+                        }
+                    }
+                }
+            }
+            ack = async {
+                match event_in_flight.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            }, if event_in_flight.is_some() => {
+                event_in_flight = None;
+                if ack.is_ok() {
+                    coalescer.mark_sent(Instant::now());
+                }
             }
             note = notes.recv() => match note {
                 Ok(note) if reading.is_some() => {
                     if held.len() == HELD {
-                        warn!(%peer, held = HELD, "pushes piled up behind a thread read; closing so the frontend reconnects and reads again");
+                        warn!(peer = %label, held = HELD, "pushes piled up behind a thread read; closing so the frontend reconnects and reads again");
                         break;
                     }
                     held.push(note);
                 }
-                Ok(note) => out.extend(push(note, watch.as_ref())),
+                Ok(note) => {
+                    if !push_note(&mut coalescer, note, watch.as_ref(), &mut out, &label) {
+                        break;
+                    }
+                }
                 Err(RecvError::Lagged(n)) => {
-                    warn!(%peer, missed = n, "frontend fell behind the pushes; closing so it reconnects and reads again");
+                    warn!(peer = %label, missed = n, "frontend fell behind the pushes; closing so it reconnects and reads again");
                     break;
                 }
                 Err(RecvError::Closed) => break,
             },
         }
     }
-    info!(%peer, "frontend disconnected");
+    info!(peer = %label, "frontend disconnected");
+}
+
+fn push_note(coalescer: &mut EventCoalescer, note: crate::session::Note, watch: Option<&(String, String)>, out: &mut Vec<Frame>, label: &str) -> bool {
+    match coalescer.push(note, watch, out) {
+        Ok(()) => true,
+        Err(PushError::Overflow { bytes, limit }) => {
+            warn!(peer = %label, bytes, limit, "coalescer queue exceeded cap; closing so the frontend reconnects and reads again");
+            false
+        }
+        Err(PushError::Encode(e)) => {
+            error!(peer = %label, error = %e, "cannot encode event for coalescer; closing");
+            false
+        }
+    }
 }
 
 /// The request, or the id to answer and why the text is not one.
@@ -667,55 +846,8 @@ fn fail(id: u64, error: Failure) -> Frame {
     Frame::Fail { id, error }
 }
 
-fn push(note: Note, watch: Option<&(String, String)>) -> Option<Frame> {
-    match note {
-        Note::Session { id, meta } => Some(Frame::Session { id, session: meta }),
-        Note::Event { session, thread, event } => {
-            let watched = matches!(watch, Some((s, t)) if *s == session && *t == thread);
-            watched.then_some(Frame::Event { session, thread, event })
-        }
-    }
-}
-
 fn failure(kind: ErrorKind, message: String) -> Failure {
     Failure { kind, message }
-}
-
-impl From<SessionError> for Failure {
-    fn from(e: SessionError) -> Self {
-        let kind = match &e {
-            SessionError::NotFound(_) => ErrorKind::SessionNotFound,
-            SessionError::NoThread { .. } => ErrorKind::ThreadNotFound,
-            SessionError::NotDir(_) => ErrorKind::NotDir,
-            SessionError::UnknownAgent(_) => ErrorKind::UnknownAgent,
-            SessionError::DirBusy { .. } => ErrorKind::DirBusy,
-            SessionError::Running(_) => ErrorKind::Running,
-            SessionError::Files(f) => ErrorKind::from(f),
-            SessionError::Agent(a) => ErrorKind::of(a).unwrap_or(ErrorKind::Store),
-            SessionError::Store(_) => ErrorKind::Store,
-        };
-        failure(kind, e.to_string())
-    }
-}
-
-impl From<WorkflowError> for Failure {
-    fn from(e: WorkflowError) -> Self {
-        let kind = match &e {
-            WorkflowError::NotFound(_) => ErrorKind::WorkflowNotFound,
-            WorkflowError::Builtin(_) => ErrorKind::Builtin,
-            WorkflowError::Exists(_) => ErrorKind::Duplicate,
-            WorkflowError::Invalid { .. } => ErrorKind::Invalid,
-            WorkflowError::NotWorker { .. } => ErrorKind::NotWorker,
-            WorkflowError::Io(_) => ErrorKind::Io,
-        };
-        failure(kind, e.to_string())
-    }
-}
-
-impl From<FilesError> for Failure {
-    fn from(e: FilesError) -> Self {
-        failure(ErrorKind::from(&e), e.to_string())
-    }
 }
 
 /// Runs a request's file or process work on the blocking pool; a panic there fails the request.
@@ -724,24 +856,6 @@ async fn blocking<T: Send + 'static>(method: &'static str, work: impl FnOnce() -
         error!(method, error = %e, "blocking task failed");
         Err(failure(ErrorKind::Io, format!("{method} task failed: {e}")))
     })
-}
-
-impl From<AgentError> for Failure {
-    fn from(e: AgentError) -> Self {
-        failure(ErrorKind::from(&e), e.to_string())
-    }
-}
-
-impl From<AcpError> for Failure {
-    fn from(e: AcpError) -> Self {
-        failure(ErrorKind::from(&e), e.to_string())
-    }
-}
-
-impl From<anyhow::Error> for Failure {
-    fn from(e: anyhow::Error) -> Self {
-        failure(ErrorKind::Store, format!("{e:#}"))
-    }
 }
 
 /// Compares in time independent of where the first difference is.

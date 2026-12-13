@@ -12,7 +12,17 @@ export function connectMachines(onDrop: (id: string) => void) {
   const directory = signal<Machine[]>([]);
   let seq = 0;
 
+  const DIR_POLL_MS = 60_000;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  const clearPoll = () => {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
   cleanup(() => {
+    clearPoll();
     localCore.close();
     for (const peer of peers.values()) peer.close();
     peers.clear();
@@ -60,11 +70,13 @@ export function connectMachines(onDrop: (id: string) => void) {
   };
 
   effect(() => {
+    clearPoll();
     if (!localCore.listed()) {
       ++seq;
       return;
     }
     refresh();
+    pollTimer = setInterval(refresh, DIR_POLL_MS);
   });
 
   /** Every machine with its sessions; a peer counts as online only while this machine's Core and the peer's own link are both up. */

@@ -53,6 +53,15 @@ export class ThreadView {
     return this.add([event]);
   }
 
+  /** Adds a coalesced batch of pushed events; false when any event leaves a gap. */
+  pushMany(events: ThreadEvent[]): boolean {
+    if (this.held) {
+      this.held.push(...events);
+      return true;
+    }
+    return this.add(events);
+  }
+
   /** Adds a page read from Core, then any pushes held before the first read. */
   page(events: ThreadEvent[]): boolean {
     const held = this.held ?? [];
@@ -178,10 +187,22 @@ export class Core {
     return view;
   }
 
-  /** Closes the open thread: its pushes are dropped and no reconnect reads it again. */
+  /** Closes the open thread: tells Core to clear the watch, dropping the link if unwatch fails while still left. */
   leave(): void {
+    const had = this.current !== null;
     this.current = null;
-    this.opened += 1;
+    const opened = ++this.opened;
+    const link = this.link;
+    if (had && link && this.state() === "open") {
+      this.call("thread.read", { session: "", thread: "", after: null, before: null, unwatch: true }).catch((e) => {
+        if (this.opened === opened && this.link === link) {
+          console.error(`core: thread.read(unwatch) failed, dropping the connection: ${e}`);
+          this.drop(link);
+        } else {
+          console.warn(`core: thread.read(unwatch) failed after state changed: ${e}`);
+        }
+      });
+    }
   }
 
   /** Reads the page before the open thread's first event, one page at a time, until the thread's start. */
@@ -311,6 +332,12 @@ export class Core {
       case "event": {
         const view = this.current;
         if (view?.session === frame.session && view.thread === frame.thread && !view.push(frame.event)) this.fill(view);
+        return;
+      }
+      case "events": {
+        if (!Array.isArray(frame.events)) throw new Error("events frame missing array");
+        const view = this.current;
+        if (view?.session === frame.session && view.thread === frame.thread && !view.pushMany(frame.events)) this.fill(view);
         return;
       }
       default:

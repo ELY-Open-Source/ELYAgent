@@ -581,3 +581,60 @@ workflows.error.invalid:
 workflows.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"
+connection.cloudflare:
+  en: "Cloudflare"
+  zh-CN: "Cloudflare"
+connection.status.online:
+  en: "Connected"
+  zh-CN: "已连接"
+connection.status.offline:
+  en: "Reconnecting"
+  zh-CN: "重连中"
+connection.status.unlinked:
+  en: "Not connected"
+  zh-CN: "未连接"
+connection.url:
+  en: "Hub URL"
+  zh-CN: "Hub 地址"
+connection.url.placeholder:
+  en: "https://hub.example.com"
+  zh-CN: "https://hub.example.com"
+connection.code:
+  en: "Pairing code"
+  zh-CN: "配对码"
+connection.code.placeholder:
+  en: "8-character code"
+  zh-CN: "8 位配对码"
+connection.connect:
+  en: "Connect"
+  zh-CN: "连接"
+connection.connecting:
+  en: "Connecting"
+  zh-CN: "连接中"
+connection.loading:
+  en: "Loading"
+  zh-CN: "加载中"
+connection.offline:
+  en: "Core offline"
+  zh-CN: "本机 Core 离线"
+connection.error.url:
+  en: "Enter a valid http or https URL"
+  zh-CN: "请输入有效的 http 或 https 地址"
+connection.error.code:
+  en: "Enter a valid pairing code"
+  zh-CN: "请输入有效的配对码"
+connection.error.invalid_code:
+  en: "Pairing code is invalid or expired"
+  zh-CN: "配对码无效或已过期"
+connection.error.rate_limited:
+  en: "Too many failed attempts; try again later"
+  zh-CN: "失败次数过多，请稍后再试"
+connection.error.upstream:
+  en: "Cannot reach the hub"
+  zh-CN: "无法连接到 Hub"
+connection.error.busy:
+  en: "Connection setup already in progress"
+  zh-CN: "已有连接操作正在进行"
+connection.error.failed:
+  en: "Request failed"
+  zh-CN: "请求失败"

@@ -222,13 +222,8 @@ async fn bad_frames_and_later_methods_fail_with_a_kind() {
     assert_eq!(client.fails("session.send", Some(json!({"session": 1}))).await, "bad_request");
     client.ws.send(Message::Binary(vec![1, 2].into())).await.unwrap();
     assert_eq!(client.answer(0).await["error"]["kind"], "bad_request");
-    let later = [
-        ("link.get", None),
-        ("link.set", Some(json!({"via": "tailscale"}))),
-    ];
-    for (method, params) in later {
-        assert_eq!(client.fails(method, params).await, "unavailable", "{method}");
-    }
+    assert_eq!(client.ok("link.get", Value::Null).await, json!({"via": null, "online": false, "revoked": false}));
+    assert_eq!(client.fails("link.set", Some(json!({"via": "tailscale"}))).await, "unavailable");
     assert_eq!(client.fails("session.send", Some(json!({"session": "0".repeat(32), "text": "hi"}))).await, "session_not_found");
     assert_eq!(client.fails("thread.read", Some(json!({"session": "0".repeat(32), "thread": "main"}))).await, "session_not_found");
     assert_eq!(client.fails("files.tree", Some(json!({"session": "0".repeat(32)}))).await, "session_not_found");

@@ -79,7 +79,11 @@ class FakeLink implements Link {
   }
 
   async write(data: string): Promise<void> {
-    const request = JSON.parse(data) as { id: number; method: string; params?: { thread: string; after?: number | null; before?: number | null } };
+    const request = JSON.parse(data) as {
+      id: number;
+      method: string;
+      params?: { thread: string; after?: number | null; before?: number | null; unwatch?: boolean | null };
+    };
     if (request.method === "sessions.list") {
       if (this.core.holdList) this.core.listed.push({ link: this, id: request.id });
       else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: [] } });
@@ -87,6 +91,11 @@ class FakeLink implements Link {
     }
     if (request.method === "session.create") {
       this.core.created.push({ link: this, id: request.id, params: request.params });
+      return;
+    }
+    if (request.params?.unwatch) {
+      this.watch = null;
+      this.push({ type: "reply", id: request.id, reply: { method: "thread.read", result: [] } });
       return;
     }
     const { thread, after, before } = request.params!;
@@ -247,6 +256,7 @@ test("a left thread takes no pushes and is not read again after a reconnect", as
   const a = core.watch(SESSION, "a");
   await until(() => a.last() === 2);
   core.leave();
+  await until(() => [...fake.links].every((link) => link.watch === null));
   fake.append(1, "a");
   fake.cut(0);
   await until(() => fake.links.size === 1 && core.listed());
@@ -577,5 +587,84 @@ test("create does not re-insert a session deleted by push before the session.cre
   const r2 = await second;
   expect(r2.live).toBe(true);
   expect(core.sessions().map((s) => s.id)).toEqual(["s-live"]);
+  core.close();
+});
+
+test("coalesced events frames append contiguously and fill on sequence gaps", async () => {
+  const fake = new FakeCore();
+  fake.append(2);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+
+  const view = core.watch(SESSION, "main");
+  await until(() => view.events().length === 2);
+
+  // Contiguous coalesced batch appends without re-reading.
+  const link = [...fake.links][0];
+  const readsBefore = fake.reads.length;
+  const ev3: ThreadEvent = { seq: 3, at: 10, type: "text", text: "e3" };
+  const ev4: ThreadEvent = { seq: 4, at: 11, type: "text", text: "e4" };
+  fake.events.push(ev3, ev4);
+  link.push({ type: "events", session: SESSION, thread: "main", events: [ev3, ev4] });
+  await until(() => view.events().length === 4);
+  expect(view.events().map((e: ThreadEvent) => e.seq)).toEqual([1, 2, 3, 4]);
+  expect(fake.reads.length).toBe(readsBefore);
+
+  // Batch with a missing seq triggers fill() and restores full continuity.
+  const ev5: ThreadEvent = { seq: 5, at: 12, type: "text", text: "e5" };
+  const ev6: ThreadEvent = { seq: 6, at: 13, type: "text", text: "e6" };
+  fake.events.push(ev5, ev6);
+  link.push({ type: "events", session: SESSION, thread: "main", events: [ev6] });
+  await until(() => view.events().length === 6);
+  expect(view.events().map((e: ThreadEvent) => e.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(fake.reads.length).toBeGreaterThan(readsBefore);
+  core.close();
+});
+
+test("leave drops the connection when unwatch fails while still left, and keeps it when another thread was watched", async () => {
+  const fake = new FakeCore();
+  fake.append(2, "a");
+  fake.append(2, "b");
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const a = core.watch(SESSION, "a");
+  await until(() => a.last() === 2);
+
+  // Case 1: unwatch write fails while still left -> drops connection so Core stops pushing, and reconnects unwatched.
+  const first = [...fake.links][0];
+  const origWrite1 = first.write.bind(first);
+  first.write = async (data: string) => {
+    const req = JSON.parse(data) as { params?: { unwatch?: boolean } };
+    if (req.params?.unwatch) throw new Error("ERR_NSH_QUOTA_EXCEEDED");
+    return origWrite1(data);
+  };
+  core.leave();
+  await until(() => first.closed && fake.links.size === 2 && core.state() === "open");
+  const second = [...fake.links][1];
+  expect(second.watch).toBe(null);
+
+  // Case 2: unwatch reply fails AFTER watch("b") already took over -> keeps connection open.
+  core.watch(SESSION, "a");
+  await until(() => second.watch === "a");
+  let heldUnwatchId: number | null = null;
+  const origWrite2 = second.write.bind(second);
+  second.write = async (data: string) => {
+    const req = JSON.parse(data) as { id: number; params?: { unwatch?: boolean } };
+    if (req.params?.unwatch) {
+      heldUnwatchId = req.id;
+      return;
+    }
+    return origWrite2(data);
+  };
+  core.leave();
+  await until(() => heldUnwatchId !== null);
+  const b = core.watch(SESSION, "b");
+  await until(() => b.last() === 2);
+  second.push({ type: "fail", id: heldUnwatchId!, error: { kind: "store", message: "late unwatch fail" } });
+  await core.call("sessions.list");
+  expect(second.closed).toBe(false);
+  expect(second.watch).toBe("b");
   core.close();
 });

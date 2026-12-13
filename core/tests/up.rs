@@ -234,14 +234,12 @@ fn check_autostart(_home: &Path) {
 #[test]
 fn unimplemented_commands_report_not_ready() {
     let home = fresh_home("not_ready");
-    for (args, name) in [
-        (&["link", "tailscale"][..], "ely link tailscale"),
-        (&["link", "cloudflare", "https://hub.example", "ABCD1234"], "ely link cloudflare"),
-    ] {
-        let out = ely(&home).args(args).output().unwrap();
-        assert!(!out.status.success());
-        assert!(stderr(&out).contains(&text::ERR_NOT_READY.replace("{command}", name)), "{}", stderr(&out));
-    }
+    let out = ely(&home).args(["link", "tailscale"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(&text::ERR_NOT_READY.replace("{command}", "ely link tailscale")), "{}", stderr(&out));
+    let out = ely(&home).args(["link", "cloudflare", "https://hub.example", "ABCD1234"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains(text::ERR_LINK_CODE), "{}", stderr(&out));
     for args in [["wait", "t1"], ["tasks", "TASKS.md"]] {
         let out = ely(&home).args(args).output().unwrap();
         assert!(!out.status.success());

@@ -9,8 +9,9 @@ use crate::acp::AcpError;
 use crate::agents::{AgentError, Catalog, Decl, Enabled, Found};
 use crate::check::{Checks, Fit};
 use crate::files::FilesError;
-use crate::session::Meta;
+use crate::session::{Meta, SessionError};
 use crate::store::Event;
+use crate::workflow::WorkflowError;
 
 pub const VERSION: u32 = 1;
 /// The machine id this Core gives itself in its machine directory.
@@ -142,15 +143,20 @@ pub struct Target {
     pub session: String,
 }
 
-/// Up to 200 events: after `after`, before `before`, or the latest ones when neither is given.
+/// Up to 200 events: after `after`, before `before`, the latest ones when neither is given, or `unwatch: true` to clear the watch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadRead {
+    #[serde(default)]
     pub session: String,
+    #[serde(default)]
     pub thread: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unwatch: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -267,9 +273,14 @@ pub enum Reply {
     WorkflowsDelete,
     #[serde(rename = "link.get")]
     LinkGet(Link),
-    /// `login` is the URL to open to sign in, when the choice needs one.
+    /// `login` is the URL to open to sign in when needed; `id` is the committed machine ID for Cloudflare.
     #[serde(rename = "link.set")]
-    LinkSet { login: Option<String> },
+    LinkSet {
+        login: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -347,6 +358,8 @@ pub struct AgentInfo {
 pub struct Link {
     pub via: Option<LinkVia>,
     pub online: bool,
+    #[serde(default)]
+    pub revoked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -363,6 +376,11 @@ pub enum ErrorKind {
     BadRequest,
     /// The method is not served by this version of Core.
     Unavailable,
+    /// The method is only allowed on local loopback connections.
+    Forbidden,
+    InvalidCode,
+    RateLimited,
+    Upstream,
     SessionNotFound,
     ThreadNotFound,
     NotDir,
@@ -411,6 +429,61 @@ pub struct Failure {
     pub message: String,
 }
 
+impl From<SessionError> for Failure {
+    fn from(e: SessionError) -> Self {
+        let kind = match &e {
+            SessionError::NotFound(_) => ErrorKind::SessionNotFound,
+            SessionError::NoThread { .. } => ErrorKind::ThreadNotFound,
+            SessionError::NotDir(_) => ErrorKind::NotDir,
+            SessionError::UnknownAgent(_) => ErrorKind::UnknownAgent,
+            SessionError::DirBusy { .. } => ErrorKind::DirBusy,
+            SessionError::Running(_) => ErrorKind::Running,
+            SessionError::Files(f) => ErrorKind::from(f),
+            SessionError::Agent(a) => ErrorKind::of(a).unwrap_or(ErrorKind::Store),
+            SessionError::Store(_) => ErrorKind::Store,
+        };
+        Self { kind, message: e.to_string() }
+    }
+}
+
+impl From<WorkflowError> for Failure {
+    fn from(e: WorkflowError) -> Self {
+        let kind = match &e {
+            WorkflowError::NotFound(_) => ErrorKind::WorkflowNotFound,
+            WorkflowError::Builtin(_) => ErrorKind::Builtin,
+            WorkflowError::Exists(_) => ErrorKind::Duplicate,
+            WorkflowError::Invalid { .. } => ErrorKind::Invalid,
+            WorkflowError::NotWorker { .. } => ErrorKind::NotWorker,
+            WorkflowError::Io(_) => ErrorKind::Io,
+        };
+        Self { kind, message: e.to_string() }
+    }
+}
+
+impl From<FilesError> for Failure {
+    fn from(e: FilesError) -> Self {
+        Self { kind: ErrorKind::from(&e), message: e.to_string() }
+    }
+}
+
+impl From<AgentError> for Failure {
+    fn from(e: AgentError) -> Self {
+        Self { kind: ErrorKind::from(&e), message: e.to_string() }
+    }
+}
+
+impl From<AcpError> for Failure {
+    fn from(e: AcpError) -> Self {
+        Self { kind: ErrorKind::from(&e), message: e.to_string() }
+    }
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        Self { kind: ErrorKind::Store, message: format!("{e:#}") }
+    }
+}
+
 /// Everything Core sends; the first frame on a connection is `hello`.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -427,6 +500,8 @@ pub enum Frame {
     Session { id: String, session: Option<Meta> },
     /// Push: a new event of the thread this connection last read; it may repeat events that read returned.
     Event { session: String, thread: String, event: Event },
+    /// Push: coalesced batch of new events of the watched thread (used over Cloudflare uplink at <= 4 frames/s).
+    Events { session: String, thread: String, events: Vec<Event> },
 }
 
 impl From<&AcpError> for ErrorKind {
