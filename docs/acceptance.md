@@ -126,3 +126,46 @@
   - 仓库基线含干净文件 `a-clean.txt`、`m-clean.txt`，工作区改动/新增字典序靠后的 `z-changed.txt`。切至文件浮层后，`id:files-row-c:z-changed.txt` 布局纵坐标位于 `a-clean.txt` 与 `m-clean.txt` 之上且带改动标记，点击可打开查看内容 `"modified line"`。
   - 经真实 Core WebSocket 请求目录外文件（`../outside-secret.txt`、`sub/../../outside-secret.txt` 以及目录外绝对路径）全部返回 `outside_dir` 拒绝，目录内 `z-changed.txt` 正常读取。
 - 补充实测：macOS（10/10）与 Linux Omarchy（11/11）通过 `core/src/files.rs` 含 `#[cfg(unix)]` 符号链接逃逸拒绝单测（`read_returns_text_and_refuses_paths_outside_the_directory` 与 `a_session_directory_turned_into_a_link_is_refused`）；Windows 通过 `core/tests/protocol.rs` `sessions_threads_and_agents_over_the_socket`、`core/src/files.rs` 非 Unix 单测与 `app/src/panel/FilesPanel.test.tsx`。
+
+## 连接（17–21）
+
+### 17. 桌面前端在没有做任何连接配置时连上本机 Core，并通过第 2 条 — `[x]`
+
+- 实测（Windows）：`core/tests/acceptance_t45.rs` `acceptance_17_desktop_zero_setup_via_ui_composer` 驱动随机 64 位令牌且无 `link.json` 的真实隔离 Core 与真实 `App.tsx`（`app/src/.e2e/t45_zero_setup.test.tsx`，带 `assertIsolatedCore()` 守卫）通过：
+  - 零连接配置自动连上本机 Core，系统栏图标初始化为 `idle.svg`；经文件夹浏览器选 `project-zero`，不勾 Goal 与 Swarm，经真实输入卡片发出 `"hello zero setup"`。
+  - 系统栏按 `[idle, running, idle]` 切换，对话流显示 `stub: hello zero setup`，Core 状态变为 `waiting`、`goal=false`、`workflow=null`、`workers=[]`，主线程恰好 4 条事件（`user:hello zero setup`、`status:running`、`text:stub: hello zero setup`、`status:waiting`）。
+- 补充实测（Windows）：`core/tests/protocol.rs` `the_desktop_app_connects_with_no_setup`（驱动 `app/src/.e2e/desktop.test.tsx`）通过。
+
+### 18. 两种方式各做一遍：2 台机器 + 1 部手机，双方均见两机会话并可发消息与停止；Tailscale 无应用、无地址 — `[!]`
+
+- **Cloudflare 方式（已通过）**：`core/tests/acceptance_t45.rs` `acceptance_18_and_19_cloudflare_two_machines_and_one_phone` 在 Windows 上启动真实 `hub-cloudflare`（本地 `wrangler dev` Durable Object）与 2 个独立隔离数据目录的真实 `ely` Core 进程（Machine A 与 Machine B，各配 `--slow 10 --ack` 测试桩），分别用真实 `ely link cloudflare` 命令行完成在线配对与上行连接，确认 Machine A 的 `/api/machines` 合并返回本机 `local` 与在线的 Machine B：
+  - 桌面前端（`app/src/.e2e/t45_cloudflare_desktop.test.tsx`，连 Machine A）在侧栏同时看到 Machine A 与 Machine B 的会话；先后选中 Machine B 与 Machine A 会话，各执行：发送 `SLOW ...` → 确认本轮 `user` 后出现本轮 `stub: started` 且显示 `composer-stop` 后点击停止并确认未产生被取消回复 → 发送正常消息并收到完整回复。
+  - 手机前端（`app/src/.e2e/t45_cloudflare_mobile.test.tsx`，390×844 Android 视口）经首次启动引导页填 Hub 地址与配对码完成配对，会话列表同时看到 Machine A 与 Machine B 的会话；先后进入两机会话，各完成发慢消息、确认本轮 `stub: started` 后中途点停止并再发收回复。事后逐条核对两机 `main` 线程全部 23 条事件序列，确认 4 次停止均严格为 `user(SLOW ...) -> status(running) -> text(stub: started) -> status(waiting)`（无最终回复）且桌面与手机正常消息全部落盘。（说明：两台 Core 与本地 Wrangler Hub 在同一 Windows 宿主机以独立数据目录模拟 2 机；真实 Cloudflare 远端部署已在实验 8 核验。）
+- **Tailscale 方式（内嵌节点、无应用、无地址均已实测；官方控制面跨机登录环境阻塞，记 `[!]`）**：
+  - 无 Tailscale 应用核实：Windows（`Get-Command`/`Test-Path` 无）、macOS（`which tailscale` 无、`/Applications/Tailscale.app` 不存在）、Linux Omarchy（`which tailscale` 无）、Android 15 模拟器 `emulator-5554`（`pm list packages` 244 包中匹配 0）、iOS 模拟器 `iPhone 18 Pro Max`（`simctl listapps` 匹配 0）均未安装 Tailscale 应用。
+  - 无地址输入核实：`t45_cloudflare_mobile.test.tsx` 实测手机首次启动进入 Tailscale 页后不存在 `id:connection-url`；`app/src/settings/ConnectionPage.tsx` 与 `tailnet/main.go` 均不提供地址或控制面 URL 字段。
+  - 内嵌节点实测：`tailnet/` `go vet ./...` 与 `go test -v ./...` 7/7 通过；`core/tests/tailscale.rs` 通过（含 `app/src/.e2e/tailscale.test.tsx`）；`app/ext/ely-tailscale` `cargo test` 13/13 通过；真模拟器实跑 `app/src/.e2e/mobile-tailscale.test.tsx` 在 Android 15 模拟器（`emulator-5554`，2/2 通过，1m 20s）与 Mac iOS 模拟器（`iPhone 18 Pro Max`，2/2 通过，17.2s）均验证内嵌 `libtailscale` 启动、401 回环鉴权、拉取真实登录页并在应用内 `WebView` 展示、后台恢复重建回环端口。
+  - 环境阻塞（同 PRD A16 / 实验 9）：测试环境无官方 Tailscale 账号与 authkey，且生产 `tailnet/` 按验收 18 不接受自定义控制面地址，无法在官方 Tailscale 控制面完成 2 机 + 1 手机真实交互登录后的跨机联调；需持官方 Tailscale 账号复验。
+
+### 19. 未配对/被吊销设备、tailnet 其他登录名、无本机令牌回环连接均读不到数据；吊销 5 秒内断开 — `[x]`
+
+- 未配对/被吊销设备与 ≤ 5 秒断开（Windows）：
+  - `hub-cloudflare/` `npm test` 5/5 通过：未带/错误/被吊销令牌访问 `/api/machines` 与 `/api/m/<id>` 全部返回 `401`；`/api/uplink` 在未带或已吊销机器令牌时返回 `401`，设备令牌越权连上行返回 `403`；活跃设备、仅 `"ping"` 保活设备与机器被吊销后均在 ≤ 5 秒内收到 `Close(4001)` 并进入 `CLOSED` 态，0 帧静默连接在 5 秒内收到 wire `Close(4001)` 并立即拦截后续数据（见 T37 `workerd` 说明）。
+  - `core/tests/acceptance_t45.rs` `acceptance_18_and_19_cloudflare_two_machines_and_one_phone` 实测手机端真 UI 在 Hub 吊销后 **305.46 ms**（≤ 5 秒）断开并显示 `id:conn-mobile-revoked`、清掉两台机器会话行；未配对请求访问 Hub `/api/machines` 返回 `401`。
+  - `core/tests/link.rs` 4/4 通过：验证 Core 上行收握手 `401` 或 `Close(4001)` 即停止重连并清除远程后端。
+- tailnet 其他登录名用户（Windows）：`tailnet/` `go test -v ./...` 7/7（`TestIncomingAndOutboundWSRelay` 拒收不同登录名入站，`TestIncomingRelayClosesOnIdentityChangeAndPausedPeerExpiry` 每秒 `WhoIs` 复查并在登录名变更或过期时强制 `CloseNow()` 断连）、`core/tests/tailscale.rs`（`/api/tailnet` 同登录名门禁）与 `app/ext/ely-tailscale` `cargo test` 13/13（`lookup_rejects_other_login_offline_and_expired_peers`）全部通过。
+- 不带本机令牌的回环连接（Windows）：`core/tests/protocol.rs` `machine_directory_and_tunnel_need_the_local_token`、`core/tests/acceptance_t45.rs` 与 Android/iOS `mobile-tailscale.test.tsx` 均实测无令牌或错令牌访问回环接口返回 `401`。
+
+### 20. Cloudflare 模拟日（3 台机器，2 个会话各观看 8 小时）请求数 ≤ 免费额度 30% — `[x]`
+
+- 实测（Windows）：`hub-cloudflare/` `npm run check`、`npx wrangler deploy --dry-run`（42.06 KiB / gzip 11.28 KiB）与 `npm test` 5/5 全部通过；`test/day.test.mjs` 在本地 `wrangler dev` 实跑全量模拟日（124.54 s），实测：`http=109, ws=231400 (0 from 300 pings), billed=11679/100000 (11.68% <= 30%)`。
+- 补充实测（Windows）：`core/tests/link.rs` `uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_threads` 通过，确认 Core 上行按线程跨隧道合并 ≤ 4 帧/秒且不上行无人观看的线程。
+
+### 21. 前端断网 60 秒后恢复：自动重连，对话流无重复无缺失 — `[x]`
+
+- 实测（Windows）：`core/tests/acceptance_t45.rs` `acceptance_21_real_60s_disconnect_and_reconnect`（总套 3 项全过 104.36 s）驱动真实隔离 Core、可切断 TCP 代理与真实 `App.tsx`（`app/src/.e2e/t45_reconnect.test.tsx`）通过：
+  - 前端连入并打开会话，显示第 1 轮（`before-outage-1`）后经输入卡片发送第 2 轮（`trigger-outage`）并收到回复。
+  - 代理切断活动连接并持续拒绝新连接 **≥ 61 秒**（前端实际观察到 `id:conn` 重连提示并持续 ≥ 55 秒）；断网期间 Core 直接执行并落盘 3 轮对话（`during-outage-1..3`）。
+  - 恢复代理后前端自动重连（不重启、不刷新），自动补齐断网期间的全部 3 轮事件，并在线发送第 6 轮（`after-reconnect`）收到回复。
+  - 校验 `id:flow` 中全部 12 条消息文本均恰好出现 1 次且纵坐标严格递增（无重复、无缺失、无乱序），磁盘 `main.jsonl` 经 `ely::store::read` 校验共 24 条事件、序号连续 `1..=24`。
+- 补充实测（Windows）：`core/tests/remote.rs` 4/4 与 `app/src/net/core.test.tsx` 通过。
