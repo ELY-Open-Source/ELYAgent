@@ -360,6 +360,8 @@ pub struct Link {
     pub online: bool,
     #[serde(default)]
     pub revoked: bool,
+    #[serde(default)]
+    pub expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -561,9 +563,43 @@ impl ErrorKind {
     }
 }
 
+/// Encodes a frame; any reply larger than `page_bytes` becomes `too_large` so the WebSocket stays open.
+pub(crate) fn encode_frame(frame: &Frame, page_bytes: usize) -> Result<String, serde_json::Error> {
+    let text = serde_json::to_string(frame)?;
+    if let Frame::Reply { id, .. } = frame
+        && text.len() > page_bytes
+    {
+        tracing::warn!(id, bytes = text.len(), limit = page_bytes, "reply exceeds frame limit");
+        let fail = Frame::Fail { id: *id, error: Failure { kind: ErrorKind::TooLarge, message: format!("reply is {} bytes; the limit is {page_bytes}", text.len()) } };
+        return serde_json::to_string(&fail);
+    }
+    Ok(text)
+}
+
+/// Cuts a page to `page_bytes` of serialized events (leaving `envelope` room) from its oldest or newest end, keeping at least one.
+pub(crate) fn fit_page(mut events: Vec<Event>, oldest: bool, page_bytes: usize, envelope: usize) -> anyhow::Result<Vec<Event>> {
+    if !oldest {
+        events.reverse();
+    }
+    let (mut total, mut keep) = (envelope, 0);
+    for event in &events {
+        total += serde_json::to_vec(event)?.len() + 1;
+        if keep > 0 && total > page_bytes {
+            break;
+        }
+        keep += 1;
+    }
+    events.truncate(keep);
+    if !oldest {
+        events.reverse();
+    }
+    Ok(events)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Kind;
 
     #[test]
     fn hello_type_carries_the_version() {
@@ -580,5 +616,29 @@ mod tests {
         let call: Request = serde_json::from_str(r#"{"id":4,"method":"agents.update","params":{"op":"enable","id":"claude","on":true}}"#).unwrap();
         assert_eq!(call.call, Call::AgentsUpdate(AgentChange::Enable { id: "claude".into(), on: true }));
         assert_eq!(call.call.method(), "agents.update");
+    }
+
+    #[test]
+    fn fit_caps_a_page_by_bytes_and_keeps_one_oversized_event() {
+        let big = |seq, mib: usize| Event { seq, at: 0, kind: Kind::Text { text: "x".repeat(mib * 512 * 1024) } };
+        let seqs = |events: Vec<Event>| events.iter().map(|e| e.seq).collect::<Vec<_>>();
+        let page = || (1..=4).map(|seq| big(seq, 3)).collect::<Vec<_>>();
+        let (cap, env) = (crate::server::PAGE_BYTES, crate::server::ENVELOPE);
+        assert_eq!(seqs(fit_page(page(), true, cap, env).unwrap()), [1, 2]);
+        assert_eq!(seqs(fit_page(page(), false, cap, env).unwrap()), [3, 4]);
+        assert_eq!(seqs(fit_page(vec![big(7, 20)], true, cap, env).unwrap()), [7]);
+        assert_eq!(seqs(fit_page((1..=200).map(|seq| big(seq, 0)).collect(), true, cap, env).unwrap()).len(), 200);
+    }
+
+    #[test]
+    fn encode_turns_an_oversized_reply_into_too_large() {
+        let entries: Vec<FileEntry> = (0..60_000)
+            .map(|i| FileEntry { path: format!("dir/sub/{i:06}/{}", "a".repeat(64)), dir: false, changed: false })
+            .collect();
+        let frame = Frame::Reply { id: 9, reply: Reply::FilesTree(entries) };
+        let encoded = encode_frame(&frame, crate::server::PAGE_BYTES).unwrap();
+        assert!(encoded.len() <= crate::server::PAGE_BYTES, "encoded fail must fit in the frame limit");
+        let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!((&parsed["type"], &parsed["id"], &parsed["error"]["kind"]), (&serde_json::json!("fail"), &serde_json::json!(9), &serde_json::json!("too_large")));
     }
 }

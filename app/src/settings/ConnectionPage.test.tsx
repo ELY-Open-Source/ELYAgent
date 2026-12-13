@@ -94,3 +94,108 @@ test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, an
   await app.waitFor("id:connection-offline");
   expect(app.shows("text:本机 Core 离线")).toBe(true);
 });
+
+test("ConnectionPage handles Tailscale sign-in, browser open, expiry alert, re-sign-in, and missing helper error", async () => {
+  const app = await open("./ConnectionPage.fixture.tsx", VIEW);
+  await app.waitFor("id:settings-connection");
+
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  await app.waitFor("text:NOT CONNECTED");
+
+  // Missing ely-tailnet helper and helper startup/login upstream errors surface Tailscale-accurate copy (never Cloudflare hub copy).
+  await app.press("id:fixture-ts-missing");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("text:Tailscale helper is missing");
+  await app.press("id:fixture-ts-missing");
+
+  await app.press("id:fixture-ts-start-fail");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("text:Request failed: Tailscale helper failed: exited (1)");
+  expect(app.shows("text:Cannot reach the hub")).toBe(false);
+  await app.press("id:fixture-ts-start-fail");
+
+  // Sign-in opens browser URL, shows waiting state and manual open-link button, then polls to Connected with account login.
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("text:WAITING FOR SIGN-IN");
+  expect(app.accessibility("id:fixture-last-choice")!.label).toBe('{"via":"tailscale"}');
+  expect(app.accessibility("id:fixture-opened-url")!.label).toBe("https://login.tailscale.com/a/test-node");
+  expect(app.shows("id:connection-tailscale-open")).toBe(true);
+  expect(app.shows("text:https://login.tailscale.com/a/test-node")).toBe(true);
+
+  await app.press("id:fixture-ts-complete");
+  await app.waitFor("text:CONNECTED");
+  expect(app.shows("id:connection-tailscale-account")).toBe(true);
+  expect(app.shows("text:alice@example.com")).toBe(true);
+  expect(app.shows("id:connection-tailscale-open")).toBe(false);
+
+  // Login expiry shows Expired badge, destructive alert, and switches action label to Sign in again.
+  await app.press("id:fixture-ts-expire");
+  await app.waitFor("text:EXPIRED");
+  await app.waitFor("id:connection-tailscale-expired");
+  expect(app.shows("text:Tailscale sign-in expired")).toBe(true);
+  expect(app.shows("text:SIGN IN AGAIN")).toBe(true);
+
+  // zh-CN expired copy updates live.
+  await app.press("id:fixture-lang-zh");
+  await app.waitFor("text:已过期");
+  expect(app.shows("text:Tailscale 登录已过期")).toBe(true);
+  expect(app.shows("text:重新登录")).toBe(true);
+  await app.press("id:fixture-lang-en");
+  await app.waitFor("text:EXPIRED");
+
+  // Failed browser open surfaces open_url error while keeping the clickable link visible, and completing login recovers.
+  await app.press("id:fixture-ts-open-fail");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("text:Could not open browser");
+  expect(app.shows("id:connection-tailscale-open")).toBe(true);
+
+  await app.press("id:fixture-ts-complete");
+  await app.waitFor("text:CONNECTED");
+  expect(app.shows("id:connection-tailscale-expired")).toBe(false);
+  expect(app.shows("id:connection-error")).toBe(false);
+  expect(app.shows("text:Could not open browser")).toBe(false);
+});
+
+test("ConnectionPage disables method switching while link.set is in flight and keeps errors on the initiating tab", async () => {
+  const app = await open("./ConnectionPage.fixture.tsx", VIEW);
+  await app.waitFor("id:settings-connection");
+
+  // Hold a failing Tailscale sign-in in flight and attempt to switch to Cloudflare.
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  await app.press("id:fixture-ts-start-fail");
+  await app.press("id:fixture-hold-set");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("text:SIGNING IN");
+
+  expect(app.accessibility("id:connection-method-cloudflare")!.disabled).toBe(true);
+  await expect(app.press("id:connection-method-cloudflare")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  expect(app.shows("id:connection-tailscale-signin")).toBe(true);
+  expect(app.shows("id:connection-url")).toBe(false);
+
+  // Release failure: error stays on Tailscale tab and Cloudflare tab re-enables.
+  await app.press("id:fixture-release-set");
+  await app.waitFor("text:Request failed: Tailscale helper failed: exited (1)");
+  expect(app.shows("id:connection-tailscale-signin")).toBe(true);
+  expect(app.accessibility("id:connection-method-cloudflare")!.disabled).toBe(false);
+
+  // Switching to Cloudflare clears the previous Tailscale error; reverse direction also locks Tailscale tab while pairing.
+  await app.press("id:connection-method-cloudflare");
+  await app.waitFor("id:connection-url");
+  expect(app.shows("id:connection-error")).toBe(false);
+  await app.type("id:connection-url", "https://down.example.com");
+  await app.type("id:connection-code", "ABCD-2345");
+  await app.press("id:connection-submit");
+  await app.waitFor("text:CONNECTING");
+
+  expect(app.accessibility("id:connection-method-tailscale")!.disabled).toBe(true);
+  await expect(app.press("id:connection-method-tailscale")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  expect(app.shows("id:connection-url")).toBe(true);
+  expect(app.shows("id:connection-tailscale-signin")).toBe(false);
+
+  await app.press("id:fixture-release-set");
+  await app.waitFor("text:Cannot reach the hub");
+  expect(app.shows("id:connection-url")).toBe(true);
+  expect(app.accessibility("id:connection-method-tailscale")!.disabled).toBe(false);
+});

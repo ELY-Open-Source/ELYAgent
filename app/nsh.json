@@ -32,6 +32,12 @@
         "127.0.0.1"
       ]
     },
+    "openUrl": {
+      "schemes": [
+        "https",
+        "http"
+      ]
+    },
     "windows": {
       "kinds": [
         "normal"

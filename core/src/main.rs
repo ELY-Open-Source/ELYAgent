@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use anyhow::bail;
 use clap::{Parser, Subcommand};
 use ely::text;
 
@@ -56,14 +55,13 @@ enum Link {
 }
 
 fn main() -> anyhow::Result<()> {
-    let command = match Cli::parse().command {
-        Command::Up => return ely::up::run(),
-        Command::Link { via: Link::Cloudflare { url, code } } => return ely::link::cli_cloudflare(&url, &code),
-        Command::Link { via: Link::Tailscale } => "ely link tailscale",
-        Command::Check { agent } => return ely::check::cli(&agent),
-        Command::Ask { role } => return ely::ask::ask(&role),
-        Command::Wait { ticket } => return ely::ask::wait(&ticket),
-        Command::Tasks { path } => return ely::ask::tasks(&path),
-    };
-    bail!(text::ERR_NOT_READY.replace("{command}", command))
+    match Cli::parse().command {
+        Command::Up => ely::up::run(),
+        Command::Link { via: Link::Cloudflare { url, code } } => ely::link::cli_cloudflare(&url, &code),
+        Command::Link { via: Link::Tailscale } => ely::link::cli_tailscale(),
+        Command::Check { agent } => ely::check::cli(&agent),
+        Command::Ask { role } => ely::ask::ask(&role),
+        Command::Wait { ticket } => ely::ask::wait(&ticket),
+        Command::Tasks { path } => ely::ask::tasks(&path),
+    }
 }

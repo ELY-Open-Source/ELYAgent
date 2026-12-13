@@ -276,12 +276,9 @@ async fn link_set_persists_connects_uplink_coalesces_watched_events_and_stops_on
 
     let mut ws = connect_local_ws(port, "local_tok").await;
 
-    // 1. Initial unlinked state + error mapping (Tailscale unavailable, invalid URL, invalid code, 429).
+    // 1. Initial unlinked state + error mapping (invalid URL, invalid code, 429).
     let initial = call_ws(&mut ws, 1, Call::LinkGet).await;
-    assert_eq!(initial["reply"]["result"], json!({ "via": null, "online": false, "revoked": false }));
-
-    let ts = call_ws(&mut ws, 2, Call::LinkSet(LinkChoice::Tailscale)).await;
-    assert_eq!(ts["error"]["kind"], serde_json::to_value(ErrorKind::Unavailable).unwrap());
+    assert_eq!(initial["reply"]["result"], json!({ "via": null, "online": false, "revoked": false, "expired": false }));
 
     let bad_url = call_ws(&mut ws, 3, Call::LinkSet(LinkChoice::Cloudflare { url: "ftp://bad".into(), code: "ABCD2345".into() })).await;
     assert_eq!(bad_url["error"]["kind"], serde_json::to_value(ErrorKind::BadRequest).unwrap());
@@ -301,7 +298,7 @@ async fn link_set_persists_connects_uplink_coalesces_watched_events_and_stops_on
     let saved = SavedLink::load(&dir).unwrap().unwrap();
     assert_eq!(saved, SavedLink::Cloudflare { url: hub.base_url.clone(), id: "m_self0001".into(), token: "tok_machine_secret_1".into() });
     let status = call_ws(&mut ws, 7, Call::LinkGet).await;
-    assert_eq!(status["reply"]["result"], json!({ "via": { "via": "cloudflare", "url": hub.base_url }, "online": true, "revoked": false }));
+    assert_eq!(status["reply"]["result"], json!({ "via": { "via": "cloudflare", "url": hub.base_url }, "online": true, "revoked": false, "expired": false }));
     assert!(!status.to_string().contains("tok_machine_secret_1"));
 
     let http = reqwest::Client::new();

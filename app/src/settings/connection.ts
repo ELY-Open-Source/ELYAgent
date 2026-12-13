@@ -12,6 +12,8 @@ export type LinkErrorKey =
   | "connection.error.rate_limited"
   | "connection.error.upstream"
   | "connection.error.busy"
+  | "connection.error.tailnet_missing"
+  | "connection.error.open_url"
   | "connection.error.failed";
 
 export type LinkErrorDisplay = {
@@ -41,7 +43,7 @@ export function normalizePairingCode(raw: string): string | null {
 }
 
 /** Maps Core link.get/link.set errors to localized copy keys. */
-export function classifyLinkError(err: unknown): LinkErrorDisplay {
+export function classifyLinkError(err: unknown, method: "cloudflare" | "tailscale" = "cloudflare"): LinkErrorDisplay {
   if (err instanceof Failed) {
     switch (err.failure.kind) {
       case "invalid_code":
@@ -49,9 +51,13 @@ export function classifyLinkError(err: unknown): LinkErrorDisplay {
       case "rate_limited":
         return { key: "connection.error.rate_limited", raw: null };
       case "upstream":
+        if (method === "tailscale") {
+          return { key: "connection.error.failed", raw: err.failure.message || null };
+        }
         return { key: "connection.error.upstream", raw: null };
       case "unavailable":
         if (/in progress/i.test(err.failure.message)) return { key: "connection.error.busy", raw: null };
+        if (/ely-tailnet|helper/i.test(err.failure.message)) return { key: "connection.error.tailnet_missing", raw: null };
         return { key: "connection.error.failed", raw: err.failure.message || null };
       case "bad_request":
         return { key: "connection.error.failed", raw: err.failure.message || null };

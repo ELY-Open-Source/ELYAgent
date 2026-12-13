@@ -84,25 +84,27 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
   const returnScale = createAnimatedValue(1);
   let moves = 0;
 
-  const show = (nextTab: SettingsTab = "appearance") => {
+  const show = (nextTab?: SettingsTab) => {
     if (wanted()) return;
     wanted.set(true);
     const id = ++moves;
     const ms = duration("sheet");
     if (open()) {
       // Interrupted during Settings' fade-out half: restore Settings without unmounting.
+      if (nextTab !== undefined) tab.set(nextTab);
       titleScale.set(1);
       returnScale.set(1);
       void navOpacity.timing(1, { duration: HALF_FADE });
       return;
     }
+    const targetTab = nextTab ?? "appearance";
     if (reduceMotion()) {
       titleScale.set(1);
       returnScale.set(1);
       void treeOpacity.timing(0, { duration: HALF_FADE }).then(() => {
         if (id !== moves) return;
         batch(() => {
-          tab.set(nextTab);
+          tab.set(targetTab);
           open.set(true);
           navMounted.set(true);
           treeParked.set(true);
@@ -115,7 +117,7 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
 
     const interrupting = navMounted();
     batch(() => {
-      tab.set(nextTab);
+      tab.set(targetTab);
       open.set(true);
       navMounted.set(true);
       treeParked.set(false);

@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -29,8 +29,8 @@ use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
 use crate::check::{self, Outcome};
 use crate::dirs;
 use crate::files;
-use crate::link::{COALESCE_WINDOW, EventCoalescer, LinkManager, PushError, TunnelIn, UplinkOut};
-use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION};
+use crate::link::{COALESCE_WINDOW, EventCoalescer, HelperStatus, LinkManager, PushError, TailscaleRuntime, TunnelIn, UplinkOut};
+use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, Frame, LOCAL, Machine, Reply, Request, ThreadRead, VERSION, encode_frame, fit_page};
 use crate::remote::{MAX_WS_BYTES, Remote, RemoteError, relay, sanitize_peers, valid_machine_id};
 use crate::session::{New, Sessions, Swarm};
 use crate::workflow;
@@ -84,6 +84,8 @@ pub struct Core {
     remote: Mutex<RemoteSlot>,
     /// Epoch signal notified whenever `set_remote` swaps or clears the remote backend so active tunnels close.
     remote_epoch: watch::Sender<u64>,
+    /// Loopback HTTP port assigned by `Core::listen` (0 before listen).
+    listen_port: AtomicU16,
     /// Persisted remote link credentials and active uplink supervisor.
     link: LinkManager,
 }
@@ -109,6 +111,7 @@ impl Core {
             runs: AtomicU64::new(0),
             remote: Mutex::new(RemoteSlot { epoch: 0, dir_seq: 0, known_seq: 0, backend: None, known: Vec::new() }),
             remote_epoch,
+            listen_port: AtomicU16::new(0),
             link,
         }))
     }
@@ -117,18 +120,38 @@ impl Core {
         &self.name
     }
 
-    /// Starts the persisted remote link (if configured) by installing its remote backend and launching its uplink.
-    pub fn start_link(self: &Arc<Self>) {
-        self.link.start(self);
+    pub(crate) fn listen_port(&self) -> u16 {
+        self.listen_port.load(Ordering::Acquire)
     }
 
-    /// Stops any active remote uplink task cleanly.
+    /// Starts the persisted remote link (if configured) by installing its remote backend and launching its supervisor.
+    pub fn start_link(self: &Arc<Self>) {
+        self.link.start(self, &self.dir, &self.name);
+    }
+
+    /// Stops any active remote uplink or tailnet helper cleanly.
     pub fn stop_link(&self) {
-        self.link.stop();
+        self.link.stop(self);
     }
 
     pub(crate) fn mark_link_revoked(&self, flag: &Arc<AtomicBool>) {
         self.link.mark_revoked(self, flag);
+    }
+
+    pub(crate) fn update_tailscale_status(&self, rt: &TailscaleRuntime, st: HelperStatus, port: u16, token: &str) {
+        self.link.update_tailscale_status(self, rt, st, port, token);
+    }
+
+    pub(crate) fn mark_tailscale_offline(&self, rt: &TailscaleRuntime) {
+        self.link.mark_tailscale_offline(self, rt);
+    }
+
+    pub(crate) fn clear_tailscale_runtime(&self, rt: &TailscaleRuntime) {
+        self.link.clear_tailscale_runtime(self, rt);
+    }
+
+    pub(crate) fn subscribe_remote_epoch(&self) -> watch::Receiver<u64> {
+        self.remote_epoch.subscribe()
     }
 
     #[cfg(test)]
@@ -290,8 +313,8 @@ impl Core {
         let previous = watch.replace((r.session, r.thread));
         let task = tokio::task::spawn_blocking(move || {
             let page = match after {
-                Some(after) => store::read(&path, after, PAGE).and_then(|events| fit(events, true)),
-                None => store::read_before(&path, before, PAGE).and_then(|events| fit(events, false)),
+                Some(after) => store::read(&path, after, PAGE).and_then(|events| fit_page(events, true, PAGE_BYTES, ENVELOPE)),
+                None => store::read_before(&path, before, PAGE).and_then(|events| fit_page(events, false, PAGE_BYTES, ENVELOPE)),
             };
             page.map_err(Failure::from)
         });
@@ -394,6 +417,7 @@ impl Core {
     pub async fn listen(&self, dir: &Path) -> anyhow::Result<TcpListener> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context(text::ERR_LISTEN)?;
         let addr = listener.local_addr().context(text::ERR_LISTEN)?;
+        self.listen_port.store(addr.port(), Ordering::Release);
         let file = home::write_core_file(dir, addr.port(), &self.token)?;
         info!(%addr, file = %file.display(), "listening");
         self.sessions.resume();
@@ -454,6 +478,7 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()
     let app = Router::new()
         .route("/api/machines", get(machines))
         .route("/api/m/{id}", get(tunnel))
+        .route("/api/tailnet", get(tailnet_ingress))
         .route("/api/ask", post(ask))
         .route("/api/wait", post(wait))
         .route("/api/tasks", post(tasks))
@@ -557,6 +582,32 @@ async fn tunnel(
     upgrade.max_message_size(MAX_WS_BYTES).on_upgrade(move |socket| relay(socket, upstream, id, peer, epoch_rx))
 }
 
+async fn tailnet_ingress(
+    State(core): State<Arc<Core>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let Some(token) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) else {
+        warn!(%peer, "tailnet ingress refused: missing helper token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let peer_login = headers.get("x-ely-tailnet-login").and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("");
+    let self_login_hdr = headers.get("x-ely-tailnet-self-login").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty());
+    let peer_name = headers.get("x-ely-tailnet-peer").and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("peer").to_owned();
+    let epoch_rx = match core.link.authorize_tailnet(&core, token, peer_login, self_login_hdr) {
+        Ok(rx) => rx,
+        Err(status) => {
+            warn!(%peer, peer_name = %peer_name, peer_login = %peer_login, %status, "tailnet ingress refused");
+            return status.into_response();
+        }
+    };
+    let label = format!("tailnet:{peer_name}");
+    upgrade.max_message_size(MAX_WS_BYTES).on_upgrade(move |socket| {
+        run_connection(core, Peer::Ws(Box::new(socket)), label, false, None, Some(epoch_rx))
+    })
+}
+
 async fn ask(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<AskRequest>) -> Response {
     if !core.authorized(&headers) {
         warn!(%peer, "ask refused: missing or wrong token");
@@ -655,16 +706,23 @@ pub(crate) async fn serve_tunnel(
     tx: mpsc::Sender<UplinkOut>,
 ) {
     let label = format!("uplink:{conn_id}");
-    run_connection(core, Peer::Tunnel { conn_id: conn_id.clone(), generation, rx, tx: tx.clone() }, label, false, Some(COALESCE_WINDOW)).await;
+    run_connection(core, Peer::Tunnel { conn_id: conn_id.clone(), generation, rx, tx: tx.clone() }, label, false, Some(COALESCE_WINDOW), None).await;
     let _ = tx.send(UplinkOut::Closed { conn_id, generation }).await;
 }
 
 /// Runs thread.read one at a time in order, since each moves the watch, and holds pushes until its reply is out; every other request runs in its own task so a slow stop holds up nothing.
 async fn connection(core: Arc<Core>, socket: WebSocket, peer: SocketAddr) {
-    run_connection(core, Peer::Ws(Box::new(socket)), peer.to_string(), true, None).await;
+    run_connection(core, Peer::Ws(Box::new(socket)), peer.to_string(), true, None, None).await;
 }
 
-async fn run_connection(core: Arc<Core>, mut peer: Peer, label: String, loopback: bool, coalesce: Option<Duration>) {
+async fn run_connection(
+    core: Arc<Core>,
+    mut peer: Peer,
+    label: String,
+    loopback: bool,
+    coalesce: Option<Duration>,
+    mut close_on: Option<watch::Receiver<u64>>,
+) {
     info!(peer = %label, loopback, "frontend connected");
     let mut notes = core.sessions.subscribe();
     let mut watch: Watch = None;
@@ -675,14 +733,26 @@ async fn run_connection(core: Arc<Core>, mut peer: Peer, label: String, loopback
     let mut event_in_flight: Option<oneshot::Receiver<()>> = None;
     'connection: loop {
         for frame in out.drain(..) {
-            let text = match encode(&frame) {
+            if close_on.as_ref().is_some_and(|rx| rx.has_changed().unwrap_or(true)) {
+                info!(peer = %label, "remote link changed; closing connection");
+                break 'connection;
+            }
+            let text = match encode_frame(&frame, PAGE_BYTES) {
                 Ok(text) => text,
                 Err(e) => {
                     error!(peer = %label, error = %e, "cannot encode frame; closing");
                     break 'connection;
                 }
             };
-            if let Err(e) = peer.send_text(text).await {
+            let sent = tokio::select! {
+                biased;
+                _ = wait_close(&mut close_on), if close_on.is_some() => {
+                    info!(peer = %label, "remote link changed during send; closing connection");
+                    break 'connection;
+                }
+                res = peer.send_text(text) => res,
+            };
+            if let Err(e) = sent {
                 debug!(peer = %label, error = %e, "send failed");
                 break 'connection;
             }
@@ -710,6 +780,11 @@ async fn run_connection(core: Arc<Core>, mut peer: Peer, label: String, loopback
             }
         }
         tokio::select! {
+            biased;
+            _ = wait_close(&mut close_on), if close_on.is_some() => {
+                info!(peer = %label, "remote link changed; closing connection");
+                break;
+            }
             message = peer.recv() => match message {
                 PeerMsg::Text(text) => match parse(&text) {
                     Err((id, error)) => out.push(fail(id, error)),
@@ -756,14 +831,22 @@ async fn run_connection(core: Arc<Core>, mut peer: Peer, label: String, loopback
             }
             _ = coalescer.wait_flush(), if coalescer.armed() && reading.is_none() && event_in_flight.is_none() => {
                 if let Some((session, thread, frame)) = coalescer.flush() {
-                    let text = match encode(&frame) {
+                    let text = match encode_frame(&frame, PAGE_BYTES) {
                         Ok(text) => text,
                         Err(e) => {
                             error!(peer = %label, error = %e, "cannot encode coalesced frame; closing");
                             break;
                         }
                     };
-                    match peer.send_event((session, thread), text).await {
+                    let sent = tokio::select! {
+                        biased;
+                        _ = wait_close(&mut close_on), if close_on.is_some() => {
+                            info!(peer = %label, "remote link changed during event send; closing connection");
+                            break;
+                        }
+                        res = peer.send_event((session, thread), text) => res,
+                    };
+                    match sent {
                         Ok(ack) => event_in_flight = ack,
                         Err(e) => {
                             debug!(peer = %label, error = %e, "coalesced event send failed");
@@ -805,6 +888,15 @@ async fn run_connection(core: Arc<Core>, mut peer: Peer, label: String, loopback
         }
     }
     info!(peer = %label, "frontend disconnected");
+}
+
+async fn wait_close(close_on: &mut Option<watch::Receiver<u64>>) {
+    match close_on.as_mut() {
+        Some(rx) => {
+            let _ = rx.changed().await;
+        }
+        None => std::future::pending().await,
+    }
 }
 
 fn push_note(coalescer: &mut EventCoalescer, note: crate::session::Note, watch: Option<&(String, String)>, out: &mut Vec<Frame>, label: &str) -> bool {
@@ -859,7 +951,7 @@ async fn blocking<T: Send + 'static>(method: &'static str, work: impl FnOnce() -
 }
 
 /// Compares in time independent of where the first difference is.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -867,67 +959,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Encodes a frame; any reply larger than `PAGE_BYTES` becomes `too_large` so the WebSocket stays open.
-fn encode(frame: &Frame) -> Result<String, serde_json::Error> {
-    let text = serde_json::to_string(frame)?;
-    if let Frame::Reply { id, .. } = frame
-        && text.len() > PAGE_BYTES
-    {
-        warn!(id, bytes = text.len(), limit = PAGE_BYTES, "reply exceeds frame limit");
-        let fail = Frame::Fail { id: *id, error: failure(ErrorKind::TooLarge, format!("reply is {} bytes; the limit is {PAGE_BYTES}", text.len())) };
-        return serde_json::to_string(&fail);
-    }
-    Ok(text)
-}
-
-/// Cuts a page to `PAGE_BYTES` of serialized events (leaving room for the reply envelope) from its oldest or newest end, keeping at least one.
-fn fit(mut events: Vec<Event>, oldest: bool) -> anyhow::Result<Vec<Event>> {
-    if !oldest {
-        events.reverse();
-    }
-    let (mut total, mut keep) = (ENVELOPE, 0);
-    for event in &events {
-        total += serde_json::to_vec(event)?.len() + 1;
-        if keep > 0 && total > PAGE_BYTES {
-            break;
-        }
-        keep += 1;
-    }
-    events.truncate(keep);
-    if !oldest {
-        events.reverse();
-    }
-    Ok(events)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::FileEntry;
-    use crate::store::Kind;
-
-    #[test]
-    fn fit_caps_a_page_by_bytes_and_keeps_one_oversized_event() {
-        let big = |seq, mib: usize| Event { seq, at: 0, kind: Kind::Text { text: "x".repeat(mib * 512 * 1024) } };
-        let seqs = |events: Vec<Event>| events.iter().map(|e| e.seq).collect::<Vec<_>>();
-        let page = || (1..=4).map(|seq| big(seq, 3)).collect::<Vec<_>>();
-        assert_eq!(seqs(fit(page(), true).unwrap()), [1, 2]);
-        assert_eq!(seqs(fit(page(), false).unwrap()), [3, 4]);
-        assert_eq!(seqs(fit(vec![big(7, 20)], true).unwrap()), [7]);
-        assert_eq!(seqs(fit((1..=200).map(|seq| big(seq, 0)).collect(), true).unwrap()).len(), 200);
-    }
-
-    #[test]
-    fn encode_turns_an_oversized_reply_into_too_large() {
-        let entries: Vec<FileEntry> = (0..60_000)
-            .map(|i| FileEntry { path: format!("dir/sub/{i:06}/{}", "a".repeat(64)), dir: false, changed: false })
-            .collect();
-        let frame = Frame::Reply { id: 9, reply: Reply::FilesTree(entries) };
-        let encoded = encode(&frame).unwrap();
-        assert!(encoded.len() <= PAGE_BYTES, "encoded fail must fit in the frame limit");
-        let parsed: Value = serde_json::from_str(&encoded).unwrap();
-        assert_eq!((&parsed["type"], &parsed["id"], &parsed["error"]["kind"]), (&serde_json::json!("fail"), &serde_json::json!(9), &serde_json::json!("too_large")));
-    }
 
     #[test]
     fn concurrent_set_remote_never_desyncs_watch_epoch() {

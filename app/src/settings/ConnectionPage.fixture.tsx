@@ -24,9 +24,15 @@ const prefs = new PrefsStore({
 
 function Fixture() {
   const online = signal(true);
-  const linkState = signal<Link>({ via: null, online: false, revoked: false });
+  const linkState = signal<Link>({ via: null, online: false, revoked: false, expired: false });
   const linkedCalls = signal(0);
   const lastChoice = signal("");
+  const openedUrl = signal("");
+  const failOpenUrl = signal(false);
+  const tailscaleMissing = signal(false);
+  const tailscaleStartFail = signal(false);
+  const holdSet = signal(false);
+  let releaseHold: (() => void) | null = null;
   let pollsUntilOnline = 0;
   let failNextGet = 0;
 
@@ -36,10 +42,10 @@ function Fixture() {
       throw new Failed({ kind: "upstream", message: "transient get error" });
     }
     const cur = linkState();
-    if (cur.via && !cur.online && !cur.revoked && pollsUntilOnline > 0) {
+    if (cur.via && !cur.online && !cur.revoked && !cur.expired && pollsUntilOnline > 0) {
       pollsUntilOnline -= 1;
       if (pollsUntilOnline === 0) {
-        const up: Link = { via: cur.via, online: true, revoked: false };
+        const up: Link = { via: cur.via, online: true, revoked: false, expired: false };
         linkState.set(up);
         return up;
       }
@@ -49,8 +55,23 @@ function Fixture() {
 
   const onSet = async (choice: LinkChoice): Promise<{ login: string | null; id?: string | null }> => {
     lastChoice.set(JSON.stringify(choice));
-    if (choice.via !== "cloudflare") {
-      throw new Failed({ kind: "unavailable", message: "tailscale unavailable" });
+    if (holdSet()) {
+      await new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      });
+      releaseHold = null;
+    }
+    if (choice.via === "tailscale") {
+      if (tailscaleMissing()) {
+        throw new Failed({ kind: "unavailable", message: "Cannot find the ely-tailnet helper binary" });
+      }
+      if (tailscaleStartFail()) {
+        throw new Failed({ kind: "upstream", message: "Tailscale helper failed: exited (1)" });
+      }
+      const cur = linkState();
+      const login = cur.via?.via === "tailscale" ? cur.via.login : "";
+      linkState.set({ via: { via: "tailscale", login }, online: false, revoked: false, expired: false });
+      return { login: "https://login.tailscale.com/a/test-node" };
     }
     if (choice.code === "22222222") {
       throw new Failed({ kind: "invalid_code", message: "invalid" });
@@ -65,25 +86,33 @@ function Fixture() {
       failNextGet = 1;
     }
     pollsUntilOnline = 2;
-    linkState.set({ via: { via: "cloudflare", url: choice.url }, online: false, revoked: false });
+    linkState.set({ via: { via: "cloudflare", url: choice.url }, online: false, revoked: false, expired: false });
     return { login: null, id: "m_test0001" };
+  };
+
+  const onOpenUrl = async (url: string): Promise<{ opened: boolean }> => {
+    openedUrl.set(url);
+    return { opened: !failOpenUrl() };
   };
 
   return (
     <View class="flex-1 bg-background" style={{ minHeight: 0 }}>
-      <View style={{ flexDirection: "row", gap: space(2), padding: space(2) }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(2), padding: space(2) }}>
         <View testID="fixture-toggle-online" role="button" onPress={() => online.set(!online())}>
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Toggle online</Text>
         </View>
         <View testID="fixture-lang-zh" role="button" onPress={() => void prefs.setLanguage("zh-CN")}>
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>ZH</Text>
         </View>
+        <View testID="fixture-lang-en" role="button" onPress={() => void prefs.setLanguage("en")}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>EN</Text>
+        </View>
         <View
           testID="fixture-external-relink"
           role="button"
           onPress={() => {
             pollsUntilOnline = 0;
-            linkState.set({ via: { via: "cloudflare", url: "https://cli.example.com" }, online: true, revoked: false });
+            linkState.set({ via: { via: "cloudflare", url: "https://cli.example.com" }, online: true, revoked: false, expired: false });
           }}
         >
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>CLI relink</Text>
@@ -93,7 +122,7 @@ function Fixture() {
           role="button"
           onPress={() => {
             pollsUntilOnline = 0;
-            linkState.set({ via: { via: "cloudflare", url: "https://cli.example.com" }, online: false, revoked: true });
+            linkState.set({ via: { via: "cloudflare", url: "https://cli.example.com" }, online: false, revoked: true, expired: false });
           }}
         >
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Revoke</Text>
@@ -103,7 +132,7 @@ function Fixture() {
           role="button"
           onPress={() => {
             pollsUntilOnline = 0;
-            linkState.set({ via: { via: "cloudflare", url: "https://recover.example.com" }, online: false, revoked: false });
+            linkState.set({ via: { via: "cloudflare", url: "https://recover.example.com" }, online: false, revoked: false, expired: false });
           }}
         >
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Reconnecting</Text>
@@ -113,16 +142,54 @@ function Fixture() {
           role="button"
           onPress={() => {
             pollsUntilOnline = 0;
-            linkState.set({ via: { via: "cloudflare", url: "https://recover.example.com" }, online: true, revoked: false });
+            linkState.set({ via: { via: "cloudflare", url: "https://recover.example.com" }, online: true, revoked: false, expired: false });
           }}
         >
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Recover</Text>
+        </View>
+        <View
+          testID="fixture-ts-complete"
+          role="button"
+          onPress={() => {
+            pollsUntilOnline = 0;
+            linkState.set({ via: { via: "tailscale", login: "alice@example.com" }, online: true, revoked: false, expired: false });
+          }}
+        >
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>TS Complete</Text>
+        </View>
+        <View
+          testID="fixture-ts-expire"
+          role="button"
+          onPress={() => {
+            pollsUntilOnline = 0;
+            linkState.set({ via: { via: "tailscale", login: "alice@example.com" }, online: false, revoked: false, expired: true });
+          }}
+        >
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>TS Expire</Text>
+        </View>
+        <View testID="fixture-ts-missing" role="button" onPress={() => tailscaleMissing.set(!tailscaleMissing())}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>TS Missing</Text>
+        </View>
+        <View testID="fixture-ts-start-fail" role="button" onPress={() => tailscaleStartFail.set(!tailscaleStartFail())}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>TS Fail</Text>
+        </View>
+        <View testID="fixture-ts-open-fail" role="button" onPress={() => failOpenUrl.set(!failOpenUrl())}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Open Fail</Text>
+        </View>
+        <View testID="fixture-hold-set" role="button" onPress={() => holdSet.set(!holdSet())}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Hold Set</Text>
+        </View>
+        <View testID="fixture-release-set" role="button" onPress={() => releaseHold?.()}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Release Set</Text>
         </View>
         <Text testID="fixture-linked-count" accessibilityLabel={String(linkedCalls())} style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
           {`linked:${linkedCalls()}`}
         </Text>
         <Text testID="fixture-last-choice" accessibilityLabel={lastChoice()} style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
           {lastChoice()}
+        </Text>
+        <Text testID="fixture-opened-url" accessibilityLabel={openedUrl()} style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+          {openedUrl()}
         </Text>
       </View>
       <View class="flex-1" style={{ minHeight: 0 }}>
@@ -135,6 +202,7 @@ function Fixture() {
               online={online}
               onGet={onGet}
               onSet={onSet}
+              onOpenUrl={onOpenUrl}
               onLinked={() => linkedCalls.set(linkedCalls() + 1)}
               pollMs={25}
             />

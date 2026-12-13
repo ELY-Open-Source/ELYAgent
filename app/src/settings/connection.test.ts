@@ -42,8 +42,16 @@ test("classifyLinkError maps Core link error kinds to localized keys", () => {
     key: "connection.error.upstream",
     raw: null,
   });
+  expect(classifyLinkError(new Failed({ kind: "upstream", message: "Tailscale helper failed: exit 1" }), "tailscale")).toEqual({
+    key: "connection.error.failed",
+    raw: "Tailscale helper failed: exit 1",
+  });
   expect(classifyLinkError(new Failed({ kind: "unavailable", message: "Another link setup is already in progress; wait for it to finish" }))).toEqual({
     key: "connection.error.busy",
+    raw: null,
+  });
+  expect(classifyLinkError(new Failed({ kind: "unavailable", message: "Cannot find the ely-tailnet helper binary" }))).toEqual({
+    key: "connection.error.tailnet_missing",
     raw: null,
   });
   expect(classifyLinkError(new Error("boom"))).toEqual({

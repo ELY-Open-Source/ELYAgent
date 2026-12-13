@@ -112,18 +112,29 @@ pub struct HttpRemote {
 
 impl HttpRemote {
     pub fn new(base: &str, token: Option<String>, self_id: Option<String>) -> Result<Self, RemoteError> {
+        Self::build(base, token, self_id, false)
+    }
+
+    /// Creates an `HttpRemote` for a loopback helper process with HTTP/HTTPS proxies disabled so tokens never leave loopback.
+    pub fn new_local(base: &str, token: Option<String>) -> Result<Self, RemoteError> {
+        Self::build(base, token, None, true)
+    }
+
+    fn build(base: &str, token: Option<String>, self_id: Option<String>, no_proxy: bool) -> Result<Self, RemoteError> {
         let base = normalize_base(base)?;
         if let Some(id) = &self_id
             && !valid_machine_id(id)
         {
             return Err(RemoteError::InvalidId(id.clone()));
         }
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(REQUEST_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|e| RemoteError::Upstream(format!("build http client: {e}")))?;
+            .timeout(REQUEST_TIMEOUT);
+        if no_proxy {
+            builder = builder.no_proxy();
+        }
+        let http = builder.build().map_err(|e| RemoteError::Upstream(format!("build http client: {e}")))?;
         Ok(Self { base, token, self_id, http })
     }
 

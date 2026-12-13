@@ -14,6 +14,7 @@ import { FollowupStore, type FollowupTarget } from "./panel/followup";
 import { FollowupPanel } from "./panel/FollowupPanel";
 import type { AgentChange } from "./protocol/AgentChange";
 import type { FollowupTurn } from "./protocol/FollowupTurn";
+import type { Link } from "./protocol/Link";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import type { WorkflowSave } from "./protocol/WorkflowSave";
@@ -278,6 +279,47 @@ function App() {
   };
 
   const localOnline = () => localCore.state() === "open" && localCore.listed();
+  const tailscaleExpired = signal(false);
+  let linkSeq = 0;
+  let linkTimer: ReturnType<typeof setInterval> | null = null;
+  const clearLinkTimer = () => {
+    if (linkTimer !== null) {
+      clearInterval(linkTimer);
+      linkTimer = null;
+    }
+  };
+  const applyLinkStatus = (st: Link) => {
+    const expired = st.via?.via === "tailscale" && st.expired;
+    if (tailscaleExpired() !== expired) {
+      tailscaleExpired.set(expired);
+      refreshMachines();
+    }
+  };
+  const syncLinkStatus = (st: Link) => {
+    ++linkSeq;
+    if (localOnline()) applyLinkStatus(st);
+  };
+  const checkLink = () => {
+    if (!localOnline()) return;
+    const seq = ++linkSeq;
+    void localCore
+      .call("link.get")
+      .then((st) => {
+        if (seq === linkSeq && localOnline()) applyLinkStatus(st);
+      })
+      .catch((e) => console.warn(`app: link.get failed: ${e}`));
+  };
+  effect(() => {
+    clearLinkTimer();
+    if (!localOnline()) {
+      ++linkSeq;
+      tailscaleExpired.set(false);
+      return;
+    }
+    checkLink();
+    linkTimer = setInterval(checkLink, 30_000);
+  });
+  cleanup(clearLinkTimer);
   const getLink = () => localCore.call("link.get");
   const setLink = (choice: LinkChoice) => localCore.call("link.set", choice);
 
@@ -338,7 +380,28 @@ function App() {
         </Text>
       );
     }
-    if (state === "open") return null;
+    if (state === "open") {
+      if (!tailscaleExpired()) return null;
+      return (
+        <View
+          testID="conn-tailscale-expired"
+          role="button"
+          focusable
+          accessibilityLabel={t("conn.tailscale_expired")}
+          onPress={() => {
+            if (settings.wanted()) {
+              settings.select("connection");
+            } else {
+              settings.show("connection");
+            }
+          }}
+        >
+          <Text class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+            {t("conn.tailscale_expired")}
+          </Text>
+        </View>
+      );
+    }
     return <StatusDot testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
   };
 
@@ -424,6 +487,7 @@ function App() {
                   onGet={getLink}
                   onSet={setLink}
                   onLinked={refreshMachines}
+                  onStatus={syncLinkStatus}
                 />
               )}
               agents={(machineId) => (

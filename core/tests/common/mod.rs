@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)]
 pub const STUB: &str = env!("CARGO_BIN_EXE_ely-stub");
 
 /// A new, empty `<repo>/.tmp/<name>-<pid>` directory; it must not exist yet and must resolve inside `.tmp`.

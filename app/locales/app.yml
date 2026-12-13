@@ -14,6 +14,9 @@ conn.offline:
 conn.unreachable:
   en: Core offline. Run %{command}
   zh-CN: Core 未运行，执行 %{command}
+conn.tailscale_expired:
+  en: Tailscale expired. Sign in again
+  zh-CN: Tailscale 登录已过期，重新登录
 motion.title:
   en: Motion Demo
   zh-CN: 动效演示
@@ -584,6 +587,9 @@ workflows.error.failed:
 connection.cloudflare:
   en: "Cloudflare"
   zh-CN: "Cloudflare"
+connection.tailscale:
+  en: "Tailscale"
+  zh-CN: "Tailscale"
 connection.status.online:
   en: "Connected"
   zh-CN: "已连接"
@@ -593,6 +599,12 @@ connection.status.offline:
 connection.status.unlinked:
   en: "Not connected"
   zh-CN: "未连接"
+connection.status.expired:
+  en: "Expired"
+  zh-CN: "已过期"
+connection.status.awaiting_login:
+  en: "Waiting for sign-in"
+  zh-CN: "等待登录"
 connection.url:
   en: "Hub URL"
   zh-CN: "Hub 地址"
@@ -611,6 +623,21 @@ connection.connect:
 connection.connecting:
   en: "Connecting"
   zh-CN: "连接中"
+connection.tailscale.signin:
+  en: "Sign in"
+  zh-CN: "登录"
+connection.tailscale.resignin:
+  en: "Sign in again"
+  zh-CN: "重新登录"
+connection.tailscale.signing_in:
+  en: "Signing in"
+  zh-CN: "登录中"
+connection.tailscale.open_link:
+  en: "Open sign-in link"
+  zh-CN: "打开登录链接"
+connection.tailscale.expired:
+  en: "Tailscale sign-in expired"
+  zh-CN: "Tailscale 登录已过期"
 connection.loading:
   en: "Loading"
   zh-CN: "加载中"
@@ -635,6 +662,12 @@ connection.error.upstream:
 connection.error.busy:
   en: "Connection setup already in progress"
   zh-CN: "已有连接操作正在进行"
+connection.error.tailnet_missing:
+  en: "Tailscale helper is missing"
+  zh-CN: "缺少 Tailscale 助手组件"
+connection.error.open_url:
+  en: "Could not open browser"
+  zh-CN: "无法打开浏览器"
 connection.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"
