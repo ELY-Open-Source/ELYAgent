@@ -1,8 +1,12 @@
 import { batch, cleanup, host, keyboardFrame, mount, Scroll, signal, Text, View } from "nsh";
 import { BackHandler, type BackProgressEvent } from "nsh/mobile";
 import { Composer, createComposerState } from "../composer/Composer";
+import { cachedLevelsFor } from "../composer/model";
+import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Session } from "../protocol/Session";
 import { folderName, titleShareId } from "../session/model";
+import { NewSession } from "../session/NewSession";
 import { ThreadHeader } from "../session/ThreadHeader";
 import { PrefsStore } from "../settings/prefs";
 import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "../settings/Settings";
@@ -65,6 +69,27 @@ const MACHINES: MachineSessions[] = [
   { machine: { id: "m1", name: "MacBook", online: true }, sessions: SESSIONS },
 ];
 
+const DRAFT_AGENTS: AgentInfo[] = [
+  {
+    decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude"] },
+    builtin: true,
+    found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } },
+    enabled: { on: true, models: ["opus"], manual: [] },
+    checks: null,
+    fit: "worker",
+    checking: false,
+  },
+];
+
+const DRAFT_CATALOG: AgentCatalog = {
+  models: [{ id: "opus", name: "Opus" }],
+  current: "opus",
+  levels: [
+    { id: "low", name: "Low" },
+    { id: "xhigh", name: "Extra High" },
+  ],
+};
+
 type BackCmd = { kind: "progress"; event: BackProgressEvent } | { kind: "press" };
 
 function createTestBack() {
@@ -115,6 +140,17 @@ function Fixture() {
   const sends = signal(0);
   const kbOverride = signal<number | null>(null);
   const offsetsLine = signal("");
+  const draftMode = signal(false);
+  const draftDir = signal("/work/transactions");
+  const draftLevel = signal<string | null>(null);
+  const draftMachine = signal<string | null>("m1");
+  const draftMachines = () =>
+    draftMode()
+      ? [
+          { machine: { id: "m1", name: "Workstation", online: true }, sessions: SESSIONS },
+          { machine: { id: "m2", name: "Mac-M4", online: true }, sessions: [] },
+        ]
+      : MACHINES;
 
   let holdSend = false;
   const pendingSends: (() => void)[] = [];
@@ -122,6 +158,7 @@ function Fixture() {
   let offsetSeq = 0;
 
   cleanup(host.on("keyboard", (h) => kbOverride.set(typeof h === "number" ? h : null)));
+  cleanup(host.on("draft-level-mode", (v) => draftMode.set(Boolean(v))));
   cleanup(host.on("hold-send", (v) => (holdSend = Boolean(v))));
   cleanup(
     host.on("release-send", () => {
@@ -292,9 +329,11 @@ function Fixture() {
           goal={() => session()?.goal ?? false}
           swarm={() => session()?.workflow != null}
           agent={() => session()?.agent ?? "claude"}
-          model={() => session()?.model ?? null}
+          model={() => (selected() ? (session()?.model ?? null) : draftMode() ? "opus" : null)}
+          level={() => (selected() ? null : draftLevel())}
+          levels={(agent, model) => (!selected() && draftMode() && agent === "claude" ? cachedLevelsFor(DRAFT_CATALOG, model) : [])}
           workflow={() => session()?.workflow ?? null}
-          agents={() => []}
+          agents={() => (draftMode() ? DRAFT_AGENTS : [])}
           workflows={() => []}
           online={() => true}
           onSend={async () => {
@@ -305,6 +344,21 @@ function Fixture() {
           }}
           onStop={async () => {}}
           onGoal={() => {}}
+          onLevel={(lvl) => draftLevel.set(lvl)}
+          lead={() =>
+            isDraft() && draftMode() ? (
+              <NewSession
+                machines={draftMachines}
+                machine={draftMachine}
+                dir={draftDir}
+                online={() => true}
+                busy={() => false}
+                onMachine={(id) => draftMachine.set(id)}
+                onDir={(dir) => draftDir.set(dir)}
+                list={async () => ({ path: draftDir(), parent: "/work", dirs: [], unlisted: null })}
+              />
+            ) : null
+          }
         />
       )}
       workerHeader={({ onBack }) => (

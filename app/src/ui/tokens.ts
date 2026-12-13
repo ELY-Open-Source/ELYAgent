@@ -33,6 +33,20 @@ export const lines = { min: 2, max: 8 } as const;
 /** The width the conversation and its input card share, centered in the main column. */
 export const content = 720;
 
+/** Horizontal padding shared by ThreadHeader, WorkerStrip, Flow, and Composer so every width aligns. */
+export function columnPadX(viewportWidth: number): number {
+  if (platform.desktop) return space(4);
+  return viewportWidth > 0 && viewportWidth < 360 ? space(3) : space(6);
+}
+
+/** Available phone height below which header + 3-line input + wrapped composer controls no longer fit without compacting. */
+export const COMPACT_COMPOSER_HEIGHT =
+  space(15) + type.body.line * 3 + row.control * 4 + space(12) + space(13);
+
+export function isCompactHeight(availableHeight: number): boolean {
+  return !platform.desktop && availableHeight > 0 && availableHeight < COMPACT_COMPOSER_HEIGHT;
+}
+
 /** Neutral surfaces carry 90% of the screen; the theme's `primary` is the single 10% accent. */
 export const color = { accent: "primary", surface: "background", text: "foreground", muted: "muted-foreground" } as const;
 

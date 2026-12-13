@@ -1,8 +1,9 @@
 import { batch, effect, signal } from "nsh";
 import { t } from "nsh/i18n";
-import { agentChoices, pickAgent, pickWorkflow } from "../composer/model";
+import { agentChoices, cachedLevelsFor, pickAgent, pickLevel, pickWorkflow } from "../composer/model";
 import type { Catalog } from "../net/catalog";
 import { Failed } from "../net/core";
+import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Create } from "../protocol/Create";
 import type { Session } from "../protocol/Session";
 import type { MachineSessions } from "../tree/model";
@@ -17,6 +18,10 @@ export type Draft = {
   swarm: boolean;
   agent: string | null;
   model: string | null;
+  level: string | null;
+  /** Agent and model that `level` was selected for; prevents automatic fallback to another agent/model from inheriting it. */
+  levelAgent: string | null;
+  levelModel: string | null;
   workflow: string | null;
   /** Why the last send failed, until the next send or a change of machine, folder, agent or workflow. */
   error: string | null;
@@ -33,6 +38,9 @@ const fresh = (rev: number): Draft => ({
   swarm: false,
   agent: null,
   model: null,
+  level: null,
+  levelAgent: null,
+  levelModel: null,
   workflow: null,
   error: null,
   rev,
@@ -49,7 +57,19 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
   const move = (id: string) =>
     batch(() => {
       creating.set(null);
-      state.set({ ...state(), machine: id, owner: id, dir: "", agent: null, model: null, workflow: null, error: null });
+      state.set({
+        ...state(),
+        machine: id,
+        owner: id,
+        dir: "",
+        agent: null,
+        model: null,
+        level: null,
+        levelAgent: null,
+        levelModel: null,
+        workflow: null,
+        error: null,
+      });
     });
 
   effect(() => {
@@ -69,13 +89,27 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
 
   const busy = () => creating() === state().rev;
 
+  /** Returns the chosen thinking level only when it belongs to `(agent, model)`. */
+  const levelFor = (agent: string | null, model: string | null): string | null => {
+    const d = state();
+    if (!d.level || !agent) return null;
+    return d.levelAgent === agent && d.levelModel === model ? d.level : null;
+  };
+
   /** Sends `session.create` through `send`; once the session exists the draft starts over, and `current` says the user is still on this draft to be taken into it. A failure shows on the draft it came from while that draft still waits on its machine. */
-  const create = async (text: string, catalog: Catalog | null, send: (machine: string, req: Create) => Promise<Created>) => {
+  const create = async (
+    text: string,
+    catalog: Catalog | null,
+    send: (machine: string, req: Create) => Promise<Created>,
+    agentCatalog?: (machine: string, agent: string) => AgentCatalog | null,
+  ) => {
     const d = state();
     const target = machine();
     if (!target) throw new Error("no online machine");
     if (!catalog || catalog.machine !== target.id) throw new Error("catalog not ready for target machine");
     const agent = pickAgent(agentChoices(catalog.agents), d.agent, d.model);
+    const levels = !d.swarm && agent && agentCatalog ? cachedLevelsFor(agentCatalog(target.id, agent.agent), agent.model) : [];
+    const ownedLevel = agent ? levelFor(agent.agent, agent.model) : null;
     const req = createRequest({
       dir: d.dir,
       text,
@@ -83,6 +117,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
       swarm: d.swarm,
       agent: agent?.agent ?? null,
       model: agent?.model ?? null,
+      level: pickLevel(levels, ownedLevel),
       workflow: pickWorkflow(catalog.workflows, d.workflow),
     });
     if (!req) throw new Error("incomplete create request");
@@ -111,6 +146,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     current: () => state(),
     machine,
     busy,
+    levelFor,
     /** The draft can be sent once its machine's catalog is in and it has a folder. */
     ready: (catalog: Catalog | null) => {
       const target = machine();
@@ -120,7 +156,25 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     /** Points the draft at `dir` on `at`: New from an open session starts in its folder. */
     seed: (at: string, dir: string) => state.set({ ...state(), machine: at, owner: at, dir }),
     choose: move,
-    edit: (change: Partial<Pick<Draft, "dir" | "swarm" | "agent" | "model" | "workflow">>) => state.set({ ...state(), owner: owner(), ...change, error: null }),
+    edit: (change: Partial<Pick<Draft, "dir" | "swarm" | "agent" | "model" | "level" | "levelAgent" | "levelModel" | "workflow">>) => {
+      const prev = state();
+      const targetChanged = change.agent !== undefined || change.model !== undefined;
+      const nextAgent = change.agent !== undefined ? change.agent : prev.agent;
+      const nextModel = change.model !== undefined ? change.model : prev.model;
+      const resetLevel =
+        change.level === undefined &&
+        targetChanged &&
+        prev.level !== null &&
+        (nextAgent !== prev.levelAgent || nextModel !== prev.levelModel);
+      const cleared = change.level === null;
+      state.set({
+        ...prev,
+        owner: owner(),
+        ...change,
+        ...(resetLevel || cleared ? { level: null, levelAgent: null, levelModel: null } : null),
+        error: null,
+      });
+    },
     goal: (on: boolean) => state.set({ ...state(), goal: on }),
     create,
   };

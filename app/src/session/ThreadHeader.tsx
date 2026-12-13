@@ -2,7 +2,7 @@ import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion,
 import { t } from "nsh/i18n";
 import { Icon } from "../ui/kit";
 import { crossFade, curve, duration, glide, late } from "../ui/motion";
-import { icon, row, space, type } from "../ui/tokens";
+import { columnPadX, icon, row, space, type } from "../ui/tokens";
 
 export type ThreadHeaderProps = {
   /** Changes on navigation to a different thread; live title updates keep the same key. */
@@ -31,8 +31,6 @@ export type ThreadHeaderProps = {
 
 const BACK_MAX_WIDTH = 220;
 const FOLDER_MAX_WIDTH = 240;
-/** Space around the header, matching the conversation's. */
-const PAD = platform.desktop ? space(4) : space(6);
 
 /** Conversation header paired via NSH `sharedElement` with sidebar rows and the Worker back trigger, scaling text without cross-fading. */
 export function ThreadHeader(props: ThreadHeaderProps) {
@@ -173,8 +171,9 @@ export function ThreadHeader(props: ThreadHeaderProps) {
     return share;
   };
 
+  const padX = () => columnPadX(windowSize().width);
   const innerWidth = () =>
-    Math.max(160, (windowSize().width || 390) - Math.max(0, insets().left) - Math.max(0, insets().right) - PAD * 2);
+    Math.max(160, (windowSize().width || 390) - Math.max(0, insets().left) - Math.max(0, insets().right) - padX() * 2);
 
   const folderMaxWidth = () => {
     if (platform.desktop) return FOLDER_MAX_WIDTH;
@@ -187,7 +186,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
   };
 
   return (
-    <View testID="thread-header" style={{ paddingHorizontal: PAD, paddingTop: space(4), paddingBottom: space(2) }}>
+    <View testID="thread-header" style={{ paddingHorizontal: padX(), paddingTop: space(4), paddingBottom: space(2) }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: row.control }}>
         {displayedParent() !== null ? (
           <View

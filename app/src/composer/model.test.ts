@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Workflow } from "../protocol/Workflow";
-import { agentChoices, canSend, defaultWorkflow, formatAgentChoice, pickAgent, pickWorkflow, workflowChoices } from "./model";
+import { agentChoices, cachedLevelsFor, canSend, defaultWorkflow, formatAgentChoice, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 
 const mkAgent = (id: string, name: string, opts: { found?: boolean; on?: boolean; fit?: AgentInfo["fit"]; models?: string[] } = {}): AgentInfo => ({
   decl: { id, name, detect: id, command: [id] },
@@ -77,4 +77,24 @@ test("canSend enforces online, non-blank text, in-flight guard, ready flag, and 
   expect(canSend({ ...base, swarm: true, workflow: null })).toBe(false);
   expect(canSend({ ...base, swarm: true, workflow: "ely" })).toBe(true);
   expect(canSend({ ...base, locked: true, agent: null, workflow: null })).toBe(true);
+});
+
+test("cachedLevelsFor returns levels only when cached catalog applies to the active model, and pickLevel drops stale values", () => {
+  const levels = [
+    { id: "low", name: "Low" },
+    { id: "high", name: "High" },
+  ];
+  const opusCat = { models: [{ id: "opus", name: "Opus" }], current: "opus", levels };
+  const modelLessCat = { models: [], current: null, levels };
+  expect(cachedLevelsFor(null, "opus")).toEqual([]);
+  expect(cachedLevelsFor({ models: [], current: "opus", levels: [] }, "opus")).toEqual([]);
+  expect(cachedLevelsFor(opusCat, "opus")).toEqual(levels);
+  expect(cachedLevelsFor(opusCat, null)).toEqual(levels);
+  expect(cachedLevelsFor(opusCat, "sonnet")).toEqual([]);
+  expect(cachedLevelsFor(modelLessCat, "custom")).toEqual(levels);
+
+  expect(pickLevel(levels, "high")).toBe("high");
+  expect(pickLevel(levels, "max")).toBeNull();
+  expect(pickLevel(levels, null)).toBeNull();
+  expect(pickLevel([], "high")).toBeNull();
 });

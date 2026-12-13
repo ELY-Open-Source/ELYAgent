@@ -1,8 +1,8 @@
-import { reduceMotion, Scroll, Text, token, View } from "nsh";
+import { reduceMotion, Scroll, Text, token, View, windowSize } from "nsh";
 import type { Worker } from "../protocol/Worker";
 import { workerBarShareId } from "../session/model";
 import { curve, duration } from "../ui/motion";
-import { dim, space, type } from "../ui/tokens";
+import { columnPadX, dim, space, type } from "../ui/tokens";
 
 export type WorkerStripProps = {
   machine: () => string | null;
@@ -32,7 +32,7 @@ export function WorkerStrip(props: WorkerStripProps) {
             flexDirection: "row",
             alignItems: "center",
             gap: space(2),
-            paddingHorizontal: space(6),
+            paddingHorizontal: columnPadX(windowSize().width),
             paddingBottom: space(2),
           }}
         >

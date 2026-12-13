@@ -278,3 +278,85 @@ test("Worker thread is read-only and renders no composer", async () => {
   await app.waitFor("text:Refactor payment callback");
   expect(app.shows("id:composer")).toBe(false);
 });
+
+test("cached thinking levels show a Level picker only for matching cached models, reset on model switch, and hide in Swarm", async () => {
+  const plain = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
+  await plain.waitFor("id:composer-agent");
+  expect(plain.shows("id:composer-level")).toBe(false);
+
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft-levels" } });
+  await app.waitFor("id:composer-level");
+  expect(app.shows("id:composer-level >> text:Level")).toBe(true);
+  expect(app.shows("text:level:none")).toBe(true);
+
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  expect(app.accessibility("id:composer-level:item:0")!.label).toBe("Default");
+  expect(app.accessibility("id:composer-level:item:3")!.label).toBe("High");
+  await app.press("id:composer-level:item:3");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+  expect(app.shows("text:level:high")).toBe(true);
+
+  // Returning to Default clears the draft level.
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:0");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("text:level:none")).toBe(true);
+
+  // Pick High again, then switch to sonnet (whose levels are not cached): picker hides and level resets.
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:3");
+  await app.waitFor("text:level:high");
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-level"));
+  expect(app.shows("text:level:none")).toBe(true);
+
+  // Switch back to opus, then toggle Swarm: level picker hides in Swarm mode.
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:0");
+  await app.waitFor("id:composer-level");
+  await app.press("role:checkbox[Swarm]");
+  await app.waitUntil(() => !app.shows("id:composer-level"));
+});
+
+test("locked session displays its saved thinking level disabled even without a cached catalog", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "locked-level" } });
+  await app.waitFor("id:composer-level");
+  expect(app.accessibility("id:composer-level")!.disabled).toBe(true);
+  expect(app.shows("id:composer-level >> text:high")).toBe(true);
+});
+
+test("Flow content column and Composer card share exact left edge and width at 320, 359, 360, and desktop", async () => {
+  const cases = [
+    { width: 320, height: 640, platform: "ios" as const, expectedPad: 12 },
+    { width: 359, height: 640, platform: "ios" as const, expectedPad: 12 },
+    { width: 360, height: 640, platform: "ios" as const, expectedPad: 24 },
+    { width: 1200, height: 800, platform: "windows" as const, expectedPad: null },
+  ];
+  for (const c of cases) {
+    const app = await open("./Composer.fixture.tsx", { width: c.width, height: c.height, platform: c.platform, storage: { scenario: "existing" } });
+    await app.waitFor("id:composer-card");
+    await app.waitFor("id:block:user:1");
+    const card = app.layout("id:composer-card")!;
+    const block = app.layout("id:block:user:1")!;
+    expect(block.x).toBe(card.x);
+    expect(block.width).toBe(card.width);
+    if (c.expectedPad !== null) {
+      expect(card.x).toBe(c.expectedPad);
+      expect(card.width).toBe(c.width - c.expectedPad * 2);
+    }
+  }
+
+  // Worker read-only view uses the exact same horizontal column margin at 320 pt.
+  const worker = await open("./Composer.fixture.tsx", { width: 320, height: 640, platform: "ios", storage: { scenario: "worker" } });
+  await worker.waitFor("id:block:user:1");
+  const wBlock = worker.layout("id:block:user:1")!;
+  expect(wBlock.x).toBe(12);
+  expect(wBlock.width).toBe(296);
+});

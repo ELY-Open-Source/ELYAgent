@@ -23,6 +23,28 @@ const BLOCKS: ThreadEvent[] = [
 
 const FAILED: ThreadEvent[] = [at({ type: "user", text: "Go" }), at({ type: "error", message: "agent exited with code 1", kind: "agent" }), at({ type: "status", status: "stuck" })];
 
+const SANITIZED: ThreadEvent[] = [
+  at({ type: "user", text: "Check build and logs" }),
+  at({
+    type: "tool",
+    id: "m1",
+    title: "set -e\ncargo clippy --all-targets\ncargo test",
+    kind: "execute",
+    status: "completed",
+    input: { command: "set -e\ncargo test", description: "Run Core lint and tests" },
+    output: "ok",
+  }),
+  at({
+    type: "tool",
+    id: "m2",
+    title: "\n  \n  git status --short\n  git diff --stat",
+    kind: "search",
+    status: "completed",
+    input: { command: "git status" },
+    output: "clean",
+  }),
+];
+
 /** 60 user messages: the flow starts with the newest 30 and reads the first 30 when scrolled near the top. */
 const LONG: ThreadEvent[] = Array.from({ length: 60 }, (_, i) => ({ seq: i + 1, at: 0, type: "user", text: `message ${i + 1}` }) as ThreadEvent);
 
@@ -63,6 +85,9 @@ function Fixture() {
     } else if (v === "failed") {
       events.set(FAILED);
       status.set("stuck");
+    } else if (v === "sanitized") {
+      events.set(SANITIZED);
+      status.set("waiting");
     } else if (v === "offline") {
       online.set(false);
       events.set(BLOCKS);

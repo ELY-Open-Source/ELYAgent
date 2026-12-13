@@ -117,6 +117,7 @@ export function createRequest(params: {
   swarm: boolean;
   agent: string | null;
   model: string | null;
+  level?: string | null;
   workflow: string | null;
 }): Create | null {
   const dir = params.dir;
@@ -126,5 +127,7 @@ export function createRequest(params: {
     return { dir, workflow: params.workflow, text: params.text, goal: params.goal };
   }
   if (!params.agent) return null;
-  return { dir, agent: params.agent, model: params.model, text: params.text, goal: params.goal };
+  const req: Create = { dir, agent: params.agent, model: params.model, text: params.text, goal: params.goal };
+  if (params.level) req.level = params.level;
+  return req;
 }

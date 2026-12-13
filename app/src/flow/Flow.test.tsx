@@ -13,7 +13,9 @@ test("the 4 blocks: user message, joined Markdown text, a tool call that opens t
   await app.waitFor("text:Fix the login timeout");
   expect(app.count("id:text:text:3")).toBe(1);
   expect(app.shows("text:Read auth.rs")).toBe(true);
+  expect(app.shows("id:tool-icon:t1")).toBe(true);
   expect(app.shows("text:Run command")).toBe(true);
+  expect(app.shows("id:tool-icon:t2")).toBe(true);
   expect(app.shows("id:failed:t2")).toBe(true);
   expect(app.accessibility("id:tool:t1")!.expanded).toBe(false);
   expect(app.shows("id:input:t1")).toBe(false);
@@ -141,3 +143,14 @@ for (const [scenario, row] of [["tall", "the first row"], ["mixed", "a row after
     expect(Math.abs(app.layout("text:paragraph 410")!.y - before)).toBeLessThan(24);
   });
 }
+
+test("multi-line tool titles prefer input.description or the first non-empty line and show tool-kind icons", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "sanitized" } });
+  await app.waitFor("id:tool:m1");
+  expect(app.accessibility("id:tool:m1")!.label).toBe("Run Core lint and tests");
+  expect(app.shows("text:Run Core lint and tests")).toBe(true);
+  expect(app.shows("id:tool-icon:m1")).toBe(true);
+  expect(app.accessibility("id:tool:m2")!.label).toBe("git status --short");
+  expect(app.shows("text:git status --short")).toBe(true);
+  expect(app.shows("id:tool-icon:m2")).toBe(true);
+});

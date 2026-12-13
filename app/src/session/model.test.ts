@@ -69,9 +69,24 @@ test("createRequest builds single-agent or Swarm payloads and preserves both dir
     text: code,
     goal: true,
   });
-  expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: true, agent: "claude", model: "opus", workflow: "ely" })).toEqual({
+  expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: true, agent: "claude", model: "opus", level: "high", workflow: "ely" })).toEqual({
     dir: "/repo",
     workflow: "ely",
+    text: code,
+    goal: false,
+  });
+  expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: false, agent: "claude", model: "opus", level: "high", workflow: null })).toEqual({
+    dir: "/repo",
+    agent: "claude",
+    model: "opus",
+    level: "high",
+    text: code,
+    goal: false,
+  });
+  expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: false, agent: "claude", model: "opus", level: null, workflow: null })).toEqual({
+    dir: "/repo",
+    agent: "claude",
+    model: "opus",
     text: code,
     goal: false,
   });

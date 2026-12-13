@@ -379,3 +379,80 @@ test("how long ago a session was active moves on every minute", async () => {
   await app.clock!.runFor(59 * 60_000);
   await app.waitUntil(() => older() === "Waiting, Login timeout fix, 1h");
 });
+
+test("desktop session row reveals delete on hover or keyboard focus, confirms deletion via dialog, surfaces failures, and scopes Escape over search", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:session:local:older");
+  expect(app.viewStyle("id:session-delete:local:older")!.opacity).toBe(0);
+  expect(app.viewStyle("id:trail:local:older")!.opacity).toBe(1);
+
+  // Hover swaps trailing timestamp with delete icon without colliding with the title.
+  await app.hover("id:session:local:older");
+  await app.waitUntil(() => app.viewStyle("id:session-delete:local:older")!.opacity === 1);
+  expect(app.viewStyle("id:trail:local:older")!.opacity).toBe(0);
+  const titleBox = app.layout("id:title:local:older")!;
+  const trashBox = app.layout("id:session-delete:local:older")!;
+  expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(trashBox.x);
+
+  // Leave hides delete again.
+  await app.hover("id:sel");
+  await app.waitUntil(() => app.viewStyle("id:session-delete:local:older")!.opacity === 0);
+  expect(app.viewStyle("id:trail:local:older")!.opacity).toBe(1);
+
+  // Keyboard Tab onto the first session reveals delete; next Tab + Enter opens modal with Cancel focused.
+  for (let i = 0; i < 5; i++) await app.keyboard.press("tab");
+  await app.waitUntil(() => app.viewStyle("id:session-delete:local:swarm")!.opacity === 1);
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:delete-session-dialog");
+  expect(app.shows("id:delete-session-dialog >> text:123456789012345678901234567890")).toBe(true);
+  // Pressing Enter immediately hits the focused Cancel button without deleting.
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("id:delete-session-dialog"));
+  expect(app.shows("id:session:local:swarm")).toBe(true);
+
+  // Open search underneath, trigger delete, and confirm Escape closes the delete dialog first.
+  await app.press("id:search");
+  await app.type("id:search-input", "Login");
+  await app.waitFor("id:session:local:older");
+  await app.hover("id:session:local:older");
+  await app.waitUntil(() => app.viewStyle("id:session-delete:local:older")!.opacity === 1);
+  await app.press("id:session-delete:local:older");
+  await app.waitFor("id:delete-session-dialog");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:delete-session-dialog"));
+  expect(app.shows("id:search-input")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:search-input"));
+
+  // Select older session, inject a failure, verify error is shown without closing, then retry and succeed.
+  await app.press("id:session:local:older");
+  await app.waitFor("text:local:older:main");
+  await app.host.send("fail-delete", true);
+  await app.hover("id:session:local:older");
+  await app.waitUntil(() => app.viewStyle("id:session-delete:local:older")!.opacity === 1);
+  await app.press("id:session-delete:local:older");
+  await app.waitFor("id:delete-session-dialog");
+  await app.press("id:delete-session-confirm");
+  await app.waitFor("id:delete-session-error");
+  expect(app.shows("text:Failed to delete session")).toBe(true);
+  expect(app.shows("id:delete-session-dialog")).toBe(true);
+
+  await app.host.send("fail-delete", false);
+  await app.press("id:delete-session-confirm");
+  await app.waitUntil(() => !app.shows("id:delete-session-dialog"));
+  await app.waitUntil(() => !app.shows("id:session:local:older"));
+  expect(app.shows("text:deleted:local:older")).toBe(true);
+  expect(app.shows("text:none")).toBe(true);
+});
+
+test("offline machine disables session delete and phone omits desktop session delete controls", async () => {
+  const multi = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "multi" } });
+  await multi.waitFor("id:session:linux:b");
+  expect(multi.accessibility("id:session-delete:linux:b")!.disabled).toBe(true);
+  expect(multi.viewStyle("id:session-delete:linux:b")!.opacity).toBe(0);
+
+  const phone = await open("./SessionTree.fixture.tsx", { width: 390, height: 844, platform: "ios", storage: { scenario: "single" } });
+  await phone.waitFor("id:session:local:swarm");
+  expect(phone.shows("id:session-delete:local:swarm")).toBe(false);
+});

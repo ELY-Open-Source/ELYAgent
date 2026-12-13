@@ -1,4 +1,6 @@
 import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Catalog as AgentCatalog } from "../protocol/Catalog";
+import type { Choice } from "../protocol/Choice";
 import type { Workflow } from "../protocol/Workflow";
 
 /** One menu item in the agent/model selector; `model` is null when an enabled agent has no enabled models listed. */
@@ -18,6 +20,8 @@ export type WorkflowChoice = {
 };
 
 const SEP = "\0";
+/** Sentinel menu value for leaving the agent's default thinking level untouched. */
+export const DEFAULT_LEVEL = "\0";
 
 /** Encodes an agent and optional model as a collision-free option value. */
 export const agentKey = (agent: string, model: string | null | undefined): string => `${agent}${SEP}${model ?? ""}`;
@@ -83,6 +87,19 @@ export function pickAgent(choices: readonly AgentChoice[], agent: string | null,
 export function pickWorkflow(workflows: readonly Workflow[], current: string | null): string | null {
   if (current && workflows.some((w) => w.name === current)) return current;
   return defaultWorkflow(workflows);
+}
+
+/** Cached thought levels applicable to `model` (only when `catalog` has levels for that model or is model-independent). */
+export function cachedLevelsFor(catalog: AgentCatalog | null | undefined, model: string | null): readonly Choice[] {
+  if (!catalog || catalog.levels.length === 0) return [];
+  if (model !== null && catalog.current !== null && catalog.current !== model) return [];
+  return catalog.levels;
+}
+
+/** Resolves a draft thinking level against the currently cached levels, clearing stale values. */
+export function pickLevel(levels: readonly Choice[], current: string | null): string | null {
+  if (!current) return null;
+  return levels.some((l) => l.id === current) ? current : null;
 }
 
 /** True when Send should accept presses: online, permitted by caller, non-blank text, not mid-request, and a valid target exists. */

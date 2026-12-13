@@ -728,3 +728,215 @@ test("reduced motion switches thread titles with a 150 ms cross-fade without hid
   expect(app.accessibility("id:thread-title")!.label).toBe("Audit SQL migrations");
   expect(app.viewStyle("id:thread-title")!.opacity).toBe(1);
 });
+
+test("cached thinking level flows from draft picker into session.create and locks onto the created session", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-agent");
+  expect(app.shows("id:composer-level")).toBe(false);
+
+  await app.host.send("cache-catalog", {
+    key: "m1:claude",
+    catalog: {
+      models: [{ id: "opus", name: "Opus" }],
+      current: "opus",
+      levels: [
+        { id: "low", name: "Low" },
+        { id: "high", name: "High" },
+      ],
+    },
+  });
+  await app.waitFor("id:composer-level");
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:2");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+
+  await app.type("id:composer-input", "Deep audit");
+  await app.press("id:composer-send");
+  await app.waitFor("id:thread-header");
+  expect(
+    app.shows(
+      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/pay", agent: "claude", model: "opus", text: "Deep audit", goal: false, level: "high" } })}`,
+    ),
+  ).toBe(true);
+  expect(app.shows("id:composer-level")).toBe(true);
+  expect(app.accessibility("id:composer-level")!.disabled).toBe(true);
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+});
+
+test("automatic fallback to another agent clears the prior agent's thinking level in UI and session.create", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-agent");
+  const claude = {
+    decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude"] },
+    builtin: true,
+    found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } },
+    enabled: { on: true, models: ["opus"], manual: [] },
+    checks: null,
+    fit: "worker",
+    checking: false,
+  };
+  const codex = {
+    decl: { id: "codex", name: "Codex", detect: "codex", command: ["codex"] },
+    builtin: true,
+    found: { id: "codex", path: "/bin/codex", version: { Ok: "1.0" } },
+    enabled: { on: true, models: ["gpt"], manual: [] },
+    checks: null,
+    fit: "worker",
+    checking: false,
+  };
+  await app.host.send("set-agents", [claude, codex]);
+  await app.host.send("cache-catalog", {
+    key: "m1:claude",
+    catalog: { models: [{ id: "opus", name: "Opus" }], current: "opus", levels: [{ id: "high", name: "High" }] },
+  });
+  await app.host.send("cache-catalog", {
+    key: "m1:codex",
+    catalog: { models: [{ id: "gpt", name: "GPT" }], current: "gpt", levels: [{ id: "high", name: "High" }] },
+  });
+  await app.waitFor("id:composer-level");
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+
+  // Disable Claude externally: draft automatically falls back to Codex and must NOT inherit Claude's High level.
+  await app.host.send("set-agents", [{ ...claude, enabled: { on: false, models: ["opus"], manual: [] } }, codex]);
+  await app.waitUntil(() => app.shows("id:composer-agent >> text:Codex / gpt"));
+  expect(app.shows("id:composer-level >> text:Level")).toBe(true);
+  expect(app.shows("id:composer-level >> text:High")).toBe(false);
+
+  await app.type("id:composer-input", "Fallback check");
+  await app.press("id:composer-send");
+  await app.waitFor("id:thread-header");
+  expect(
+    app.shows(
+      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/pay", agent: "codex", model: "gpt", text: "Fallback check", goal: false } })}`,
+    ),
+  ).toBe(true);
+});
+
+test("re-selecting the already-checked default model keeps High, while a catalog default shift clears it", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-agent");
+  const claudeOpusAndSonnet = {
+    decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude"] },
+    builtin: true,
+    found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } },
+    enabled: { on: true, models: ["opus", "sonnet"], manual: [] },
+    checks: null,
+    fit: "worker",
+    checking: false,
+  };
+  await app.host.send("set-agents", [claudeOpusAndSonnet]);
+  await app.host.send("cache-catalog", {
+    key: "m1:claude",
+    catalog: {
+      models: [
+        { id: "opus", name: "Opus" },
+        { id: "sonnet", name: "Sonnet" },
+      ],
+      current: "opus",
+      levels: [{ id: "high", name: "High" }],
+    },
+  });
+  await app.waitFor("id:composer-level");
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+
+  // Reopen agent menu and click already-checked default opus: High must survive both in UI and session.create.
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:0");
+  await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+
+  // If opus disappears from the catalog (default shifts to sonnet without edit), High must not carry over to sonnet.
+  await app.host.send("set-agents", [{ ...claudeOpusAndSonnet, enabled: { on: true, models: ["sonnet"], manual: [] } }]);
+  await app.host.send("cache-catalog", {
+    key: "m1:claude",
+    catalog: {
+      models: [{ id: "sonnet", name: "Sonnet" }],
+      current: "sonnet",
+      levels: [{ id: "high", name: "High" }],
+    },
+  });
+  await app.waitUntil(() => app.shows("id:composer-agent >> text:Claude Code / sonnet"));
+  expect(app.shows("id:composer-level >> text:Level")).toBe(true);
+  expect(app.shows("id:composer-level >> text:High")).toBe(false);
+
+  // Restore opus, pick High, click checked opus again, and verify session.create sends level: "high".
+  await app.host.send("set-agents", [claudeOpusAndSonnet]);
+  await app.host.send("cache-catalog", {
+    key: "m1:claude",
+    catalog: {
+      models: [
+        { id: "opus", name: "Opus" },
+        { id: "sonnet", name: "Sonnet" },
+      ],
+      current: "opus",
+      levels: [{ id: "high", name: "High" }],
+    },
+  });
+  await app.waitUntil(() => app.shows("id:composer-agent >> text:Claude Code / opus"));
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:0");
+  await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+
+  await app.type("id:composer-input", "Keep high level");
+  await app.press("id:composer-send");
+  await app.waitFor("id:thread-header");
+  expect(
+    app.shows(
+      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/pay", agent: "claude", model: "opus", text: "Keep high level", goal: false, level: "high" } })}`,
+    ),
+  ).toBe(true);
+});
+
+test("320x304 narrow phone draft fits Extra High, Goal, Swarm, and Send with long folder and 3 lines in en and zh-CN", async () => {
+  for (const locale of ["en", "zh-CN"] as const) {
+    const app = await open("./SessionView.fixture.tsx", { width: 320, height: 304, platform: "ios", locale });
+    await app.waitFor("id:composer-agent");
+    await app.host.send("dir", "/work/transactions");
+    await app.host.send("cache-catalog", {
+      key: "m1:claude",
+      catalog: {
+        models: [{ id: "opus", name: "Opus" }],
+        current: "opus",
+        levels: [
+          { id: "low", name: "Low" },
+          { id: "xhigh", name: "Extra High" },
+        ],
+      },
+    });
+    await app.waitFor("id:composer-level");
+    await app.press("id:composer-level");
+    await app.waitFor("id:composer-level:menu");
+    await app.press("id:composer-level:item:2");
+    await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+    expect(app.shows("id:composer-level >> text:Extra High")).toBe(true);
+
+    await app.type("id:composer-input", "line one\nline two\nline three");
+    await app.waitUntil(() => !app.accessibility("id:composer-send")!.disabled);
+
+    const card = app.layout("id:composer-card")!;
+    expect(app.layout("id:thread-title")!.x).toBe(card.x);
+    for (const id of ["composer-level", "composer-goal", "composer-swarm", "composer-send"]) {
+      const box = app.layout(`id:${id}`)!;
+      expect(box.clipped).toBe(false);
+      expect(box.y + box.height).toBeLessThanOrEqual(304);
+      expect(box.x + box.width).toBeLessThanOrEqual(320);
+    }
+  }
+});

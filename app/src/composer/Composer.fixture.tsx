@@ -1,12 +1,14 @@
-import { mount, signal, Storage, Text, View } from "nsh";
+import { mount, platform, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Flow } from "../flow/Flow";
 import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Status } from "../protocol/Status";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Workflow } from "../protocol/Workflow";
 import { space } from "../ui/tokens";
 import { Composer } from "./Composer";
+import { cachedLevelsFor } from "./model";
 
 const AGENTS: AgentInfo[] = [
   {
@@ -60,8 +62,21 @@ const EVENTS: ThreadEvent[] = [
   { seq: 2, at: 0, type: "text", text: "Checking `src/pay/callback.rs` and tests." },
 ];
 
-type Draft = { goal: boolean; swarm: boolean; agent: string | null; model: string | null; workflow: string | null; rev: number };
-const freshDraft = (rev: number): Draft => ({ goal: false, swarm: false, agent: null, model: null, workflow: null, rev });
+type Draft = { goal: boolean; swarm: boolean; agent: string | null; model: string | null; level: string | null; workflow: string | null; rev: number };
+const freshDraft = (rev: number): Draft => ({ goal: false, swarm: false, agent: null, model: null, level: null, workflow: null, rev });
+
+const CLAUDE_LEVELS: AgentCatalog = {
+  models: [
+    { id: "opus", name: "Opus" },
+    { id: "sonnet", name: "Sonnet" },
+  ],
+  current: "opus",
+  levels: [
+    { id: "low", name: "Low" },
+    { id: "medium", name: "Medium" },
+    { id: "high", name: "High" },
+  ],
+};
 
 function Fixture() {
   const sessionKey = signal("s1");
@@ -69,6 +84,7 @@ function Fixture() {
   const thread = signal("main");
   const status = signal<Status | null>(null);
   const draft = signal<Draft>(freshDraft(0));
+  const cachedCatalogs = signal<Record<string, AgentCatalog>>({});
   const agents = signal<AgentInfo[]>(AGENTS);
   const online = signal(true);
   const canSubmit = signal(true);
@@ -88,6 +104,15 @@ function Fixture() {
       locked.set(false);
       status.set(null);
       draft.set(freshDraft(0));
+    } else if (v === "draft-levels") {
+      locked.set(false);
+      status.set(null);
+      cachedCatalogs.set({ claude: CLAUDE_LEVELS });
+      draft.set(freshDraft(0));
+    } else if (v === "locked-level") {
+      locked.set(true);
+      status.set("waiting");
+      draft.set({ ...freshDraft(0), agent: "claude", model: "opus", level: "high" });
     } else if (v === "draft-readonly-send") {
       locked.set(false);
       canSubmit.set(false);
@@ -149,6 +174,8 @@ function Fixture() {
             swarm={() => draft().swarm}
             agent={() => draft().agent}
             model={() => draft().model}
+            level={() => draft().level}
+            levels={(agent, model) => cachedLevelsFor(cachedCatalogs()[agent], model)}
             workflow={() => draft().workflow}
             agents={agents}
             workflows={() => WORKFLOWS}
@@ -181,18 +208,21 @@ function Fixture() {
               draft.set({ ...draft(), goal: on });
             }}
             onSwarm={(on) => draft.set({ ...draft(), swarm: on })}
-            onAgent={(a, m) => draft.set({ ...draft(), agent: a, model: m })}
+            onAgent={(a, m) => draft.set({ ...draft(), agent: a, model: m, level: null })}
+            onLevel={(l) => draft.set({ ...draft(), level: l })}
             onWorkflow={(w) => draft.set({ ...draft(), workflow: w })}
             onRefresh={refresh}
           />
         ) : null}
       </View>
+      {platform.desktop ? (
       <View style={{ width: 200, padding: space(4), gap: space(1) }}>
         <Text class="text-foreground">{`sent:${sent()}`}</Text>
         <Text class="text-foreground">{`stops:${stops()}`}</Text>
         <Text class="text-foreground">{`goal:${draft().goal}`}</Text>
         <Text class="text-foreground">{`swarm:${draft().swarm}`}</Text>
         <Text class="text-foreground">{`pick:${draft().agent ?? ""}/${draft().model ?? ""}`}</Text>
+        <Text class="text-foreground">{`level:${draft().level ?? "none"}`}</Text>
         <Text class="text-foreground">{`wf:${draft().workflow ?? ""}`}</Text>
         <Text class="text-foreground">{`refreshes:${refreshes()}`}</Text>
         <View testID="btn-offline" role="button" onPress={() => online.set(false)}>
@@ -237,6 +267,7 @@ function Fixture() {
           <Text class="text-foreground">new</Text>
         </View>
       </View>
+      ) : null}
     </View>
   );
 }

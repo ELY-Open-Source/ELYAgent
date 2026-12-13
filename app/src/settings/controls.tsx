@@ -11,6 +11,7 @@ import {
   untracked,
   View,
   type JSX,
+  type ViewRef,
   type ViewStyle,
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
@@ -101,6 +102,7 @@ export function SettingsRow(props: SettingsRowProps) {
 }
 
 export type ActionKeyProps = {
+  ref?: (el: ViewRef | undefined) => void;
   testID?: string;
   label: string;
   variant?: "primary" | "subtle" | "danger";
@@ -151,6 +153,7 @@ export function ActionKey(props: ActionKeyProps) {
 
   return (
     <View
+      ref={props.ref}
       testID={props.testID}
       role="button"
       focusable={!off()}
@@ -552,6 +555,101 @@ export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
           </View>
         );
       })}
+    </View>
+  );
+}
+
+const PILL_CHECK_H = platform.desktop ? space(7) : space(8);
+const PILL_DOT = 6;
+
+export type TogglePillProps = {
+  testID: string;
+  label: string;
+  checked: () => boolean;
+  disabled: () => boolean;
+  onChange: (next: boolean) => void;
+  style?: ViewStyle;
+};
+
+/** Tactile Orthographic toggle pill (`role="checkbox"`): precision LED pip + Inter label on a strict 4 px grid. */
+export function TogglePill(props: TogglePillProps) {
+  const pulse = createAnimatedValue(untracked(props.checked) ? 1 : 0.78);
+  let ready = false;
+  effect(() => {
+    const to = props.checked() ? 1 : 0.78;
+    untracked(() => {
+      if (!ready || reduceMotion()) {
+        pulse.set(to);
+        ready = true;
+        return;
+      }
+      void slide(pulse, to, duration("indicator") * 0.55);
+    });
+  });
+
+  const on = () => props.checked();
+  const off = () => props.disabled();
+
+  return (
+    <View
+      testID={props.testID}
+      role="checkbox"
+      accessibilityLabel={props.label}
+      accessibilityState={{ checked: on(), disabled: off() }}
+      disabled={off()}
+      focusable={!off()}
+      hitSlop={platform.desktop ? undefined : 4}
+      onPress={() => {
+        if (!off()) props.onChange(!on());
+      }}
+      activeStyle={!off() ? { opacity: 0.75 } : undefined}
+      focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 1 }}
+      style={{
+        height: row.control,
+        justifyContent: "center",
+        borderRadius: space(2),
+        opacity: off() ? dim : 1,
+        ...props.style,
+      }}
+    >
+      <View
+        hoverStyle={!off() ? { backgroundColor: rowHover() } : undefined}
+        style={{
+          height: PILL_CHECK_H,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space(1),
+          paddingHorizontal: space(2),
+          borderRadius: space(2),
+          backgroundColor: token("background"),
+          borderWidth: 1,
+          borderColor: on() ? token("accent") : hairline(),
+        }}
+      >
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{
+            width: PILL_DOT,
+            height: PILL_DOT,
+            borderRadius: PILL_DOT / 2,
+            backgroundColor: on() ? token("accent") : token("muted-foreground"),
+            opacity: on() ? 1 : 0.4,
+            transform: [{ scale: pulse }],
+          }}
+        />
+        <Text
+          class={on() ? "text-foreground" : "text-muted-foreground"}
+          style={{
+            fontSize: type.small.size,
+            lineHeight: type.small.line,
+            fontWeight: on() ? type.smallStrong.weight : type.small.weight,
+            numberOfLines: 1,
+          }}
+        >
+          {props.label}
+        </Text>
+      </View>
     </View>
   );
 }

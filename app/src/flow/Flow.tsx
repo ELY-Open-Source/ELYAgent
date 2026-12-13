@@ -1,11 +1,12 @@
-import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, View, type ListRef, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
-import { Button, CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
+import { ActionKey, rowFocus, rowHover } from "../settings/controls";
+import { CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
 import { curve, duration, early, glide, land, late } from "../ui/motion";
-import { content, dim, icon, row as rows, space, type } from "../ui/tokens";
-import { blocks, contentText, duration as took, shown, stuckReason, type Block, type Took } from "./model";
+import { columnPadX, content, dim, icon, row as rows, space, type } from "../ui/tokens";
+import { blocks, contentText, duration as took, shown, stuckReason, toolGlyph, toolTitle, type Block, type Took } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
 export type FlowProps = {
@@ -29,7 +30,7 @@ const TEXT = {
   heading: { fontSize: type.title.size, fontWeight: type.title.weight, lineHeight: type.title.line },
   ...(platform.desktop ? { code: { fontSize: type.small.size }, codeBlockCode: { fontSize: type.small.size, lineHeight: type.small.line } } : {}),
 } as const;
-const PAD = platform.desktop ? space(4) : space(6);
+const PAD_Y = platform.desktop ? space(4) : space(6);
 /** Space between the thread's blocks. */
 const BLOCK_GAP = platform.desktop ? space(4) : space(5);
 /** Space between a block's own parts. */
@@ -151,7 +152,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
       props.toggles.set("closing", id(), true);
     }
   };
-  const title = () => tool().title || t(`tool.kind.${tool().kind ?? "other"}` as const);
+  const title = () => toolTitle(tool(), t(`tool.kind.${tool().kind ?? "other"}` as const));
   const status = () => tool().status;
   return (
     <View ref={(r) => (row = r)} style={{ gap: PART_GAP }}>
@@ -162,10 +163,30 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
         accessibilityLabel={title()}
         accessibilityState={{ expanded: open() }}
         onPress={toggle}
-        style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT }}
+        hoverStyle={{ backgroundColor: rowHover() }}
+        focusVisibleStyle={{ backgroundColor: rowFocus() }}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space(2),
+          minHeight: ROW_HEIGHT,
+          paddingHorizontal: space(1),
+          marginHorizontal: -space(1),
+          borderRadius: space(1),
+        }}
       >
-        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }] }}>
-          <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space(1) }}>
+          <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }] }}>
+            <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+          </View>
+          <View
+            testID={`tool-icon:${id()}`}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon glyph={toolGlyph(tool().kind)} variant="muted" size="small" label={null} />
+          </View>
         </View>
         <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
           {title()}
@@ -190,7 +211,18 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
       accessibilityLabel={t("flow.consult.open", { role: role() })}
       accessibilityState={{ disabled: !props.online() }}
       onPress={() => props.onOpen(role())}
-      style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT, opacity: props.online() ? 1 : dim }}
+      hoverStyle={props.online() ? { backgroundColor: rowHover() } : undefined}
+      focusVisibleStyle={props.online() ? { backgroundColor: rowFocus() } : undefined}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space(2),
+        minHeight: ROW_HEIGHT,
+        paddingHorizontal: space(1),
+        marginHorizontal: -space(1),
+        borderRadius: space(1),
+        opacity: props.online() ? 1 : dim,
+      }}
     >
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
         <Icon glyph="arrowUpRight" variant="muted" size="small" label={null} />
@@ -228,7 +260,7 @@ function StuckFooter(props: { events: () => readonly ThreadEvent[]; online: () =
         </Text>
       ) : null}
       <View style={{ paddingLeft: icon.box + space(2), flexDirection: "row" }}>
-        <Button testID="continue" label={t("flow.continue")} variant="primary" size="small" disabled={!props.online()} onPress={props.onContinue} />
+        <ActionKey testID="continue" label={t("flow.continue")} variant="primary" disabled={!props.online()} onPress={props.onContinue} />
       </View>
     </View>
   );
@@ -300,7 +332,7 @@ export function Flow(props: FlowProps) {
       alignment="bottom"
       maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
       onLoadMoreAtStart={() => void pull(true)}
-      contentStyle={{ padding: PAD, gap: BLOCK_GAP }}
+      contentStyle={{ paddingHorizontal: columnPadX(windowSize().width), paddingVertical: PAD_Y, gap: BLOCK_GAP }}
       footer={() => <View style={CENTERED}>{props.status() === "stuck" ? <StuckFooter events={props.events} online={props.online} onContinue={props.onContinue} /> : null}</View>}
     >
       {(block, index) => {

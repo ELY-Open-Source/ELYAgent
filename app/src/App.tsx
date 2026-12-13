@@ -9,13 +9,13 @@ import {
   reduceMotion,
   setAccessibilityFocus,
   signal,
-  Text,
   View,
   type ViewRef,
 } from "nsh";
 import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { caret, Composer, createComposerState } from "./composer/Composer";
+import { cachedLevelsFor } from "./composer/model";
 import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
 import { MobileOnboarding } from "./mobile/MobileOnboarding";
@@ -37,6 +37,7 @@ import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import type { WorkflowSave } from "./protocol/WorkflowSave";
 import { newDraft } from "./session/draft";
+import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { backShareId, folderName, titleShareId } from "./session/model";
 import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
@@ -48,14 +49,11 @@ import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type 
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
 import { isSelected, selectionExists, type ThreadSelection } from "./tree/model";
+import { renderConnNotice } from "./tree/Notice";
 import { SessionTree } from "./tree/SessionTree";
-import { StatusDot } from "./ui/kit";
 import { space, type } from "./ui/tokens";
 
 const SIDEBAR = 280;
-const WAITING = { connecting: "conn.connecting", reconnecting: "conn.reconnecting" } as const;
-/** What starts Core on this machine. */
-const START = "ely up";
 
 type TitleTransition = {
   share: string | null;
@@ -93,6 +91,7 @@ function App() {
   const onboardingReady = signal(desktop);
   const onboarding = signal(false);
   const onboardingRevealing = signal(false);
+  const deleteTarget = signal<DeleteTarget | null>(null);
   const shellOpacity = createAnimatedValue(1);
   let navSeq = 0;
   let watchedMachine: string | null = null;
@@ -374,12 +373,25 @@ function App() {
   };
 
   const createSession = async (text: string) => {
-    const created = await draft.create(text, catalogs.catalog(), (machine, req) => {
-      const core = coreFor(machine);
-      return core ? core.create(req) : Promise.reject(new Error(`machine ${machine} offline`));
-    });
+    const created = await draft.create(
+      text,
+      catalogs.catalog(),
+      (machine, req) => {
+        const core = coreFor(machine);
+        return core ? core.create(req) : Promise.reject(new Error(`machine ${machine} offline`));
+      },
+      catalogs.agentCatalog,
+    );
     if (created.current && created.live) pick({ machine: created.machine, session: created.session.id, thread: "main" });
     return created.session;
+  };
+
+  const deleteSession = async (target: DeleteTarget) => {
+    const core = coreFor(target.machine);
+    if (!core) throw new Error("machine offline");
+    await core.call("session.delete", { session: target.session.id });
+    const cur = selected();
+    if (cur && cur.machine === target.machine && cur.session === target.session.id) leave();
   };
 
   const sendMessage = (text: string) => {
@@ -478,15 +490,14 @@ function App() {
 
   const listAgentsFor = (machineId: string, catalogId?: string) => {
     if (!catalogId) return catalogs.fetchAgents(machineId);
-    const core = coreFor(machineId);
-    if (!core) return Promise.reject(new Error("machine offline"));
-    return core.call("agents.list", { catalog: catalogId });
+    return catalogs.fetchAgentCatalog(machineId, catalogId);
   };
 
-  const updateAgentFor = (machineId: string, change: AgentChange) => {
+  const updateAgentFor = async (machineId: string, change: AgentChange) => {
     const core = coreFor(machineId);
-    if (!core) return Promise.reject(new Error("machine offline"));
-    return core.call("agents.update", change);
+    if (!core) throw new Error("machine offline");
+    await core.call("agents.update", change);
+    if (change.op === "remove") catalogs.clearAgentCatalog(machineId, change.id);
   };
 
   const saveWorkflowFor = async (machineId: string, req: WorkflowSave) => {
@@ -524,59 +535,15 @@ function App() {
     return target.call("session.goal", { session: current.session, on });
   };
 
-  const notice = () => {
-    if (!desktop && mobileConn) {
-      const state = mobileConn.connState();
-      if (state === "open" || state === "unlinked") return null;
-      if (state === "revoked" || state === "expired") {
-        const key = state === "revoked" ? "conn.mobile.revoked" : "conn.tailscale_expired";
-        const id = state === "revoked" ? "conn-mobile-revoked" : "conn-mobile-expired";
-        return (
-          <View
-            testID={id}
-            role="button"
-            focusable
-            accessibilityLabel={t(key)}
-            onPress={openConnectionSettings}
-            style={{ paddingVertical: space(1) }}
-          >
-            <Text
-              class="text-destructive"
-              style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
-            >
-              {t(key)}
-            </Text>
-          </View>
-        );
-      }
-      return <StatusDot testID="conn" label={t(WAITING[state])} variant="busy" />;
-    }
-    const state = desktopConn!.local.state();
-    if (state === "unreachable") {
-      return (
-        <Text testID="conn" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-          {t("conn.unreachable", { command: START })}
-        </Text>
-      );
-    }
-    if (state === "open") {
-      if (!tailscaleExpired()) return null;
-      return (
-        <View
-          testID="conn-tailscale-expired"
-          role="button"
-          focusable
-          accessibilityLabel={t("conn.tailscale_expired")}
-          onPress={openConnectionSettings}
-        >
-          <Text class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
-            {t("conn.tailscale_expired")}
-          </Text>
-        </View>
-      );
-    }
-    return <StatusDot testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
-  };
+  const notice = () =>
+    !desktop && mobileConn
+      ? renderConnNotice({ desktop: false, state: mobileConn.connState(), onOpenConnection: openConnectionSettings })
+      : renderConnNotice({
+          desktop: true,
+          state: desktopConn!.local.state(),
+          tailscaleExpired: tailscaleExpired(),
+          onOpenConnection: openConnectionSettings,
+        });
 
   const handleDetailBack = () => {
     const cur = selected();
@@ -703,6 +670,8 @@ function App() {
       swarm={() => (selected() ? session()?.workflow != null : draft.current().swarm)}
       agent={() => (selected() ? (session()?.agent ?? null) : draft.current().agent)}
       model={() => (selected() ? (session()?.model ?? null) : draft.current().model)}
+      level={(agent, model) => (selected() ? (session()?.level ?? null) : draft.levelFor(agent ?? null, model ?? null))}
+      levels={(agent, model) => cachedLevelsFor(catalogs.agentCatalog(activeMachineId(), agent), model)}
       workflow={() => (selected() ? (session()?.workflow ?? null) : draft.current().workflow)}
       agents={catalogs.agents}
       workflows={catalogs.workflows}
@@ -713,6 +682,7 @@ function App() {
       onGoal={switchGoal}
       onSwarm={(swarm) => draft.edit({ swarm })}
       onAgent={(agent, model) => draft.edit({ agent, model })}
+      onLevel={(level, levelAgent, levelModel) => draft.edit({ level, levelAgent, levelModel })}
       onWorkflow={(workflow) => draft.edit({ workflow })}
       onRefresh={catalogs.refresh}
       lead={() =>
@@ -780,6 +750,7 @@ function App() {
       selected={selected}
       onSelect={pickFromTree}
       onNew={startNewSession}
+      onDelete={desktop ? (target) => deleteTarget.set(target) : undefined}
       onSettings={toggleSettings}
       settingsOpen={settings.wanted}
       settingsRevealed={settingsRevealed}
@@ -972,6 +943,12 @@ function App() {
           {showComposer() ? renderComposer() : null}
         </View>
       </View>
+      <DeleteDialog
+        target={deleteTarget}
+        online={machineOnline}
+        onConfirm={deleteSession}
+        onClose={() => deleteTarget.set(null)}
+      />
     </View>
   );
 }

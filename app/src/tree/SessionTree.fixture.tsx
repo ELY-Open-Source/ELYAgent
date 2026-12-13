@@ -1,7 +1,8 @@
-import { host, mount, signal, Storage, Text, View } from "nsh";
+import { host, mount, platform, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { FloatPanel } from "../panel/FloatPanel";
 import type { Session } from "../protocol/Session";
+import { DeleteDialog, type DeleteTarget } from "../session/DeleteDialog";
 import { escapeLayer } from "../ui/escape";
 import { Input } from "../ui/kit";
 import { SessionTree } from "./SessionTree";
@@ -111,10 +112,26 @@ function Fixture() {
     if (v === "single" || v === "multi" || v === "all-offline") mode.set(v);
   });
   const bumped = signal(false);
+  const removed = signal<ReadonlySet<string>>(new Set());
+  const deleteTarget = signal<DeleteTarget | null>(null);
+  const failDelete = signal(false);
+  const deletedLog = signal("none");
   host.on("bump", () => bumped.set(true));
+  host.on<boolean>("fail-delete", (on) => failDelete.set(Boolean(on)));
+  const filterRemoved = (list: MachineSessions[]): MachineSessions[] =>
+    list.map((m) => ({ ...m, sessions: m.sessions.filter((s) => !removed().has(`${m.machine.id}:${s.id}`)) }));
   const single = (): MachineSessions[] =>
     bumped() ? [{ ...SINGLE[0], sessions: SINGLE[0].sessions.map((s) => (s.id === "older" ? { ...s, active: START + MIN } : s)) }] : SINGLE;
-  const machines = () => (mode() === "multi" ? MULTI : mode() === "all-offline" ? ALL_OFFLINE : single());
+  const machines = () => filterRemoved(mode() === "multi" ? MULTI : mode() === "all-offline" ? ALL_OFFLINE : single());
+  const confirmDelete = async (target: DeleteTarget) => {
+    if (failDelete()) throw new Error("delete failed");
+    const key = `${target.machine}:${target.session.id}`;
+    const next = new Set(removed());
+    next.add(key);
+    removed.set(next);
+    deletedLog.set(key);
+    if (selected()?.machine === target.machine && selected()?.session === target.session.id) selected.set(null);
+  };
   return (
     <View class="flex-1 flex-row bg-background">
       <View testID="sidebar" style={{ width: 280, paddingHorizontal: space(2), paddingVertical: space(4) }}>
@@ -126,6 +143,7 @@ function Fixture() {
             selected.set(null);
             created.set({ count: created().count + 1, at: at ? `${at.machine}:${at.dir}` : "none" });
           }}
+          onDelete={platform.desktop ? (target) => deleteTarget.set(target) : undefined}
           onSettings={() => settings.set(!settings())}
           settingsOpen={settings}
         />
@@ -134,12 +152,19 @@ function Fixture() {
         <View style={{ padding: space(4), gap: space(2) }}>
           <Text testID="sel" class="text-foreground">{selected() ? `${selected()!.machine}:${selected()!.session}:${selected()!.thread}` : "none"}</Text>
           <Text testID="new-count" class="text-foreground">{`new:${created().count}:${created().at}`}</Text>
+          <Text testID="deleted" class="text-foreground">{`deleted:${deletedLog()}`}</Text>
           <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
           <Input testID="note" accessibilityLabel="Note" class="text-foreground" />
           {settings() ? <SettingsEscape onClose={() => settings.set(false)} /> : null}
         </View>
         <FloatPanel area={area} followup={() => <Text class="text-foreground">Follow-up slot</Text>} files={() => <Text class="text-foreground">Files slot</Text>} />
       </View>
+      <DeleteDialog
+        target={deleteTarget}
+        online={(id) => machines().some((m) => m.machine.id === id && m.machine.online)}
+        onConfirm={confirmDelete}
+        onClose={() => deleteTarget.set(null)}
+      />
     </View>
   );
 }

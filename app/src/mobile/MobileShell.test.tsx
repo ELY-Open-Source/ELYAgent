@@ -196,7 +196,7 @@ test("320 pt narrow phone caps long folder name so ThreadHeader keeps session ti
   expect(folder.width).toBeLessThanOrEqual(120);
   expect(title.width).toBeGreaterThanOrEqual(100);
   expect(title.clipped).toBe(false);
-  expect(title.x + title.width).toBeLessThanOrEqual(NARROW.width - 24);
+  expect(title.x + title.width).toBeLessThanOrEqual(NARROW.width - 12);
 });
 
 test("swiping Settings directory and Settings page continuously reveals underlying list and Settings heading mid-drag", async () => {
@@ -362,4 +362,31 @@ test("folder + button opens draft Level 2 without BottomDrawer and reduced motio
   await app.press("id:mobile-detail >> id:thread-back");
   await app.clock!.runFor(200);
   expect(app.shows("id:mobile-detail")).toBe(false);
+});
+
+test("MobileShell draft with real 312pt keyboard on 320x640 phone keeps Extra High, Goal, Swarm, and Send above keyboard", async () => {
+  const NARROW = { width: 320, height: 640, platform: "ios" as const, safeArea: { top: 24, bottom: 16, left: 0, right: 0 }, host: HOST };
+  const app = await open("./MobileShell.fixture.tsx", NARROW);
+  await app.waitFor("id:new-session");
+  await app.host.send("draft-level-mode", true);
+  await app.press("id:new-session");
+  await app.waitFor("id:composer-level");
+
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:2");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("id:composer-level >> text:Extra High")).toBe(true);
+
+  await app.type("id:composer-input", "line one\nline two\nline three");
+  await app.host.send("keyboard", 312);
+  await app.wait(60);
+
+  const limitY = NARROW.height - 312;
+  for (const id of ["composer-level", "composer-goal", "composer-swarm", "composer-send"]) {
+    const box = app.layout(`id:${id}`)!;
+    expect(box.clipped).toBe(false);
+    expect(box.y + box.height).toBeLessThanOrEqual(limitY);
+    expect(box.x + box.width).toBeLessThanOrEqual(NARROW.width);
+  }
 });

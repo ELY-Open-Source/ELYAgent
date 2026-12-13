@@ -1,3 +1,4 @@
+import type { IconGlyph } from "ely/ui";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
@@ -90,6 +91,48 @@ export function duration(ms: number): Took {
   const total = Math.round(ms / 1000);
   if (total < 60) return { key: "time.seconds", values: { s: total } };
   return { key: "time.minutes", values: { m: Math.floor(total / 60), s: total % 60 } };
+}
+
+const TOOL_GLYPH: Record<ToolKind, IconGlyph> = {
+  read: "file",
+  edit: "edit",
+  delete: "trash",
+  move: "arrowRight",
+  search: "search",
+  execute: "command",
+  think: "flash",
+  fetch: "link",
+  switch_mode: "loop",
+  other: "grid",
+};
+
+/** Maps a tool kind to its 16 px Orthographic icon glyph. */
+export function toolGlyph(kind: Tool["kind"]): IconGlyph {
+  return TOOL_GLYPH[kind ?? "other"] ?? "grid";
+}
+
+function firstLine(text: string): string | null {
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return null;
+}
+
+function inputDescription(input: Tool["input"]): string | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const desc = (input as Record<string, unknown>).description;
+  return typeof desc === "string" ? firstLine(desc) : null;
+}
+
+/** Single-line tool label: preserves clean one-line titles, prefers `input.description` over multi-line titles, then first non-empty line, else `fallback`. */
+export function toolTitle(tool: Tool, fallback: string): string {
+  const raw = tool.title ?? "";
+  if (!/[\r\n]/.test(raw)) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return inputDescription(tool.input) ?? firstLine(raw) ?? fallback;
 }
 
 /** A tool's input or output as text: strings as they are, anything else as indented JSON. */

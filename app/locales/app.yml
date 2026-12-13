@@ -50,6 +50,21 @@ tray.quit:
 session.new:
   en: "New session"
   zh-CN: "新会话"
+session.delete:
+  en: "Delete session"
+  zh-CN: "删除会话"
+session.delete.title:
+  en: "Delete session?"
+  zh-CN: "删除该会话？"
+session.delete.confirm:
+  en: "Delete"
+  zh-CN: "删除"
+session.delete.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+session.delete.failed:
+  en: "Failed to delete session"
+  zh-CN: "删除会话失败"
 tree.search:
   en: "Search"
   zh-CN: "搜索"
@@ -170,6 +185,12 @@ composer.agent:
 composer.agent.none:
   en: "No enabled agents"
   zh-CN: "无已启用 agent"
+composer.level:
+  en: "Level"
+  zh-CN: "强度"
+composer.level.default:
+  en: "Default"
+  zh-CN: "默认"
 composer.workflow:
   en: "Workflow"
   zh-CN: "工作流"

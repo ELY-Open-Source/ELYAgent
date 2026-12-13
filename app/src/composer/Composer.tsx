@@ -1,11 +1,13 @@
-import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, type InputRef, type JSX } from "nsh";
+import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Choice } from "../protocol/Choice";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
-import { Checkbox, Icon, Input } from "../ui/kit";
-import { content, lines, row, space, type } from "../ui/tokens";
-import { agentChoices, agentKey, canSend, formatAgentChoice, pickAgent, pickWorkflow, workflowChoices } from "./model";
+import { hairline, TogglePill } from "../settings/controls";
+import { Icon, Input } from "../ui/kit";
+import { columnPadX, content, lines, row, space, type } from "../ui/tokens";
+import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { Picker } from "./Picker";
 
 export type ComposerState = {
@@ -107,6 +109,8 @@ export type ComposerProps = {
   swarm: () => boolean;
   agent: () => string | null;
   model: () => string | null;
+  level?: (agent?: string | null, model?: string | null) => string | null;
+  levels?: (agent: string, model: string | null) => readonly Choice[];
   workflow: () => string | null;
   agents: () => readonly AgentInfo[];
   workflows: () => readonly Workflow[];
@@ -118,6 +122,7 @@ export type ComposerProps = {
   onGoal: (on: boolean) => Promise<unknown> | void;
   onSwarm?: (on: boolean) => void;
   onAgent?: (agent: string, model: string | null) => void;
+  onLevel?: (level: string | null, agent: string | null, model: string | null) => void;
   onWorkflow?: (workflow: string) => void;
   /** Refreshes agent/workflow catalogs when a selector menu opens. */
   onRefresh?: () => void;
@@ -135,10 +140,8 @@ const PAD = platform.desktop ? space(4) : space(6);
 const INSET = platform.desktop ? space(3) : space(4);
 /** The side of Send and Stop. */
 const KEY = platform.desktop ? space(7) : space(9);
-/** A control row's height; the kit draws the box 8 in from its edge, so it moves out like a menu button's text and keeps the same gaps. */
-const CHECK = platform.desktop
-  ? ({ minHeight: row.control, justifyContent: "center", marginLeft: -space(2), marginRight: space(2) } as const)
-  : ({ minHeight: row.control, justifyContent: "center", marginLeft: -space(2), marginRight: space(2), paddingTop: space(3), marginBottom: -space(3) } as const);
+/** Optical alignment on desktop rows so TogglePill aligns flush with Picker edges when wrapping. */
+const PILL_MARGIN = platform.desktop ? ({ marginLeft: -space(2), marginRight: space(2) } as const) : undefined;
 
 /** Send or Stop, also the follow-up panel's Ask: filled with the accent when `primary` can act, muted when it cannot, outlined when not `primary`. */
 export const actionKey = (testID: string, glyph: "send" | "stop", label: string, enabled: boolean, primary: boolean, press: () => void) => (
@@ -222,6 +225,32 @@ export function Composer(props: ComposerProps) {
   };
 
   const isSwarm = computed(() => props.swarm());
+  const availableLevels = computed<readonly Choice[]>(() => {
+    if (props.swarm()) return [];
+    const a = resolvedAgent();
+    if (!a || !props.levels) return [];
+    return props.levels(a, resolvedModel());
+  });
+  const resolvedLevel = () => {
+    const cur = props.level?.(resolvedAgent(), resolvedModel()) ?? null;
+    if (props.locked()) return cur;
+    return pickLevel(availableLevels(), cur);
+  };
+  const showLevel = computed(() => {
+    if (props.swarm()) return false;
+    if (props.locked()) return Boolean(props.level?.(resolvedAgent(), resolvedModel()));
+    return availableLevels().length > 0;
+  });
+  const levelDisplay = () => {
+    const cur = resolvedLevel();
+    if (!cur) return "";
+    const found = availableLevels().find((l) => l.id === cur);
+    return found ? found.name || found.id : cur;
+  };
+  const levelItems = () => [
+    { value: DEFAULT_LEVEL, label: t("composer.level.default") },
+    ...availableLevels().map((l) => ({ value: l.id, label: l.name || l.id })),
+  ];
   const isSending = () => state.sending().has(props.sessionKey());
   const draftSending = () => !props.locked() && isSending();
   const isStopping = () => state.stopping().has(props.sessionKey());
@@ -272,12 +301,12 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const toggleGoal = async (e: { value: boolean }) => {
+  const toggleGoal = async (next: boolean) => {
     if (!props.online() || goalPending() || draftSending()) return;
     const key = props.sessionKey();
-    state.setPendingGoal(key, e.value);
+    state.setPendingGoal(key, next);
     try {
-      await props.onGoal(e.value);
+      await props.onGoal(next);
     } catch (err) {
       console.error(`composer: goal toggle failed for ${key}: ${err}`);
     } finally {
@@ -285,9 +314,9 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const toggleSwarm = (e: { value: boolean }) => {
+  const toggleSwarm = (next: boolean) => {
     if (props.locked() || draftSending() || !props.online()) return;
-    props.onSwarm?.(e.value);
+    props.onSwarm?.(next);
   };
 
   const selectAgent = (encoded: string) => {
@@ -295,14 +324,22 @@ export function Composer(props: ComposerProps) {
     if (found) props.onAgent?.(found.agent, found.model);
   };
 
+  const selectLevel = (val: string) => {
+    props.onLevel?.(val === DEFAULT_LEVEL ? null : val, resolvedAgent(), resolvedModel());
+  };
+
   const selectWorkflow = (name: string) => {
     props.onWorkflow?.(name);
   };
 
   const compact = () => Boolean(props.compact?.());
+  const narrowPhone = () => !platform.desktop && windowSize().width > 0 && windowSize().width < 360;
+  const padX = () => columnPadX(windowSize().width);
+  const padBottom = () => (compact() ? space(2) : narrowPhone() ? space(3) : PAD);
+  const inset = () => (narrowPhone() ? space(3) : INSET);
 
   return (
-    <View testID="composer" style={{ paddingHorizontal: PAD, paddingBottom: compact() ? space(2) : PAD, alignItems: "center" }}>
+    <View testID="composer" style={{ paddingHorizontal: padX(), paddingBottom: padBottom(), alignItems: "center" }}>
       <View style={{ width: "100%", maxWidth: content, gap: space(2) }}>
         {props.error?.() ? (
           <Text testID="composer-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
@@ -311,9 +348,17 @@ export function Composer(props: ComposerProps) {
         ) : null}
         <View
           testID="composer-card"
-          class="bg-card border border-border"
+          class="bg-card"
           focusWithinStyle={{ borderColor: token("ring") }}
-          style={{ borderRadius: token("radius"), paddingTop: compact() ? space(2) : INSET, paddingHorizontal: INSET, paddingBottom: space(2), gap: space(2) }}
+          style={{
+            borderWidth: 1,
+            borderColor: hairline(),
+            borderRadius: token("radius"),
+            paddingTop: compact() ? space(2) : inset(),
+            paddingHorizontal: inset(),
+            paddingBottom: space(2),
+            gap: space(2),
+          }}
         >
           <Input
             ref={(r) => props.inputRef?.(r)}
@@ -335,7 +380,17 @@ export function Composer(props: ComposerProps) {
             }}
           />
           <View testID="composer-controls" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
-            <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(4), minHeight: row.control }}>
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                columnGap: platform.desktop ? space(4) : space(2),
+                minHeight: row.control,
+              }}
+            >
               {props.lead?.()}
               {isSwarm() ? (
                 <Picker
@@ -364,23 +419,34 @@ export function Composer(props: ComposerProps) {
                   onOpen={props.onRefresh}
                 />
               )}
-              <Checkbox
+              {showLevel() ? (
+                <Picker
+                  testID="composer-level"
+                  sharedId="composer-level"
+                  label={() => t("composer.level")}
+                  display={levelDisplay}
+                  empty={() => t("composer.level")}
+                  items={levelItems}
+                  value={() => resolvedLevel() ?? DEFAULT_LEVEL}
+                  disabled={() => props.locked() || draftSending() || !props.online()}
+                  onSelect={selectLevel}
+                />
+              ) : null}
+              <TogglePill
                 testID="composer-goal"
                 label={t("composer.goal")}
-                checked={goalChecked()}
-                size="small"
-                style={CHECK}
-                disabled={!props.online() || goalPending() || draftSending()}
-                onChange={(e) => void toggleGoal(e)}
+                checked={goalChecked}
+                disabled={() => !props.online() || goalPending() || draftSending()}
+                onChange={(next) => void toggleGoal(next)}
+                style={PILL_MARGIN}
               />
-              <Checkbox
+              <TogglePill
                 testID="composer-swarm"
                 label={t("composer.swarm")}
-                checked={props.swarm()}
-                size="small"
-                style={CHECK}
-                disabled={props.locked() || draftSending() || !props.online()}
+                checked={props.swarm}
+                disabled={() => props.locked() || draftSending() || !props.online()}
                 onChange={toggleSwarm}
+                style={PILL_MARGIN}
               />
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: Math.max(row.control, KEY) }}>

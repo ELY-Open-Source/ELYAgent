@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import { blocks, contentText, duration, stuckReason } from "./model";
+import { blocks, contentText, duration, stuckReason, toolGlyph, toolTitle } from "./model";
 
 let seq = 0;
 const ev = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
@@ -58,4 +58,31 @@ test("tool content blocks show their text, a diff its path, removed and added li
   expect(contentText([{ type: "content", content: { type: "text", text: "out" } }, { type: "diff", path: "a.rs", newText: "fn a() {}" }])).toBe("out\na.rs\n+ fn a() {}");
   expect(contentText([{ type: "diff", path: "settings.txt", oldText: "port=8080", newText: "" }])).toBe("settings.txt\n- port=8080");
   expect(contentText([{ type: "diff", path: "b.rs", oldText: "x\ny", newText: "z" }])).toBe("b.rs\n- x\n- y\n+ z");
+});
+
+test("toolTitle keeps single-line titles, prefers input.description for multi-line titles, then first non-empty line, else fallback", () => {
+  expect(toolTitle({ id: "1", title: "  Read auth.rs  " }, "Read")).toBe("Read auth.rs");
+  expect(toolTitle({ id: "2", title: "set -e\ncargo test\n", input: { description: "Run Core tests" } }, "Run command")).toBe("Run Core tests");
+  expect(toolTitle({ id: "3", title: "set -e\ncargo test\n", input: { description: "  First line\nSecond line" } }, "Run command")).toBe("First line");
+  expect(toolTitle({ id: "4", title: "\n   \n  cargo clippy\n  cargo test", input: { command: "x" } }, "Run command")).toBe("cargo clippy");
+  expect(toolTitle({ id: "5", title: "a\nb", input: { description: "   \n  " } }, "Run command")).toBe("a");
+  expect(toolTitle({ id: "6", title: "\n  \n", input: ["not-an-object"] }, "Run command")).toBe("Run command");
+  expect(toolTitle({ id: "7", title: null, input: { description: "Inspect repo" } }, "Other tool")).toBe("Inspect repo");
+  expect(toolTitle({ id: "8", title: null, input: null }, "Run command")).toBe("Run command");
+  expect(toolTitle({ id: "9", title: "one\rtwo" }, "Run command")).toBe("one");
+  expect(toolTitle({ id: "10", title: "a\rb", input: { description: "first\rsecond" } }, "Run command")).toBe("first");
+});
+
+test("toolGlyph maps every tool kind to an Orthographic icon glyph", () => {
+  expect(toolGlyph("read")).toBe("file");
+  expect(toolGlyph("edit")).toBe("edit");
+  expect(toolGlyph("delete")).toBe("trash");
+  expect(toolGlyph("move")).toBe("arrowRight");
+  expect(toolGlyph("search")).toBe("search");
+  expect(toolGlyph("execute")).toBe("command");
+  expect(toolGlyph("think")).toBe("flash");
+  expect(toolGlyph("fetch")).toBe("link");
+  expect(toolGlyph("switch_mode")).toBe("loop");
+  expect(toolGlyph("other")).toBe("grid");
+  expect(toolGlyph(undefined)).toBe("grid");
 });

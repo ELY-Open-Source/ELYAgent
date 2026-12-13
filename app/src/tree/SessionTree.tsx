@@ -19,6 +19,7 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
+import type { Session } from "../protocol/Session";
 import { titleShareId } from "../session/model";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
@@ -33,6 +34,8 @@ export type SessionTreeProps = {
   onSelect: (selection: ThreadSelection) => void;
   /** A new session: in the folder whose ＋ was pressed, else where the app starts drafts. */
   onNew: (at: { machine: string; dir: string } | null) => void;
+  /** Desktop session delete trigger (hover or keyboard focus); opens confirmation in the caller. */
+  onDelete?: (target: { machine: string; session: Session }) => void;
   onSettings?: () => void;
   settingsOpen?: () => boolean;
   /** True while phone Settings directory is being dragged away, revealing the underlying tree including its Settings label. */
@@ -155,16 +158,28 @@ type ThreadProps = {
   onSelect: (selection: ThreadSelection) => void;
 };
 
-function SessionRow(props: ThreadProps & { row: () => Kind<"session">; now: () => number }) {
+function SessionRow(
+  props: ThreadProps & {
+    row: () => Kind<"session">;
+    now: () => number;
+    near: Signal<string | null>;
+    inside: Signal<string | null>;
+    onDelete?: (target: { machine: string; session: Session }) => void;
+  },
+) {
   const session = () => props.row().session;
   const machine = () => props.row().machine;
   const id = () => `${machine().id}:${session().id}`;
+  const key = () => props.row().key;
   const online = () => machine().online;
   const shareKey = () => titleShareId(machine().id, session().id, "main");
   const chosen = computed(() => isSelected(props.selected(), machine().id, session().id, "main"));
   const hidden = () => props.flying?.() === shareKey();
   const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
   const trail = () => formatProgress(session()) ?? since(session().active, props.now());
+  const trashHover = signal(false);
+  const canDelete = () => platform.desktop && Boolean(props.onDelete);
+  const showDelete = () => canDelete() && online() && (props.near() === key() || props.inside() === key());
   const label = () => {
     const parts = [t(STATUS_KEY[session().status]), session().title, trail()];
     if (!online()) parts.push(t("conn.offline"));
@@ -177,34 +192,87 @@ function SessionRow(props: ThreadProps & { row: () => Kind<"session">; now: () =
   );
   return (
     <View
-      testID={`session:${id()}`}
-      role="button"
-      disabled={!online()}
-      focusable={online()}
-      accessibilityLabel={label()}
-      accessibilityState={{ disabled: !online(), selected: chosen() }}
-      onPress={() => props.onSelect({ machine: machine().id, session: session().id, thread: "main" })}
-      hoverStyle={{ backgroundColor: wash() }}
-      focusVisibleStyle={{ backgroundColor: lit() }}
-      style={{ ...line(ROW_H), opacity: online() ? 1 : dim }}
+      onMouseEnter={() => props.near.set(key())}
+      onMouseLeave={() => {
+        if (props.near() === key()) props.near.set(null);
+        trashHover.set(false);
+      }}
+      onFocusIn={() => props.inside.set(key())}
+      onFocusOut={() => props.inside() === key() && props.inside.set(null)}
+      hoverStyle={online() ? { backgroundColor: wash() } : undefined}
+      style={{ ...line(ROW_H), paddingHorizontal: 0, gap: 0, position: "relative", opacity: online() ? 1 : dim }}
     >
-      <View accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={box}>
-        <View style={{ marginLeft: space(2) }}>
-          <StatusDot label="" variant={statusVariant(session().status, online())} size="small" />
-        </View>
-      </View>
-      <View testID={`title:${id()}`} style={{ flex: 1, minWidth: 0, opacity: hidden() ? 0 : 1 }}>
-        {chosen() ? (
-          text()
-        ) : (
-          <View sharedElement={reduceMotion() ? undefined : shareKey()} sharedTransition={transition()} style={{ overflow: "hidden" }}>
-            {text()}
+      <View
+        testID={`session:${id()}`}
+        role="button"
+        disabled={!online()}
+        focusable={online()}
+        accessibilityLabel={label()}
+        accessibilityState={{ disabled: !online(), selected: chosen() }}
+        onPress={() => props.onSelect({ machine: machine().id, session: session().id, thread: "main" })}
+        focusVisibleStyle={{ backgroundColor: lit() }}
+        style={{ ...line(ROW_H), flex: 1, minWidth: 0 }}
+      >
+        <View accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={box}>
+          <View style={{ marginLeft: space(2) }}>
+            <StatusDot label="" variant={statusVariant(session().status, online())} size="small" />
           </View>
-        )}
+        </View>
+        <View testID={`title:${id()}`} style={{ flex: 1, minWidth: 0, opacity: hidden() ? 0 : 1 }}>
+          {chosen() ? (
+            text()
+          ) : (
+            <View sharedElement={reduceMotion() ? undefined : shareKey()} sharedTransition={transition()} style={{ overflow: "hidden" }}>
+              {text()}
+            </View>
+          )}
+        </View>
+        <Text
+          testID={`trail:${id()}`}
+          class="text-muted-foreground"
+          style={{
+            ...small,
+            flexShrink: 0,
+            minWidth: canDelete() ? icon.box : undefined,
+            textAlign: canDelete() ? "right" : undefined,
+            numberOfLines: 1,
+            fontWeight: type.small.weight,
+            opacity: showDelete() ? 0 : 1,
+          }}
+        >
+          {trail()}
+        </Text>
       </View>
-      <Text testID={`trail:${id()}`} class="text-muted-foreground" style={{ ...small, flexShrink: 0, numberOfLines: 1, fontWeight: type.small.weight }}>
-        {trail()}
-      </Text>
+      {canDelete() ? (
+        <View
+          testID={`session-delete:${id()}`}
+          role="button"
+          accessibilityLabel={t("session.delete")}
+          accessibilityState={{ disabled: !online() }}
+          disabled={!online()}
+          focusable={online()}
+          onMouseEnter={() => trashHover.set(true)}
+          onMouseLeave={() => trashHover.set(false)}
+          onPress={() => {
+            if (!online()) return;
+            props.onDelete?.({ machine: machine().id, session: session() });
+          }}
+          hoverStyle={online() ? { backgroundColor: `${token("destructive").slice(0, 7)}1F` } : undefined}
+          focusVisibleStyle={online() ? { backgroundColor: lit() } : undefined}
+          class={trashHover() ? "text-destructive" : "text-muted-foreground"}
+          style={{
+            ...box,
+            position: "absolute",
+            right: space(2),
+            top: (ROW_H - icon.box) / 2,
+            borderRadius: R,
+            opacity: showDelete() ? 1 : 0,
+            pointerEvents: showDelete() ? "auto" : "none",
+          }}
+        >
+          <Icon glyph="trash" size="small" variant="current" label={null} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -378,6 +446,11 @@ export function SessionTree(props: SessionTreeProps) {
   const create = (at: { machine: string; dir: string } | null) => {
     if (!locked()) props.onNew(at);
   };
+  const remove = props.onDelete
+    ? (target: { machine: string; session: Session }) => {
+        if (!locked()) props.onDelete?.(target);
+      }
+    : undefined;
   const threadProps = { selected: props.selected, flying: props.flying, onSelect: pick };
 
   return (
@@ -499,7 +572,7 @@ export function SessionTree(props: SessionTreeProps) {
                   ) : kind === "folder" ? (
                     <FolderRow row={row as () => Kind<"folder">} near={near} inside={inside} onToggle={toggle} onNew={create} />
                   ) : kind === "session" ? (
-                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} />
+                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} near={near} inside={inside} onDelete={remove} />
                   ) : (
                     <WorkerRow {...threadProps} row={row as () => Kind<"worker">} />
                   )}

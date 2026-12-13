@@ -16,10 +16,9 @@ import { BottomDrawer, type BottomDrawerControl } from "../panel/BottomDrawer";
 import { PANEL_MARGIN } from "../panel/model";
 import type { SettingsNav, SettingsTab } from "../settings/Settings";
 import { crossFade, duration, glide, land, late, nearer } from "../ui/motion";
-import { space, type } from "../ui/tokens";
+import { isCompactHeight, space, type } from "../ui/tokens";
 
 const PARALLAX = 0.28;
-const COMPACT_HEIGHT_THRESHOLD = 280;
 
 /** Decides whether a horizontal swipe-back drag pops the screen or springs back, projecting release velocity 0.2 s ahead (A7). */
 export function swipeBackDecision(x: number, velocityX: number, width: number): "pop" | "stay" {
@@ -263,7 +262,8 @@ export function MobileShell(props: MobileShellProps) {
   const leftPad = () => Math.max(0, insets().left);
   const rightPad = () => Math.max(0, insets().right);
   const bottomPad = () => (kb() > 0 ? 0 : Math.max(0, insets().bottom));
-  const tightKeyboard = () => kb() > 0 && (area().height || 844) - topPad() - kb() < COMPACT_HEIGHT_THRESHOLD;
+  const availableHeight = () => (area().height || 844) - topPad() - (kb() > 0 ? kb() : bottomPad());
+  const tightHeight = () => isCompactHeight(availableHeight());
 
   const detailSwipe = createSwipeLayer(width, () => props.onDetailBack());
   const workerSwipe = createSwipeLayer(width, () => props.onWorkerBack());
@@ -630,7 +630,7 @@ export function MobileShell(props: MobileShellProps) {
             }}
           >
             {props.header({ onBack: () => handleDetailBack(false) })}
-            {!props.isDraft() && !tightKeyboard() && props.workerBar ? (
+            {!props.isDraft() && !tightHeight() && props.workerBar ? (
               <View style={{ opacity: detailBody }}>{props.workerBar()}</View>
             ) : null}
             <View class="flex-1" style={{ minHeight: 0, opacity: detailBody }}>
@@ -641,7 +641,7 @@ export function MobileShell(props: MobileShellProps) {
                 style={{ paddingBottom: bottomPad(), opacity: detailBody }}
                 onLayout={(e) => composerHeight.set(e.bounds.size.height)}
               >
-                {props.composer({ compact: tightKeyboard })}
+                {props.composer({ compact: tightHeight })}
               </View>
             ) : (
               <View style={{ height: bottomPad() }} />
