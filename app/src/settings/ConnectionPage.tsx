@@ -1,8 +1,8 @@
-import { cleanup, effect, openUrl, platform, signal, Text, View } from "nsh";
+import { cleanup, effect, openUrl, Overlay, platform, safeAreaInsets, signal, Text, View, WebView, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
-import { Button, StatusDot, TextField } from "../ui/kit";
+import { Button, IconButton, StatusDot, TextField } from "../ui/kit";
 import { dim, row, space, type } from "../ui/tokens";
 import { classifyLinkError, normalizeHubUrl, normalizePairingCode, type LinkErrorDisplay } from "./connection";
 
@@ -24,8 +24,12 @@ export type ConnectionPageProps = {
   onLinked: () => void;
   /** Optional hook receiving every polled Link snapshot so App stays in sync on expiry. */
   onStatus?: (link: Link) => void;
-  /** Override URL opener for Tailscale sign-in (defaults to NSH `openUrl`). */
+  /** Override URL opener for external Tailscale sign-in (defaults to NSH `openUrl`). */
   onOpenUrl?: (url: string) => Promise<{ opened: boolean }>;
+  /** Override whether phone in-app WebView sign-in is available (defaults to `WebView.available()` on mobile). */
+  inAppAuth?: () => Promise<boolean>;
+  /** Optional custom in-app WebView renderer for headless tests. */
+  renderAuthWebView?: (url: string, onError: (detail: string) => void) => JSX.Element;
   /** Override poll interval for live status sync (tests use a short interval). */
   pollMs?: number;
 };
@@ -41,13 +45,30 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const urlInput = signal("");
   const codeInput = signal("");
   const pendingAuthUrl = signal<string | null>(null);
+  const inAppAuth = signal<{ url: string; seq: number } | null>(null);
+  const insets = safeAreaInsets();
 
   let urlDirty = false;
   let methodDirty = false;
   let gen = 0;
   let loadSeq = 0;
+  let openSeq = 0;
+  let webviewFailed = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let wasOnline: boolean | null = null;
+
+  const closeInAppAuth = () => {
+    ++openSeq;
+    inAppAuth.set(null);
+  };
+
+  const handleWebViewError = (activeGen: number, seq: number, detail: string) => {
+    console.error(`settings.connection: in-app auth webview failed: ${detail}`);
+    if (activeGen !== gen || seq !== openSeq || method() !== "tailscale" || inAppAuth()?.seq !== seq) return;
+    webviewFailed = true;
+    inAppAuth.set(null);
+    submitError.set({ key: "connection.error.open_url", raw: null });
+  };
 
   const clearPoll = () => {
     if (pollTimer !== null) {
@@ -92,9 +113,13 @@ export function ConnectionPage(props: ConnectionPageProps) {
       }
       if (next.via?.via === "tailscale" && next.online && !next.expired) {
         pendingAuthUrl.set(null);
+        closeInAppAuth();
+        webviewFailed = false;
         if (submitError()?.key === "connection.error.open_url") submitError.set(null);
       } else if (next.via?.via !== "tailscale") {
         pendingAuthUrl.set(null);
+        closeInAppAuth();
+        webviewFailed = false;
         if (submitError()?.key === "connection.error.open_url") submitError.set(null);
       }
       const changed = prev ? linkSnapshotKey(prev) !== linkSnapshotKey(next) : next.online || next.expired;
@@ -123,6 +148,8 @@ export function ConnectionPage(props: ConnectionPageProps) {
       loadError.set(null);
       submitError.set(null);
       pendingAuthUrl.set(null);
+      closeInAppAuth();
+      webviewFailed = false;
       return;
     }
     void fetchLink(true);
@@ -131,28 +158,51 @@ export function ConnectionPage(props: ConnectionPageProps) {
   cleanup(() => {
     ++gen;
     ++loadSeq;
+    ++openSeq;
     clearPoll();
   });
 
   const selectMethod = (next: Method) => {
     if (saving() || method() === next) return;
     methodDirty = true;
+    closeInAppAuth();
+    webviewFailed = false;
     method.set(next);
     submitError.set(null);
   };
 
-  const openBrowser = async (url: string, currentGen: number) => {
+  const openBrowser = async (url: string, currentGen: number, seq: number) => {
     const opener = props.onOpenUrl ?? openUrl;
     try {
       const res = await opener(url);
-      if (currentGen === gen && method() === "tailscale" && !res.opened) {
+      if (currentGen === gen && seq === openSeq && method() === "tailscale" && pendingAuthUrl() === url && !res.opened) {
         console.error("settings.connection: openUrl returned opened=false");
         submitError.set({ key: "connection.error.open_url", raw: null });
       }
     } catch (e) {
       console.error(`settings.connection: openUrl failed: ${e}`);
-      if (currentGen === gen && method() === "tailscale") submitError.set({ key: "connection.error.open_url", raw: null });
+      if (currentGen === gen && seq === openSeq && method() === "tailscale" && pendingAuthUrl() === url) {
+        submitError.set({ key: "connection.error.open_url", raw: null });
+      }
     }
+  };
+
+  const launchAuthPage = async (url: string, currentGen: number, forceExternal = false) => {
+    const seq = ++openSeq;
+    if (!forceExternal && !webviewFailed) {
+      let canInApp = false;
+      try {
+        canInApp = props.inAppAuth ? await props.inAppAuth() : !platform.desktop ? await WebView.available() : false;
+      } catch (e) {
+        console.warn(`settings.connection: WebView.available failed: ${e}`);
+      }
+      if (currentGen !== gen || seq !== openSeq || method() !== "tailscale" || pendingAuthUrl() !== url) return;
+      if (canInApp) {
+        inAppAuth.set({ url, seq });
+        return;
+      }
+    }
+    void openBrowser(url, currentGen, seq);
   };
 
   const submitCloudflare = async () => {
@@ -169,9 +219,12 @@ export function ConnectionPage(props: ConnectionPageProps) {
     }
     const currentGen = gen;
     ++loadSeq;
+    ++openSeq;
     clearPoll();
     saving.set(true);
     submitError.set(null);
+    inAppAuth.set(null);
+    webviewFailed = false;
     let ok = false;
     try {
       await props.onSet({ via: "cloudflare", url, code });
@@ -179,6 +232,8 @@ export function ConnectionPage(props: ConnectionPageProps) {
       urlDirty = false;
       methodDirty = false;
       pendingAuthUrl.set(null);
+      closeInAppAuth();
+      webviewFailed = false;
       urlInput.set(url);
       codeInput.set("");
       const next: Link = { via: { via: "cloudflare", url }, online: false, revoked: false, expired: false };
@@ -202,9 +257,12 @@ export function ConnectionPage(props: ConnectionPageProps) {
     if (!props.online() || saving()) return;
     const currentGen = gen;
     ++loadSeq;
+    ++openSeq;
     clearPoll();
     saving.set(true);
     submitError.set(null);
+    inAppAuth.set(null);
+    webviewFailed = false;
     let ok = false;
     let loginUrl: string | null = null;
     try {
@@ -230,7 +288,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
       }
     }
     if (ok && currentGen === gen) {
-      if (loginUrl) void openBrowser(loginUrl, currentGen);
+      if (loginUrl) void launchAuthPage(loginUrl, currentGen);
       void fetchLink(false);
     }
   };
@@ -417,7 +475,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                       const url = pendingAuthUrl();
                       if (url) {
                         submitError.set(null);
-                        void openBrowser(url, gen);
+                        void launchAuthPage(url, gen, webviewFailed);
                       }
                     }}
                   />
@@ -449,6 +507,81 @@ export function ConnectionPage(props: ConnectionPageProps) {
           ) : null}
         </View>
       )}
+      {(() => {
+        const active = inAppAuth();
+        if (!active) return null;
+        const { url, seq } = active;
+        const activeGen = gen;
+        return (
+          <Overlay
+            onCancel={closeInAppAuth}
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
+          >
+            <View
+              testID="tailscale-auth-sheet"
+              class="flex-1 bg-background"
+              style={{
+                paddingTop: Math.max(0, insets().top),
+                paddingLeft: Math.max(0, insets().left),
+                paddingRight: Math.max(0, insets().right),
+                paddingBottom: Math.max(0, insets().bottom),
+              }}
+            >
+              <View
+                testID="tailscale-auth-bar"
+                class="border-b border-border"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: space(2),
+                  paddingHorizontal: space(4),
+                  paddingVertical: space(2),
+                  minHeight: row.control + space(4),
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), flex: 1, minWidth: 0 }}>
+                  <IconButton
+                    testID="tailscale-auth-close"
+                    glyph="close"
+                    label={t("panel.close")}
+                    variant="quiet"
+                    size="small"
+                    onPress={closeInAppAuth}
+                  />
+                  <Text
+                    class="text-foreground"
+                    style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
+                  >
+                    {t("connection.tailscale")}
+                  </Text>
+                </View>
+                <Button
+                  testID="tailscale-auth-external"
+                  label={t("connection.tailscale.open_link")}
+                  variant="outline"
+                  onPress={() => {
+                    closeInAppAuth();
+                    void launchAuthPage(url, gen, true);
+                  }}
+                />
+              </View>
+              <View class="flex-1" style={{ minHeight: 0 }}>
+                {props.renderAuthWebView ? (
+                  props.renderAuthWebView(url, (detail) => handleWebViewError(activeGen, seq, detail))
+                ) : (
+                  <WebView
+                    testID="tailscale-auth-webview"
+                    src={url}
+                    style={{ flex: 1 }}
+                    onError={(e) => handleWebViewError(activeGen, seq, e.message ?? e.code ?? "error")}
+                  />
+                )}
+              </View>
+            </View>
+          </Overlay>
+        );
+      })()}
     </View>
   );
 }

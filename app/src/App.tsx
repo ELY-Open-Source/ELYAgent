@@ -159,7 +159,7 @@ function App() {
   };
 
   effect(() => {
-    if (!desktop && mobileConn && mobileConn.revoked() && detailOpen()) {
+    if (!desktop && mobileConn && (mobileConn.revoked() || mobileConn.expired()) && detailOpen()) {
       leave();
       return;
     }
@@ -480,11 +480,22 @@ function App() {
     if (!desktop && mobileConn) {
       const state = mobileConn.connState();
       if (state === "open") return null;
-      if (state === "unlinked" || state === "revoked") {
-        const key = state === "revoked" ? "conn.mobile.revoked" : "conn.mobile.unlinked";
+      if (state === "unlinked" || state === "revoked" || state === "expired") {
+        const key =
+          state === "revoked"
+            ? "conn.mobile.revoked"
+            : state === "expired"
+              ? "conn.tailscale_expired"
+              : "conn.mobile.unlinked";
+        const id =
+          state === "revoked"
+            ? "conn-mobile-revoked"
+            : state === "expired"
+              ? "conn-mobile-expired"
+              : "conn-mobile-unlinked";
         return (
           <View
-            testID={state === "revoked" ? "conn-mobile-revoked" : "conn-mobile-unlinked"}
+            testID={id}
             role="button"
             focusable
             accessibilityLabel={t(key)}
@@ -492,7 +503,7 @@ function App() {
             style={{ paddingVertical: space(1) }}
           >
             <Text
-              class={state === "revoked" ? "text-destructive" : "text-muted-foreground"}
+              class={state === "unlinked" ? "text-muted-foreground" : "text-destructive"}
               style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
             >
               {t(key)}

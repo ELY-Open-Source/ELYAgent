@@ -199,3 +199,80 @@ test("ConnectionPage disables method switching while link.set is in flight and k
   expect(app.shows("id:connection-url")).toBe(true);
   expect(app.accessibility("id:connection-method-tailscale")!.disabled).toBe(false);
 });
+
+test("phone ConnectionPage opens Tailscale auth inside in-app WebView overlay, supports external fallback, handles WebView error, and auto-closes on login completion", async () => {
+  const PHONE = { width: 390, height: 844, platform: "ios" as const, safeArea: { top: 59, bottom: 34, left: 0, right: 0 } };
+  const app = await open("./ConnectionPage.fixture.tsx", PHONE);
+  await app.waitFor("id:settings-connection");
+
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  await app.press("id:connection-tailscale-signin");
+
+  // Phone opens auth URL inside the in-app WebView overlay (not external browser) with safe-area padding.
+  await app.waitFor("id:tailscale-auth-sheet");
+  await app.waitFor("id:tailscale-auth-webview");
+  expect(app.shows("text:https://login.tailscale.com/a/test-node")).toBe(true);
+  expect(app.accessibility("id:fixture-opened-url")?.label ?? "").toBe("");
+  expect(app.layout("id:tailscale-auth-bar")!.y).toBeGreaterThanOrEqual(PHONE.safeArea.top);
+
+  // Close button dismisses overlay while keeping pending link; Open sign-in link reopens in-app sheet.
+  await app.press("id:tailscale-auth-close");
+  await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"));
+  await app.press("id:connection-tailscale-open");
+  await app.waitFor("id:tailscale-auth-sheet");
+
+  // External browser button inside the in-app sheet hands off to openUrl.
+  await app.press("id:tailscale-auth-external");
+  await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"));
+  expect(app.accessibility("id:fixture-opened-url")!.label).toBe("https://login.tailscale.com/a/test-node");
+
+  // Reopen in-app sheet and simulate WebView load error -> surfaces error and switches Open link to external browser.
+  await app.press("id:connection-tailscale-open");
+  await app.waitFor("id:mock-webview-error");
+  await app.press("id:mock-webview-error");
+  await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"));
+  await app.waitFor("text:Could not open browser");
+
+  // Fresh sign-in resets webview failure, reopens in-app WebView, and completing login auto-closes sheet to CONNECTED.
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("id:mock-webview-complete");
+  await app.press("id:mock-webview-complete");
+  await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"));
+  await app.waitFor("text:CONNECTED");
+  expect(app.shows("text:alice@example.com")).toBe(true);
+});
+
+test("phone ConnectionPage ignores stale inAppAuth callbacks after switching tabs and stale WebView errors from closed sheets", async () => {
+  const PHONE = { width: 390, height: 844, platform: "ios" as const, safeArea: { top: 59, bottom: 34, left: 0, right: 0 } };
+  const app = await open("./ConnectionPage.fixture.tsx", PHONE);
+  await app.waitFor("id:settings-connection");
+
+  // Hold inAppAuth(), switch to Tailscale, sign in, then switch back to Cloudflare before releasing inAppAuth() -> true.
+  await app.press("id:fixture-hold-inapp");
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("text:WAITING FOR SIGN-IN");
+  await app.press("id:connection-method-cloudflare");
+  await app.waitFor("id:connection-url");
+  await app.press("id:fixture-release-inapp");
+  await new Promise((r) => setTimeout(r, 80));
+  expect(app.shows("id:tailscale-auth-sheet")).toBe(false);
+  expect(app.shows("id:connection-url")).toBe(true);
+
+  // Open sheet #1, close it, reopen sheet #2, then fire sheet #1's stale onError -> sheet #2 stays open with no error.
+  await app.press("id:fixture-hold-inapp");
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-open");
+  await app.press("id:connection-tailscale-open");
+  await app.waitFor("id:tailscale-auth-sheet");
+  await app.press("id:tailscale-auth-close");
+  await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"));
+  await app.press("id:connection-tailscale-open");
+  await app.waitFor("id:tailscale-auth-sheet");
+  await app.press("id:mock-webview-stale-error");
+  await new Promise((r) => setTimeout(r, 80));
+  expect(app.shows("id:tailscale-auth-sheet")).toBe(true);
+  expect(app.shows("id:connection-error")).toBe(false);
+});

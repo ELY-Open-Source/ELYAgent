@@ -38,6 +38,11 @@
         "http"
       ]
     },
+    "webview": {
+      "hosts": [
+        "*"
+      ]
+    },
     "windows": {
       "kinds": [
         "normal"

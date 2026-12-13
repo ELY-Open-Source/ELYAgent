@@ -1,4 +1,4 @@
-import { effect, signal } from "nsh";
+﻿import { effect, signal } from "nsh";
 import { expect, test } from "nsh/test";
 import type { Frame } from "../protocol/Frame";
 import type { Machine } from "../protocol/Machine";
@@ -89,10 +89,11 @@ async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
   }
 }
 
-test("parseMobileLink validates stored Cloudflare device credentials and rejects malformed or local entries", () => {
+test("parseMobileLink validates stored Cloudflare credentials and Tailscale mode while rejecting malformed or local entries", () => {
   expect(parseMobileLink(null)).toBeNull();
   expect(parseMobileLink("{bad json")).toBeNull();
-  expect(parseMobileLink(JSON.stringify({ via: "tailscale", url: "https://hub.example", id: "dev-1", token: "tok" }))).toBeNull();
+  expect(parseMobileLink(JSON.stringify({ via: "tailscale" }))).toEqual({ via: "tailscale" });
+  expect(parseMobileLink(JSON.stringify({ via: "other" }))).toBeNull();
   expect(parseMobileLink(JSON.stringify({ via: "cloudflare", url: "https://hub.example", id: "local", token: "tok" }))).toBeNull();
   expect(parseMobileLink(JSON.stringify({ via: "cloudflare", url: "ftp://hub.example", id: "dev-1", token: "tok" }))).toBeNull();
   expect(parseMobileLink(JSON.stringify({ via: "cloudflare", url: "https://hub.example/", id: "dev-1", token: "secret-tok" }))).toEqual({
@@ -237,7 +238,8 @@ test("connectMobileMachines pairs atomically, syncs peer tunnels, rejects concur
     await first;
 
     // Saved credentials persisted and machine directory + peer tunnels synced.
-    expect(parseMobileLink(storage.data.get(MOBILE_LINK_KEY) ?? null)?.id).toBe("dev-1");
+    const savedCreds = parseMobileLink(storage.data.get(MOBILE_LINK_KEY) ?? null);
+    expect(savedCreds?.via === "cloudflare" ? savedCreds.id : null).toBe("dev-1");
     await waitFor(() => mgr.machines().length === 2 && mgr.machines().every((m) => m.machine.online));
     expect(mgr.machines()[0].sessions[0].title).toBe("Build mobile");
     expect(mgr.connState()).toBe("open");

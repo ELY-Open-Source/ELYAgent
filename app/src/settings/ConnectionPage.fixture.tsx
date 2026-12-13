@@ -1,5 +1,5 @@
 import { Themes } from "ely/ui";
-import { locale, mount, signal, Text, View } from "nsh";
+import { locale, mount, platform, signal, Text, View } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { Link } from "../protocol/Link";
@@ -32,7 +32,12 @@ function Fixture() {
   const tailscaleMissing = signal(false);
   const tailscaleStartFail = signal(false);
   const holdSet = signal(false);
+  const holdInApp = signal(false);
+  const webviewMode = signal(!platform.desktop);
   let releaseHold: (() => void) | null = null;
+  let releaseInApp: ((ok: boolean) => void) | null = null;
+  let webviewErrorCb: ((detail: string) => void) | null = null;
+  let staleWebviewErrorCb: ((detail: string) => void) | null = null;
   let pollsUntilOnline = 0;
   let failNextGet = 0;
 
@@ -182,6 +187,12 @@ function Fixture() {
         <View testID="fixture-release-set" role="button" onPress={() => releaseHold?.()}>
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Release Set</Text>
         </View>
+        <View testID="fixture-hold-inapp" role="button" onPress={() => holdInApp.set(!holdInApp())}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Hold InApp</Text>
+        </View>
+        <View testID="fixture-release-inapp" role="button" onPress={() => releaseInApp?.(true)}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Release InApp</Text>
+        </View>
         <Text testID="fixture-linked-count" accessibilityLabel={String(linkedCalls())} style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
           {`linked:${linkedCalls()}`}
         </Text>
@@ -203,6 +214,39 @@ function Fixture() {
               onGet={onGet}
               onSet={onSet}
               onOpenUrl={onOpenUrl}
+              inAppAuth={async () => {
+                if (holdInApp()) {
+                  return new Promise<boolean>((resolve) => {
+                    releaseInApp = resolve;
+                  });
+                }
+                return webviewMode();
+              }}
+              renderAuthWebView={(url, onError) => {
+                if (!staleWebviewErrorCb) staleWebviewErrorCb = onError;
+                webviewErrorCb = onError;
+                return (
+                  <View testID="tailscale-auth-webview" style={{ flex: 1, padding: space(4), gap: space(3) }}>
+                    <Text testID="mock-webview-url">{url}</Text>
+                    <View
+                      testID="mock-webview-complete"
+                      role="button"
+                      onPress={() => {
+                        pollsUntilOnline = 0;
+                        linkState.set({ via: { via: "tailscale", login: "alice@example.com" }, online: true, revoked: false, expired: false });
+                      }}
+                    >
+                      <Text>Approve</Text>
+                    </View>
+                    <View testID="mock-webview-error" role="button" onPress={() => webviewErrorCb?.("load failed")}>
+                      <Text>Fail</Text>
+                    </View>
+                    <View testID="mock-webview-stale-error" role="button" onPress={() => staleWebviewErrorCb?.("stale load error")}>
+                      <Text>Stale Fail</Text>
+                    </View>
+                  </View>
+                );
+              }}
               onLinked={() => linkedCalls.set(linkedCalls() + 1)}
               pollMs={25}
             />

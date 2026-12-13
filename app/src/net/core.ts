@@ -128,6 +128,8 @@ export class Core {
   private listing = new Set<Map<string, Session | null>>();
   private stopped = false;
   private attempt = 0;
+  private dialGen = 0;
+  private wakePause: (() => void) | null = null;
 
   constructor(
     private readonly dial: Dial,
@@ -139,21 +141,42 @@ export class Core {
   async run(): Promise<void> {
     while (!this.stopped) {
       if (this.attempt > 0) {
-        await this.pause(BACKOFF[Math.min(this.attempt - 1, BACKOFF.length - 1)]);
+        const delay = BACKOFF[Math.min(this.attempt - 1, BACKOFF.length - 1)];
+        await new Promise<void>((done) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (this.wakePause === finish) this.wakePause = null;
+            done();
+          };
+          this.wakePause = finish;
+          void this.pause(delay).then(finish, finish);
+        });
         if (this.stopped) return;
       }
+      const gen = this.dialGen;
       this.attempt += 1;
       let link: Link;
       try {
         link = await this.dial();
       } catch (e) {
         console.warn(`core: connect attempt ${this.attempt} failed: ${e}`);
+        if (this.dialGen !== gen) {
+          this.attempt = 0;
+          continue;
+        }
         this.state.set(NO_CORE.includes((e as { code?: string }).code ?? "") ? "unreachable" : this.state() === "unreachable" ? "reconnecting" : this.state());
         continue;
       }
       if (this.stopped) {
         this.drop(link);
         return;
+      }
+      if (this.dialGen !== gen) {
+        this.drop(link);
+        this.attempt = 0;
+        continue;
       }
       this.link = link;
       await this.pump(link);
@@ -162,14 +185,29 @@ export class Core {
       for (const waiter of this.waiting.values()) waiter.reject(new Error("core: connection closed"));
       this.waiting.clear();
       if (!this.stopped) {
+        if (this.dialGen !== gen) this.attempt = 0;
         console.warn("core: connection closed, reconnecting");
         this.state.set("reconnecting");
       }
     }
   }
 
+  /** Drops the current link and wakes backoff so the loop redials immediately while preserving watched threads. */
+  reconnect(): void {
+    if (this.stopped) return;
+    this.dialGen += 1;
+    this.attempt = 0;
+    const wake = this.wakePause;
+    this.wakePause = null;
+    wake?.();
+    if (this.link) this.drop(this.link);
+  }
+
   close(): void {
     this.stopped = true;
+    const wake = this.wakePause;
+    this.wakePause = null;
+    wake?.();
     if (this.link) this.drop(this.link);
   }
 

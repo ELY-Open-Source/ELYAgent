@@ -6,21 +6,27 @@ import type { Machine } from "../protocol/Machine";
 import { normalizeHubUrl, normalizePairingCode } from "../settings/connection";
 import type { MachineSessions } from "../tree/model";
 import { Core, Failed, type Dial } from "./core";
+import { nativeTailnet, type MobileTailnet, type TailnetSnapshot } from "./tailscale";
 
 export const MOBILE_LINK_KEY = "mobile.link";
 const PAIR_TIMEOUT_MS = 10_000;
 const DIR_POLL_MS = 15_000;
+const TAILSCALE_POLL_MS = 5_000;
 const REVOKE_CHECK_THROTTLE_MS = 2_000;
 const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
-export type MobileSavedLink = {
-  via: "cloudflare";
-  url: string;
-  id: string;
-  token: string;
-};
+export type MobileSavedLink =
+  | {
+      via: "cloudflare";
+      url: string;
+      id: string;
+      token: string;
+    }
+  | {
+      via: "tailscale";
+    };
 
-export type MobileConnState = "unlinked" | "revoked" | "connecting" | "open" | "reconnecting";
+export type MobileConnState = "unlinked" | "revoked" | "expired" | "connecting" | "open" | "reconnecting";
 
 export type MobileStorage = {
   getItem(key: string): Promise<string | null>;
@@ -34,6 +40,7 @@ export type MobileDeps = {
   storage?: MobileStorage;
   fetch?: MobileFetch;
   dial?: (url: string, token: string, machineId: string) => Dial;
+  tailnet?: MobileTailnet;
   deviceName?: string;
   pollMs?: number;
   watchLifecycle?: boolean;
@@ -46,12 +53,16 @@ export class HubRevokedError extends Error {
   }
 }
 
-/** Validates persisted mobile Cloudflare credentials from Storage. */
+/** Validates persisted mobile connection settings from Storage (Cloudflare credentials or Tailscale mode). */
 export function parseMobileLink(raw: string | null): MobileSavedLink | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<MobileSavedLink> | null;
-    if (!parsed || parsed.via !== "cloudflare") return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.via === "tailscale") {
+      return { via: "tailscale" };
+    }
+    if (parsed.via !== "cloudflare") return null;
     const url = typeof parsed.url === "string" ? normalizeHubUrl(parsed.url) : null;
     const id = typeof parsed.id === "string" ? parsed.id.trim() : "";
     const token = typeof parsed.token === "string" ? parsed.token.trim() : "";
@@ -92,7 +103,7 @@ export async function pairDeviceCloudflare(
   rawCode: string,
   deviceName: string,
   fetchFn: MobileFetch = fetch,
-): Promise<MobileSavedLink> {
+): Promise<Extract<MobileSavedLink, { via: "cloudflare" }>> {
   const url = normalizeHubUrl(rawUrl);
   if (!url) throw new Failed({ kind: "bad_request", message: "invalid hub url" });
   const code = normalizePairingCode(rawCode);
@@ -169,19 +180,21 @@ function defaultHubDial(url: string, token: string, machineId: string): Dial {
   return () => connect(wsUrl, { headers: { Authorization: `Bearer ${token}` } });
 }
 
-/** Direct remote machine directory & Core tunnel manager for phone clients (Cloudflare hub in T40; Tailscale plugs in at T41). */
+/** Direct remote machine directory & Core tunnel manager for phone clients (Cloudflare hub and embedded Tailscale). */
 export function connectMobileMachines(onDrop: (id: string) => void, deps: MobileDeps = {}) {
   const storage = deps.storage ?? Storage;
   const fetchFn = deps.fetch ?? fetch;
   const dialOf = deps.dial ?? defaultHubDial;
+  const tailnet = deps.tailnet ?? nativeTailnet();
   const deviceName = deps.deviceName ?? defaultDeviceName();
-  const pollMs = deps.pollMs ?? DIR_POLL_MS;
 
   const saved = signal<MobileSavedLink | null>(null);
   const restored = signal(false);
   const hubOnline = signal(false);
   const everConnected = signal(false);
   const revoked = signal(false);
+  const expired = signal(false);
+  const tailscaleLogin = signal("");
   const directory = signal<Machine[]>([]);
   const peersVersion = signal(0);
 
@@ -191,11 +204,35 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
   let dirSeq = 0;
   let setting = false;
   let disposed = false;
+  let tailnetStarted = false;
+  let tailnetChain: Promise<void> = Promise.resolve();
+  let activeTransport: { baseUrl: string; token: string } | null = null;
+  let activeTailscaleLogin = "";
   let lastDropRefresh = 0;
   let inFlightGen = -1;
   let inFlightAt = 0;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let dropTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const enqueueTailnet = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = tailnetChain.then(fn, fn);
+    tailnetChain = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  };
+
+  const stopTailnet = (reason: string): Promise<void> =>
+    enqueueTailnet(async () => {
+      if (!tailnetStarted) return;
+      tailnetStarted = false;
+      try {
+        await tailnet.stop();
+      } catch (e) {
+        console.warn(`mobile: tailscale stop (${reason}) failed: ${e}`);
+      }
+    });
 
   const clearPoll = () => {
     if (pollTimer !== null) {
@@ -212,6 +249,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
   };
 
   const dropAllPeers = () => {
+    activeTransport = null;
     if (peers.size === 0) return;
     for (const [id, peer] of peers) {
       peer.close();
@@ -222,7 +260,16 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     peersVersion.set(peersVersion() + 1);
   };
 
-  const syncPeers = (creds: MobileSavedLink, list: readonly Machine[]) => {
+  const dialPeer = (id: string): Dial => () => {
+    const ep = activeTransport;
+    if (!ep) return Promise.reject(new Error("mobile: no active transport"));
+    return dialOf(ep.baseUrl, ep.token, id)();
+  };
+
+  const syncPeers = (baseUrl: string, token: string, list: readonly Machine[], forceReconnect = false, wakeIds?: Set<string>) => {
+    const transportChanged =
+      activeTransport !== null && (activeTransport.baseUrl !== baseUrl || activeTransport.token !== token);
+    activeTransport = { baseUrl, token };
     const keep = new Set(list.map((m) => m.id));
     let changed = false;
     for (const [id, peer] of peers) {
@@ -234,9 +281,18 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
         changed = true;
       }
     }
+    if (transportChanged || forceReconnect) {
+      for (const peer of peers.values()) {
+        peer.reconnect();
+      }
+    } else if (wakeIds && wakeIds.size > 0) {
+      for (const id of wakeIds) {
+        peers.get(id)?.reconnect();
+      }
+    }
     for (const id of keep) {
       if (!peers.has(id)) {
-        const peer = new Core(dialOf(creds.url, creds.token, id));
+        const peer = new Core(dialPeer(id));
         peer.run();
         peers.set(id, peer);
         peerWasOpen.set(id, false);
@@ -246,9 +302,68 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     if (changed) peersVersion.set(peersVersion() + 1);
   };
 
-  const refresh = (force = false) => {
-    const creds = saved();
-    if (disposed || !creds || revoked()) return;
+  const applyTailscaleSnapshot = (snap: TailnetSnapshot, forceReconnect = false) => {
+    if (snap.login) tailscaleLogin.set(snap.login);
+    if (snap.expired) {
+      expired.set(true);
+      hubOnline.set(false);
+      directory.set([]);
+      activeTailscaleLogin = "";
+      dropAllPeers();
+      return;
+    }
+    expired.set(false);
+    if (activeTailscaleLogin && snap.login && snap.login !== activeTailscaleLogin) {
+      directory.set([]);
+      dropAllPeers();
+      activeTailscaleLogin = snap.login;
+    }
+    const baseUrl = snap.port > 0 && snap.token ? `http://127.0.0.1:${snap.port}` : null;
+    if (snap.online && baseUrl) {
+      if (snap.login) activeTailscaleLogin = snap.login;
+      const wasOffline = new Set(directory().filter((m) => !m.online).map((m) => m.id));
+      const visible = snap.machines.filter((m) => m.online || peers.has(m.id));
+      const woke = new Set(visible.filter((m) => m.online && wasOffline.has(m.id)).map((m) => m.id));
+      hubOnline.set(true);
+      everConnected.set(true);
+      directory.set(visible);
+      syncPeers(baseUrl, snap.token, visible, forceReconnect, woke);
+      return;
+    }
+    hubOnline.set(false);
+    if (baseUrl) {
+      const changed = !activeTransport || activeTransport.baseUrl !== baseUrl || activeTransport.token !== snap.token;
+      activeTransport = { baseUrl, token: snap.token };
+      if ((forceReconnect || changed) && peers.size > 0) {
+        for (const peer of peers.values()) peer.reconnect();
+      }
+    }
+  };
+
+  const ensureTailnetSnapshot = async (): Promise<TailnetSnapshot> => {
+    if (!tailnet.available()) {
+      throw new Failed({ kind: "unavailable", message: "Cannot find the ely-tailnet helper binary" });
+    }
+    if (tailnetStarted) {
+      return tailnet.status();
+    }
+    return enqueueTailnet(async () => {
+      if (disposed || saved()?.via !== "tailscale") {
+        if (tailnetStarted) {
+          tailnetStarted = false;
+          await tailnet.stop();
+        }
+        throw new Error("tailscale no longer active");
+      }
+      if (tailnetStarted) return tailnet.status();
+      const snap = await tailnet.start(deviceName);
+      tailnetStarted = true;
+      return snap;
+    });
+  };
+
+  const refreshCloudflare = (creds: Extract<MobileSavedLink, { via: "cloudflare" }>, force: boolean) => {
+    if (revoked()) return;
     const now = Date.now();
     if (!force && inFlightGen === credGen && now - inFlightAt < 400) return;
     const gen = credGen;
@@ -262,7 +377,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
         hubOnline.set(true);
         everConnected.set(true);
         directory.set(list);
-        syncPeers(creds, list);
+        syncPeers(creds.url, creds.token, list);
       },
       (e) => {
         if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
@@ -284,7 +399,78 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     );
   };
 
-  // Restore saved mobile Cloudflare credentials on startup.
+  const refreshTailscale = (force: boolean) => {
+    const now = Date.now();
+    if (!force && inFlightGen === credGen && now - inFlightAt < 400) return;
+    const gen = credGen;
+    const seq = ++dirSeq;
+    inFlightGen = gen;
+    inFlightAt = now;
+    void ensureTailnetSnapshot().then(
+      (snap) => {
+        if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
+        if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+        applyTailscaleSnapshot(snap);
+      },
+      (e) => {
+        if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
+        if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+        console.warn(`mobile: tailscale status failed: ${e}`);
+        hubOnline.set(false);
+      },
+    );
+  };
+
+  const refresh = (force = false) => {
+    const creds = saved();
+    if (disposed || !creds) return;
+    if (creds.via === "cloudflare") {
+      refreshCloudflare(creds, force);
+    } else {
+      refreshTailscale(force);
+    }
+  };
+
+  const resume = async (): Promise<void> => {
+    const creds = saved();
+    if (disposed || !creds) return;
+    if (creds.via === "cloudflare") {
+      if (!revoked()) refresh(true);
+      return;
+    }
+    if (!tailnet.available()) return;
+    const gen = credGen;
+    const seq = ++dirSeq;
+    inFlightGen = gen;
+    inFlightAt = Date.now();
+    try {
+      const snap = await enqueueTailnet(async () => {
+        if (disposed || saved()?.via !== "tailscale") {
+          if (tailnetStarted) {
+            tailnetStarted = false;
+            await tailnet.stop();
+          }
+          throw new Error("tailscale no longer active");
+        }
+        if (!tailnetStarted) {
+          const started = await tailnet.start(deviceName);
+          tailnetStarted = true;
+          return started;
+        }
+        return tailnet.resume();
+      });
+      if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
+      if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+      applyTailscaleSnapshot(snap, true);
+    } catch (e) {
+      if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
+      if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+      console.warn(`mobile: tailscale resume failed: ${e}`);
+      hubOnline.set(false);
+    }
+  };
+
+  // Restore saved mobile connection settings on startup.
   const restoreReady = storage
     .getItem(MOBILE_LINK_KEY)
     .then(
@@ -302,17 +488,18 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
       },
     );
 
-  // Poll the machine directory while paired and not revoked.
+  // Poll the machine directory while linked and not revoked.
   effect(() => {
     clearPoll();
     const creds = saved();
     const isRevoked = revoked();
-    if (disposed || !creds || isRevoked) return;
+    if (disposed || !creds || (creds.via === "cloudflare" && isRevoked)) return;
     refresh(true);
-    pollTimer = setInterval(() => refresh(false), pollMs);
+    const interval = deps.pollMs ?? (creds.via === "tailscale" ? TAILSCALE_POLL_MS : DIR_POLL_MS);
+    pollTimer = setInterval(() => refresh(false), interval);
   });
 
-  // Trigger a throttled directory check whenever a peer drops so hub revocation disconnects within 5s.
+  // Trigger a throttled directory check whenever a peer drops so hub revocation or tailscale expiry reacts quickly.
   effect(() => {
     peersVersion();
     let dropped = false;
@@ -339,14 +526,16 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     }
   });
 
-  // Refresh machine directory when returning to foreground on phone.
+  // Rebuild Tailscale loopback forwarder or refresh Cloudflare directory when returning to foreground on phone.
   if (deps.watchLifecycle !== false) {
     let prevLife = lifecycle();
     effect(() => {
       const next = lifecycle();
       const resumed = prevLife !== "active" && next === "active";
       prevLife = next;
-      if (resumed && untracked(() => Boolean(saved()) && !revoked())) refresh(true);
+      if (resumed && untracked(() => Boolean(saved()))) {
+        void resume();
+      }
     });
   }
 
@@ -355,6 +544,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     clearPoll();
     clearDropTimer();
     dropAllPeers();
+    void stopTailnet("dispose");
   };
   cleanup(dispose);
 
@@ -366,7 +556,8 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
 
   const machines = (): MachineSessions[] => {
     peersVersion();
-    if (!saved() || revoked()) return [];
+    const creds = saved();
+    if (!creds || revoked() || expired()) return [];
     const up = hubOnline();
     return directory().map((m) => {
       const peer = peers.get(m.id);
@@ -378,23 +569,139 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
   const getLink = async (): Promise<Link> => {
     await restoreReady;
     const cur = saved();
-    return {
-      via: cur ? { via: "cloudflare", url: cur.url } : null,
-      online: Boolean(cur && !revoked() && hubOnline()),
-      revoked: revoked(),
-      expired: false,
-    };
+    if (!cur) {
+      return { via: null, online: false, revoked: false, expired: false };
+    }
+    if (cur.via === "cloudflare") {
+      return {
+        via: { via: "cloudflare", url: cur.url },
+        online: Boolean(!revoked() && hubOnline()),
+        revoked: revoked(),
+        expired: false,
+      };
+    }
+    if (!tailnet.available()) {
+      return { via: { via: "tailscale", login: tailscaleLogin() }, online: false, revoked: false, expired: expired() };
+    }
+    const gen = credGen;
+    const seq = ++dirSeq;
+    try {
+      const snap = await ensureTailnetSnapshot();
+      if (!disposed && gen === credGen && seq === dirSeq && saved()?.via === "tailscale") {
+        applyTailscaleSnapshot(snap);
+      }
+      return {
+        via: { via: "tailscale", login: snap.login || tailscaleLogin() },
+        online: Boolean(snap.online && !snap.expired),
+        revoked: false,
+        expired: snap.expired,
+      };
+    } catch (e) {
+      console.warn(`mobile: getLink tailscale status failed: ${e}`);
+      return {
+        via: { via: "tailscale", login: tailscaleLogin() },
+        online: false,
+        revoked: false,
+        expired: expired(),
+      };
+    }
   };
 
   const setLink = async (choice: LinkChoice): Promise<{ login: string | null; id?: string | null }> => {
     if (setting) {
       throw new Failed({ kind: "unavailable", message: "Another link setup is already in progress; wait for it to finish" });
     }
-    if (choice.via === "tailscale") {
-      throw new Failed({ kind: "unavailable", message: "Cannot find the ely-tailnet helper binary" });
-    }
     setting = true;
     try {
+      if (choice.via === "tailscale") {
+        if (!tailnet.available()) {
+          throw new Failed({ kind: "unavailable", message: "Cannot find the ely-tailnet helper binary" });
+        }
+        let loginRes;
+        let startedHere = false;
+        try {
+          const run = await enqueueTailnet(async () => {
+            let startedNow = false;
+            if (!tailnetStarted) {
+              await tailnet.start(deviceName);
+              tailnetStarted = true;
+              startedNow = true;
+            }
+            if (disposed) {
+              if (startedNow) {
+                tailnetStarted = false;
+                await tailnet.stop().catch((err) => console.warn(`mobile: tailscale stop (disposed) failed: ${err}`));
+              }
+              return { res: null, startedNow };
+            }
+            try {
+              const res = await tailnet.login();
+              return { res, startedNow };
+            } catch (e) {
+              if (startedNow && saved()?.via !== "tailscale") {
+                tailnetStarted = false;
+                await tailnet.stop().catch((err) => console.warn(`mobile: tailscale rollback stop failed: ${err}`));
+              }
+              throw e;
+            }
+          });
+          loginRes = run.res;
+          startedHere = run.startedNow;
+        } catch (e) {
+          throw new Failed({ kind: "upstream", message: String(e) });
+        }
+        if (disposed || !loginRes) {
+          if (startedHere) void stopTailnet("disposed during login");
+          return { login: null };
+        }
+        const next: MobileSavedLink = { via: "tailscale" };
+        try {
+          await storage.setItem(MOBILE_LINK_KEY, JSON.stringify(next));
+        } catch (e) {
+          if (startedHere && saved()?.via !== "tailscale") {
+            void stopTailnet("rollback storage");
+          }
+          throw new Failed({ kind: "io", message: `save mobile link failed: ${e}` });
+        }
+        if (disposed) {
+          if (startedHere) void stopTailnet("disposed after storage");
+          return { login: loginRes.online ? null : loginRes.authUrl || null };
+        }
+        const sameAccount =
+          saved()?.via === "tailscale" &&
+          loginRes.online &&
+          Boolean(activeTailscaleLogin) &&
+          loginRes.login === activeTailscaleLogin;
+        credGen += 1;
+        dirSeq += 1;
+        inFlightGen = -1;
+        clearPoll();
+        clearDropTimer();
+        if (!sameAccount) {
+          dropAllPeers();
+          directory.set([]);
+          hubOnline.set(false);
+          everConnected.set(false);
+          activeTailscaleLogin = "";
+        }
+        revoked.set(false);
+        expired.set(false);
+        if (loginRes.login) {
+          tailscaleLogin.set(loginRes.login);
+          if (loginRes.online) activeTailscaleLogin = loginRes.login;
+        }
+        if (loginRes.online && loginRes.port > 0 && loginRes.token) {
+          const baseUrl = `http://127.0.0.1:${loginRes.port}`;
+          const changed = !activeTransport || activeTransport.baseUrl !== baseUrl || activeTransport.token !== loginRes.token;
+          activeTransport = { baseUrl, token: loginRes.token };
+          if (changed && peers.size > 0) {
+            for (const peer of peers.values()) peer.reconnect();
+          }
+        }
+        saved.set(next);
+        return { login: loginRes.online ? null : loginRes.authUrl || null };
+      }
+
       const next = await pairDeviceCloudflare(choice.url, choice.code, deviceName, fetchFn);
       try {
         await storage.setItem(MOBILE_LINK_KEY, JSON.stringify(next));
@@ -412,7 +719,11 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
       hubOnline.set(false);
       everConnected.set(false);
       revoked.set(false);
+      expired.set(false);
+      tailscaleLogin.set("");
+      activeTailscaleLogin = "";
       saved.set(next);
+      void stopTailnet("cloudflare switch");
       return { login: null, id: next.id };
     } finally {
       setting = false;
@@ -421,11 +732,13 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
 
   const connState = (): MobileConnState => {
     if (!restored()) return "connecting";
-    if (!saved()) return "unlinked";
-    if (revoked()) return "revoked";
+    const cur = saved();
+    if (!cur) return "unlinked";
+    if (cur.via === "cloudflare" && revoked()) return "revoked";
+    if (cur.via === "tailscale" && expired()) return "expired";
     if (hubOnline()) return "open";
     return everConnected() ? "reconnecting" : "connecting";
   };
 
-  return { coreFor, machines, refresh, getLink, setLink, connState, saved, revoked, dispose };
+  return { coreFor, machines, refresh, resume, getLink, setLink, connState, saved, revoked, expired, dispose };
 }
