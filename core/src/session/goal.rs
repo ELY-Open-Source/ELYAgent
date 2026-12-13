@@ -75,6 +75,9 @@ pub struct Run {
     /// The running turn's messages, sent again if it fails before the agent opened a session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<String>,
+    /// Starting seq in `main.jsonl` where `pending` User events begin; None when already recorded or empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_seq: Option<u64>,
     /// A Goal session the last Core left running; `resume` continues it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume: bool,
@@ -134,6 +137,7 @@ impl Live {
         let stopped = std::mem::take(&mut self.stopping);
         let status = if stopped { Status::Waiting } else { status };
         let failed = status == Status::Stuck;
+        self.meta.run.pending_seq = None;
         if !failed {
             self.meta.run.pending.clear();
         }
@@ -234,6 +238,9 @@ impl Sessions {
         info!(session = %id, on, "Goal switched");
         if let (false, true, Some((n, abort))) = (on, s.delayed, &s.turn) {
             s.stopping = true;
+            if s.agent.is_none() {
+                s.cancel_connect.send_modify(|v| *v += 1);
+            }
             abort.abort();
             info!(session = %id, turn = n, "Goal off ends the retry wait");
         }

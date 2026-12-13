@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -62,7 +63,10 @@ struct Worker {
     option: Option<String>,
 }
 
+static ROUTE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
 struct Route {
+    epoch: u64,
     policy: Policy,
     stage: Stage,
     worker: Option<Worker>,
@@ -72,10 +76,11 @@ type Routes = Arc<Mutex<HashMap<String, Route>>>;
 /// Per-session event receivers; a session without one goes to the connection's shared event channel.
 type Sinks = Arc<Mutex<HashMap<String, UnboundedSender<Event>>>>;
 
-/// Owns a route this call created; dropping it before `ready` removes the route.
+/// Owns a route this call created; dropping it before `ready` removes only its own generation.
 struct Claim {
     routes: Routes,
     id: String,
+    epoch: u64,
     armed: bool,
 }
 
@@ -86,12 +91,13 @@ impl Claim {
             warn!(session = %id, "session id already routed; claim refused");
             return None;
         }
-        map.insert(id.to_owned(), Route { policy, stage, worker: None });
-        Some(Self { routes: routes.clone(), id: id.to_owned(), armed: true })
+        let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
+        map.insert(id.to_owned(), Route { epoch, policy, stage, worker: None });
+        Some(Self { routes: routes.clone(), id: id.to_owned(), epoch, armed: true })
     }
 
     fn ready(mut self, worker: Option<Worker>) {
-        if let Some(r) = lock(&self.routes).get_mut(&self.id) {
+        if let Some(r) = lock(&self.routes).get_mut(&self.id).filter(|r| r.epoch == self.epoch) {
             r.stage = Stage::Ready;
             r.worker = worker;
         }
@@ -102,8 +108,11 @@ impl Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         if self.armed {
-            lock(&self.routes).remove(&self.id);
-            debug!(session = %self.id, "unfinished session route removed");
+            let mut map = lock(&self.routes);
+            if map.get(&self.id).is_some_and(|r| r.epoch == self.epoch) {
+                map.remove(&self.id);
+                debug!(session = %self.id, epoch = self.epoch, "unfinished session route removed");
+            }
         }
     }
 }
@@ -276,11 +285,11 @@ fn unlocked(routes: &Routes, session: &str, id: &str) -> Result<(), AcpError> {
     }
 }
 
-/// Moves a load route out of Loading only if the caller still owns it.
-fn advance(routes: &Routes, id: &str) {
+/// Moves a load route out of Loading only if the same generation still owns it.
+fn advance(routes: &Routes, id: &str, epoch: u64) {
     match lock(routes).get_mut(id) {
-        Some(r) if r.stage == Stage::Loading => r.stage = Stage::Preparing,
-        _ => debug!(session = %id, "load answered after its caller left"),
+        Some(r) if r.epoch == epoch && r.stage == Stage::Loading => r.stage = Stage::Preparing,
+        _ => debug!(session = %id, epoch, "load answered after its caller left"),
     }
 }
 
@@ -404,9 +413,9 @@ impl Connection {
             return Err(AcpError::NoLoad);
         }
         let claim = Claim::take(&self.routes, id, policy, Stage::Loading).ok_or_else(|| AcpError::SessionExists(id.to_owned()))?;
-        let (routes, sid) = (self.routes.clone(), id.to_owned());
+        let (routes, sid, epoch) = (self.routes.clone(), id.to_owned(), claim.epoch);
         let request = LoadSessionRequest::new(id.to_owned(), cwd.to_path_buf());
-        let (r, ()) = self.ordered(request, move |_| advance(&routes, &sid)).await?;
+        let (r, ()) = self.ordered(request, move |_| advance(&routes, &sid, epoch)).await?;
         self.ready(claim, "load", policy, r.modes, r.config_options, mode).await
     }
 
@@ -512,12 +521,29 @@ impl Connection {
         Ok(r.config_options)
     }
 
-    pub async fn prompt(&self, session: &str, text: &str) -> Result<Turn, AcpError> {
+    /// Enqueues a prompt synchronously so callers holding a lock can order it against `cancel`, returning a receiver for the turn result.
+    pub fn start_prompt(&self, session: &str, text: &str) -> Result<oneshot::Receiver<Result<Turn, AcpError>>, AcpError> {
         usable(&self.routes, session, false)?;
         let request = PromptRequest::new(session.to_owned(), vec![ContentBlock::Text(TextContent::new(text))]);
-        let r = self.cx.send_request(request).block_task().await.map_err(AcpError::from_acp)?;
-        info!(%session, stop = ?r.stop_reason, usage = ?r.usage, "turn finished");
-        Ok(Turn { stop_reason: r.stop_reason, usage: r.usage })
+        let (tx, rx) = oneshot::channel();
+        let sid = session.to_owned();
+        let handler = move |r: Result<<PromptRequest as JsonRpcRequest>::Response, agent_client_protocol::Error>| {
+            let turn = r.map_err(AcpError::from_acp).map(|r| {
+                info!(session = %sid, stop = ?r.stop_reason, usage = ?r.usage, "turn finished");
+                Turn { stop_reason: r.stop_reason, usage: r.usage }
+            });
+            if tx.send(turn).is_err() {
+                debug!(session = %sid, "prompt response dropped by caller");
+            }
+            std::future::ready(Ok(()))
+        };
+        self.cx.prepare_request(request).on_receiving_result(handler).map_err(AcpError::from_acp)?;
+        Ok(rx)
+    }
+
+    pub async fn prompt(&self, session: &str, text: &str) -> Result<Turn, AcpError> {
+        let rx = self.start_prompt(session, text)?;
+        rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))?
     }
 
     pub fn cancel(&self, session: &str) -> Result<(), AcpError> {
@@ -572,7 +598,8 @@ mod tests {
     }
 
     fn put(routes: &Routes, id: &str, policy: Policy, stage: Stage, worker: Option<Worker>) {
-        lock(routes).insert(id.into(), Route { policy, stage, worker });
+        let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
+        lock(routes).insert(id.into(), Route { epoch, policy, stage, worker });
     }
 
     fn note(sid: &str, update: SessionUpdate) -> SessionNotification {
@@ -637,9 +664,19 @@ mod tests {
         let routes: Routes = Arc::default();
         drop(Claim::take(&routes, "new", Policy::ReadOnly, Stage::Preparing));
         assert!(lock(&routes).get("new").is_none());
-        drop(Claim::take(&routes, "load", Policy::ReadOnly, Stage::Loading));
-        advance(&routes, "load");
+        let dropped = Claim::take(&routes, "load", Policy::ReadOnly, Stage::Loading).expect("load claim");
+        let old_epoch = dropped.epoch;
+        drop(dropped);
+        advance(&routes, "load", old_epoch);
         assert!(lock(&routes).get("load").is_none());
+        let retried = Claim::take(&routes, "load", Policy::ReadOnly, Stage::Loading).expect("retry claim");
+        let new_epoch = retried.epoch;
+        assert_ne!(old_epoch, new_epoch);
+        advance(&routes, "load", old_epoch);
+        assert!(!route(&routes, &usage("load")), "stale load response must not advance a retried load");
+        advance(&routes, "load", new_epoch);
+        assert!(route(&routes, &usage("load")));
+        drop(retried);
         let claim = Claim::take(&routes, "kept", Policy::ReadOnly, Stage::Preparing).expect("claim");
         claim.ready(None);
         assert_eq!(lock(&routes).get("kept").map(|r| r.stage), Some(Stage::Ready));

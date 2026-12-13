@@ -8,7 +8,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
-use super::{SessionError, Sessions};
+use super::{Live, SessionError, Sessions};
 use crate::acp::{self, AcpError, Connection};
 use crate::protocol;
 
@@ -32,7 +32,7 @@ impl Sessions {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             s.asks.push_back((question, earlier, tx));
-            if !s.asking {
+            if !s.asking && !s.stopping {
                 s.asking = true;
                 tokio::spawn(self.clone().asker(id.to_owned()));
             }
@@ -40,15 +40,24 @@ impl Sessions {
         rx.await.map_err(|_| SessionError::Agent(anyhow!("follow-up task ended without an answer")))?
     }
 
-    /// Answers the session's follow-ups one by one until none is waiting; an error once the session is deleted becomes not found.
+    /// Restarts the follow-up queue when a pending stop or abandoned delete ends while questions are waiting.
+    pub(super) fn resume_asks(self: &Arc<Self>, id: &str, s: &mut Live) {
+        if !s.asking && !s.deleting && !s.stopping && !s.asks.is_empty() {
+            s.asking = true;
+            tokio::spawn(self.clone().asker(id.to_owned()));
+            info!(session = %id, "follow-up queue resumed");
+        }
+    }
+
+    /// Answers the session's follow-ups one by one until none is waiting; pauses while a stop or delete is pending and turns deleted errors into not found.
     async fn asker(self: Arc<Self>, id: String) {
         loop {
             let (question, earlier, reply) = {
                 let mut live = self.lock();
                 let Some(s) = live.get_mut(&id) else { return };
-                match s.asks.pop_front() {
-                    Some(next) => next,
-                    None => {
+                match s.asks.front().is_some() && !s.deleting && !s.stopping {
+                    true => s.asks.pop_front().expect("queue checked non-empty under the lock"),
+                    false => {
                         s.asking = false;
                         return;
                     }

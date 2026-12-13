@@ -518,7 +518,7 @@ async fn a_retry_resends_the_failed_message_unrecorded_and_goal_off_ends_the_wai
     assert!(saved.contains("\"pending\": [\n    \"the task\"\n  ]"), "{saved}");
     assert!(saved.contains("\"brief\": true") && saved.contains("\"failures\": 1"), "{saved}");
     let shown = &listed[0];
-    assert!(["brief", "failures", "pending", "run", "idle", "head", "resume"].iter().all(|k| shown.get(k).is_none()), "{shown}");
+    assert!(["brief", "failures", "pending", "pending_seq", "run", "idle", "head", "resume"].iter().all(|k| shown.get(k).is_none()), "{shown}");
     assert!(ended < Duration::from_secs(2), "Goal off took {ended:?}");
     assert_eq!(events.last(), Some(&Kind::Status { status: Status::Waiting }), "{events:?}");
 }
@@ -537,4 +537,276 @@ async fn goal_turned_on_during_a_turn_sends_the_brief_with_the_next_prompt() {
     assert_eq!(texts[0], "stub: plain");
     assert!(texts[1].starts_with("stub: Continue\n\nGoal mode is enabled."), "{texts:?}");
     assert_eq!(texts[2], "stub: Continue", "the brief went out twice: {texts:?}");
+}
+
+#[tokio::test]
+async fn send_immediately_followed_by_stop_does_not_run_orphaned_prompt() {
+    let root = workdir("session-send-stop");
+    // No `--load`: if any concurrent stop killed the warm agent, the final `"kept"` send would fail with NoLoad.
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &["--delay", "2"])])).unwrap();
+    let meta = sessions.create(new(&root, "stub", "warm")).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    for i in 0..20 {
+        sessions.send(&meta.id, format!("cancelled-{i}")).unwrap();
+        if i >= 10 {
+            tokio::task::yield_now().await;
+        }
+        let started = Instant::now();
+        sessions.stop(&meta.id).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "stop #{i} took {:?}", started.elapsed());
+        assert_eq!(status(&sessions, &meta.id), Status::Waiting);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    sessions.send(&meta.id, "kept".into()).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let events = kinds(&sessions, &meta.id);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let errors: Vec<_> = events.iter().filter(|k| matches!(k, Kind::Error { .. })).collect();
+    assert!(errors.is_empty(), "concurrent stop must not kill the warm agent or emit errors: {errors:?}");
+    let texts: Vec<&str> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["stub: warm", "stub: kept"], "stopped prompts must not run: {events:?}");
+}
+
+#[tokio::test]
+async fn failed_save_leaves_no_orphan_event_in_thread() {
+    let root = workdir("session-save-commit-point");
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
+    let meta = sessions.create(new(&root, "stub", "first")).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let before = kinds(&sessions, &meta.id);
+    let mut sub = sessions.subscribe();
+    let meta_path = root.join("sessions").join(&meta.id).join("session.json");
+    let saved = fs::read(&meta_path).unwrap();
+    fs::remove_file(&meta_path).unwrap();
+    fs::create_dir(&meta_path).unwrap();
+
+    let err = sessions.send(&meta.id, "rejected-save".into()).err();
+    assert!(matches!(err, Some(SessionError::Store(_))), "{err:?}");
+    assert_eq!(kinds(&sessions, &meta.id), before, "failed save must leave no orphan event in main.jsonl");
+    assert!(sub.try_recv().is_err(), "failed save must not publish any thread event");
+
+    fs::remove_dir(&meta_path).unwrap();
+    fs::write(&meta_path, &saved).unwrap();
+    sessions.send(&meta.id, "after-restore".into()).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let events = kinds(&sessions, &meta.id);
+    let seqs: Vec<u64> = store::read(&sessions.thread_path(&meta.id, "main").unwrap(), 0, 1000).unwrap().into_iter().map(|e| e.seq).collect();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(users(&events), ["first", "after-restore"], "{events:?}");
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>(), "seq gap after failed save");
+}
+
+#[tokio::test]
+async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
+    let root = workdir("session-hung-connect");
+    let id_del = "0123456789abcdef0123456789abcdef";
+    let id_stop = "fedcba9876543210fedcba9876543210";
+    let id_resume = "11223344556677889900aabbccddeeff";
+    seed(&root, id_del, Status::Waiting, false, &[Kind::User { text: "t".into() }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_stop, Status::Waiting, false, &[Kind::User { text: "t".into() }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_resume, Status::Waiting, false, &[Kind::User { text: "t".into() }, Kind::Status { status: Status::Waiting }]);
+    let resume_meta = root.join("sessions").join(id_resume).join("session.json");
+    let mut rm: serde_json::Value = serde_json::from_slice(&fs::read(&resume_meta).unwrap()).unwrap();
+    rm["agent"] = serde_json::json!("once");
+    rm["acp"] = serde_json::Value::Null;
+    fs::write(&resume_meta, serde_json::to_vec_pretty(&rm).unwrap()).unwrap();
+    let marker = root.join("hung.once");
+    let sessions = Sessions::open(
+        &root.join("sessions"),
+        enabled(vec![
+            stub("stub", &["--hang-init", "--fork"]),
+            stub("once", &["--hang-once", marker.to_str().unwrap(), "--fork"]),
+        ]),
+    )
+    .unwrap();
+
+    // Case 1: follow-up holds `link` inside hung `connect`, then `delete` arrives.
+    let asking_del = tokio::spawn({
+        let (sessions, id) = (sessions.clone(), id_del.to_owned());
+        async move { sessions.followup(&id, "q".into(), Vec::new()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let start = Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), sessions.delete(id_del)).await.expect("delete deadlocked on hung followup connect").unwrap();
+    let del_ans = tokio::time::timeout(Duration::from_secs(5), asking_del).await.expect("followup task hung after delete").unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(matches!(del_ans, Err(SessionError::NotFound(_))), "{del_ans:?}");
+
+    // Case 2a: always-hanging stub proves a queued second follow-up pauses during `stop` instead of grabbing `link`.
+    let asking_stop_1 = tokio::spawn({
+        let (sessions, id) = (sessions.clone(), id_stop.to_owned());
+        async move { sessions.followup(&id, "q1".into(), Vec::new()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut asking_stop_2 = Box::pin(sessions.followup(id_stop, "q2".into(), Vec::new()));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(asking_stop_2.as_mut().poll(cx).is_pending())).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    sessions.send(id_stop, "go".into()).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(5), sessions.stop(id_stop)).await.expect("stop deadlocked with queued second followup").unwrap();
+    let stop_ans_1 = tokio::time::timeout(Duration::from_secs(5), asking_stop_1).await.expect("first followup hung after stop").unwrap();
+    assert!(stop_ans_1.is_err(), "cancelled connect should fail first followup cleanly: {stop_ans_1:?}");
+    assert_eq!(status(&sessions, id_stop), Status::Waiting);
+    tokio::time::timeout(Duration::from_secs(5), sessions.delete(id_stop)).await.expect("delete deadlocked on resumed second followup").unwrap();
+    let stop_ans_2 = tokio::time::timeout(Duration::from_secs(5), asking_stop_2).await.expect("second followup hung after delete");
+    assert!(matches!(stop_ans_2, Err(SessionError::NotFound(_))), "{stop_ans_2:?}");
+
+    // Case 2b: `--hang-once` proves `q1` fails after `stop` AND `q2` actually dequeues and answers `"stub: q2"`.
+    let asking_r1 = tokio::spawn({
+        let (sessions, id) = (sessions.clone(), id_resume.to_owned());
+        async move { sessions.followup(&id, "q1".into(), Vec::new()).await }
+    });
+    let wait_mark = Instant::now();
+    while !marker.exists() {
+        assert!(wait_mark.elapsed() < Duration::from_secs(5), "q1 did not enter hung initialize");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut asking_r2 = Box::pin(sessions.followup(id_resume, "q2".into(), Vec::new()));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(asking_r2.as_mut().poll(cx).is_pending())).await, "q2 must queue behind q1");
+    sessions.send(id_resume, "go".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), sessions.stop(id_resume)).await.expect("stop deadlocked on hang-once followup").unwrap();
+    let r1 = tokio::time::timeout(Duration::from_secs(5), asking_r1).await.expect("q1 hung after stop").unwrap();
+    assert!(r1.is_err(), "q1 must fail cleanly after stop: {r1:?}");
+    let r2 = tokio::time::timeout(Duration::from_secs(5), asking_r2).await.expect("q2 did not dequeue and finish after stop").unwrap();
+    assert_eq!(r2.text, "stub: q2");
+    assert_eq!(status(&sessions, id_resume), Status::Waiting);
+    sessions.delete(id_resume).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn goal_retry_wait_stop_and_goal_off_do_not_deadlock_on_hung_followup() {
+    let root = workdir("session-goal-retry-hung-followup");
+    let (d1, d2) = (root.join("p1"), root.join("p2"));
+    fs::create_dir(&d1).unwrap();
+    fs::create_dir(&d2).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("login", &["--login"])])).unwrap();
+    let m_stop = sessions.create(goal(&d1, "login", "t1")).unwrap();
+    let m_off = sessions.create(goal(&d2, "login", "t2")).unwrap();
+    let start = Instant::now();
+    while !retrying(&kinds(&sessions, &m_stop.id)) || !retrying(&kinds(&sessions, &m_off.id)) {
+        assert!(start.elapsed() < Duration::from_secs(30), "retry wait was not entered");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sessions.set_settings(enabled(vec![stub("login", &["--hang-init", "--fork"])]));
+
+    // Subcase 1: follow-up grabs `link` during delayed retry wait, then `stop()` arrives.
+    let f_stop = tokio::spawn({
+        let (sessions, id) = (sessions.clone(), m_stop.id.clone());
+        async move { sessions.followup(&id, "q".into(), Vec::new()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_secs(5), sessions.stop(&m_stop.id)).await.expect("stop deadlocked during retry wait").unwrap();
+    let r_stop = tokio::time::timeout(Duration::from_secs(5), f_stop).await.expect("followup hung after retry stop").unwrap();
+    assert!(r_stop.is_err(), "{r_stop:?}");
+    assert_eq!(status(&sessions, &m_stop.id), Status::Waiting);
+
+    // Subcase 2: follow-up grabs `link` during delayed retry wait, then `set_goal(false)` arrives.
+    let f_off = tokio::spawn({
+        let (sessions, id) = (sessions.clone(), m_off.id.clone());
+        async move { sessions.followup(&id, "q".into(), Vec::new()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    sessions.set_goal(&m_off.id, false).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wait_for(&sessions, &m_off.id, Status::Waiting))
+        .await
+        .expect("set_goal(false) deadlocked during retry wait");
+    let r_off = tokio::time::timeout(Duration::from_secs(5), f_off).await.expect("followup hung after goal off").unwrap();
+    assert!(r_off.is_err(), "{r_off:?}");
+
+    sessions.delete(&m_stop.id).await.unwrap();
+    sessions.delete(&m_off.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
+    let root = workdir("session-reconcile-open");
+    let (d_first, d_queued, d_partial, d_retry) = (root.join("p1"), root.join("p2"), root.join("p3"), root.join("p4"));
+    for d in [&d_first, &d_queued, &d_partial, &d_retry] {
+        fs::create_dir(d).unwrap();
+    }
+    let id_first = "0123456789abcdef0123456789abcdef";
+    let id_queued = "fedcba9876543210fedcba9876543210";
+    let id_partial = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let id_retry = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let patch = |id: &str, dir: &Path, extra: serde_json::Value| {
+        let path = root.join("sessions").join(id).join("session.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        v["dir"] = serde_json::json!(dir);
+        v["acp"] = serde_json::Value::Null;
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    };
+
+    // 1. First-turn crash after session.json save before main.jsonl append (empty thread): must NOT be deleted.
+    seed(&root, id_first, Status::Running, false, &[]);
+    patch(id_first, &d_first, serde_json::json!({ "pending": ["first"], "pending_seq": 1 }));
+
+    // 2. Queued Goal turn B crash after save(pending=["B"], pending_seq=4, idle=0) before append_all: reconciles B and runs full 3 idle turns.
+    seed(
+        &root,
+        id_queued,
+        Status::Running,
+        true,
+        &[Kind::User { text: "A".into() }, Kind::Status { status: Status::Running }, Kind::Text { text: "stub: A".into() }],
+    );
+    patch(id_queued, &d_queued, serde_json::json!({ "pending": ["B"], "pending_seq": 4, "idle": 0, "failures": 0 }));
+
+    // 3. Partial write crash: pending=["B","C"] starting at seq 4, thread already has seq 4 User("B") -> reconciles only "C".
+    seed(
+        &root,
+        id_partial,
+        Status::Running,
+        false,
+        &[
+            Kind::User { text: "A".into() },
+            Kind::Status { status: Status::Running },
+            Kind::Text { text: "stub: A".into() },
+            Kind::User { text: "B".into() },
+        ],
+    );
+    patch(id_partial, &d_partial, serde_json::json!({ "pending": ["B", "C"], "pending_seq": 4 }));
+
+    // 4. Retry crash (pending_seq absent): must not duplicate existing User.
+    seed(
+        &root,
+        id_retry,
+        Status::Running,
+        false,
+        &[Kind::User { text: "A".into() }, Kind::Status { status: Status::Running }],
+    );
+    patch(id_retry, &d_retry, serde_json::json!({ "pending": ["A"], "idle": 2, "failures": 1 }));
+
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
+    let first_events = kinds(&sessions, id_first);
+    assert_eq!(first_events, [Kind::User { text: "first".into() }, Kind::Status { status: Status::Waiting }]);
+    assert_eq!(status(&sessions, id_first), Status::Waiting);
+
+    let partial_events = kinds(&sessions, id_partial);
+    assert_eq!(users(&partial_events), ["A", "B", "C"], "{partial_events:?}");
+    assert_eq!(partial_events.last(), Some(&Kind::Status { status: Status::Waiting }));
+
+    let retry_events = kinds(&sessions, id_retry);
+    assert_eq!(users(&retry_events), ["A"], "{retry_events:?}");
+    let retry_saved: serde_json::Value = serde_json::from_slice(&fs::read(root.join("sessions").join(id_retry).join("session.json")).unwrap()).unwrap();
+    assert_eq!(retry_saved["idle"], 2);
+    assert_eq!(retry_saved["failures"], 1);
+    assert!(retry_saved.get("pending_seq").is_none());
+
+    sessions.resume();
+    wait_for(&sessions, id_queued, Status::Stuck).await;
+    let queued_events = kinds(&sessions, id_queued);
+    for id in [id_first, id_queued, id_partial, id_retry] {
+        sessions.delete(id).await.unwrap();
+    }
+    fs::remove_dir_all(&root).unwrap();
+
+    let queued_texts: Vec<&str> = queued_events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(users(&queued_events), ["A", "B", text::CONTINUE, text::CONTINUE], "{queued_events:?}");
+    assert_eq!(queued_texts, ["stub: A", "stub: B", "stub: Continue", "stub: Continue"], "must resume B with full 3 idle turns: {queued_texts:?}");
 }

@@ -61,6 +61,12 @@ struct Script {
     /// The `ely` binary for Goal: a prompt naming `ely tasks` writes TASKS.md with 5 open items and registers it; later prompts tick one item each.
     #[arg(long)]
     tasks: Option<PathBuf>,
+    /// Leave `initialize` unanswered until stdin closes, simulating a hung ACP handshake.
+    #[arg(long)]
+    hang_init: bool,
+    /// Leave `initialize` unanswered only when creating this marker file succeeds; later processes proceed normally.
+    #[arg(long)]
+    hang_once: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -261,12 +267,22 @@ async fn main() -> Result<(), Error> {
     info!(?script, "stub agent started");
     let state = Arc::new(State::default());
     let (new_state, load_state, fork_state, prompt_state, cancel_state) = (state.clone(), state.clone(), state.clone(), state.clone(), state);
-    let (fork, login, load, can_load) = (script.fork, script.login, script.load.clone(), script.load.is_some());
+    let (fork, login, load, can_load, hang_init, hang_once) =
+        (script.fork, script.login, script.load.clone(), script.load.is_some(), script.hang_init, script.hang_once.clone());
     Agent
         .v1()
         .name("ely-stub")
         .on_receive_request(
-            async move |init: InitializeRequest, responder, _cx| {
+            async move |init: InitializeRequest, responder, cx: ConnectionTo<Client>| {
+                let should_hang = hang_init
+                    || hang_once.as_ref().is_some_and(|p| std::fs::OpenOptions::new().write(true).create_new(true).open(p).is_ok());
+                if should_hang {
+                    return cx.spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(300)).await;
+                        drop(responder);
+                        Ok(())
+                    });
+                }
                 let mut sessions = SessionCapabilities::new();
                 if fork {
                     sessions = sessions.fork(SessionForkCapabilities::new());

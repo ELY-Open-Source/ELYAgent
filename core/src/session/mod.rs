@@ -4,10 +4,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue};
-use anyhow::{Context, anyhow, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -18,22 +18,20 @@ use tracing::{debug, error, info, warn};
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::agents::{AgentError, Decl, Settings};
 use crate::files::{self, FilesError};
-use crate::home;
 use crate::protocol;
 use crate::store::{self, Kind, Status, Thread};
 
+mod disk;
 mod followup;
 mod goal;
 mod swarm;
 
+pub(crate) use disk::{canonical, new_id};
+use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, reconcile_pending, save, valid_id};
 pub use goal::{Progress, Run, TasksError};
 use goal::Origin;
 pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
 
-const META: &str = "session.json";
-const MAIN: &str = "main.jsonl";
-/// The workflow prompt of a Swarm session, sent before the first message of each new main ACP session.
-const PROMPT: &str = "prompt.md";
 /// Name of the main thread in the protocol; Worker threads are named by their role.
 pub const MAIN_THREAD: &str = "main";
 const NOTES: usize = 4096;
@@ -180,6 +178,10 @@ struct Live {
     slots: Arc<Semaphore>,
     /// Set once delete removes the session, so Worker agents still starting give up.
     closed: watch::Sender<bool>,
+    /// Bumped on delete or pre-agent stop so any in-flight `connect` cancels and releases `link`.
+    cancel_connect: watch::Sender<u64>,
+    /// Turn number whose prompt has already been dispatched to the agent.
+    prompting: u64,
     /// Stop or delete asked the running turn to end; only messages sent after the stop follow it.
     stopping: bool,
     /// Messages sent while a turn runs, sent together when it ends; a stop drops those sent before it.
@@ -200,6 +202,8 @@ impl Live {
             seats,
             slots: swarm::slots(),
             closed: watch::Sender::new(false),
+            cancel_connect: watch::Sender::new(0),
+            prompting: 0,
             stopping: false,
             queued: Vec::new(),
             delayed: false,
@@ -280,6 +284,7 @@ impl Drop for Deleting<'_> {
             s.deleting = false;
             info!(session = %self.id, "delete abandoned");
             self.sessions.resume_runners(self.id, s);
+            self.sessions.resume_asks(self.id, s);
         }
     }
 }
@@ -330,21 +335,23 @@ impl Sessions {
             meta.run = run;
             meta.title = title(&meta.title);
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
-            let thread = Thread::open(&dir.join(MAIN))?;
-            let events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
+            let mut thread = Thread::open(&dir.join(MAIN))?;
+            let mut events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
+            reconcile_pending(&mut thread, &meta, &mut events)?;
             if events.is_empty() {
                 drop(thread);
                 discard(&dir)?;
                 warn!(dir = %dir.display(), "session without any event removed");
                 continue;
             }
-            let last = events.into_iter().rev().find_map(|e| match e.kind {
+            let last = events.iter().rev().find_map(|e| match e.kind {
                 Kind::Status { status } => Some(status),
                 _ => None,
             });
             let seats = swarm::seats(&dir, &meta.workers)?;
             let mut session = Live::new(meta, thread, seats, notes.clone());
             if session.meta.status == Status::Running {
+                session.meta.run.pending_seq = None;
                 session.meta.run.resume = session.meta.goal;
                 session.set_status(root, Status::Waiting)?;
                 info!(session = %name, goal = session.meta.goal, "running session from the last Core marked waiting");
@@ -428,21 +435,7 @@ impl Sessions {
         };
         let home = self.root.join(&id);
         let prompt = new.swarm.map(|s| s.prompt);
-        let made = fs::create_dir(&home)
-            .with_context(|| format!("create {}", home.display()))
-            .and_then(|()| Thread::open(&home.join(MAIN)))
-            .and_then(|thread| match &prompt {
-                Some(p) => home::write_file(&home.join(PROMPT), p.as_bytes()).with_context(|| format!("write {}", home.join(PROMPT).display())).map(|()| thread),
-                None => Ok(thread),
-            })
-            .and_then(|thread| swarm::seats(&home, &meta.workers).map(|seats| (thread, seats)))
-            .and_then(|made| save(&self.root, &meta).map(|()| made));
-        let (thread, seats) = made.map_err(|e| {
-            if let Err(r) = discard(&home) {
-                error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a half-created session");
-            }
-            SessionError::Store(e)
-        })?;
+        let (thread, seats) = init_home(&self.root, &meta, prompt.as_deref())?;
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
         live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone()));
         if let Err(e) = self.start(&mut live, &id, vec![new.text], Duration::ZERO, Origin::User) {
@@ -478,6 +471,10 @@ impl Sessions {
         let before = session.meta.clone();
         let mut meta = Meta { status: Status::Running, active: now().map_err(SessionError::Store)?, ..before.clone() };
         (meta.run.pending, meta.run.resume) = (texts.clone(), false);
+        meta.run.pending_seq = match origin {
+            Origin::Retry => None,
+            _ => Some(session.thread.next_seq()),
+        };
         if origin == Origin::User {
             (meta.run.idle, meta.run.failures) = (0, 0);
         }
@@ -514,7 +511,7 @@ impl Sessions {
                     s.delayed = false;
                 }
             }
-            sessions.turn(owned, prompt).await
+            sessions.turn(owned, n, prompt).await
         });
         session.turn = Some((n, inner.abort_handle()));
         session.delayed = !delay.is_zero();
@@ -534,6 +531,7 @@ impl Sessions {
             let mut live = self.lock();
             let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             session.deleting = true;
+            session.cancel_connect.send_modify(|v| *v += 1);
         }
         let mut guard = Deleting { sessions: self, id, armed: true };
         self.halt(id).await?;
@@ -582,15 +580,21 @@ impl Sessions {
                 }
             }
             let Some((n, abort)) = &session.turn else { return Ok(()) };
+            if session.agent.is_none() {
+                session.cancel_connect.send_modify(|v| *v += 1);
+            }
             match &session.agent {
                 _ if session.delayed => {
                     abort.abort();
                     info!(session = %id, turn = n, "turn aborted during its delay");
                 }
-                Some(agent) => match agent.conn.cancel(&agent.session) {
+                Some(agent) if session.prompting == *n => match agent.conn.cancel(&agent.session) {
                     Ok(()) => info!(session = %id, turn = n, "cancel sent"),
                     Err(e) => error!(session = %id, turn = n, error = %e, "cancel failed"),
                 },
+                Some(_) => {
+                    info!(session = %id, turn = n, "stop marked before prompt was sent");
+                }
                 None => {
                     abort.abort();
                     info!(session = %id, turn = n, "turn aborted before its agent was ready");
@@ -676,6 +680,7 @@ impl Sessions {
         session.turn = None;
         let next = session.next(status, seen);
         session.ended.send_replace(n);
+        self.resume_asks(id, session);
         self.drop_tickets(id, true);
         let Some((texts, delay, origin)) = next.start else {
             session.end(&self.root, next.status);
@@ -692,27 +697,68 @@ impl Sessions {
         }
     }
 
-    /// The session's running agent, started first if there is none.
+    /// The session's running agent, started first if there is none; cancels startup if stop or delete fires meanwhile.
     async fn agent(&self, id: &str) -> anyhow::Result<Arc<Agent>> {
-        let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
-        let _held = link.lock().await;
-        let kept = self.lock().get(id).and_then(|s| s.agent.clone());
+        let (link, mut cancel, epoch) = {
+            let live = self.lock();
+            let s = live.get(id).filter(|s| !s.deleting && !s.stopping).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+            (s.link.clone(), s.cancel_connect.subscribe(), *s.cancel_connect.borrow())
+        };
+        let _held = tokio::select! {
+            biased;
+            _ = cancel.wait_for(|v| *v != epoch) => bail!("session {id} stopped or deleted while waiting for agent"),
+            held = link.lock() => held,
+        };
+        let kept = {
+            let live = self.lock();
+            let s = live
+                .get(id)
+                .filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch)
+                .ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+            s.agent.clone()
+        };
         match kept {
             Some(agent) => Ok(agent),
-            None => self.connect(id).await,
+            None => self.connect(id, cancel, epoch).await,
         }
     }
 
-    async fn turn(self: Arc<Self>, id: String, text: String) -> anyhow::Result<()> {
+    fn turn_cancelled(&self, id: &str, n: u64) -> bool {
+        self.lock().get(id).is_none_or(|s| s.stopping || s.deleting || s.turn.as_ref().map(|(m, _)| *m) != Some(n))
+    }
+
+    async fn turn(self: Arc<Self>, id: String, n: u64, text: String) -> anyhow::Result<()> {
         let id = id.as_str();
-        let agent = self.agent(id).await?;
-        let mut events = agent.events.lock().await;
-        let preface = agent.preface.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let text = match preface {
-            Some(prompt) => format!("{prompt}\n\n{text}"),
-            None => text,
+        if self.turn_cancelled(id, n) {
+            info!(session = %id, turn = n, "turn stopped before agent was acquired");
+            return Ok(());
+        }
+        let agent = match self.agent(id).await {
+            Ok(agent) => agent,
+            Err(e) if self.turn_cancelled(id, n) => {
+                info!(session = %id, turn = n, error = %format!("{e:#}"), "turn stopped while acquiring agent");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
         };
-        let prompt = agent.conn.prompt(&agent.session, &text);
+        let mut events = agent.events.lock().await;
+        let rx = {
+            let mut live = self.lock();
+            let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
+                info!(session = %id, turn = n, "turn stopped before prompt was sent");
+                return Ok(());
+            };
+            let mut preface = agent.preface.lock().unwrap_or_else(|e| e.into_inner());
+            let body = match preface.as_deref() {
+                Some(prompt) => format!("{prompt}\n\n{text}"),
+                None => text,
+            };
+            let rx = agent.conn.start_prompt(&agent.session, &body)?;
+            *preface = None;
+            s.prompting = n;
+            rx
+        };
+        let prompt = async move { rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))? };
         tokio::pin!(prompt);
         loop {
             tokio::select! {
@@ -747,21 +793,29 @@ impl Sessions {
     }
 
     /// Checks the agent and model are still enabled, starts the agent, opens or resumes its ACP session, applies the model and level, and keeps the agent.
-    async fn connect(&self, id: &str) -> anyhow::Result<Arc<Agent>> {
+    async fn connect(&self, id: &str, mut cancel: watch::Receiver<u64>, epoch: u64) -> anyhow::Result<Arc<Agent>> {
         let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
         let decl = self.usable(&meta)?;
-        let (tx, raw) = unbounded_channel();
-        let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
-        tokio::spawn(unrouted(raw));
-        let mode = decl.main.mode.as_deref();
-        let opened = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level]).await;
-        let session = match opened {
-            Ok(session) => session,
-            Err(e) => {
-                if let Err(c) = conn.close().await {
-                    warn!(session = %id, error = %c, "agent close after failed open");
+        let started = async {
+            let (tx, raw) = unbounded_channel();
+            let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
+            tokio::spawn(unrouted(raw));
+            let mode = decl.main.mode.as_deref();
+            match open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level]).await {
+                Ok(session) => Ok((conn, session)),
+                Err(e) => {
+                    if let Err(c) = conn.close().await {
+                        warn!(session = %id, error = %c, "agent close after failed open");
+                    }
+                    Err(e)
                 }
-                return Err(e.into());
+            }
+        };
+        let (conn, session) = tokio::select! {
+            started = started => started?,
+            _ = cancel.wait_for(|v| *v != epoch) => {
+                info!(session = %id, "agent startup cancelled by stop or delete");
+                bail!("session {id} stopped or deleted while its agent started");
             }
         };
         let preface = match (&meta.workflow, &meta.acp) {
@@ -782,7 +836,7 @@ impl Sessions {
         let (to_main, rx) = unbounded_channel();
         conn.deliver(&session, to_main);
         let agent = Arc::new(Agent::new(conn, session, rx, decl.worker.mode.clone(), preface));
-        match self.keep(id, &agent)? {
+        match self.keep(id, epoch, &agent)? {
             true => {
                 info!(session = %id, acp = %agent.session, "agent connected");
                 Ok(agent)
@@ -798,10 +852,10 @@ impl Sessions {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&meta.agent, meta.model.as_deref())
     }
 
-    /// Stores the agent and its ACP session id; false when the session is gone. The turn's error path closes the agent if saving fails.
-    fn keep(&self, id: &str, agent: &Arc<Agent>) -> anyhow::Result<bool> {
+    /// Stores the agent and its ACP session id; false when the session is gone or startup was cancelled. The turn's error path closes the agent if saving fails.
+    fn keep(&self, id: &str, epoch: u64, agent: &Arc<Agent>) -> anyhow::Result<bool> {
         let mut live = self.lock();
-        let Some(s) = live.get_mut(id) else { return Ok(false) };
+        let Some(s) = live.get_mut(id).filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch) else { return Ok(false) };
         s.agent = Some(agent.clone());
         if s.meta.acp.as_deref() != Some(agent.session.as_str()) {
             let meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
@@ -873,60 +927,6 @@ async fn close(agent: &Agent) {
     if let Err(e) = agent.conn.close().await {
         warn!(acp = %agent.session, error = %e, "agent close");
     }
-}
-
-/// Removes a session directory, session.json first so a partial removal is cleaned up on the next load.
-fn discard(dir: &Path) -> anyhow::Result<()> {
-    match fs::remove_file(dir.join(META)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e).with_context(|| format!("remove {}", dir.join(META).display())),
-        _ => {}
-    }
-    fs::remove_dir_all(dir).with_context(|| format!("remove {}", dir.display()))
-}
-
-/// session.json: the session as the app sees it plus Goal's own state.
-#[derive(Serialize, Deserialize)]
-struct Stored<M> {
-    #[serde(flatten)]
-    meta: M,
-    #[serde(flatten)]
-    run: Run,
-}
-
-fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
-    let path = root.join(&meta.id).join(META);
-    let body = serde_json::to_vec_pretty(&Stored { meta, run: meta.run.clone() }).context("encode session")?;
-    home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))
-}
-
-/// The resolved directory; on Windows a plain drive path drops the `\\?\` prefix agents may not accept.
-pub(crate) fn canonical(dir: &Path) -> std::io::Result<PathBuf> {
-    let path = fs::canonicalize(dir)?;
-    #[cfg(windows)]
-    {
-        if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
-            && rest.as_bytes().get(1) == Some(&b':')
-        {
-            return Ok(PathBuf::from(rest));
-        }
-    }
-    Ok(path)
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// 16 random bytes in hex; session ids and `ely ask` tickets.
-pub(crate) fn new_id() -> anyhow::Result<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).context("random session id")?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn now() -> anyhow::Result<u64> {
-    let ms = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
-    u64::try_from(ms).context("timestamp overflow")
 }
 
 #[cfg(test)]

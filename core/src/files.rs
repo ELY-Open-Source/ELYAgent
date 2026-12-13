@@ -180,6 +180,44 @@ fn skippable_walk_error(e: &ignore::Error, root: &Path) -> bool {
     }
 }
 
+/// Collects relative paths of skipped non-root PermissionDenied entries so the tree omits them and their descendants.
+fn skipped_paths(e: &ignore::Error, root: &Path, out: &mut HashSet<String>) {
+    match e {
+        ignore::Error::WithDepth { err, .. } => skipped_paths(err, root, out),
+        ignore::Error::WithPath { path, .. } => {
+            if let Ok(rel) = path.strip_prefix(root)
+                && let Some(rel) = slash(rel)
+                && !rel.is_empty()
+            {
+                out.insert(rel);
+            }
+        }
+        ignore::Error::Partial(errs) => {
+            for err in errs {
+                skipped_paths(err, root, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// True when `path` is itself a skipped unreadable entry or sits beneath one.
+fn under_skipped(path: &str, skipped: &HashSet<String>) -> bool {
+    if skipped.is_empty() {
+        return false;
+    }
+    let mut cur = path;
+    loop {
+        if skipped.contains(cur) {
+            return true;
+        }
+        match cur.rfind('/') {
+            Some(i) => cur = &cur[..i],
+            None => return false,
+        }
+    }
+}
+
 /// Every file and directory under `dir` that .gitignore does not exclude, changed files first; `.git` is left out.
 pub fn tree(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
     pinned(dir, || walk(dir, base))
@@ -211,10 +249,12 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
         })
         .build();
     let mut entries = Vec::new();
+    let mut skipped = HashSet::new();
     for entry in walk {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) if skippable_walk_error(&e, dir) => {
+                skipped_paths(&e, dir, &mut skipped);
                 warn!(dir = %dir.display(), error = %e, "unreadable entry skipped in file tree");
                 continue;
             }
@@ -231,6 +271,14 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
         entries.push(FileEntry { changed: !is_dir && names.contains(&path), path, dir: is_dir });
     }
+    if !skipped.is_empty() {
+        entries.retain(|e| !under_skipped(&e.path, &skipped));
+    }
+    let root_canon = if skipped.is_empty() {
+        None
+    } else {
+        Some(fs::canonicalize(dir).map_err(io(format!("canonicalize {}", dir.display())))?)
+    };
     let mut listed: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
     for rel in &changed {
         let rel = Path::new(rel);
@@ -241,14 +289,40 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
         if listed.contains(&path) {
             continue;
         }
-        match fs::symlink_metadata(dir.join(rel)) {
+        if under_skipped(&path, &skipped) {
+            warn!(dir = %dir.display(), %path, "changed entry under skipped unreadable directory omitted");
+            continue;
+        }
+        let full = dir.join(rel);
+        let meta = match fs::symlink_metadata(&full) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 warn!(dir = %dir.display(), %path, error = %e, "unreadable changed entry skipped in file tree");
                 continue;
             }
             Err(e) => return Err(FilesError::Io(format!("stat {path}: {e}"))),
-            Ok(_) => {}
+            Ok(meta) => meta,
+        };
+        // On case-insensitive volumes a git index entry may differ in casing from the on-disk unreadable directory.
+        if let Some(root_c) = &root_canon {
+            let probe = if meta.file_type().is_symlink() { full.parent().unwrap_or(dir) } else { &full };
+            match fs::canonicalize(probe) {
+                Ok(real) => {
+                    if let Ok(real_rel) = real.strip_prefix(root_c)
+                        && let Some(real_path) = slash(real_rel)
+                        && under_skipped(&real_path, &skipped)
+                    {
+                        warn!(dir = %dir.display(), %path, resolved = %real_path, "changed entry resolving inside skipped unreadable directory omitted");
+                        continue;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    warn!(dir = %dir.display(), %path, error = %e, "unreadable changed entry skipped in file tree");
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(FilesError::Io(format!("canonicalize {path}: {e}"))),
+            }
         }
         debug!(dir = %dir.display(), %path, "changed file under an ignore rule listed");
         for parent in rel.ancestors().skip(1).filter_map(slash).filter(|p| !p.is_empty()) {
@@ -604,5 +678,101 @@ mod tests {
         assert!(skippable_walk_error(&ignore::Error::Partial(vec![child(), child()]), root));
         assert!(!skippable_walk_error(&ignore::Error::Partial(vec![child(), other()]), root));
         assert!(!skippable_walk_error(&ignore::Error::Partial(vec![]), root));
+        let mut skipped = HashSet::new();
+        skipped_paths(&child(), root, &mut skipped);
+        assert!(under_skipped("cache/locked", &skipped));
+        assert!(under_skipped("cache/locked/secret.txt", &skipped));
+        assert!(!under_skipped("cache/locked2/ok.txt", &skipped));
+        assert!(!under_skipped("cache", &skipped));
+    }
+
+    #[test]
+    fn unreadable_subdirectory_and_its_changed_files_are_omitted_from_tree() {
+        let dir = repo("files-unreadable-subdir");
+        let locked = dir.join("locked");
+        let locked_index = dir.join("LockedCase");
+        fs::create_dir(&locked).unwrap();
+        fs::create_dir(&locked_index).unwrap();
+        fs::write(locked.join("exact.txt"), "v1\n").unwrap();
+        fs::write(locked_index.join("cased.txt"), "v1\n").unwrap();
+        git_ok(&dir, &["add", "-A"]);
+        git_ok(&dir, &["commit", "-qm", "init"]);
+        let base = base(&dir).unwrap();
+        fs::write(locked.join("exact.txt"), "v2\n").unwrap();
+        fs::write(locked_index.join("cased.txt"), "v2\n").unwrap();
+        git_ok(&dir, &["add", "LockedCase/cased.txt"]);
+        // Rename LockedCase -> lockedcase via a temp name so case-insensitive volumes exercise git index vs on-disk casing mismatch.
+        let temp_name = dir.join("lockedcase_tmp");
+        let locked_case = dir.join("lockedcase");
+        fs::rename(&locked_index, &temp_name).unwrap();
+        fs::rename(&temp_name, &locked_case).unwrap();
+        struct Unlock(Vec<PathBuf>);
+        impl Drop for Unlock {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
+                    }
+                    #[cfg(windows)]
+                    {
+                        let _ = Command::new("icacls").arg(p).arg("/reset").output();
+                    }
+                }
+            }
+        }
+        let targets = vec![locked.clone(), locked_case.clone()];
+        let _unlock = Unlock(targets.clone());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for mode in [0o000u32, 0o111u32] {
+                for p in &targets {
+                    fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+                }
+                if fs::read_dir(&locked).is_ok() {
+                    // Running as root bypasses POSIX directory read permission bits.
+                    drop(_unlock);
+                    fs::remove_dir_all(&dir).unwrap();
+                    return;
+                }
+                if mode == 0o111 {
+                    assert!(fs::symlink_metadata(locked.join("exact.txt")).is_ok(), "0111 should still stat child so backfill path is exercised");
+                }
+                let entries = tree(&dir, base.as_deref()).unwrap();
+                let listed: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+                assert!(listed.contains(&"edited.txt"), "mode {mode:#o}: {listed:?}");
+                assert!(
+                    !listed.iter().any(|p| {
+                        let lower = p.to_ascii_lowercase();
+                        lower == "locked" || lower.starts_with("locked/") || lower == "lockedcase" || lower.starts_with("lockedcase/")
+                    }),
+                    "mode {mode:#o}: {listed:?}"
+                );
+            }
+        }
+        #[cfg(windows)]
+        {
+            for p in &targets {
+                let out = Command::new("icacls").arg(p).args(["/deny", "*S-1-1-0:(R)"]).output().unwrap();
+                assert!(out.status.success(), "icacls deny failed: {}", String::from_utf8_lossy(&out.stderr));
+                assert!(fs::read_dir(p).is_err(), "locked directory should be unreadable");
+            }
+            assert!(fs::symlink_metadata(locked.join("exact.txt")).is_ok(), "NTFS traverse should still stat exact child");
+            assert!(fs::symlink_metadata(dir.join("LockedCase").join("cased.txt")).is_ok(), "NTFS traverse should still stat index-cased child");
+            let entries = tree(&dir, base.as_deref()).unwrap();
+            let listed: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+            assert!(listed.contains(&"edited.txt"), "{listed:?}");
+            assert!(
+                !listed.iter().any(|p| {
+                    let lower = p.to_ascii_lowercase();
+                    lower == "locked" || lower.starts_with("locked/") || lower == "lockedcase" || lower.starts_with("lockedcase/")
+                }),
+                "{listed:?}"
+            );
+        }
+        drop(_unlock);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

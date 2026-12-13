@@ -164,6 +164,10 @@ impl Thread {
         Ok(Self { path: path.to_owned(), file, len, next: count + 1, broken: false, _claim: claim })
     }
 
+    pub fn next_seq(&self) -> u64 {
+        self.next
+    }
+
     pub fn append(&mut self, kind: Kind) -> anyhow::Result<Event> {
         let mut events = self.append_all(vec![kind])?;
         events.pop().context("no event appended")
