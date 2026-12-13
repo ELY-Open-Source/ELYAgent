@@ -41,6 +41,8 @@ export type SessionTreeProps = {
   /** Shared-element key handing the bottom Settings label to SettingsSidebar and back. */
   settingsShare?: string;
   settingsScale?: AnimatedValue;
+  /** Claims focus restoration when search closes via Escape while the tree is still parked under Settings' reduced-motion close fade. */
+  deferFocus?: (fn: () => void) => boolean;
   chromeOpacity?: AnimatedValue;
   /** Shared-bounds key currently flying into the conversation header, so the source title hides until it lands. */
   flying?: () => string | null;
@@ -331,9 +333,14 @@ export function SessionTree(props: SessionTreeProps) {
     query.set("");
     searching.set(false);
     fieldFocus.set(false);
-    if (!refocus || !searchRow) return;
-    searchRow.focus();
-    setAccessibilityFocus(searchRow);
+    if (!refocus) return;
+    const focusSearch = () => {
+      if (!searchRow) return;
+      searchRow.focus();
+      setAccessibilityFocus(searchRow);
+    };
+    if (props.deferFocus?.(focusSearch)) return;
+    focusSearch();
   };
   /** An open layer from any text field, and from its own field even under Settings opened after it. */
   effect(() => {

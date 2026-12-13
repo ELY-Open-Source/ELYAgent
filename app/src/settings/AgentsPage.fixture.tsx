@@ -64,6 +64,7 @@ function Fixture() {
     { id: "local", name: "RaidenMei", online: true },
     { id: "mac", name: "MacBook", online: false },
   ]);
+  const phoneBack = signal(false);
 
   const storeByMachine: Record<string, AgentInfo[]> = {
     local: makeInitialTen(),
@@ -239,22 +240,38 @@ function Fixture() {
 
   return (
     <View testID="fixture" class="flex-1 bg-background">
-      <View style={{ flexDirection: "row", gap: space(3), padding: space(2), alignItems: "center" }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(2), padding: space(2), alignItems: "center" }}>
+        <View
+          testID="toggle-long-machine"
+          role="button"
+          focusable={false}
+          onPress={() => {
+            const next = !phoneBack();
+            phoneBack.set(next);
+            machines.set(
+              machines().map((m) =>
+                m.id === "local" ? { ...m, name: next ? "Production Build Workstation Alpha-09 Long" : "RaidenMei" } : m,
+              ),
+            );
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>long:{String(phoneBack())}</Text>
+        </View>
         <View
           testID="toggle-mac-online"
           role="button"
-          focusable
+          focusable={false}
           onPress={() => machines.set(machines().map((m) => (m.id === "mac" ? { ...m, online: !m.online } : m)))}
         >
           <Text style={{ fontSize: type.small.size }}>mac-online:{String(machineOnline("mac"))}</Text>
         </View>
-        <View testID="toggle-hold-catalog" role="button" focusable onPress={() => holdCatalog.set(!holdCatalog())}>
+        <View testID="toggle-hold-catalog" role="button" focusable={false} onPress={() => holdCatalog.set(!holdCatalog())}>
           <Text style={{ fontSize: type.small.size }}>hold-cat:{String(holdCatalog())}</Text>
         </View>
         <View
           testID="release-catalog"
           role="button"
-          focusable
+          focusable={false}
           onPress={() => {
             releaseCatalog?.();
             releaseCatalog = null;
@@ -262,19 +279,19 @@ function Fixture() {
         >
           <Text style={{ fontSize: type.small.size }}>release-cat</Text>
         </View>
-        <View testID="arm-fail-poll" role="button" focusable onPress={() => failNextPoll.set(true)}>
+        <View testID="arm-fail-poll" role="button" focusable={false} onPress={() => failNextPoll.set(true)}>
           <Text style={{ fontSize: type.small.size }}>fail-poll</Text>
         </View>
-        <View testID="arm-fail-any" role="button" focusable onPress={() => failNextListAny.set(true)}>
+        <View testID="arm-fail-any" role="button" focusable={false} onPress={() => failNextListAny.set(true)}>
           <Text style={{ fontSize: type.small.size }}>fail-any</Text>
         </View>
-        <View testID="toggle-hold-list" role="button" focusable onPress={() => holdList.set(!holdList())}>
+        <View testID="toggle-hold-list" role="button" focusable={false} onPress={() => holdList.set(!holdList())}>
           <Text style={{ fontSize: type.small.size }}>hold-list:{String(holdList())}</Text>
         </View>
-        <View testID="release-list" role="button" focusable onPress={() => heldLists.shift()?.()}>
+        <View testID="release-list" role="button" focusable={false} onPress={() => heldLists.shift()?.()}>
           <Text style={{ fontSize: type.small.size }}>release-list</Text>
         </View>
-        <View testID="app-refresh" role="button" focusable onPress={() => void fetchLocalShared()}>
+        <View testID="app-refresh" role="button" focusable={false} onPress={() => void fetchLocalShared()}>
           <Text style={{ fontSize: type.small.size }}>app-refresh</Text>
         </View>
         <Text testID="poll-errors" accessibilityLabel={String(pollErrors())} style={{ fontSize: type.small.size }}>
@@ -293,6 +310,7 @@ function Fixture() {
           prefs={prefs}
           machines={machines}
           tab={() => "agents"}
+          onBack={phoneBack() ? () => {} : undefined}
           agents={(machineId) => (
             <AgentsPage
               machineId={machineId}

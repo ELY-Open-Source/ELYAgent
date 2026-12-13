@@ -260,7 +260,7 @@
 - [!] T51 设置侧栏（布局重做）：设置行文字移到侧栏顶部成为标题，侧栏换成设置目录（返回键、5 页、竖向液态高亮），主栏显示所选页，对话区隐藏而不卸载；返回键或 Esc 回到会话，标题移回设置行，焦点回到设置行（T33 的两条行为照旧）；去掉横向页签；用 Windows、macOS、Omarchy 实拍核对新布局，并用实拍替换 `docs/wireframes/desktop.webp`。
   - 实现：`app/src/settings/Settings.tsx` 拆为 `createSettingsNav`、`SettingsSidebar`、`SettingsPane`，底栏「设置」文字经 `sharedElement`（`settings:title`）飞到侧栏顶部并按 13↔15 pt（手机 16↔18 pt）缩放；侧栏 5 页竖排复现 `ui/highlight.tsx` 液态高亮；主栏居中 720 列展示所选页（去掉横向页签）；会话侧与对话区保持挂载并以 `display: "none"` 与可访问性隔离隐藏；减弱动效走双栏 150 ms 对称交叉淡化，按 advisor 意见将 Esc 层收口到 `createSettingsNav`（输入归属跟随 `wanted`，挂载与显隐跟随 `open`）；`app/src/tree/SessionTree.tsx` 为设置行补透明同步背景层，并把 `docs/wireframes/desktop.webp` 替换为 Windows 1200×800 实拍合成图。
   - 已测：Windows `nsh check .`、`nsh test .` 201/201；macOS、Omarchy `nsh check .`、`Settings.test.tsx` 6/6、`App.test.tsx` 6/6；Windows 暂停时钟实拍核对标题上下飞、竖向高亮 90 ms 拉伸中途按 Esc 续跑、减弱动效 40 ms 双栏淡出与底栏文字同步淡出，macOS 与 Omarchy 实拍核对新双栏与设置侧栏布局。
-  - 未解决（reviewer 第 3 轮）：`app/src/settings/Settings.tsx:139`、`:153–160`，`app/src/App.tsx:97–103`，`app/src/tree/SessionTree.tsx:324–334` 减弱动效下，先在侧栏搜索输入 `x`，打开设置并落定后间隔 40 ms 连按两次 Esc：第一次立即移出设置 Esc 层，第二次关闭搜索并尝试把焦点归到搜索行（此时会话树仍为 `display:none`），75 ms 时第一次关闭的 `after()` 又把焦点移回底栏设置行，导致最终焦点落在设置行而非搜索行，违反 A42/T50b 的 Esc 退出搜索焦点回到搜索行。
+  - 未解决（reviewer 第 3 轮；已在 T56 中修复并经 reviewer 第 2 轮过审）：`app/src/settings/Settings.tsx:139`、`:153–160`，`app/src/App.tsx:97–103`，`app/src/tree/SessionTree.tsx:324–334` 减弱动效下，先在侧栏搜索输入 `x`，打开设置并落定后间隔 40 ms 连按两次 Esc：第一次立即移出设置 Esc 层，第二次关闭搜索并尝试把焦点归到搜索行（此时会话树仍为 `display:none`），75 ms 时第一次关闭的 `after()` 又把焦点移回底栏设置行，导致最终焦点落在设置行而非搜索行，违反 A42/T50b 的 Esc 退出搜索焦点回到搜索行。
 
 ## 5 连接（二选一）
 
@@ -313,7 +313,9 @@
   - 未解决（reviewer 第 3 轮）：`core/src/session/mod.rs:859–863、738–741、627–645` 首次建 ACP 会话时 `keep` 先安装新 agent 再保存 `acp`；若保存失败且等锁的 `stop` 在 `turn` 错检前拿锁并标 `stopping`，`Err` 守卫把真实写盘失败转 `Ok`，监督任务不关闭该 agent，恢复写盘后再发消息直接复用它而不写回 `acp`，重启丢失上下文。
   - 未解决：`core/tests/session.rs:542–555` 单线程 `tokio::test` 下热 agent 的 `link`/`events` 无争用，20 次 `send`+`stop` 未命中 `turn_cancelled`→`agent()` 窗口，删掉 `mod.rs:738–741` 守卫该测试仍通过。
   - 未解决：`core/tests/session.rs:748、758、773` 重启对账测试手工写入 `pending_seq`，未从真实 `start()` 落盘的 `session.json` 读取验证（若 `mod.rs:474–477` 改为 `None` 仍能过测）。
-- [ ] T56 设置页重做（一）：框架 + 外观 + 语言 + Agent（含 T51 减弱动效双 Esc 焦点回归修复；桌面 + 手机；单层 `bg-card` 编组无嵌套框、侧栏图标与单边界分隔、外观 10 主题真实色卡网格、语言单组勾选行、Agent 对标 T3 Code/Lody 开关与缩进模型列表；Windows 真窗口实拍核对）。
+- [x] T56 设置页重做（一）：框架 + 外观 + 语言 + Agent（含 T51 减弱动效双 Esc 焦点回归修复；桌面 + 手机；单层 `bg-card` 编组无嵌套框、侧栏图标与单边界分隔、外观 10 主题真实色卡网格、语言单组勾选行、Agent 对标 T3 Code/Lody 开关与缩进模型列表；Windows 真窗口实拍核对）。
+  - 实现：`app/ext/ely-app/{Cargo.toml,Cargo.lock,src/lib.rs}`（引入同提交 `ely-base` 并导出 `AppThemes.swatches()`）；`app/src/settings/controls.tsx`（单层 `SettingsGroup`/`SettingsSeam`/`SettingsRow`、无全大写虚线 `ActionKey`、GPU 平移 `ToggleSwitch`、`InlineInput`）；`app/src/settings/Settings.tsx`（`SettingsNav.deferFocus` 修复 T51 减弱动效双 Esc 焦点回归；侧栏 16 px 图标；页头多机选择器在手机/`<420` 换至第二行；外观 2–3 列 10 套真实色卡网格与 Omarchy 单组；语言单组勾选行）；`app/src/settings/AgentsPage.tsx`（对标 T3 Code/Lody 重做，窄屏两行布局、带 `key` `<Each>` 与布尔 `computed` 防逐模型开关重挂载跳变、忙时禁用输入与防连续回车丢输入）；`app/src/ui/kit.ts`（移除已弃用的 `Switch`，现 19 组件）；`app/locales/app.yml`（新增 `agents.models.one` 单数文案，取自 writer）；`app/src/{App.tsx,tree/SessionTree.tsx}` 与 `agents.md` 同步更新。
+  - 已测（Windows）：`app/ext/ely-app` `cargo clippy --all-targets -- -D warnings -A unknown-lints` 0 告警、`cargo test` 1/1 通过；`app/` `nsh check .` 通过、`nsh test .` 280/280 通过（含 T51 减弱动效双 Esc 回归与 T56 第 1 轮打回的 320 pt 窄屏长机器名+自定义 Agent 两模型、连续回车防丢输入、逐模型开关跨刷新保持挂载焦点回归）；Windows `--target windows` 真窗口实拍核对亮/暗/钴蓝/中文/窄窗及 320×680 手机页头与自定义 Agent 行布局；reviewer 第 2 轮过审。
 - [ ] T57 设置页重做（二）：连接 + 工作流（桌面 + 手机，兼容 `MobileOnboarding`；连接液态分段切换与无框单层表单组；工作流去掉重复标题、单共享列头角色表、无虚线 `main` 行与多行 Prompt 编辑器；Windows 真窗口实拍核对）。
 - [ ] T58 主工作区 UI/UX 打磨（侧栏单边细线与桌面会话悬停/键盘删除确认、输入卡片 Goal/Swarm 触感切换胶囊与缓存思考强度选择器、对话流多行工具标题清洗与类型图标；Windows 真窗口实拍核对）。
 

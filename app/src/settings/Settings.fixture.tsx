@@ -7,6 +7,7 @@ import { ThreadHeader } from "../session/ThreadHeader";
 import { SessionTree } from "../tree/SessionTree";
 import type { MachineSessions } from "../tree/model";
 import { space, type } from "../ui/tokens";
+import { hairline } from "./controls";
 import { PrefsStore, type PrefsStorage, type PrefsThemes } from "./prefs";
 import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar } from "./Settings";
 
@@ -92,7 +93,16 @@ function Fixture() {
 
   return (
     <View testID="fixture" class="flex-1 flex-row bg-background">
-      <View testID="sidebar" style={{ width: 280, paddingHorizontal: space(2), paddingVertical: space(4) }}>
+      <View
+        testID="sidebar"
+        style={{
+          width: 280,
+          paddingHorizontal: space(2),
+          paddingVertical: space(4),
+          borderRightWidth: 1,
+          borderRightColor: hairline(),
+        }}
+      >
         <View class="flex-1" style={{ position: "relative", minHeight: 0 }}>
           <View
             accessibilityElementsHidden={settings.open()}
@@ -115,6 +125,7 @@ function Fixture() {
               settingsRef={(r) => (settingsBtnRef = r)}
               settingsShare={SETTINGS_SHARE}
               settingsScale={settings.returnScale}
+              deferFocus={settings.deferFocus}
               chromeOpacity={settings.treeOpacity}
             />
           </View>

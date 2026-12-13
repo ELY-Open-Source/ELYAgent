@@ -43,6 +43,7 @@ import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
 import { PrefsStore } from "./settings/prefs";
+import { hairline } from "./settings/controls";
 import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
@@ -785,6 +786,7 @@ function App() {
       settingsRef={(r) => (settingsBtnRef = r)}
       settingsShare={SETTINGS_SHARE}
       settingsScale={settings.returnScale}
+      deferFocus={settings.deferFocus}
       chromeOpacity={settings.treeOpacity}
       flying={flying}
       notice={notice}
@@ -882,7 +884,16 @@ function App() {
 
   return (
     <View testID="main" class="flex-1 flex-row bg-background">
-      <View testID="sidebar" style={{ width: SIDEBAR, paddingHorizontal: space(2), paddingVertical: space(4) }}>
+      <View
+        testID="sidebar"
+        style={{
+          width: SIDEBAR,
+          paddingHorizontal: space(2),
+          paddingVertical: space(4),
+          borderRightWidth: 1,
+          borderRightColor: hairline(),
+        }}
+      >
         <View class="flex-1" style={{ position: "relative", minHeight: 0 }}>
           <View
             accessibilityElementsHidden={settings.open()}

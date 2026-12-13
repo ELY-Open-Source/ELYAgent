@@ -1,11 +1,24 @@
-import { cleanup, computed, effect, platform, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  computed,
+  createAnimatedValue,
+  effect,
+  platform,
+  reduceMotion,
+  signal,
+  Text,
+  token,
+  untracked,
+  View,
+} from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Catalog } from "../protocol/Catalog";
-import { Button, Checkbox, StatusDot, TextField } from "../ui/kit";
-import { dim, row, space, type } from "../ui/tokens";
+import { Icon, StatusDot } from "../ui/kit";
+import { duration, slide } from "../ui/motion";
+import { dim, icon, space, type } from "../ui/tokens";
 import {
   agentModels,
   buildCustomDecl,
@@ -18,12 +31,12 @@ import {
   type AgentErrorDisplay,
   type CustomAgentDraft,
 } from "./agents";
+import { ActionKey, InlineInput, rowFocus, rowHover, SettingsGroup, SettingsSeam, ToggleSwitch } from "./controls";
 
 const CHECK_POLL_MS = 2000;
-
-/** Space between the page's sections and between a form's fields. */
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
 const FIELD_GAP = platform.desktop ? space(3) : space(4);
+const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
 
 function renderAgentError(err: AgentErrorDisplay): string {
   return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
@@ -40,6 +53,8 @@ export type AgentsPageProps = {
 
 type AgentRowProps = {
   id: string;
+  first: () => boolean;
+  narrow: () => boolean;
   info: () => AgentInfo | undefined;
   catalog: () => Catalog | undefined;
   loadingCatalog: () => boolean;
@@ -56,11 +71,16 @@ function AgentRow(props: AgentRowProps) {
   const expanded = signal(false);
   const manualInput = signal("");
   const localError = signal<AgentErrorDisplay | null>(null);
+  const turn = createAnimatedValue(0);
 
-  const installed = () => (props.info()?.found ?? null) !== null;
-  const enabledOn = () => props.info()?.enabled.on ?? false;
-  const checking = () => props.info()?.checking ?? false;
-  const fit = () => props.info()?.fit ?? "unusable";
+  const installed = computed(() => (props.info()?.found ?? null) !== null);
+  const enabledOn = computed(() => props.info()?.enabled.on ?? false);
+  const checking = computed(() => props.info()?.checking ?? false);
+  const isCustom = computed(() => {
+    const cur = props.info();
+    return cur !== undefined && !cur.builtin;
+  });
+  const fit = computed(() => props.info()?.fit ?? "unusable");
   const enableAllowed = () => {
     const cur = props.info();
     return cur ? canEnableAgent(cur) : false;
@@ -71,15 +91,33 @@ function AgentRow(props: AgentRowProps) {
     const ver = formatVersion(cur);
     return ver.text ?? t(ver.key!);
   };
+  const enabledModelsCount = () => props.info()?.enabled.models.length ?? 0;
+  const modelsLabel = () => {
+    const count = enabledModelsCount();
+    if (count === 1) return t("agents.models.one");
+    return count > 1 ? t("agents.models.count", { count }) : t("agents.models");
+  };
   const isExpanded = computed(() => enabledOn() && expanded());
+  effect(() => {
+    const to = isExpanded() ? 1 : 0;
+    untracked(() => (reduceMotion() ? turn.set(to) : void slide(turn, to, duration("sheet"))));
+  });
+
   const models = computed(() => {
     const cur = props.info();
     if (!cur || !isExpanded()) return [];
     return agentModels(cur, props.catalog());
   });
+  const hasModels = computed(() => models().length > 0);
   const modelError = () => localError() ?? props.catalogError();
+  const dotVariant = () => {
+    if (checking()) return "busy" as const;
+    if (!installed()) return "offline" as const;
+    return enabledOn() ? ("online" as const) : ("idle" as const);
+  };
 
   const submitManual = async () => {
+    if (props.busy()) return;
     const raw = manualInput().trim();
     if (!isValidModelId(raw)) {
       localError.set({ key: "agents.error.invalid", raw: null });
@@ -87,72 +125,167 @@ function AgentRow(props: AgentRowProps) {
     }
     localError.set(null);
     const ok = await props.onAddModel(raw);
-    if (ok) manualInput.set("");
+    if (ok && manualInput().trim() === raw) manualInput.set("");
   };
 
-  return (
-    <View testID={`agent-row-${props.id}`} style={{ gap: platform.desktop ? space(2) : space(3), opacity: installed() ? 1 : dim }}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(4), minHeight: platform.desktop ? row.control : 0 }}>
-        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space(3), flexWrap: "wrap" }}>
-          <Checkbox
-            testID={`agent-enable-${props.id}`}
-            label={props.info()?.decl.name ?? props.id}
-            accessibilityHint={t("agents.enable")}
-            checked={enabledOn()}
-            disabled={props.busy() || (!enabledOn() && !enableAllowed())}
-            onChange={(e) => props.onEnable(e.value)}
-          />
+  const displayName = () => props.info()?.decl.name ?? props.id;
+
+  const metaNodes = () => (
+    <>
+      <Text
+        testID={`agent-version-${props.id}`}
+        class="text-muted-foreground"
+        style={{
+          fontFamily: token("font-mono"),
+          fontSize: type.small.size,
+          lineHeight: type.small.line,
+          fontWeight: type.small.weight,
+        }}
+      >
+        {versionText()}
+      </Text>
+      {checking() ? (
+        <StatusDot testID={`agent-checking-${props.id}`} label={t("agents.checking")} variant="busy" size="small" />
+      ) : (
+        <Text
+          testID={`agent-fit-${props.id}`}
+          class={fit() === "unusable" ? "text-destructive" : "text-muted-foreground"}
+          style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
+        >
+          {t(fitKey(fit()))}
+        </Text>
+      )}
+    </>
+  );
+
+  const actionNodes = () => (
+    <>
+      {enabledOn() ? (
+        <View
+          testID={`agent-models-btn-${props.id}`}
+          role="button"
+          focusable
+          hitSlop={platform.desktop ? undefined : 6}
+          accessibilityLabel={modelsLabel()}
+          accessibilityState={{ expanded: isExpanded() }}
+          onPress={() => expanded.set(!expanded())}
+          hoverStyle={{ backgroundColor: rowHover() }}
+          activeStyle={{ opacity: 0.72 }}
+          focusVisibleStyle={{ backgroundColor: rowFocus() }}
+          style={{
+            height: platform.desktop ? space(7) : space(9),
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space(1),
+            paddingHorizontal: space(2),
+            borderRadius: space(1),
+          }}
+        >
           <Text
-            testID={`agent-version-${props.id}`}
-            class="text-muted-foreground"
-            style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
+            class={isExpanded() ? "text-foreground" : "text-muted-foreground"}
+            style={{
+              fontSize: type.smallStrong.size,
+              lineHeight: type.smallStrong.line,
+              fontWeight: type.smallStrong.weight,
+              numberOfLines: 1,
+            }}
           >
-            {versionText()}
+            {modelsLabel()}
           </Text>
-          {checking() ? (
-            <StatusDot testID={`agent-checking-${props.id}`} label={t("agents.checking")} variant="busy" size="small" />
-          ) : (
+          <View style={{ ...box, rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }}>
+            <Icon glyph="chevronDown" size="small" variant="muted" label={null} />
+          </View>
+        </View>
+      ) : null}
+      {isCustom() ? (
+        <ActionKey
+          testID={`agent-remove-${props.id}`}
+          label={t("agents.remove")}
+          variant="danger"
+          disabled={props.busy()}
+          onPress={props.onRemove}
+        />
+      ) : null}
+    </>
+  );
+
+  const enableSwitch = () => (
+    <ToggleSwitch
+      testID={`agent-enable-${props.id}`}
+      accessibilityLabel={displayName()}
+      accessibilityHint={t("agents.enable")}
+      checked={enabledOn}
+      disabled={() => props.busy() || (!enabledOn() && !enableAllowed())}
+      onChange={props.onEnable}
+    />
+  );
+
+  return (
+    <View testID={`agent-row-${props.id}`}>
+      {props.first() ? null : <SettingsSeam />}
+      <View
+        style={{
+          paddingHorizontal: space(4),
+          paddingVertical: platform.desktop ? space(2) : space(3),
+          minHeight: platform.desktop ? space(11) : space(13),
+          gap: props.narrow() ? space(2) : 0,
+          opacity: installed() ? 1 : dim,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(3) }}>
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space(2), flexWrap: props.narrow() ? "nowrap" : "wrap" }}>
+            <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              <StatusDot label="" variant={dotVariant()} size="small" />
+            </View>
             <Text
-              testID={`agent-fit-${props.id}`}
-              class={fit() === "unusable" ? "text-destructive" : "text-muted-foreground"}
-              style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
+              testID={`agent-name-${props.id}`}
+              class={installed() ? "text-foreground" : "text-muted-foreground"}
+              style={{
+                ...(props.narrow() ? { flexShrink: 1, minWidth: 0, numberOfLines: 1 } : null),
+                fontSize: type.bodyStrong.size,
+                lineHeight: type.bodyStrong.line,
+                fontWeight: type.bodyStrong.weight,
+              }}
             >
-              {t(fitKey(fit()))}
+              {displayName()}
             </Text>
-          )}
+            {props.narrow() ? null : metaNodes()}
+          </View>
+
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), flexShrink: 0 }}>
+            {props.narrow() ? null : actionNodes()}
+            {enableSwitch()}
+          </View>
         </View>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space(3), flexShrink: 0 }}>
-          {enabledOn() ? (
-            <Button
-              testID={`agent-models-btn-${props.id}`}
-              label={t("agents.models")}
-              variant={isExpanded() ? "primary" : "outline"}
-              size="small"
-              onPress={() => expanded.set(!expanded())}
-            />
-          ) : null}
-          {props.info() && !props.info()!.builtin ? (
-            <Button
-              testID={`agent-remove-${props.id}`}
-              label={t("agents.remove")}
-              variant="outline"
-              size="small"
-              disabled={props.busy()}
-              onPress={props.onRemove}
-            />
-          ) : null}
-        </View>
+        {props.narrow() ? (
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: space(2), paddingLeft: space(5) }}>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(2) }}>{metaNodes()}</View>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(2) }}>{actionNodes()}</View>
+          </View>
+        ) : null}
       </View>
 
       {isExpanded() ? (
-        <View testID={`agent-models-${props.id}`} style={{ paddingLeft: space(6), gap: platform.desktop ? space(2) : space(3) }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space(3) }}>
-            <Button
+        <View
+          testID={`agent-models-${props.id}`}
+          style={{
+            marginLeft: space(6),
+            marginRight: space(4),
+            marginBottom: space(3),
+            paddingLeft: space(3),
+            borderLeftWidth: 2,
+            borderLeftColor: token("accent"),
+            gap: platform.desktop ? space(2) : space(3),
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+            <ActionKey
               testID={`agent-load-models-${props.id}`}
               label={t(props.loadingCatalog() ? "agents.models.loading" : "agents.models.load")}
-              variant="outline"
-              size="small"
+              variant="subtle"
+              icon="loop"
+              insideCard
               disabled={props.loadingCatalog()}
               onPress={props.onLoadCatalog}
             />
@@ -168,44 +301,70 @@ function AgentRow(props: AgentRowProps) {
             </Text>
           ) : null}
 
-          {models().length === 0 ? (
+          {!hasModels() ? (
             <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
               {t("agents.models.empty")}
             </Text>
           ) : (
-            <View style={{ gap: space(2) }}>
-              {models().map((model) => (
-                <View testID={`agent-model-${props.id}-${model.id}`} style={{ alignSelf: "flex-start" }}>
-                  <Checkbox
-                    label={model.name}
-                    checked={model.enabled}
-                    disabled={props.busy()}
-                    onChange={(e) => props.onModel(model.id, e.value)}
-                  />
-                </View>
-              ))}
+            <View style={{ gap: platform.desktop ? space(1) : space(2) }}>
+              <Each of={models()} key={(m) => m.id}>
+                {(model) => (
+                  <View
+                    style={{
+                      minHeight: platform.desktop ? space(8) : space(11),
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: space(3),
+                    }}
+                  >
+                    <Text
+                      class={model().enabled ? "text-foreground" : "text-muted-foreground"}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: type.body.size,
+                        lineHeight: type.body.line,
+                        fontWeight: model().enabled ? type.bodyStrong.weight : type.body.weight,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {model().name}
+                    </Text>
+                    <ToggleSwitch
+                      testID={`agent-model-${props.id}-${untracked(model).id}`}
+                      accessibilityLabel={model().name}
+                      checked={() => model().enabled}
+                      disabled={props.busy}
+                      onChange={(on) => props.onModel(untracked(model).id, on)}
+                    />
+                  </View>
+                )}
+              </Each>
             </View>
           )}
 
-          <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(3), maxWidth: space(100) }}>
-            <View style={{ flex: 1 }}>
-              <TextField
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), maxWidth: space(100) }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <InlineInput
                 testID={`agent-manual-model-${props.id}`}
-                label=""
+                insideCard
+                disabled={props.busy()}
                 accessibilityLabel={t("agents.models.add_placeholder")}
                 placeholder={t("agents.models.add_placeholder")}
-                value={manualInput()}
-                onChange={(e) => {
-                  manualInput.set(e.value);
+                value={manualInput}
+                onChange={(v) => {
+                  manualInput.set(v);
                   if (localError() !== null) localError.set(null);
                 }}
+                onSubmit={() => void submitManual()}
               />
             </View>
-            <Button
+            <ActionKey
               testID={`agent-add-model-${props.id}`}
               label={t("agents.models.add")}
-              variant="outline"
-              size="small"
+              variant="subtle"
+              insideCard
               disabled={props.busy()}
               onPress={() => void submitManual()}
             />
@@ -216,7 +375,28 @@ function AgentRow(props: AgentRowProps) {
   );
 }
 
-/** Settings Agents page: PATH-detected agents & versions, per-agent/model toggles, manual models, and custom ACP agents with auto self-check. */
+function FormField(props: { testID: string; label: string; value: () => string; onChange: (v: string) => void; flex?: number; disabled?: boolean }) {
+  return (
+    <View style={{ ...(props.flex !== undefined ? { flex: props.flex } : null), minWidth: 0, gap: space(1) }}>
+      <Text
+        class="text-muted-foreground"
+        style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
+      >
+        {props.label}
+      </Text>
+      <InlineInput
+        testID={props.testID}
+        insideCard
+        disabled={props.disabled}
+        accessibilityLabel={props.label}
+        value={props.value}
+        onChange={props.onChange}
+      />
+    </View>
+  );
+}
+
+/** Settings Agents page: PATH-detected agents & versions, per-agent/model switches, manual models, and custom ACP agents with auto self-check. */
 export function AgentsPage(props: AgentsPageProps) {
   const agents = signal<AgentInfo[]>([]);
   const agentIds = signal<string[]>([]);
@@ -226,6 +406,7 @@ export function AgentsPage(props: AgentsPageProps) {
   const catalogLoading = signal<ReadonlySet<string>>(new Set());
   const catalogErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
   const busyAgents = signal<ReadonlySet<string>>(new Set());
+  const narrow = signal(!platform.desktop);
 
   const customOpen = signal(false);
   const customDraft = signal<CustomAgentDraft>({ ...EMPTY_CUSTOM_DRAFT });
@@ -315,7 +496,6 @@ export function AgentsPage(props: AgentsPageProps) {
       console.error(`settings.agents: agents.list failed for ${machine}: ${e}`);
       if (seq !== loadSeq || gen !== machineGen || props.machineId() !== machine) return;
       pageError.set(classifyAgentError(e));
-      // Retry while online and mounted so transient failures (including right after adding a custom agent) recover automatically.
       schedulePoll(machine, seq, gen, true);
     } finally {
       if (seq === loadSeq && gen === machineGen) loading.set(false);
@@ -390,7 +570,6 @@ export function AgentsPage(props: AgentsPageProps) {
         console.error(`settings.agents: agents.update(${change.op}) failed for ${machine}/${agentId}: ${e}`);
         if (gen === machineGen && props.machineId() === machine) {
           pageError.set(classifyAgentError(e));
-          // Re-emit list so native Checkbox restores server truth after a rejected toggle.
           agents.set([...agents()]);
         }
         return;
@@ -495,11 +674,22 @@ export function AgentsPage(props: AgentsPageProps) {
   };
 
   const machine = () => props.machineId();
-  const isOnline = () => props.online(machine());
+  const available = computed(() => {
+    const m = props.machineId();
+    return Boolean(m) && props.online(m);
+  });
+  const showEmptyLoading = computed(() => loading() && agentIds().length === 0);
+  const rowDir = () => (narrow() ? "column" : "row") as "column" | "row";
 
   return (
-    <View testID="settings-agents-root" style={{ gap: SECTION_GAP }}>
-      {!machine() || !isOnline() ? (
+    <View
+      testID="settings-agents-root"
+      onLayout={(e) => {
+        if (e.bounds.size.width > 0) narrow.set(e.bounds.size.width < 480);
+      }}
+      style={{ gap: SECTION_GAP }}
+    >
+      {!available() ? (
         <View testID="agents-offline" style={{ paddingVertical: space(2) }}>
           <Text class="text-muted-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight }}>
             {t("agents.offline")}
@@ -507,23 +697,23 @@ export function AgentsPage(props: AgentsPageProps) {
         </View>
       ) : (
         <View testID="settings-agents" style={{ gap: SECTION_GAP }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space(3) }}>
-            <Button
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2), flexWrap: "wrap" }}>
+            <ActionKey
               testID="agents-refresh"
               label={t("agents.refresh")}
-              variant="outline"
-              size="small"
+              variant="subtle"
+              icon="loop"
               disabled={loading()}
               onPress={() => {
                 const m = machine();
                 if (m) void fetchAgents(m, true);
               }}
             />
-            <Button
+            <ActionKey
               testID="agents-custom-toggle"
               label={t(customOpen() ? "agents.custom.cancel" : "agents.custom.open")}
-              variant={customOpen() ? "outline" : "primary"}
-              size="small"
+              variant={customOpen() ? "subtle" : "primary"}
+              icon={customOpen() ? "close" : "plus"}
               onPress={() => {
                 customOpen.set(!customOpen());
                 customError.set(null);
@@ -532,78 +722,29 @@ export function AgentsPage(props: AgentsPageProps) {
           </View>
 
           {customOpen() ? (
-            <View testID="agents-custom-form" style={{ gap: FIELD_GAP, maxWidth: space(140) }}>
-              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
-                <View style={{ flex: 1 }}>
-                  <TextField
-                    testID="custom-agent-id"
-                    label={t("agents.custom.id")}
-                    value={customDraft().id}
-                    onChange={(e) => updateDraft({ id: e.value })}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <TextField
-                    testID="custom-agent-name"
-                    label={t("agents.custom.name")}
-                    value={customDraft().name}
-                    onChange={(e) => updateDraft({ name: e.value })}
-                  />
-                </View>
+            <SettingsGroup testID="agents-custom-form" style={{ padding: space(4), gap: FIELD_GAP }}>
+              <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
+                <FormField testID="custom-agent-id" label={t("agents.custom.id")} value={() => customDraft().id} onChange={(id) => updateDraft({ id })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField testID="custom-agent-name" label={t("agents.custom.name")} value={() => customDraft().name} onChange={(name) => updateDraft({ name })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
               </View>
-              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
-                <View style={{ flex: 1 }}>
-                  <TextField
-                    testID="custom-agent-detect"
-                    label={t("agents.custom.detect")}
-                    value={customDraft().detect}
-                    onChange={(e) => updateDraft({ detect: e.value })}
-                  />
-                </View>
-                <View style={{ flex: 2 }}>
-                  <TextField
-                    testID="custom-agent-command"
-                    label={t("agents.custom.command")}
-                    value={customDraft().command}
-                    onChange={(e) => updateDraft({ command: e.value })}
-                  />
-                </View>
+              <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
+                <FormField testID="custom-agent-detect" label={t("agents.custom.detect")} value={() => customDraft().detect} onChange={(detect) => updateDraft({ detect })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField
+                  testID="custom-agent-command"
+                  label={t("agents.custom.command")}
+                  value={() => customDraft().command}
+                  onChange={(command) => updateDraft({ command })}
+                  flex={narrow() ? undefined : 2}
+                  disabled={customBusy()}
+                />
               </View>
-              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
-                <View style={{ flex: 1 }}>
-                  <TextField
-                    testID="custom-agent-main-mode"
-                    label={t("agents.custom.main_mode")}
-                    value={customDraft().mainMode}
-                    onChange={(e) => updateDraft({ mainMode: e.value })}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <TextField
-                    testID="custom-agent-main-args"
-                    label={t("agents.custom.main_args")}
-                    value={customDraft().mainArgs}
-                    onChange={(e) => updateDraft({ mainArgs: e.value })}
-                  />
-                </View>
+              <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
+                <FormField testID="custom-agent-main-mode" label={t("agents.custom.main_mode")} value={() => customDraft().mainMode} onChange={(mainMode) => updateDraft({ mainMode })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField testID="custom-agent-main-args" label={t("agents.custom.main_args")} value={() => customDraft().mainArgs} onChange={(mainArgs) => updateDraft({ mainArgs })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
               </View>
-              <View style={{ flexDirection: "row", gap: FIELD_GAP }}>
-                <View style={{ flex: 1 }}>
-                  <TextField
-                    testID="custom-agent-worker-mode"
-                    label={t("agents.custom.worker_mode")}
-                    value={customDraft().workerMode}
-                    onChange={(e) => updateDraft({ workerMode: e.value })}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <TextField
-                    testID="custom-agent-worker-args"
-                    label={t("agents.custom.worker_args")}
-                    value={customDraft().workerArgs}
-                    onChange={(e) => updateDraft({ workerArgs: e.value })}
-                  />
-                </View>
+              <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
+                <FormField testID="custom-agent-worker-mode" label={t("agents.custom.worker_mode")} value={() => customDraft().workerMode} onChange={(workerMode) => updateDraft({ workerMode })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField testID="custom-agent-worker-args" label={t("agents.custom.worker_args")} value={() => customDraft().workerArgs} onChange={(workerArgs) => updateDraft({ workerArgs })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
               </View>
               {customError() !== null ? (
                 <Text
@@ -614,17 +755,16 @@ export function AgentsPage(props: AgentsPageProps) {
                   {renderAgentError(customError()!)}
                 </Text>
               ) : null}
-              <View style={{ flexDirection: "row", gap: space(3) }}>
-                <Button
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
+                <ActionKey
                   testID="custom-agent-submit"
                   label={t("agents.custom.submit")}
                   variant="primary"
-                  size="small"
                   disabled={customBusy()}
                   onPress={() => void submitCustom()}
                 />
               </View>
-            </View>
+            </SettingsGroup>
           ) : null}
 
           {pageError() !== null ? (
@@ -637,43 +777,50 @@ export function AgentsPage(props: AgentsPageProps) {
             </Text>
           ) : null}
 
-          {loading() && agentIds().length === 0 ? (
-            <View testID="agents-loading">
+          {showEmptyLoading() ? (
+            <View testID="agents-loading" style={{ paddingVertical: space(2) }}>
               <StatusDot label={t("agents.loading")} variant="busy" size="small" />
             </View>
           ) : (
-            <View testID="agents-list" style={{ gap: platform.desktop ? space(1) : space(5) }}>
-              {agentIds().map((id) => (
-                <AgentRow
-                  id={id}
-                  info={() => agents().find((a) => a.decl.id === id)}
-                  catalog={() => catalogs().get(id)}
-                  loadingCatalog={() => catalogLoading().has(id)}
-                  catalogError={() => catalogErrors().get(id) ?? null}
-                  busy={() => busyAgents().has(id)}
-                  onEnable={(on) => {
-                    const m = machine();
-                    if (m) void mutate(m, id, { op: "enable", id, on });
-                  }}
-                  onRemove={() => {
-                    const m = machine();
-                    if (m) void mutate(m, id, { op: "remove", id });
-                  }}
-                  onLoadCatalog={() => {
-                    const m = machine();
-                    if (m) void loadCatalog(m, id);
-                  }}
-                  onModel={(model, on) => {
-                    const m = machine();
-                    if (m) void mutate(m, id, { op: "model", agent: id, model, on });
-                  }}
-                  onAddModel={(model) => {
-                    const m = machine();
-                    return m ? addManualModel(m, id, model) : Promise.resolve(false);
-                  }}
-                />
-              ))}
-            </View>
+            <SettingsGroup testID="agents-list">
+              <Each of={agentIds()} key={(id) => id}>
+                {(idRef) => {
+                  const id = untracked(idRef);
+                  return (
+                    <AgentRow
+                      id={id}
+                      first={() => agentIds()[0] === id}
+                      narrow={narrow}
+                      info={() => agents().find((a) => a.decl.id === id)}
+                      catalog={() => catalogs().get(id)}
+                      loadingCatalog={() => catalogLoading().has(id)}
+                      catalogError={() => catalogErrors().get(id) ?? null}
+                      busy={() => busyAgents().has(id)}
+                      onEnable={(on) => {
+                        const m = machine();
+                        if (m) void mutate(m, id, { op: "enable", id, on });
+                      }}
+                      onRemove={() => {
+                        const m = machine();
+                        if (m) void mutate(m, id, { op: "remove", id });
+                      }}
+                      onLoadCatalog={() => {
+                        const m = machine();
+                        if (m) void loadCatalog(m, id);
+                      }}
+                      onModel={(model, on) => {
+                        const m = machine();
+                        if (m) void mutate(m, id, { op: "model", agent: id, model, on });
+                      }}
+                      onAddModel={(model) => {
+                        const m = machine();
+                        return m ? addManualModel(m, id, model) : Promise.resolve(false);
+                      }}
+                    />
+                  );
+                }}
+              </Each>
+            </SettingsGroup>
           )}
         </View>
       )}

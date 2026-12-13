@@ -413,6 +413,12 @@ agents.enable:
 agents.models:
   en: "Models"
   zh-CN: "模型"
+agents.models.one:
+  en: "1 model"
+  zh-CN: "1 个模型"
+agents.models.count:
+  en: "%{count} models"
+  zh-CN: "%{count} 个模型"
 agents.models.load:
   en: "Load models"
   zh-CN: "获取模型"

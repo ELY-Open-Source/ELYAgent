@@ -38,6 +38,7 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   // Clicking a built-in palette updates active theme; toggling Omarchy hook updates hook state.
   await app.press("id:theme-cobalt");
   await app.waitFor("text:theme:cobalt");
+  expect(app.accessibility("id:theme-cobalt")!.selected).toBe(true);
   await app.press("role:switch[Theme-switch hook]");
   await app.waitFor("text:hook:true");
   await app.press("role:switch[Theme-switch hook]");
@@ -87,9 +88,16 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   expect(app.shows("id:settings-machine")).toBe(true);
   expect(app.accessibility("id:slot-agents")!.label).toBe("local");
 
+  // Header machine picker switches the active machine cleanly for Agents and Workflows.
+  await app.press("id:settings-machine-select");
+  await app.waitFor("id:settings-machine-select:menu");
+  await app.press("id:settings-machine-select:item:1");
+  await app.waitUntil(() => app.accessibility("id:slot-agents")!.label === "mac");
+
   await app.press("id:settings-tab-workflows");
   await app.waitFor("id:slot-workflows");
   expect(app.shows("id:settings-machine")).toBe(true);
+  expect(app.accessibility("id:slot-workflows")!.label).toBe("mac");
 
   // Single machine hides the machine selector.
   await app.press("id:toggle-single-machine");
@@ -294,6 +302,26 @@ test("reduced motion keeps Escape and click ownership aligned with wanted during
   await app.clock!.runFor(100);
   expect(app.shows("id:settings-screen")).toBe(false);
   expect(app.shows("id:panel-body")).toBe(false);
+
+  // T51 regression: Search ("x") under Settings in reduced motion -> double Escape 40 ms apart closes both AND lands focus on Search row (not Settings).
+  await app.press("id:search");
+  await app.waitFor("id:search-input");
+  await app.type("id:search-input", "x");
+  await app.press("id:open-settings");
+  await app.clock!.runFor(80);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:settings-screen")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(40);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(80);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.shows("id:search-input")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.clock!.runFor(100);
+  expect(app.shows("id:search-input")).toBe(true);
+  expect(app.shows("id:settings-screen")).toBe(false);
   app.clock!.resume();
 });
 

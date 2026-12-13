@@ -30,17 +30,19 @@ test("Acceptance 8: lists all 10 installed agents with versions, and disabling a
   expect(app.accessibility("id:composer-choices")!.label).toBe("claude:claude-opus-4-6,claude:claude-sonnet-4-6,codex:gpt-5.4");
 
   // Disabling Codex removes it from the composer picker immediately.
-  await app.press("role:checkbox[Codex]");
+  await app.press("role:switch[Codex]");
   await app.waitUntil(() => !app.accessibility("id:composer-choices")!.label!.includes("codex"));
   expect(app.accessibility("id:composer-choices")!.label).toBe("claude:claude-opus-4-6,claude:claude-sonnet-4-6");
 
-  // Open Claude's models, load ACP catalog, disable Sonnet, and verify it disappears from the picker.
+  // Open Claude's models (showing count), load ACP catalog, disable Sonnet, and verify singular "1 model" & picker update.
+  expect(app.accessibility("id:agent-models-btn-claude")!.label).toBe("2 models");
   await app.press("id:agent-models-btn-claude");
   await app.waitFor("id:agent-models-claude");
   await app.press("id:agent-load-models-claude");
-  await app.waitFor("role:checkbox[Claude Sonnet 4.6]");
-  await app.press("role:checkbox[Claude Sonnet 4.6]");
+  await app.waitFor("role:switch[Claude Sonnet 4.6]");
+  await app.press("role:switch[Claude Sonnet 4.6]");
   await app.waitUntil(() => !app.accessibility("id:composer-choices")!.label!.includes("claude-sonnet-4-6"));
+  expect(app.accessibility("id:agent-models-btn-claude")!.label).toBe("1 model");
   expect(app.accessibility("id:composer-choices")!.label).toBe("claude:claude-opus-4-6");
 
   // Adding a manual model ID enables it and adds it to the composer picker.
@@ -62,7 +64,7 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   await app.waitFor("id:agent-row-pi");
 
   // Enable pi and load its catalog: needs_login surfaces both localized hint and verbatim Core message.
-  await app.press("role:checkbox[pi]");
+  await app.press("role:switch[pi]");
   await app.waitFor("id:agent-models-btn-pi");
   await app.press("id:agent-models-btn-pi");
   await app.press("id:agent-load-models-pi");
@@ -85,10 +87,10 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   await app.waitFor("id:agent-row-my-acp");
   // Wait for background self-check poll to finish and mark it worker-capable.
   await app.waitFor("id:agent-fit-my-acp");
-  expect(app.accessibility("role:checkbox[My ACP]")!.disabled).toBe(false);
+  expect(app.accessibility("role:switch[My ACP]")!.disabled).toBe(false);
 
   // Enable custom agent and verify it appears in composer choices; then remove it.
-  await app.press("role:checkbox[My ACP]");
+  await app.press("role:switch[My ACP]");
   await app.waitUntil(() => app.accessibility("id:composer-choices")!.label!.includes("my-acp"));
   await app.press("id:agent-remove-my-acp");
   await app.waitUntil(() => !app.shows("id:agent-row-my-acp"));
@@ -118,7 +120,7 @@ test("stale catalog response resolving after disabling an agent does not re-enab
   await app.press("id:toggle-hold-catalog");
 
   // Disable Claude while its catalog request is still in-flight with an enabled snapshot.
-  await app.press("role:checkbox[Claude Code]");
+  await app.press("role:switch[Claude Code]");
   await app.waitUntil(() => !app.accessibility("id:composer-choices")!.label!.includes("claude"));
 
   // Release the stale catalog reply: Claude must stay disabled and absent from Composer choices.
@@ -136,7 +138,7 @@ test("shared agentsSeq blocks stale App refresh and stale settings Rescan, and R
   await app.press("id:app-refresh");
   await app.press("id:toggle-hold-list");
 
-  await app.press("role:checkbox[Claude Code]");
+  await app.press("role:switch[Claude Code]");
   await app.waitUntil(() => !app.accessibility("id:composer-choices")!.label!.includes("claude"));
   await app.press("id:release-list");
   expect(app.accessibility("id:composer-choices")!.label).toBe("codex:gpt-5.4");
@@ -146,7 +148,7 @@ test("shared agentsSeq blocks stale App refresh and stale settings Rescan, and R
   await app.press("id:agents-refresh");
   await app.press("id:toggle-hold-list");
 
-  await app.press("role:checkbox[Codex]");
+  await app.press("role:switch[Codex]");
   await app.waitUntil(() => (app.accessibility("id:composer-choices")!.label ?? "") === "");
   await app.press("id:release-list");
   expect(app.accessibility("id:composer-choices")!.label ?? "").toBe("");
@@ -171,11 +173,11 @@ test("first fetch failure right after adding custom agent still retries, and rem
   expect(app.shows("id:agents-error")).toBe(false);
 
   // Enable Reuse One, load its catalog (m-reuse --v1), then start a held catalog load and remove Reuse One while it's in-flight.
-  await app.press("role:checkbox[Reuse One]");
+  await app.press("role:switch[Reuse One]");
   await app.waitFor("id:agent-models-btn-reuse-acp");
   await app.press("id:agent-models-btn-reuse-acp");
   await app.press("id:agent-load-models-reuse-acp");
-  await app.waitFor("text:MODEL (REUSE --V1)");
+  await app.waitFor("text:Model (reuse --v1)");
 
   await app.press("id:toggle-hold-catalog");
   await app.press("id:agent-load-models-reuse-acp");
@@ -193,12 +195,116 @@ test("first fetch failure right after adding custom agent still retries, and rem
   await app.waitFor("id:agent-fit-reuse-acp");
 
   await app.press("id:release-catalog");
-  await app.press("role:checkbox[Reuse Two]");
+  await app.press("role:switch[Reuse Two]");
   await app.waitFor("id:agent-models-btn-reuse-acp");
   await app.press("id:agent-models-btn-reuse-acp");
-  expect(app.shows("text:MODEL (REUSE --V1)")).toBe(false);
+  expect(app.shows("text:Model (reuse --v1)")).toBe(false);
 
   // Catalog loading is NOT stuck from the pre-remove in-flight load: Load models fetches v2 cleanly.
   await app.press("id:agent-load-models-reuse-acp");
-  await app.waitFor("text:MODEL (REUSE --V2)");
+  await app.waitFor("text:Model (reuse --v2)");
+});
+
+test("320 pt phone stacks long machine picker below header title and keeps enabled custom agent metadata readable", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
+  await app.waitFor("id:agent-row-claude");
+
+  await app.press("id:toggle-long-machine");
+  await app.waitFor("id:settings-page-back");
+
+  const title = app.layout("id:settings-page-title")!;
+  const machine = app.layout("id:settings-machine-select")!;
+  expect(title.width).toBeGreaterThanOrEqual(80);
+  expect(title.x + title.width).toBeLessThanOrEqual(320);
+  expect(machine.y).toBeGreaterThanOrEqual(title.y + title.height);
+  expect(machine.x + machine.width).toBeLessThanOrEqual(320);
+
+  // Add a custom agent on 320 pt narrow column form, enable it, and add 2 models so "2 models" + "Remove" + switch all render.
+  await app.press("id:agents-custom-toggle");
+  await app.waitFor("id:agents-custom-form");
+  expect(app.layout("id:custom-agent-id")!.height).toBeGreaterThan(0);
+  await app.type("id:custom-agent-id", "custom-320");
+  await app.type("id:custom-agent-name", "Custom Runner");
+  await app.type("id:custom-agent-detect", "custom-320");
+  await app.type("id:custom-agent-command", "custom-320 --acp");
+  await app.press("id:custom-agent-submit");
+  await app.waitFor("id:agent-fit-custom-320");
+
+  await app.press("role:switch[Custom Runner]");
+  await app.waitFor("id:agent-models-btn-custom-320");
+  await app.press("id:agent-models-btn-custom-320");
+  await app.waitFor("id:agent-manual-model-custom-320");
+  await app.type("id:agent-manual-model-custom-320", "m-one");
+  await app.press("id:agent-add-model-custom-320");
+  await app.waitUntil(() => app.accessibility("id:agent-models-btn-custom-320")!.label === "1 model");
+  await app.type("id:agent-manual-model-custom-320", "m-two");
+  await app.press("id:agent-add-model-custom-320");
+  await app.waitUntil(() => app.accessibility("id:agent-models-btn-custom-320")!.label === "2 models");
+  await app.press("id:agent-models-btn-custom-320");
+
+  // Scroll down so the newly added custom row at the bottom of the list is laid out in view.
+  await app.scroll("id:settings-screen", 600);
+  for (const id of [
+    "agent-name-custom-320",
+    "agent-version-custom-320",
+    "agent-fit-custom-320",
+    "agent-models-btn-custom-320",
+    "agent-remove-custom-320",
+    "agent-enable-custom-320",
+  ]) {
+    const rect = app.layout(`id:${id}`)!;
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(320);
+  }
+  const nameRect = app.layout("id:agent-name-custom-320")!;
+  const switchRect = app.layout("id:agent-enable-custom-320")!;
+  expect(nameRect.width).toBeGreaterThanOrEqual(80);
+  expect(nameRect.x + nameRect.width).toBeLessThanOrEqual(switchRect.x);
+});
+
+test("manual model submit disables input while busy and preserves sequential Enter submissions without losing input", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-row-claude");
+
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("id:agent-manual-model-claude");
+
+  await app.press("id:toggle-hold-list");
+  await app.type("id:agent-manual-model-claude", "model-a");
+  await app.submit("id:agent-manual-model-claude");
+  await app.press("id:toggle-hold-list");
+
+  expect(app.enabled("id:agent-manual-model-claude")).toBe(false);
+  expect(app.enabled("id:agent-add-model-claude")).toBe(false);
+  expect(app.value("id:agent-manual-model-claude")).toBe("model-a");
+
+  await app.press("id:release-list");
+  await app.waitUntil(() => app.enabled("id:agent-manual-model-claude") && app.value("id:agent-manual-model-claude") === "");
+  expect(app.accessibility("id:composer-choices")!.label).toContain("claude:model-a");
+
+  await app.type("id:agent-manual-model-claude", "model-b");
+  await app.submit("id:agent-manual-model-claude");
+  await app.waitUntil(() => app.accessibility("id:composer-choices")!.label!.includes("claude:model-b"));
+  expect(app.accessibility("id:composer-choices")!.label).toContain("claude:model-a");
+  expect(app.value("id:agent-manual-model-claude")).toBe("");
+});
+
+test("per-model ToggleSwitch stays mounted via keyed Each across agents refresh without remounting", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-row-claude");
+
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("id:agent-load-models-claude");
+  await app.press("id:agent-load-models-claude");
+  await app.waitFor("role:switch[Claude Sonnet 4.6]");
+
+  // Tab onto Sonnet's ToggleSwitch (machine -> rescan -> custom -> models-btn -> claude-enable -> load-models -> opus -> sonnet).
+  for (let i = 0; i < 8; i++) await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.accessibility("role:switch[Claude Sonnet 4.6]")!.checked === "false");
+  // Pressing Enter a second time without refocusing proves Sonnet's ToggleSwitch stayed mounted across the refresh.
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.accessibility("role:switch[Claude Sonnet 4.6]")!.checked === "true");
 });

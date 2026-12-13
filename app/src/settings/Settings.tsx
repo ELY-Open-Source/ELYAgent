@@ -1,6 +1,9 @@
+import { AppThemes, type ThemeSwatch } from "ely/app";
+import type { IconGlyph } from "ely/ui";
 import {
   batch,
   cleanup,
+  colorScheme,
   computed,
   createAnimatedValue,
   effect,
@@ -18,12 +21,14 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
+import { Picker } from "../composer/Picker";
 import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
-import { Button, Icon, Select, Switch } from "../ui/kit";
+import { Icon } from "../ui/kit";
 import { crossFade, curve, duration, early, glide, late } from "../ui/motion";
 import { content, icon, row as rows, space, type } from "../ui/tokens";
+import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
 
 export const SETTINGS_TABS = ["connection", "agents", "workflows", "appearance", "language"] as const;
@@ -40,16 +45,43 @@ const TAB_LABEL_KEY = {
   language: "settings.tab.language",
 } as const;
 
+const TAB_GLYPH: Record<SettingsTab, IconGlyph> = {
+  connection: "link",
+  agents: "command",
+  workflows: "loop",
+  appearance: "eyedropper",
+  language: "type",
+};
+
 const R = space(1);
 const HALF_FADE = 75;
 const PAD = platform.desktop ? space(4) : space(6);
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
-const BUTTON_GAP = platform.desktop ? space(2) : space(3);
+const GRID_GAP = space(3);
 const NAV_ROW = platform.desktop ? rows.text : space(11);
-const NAV_INDENT = space(2) + icon.box + space(2);
+const SWATCH_H = platform.desktop ? space(12) : space(14);
+const CARD_LABEL_H = platform.desktop ? space(9) : space(10);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
 const wash = () => `${token("muted").slice(0, 7)}80`;
 const lit = () => token("muted");
+
+let cachedSwatches: ReadonlyMap<string, ThemeSwatch> | null = null;
+function loadSwatches(): ReadonlyMap<string, ThemeSwatch> {
+  if (cachedSwatches) return cachedSwatches;
+  const map = new Map<string, ThemeSwatch>();
+  for (const s of AppThemes.swatches()) map.set(s.id, s);
+  cachedSwatches = map;
+  return map;
+}
+
+function resolveSwatch(swatch: ThemeSwatch | undefined): { bg: string; card: string; fg: string; accent: string } {
+  if (!swatch) {
+    return { bg: token("background"), card: token("card"), fg: token("foreground"), accent: token("accent") };
+  }
+  return colorScheme() === "dark"
+    ? { bg: swatch.darkBg, card: swatch.darkCard, fg: swatch.darkFg, accent: swatch.darkAccent }
+    : { bg: swatch.lightBg, card: swatch.lightCard, fg: swatch.lightFg, accent: swatch.lightAccent };
+}
 
 export type SettingsNav = {
   /** Whether Settings is currently the active (interactive) view. */
@@ -68,6 +100,8 @@ export type SettingsNav = {
   select: (tab: SettingsTab) => void;
   show: (tab?: SettingsTab) => void;
   close: (after?: () => void, immediate?: boolean) => void;
+  /** Claims focus restoration when a lower layer closes while the tree is still parked during reduced-motion close. */
+  deferFocus: (fn: () => void) => boolean;
 };
 
 /** Coordinates the session <-> settings transition across both columns, shared title scale, early/late fades, and 150 ms reduced-motion cross-fade. */
@@ -83,10 +117,18 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
   const titleScale = createAnimatedValue(1);
   const returnScale = createAnimatedValue(1);
   let moves = 0;
+  let pendingAfter: (() => void) | undefined;
+
+  const deferFocus = (fn: () => void): boolean => {
+    if (!treeParked() || wanted()) return false;
+    pendingAfter = fn;
+    return true;
+  };
 
   const show = (nextTab?: SettingsTab) => {
     if (wanted()) return;
     wanted.set(true);
+    pendingAfter = undefined;
     const id = ++moves;
     const ms = duration("sheet");
     if (open()) {
@@ -139,6 +181,7 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
   const close = (after?: () => void, immediate = false) => {
     if (!wanted() && !open()) return;
     wanted.set(false);
+    pendingAfter = undefined;
     const id = ++moves;
     const ms = duration("sheet");
     if (immediate) {
@@ -165,14 +208,17 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
     if (reduceMotion()) {
       titleScale.set(1);
       returnScale.set(1);
+      pendingAfter = after;
       void navOpacity.timing(0, { duration: HALF_FADE }).then(() => {
         if (id !== moves) return;
+        const run = pendingAfter;
+        pendingAfter = undefined;
         batch(() => {
           open.set(false);
           navMounted.set(false);
           treeParked.set(false);
         });
-        after?.();
+        run?.();
         treeOpacity.set(0);
         void treeOpacity.timing(1, { duration: HALF_FADE });
       });
@@ -206,6 +252,7 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
 
   cleanup(() => {
     ++moves;
+    pendingAfter = undefined;
   });
 
   return {
@@ -221,6 +268,7 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
     select: (next) => tab.set(next),
     show,
     close,
+    deferFocus,
   };
 }
 
@@ -243,7 +291,7 @@ export type SettingsSidebarProps = {
   returningTab?: () => SettingsTab | null;
 };
 
-/** Left sidebar directory when Settings is open: back button + shared "Settings" heading + 5 vertical pages with liquid highlight. */
+/** Left sidebar directory when Settings is open: back button + shared "Settings" heading + 5 icon-aligned vertical pages with liquid highlight. */
 export function SettingsSidebar(props: SettingsSidebarProps) {
   let headingRef: ViewRef | undefined;
   const focusHeading = () => {
@@ -355,15 +403,19 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
               hoverStyle={!props.active() || selected() ? undefined : { backgroundColor: wash() }}
               activeStyle={props.active() ? { opacity: 0.65 } : undefined}
               focusVisibleStyle={{ backgroundColor: lit() }}
+              class={selected() || props.showSelection === false ? "text-foreground" : "text-muted-foreground"}
               style={{
                 height: NAV_ROW,
                 flexDirection: "row",
                 alignItems: "center",
-                paddingLeft: NAV_INDENT,
-                paddingRight: space(2),
+                gap: space(2),
+                paddingHorizontal: space(2),
                 borderRadius: R,
               }}
             >
+              <View style={box}>
+                <Icon glyph={TAB_GLYPH[item]} size="small" variant={selected() || props.showSelection === false ? "current" : "muted"} label={null} />
+              </View>
               {share() ? (
                 <View sharedElement={share()} sharedTransition={transition()} style={{ overflow: "hidden", flex: 1, minWidth: 0 }}>
                   <View
@@ -377,7 +429,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                   </View>
                 </View>
               ) : (
-                labelNode()
+                <View style={{ flex: 1, minWidth: 0 }}>{labelNode()}</View>
               )}
             </View>
           );
@@ -393,6 +445,112 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   return view;
 }
 
+type ThemeCardProps = {
+  id: string;
+  label: () => string;
+  selected: () => boolean;
+  swatch: ThemeSwatch | undefined;
+  width: () => number;
+  onPress: () => void;
+};
+
+/** Authentic miniature Orthographic Industrial palette preview card backed directly by `ely-base` tokens. */
+function ThemeCard(props: ThemeCardProps) {
+  const colors = () => resolveSwatch(props.swatch);
+  const active = () => props.selected();
+  return (
+    <View
+      testID={`theme-${props.id}`}
+      role="button"
+      focusable
+      accessibilityLabel={props.label()}
+      accessibilityState={{ selected: active() }}
+      onPress={props.onPress}
+      hoverStyle={active() ? undefined : { opacity: 0.92 }}
+      activeStyle={{ opacity: 0.78 }}
+      focusVisibleStyle={{ borderColor: token("ring") }}
+      class="bg-card"
+      style={{
+        width: props.width(),
+        borderRadius: token("radius"),
+        overflow: "hidden",
+        borderWidth: 2,
+        borderColor: active() ? token("accent") : "transparent",
+      }}
+    >
+      <View
+        style={{
+          height: SWATCH_H,
+          backgroundColor: colors().bg,
+          padding: space(2),
+          flexDirection: "row",
+          gap: space(2),
+        }}
+      >
+        <View
+          style={{
+            width: "28%",
+            height: "100%",
+            borderRadius: space(1),
+            backgroundColor: colors().card,
+            padding: space(1),
+            gap: space(1),
+            justifyContent: "center",
+          }}
+        >
+          <View style={{ height: 3, width: "75%", borderRadius: 2, backgroundColor: colors().fg, opacity: 0.6 }} />
+          <View style={{ height: 3, width: "52%", borderRadius: 2, backgroundColor: colors().fg, opacity: 0.25 }} />
+        </View>
+        <View
+          style={{
+            flex: 1,
+            height: "100%",
+            borderRadius: space(1),
+            backgroundColor: colors().card,
+            padding: space(1),
+            justifyContent: "space-between",
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <View style={{ height: 3, width: "50%", borderRadius: 2, backgroundColor: colors().fg, opacity: 0.55 }} />
+            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors().accent }} />
+          </View>
+          <View style={{ height: 5, width: "36%", borderRadius: 3, backgroundColor: colors().accent }} />
+        </View>
+      </View>
+      <View
+        style={{
+          height: CARD_LABEL_H,
+          paddingHorizontal: space(3),
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: space(2),
+        }}
+      >
+        <Text
+          class={active() ? "text-foreground" : "text-muted-foreground"}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            fontSize: type.smallStrong.size,
+            lineHeight: type.smallStrong.line,
+            fontWeight: active() ? type.smallStrong.weight : type.small.weight,
+            numberOfLines: 1,
+          }}
+        >
+          {props.label()}
+        </Text>
+        {active() ? (
+          <View style={box}>
+            <Icon glyph="check" size="small" variant="accent" label={null} />
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
 export type SettingsPaneProps = {
   prefs: PrefsStore;
   machines: () => readonly Machine[];
@@ -404,7 +562,7 @@ export type SettingsPaneProps = {
   titleShare?: () => string | undefined;
   titleScale?: AnimatedValue;
   contentOpacity?: AnimatedValue;
-  /** Slots filled by T38/T39, T34, and T35. */
+  /** Slots filled by Connection, Agents, and Workflows pages. */
   connection?: () => JSX.Element | null;
   agents?: (machineId: () => string | null) => JSX.Element | null;
   workflows?: (machineId: () => string | null) => JSX.Element | null;
@@ -414,6 +572,8 @@ export type SettingsPaneProps = {
 export function SettingsPane(props: SettingsPaneProps) {
   const shownTab = signal<SettingsTab>(props.tab());
   const selectedMachine = signal<string | null>(null);
+  const headerWidth = signal(platform.desktop ? content : 272);
+  const gridWidth = signal(platform.desktop ? content - PAD * 2 : 342);
   const bodyShown = createAnimatedValue(1);
   let targetTab: SettingsTab = props.tab();
   let tabMoves = 0;
@@ -448,63 +608,113 @@ export function SettingsPane(props: SettingsPaneProps) {
     return list.find((m) => m.online)?.id ?? list[0]?.id ?? null;
   });
 
+  const targetMachineName = computed(() => {
+    const id = targetMachineId();
+    return props.machines().find((m) => m.id === id)?.name ?? "";
+  });
+
+  const machineItems = computed(() => props.machines().map((m) => ({ value: m.id, label: m.name })));
   const needsMachine = computed(() => shownTab() === "agents" || shownTab() === "workflows");
+  const showMachine = computed(() => needsMachine() && props.machines().length > 1);
+  const stackMachine = computed(() => !platform.desktop || headerWidth() < 420);
+  const inlineMachineMax = computed(() => Math.min(240, Math.max(120, Math.floor(headerWidth() * 0.42))));
   const lang = () => props.prefs.language();
+  const swatches = loadSwatches();
   const titleTransition = () => (reduceMotion() ? null : curve(duration("screen")));
   const titleShare = () => (reduceMotion() ? undefined : props.titleShare?.());
+
+  const cardWidth = computed(() => {
+    const w = Math.max(240, gridWidth());
+    const cols = w >= 520 ? 3 : 2;
+    return Math.floor((w - GRID_GAP * (cols - 1)) / cols);
+  });
+
+  const renderMachinePicker = (inline: boolean) => (
+    <View
+      testID="settings-machine"
+      style={{
+        flexShrink: 1,
+        minWidth: 0,
+        ...(inline ? { maxWidth: inlineMachineMax(), marginRight: -space(2) } : { alignSelf: "flex-start", maxWidth: "100%" }),
+        opacity: props.contentOpacity ?? bodyShown,
+      }}
+    >
+      <Picker
+        testID="settings-machine-select"
+        sharedId="settings:machine"
+        placement="bottom"
+        label={() => t("new.machine")}
+        display={targetMachineName}
+        empty={() => t("new.machine.none")}
+        items={machineItems}
+        value={targetMachineId}
+        disabled={() => props.machines().length <= 1}
+        onSelect={(id) => selectedMachine.set(id)}
+      />
+    </View>
+  );
 
   return (
     <View testID="settings-screen" class="flex-1 bg-background" style={{ minHeight: 0, opacity: props.paneOpacity }}>
       <View style={{ paddingHorizontal: PAD, paddingTop: space(4), paddingBottom: space(2) }}>
-        <View style={{ width: "100%", maxWidth: content, alignSelf: "center", minHeight: rows.control, flexDirection: "row", alignItems: "center", gap: space(2) }}>
-          {props.onBack ? (
-            <View
-              testID="settings-page-back"
-              role="button"
-              focusable
-              hitSlop={8}
-              accessibilityLabel={t("nav.back")}
-              activeStyle={{ opacity: 0.6 }}
-              focusVisibleStyle={{ backgroundColor: lit() }}
-              onPress={props.onBack}
-              style={{
-                width: icon.box + space(3),
-                height: icon.box + space(3),
-                marginLeft: -space(2),
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: R,
-                opacity: props.contentOpacity,
-              }}
-            >
-              <View style={{ ...box, rotate: "180deg" }}>
-                <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+        <View
+          onLayout={(e) => {
+            if (e.bounds.size.width > 0) headerWidth.set(e.bounds.size.width);
+          }}
+          style={{ width: "100%", maxWidth: content, alignSelf: "center", gap: space(1) }}
+        >
+          <View style={{ minHeight: rows.control, flexDirection: "row", alignItems: "center", gap: space(2) }}>
+            {props.onBack ? (
+              <View
+                testID="settings-page-back"
+                role="button"
+                focusable
+                hitSlop={8}
+                accessibilityLabel={t("nav.back")}
+                activeStyle={{ opacity: 0.6 }}
+                focusVisibleStyle={{ backgroundColor: lit() }}
+                onPress={props.onBack}
+                style={{
+                  width: icon.box + space(3),
+                  height: icon.box + space(3),
+                  marginLeft: -space(2),
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: R,
+                  opacity: props.contentOpacity,
+                }}
+              >
+                <View style={{ ...box, rotate: "180deg" }}>
+                  <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+                </View>
               </View>
-            </View>
-          ) : null}
-          {titleShare() ? (
-            <View sharedElement={titleShare()} sharedTransition={titleTransition()} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-              <View style={props.titleScale ? { transformOrigin: "left center", scale: props.titleScale } : undefined}>
-                <Text
-                  testID="settings-page-title"
-                  role="header"
-                  class="text-foreground"
-                  style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
-                >
-                  {t(TAB_LABEL_KEY[shownTab()])}
-                </Text>
+            ) : null}
+            {titleShare() ? (
+              <View sharedElement={titleShare()} sharedTransition={titleTransition()} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
+                <View style={props.titleScale ? { transformOrigin: "left center", scale: props.titleScale } : undefined}>
+                  <Text
+                    testID="settings-page-title"
+                    role="header"
+                    class="text-foreground"
+                    style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
+                  >
+                    {t(TAB_LABEL_KEY[shownTab()])}
+                  </Text>
+                </View>
               </View>
-            </View>
-          ) : (
-            <Text
-              testID="settings-page-title"
-              role="header"
-              class="text-foreground"
-              style={{ flex: 1, minWidth: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
-            >
-              {t(TAB_LABEL_KEY[shownTab()])}
-            </Text>
-          )}
+            ) : (
+              <Text
+                testID="settings-page-title"
+                role="header"
+                class="text-foreground"
+                style={{ flex: 1, minWidth: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
+              >
+                {t(TAB_LABEL_KEY[shownTab()])}
+              </Text>
+            )}
+            {showMachine() && !stackMachine() ? renderMachinePicker(true) : null}
+          </View>
+          {showMachine() && stackMachine() ? renderMachinePicker(false) : null}
         </View>
       </View>
 
@@ -514,55 +724,82 @@ export function SettingsPane(props: SettingsPaneProps) {
             testID={`settings-page-${shownTab()}`}
             style={{ width: "100%", maxWidth: content, alignSelf: "center", opacity: bodyShown, gap: SECTION_GAP }}
           >
-            {needsMachine() && props.machines().length > 1 ? (
-              <View testID="settings-machine" style={{ width: space(60) }}>
-                <Select
-                  testID="settings-machine-select"
-                  label={t("new.machine")}
-                  items={props.machines().map((m) => ({ value: m.id, title: m.name }))}
-                  value={targetMachineId()}
-                  onChange={(e) => {
-                    if (e.value) selectedMachine.set(e.value);
-                  }}
-                />
-              </View>
-            ) : null}
-
             {shownTab() === "connection" ? (props.connection ? props.connection() : null) : null}
             {shownTab() === "agents" ? (props.agents ? props.agents(targetMachineId) : null) : null}
             {shownTab() === "workflows" ? (props.workflows ? props.workflows(targetMachineId) : null) : null}
 
             {shownTab() === "appearance" ? (
               <View testID="settings-appearance" style={{ gap: SECTION_GAP }}>
-                <View testID="settings-themes" style={{ flexDirection: "row", flexWrap: "wrap", gap: BUTTON_GAP }}>
-                  {props.prefs.omarchy ? (
-                    <Button
+                {props.prefs.omarchy ? (
+                  <SettingsGroup>
+                    <View
                       testID="theme-omarchy"
-                      label={t("settings.appearance.omarchy")}
-                      variant={props.prefs.theme() === OMARCHY_THEME ? "primary" : "outline"}
+                      role="button"
+                      focusable
+                      accessibilityLabel={t("settings.appearance.omarchy")}
+                      accessibilityState={{ selected: props.prefs.theme() === OMARCHY_THEME }}
                       onPress={() => void props.prefs.setTheme(OMARCHY_THEME)}
-                    />
-                  ) : null}
+                      hoverStyle={{ backgroundColor: rowHover() }}
+                      activeStyle={{ opacity: 0.72 }}
+                      focusVisibleStyle={{ backgroundColor: rowFocus() }}
+                      style={{
+                        paddingHorizontal: space(4),
+                        paddingVertical: platform.desktop ? space(2) : space(3),
+                        minHeight: platform.desktop ? space(11) : space(13),
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: space(3),
+                      }}
+                    >
+                      <Text
+                        class="text-foreground"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: type.body.size,
+                          lineHeight: type.body.line,
+                          fontWeight: props.prefs.theme() === OMARCHY_THEME ? type.bodyStrong.weight : type.body.weight,
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {t("settings.appearance.omarchy")}
+                      </Text>
+                      {props.prefs.theme() === OMARCHY_THEME ? (
+                        <View style={box}>
+                          <Icon glyph="check" size="small" variant="accent" label={null} />
+                        </View>
+                      ) : null}
+                    </View>
+                    <SettingsRow label={t("settings.appearance.hook")}>
+                      <ToggleSwitch
+                        testID="settings-omarchy-hook"
+                        accessibilityLabel={t("settings.appearance.hook")}
+                        checked={props.prefs.hooked}
+                        onChange={(on) => void props.prefs.setHook(on)}
+                      />
+                    </SettingsRow>
+                  </SettingsGroup>
+                ) : null}
+
+                <View
+                  testID="settings-themes"
+                  onLayout={(e) => {
+                    if (e.bounds.size.width > 0) gridWidth.set(e.bounds.size.width);
+                  }}
+                  style={{ flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP }}
+                >
                   {props.prefs.themes.map((item) => (
-                    <Button
-                      testID={`theme-${item.id}`}
-                      label={themeLabel(item, lang())}
-                      variant={props.prefs.theme() === item.id ? "primary" : "outline"}
+                    <ThemeCard
+                      id={item.id}
+                      label={() => themeLabel(item, lang())}
+                      selected={() => props.prefs.theme() === item.id}
+                      swatch={swatches.get(item.id)}
+                      width={cardWidth}
                       onPress={() => void props.prefs.setTheme(item.id)}
                     />
                   ))}
                 </View>
-
-                {props.prefs.omarchy ? (
-                  <View style={{ alignSelf: "flex-start" }}>
-                    <Switch
-                      testID="settings-omarchy-hook"
-                      label={t("settings.appearance.hook")}
-                      checked={props.prefs.hooked()}
-                      onChange={(e) => void props.prefs.setHook(e.value)}
-                    />
-                  </View>
-                ) : null}
 
                 {props.prefs.themeError() !== null ? (
                   <Text
@@ -588,16 +825,56 @@ export function SettingsPane(props: SettingsPaneProps) {
 
             {shownTab() === "language" ? (
               <View testID="settings-language" style={{ gap: SECTION_GAP }}>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: BUTTON_GAP }}>
-                  {(["zh-CN", "en"] as const).map((code: AppLanguage) => (
-                    <Button
-                      testID={`lang-${code}`}
-                      label={t(code === "zh-CN" ? "settings.language.zh" : "settings.language.en")}
-                      variant={lang() === code ? "primary" : "outline"}
-                      onPress={() => void props.prefs.setLanguage(code)}
-                    />
-                  ))}
-                </View>
+                <SettingsGroup>
+                  {(["zh-CN", "en"] as const).map((code: AppLanguage, idx) => {
+                    const selected = () => lang() === code;
+                    const label = () => t(code === "zh-CN" ? "settings.language.zh" : "settings.language.en");
+                    return (
+                      <View>
+                        {idx > 0 ? <SettingsSeam /> : null}
+                        <View
+                          testID={`lang-${code}`}
+                          role="button"
+                          focusable
+                          accessibilityLabel={label()}
+                          accessibilityState={{ selected: selected() }}
+                          onPress={() => void props.prefs.setLanguage(code)}
+                          hoverStyle={{ backgroundColor: rowHover() }}
+                          activeStyle={{ opacity: 0.72 }}
+                          focusVisibleStyle={{ backgroundColor: rowFocus() }}
+                          style={{
+                            paddingHorizontal: space(4),
+                            paddingVertical: platform.desktop ? space(2) : space(3),
+                            minHeight: platform.desktop ? space(11) : space(13),
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: space(3),
+                          }}
+                        >
+                          <Text
+                            class={selected() ? "text-foreground" : "text-muted-foreground"}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: type.body.size,
+                              lineHeight: type.body.line,
+                              fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
+                              numberOfLines: 1,
+                            }}
+                          >
+                            {label()}
+                          </Text>
+                          {selected() ? (
+                            <View style={box}>
+                              <Icon glyph="check" size="small" variant="accent" label={null} />
+                            </View>
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </SettingsGroup>
 
                 {props.prefs.storageError() !== null ? (
                   <Text
