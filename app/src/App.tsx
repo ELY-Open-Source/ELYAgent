@@ -22,7 +22,7 @@ import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { PrefsStore } from "./settings/prefs";
-import { Settings } from "./settings/Settings";
+import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
 import { isSelected, selectionExists, type ThreadSelection } from "./tree/model";
@@ -54,8 +54,8 @@ function App() {
   const followups = new FollowupStore();
   const prefs = new PrefsStore();
   void prefs.restore();
-  const settingsOpen = signal(false);
   let settingsBtnRef: ViewRef | undefined;
+  const settings = createSettingsNav({ onEscape: () => closeSettings(true) });
 
   const nav = signal<NavState | null>(null);
   const selected = () => nav()?.selection ?? null;
@@ -94,19 +94,23 @@ function App() {
   };
 
   const closeSettings = (restoreFocus: boolean) => {
-    if (!settingsOpen()) return;
-    settingsOpen.set(false);
-    if (restoreFocus && settingsBtnRef) {
-      settingsBtnRef.focus();
-      setAccessibilityFocus(settingsBtnRef);
-    }
+    settings.close(
+      restoreFocus
+        ? () => {
+            if (settingsBtnRef) {
+              settingsBtnRef.focus();
+              setAccessibilityFocus(settingsBtnRef);
+            }
+          }
+        : undefined,
+    );
   };
 
   const toggleSettings = () => {
-    if (settingsOpen()) {
+    if (settings.wanted()) {
       closeSettings(true);
     } else {
-      settingsOpen.set(true);
+      settings.show();
     }
   };
 
@@ -164,7 +168,7 @@ function App() {
   };
 
   const pickFromTree = (next: ThreadSelection) => {
-    settingsOpen.set(false);
+    closeSettings(false);
     pick(next, {
       share: titleShareId(next.machine, next.session, next.thread),
       fontSize: next.thread === "main" ? type.body.size : type.small.size,
@@ -335,57 +339,111 @@ function App() {
   return (
     <View testID="main" class="flex-1 flex-row bg-background">
       <View testID="sidebar" style={{ width: SIDEBAR, paddingHorizontal: space(2), paddingVertical: space(4) }}>
-        <SessionTree
-          machines={machines}
-          selected={selected}
-          onSelect={pickFromTree}
-          onNew={(at) => {
-            settingsOpen.set(false);
-            const open = selected();
-            const dir = session()?.dir;
-            const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
-            leave();
-            if (from) draft.seed(from.machine, from.dir);
-            input.focus();
-          }}
-          onSettings={toggleSettings}
-          settingsOpen={settingsOpen}
-          settingsRef={(r) => (settingsBtnRef = r)}
-          flying={flying}
-          notice={notice}
-        />
+        <View class="flex-1" style={{ position: "relative", minHeight: 0 }}>
+          <View
+            accessibilityElementsHidden={settings.open()}
+            importantForAccessibility={settings.open() ? "no-hide-descendants" : "auto"}
+            style={
+              settings.treeParked()
+                ? { display: "none" }
+                : settings.open()
+                  ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
+                  : { flex: 1, minHeight: 0, zIndex: 1 }
+            }
+          >
+            <SessionTree
+              machines={machines}
+              selected={selected}
+              onSelect={pickFromTree}
+              onNew={(at) => {
+                closeSettings(false);
+                const open = selected();
+                const dir = session()?.dir;
+                const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
+                leave();
+                if (from) draft.seed(from.machine, from.dir);
+                input.focus();
+              }}
+              onSettings={toggleSettings}
+              settingsOpen={settings.wanted}
+              settingsRef={(r) => (settingsBtnRef = r)}
+              settingsShare={SETTINGS_SHARE}
+              settingsScale={settings.returnScale}
+              chromeOpacity={settings.treeOpacity}
+              flying={flying}
+              notice={notice}
+            />
+          </View>
+          {settings.navMounted() ? (
+            <View
+              accessibilityElementsHidden={!settings.wanted()}
+              importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"}
+              style={
+                settings.open()
+                  ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" }) }
+                  : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
+              }
+            >
+              <SettingsSidebar
+                active={settings.wanted}
+                tab={settings.tab}
+                onSelect={settings.select}
+                onClose={() => closeSettings(true)}
+                chromeOpacity={settings.navOpacity}
+                titleScale={settings.titleScale}
+              />
+            </View>
+          ) : null}
+        </View>
       </View>
-      <View testID="thread" class="flex-1" style={{ zIndex: flying() !== null ? 2 : 0 }}>
-        {settingsOpen() ? (
-          <Settings
-            prefs={prefs}
-            machines={() => machines().map((m) => m.machine)}
-            onClose={() => closeSettings(true)}
-            agents={(machineId) => (
-              <AgentsPage
-                machineId={machineId}
-                online={machineOnline}
-                onList={listAgentsFor}
-                onUpdate={updateAgentFor}
-              />
-            )}
-            workflows={(machineId) => (
-              <WorkflowsPage
-                machineId={machineId}
-                online={machineOnline}
-                onListWorkflows={catalogs.fetchWorkflows}
-                onListAgents={(id) => listAgentsFor(id)}
-                onSave={saveWorkflowFor}
-                onDelete={deleteWorkflowFor}
-              />
-            )}
-          />
+      <View testID="thread" class="flex-1" style={{ position: "relative", zIndex: flying() !== null ? 2 : 0 }}>
+        {settings.navMounted() ? (
+          <View
+            accessibilityElementsHidden={!settings.wanted()}
+            importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"}
+            style={
+              settings.open()
+                ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" }) }
+                : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
+            }
+          >
+            <SettingsPane
+              prefs={prefs}
+              machines={() => machines().map((m) => m.machine)}
+              tab={settings.tab}
+              paneOpacity={settings.navOpacity}
+              agents={(machineId) => (
+                <AgentsPage
+                  machineId={machineId}
+                  online={machineOnline}
+                  onList={listAgentsFor}
+                  onUpdate={updateAgentFor}
+                />
+              )}
+              workflows={(machineId) => (
+                <WorkflowsPage
+                  machineId={machineId}
+                  online={machineOnline}
+                  onListWorkflows={catalogs.fetchWorkflows}
+                  onListAgents={(id) => listAgentsFor(id)}
+                  onSave={saveWorkflowFor}
+                  onDelete={deleteWorkflowFor}
+                />
+              )}
+            />
+          </View>
         ) : null}
         <View
           class="flex-1"
-          accessibilityElementsHidden={settingsOpen()}
-          importantForAccessibility={settingsOpen() ? "no-hide-descendants" : "auto"}
-          style={{ display: settingsOpen() ? "none" : undefined, minHeight: 0 }}
+          accessibilityElementsHidden={settings.wanted()}
+          importantForAccessibility={settings.wanted() ? "no-hide-descendants" : "auto"}
+          style={
+            settings.treeParked()
+              ? { display: "none" }
+              : settings.open()
+                ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none", opacity: settings.treeOpacity }
+                : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, ...(settings.wanted() ? { pointerEvents: "none" } : null) }
+          }
         >
           <ThreadHeader
             transitionKey={() => {

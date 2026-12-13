@@ -11,7 +11,7 @@ import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import { space, type } from "../ui/tokens";
 import { PrefsStore, type PrefsStorage } from "./prefs";
-import { Settings } from "./Settings";
+import { SettingsPane } from "./Settings";
 import { WorkflowsPage } from "./WorkflowsPage";
 
 const BUILTIN_ELY: Workflow = {
@@ -331,11 +331,10 @@ function Fixture() {
 
       <View class="flex-1" style={{ minHeight: 0 }}>
         {settingsOpen() ? (
-          <Settings
+          <SettingsPane
             prefs={prefs}
             machines={machines}
-            initialTab="workflows"
-            onClose={() => settingsOpen.set(false)}
+            tab={() => "workflows"}
             workflows={(machineId) => (
               <WorkflowsPage
                 machineId={machineId}

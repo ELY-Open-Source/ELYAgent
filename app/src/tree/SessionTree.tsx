@@ -3,6 +3,7 @@ import {
   computed,
   createAnimatedValue,
   effect,
+  inputModality,
   reduceMotion,
   Scroll,
   setAccessibilityFocus,
@@ -11,6 +12,7 @@ import {
   token,
   untracked,
   View,
+  type AnimatedValue,
   type JSX,
   type Signal,
   type ViewRef,
@@ -33,6 +35,10 @@ export type SessionTreeProps = {
   onSettings?: () => void;
   settingsOpen?: () => boolean;
   settingsRef?: (ref: ViewRef) => void;
+  /** Shared-element key handing the bottom Settings label to SettingsSidebar and back. */
+  settingsShare?: string;
+  settingsScale?: AnimatedValue;
+  chromeOpacity?: AnimatedValue;
   /** Shared-bounds key currently flying into the conversation header, so the source title hides until it lands. */
   flying?: () => string | null;
   notice?: () => JSX.Element | null;
@@ -291,6 +297,7 @@ export function SessionTree(props: SessionTreeProps) {
   });
 
   const toggle = (key: string) => {
+    if (locked()) return;
     const set = shut();
     const next = new Set(set());
     if (!next.delete(key)) next.add(key);
@@ -298,9 +305,19 @@ export function SessionTree(props: SessionTreeProps) {
   };
 
   const settingsOpen = () => props.settingsOpen?.() ?? false;
+  const locked = () => Boolean(props.settingsShare && settingsOpen());
+  const settingsHover = signal(false);
+  const settingsFocus = signal(false);
+  effect(() => {
+    if (locked()) {
+      fieldFocus.set(false);
+      settingsHover.set(false);
+    }
+  });
 
   let searchRow: ViewRef | undefined;
   const search = () => {
+    if (locked()) return;
     folded.set(new Set());
     searching.set(true);
   };
@@ -342,11 +359,23 @@ export function SessionTree(props: SessionTreeProps) {
   });
 
   const canCreate = () => props.machines().some((m) => m.machine.online);
-  const threadProps = { selected: props.selected, flying: props.flying, onSelect: props.onSelect };
+  const pick = (sel: ThreadSelection) => {
+    if (!locked()) props.onSelect(sel);
+  };
+  const create = (at: { machine: string; dir: string } | null) => {
+    if (!locked()) props.onNew(at);
+  };
+  const threadProps = { selected: props.selected, flying: props.flying, onSelect: pick };
 
   return (
-    <View ref={(r) => (tree = r)} testID="session-tree" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
-      <View>
+    <View testID="session-tree" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
+      <View
+        ref={(r) => (tree = r)}
+        accessibilityElementsHidden={locked()}
+        importantForAccessibility={locked() ? "no-hide-descendants" : "auto"}
+        style={{ flex: 1, minHeight: 0, gap: space(2), opacity: props.chromeOpacity, ...(locked() ? { pointerEvents: "none" } : null) }}
+      >
+        <View>
         <View
           testID="new-session"
           role="button"
@@ -355,7 +384,7 @@ export function SessionTree(props: SessionTreeProps) {
           importantForAccessibility={searching() ? "no-hide-descendants" : "auto"}
           disabled={!canCreate() || searching()}
           focusable={canCreate() && !searching()}
-          onPress={() => props.onNew(null)}
+          onPress={() => create(null)}
           class="text-foreground"
           hoverStyle={{ backgroundColor: wash() }}
           focusVisibleStyle={{ backgroundColor: lit() }}
@@ -455,7 +484,7 @@ export function SessionTree(props: SessionTreeProps) {
                   {kind === "machine" ? (
                     <MachineRow row={row as () => Kind<"machine">} />
                   ) : kind === "folder" ? (
-                    <FolderRow row={row as () => Kind<"folder">} near={near} inside={inside} onToggle={toggle} onNew={props.onNew} />
+                    <FolderRow row={row as () => Kind<"folder">} near={near} inside={inside} onToggle={toggle} onNew={create} />
                   ) : kind === "session" ? (
                     <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} />
                   ) : (
@@ -467,6 +496,7 @@ export function SessionTree(props: SessionTreeProps) {
           </Each>
         </View>
       </Scroll>
+      </View>
       {props.onSettings ? (
         <View
           ref={props.settingsRef}
@@ -476,17 +506,60 @@ export function SessionTree(props: SessionTreeProps) {
           accessibilityState={{ selected: settingsOpen() }}
           focusable={true}
           onPress={props.onSettings}
-          class={settingsOpen() ? "bg-muted text-foreground" : "text-foreground"}
-          hoverStyle={settingsOpen() ? undefined : { backgroundColor: wash() }}
-          focusVisibleStyle={{ backgroundColor: lit() }}
+          onMouseEnter={() => settingsHover.set(true)}
+          onMouseLeave={() => settingsHover.set(false)}
+          onFocus={() => settingsFocus.set(true)}
+          onBlur={() => settingsFocus.set(false)}
+          class="text-foreground"
           style={line(rows.control)}
         >
-          <View style={box}>
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              borderRadius: R,
+              pointerEvents: "none",
+              opacity: props.chromeOpacity,
+              backgroundColor:
+                settingsOpen() && !props.settingsShare
+                  ? lit()
+                  : settingsFocus() && inputModality() === "keyboard"
+                    ? lit()
+                    : settingsHover() && !settingsOpen()
+                      ? wash()
+                      : undefined,
+            }}
+          />
+          <View style={{ ...box, opacity: props.chromeOpacity }}>
             <Icon glyph="settings" size="small" />
           </View>
-          <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.body.weight }}>
-            {t("settings.title")}
-          </Text>
+          <View
+            testID="open-settings-title"
+            style={{ flex: 1, minWidth: 0, opacity: props.settingsShare && reduceMotion() ? props.chromeOpacity : 1 }}
+          >
+            {props.settingsShare && !reduceMotion() ? (
+              settingsOpen() ? null : (
+                <View
+                  sharedElement={props.settingsShare}
+                  sharedTransition={curve(duration("sheet"))}
+                  style={{ overflow: "hidden" }}
+                >
+                  <View style={props.settingsScale ? { transformOrigin: "left center", scale: props.settingsScale } : undefined}>
+                    <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.body.weight }}>
+                      {t("settings.title")}
+                    </Text>
+                  </View>
+                </View>
+              )
+            ) : (
+              <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.body.weight }}>
+                {t("settings.title")}
+              </Text>
+            )}
+          </View>
         </View>
       ) : null}
     </View>

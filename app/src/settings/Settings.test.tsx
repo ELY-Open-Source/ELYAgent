@@ -1,11 +1,32 @@
 import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
+const TABS = ["connection", "agents", "workflows", "appearance", "language"] as const;
 
-test("settings switches 5 tabs with liquid tab pill, switches themes and Omarchy controls, and switches language live", async () => {
+test("settings sidebar stacks back button, title, and 5 vertical pages with liquid highlight, switches themes and language live", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.waitFor("id:settings-sidebar");
   await app.waitFor("id:settings-screen");
   await app.waitFor("id:settings-appearance");
+
+  const sidebar = app.layout("id:sidebar")!;
+  const back = app.layout("id:settings-close")!;
+  const title = app.layout("id:settings-title")!;
+  expect(sidebar.width).toBe(280);
+  expect(back.x).toBeGreaterThanOrEqual(sidebar.x);
+  expect(title.x).toBeGreaterThan(back.x);
+  expect(title.y).toBeLessThan(app.layout("id:settings-tab-connection")!.y);
+
+  // All 5 directory items stack vertically inside the sidebar (28 px each, no horizontal tab bar).
+  const rects = TABS.map((tab) => app.layout(`id:settings-tab-${tab}`)!);
+  for (let i = 0; i < rects.length; i++) {
+    expect(rects[i].height).toBe(28);
+    expect(rects[i].x).toBe(rects[0].x);
+    expect(rects[i].x + rects[i].width).toBeLessThanOrEqual(sidebar.x + sidebar.width);
+    if (i > 0) expect(rects[i].y).toBe(rects[i - 1].y + 28);
+  }
+  expect(app.layout("id:settings-screen")!.x).toBeGreaterThanOrEqual(sidebar.x + sidebar.width);
+  expect(app.shows("id:settings-tab-pill")).toBe(true);
 
   // All 10 built-in palettes plus Omarchy follow & hook controls render when on Omarchy.
   expect(app.shows("id:theme-omarchy")).toBe(true);
@@ -28,7 +49,7 @@ test("settings switches 5 tabs with liquid tab pill, switches themes and Omarchy
   await app.waitFor("text:theme:amber");
   await app.waitFor("text:Applied, but failed to save; will reset on restart");
 
-  // Switching to Language tab updates locale live to Chinese and back to English, showing storage error in Chinese.
+  // Switching to Language tab updates locale live to Chinese across sidebar, page title, and body.
   await app.press("id:settings-tab-language");
   await app.waitFor("id:settings-language");
   await app.press("id:lang-zh-CN");
@@ -74,41 +95,251 @@ test("settings switches 5 tabs with liquid tab pill, switches themes and Omarchy
   await app.press("id:toggle-single-machine");
   expect(app.shows("id:settings-machine")).toBe(false);
 
-  // Close button triggers onClose.
+  // Back button closes settings, restores session sidebar, and aligns Settings row title X with the sidebar heading X.
+  const headingX = app.layout("id:settings-title")!.x;
   await app.press("id:settings-close");
   await app.waitUntil(() => !app.shows("id:settings-screen"));
+  expect(app.shows("id:settings-sidebar")).toBe(false);
   expect(app.accessibility("id:closed-count")!.label).toBe("1");
+  expect(app.layout("id:open-settings-title")!.x).toBe(headingX);
 });
 
-test("closing settings over an active session with open FloatPanel returns focus to settings trigger without ThreadHeader stealing it", async () => {
+test("closing settings over an active session with open FloatPanel returns focus to the sidebar Settings row without ThreadHeader stealing it", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);
   await app.waitFor("id:settings-screen");
 
-  // Close initial settings to reveal the active session with ThreadHeader and FloatPanel.
+  // Close initial settings via back button to reveal the active session with ThreadHeader and FloatPanel.
   await app.press("id:settings-close");
   await app.waitFor("text:Real Session Title");
   await app.press("id:panel-toggle");
   await app.waitFor("id:panel-body");
 
-  // Open settings while FloatPanel is open; hidden pane is excluded from accessibility tree and Tab order.
-  await app.press("id:fixture-open-settings");
+  // Open settings from the bottom sidebar row while FloatPanel is open; hidden session tree and pane are unreachable.
+  await app.press("id:open-settings");
   await app.waitFor("id:settings-screen");
+  expect(app.shows("id:settings-sidebar")).toBe(true);
   expect(app.shows("id:panel-body")).toBe(false);
   expect(app.accessibility("id:hidden-probe")).toBe(null);
+  expect(app.accessibility("id:open-settings")).toBe(null);
+  expect(app.accessibility("id:new-session")).toBe(null);
   for (let i = 0; i < 30; i++) {
     await app.keyboard.press("tab");
   }
   expect(app.accessibility("id:hidden-focused")!.label).toBe("0");
 
-  // Escape closes settings (not FloatPanel) and returns focus to trigger.
+  // Escape closes settings (not FloatPanel) and returns focus to the bottom Settings row.
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:settings-screen"));
   expect(app.shows("text:Real Session Title")).toBe(true);
   expect(app.shows("id:panel-body")).toBe(true);
 
-  // ThreadHeader did not steal focus: pressing Enter immediately activates the focused settings trigger.
+  // ThreadHeader did not steal focus: pressing Enter immediately reopens Settings.
   await app.keyboard.press("enter");
   await app.waitFor("id:settings-screen");
+  expect(app.shows("id:settings-sidebar")).toBe(true);
+
+  // Closing via the back button also returns focus to the bottom Settings row.
+  await app.press("id:settings-close");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  await app.keyboard.press("enter");
+  await app.waitFor("id:settings-screen");
+});
+
+test("reduced motion cross-fades both columns over 150 ms and cancels a page switch reversed before 75 ms", async () => {
+  const app = await open("./Settings.fixture.tsx", { ...VIEW, reducedMotion: true, clock: {} });
+  await app.waitFor("id:settings-appearance");
+
+  // Reversing Appearance -> Language -> Appearance inside the 75 ms fade-out cancels the swap cleanly.
+  app.clock!.pause();
+  await app.press("id:settings-tab-language");
+  await app.clock!.runFor(40);
+  await app.press("id:settings-tab-appearance");
+  await app.clock!.runFor(200);
+  expect(app.accessibility("id:settings-tab-appearance")!.selected).toBe(true);
+  expect(app.shows("id:settings-appearance")).toBe(true);
+  expect(app.shows("id:settings-language")).toBe(false);
+
+  // Full page switch completes after 150 ms cross-fade.
+  await app.press("id:settings-tab-language");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:settings-appearance")).toBe(true);
+  await app.clock!.runFor(160);
+  expect(app.shows("id:settings-language")).toBe(true);
+
+  // Closing keeps both Settings sidebar and SettingsPane visible through the first 75 ms, then swaps to SessionTree + conversation.
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:settings-sidebar")).toBe(true);
+  expect(app.shows("id:settings-screen")).toBe(true);
+  expect(app.shows("id:open-settings")).toBe(false);
+  await app.clock!.runFor(45);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.shows("id:open-settings")).toBe(true);
+  expect(app.shows("text:Settings")).toBe(true);
+  expect(app.shows("text:Real Session Title")).toBe(true);
+  await app.clock!.runFor(100);
+
+  // Reopening keeps both the bottom Settings label and the conversation visible through the first 75 ms, then swaps to Settings.
+  await app.keyboard.press("enter");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:open-settings")).toBe(true);
+  expect(app.shows("text:Settings")).toBe(true);
+  expect(app.shows("text:Real Session Title")).toBe(true);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  await app.clock!.runFor(45);
+  expect(app.shows("id:settings-sidebar")).toBe(true);
+  expect(app.shows("id:settings-screen")).toBe(true);
+  expect(app.shows("id:settings-appearance")).toBe(true);
+  await app.clock!.runFor(100);
+  app.clock!.resume();
+});
+
+test("reduced motion keeps Escape and click ownership aligned with wanted during both 75 ms fade-out windows", async () => {
+  const app = await open("./Settings.fixture.tsx", { ...VIEW, reducedMotion: true, clock: {} });
+  await app.waitFor("id:settings-appearance");
+  app.clock!.pause();
+
+  // Close initial Settings so the session sidebar and FloatPanel are active.
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(80);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:open-settings")).toBe(true);
+
+  // 1. FloatPanel open -> click Settings -> press Escape at 40 ms: cancels opening, preserves FloatPanel, returns focus to Settings row.
+  await app.press("id:panel-toggle");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:panel-body")).toBe(true);
+  await app.press("id:open-settings");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.shows("id:open-settings")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.shows("id:panel-body")).toBe(true);
+  expect(app.shows("id:open-settings")).toBe(true);
+  expect(app.shows("text:Real Session Title")).toBe(true);
+
+  // Pressing Enter immediately starts opening Settings (proving focus is on open-settings); clicking open-settings at 40 ms also cancels.
+  await app.keyboard.press("enter");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  await app.press("id:open-settings");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.shows("id:panel-body")).toBe(true);
+
+  // Close FloatPanel so case 2 tests with no FloatPanel open.
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:panel-body")).toBe(false);
+
+  // 2. No FloatPanel -> click Settings -> press Escape at 40 ms: cancels opening cleanly.
+  await app.press("id:open-settings");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.shows("id:open-settings")).toBe(true);
+
+  // 4. Opening in progress (40 ms) -> clicking another session row leaves selection unchanged while Settings finishes opening.
+  await app.press("id:open-settings");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.accessibility("id:new-session")).toBe(null);
+  await app.press("text:Second Session");
+  expect(app.accessibility("id:selected-session")!.label).toBe("s1");
+  await app.clock!.runFor(45);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:settings-screen")).toBe(true);
+  expect(app.accessibility("id:selected-session")!.label).toBe("s1");
+
+  // 3. Settings open on Language -> press Escape -> tabs & back button disable during fade-out -> reopen at 40 ms restores Settings without remounting.
+  await app.press("id:settings-tab-language");
+  await app.clock!.runFor(80);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:settings-language")).toBe(true);
+  const mountsBefore = app.accessibility("id:sidebar-mounts")!.label;
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(40);
+  expect(app.shows("id:settings-screen")).toBe(true);
+  expect(app.shows("id:open-settings")).toBe(false);
+  expect(app.accessibility("id:settings-tab-connection")).toBe(null);
+  expect(app.accessibility("id:settings-close")).toBe(null);
+  await app.press("id:reopen-settings");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:settings-screen")).toBe(true);
+  expect(app.shows("id:settings-language")).toBe(true);
+  expect(app.accessibility("id:sidebar-mounts")!.label).toBe(mountsBefore);
+
+  // Escape after restore closes Settings normally.
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(80);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:settings-screen")).toBe(false);
+
+  // Double-Escape LIFO during Settings close fade-out: open FloatPanel, open Settings, Escape twice 40 ms apart closes both layers.
+  await app.press("id:panel-toggle");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:panel-body")).toBe(true);
+  await app.press("id:open-settings");
+  await app.clock!.runFor(80);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:settings-screen")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(40);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(80);
+  await app.clock!.runFor(100);
+  expect(app.shows("id:settings-screen")).toBe(false);
+  expect(app.shows("id:panel-body")).toBe(false);
+  app.clock!.resume();
+});
+
+test("interrupting settings open, close, and tab highlight mid-flight keeps the live sidebar without snapping", async () => {
+  const app = await open("./Settings.fixture.tsx", { ...VIEW, clock: {} });
+  await app.waitFor("id:settings-sidebar");
+  await app.clock!.runFor(400);
+
+  // Pressing Escape while the vertical Highlight is mid-stretch keeps the live Highlight mounted during its early fade-out.
+  app.clock!.pause();
+  await app.press("id:settings-tab-connection");
+  await app.clock!.runFor(90);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(15);
+  expect(app.shows("id:settings-tab-pill")).toBe(true);
+  expect(app.accessibility("id:settings-close")).toBe(null);
+  await app.clock!.runFor(300);
+  app.clock!.resume();
+  expect(app.shows("id:settings-sidebar")).toBe(false);
+  expect(app.shows("id:settings-screen")).toBe(false);
+
+  // Reopen, close, then immediately reopen 40 ms later (during early fade-out of the real SettingsSidebar).
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-sidebar");
+  app.clock!.pause();
+  await app.press("id:settings-close");
+  await app.clock!.runFor(40);
+  await app.press("id:open-settings");
+  await app.clock!.runFor(400);
+  app.clock!.resume();
+  await app.waitFor("id:settings-sidebar");
+  await app.waitFor("id:settings-screen");
+  expect(app.accessibility("id:open-settings")).toBe(null);
+
+  // Close, let it settle, open, then press Escape 40 ms later (before treeParked triggers at 84 ms).
+  await app.press("id:settings-close");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  app.clock!.pause();
+  await app.press("id:open-settings");
+  await app.clock!.runFor(40);
+  await app.keyboard.press("escape");
+  await app.clock!.runFor(400);
+  app.clock!.resume();
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  expect(app.shows("id:open-settings")).toBe(true);
+  expect(app.accessibility("id:open-settings")!.label).toBe("Settings");
 });
 
 test("settings hides Omarchy controls on non-Omarchy platforms", async () => {

@@ -4,15 +4,18 @@ import { setLocale } from "nsh/i18n";
 import { FloatPanel } from "../panel/FloatPanel";
 import type { Machine } from "../protocol/Machine";
 import { ThreadHeader } from "../session/ThreadHeader";
-import { IconButton } from "../ui/kit";
+import { SessionTree } from "../tree/SessionTree";
+import type { MachineSessions } from "../tree/model";
 import { space, type } from "../ui/tokens";
 import { PrefsStore, type PrefsStorage, type PrefsThemes } from "./prefs";
-import { Settings } from "./Settings";
+import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar } from "./Settings";
 
 const MACHINES: Machine[] = [
   { id: "local", name: "RaidenMei", online: true },
   { id: "mac", name: "MacBook", online: true },
 ];
+
+const NOW = Date.now();
 
 function Fixture() {
   const saved = new Map<string, string>();
@@ -27,11 +30,14 @@ function Fixture() {
 
   const omarchyMode = signal(true);
   const machines = signal<Machine[]>(MACHINES);
-  const open = signal(true);
+  const selectedSession = signal("s1");
+  let sidebarMountCount = 0;
+  const sidebarMounts = signal(0);
   const closedCount = signal(0);
   const hiddenFocused = signal(0);
   const flowArea = signal({ width: 0, height: 0 });
-  let triggerRef: ViewRef | undefined;
+  let settingsBtnRef: ViewRef | undefined;
+  const settings = createSettingsNav({ open: true, onEscape: () => closeSettings() });
 
   const makePrefs = (omarchy: boolean) => {
     const api: PrefsThemes = {
@@ -64,110 +70,195 @@ function Fixture() {
 
   const closeSettings = () => {
     closedCount.set(closedCount() + 1);
-    open.set(false);
-    if (triggerRef) {
-      triggerRef.focus();
-      setAccessibilityFocus(triggerRef);
-    }
+    settings.close(() => {
+      if (settingsBtnRef) {
+        settingsBtnRef.focus();
+        setAccessibilityFocus(settingsBtnRef);
+      }
+    });
   };
 
+  const treeMachines = (): MachineSessions[] =>
+    machines().map((machine, idx) => ({
+      machine,
+      sessions:
+        idx === 0
+          ? [
+              { id: "s1", dir: "/work/ely", agent: "claude", title: "Real Session Title", status: "waiting", goal: false, created: NOW - 60_000, active: NOW - 60_000 },
+              { id: "s2", dir: "/work/ely", agent: "claude", title: "Second Session", status: "waiting", goal: false, created: NOW - 120_000, active: NOW - 120_000 },
+            ]
+          : [],
+    }));
+
   return (
-    <View testID="fixture" class="flex-1 bg-background">
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), padding: space(2) }}>
-        <IconButton
-          ref={(r) => (triggerRef = r)}
-          testID="fixture-open-settings"
-          glyph="settings"
-          size="small"
-          variant={open() ? "primary" : "quiet"}
-          label="Open settings"
-          onPress={() => open.set(!open())}
-        />
-        <View
-          testID="toggle-omarchy"
-          role="button"
-          focusable
-          onPress={() => {
-            const next = !omarchyMode();
-            omarchyMode.set(next);
-            prefs.set(makePrefs(next));
-          }}
-        >
-          <Text style={{ fontSize: type.small.size }}>omarchy:{String(omarchyMode())}</Text>
+    <View testID="fixture" class="flex-1 flex-row bg-background">
+      <View testID="sidebar" style={{ width: 280, paddingHorizontal: space(2), paddingVertical: space(4) }}>
+        <View class="flex-1" style={{ position: "relative", minHeight: 0 }}>
+          <View
+            accessibilityElementsHidden={settings.open()}
+            importantForAccessibility={settings.open() ? "no-hide-descendants" : "auto"}
+            style={
+              settings.treeParked()
+                ? { display: "none" }
+                : settings.open()
+                  ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
+                  : { flex: 1, minHeight: 0, zIndex: 1 }
+            }
+          >
+            <SessionTree
+              machines={treeMachines}
+              selected={() => ({ machine: "local", session: selectedSession(), thread: "main" })}
+              onSelect={(sel) => selectedSession.set(sel.session)}
+              onNew={() => {}}
+              onSettings={() => (settings.wanted() ? closeSettings() : settings.show())}
+              settingsOpen={settings.wanted}
+              settingsRef={(r) => (settingsBtnRef = r)}
+              settingsShare={SETTINGS_SHARE}
+              settingsScale={settings.returnScale}
+              chromeOpacity={settings.treeOpacity}
+            />
+          </View>
+          {settings.navMounted() ? (
+            <View
+              accessibilityElementsHidden={!settings.wanted()}
+              importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"}
+              style={
+                settings.open()
+                  ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" }) }
+                  : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
+              }
+            >
+              {(() => {
+                sidebarMounts.set(++sidebarMountCount);
+                return null;
+              })()}
+              <SettingsSidebar
+                active={settings.wanted}
+                tab={settings.tab}
+                onSelect={settings.select}
+                onClose={closeSettings}
+                chromeOpacity={settings.navOpacity}
+                titleScale={settings.titleScale}
+              />
+            </View>
+          ) : null}
         </View>
-        <View
-          testID="toggle-single-machine"
-          role="button"
-          focusable
-          onPress={() => machines.set(machines().length > 1 ? [MACHINES[0]] : MACHINES)}
-        >
-          <Text style={{ fontSize: type.small.size }}>machines:{String(machines().length)}</Text>
-        </View>
-        <View testID="toggle-fail-save" role="button" focusable onPress={() => failSave.set(!failSave())}>
-          <Text style={{ fontSize: type.small.size }}>failSave:{String(failSave())}</Text>
-        </View>
-        <Text testID="closed-count" accessibilityLabel={String(closedCount())} style={{ fontSize: type.small.size }}>
-          closed:{closedCount()}
-        </Text>
-        <Text testID="last-theme" accessibilityLabel={prefs().theme()} style={{ fontSize: type.small.size }}>
-          theme:{prefs().theme()}
-        </Text>
-        <Text testID="last-hook" accessibilityLabel={String(prefs().hooked())} style={{ fontSize: type.small.size }}>
-          hook:{String(prefs().hooked())}
-        </Text>
-        <Text testID="hidden-focused" accessibilityLabel={String(hiddenFocused())} style={{ fontSize: type.small.size }}>
-          hf:{hiddenFocused()}
-        </Text>
       </View>
 
-      {open() ? (
-        <Settings
-          prefs={prefs()}
-          machines={machines}
-          onClose={closeSettings}
-          connection={() => <Text testID="slot-connection">connection-slot</Text>}
-          agents={(machineId) => (
-            <Text testID="slot-agents" accessibilityLabel={machineId() ?? ""}>
-              agents:{machineId() ?? "none"}
-            </Text>
-          )}
-          workflows={(machineId) => (
-            <Text testID="slot-workflows" accessibilityLabel={machineId() ?? ""}>
-              workflows:{machineId() ?? "none"}
-            </Text>
-          )}
-        />
-      ) : null}
-
-      <View
-        testID="hidden-session-pane"
-        class="flex-1"
-        accessibilityElementsHidden={open()}
-        importantForAccessibility={open() ? "no-hide-descendants" : "auto"}
-        style={{ display: open() ? "none" : undefined, minHeight: 0 }}
-      >
-        <ThreadHeader
-          transitionKey={() => "local:s1:main:1"}
-          draft={() => false}
-          shareKey={() => null}
-          originFontSize={() => type.title.size}
-          title={() => "Real Session Title"}
-          folder={() => null}
-          parentTitle={() => null}
-          backShareKey={() => null}
-          onBack={() => {}}
-        />
-        <View
-          testID="hidden-probe"
-          role="button"
-          focusable
-          accessibilityLabel="Hidden probe"
-          onFocus={() => hiddenFocused.set(hiddenFocused() + 1)}
-        >
-          <Text>Hidden probe</Text>
+      <View testID="thread" class="flex-1" style={{ minHeight: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingTop: space(2) }}>
+          <View
+            testID="toggle-omarchy"
+            role="button"
+            onPress={() => {
+              const next = !omarchyMode();
+              omarchyMode.set(next);
+              prefs.set(makePrefs(next));
+            }}
+          >
+            <Text style={{ fontSize: type.small.size }}>omarchy:{String(omarchyMode())}</Text>
+          </View>
+          <View
+            testID="toggle-single-machine"
+            role="button"
+            onPress={() => machines.set(machines().length > 1 ? [MACHINES[0]] : MACHINES)}
+          >
+            <Text style={{ fontSize: type.small.size }}>machines:{String(machines().length)}</Text>
+          </View>
+          <View testID="toggle-fail-save" role="button" onPress={() => failSave.set(!failSave())}>
+            <Text style={{ fontSize: type.small.size }}>failSave:{String(failSave())}</Text>
+          </View>
+          <Text testID="closed-count" accessibilityLabel={String(closedCount())} style={{ fontSize: type.small.size }}>
+            closed:{closedCount()}
+          </Text>
+          <Text testID="last-theme" accessibilityLabel={prefs().theme()} style={{ fontSize: type.small.size }}>
+            theme:{prefs().theme()}
+          </Text>
+          <Text testID="last-hook" accessibilityLabel={String(prefs().hooked())} style={{ fontSize: type.small.size }}>
+            hook:{String(prefs().hooked())}
+          </Text>
+          <View testID="reopen-settings" role="button" onPress={() => settings.show()}>
+            <Text style={{ fontSize: type.small.size }}>reopen</Text>
+          </View>
+          <Text testID="selected-session" accessibilityLabel={selectedSession()} style={{ fontSize: type.small.size }}>
+            sel:{selectedSession()}
+          </Text>
+          <Text testID="sidebar-mounts" accessibilityLabel={String(sidebarMounts())} style={{ fontSize: type.small.size }}>
+            sm:{sidebarMounts()}
+          </Text>
+          <Text testID="hidden-focused" accessibilityLabel={String(hiddenFocused())} style={{ fontSize: type.small.size }}>
+            hf:{hiddenFocused()}
+          </Text>
         </View>
-        <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
-          <FloatPanel area={flowArea} followup={() => <Text testID="panel-body">Followup body</Text>} />
+
+        <View class="flex-1" style={{ position: "relative", minHeight: 0 }}>
+          {settings.navMounted() ? (
+            <View
+              accessibilityElementsHidden={!settings.wanted()}
+              importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"}
+              style={
+                settings.open()
+                  ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" }) }
+                  : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
+              }
+            >
+              <SettingsPane
+                prefs={prefs()}
+                machines={machines}
+                tab={settings.tab}
+                paneOpacity={settings.navOpacity}
+                connection={() => <Text testID="slot-connection">connection-slot</Text>}
+                agents={(machineId) => (
+                  <Text testID="slot-agents" accessibilityLabel={machineId() ?? ""}>
+                    agents:{machineId() ?? "none"}
+                  </Text>
+                )}
+                workflows={(machineId) => (
+                  <Text testID="slot-workflows" accessibilityLabel={machineId() ?? ""}>
+                    workflows:{machineId() ?? "none"}
+                  </Text>
+                )}
+              />
+            </View>
+          ) : null}
+
+          <View
+            testID="hidden-session-pane"
+            class="flex-1"
+            accessibilityElementsHidden={settings.wanted()}
+            importantForAccessibility={settings.wanted() ? "no-hide-descendants" : "auto"}
+            style={
+              settings.treeParked()
+                ? { display: "none" }
+                : settings.open()
+                  ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none", opacity: settings.treeOpacity }
+                  : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, ...(settings.wanted() ? { pointerEvents: "none" } : null) }
+            }
+          >
+            <ThreadHeader
+              transitionKey={() => "local:s1:main:1"}
+              draft={() => false}
+              shareKey={() => null}
+              originFontSize={() => type.title.size}
+              title={() => "Real Session Title"}
+              folder={() => null}
+              parentTitle={() => null}
+              backShareKey={() => null}
+              onBack={() => {}}
+            />
+            <View
+              testID="hidden-probe"
+              role="button"
+              focusable
+              accessibilityLabel="Hidden probe"
+              onFocus={() => hiddenFocused.set(hiddenFocused() + 1)}
+            >
+              <Text>Hidden probe</Text>
+            </View>
+            <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
+              <FloatPanel area={flowArea} followup={() => <Text testID="panel-body">Followup body</Text>} />
+            </View>
+          </View>
         </View>
       </View>
     </View>

@@ -12,7 +12,7 @@ import type { Machine } from "../protocol/Machine";
 import { space, type } from "../ui/tokens";
 import { AgentsPage } from "./AgentsPage";
 import { PrefsStore, type PrefsStorage } from "./prefs";
-import { Settings } from "./Settings";
+import { SettingsPane } from "./Settings";
 
 const BUILTIN_TEN: Array<[string, string, string, "worker" | "main_only"]> = [
   ["claude", "Claude Code", "2.1.114", "worker"],
@@ -289,11 +289,10 @@ function Fixture() {
       </View>
 
       <View class="flex-1" style={{ minHeight: 0 }}>
-        <Settings
+        <SettingsPane
           prefs={prefs}
           machines={machines}
-          initialTab="agents"
-          onClose={() => {}}
+          tab={() => "agents"}
           agents={(machineId) => (
             <AgentsPage
               machineId={machineId}

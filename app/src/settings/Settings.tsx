@@ -1,25 +1,36 @@
 import {
+  batch,
   cleanup,
   computed,
   createAnimatedValue,
+  effect,
+  platform,
   reduceMotion,
+  Scroll,
   setAccessibilityFocus,
   signal,
   Text,
+  token,
+  untracked,
   View,
+  type AnimatedValue,
   type JSX,
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
 import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
-import { Button, IconButton, List, Select, Switch } from "../ui/kit";
-import { crossFade, duration, glide, land } from "../ui/motion";
-import { space, type } from "../ui/tokens";
+import { Highlight, type Spot } from "../ui/highlight";
+import { Button, Icon, Select, Switch } from "../ui/kit";
+import { crossFade, curve, duration, early, glide, late } from "../ui/motion";
+import { content, icon, row as rows, space, type } from "../ui/tokens";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
 
 export const SETTINGS_TABS = ["connection", "agents", "workflows", "appearance", "language"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
+
+/** Shared-element key pairing the sidebar's bottom Settings row text with the Settings sidebar heading. */
+export const SETTINGS_SHARE = "settings:title";
 
 const TAB_LABEL_KEY = {
   connection: "settings.tab.connection",
@@ -29,106 +40,354 @@ const TAB_LABEL_KEY = {
   language: "settings.tab.language",
 } as const;
 
-type Box = { x: number; width: number };
-/** Base width divisible by common DPI fractions (1.25x, 1.5x, 1.75x, 2x) so physical pixel snapping never skews scaleX. */
-const PILL_BASE = 100;
+const R = space(1);
+const HALF_FADE = 75;
+const PAD = platform.desktop ? space(4) : space(6);
+const SECTION_GAP = platform.desktop ? space(4) : space(6);
+const BUTTON_GAP = platform.desktop ? space(2) : space(3);
+const NAV_ROW = platform.desktop ? rows.text : space(11);
+const NAV_INDENT = space(2) + icon.box + space(2);
+const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
+const wash = () => `${token("muted").slice(0, 7)}80`;
+const lit = () => token("muted");
 
-export type SettingsProps = {
+export type SettingsNav = {
+  /** Whether Settings is currently the active (interactive) view. */
+  open: () => boolean;
+  /** Target open state, including during the fade-out half of a reduced-motion cross-fade. */
+  wanted: () => boolean;
+  tab: () => SettingsTab;
+  /** True once the session sidebar and conversation pane have faded out and can take display:"none". */
+  treeParked: () => boolean;
+  /** True while SettingsSidebar and SettingsPane are mounted (active or fading out on close). */
+  navMounted: () => boolean;
+  treeOpacity: AnimatedValue;
+  navOpacity: AnimatedValue;
+  titleScale: AnimatedValue;
+  returnScale: AnimatedValue;
+  select: (tab: SettingsTab) => void;
+  show: (tab?: SettingsTab) => void;
+  close: (after?: () => void) => void;
+};
+
+/** Coordinates the session <-> settings transition across both columns, shared title scale, early/late fades, and 150 ms reduced-motion cross-fade. */
+export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab; onEscape?: () => void }): SettingsNav {
+  const startOpen = options?.open ?? false;
+  const open = signal(startOpen);
+  const wanted = signal(startOpen);
+  const tab = signal<SettingsTab>(options?.tab ?? "appearance");
+  const treeParked = signal(startOpen);
+  const navMounted = signal(startOpen);
+  const treeOpacity = createAnimatedValue(startOpen ? 0 : 1);
+  const navOpacity = createAnimatedValue(startOpen ? 1 : 0);
+  const titleScale = createAnimatedValue(1);
+  const returnScale = createAnimatedValue(1);
+  let moves = 0;
+
+  const show = (nextTab: SettingsTab = "appearance") => {
+    if (wanted()) return;
+    wanted.set(true);
+    const id = ++moves;
+    const ms = duration("sheet");
+    if (open()) {
+      // Interrupted during Settings' fade-out half: restore Settings without unmounting.
+      titleScale.set(1);
+      returnScale.set(1);
+      void navOpacity.timing(1, { duration: HALF_FADE });
+      return;
+    }
+    if (reduceMotion()) {
+      titleScale.set(1);
+      returnScale.set(1);
+      void treeOpacity.timing(0, { duration: HALF_FADE }).then(() => {
+        if (id !== moves) return;
+        batch(() => {
+          tab.set(nextTab);
+          open.set(true);
+          navMounted.set(true);
+          treeParked.set(true);
+        });
+        navOpacity.set(0);
+        void navOpacity.timing(1, { duration: HALF_FADE });
+      });
+      return;
+    }
+
+    const interrupting = navMounted();
+    batch(() => {
+      tab.set(nextTab);
+      open.set(true);
+      navMounted.set(true);
+      treeParked.set(false);
+    });
+    titleScale.set(type.body.size / type.title.size);
+    returnScale.set(1);
+    void glide(titleScale, 1, ms);
+    if (interrupting) {
+      void navOpacity.timing(1, { duration: ms * 0.5, easing: "easeOut" });
+    } else {
+      navOpacity.set(0);
+      void late(navOpacity, ms);
+    }
+    void early(treeOpacity, ms).then(() => {
+      if (id === moves && open()) treeParked.set(true);
+    });
+  };
+
+  const close = (after?: () => void) => {
+    if (!wanted()) return;
+    wanted.set(false);
+    const id = ++moves;
+    const ms = duration("sheet");
+    if (!open()) {
+      // Interrupted during Session's fade-out half: restore Session without swapping.
+      titleScale.set(1);
+      returnScale.set(1);
+      void treeOpacity.timing(1, { duration: HALF_FADE });
+      after?.();
+      return;
+    }
+    if (reduceMotion()) {
+      titleScale.set(1);
+      returnScale.set(1);
+      void navOpacity.timing(0, { duration: HALF_FADE }).then(() => {
+        if (id !== moves) return;
+        batch(() => {
+          open.set(false);
+          navMounted.set(false);
+          treeParked.set(false);
+        });
+        after?.();
+        treeOpacity.set(0);
+        void treeOpacity.timing(1, { duration: HALF_FADE });
+      });
+      return;
+    }
+
+    const wasParked = treeParked();
+    batch(() => {
+      open.set(false);
+      treeParked.set(false);
+    });
+    after?.();
+    returnScale.set(type.title.size / type.body.size);
+    titleScale.set(1);
+    void glide(returnScale, 1, ms);
+    if (wasParked) {
+      treeOpacity.set(0);
+      void late(treeOpacity, ms);
+    } else {
+      void treeOpacity.timing(1, { duration: ms * 0.5, easing: "easeOut" });
+    }
+    void early(navOpacity, ms).then(() => {
+      if (id === moves && !open()) navMounted.set(false);
+    });
+  };
+
+  /** Escape ownership follows wanted so reduced-motion's 75 ms fade-out window stays on top of lower layers. */
+  effect(() => {
+    if (wanted()) escapeLayer({ close: () => (options?.onEscape ? options.onEscape() : close()), text: false });
+  });
+
+  cleanup(() => {
+    ++moves;
+  });
+
+  return {
+    open,
+    wanted,
+    tab,
+    treeParked,
+    navMounted,
+    treeOpacity,
+    navOpacity,
+    titleScale,
+    returnScale,
+    select: (next) => tab.set(next),
+    show,
+    close,
+  };
+}
+
+export type SettingsSidebarProps = {
+  /** False while fading out on close so sharedElement detaches and focus/input stop while Highlight keeps running. */
+  active: () => boolean;
+  tab: () => SettingsTab;
+  onSelect: (tab: SettingsTab) => void;
+  onClose: () => void;
+  chromeOpacity?: AnimatedValue;
+  titleScale?: AnimatedValue;
+};
+
+/** Left sidebar directory when Settings is open: back button + shared "Settings" heading + 5 vertical pages with liquid highlight. */
+export function SettingsSidebar(props: SettingsSidebarProps) {
+  let headingRef: ViewRef | undefined;
+  const focusHeading = () => {
+    if (!headingRef) return;
+    headingRef.focus();
+    setAccessibilityFocus(headingRef);
+  };
+
+  const spot = computed<Spot>(
+    () => {
+      const current = props.tab();
+      const idx = SETTINGS_TABS.indexOf(current);
+      return { key: current, y: Math.max(0, idx) * NAV_ROW, h: NAV_ROW };
+    },
+    { equals: (a, b) => a.key === b.key && a.y === b.y && a.h === b.h },
+  );
+
+  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
+
+  const view = (
+    <View testID="settings-sidebar" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
+      <View style={{ height: rows.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(2) }}>
+        <View
+          testID="settings-close"
+          role="button"
+          focusable={props.active()}
+          disabled={!props.active()}
+          accessibilityLabel={t("settings.close")}
+          hoverStyle={props.active() ? { backgroundColor: wash() } : undefined}
+          focusVisibleStyle={{ backgroundColor: lit() }}
+          onPress={() => {
+            if (props.active()) props.onClose();
+          }}
+          style={{
+            width: icon.box + space(2),
+            height: icon.box + space(2),
+            marginLeft: -space(1),
+            marginRight: -space(1),
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: R,
+            opacity: props.chromeOpacity,
+          }}
+        >
+          <View style={{ ...box, rotate: "180deg" }}>
+            <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+          </View>
+        </View>
+        <View
+          ref={(el) => {
+            headingRef = el;
+          }}
+          testID="settings-title"
+          focusable={props.active()}
+          role="header"
+          accessibilityLabel={t("settings.title")}
+          class="focus-visible:text-ring"
+          style={{ flex: 1, minWidth: 0, opacity: reduceMotion() ? props.chromeOpacity : 1 }}
+        >
+          {reduceMotion() ? (
+            <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
+              {t("settings.title")}
+            </Text>
+          ) : props.active() ? (
+            <View sharedElement={SETTINGS_SHARE} sharedTransition={transition()} style={{ overflow: "hidden" }}>
+              <View style={props.titleScale ? { transformOrigin: "left center", scale: props.titleScale } : undefined}>
+                <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
+                  {t("settings.title")}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </View>
+
+      <View testID="settings-tabs" role="tablist" style={{ position: "relative", opacity: props.chromeOpacity }}>
+        <Highlight testID="settings-tab-pill" target={spot} />
+        {SETTINGS_TABS.map((item) => {
+          const selected = () => props.tab() === item;
+          return (
+            <View
+              testID={`settings-tab-${item}`}
+              role="tab"
+              focusable={props.active()}
+              disabled={!props.active()}
+              accessibilityLabel={t(TAB_LABEL_KEY[item])}
+              accessibilityState={{ selected: selected() }}
+              onPress={() => {
+                if (props.active()) props.onSelect(item);
+              }}
+              hoverStyle={!props.active() || selected() ? undefined : { backgroundColor: wash() }}
+              focusVisibleStyle={{ backgroundColor: lit() }}
+              style={{
+                height: NAV_ROW,
+                flexDirection: "row",
+                alignItems: "center",
+                paddingLeft: NAV_INDENT,
+                paddingRight: space(2),
+                borderRadius: R,
+              }}
+            >
+              <Text
+                class={selected() ? "text-foreground" : "text-muted-foreground"}
+                style={{
+                  fontSize: type.body.size,
+                  lineHeight: type.body.line,
+                  fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
+                  numberOfLines: 1,
+                }}
+              >
+                {t(TAB_LABEL_KEY[item])}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+
+  effect(() => {
+    if (props.active()) focusHeading();
+  });
+
+  return view;
+}
+
+export type SettingsPaneProps = {
   prefs: PrefsStore;
   machines: () => readonly Machine[];
-  initialTab?: SettingsTab;
-  onClose: () => void;
+  tab: () => SettingsTab;
+  paneOpacity?: AnimatedValue;
   /** Slots filled by T38/T39, T34, and T35. */
   connection?: () => JSX.Element | null;
   agents?: (machineId: () => string | null) => JSX.Element | null;
   workflows?: (machineId: () => string | null) => JSX.Element | null;
 };
 
-/** Not from a text field: the workflow editor keeps an unsaved draft that leaving does not ask about. */
-function EscapeKey(props: { onClose: () => void }) {
-  escapeLayer({ close: props.onClose, text: false });
-  return null;
-}
-
-/** 5-page Settings framework (Connection, Agents, Workflows, Appearance, Language) with a liquid stretch-and-settle tab capsule. */
-export function Settings(props: SettingsProps) {
-  const initial = props.initialTab ?? "appearance";
-  const activeTab = signal<SettingsTab>(initial);
+/** Main-column Settings content for the page selected in SettingsSidebar. */
+export function SettingsPane(props: SettingsPaneProps) {
+  const shownTab = signal<SettingsTab>(props.tab());
   const selectedMachine = signal<string | null>(null);
-  const pillReady = signal(false);
-
-  const boxes = new Map<SettingsTab, Box>();
-  const pillLeft = createAnimatedValue(0);
-  const pillScale = createAnimatedValue(0);
   const bodyShown = createAnimatedValue(1);
-  let targetTab: SettingsTab = initial;
+  let targetTab: SettingsTab = props.tab();
   let tabMoves = 0;
-  let pillPhase: "idle" | "stretching" | "landing" = "idle";
-  let focused = false;
 
-  const snapPill = (tab: SettingsTab) => {
-    const box = boxes.get(tab);
-    if (!box || box.width <= 0) return;
-    pillLeft.set(box.x);
-    pillScale.set(box.width / PILL_BASE);
-    pillReady.set(true);
-  };
-
-  const landPill = (tab: SettingsTab, id: number) => {
-    const latest = boxes.get(tab);
-    if (!latest || latest.width <= 0) {
-      if (id === tabMoves) pillPhase = "idle";
-      return;
-    }
-    pillPhase = "landing";
-    pillReady.set(true);
-    void Promise.all([land(pillLeft, latest.x), land(pillScale, latest.width / PILL_BASE)]).then(() => {
-      if (id === tabMoves) pillPhase = "idle";
+  effect(() => {
+    const next = props.tab();
+    untracked(() => {
+      if (next === targetTab) return;
+      targetTab = next;
+      const id = ++tabMoves;
+      if (reduceMotion()) {
+        if (next === shownTab()) {
+          void bodyShown.timing(1, { duration: HALF_FADE });
+          return;
+        }
+        void crossFade(bodyShown, () => id === tabMoves, () => shownTab.set(next));
+      } else {
+        shownTab.set(next);
+        bodyShown.set(1);
+      }
     });
-  };
+  });
 
-  const selectTab = (next: SettingsTab) => {
-    if (next === targetTab) return;
-    const prev = targetTab;
-    targetTab = next;
-    const id = ++tabMoves;
+  cleanup(() => {
+    ++tabMoves;
+  });
 
-    if (reduceMotion()) {
-      pillPhase = "idle";
-      void crossFade(bodyShown, () => id === tabMoves, () => {
-        activeTab.set(next);
-        snapPill(next);
-      });
-      return;
-    }
-
-    activeTab.set(next);
-    bodyShown.set(1);
-    const from = boxes.get(prev);
-    const to = boxes.get(next);
-    if (!from || !to || to.width <= 0) {
-      pillPhase = "idle";
-      snapPill(next);
-      return;
-    }
-
-    const spanLeft = Math.min(from.x, to.x);
-    const spanRight = Math.max(from.x + from.width, to.x + to.width);
-    const spanWidth = spanRight - spanLeft;
-    const stretchMs = Math.round(duration("indicator") * 0.35);
-
-    pillPhase = "stretching";
-    // Liquid Tab Bar: stretch capsule across the path on A7 curve first, then settle onto destination tab on spring.
-    void Promise.all([
-      glide(pillLeft, spanLeft, stretchMs),
-      glide(pillScale, spanWidth / PILL_BASE, stretchMs),
-    ]).then(() => {
-      if (id !== tabMoves) return;
-      landPill(next, id);
-    });
-  };
-
-  // Resolve target machine for per-machine Agents and Workflows tabs.
   const targetMachineId = computed<string | null>(() => {
     const list = props.machines();
     const chosen = selectedMachine();
@@ -136,126 +395,50 @@ export function Settings(props: SettingsProps) {
     return list.find((m) => m.online)?.id ?? list[0]?.id ?? null;
   });
 
-  cleanup(() => {
-    ++tabMoves;
-  });
-
-  const needsMachine = computed(() => activeTab() === "agents" || activeTab() === "workflows");
+  const needsMachine = computed(() => shownTab() === "agents" || shownTab() === "workflows");
   const lang = () => props.prefs.language();
 
-  const focusHeading = (ref: ViewRef) => {
-    if (focused) return;
-    focused = true;
-    ref.focus();
-    setAccessibilityFocus(ref);
-  };
-
   return (
-    <View testID="settings-screen" class="flex-1 bg-background" style={{ padding: space(6), gap: space(6), minHeight: 0 }}>
-      <EscapeKey onClose={props.onClose} />
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(4) }}>
-        <View
-          ref={focusHeading}
-          testID="settings-title"
-          focusable
-          role="header"
-          accessibilityLabel={t("settings.title")}
-          class="focus-visible:text-ring"
-        >
-          <Text class="text-foreground" style={{ fontSize: type.title.size, fontWeight: type.title.weight }}>
-            {t("settings.title")}
+    <View testID="settings-screen" class="flex-1 bg-background" style={{ minHeight: 0, opacity: props.paneOpacity }}>
+      <View style={{ paddingHorizontal: PAD, paddingTop: space(4), paddingBottom: space(2) }}>
+        <View style={{ width: "100%", maxWidth: content, alignSelf: "center", minHeight: rows.control, justifyContent: "center" }}>
+          <Text
+            testID="settings-page-title"
+            class="text-foreground"
+            style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
+          >
+            {t(TAB_LABEL_KEY[shownTab()])}
           </Text>
         </View>
-        <IconButton
-          testID="settings-close"
-          glyph="close"
-          label={t("settings.close")}
-          variant="quiet"
-          size="small"
-          onPress={props.onClose}
-        />
       </View>
 
-      <View testID="settings-tabs" role="tablist" style={{ position: "relative", flexDirection: "row", gap: space(4) }}>
-        <View
-          testID="settings-tab-pill"
-          class="bg-primary"
-          style={{
-            position: "absolute",
-            left: 0,
-            bottom: 0,
-            width: PILL_BASE,
-            height: 2,
-            opacity: pillReady() ? 1 : 0,
-            translate: [pillLeft, 0],
-            scale: [pillScale, 1],
-            transformOrigin: "0px 50%",
-          }}
-        />
-        {SETTINGS_TABS.map((tab) => {
-          const selected = () => activeTab() === tab;
-          return (
-            <View
-              testID={`settings-tab-${tab}`}
-              role="tab"
-              focusable
-              accessibilityLabel={t(TAB_LABEL_KEY[tab])}
-              accessibilityState={{ selected: selected() }}
-              onLayout={(e) => {
-                const next = { x: e.bounds.origin.x, width: e.bounds.size.width };
-                const prev = boxes.get(tab);
-                if (!prev || prev.x !== next.x || prev.width !== next.width) {
-                  boxes.set(tab, next);
-                  if (tab === targetTab) {
-                    if (pillPhase === "idle") {
-                      snapPill(tab);
-                    } else if (pillPhase === "landing") {
-                      landPill(tab, tabMoves);
-                    }
-                  }
-                }
-              }}
-              onPress={() => selectTab(tab)}
-              style={{ paddingBottom: space(2) }}
-            >
-              <Text
-                class={selected() ? "text-foreground" : "text-muted-foreground"}
-                style={{
-                  fontSize: type.body.size,
-                  fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
-                }}
-              >
-                {t(TAB_LABEL_KEY[tab])}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
+      <Scroll class="flex-1" style={{ minHeight: 0 }}>
+        <View style={{ paddingHorizontal: PAD, paddingTop: space(2), paddingBottom: space(6) }}>
+          <View
+            testID={`settings-page-${shownTab()}`}
+            style={{ width: "100%", maxWidth: content, alignSelf: "center", opacity: bodyShown, gap: SECTION_GAP }}
+          >
+            {needsMachine() && props.machines().length > 1 ? (
+              <View testID="settings-machine" style={{ width: space(60) }}>
+                <Select
+                  testID="settings-machine-select"
+                  label={t("new.machine")}
+                  items={props.machines().map((m) => ({ value: m.id, title: m.name }))}
+                  value={targetMachineId()}
+                  onChange={(e) => {
+                    if (e.value) selectedMachine.set(e.value);
+                  }}
+                />
+              </View>
+            ) : null}
 
-      {needsMachine() && props.machines().length > 1 ? (
-        <View testID="settings-machine" style={{ width: space(60) }}>
-          <Select
-            testID="settings-machine-select"
-            label={t("new.machine")}
-            items={props.machines().map((m) => ({ value: m.id, title: m.name }))}
-            value={targetMachineId()}
-            onChange={(e) => {
-              if (e.value) selectedMachine.set(e.value);
-            }}
-          />
-        </View>
-      ) : null}
+            {shownTab() === "connection" ? (props.connection ? props.connection() : null) : null}
+            {shownTab() === "agents" ? (props.agents ? props.agents(targetMachineId) : null) : null}
+            {shownTab() === "workflows" ? (props.workflows ? props.workflows(targetMachineId) : null) : null}
 
-      <List class="flex-1" style={{ minHeight: 0 }} each={["body"]} keyExtractor={(k) => k}>
-        {() => (
-          <View testID={`settings-page-${activeTab()}`} style={{ opacity: bodyShown, gap: space(6), paddingBottom: space(6) }}>
-            {activeTab() === "connection" ? (props.connection ? props.connection() : null) : null}
-            {activeTab() === "agents" ? (props.agents ? props.agents(targetMachineId) : null) : null}
-            {activeTab() === "workflows" ? (props.workflows ? props.workflows(targetMachineId) : null) : null}
-
-            {activeTab() === "appearance" ? (
-              <View testID="settings-appearance" style={{ gap: space(6) }}>
-                <View testID="settings-themes" style={{ flexDirection: "row", flexWrap: "wrap", gap: space(3) }}>
+            {shownTab() === "appearance" ? (
+              <View testID="settings-appearance" style={{ gap: SECTION_GAP }}>
+                <View testID="settings-themes" style={{ flexDirection: "row", flexWrap: "wrap", gap: BUTTON_GAP }}>
                   {props.prefs.omarchy ? (
                     <Button
                       testID="theme-omarchy"
@@ -289,7 +472,7 @@ export function Settings(props: SettingsProps) {
                   <Text
                     testID="settings-theme-error"
                     class="text-destructive"
-                    style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight }}
+                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
                   >
                     {t("settings.appearance.failed")}
                   </Text>
@@ -299,7 +482,7 @@ export function Settings(props: SettingsProps) {
                   <Text
                     testID="settings-storage-error"
                     class="text-destructive"
-                    style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight }}
+                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
                   >
                     {t(props.prefs.storageError()!)}
                   </Text>
@@ -307,9 +490,9 @@ export function Settings(props: SettingsProps) {
               </View>
             ) : null}
 
-            {activeTab() === "language" ? (
-              <View testID="settings-language" style={{ gap: space(6) }}>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(3) }}>
+            {shownTab() === "language" ? (
+              <View testID="settings-language" style={{ gap: SECTION_GAP }}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: BUTTON_GAP }}>
                   {(["zh-CN", "en"] as const).map((code: AppLanguage) => (
                     <Button
                       testID={`lang-${code}`}
@@ -324,7 +507,7 @@ export function Settings(props: SettingsProps) {
                   <Text
                     testID="settings-storage-error"
                     class="text-destructive"
-                    style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight }}
+                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
                   >
                     {t(props.prefs.storageError()!)}
                   </Text>
@@ -332,8 +515,8 @@ export function Settings(props: SettingsProps) {
               </View>
             ) : null}
           </View>
-        )}
-      </List>
+        </View>
+      </Scroll>
     </View>
   );
 }
