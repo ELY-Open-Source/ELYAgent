@@ -292,7 +292,7 @@ impl Core {
                 let w = workflow::get(&self.workflows(), &name)?;
                 workflow::check_agents(&w, &settings)?;
                 for r in &w.roles {
-                    settings.usable(&r.agent, r.model.as_deref())?;
+                    settings.usable(&r.agent, r.model.as_deref()).map_err(|e| { let mut f = Failure::from(e); f.message = format!("role {}: {}", r.name, f.message); f })?;
                 }
                 let (main, workers): (Vec<_>, Vec<_>) = w.roles.into_iter().partition(|r| r.name == workflow::MAIN);
                 let main = main.into_iter().next().ok_or_else(|| failure(ErrorKind::Invalid, format!("workflow {name} has no main role")))?;

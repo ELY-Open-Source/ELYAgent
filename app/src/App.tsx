@@ -136,7 +136,7 @@ function App() {
   };
 
   const draft = newDraft(machines, () => selected() === null);
-  const activeMachineId = () => selected()?.machine ?? draft.machine()?.id ?? null;
+  const activeMachineId = computed(() => selected()?.machine ?? draft.machine()?.id ?? null);
   const catalogs = machineCatalogs(coreFor, activeMachineId);
   const input = caret();
 

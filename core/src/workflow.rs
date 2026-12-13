@@ -55,8 +55,8 @@ pub fn builtin() -> Workflow {
     Workflow {
         name: BUILTIN.to_owned(),
         roles: vec![
-            role(MAIN, "claude", Some("claude-opus-5-5"), Some("medium")),
-            role("advisor", "claude", Some("claude-fable-5-2"), Some("medium")),
+            role(MAIN, "claude", Some("opus"), Some("medium")),
+            role("advisor", "claude", Some("fable"), Some("medium")),
             role("reviewer", "codex", Some("gpt-6.2-sol"), Some("high")),
             role("writer", "agy", Some("gemini-4-neon"), Some("medium")),
         ],

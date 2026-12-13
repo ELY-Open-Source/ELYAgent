@@ -134,8 +134,8 @@ Swarm 决定有哪些角色，Goal 决定是否持续运行。两者可以单独
 
 ```text
 ---
-main: claude claude-opus-5-5 medium
-advisor: claude claude-fable-5-2 medium
+main: claude opus medium
+advisor: claude fable medium
 reviewer: codex gpt-6.2-sol high
 writer: agy gemini-4-neon medium
 ---

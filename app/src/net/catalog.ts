@@ -124,10 +124,13 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     fetchWorkflowsList(targetId).catch((e) => console.error(`app: workflows.list failed for ${targetId}: ${e}`));
   };
 
+  let lastReady: { id: string; core: Core } | null = null;
   effect(() => {
     const targetId = active();
     const target = coreFor(targetId);
-    if (!targetId || !target || !target.listed()) {
+    const ready = Boolean(targetId && target && target.listed());
+    if (!ready || !targetId || !target) {
+      lastReady = null;
       if (targetId) {
         agentSeqs.set(targetId, (agentSeqs.get(targetId) ?? 0) + 1);
         agentInFlight.delete(targetId);
@@ -136,6 +139,8 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       }
       return;
     }
+    if (lastReady && lastReady.id === targetId && lastReady.core === target) return;
+    lastReady = { id: targetId, core: target };
     refreshCatalogs();
   });
 

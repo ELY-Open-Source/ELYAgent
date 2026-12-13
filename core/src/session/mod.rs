@@ -816,6 +816,21 @@ impl Sessions {
     }
 }
 
+/// Resolves a requested model against advertised choices: empty list lets ACP validate a manual id; else exact id match, then unique case-insensitive substring match on id or name.
+fn resolve_model(option: &agent_client_protocol::v1::schema::SessionConfigOption, requested: &str) -> Option<String> {
+    let choices = acp::event::choices(option);
+    if choices.is_empty() || choices.iter().any(|c| c.id == requested) {
+        return Some(requested.to_owned());
+    }
+    let needle = requested.to_ascii_lowercase();
+    let mut matches = choices.iter().filter(|c| c.id.to_ascii_lowercase().contains(&needle) || c.name.to_ascii_lowercase().contains(&needle));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first.id.clone())
+}
+
 /// Resumes `acp` or opens a new session in `dir`, then applies the model and level.
 async fn open_session(conn: &Connection, dir: &Path, acp: Option<&str>, policy: Policy, mode: Option<&str>, [model, level]: [&Option<String>; 2]) -> Result<String, AcpError> {
     let session = match acp {
@@ -827,8 +842,21 @@ async fn open_session(conn: &Connection, dir: &Path, acp: Option<&str>, policy: 
         let Some(value) = value else { continue };
         let option = acp::event::option(&config, category.clone())
             .ok_or_else(|| AcpError::ConfigRejected { id: format!("{category:?}"), value: value.clone(), current: None })?;
+        let resolved = if category == SessionConfigOptionCategory::Model {
+            let matched = resolve_model(option, value).ok_or_else(|| AcpError::ConfigRejected {
+                id: option.id.to_string(),
+                value: value.clone(),
+                current: acp::event::current(option),
+            })?;
+            if matched != *value {
+                info!(session = %session.id, requested = %value, resolved = %matched, "model resolved by unique match");
+            }
+            matched
+        } else {
+            value.clone()
+        };
         let option = option.id.to_string();
-        config = conn.set_config(&session.id, &option, SessionConfigOptionValue::from(value.as_str())).await?;
+        config = conn.set_config(&session.id, &option, SessionConfigOptionValue::from(resolved.as_str())).await?;
     }
     Ok(session.id)
 }
@@ -899,4 +927,34 @@ pub(crate) fn new_id() -> anyhow::Result<String> {
 fn now() -> anyhow::Result<u64> {
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
     u64::try_from(ms).context("timestamp overflow")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigSelectOption};
+
+    #[test]
+    fn resolve_model_exact_unique_and_ambiguous() {
+        let opt = SessionConfigOption::select(
+            "model",
+            "Model",
+            "default",
+            vec![
+                SessionConfigSelectOption::new("default", "Default"),
+                SessionConfigSelectOption::new("opus", "Opus 5.5"),
+                SessionConfigSelectOption::new("remote-magpie/claude/claude-opus-5-5[1m]", "Claude Opus 5.5 1M"),
+                SessionConfigSelectOption::new("claude-fable-5-1", "Fable 5.1"),
+                SessionConfigSelectOption::new("claude-fable-5", "Fable 5"),
+            ],
+        )
+        .category(SessionConfigOptionCategory::Model);
+        assert_eq!(resolve_model(&opt, "opus").as_deref(), Some("opus"));
+        assert_eq!(resolve_model(&opt, "claude-opus-5-5").as_deref(), Some("remote-magpie/claude/claude-opus-5-5[1m]"));
+        assert_eq!(resolve_model(&opt, "claude-fable-5").as_deref(), Some("claude-fable-5"));
+        assert_eq!(resolve_model(&opt, "fable"), None);
+        assert_eq!(resolve_model(&opt, "missing"), None);
+        let empty = SessionConfigOption::select("model", "Model", "default", Vec::<SessionConfigSelectOption>::new()).category(SessionConfigOptionCategory::Model);
+        assert_eq!(resolve_model(&empty, "custom-v1").as_deref(), Some("custom-v1"));
+    }
 }

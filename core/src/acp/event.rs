@@ -146,7 +146,7 @@ impl AcpError {
             Some(data) => format!("{}: {data}", e.message),
             None => e.message.clone(),
         };
-        if e.code == ErrorCode::AUTH_REQUIRED || LOGIN_MESSAGES.iter().any(|m| e.message.contains(m)) {
+        if e.code == ErrorCode::AUTH_REQUIRED || LOGIN_MESSAGES.iter().any(|m| message.contains(m)) {
             Self::NeedsLogin(message)
         } else {
             Self::Agent(message)
@@ -251,5 +251,7 @@ mod tests {
         let mut omp = agent_client_protocol::Error::internal_error();
         omp.message = "No model selected".into();
         assert_eq!(AcpError::from_acp(omp), AcpError::NeedsLogin("No model selected".into()));
+        let omp_data = agent_client_protocol::Error::internal_error().data("No model selected. Configure an API key.");
+        assert!(matches!(AcpError::from_acp(omp_data), AcpError::NeedsLogin(m) if m.contains("No model selected")));
     }
 }

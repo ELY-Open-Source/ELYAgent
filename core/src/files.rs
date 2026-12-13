@@ -169,6 +169,17 @@ fn slash(rel: &Path) -> Option<String> {
     rel.components().map(|c| c.as_os_str().to_str()).collect::<Option<Vec<_>>>().map(|parts| parts.join("/"))
 }
 
+/// Non-root PermissionDenied errors are skipped so locked cache subdirectories do not break the whole file tree.
+fn skippable_walk_error(e: &ignore::Error, root: &Path) -> bool {
+    match e {
+        ignore::Error::WithDepth { depth, err } => *depth > 0 && skippable_walk_error(err, root),
+        ignore::Error::WithPath { path, err } => path != root && skippable_walk_error(err, root),
+        ignore::Error::Partial(errs) => !errs.is_empty() && errs.iter().all(|err| skippable_walk_error(err, root)),
+        ignore::Error::Io(io) => io.kind() == io::ErrorKind::PermissionDenied,
+        _ => false,
+    }
+}
+
 /// Every file and directory under `dir` that .gitignore does not exclude, changed files first; `.git` is left out.
 pub fn tree(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
     pinned(dir, || walk(dir, base))
@@ -201,7 +212,14 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
         .build();
     let mut entries = Vec::new();
     for entry in walk {
-        let entry = entry.map_err(|e| FilesError::Io(format!("list {}: {e}", dir.display())))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if skippable_walk_error(&e, dir) => {
+                warn!(dir = %dir.display(), error = %e, "unreadable entry skipped in file tree");
+                continue;
+            }
+            Err(e) => return Err(FilesError::Io(format!("list {}: {e}", dir.display()))),
+        };
         if let Some(e) = entry.error() {
             return Err(FilesError::Io(format!("list {}: {e}", dir.display())));
         }
@@ -225,6 +243,10 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
         }
         match fs::symlink_metadata(dir.join(rel)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                warn!(dir = %dir.display(), %path, error = %e, "unreadable changed entry skipped in file tree");
+                continue;
+            }
             Err(e) => return Err(FilesError::Io(format!("stat {path}: {e}"))),
             Ok(_) => {}
         }
@@ -553,5 +575,34 @@ mod tests {
         assert!(out.contains("diff --git a/sub b/sub"), "{out}");
         assert!(out.contains("-Subproject commit ") && out.contains("+Subproject commit "), "{out}");
         assert!(!out.starts_with("Submodule "), "{out}");
+    }
+
+    #[test]
+    fn skippable_walk_error_skips_only_non_root_permission_denied() {
+        let root = Path::new("/work");
+        let perm = || ignore::Error::Io(io::Error::from(io::ErrorKind::PermissionDenied));
+        let child = || ignore::Error::WithDepth {
+            depth: 1,
+            err: Box::new(ignore::Error::WithPath { path: root.join("cache/locked"), err: Box::new(perm()) }),
+        };
+        let other = || ignore::Error::WithDepth {
+            depth: 1,
+            err: Box::new(ignore::Error::WithPath {
+                path: root.join("sub"),
+                err: Box::new(ignore::Error::Io(io::Error::from(io::ErrorKind::Other))),
+            }),
+        };
+        let root_depth0 = ignore::Error::WithDepth {
+            depth: 0,
+            err: Box::new(ignore::Error::WithPath { path: root.to_path_buf(), err: Box::new(perm()) }),
+        };
+        let root_path = ignore::Error::WithPath { path: root.to_path_buf(), err: Box::new(perm()) };
+        assert!(skippable_walk_error(&child(), root));
+        assert!(!skippable_walk_error(&root_depth0, root));
+        assert!(!skippable_walk_error(&root_path, root));
+        assert!(!skippable_walk_error(&other(), root));
+        assert!(skippable_walk_error(&ignore::Error::Partial(vec![child(), child()]), root));
+        assert!(!skippable_walk_error(&ignore::Error::Partial(vec![child(), other()]), root));
+        assert!(!skippable_walk_error(&ignore::Error::Partial(vec![]), root));
     }
 }
