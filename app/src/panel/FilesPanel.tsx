@@ -3,9 +3,10 @@ import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { FileEntry } from "../protocol/FileEntry";
 import type { FileText } from "../protocol/FileText";
-import { IconKey } from "../settings/controls";
+import { IconKey, rowFocus, rowHover } from "../settings/controls";
 import { Icon, List, Spinner } from "../ui/kit";
-import { dim, icon, space, type } from "../ui/tokens";
+import { tactile } from "../ui/motion";
+import { dim, icon, radius, space, type } from "../ui/tokens";
 import {
   buildVisibleTree,
   classifyFilesError,
@@ -74,6 +75,9 @@ function TreeRowView(props: {
       focusable={!disabled()}
       accessibilityLabel={props.row().path}
       accessibilityState={{ expanded: props.row().dir ? props.row().expanded : undefined, disabled: disabled() }}
+      hoverStyle={disabled() ? undefined : { backgroundColor: rowHover() }}
+      activeStyle={disabled() ? undefined : { opacity: 0.78 }}
+      focusVisibleStyle={disabled() ? undefined : { backgroundColor: rowFocus() }}
       onPress={() => {
         const item = props.row();
         if (item.dir) {
@@ -88,7 +92,9 @@ function TreeRowView(props: {
         gap: space(2),
         paddingLeft: space(4) * props.row().depth,
         paddingVertical: FILE_ROW_PAD,
+        borderRadius: radius.control,
         opacity: disabled() ? dim : 1,
+        ...tactile("background-color, opacity"),
       }}
     >
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
@@ -409,8 +415,11 @@ export function FilesPanel(props: FilesPanelProps) {
                   focusable
                   accessibilityLabel={t(view === "tree" ? "files.view.tree" : "files.view.diff")}
                   accessibilityState={{ selected: active() }}
+                  hoverStyle={active() ? undefined : { opacity: 0.85 }}
+                  activeStyle={{ opacity: 0.72 }}
+                  focusVisibleStyle={{ backgroundColor: rowFocus() }}
                   onPress={() => subView.set(view)}
-                  style={{ gap: space(1) }}
+                  style={{ gap: space(1), borderRadius: radius.key, ...tactile("background-color, opacity") }}
                 >
                   <Text
                     class={active() ? "text-foreground" : "text-muted-foreground"}

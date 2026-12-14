@@ -208,3 +208,45 @@ test("pressing the still-visible collapsed button during the opening early fade 
   expect(app.layout("id:float-panel")!.width).toBe(FAB);
   expect(app.accessibility("id:panel-toggle")!.expanded).toBe(false);
 });
+
+test("rapid tab switching settles cleanly in both normal directional glide and reduced-motion cross-fade", async () => {
+  const app = await open("./FloatPanel.fixture.tsx", { ...VIEW, clock: {} });
+  await app.waitFor("id:panel-toggle");
+  app.clock!.pause();
+
+  await app.press("id:panel-toggle");
+  await app.clock!.runFor(320);
+  await app.press("id:panel-tab-files");
+  await app.clock!.runFor(35);
+  expect(app.shows("id:slot-files")).toBe(true);
+  await app.press("id:panel-tab-followup");
+  await app.clock!.runFor(200);
+  expect(app.shows("id:slot-followup")).toBe(true);
+  expect(app.accessibility("id:panel-tab-followup")!.selected).toBe(true);
+  expect(app.viewStyle("id:panel-body")!.opacity).toBe(1);
+
+  const reduced = await open("./FloatPanel.fixture.tsx", { ...VIEW, reducedMotion: true, clock: {} });
+  await reduced.waitFor("id:panel-toggle");
+  reduced.clock!.pause();
+
+  await reduced.press("id:panel-toggle");
+  await reduced.clock!.runFor(200);
+  await reduced.press("id:panel-tab-files");
+  await reduced.clock!.runFor(40);
+  // Before 75 ms midpoint, Follow-up stays shown; reversing back restores opacity directly without blank-swapping.
+  expect(reduced.shows("id:slot-followup")).toBe(true);
+  await reduced.press("id:panel-tab-followup");
+  await reduced.clock!.runFor(40);
+  expect(reduced.shows("id:slot-followup")).toBe(true);
+  await reduced.clock!.runFor(80);
+  expect(reduced.shows("id:slot-followup")).toBe(true);
+  expect(reduced.accessibility("id:panel-tab-followup")!.selected).toBe(true);
+  expect(reduced.viewStyle("id:panel-body")!.opacity).toBe(1);
+
+  await reduced.press("id:panel-tab-files");
+  await reduced.clock!.runFor(40);
+  expect(reduced.shows("id:slot-followup")).toBe(true);
+  await reduced.clock!.runFor(140);
+  expect(reduced.shows("id:slot-files")).toBe(true);
+  expect(reduced.accessibility("id:panel-tab-files")!.selected).toBe(true);
+});

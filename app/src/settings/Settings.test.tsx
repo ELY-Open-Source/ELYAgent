@@ -380,3 +380,32 @@ test("settings hides Omarchy controls on non-Omarchy platforms", async () => {
   expect(app.shows("id:settings-omarchy-hook")).toBe(false);
   expect(app.shows("id:theme-orthographic")).toBe(true);
 });
+
+test("rapid desktop Settings tab switching settles cleanly in normal glide and reduced-motion cross-fade", async () => {
+  const app = await open("./Settings.fixture.tsx", { ...VIEW, clock: {} });
+  await app.waitFor("id:settings-page-appearance");
+  app.clock!.pause();
+
+  await app.press("id:settings-tab-language");
+  await app.clock!.runFor(45);
+  expect(app.shows("id:settings-page-language")).toBe(true);
+  await app.press("id:settings-tab-connection");
+  await app.clock!.runFor(260);
+  expect(app.shows("id:settings-page-connection")).toBe(true);
+  expect(app.viewStyle("id:settings-page-connection")!.opacity).toBe(1);
+
+  const reduced = await open("./Settings.fixture.tsx", { ...VIEW, reducedMotion: true, clock: {} });
+  await reduced.waitFor("id:settings-page-appearance");
+  reduced.clock!.pause();
+
+  await reduced.press("id:settings-tab-language");
+  await reduced.clock!.runFor(40);
+  // Mid-fade reversal back to the still-shown tab restores it cleanly.
+  expect(reduced.shows("id:settings-page-appearance")).toBe(true);
+  await reduced.press("id:settings-tab-appearance");
+  await reduced.clock!.runFor(120);
+  expect(reduced.shows("id:settings-page-appearance")).toBe(true);
+  await reduced.press("id:settings-tab-language");
+  await reduced.clock!.runFor(200);
+  expect(reduced.shows("id:settings-page-language")).toBe(true);
+});

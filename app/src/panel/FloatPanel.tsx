@@ -12,11 +12,11 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
-import { hairline, IconKey } from "../settings/controls";
+import { hairline, IconKey, rowFocus, rowHover } from "../settings/controls";
 import { escapeLayer } from "../ui/escape";
 import { Icon } from "../ui/kit";
 import { Liquid } from "../ui/liquid";
-import { bounce, BOUNCE_CSS, crossFade, duration, early, land, late } from "../ui/motion";
+import { bounce, BOUNCE_CSS, crossFade, duration, early, glide, land, late, press, tactile } from "../ui/motion";
 import { icon, radius, space, type } from "../ui/tokens";
 import { BORDER, CONTROL, FAB_SIZE, HEADER_BUTTONS, nextPanelSize, PANEL_GAP, PANEL_MARGIN, panelGeometry, panelPad, type PanelMode, type PanelSize } from "./model";
 
@@ -31,6 +31,7 @@ export type FloatPanelProps = {
 
 const MAX_TAB_WIDTH = 104;
 const TAB_TEXT_MIN_WIDTH = 68;
+const HALF_FADE = 75;
 const LIQUID_BRIDGE = { r1: 8, r2: 5, reach: 48, width: 68, height: 22 } as const;
 
 function EscapeKey(props: { onClose: () => void }) {
@@ -57,6 +58,7 @@ export function FloatPanel(props: FloatPanelProps) {
   const pill = createAnimatedValue(0);
   const pillStretch = createAnimatedValue(1);
   const bodyShown = createAnimatedValue(1);
+  const bodyShift = createAnimatedValue(0);
 
   let shellRef: ViewRef | undefined;
   let fabRef: ViewRef | undefined;
@@ -100,6 +102,7 @@ export function FloatPanel(props: FloatPanelProps) {
       lifted.set(false);
       neck.set(0);
       bridgeShown.set(0);
+      bodyShift.set(0);
       void crossFade(shown, () => id === moves, () => {
         open.set(next);
         hit.set(next ? "panel" : "fab");
@@ -132,7 +135,7 @@ export function FloatPanel(props: FloatPanelProps) {
           if (id === moves) hit.set("panel");
         });
       }
-      void late(reveal, ms);
+      void reveal.timing(1, { delay: Math.round(ms * 0.25), duration: Math.round(ms * 0.55), easing: "easeOut" });
       void land(neck, LIQUID_BRIDGE.reach);
       focusView(activeTabRef());
     } else {
@@ -181,6 +184,11 @@ export function FloatPanel(props: FloatPanelProps) {
 
     if (reduceMotion()) {
       pillStretch.set(1);
+      bodyShift.set(0);
+      if (next === mode()) {
+        void bodyShown.timing(1, { duration: HALF_FADE });
+        return;
+      }
       void crossFade(bodyShown, () => id === tabMoves, () => {
         mode.set(next);
         pill.set(target);
@@ -188,8 +196,13 @@ export function FloatPanel(props: FloatPanelProps) {
       return;
     }
 
+    const dir = next === "files" ? 1 : -1;
+    const shiftMs = Math.round(duration("indicator") * 0.6);
     mode.set(next);
-    bodyShown.set(1);
+    bodyShift.set(dir * 8);
+    bodyShown.set(0.3);
+    void glide(bodyShift, 0, shiftMs);
+    void glide(bodyShown, 1, shiftMs);
     void land(pill, target);
     void pillStretch.timing(1.38, { duration: 90, easing: "easeOut" }).then(() => {
       if (id === tabMoves) void land(pillStretch, 1);
@@ -253,30 +266,39 @@ export function FloatPanel(props: FloatPanelProps) {
         }}
       >
         <View
-          ref={(r) => (fabRef = r)}
-          testID="panel-toggle"
-          role="button"
-          focusable={!open()}
-          accessibilityElementsHidden={open()}
-          accessibilityLabel={t("panel.open")}
-          accessibilityState={{ expanded: open() }}
-          hoverStyle={open() ? undefined : { backgroundColor: token("muted") }}
-          focusVisibleStyle={open() ? undefined : { backgroundColor: token("muted") }}
-          onPress={() => setOpen(!openTarget())}
           style={{
             position: "absolute",
             right: 0,
             bottom: 0,
             width: FAB_SIZE - BORDER * 2,
             height: FAB_SIZE - BORDER * 2,
-            alignItems: "center",
-            justifyContent: "center",
             opacity: fabShown,
             pointerEvents: hit() === "fab" ? "auto" : "none",
           }}
         >
-          <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-            <Icon glyph="chat" variant="accent" size="small" label={null} />
+          <View
+            ref={(r) => (fabRef = r)}
+            testID="panel-toggle"
+            role="button"
+            focusable={!open()}
+            accessibilityElementsHidden={open()}
+            accessibilityLabel={t("panel.open")}
+            accessibilityState={{ expanded: open() }}
+            hoverStyle={open() ? undefined : { backgroundColor: token("muted") }}
+            activeStyle={open() ? undefined : press()}
+            focusVisibleStyle={open() ? undefined : { backgroundColor: token("muted") }}
+            onPress={() => setOpen(!openTarget())}
+            style={{
+              width: "100%",
+              height: "100%",
+              alignItems: "center",
+              justifyContent: "center",
+              ...tactile("background-color, opacity, transform"),
+            }}
+          >
+            <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+              <Icon glyph="chat" variant="accent" size="small" label={null} />
+            </View>
           </View>
         </View>
         <View
@@ -323,14 +345,19 @@ export function FloatPanel(props: FloatPanelProps) {
                 focusable={open()}
                 accessibilityLabel={t("panel.mode.followup")}
                 accessibilityState={{ selected: mode() === "followup" }}
+                hoverStyle={mode() === "followup" ? undefined : { backgroundColor: rowHover() }}
+                activeStyle={{ opacity: 0.78 }}
+                focusVisibleStyle={{ backgroundColor: rowFocus() }}
                 onPress={() => selectMode("followup")}
                 style={{
                   width: tabWidth(),
                   height: CONTROL,
+                  borderRadius: radius.control,
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
                   gap: space(1),
+                  ...tactile("background-color, opacity"),
                 }}
               >
                 <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
@@ -352,14 +379,19 @@ export function FloatPanel(props: FloatPanelProps) {
                 focusable={open()}
                 accessibilityLabel={t("panel.mode.files")}
                 accessibilityState={{ selected: mode() === "files" }}
+                hoverStyle={mode() === "files" ? undefined : { backgroundColor: rowHover() }}
+                activeStyle={{ opacity: 0.78 }}
+                focusVisibleStyle={{ backgroundColor: rowFocus() }}
                 onPress={() => selectMode("files")}
                 style={{
                   width: tabWidth(),
                   height: CONTROL,
+                  borderRadius: radius.control,
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
                   gap: space(1),
+                  ...tactile("background-color, opacity"),
                 }}
               >
                 <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
@@ -392,7 +424,7 @@ export function FloatPanel(props: FloatPanelProps) {
               />
             </View>
           </View>
-          <View testID="panel-body" class="flex-1" style={{ minHeight: 0, opacity: bodyShown }}>
+          <View testID="panel-body" class="flex-1" style={{ minHeight: 0, opacity: bodyShown, translate: [bodyShift, 0] }}>
             {showBody() ? (isFollowup() ? (props.followup ? props.followup() : null) : (props.files ? props.files() : null)) : null}
           </View>
         </View>

@@ -10,6 +10,7 @@ import {
   token,
   untracked,
   View,
+  type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
 import { acceptCatalogReply, agentSignature } from "../net/catalog";
@@ -18,7 +19,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Catalog } from "../protocol/Catalog";
 import { Icon, StatusDot } from "../ui/kit";
-import { duration, slide } from "../ui/motion";
+import { duration, fade, land, press, promptReveal, shift, tactile } from "../ui/motion";
 import { dim, icon, space, type } from "../ui/tokens";
 import {
   agentModels,
@@ -70,13 +71,20 @@ type AgentRowProps = {
   onLoadCatalog: () => void;
   onModel: (model: string, on: boolean) => void;
   onAddModel: (model: string) => Promise<boolean>;
+  onLayoutShift?: () => void;
 };
 
 function AgentRow(props: AgentRowProps) {
   const expanded = signal(false);
+  const drawerMounted = signal(false);
   const manualInput = signal("");
   const localError = signal<AgentErrorDisplay | null>(null);
   const turn = createAnimatedValue(0);
+  const drawerOpacity = createAnimatedValue(0);
+  let drawerMoves = 0;
+  cleanup(() => {
+    ++drawerMoves;
+  });
 
   const installed = computed(() => (props.info()?.found ?? null) !== null);
   const enabledOn = computed(() => props.info()?.enabled.on ?? false);
@@ -103,14 +111,49 @@ function AgentRow(props: AgentRowProps) {
     return count > 1 ? t("agents.models.count", { count }) : t("agents.models");
   };
   const isExpanded = computed(() => enabledOn() && expanded());
+  let ready = false;
   effect(() => {
-    const to = isExpanded() ? 1 : 0;
-    untracked(() => (reduceMotion() ? turn.set(to) : void slide(turn, to, duration("sheet"))));
+    const open = isExpanded();
+    const to = open ? 1 : 0;
+    untracked(() => {
+      if (!ready) {
+        ready = true;
+        turn.set(to);
+        drawerOpacity.set(to);
+        drawerMounted.set(open);
+        return;
+      }
+      const id = ++drawerMoves;
+      if (reduceMotion()) {
+        turn.set(to);
+        if (open) {
+          const wasMounted = drawerMounted();
+          drawerMounted.set(true);
+          if (!wasMounted) drawerOpacity.set(0);
+          void fade(drawerOpacity, 1);
+        } else {
+          void fade(drawerOpacity, 0).then(() => {
+            if (id === drawerMoves) drawerMounted.set(false);
+          });
+        }
+        return;
+      }
+      props.onLayoutShift?.();
+      void land(turn, to);
+      if (open) {
+        drawerMounted.set(true);
+        drawerOpacity.set(0);
+        void promptReveal(drawerOpacity, duration("sheet"));
+      } else {
+        drawerMounted.set(false);
+        drawerOpacity.set(0);
+      }
+    });
   });
 
   const models = computed(() => {
     const cur = props.info();
-    if (!cur || !isExpanded()) return [];
+    if (!cur || !drawerMounted()) return [];
     return agentModels(cur, props.catalog());
   });
   const hasModels = computed(() => models().length > 0);
@@ -175,7 +218,7 @@ function AgentRow(props: AgentRowProps) {
           accessibilityState={{ expanded: isExpanded() }}
           onPress={() => expanded.set(!expanded())}
           hoverStyle={{ backgroundColor: rowHover() }}
-          activeStyle={{ opacity: 0.72 }}
+          activeStyle={press()}
           focusVisibleStyle={{ backgroundColor: rowFocus() }}
           style={{
             height: platform.desktop ? space(7) : space(9),
@@ -184,6 +227,7 @@ function AgentRow(props: AgentRowProps) {
             gap: space(1),
             paddingHorizontal: space(2),
             borderRadius: space(1),
+            ...tactile("background-color, opacity, transform"),
           }}
         >
           <Text
@@ -226,7 +270,7 @@ function AgentRow(props: AgentRowProps) {
   );
 
   return (
-    <View testID={`agent-row-${props.id}`}>
+    <View testID={`agent-row-${props.id}`} style={{ overflow: "hidden" }}>
       {props.first() ? null : <SettingsSeam />}
       <View
         style={{
@@ -271,9 +315,11 @@ function AgentRow(props: AgentRowProps) {
         ) : null}
       </View>
 
-      {isExpanded() ? (
+      {drawerMounted() ? (
         <View
           testID={`agent-models-${props.id}`}
+          accessibilityElementsHidden={!isExpanded()}
+          importantForAccessibility={isExpanded() ? "yes" : "no-hide-descendants"}
           style={{
             marginLeft: space(6),
             marginRight: space(4),
@@ -282,6 +328,8 @@ function AgentRow(props: AgentRowProps) {
             borderLeftWidth: 2,
             borderLeftColor: token("accent"),
             gap: platform.desktop ? space(2) : space(3),
+            opacity: drawerOpacity,
+            pointerEvents: isExpanded() ? "auto" : "none",
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
@@ -291,7 +339,7 @@ function AgentRow(props: AgentRowProps) {
               variant="subtle"
               icon="loop"
               insideCard
-              disabled={props.loadingCatalog()}
+              disabled={props.loadingCatalog() || !isExpanded()}
               onPress={props.onLoadCatalog}
             />
           </View>
@@ -340,7 +388,7 @@ function AgentRow(props: AgentRowProps) {
                       testID={`agent-model-${props.id}-${untracked(model).id}`}
                       accessibilityLabel={model().name}
                       checked={() => model().enabled}
-                      disabled={props.busy}
+                      disabled={() => props.busy() || !isExpanded()}
                       onChange={(on) => props.onModel(untracked(model).id, on)}
                     />
                   </View>
@@ -354,7 +402,7 @@ function AgentRow(props: AgentRowProps) {
               <InlineInput
                 testID={`agent-manual-model-${props.id}`}
                 insideCard
-                disabled={props.busy()}
+                disabled={props.busy() || !isExpanded()}
                 accessibilityLabel={t("agents.models.add_placeholder")}
                 placeholder={t("agents.models.add_placeholder")}
                 value={manualInput}
@@ -370,7 +418,7 @@ function AgentRow(props: AgentRowProps) {
               label={t("agents.models.add")}
               variant="subtle"
               insideCard
-              disabled={props.busy()}
+              disabled={props.busy() || !isExpanded()}
               onPress={() => void submitManual()}
             />
           </View>
@@ -415,6 +463,8 @@ export function AgentsPage(props: AgentsPageProps) {
   const narrow = signal(!platform.desktop);
 
   const customOpen = signal(false);
+  const customMounted = signal(false);
+  const customOpacity = createAnimatedValue(0);
   const customDraft = signal<CustomAgentDraft>({ ...EMPTY_CUSTOM_DRAFT });
   const customError = signal<AgentErrorDisplay | null>(null);
   const customBusy = signal(false);
@@ -422,10 +472,48 @@ export function AgentsPage(props: AgentsPageProps) {
   let loadSeq = 0;
   let listSeq = 0;
   let machineGen = 0;
+  let customMoves = 0;
+  let listRef: ViewRef | undefined;
+  let pageRef: ViewRef | undefined;
   let lastMachine: string | null = null;
   let lastOnline = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   const catalogSeqs = new Map<string, number>();
+
+  const resetCustom = () => {
+    ++customMoves;
+    customOpen.set(false);
+    customMounted.set(false);
+    customOpacity.set(0);
+  };
+
+  const setCustomOpen = (next: boolean) => {
+    if (next === customOpen()) return;
+    customOpen.set(next);
+    const id = ++customMoves;
+    if (reduceMotion()) {
+      if (next) {
+        const wasMounted = customMounted();
+        customMounted.set(true);
+        if (!wasMounted) customOpacity.set(0);
+        void fade(customOpacity, 1);
+      } else {
+        void fade(customOpacity, 0).then(() => {
+          if (id === customMoves) customMounted.set(false);
+        });
+      }
+      return;
+    }
+    pageRef?.animateLayout(shift(duration("sheet")));
+    if (next) {
+      customMounted.set(true);
+      customOpacity.set(0);
+      void promptReveal(customOpacity, duration("sheet"));
+    } else {
+      customMounted.set(false);
+      customOpacity.set(0);
+    }
+  };
 
   const invalidateCatalog = (id: string) => {
     catalogSeqs.set(id, (catalogSeqs.get(id) ?? 0) + 1);
@@ -536,7 +624,7 @@ export function AgentsPage(props: AgentsPageProps) {
       catalogLoading.set(new Set());
       catalogErrors.set(new Map());
       busyAgents.set(new Set());
-      customOpen.set(false);
+      resetCustom();
       customDraft.set({ ...EMPTY_CUSTOM_DRAFT });
       customError.set(null);
       customBusy.set(false);
@@ -545,6 +633,7 @@ export function AgentsPage(props: AgentsPageProps) {
     if (!machine || !isOnline) {
       ++loadSeq;
       clearPoll();
+      if (customOpen() || customMounted()) resetCustom();
       loading.set(false);
       return;
     }
@@ -571,6 +660,7 @@ export function AgentsPage(props: AgentsPageProps) {
   cleanup(() => {
     ++machineGen;
     ++loadSeq;
+    ++customMoves;
     clearPoll();
   });
 
@@ -706,7 +796,7 @@ export function AgentsPage(props: AgentsPageProps) {
       const updated = await props.onUpdate(machine, { op: "add", decl });
       if (gen !== machineGen || props.machineId() !== machine) return;
       invalidateCatalog(decl.id);
-      customOpen.set(false);
+      setCustomOpen(false);
       customDraft.set({ ...EMPTY_CUSTOM_DRAFT });
       if (updated) applyUpdated(machine, gen, updated);
       else await fetchAgents(machine, false);
@@ -746,7 +836,7 @@ export function AgentsPage(props: AgentsPageProps) {
           </Text>
         </View>
       ) : (
-        <View testID="settings-agents" style={{ gap: SECTION_GAP }}>
+        <View ref={(r) => (pageRef = r)} testID="settings-agents" style={{ gap: SECTION_GAP }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2), flexWrap: "wrap" }}>
             <ActionKey
               testID="agents-refresh"
@@ -765,36 +855,40 @@ export function AgentsPage(props: AgentsPageProps) {
               variant={customOpen() ? "subtle" : "primary"}
               icon={customOpen() ? "close" : "plus"}
               onPress={() => {
-                customOpen.set(!customOpen());
+                setCustomOpen(!customOpen());
                 customError.set(null);
               }}
             />
           </View>
 
-          {customOpen() ? (
-            <SettingsGroup testID="agents-custom-form" style={{ padding: space(4), gap: FIELD_GAP }}>
+          {customMounted() ? (
+            <SettingsGroup
+              testID="agents-custom-form"
+              hidden={!customOpen()}
+              style={{ padding: space(4), gap: FIELD_GAP, opacity: customOpacity, pointerEvents: customOpen() ? "auto" : "none" }}
+            >
               <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
-                <FormField testID="custom-agent-id" label={t("agents.custom.id")} value={() => customDraft().id} onChange={(id) => updateDraft({ id })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
-                <FormField testID="custom-agent-name" label={t("agents.custom.name")} value={() => customDraft().name} onChange={(name) => updateDraft({ name })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField testID="custom-agent-id" label={t("agents.custom.id")} value={() => customDraft().id} onChange={(id) => updateDraft({ id })} flex={narrow() ? undefined : 1} disabled={customBusy() || !customOpen()} />
+                <FormField testID="custom-agent-name" label={t("agents.custom.name")} value={() => customDraft().name} onChange={(name) => updateDraft({ name })} flex={narrow() ? undefined : 1} disabled={customBusy() || !customOpen()} />
               </View>
               <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
-                <FormField testID="custom-agent-detect" label={t("agents.custom.detect")} value={() => customDraft().detect} onChange={(detect) => updateDraft({ detect })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField testID="custom-agent-detect" label={t("agents.custom.detect")} value={() => customDraft().detect} onChange={(detect) => updateDraft({ detect })} flex={narrow() ? undefined : 1} disabled={customBusy() || !customOpen()} />
                 <FormField
                   testID="custom-agent-command"
                   label={t("agents.custom.command")}
                   value={() => customDraft().command}
                   onChange={(command) => updateDraft({ command })}
                   flex={narrow() ? undefined : 2}
-                  disabled={customBusy()}
+                  disabled={customBusy() || !customOpen()}
                 />
               </View>
               <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
-                <FormField testID="custom-agent-main-mode" label={t("agents.custom.main_mode")} value={() => customDraft().mainMode} onChange={(mainMode) => updateDraft({ mainMode })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
-                <FormField testID="custom-agent-main-args" label={t("agents.custom.main_args")} value={() => customDraft().mainArgs} onChange={(mainArgs) => updateDraft({ mainArgs })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField testID="custom-agent-main-mode" label={t("agents.custom.main_mode")} value={() => customDraft().mainMode} onChange={(mainMode) => updateDraft({ mainMode })} flex={narrow() ? undefined : 1} disabled={customBusy() || !customOpen()} />
+                <FormField testID="custom-agent-main-args" label={t("agents.custom.main_args")} value={() => customDraft().mainArgs} onChange={(mainArgs) => updateDraft({ mainArgs })} flex={narrow() ? undefined : 1} disabled={customBusy() || !customOpen()} />
               </View>
               <View style={{ flexDirection: rowDir(), gap: FIELD_GAP }}>
-                <FormField testID="custom-agent-worker-mode" label={t("agents.custom.worker_mode")} value={() => customDraft().workerMode} onChange={(workerMode) => updateDraft({ workerMode })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
-                <FormField testID="custom-agent-worker-args" label={t("agents.custom.worker_args")} value={() => customDraft().workerArgs} onChange={(workerArgs) => updateDraft({ workerArgs })} flex={narrow() ? undefined : 1} disabled={customBusy()} />
+                <FormField testID="custom-agent-worker-mode" label={t("agents.custom.worker_mode")} value={() => customDraft().workerMode} onChange={(workerMode) => updateDraft({ workerMode })} flex={narrow() ? undefined : 1} disabled={customBusy() || !customOpen()} />
+                <FormField testID="custom-agent-worker-args" label={t("agents.custom.worker_args")} value={() => customDraft().workerArgs} onChange={(workerArgs) => updateDraft({ workerArgs })} flex={narrow() ? undefined : 1} disabled={customBusy() || !customOpen()} />
               </View>
               {customError() !== null ? (
                 <Text
@@ -810,7 +904,7 @@ export function AgentsPage(props: AgentsPageProps) {
                   testID="custom-agent-submit"
                   label={t("agents.custom.submit")}
                   variant="primary"
-                  disabled={customBusy()}
+                  disabled={customBusy() || !customOpen()}
                   onPress={() => void submitCustom()}
                 />
               </View>
@@ -832,7 +926,7 @@ export function AgentsPage(props: AgentsPageProps) {
               <StatusDot label={t("agents.loading")} variant="busy" size="small" />
             </View>
           ) : (
-            <SettingsGroup testID="agents-list">
+            <SettingsGroup ref={(r) => (listRef = r)} testID="agents-list">
               <Each of={agentIds()} key={(id) => id}>
                 {(idRef) => {
                   const id = untracked(idRef);
@@ -865,6 +959,9 @@ export function AgentsPage(props: AgentsPageProps) {
                       onAddModel={(model) => {
                         const m = machine();
                         return m ? addManualModel(m, id, model) : Promise.resolve(false);
+                      }}
+                      onLayoutShift={() => {
+                        if (!reduceMotion()) listRef?.animateLayout(shift(duration("sheet")));
                       }}
                     />
                   );

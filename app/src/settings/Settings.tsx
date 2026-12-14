@@ -26,7 +26,7 @@ import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
 import { Icon } from "../ui/kit";
-import { crossFade, curve, duration, early, glide, late } from "../ui/motion";
+import { crossFade, curve, duration, early, glide, late, press, tactile } from "../ui/motion";
 import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
@@ -315,29 +315,38 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     <View testID="settings-sidebar" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
       <View style={{ height: rows.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(2) }}>
         <View
-          testID="settings-close"
-          role="button"
-          focusable={props.active()}
-          disabled={!props.active()}
-          accessibilityLabel={t("settings.close")}
-          hoverStyle={props.active() ? { backgroundColor: wash() } : undefined}
-          focusVisibleStyle={{ backgroundColor: lit() }}
-          onPress={() => {
-            if (props.active()) props.onClose();
-          }}
           style={{
             width: icon.box + space(2),
             height: icon.box + space(2),
             marginLeft: -space(1),
             marginRight: -space(1),
-            alignItems: "center",
-            justifyContent: "center",
-            borderRadius: R,
             opacity: props.chromeOpacity,
           }}
         >
-          <View style={{ ...box, rotate: "180deg" }}>
-            <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+          <View
+            testID="settings-close"
+            role="button"
+            focusable={props.active()}
+            disabled={!props.active()}
+            accessibilityLabel={t("settings.close")}
+            hoverStyle={props.active() ? { backgroundColor: wash() } : undefined}
+            activeStyle={props.active() ? press() : undefined}
+            focusVisibleStyle={{ backgroundColor: lit() }}
+            onPress={() => {
+              if (props.active()) props.onClose();
+            }}
+            style={{
+              width: "100%",
+              height: "100%",
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: R,
+              ...tactile("background-color, opacity, transform"),
+            }}
+          >
+            <View style={{ ...box, rotate: "180deg" }}>
+              <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+            </View>
           </View>
         </View>
         <View
@@ -401,7 +410,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 if (props.active()) props.onSelect(item);
               }}
               hoverStyle={!props.active() || selected() ? undefined : { backgroundColor: wash() }}
-              activeStyle={props.active() ? { opacity: 0.65 } : undefined}
+              activeStyle={props.active() ? { opacity: 0.78 } : undefined}
               focusVisibleStyle={{ backgroundColor: lit() }}
               class={selected() || props.showSelection === false ? "text-foreground" : "text-muted-foreground"}
               style={{
@@ -411,6 +420,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 gap: space(2),
                 paddingHorizontal: space(2),
                 borderRadius: R,
+                ...tactile("background-color, opacity"),
               }}
             >
               <View style={box}>
@@ -467,7 +477,7 @@ function ThemeCard(props: ThemeCardProps) {
       accessibilityState={{ selected: active() }}
       onPress={props.onPress}
       hoverStyle={active() ? undefined : { opacity: 0.92 }}
-      activeStyle={{ opacity: 0.78 }}
+      activeStyle={press()}
       focusVisibleStyle={{ borderColor: token("ring") }}
       class="bg-card"
       style={{
@@ -476,6 +486,7 @@ function ThemeCard(props: ThemeCardProps) {
         overflow: "hidden",
         borderWidth: 2,
         borderColor: active() ? token("accent") : "transparent",
+        ...tactile("border-color, opacity, transform"),
       }}
     >
       <View
@@ -575,6 +586,7 @@ export function SettingsPane(props: SettingsPaneProps) {
   const headerWidth = signal(platform.desktop ? content : 272);
   const gridWidth = signal(platform.desktop ? content - PAD * 2 : 342);
   const bodyShown = createAnimatedValue(1);
+  const bodyShift = createAnimatedValue(0);
   let targetTab: SettingsTab = props.tab();
   let tabMoves = 0;
 
@@ -582,17 +594,24 @@ export function SettingsPane(props: SettingsPaneProps) {
     const next = props.tab();
     untracked(() => {
       if (next === targetTab) return;
+      const prev = targetTab;
       targetTab = next;
       const id = ++tabMoves;
       if (reduceMotion()) {
+        bodyShift.set(0);
         if (next === shownTab()) {
           void bodyShown.timing(1, { duration: HALF_FADE });
           return;
         }
         void crossFade(bodyShown, () => id === tabMoves, () => shownTab.set(next));
       } else {
+        const dir = SETTINGS_TABS.indexOf(next) >= SETTINGS_TABS.indexOf(prev) ? 1 : -1;
+        const shiftMs = Math.round(duration("sheet") * 0.7);
         shownTab.set(next);
-        bodyShown.set(1);
+        bodyShift.set(dir * 8);
+        bodyShown.set(0.3);
+        void glide(bodyShift, 0, shiftMs);
+        void glide(bodyShown, 1, shiftMs);
       }
     });
   });
@@ -722,7 +741,7 @@ export function SettingsPane(props: SettingsPaneProps) {
         <View style={{ paddingHorizontal: PAD, paddingTop: space(2), paddingBottom: space(6) }}>
           <View
             testID={`settings-page-${shownTab()}`}
-            style={{ width: "100%", maxWidth: content, alignSelf: "center", opacity: bodyShown, gap: SECTION_GAP }}
+            style={{ width: "100%", maxWidth: content, alignSelf: "center", opacity: bodyShown, translate: [0, bodyShift], gap: SECTION_GAP }}
           >
             {shownTab() === "connection" ? (props.connection ? props.connection() : null) : null}
             {shownTab() === "agents" ? (props.agents ? props.agents(targetMachineId) : null) : null}
@@ -750,6 +769,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: space(3),
+                        ...tactile("background-color, opacity"),
                       }}
                     >
                       <Text
@@ -850,6 +870,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                             alignItems: "center",
                             justifyContent: "space-between",
                             gap: space(3),
+                            ...tactile("background-color, opacity"),
                           }}
                         >
                           <Text

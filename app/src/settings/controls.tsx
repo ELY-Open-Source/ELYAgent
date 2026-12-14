@@ -45,10 +45,13 @@ export function rowFocus(): string {
 }
 
 /** Single-layer opaque `bg-card` settings group: separates from `bg-background` by surface elevation alone, never an outer border. */
-export function SettingsGroup(props: { testID?: string; children?: JSX.Element; style?: ViewStyle }) {
+export function SettingsGroup(props: { ref?: (el: ViewRef | undefined) => void; testID?: string; hidden?: boolean; children?: JSX.Element; style?: ViewStyle }) {
   return (
     <View
+      ref={props.ref}
       testID={props.testID}
+      accessibilityElementsHidden={props.hidden}
+      importantForAccessibility={props.hidden ? "no-hide-descendants" : undefined}
       class="bg-card"
       style={{ borderRadius: radius.panel, overflow: "hidden", ...props.style }}
     >

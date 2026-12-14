@@ -25,7 +25,7 @@ import { hairline } from "../settings/controls";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
 import { Icon, Input, StatusDot } from "../ui/kit";
-import { curve, duration, early, fade, late, shift, slide } from "../ui/motion";
+import { curve, duration, early, fade, land, late, press, shift, tactile } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
 import { ago, formatProgress, isSelected, ROW, sidebarRows, STATUS_KEY, statusVariant, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
@@ -103,9 +103,17 @@ function FolderRow(props: FolderProps) {
   const key = () => props.row().key;
   const online = () => props.row().machine.online;
   const turn = createAnimatedValue(props.row().open ? 1 : 0);
+  let ready = false;
   effect(() => {
     const to = props.row().open ? 1 : 0;
-    untracked(() => (reduceMotion() ? turn.set(to) : void slide(turn, to, duration("sheet"))));
+    untracked(() => {
+      if (!ready || reduceMotion()) {
+        turn.set(to);
+        ready = true;
+        return;
+      }
+      void land(turn, to);
+    });
   });
   const plus = () => (platform.desktop ? props.near() === key() || props.inside() === key() : online());
   return (
@@ -116,7 +124,7 @@ function FolderRow(props: FolderProps) {
       onFocusIn={() => props.inside.set(key())}
       onFocusOut={() => props.inside() === key() && props.inside.set(null)}
       hoverStyle={online() ? { backgroundColor: wash() } : undefined}
-      style={{ ...line(ROW_H, props.row().pad), paddingHorizontal: 0, gap: 0, opacity: online() ? 1 : dim }}
+      style={{ ...line(ROW_H, props.row().pad), paddingHorizontal: 0, gap: 0, opacity: online() ? 1 : dim, ...tactile("background-color, opacity") }}
     >
       <View
         testID={`${key()}:toggle`}
@@ -126,8 +134,9 @@ function FolderRow(props: FolderProps) {
         disabled={!online()}
         focusable={online()}
         onPress={() => props.onToggle(key())}
+        activeStyle={online() ? { opacity: 0.78 } : undefined}
         focusVisibleStyle={{ backgroundColor: lit() }}
-        style={{ ...line(ROW_H), flex: 1, minWidth: 0 }}
+        style={{ ...line(ROW_H), flex: 1, minWidth: 0, ...tactile("background-color, opacity") }}
       >
         <View style={{ ...box, rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }}>
           <Icon glyph="chevronDown" size="small" variant="muted" />
@@ -144,8 +153,9 @@ function FolderRow(props: FolderProps) {
         focusable={online()}
         hitSlop={platform.desktop ? undefined : 10}
         onPress={() => props.onNew({ machine: props.row().machine.id, dir: props.row().dir })}
+        activeStyle={online() ? press() : undefined}
         focusVisibleStyle={{ backgroundColor: lit() }}
-        style={{ ...box, marginRight: space(2), borderRadius: R, opacity: plus() ? 1 : 0 }}
+        style={{ ...box, marginRight: space(2), borderRadius: R, opacity: plus() ? 1 : 0, ...tactile("background-color, opacity, transform") }}
       >
         <Icon glyph="plus" size="small" variant="muted" />
       </View>
@@ -201,7 +211,7 @@ function SessionRow(
       onFocusIn={() => props.inside.set(key())}
       onFocusOut={() => props.inside() === key() && props.inside.set(null)}
       hoverStyle={online() ? { backgroundColor: wash() } : undefined}
-      style={{ ...line(ROW_H), paddingHorizontal: 0, gap: 0, position: "relative", opacity: online() ? 1 : dim }}
+      style={{ ...line(ROW_H), paddingHorizontal: 0, gap: 0, position: "relative", opacity: online() ? 1 : dim, ...tactile("background-color, opacity") }}
     >
       <View
         testID={`session:${id()}`}
@@ -211,8 +221,9 @@ function SessionRow(
         accessibilityLabel={label()}
         accessibilityState={{ disabled: !online(), selected: chosen() }}
         onPress={() => props.onSelect({ machine: machine().id, session: session().id, thread: "main" })}
+        activeStyle={online() ? { opacity: 0.78 } : undefined}
         focusVisibleStyle={{ backgroundColor: lit() }}
-        style={{ ...line(ROW_H), flex: 1, minWidth: 0 }}
+        style={{ ...line(ROW_H), flex: 1, minWidth: 0, ...tactile("background-color, opacity") }}
       >
         <View accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={box}>
           <View style={{ marginLeft: space(2) }}>
@@ -240,6 +251,7 @@ function SessionRow(
             numberOfLines: 1,
             fontWeight: type.small.weight,
             opacity: showDelete() ? 0 : 1,
+            ...tactile("opacity"),
           }}
         >
           {trail()}
@@ -260,6 +272,7 @@ function SessionRow(
             props.onDelete?.({ machine: machine().id, session: session() });
           }}
           hoverStyle={online() ? { backgroundColor: `${token("destructive").slice(0, 7)}1F` } : undefined}
+          activeStyle={online() ? press() : undefined}
           focusVisibleStyle={online() ? { backgroundColor: lit() } : undefined}
           class={trashHover() ? "text-destructive" : "text-muted-foreground"}
           style={{
@@ -270,6 +283,7 @@ function SessionRow(
             borderRadius: R,
             opacity: showDelete() ? 1 : 0,
             pointerEvents: showDelete() ? "auto" : "none",
+            ...tactile("background-color, opacity, transform"),
           }}
         >
           <Icon glyph="trash" size="small" variant="current" label={null} />
@@ -306,8 +320,9 @@ function WorkerRow(props: ThreadProps & { row: () => Kind<"worker"> }) {
       accessibilityState={{ disabled: !online(), selected: chosen() }}
       onPress={() => props.onSelect({ machine: machine().id, session: session().id, thread: role() })}
       hoverStyle={{ backgroundColor: wash() }}
+      activeStyle={online() ? { opacity: 0.78 } : undefined}
       focusVisibleStyle={{ backgroundColor: lit() }}
-      style={{ ...line(ROW_H), paddingLeft: space(2) + icon.box + space(2) + space(3), opacity: online() ? 1 : dim }}
+      style={{ ...line(ROW_H), paddingLeft: space(2) + icon.box + space(2) + space(3), opacity: online() ? 1 : dim, ...tactile("background-color, opacity") }}
     >
       <View testID={`worker-title:${machine().id}:${session().id}:${role()}`} style={{ flex: 1, minWidth: 0, opacity: hidden() ? 0 : 1 }}>
         {chosen() ? (
@@ -474,12 +489,14 @@ export function SessionTree(props: SessionTreeProps) {
           focusable={canCreate() && !searching()}
           onPress={() => create(null)}
           class="text-foreground"
-          hoverStyle={{ backgroundColor: wash() }}
+          hoverStyle={canCreate() ? { backgroundColor: wash() } : undefined}
+          activeStyle={canCreate() ? { backgroundColor: lit() } : undefined}
           focusVisibleStyle={{ backgroundColor: lit() }}
           style={{
             ...line(CTRL_H),
             ...(searching() ? { position: "absolute", top: 0, left: 0, right: 0, pointerEvents: "none" } : null),
             opacity: canCreate() ? newShown : newShown.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }),
+            ...tactile("background-color"),
           }}
         >
           <View style={box}>
@@ -497,12 +514,13 @@ export function SessionTree(props: SessionTreeProps) {
           focusable={!searching()}
           onPress={searching() ? undefined : search}
           hoverStyle={searching() ? undefined : { backgroundColor: wash() }}
+          activeStyle={searching() ? undefined : { backgroundColor: lit() }}
           focusVisibleStyle={{ backgroundColor: lit() }}
-          style={{ ...line(CTRL_H), opacity: searchShown }}
+          style={{ ...line(CTRL_H), opacity: searchShown, ...tactile("background-color") }}
         >
           <View
             testID="search-frame"
-            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderWidth: 1, borderRadius: R, borderColor: fieldFocus() ? token("ring") : hairline(), opacity: frame, pointerEvents: "none" }}
+            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderWidth: 1, borderRadius: R, borderColor: fieldFocus() ? token("ring") : hairline(), opacity: frame, pointerEvents: "none", ...tactile("border-color") }}
           />
           <View style={box}>
             <Icon glyph="search" size="small" variant="muted" />
@@ -619,6 +637,7 @@ export function SessionTree(props: SessionTreeProps) {
                     : settingsHover() && !settingsOpen()
                       ? wash()
                       : undefined,
+              ...tactile("background-color"),
             }}
           />
           <View style={{ ...box, opacity: props.chromeOpacity }}>

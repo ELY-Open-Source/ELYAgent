@@ -4,7 +4,7 @@ import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
 import { ActionKey, rowFocus, rowHover } from "../settings/controls";
 import { CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
-import { curve, duration, early, glide, land, late } from "../ui/motion";
+import { curve, duration, early, glide, land, promptReveal, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, row as rows, space, type } from "../ui/tokens";
 import { BlockCache, contentText, duration as took, shown, stuckReason, toolGlyph, toolTitle, type Block, type Took } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -93,12 +93,12 @@ function UserBlock(props: { block: BlockOf<"user"> }) {
   );
 }
 
-/** A tool call's input and output: fades in over the second half of the row's growth, out in the first 30% before the row shrinks. */
+/** A tool call's input and output: fades in promptly as the row expands, and fades out over the first 30% before shrinking. */
 function ToolDetail(props: { tool: () => Tool; toggles: Toggles; onGone: () => void }) {
   const id = props.tool().id;
   const fresh = props.toggles.takeFresh(id);
   const opacity = createAnimatedValue(fresh ? 0 : 1);
-  if (fresh) reduceMotion() ? opacity.timing(1, { duration: FADE }) : late(opacity, duration("sheet"));
+  if (fresh) reduceMotion() ? opacity.timing(1, { duration: FADE }) : promptReveal(opacity, duration("sheet"));
   let fading = false;
   effect(() => {
     if (!props.toggles.closing().has(id)) {
@@ -168,6 +168,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
         accessibilityState={{ expanded: open() }}
         onPress={toggle}
         hoverStyle={{ backgroundColor: rowHover() }}
+        activeStyle={{ opacity: 0.78 }}
         focusVisibleStyle={{ backgroundColor: rowFocus() }}
         style={{
           flexDirection: "row",
@@ -177,6 +178,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
           paddingHorizontal: space(1),
           marginHorizontal: -space(1),
           borderRadius: space(1),
+          ...tactile("background-color, opacity"),
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: space(1) }}>
@@ -216,6 +218,7 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
       accessibilityState={{ disabled: !props.online() }}
       onPress={() => props.onOpen(role())}
       hoverStyle={props.online() ? { backgroundColor: rowHover() } : undefined}
+      activeStyle={props.online() ? { opacity: 0.78 } : undefined}
       focusVisibleStyle={props.online() ? { backgroundColor: rowFocus() } : undefined}
       style={{
         flexDirection: "row",
@@ -226,6 +229,7 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
         marginHorizontal: -space(1),
         borderRadius: space(1),
         opacity: props.online() ? 1 : dim,
+        ...tactile("background-color, opacity"),
       }}
     >
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
@@ -242,7 +246,7 @@ const said = (d: Took): string => (d.key === "time.seconds" ? t(d.key, d.values)
 
 function StuckFooter(props: { events: () => readonly ThreadEvent[]; canContinue: () => boolean; onContinue: () => void }) {
   const opacity = createAnimatedValue(0);
-  reduceMotion() ? opacity.timing(1, { duration: FADE }) : late(opacity, duration("sheet"));
+  reduceMotion() ? opacity.timing(1, { duration: FADE }) : promptReveal(opacity, duration("sheet"));
   const reason = () => {
     const r = stuckReason(props.events());
     if (!r) console.warn("flow: stuck session without an error event");

@@ -1,5 +1,5 @@
 import { createAnimatedValue, effect, reduceMotion, untracked, View } from "nsh";
-import { crossFade, duration, early, fade, glide, land, late, slide } from "./motion";
+import { crossFade, duration, early, fade, glide, land, promptReveal, slide } from "./motion";
 import { space } from "./tokens";
 
 /** The row a highlight lights, by key, and that row's box in its column. */
@@ -59,7 +59,7 @@ export function Highlight(props: { target: () => Spot | null; testID?: string })
       } else if (!from) {
         fades++;
         place(next);
-        void (still ? fade(shown, 1) : late(shown, duration("indicator")));
+        void (still ? fade(shown, 1) : promptReveal(shown, duration("indicator")));
       } else if (from.key !== next.key) {
         if (still) {
           const mine = ++fades;

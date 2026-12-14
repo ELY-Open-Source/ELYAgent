@@ -346,3 +346,59 @@ test("in-place CLI upgrade preserves manual Refresh models catalog under both ar
   await app.waitFor("text:4.0.0");
   expect(app.shows("text:Claude 4.0.0")).toBe(true);
 });
+
+test("model drawer and custom form expand and collapse cleanly across normal and reduced motion", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", { ...VIEW, clock: {} });
+  await app.waitFor("id:agent-models-btn-claude");
+  app.clock!.pause();
+
+  await app.press("id:agent-models-btn-claude");
+  expect(app.shows("id:agent-models-claude")).toBe(true);
+  await app.clock!.runFor(40);
+  await app.press("id:agent-models-btn-claude");
+  expect(app.shows("id:agent-models-claude")).toBe(false);
+  await app.press("id:agent-models-btn-claude");
+  await app.clock!.runFor(320);
+  expect(app.shows("id:agent-models-claude")).toBe(true);
+  expect(app.viewStyle("id:agent-models-claude")!.opacity).toBe(1);
+
+  await app.press("id:agents-custom-toggle");
+  expect(app.shows("id:agents-custom-form")).toBe(true);
+  await app.clock!.runFor(320);
+  await app.press("id:agents-custom-toggle");
+  expect(app.shows("id:agents-custom-form")).toBe(false);
+
+  const reduced = await open("./AgentsPage.fixture.tsx", { ...VIEW, reducedMotion: true, clock: {} });
+  await reduced.waitFor("id:agent-models-btn-claude");
+  reduced.clock!.pause();
+
+  await reduced.press("id:agent-models-btn-claude");
+  await reduced.clock!.runFor(180);
+  expect(reduced.shows("id:agent-models-claude")).toBe(true);
+  expect(reduced.viewStyle("id:agent-models-claude")!.opacity).toBe(1);
+  // Closing fades out symmetrically over 150 ms instead of vanishing instantly at 30 ms.
+  await reduced.press("id:agent-models-btn-claude");
+  await reduced.clock!.runFor(30);
+  expect(reduced.shows("id:agent-models-claude")).toBe(true);
+  expect(reduced.shows("text:claude-opus-4-6")).toBe(true);
+  // Re-opening mid-close cancels unmount and returns cleanly to full opacity.
+  await reduced.press("id:agent-models-btn-claude");
+  await reduced.clock!.runFor(180);
+  expect(reduced.shows("id:agent-models-claude")).toBe(true);
+  expect(reduced.viewStyle("id:agent-models-claude")!.opacity).toBe(1);
+  // Full reduced-motion close completes after 150 ms.
+  await reduced.press("id:agent-models-btn-claude");
+  await reduced.clock!.runFor(180);
+  expect(reduced.shows("id:agent-models-claude")).toBe(false);
+
+  // Custom agent form also fades symmetrically in and out over 150 ms under reduced motion.
+  await reduced.press("id:agents-custom-toggle");
+  await reduced.clock!.runFor(180);
+  expect(reduced.shows("id:agents-custom-form")).toBe(true);
+  expect(reduced.viewStyle("id:agents-custom-form")!.opacity).toBe(1);
+  await reduced.press("id:agents-custom-toggle");
+  await reduced.clock!.runFor(30);
+  expect(reduced.shows("id:agents-custom-form")).toBe(true);
+  await reduced.clock!.runFor(160);
+  expect(reduced.shows("id:agents-custom-form")).toBe(false);
+});
