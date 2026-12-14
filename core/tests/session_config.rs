@@ -766,3 +766,85 @@ async fn config_changed_during_running_turn_applies_to_next_turn_and_survives_re
     stop_core(client2, handle2, weak2).await;
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+#[ignore = "runs real installed codex CLI mid-session session.config switch"]
+async fn real_codex_mid_session_config_switch() {
+    let dir = workdir("cfg-real-codex");
+    let (data, config, work) = (dir.join("data"), ely::home::data_dir(&dir), dir.join("work"));
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let path = std::env::var_os("PATH").expect("PATH");
+    let core = Core::open(&dir, &data, TOKEN.to_owned(), path).unwrap();
+    let weak = Arc::downgrade(&core);
+    let listener = core.listen(&config).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(server::serve(listener, core));
+    let mut client = Client::connect(port).await;
+
+    // Enable builtin codex and probe its real model catalog over ACP.
+    client.ok("agents.update", json!({"op": "enable", "id": "codex", "on": true})).await;
+    let listed = client.ok("agents.list", json!({"catalog": "codex", "refresh": true})).await;
+    let catalog = listed["catalog"].as_object().expect("codex catalog");
+    let models: Vec<String> = catalog["models"]
+        .as_array()
+        .expect("codex models")
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .collect();
+    assert!(models.len() >= 2, "need at least 2 real codex models, got {models:?}");
+    let m1 = catalog["current"].as_str().map(str::to_owned).unwrap_or_else(|| models[0].clone());
+    let m2 = models.iter().find(|m| **m != m1).expect("second codex model").clone();
+    client.ok("agents.update", json!({"op": "model", "agent": "codex", "model": &m1, "on": true})).await;
+    client.ok("agents.update", json!({"op": "model", "agent": "codex", "model": &m2, "on": true})).await;
+
+    async fn wait_done(client: &mut Client, sid: &str) -> (String, Value) {
+        let start = Instant::now();
+        loop {
+            let list = client.ok("sessions.list", Value::Null).await;
+            let meta = list.as_array().unwrap().iter().find(|s| s["id"] == sid).expect("session").clone();
+            let status = meta["status"].as_str().unwrap().to_owned();
+            if status != "running" {
+                return (status, meta);
+            }
+            assert!(start.elapsed() < Duration::from_secs(120), "real codex turn timed out");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    // Turn 1 on model 1.
+    let created = client
+        .ok("session.create", json!({"dir": work, "agent": "codex", "model": &m1, "text": "Reply with ONLY the word READY."}))
+        .await;
+    let sid = created["id"].as_str().unwrap().to_owned();
+    let (s1, meta1) = wait_done(&mut client, &sid).await;
+    let t1 = client.texts(&sid).await;
+    assert_eq!(s1, "waiting", "turn 1 failed: meta={meta1} texts={t1:?}");
+    assert!(!t1.is_empty(), "turn 1 produced no reply");
+
+    // Mid-session switch to model 2 + level=low while the hot codex process stays alive.
+    let switched = client
+        .ok("session.config", json!({"session": &sid, "model": &m2, "level": "low"}))
+        .await;
+    assert_eq!(switched["model"], m2);
+    assert_eq!(switched["level"], "low");
+
+    // Turn 2 on hot-switched model 2 + level=low.
+    client.ok("session.send", json!({"session": &sid, "text": "Reply with ONLY the word SWITCHED."})).await;
+    let (s2, meta2) = wait_done(&mut client, &sid).await;
+    let t2 = client.texts(&sid).await;
+    assert_eq!(s2, "waiting", "turn 2 after hot switch failed: meta={meta2} texts={t2:?}");
+    assert!(t2.len() > t1.len(), "turn 2 produced no new reply: before={} after={}", t1.len(), t2.len());
+    let cache_entry = wait_cache_entry(&data, "codex", |e| e["levels_by_model"].get(&m2).is_some()).await;
+    eprintln!(
+        "REAL CODEX SWITCH OK: m1={m1} -> m2={m2}/low rev={} t1={:?} t2={:?} cached_m2_levels={}",
+        meta2["rev"],
+        t1.last(),
+        t2.last(),
+        cache_entry["levels_by_model"][&m2]
+    );
+
+    stop_core(client, handle, weak).await;
+    fs::remove_dir_all(&dir).unwrap();
+}
