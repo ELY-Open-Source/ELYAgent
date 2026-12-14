@@ -3,6 +3,7 @@
   "id": "dev.ely.agent",
   "version": "0.1.0",
   "build": 1,
+  "icon": "assets/icon.png",
   "singleInstance": true,
   "nsh": ">=0.9, <0.10",
   "entry": "src/App.tsx",
