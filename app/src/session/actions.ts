@@ -1,7 +1,15 @@
 import { effect, signal, untracked } from "nsh";
 import { t } from "nsh/i18n";
-import type { Core } from "../net/core";
+import type { machineCatalogs } from "../net/catalog";
+import { Failed, type Core } from "../net/core";
+import type { FilesTarget } from "../panel/files";
+import type { FollowupTarget } from "../panel/followup";
+import type { AgentChange } from "../protocol/AgentChange";
+import type { FollowupTurn } from "../protocol/FollowupTurn";
+import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { ThreadSelection } from "../tree/model";
+
+type MachineCatalogs = ReturnType<typeof machineCatalogs>;
 
 export const sessionErrorKey = (sel: ThreadSelection | null): string | null => (sel ? `${sel.machine}:${sel.session}` : null);
 
@@ -89,6 +97,26 @@ export function createSessionActions(deps: SessionActionsDeps) {
     }
   };
 
+  const switchSwarm = async (workflow: string | null) => {
+    const current = deps.selected();
+    if (!current) return;
+    const key = sessionErrorKey(current)!;
+    clearError(key);
+    const target = deps.coreFor(current.machine);
+    if (!target) {
+      setError(key, t("composer.error.swarm_failed"));
+      throw new Error("machine offline");
+    }
+    try {
+      await target.call("session.swarm", { session: current.session, workflow });
+    } catch (e) {
+      console.error(`app: session.swarm failed for ${key}: ${e}`);
+      const msgKey = e instanceof Failed && e.failure.kind === "running" ? "composer.error.swarm_busy" : "composer.error.swarm_failed";
+      if (sessionErrorKey(deps.selected()) === key) setError(key, t(msgKey));
+      throw e;
+    }
+  };
+
   return {
     error: () => {
       const key = sessionErrorKey(deps.selected());
@@ -98,5 +126,53 @@ export function createSessionActions(deps: SessionActionsDeps) {
     clearAllErrors,
     updateConfig,
     switchGoal,
+    switchSwarm,
+  };
+}
+
+/** Shared Core RPC adapters for follow-ups, files, agents, and workflows across machines. */
+export function createMachineRpc(coreFor: (machineId: string | null | undefined) => Core | null, catalogs: MachineCatalogs) {
+  const requireCore = (machine: string) => {
+    const core = coreFor(machine);
+    if (!core) throw new Error("machine offline");
+    return core;
+  };
+  return {
+    askFollowup: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("followup.ask", { session: target.session, question, earlier })),
+    listFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.tree", { session: target.session })),
+    readFile: (target: FilesTarget, path: string) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("files.read", { session: target.session, path })),
+    diffFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session })),
+    listAgents: (machineId: string, catalogId?: string, refresh = false) =>
+      catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),
+    updateAgent: async (machineId: string, change: AgentChange) => {
+      await requireCore(machineId).call("agents.update", change);
+      if (change.op === "remove") catalogs.clearAgentCatalog(machineId, change.id);
+      try {
+        return await catalogs.fetchAgents(machineId, { fresh: true });
+      } catch (e) {
+        console.error(`app: agents.list after update failed for ${machineId}: ${e}`);
+        return undefined;
+      }
+    },
+    saveWorkflow: async (machineId: string, req: WorkflowSave) => {
+      await requireCore(machineId).call("workflows.save", req);
+      try {
+        return { workflows: await catalogs.fetchWorkflows(machineId, true) };
+      } catch (e) {
+        console.error(`app: workflows.list after save failed for ${machineId}: ${e}`);
+        return { workflows: null, listError: e };
+      }
+    },
+    deleteWorkflow: async (machineId: string, name: string) => {
+      await requireCore(machineId).call("workflows.delete", { name });
+      try {
+        return { workflows: await catalogs.fetchWorkflows(machineId, true) };
+      } catch (e) {
+        console.error(`app: workflows.list after delete failed for ${machineId}: ${e}`);
+        return { workflows: null, listError: e };
+      }
+    },
   };
 }

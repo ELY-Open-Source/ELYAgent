@@ -161,3 +161,13 @@ export function selectionExists(groups: readonly MachineSessions[], selection: T
   if (selection.thread === "main") return true;
   return (session.workers ?? []).some((w) => w.role.name === selection.thread);
 }
+
+/** Keeps `current` if still present, falls back from a removed Worker thread to its live `main` thread, else null. */
+export function fallbackSelection(groups: readonly MachineSessions[], current: ThreadSelection): ThreadSelection | null {
+  if (selectionExists(groups, current)) return current;
+  if (current.thread !== "main") {
+    const main: ThreadSelection = { machine: current.machine, session: current.session, thread: "main" };
+    if (selectionExists(groups, main)) return main;
+  }
+  return null;
+}

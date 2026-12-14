@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
 import { Icon, List } from "../ui/kit";
 import { crossFade, curve, duration, late } from "../ui/motion";
 import { dim, icon, row, space, type } from "../ui/tokens";
@@ -29,6 +29,8 @@ export type PickerProps = {
   canRecover?: () => boolean;
   /** Which side of the trigger the expanded menu grows toward; defaults to "top". */
   placement?: "top" | "bottom";
+  /** Optional scope key (e.g. sessionKey); changing it closes any open menu immediately so choices never apply to a different scope. */
+  resetKey?: () => string;
 };
 
 type MenuRow =
@@ -47,14 +49,35 @@ export function menuSide(at: Spot) {
   const left = at.x + at.width - MENU_MARGIN;
   return right < MAX_MENU_WIDTH && left > right ? { align: "end" as const, room: Math.min(MAX_MENU_WIDTH, left) } : { align: "start" as const, room: Math.min(MAX_MENU_WIDTH, right) };
 }
-/** Where a menu button sits; `locate` measures it as the menu opens and each time the overlay is placed again, as when the button moves to another line. */
-export function spotOf(trigger: () => ViewRef | undefined) {
+/** Where a menu button sits; `locate(onReady)` checks generation and runs `onReady` in the same microtask; `reposition()` refreshes coordinates without cancelling pending opens. */
+export function spotOf(trigger: () => Pick<ViewRef, "measure"> | undefined) {
   const spot = signal<Spot>({ x: 0, width: 0 }, { equals: (a, b) => a.x === b.x && a.width === b.width });
-  const locate = async () => {
-    const laid = await trigger()?.measure();
+  let seq = 0;
+  let alive = true;
+  const apply = (laid: Awaited<ReturnType<ViewRef["measure"]>> | undefined) => {
     if (laid) spot.set({ x: laid.pagePosition.x, width: laid.bounds.size.width });
   };
-  return { spot, locate };
+  const cancel = () => {
+    ++seq;
+  };
+  const dispose = () => {
+    alive = false;
+    ++seq;
+  };
+  const reposition = async () => {
+    const mine = seq;
+    const laid = await trigger()?.measure();
+    if (!alive || mine !== seq) return;
+    apply(laid);
+  };
+  const locate = async (onReady: () => void) => {
+    const mine = ++seq;
+    const laid = await trigger()?.measure();
+    if (!alive || mine !== seq) return;
+    apply(laid);
+    onReady();
+  };
+  return { spot, locate, reposition, cancel, dispose };
 }
 export const MAX_MENU_HEIGHT = 320;
 /** A menu button's slot in its row: it shrinks only when the button has a line to itself and still does not fit. */
@@ -365,7 +388,7 @@ export function Picker(props: PickerProps) {
   const shell = createAnimatedValue(1);
   const reveal = createAnimatedValue(1);
   let trigger: ViewRef | undefined;
-  const { spot, locate } = spotOf(() => trigger);
+  const { spot, locate, reposition, cancel: cancelLocate, dispose: disposeLocate } = spotOf(() => trigger);
   let moves = 0;
   /** Target open state, updated ahead of reduced-motion cross-fade so rapid presses reverse immediately. */
   let target = false;
@@ -414,17 +437,37 @@ export function Picker(props: PickerProps) {
       props.onEmptyPress?.();
       return;
     }
-    void locate().then(() => setOpen(!target, true));
+    void locate(() => {
+      if (canOpen()) setOpen(!target, true);
+    });
+  };
+
+  const closeImmediate = () => {
+    ++moves;
+    cancelLocate();
+    target = false;
+    shell.set(1);
+    reveal.set(1);
+    open.set(false);
   };
 
   effect(() => {
-    if (!canOpen() && (open() || target)) {
-      ++moves;
-      target = false;
-      shell.set(1);
-      reveal.set(1);
-      open.set(false);
-    }
+    if (!canOpen()) closeImmediate();
+  });
+
+  if (props.resetKey) {
+    let prevKey = untracked(props.resetKey);
+    effect(() => {
+      const nextKey = props.resetKey!();
+      if (nextKey !== prevKey) {
+        prevKey = nextKey;
+        closeImmediate();
+      }
+    });
+  }
+  cleanup(() => {
+    disposeLocate();
+    closeImmediate();
   });
 
   const choose = (value: string) => {
@@ -491,7 +534,7 @@ export function Picker(props: PickerProps) {
           anchor={trigger}
           box={box}
           side={() => menuSide(spot())}
-          onPosition={() => void locate()}
+          onPosition={() => void reposition()}
           shell={shell}
           reveal={reveal}
           placement={props.placement ?? "top"}

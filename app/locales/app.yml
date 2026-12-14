@@ -197,6 +197,9 @@ composer.goal.off:
 composer.swarm:
   en: "Swarm"
   zh-CN: "Swarm"
+composer.swarm.off:
+  en: "Turn off Swarm"
+  zh-CN: "关闭 Swarm"
 composer.agent:
   en: "Agent and model"
   zh-CN: "agent 与模型"
@@ -224,6 +227,12 @@ composer.error.config_failed:
 composer.error.goal_failed:
   en: "Failed to update Goal"
   zh-CN: "更新 Goal 失败"
+composer.error.swarm_failed:
+  en: "Failed to update Swarm"
+  zh-CN: "更新 Swarm 失败"
+composer.error.swarm_busy:
+  en: "Cannot change Swarm while a Worker is running"
+  zh-CN: "有 Worker 运行中，无法更改 Swarm"
 new.machine:
   en: "Machine"
   zh-CN: "机器"

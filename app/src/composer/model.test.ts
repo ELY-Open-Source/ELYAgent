@@ -1,4 +1,5 @@
 import { expect, test } from "nsh/test";
+import { spotOf } from "./Picker";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Workflow } from "../protocol/Workflow";
 import { agentChoices, cachedLevelsFor, canSend, defaultWorkflow, formatAgentChoice, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
@@ -97,4 +98,119 @@ test("cachedLevelsFor returns levels only when cached catalog applies to the act
   expect(pickLevel(levels, "max")).toBeNull();
   expect(pickLevel(levels, null)).toBeNull();
   expect(pickLevel([], "high")).toBeNull();
+});
+
+test("spotOf runs onReady in the same microtask without cross-session race, isolates reposition(), and cancels on dispose()", async () => {
+  type MeasureResult = { pagePosition: { x: number; y: number }; bounds: { origin: { x: number; y: number }; size: { width: number; height: number } } };
+  const bounds = (x: number, width: number): MeasureResult => ({
+    pagePosition: { x, y: 0 },
+    bounds: { origin: { x: 0, y: 0 }, size: { width, height: 32 } },
+  });
+
+  // 1. Exact microtask race: resolving measure() immediately followed on the same stack by Promise.resolve().then(switch to B + cancel) must NEVER open on B.
+  let resolveA!: (val: MeasureResult) => void;
+  const pA = new Promise<MeasureResult>((r) => {
+    resolveA = r;
+  });
+  const gate1 = spotOf(() => ({ measure: () => pA as never }));
+  let current = "A";
+  let openedOn: string | null = null;
+  const loc = gate1.locate(() => {
+    openedOn = current;
+  });
+  resolveA(bounds(120, 88));
+  const switched = Promise.resolve().then(() => {
+    current = "B";
+    gate1.cancel();
+    openedOn = null;
+  });
+  await Promise.all([loc, switched]);
+  expect(openedOn).toBeNull();
+
+  // 2. Synchronous cancel before measure() resolves prevents onReady and leaves spot untouched.
+  let resolve2!: (val: MeasureResult) => void;
+  const p2 = new Promise<MeasureResult>((r) => {
+    resolve2 = r;
+  });
+  const gate2 = spotOf(() => ({ measure: () => p2 as never }));
+  let fired2 = false;
+  const loc2 = gate2.locate(() => {
+    fired2 = true;
+  });
+  gate2.cancel();
+  resolve2(bounds(50, 70));
+  await loc2;
+  expect(fired2).toBe(false);
+  expect(gate2.spot()).toEqual({ x: 0, width: 0 });
+
+  // 3. Concurrent reposition() does NOT cancel an in-flight locate(onReady).
+  let resolveOpen!: (val: MeasureResult) => void;
+  let resolveReposition!: (val: MeasureResult) => void;
+  let call = 0;
+  const gate3 = spotOf(() => ({
+    measure: () =>
+      (++call === 1
+        ? new Promise<MeasureResult>((r) => {
+            resolveOpen = r;
+          })
+        : new Promise<MeasureResult>((r) => {
+            resolveReposition = r;
+          })) as never,
+  }));
+  let fired3 = false;
+  const loc3 = gate3.locate(() => {
+    fired3 = true;
+  });
+  const rep3 = gate3.reposition();
+  resolveReposition(bounds(20, 40));
+  await rep3;
+  resolveOpen(bounds(30, 60));
+  await loc3;
+  expect(fired3).toBe(true);
+  expect(gate3.spot()).toEqual({ x: 30, width: 60 });
+
+  // 4. dispose() cancels both in-flight locate and reposition after unmount.
+  let resolve4!: (val: MeasureResult) => void;
+  const p4 = new Promise<MeasureResult>((r) => {
+    resolve4 = r;
+  });
+  const gate4 = spotOf(() => ({ measure: () => p4 as never }));
+  let fired4 = false;
+  const loc4 = gate4.locate(() => {
+    fired4 = true;
+  });
+  const rep4 = gate4.reposition();
+  gate4.dispose();
+  resolve4(bounds(99, 99));
+  await Promise.all([loc4, rep4]);
+  expect(fired4).toBe(false);
+  expect(gate4.spot()).toEqual({ x: 0, width: 0 });
+
+  // 5. A stale reposition() started before cancel() cannot overwrite a later session's locate() spot.
+  let resolveRepA!: (val: MeasureResult) => void;
+  let resolveLocB!: (val: MeasureResult) => void;
+  let call5 = 0;
+  const gate5 = spotOf(() => ({
+    measure: () =>
+      (++call5 === 1
+        ? new Promise<MeasureResult>((r) => {
+            resolveRepA = r;
+          })
+        : new Promise<MeasureResult>((r) => {
+            resolveLocB = r;
+          })) as never,
+  }));
+  const repA = gate5.reposition();
+  gate5.cancel();
+  let openedB = false;
+  const locB = gate5.locate(() => {
+    openedB = true;
+  });
+  resolveLocB(bounds(590, 80));
+  await locB;
+  expect(openedB).toBe(true);
+  expect(gate5.spot()).toEqual({ x: 590, width: 80 });
+  resolveRepA(bounds(24, 80));
+  await repA;
+  expect(gate5.spot()).toEqual({ x: 590, width: 80 });
 });

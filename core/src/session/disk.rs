@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use super::{Meta, Run, SessionError, swarm};
 use crate::home;
@@ -94,6 +94,54 @@ pub(crate) fn canonical(dir: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Ok(path)
+}
+
+/// Returns true for legacy `prompt.md` or immutable versioned `prompt.<32-hex>.md` filenames.
+pub(super) fn valid_prompt_file(name: &str) -> bool {
+    name == PROMPT || name.strip_prefix("prompt.").and_then(|s| s.strip_suffix(".md")).is_some_and(valid_id)
+}
+
+/// The committed prompt filename for `meta`, defaulting legacy Swarm sessions to `prompt.md`.
+pub(super) fn prompt_file(meta: &Meta) -> Option<&str> {
+    meta.workflow.is_some().then(|| meta.run.prompt_file.as_deref().unwrap_or(PROMPT))
+}
+
+/// Best-effort removal of a single obsolete prompt file after metadata commit or rollback; returns true only when removed.
+pub(super) fn remove_prompt_file(dir: &Path, file: &str) -> bool {
+    let path = dir.join(file);
+    match fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => {
+            warn!(path = %path.display(), error = %e, "cannot remove obsolete prompt snapshot");
+            false
+        }
+    }
+}
+
+/// Removes unreferenced `prompt.md` / `prompt.<id>.md` files left behind by a crash around a Swarm commit.
+pub(super) fn prune_prompts(dir: &Path, keep: Option<&str>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!(dir = %dir.display(), error = %e, "cannot scan session directory for orphan prompt snapshots");
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                warn!(dir = %dir.display(), error = %e, "cannot read entry while scanning orphan prompt snapshots");
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if valid_prompt_file(name) && Some(name) != keep && remove_prompt_file(dir, name) {
+            info!(dir = %dir.display(), file = name, "removed unreferenced prompt snapshot");
+        }
+    }
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -206,6 +254,26 @@ mod tests {
         assert_eq!(e4.len(), 1, "Retry (pending_seq: None) must not append User");
         drop(t4);
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn remove_and_prune_prompts_report_removal_accurately_and_keep_target() {
+        let root = crate::repo_tmp("session-prune-prompts");
+        let keep = "prompt.11111111111111111111111111111111.md";
+        let orphan = "prompt.22222222222222222222222222222222.md";
+        let dir_trap = "prompt.33333333333333333333333333333333.md";
+        fs::write(root.join(keep), "keep").unwrap();
+        fs::write(root.join(orphan), "orphan").unwrap();
+        fs::create_dir(root.join(dir_trap)).unwrap();
+        fs::write(root.join(dir_trap).join("child"), "x").unwrap();
+
+        assert!(!remove_prompt_file(&root, "prompt.44444444444444444444444444444444.md"));
+        assert!(!remove_prompt_file(&root, dir_trap));
+        prune_prompts(&root, Some(keep));
+        assert!(root.join(keep).is_file());
+        assert!(!root.join(orphan).exists());
+        assert!(root.join(dir_trap).is_dir());
         fs::remove_dir_all(&root).unwrap();
     }
 }

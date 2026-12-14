@@ -216,6 +216,27 @@ impl Core {
                 let meta = self.sessions.set_config(&c.session, c.model, c.level)?;
                 Ok(Reply::SessionConfig(Box::new(meta)))
             }
+            Call::SessionSwarm(s) => {
+                let swarm = match s.workflow {
+                    Some(name) => {
+                        let settings = self.settings.lock().await;
+                        let w = workflow::get(&self.workflows(), &name)?;
+                        workflow::check_worker_agents(&w, &settings)?;
+                        let workers: Vec<crate::protocol::Role> = w.roles.into_iter().filter(|r| r.name != workflow::MAIN).collect();
+                        for r in &workers {
+                            settings.usable(&r.agent, r.model.as_deref()).map_err(|e| {
+                                let mut f = Failure::from(e);
+                                f.message = format!("role {}: {}", r.name, f.message);
+                                f
+                            })?;
+                        }
+                        Some(Swarm { workflow: w.name, workers, prompt: w.prompt })
+                    }
+                    None => None,
+                };
+                let meta = self.sessions.set_swarm(&s.session, swarm).await?;
+                Ok(Reply::SessionSwarm(Box::new(meta)))
+            }
             Call::DirsList(d) => blocking("dirs.list", move || dirs::list(d.path.as_deref())).await.map(Reply::DirsList),
             Call::SessionDelete(t) => {
                 self.sessions.delete(&t.session).await?;

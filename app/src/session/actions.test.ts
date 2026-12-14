@@ -1,6 +1,6 @@
 import { signal } from "nsh";
 import { expect, test } from "nsh/test";
-import type { Core } from "../net/core";
+import { Failed, type Core } from "../net/core";
 import type { ThreadSelection } from "../tree/model";
 import { createSessionActions } from "./actions";
 
@@ -141,4 +141,54 @@ test("createSessionActions sends session.goal with optional replace and scopes g
   online = false;
   await expect(actions.switchGoal(true)).rejects.toThrow("machine offline");
   expect(actions.error()).toBe("Failed to update Goal");
+});
+
+test("createSessionActions sends session.swarm, distinguishes running/worker busy error from generic failure, and scopes errors", async () => {
+  const sel = signal<ThreadSelection | null>({ machine: "local", session: "s1", thread: "main" });
+  const calls: { method: string; params: unknown }[] = [];
+  let nextErr: Error | null = null;
+  let online = true;
+
+  const fakeCore = {
+    call: (method: string, params: unknown) => {
+      calls.push({ method, params });
+      if (nextErr) {
+        const err = nextErr;
+        nextErr = null;
+        return Promise.reject(err);
+      }
+      return Promise.resolve();
+    },
+  } as unknown as Core;
+
+  const actions = createSessionActions({
+    selected: sel,
+    coreFor: () => (online ? fakeCore : null),
+    onDraftGoal: () => {},
+  });
+
+  await actions.switchSwarm("ely");
+  await actions.switchSwarm("custom");
+  await actions.switchSwarm(null);
+  expect(calls).toEqual([
+    { method: "session.swarm", params: { session: "s1", workflow: "ely" } },
+    { method: "session.swarm", params: { session: "s1", workflow: "custom" } },
+    { method: "session.swarm", params: { session: "s1", workflow: null } },
+  ]);
+  expect(actions.error()).toBeNull();
+
+  nextErr = new Failed({ kind: "running", message: "worker running" });
+  await expect(actions.switchSwarm(null)).rejects.toThrow("worker running");
+  expect(actions.error()).toBe("Cannot change Swarm while a Worker is running");
+
+  nextErr = new Error("workflow not found");
+  await expect(actions.switchSwarm("ghost")).rejects.toThrow("workflow not found");
+  expect(actions.error()).toBe("Failed to update Swarm");
+
+  await actions.switchSwarm("ely");
+  expect(actions.error()).toBeNull();
+
+  online = false;
+  await expect(actions.switchSwarm(null)).rejects.toThrow("machine offline");
+  expect(actions.error()).toBe("Failed to update Swarm");
 });

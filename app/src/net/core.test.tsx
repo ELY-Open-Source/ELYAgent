@@ -20,6 +20,7 @@ class FakeCore {
   created: { link: FakeLink; id: number; params: unknown }[] = [];
   configs: { link: FakeLink; id: number; params: unknown }[] = [];
   goals: { link: FakeLink; id: number; params: unknown }[] = [];
+  swarms: { link: FakeLink; id: number; params: unknown }[] = [];
   /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead, or undefined to send nothing. */
   faults: (((id: number) => unknown) | null)[] = [];
   /** The thread.read requests in order. */
@@ -101,6 +102,10 @@ class FakeLink implements Link {
     }
     if (request.method === "session.goal") {
       this.core.goals.push({ link: this, id: request.id, params: request.params });
+      return;
+    }
+    if (request.method === "session.swarm") {
+      this.core.swarms.push({ link: this, id: request.id, params: request.params });
       return;
     }
     if (request.params?.unwatch) {
@@ -756,6 +761,26 @@ test("session metadata monotonic rev converges across out-of-order pushes, sessi
   await until(() => fake.goals[0].link.queue.length === 0);
   expect(core.sessions()[0]?.goal).toBe(true);
   expect(core.sessions()[0]?.status).toBe("waiting");
+
+  // Order 4b: session.swarm reply applies immediately via monotonic rev and is not reverted by a late lower-rev push.
+  const sw1 = core.call("session.swarm", { session: SESSION, workflow: "ely" });
+  await until(() => fake.swarms.length === 1);
+  const swarmSnap: Session = {
+    ...snap(7, "sonnet", "high"),
+    goal: true,
+    status: "waiting",
+    workflow: "ely",
+    workers: [{ role: { name: "reviewer", agent: "stub", model: null, level: null } }],
+  };
+  fake.swarms[0].link.push({ type: "reply", id: fake.swarms[0].id, reply: { method: "session.swarm", result: swarmSnap } });
+  await sw1;
+  expect(core.sessions()[0]?.workflow).toBe("ely");
+  expect(core.sessions()[0]?.workers?.map((w) => w.role.name)).toEqual(["reviewer"]);
+  expect(core.sessions()[0]?.rev).toBe(7);
+  fake.swarms[0].link.push({ type: "session", id: SESSION, session: { ...snap(6, "sonnet", "high"), workflow: null, workers: [] } });
+  await until(() => fake.swarms[0].link.queue.length === 0);
+  expect(core.sessions()[0]?.workflow).toBe("ely");
+  expect(core.sessions()[0]?.rev).toBe(7);
 
   // Order 5: higher-rev sessions.list snapshot beats a lower-rev push that arrived while sessions.list was in flight.
   fake.cut(0);

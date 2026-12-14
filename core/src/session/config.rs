@@ -2,13 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue};
+use anyhow::bail;
+use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::{Agent, Meta, SessionError, Sessions};
+use super::{Agent, Meta, SessionError, Sessions, close, unrouted};
 use crate::acp::{self, AcpError, Connection, Policy};
-use crate::agents::{Decl, Found};
+use crate::agents::{AgentError, Decl, Found};
 use crate::agents_cache::level_key;
 
 /// In-memory ACP configuration applied to a live agent process; dropped when the process ends.
@@ -459,6 +463,75 @@ impl Sessions {
             }
             Err(e) => Err(anyhow::Error::from(e)),
         }
+    }
+
+    /// Probes CLI version first, then verifies the agent and model are enabled right before starting, opens/resumes ACP, and keeps the agent.
+    pub(super) async fn connect(&self, id: &str, mut cancel: watch::Receiver<u64>, epoch: u64) -> anyhow::Result<Arc<Agent>> {
+        let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+        let started = async {
+            let decl_hint = self.usable(&meta).ok();
+            let cat_ctx = match decl_hint.as_ref() {
+                Some(d) => self.prepare_catalog(d).await,
+                None => None,
+            };
+            let decl = self.usable(&meta)?;
+            let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
+            let (tx, raw) = unbounded_channel();
+            let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
+            tokio::spawn(unrouted(raw));
+            let mode = decl.main.mode.as_deref();
+            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level], &meta.run.default_levels).await;
+            let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
+            self.record_catalog(decl.clone(), cat_ctx, options, false);
+            match res {
+                Ok(opened) => Ok((conn, opened, decl.worker.mode, identity)),
+                Err(e) => {
+                    if let Err(c) = conn.close().await {
+                        warn!(session = %id, error = %c, "agent close after failed open");
+                    }
+                    Err(anyhow::Error::from(e))
+                }
+            }
+        };
+        let (conn, opened, worker_mode, identity) = tokio::select! {
+            started = started => started?,
+            _ = cancel.wait_for(|v| *v != epoch) => {
+                info!(session = %id, "agent startup cancelled by stop or delete");
+                bail!("session {id} stopped or deleted while its agent started");
+            }
+        };
+        let (to_main, rx) = unbounded_channel();
+        conn.deliver(&opened.id, to_main);
+        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, identity));
+        match self.keep(id, epoch, &agent)? {
+            true => {
+                info!(session = %id, acp = %agent.session, "agent connected");
+                Ok(agent)
+            }
+            false => {
+                close(&agent).await;
+                Err(AcpError::UnknownSession(id.to_owned()).into())
+            }
+        }
+    }
+
+    pub(super) fn usable(&self, meta: &Meta) -> Result<Decl, AgentError> {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&meta.agent, meta.model.as_deref())
+    }
+
+    /// Stores the agent and its ACP session id; false when the session is gone or startup was cancelled. The turn's error path closes the agent if saving fails.
+    fn keep(&self, id: &str, epoch: u64, agent: &Arc<Agent>) -> anyhow::Result<bool> {
+        let mut live = self.lock();
+        let Some(s) = live.get_mut(id).filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch) else { return Ok(false) };
+        s.agent = Some(agent.clone());
+        let defaults = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).default_levels.clone();
+        if s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults {
+            let mut meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
+            meta.run.default_levels = defaults;
+            s.save_meta(&self.root, &meta, false)?;
+            s.meta = meta;
+        }
+        Ok(true)
     }
 }
 

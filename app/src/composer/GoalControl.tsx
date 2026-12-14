@@ -1,4 +1,4 @@
-import { createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef, type ViewStyle } from "nsh";
+import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef, type ViewStyle } from "nsh";
 import { t } from "nsh/i18n";
 import { TogglePill } from "../settings/controls";
 import { crossFade, curve, duration, late } from "../ui/motion";
@@ -23,9 +23,8 @@ export function GoalControl(props: GoalControlProps) {
   const shell = createAnimatedValue(1);
   const reveal = createAnimatedValue(1);
   let trigger: ViewRef | undefined;
-  const { spot, locate } = spotOf(() => trigger);
+  const { spot, locate, reposition, cancel: cancelLocate, dispose: disposeLocate } = spotOf(() => trigger);
   let moves = 0;
-  let locateSeq = 0;
   let target = false;
 
   const menuMode = () => props.locked() && props.checked();
@@ -39,7 +38,7 @@ export function GoalControl(props: GoalControlProps) {
 
   const resetClosed = () => {
     ++moves;
-    ++locateSeq;
+    cancelLocate();
     target = false;
     shell.set(1);
     reveal.set(1);
@@ -76,10 +75,8 @@ export function GoalControl(props: GoalControlProps) {
 
   const toggleMenu = () => {
     if (!canOpen()) return;
-    const seq = ++locateSeq;
-    void locate().then(() => {
-      if (seq !== locateSeq || !canOpen()) return;
-      setOpen(!target, true);
+    void locate(() => {
+      if (canOpen()) setOpen(!target, true);
     });
   };
 
@@ -92,7 +89,11 @@ export function GoalControl(props: GoalControlProps) {
       resetClosed();
       return;
     }
-    if (!ok && (open() || target)) resetClosed();
+    if (!ok) resetClosed();
+  });
+  cleanup(() => {
+    disposeLocate();
+    resetClosed();
   });
 
   const items = (): readonly PickerItem[] => [
@@ -136,7 +137,7 @@ export function GoalControl(props: GoalControlProps) {
           anchor={trigger}
           box={box}
           side={() => menuSide(spot())}
-          onPosition={() => void locate()}
+          onPosition={() => void reposition()}
           shell={shell}
           reveal={reveal}
           placement="top"

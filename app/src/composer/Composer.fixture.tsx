@@ -2,7 +2,7 @@ import { keymap, mount, platform, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { Flow } from "../flow/Flow";
-import type { Core } from "../net/core";
+import { Failed, type Core } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Status } from "../protocol/Status";
@@ -110,6 +110,9 @@ function Fixture() {
   const configError = signal<string | null>(null);
   const configCalls = signal<string[]>([]);
   const enableConfig = signal(false);
+  const enableSwarm = signal(false);
+  const holdSwarm = signal(false);
+  const swarmCalls = signal<string[]>([]);
   const raceGoal = signal(false);
   const dropOnRefresh = signal(false);
   const refreshes = signal(0);
@@ -120,11 +123,17 @@ function Fixture() {
   let settleSend: ((ok: boolean) => void) | null = null;
   let settleConfig: ((ok: boolean) => void) | null = null;
   let settleGoal: ((ok: boolean) => void) | null = null;
+  let settleSwarm: ((outcome: "ok" | "busy" | "fail") => void) | null = null;
   const machineId = signal("local");
   const machineOnline = signal<Record<string, boolean>>({ local: true, remote: true });
   const isOnline = () => online() && (machineOnline()[machineId()] ?? true);
   const activeKey = () => (machineId() === "local" ? sessionKey() : `${machineId()}:${sessionKey()}`);
-  const canContinue = () => isOnline() && !composerState.pendingConfig().has(activeKey()) && !composerState.pendingGoal().has(activeKey());
+  const canContinue = () =>
+    isOnline() &&
+    !composerState.sending().has(activeKey()) &&
+    !composerState.pendingConfig().has(activeKey()) &&
+    !composerState.pendingGoal().has(activeKey()) &&
+    !composerState.pendingSwarm().has(activeKey());
 
   const selected = (): ThreadSelection | null => (locked() ? { machine: machineId(), session: sessionKey(), thread: thread() } : null);
   const applyConfigCall = async (m: string | null, l: string | null) => {
@@ -149,10 +158,24 @@ function Fixture() {
     if (on && (status() === "done" || status() === "stuck")) status.set("waiting");
     if (retrying() && (!on || replace)) retrying.set(false);
   };
+  const applySwarmCall = async (workflow: string | null) => {
+    if (holdSwarm()) {
+      await new Promise<void>((resolve, reject) => {
+        settleSwarm = (outcome) => {
+          if (outcome === "ok") resolve();
+          else if (outcome === "busy") reject(new Failed({ kind: "running", message: "worker running" }));
+          else reject(new Error("swarm rejected"));
+        };
+      });
+    }
+    swarmCalls.set([...swarmCalls(), workflow ?? "off"]);
+    draft.set({ ...draft(), swarm: workflow !== null, workflow });
+  };
   const fakeCore = {
-    call: (method: string, params: { model?: string | null; level?: string | null; on?: boolean; replace?: boolean }) => {
+    call: (method: string, params: { model?: string | null; level?: string | null; on?: boolean; replace?: boolean; workflow?: string | null }) => {
       if (method === "session.config") return applyConfigCall(params.model ?? null, params.level ?? null);
       if (method === "session.goal") return applyGoalCall(Boolean(params.on), params.replace);
+      if (method === "session.swarm") return applySwarmCall(params.workflow ?? null);
       return Promise.resolve();
     },
   } as unknown as Core;
@@ -216,6 +239,26 @@ function Fixture() {
       locked.set(true);
       status.set("running");
       draft.set({ ...freshDraft(0), agent: "claude", model: "opus", goal: true });
+    } else if (v === "existing-swarm") {
+      locked.set(true);
+      enableConfig.set(true);
+      enableSwarm.set(true);
+      useActions.set(true);
+      splitRefresh.set(true);
+      status.set("stuck");
+      cachedCatalogs.set({ claude: CLAUDE_LEVELS });
+      draft.set({ ...freshDraft(0), agent: "claude", model: "opus", level: "high", workflow: null, swarm: false });
+    } else if (v === "existing-swarm-empty") {
+      locked.set(true);
+      enableConfig.set(true);
+      enableSwarm.set(true);
+      useActions.set(true);
+      splitRefresh.set(true);
+      canRecoverWorkflows.set(true);
+      workflowsList.set([]);
+      status.set("waiting");
+      cachedCatalogs.set({ claude: CLAUDE_LEVELS });
+      draft.set({ ...freshDraft(0), agent: "claude", model: "opus", level: "high", workflow: null, swarm: false });
     } else if (v === "swarm-locked") {
       locked.set(true);
       status.set("waiting");
@@ -245,6 +288,7 @@ function Fixture() {
     "ctrl+2": () => sessionKey.set("s2"),
     "ctrl+3": () => draft.set({ ...draft(), goal: false }),
     "ctrl+4": () => online.set(false),
+    "ctrl+5": () => status.set("running"),
   });
 
   const refresh = () => {
@@ -269,7 +313,18 @@ function Fixture() {
           online={isOnline}
           canContinue={canContinue}
           onContinue={() => {
-            if (canContinue()) continues.set(continues() + 1);
+            if (!canContinue()) return;
+            const key = activeKey();
+            const tok = composerState.beginSending(key);
+            const run = holdSend()
+              ? new Promise<void>((resolve, reject) => {
+                  settleSend = (ok) => (ok ? resolve() : reject(new Error("held continue rejected")));
+                })
+              : Promise.resolve();
+            void run
+              .then(() => continues.set(continues() + 1))
+              .catch((e) => console.error(`fixture: continue failed: ${e}`))
+              .finally(() => composerState.endSending(key, tok));
           }}
           onOlder={async () => {}}
           more={() => false}
@@ -339,6 +394,7 @@ function Fixture() {
               }
               await applyConfigCall(m, l);
             }}
+            onSessionSwarm={enableSwarm() ? (wf) => actions.switchSwarm(wf) : undefined}
             error={() => (useActions() ? actions.error() : configError())}
             onWorkflow={(w) => draft.set({ ...draft(), workflow: w })}
             onRefresh={splitRefresh() ? undefined : refresh}
@@ -379,6 +435,7 @@ function Fixture() {
         <Text class="text-foreground">{`recover:${agentRecoveries()}/${workflowRecoveries()}`}</Text>
         <Text class="text-foreground">{`cfg:${configCalls().join(",")}`}</Text>
         <Text class="text-foreground">{`gcalls:${goalCalls().join(",")}`}</Text>
+        <Text class="text-foreground">{`scalls:${swarmCalls().join(",")}`}</Text>
         <Text class="text-foreground">{`st:${status() ?? "none"}`}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(1) }}>
         <View testID="btn-offline" role="button" onPress={() => online.set(false)}>
@@ -413,6 +470,18 @@ function Fixture() {
         </View>
         <View testID="btn-status-stuck" role="button" onPress={() => { retrying.set(false); status.set("stuck"); }}>
           <Text class="text-foreground">st-stuck</Text>
+        </View>
+        <View testID="btn-hold-swarm" role="button" onPress={() => holdSwarm.set(true)}>
+          <Text class="text-foreground">hold-swarm</Text>
+        </View>
+        <View testID="btn-unhold-swarm" role="button" onPress={() => holdSwarm.set(false)}>
+          <Text class="text-foreground">unhold-swarm</Text>
+        </View>
+        <View testID="btn-swarm-busy" role="button" onPress={() => settleSwarm?.("busy")}>
+          <Text class="text-foreground">swarm-busy</Text>
+        </View>
+        <View testID="btn-swarm-fail" role="button" onPress={() => settleSwarm?.("fail")}>
+          <Text class="text-foreground">swarm-fail</Text>
         </View>
         <View testID="btn-retrying-on" role="button" onPress={() => { status.set("running"); retrying.set(true); }}>
           <Text class="text-foreground">retry-on</Text>
@@ -456,6 +525,16 @@ function Fixture() {
           }}
         >
           <Text class="text-foreground">fail-catalogs</Text>
+        </View>
+        <View
+          testID="btn-empty-workflows-fail"
+          role="button"
+          onPress={() => {
+            workflowsList.set([]);
+            canRecoverWorkflows.set(true);
+          }}
+        >
+          <Text class="text-foreground">empty-wf-fail</Text>
         </View>
         <View testID="btn-s2" role="button" onPress={() => sessionKey.set("s2")}>
           <Text class="text-foreground">s2</Text>

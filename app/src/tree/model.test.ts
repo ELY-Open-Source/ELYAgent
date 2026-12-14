@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { ago, folderKey, formatProgress, isSelected, selectionExists, sidebarRows, statusVariant } from "./model";
+import { ago, fallbackSelection, folderKey, formatProgress, isSelected, selectionExists, sidebarRows, statusVariant } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -236,4 +236,11 @@ test("selectionExists checks both main and worker threads", () => {
   expect(selectionExists(groups, { machine: "local", session: "missing", thread: "main" })).toBe(false);
   expect(isSelected({ machine: "local", session: "s1", thread: "main" }, "local", "s1", "main")).toBe(true);
   expect(isSelected(null, "local", "s1", "main")).toBe(false);
+});
+
+test("fallbackSelection falls back from a removed Worker thread to its live main thread, and returns null when the session is gone", () => {
+  const groups = [{ machine: mac, sessions: [makeSession({ id: "s1", workers: [{ role: { name: "reviewer", agent: "codex" } }] })] }];
+  expect(fallbackSelection(groups, { machine: "mac", session: "s1", thread: "reviewer" })).toEqual({ machine: "mac", session: "s1", thread: "reviewer" });
+  expect(fallbackSelection(groups, { machine: "mac", session: "s1", thread: "writer" })).toEqual({ machine: "mac", session: "s1", thread: "main" });
+  expect(fallbackSelection(groups, { machine: "mac", session: "gone", thread: "writer" })).toBeNull();
 });

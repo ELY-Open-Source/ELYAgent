@@ -8,16 +8,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use agent_client_protocol::v1::schema::StopReason;
 use anyhow::{Context, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Semaphore, broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
-use crate::acp::{self, AcpError, Connection, Policy};
-use crate::agents::{AgentError, Decl, Found, Settings};
+use crate::acp::{self, AcpError, Connection};
+use crate::agents::{Decl, Found, Settings};
 use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::files::{self, FilesError};
 use crate::protocol;
@@ -32,8 +33,8 @@ mod swarm;
 use config::{AppliedConfig, SyncOutcome, open_session};
 
 pub(crate) use disk::{canonical, new_id};
-use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, reconcile_pending, save, valid_id};
-pub use goal::{Brief, Progress, Run, TasksError};
+use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_id, valid_prompt_file};
+pub use goal::{Brief, Progress, Run, SwarmNotice, TasksError};
 use goal::Origin;
 pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
 
@@ -150,8 +151,6 @@ struct Agent {
     events: tokio::sync::Mutex<UnboundedReceiver<acp::Event>>,
     /// Worker mode of the declaration this process started from; follow-up forks switch to it.
     worker: Option<String>,
-    /// The workflow prompt, taken by the first turn of a new main ACP session.
-    preface: Mutex<Option<String>>,
     /// The model and level last confirmed applied to this live ACP session.
     applied: Mutex<AppliedConfig>,
     /// Spawn-time `(decl, Found, seq)` so hot catalog backfills never write old-process options under an upgraded CLI's cache entry.
@@ -164,12 +163,27 @@ impl Agent {
         session: String,
         events: UnboundedReceiver<acp::Event>,
         worker: Option<String>,
-        preface: Option<String>,
         applied: AppliedConfig,
         catalog_identity: Option<(Decl, Found, u64)>,
     ) -> Self {
-        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, preface: Mutex::new(preface), applied: Mutex::new(applied), catalog_identity }
+        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity }
     }
+}
+
+/// Snapshot of Goal brief and Swarm notice carried by a single started turn.
+struct TurnPrompt {
+    brief: Brief,
+    brief_gen: u64,
+    swarm_notice: SwarmNotice,
+    swarm_gen: u64,
+    prompt_file: Option<String>,
+    workers: Vec<Worker>,
+}
+
+/// Outcome of a single `turn()` execution: whether the hot agent must close and whether ACP ended cleanly with `EndTurn`.
+struct TurnEnd {
+    close_agent: bool,
+    completed: bool,
 }
 
 type Reply = oneshot::Sender<Result<protocol::Answer, SessionError>>;
@@ -219,6 +233,10 @@ struct Live {
     brief_gen: u64,
     /// Brief generation carried by the running turn's prompt, if any.
     carried_brief: Option<u64>,
+    /// Generation bumped on every Swarm switch so a turn only clears the notice generation it carried.
+    swarm_gen: u64,
+    /// Swarm notice generation carried by the running turn's prompt, if any.
+    carried_swarm: Option<u64>,
     /// Bumped by each `ely tasks`, so a count taken before a registration is dropped.
     registered: u64,
 }
@@ -238,6 +256,8 @@ impl Live {
             delayed: false,
             brief_gen: 0,
             carried_brief: None,
+            swarm_gen: 0,
+            carried_swarm: None,
             registered: 0,
             agent: None,
             turn: None,
@@ -386,6 +406,16 @@ impl Sessions {
             let body = fs::read(&meta_path).with_context(|| format!("read {}", meta_path.display()))?;
             let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&body).with_context(|| format!("parse {}", meta_path.display()))?;
             meta.run = run;
+            if let Some(pf) = meta.run.prompt_file.as_deref() {
+                ensure!(valid_prompt_file(pf), "{} holds invalid prompt_file {:?}", dir.display(), pf);
+            }
+            if meta.workflow.is_some() && !meta.run.had_swarm && meta.run.swarm_notice.is_none() {
+                if meta.acp.is_some() {
+                    meta.run.had_swarm = true;
+                } else {
+                    meta.run.swarm_notice = SwarmNotice::Workflow;
+                }
+            }
             meta.title = title(&meta.title);
             meta.rev = rev.fetch_add(1, Ordering::Relaxed);
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
@@ -398,6 +428,7 @@ impl Sessions {
                 warn!(dir = %dir.display(), "session without any event removed");
                 continue;
             }
+            prune_prompts(&dir, prompt_file(&meta));
             let last = events.iter().rev().find_map(|e| match e.kind {
                 Kind::Status { status } => Some(status),
                 _ => None,
@@ -495,7 +526,12 @@ impl Sessions {
             goal: new.goal,
             tasks: None,
             progress: None,
-            run: Run { brief: if new.goal { Brief::Start } else { Brief::None }, ..Run::default() },
+            run: Run {
+                brief: if new.goal { Brief::Start } else { Brief::None },
+                swarm_notice: if new.swarm.is_some() { SwarmNotice::Workflow } else { SwarmNotice::None },
+                prompt_file: new.swarm.as_ref().map(|_| PROMPT.to_owned()),
+                ..Run::default()
+            },
             created: at,
             active: at,
             rev: self.rev.fetch_add(1, Ordering::Relaxed),
@@ -547,10 +583,15 @@ impl Sessions {
             (meta.run.idle, meta.run.failures) = (0, 0);
         }
         save(&self.root, &meta).map_err(SessionError::Store)?;
-        let mut prompt = texts.join("\n\n");
-        if let Some(extra) = before.run.brief.text() {
-            prompt = format!("{prompt}\n\n{extra}");
-        }
+        let raw_text = texts.join("\n\n");
+        let turn_prompt = TurnPrompt {
+            brief: before.run.brief,
+            brief_gen: session.brief_gen,
+            swarm_notice: before.run.swarm_notice,
+            swarm_gen: session.swarm_gen,
+            prompt_file: prompt_file(&before).map(str::to_owned),
+            workers: before.workers.clone(),
+        };
         let mut kinds: Vec<Kind> = match origin {
             Origin::Retry => Vec::new(),
             _ => texts.into_iter().map(|text| Kind::User { text }).collect(),
@@ -566,7 +607,8 @@ impl Sessions {
             }
         };
         session.meta = meta;
-        session.carried_brief = (!before.run.brief.is_none()).then_some(session.brief_gen);
+        session.carried_brief = None;
+        session.carried_swarm = None;
         session.publish(events);
         session.publish_meta();
         session.started += 1;
@@ -591,7 +633,7 @@ impl Sessions {
                     }
                 }
             }
-            sessions.turn(owned, n, prompt).await
+            sessions.turn(owned, n, raw_text, turn_prompt).await
         });
         session.turn = Some((n, inner.abort_handle()));
         session.delayed = !delay.is_zero();
@@ -627,10 +669,10 @@ impl Sessions {
             }
             let workers = session.stop_seats();
             session.closed.send_replace(true);
+            self.drop_tickets(id, false);
             (session, workers)
         };
         guard.armed = false;
-        self.drop_tickets(id, false);
         for (_, _, reply) in session.asks.drain(..) {
             if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
                 debug!(session = %id, "queued follow-up left before delete");
@@ -701,12 +743,12 @@ impl Sessions {
     }
 
     /// The single place a turn ends: records any error, closes a failed, aborted, or config-interrupted agent, then marks the end.
-    async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<bool>>) {
-        let (status, failure, close_agent, aborted) = match inner.await {
-            Ok(Ok(close_agent)) => (Status::Waiting, None, close_agent, false),
-            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false),
-            Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true),
-            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), true, false),
+    async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<TurnEnd>>) {
+        let (status, failure, close_agent, aborted, completed) = match inner.await {
+            Ok(Ok(end)) => (Status::Waiting, None, end.close_agent, false, end.completed),
+            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false, false),
+            Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true, false),
+            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), true, false, false),
         };
         let link = self.lock().get(&id).map(|s| s.link.clone()).filter(|_| close_agent);
         let _held = match &link {
@@ -735,11 +777,11 @@ impl Sessions {
         if let Some(agent) = agent {
             close(&agent).await;
         }
-        self.finish(&id, n, status).await;
+        self.finish(&id, n, status, completed).await;
     }
 
     /// Ends the turn and starts what follows it: queued messages, or Goal's next turn after reading its checklist off the lock.
-    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status) {
+    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status, completed: bool) {
         let meta = self.lock().get(id).filter(|s| s.meta.goal && !s.stopping && status == Status::Waiting).map(|s| (s.meta.clone(), s.registered));
         let seen = match meta {
             Some((meta, registered)) => match tokio::task::spawn_blocking(move || goal::see(&meta, registered)).await {
@@ -762,7 +804,7 @@ impl Sessions {
         }
         session.turn = None;
         session.delayed = false;
-        let next = session.next(status, seen);
+        let next = session.next(status, seen, completed);
         session.ended.send_replace(n);
         self.resume_asks(id, session);
         self.drop_tickets(id, true);
@@ -811,18 +853,18 @@ impl Sessions {
         self.lock().get(id).is_none_or(|s| s.stopping || s.deleting || s.turn.as_ref().map(|(m, _)| *m) != Some(n))
     }
 
-    /// Runs one turn; returns `Ok(true)` when the hot agent must be closed (e.g., stop interrupted an in-flight `set_config` RPC).
-    async fn turn(self: Arc<Self>, id: String, n: u64, text: String) -> anyhow::Result<bool> {
+    /// Runs one turn; reports whether the hot agent must close and whether the turn ended cleanly with `EndTurn`.
+    async fn turn(self: Arc<Self>, id: String, n: u64, text: String, prompt_meta: TurnPrompt) -> anyhow::Result<TurnEnd> {
         let id = id.as_str();
         if self.turn_cancelled(id, n) {
             info!(session = %id, turn = n, "turn stopped before agent was acquired");
-            return Ok(false);
+            return Ok(TurnEnd { close_agent: false, completed: false });
         }
         let agent = match self.agent(id).await {
             Ok(agent) => agent,
             Err(e) if self.turn_cancelled(id, n) => {
                 info!(session = %id, turn = n, error = %format!("{e:#}"), "turn stopped while acquiring agent");
-                return Ok(false);
+                return Ok(TurnEnd { close_agent: false, completed: false });
             }
             Err(e) => return Err(e),
         };
@@ -831,31 +873,35 @@ impl Sessions {
         while let Ok(event) = events.try_recv() {
             self.event(id, &agent, event)?;
         }
+        let preface = self.swarm_preface(id, prompt_meta.swarm_notice, prompt_meta.prompt_file.as_deref(), &prompt_meta.workers)?;
         let rx = loop {
             match self.sync_config(id, n, &agent).await? {
                 SyncOutcome::Ready => {}
                 SyncOutcome::Cancelled => {
                     info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                    return Ok(false);
+                    return Ok(TurnEnd { close_agent: false, completed: false });
                 }
-                SyncOutcome::CloseAgent => return Ok(true),
+                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false }),
             }
             let mut live = self.lock();
             let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                return Ok(false);
+                return Ok(TurnEnd { close_agent: false, completed: false });
             };
             if agent.needs_config(&s.meta.model, &s.meta.level) {
                 continue;
             }
-            let mut preface = agent.preface.lock().unwrap_or_else(|e| e.into_inner());
-            let body = match preface.as_deref() {
-                Some(prompt) => format!("{prompt}\n\n{text}"),
-                None => text,
-            };
+            if matches!(prompt_meta.swarm_notice, SwarmNotice::Workflow | SwarmNotice::Changed) && !s.meta.run.had_swarm {
+                let mut meta = s.meta.clone();
+                meta.run.had_swarm = true;
+                s.save_meta(&self.root, &meta, false)?;
+                s.meta = meta;
+            }
+            let body = compose_prompt(preface.as_deref(), &text, prompt_meta.brief.text());
             let rx = agent.conn.start_prompt(&agent.session, &body)?;
-            *preface = None;
             s.prompting = n;
+            s.carried_brief = (!prompt_meta.brief.is_none()).then_some(prompt_meta.brief_gen);
+            s.carried_swarm = (!prompt_meta.swarm_notice.is_none()).then_some(prompt_meta.swarm_gen);
             break rx;
         };
         let prompt = async move { rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))? };
@@ -869,8 +915,13 @@ impl Sessions {
                     while let Ok(event) = events.try_recv() {
                         self.event(id, &agent, event)?;
                     }
-                    info!(session = %id, stop = ?turn.stop_reason, "agent turn finished");
-                    return Ok(false);
+                    let completed = turn.stop_reason == StopReason::EndTurn;
+                    if !completed && !self.turn_cancelled(id, n) {
+                        warn!(session = %id, stop = ?turn.stop_reason, "agent turn ended without EndTurn");
+                    } else {
+                        info!(session = %id, stop = ?turn.stop_reason, completed, "agent turn finished");
+                    }
+                    return Ok(TurnEnd { close_agent: false, completed });
                 }
             }
         }
@@ -893,93 +944,22 @@ impl Sessions {
         session.record(kind).context("record agent event")
     }
 
-    /// Probes CLI version first, then verifies the agent and model are enabled right before starting, opens/resumes ACP, and keeps the agent.
-    async fn connect(&self, id: &str, mut cancel: watch::Receiver<u64>, epoch: u64) -> anyhow::Result<Arc<Agent>> {
-        let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
-        let started = async {
-            let decl_hint = self.usable(&meta).ok();
-            let cat_ctx = match decl_hint.as_ref() {
-                Some(d) => self.prepare_catalog(d).await,
-                None => None,
-            };
-            let decl = self.usable(&meta)?;
-            let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
-            let (tx, raw) = unbounded_channel();
-            let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
-            tokio::spawn(unrouted(raw));
-            let mode = decl.main.mode.as_deref();
-            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level], &meta.run.default_levels).await;
-            let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
-            self.record_catalog(decl.clone(), cat_ctx, options, false);
-            match res {
-                Ok(opened) => Ok((conn, opened, decl.worker.mode, identity)),
-                Err(e) => {
-                    if let Err(c) = conn.close().await {
-                        warn!(session = %id, error = %c, "agent close after failed open");
-                    }
-                    Err(anyhow::Error::from(e))
-                }
-            }
-        };
-        let (conn, opened, worker_mode, identity) = tokio::select! {
-            started = started => started?,
-            _ = cancel.wait_for(|v| *v != epoch) => {
-                info!(session = %id, "agent startup cancelled by stop or delete");
-                bail!("session {id} stopped or deleted while its agent started");
-            }
-        };
-        let preface = match (&meta.workflow, &meta.acp) {
-            (Some(_), None) => {
-                let path = self.root.join(id).join(PROMPT);
-                match fs::read_to_string(&path).with_context(|| format!("read {}", path.display())) {
-                    Ok(prompt) => Some(prompt),
-                    Err(e) => {
-                        if let Err(c) = conn.close().await {
-                            warn!(session = %id, error = %c, "agent close after the workflow prompt could not be read");
-                        }
-                        return Err(e);
-                    }
-                }
-            }
-            _ => None,
-        };
-        let (to_main, rx) = unbounded_channel();
-        conn.deliver(&opened.id, to_main);
-        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, preface, opened.applied, identity));
-        match self.keep(id, epoch, &agent)? {
-            true => {
-                info!(session = %id, acp = %agent.session, "agent connected");
-                Ok(agent)
-            }
-            false => {
-                close(&agent).await;
-                Err(AcpError::UnknownSession(id.to_owned()).into())
-            }
-        }
-    }
-
-    fn usable(&self, meta: &Meta) -> Result<Decl, AgentError> {
-        self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&meta.agent, meta.model.as_deref())
-    }
-
-    /// Stores the agent and its ACP session id; false when the session is gone or startup was cancelled. The turn's error path closes the agent if saving fails.
-    fn keep(&self, id: &str, epoch: u64, agent: &Arc<Agent>) -> anyhow::Result<bool> {
-        let mut live = self.lock();
-        let Some(s) = live.get_mut(id).filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch) else { return Ok(false) };
-        s.agent = Some(agent.clone());
-        let defaults = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).default_levels.clone();
-        if s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults {
-            let mut meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
-            meta.run.default_levels = defaults;
-            s.save_meta(&self.root, &meta, false)?;
-            s.meta = meta;
-        }
-        Ok(true)
-    }
-
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Single assembly point for a turn's outgoing prompt: optional Swarm preface, raw user/Continue text, and optional Goal brief.
+fn compose_prompt(preface: Option<&str>, text: &str, brief: Option<&str>) -> String {
+    let mut out = match preface {
+        Some(p) => format!("{p}\n\n{text}"),
+        None => text.to_owned(),
+    };
+    if let Some(extra) = brief {
+        out.push_str("\n\n");
+        out.push_str(extra);
+    }
+    out
 }
 
 fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), SessionError> {

@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 20 requests.
+/// The 21 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -54,6 +54,8 @@ pub enum Call {
     SessionGoal(GoalSwitch),
     #[serde(rename = "session.config")]
     SessionConfig(SessionConfig),
+    #[serde(rename = "session.swarm")]
+    SessionSwarm(SwarmSwitch),
     #[serde(rename = "dirs.list")]
     DirsList(DirsList),
     /// Also makes this thread the one whose new events are pushed to this connection.
@@ -95,6 +97,7 @@ impl Call {
             Self::SessionDelete(_) => "session.delete",
             Self::SessionGoal(_) => "session.goal",
             Self::SessionConfig(_) => "session.config",
+            Self::SessionSwarm(_) => "session.swarm",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
@@ -147,6 +150,14 @@ pub struct SessionConfig {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
+}
+
+/// Enables, switches, or disables Swarm on an existing idle session; `workflow: null` turns Swarm off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SwarmSwitch {
+    pub session: String,
+    #[serde(default)]
+    pub workflow: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -271,6 +282,8 @@ pub enum Reply {
     SessionGoal(Box<Meta>),
     #[serde(rename = "session.config")]
     SessionConfig(Box<Meta>),
+    #[serde(rename = "session.swarm")]
+    SessionSwarm(Box<Meta>),
     #[serde(rename = "dirs.list")]
     DirsList(Dirs),
     #[serde(rename = "thread.read")]

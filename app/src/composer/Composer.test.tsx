@@ -647,3 +647,125 @@ test("existing Goal session Replace/Off menu enforces running vs retrying guard,
   await app.keyboard.press("ctrl+4");
   await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
 });
+
+test("existing session opens Swarm workflow chooser directly, allows re-selecting active workflow, locks controls during Continue and pending Swarm, and surfaces busy vs generic errors", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "existing-swarm" } });
+  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-level");
+  await app.waitFor("id:continue");
+  await app.type("id:composer-input", "hi");
+  expect(app.shows("id:composer-workflow")).toBe(false);
+  expect(app.accessibility("id:composer-swarm")!.disabled).toBe(false);
+
+  // Non-Swarm existing session opens the workflow chooser directly (can pick "fast" even when default "ely" is unusable) and keeps Model + Level pickers visible.
+  await app.press("id:composer-swarm");
+  await app.waitFor("id:composer-swarm:menu");
+  await app.press("id:composer-swarm:item:0");
+  await app.waitFor("text:scalls:fast");
+  await app.waitFor("id:composer-workflow");
+  expect(app.shows("id:composer-agent")).toBe(true);
+  expect(app.shows("id:composer-level")).toBe(true);
+  expect(app.shows("id:composer-workflow >> text:fast")).toBe(true);
+  expect(app.accessibility("role:checkbox[Swarm]")!.checked).toBe("true");
+
+  // Re-selecting the active workflow ("fast") still sends session.swarm so Core can apply disk edits while preserving unchanged Worker seats.
+  await app.press("id:composer-workflow");
+  await app.waitFor("id:composer-workflow:menu");
+  expect(app.accessibility("id:composer-workflow:item:2")!.label).toBe("Turn off Swarm");
+  await app.press("id:composer-workflow:item:0");
+  await app.waitFor("text:scalls:fast,fast");
+
+  // Switching to "ely" works, and selecting "Turn off Swarm" turns Swarm off.
+  await app.press("id:composer-workflow");
+  await app.waitFor("id:composer-workflow:menu");
+  await app.press("id:composer-workflow:item:1");
+  await app.waitFor("text:scalls:fast,fast,ely");
+  expect(app.shows("id:composer-workflow >> text:ely")).toBe(true);
+
+  await app.press("id:composer-workflow");
+  await app.waitFor("id:composer-workflow:menu");
+  await app.press("id:composer-workflow:item:2");
+  await app.waitFor("text:scalls:fast,fast,ely,off");
+  expect(app.shows("id:composer-workflow")).toBe(false);
+
+  // Re-enable Swarm ("ely"), hold Continue (`session.send`), and verify Continue locks Swarm/Workflow/Send/Config/Continue while in flight.
+  await app.press("id:composer-swarm");
+  await app.waitFor("id:composer-swarm:menu");
+  await app.press("id:composer-swarm:item:1");
+  await app.waitFor("text:scalls:fast,fast,ely,off,ely");
+  await app.press("id:btn-hold-send");
+  await app.press("id:continue");
+  expect(app.accessibility("id:continue")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-level")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-workflow")!.disabled).toBe(true);
+  expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
+  await app.press("id:btn-resolve-send");
+  await app.waitFor("text:cont:1");
+  expect(app.accessibility("id:composer-workflow")!.disabled).toBe(false);
+  expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(false);
+
+  // Hold next Swarm mutation and verify Send/Continue/Model/Level/Goal/Workflow/Swarm all lock while pending.
+  await app.press("id:btn-hold-swarm");
+  await app.press("role:checkbox[Swarm]");
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
+  expect(app.accessibility("id:continue")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-level")!.disabled).toBe(true);
+  expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-workflow")!.disabled).toBe(true);
+  expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
+
+  // Worker-running rejection surfaces composer.error.swarm_busy and restores controls cleanly.
+  await app.press("id:btn-swarm-busy");
+  await app.waitFor("id:composer-error");
+  expect(app.shows("text:Cannot change Swarm while a Worker is running")).toBe(true);
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
+  expect(app.accessibility("id:continue")!.disabled).toBe(false);
+
+  // Generic rejection surfaces composer.error.swarm_failed.
+  await app.press("role:checkbox[Swarm]");
+  await app.press("id:btn-swarm-fail");
+  await app.waitFor("text:Failed to update Swarm");
+
+  // Running state (via shortcut while workflow menu is open) and session switch (ctrl+2) auto-close the workflow menu; retrying keeps Swarm disabled.
+  await app.press("id:btn-unhold-swarm");
+  await app.press("id:composer-workflow");
+  await app.waitFor("id:composer-workflow:menu");
+  await app.keyboard.press("ctrl+2");
+  await app.waitUntil(() => !app.shows("id:composer-workflow:menu"));
+  await app.press("id:composer-workflow");
+  await app.waitFor("id:composer-workflow:menu");
+  await app.keyboard.press("ctrl+5");
+  await app.waitUntil(() => !app.shows("id:composer-workflow:menu"));
+  expect(app.accessibility("id:composer-workflow")!.disabled).toBe(true);
+  expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
+  await app.press("id:btn-retrying-on");
+  expect(app.accessibility("id:composer-workflow")!.disabled).toBe(true);
+  expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
+});
+
+test("existing session recovers failed workflows.list from both non-Swarm SwarmControl and active Swarm workflow menu", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "existing-swarm-empty" } });
+  await app.waitFor("id:composer-swarm");
+  expect(app.accessibility("id:composer-swarm")!.disabled).toBe(false);
+
+  // Non-Swarm state with failed initial workflows.list: pressing Swarm triggers workflow recovery instead of being deadlocked disabled.
+  await app.press("id:composer-swarm");
+  await app.waitFor("text:recover:0/1");
+  await app.press("id:composer-swarm");
+  await app.waitFor("id:composer-swarm:menu");
+  await app.press("id:composer-swarm:item:0");
+  await app.waitFor("text:scalls:fast");
+  await app.waitFor("id:composer-workflow");
+
+  // Active Swarm state with failed workflows.list: opening workflow picker shows Turn off Swarm AND triggers workflow recovery, repopulating choices.
+  await app.press("id:btn-empty-workflows-fail");
+  await app.press("id:composer-workflow");
+  await app.waitFor("id:composer-workflow:menu");
+  await app.waitFor("text:recover:0/2");
+  await app.waitFor("id:composer-workflow:item:2");
+  expect(app.accessibility("id:composer-workflow:item:0")!.label).toBe("fast");
+  expect(app.accessibility("id:composer-workflow:item:2")!.label).toBe("Turn off Swarm");
+});

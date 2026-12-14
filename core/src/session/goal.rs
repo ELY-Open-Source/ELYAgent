@@ -120,12 +120,38 @@ impl<'de> Deserialize<'de> for Brief {
     }
 }
 
-/// Goal's own state: kept in session.json, never sent to the app.
+/// Which Swarm prompt/change/off notice still has to reach the main agent in a turn that ends normally.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmNotice {
+    #[default]
+    None,
+    Workflow,
+    Changed,
+    Off,
+}
+
+impl SwarmNotice {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// Goal and Swarm runtime state kept in session.json, never sent to the app.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     /// The brief still has to reach the agent in a turn that ends normally.
     #[serde(default, skip_serializing_if = "Brief::is_none")]
     pub brief: Brief,
+    /// Pending Swarm prompt, workflow-changed notice, or disable notice for the next normal turn.
+    #[serde(default, skip_serializing_if = "SwarmNotice::is_none")]
+    pub swarm_notice: SwarmNotice,
+    /// True once Swarm instructions may have been dispatched to this session's agent (persisted before send; cleared only after an Off turn completes cleanly).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub had_swarm: bool,
+    /// Committed prompt snapshot filename in the session directory (`prompt.md` or `prompt.<id>.md`); None outside Swarm or legacy files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_file: Option<String>,
     /// Goal turns in a row without progress.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub idle: u32,
@@ -197,19 +223,27 @@ pub(super) struct Next {
 }
 
 impl Live {
-    /// Decides what follows a turn that ended with `status`: messages sent during it go first; a stop leaves the session waiting; otherwise Goal continues, retries or settles.
-    pub(super) fn next(&mut self, status: Status, seen: Option<Seen>) -> Next {
+    /// Decides what follows a turn that ended with `status` (`completed` is true only on ACP `EndTurn`): messages sent during it go first; a stop leaves the session waiting; otherwise Goal continues, retries or settles.
+    pub(super) fn next(&mut self, status: Status, seen: Option<Seen>, completed: bool) -> Next {
         let id = self.meta.id.clone();
         let stopped = std::mem::take(&mut self.stopping);
         let status = if stopped { Status::Waiting } else { status };
         let failed = status == Status::Stuck;
+        let delivered = !failed && !stopped && completed;
         self.meta.run.pending_seq = None;
         if !failed {
             self.meta.run.pending.clear();
         }
         let carried = std::mem::take(&mut self.carried_brief);
-        if !failed && !stopped && carried == Some(self.brief_gen) {
+        if delivered && carried == Some(self.brief_gen) {
             self.meta.run.brief = Brief::None;
+        }
+        let carried_swarm = std::mem::take(&mut self.carried_swarm);
+        if delivered && carried_swarm == Some(self.swarm_gen) {
+            if self.meta.run.swarm_notice == SwarmNotice::Off {
+                self.meta.run.had_swarm = false;
+            }
+            self.meta.run.swarm_notice = SwarmNotice::None;
         }
         if !self.queued.is_empty() {
             return Next { status, start: Some((std::mem::take(&mut self.queued), Duration::ZERO, Origin::User)) };
@@ -233,8 +267,8 @@ impl Live {
             };
         }
         self.meta.run.failures = 0;
-        if !self.meta.run.brief.is_none() {
-            info!(session = %id, "Goal brief has not reached the agent yet; continuing without settling or incrementing idle");
+        if !self.meta.run.brief.is_none() && carried != Some(self.brief_gen) {
+            info!(session = %id, "Goal brief was enabled during this turn; continuing without settling or incrementing idle");
             return Next { status, start: Some((vec![text::CONTINUE.to_owned()], Duration::ZERO, Origin::Goal)) };
         }
         let Some(seen) = seen else { return Next { status, start: None } };

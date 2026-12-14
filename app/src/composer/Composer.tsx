@@ -4,12 +4,13 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
-import { hairline, TogglePill } from "../settings/controls";
+import { hairline } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
 import { columnPadX, content, lines, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, modelChoicesForAgent, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
+import { SwarmControl } from "./SwarmControl";
 
 export type ComposerState = {
   draft: (key: string) => string;
@@ -28,6 +29,9 @@ export type ComposerState = {
   pendingConfig: () => ReadonlyMap<string, number>;
   beginPendingConfig: (key: string) => number;
   endPendingConfig: (key: string, tok: number) => void;
+  pendingSwarm: () => ReadonlyMap<string, { value: boolean; token: number }>;
+  beginPendingSwarm: (key: string, value: boolean) => number;
+  endPendingSwarm: (key: string, tok: number) => void;
 };
 
 /** Per-session reactive state shared across Composer mounts; per-key monotonic tokens isolate machines and stop stale `finally` clears. */
@@ -38,6 +42,7 @@ export function createComposerState(): ComposerState {
   const stopping = signal<ReadonlyMap<string, number>>(new Map());
   const pendingGoal = signal<ReadonlyMap<string, { value: boolean; token: number }>>(new Map());
   const pendingConfig = signal<ReadonlyMap<string, number>>(new Map());
+  const pendingSwarm = signal<ReadonlyMap<string, { value: boolean; token: number }>>(new Map());
 
   const setDraft = (key: string, value: string) => {
     const cur = drafts();
@@ -88,22 +93,22 @@ export function createComposerState(): ComposerState {
     });
   };
 
-  const beginPendingGoal = (key: string, value: boolean): number => {
+  const beginPendingBool = (sig: typeof pendingGoal, key: string, value: boolean): number => {
     const tok = ++seq;
     untracked(() => {
-      const next = new Map(pendingGoal());
+      const next = new Map(sig());
       next.set(key, { value, token: tok });
-      pendingGoal.set(next);
+      sig.set(next);
     });
     return tok;
   };
 
-  const endPendingGoal = (key: string, tok: number) => {
+  const endPendingBool = (sig: typeof pendingGoal, key: string, tok: number) => {
     untracked(() => {
-      if (pendingGoal().get(key)?.token !== tok) return;
-      const next = new Map(pendingGoal());
+      if (sig().get(key)?.token !== tok) return;
+      const next = new Map(sig());
       next.delete(key);
-      pendingGoal.set(next);
+      sig.set(next);
     });
   };
 
@@ -119,11 +124,14 @@ export function createComposerState(): ComposerState {
     beginStopping: (key) => beginFlag(stopping, key),
     endStopping: (key, tok) => endFlag(stopping, key, tok),
     pendingGoal,
-    beginPendingGoal,
-    endPendingGoal,
+    beginPendingGoal: (key, value) => beginPendingBool(pendingGoal, key, value),
+    endPendingGoal: (key, tok) => endPendingBool(pendingGoal, key, tok),
     pendingConfig,
     beginPendingConfig: (key) => beginFlag(pendingConfig, key),
     endPendingConfig: (key, tok) => endFlag(pendingConfig, key, tok),
+    pendingSwarm,
+    beginPendingSwarm: (key, value) => beginPendingBool(pendingSwarm, key, value),
+    endPendingSwarm: (key, tok) => endPendingBool(pendingSwarm, key, tok),
   };
 }
 
@@ -161,6 +169,8 @@ export type ComposerProps = {
   onLevel?: (level: string | null, agent: string | null, model: string | null) => void;
   /** Mid-session same-agent model / thinking-level update (`session.config`); undefined keeps existing pickers read-only. */
   onConfig?: (model: string | null, level: string | null) => Promise<unknown> | void;
+  /** Mid-session Swarm enable/switch/disable (`session.swarm`); undefined keeps existing Swarm controls read-only. */
+  onSessionSwarm?: (workflow: string | null) => Promise<unknown> | void;
   onWorkflow?: (workflow: string) => void;
   /** Refreshes agent/workflow catalogs when a selector menu opens (legacy/test hook). */
   onRefresh?: () => void;
@@ -188,6 +198,8 @@ const INSET = platform.desktop ? space(3) : space(4);
 const KEY = platform.desktop ? space(7) : space(9);
 /** Optical alignment on desktop rows so TogglePill aligns flush with Picker edges when wrapping. */
 const PILL_MARGIN = platform.desktop ? ({ marginLeft: -space(2), marginRight: space(2) } as const) : undefined;
+/** Sentinel menu item for turning Swarm off inside an existing Swarm session's workflow menu. */
+const SWARM_OFF = "\u001f:swarm-off";
 
 /** Send or Stop, also the follow-up panel's Ask: filled with the accent when `primary` can act, muted when it cannot, outlined when not `primary`. */
 export const actionKey = (testID: string, glyph: "send" | "stop", label: string, enabled: boolean, primary: boolean, press: () => void) => (
@@ -270,7 +282,7 @@ export function Composer(props: ComposerProps) {
 
   const isSwarm = computed(() => props.swarm());
   const availableLevels = computed<readonly Choice[]>(() => {
-    if (props.swarm()) return [];
+    if (!props.locked() && props.swarm()) return [];
     const a = resolvedAgent();
     if (!a || !props.levels) return [];
     return props.levels(a, resolvedModel());
@@ -281,7 +293,7 @@ export function Composer(props: ComposerProps) {
     return pickLevel(availableLevels(), cur);
   };
   const showLevel = computed(() => {
-    if (props.swarm()) return false;
+    if (!props.locked() && props.swarm()) return false;
     return availableLevels().length > 0 || (props.locked() && Boolean(resolvedLevel()));
   });
   const levelDisplay = () => {
@@ -300,13 +312,22 @@ export function Composer(props: ComposerProps) {
   const goalPending = () => state.pendingGoal().has(props.sessionKey());
   const goalChecked = () => state.pendingGoal().get(props.sessionKey())?.value ?? props.goal();
   const configPending = () => state.pendingConfig().has(props.sessionKey());
-  const canEditExistingConfig = () => props.locked() && Boolean(props.onConfig) && props.online() && !configPending() && !goalPending();
+  const swarmPending = () => state.pendingSwarm().has(props.sessionKey());
+  const swarmChecked = () => state.pendingSwarm().get(props.sessionKey())?.value ?? props.swarm();
+  const canEditExistingConfig = () => props.locked() && Boolean(props.onConfig) && props.online() && !isSending() && !configPending() && !goalPending() && !swarmPending();
+  const canEditExistingSwarm = () =>
+    props.locked() && Boolean(props.onSessionSwarm) && props.online() && props.status() !== "running" && !isSending() && !swarmPending() && !configPending() && !goalPending();
+  const existingWorkflowItems = () => {
+    const list = workflows().map((w) => ({ value: w.value, label: w.label }));
+    if (props.locked() && props.onSessionSwarm && isSwarm()) list.push({ value: SWARM_OFF, label: t("composer.swarm.off") });
+    return list;
+  };
 
   const sendable = () =>
     canSend({
       text: text(),
       online: props.online(),
-      sending: isSending() || configPending() || goalPending(),
+      sending: isSending() || configPending() || goalPending() || swarmPending(),
       locked: props.locked(),
       swarm: props.swarm(),
       agent: resolvedAgent(),
@@ -347,7 +368,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const toggleGoal = async (next: boolean, replace = false) => {
-    if (!props.online() || goalPending() || configPending() || draftSending()) return;
+    if (!props.online() || goalPending() || configPending() || swarmPending() || draftSending()) return;
     const key = props.sessionKey();
     const tok = state.beginPendingGoal(key, next);
     try {
@@ -359,13 +380,26 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const toggleSwarm = (next: boolean) => {
-    if (props.locked() || draftSending() || !props.online()) return;
+  const updateSwarm = async (workflow: string | null) => {
+    if (!canEditExistingSwarm()) return;
+    const key = props.sessionKey();
+    const tok = state.beginPendingSwarm(key, workflow !== null);
+    try {
+      await props.onSessionSwarm!(workflow);
+    } catch (err) {
+      console.error(`composer: swarm update failed for ${key}: ${err}`);
+    } finally {
+      state.endPendingSwarm(key, tok);
+    }
+  };
+
+  const toggleDraftSwarm = (next: boolean) => {
+    if (draftSending() || !props.online()) return;
     props.onSwarm?.(next);
   };
 
   const updateConfig = async (model: string | null, level: string | null) => {
-    if (!props.onConfig || !props.online() || configPending()) return;
+    if (!props.onConfig || !props.online() || isSending() || configPending() || goalPending() || swarmPending()) return;
     const key = props.sessionKey();
     const tok = state.beginPendingConfig(key);
     try {
@@ -399,6 +433,14 @@ export function Composer(props: ComposerProps) {
   };
 
   const selectWorkflow = (name: string) => {
+    if (props.locked()) {
+      if (name === SWARM_OFF) {
+        void updateSwarm(null);
+        return;
+      }
+      void updateSwarm(name);
+      return;
+    }
     props.onWorkflow?.(name);
   };
 
@@ -462,22 +504,7 @@ export function Composer(props: ComposerProps) {
               }}
             >
               {props.lead?.()}
-              {isSwarm() ? (
-                <Picker
-                  testID="composer-workflow"
-                  sharedId="composer-selector"
-                  label={() => t("composer.workflow")}
-                  display={() => resolvedWorkflow() ?? ""}
-                  empty={() => t("composer.workflow.none")}
-                  items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
-                  value={resolvedWorkflow}
-                  disabled={() => props.locked() || draftSending() || !props.online()}
-                  onSelect={selectWorkflow}
-                  onOpen={props.onRefresh}
-                  onEmptyPress={props.onRefreshWorkflows}
-                  canRecover={props.canRecoverWorkflows}
-                />
-              ) : (
+              {!isSwarm() || props.locked() ? (
                 <Picker
                   testID="composer-agent"
                   sharedId="composer-selector"
@@ -491,8 +518,9 @@ export function Composer(props: ComposerProps) {
                   onOpen={props.onRefresh}
                   onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
                   canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
+                  resetKey={props.sessionKey}
                 />
-              )}
+              ) : null}
               {showLevel() ? (
                 <Picker
                   testID="composer-level"
@@ -504,6 +532,27 @@ export function Composer(props: ComposerProps) {
                   value={() => resolvedLevel() ?? DEFAULT_LEVEL}
                   disabled={() => (props.locked() ? !canEditExistingConfig() || availableLevels().length === 0 : draftSending() || !props.online())}
                   onSelect={selectLevel}
+                  resetKey={props.sessionKey}
+                />
+              ) : null}
+              {isSwarm() ? (
+                <Picker
+                  testID="composer-workflow"
+                  sharedId={props.locked() ? "composer-workflow" : "composer-selector"}
+                  label={() => t("composer.workflow")}
+                  display={() => resolvedWorkflow() ?? ""}
+                  empty={() => t("composer.workflow.none")}
+                  items={existingWorkflowItems}
+                  value={resolvedWorkflow}
+                  disabled={() => (props.locked() ? !canEditExistingSwarm() : draftSending() || !props.online())}
+                  onSelect={selectWorkflow}
+                  onOpen={() => {
+                    props.onRefresh?.();
+                    if (props.canRecoverWorkflows?.()) props.onRefreshWorkflows?.();
+                  }}
+                  onEmptyPress={props.onRefreshWorkflows}
+                  canRecover={props.canRecoverWorkflows}
+                  resetKey={props.sessionKey}
                 />
               ) : null}
               <GoalControl
@@ -511,17 +560,23 @@ export function Composer(props: ComposerProps) {
                 locked={props.locked}
                 checked={goalChecked}
                 running={() => props.status() === "running" && !props.retrying?.()}
-                disabled={() => !props.online() || goalPending() || configPending() || draftSending()}
+                disabled={() => !props.online() || goalPending() || configPending() || swarmPending() || draftSending()}
                 onToggle={(next) => void toggleGoal(next)}
                 onReplace={() => void toggleGoal(true, true)}
                 style={PILL_MARGIN}
               />
-              <TogglePill
-                testID="composer-swarm"
-                label={t("composer.swarm")}
-                checked={props.swarm}
-                disabled={() => props.locked() || draftSending() || !props.online()}
-                onChange={toggleSwarm}
+              <SwarmControl
+                sessionKey={props.sessionKey}
+                locked={props.locked}
+                checked={swarmChecked}
+                disabled={() => draftSending() || !props.online()}
+                canEditExisting={canEditExistingSwarm}
+                items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
+                canRecover={props.canRecoverWorkflows}
+                onRefresh={props.onRefresh}
+                onRefreshWorkflows={props.onRefreshWorkflows}
+                onDraftToggle={toggleDraftSwarm}
+                onSessionSwarm={(wf) => void updateSwarm(wf)}
                 style={PILL_MARGIN}
               />
             </View>

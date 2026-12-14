@@ -115,6 +115,19 @@ pub fn check_agents(w: &Workflow, settings: &Settings) -> Result<(), WorkflowErr
     Ok(())
 }
 
+/// Checks only Worker roles (ignoring `main`, which mid-session `session.swarm` leaves unchanged).
+pub fn check_worker_agents(w: &Workflow, settings: &Settings) -> Result<(), WorkflowError> {
+    for r in w.roles.iter().filter(|r| r.name != MAIN) {
+        if !settings.decls().iter().any(|d| d.id == r.agent) {
+            return Err(invalid(&w.name, format!("role {}: no agent {}", r.name, r.agent)));
+        }
+        if settings.fit(&r.agent) != Fit::Worker {
+            return Err(WorkflowError::NotWorker { role: r.name.clone(), agent: r.agent.clone() });
+        }
+    }
+    Ok(())
+}
+
 /// Reads `---`, one `role: agent [model|-] [level]` line per role, `---`, then the prompt.
 pub fn parse(name: &str, text: &str) -> Result<Workflow, WorkflowError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);

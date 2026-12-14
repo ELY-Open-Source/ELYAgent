@@ -85,7 +85,7 @@ export function FolderPicker(props: FolderPickerProps) {
   const cache = new Map<string, Dirs>();
   const mounted = new Map<string, ViewRef>();
   let trigger: ViewRef | undefined;
-  const { spot, locate } = spotOf(() => trigger);
+  const { spot, locate, reposition, cancel: cancelLocate, dispose: disposeLocate } = spotOf(() => trigger);
   const across = computed(() => menuSide(spot()));
   let root: ViewRef | undefined;
   let panel: ViewRef | undefined;
@@ -278,7 +278,10 @@ export function FolderPicker(props: FolderPickerProps) {
     });
   };
 
-  const toggle = () => void locate().then(() => setOpen(!target, true));
+  const toggle = () =>
+    void locate(() => {
+      if (canOpen()) setOpen(!target, true);
+    });
 
   const setOpen = (next: boolean, refocus: boolean) => {
     if (next && !canOpen()) return;
@@ -316,6 +319,7 @@ export function FolderPicker(props: FolderPickerProps) {
   /** Closes at once: the machine went offline or gave way to another, so the folders shown and the replies on the way are stale. */
   const drop = () => {
     ++moves;
+    cancelLocate();
     target = false;
     shell.set(1);
     reveal.set(1);
@@ -324,7 +328,7 @@ export function FolderPicker(props: FolderPickerProps) {
   };
 
   effect(() => {
-    if (!canOpen() && (open() || target)) drop();
+    if (!canOpen()) drop();
   });
 
   let shownFor = untracked(props.machine);
@@ -333,11 +337,13 @@ export function FolderPicker(props: FolderPickerProps) {
     if (machine === shownFor) return;
     shownFor = machine;
     untracked(() => {
+      cancelLocate();
       if (!open() && !target) return;
       drop();
       restoreFocus();
     });
   });
+  cleanup(disposeLocate);
 
   const choose = (value: string) => {
     if (value !== BROWSE) {
@@ -611,7 +617,7 @@ export function FolderPicker(props: FolderPickerProps) {
           onPosition={(e) => {
             room.set(e.available.height);
             side.set(e.placement);
-            void locate();
+            void reposition();
           }}
           onPressOutside={() => setOpen(false, true)}
           onCancel={() => setOpen(false, true)}

@@ -35,6 +35,15 @@ struct Script {
     /// Exit with code 3 on the Nth prompt, counted from 1 across sessions, without replying.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     crash_on: Option<u32>,
+    /// Return StopReason::Cancelled on the Nth prompt without receiving a local session/cancel.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    cancel_on: Option<u32>,
+    /// Return StopReason::Cancelled on every prompt starting at N without local session/cancel.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    cancel_from: Option<u32>,
+    /// Return StopReason::MaxTurnRequests on the Nth prompt after streaming text.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    max_turn_on: Option<u32>,
     /// Declare and serve `session/fork`.
     #[arg(long)]
     fork: bool,
@@ -585,6 +594,15 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, prompt
         }
     }
     state.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
+    if script.cancel_on == Some(prompt_n) || script.cancel_from.is_some_and(|from| prompt_n >= from) {
+        info!(%session, prompt_n, "agent self-cancelled prompt");
+        return Ok(PromptResponse::new(StopReason::Cancelled));
+    }
+    if script.max_turn_on == Some(prompt_n) {
+        let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(format!("stub: max-turn-{prompt_n}"))));
+        cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
+        return Ok(PromptResponse::new(StopReason::MaxTurnRequests));
+    }
     if script.touch {
         touch(&state, &prompt, &cx).await?;
     }

@@ -1,7 +1,9 @@
 //! Swarm Workers: one persistent read-only thread and agent per role, consulted from the main agent's shell with `ely ask`.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,13 +16,19 @@ use tokio::sync::{Semaphore, watch};
 use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
-use super::{Agent, Live, Meta, Note, Sessions, canonical, close, open_session, unrouted, valid_id};
+use super::{Agent, Live, Meta, Note, SessionError, Sessions, SwarmNotice, canonical, close, new_id, open_session, prompt_file, remove_prompt_file, unrouted, valid_id};
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::check::Fit;
+use crate::home;
 use crate::protocol::Role;
 use crate::store::{self, Kind, Status, Thread};
 use crate::text;
 use crate::workflow::WorkflowError;
+
+/// Prepended ahead of the new workflow prompt when switching Swarm workflows mid-session.
+pub const CHANGED_NOTICE: &str = include_str!("../swarm_changed.md");
+/// Prepended to the next prompt when Swarm is disabled after having delivered Swarm instructions.
+pub const OFF_NOTICE: &str = include_str!("../swarm_off.md");
 
 /// At most this many Workers of one session run a turn at once.
 pub const RUNNING: usize = 3;
@@ -108,23 +116,42 @@ pub(super) fn thread_file(role: &str) -> String {
     format!("{role}.jsonl")
 }
 
+/// Opens one Worker's thread in `home`; a thread left running by a previous Core is marked waiting.
+pub(super) fn open_seat(home: &Path, role: &str) -> anyhow::Result<Seat> {
+    let path = home.join(thread_file(role));
+    let mut thread = Thread::open(&path)?;
+    let last = store::read(&path, 0, usize::MAX)?.into_iter().rev().find_map(|e| match e.kind {
+        Kind::Status { status } => Some(status),
+        _ => None,
+    });
+    if last == Some(Status::Running) {
+        thread.append(Kind::Status { status: Status::Waiting })?;
+        info!(thread = %path.display(), "Worker thread running in the last Core marked waiting");
+    }
+    Ok(Seat { thread, agent: None, pending: VecDeque::new(), running: false })
+}
+
 /// Opens each Worker's thread in `home`; a thread left running by a previous Core is marked waiting.
 pub(super) fn seats(home: &Path, workers: &[Worker]) -> anyhow::Result<HashMap<String, Seat>> {
     let mut seats = HashMap::new();
     for w in workers {
-        let path = home.join(thread_file(&w.role.name));
-        let mut thread = Thread::open(&path)?;
-        let last = store::read(&path, 0, usize::MAX)?.into_iter().rev().find_map(|e| match e.kind {
-            Kind::Status { status } => Some(status),
-            _ => None,
-        });
-        if last == Some(Status::Running) {
-            thread.append(Kind::Status { status: Status::Waiting })?;
-            info!(thread = %path.display(), "Worker thread running in the last Core marked waiting");
-        }
-        seats.insert(w.role.name.clone(), Seat { thread, agent: None, pending: VecDeque::new(), running: false });
+        seats.insert(w.role.name.clone(), open_seat(home, &w.role.name)?);
     }
     Ok(seats)
+}
+
+fn read_prompt_bytes(path: &Path) -> Result<Option<Vec<u8>>, SessionError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(SessionError::Store(anyhow::Error::new(e).context(format!("read {}", path.display())))),
+    }
+}
+
+fn find_owner(live: &HashMap<String, Live>, dir: &Path) -> Option<String> {
+    dir.ancestors()
+        .find_map(|at| live.values().find(|s| !s.deleting && s.meta.status == Status::Running && s.meta.dir == at))
+        .map(|s| s.meta.id.clone())
 }
 
 pub(super) fn slots() -> Arc<Semaphore> {
@@ -155,21 +182,19 @@ impl Sessions {
     pub(super) fn owner(&self, cwd: &Path) -> Result<String, AskError> {
         let dir = canonical(cwd).map_err(|_| AskError::NoSession(cwd.to_owned()))?;
         let live = self.lock();
-        dir.ancestors()
-            .find_map(|at| live.values().find(|s| !s.deleting && s.meta.status == Status::Running && s.meta.dir == at))
-            .map(|s| s.meta.id.clone())
-            .ok_or(AskError::NoSession(dir))
+        find_owner(&live, &dir).ok_or(AskError::NoSession(dir))
     }
 
-    /// Registers `ticket` and queues a consult of `role` in the session running in `cwd`; the reply is read with `wait`.
+    /// Registers `ticket` and queues a consult of `role` in the session running in `cwd` under one live lock; the reply is read with `wait`.
     pub fn ask(self: &Arc<Self>, cwd: &Path, role: &str, ticket: &str, message: String) -> Result<(), AskError> {
         if !valid_id(ticket) {
             return Err(AskError::BadTicket(ticket.to_owned()));
         }
-        let id = self.owner(cwd)?;
+        let dir = canonical(cwd).map_err(|_| AskError::NoSession(cwd.to_owned()))?;
         let (done, rx) = watch::channel(None);
         let mut live = self.lock();
-        let s = live.get_mut(&id).ok_or_else(|| AskError::NoSession(cwd.to_owned()))?;
+        let id = find_owner(&live, &dir).ok_or(AskError::NoSession(dir))?;
+        let s = live.get_mut(&id).expect("owner found under the same live lock");
         if s.seats.is_empty() {
             return Err(AskError::NotSwarm(id));
         }
@@ -416,7 +441,7 @@ impl Sessions {
         };
         let (to_seat, rx) = unbounded_channel();
         conn.deliver(&opened.id, to_seat);
-        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, None, opened.applied, None));
+        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, None));
         let kept = {
             let mut live = self.lock();
             match live.get_mut(id).filter(|s| !s.deleting) {
@@ -454,6 +479,148 @@ impl Sessions {
         s.meta = meta;
         s.publish_meta();
         Ok(())
+    }
+
+    /// Builds the Swarm preface (committed workflow prompt snapshot and/or change/off notice) to prepend to a main turn; never recorded as a User event.
+    pub(super) fn swarm_preface(&self, id: &str, notice: SwarmNotice, prompt_name: Option<&str>, workers: &[Worker]) -> anyhow::Result<Option<String>> {
+        match notice {
+            SwarmNotice::None => Ok(None),
+            SwarmNotice::Off => Ok(Some(OFF_NOTICE.trim_end().to_owned())),
+            SwarmNotice::Workflow => {
+                let file = prompt_name.context("Swarm session has no committed prompt snapshot")?;
+                let path = self.root.join(id).join(file);
+                let prompt = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+                Ok((!prompt.trim().is_empty()).then_some(prompt))
+            }
+            SwarmNotice::Changed => {
+                let file = prompt_name.context("Swarm session has no committed prompt snapshot")?;
+                let path = self.root.join(id).join(file);
+                let prompt = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+                let roles = match workers.is_empty() {
+                    true => "none".to_owned(),
+                    false => workers.iter().map(|w| w.role.name.as_str()).collect::<Vec<_>>().join(", "),
+                };
+                let header = CHANGED_NOTICE.trim_end().replace("{roles}", &roles);
+                Ok(Some(if prompt.trim().is_empty() { header } else { format!("{header}\n\n{prompt}") }))
+            }
+        }
+    }
+
+    /// Enables, switches, or disables Swarm on an idle session (no running main turn and no running or queued Worker); commits via `session.json` with immutable prompt snapshots.
+    pub async fn set_swarm(&self, id: &str, swarm: Option<Swarm>) -> Result<Meta, SessionError> {
+        let (updated, closing, obsolete_prompt) = {
+            let mut live = self.lock();
+            let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if s.turn.is_some() || s.seats.values().any(|seat| seat.running || !seat.pending.is_empty()) {
+                return Err(SessionError::Running(id.to_owned()));
+            }
+            let home = self.root.join(id);
+            let old_file = prompt_file(&s.meta).map(str::to_owned);
+            match swarm {
+                None => {
+                    if s.meta.workflow.is_none() && s.meta.workers.is_empty() {
+                        return Ok(s.meta.clone());
+                    }
+                    let mut meta = s.meta.clone();
+                    meta.workflow = None;
+                    meta.workers.clear();
+                    meta.run.prompt_file = None;
+                    meta.run.swarm_notice = if meta.run.had_swarm { SwarmNotice::Off } else { SwarmNotice::None };
+                    s.save_meta(&self.root, &meta, false).map_err(SessionError::Store)?;
+                    let closing = s.stop_seats();
+                    s.seats.clear();
+                    s.meta = meta;
+                    s.swarm_gen += 1;
+                    self.drop_tickets(id, false);
+                    s.publish_meta();
+                    info!(session = %id, notice = ?s.meta.run.swarm_notice, "Swarm disabled");
+                    (s.meta.clone(), closing, old_file)
+                }
+                Some(next) => {
+                    let old_prompt = match old_file.as_deref() {
+                        Some(f) => read_prompt_bytes(&home.join(f))?,
+                        None => None,
+                    };
+                    let same_roles = s.meta.workers.len() == next.workers.len()
+                        && s.meta.workers.iter().zip(&next.workers).all(|(w, r)| w.role == *r);
+                    if s.meta.workflow.as_deref() == Some(next.workflow.as_str())
+                        && same_roles
+                        && old_prompt.as_deref() == Some(next.prompt.as_bytes())
+                    {
+                        return Ok(s.meta.clone());
+                    }
+                    let mut added_seats = HashMap::new();
+                    for r in &next.workers {
+                        if !s.seats.contains_key(&r.name) {
+                            let seat = open_seat(&home, &r.name).map_err(SessionError::Store)?;
+                            added_seats.insert(r.name.clone(), seat);
+                        }
+                    }
+                    let mut changed_roles = HashSet::new();
+                    let next_workers: Vec<Worker> = next
+                        .workers
+                        .into_iter()
+                        .map(|role| {
+                            let prev = s.meta.workers.iter().find(|w| w.role.name == role.name);
+                            let acp = match prev {
+                                Some(old) if old.role == role => old.acp.clone(),
+                                Some(_) => {
+                                    changed_roles.insert(role.name.clone());
+                                    None
+                                }
+                                None => None,
+                            };
+                            Worker { role, acp }
+                        })
+                        .collect();
+                    let next_file = format!("prompt.{}.md", new_id().map_err(SessionError::Store)?);
+                    let next_path = home.join(&next_file);
+                    home::write_file(&next_path, next.prompt.as_bytes())
+                        .with_context(|| format!("write {}", next_path.display()))
+                        .map_err(SessionError::Store)?;
+                    let mut meta = s.meta.clone();
+                    meta.workflow = Some(next.workflow);
+                    meta.workers = next_workers;
+                    meta.run.prompt_file = Some(next_file.clone());
+                    meta.run.swarm_notice = SwarmNotice::Changed;
+                    if let Err(e) = s.save_meta(&self.root, &meta, false) {
+                        remove_prompt_file(&home, &next_file);
+                        return Err(SessionError::Store(e));
+                    }
+                    let mut closing = Vec::new();
+                    let mut next_seats = HashMap::new();
+                    for w in &meta.workers {
+                        if let Some(mut seat) = s.seats.remove(&w.role.name) {
+                            if changed_roles.contains(&w.role.name)
+                                && let Some(agent) = seat.agent.take()
+                            {
+                                agent.conn.stop();
+                                closing.push(agent);
+                            }
+                            next_seats.insert(w.role.name.clone(), seat);
+                        } else if let Some(seat) = added_seats.remove(&w.role.name) {
+                            next_seats.insert(w.role.name.clone(), seat);
+                        }
+                    }
+                    closing.extend(s.stop_seats());
+                    s.seats = next_seats;
+                    s.meta = meta;
+                    s.swarm_gen += 1;
+                    self.drop_tickets(id, false);
+                    s.publish_meta();
+                    info!(session = %id, workflow = ?s.meta.workflow, workers = s.meta.workers.len(), notice = ?s.meta.run.swarm_notice, "Swarm updated");
+                    let obsolete = old_file.filter(|f| f != &next_file);
+                    (s.meta.clone(), closing, obsolete)
+                }
+            }
+        };
+        if let Some(old_file) = obsolete_prompt {
+            remove_prompt_file(&self.root.join(id), &old_file);
+        }
+        for agent in &closing {
+            close(agent).await;
+        }
+        Ok(updated)
     }
 
     fn tickets(&self) -> std::sync::MutexGuard<'_, HashMap<String, Ticket>> {

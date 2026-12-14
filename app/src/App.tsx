@@ -9,6 +9,7 @@ import {
   reduceMotion,
   setAccessibilityFocus,
   signal,
+  untracked,
   View,
   type ViewRef,
 } from "nsh";
@@ -27,17 +28,13 @@ import type { ThreadView } from "./net/core";
 import { connectMachines } from "./net/machines";
 import { connectMobileMachines } from "./net/mobile";
 import { FloatPanel } from "./panel/FloatPanel";
-import { type FilesTarget } from "./panel/files";
 import { FilesPanel } from "./panel/FilesPanel";
-import { FollowupStore, type FollowupTarget } from "./panel/followup";
+import { FollowupStore } from "./panel/followup";
 import { FollowupPanel } from "./panel/FollowupPanel";
-import type { AgentChange } from "./protocol/AgentChange";
-import type { FollowupTurn } from "./protocol/FollowupTurn";
 import type { Link } from "./protocol/Link";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
-import type { WorkflowSave } from "./protocol/WorkflowSave";
-import { createSessionActions } from "./session/actions";
+import { createMachineRpc, createSessionActions } from "./session/actions";
 import { newDraft } from "./session/draft";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { backShareId, folderName, titleShareId } from "./session/model";
@@ -50,7 +47,7 @@ import { hairline } from "./settings/controls";
 import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
-import { isSelected, selectionExists, type ThreadSelection } from "./tree/model";
+import { fallbackSelection, isSelected, selectionExists, type ThreadSelection } from "./tree/model";
 import { renderConnNotice } from "./tree/Notice";
 import { SessionTree } from "./tree/SessionTree";
 import { space, type } from "./ui/tokens";
@@ -219,7 +216,11 @@ function App() {
       leave();
       return;
     }
-    if (target.listed() && !selectionExists(machines(), current)) leave();
+    if (target.listed()) {
+      const next = fallbackSelection(machines(), current);
+      if (!next) untracked(() => leave());
+      else if (next.thread !== current.thread) untracked(() => pick(next));
+    }
   });
 
   if (desktop && desktopConn && desktopAvailable) {
@@ -319,15 +320,31 @@ function App() {
     const current = selected();
     if (!current || !online()) return false;
     const key = `${current.machine}:${current.session}`;
-    return !composerState.pendingConfig().has(key) && !composerState.pendingGoal().has(key);
+    return (
+      !composerState.sending().has(key) &&
+      !composerState.pendingConfig().has(key) &&
+      !composerState.pendingGoal().has(key) &&
+      !composerState.pendingSwarm().has(key)
+    );
+  };
+
+  const openConsult = (sel: ThreadSelection, role: string) => {
+    const next: ThreadSelection = { ...sel, thread: role };
+    if (selectionExists(machines(), next)) pick(next);
   };
 
   const resume = () => {
     const current = selected();
     if (!current || !canContinue()) return;
-    coreFor(current.machine)
-      ?.call("session.send", { session: current.session, text: CONTINUE })
-      .catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`));
+    const key = `${current.machine}:${current.session}`;
+    const target = coreFor(current.machine);
+    if (!target) return;
+    const tok = composerState.beginSending(key);
+    actions.clearError(key);
+    void target
+      .call("session.send", { session: current.session, text: CONTINUE })
+      .catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`))
+      .finally(() => composerState.endSending(key, tok));
   };
 
   const flow = () => {
@@ -338,7 +355,7 @@ function App() {
       <Flow
         events={current.events}
         status={status}
-        onOpen={(role) => pick({ ...sel, thread: role })}
+        onOpen={(role) => openConsult(sel, role)}
         online={online}
         canContinue={canContinue}
         onContinue={resume}
@@ -356,7 +373,7 @@ function App() {
       <Flow
         events={current.events}
         status={() => session()?.status ?? null}
-        onOpen={(role) => pick({ ...sel, thread: role })}
+        onOpen={(role) => openConsult(sel, role)}
         online={online}
         canContinue={canContinue}
         onContinue={resume}
@@ -422,29 +439,7 @@ function App() {
     return target.call("session.stop", { session: current.session });
   };
 
-  const askFollowup = (target: FollowupTarget, question: string, earlier: FollowupTurn[]) => {
-    const core = coreFor(target.machine);
-    if (!core) return Promise.reject(new Error("machine offline"));
-    return core.call("followup.ask", { session: target.session, question, earlier });
-  };
-
-  const listFiles = (target: FilesTarget) => {
-    const core = coreFor(target.machine);
-    if (!core) return Promise.reject(new Error("machine offline"));
-    return core.call("files.tree", { session: target.session });
-  };
-
-  const readFile = (target: FilesTarget, path: string) => {
-    const core = coreFor(target.machine);
-    if (!core) return Promise.reject(new Error("machine offline"));
-    return core.call("files.read", { session: target.session, path });
-  };
-
-  const diffFiles = (target: FilesTarget) => {
-    const core = coreFor(target.machine);
-    if (!core) return Promise.reject(new Error("machine offline"));
-    return core.call("files.diff", { session: target.session });
-  };
+  const rpc = createMachineRpc(coreFor, catalogs);
 
   const machineOnline = (id: string | null) => {
     if (!id) return false;
@@ -499,48 +494,6 @@ function App() {
   const connOnline = () => (desktop ? localOnline() : true);
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
   const setLink = (choice: LinkChoice) => (desktopConn ? desktopConn.local.call("link.set", choice) : mobileConn!.setLink(choice));
-
-  const listAgentsFor = (machineId: string, catalogId?: string, refresh = false) => {
-    if (!catalogId) return catalogs.fetchAgents(machineId, refresh);
-    return catalogs.fetchAgentCatalog(machineId, catalogId, refresh);
-  };
-
-  const updateAgentFor = async (machineId: string, change: AgentChange) => {
-    const core = coreFor(machineId);
-    if (!core) throw new Error("machine offline");
-    await core.call("agents.update", change);
-    if (change.op === "remove") catalogs.clearAgentCatalog(machineId, change.id);
-    try {
-      return await catalogs.fetchAgents(machineId, { fresh: true });
-    } catch (e) {
-      console.error(`app: agents.list after update failed for ${machineId}: ${e}`);
-      return undefined;
-    }
-  };
-
-  const saveWorkflowFor = async (machineId: string, req: WorkflowSave) => {
-    const core = coreFor(machineId);
-    if (!core) throw new Error("machine offline");
-    await core.call("workflows.save", req);
-    try {
-      return { workflows: await catalogs.fetchWorkflows(machineId, true) };
-    } catch (e) {
-      console.error(`app: workflows.list after save failed for ${machineId}: ${e}`);
-      return { workflows: null, listError: e };
-    }
-  };
-
-  const deleteWorkflowFor = async (machineId: string, name: string) => {
-    const core = coreFor(machineId);
-    if (!core) throw new Error("machine offline");
-    await core.call("workflows.delete", { name });
-    try {
-      return { workflows: await catalogs.fetchWorkflows(machineId, true) };
-    } catch (e) {
-      console.error(`app: workflows.list after delete failed for ${machineId}: ${e}`);
-      return { workflows: null, listError: e };
-    }
-  };
 
   const actions = createSessionActions({
     selected,
@@ -652,7 +605,7 @@ function App() {
       }}
       store={followups}
       online={online}
-      onAsk={askFollowup}
+      onAsk={rpc.askFollowup}
     />
   );
 
@@ -663,9 +616,9 @@ function App() {
         return cur ? { machine: cur.machine, session: cur.session } : null;
       }}
       online={online}
-      onTree={listFiles}
-      onRead={readFile}
-      onDiff={diffFiles}
+      onTree={rpc.listFiles}
+      onRead={rpc.readFile}
+      onDiff={rpc.diffFiles}
     />
   );
 
@@ -695,6 +648,7 @@ function App() {
       onStop={stopTurn}
       onGoal={actions.switchGoal}
       onConfig={actions.updateConfig}
+      onSessionSwarm={actions.switchSwarm}
       onSwarm={(swarm) => draft.edit({ swarm })}
       onAgent={(agent, model) => draft.edit({ agent, model })}
       onLevel={(level, levelAgent, levelModel) => draft.edit({ level, levelAgent, levelModel })}
@@ -743,8 +697,8 @@ function App() {
     <AgentsPage
       machineId={machineId}
       online={machineOnline}
-      onList={listAgentsFor}
-      onUpdate={updateAgentFor}
+      onList={rpc.listAgents}
+      onUpdate={rpc.updateAgent}
       initialAgents={catalogs.cachedAgents}
       initialCatalog={catalogs.agentCatalog}
     />
@@ -755,11 +709,11 @@ function App() {
       machineId={machineId}
       online={machineOnline}
       onListWorkflows={catalogs.fetchWorkflows}
-      onListAgents={(id) => listAgentsFor(id)}
+      onListAgents={(id) => rpc.listAgents(id)}
       initialWorkflows={catalogs.cachedWorkflows}
       initialAgents={catalogs.cachedAgents}
-      onSave={saveWorkflowFor}
-      onDelete={deleteWorkflowFor}
+      onSave={rpc.saveWorkflow}
+      onDelete={rpc.deleteWorkflow}
     />
   );
 

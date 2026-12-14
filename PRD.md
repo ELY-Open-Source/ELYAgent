@@ -111,7 +111,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 **会话与模式。** 一个会话绑定一台机器上的一个目录，同一目录同时只允许一个运行中的会话。状态只有 4 种：运行中、等你、卡住、完成。默认是单 agent 对话：一条消息跑一轮，没有 Worker，不自动续跑。两个开关改变这一点，细节见下一节。
 
 - Goal：持续运行到任务清单完成，随时可以开关。
-- Swarm：按工作流启动角色。只能在会话第一条消息前勾选，勾选后主 agent 和模型由工作流决定。
+- Swarm：按工作流启动角色。新建会话时勾选后，主 agent 和模型由工作流决定；已有会话在主轮次空闲且无运行或排队中的 Worker 时，随时可以开启、切换工作流或关闭，保留原主 agent、模型与上下文（忽略工作流里的 `main` 行）。
 
 **追问。** 每次提问都用 ACP 的 `session/fork` 从主会话的当前状态分出一个副本来回答，此前的追问问答作为文本附在问题前。副本沿用 Worker 的只读权限，分出后先切到该 agent 的 Worker 会话模式。启动参数属于主会话的进程，副本用不上。agent 报告用量时，回答后显示本次消耗的 token 数。agent 没有声明分叉能力时，追问不可用。
 
@@ -119,9 +119,9 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **存储。** 每条线程一个只追加的 JSONL 文件，每个事件带递增序号，不用数据库。续接时 `session/load` 会先回放历史，回放内容不写入线程，读线程只以 JSONL 为准。事件只有 6 种：用户消息、agent 文本、工具调用、咨询、状态变化、错误。
 
-**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 19 个请求和 2 个推送。
+**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 21 个请求和 2 个推送。
 
-- 会话 7 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`dirs.list`。`session.goal` 随时开关 Goal。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
+- 会话 9 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`dirs.list`。`session.goal` 随时开关或替换 Goal；`session.config` 在同 agent 内切换模型与思考强度；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
 - 内容 5 个：`thread.read`、`followup.ask`、`files.tree`、`files.read`、`files.diff`。
 - 设置 7 个：`agents.list`、`agents.update`、`workflows.list`、`workflows.save`、`workflows.delete`、`link.get`、`link.set`。后两个用来选连接方式和发起登录，只接受本机回环连接。
 - 推送 2 个：`session`（会话状态和进度变化）、`event`（线程新增事件，只推前端当前打开的线程）。
@@ -174,7 +174,7 @@ writer: agy gemini-4-neon medium
 | 区域 | 内容 |
 | --- | --- |
 | 侧栏（左） | 自上而下：新会话行、搜索行、按文件夹分组的会话、底部设置行。会话按目录归到文件夹下；文件夹行显示文件夹名，点击折叠或展开，悬停时行尾出现＋，在这个文件夹新建会话。会话行显示状态点、标题（首条消息前 30 字），行尾开着 Goal 时显示进度（如 12/40 · 2 \[!\]），否则显示最近活动的相对时间。选中的会话下列出它的 Worker，只有 Swarm 会话有。文件夹和会话都按最近活动排序。连了多台机器时按机器分段，段首是机器名。搜索按标题过滤会话 |
-| 主栏（右） | 顶部是路径式标题：文件夹名 / 会话标题；Worker 线程是返回键（主会话标题）加角色名。中间是居中的对话流，底部是同宽的输入卡片：多行输入框，下方一行依次是机器与文件夹（只在新建会话时）、agent 与模型选择器、Goal、Swarm，最右是发送键。勾选 Swarm 后，选择器换成工作流下拉，默认选中默认工作流。运行中时发送键旁出现停止键。Worker 线程只读，没有输入卡片 |
+| 主栏（右） | 顶部是路径式标题：文件夹名 / 会话标题；Worker 线程是返回键（主会话标题）加角色名。中间是居中的对话流，底部是同宽的输入卡片：多行输入框，下方一行依次是机器与文件夹（只在新建会话时）、agent 与模型选择器、Goal、Swarm，最右是发送键。新建会话勾选 Swarm 后，选择器换成工作流下拉，默认选中默认工作流；已有会话开启 Swarm 时保留主模型与强度选择器，并列显示工作流下拉与 Swarm 开关。运行中时发送键旁出现停止键。Worker 线程只读，没有输入卡片 |
 | 浮层 | 右下角一个按钮，形变展开为窗口内的面板。2 个模式：追问、文件。2 档尺寸：紧凑、展开（约占对话流一半）。固定锚点，不可拖动 |
 
 &#91;embedded content: 线框图 · 桌面主界面，浮层收起与展开\]
@@ -292,7 +292,7 @@ writer: agy gemini-4-neon medium
 1. 所有 agent 统一走 ACP。理由：ACP registry 已收录 10 个里的 9 个，omp 自带 ACP 模式，Core 因此只需要一个客户端。实验 1 若发现某个主力经 ACP 缺少关键能力，只为它补一个原生适配。
 2. 只有 `main` 能改文件，用户自定义的角色也是只读。理由：多个写入者在同一目录并行，是流水线版卡住的原因。
 3. 角色没有独立的 prompt。
-4. Swarm 只能在会话开始前勾选，Goal 随时可以开关。
+4. ~~Swarm 只能在会话开始前勾选~~（2026-12-13 推翻，见 T60c）：Goal 随时可以开关或替换，Swarm 在主轮次空闲且无运行/排队 Worker 时随时可以开启、切换或关闭（保留原主 agent、模型与上下文）。
 5. Goal 以 agent 登记的清单文件判断完成，不用模型判断。
 6. Agent、模型、工作流的设置存在每台机器上，不跨机器同步。
 7. 追问只对声明了分叉能力的 agent 开放，实验 3 实测声明的是 Claude Code、Codex、Antigravity、OpenCode、omp、Factory、Kimi Code。
