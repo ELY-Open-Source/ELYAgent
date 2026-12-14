@@ -308,3 +308,41 @@ test("per-model ToggleSwitch stays mounted via keyed Each across agents refresh 
   await app.keyboard.press("enter");
   await app.waitUntil(() => app.accessibility("role:switch[Claude Sonnet 4.6]")!.checked === "true");
 });
+
+test("in-place CLI upgrade preserves manual Refresh models catalog under both arrival orders with background scan", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-row-claude");
+
+  // Order A (list first, catalog second): hold both list & catalog, upgrade 2.1.114 -> 3.0.0 and reopen seeded with v1.
+  await app.press("id:toggle-hold-list");
+  await app.press("id:toggle-hold-catalog");
+  await app.press("id:upgrade-claude-v2");
+  await app.waitFor("id:agent-models-btn-claude");
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("id:agent-load-models-claude");
+  // Seeded v1 catalog is visible immediately; clicking Refresh models starts v2 probe while v2 background scan is held.
+  expect(app.shows("text:Claude Opus 4.6")).toBe(true);
+  await app.press("id:agent-load-models-claude");
+
+  // Release v2 list FIRST, then v2 catalog: v2 model must appear without needing a second click.
+  await app.press("id:release-list");
+  await app.waitFor("text:3.0.0");
+  await app.press("id:release-catalog");
+  await app.waitFor("text:Claude 3.0.0");
+  expect(app.shows("text:Claude Opus 4.6")).toBe(false);
+
+  // Order B (catalog first, list second): upgrade 3.0.0 -> 4.0.0 and reopen seeded with 3.0.0 while list & catalog are held.
+  await app.press("id:upgrade-claude-v3");
+  await app.waitFor("id:agent-models-btn-claude");
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("id:agent-load-models-claude");
+  expect(app.shows("text:Claude 3.0.0")).toBe(true);
+  await app.press("id:agent-load-models-claude");
+
+  // Release v3 catalog FIRST: 4.0.0 model shows immediately, and releasing v3 list afterwards must NOT wipe it.
+  await app.press("id:release-catalog");
+  await app.waitFor("text:Claude 4.0.0");
+  await app.press("id:release-list");
+  await app.waitFor("text:4.0.0");
+  expect(app.shows("text:Claude 4.0.0")).toBe(true);
+});

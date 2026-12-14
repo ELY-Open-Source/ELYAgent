@@ -488,9 +488,9 @@ function App() {
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
   const setLink = (choice: LinkChoice) => (desktopConn ? desktopConn.local.call("link.set", choice) : mobileConn!.setLink(choice));
 
-  const listAgentsFor = (machineId: string, catalogId?: string) => {
-    if (!catalogId) return catalogs.fetchAgents(machineId);
-    return catalogs.fetchAgentCatalog(machineId, catalogId);
+  const listAgentsFor = (machineId: string, catalogId?: string, refresh = false) => {
+    if (!catalogId) return catalogs.fetchAgents(machineId, refresh);
+    return catalogs.fetchAgentCatalog(machineId, catalogId, refresh);
   };
 
   const updateAgentFor = async (machineId: string, change: AgentChange) => {
@@ -498,6 +498,12 @@ function App() {
     if (!core) throw new Error("machine offline");
     await core.call("agents.update", change);
     if (change.op === "remove") catalogs.clearAgentCatalog(machineId, change.id);
+    try {
+      return await catalogs.fetchAgents(machineId, { fresh: true });
+    } catch (e) {
+      console.error(`app: agents.list after update failed for ${machineId}: ${e}`);
+      return undefined;
+    }
   };
 
   const saveWorkflowFor = async (machineId: string, req: WorkflowSave) => {
@@ -505,7 +511,7 @@ function App() {
     if (!core) throw new Error("machine offline");
     await core.call("workflows.save", req);
     try {
-      return { workflows: await catalogs.fetchWorkflows(machineId) };
+      return { workflows: await catalogs.fetchWorkflows(machineId, true) };
     } catch (e) {
       console.error(`app: workflows.list after save failed for ${machineId}: ${e}`);
       return { workflows: null, listError: e };
@@ -517,7 +523,7 @@ function App() {
     if (!core) throw new Error("machine offline");
     await core.call("workflows.delete", { name });
     try {
-      return { workflows: await catalogs.fetchWorkflows(machineId) };
+      return { workflows: await catalogs.fetchWorkflows(machineId, true) };
     } catch (e) {
       console.error(`app: workflows.list after delete failed for ${machineId}: ${e}`);
       return { workflows: null, listError: e };
@@ -684,7 +690,16 @@ function App() {
       onAgent={(agent, model) => draft.edit({ agent, model })}
       onLevel={(level, levelAgent, levelModel) => draft.edit({ level, levelAgent, levelModel })}
       onWorkflow={(workflow) => draft.edit({ workflow })}
-      onRefresh={catalogs.refresh}
+      onRefreshAgents={() => {
+        const id = activeMachineId();
+        if (id && catalogs.agentsFailed(id)) void catalogs.fetchAgents(id).catch((e) => console.error(`app: agents.list recovery failed for ${id}: ${e}`));
+      }}
+      canRecoverAgents={() => catalogs.agentsFailed(activeMachineId())}
+      onRefreshWorkflows={() => {
+        const id = activeMachineId();
+        if (id && catalogs.workflowsFailed(id)) void catalogs.fetchWorkflows(id).catch((e) => console.error(`app: workflows.list recovery failed for ${id}: ${e}`));
+      }}
+      canRecoverWorkflows={() => catalogs.workflowsFailed(activeMachineId())}
       lead={() =>
         isDraft() ? (
           <NewSession
@@ -716,7 +731,14 @@ function App() {
   );
 
   const renderAgents = (machineId: () => string | null) => (
-    <AgentsPage machineId={machineId} online={machineOnline} onList={listAgentsFor} onUpdate={updateAgentFor} />
+    <AgentsPage
+      machineId={machineId}
+      online={machineOnline}
+      onList={listAgentsFor}
+      onUpdate={updateAgentFor}
+      initialAgents={catalogs.cachedAgents}
+      initialCatalog={catalogs.agentCatalog}
+    />
   );
 
   const renderWorkflows = (machineId: () => string | null) => (
@@ -725,6 +747,8 @@ function App() {
       online={machineOnline}
       onListWorkflows={catalogs.fetchWorkflows}
       onListAgents={(id) => listAgentsFor(id)}
+      initialWorkflows={catalogs.cachedWorkflows}
+      initialAgents={catalogs.cachedAgents}
       onSave={saveWorkflowFor}
       onDelete={deleteWorkflowFor}
     />

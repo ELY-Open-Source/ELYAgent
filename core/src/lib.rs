@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod agents;
+pub mod agents_cache;
 pub mod ask;
 pub mod autostart;
 pub mod check;

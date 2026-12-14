@@ -37,6 +37,9 @@ export type WorkflowsPageProps = {
   online: (machineId: string | null) => boolean;
   onListWorkflows: (machineId: string) => Promise<Workflow[]>;
   onListAgents: (machineId: string) => Promise<Agents>;
+  /** Optional already-cached workflows/agents for instant first paint without waiting for network. */
+  initialWorkflows?: (machineId: string) => readonly Workflow[];
+  initialAgents?: (machineId: string) => readonly AgentInfo[];
   onSave: (machineId: string, req: WorkflowSave) => Promise<WorkflowMutationResult>;
   onDelete: (machineId: string, name: string) => Promise<WorkflowMutationResult>;
 };
@@ -184,6 +187,15 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
         loading.set(false);
         return;
       }
+      const cachedWf = untracked(() => props.initialWorkflows?.(id) ?? []);
+      const cachedAg = untracked(() => props.initialAgents?.(id) ?? []);
+      if (cachedWf.length > 0 && cachedAg.length > 0) {
+        agents.set([...cachedAg]);
+        agentsReady = true;
+        workflowsReady = true;
+        applyWorkflowsList([...cachedWf]);
+        loaded.set(true);
+      }
       load(id, gen);
       return;
     }
@@ -218,20 +230,17 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   const selectWorkflow = (w: Workflow) => {
     if (busy()) return;
     setDraft(toDraft(w, allocKey));
-    refreshAgentsLive();
   };
 
   const startNew = () => {
     if (busy() || !loaded()) return;
     setDraft(newWorkflowDraft(agents(), allocKey));
-    refreshAgentsLive();
   };
 
   const startDuplicate = () => {
     const saved = currentSaved();
     if (busy() || !loaded() || !saved) return;
     setDraft(duplicateDraft(saved, workflows(), agents(), allocKey));
-    refreshAgentsLive();
   };
 
   const cancelNew = () => {

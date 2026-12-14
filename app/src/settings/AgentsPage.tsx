@@ -12,6 +12,7 @@ import {
   View,
 } from "nsh";
 import { t } from "nsh/i18n";
+import { acceptCatalogReply, agentSignature } from "../net/catalog";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
@@ -45,8 +46,12 @@ function renderAgentError(err: AgentErrorDisplay): string {
 export type AgentsPageProps = {
   machineId: () => string | null;
   online: (machineId: string | null) => boolean;
-  onList: (machineId: string, catalog?: string) => Promise<Agents>;
-  onUpdate: (machineId: string, change: AgentChange) => Promise<void>;
+  onList: (machineId: string, catalog?: string, refresh?: boolean) => Promise<Agents>;
+  onUpdate: (machineId: string, change: AgentChange) => Promise<Agents | void>;
+  /** Optional already-cached agents for instant first paint before background refresh returns. */
+  initialAgents?: (machineId: string) => readonly AgentInfo[];
+  /** Optional already-cached per-agent catalog for instant display when expanding models. */
+  initialCatalog?: (machineId: string, agentId: string) => Catalog | null;
   /** Override poll interval for self-check and retry updates (tests use a short interval). */
   pollMs?: number;
 };
@@ -282,7 +287,7 @@ function AgentRow(props: AgentRowProps) {
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
             <ActionKey
               testID={`agent-load-models-${props.id}`}
-              label={t(props.loadingCatalog() ? "agents.models.loading" : "agents.models.load")}
+              label={t(props.loadingCatalog() ? "agents.models.loading" : props.catalog() !== undefined ? "agents.models.refresh" : "agents.models.load")}
               variant="subtle"
               icon="loop"
               insideCard
@@ -402,7 +407,8 @@ export function AgentsPage(props: AgentsPageProps) {
   const agentIds = signal<string[]>([]);
   const loading = signal(false);
   const pageError = signal<AgentErrorDisplay | null>(null);
-  const catalogs = signal<ReadonlyMap<string, Catalog>>(new Map());
+  const catalogs = signal<ReadonlyMap<string, { catalog: Catalog; signature: string }>>(new Map());
+  const latestSigs = signal<ReadonlyMap<string, string>>(new Map());
   const catalogLoading = signal<ReadonlySet<string>>(new Set());
   const catalogErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
   const busyAgents = signal<ReadonlySet<string>>(new Set());
@@ -414,12 +420,12 @@ export function AgentsPage(props: AgentsPageProps) {
   const customBusy = signal(false);
 
   let loadSeq = 0;
+  let listSeq = 0;
   let machineGen = 0;
   let lastMachine: string | null = null;
   let lastOnline = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   const catalogSeqs = new Map<string, number>();
-  const declKeys = new Map<string, string>();
 
   const invalidateCatalog = (id: string) => {
     catalogSeqs.set(id, (catalogSeqs.get(id) ?? 0) + 1);
@@ -440,19 +446,27 @@ export function AgentsPage(props: AgentsPageProps) {
     }
   };
 
+  const catalogFor = (id: string): Catalog | undefined => catalogs().get(id)?.catalog;
+
   const setAgentsList = (list: AgentInfo[]) => {
-    const nextDecls = new Map<string, string>();
+    listSeq += 1;
+    const nextSigs = new Map<string, string>();
     for (const item of list) {
-      nextDecls.set(item.decl.id, JSON.stringify(item.decl));
+      nextSigs.set(item.decl.id, agentSignature(item));
     }
-    for (const [id, prevKey] of declKeys) {
-      const nextKey = nextDecls.get(id);
-      if (nextKey === undefined || nextKey !== prevKey) {
-        invalidateCatalog(id);
+    latestSigs.set(nextSigs);
+
+    // Prune only entries whose signature no longer matches; never bump catalogSeqs so concurrent valid upgrades survive both arrival orders.
+    const curCats = catalogs();
+    if (curCats.size > 0) {
+      let changed = false;
+      const nextCats = new Map<string, { catalog: Catalog; signature: string }>();
+      for (const [id, entry] of curCats) {
+        if (nextSigs.get(id) === entry.signature) nextCats.set(id, entry);
+        else changed = true;
       }
+      if (changed) catalogs.set(nextCats);
     }
-    declKeys.clear();
-    for (const [id, key] of nextDecls) declKeys.set(id, key);
 
     agents.set(list);
     const nextIds = list.map((a) => a.decl.id);
@@ -478,7 +492,7 @@ export function AgentsPage(props: AgentsPageProps) {
     }, props.pollMs ?? CHECK_POLL_MS);
   };
 
-  const fetchAgents = async (machine: string, showLoading: boolean) => {
+  const fetchAgents = async (machine: string, showLoading: boolean, refresh = false) => {
     const seq = ++loadSeq;
     const gen = machineGen;
     clearPoll();
@@ -487,7 +501,7 @@ export function AgentsPage(props: AgentsPageProps) {
       pageError.set(null);
     }
     try {
-      const res = await props.onList(machine);
+      const res = await props.onList(machine, undefined, refresh);
       if (seq !== loadSeq || gen !== machineGen || props.machineId() !== machine) return;
       setAgentsList(res.agents);
       pageError.set(null);
@@ -513,10 +527,12 @@ export function AgentsPage(props: AgentsPageProps) {
     if (machineChanged) {
       ++machineGen;
       ++loadSeq;
+      listSeq = 0;
       clearPoll();
       setAgentsList([]);
       pageError.set(null);
       catalogs.set(new Map());
+      latestSigs.set(new Map());
       catalogLoading.set(new Set());
       catalogErrors.set(new Map());
       busyAgents.set(new Set());
@@ -534,7 +550,21 @@ export function AgentsPage(props: AgentsPageProps) {
     }
 
     if (machineChanged || cameOnline) {
-      void fetchAgents(machine, true);
+      const cached = untracked(() => props.initialAgents?.(machine) ?? []);
+      if (cached.length > 0) {
+        setAgentsList([...cached]);
+        if (props.initialCatalog) {
+          const seeded = new Map<string, { catalog: Catalog; signature: string }>();
+          for (const a of cached) {
+            const cat = untracked(() => props.initialCatalog!(machine, a.decl.id));
+            if (cat) seeded.set(a.decl.id, { catalog: cat, signature: agentSignature(a) });
+          }
+          if (seeded.size > 0) catalogs.set(seeded);
+        }
+        void fetchAgents(machine, false, true);
+      } else {
+        void fetchAgents(machine, true, true);
+      }
     }
   });
 
@@ -560,12 +590,22 @@ export function AgentsPage(props: AgentsPageProps) {
     }
   };
 
+  const applyUpdated = (machine: string, gen: number, res: Agents) => {
+    const seq = ++loadSeq;
+    clearPoll();
+    setAgentsList(res.agents);
+    pageError.set(null);
+    loading.set(false);
+    schedulePoll(machine, seq, gen, res.agents.some((a) => a.checking));
+  };
+
   const mutate = async (machine: string, agentId: string, change: AgentChange) => {
     const gen = machineGen;
     pageError.set(null);
     await withAgentBusy(agentId, gen, async () => {
+      let updated: Agents | void;
       try {
-        await props.onUpdate(machine, change);
+        updated = await props.onUpdate(machine, change);
       } catch (e) {
         console.error(`settings.agents: agents.update(${change.op}) failed for ${machine}/${agentId}: ${e}`);
         if (gen === machineGen && props.machineId() === machine) {
@@ -576,7 +616,8 @@ export function AgentsPage(props: AgentsPageProps) {
       }
       if (gen !== machineGen || props.machineId() !== machine) return;
       if (change.op === "remove") invalidateCatalog(agentId);
-      await fetchAgents(machine, false);
+      if (updated) applyUpdated(machine, gen, updated);
+      else await fetchAgents(machine, false);
     });
   };
 
@@ -585,6 +626,8 @@ export function AgentsPage(props: AgentsPageProps) {
     const gen = machineGen;
     const cseq = (catalogSeqs.get(agentId) ?? 0) + 1;
     catalogSeqs.set(agentId, cseq);
+    const startListSeq = listSeq;
+    const refresh = catalogFor(agentId) !== undefined;
     const nextLoading = new Set(catalogLoading());
     nextLoading.add(agentId);
     catalogLoading.set(nextLoading);
@@ -593,13 +636,17 @@ export function AgentsPage(props: AgentsPageProps) {
     catalogErrors.set(clearedErr);
 
     try {
-      const res = await props.onList(machine, agentId);
+      const res = await props.onList(machine, agentId, refresh);
       if (gen !== machineGen || catalogSeqs.get(agentId) !== cseq || props.machineId() !== machine) return;
-      // Only read `res.catalog`; `res.agents` was snapshotted before the slow ACP probe and must not clobber newer state.
+      // Only read `res.catalog` after shared signature validation; `res.agents` was snapshotted before the slow ACP probe.
       if (res.catalog) {
-        const nextCats = new Map(catalogs());
-        nextCats.set(agentId, res.catalog);
-        catalogs.set(nextCats);
+        const replyInfo = res.agents.find((a) => a.decl.id === agentId);
+        const signature = acceptCatalogReply(replyInfo, startListSeq, listSeq, latestSigs().get(agentId));
+        if (signature) {
+          const nextCats = new Map(catalogs());
+          nextCats.set(agentId, { catalog: res.catalog, signature });
+          catalogs.set(nextCats);
+        }
       }
     } catch (e) {
       console.error(`settings.agents: catalog load failed for ${machine}/${agentId}: ${e}`);
@@ -624,8 +671,9 @@ export function AgentsPage(props: AgentsPageProps) {
     catalogErrors.set(clearedErr);
 
     await withAgentBusy(agentId, gen, async () => {
+      let updated: Agents | void;
       try {
-        await props.onUpdate(machine, { op: "add_model", agent: agentId, model });
+        updated = await props.onUpdate(machine, { op: "add_model", agent: agentId, model });
       } catch (e) {
         console.error(`settings.agents: add_model(${model}) failed for ${machine}/${agentId}: ${e}`);
         if (gen === machineGen && props.machineId() === machine) {
@@ -637,7 +685,8 @@ export function AgentsPage(props: AgentsPageProps) {
       }
       ok = true;
       if (gen !== machineGen || props.machineId() !== machine) return;
-      await fetchAgents(machine, false);
+      if (updated) applyUpdated(machine, gen, updated);
+      else await fetchAgents(machine, false);
     });
     return ok;
   };
@@ -654,12 +703,13 @@ export function AgentsPage(props: AgentsPageProps) {
     customBusy.set(true);
     customError.set(null);
     try {
-      await props.onUpdate(machine, { op: "add", decl });
+      const updated = await props.onUpdate(machine, { op: "add", decl });
       if (gen !== machineGen || props.machineId() !== machine) return;
       invalidateCatalog(decl.id);
       customOpen.set(false);
       customDraft.set({ ...EMPTY_CUSTOM_DRAFT });
-      await fetchAgents(machine, false);
+      if (updated) applyUpdated(machine, gen, updated);
+      else await fetchAgents(machine, false);
     } catch (e) {
       console.error(`settings.agents: add custom agent ${decl.id} failed for ${machine}: ${e}`);
       if (gen === machineGen && props.machineId() === machine) customError.set(classifyAgentError(e));
@@ -706,7 +756,7 @@ export function AgentsPage(props: AgentsPageProps) {
               disabled={loading()}
               onPress={() => {
                 const m = machine();
-                if (m) void fetchAgents(m, true);
+                if (m) void fetchAgents(m, true, true);
               }}
             />
             <ActionKey
@@ -792,7 +842,7 @@ export function AgentsPage(props: AgentsPageProps) {
                       first={() => agentIds()[0] === id}
                       narrow={narrow}
                       info={() => agents().find((a) => a.decl.id === id)}
-                      catalog={() => catalogs().get(id)}
+                      catalog={() => catalogFor(id)}
                       loadingCatalog={() => catalogLoading().has(id)}
                       catalogError={() => catalogErrors().get(id) ?? null}
                       busy={() => busyAgents().has(id)}

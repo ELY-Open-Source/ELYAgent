@@ -124,8 +124,16 @@ export type ComposerProps = {
   onAgent?: (agent: string, model: string | null) => void;
   onLevel?: (level: string | null, agent: string | null, model: string | null) => void;
   onWorkflow?: (workflow: string) => void;
-  /** Refreshes agent/workflow catalogs when a selector menu opens. */
+  /** Refreshes agent/workflow catalogs when a selector menu opens (legacy/test hook). */
   onRefresh?: () => void;
+  /** Recovers only the agent catalog when the agent picker is empty. */
+  onRefreshAgents?: () => void;
+  /** Reactive gate indicating the agent catalog failed and may be retried via the empty picker. */
+  canRecoverAgents?: () => boolean;
+  /** Recovers only the workflow catalog when the workflow picker is empty. */
+  onRefreshWorkflows?: () => void;
+  /** Reactive gate indicating the workflow catalog failed and may be retried via the empty picker. */
+  canRecoverWorkflows?: () => boolean;
   /** A draft's machine and folder buttons, first in the row under the input. */
   lead?: () => JSX.Element | null;
   /** Why the draft could not be sent, over the card. */
@@ -404,6 +412,8 @@ export function Composer(props: ComposerProps) {
                   disabled={() => props.locked() || draftSending() || !props.online()}
                   onSelect={selectWorkflow}
                   onOpen={props.onRefresh}
+                  onEmptyPress={props.onRefreshWorkflows}
+                  canRecover={props.canRecoverWorkflows}
                 />
               ) : (
                 <Picker
@@ -417,6 +427,8 @@ export function Composer(props: ComposerProps) {
                   disabled={() => props.locked() || draftSending() || !props.online()}
                   onSelect={selectAgent}
                   onOpen={props.onRefresh}
+                  onEmptyPress={props.onRefreshAgents}
+                  canRecover={props.canRecoverAgents}
                 />
               )}
               {showLevel() ? (

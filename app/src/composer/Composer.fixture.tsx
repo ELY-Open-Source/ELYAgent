@@ -86,6 +86,12 @@ function Fixture() {
   const draft = signal<Draft>(freshDraft(0));
   const cachedCatalogs = signal<Record<string, AgentCatalog>>({});
   const agents = signal<AgentInfo[]>(AGENTS);
+  const workflowsList = signal<Workflow[]>(WORKFLOWS);
+  const splitRefresh = signal(false);
+  const canRecoverAgents = signal(false);
+  const canRecoverWorkflows = signal(false);
+  const agentRecoveries = signal(0);
+  const workflowRecoveries = signal(0);
   const online = signal(true);
   const canSubmit = signal(true);
   const failSend = signal(false);
@@ -134,6 +140,15 @@ function Fixture() {
       locked.set(true);
       thread.set("reviewer");
       status.set("running");
+    } else if (v === "empty-recovery") {
+      locked.set(false);
+      status.set(null);
+      splitRefresh.set(true);
+      canRecoverAgents.set(false);
+      canRecoverWorkflows.set(false);
+      agents.set([]);
+      workflowsList.set([]);
+      draft.set(freshDraft(0));
     } else if (v === "offline") {
       locked.set(false);
       status.set("running");
@@ -178,7 +193,7 @@ function Fixture() {
             levels={(agent, model) => cachedLevelsFor(cachedCatalogs()[agent], model)}
             workflow={() => draft().workflow}
             agents={agents}
-            workflows={() => WORKFLOWS}
+            workflows={workflowsList}
             online={online}
             canSubmit={canSubmit}
             onSend={async (text) => {
@@ -211,7 +226,27 @@ function Fixture() {
             onAgent={(a, m) => draft.set({ ...draft(), agent: a, model: m, level: null })}
             onLevel={(l) => draft.set({ ...draft(), level: l })}
             onWorkflow={(w) => draft.set({ ...draft(), workflow: w })}
-            onRefresh={refresh}
+            onRefresh={splitRefresh() ? undefined : refresh}
+            onRefreshAgents={
+              splitRefresh()
+                ? () => {
+                    agentRecoveries.set(agentRecoveries() + 1);
+                    canRecoverAgents.set(false);
+                    agents.set(AGENTS);
+                  }
+                : undefined
+            }
+            canRecoverAgents={splitRefresh() ? canRecoverAgents : undefined}
+            onRefreshWorkflows={
+              splitRefresh()
+                ? () => {
+                    workflowRecoveries.set(workflowRecoveries() + 1);
+                    canRecoverWorkflows.set(false);
+                    workflowsList.set(WORKFLOWS);
+                  }
+                : undefined
+            }
+            canRecoverWorkflows={splitRefresh() ? canRecoverWorkflows : undefined}
           />
         ) : null}
       </View>
@@ -225,6 +260,7 @@ function Fixture() {
         <Text class="text-foreground">{`level:${draft().level ?? "none"}`}</Text>
         <Text class="text-foreground">{`wf:${draft().workflow ?? ""}`}</Text>
         <Text class="text-foreground">{`refreshes:${refreshes()}`}</Text>
+        <Text class="text-foreground">{`recover:${agentRecoveries()}/${workflowRecoveries()}`}</Text>
         <View testID="btn-offline" role="button" onPress={() => online.set(false)}>
           <Text class="text-foreground">offline</Text>
         </View>
@@ -248,6 +284,16 @@ function Fixture() {
         </View>
         <View testID="btn-drop-refresh" role="button" onPress={() => dropOnRefresh.set(true)}>
           <Text class="text-foreground">drop-refresh</Text>
+        </View>
+        <View
+          testID="btn-fail-catalogs"
+          role="button"
+          onPress={() => {
+            canRecoverAgents.set(true);
+            canRecoverWorkflows.set(true);
+          }}
+        >
+          <Text class="text-foreground">fail-catalogs</Text>
         </View>
         <View testID="btn-s2" role="button" onPress={() => sessionKey.set("s2")}>
           <Text class="text-foreground">s2</Text>

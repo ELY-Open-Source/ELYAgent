@@ -625,7 +625,13 @@ async fn main() -> Result<(), Error> {
                 let entry = map.entry(sid).or_insert_with(|| (cfg_models.first().cloned().unwrap_or_default(), "medium".into()));
                 match request.config_id.to_string().as_str() {
                     "model" => entry.0 = val,
-                    "thought_level" => entry.1 = val,
+                    "thought_level" => {
+                        if !matches!(val.as_str(), "low" | "medium" | "high") {
+                            warn!(level = %val, "unsupported thought_level");
+                            return responder.respond_with_error(Error::invalid_params().data(format!("unsupported thought_level: {val}")));
+                        }
+                        entry.1 = val;
+                    }
                     other => {
                         warn!(config = %other, "unknown config option");
                         return responder.respond_with_error(Error::invalid_params().data(format!("unknown config option: {other}")));

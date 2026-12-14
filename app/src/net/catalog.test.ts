@@ -259,3 +259,113 @@ test("in-place CLI upgrade v1->v2 keeps concurrent v2 probe after v2 rescan, dro
   await store.fetchAgents("local");
   expect(store.agentCatalog("local", "claude")?.levels.map((l) => l.id)).toEqual(["max"]);
 });
+
+test("machineCatalogs forwards refresh flags and exposes cached agents and workflows for instant page seeding", async () => {
+  const listed = signal(true);
+  const calls: Array<{ catalog?: string; refresh?: boolean }> = [];
+  const fakeCore = {
+    listed: () => listed(),
+    call: (method: string, params?: { catalog?: string; refresh?: boolean }) => {
+      if (method === "agents.list") {
+        calls.push({ ...(params ?? {}) });
+        return Promise.resolve({
+          agents: [{ decl: { id: "claude", name: "Claude", detect: "claude", command: ["claude"] }, found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } } }],
+          catalog: params?.catalog ? { models: [{ id: "opus", name: "Opus" }], current: "opus", levels: [] } : null,
+        });
+      }
+      if (method === "workflows.list") {
+        return Promise.resolve([{ name: "ely", roles: [], prompt: "", default: true, builtin: true }]);
+      }
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+
+  const store = machineCatalogs(
+    (id) => (id === "local" ? fakeCore : null),
+    () => "local",
+  );
+  await Promise.resolve();
+  expect(calls).toEqual([{}]);
+  expect(store.cachedAgents("local").map((a) => a.decl.id)).toEqual(["claude"]);
+  expect(store.cachedWorkflows("local").map((w) => w.name)).toEqual(["ely"]);
+
+  await store.fetchAgents("local", true);
+  await store.fetchAgentCatalog("local", "claude", false);
+  await store.fetchAgentCatalog("local", "claude", true);
+  expect(calls).toEqual([{}, { refresh: true }, { catalog: "claude" }, { catalog: "claude", refresh: true }]);
+});
+
+test("fetchAgents and fetchWorkflows dedup in-flight calls and derive failed state without refetching loaded 0-enabled lists", async () => {
+  const listed = signal(true);
+  let agentCalls = 0;
+  let wfCalls = 0;
+  let settleAgents: ((ok: boolean) => void) | null = null;
+  let settleWfs: ((ok: boolean) => void) | null = null;
+
+  const fakeCore = {
+    listed: () => listed(),
+    call: (method: string) => {
+      if (method === "agents.list") {
+        agentCalls += 1;
+        return new Promise((resolve, reject) => {
+          settleAgents = (ok) => (ok ? resolve({ agents: [], catalog: null }) : reject(new Error("boom-agents")));
+        });
+      }
+      if (method === "workflows.list") {
+        wfCalls += 1;
+        return new Promise((resolve, reject) => {
+          settleWfs = (ok) => (ok ? resolve([]) : reject(new Error("boom-wfs")));
+        });
+      }
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+
+  const store = machineCatalogs(
+    (id) => (id === "local" ? fakeCore : null),
+    () => "local",
+  );
+  // Initial effect kicked off 1 in-flight request each; failed flags must be false while in-flight.
+  expect(agentCalls).toBe(1);
+  expect(wfCalls).toBe(1);
+  expect(store.agentsFailed("local")).toBe(false);
+  expect(store.workflowsFailed("local")).toBe(false);
+
+  // Concurrent non-refresh calls dedup onto the same in-flight promise.
+  const aDup = store.fetchAgents("local").catch(() => null);
+  const wDup = store.fetchWorkflows("local").catch(() => null);
+  expect(agentCalls).toBe(1);
+  expect(wfCalls).toBe(1);
+
+  // Failing the initial fetch flips derived failed state to true.
+  settleAgents!(false);
+  settleWfs!(false);
+  await Promise.all([aDup, wDup]);
+  expect(store.agentsFailed("local")).toBe(true);
+  expect(store.workflowsFailed("local")).toBe(true);
+
+  // Starting a recovery fetch clears failed immediately while in-flight, and a duplicate click reuses it.
+  const aRetry = store.fetchAgents("local");
+  const aRetryDup = store.fetchAgents("local");
+  const wRetry = store.fetchWorkflows("local");
+  expect(agentCalls).toBe(2);
+  expect(wfCalls).toBe(2);
+  expect(store.agentsFailed("local")).toBe(false);
+  expect(store.workflowsFailed("local")).toBe(false);
+
+  // Resolving with empty lists (e.g. 0 enabled agents) keeps failed === false.
+  settleAgents!(true);
+  settleWfs!(true);
+  await Promise.all([aRetry, aRetryDup, wRetry]);
+  expect(store.agentsFailed("local")).toBe(false);
+  expect(store.workflowsFailed("local")).toBe(false);
+
+  // Post-mutation `fresh: true` starts a new RPC even while another fetch is in-flight.
+  const p1 = store.fetchAgents("local");
+  const firstSettle = settleAgents!;
+  const p2 = store.fetchAgents("local", { fresh: true });
+  expect(agentCalls).toBe(4);
+  firstSettle(true);
+  settleAgents!(true);
+  await Promise.all([p1, p2]);
+});

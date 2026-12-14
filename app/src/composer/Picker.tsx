@@ -22,6 +22,10 @@ export type PickerProps = {
   onSelect: (value: string) => void;
   /** Called immediately when the menu opens, so the caller can refresh choices without delaying the expansion. */
   onOpen?: () => void;
+  /** Called when the user clicks an enabled trigger whose list is currently empty (e.g. recovering from an initial list failure). */
+  onEmptyPress?: () => void;
+  /** Reactive gate for `onEmptyPress`; defaults to true when `onEmptyPress` is provided. */
+  canRecover?: () => boolean;
   /** Which side of the trigger the expanded menu grows toward; defaults to "top". */
   placement?: "top" | "bottom";
 };
@@ -337,6 +341,8 @@ export function Picker(props: PickerProps) {
   let target = false;
 
   const canOpen = () => !props.disabled() && props.items().length > 0;
+  const canRecover = () => !props.disabled() && props.items().length === 0 && Boolean(props.onEmptyPress) && (props.canRecover ? props.canRecover() : true);
+  const canInteract = () => canOpen() || canRecover();
 
   const restoreFocus = () => {
     if (props.disabled() || !trigger) return;
@@ -373,7 +379,13 @@ export function Picker(props: PickerProps) {
     }
   };
 
-  const toggle = () => void locate().then(() => setOpen(!target, true));
+  const toggle = () => {
+    if (canRecover()) {
+      props.onEmptyPress?.();
+      return;
+    }
+    void locate().then(() => setOpen(!target, true));
+  };
 
   effect(() => {
     if (!canOpen() && (open() || target)) {
@@ -400,14 +412,14 @@ export function Picker(props: PickerProps) {
         ref={(r) => (trigger = r)}
         testID={props.testID}
         role="button"
-        disabled={!canOpen()}
-        focusable={canOpen()}
+        disabled={!canInteract()}
+        focusable={canInteract()}
         accessibilityLabel={props.label()}
-        accessibilityState={{ expanded: open(), disabled: !canOpen() }}
+        accessibilityState={{ expanded: open(), disabled: !canInteract() }}
         sharedBounds={open() ? undefined : props.sharedId}
         sharedTransition={transition()}
-        hoverStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
-        focusVisibleStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
+        hoverStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
+        focusVisibleStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
         onLayout={(e) => box.set(e.bounds.size)}
         onPress={toggle}
         style={{
@@ -419,7 +431,7 @@ export function Picker(props: PickerProps) {
           marginLeft: -space(2),
           paddingHorizontal: space(2),
           borderRadius: token("radius"),
-          opacity: open() ? 0 : canOpen() ? shell : dim,
+          opacity: open() ? 0 : canInteract() ? shell : dim,
         }}
       >
         <Text

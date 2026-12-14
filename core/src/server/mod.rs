@@ -20,9 +20,9 @@ use tokio::task::JoinHandle;
 use anyhow::Context;
 use tracing::{error, info, warn};
 
-use crate::acp::Choice;
 use crate::ask::{AskReply, AskRequest, TasksReply, TasksRequest, WaitRequest};
-use crate::agents::{self, AgentError, Catalog, Decl, Found, Settings};
+use crate::agents::{self, AgentError, Decl, Settings};
+use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::check::{self, Outcome};
 use crate::dirs;
 use crate::files;
@@ -46,9 +46,6 @@ pub(crate) const ENVELOPE: usize = 256;
 
 /// The session and thread whose new events a connection receives.
 type Watch = Option<(String, String)>;
-
-/// A model list with the declaration and installed CLI it was read from.
-type Cached = (Decl, Found, Vec<Choice>);
 
 /// A thread.read running on the blocking pool, and the watch to put back if it fails.
 struct Reading {
@@ -74,8 +71,10 @@ pub struct Core {
     path: OsString,
     sessions: Arc<Sessions>,
     settings: tokio::sync::Mutex<Settings>,
-    /// Model lists read by `agents.list` with the declaration and installed CLI they came from, checked when a model is turned on.
-    catalogs: Mutex<HashMap<String, Cached>>,
+    /// In-memory PATH scan cache with single-flight deduplication.
+    scan_cache: Arc<ScanCache>,
+    /// In-memory and disk-persisted (`catalog-cache.json`) ACP model/level cache.
+    catalog_cache: Arc<CatalogCache>,
     /// Added agents whose self-check is running, with the number of that run; only that run may store results.
     checking: Mutex<HashMap<String, u64>>,
     runs: AtomicU64,
@@ -94,6 +93,9 @@ impl Core {
     pub fn open(home: &Path, dir: &Path, token: String, path: OsString) -> anyhow::Result<Arc<Self>> {
         let settings = Settings::load(dir)?;
         let sessions = Sessions::open(&dir.join("sessions"), settings.clone())?;
+        let scan_cache = Arc::new(ScanCache::new());
+        let catalog_cache = CatalogCache::load(dir);
+        sessions.set_caches(path.clone(), scan_cache.clone(), catalog_cache.clone());
         let link = LinkManager::open(dir)?;
         let name = gethostname::gethostname().to_string_lossy().into_owned();
         let (remote_epoch, _) = watch::channel(0u64);
@@ -105,7 +107,8 @@ impl Core {
             path,
             sessions,
             settings: tokio::sync::Mutex::new(settings),
-            catalogs: Mutex::default(),
+            scan_cache,
+            catalog_cache,
             checking: Mutex::default(),
             runs: AtomicU64::new(0),
             remote: Mutex::new(RemoteSlot { epoch: 0, dir_seq: 0, known_seq: 0, backend: None, known: Vec::new() }),
@@ -169,10 +172,10 @@ impl Core {
         self.remote_epoch.send_replace(slot.epoch);
     }
 
-    /// Logs which agents are installed.
+    /// Pre-warms the in-memory scan cache and logs which agents are installed.
     pub async fn scan(self: Arc<Self>) {
         let decls = self.settings.lock().await.decls();
-        if let Err(e) = agents::scan(&decls, &self.path).await {
+        if let Err(e) = self.scan_cache.scan(&decls, &self.path, true).await {
             error!("agent scan: {e}");
         }
     }
@@ -211,7 +214,7 @@ impl Core {
                 Ok(Reply::SessionDelete)
             }
             Call::ThreadRead(_) => unreachable!("thread.read is answered in order on its connection"),
-            Call::AgentsList(a) => self.agents(a.catalog).await.map(Reply::AgentsList),
+            Call::AgentsList(a) => self.agents(a.catalog, a.refresh.unwrap_or(false)).await.map(Reply::AgentsList),
             Call::AgentsUpdate(change) => self.update(change).await.map(|()| Reply::AgentsUpdate),
             Call::FilesTree(t) => {
                 let (dir, base) = self.sessions.files(&t.session)?;
@@ -320,17 +323,28 @@ impl Core {
         Ok(Reading { id, previous, task })
     }
 
-    /// Scans PATH on every call, as the settings page lists agents when it opens.
-    async fn agents(&self, catalog: Option<String>) -> Result<Agents, Failure> {
-        let (settings, checking) = {
+    /// Lists declarations with cached PATH probes (or fresh `--version` probes when `refresh` is set) and optional cached/live model catalog.
+    async fn agents(&self, catalog: Option<String>, refresh: bool) -> Result<Agents, Failure> {
+        let (settings, checking, cat_seq) = {
             let settings = self.settings.lock().await;
-            (settings.clone(), lock(&self.checking).clone())
+            (settings.clone(), lock(&self.checking).clone(), self.catalog_cache.next_generation())
         };
         let decls = settings.decls();
-        let found = agents::scan(&decls, &self.path).await?;
-        let catalog = match catalog {
-            Some(id) => Some(self.catalog(&settings, &id).await?),
-            None => None,
+        let (found, catalog) = match catalog {
+            Some(id) => {
+                let decl = decls.iter().find(|d| d.id == id).cloned().ok_or_else(|| AgentError::Unknown(id.clone()))?;
+                // Probe the requested agent once and reuse that exact `Found` for both the returned list and catalog lookup.
+                let target_found = self.scan_cache.installed(&decl, &self.path, refresh).await?;
+                let others: Vec<Decl> = decls.iter().filter(|d| d.id != id).cloned().collect();
+                let mut found = self.scan_cache.scan(&others, &self.path, false).await?;
+                found.push(target_found.clone());
+                if !self.settings.lock().await.decls().contains(&decl) {
+                    return Err(AgentError::Unknown(id).into());
+                }
+                let cat = self.catalog_cache.load_or_probe(&decl, &target_found, &self.home, refresh, cat_seq).await?;
+                (found, Some(cat))
+            }
+            None => (self.scan_cache.scan(&decls, &self.path, refresh).await?, None),
         };
         let builtin: Vec<String> = agents::builtin().into_iter().map(|d| d.id).collect();
         let agents = decls
@@ -348,68 +362,95 @@ impl Core {
         Ok(Agents { agents, catalog })
     }
 
-    async fn catalog(&self, settings: &Settings, id: &str) -> Result<Catalog, Failure> {
-        let decl = settings.decls().into_iter().find(|d| d.id == id).ok_or_else(|| AgentError::Unknown(id.to_owned()))?;
-        let found = self.installed(&decl).await?;
-        let catalog = agents::catalog(&decl, &self.home).await?;
-        lock(&self.catalogs).insert(id.to_owned(), (decl, found, catalog.models.clone()));
-        Ok(catalog)
-    }
-
-    /// Where the agent's CLI is now and its version, so a cached catalog of an upgraded CLI is read again.
-    async fn installed(&self, decl: &Decl) -> Result<Found, Failure> {
-        let found = agents::scan(std::slice::from_ref(decl), &self.path).await?;
-        found.into_iter().next().ok_or_else(|| AgentError::NotInstalled(decl.id.clone()).into())
-    }
-
-    /// Applies one change to a copy, saves it, then hands the declarations to the sessions; an added agent gets a self-check.
+    /// Applies one change to a copy, running slow PATH/ACP probes off the settings lock, then saves and hands declarations to sessions.
     async fn update(self: &Arc<Self>, change: AgentChange) -> Result<(), Failure> {
-        let mut settings = self.settings.lock().await;
-        let mut next = settings.clone();
-        let (mut added, mut removed) = (None, None);
-        match change {
-            AgentChange::Add { decl } => {
-                next.add_custom(decl.clone())?;
-                added = Some(decl);
-            }
-            AgentChange::Remove { id } => {
-                next.remove_custom(&id)?;
-                removed = Some(id);
-            }
-            AgentChange::Enable { id, on } => {
-                let decls: Vec<_> = next.decls().into_iter().filter(|d| on && d.id == id).collect();
-                let found = agents::scan(&decls, &self.path).await?;
-                next.set_agent(&id, on, &found)?;
-            }
-            AgentChange::Model { agent, model, on } => {
-                let enabled = next.agents.get(&agent).is_some_and(|e| e.on);
-                let is_manual = next.agents.get(&agent).is_some_and(|e| e.manual.iter().any(|m| m == &model));
-                let models = match next.decls().into_iter().find(|d| on && enabled && !is_manual && d.id == agent) {
-                    None => Vec::new(),
-                    Some(decl) => {
-                        let found = self.installed(&decl).await?;
-                        let cached = lock(&self.catalogs).get(&agent).filter(|(d, f, _)| *d == decl && *f == found).map(|(_, _, m)| m.clone());
-                        match cached {
-                            Some(models) => models,
-                            None => self.catalog(&next, &agent).await?.models,
+        loop {
+            let preflight = match &change {
+                AgentChange::Enable { id, on: true } => {
+                    let decl = self.settings.lock().await.decls().into_iter().find(|d| d.id == *id);
+                    match decl {
+                        Some(decl) => {
+                            let found = self.scan_cache.scan(std::slice::from_ref(&decl), &self.path, false).await?;
+                            Some((decl, found, Vec::new()))
                         }
+                        None => None,
                     }
-                };
-                next.set_model(&agent, &model, on, &models)?;
+                }
+                AgentChange::Model { agent, model, on: true } => {
+                    let snap = {
+                        let settings = self.settings.lock().await;
+                        let enabled = settings.agents.get(agent).is_some_and(|e| e.on);
+                        let is_manual = settings.agents.get(agent).is_some_and(|e| e.manual.iter().any(|m| m == model));
+                        let cat_seq = self.catalog_cache.next_generation();
+                        settings.decls().into_iter().find(|d| enabled && !is_manual && d.id == *agent).map(|d| (d, cat_seq))
+                    };
+                    match snap {
+                        Some((decl, cat_seq)) => {
+                            let found = self.scan_cache.installed(&decl, &self.path, false).await?;
+                            let models = match self.catalog_cache.models(&decl, &found) {
+                                Some(models) => models,
+                                None => self.catalog_cache.load_or_probe(&decl, &found, &self.home, false, cat_seq).await?.models,
+                            };
+                            Some((decl, vec![found], models))
+                        }
+                        None => None,
+                    }
+                }
+                _ => None,
+            };
+
+            let mut settings = self.settings.lock().await;
+            let mut next = settings.clone();
+            let (mut added, mut removed) = (None, None);
+            match &change {
+                AgentChange::Add { decl } => {
+                    next.add_custom(decl.clone())?;
+                    added = Some(decl.clone());
+                }
+                AgentChange::Remove { id } => {
+                    next.remove_custom(id)?;
+                    removed = Some(id.clone());
+                }
+                AgentChange::Enable { id, on } => {
+                    let found = if *on {
+                        match &preflight {
+                            Some((decl, found, _)) if next.decls().contains(decl) => found.clone(),
+                            _ if next.decls().iter().any(|d| d.id == *id) => continue,
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    next.set_agent(id, *on, &found)?;
+                }
+                AgentChange::Model { agent, model, on } => {
+                    let enabled = next.agents.get(agent).is_some_and(|e| e.on);
+                    let is_manual = next.agents.get(agent).is_some_and(|e| e.manual.iter().any(|m| m == model));
+                    let models = if *on && enabled && !is_manual {
+                        match &preflight {
+                            Some((decl, _, models)) if next.decls().contains(decl) => models.clone(),
+                            _ if next.decls().iter().any(|d| d.id == *agent) => continue,
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    next.set_model(agent, model, *on, &models)?;
+                }
+                AgentChange::AddModel { agent, model } => next.add_model(agent, model)?,
             }
-            AgentChange::AddModel { agent, model } => next.add_model(&agent, &model)?,
+            next.save(&self.dir)?;
+            self.sessions.set_settings(next.clone());
+            *settings = next;
+            if let Some(id) = removed {
+                self.catalog_cache.remove(&id);
+                lock(&self.checking).remove(&id);
+            }
+            if let Some(decl) = added {
+                self.start_check(decl);
+            }
+            return Ok(());
         }
-        next.save(&self.dir)?;
-        self.sessions.set_settings(next.clone());
-        *settings = next;
-        if let Some(id) = removed {
-            lock(&self.catalogs).remove(&id);
-            lock(&self.checking).remove(&id);
-        }
-        if let Some(decl) = added {
-            self.start_check(decl);
-        }
-        Ok(())
     }
 
     /// Listens on a loopback port, names it with the token in `<dir>/core.json`, then continues the Goal sessions the last Core left running, so their `ely tasks` reaches this Core.

@@ -443,6 +443,9 @@ agents.models.count:
 agents.models.load:
   en: "Load models"
   zh-CN: "获取模型"
+agents.models.refresh:
+  en: "Refresh models"
+  zh-CN: "刷新模型"
 agents.models.loading:
   en: "Loading models"
   zh-CN: "获取模型中"

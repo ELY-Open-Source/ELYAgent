@@ -1,4 +1,4 @@
-import { effect, signal } from "nsh";
+import { effect, signal, untracked } from "nsh";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
@@ -15,8 +15,21 @@ export type Catalog = {
 const catalogKey = (machineId: string, agentId: string) => `${machineId}\u001f${agentId}`;
 
 /** Fingerprint of an agent's declaration and installed CLI so recreated or upgraded agents invalidate cached catalogs. */
-function agentSignature(info: AgentInfo): string {
+export function agentSignature(info: AgentInfo): string {
   return JSON.stringify([info.decl, info.found?.path ?? null, info.found?.version ?? null]);
+}
+
+/** Shared acceptance rule for catalog replies: returns the reply's signature when it still matches the latest agent list, else null. */
+export function acceptCatalogReply(
+  replyInfo: AgentInfo | undefined,
+  listSeqAtStart: number,
+  currentListSeq: number,
+  latestSig: string | undefined,
+): string | null {
+  if (!replyInfo) return null;
+  const sig = agentSignature(replyInfo);
+  if (currentListSeq > listSeqAtStart && latestSig !== sig) return null;
+  return sig;
 }
 
 type CachedAgentCatalog = {
@@ -40,6 +53,8 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
   const workflowInFlight = new Map<string, { seq: number; promise: Promise<Workflow[]> }>();
   const workflowLatest = new Map<string, { seq: number; list: Workflow[] }>();
   const workflowFailed = new Map<string, { seq: number; error: unknown }>();
+  const statusTick = signal(0);
+  const bumpStatus = () => untracked(() => statusTick.set(statusTick() + 1));
 
   const activeAgents = () => {
     const cur = catalog();
@@ -112,7 +127,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentCatalogs.set(next);
   };
 
-  const fetchAgentCatalog = (targetId: string, agentId: string): Promise<Agents> => {
+  const fetchAgentCatalog = (targetId: string, agentId: string, refresh = false): Promise<Agents> => {
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
     const key = catalogKey(targetId, agentId);
@@ -120,22 +135,26 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentCatalogSeqs.set(key, seq);
     const startListSeq = latestListSeq.get(targetId) ?? 0;
     const dropGen = dropGens.get(targetId) ?? 0;
-    return target.call("agents.list", { catalog: agentId }).then((res) => {
+    return target.call("agents.list", refresh ? { catalog: agentId, refresh: true } : { catalog: agentId }).then((res) => {
       if ((dropGens.get(targetId) ?? 0) !== dropGen || agentCatalogSeqs.get(key) !== seq) return res;
       const info = res.agents.find((a) => a.decl.id === agentId);
-      if (!info || !res.catalog) return res;
-      const signature = agentSignature(info);
-      if ((latestListSeq.get(targetId) ?? 0) > startListSeq && latestAgentSigs().get(targetId)?.get(agentId) !== signature) {
-        return res;
-      }
+      if (!res.catalog) return res;
+      const signature = acceptCatalogReply(info, startListSeq, latestListSeq.get(targetId) ?? 0, latestAgentSigs().get(targetId)?.get(agentId));
+      if (!signature) return res;
       setAgentCatalog(targetId, agentId, { catalog: res.catalog, signature });
       return res;
     });
   };
 
-  const fetchAgentsList = (targetId: string): Promise<Agents> => {
+  const fetchAgentsList = (targetId: string, opts?: boolean | { refresh?: boolean; fresh?: boolean }): Promise<Agents> => {
+    const refresh = typeof opts === "boolean" ? opts : Boolean(opts?.refresh);
+    const fresh = typeof opts === "object" && Boolean(opts?.fresh);
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
+    if (!refresh && !fresh) {
+      const existing = agentInFlight.get(targetId);
+      if (existing) return existing.promise;
+    }
     const seq = (agentSeqs.get(targetId) ?? 0) + 1;
     agentSeqs.set(targetId, seq);
     const resolveSuperseded = (): Promise<Agents> | null => {
@@ -150,12 +169,16 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       if (latest && latest.seq > seq) return Promise.resolve(latest.value);
       return Promise.reject(new Error("machine offline"));
     };
-    const promise = target.call("agents.list", {}).then(
+    const promise = target.call("agents.list", refresh ? { refresh: true } : {}).then(
       (res) => {
         if (agentInFlight.get(targetId)?.seq === seq) agentInFlight.delete(targetId);
         const superseded = resolveSuperseded();
-        if (superseded) return superseded;
+        if (superseded) {
+          bumpStatus();
+          return superseded;
+        }
         agentLatest.set(targetId, { seq, value: res });
+        bumpStatus();
         syncAgentSnapshots(targetId, res.agents);
         if (active() === targetId) {
           const prev = catalog();
@@ -166,18 +189,27 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       (err) => {
         if (agentInFlight.get(targetId)?.seq === seq) agentInFlight.delete(targetId);
         const superseded = resolveSuperseded();
-        if (superseded) return superseded;
+        if (superseded) {
+          bumpStatus();
+          return superseded;
+        }
         agentFailed.set(targetId, { seq, error: err });
+        bumpStatus();
         throw err;
       },
     );
     agentInFlight.set(targetId, { seq, promise });
+    bumpStatus();
     return promise;
   };
 
-  const fetchWorkflowsList = (targetId: string): Promise<Workflow[]> => {
+  const fetchWorkflowsList = (targetId: string, fresh = false): Promise<Workflow[]> => {
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
+    if (!fresh) {
+      const existing = workflowInFlight.get(targetId);
+      if (existing) return existing.promise;
+    }
     const seq = (workflowSeqs.get(targetId) ?? 0) + 1;
     workflowSeqs.set(targetId, seq);
     const resolveSuperseded = (): Promise<Workflow[]> | null => {
@@ -196,8 +228,12 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       (res) => {
         if (workflowInFlight.get(targetId)?.seq === seq) workflowInFlight.delete(targetId);
         const superseded = resolveSuperseded();
-        if (superseded) return superseded;
+        if (superseded) {
+          bumpStatus();
+          return superseded;
+        }
         workflowLatest.set(targetId, { seq, list: res });
+        bumpStatus();
         if (active() === targetId) {
           const prev = catalog();
           catalog.set({ machine: targetId, agents: prev?.machine === targetId ? prev.agents : [], workflows: res });
@@ -207,12 +243,17 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       (err) => {
         if (workflowInFlight.get(targetId)?.seq === seq) workflowInFlight.delete(targetId);
         const superseded = resolveSuperseded();
-        if (superseded) return superseded;
+        if (superseded) {
+          bumpStatus();
+          return superseded;
+        }
         workflowFailed.set(targetId, { seq, error: err });
+        bumpStatus();
         throw err;
       },
     );
     workflowInFlight.set(targetId, { seq, promise });
+    bumpStatus();
     return promise;
   };
 
@@ -236,6 +277,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
         agentInFlight.delete(targetId);
         workflowSeqs.set(targetId, (workflowSeqs.get(targetId) ?? 0) + 1);
         workflowInFlight.delete(targetId);
+        bumpStatus();
       }
       return;
     }
@@ -254,6 +296,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       latestAgentSigs.set(nextSigs);
     }
     for (const cache of [agentSeqs, agentInFlight, agentLatest, agentFailed, workflowSeqs, workflowInFlight, workflowLatest, workflowFailed]) cache.delete(id);
+    bumpStatus();
     if (agentCatalogs().has(id)) {
       const next = new Map(agentCatalogs());
       next.delete(id);
@@ -270,10 +313,42 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return entry.catalog;
   };
 
+  const cachedAgents = (machineId: string | null | undefined): readonly AgentInfo[] => {
+    if (!machineId) return [];
+    return agentLatest.get(machineId)?.value.agents ?? [];
+  };
+
+  const cachedWorkflows = (machineId: string | null | undefined): readonly Workflow[] => {
+    if (!machineId) return [];
+    return workflowLatest.get(machineId)?.list ?? [];
+  };
+
+  const agentsFailed = (machineId: string | null | undefined): boolean => {
+    statusTick();
+    if (!machineId || agentInFlight.has(machineId)) return false;
+    const failed = agentFailed.get(machineId);
+    if (!failed) return false;
+    const latest = agentLatest.get(machineId);
+    return !latest || failed.seq > latest.seq;
+  };
+
+  const workflowsFailed = (machineId: string | null | undefined): boolean => {
+    statusTick();
+    if (!machineId || workflowInFlight.has(machineId)) return false;
+    const failed = workflowFailed.get(machineId);
+    if (!failed) return false;
+    const latest = workflowLatest.get(machineId);
+    return !latest || failed.seq > latest.seq;
+  };
+
   return {
     catalog: () => catalog(),
     agents: activeAgents,
     workflows: activeWorkflows,
+    cachedAgents,
+    cachedWorkflows,
+    agentsFailed,
+    workflowsFailed,
     agentCatalog,
     fetchAgents: fetchAgentsList,
     fetchAgentCatalog,

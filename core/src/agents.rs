@@ -76,7 +76,7 @@ pub fn builtin() -> Vec<Decl> {
 }
 
 /// An agent whose detect executable resolved on PATH.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Found {
     pub id: String,
     pub path: PathBuf,
@@ -106,6 +106,11 @@ pub async fn scan(decls: &[Decl], path: &OsStr) -> Result<Vec<Found>, AcpError> 
         }
     }
     Ok(found.into_iter().map(|(_, f)| f).collect())
+}
+
+/// Probes `<path> --version` with the standard timeout and process-tree cleanup.
+pub(crate) async fn probe_version(path: &Path) -> Result<String, String> {
+    version(path, VERSION_TIMEOUT).await
 }
 
 /// Runs `--version`; on timeout the whole process tree is killed, including children of PATH shims.

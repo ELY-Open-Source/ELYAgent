@@ -360,3 +360,46 @@ test("Flow content column and Composer card share exact left edge and width at 3
   expect(wBlock.x).toBe(12);
   expect(wBlock.width).toBe(296);
 });
+
+test("empty Agent/Workflow pickers stay disabled unless failed, then recover only their own catalog without refetching once loaded", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "empty-recovery" } });
+  await app.waitFor("id:composer-agent");
+  // While loading or loaded with 0 enabled agents, empty picker is disabled and cannot be pressed to fire requests.
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.enabled("id:composer-agent")).toBe(false);
+  expect(app.shows("text:recover:0/0")).toBe(true);
+
+  // Same for empty Workflow picker when not in failed state.
+  await app.press("role:checkbox[Swarm]");
+  await app.waitFor("id:composer-workflow");
+  expect(app.accessibility("id:composer-workflow")!.disabled).toBe(true);
+  expect(app.enabled("id:composer-workflow")).toBe(false);
+  expect(app.shows("text:recover:0/0")).toBe(true);
+  await app.press("role:checkbox[Swarm]");
+  await app.waitFor("id:composer-agent");
+
+  // Once catalog load fails (`canRecover*` becomes true), pickers enable and recover only their own catalog.
+  await app.press("id:btn-fail-catalogs");
+  await app.waitUntil(() => app.accessibility("id:composer-agent")!.disabled === false);
+  await app.press("id:composer-agent");
+  await app.waitFor("text:recover:1/0");
+  await app.waitFor("id:composer-agent >> text:Claude Code / opus");
+
+  // Once loaded, opening Agent picker opens the menu without firing another recovery or workflow fetch.
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  expect(app.shows("text:recover:1/0")).toBe(true);
+  await app.keyboard.press("escape");
+
+  // Switching to Swarm while workflows failed lets Workflow picker recover ONLY workflows.
+  await app.press("role:checkbox[Swarm]");
+  await app.waitFor("id:composer-workflow");
+  expect(app.accessibility("id:composer-workflow")!.disabled).toBe(false);
+  await app.press("id:composer-workflow");
+  await app.waitFor("text:recover:1/1");
+  await app.waitFor("id:composer-workflow >> text:ely");
+
+  await app.press("id:composer-workflow");
+  await app.waitFor("id:composer-workflow:menu");
+  expect(app.shows("text:recover:1/1")).toBe(true);
+});

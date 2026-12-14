@@ -174,11 +174,14 @@ pub struct FilePath {
     pub path: String,
 }
 
-/// `catalog` names an agent whose models and levels are read by opening a session with it.
+/// `catalog` names an agent whose models and levels are read by opening a session with it; `refresh` bypasses scan/catalog caches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct AgentsList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refresh: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

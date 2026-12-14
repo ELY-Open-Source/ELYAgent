@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -6,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue};
+use agent_client_protocol::v1::schema::SessionConfigOption;
 use anyhow::{Context, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -16,15 +17,21 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, error, info, warn};
 
 use crate::acp::{self, AcpError, Connection, Policy};
-use crate::agents::{AgentError, Decl, Settings};
+use crate::agents::{AgentError, Decl, Found, Settings};
+use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::files::{self, FilesError};
 use crate::protocol;
 use crate::store::{self, Kind, Status, Thread};
 
+mod config;
 mod disk;
 mod followup;
 mod goal;
 mod swarm;
+
+use config::open_session;
+#[cfg(test)]
+use config::resolve_model;
 
 pub(crate) use disk::{canonical, new_id};
 use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, reconcile_pending, save, valid_id};
@@ -148,6 +155,7 @@ impl Agent {
 }
 
 type Reply = oneshot::Sender<Result<protocol::Answer, SessionError>>;
+type AgentCaches = (OsString, Arc<ScanCache>, Arc<CatalogCache>);
 
 /// Logs events the connection delivered to no session receiver: those sent before a receiver was set; ends with the connection.
 async fn unrouted(mut raw: UnboundedReceiver<(String, acp::Event)>) {
@@ -298,6 +306,8 @@ pub struct Sessions {
     notes: broadcast::Sender<Note>,
     /// Consults asked with `ely ask`, by ticket.
     tickets: Mutex<HashMap<String, swarm::Ticket>>,
+    /// Optional scan & catalog caches installed by Core so live sessions refresh cached models/levels.
+    caches: Mutex<Option<AgentCaches>>,
 }
 
 /// The first message with whitespace runs collapsed, cut to TITLE_CHARS characters; applied on create and on load.
@@ -362,7 +372,30 @@ impl Sessions {
             live.insert(name, session);
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
-        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default() }))
+        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default() }))
+    }
+
+    pub(crate) fn set_caches(&self, path: OsString, scan: Arc<ScanCache>, catalog: Arc<CatalogCache>) {
+        *self.caches.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, scan, catalog));
+    }
+
+    /// Captures the CLI's current `Found` and catalog generation before spawning an agent so late results stay tied to that CLI version.
+    pub(super) async fn prepare_catalog(&self, decl: &Decl) -> Option<(Found, u64)> {
+        let (path, scan, catalog) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let seq = catalog.next_generation();
+        match scan.installed(decl, &path, false).await {
+            Ok(found) => Some((found, seq)),
+            Err(e) => {
+                warn!(agent = %decl.id, kind = ?e.kind, error = %e.message, "skipping opportunistic catalog update: CLI probe failed");
+                None
+            }
+        }
+    }
+
+    pub(super) fn record_catalog(&self, decl: Decl, ctx: Option<(Found, u64)>, options: Option<Vec<SessionConfigOption>>) {
+        let (Some((found, seq)), Some(options)) = (ctx, options) else { return };
+        let Some((_, _, catalog)) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        tokio::task::spawn_blocking(move || catalog.merge_options(decl, found, &options, seq));
     }
 
     /// Replaces the agent settings after they change; agents already running keep going until their session reconnects.
@@ -792,26 +825,34 @@ impl Sessions {
         session.record(kind).context("record agent event")
     }
 
-    /// Checks the agent and model are still enabled, starts the agent, opens or resumes its ACP session, applies the model and level, and keeps the agent.
+    /// Probes CLI version first, then verifies the agent and model are enabled right before starting, opens/resumes ACP, and keeps the agent.
     async fn connect(&self, id: &str, mut cancel: watch::Receiver<u64>, epoch: u64) -> anyhow::Result<Arc<Agent>> {
         let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
-        let decl = self.usable(&meta)?;
         let started = async {
+            let decl_hint = self.usable(&meta).ok();
+            let cat_ctx = match decl_hint.as_ref() {
+                Some(d) => self.prepare_catalog(d).await,
+                None => None,
+            };
+            let decl = self.usable(&meta)?;
+            let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
             tokio::spawn(unrouted(raw));
             let mode = decl.main.mode.as_deref();
-            match open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level]).await {
-                Ok(session) => Ok((conn, session)),
+            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level]).await;
+            self.record_catalog(decl.clone(), cat_ctx, options);
+            match res {
+                Ok(session) => Ok((conn, session, decl.worker.mode)),
                 Err(e) => {
                     if let Err(c) = conn.close().await {
                         warn!(session = %id, error = %c, "agent close after failed open");
                     }
-                    Err(e)
+                    Err(anyhow::Error::from(e))
                 }
             }
         };
-        let (conn, session) = tokio::select! {
+        let (conn, session, worker_mode) = tokio::select! {
             started = started => started?,
             _ = cancel.wait_for(|v| *v != epoch) => {
                 info!(session = %id, "agent startup cancelled by stop or delete");
@@ -835,7 +876,7 @@ impl Sessions {
         };
         let (to_main, rx) = unbounded_channel();
         conn.deliver(&session, to_main);
-        let agent = Arc::new(Agent::new(conn, session, rx, decl.worker.mode.clone(), preface));
+        let agent = Arc::new(Agent::new(conn, session, rx, worker_mode, preface));
         match self.keep(id, epoch, &agent)? {
             true => {
                 info!(session = %id, acp = %agent.session, "agent connected");
@@ -870,51 +911,6 @@ impl Sessions {
     }
 }
 
-/// Resolves a requested model against advertised choices: empty list lets ACP validate a manual id; else exact id match, then unique case-insensitive substring match on id or name.
-fn resolve_model(option: &agent_client_protocol::v1::schema::SessionConfigOption, requested: &str) -> Option<String> {
-    let choices = acp::event::choices(option);
-    if choices.is_empty() || choices.iter().any(|c| c.id == requested) {
-        return Some(requested.to_owned());
-    }
-    let needle = requested.to_ascii_lowercase();
-    let mut matches = choices.iter().filter(|c| c.id.to_ascii_lowercase().contains(&needle) || c.name.to_ascii_lowercase().contains(&needle));
-    let first = matches.next()?;
-    if matches.next().is_some() {
-        return None;
-    }
-    Some(first.id.clone())
-}
-
-/// Resumes `acp` or opens a new session in `dir`, then applies the model and level.
-async fn open_session(conn: &Connection, dir: &Path, acp: Option<&str>, policy: Policy, mode: Option<&str>, [model, level]: [&Option<String>; 2]) -> Result<String, AcpError> {
-    let session = match acp {
-        Some(acp) => conn.load_session(acp, dir, policy, mode).await?,
-        None => conn.new_session(dir, policy, mode).await?,
-    };
-    let mut config = session.config;
-    for (category, value) in [(SessionConfigOptionCategory::Model, model), (SessionConfigOptionCategory::ThoughtLevel, level)] {
-        let Some(value) = value else { continue };
-        let option = acp::event::option(&config, category.clone())
-            .ok_or_else(|| AcpError::ConfigRejected { id: format!("{category:?}"), value: value.clone(), current: None })?;
-        let resolved = if category == SessionConfigOptionCategory::Model {
-            let matched = resolve_model(option, value).ok_or_else(|| AcpError::ConfigRejected {
-                id: option.id.to_string(),
-                value: value.clone(),
-                current: acp::event::current(option),
-            })?;
-            if matched != *value {
-                info!(session = %session.id, requested = %value, resolved = %matched, "model resolved by unique match");
-            }
-            matched
-        } else {
-            value.clone()
-        };
-        let option = option.id.to_string();
-        config = conn.set_config(&session.id, &option, SessionConfigOptionValue::from(resolved.as_str())).await?;
-    }
-    Ok(session.id)
-}
-
 fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), SessionError> {
     match live.values().find(|s| s.meta.id != id && s.meta.status == Status::Running && s.meta.dir == dir) {
         Some(other) => Err(SessionError::DirBusy { dir: other.meta.dir.clone(), session: other.meta.id.clone() }),
@@ -932,6 +928,7 @@ async fn close(agent: &Agent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
     use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigSelectOption};
 
     #[test]

@@ -374,36 +374,49 @@ impl Sessions {
             let worker = s.meta.workers.iter().find(|w| w.role.name == role).cloned().with_context(|| format!("session {id} has no Worker {role}"))?;
             (s.meta.clone(), worker, s.closed.subscribe())
         };
-        let decl = {
-            let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-            let decl = settings.usable(&worker.role.agent, worker.role.model.as_deref())?;
-            if settings.fit(&decl.id) != Fit::Worker {
-                bail!(WorkflowError::NotWorker { role: role.to_owned(), agent: decl.id });
-            }
-            decl
-        };
         let started = async {
+            let decl_hint = self
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .usable(&worker.role.agent, worker.role.model.as_deref())
+                .ok();
+            let cat_ctx = match decl_hint.as_ref() {
+                Some(d) => self.prepare_catalog(d).await,
+                None => None,
+            };
+            let decl = {
+                let settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+                let decl = settings.usable(&worker.role.agent, worker.role.model.as_deref())?;
+                if settings.fit(&decl.id) != Fit::Worker {
+                    bail!(WorkflowError::NotWorker { role: role.to_owned(), agent: decl.id });
+                }
+                decl
+            };
+            let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
             tokio::spawn(unrouted(raw));
             let mode = decl.worker.mode.as_deref();
-            match open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, mode, [&worker.role.model, &worker.role.level]).await {
-                Ok(session) => Ok((conn, session)),
+            let (res, options) = open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, mode, [&worker.role.model, &worker.role.level]).await;
+            self.record_catalog(decl.clone(), cat_ctx, options);
+            match res {
+                Ok(session) => Ok((conn, session, decl.worker.mode)),
                 Err(e) => {
                     if let Err(c) = conn.close().await {
                         warn!(session = %id, %role, error = %c, "Worker agent close after failed open");
                     }
-                    Err(e)
+                    Err(e.into())
                 }
             }
         };
-        let (conn, session) = tokio::select! {
+        let (conn, session, worker_mode) = tokio::select! {
             started = started => started?,
             _ = closed.wait_for(|c| *c) => bail!("session {id} removed while its Worker {role} started; the agent gets stdin EOF"),
         };
         let (to_seat, rx) = unbounded_channel();
         conn.deliver(&session, to_seat);
-        let agent = Arc::new(Agent::new(conn, session, rx, decl.worker.mode.clone(), None));
+        let agent = Arc::new(Agent::new(conn, session, rx, worker_mode, None));
         let kept = {
             let mut live = self.lock();
             match live.get_mut(id).filter(|s| !s.deleting) {

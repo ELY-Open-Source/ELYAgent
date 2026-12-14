@@ -89,6 +89,9 @@ function Fixture() {
   const failNextListAny = signal(false);
   const pollErrors = signal(0);
   const catalogCalls = signal(0);
+  const pageKey = signal(0);
+  const seededAgents = signal<AgentInfo[]>([]);
+  const seededCatalogs = signal<Record<string, Catalog>>({});
   let releaseCatalog: (() => void) | null = null;
   const heldLists: Array<() => void> = [];
   let localAgentsSeq = 0;
@@ -96,6 +99,7 @@ function Fixture() {
   const cloneAgents = (list: AgentInfo[]): AgentInfo[] =>
     list.map((a) => ({
       ...a,
+      found: a.found ? { ...a.found, version: { ...a.found.version } } : null,
       enabled: { on: a.enabled.on, models: [...a.enabled.models], manual: [...a.enabled.manual] },
     }));
 
@@ -155,6 +159,9 @@ function Fixture() {
         // Return distinct models per custom command so reusing an ID exposes any stale catalog cache.
         const tag = entry.decl.command.join(" ");
         catalog = { models: [{ id: `m-${tag}`, name: `Model (${tag})` }], current: null, levels: [] };
+      } else if (catalogId === "claude" && entry?.found?.version && "Ok" in entry.found.version && entry.found.version.Ok !== "2.1.114") {
+        const ver = entry.found.version.Ok;
+        catalog = { models: [{ id: `claude-${ver}`, name: `Claude ${ver}` }], current: `claude-${ver}`, levels: [] };
       } else {
         catalog = CATALOGS[catalogId] ?? { models: [], current: null, levels: [] };
       }
@@ -294,6 +301,36 @@ function Fixture() {
         <View testID="app-refresh" role="button" focusable={false} onPress={() => void fetchLocalShared()}>
           <Text style={{ fontSize: type.small.size }}>app-refresh</Text>
         </View>
+        <View
+          testID="upgrade-claude-v2"
+          role="button"
+          focusable={false}
+          onPress={() => {
+            const list = storeByMachine.local;
+            seededAgents.set(cloneAgents(list));
+            seededCatalogs.set({ claude: CATALOGS.claude });
+            const claude = list.find((a) => a.decl.id === "claude");
+            if (claude?.found) claude.found = { ...claude.found, version: { Ok: "3.0.0" } };
+            pageKey.set(pageKey() + 1);
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>upgrade-v2</Text>
+        </View>
+        <View
+          testID="upgrade-claude-v3"
+          role="button"
+          focusable={false}
+          onPress={() => {
+            const list = storeByMachine.local;
+            seededAgents.set(cloneAgents(list));
+            seededCatalogs.set({ claude: { models: [{ id: "claude-3.0.0", name: "Claude 3.0.0" }], current: "claude-3.0.0", levels: [] } });
+            const claude = list.find((a) => a.decl.id === "claude");
+            if (claude?.found) claude.found = { ...claude.found, version: { Ok: "4.0.0" } };
+            pageKey.set(pageKey() + 1);
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>upgrade-v3</Text>
+        </View>
         <Text testID="poll-errors" accessibilityLabel={String(pollErrors())} style={{ fontSize: type.small.size }}>
           pe:{pollErrors()}
         </Text>
@@ -312,13 +349,19 @@ function Fixture() {
           tab={() => "agents"}
           onBack={phoneBack() ? () => {} : undefined}
           agents={(machineId) => (
-            <AgentsPage
-              machineId={machineId}
-              online={machineOnline}
-              onList={onList}
-              onUpdate={onUpdate}
-              pollMs={50}
-            />
+            <Each of={[pageKey()]} key={(k) => String(k)}>
+              {() => (
+                <AgentsPage
+                  machineId={machineId}
+                  online={machineOnline}
+                  onList={onList}
+                  onUpdate={onUpdate}
+                  initialAgents={(m) => (m === "local" ? seededAgents() : [])}
+                  initialCatalog={(m, id) => (m === "local" ? (seededCatalogs()[id] ?? null) : null)}
+                  pollMs={50}
+                />
+              )}
+            </Each>
           )}
         />
       </View>

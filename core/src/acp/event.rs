@@ -101,7 +101,7 @@ pub fn value_text(value: &SessionConfigOptionValue) -> String {
 }
 
 /// One select value: its id for `set_config_option` and the agent's display name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Choice {
     pub id: String,
     pub name: String,
