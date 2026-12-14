@@ -12,11 +12,12 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
+import { hairline, IconKey } from "../settings/controls";
 import { escapeLayer } from "../ui/escape";
-import { Icon, IconButton } from "../ui/kit";
+import { Icon } from "../ui/kit";
 import { Liquid } from "../ui/liquid";
 import { bounce, BOUNCE_CSS, crossFade, duration, early, land, late } from "../ui/motion";
-import { icon, space, type } from "../ui/tokens";
+import { icon, radius, space, type } from "../ui/tokens";
 import { BORDER, CONTROL, FAB_SIZE, HEADER_BUTTONS, nextPanelSize, PANEL_GAP, PANEL_MARGIN, panelGeometry, panelPad, type PanelMode, type PanelSize } from "./model";
 
 export type FloatPanelProps = {
@@ -68,10 +69,7 @@ export function FloatPanel(props: FloatPanelProps) {
   let targetMode: PanelMode = "followup";
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const panelRadius = () => {
-    const raw = token("radius");
-    return typeof raw === "number" ? raw : space(2);
-  };
+  const panelRadius = () => radius.panel;
 
   const openBox = () => panelGeometry(props.area(), true, size(), panelRadius());
   /** The open content's box: the open panel inside its border; the header and body size from it. */
@@ -236,9 +234,10 @@ export function FloatPanel(props: FloatPanelProps) {
       <View
         ref={(r) => (shellRef = r)}
         testID="float-panel"
-        class="bg-card border-border"
+        class="bg-card"
         style={{
           borderWidth: BORDER,
+          borderColor: hairline(),
           position: "absolute",
           right: PANEL_MARGIN,
           bottom: PANEL_MARGIN,
@@ -304,7 +303,7 @@ export function FloatPanel(props: FloatPanelProps) {
             >
               <View
                 testID="panel-tab-pill"
-                class="bg-primary"
+                class="bg-accent"
                 style={{
                   position: "absolute",
                   left: space(2),
@@ -377,22 +376,18 @@ export function FloatPanel(props: FloatPanelProps) {
               </View>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(1) }}>
-              <IconButton
+              <IconKey
                 testID="panel-size"
                 focusable={open()}
                 glyph={size() === "expanded" ? "collapse" : "expand"}
                 label={t(size() === "expanded" ? "panel.compact" : "panel.expand")}
-                variant="quiet"
-                size="small"
                 onPress={toggleSize}
               />
-              <IconButton
+              <IconKey
                 testID="panel-close"
                 focusable={open()}
                 glyph="close"
                 label={t("panel.close")}
-                variant="quiet"
-                size="small"
                 onPress={() => setOpen(false)}
               />
             </View>

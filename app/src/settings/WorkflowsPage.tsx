@@ -5,7 +5,7 @@ import type { Agents } from "../protocol/Agents";
 import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import { StatusDot } from "../ui/kit";
-import { row, space, type } from "../ui/tokens";
+import { radius, row, space, type } from "../ui/tokens";
 import { ActionKey, hairline, InlineInput, rowFocus, rowHover, SettingsGroup, SettingsSeam } from "./controls";
 import { RoleColumnHeader, RoleEditorRow } from "./WorkflowRoleRow";
 import {
@@ -474,7 +474,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                       maxWidth: "100%",
                       overflow: "hidden",
                       paddingHorizontal: space(3),
-                      borderRadius: space(2),
+                      borderRadius: radius.control,
                       borderWidth: 1,
                       borderColor: selected() ? token("accent") : hairline(),
                     }}
@@ -485,6 +485,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                       style={{
                         flexShrink: 1,
                         minWidth: 0,
+                        fontFamily: token("font-mono"),
                         fontSize: type.smallStrong.size,
                         lineHeight: type.smallStrong.line,
                         fontWeight: selected() ? type.smallStrong.weight : type.small.weight,

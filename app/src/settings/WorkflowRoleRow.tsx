@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import { Picker, type PickerItem } from "../composer/Picker";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { Icon } from "../ui/kit";
-import { dim, icon, row, space, type } from "../ui/tokens";
+import { dim, icon, radius, row, space, type } from "../ui/tokens";
 import { hairline, InlineInput, rowFocus, rowHover, SettingsSeam } from "./controls";
 import { DEFAULT_MODEL_VALUE, MAIN_ROLE, selectableAgents, selectableModels, type RoleDraft } from "./workflows";
 
@@ -35,7 +35,7 @@ function PickerCell(props: PickerCellProps) {
         justifyContent: "center",
         paddingLeft: space(3),
         paddingRight: space(1),
-        borderRadius: space(2),
+        borderRadius: radius.control,
         backgroundColor: token("background"),
         borderWidth: 1,
         borderColor: hairline(),
@@ -59,7 +59,7 @@ function PickerCell(props: PickerCellProps) {
             minHeight: space(8),
             marginLeft: -space(2),
             paddingHorizontal: space(2),
-            borderRadius: token("radius"),
+            borderRadius: radius.control,
             opacity: dim,
           }}
         >

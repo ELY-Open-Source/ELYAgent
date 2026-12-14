@@ -138,7 +138,7 @@ export function WindowBar(props: WindowBarProps) {
               width: LED_SIZE,
               height: LED_SIZE,
               borderRadius: 1,
-              backgroundColor: focused() ? token("accent") : token("muted-foreground"),
+              backgroundColor: focused() ? token("accent") : token("ely-led-off"),
               transitionProperty: "background-color",
               transitionDuration: reduceMotion() ? 0 : 120,
               transitionTimingFunction: "ease-out",

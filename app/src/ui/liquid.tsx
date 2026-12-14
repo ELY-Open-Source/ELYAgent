@@ -43,7 +43,7 @@ export function Liquid(props: Props) {
   const p = Object.fromEntries(KEYS.map((k) => [k, [along(curve[k][0]), along(curve[k][1])]])) as Record<Key, [AnimatedNode, AnimatedNode]>;
   const snap = (r1 + r2) * 2.05;
   const draw = (cx: CanvasRenderingContext2D) => {
-    const ink = token("primary");
+    const ink = token("accent");
     cx.fillStyle = ink;
     cx.beginPath();
     cx.arc(x1, cy, r1, 0, Math.PI * 2);

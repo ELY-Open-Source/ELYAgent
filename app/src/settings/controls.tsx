@@ -18,7 +18,7 @@ import {
 import type { IconGlyph } from "ely/ui";
 import { Icon, Input } from "../ui/kit";
 import { crossFade, curve, duration, glide, land, slide } from "../ui/motion";
-import { dim, icon, row, space, type } from "../ui/tokens";
+import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
 const SWITCH_W = platform.desktop ? 36 : 44;
 const SWITCH_H = platform.desktop ? 20 : 24;
@@ -26,7 +26,7 @@ const SWITCH_KNOB = platform.desktop ? 14 : 18;
 const SWITCH_INSET = 3;
 const SWITCH_TRAVEL = SWITCH_W - SWITCH_KNOB - SWITCH_INSET * 2;
 const KEY_H = platform.desktop ? row.control : space(10);
-const KEY_R = space(2);
+const KEY_R = radius.key;
 
 /** Subtle 1 px orthogonal hairline separating sidebar or controls without heavy black outlines. */
 export function hairline(): string {
@@ -50,7 +50,7 @@ export function SettingsGroup(props: { testID?: string; children?: JSX.Element; 
     <View
       testID={props.testID}
       class="bg-card"
-      style={{ borderRadius: token("radius"), overflow: "hidden", ...props.style }}
+      style={{ borderRadius: radius.panel, overflow: "hidden", ...props.style }}
     >
       {props.children}
     </View>
@@ -115,36 +115,26 @@ export type ActionKeyProps = {
 
 /** Tactile Inter action button without forced ALL-CAPS or dashed disabled borders. */
 export function ActionKey(props: ActionKeyProps) {
+  const pointerOver = signal(false);
   const variant = () => props.variant ?? "subtle";
   const off = () => Boolean(props.disabled);
 
   const bg = () => {
+    const lit = pointerOver() && !off();
     switch (variant()) {
       case "primary":
-        return token("primary");
+        return lit ? token("foreground") : token("accent");
       case "subtle":
-        return props.insideCard ? token("background") : token("card");
+        return lit ? rowHover() : props.insideCard ? token("background") : token("card");
       case "danger":
-        return "transparent";
-    }
-  };
-
-  const hoverBg = () => {
-    if (off()) return undefined;
-    switch (variant()) {
-      case "primary":
-        return undefined;
-      case "danger":
-        return `${token("destructive").slice(0, 7)}1A`;
-      case "subtle":
-        return rowHover();
+        return lit ? `${token("destructive").slice(0, 7)}1A` : "transparent";
     }
   };
 
   const textClass = () => {
     switch (variant()) {
       case "primary":
-        return "text-primary-foreground";
+        return pointerOver() && !off() ? "text-background" : "text-accent-foreground";
       case "danger":
         return "text-destructive";
       case "subtle":
@@ -162,12 +152,13 @@ export function ActionKey(props: ActionKeyProps) {
       hitSlop={platform.desktop ? undefined : 4}
       accessibilityLabel={props.label}
       accessibilityState={{ disabled: off() }}
+      onMouseEnter={() => pointerOver.set(true)}
+      onMouseLeave={() => pointerOver.set(false)}
       onPress={() => {
         if (!off()) props.onPress();
       }}
-      hoverStyle={hoverBg() ? { backgroundColor: hoverBg() } : off() ? undefined : { opacity: 0.88 }}
-      activeStyle={off() ? undefined : { opacity: 0.72 }}
-      focusVisibleStyle={{ borderWidth: 2, borderColor: token("ring") }}
+      activeStyle={off() ? undefined : { opacity: 0.78 }}
+      focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
       class={textClass()}
       style={{
         height: KEY_H,
@@ -199,6 +190,49 @@ export function ActionKey(props: ActionKeyProps) {
       >
         {props.label}
       </Text>
+    </View>
+  );
+}
+
+export type IconKeyProps = {
+  testID?: string;
+  glyph: IconGlyph;
+  label: string;
+  focusable?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+};
+
+/** Quiet borderless 32x32 icon button matching the Orthographic hairline shell without heavy black outlines. */
+export function IconKey(props: IconKeyProps) {
+  const off = () => Boolean(props.disabled);
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      focusable={props.focusable === undefined ? !off() : props.focusable && !off()}
+      disabled={off()}
+      hitSlop={platform.desktop ? undefined : 6}
+      accessibilityLabel={props.label}
+      accessibilityState={{ disabled: off() }}
+      onPress={() => {
+        if (!off()) props.onPress();
+      }}
+      hoverStyle={off() ? undefined : { backgroundColor: rowHover() }}
+      activeStyle={off() ? undefined : { opacity: 0.72 }}
+      focusVisibleStyle={{ backgroundColor: rowFocus() }}
+      class="text-muted-foreground"
+      style={{
+        width: space(8),
+        height: space(8),
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: radius.control,
+        opacity: off() ? dim : 1,
+        flexShrink: 0,
+      }}
+    >
+      <Icon glyph={props.glyph} size="small" variant="current" label={null} />
     </View>
   );
 }
@@ -247,7 +281,7 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
         if (!off()) props.onChange(!on());
       }}
       activeStyle={off() ? undefined : { opacity: 0.8 }}
-      focusVisibleStyle={{ borderWidth: 2, borderColor: token("ring") }}
+      focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
       style={{
         width: SWITCH_W,
         height: SWITCH_H,
@@ -301,7 +335,7 @@ export function InlineInput(props: InlineInputProps) {
         justifyContent: multi ? "flex-start" : "center",
         paddingHorizontal: space(3),
         paddingVertical: multi ? space(2) : 0,
-        borderRadius: KEY_R,
+        borderRadius: radius.control,
         backgroundColor: props.insideCard ? token("background") : token("card"),
         borderWidth: 1,
         borderColor: focused() ? token("ring") : hairline(),
@@ -336,7 +370,7 @@ export function InlineInput(props: InlineInputProps) {
 }
 
 const PILL_INSET = 3;
-const PILL_R = 5;
+const PILL_R = radius.panel - PILL_INSET;
 const PILL_BASE = 100;
 const PILL_REACH = space(2);
 
@@ -478,7 +512,7 @@ export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
         alignSelf: "flex-start",
         maxWidth: "100%",
         padding: PILL_INSET,
-        borderRadius: token("radius"),
+        borderRadius: radius.panel,
         backgroundColor: trackBg(),
         borderWidth: 1,
         borderColor: hairline(),
@@ -561,7 +595,7 @@ export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
 }
 
 const PILL_CHECK_H = platform.desktop ? space(7) : space(8);
-const PILL_DOT = 6;
+const PILL_DOT = 4;
 
 export type TogglePillProps = {
   ref?: (el: ViewRef | undefined) => void;
@@ -624,7 +658,7 @@ export function TogglePill(props: TogglePillProps) {
       style={{
         height: row.control,
         justifyContent: "center",
-        borderRadius: space(2),
+        borderRadius: radius.control,
         opacity: props.shellOpacity ? props.shellOpacity() : off() ? dim : 1,
         ...props.style,
       }}
@@ -637,7 +671,7 @@ export function TogglePill(props: TogglePillProps) {
           alignItems: "center",
           gap: space(1),
           paddingHorizontal: space(2),
-          borderRadius: space(2),
+          borderRadius: radius.control,
           backgroundColor: token("background"),
           borderWidth: 1,
           borderColor: on() ? token("accent") : hairline(),
@@ -650,8 +684,7 @@ export function TogglePill(props: TogglePillProps) {
             width: PILL_DOT,
             height: PILL_DOT,
             borderRadius: PILL_DOT / 2,
-            backgroundColor: on() ? token("accent") : token("muted-foreground"),
-            opacity: on() ? 1 : 0.4,
+            backgroundColor: on() ? token("accent") : token("ely-led-off"),
             transform: [{ scale: pulse }],
           }}
         />

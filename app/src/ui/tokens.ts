@@ -47,8 +47,11 @@ export function isCompactHeight(availableHeight: number): boolean {
   return !platform.desktop && availableHeight > 0 && availableHeight < COMPACT_COMPOSER_HEIGHT;
 }
 
-/** Neutral surfaces carry 90% of the screen; the theme's `primary` is the single 10% accent. */
-export const color = { accent: "primary", surface: "background", text: "foreground", muted: "muted-foreground" } as const;
+/** Machined Orthographic Industrial radii (A48): 2 px keys, 4 px controls/chips, 6 px panels/cards. */
+export const radius = { key: 2, control: 4, panel: 6 } as const;
+
+/** Neutral surfaces carry 90% of the screen; the theme's `accent` is the single 10% accent (vermilion on Orthographic). */
+export const color = { accent: "accent", surface: "background", text: "foreground", muted: "muted-foreground" } as const;
 
 /** Opacity of a control that is disabled because its machine is offline. */
 export const dim = 0.45;

@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, View, windowSize, type ListRef, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
@@ -192,7 +192,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
             <Icon glyph={toolGlyph(tool().kind)} variant="muted" size="small" label={null} />
           </View>
         </View>
-        <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+        <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
           {title()}
         </Text>
         {props.online() && (status() === "pending" || status() === "in_progress") ? <Spinner label={title()} variant="dots" size="small" /> : null}
@@ -231,7 +231,7 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
         <Icon glyph="arrowUpRight" variant="muted" size="small" label={null} />
       </View>
-      <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+      <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
         {t("flow.consult", { role: role(), duration: said(took_()) })}
       </Text>
     </View>

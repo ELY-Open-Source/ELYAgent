@@ -1,8 +1,9 @@
 import { reduceMotion, Scroll, Text, token, View, windowSize } from "nsh";
 import type { Worker } from "../protocol/Worker";
 import { workerBarShareId } from "../session/model";
+import { hairline } from "../settings/controls";
 import { curve, duration } from "../ui/motion";
-import { columnPadX, dim, space, type } from "../ui/tokens";
+import { columnPadX, dim, radius, space, type } from "../ui/tokens";
 
 export type WorkerStripProps = {
   machine: () => string | null;
@@ -46,7 +47,7 @@ export function WorkerStrip(props: WorkerStripProps) {
             const label = () => (
               <Text
                 class="text-muted-foreground"
-                style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}
+                style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}
               >
                 {role}
               </Text>
@@ -65,11 +66,13 @@ export function WorkerStrip(props: WorkerStripProps) {
                   if (!active()) return;
                   props.onOpen(role, shareKey());
                 }}
-                class="border border-border bg-card"
+                class="bg-card"
                 style={{
                   height: space(8),
                   paddingHorizontal: space(3),
-                  borderRadius: token("radius"),
+                  borderWidth: 1,
+                  borderColor: hairline(),
+                  borderRadius: radius.control,
                   justifyContent: "center",
                   flexShrink: 0,
                   opacity: active() ? 1 : dim,

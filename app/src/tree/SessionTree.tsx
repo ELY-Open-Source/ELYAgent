@@ -21,6 +21,7 @@ import {
 import { t } from "nsh/i18n";
 import type { Session } from "../protocol/Session";
 import { titleShareId } from "../session/model";
+import { hairline } from "../settings/controls";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
 import { Icon, Input, StatusDot } from "../ui/kit";
@@ -232,6 +233,7 @@ function SessionRow(
           class="text-muted-foreground"
           style={{
             ...small,
+            fontFamily: token("font-mono"),
             flexShrink: 0,
             minWidth: canDelete() ? icon.box : undefined,
             textAlign: canDelete() ? "right" : undefined,
@@ -500,7 +502,7 @@ export function SessionTree(props: SessionTreeProps) {
         >
           <View
             testID="search-frame"
-            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderWidth: 1, borderRadius: R, borderColor: token(fieldFocus() ? "ring" : "border"), opacity: frame, pointerEvents: "none" }}
+            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderWidth: 1, borderRadius: R, borderColor: fieldFocus() ? token("ring") : hairline(), opacity: frame, pointerEvents: "none" }}
           />
           <View style={box}>
             <Icon glyph="search" size="small" variant="muted" />

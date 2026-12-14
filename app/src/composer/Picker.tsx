@@ -1,7 +1,8 @@
 import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
+import { hairline } from "../settings/controls";
 import { Icon, List } from "../ui/kit";
 import { crossFade, curve, duration, late } from "../ui/motion";
-import { dim, icon, row, space, type } from "../ui/tokens";
+import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
 export type PickerItem = {
   value: string;
@@ -366,12 +367,14 @@ export function MenuPanel(props: MenuPanelProps) {
         accessibilityLabel={props.label()}
         sharedBounds={props.sharedId}
         sharedTransition={transition()}
-        class="bg-card border border-border"
+        class="bg-card"
         style={{
           overflow: "hidden",
           minWidth: Math.min(Math.max(props.box().width, MIN_MENU_WIDTH), props.side().room),
           maxWidth: props.side().room,
-          borderRadius: token("radius"),
+          borderWidth: 1,
+          borderColor: hairline(),
+          borderRadius: radius.panel,
           opacity: props.shell,
         }}
       >
@@ -503,7 +506,7 @@ export function Picker(props: PickerProps) {
           maxWidth: TRIGGER_WIDTH,
           marginLeft: -space(2),
           paddingHorizontal: space(2),
-          borderRadius: token("radius"),
+          borderRadius: radius.control,
           opacity: open() ? 0 : canInteract() ? shell : dim,
         }}
       >

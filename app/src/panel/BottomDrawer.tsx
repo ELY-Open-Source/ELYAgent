@@ -16,9 +16,10 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
-import { Icon, IconButton } from "../ui/kit";
+import { hairline, IconKey } from "../settings/controls";
+import { Icon } from "../ui/kit";
 import { crossFade, duration, early, land, late } from "../ui/motion";
-import { icon, space, type } from "../ui/tokens";
+import { icon, radius, space, type } from "../ui/tokens";
 import { CONTROL, drawerDetent, drawerGeometry, FAB_RADIUS, FAB_SIZE, HEADER_BUTTONS, PANEL_GAP, PANEL_MARGIN, type DrawerDetent, type PanelMode } from "./model";
 
 export type BottomDrawerControl = {
@@ -46,7 +47,7 @@ export type BottomDrawerProps = {
 const GRABBER_H = space(3);
 const HEADER_H = space(2) + GRABBER_H + space(2) + CONTROL + space(2);
 const OVERSCROLL = space(6);
-const SHEET_RADIUS = space(4);
+const SHEET_RADIUS = radius.panel;
 const SHEET_PAD_X = space(5);
 const TAB_MAX_WIDTH = 128;
 
@@ -283,7 +284,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
         accessibilityState={{ expanded: openTarget() }}
         activeStyle={{ opacity: 0.75 }}
         onPress={openDrawer}
-        class="bg-card border border-border"
+        class="bg-card"
         style={{
           position: "absolute",
           right: PANEL_MARGIN + Math.max(0, insets().right),
@@ -291,6 +292,8 @@ export function BottomDrawer(props: BottomDrawerProps) {
           width: FAB_SIZE,
           height: FAB_SIZE,
           borderRadius: FAB_RADIUS,
+          borderWidth: 1,
+          borderColor: hairline(),
           alignItems: "center",
           justifyContent: "center",
           opacity: fabShown,
@@ -331,13 +334,15 @@ export function BottomDrawer(props: BottomDrawerProps) {
 
           <View
             testID="bottom-drawer"
-            class="bg-card border-t border-border"
+            class="bg-card"
             style={{
               position: "absolute",
               left: 0,
               right: 0,
               bottom: kbHeight() - OVERSCROLL,
               height: geom().expandedHeight + OVERSCROLL,
+              borderTopWidth: 1,
+              borderTopColor: hairline(),
               borderTopLeftRadius: SHEET_RADIUS,
               borderTopRightRadius: SHEET_RADIUS,
               overflow: "hidden",
@@ -385,7 +390,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
                 >
                   <View
                     testID="panel-tab-pill"
-                    class="bg-primary"
+                    class="bg-accent"
                     style={{
                       position: "absolute",
                       left: space(2),
@@ -465,22 +470,18 @@ export function BottomDrawer(props: BottomDrawerProps) {
                 </View>
 
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space(1) }}>
-                  <IconButton
+                  <IconKey
                     testID="panel-size"
                     focusable={openTarget()}
                     glyph={detent() === "expanded" ? "collapse" : "expand"}
                     label={t(detent() === "expanded" ? "panel.compact" : "panel.expand")}
-                    variant="quiet"
-                    size="small"
                     onPress={toggleDetent}
                   />
-                  <IconButton
+                  <IconKey
                     testID="panel-close"
                     focusable={openTarget()}
                     glyph="close"
                     label={t("panel.close")}
-                    variant="quiet"
-                    size="small"
                     onPress={closeDrawer}
                   />
                 </View>

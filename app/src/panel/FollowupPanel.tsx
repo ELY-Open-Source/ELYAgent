@@ -1,6 +1,6 @@
 import { computed, reduceMotion, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
-import { actionKey } from "../composer/Composer";
+import { ComposerKey } from "../composer/Composer";
 import type { Answer } from "../protocol/Answer";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import { Input, List, Spinner, TextView } from "../ui/kit";
@@ -64,7 +64,7 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
             <Text
               testID={`followup-tokens-${props.entry().id}`}
               class="text-muted-foreground"
-              style={{ fontSize: type.small.size, lineHeight: type.small.line }}
+              style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}
             >
               {t("followup.tokens", { count: tokens()! })}
             </Text>
@@ -160,7 +160,7 @@ export function FollowupPanel(props: FollowupPanelProps) {
             caretColor: token("ring"),
           }}
         />
-        {actionKey("followup-ask", "send", t("followup.ask"), canAsk(), true, submit)}
+        <ComposerKey testID="followup-ask" glyph="send" label={() => t("followup.ask")} enabled={canAsk} primary={true} onPress={submit} />
       </View>
     </View>
   );

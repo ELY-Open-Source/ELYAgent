@@ -364,7 +364,7 @@ dependencies = [
 [[package]]
 name = "ely-base"
 version = "0.1.0"
-source = "git+https://github.com/ELY-Open-Source/ELY-NSH-Components?rev=8aa2cd34bae760c3e616ffb269ff305aa109ae35#8aa2cd34bae760c3e616ffb269ff305aa109ae35"
+source = "git+https://github.com/ELY-Open-Source/ELY-NSH-Components?rev=ee01172ddc64c52a00d48cc13e1963c758b36d96#ee01172ddc64c52a00d48cc13e1963c758b36d96"
 dependencies = [
  "barcoders",
  "chrono",
@@ -390,7 +390,7 @@ dependencies = [
 [[package]]
 name = "ely-ui"
 version = "0.1.0"
-source = "git+https://github.com/ELY-Open-Source/ELY-NSH-Components?rev=8aa2cd34bae760c3e616ffb269ff305aa109ae35#8aa2cd34bae760c3e616ffb269ff305aa109ae35"
+source = "git+https://github.com/ELY-Open-Source/ELY-NSH-Components?rev=ee01172ddc64c52a00d48cc13e1963c758b36d96#ee01172ddc64c52a00d48cc13e1963c758b36d96"
 dependencies = [
  "ely-base",
  "nsh-core",

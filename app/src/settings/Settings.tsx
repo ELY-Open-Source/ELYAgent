@@ -27,7 +27,7 @@ import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
 import { Icon } from "../ui/kit";
 import { crossFade, curve, duration, early, glide, late } from "../ui/motion";
-import { content, icon, row as rows, space, type } from "../ui/tokens";
+import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
 
@@ -472,7 +472,7 @@ function ThemeCard(props: ThemeCardProps) {
       class="bg-card"
       style={{
         width: props.width(),
-        borderRadius: token("radius"),
+        borderRadius: radius.panel,
         overflow: "hidden",
         borderWidth: 2,
         borderColor: active() ? token("accent") : "transparent",
@@ -513,9 +513,9 @@ function ThemeCard(props: ThemeCardProps) {
         >
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <View style={{ height: 3, width: "50%", borderRadius: 2, backgroundColor: colors().fg, opacity: 0.55 }} />
-            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors().accent }} />
+            <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: colors().accent }} />
           </View>
-          <View style={{ height: 5, width: "36%", borderRadius: 3, backgroundColor: colors().accent }} />
+          <View style={{ height: 5, width: "36%", borderRadius: 2, backgroundColor: colors().accent }} />
         </View>
       </View>
       <View

@@ -769,3 +769,33 @@ test("existing session recovers failed workflows.list from both non-Swarm SwarmC
   expect(app.accessibility("id:composer-workflow:item:0")!.label).toBe("fast");
   expect(app.accessibility("id:composer-workflow:item:2")!.label).toBe("Turn off Swarm");
 });
+
+test("ComposerKey preserves hover ink-inversion across failed send re-enable and clears when pointer leaves while disabled", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "hello");
+  const idleBg = app.viewStyle("id:composer-send")!.backgroundColor;
+  expect(idleBg).toBeTruthy();
+
+  // Hover inverts primary Send background from accent to foreground.
+  await app.hover("id:composer-send");
+  const hoverBg = app.viewStyle("id:composer-send")!.backgroundColor;
+  expect(hoverBg).not.toBe(idleBg);
+
+  // Press Send while send fails immediately: button disables during in-flight promise, then re-enables with pointer still over it -> stays inverted.
+  await app.press("id:btn-fail-send");
+  await app.hover("id:composer-send");
+  await app.press("id:composer-send");
+  await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
+  expect(app.viewStyle("id:composer-send")!.backgroundColor).toBe(hoverBg);
+
+  // Hold send, press Send (button disables), move pointer away while disabled, then reject -> must NOT stay inverted.
+  await app.press("id:btn-hold-send");
+  await app.hover("id:composer-send");
+  await app.press("id:composer-send");
+  await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === true);
+  await app.hover("id:composer-input");
+  await app.press("id:btn-reject-send");
+  await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
+  expect(app.viewStyle("id:composer-send")!.backgroundColor).toBe(idleBg);
+});

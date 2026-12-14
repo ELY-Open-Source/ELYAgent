@@ -89,6 +89,11 @@ export function Highlight(props: { target: () => Spot | null; testID?: string })
         style={{ ...part, height: BASE, transformOrigin: "50% 0px", translate: [0, top.add(R)], scale: [1, bottom.sub(top).sub(2 * R).div(BASE)] }}
       />
       <View class="bg-muted" style={{ ...part, height: 2 * R, borderRadius: R, translate: [0, bottom.sub(2 * R)] }} />
+      <View
+        testID={props.testID ? `${props.testID}-rail` : undefined}
+        class="bg-accent"
+        style={{ position: "absolute", left: 0, top: 0, width: 2, height: BASE, transformOrigin: "50% 0px", translate: [0, top.add(2)], scale: [1, bottom.sub(top).sub(4).div(BASE)] }}
+      />
     </View>
   );
 }

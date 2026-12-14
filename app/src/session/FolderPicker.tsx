@@ -4,9 +4,10 @@ import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MENU_MARGIN, MenuList, menuSide, MIN_MENU
 import { Failed } from "../net/core";
 import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
+import { hairline } from "../settings/controls";
 import { Button, Icon, List, Spinner } from "../ui/kit";
 import { bounce, crossFade, curve, duration, early, glide, late } from "../ui/motion";
-import { dim, icon, space, type } from "../ui/tokens";
+import { dim, icon, radius, space, type } from "../ui/tokens";
 import { dirsErrorKey, folderLabel, folderName, type DirsErrorKey } from "./model";
 
 export type FolderPickerProps = {
@@ -447,7 +448,7 @@ export function FolderPicker(props: FolderPickerProps) {
         minHeight: space(8),
         marginLeft: -space(2),
         paddingHorizontal: space(2),
-        borderRadius: token("radius"),
+        borderRadius: radius.control,
         opacity: backShown,
       }}
     >
@@ -596,7 +597,7 @@ export function FolderPicker(props: FolderPickerProps) {
           maxWidth: TRIGGER_WIDTH,
           marginLeft: -space(2),
           paddingHorizontal: space(2),
-          borderRadius: token("radius"),
+          borderRadius: radius.control,
           opacity: open() ? 0 : canOpen() ? shell : dim,
         }}
       >
@@ -638,12 +639,14 @@ export function FolderPicker(props: FolderPickerProps) {
               accessibilityLabel={t("new.dir")}
               sharedBounds={`${props.testID}:panel`}
               sharedTransition={transition()}
-              class="bg-card border border-border"
+              class="bg-card"
               style={{
                 overflow: "hidden",
                 minWidth: browsing() ? across().room : Math.min(Math.max(box().width, MIN_MENU_WIDTH), across().room),
                 maxWidth: across().room,
-                borderRadius: token("radius"),
+                borderWidth: 1,
+                borderColor: hairline(),
+                borderRadius: radius.panel,
                 opacity: shell,
               }}
             >

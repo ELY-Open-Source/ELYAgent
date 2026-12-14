@@ -10,7 +10,7 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
-ely-base = { git = "https://github.com/ELY-Open-Source/ELY-NSH-Components", rev = "8aa2cd34bae760c3e616ffb269ff305aa109ae35" }
+ely-base = { git = "https://github.com/ELY-Open-Source/ELY-NSH-Components", rev = "ee01172ddc64c52a00d48cc13e1963c758b36d96" }
 ely-tailscale = { path = "../ely-tailscale" }
-ely-ui = { git = "https://github.com/ELY-Open-Source/ELY-NSH-Components", rev = "8aa2cd34bae760c3e616ffb269ff305aa109ae35" }
+ely-ui = { git = "https://github.com/ELY-Open-Source/ELY-NSH-Components", rev = "ee01172ddc64c52a00d48cc13e1963c758b36d96" }
 nsh-core = { git = "https://github.com/longbridge/nsh", tag = "v0.9.0" }

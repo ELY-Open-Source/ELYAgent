@@ -3,7 +3,8 @@ import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { FileEntry } from "../protocol/FileEntry";
 import type { FileText } from "../protocol/FileText";
-import { Icon, IconButton, List, Spinner } from "../ui/kit";
+import { IconKey } from "../settings/controls";
+import { Icon, List, Spinner } from "../ui/kit";
 import { dim, icon, space, type } from "../ui/tokens";
 import {
   buildVisibleTree,
@@ -114,8 +115,8 @@ function TreeRowView(props: {
       {props.row().changed ? (
         <View
           testID={`files-changed-${props.row().key}`}
-          class="bg-primary"
-          style={{ width: space(2), height: space(2), borderRadius: space(1) }}
+          class="bg-accent"
+          style={{ width: 4, height: 4, borderRadius: 2 }}
         />
       ) : null}
     </View>
@@ -140,7 +141,7 @@ function DiffRowView(props: { row: () => DiffRow }) {
                 {item.path}
               </Text>
               {item.added > 0 ? (
-                <Text class="font-mono text-primary" style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line }}>
+                <Text class="font-mono text-accent" style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line }}>
                   {t("files.diff.added").replace("{n}", String(item.added))}
                 </Text>
               ) : null}
@@ -174,7 +175,7 @@ function DiffRowView(props: { row: () => DiffRow }) {
             class={sign === "-" ? "bg-muted" : undefined}
             style={{ flexDirection: "row", alignItems: "stretch", gap: space(2) }}
           >
-            <View class={sign === "+" ? "bg-primary" : undefined} style={{ width: space(1) }} />
+            <View class={sign === "+" ? "bg-accent" : undefined} style={{ width: space(1) }} />
             {marker.length > 0 ? (
               <Text class="font-mono text-muted-foreground" style={{ width: space(4), fontSize: type.small.size, lineHeight: type.small.line }}>
                 {marker}
@@ -380,7 +381,7 @@ export function FilesPanel(props: FilesPanelProps) {
     <View testID="files-panel" class="flex-1" style={{ minHeight: 0, gap: FILES_GAP }}>
       {openPath() !== null ? (
         <View testID="files-viewer-bar" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-          <IconButton testID="files-back" glyph="previous" label={t("files.back")} variant="quiet" size="small" onPress={closeFile} />
+          <IconKey testID="files-back" glyph="previous" label={t("files.back")} onPress={closeFile} />
           <Text
             testID="files-viewer-path"
             class="text-foreground"
@@ -388,12 +389,10 @@ export function FilesPanel(props: FilesPanelProps) {
           >
             {openPath()!}
           </Text>
-          <IconButton
+          <IconKey
             testID="files-refresh"
             glyph="loop"
             label={t("files.refresh")}
-            variant="quiet"
-            size="small"
             disabled={!props.online()}
             onPress={refresh}
           />
@@ -423,17 +422,15 @@ export function FilesPanel(props: FilesPanelProps) {
                   >
                     {t(view === "tree" ? "files.view.tree" : "files.view.diff")}
                   </Text>
-                  <View class={active() ? "bg-primary" : undefined} style={{ height: 2 }} />
+                  <View class={active() ? "bg-accent" : undefined} style={{ height: 2 }} />
                 </View>
               );
             })}
           </View>
-          <IconButton
+          <IconKey
             testID="files-refresh"
             glyph="loop"
             label={t("files.refresh")}
-            variant="quiet"
-            size="small"
             disabled={!props.online()}
             onPress={refresh}
           />

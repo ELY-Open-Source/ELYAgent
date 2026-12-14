@@ -4,9 +4,9 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
-import { hairline } from "../settings/controls";
+import { hairline, rowHover } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
-import { columnPadX, content, lines, row, space, type } from "../ui/tokens";
+import { columnPadX, content, lines, radius, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, modelChoicesForAgent, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
@@ -201,25 +201,58 @@ const PILL_MARGIN = platform.desktop ? ({ marginLeft: -space(2), marginRight: sp
 /** Sentinel menu item for turning Swarm off inside an existing Swarm session's workflow menu. */
 const SWARM_OFF = "\u001f:swarm-off";
 
-/** Send or Stop, also the follow-up panel's Ask: filled with the accent when `primary` can act, muted when it cannot, outlined when not `primary`. */
-export const actionKey = (testID: string, glyph: "send" | "stop", label: string, enabled: boolean, primary: boolean, press: () => void) => (
-  <View
-    testID={testID}
-    role="button"
-    accessibilityLabel={label}
-    accessibilityState={{ disabled: !enabled }}
-    disabled={!enabled}
-    focusable={enabled}
-    onPress={press}
-    class={primary && enabled ? "bg-primary text-primary-foreground" : primary ? "bg-muted text-muted-foreground" : "border border-border text-foreground"}
-    hoverStyle={enabled ? { opacity: 0.85 } : undefined}
-    activeStyle={enabled ? { opacity: 0.7 } : undefined}
-    focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
-    style={{ width: KEY, height: KEY, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: token("radius") }}
-  >
-    <Icon glyph={glyph} size="small" label={null} />
-  </View>
-);
+/** Send or Stop, also the follow-up panel's Ask: vermilion accent key with hover ink-inversion when `primary` can act, muted when disabled, hairline-framed when secondary. */
+export function ComposerKey(props: {
+  testID: string;
+  glyph: "send" | "stop";
+  label: () => string;
+  enabled: () => boolean;
+  primary: boolean;
+  onPress: () => void;
+}) {
+  const pointerOver = signal(false);
+  const on = () => props.enabled();
+  const lit = () => pointerOver() && on();
+  const bg = () => {
+    if (props.primary) return on() ? (lit() ? token("foreground") : token("accent")) : token("muted");
+    return lit() ? rowHover() : "transparent";
+  };
+  const cls = () => {
+    if (props.primary) return on() ? (lit() ? "text-background" : "text-accent-foreground") : "text-muted-foreground";
+    return "text-foreground";
+  };
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={props.label()}
+      accessibilityState={{ disabled: !on() }}
+      disabled={!on()}
+      focusable={on()}
+      onMouseEnter={() => pointerOver.set(true)}
+      onMouseLeave={() => pointerOver.set(false)}
+      onPress={() => {
+        if (on()) props.onPress();
+      }}
+      class={cls()}
+      activeStyle={on() ? { opacity: 0.78 } : undefined}
+      focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
+      style={{
+        width: KEY,
+        height: KEY,
+        flexShrink: 0,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: radius.key,
+        backgroundColor: bg(),
+        borderWidth: props.primary ? 0 : 1,
+        borderColor: props.primary ? "transparent" : hairline(),
+      }}
+    >
+      <Icon glyph={props.glyph} size="small" variant="current" label={null} />
+    </View>
+  );
+}
 
 /** Puts the caret in a composer's input now, or as soon as the input mounts when it is not there yet. */
 export function caret() {
@@ -465,7 +498,7 @@ export function Composer(props: ComposerProps) {
           style={{
             borderWidth: 1,
             borderColor: hairline(),
-            borderRadius: token("radius"),
+            borderRadius: radius.panel,
             paddingTop: compact() ? space(2) : inset(),
             paddingHorizontal: inset(),
             paddingBottom: space(2),
@@ -581,8 +614,10 @@ export function Composer(props: ComposerProps) {
               />
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: Math.max(row.control, KEY) }}>
-              {props.status() === "running" ? actionKey("composer-stop", "stop", t("composer.stop"), props.online() && !isStopping(), false, () => void halt()) : null}
-              {actionKey("composer-send", "send", t("composer.send"), sendable(), true, () => void submit())}
+              {props.status() === "running" ? (
+                <ComposerKey testID="composer-stop" glyph="stop" label={() => t("composer.stop")} enabled={() => props.online() && !isStopping()} primary={false} onPress={() => void halt()} />
+              ) : null}
+              <ComposerKey testID="composer-send" glyph="send" label={() => t("composer.send")} enabled={sendable} primary={true} onPress={() => void submit()} />
             </View>
           </View>
         </View>

@@ -2,7 +2,7 @@ import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion,
 import { t } from "nsh/i18n";
 import { Icon } from "../ui/kit";
 import { crossFade, curve, duration, glide, late } from "../ui/motion";
-import { columnPadX, icon, row, space, type } from "../ui/tokens";
+import { columnPadX, icon, radius, row, space, type } from "../ui/tokens";
 
 export type ThreadHeaderProps = {
   /** Changes on navigation to a different thread; live title updates keep the same key. */
@@ -206,7 +206,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
               minHeight: space(8),
               marginLeft: -space(2),
               paddingHorizontal: space(2),
-              borderRadius: token("radius"),
+              borderRadius: radius.control,
               opacity: backShown,
             }}
           >
@@ -247,7 +247,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
               marginLeft: -space(2),
               alignItems: "center",
               justifyContent: "center",
-              borderRadius: token("radius"),
+              borderRadius: radius.control,
               opacity: backShown,
             }}
           >
@@ -274,7 +274,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
             <Text class="text-muted-foreground" style={{ flexShrink: 1, numberOfLines: 1, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
               {displayedFolder()!}
             </Text>
-            <Text class="text-muted-foreground" style={{ flexShrink: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
+            <Text class="text-muted-foreground" style={{ flexShrink: 0, fontFamily: token("font-mono"), fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
               /
             </Text>
           </View>
