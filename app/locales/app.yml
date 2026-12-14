@@ -194,6 +194,9 @@ composer.swarm:
 composer.agent:
   en: "Agent and model"
   zh-CN: "agent 与模型"
+composer.model:
+  en: "Model"
+  zh-CN: "模型"
 composer.agent.none:
   en: "No enabled agents"
   zh-CN: "无已启用 agent"
@@ -209,6 +212,9 @@ composer.workflow:
 composer.workflow.none:
   en: "No workflows"
   zh-CN: "无可用工作流"
+composer.error.config_failed:
+  en: "Failed to update model or level"
+  zh-CN: "切换模型或强度失败"
 new.machine:
   en: "Machine"
   zh-CN: "机器"

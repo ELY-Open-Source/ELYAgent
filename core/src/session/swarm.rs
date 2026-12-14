@@ -1,6 +1,6 @@
 //! Swarm Workers: one persistent read-only thread and agent per role, consulted from the main agent's shell with `ely ask`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -398,10 +398,10 @@ impl Sessions {
             let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
             tokio::spawn(unrouted(raw));
             let mode = decl.worker.mode.as_deref();
-            let (res, options) = open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, mode, [&worker.role.model, &worker.role.level]).await;
-            self.record_catalog(decl.clone(), cat_ctx, options);
+            let (res, options) = open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, mode, [&worker.role.model, &worker.role.level], &BTreeMap::new()).await;
+            self.record_catalog(decl.clone(), cat_ctx, options, false);
             match res {
-                Ok(session) => Ok((conn, session, decl.worker.mode)),
+                Ok(opened) => Ok((conn, opened, decl.worker.mode)),
                 Err(e) => {
                     if let Err(c) = conn.close().await {
                         warn!(session = %id, %role, error = %c, "Worker agent close after failed open");
@@ -410,13 +410,13 @@ impl Sessions {
                 }
             }
         };
-        let (conn, session, worker_mode) = tokio::select! {
+        let (conn, opened, worker_mode) = tokio::select! {
             started = started => started?,
             _ = closed.wait_for(|c| *c) => bail!("session {id} removed while its Worker {role} started; the agent gets stdin EOF"),
         };
         let (to_seat, rx) = unbounded_channel();
-        conn.deliver(&session, to_seat);
-        let agent = Arc::new(Agent::new(conn, session, rx, worker_mode, None));
+        conn.deliver(&opened.id, to_seat);
+        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, None, opened.applied, None));
         let kept = {
             let mut live = self.lock();
             match live.get_mut(id).filter(|s| !s.deleting) {

@@ -7,7 +7,7 @@ import type { Workflow } from "../protocol/Workflow";
 import { hairline, TogglePill } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
 import { columnPadX, content, lines, row, space, type } from "../ui/tokens";
-import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
+import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, modelChoicesForAgent, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { Picker } from "./Picker";
 
 export type ComposerState = {
@@ -15,21 +15,28 @@ export type ComposerState = {
   setDraft: (key: string, value: string) => void;
   clearDraftIf: (key: string, expected: string) => void;
   prunePrefix: (prefix: string, keep?: ReadonlySet<string>) => void;
-  sending: () => ReadonlySet<string>;
-  setSending: (key: string, on: boolean) => void;
-  stopping: () => ReadonlySet<string>;
-  setStopping: (key: string, on: boolean) => void;
-  pendingGoal: () => ReadonlyMap<string, boolean>;
-  setPendingGoal: (key: string, value: boolean | null) => void;
-  clearPendingGoals: () => void;
+  sending: () => ReadonlyMap<string, number>;
+  beginSending: (key: string) => number;
+  endSending: (key: string, tok: number) => void;
+  stopping: () => ReadonlyMap<string, number>;
+  beginStopping: (key: string) => number;
+  endStopping: (key: string, tok: number) => void;
+  pendingGoal: () => ReadonlyMap<string, { value: boolean; token: number }>;
+  beginPendingGoal: (key: string, value: boolean) => number;
+  endPendingGoal: (key: string, tok: number) => void;
+  pendingConfig: () => ReadonlyMap<string, number>;
+  beginPendingConfig: (key: string) => number;
+  endPendingConfig: (key: string, tok: number) => void;
 };
 
-/** Per-session reactive state shared across Composer mounts so drafts and in-flight sends survive phone navigation. */
+/** Per-session reactive state shared across Composer mounts; per-key monotonic tokens isolate machines and stop stale `finally` clears. */
 export function createComposerState(): ComposerState {
+  let seq = 0;
   const drafts = signal<ReadonlyMap<string, string>>(new Map());
-  const sending = signal<ReadonlySet<string>>(new Set());
-  const stopping = signal<ReadonlySet<string>>(new Set());
-  const pendingGoal = signal<ReadonlyMap<string, boolean>>(new Map());
+  const sending = signal<ReadonlyMap<string, number>>(new Map());
+  const stopping = signal<ReadonlyMap<string, number>>(new Map());
+  const pendingGoal = signal<ReadonlyMap<string, { value: boolean; token: number }>>(new Map());
+  const pendingConfig = signal<ReadonlyMap<string, number>>(new Map());
 
   const setDraft = (key: string, value: string) => {
     const cur = drafts();
@@ -61,20 +68,42 @@ export function createComposerState(): ComposerState {
     if (changed) drafts.set(next);
   };
 
-  const setFlag = (sig: typeof sending, key: string, on: boolean) => {
-    const cur = sig();
-    if (cur.has(key) === on) return;
-    const next = new Set(cur);
-    if (on) next.add(key);
-    else next.delete(key);
-    sig.set(next);
+  const beginFlag = (sig: typeof sending, key: string): number => {
+    const tok = ++seq;
+    untracked(() => {
+      const next = new Map(sig());
+      next.set(key, tok);
+      sig.set(next);
+    });
+    return tok;
   };
 
-  const setPendingGoal = (key: string, value: boolean | null) => {
-    const next = new Map(pendingGoal());
-    if (value === null) next.delete(key);
-    else next.set(key, value);
-    pendingGoal.set(next);
+  const endFlag = (sig: typeof sending, key: string, tok: number) => {
+    untracked(() => {
+      if (sig().get(key) !== tok) return;
+      const next = new Map(sig());
+      next.delete(key);
+      sig.set(next);
+    });
+  };
+
+  const beginPendingGoal = (key: string, value: boolean): number => {
+    const tok = ++seq;
+    untracked(() => {
+      const next = new Map(pendingGoal());
+      next.set(key, { value, token: tok });
+      pendingGoal.set(next);
+    });
+    return tok;
+  };
+
+  const endPendingGoal = (key: string, tok: number) => {
+    untracked(() => {
+      if (pendingGoal().get(key)?.token !== tok) return;
+      const next = new Map(pendingGoal());
+      next.delete(key);
+      pendingGoal.set(next);
+    });
   };
 
   return {
@@ -83,14 +112,17 @@ export function createComposerState(): ComposerState {
     clearDraftIf,
     prunePrefix,
     sending,
-    setSending: (key, on) => setFlag(sending, key, on),
+    beginSending: (key) => beginFlag(sending, key),
+    endSending: (key, tok) => endFlag(sending, key, tok),
     stopping,
-    setStopping: (key, on) => setFlag(stopping, key, on),
+    beginStopping: (key) => beginFlag(stopping, key),
+    endStopping: (key, tok) => endFlag(stopping, key, tok),
     pendingGoal,
-    setPendingGoal,
-    clearPendingGoals: () => {
-      if (pendingGoal().size > 0) pendingGoal.set(new Map());
-    },
+    beginPendingGoal,
+    endPendingGoal,
+    pendingConfig,
+    beginPendingConfig: (key) => beginFlag(pendingConfig, key),
+    endPendingConfig: (key, tok) => endFlag(pendingConfig, key, tok),
   };
 }
 
@@ -123,6 +155,8 @@ export type ComposerProps = {
   onSwarm?: (on: boolean) => void;
   onAgent?: (agent: string, model: string | null) => void;
   onLevel?: (level: string | null, agent: string | null, model: string | null) => void;
+  /** Mid-session same-agent model / thinking-level update (`session.config`); undefined keeps existing pickers read-only. */
+  onConfig?: (model: string | null, level: string | null) => Promise<unknown> | void;
   onWorkflow?: (workflow: string) => void;
   /** Refreshes agent/workflow catalogs when a selector menu opens (legacy/test hook). */
   onRefresh?: () => void;
@@ -200,13 +234,11 @@ export function Composer(props: ComposerProps) {
     if (activeKey.startsWith("new:") && next.startsWith("new:")) state.setDraft(activeKey, "");
     activeKey = next;
   });
-
-  effect(() => {
-    if (!props.online()) state.clearPendingGoals();
-  });
   cleanup(() => props.inputRef?.(undefined));
 
   const choices = () => agentChoices(props.agents());
+  const sameAgentChoices = () => modelChoicesForAgent(props.agents(), resolvedAgent());
+  const activeAgentChoices = () => (props.locked() ? sameAgentChoices() : choices());
   const workflows = () => workflowChoices(props.workflows());
 
   const resolvedAgent = () => {
@@ -246,8 +278,7 @@ export function Composer(props: ComposerProps) {
   };
   const showLevel = computed(() => {
     if (props.swarm()) return false;
-    if (props.locked()) return Boolean(props.level?.(resolvedAgent(), resolvedModel()));
-    return availableLevels().length > 0;
+    return availableLevels().length > 0 || (props.locked() && Boolean(resolvedLevel()));
   });
   const levelDisplay = () => {
     const cur = resolvedLevel();
@@ -263,13 +294,15 @@ export function Composer(props: ComposerProps) {
   const draftSending = () => !props.locked() && isSending();
   const isStopping = () => state.stopping().has(props.sessionKey());
   const goalPending = () => state.pendingGoal().has(props.sessionKey());
-  const goalChecked = () => state.pendingGoal().get(props.sessionKey()) ?? props.goal();
+  const goalChecked = () => state.pendingGoal().get(props.sessionKey())?.value ?? props.goal();
+  const configPending = () => state.pendingConfig().has(props.sessionKey());
+  const canEditExistingConfig = () => props.locked() && Boolean(props.onConfig) && props.online() && !configPending();
 
   const sendable = () =>
     canSend({
       text: text(),
       online: props.online(),
-      sending: isSending(),
+      sending: isSending() || configPending(),
       locked: props.locked(),
       swarm: props.swarm(),
       agent: resolvedAgent(),
@@ -285,40 +318,40 @@ export function Composer(props: ComposerProps) {
     if (!sendable()) return;
     const key = props.sessionKey();
     const raw = text();
-    state.setSending(key, true);
+    const tok = state.beginSending(key);
     try {
       await props.onSend(raw);
       state.clearDraftIf(key, raw);
     } catch (e) {
       console.error(`composer: send failed for ${key}: ${e}`);
     } finally {
-      state.setSending(key, false);
+      state.endSending(key, tok);
     }
   };
 
   const halt = async () => {
     if (!props.onStop || !props.online() || isStopping()) return;
     const key = props.sessionKey();
-    state.setStopping(key, true);
+    const tok = state.beginStopping(key);
     try {
       await props.onStop();
     } catch (e) {
       console.error(`composer: stop failed for ${key}: ${e}`);
     } finally {
-      state.setStopping(key, false);
+      state.endStopping(key, tok);
     }
   };
 
   const toggleGoal = async (next: boolean) => {
-    if (!props.online() || goalPending() || draftSending()) return;
+    if (!props.online() || goalPending() || configPending() || draftSending()) return;
     const key = props.sessionKey();
-    state.setPendingGoal(key, next);
+    const tok = state.beginPendingGoal(key, next);
     try {
       await props.onGoal(next);
     } catch (err) {
       console.error(`composer: goal toggle failed for ${key}: ${err}`);
     } finally {
-      state.setPendingGoal(key, null);
+      state.endPendingGoal(key, tok);
     }
   };
 
@@ -327,13 +360,38 @@ export function Composer(props: ComposerProps) {
     props.onSwarm?.(next);
   };
 
+  const updateConfig = async (model: string | null, level: string | null) => {
+    if (!props.onConfig || !props.online() || configPending()) return;
+    const key = props.sessionKey();
+    const tok = state.beginPendingConfig(key);
+    try {
+      await props.onConfig(model, level);
+    } catch (err) {
+      console.error(`composer: config update failed for ${key}: ${err}`);
+    } finally {
+      state.endPendingConfig(key, tok);
+    }
+  };
+
   const selectAgent = (encoded: string) => {
-    const found = choices().find((c) => c.value === encoded);
-    if (found) props.onAgent?.(found.agent, found.model);
+    const found = activeAgentChoices().find((c) => c.value === encoded);
+    if (!found) return;
+    if (props.locked()) {
+      if (found.model === resolvedModel()) return;
+      void updateConfig(found.model, null);
+      return;
+    }
+    props.onAgent?.(found.agent, found.model);
   };
 
   const selectLevel = (val: string) => {
-    props.onLevel?.(val === DEFAULT_LEVEL ? null : val, resolvedAgent(), resolvedModel());
+    const next = val === DEFAULT_LEVEL ? null : val;
+    if (props.locked()) {
+      if (next === resolvedLevel()) return;
+      void updateConfig(resolvedModel(), next);
+      return;
+    }
+    props.onLevel?.(next, resolvedAgent(), resolvedModel());
   };
 
   const selectWorkflow = (name: string) => {
@@ -419,16 +477,16 @@ export function Composer(props: ComposerProps) {
                 <Picker
                   testID="composer-agent"
                   sharedId="composer-selector"
-                  label={() => t("composer.agent")}
+                  label={() => (props.locked() ? t("composer.model") : t("composer.agent"))}
                   display={agentDisplay}
                   empty={() => t("composer.agent.none")}
-                  items={() => choices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
+                  items={() => activeAgentChoices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
                   value={agentValue}
-                  disabled={() => props.locked() || draftSending() || !props.online()}
+                  disabled={() => (props.locked() ? !canEditExistingConfig() || sameAgentChoices().length === 0 : draftSending() || !props.online())}
                   onSelect={selectAgent}
                   onOpen={props.onRefresh}
-                  onEmptyPress={props.onRefreshAgents}
-                  canRecover={props.canRecoverAgents}
+                  onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
+                  canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
                 />
               )}
               {showLevel() ? (
@@ -440,7 +498,7 @@ export function Composer(props: ComposerProps) {
                   empty={() => t("composer.level")}
                   items={levelItems}
                   value={() => resolvedLevel() ?? DEFAULT_LEVEL}
-                  disabled={() => props.locked() || draftSending() || !props.online()}
+                  disabled={() => (props.locked() ? !canEditExistingConfig() || availableLevels().length === 0 : draftSending() || !props.online())}
                   onSelect={selectLevel}
                 />
               ) : null}
@@ -448,7 +506,7 @@ export function Composer(props: ComposerProps) {
                 testID="composer-goal"
                 label={t("composer.goal")}
                 checked={goalChecked}
-                disabled={() => !props.online() || goalPending() || draftSending()}
+                disabled={() => !props.online() || goalPending() || configPending() || draftSending()}
                 onChange={(next) => void toggleGoal(next)}
                 style={PILL_MARGIN}
               />

@@ -136,6 +136,7 @@ mod tests {
             run,
             created: 1,
             active: 1,
+            rev: None,
         }
     }
 

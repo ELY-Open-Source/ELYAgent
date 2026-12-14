@@ -1,11 +1,80 @@
-//! Session ACP configuration helpers: model resolution and applying model/level on session open or resume.
+//! Session ACP configuration helpers: model resolution, open/resume application, mid-session `session.config`, and hot-agent reconfiguration.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue};
-use tracing::info;
+use tracing::{info, warn};
 
+use super::{Agent, Meta, SessionError, Sessions, save};
 use crate::acp::{self, AcpError, Connection, Policy};
+use crate::agents::{Decl, Found};
+use crate::agents_cache::level_key;
+
+/// In-memory ACP configuration applied to a live agent process; dropped when the process ends.
+#[derive(Debug, Clone)]
+pub(super) struct AppliedConfig {
+    pub model: Option<String>,
+    pub level: Option<String>,
+    /// Agent-advertised initial model id before overrides, used when clearing `model` back to None.
+    pub default_model: Option<String>,
+    /// Agent-advertised default `thought_level` per model key ("" when model-less), mirrored into `Run.default_levels`.
+    pub default_levels: BTreeMap<String, Option<String>>,
+    pub options: Vec<SessionConfigOption>,
+    /// True after observed live config drift so the next turn re-applies desired values.
+    pub dirty: bool,
+}
+
+/// Result of opening or resuming an ACP session, pairing its session id with its applied configuration snapshot.
+pub(super) struct Opened {
+    pub id: String,
+    pub applied: AppliedConfig,
+}
+
+/// Result of syncing a live hot agent's ACP config before a prompt.
+pub(super) enum SyncOutcome {
+    /// Hot agent matches `session.json` and is ready to receive the prompt.
+    Ready,
+    /// Turn was stopped before any `set_config` RPC was dispatched; hot agent stays clean.
+    Cancelled,
+    /// Turn was stopped while a `set_config` RPC was already in flight; caller must close this agent to prevent late writes.
+    CloseAgent,
+}
+
+impl Agent {
+    /// True when the session's desired `(model, level)` differs from what this process last applied cleanly.
+    pub(super) fn needs_config(&self, model: &Option<String>, level: &Option<String>) -> bool {
+        let applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+        applied.dirty || applied.model != *model || applied.level != *level
+    }
+
+    /// Updates cached option choices on a live config update event and marks `dirty` if the agent drifted from applied values.
+    pub(super) fn update_options(&self, options: Vec<SessionConfigOption>) {
+        let mut applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+        let cur_model = current_of(&options, SessionConfigOptionCategory::Model);
+        let cur_level = current_of(&options, SessionConfigOptionCategory::ThoughtLevel);
+        let model_ok = match applied.model.as_deref() {
+            Some(want) => acp::event::option(&options, SessionConfigOptionCategory::Model)
+                .and_then(|opt| resolve_model(opt, want))
+                .is_some_and(|resolved| cur_model.as_deref() == Some(resolved.as_str())),
+            None => cur_model.is_none() || cur_model == applied.default_model,
+        };
+        let level_ok = match applied.level.as_deref() {
+            Some(want) => cur_level.as_deref() == Some(want),
+            None => match cur_level.as_deref() {
+                None => true,
+                Some(cur) => match applied.default_levels.get(level_key(cur_model.as_deref())) {
+                    Some(def) => def.as_deref() == Some(cur),
+                    None => true,
+                },
+            },
+        };
+        if !model_ok || !level_ok {
+            applied.dirty = true;
+        }
+        applied.options = options;
+    }
+}
 
 /// Resolves a requested model against advertised choices: empty list lets ACP validate a manual id; else exact id match, then unique case-insensitive substring match on id or name.
 pub(super) fn resolve_model(option: &SessionConfigOption, requested: &str) -> Option<String> {
@@ -22,50 +91,62 @@ pub(super) fn resolve_model(option: &SessionConfigOption, requested: &str) -> Op
     Some(first.id.clone())
 }
 
-/// Applies `model` and `level` against `config`, returning the final options even when a later option fails.
-pub(super) async fn apply_options(
-    conn: &Connection,
-    session_id: &str,
-    mut config: Vec<SessionConfigOption>,
-    [model, level]: [&Option<String>; 2],
-) -> (Result<(), AcpError>, Vec<SessionConfigOption>) {
-    for (category, value) in [(SessionConfigOptionCategory::Model, model), (SessionConfigOptionCategory::ThoughtLevel, level)] {
-        let Some(value) = value else { continue };
-        let Some(option) = acp::event::option(&config, category.clone()) else {
-            return (Err(AcpError::ConfigRejected { id: format!("{category:?}"), value: value.clone(), current: None }), config);
-        };
-        let resolved = if category == SessionConfigOptionCategory::Model {
-            let Some(matched) = resolve_model(option, value) else {
-                return (
-                    Err(AcpError::ConfigRejected { id: option.id.to_string(), value: value.clone(), current: acp::event::current(option) }),
-                    config,
-                );
-            };
-            if matched != *value {
-                info!(session = %session_id, requested = %value, resolved = %matched, "model resolved by unique match");
-            }
-            matched
-        } else {
-            value.clone()
-        };
-        let option = option.id.to_string();
-        match conn.set_config(session_id, &option, SessionConfigOptionValue::from(resolved.as_str())).await {
-            Ok(next) => config = next,
-            Err(e) => return (Err(e), config),
-        }
-    }
-    (Ok(()), config)
+fn current_of(config: &[SessionConfigOption], category: SessionConfigOptionCategory) -> Option<String> {
+    acp::event::option(config, category).and_then(acp::event::current)
 }
 
-/// Resumes `acp` or opens a new session in `dir`, applying model and level and always returning the latest config options seen.
+fn option_id_or(config: &[SessionConfigOption], category: SessionConfigOptionCategory, fallback: &str) -> String {
+    acp::event::option(config, category).map(|o| o.id.to_string()).unwrap_or_else(|| fallback.to_owned())
+}
+
+fn has_choice(config: &[SessionConfigOption], category: SessionConfigOptionCategory, id: &str) -> bool {
+    acp::event::option(config, category).is_some_and(|opt| {
+        let choices = acp::event::choices(opt);
+        choices.is_empty() || choices.iter().any(|c| c.id == id)
+    })
+}
+
+async fn apply_one(
+    conn: &Connection,
+    session_id: &str,
+    config: Vec<SessionConfigOption>,
+    category: SessionConfigOptionCategory,
+    value: &str,
+) -> (Result<(), AcpError>, Vec<SessionConfigOption>) {
+    let Some(option) = acp::event::option(&config, category.clone()) else {
+        return (Err(AcpError::ConfigRejected { id: format!("{category:?}"), value: value.to_owned(), current: None }), config);
+    };
+    let resolved = if category == SessionConfigOptionCategory::Model {
+        let Some(matched) = resolve_model(option, value) else {
+            return (
+                Err(AcpError::ConfigRejected { id: option.id.to_string(), value: value.to_owned(), current: acp::event::current(option) }),
+                config,
+            );
+        };
+        if matched != value {
+            info!(session = %session_id, requested = %value, resolved = %matched, "model resolved by unique match");
+        }
+        matched
+    } else {
+        value.to_owned()
+    };
+    let option_id = option.id.to_string();
+    match conn.set_config(session_id, &option_id, SessionConfigOptionValue::from(resolved.as_str())).await {
+        Ok(next) => (Ok(()), next),
+        Err(e) => (Err(e), config),
+    }
+}
+
+/// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring saved defaults on cold clears) and returning the latest config options seen.
 pub(super) async fn open_session(
     conn: &Connection,
     dir: &Path,
     acp: Option<&str>,
     policy: Policy,
     mode: Option<&str>,
-    options: [&Option<String>; 2],
-) -> (Result<String, AcpError>, Option<Vec<SessionConfigOption>>) {
+    [model, level]: [&Option<String>; 2],
+    persisted_defaults: &BTreeMap<String, Option<String>>,
+) -> (Result<Opened, AcpError>, Option<Vec<SessionConfigOption>>) {
     let session = match acp {
         Some(acp) => conn.load_session(acp, dir, policy, mode).await,
         None => conn.new_session(dir, policy, mode).await,
@@ -74,6 +155,309 @@ pub(super) async fn open_session(
         Ok(s) => s,
         Err(e) => return (Err(e), None),
     };
-    let (res, config) = apply_options(conn, &session.id, session.config, options).await;
-    (res.map(|()| session.id), Some(config))
+    let default_model = current_of(&session.config, SessionConfigOptionCategory::Model);
+    let init_level = current_of(&session.config, SessionConfigOptionCategory::ThoughtLevel);
+    let mut default_levels = persisted_defaults.clone();
+    // Only a brand-new ACP session exposes un-overridden initial defaults; `session/load` may restore a prior turn's override.
+    if acp.is_none() {
+        default_levels.insert(level_key(default_model.as_deref()).to_owned(), init_level);
+    }
+
+    let mut config = session.config;
+    if let Some(m) = model.as_deref() {
+        let prev_model = current_of(&config, SessionConfigOptionCategory::Model);
+        // When resuming cold with `level: None` onto a different model, restore the loaded model's saved default first so sticky agents don't carry an override across models.
+        if acp.is_some()
+            && level.is_none()
+            && prev_model.as_deref() != Some(m)
+            && let Some(prev_def) = default_levels.get(level_key(prev_model.as_deref())).and_then(|d| d.as_deref())
+            && has_choice(&config, SessionConfigOptionCategory::ThoughtLevel, prev_def)
+            && current_of(&config, SessionConfigOptionCategory::ThoughtLevel).as_deref() != Some(prev_def)
+        {
+            let (res, next) = apply_one(conn, &session.id, config, SessionConfigOptionCategory::ThoughtLevel, prev_def).await;
+            config = next;
+            if let Err(e) = res {
+                return (Err(e), Some(config));
+            }
+        }
+        let level_before = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
+        let (res, next) = apply_one(conn, &session.id, config, SessionConfigOptionCategory::Model, m).await;
+        config = next;
+        if let Err(e) = res {
+            return (Err(e), Some(config));
+        }
+        let resolved_m = current_of(&config, SessionConfigOptionCategory::Model);
+        let obs_level = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
+        if acp.is_none() || obs_level != level_before {
+            default_levels.entry(level_key(resolved_m.as_deref()).to_owned()).or_insert(obs_level);
+        }
+    }
+    match level.as_deref() {
+        Some(l) => {
+            let (res, next) = apply_one(conn, &session.id, config, SessionConfigOptionCategory::ThoughtLevel, l).await;
+            config = next;
+            if let Err(e) = res {
+                return (Err(e), Some(config));
+            }
+        }
+        None => {
+            if acp.is_some()
+                && let Some(cur_level) = current_of(&config, SessionConfigOptionCategory::ThoughtLevel)
+            {
+                let cur_model = current_of(&config, SessionConfigOptionCategory::Model);
+                if let Some(def) = default_levels.get(level_key(cur_model.as_deref())).and_then(|d| d.as_deref())
+                    && cur_level != def
+                {
+                    if !has_choice(&config, SessionConfigOptionCategory::ThoughtLevel, def) {
+                        return (
+                            Err(AcpError::ConfigRejected {
+                                id: option_id_or(&config, SessionConfigOptionCategory::ThoughtLevel, "thought_level"),
+                                value: def.to_owned(),
+                                current: Some(cur_level),
+                            }),
+                            Some(config),
+                        );
+                    }
+                    let (res, next) = apply_one(conn, &session.id, config, SessionConfigOptionCategory::ThoughtLevel, def).await;
+                    config = next;
+                    if let Err(e) = res {
+                        return (Err(e), Some(config));
+                    }
+                }
+            }
+        }
+    }
+
+    let applied = AppliedConfig {
+        model: model.clone(),
+        level: level.clone(),
+        default_model,
+        default_levels,
+        options: config.clone(),
+        dirty: false,
+    };
+    (Ok(Opened { id: session.id, applied }), Some(config))
+}
+
+/// Applies only the changed `(model, level)` options on an already-open ACP session, preserving per-model defaults and rejecting un-restorable defaults.
+async fn reconfigure(
+    conn: &Connection,
+    session_id: &str,
+    applied: &AppliedConfig,
+    [model, level]: [&Option<String>; 2],
+) -> (Result<AppliedConfig, AcpError>, Vec<SessionConfigOption>) {
+    let mut config = applied.options.clone();
+    let mut default_levels = applied.default_levels.clone();
+    let model_changed = applied.dirty || applied.model != *model;
+    let level_changed = applied.dirty || applied.level != *level;
+
+    if model_changed {
+        let prev_model = current_of(&config, SessionConfigOptionCategory::Model);
+        // If leaving an explicit level override toward a new model with default level, restore the prior model's default first so sticky agents do not carry the override.
+        if level.is_none()
+            && applied.level.is_some()
+            && let Some(prev_def) = default_levels.get(level_key(prev_model.as_deref())).and_then(|d| d.as_deref())
+            && has_choice(&config, SessionConfigOptionCategory::ThoughtLevel, prev_def)
+            && current_of(&config, SessionConfigOptionCategory::ThoughtLevel).as_deref() != Some(prev_def)
+        {
+            let (res, next) = apply_one(conn, session_id, config, SessionConfigOptionCategory::ThoughtLevel, prev_def).await;
+            config = next;
+            if let Err(e) = res {
+                return (Err(e), config);
+            }
+        }
+        let target_model = match model.as_deref() {
+            Some(m) => Some(m.to_owned()),
+            None => match current_of(&config, SessionConfigOptionCategory::Model) {
+                None => None,
+                Some(cur) => match applied.default_model.as_deref() {
+                    Some(def) if has_choice(&config, SessionConfigOptionCategory::Model, def) => {
+                        (applied.dirty || cur != def).then(|| def.to_owned())
+                    }
+                    _ => {
+                        return (
+                            Err(AcpError::ConfigRejected {
+                                id: option_id_or(&config, SessionConfigOptionCategory::Model, "model"),
+                                value: "default".to_owned(),
+                                current: Some(cur),
+                            }),
+                            config,
+                        );
+                    }
+                },
+            },
+        };
+        if let Some(m) = target_model.as_deref() {
+            let level_before_switch = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
+            let (res, next) = apply_one(conn, session_id, config, SessionConfigOptionCategory::Model, m).await;
+            config = next;
+            if let Err(e) = res {
+                return (Err(e), config);
+            }
+            let resolved_m = current_of(&config, SessionConfigOptionCategory::Model);
+            let obs_level = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
+            let carried_override = applied.level.is_some() && obs_level == level_before_switch && obs_level == applied.level;
+            if !carried_override {
+                default_levels.entry(level_key(resolved_m.as_deref()).to_owned()).or_insert(obs_level);
+            }
+        }
+    }
+
+    if model_changed || level_changed {
+        match level.as_deref() {
+            Some(l) => {
+                let (res, next) = apply_one(conn, session_id, config, SessionConfigOptionCategory::ThoughtLevel, l).await;
+                config = next;
+                if let Err(e) = res {
+                    return (Err(e), config);
+                }
+            }
+            None => {
+                if let Some(cur_level) = current_of(&config, SessionConfigOptionCategory::ThoughtLevel) {
+                    let cur_model = current_of(&config, SessionConfigOptionCategory::Model);
+                    match default_levels.get(level_key(cur_model.as_deref())).and_then(|d| d.as_deref()) {
+                        Some(def) if has_choice(&config, SessionConfigOptionCategory::ThoughtLevel, def) => {
+                            if cur_level != def {
+                                let (res, next) = apply_one(conn, session_id, config, SessionConfigOptionCategory::ThoughtLevel, def).await;
+                                config = next;
+                                if let Err(e) = res {
+                                    return (Err(e), config);
+                                }
+                            }
+                        }
+                        None if applied.level.is_none() && !applied.dirty => {}
+                        _ => {
+                            return (
+                                Err(AcpError::ConfigRejected {
+                                    id: option_id_or(&config, SessionConfigOptionCategory::ThoughtLevel, "thought_level"),
+                                    value: "default".to_owned(),
+                                    current: Some(cur_level),
+                                }),
+                                config,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let next_applied = AppliedConfig {
+        model: model.clone(),
+        level: level.clone(),
+        default_model: applied.default_model.clone(),
+        default_levels,
+        options: config.clone(),
+        dirty: false,
+    };
+    (Ok(next_applied), config)
+}
+
+impl Sessions {
+    /// Captures the CLI's current `Found` and catalog generation before spawning an agent so late results stay tied to that CLI version.
+    pub(super) async fn prepare_catalog(&self, decl: &Decl) -> Option<(Found, u64)> {
+        let (path, scan, catalog) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let seq = catalog.next_generation();
+        match scan.installed(decl, &path, false).await {
+            Ok(found) => Some((found, seq)),
+            Err(e) => {
+                warn!(agent = %decl.id, kind = ?e.kind, error = %e.message, "skipping opportunistic catalog update: CLI probe failed");
+                None
+            }
+        }
+    }
+
+    pub(super) fn record_catalog(&self, decl: Decl, ctx: Option<(Found, u64)>, options: Option<Vec<SessionConfigOption>>, fresh_write: bool) {
+        let (Some((found, spawn_seq)), Some(options)) = (ctx, options) else { return };
+        let Some((_, _, catalog)) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        let write_seq = if fresh_write { catalog.next_generation() } else { spawn_seq };
+        tokio::task::spawn_blocking(move || catalog.merge_options(decl, found, &options, spawn_seq, write_seq));
+    }
+
+    /// Updates an existing session's model and thinking level within its current agent; returns the authoritative updated `Meta` (with bumped `rev`).
+    pub fn set_config(&self, id: &str, model: Option<String>, level: Option<String>) -> Result<Meta, SessionError> {
+        let mut live = self.lock();
+        let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        self.settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .usable(&s.meta.agent, model.as_deref())
+            .map_err(|e| SessionError::Agent(e.into()))?;
+        if s.meta.model == model && s.meta.level == level {
+            return Ok(s.meta.clone());
+        }
+        let meta = Meta { model, level, ..s.meta.clone() };
+        save(&self.root, &meta).map_err(SessionError::Store)?;
+        s.meta = meta;
+        s.publish_meta();
+        info!(session = %id, model = ?s.meta.model, level = ?s.meta.level, rev = ?s.meta.rev, "session config updated");
+        Ok(s.meta.clone())
+    }
+
+    fn persist_defaults(&self, id: &str, defaults: &BTreeMap<String, Option<String>>) {
+        let mut live = self.lock();
+        let Some(s) = live.get_mut(id).filter(|s| !s.deleting) else { return };
+        if s.meta.run.default_levels == *defaults {
+            return;
+        }
+        let mut meta = s.meta.clone();
+        meta.run.default_levels = defaults.clone();
+        if let Err(e) = save(&self.root, &meta) {
+            warn!(session = %id, error = %format!("{e:#}"), "cannot persist observed default_levels");
+            return;
+        }
+        s.meta = meta;
+    }
+
+    /// Ensures the running hot agent matches `session.json`'s `(model, level)` before prompting; closes the agent if stop interrupts an in-flight RPC.
+    pub(super) async fn sync_config(&self, id: &str, n: u64, agent: &Agent) -> anyhow::Result<SyncOutcome> {
+        let (meta, mut cancel, epoch) = {
+            let live = self.lock();
+            let Some(s) = live.get(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
+                return Ok(SyncOutcome::Cancelled);
+            };
+            (s.meta.clone(), s.cancel_connect.subscribe(), *s.cancel_connect.borrow())
+        };
+        let applied = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !applied.dirty && applied.model == meta.model && applied.level == meta.level {
+            return Ok(SyncOutcome::Ready);
+        }
+        let decl = match self.usable(&meta) {
+            Ok(decl) => decl,
+            Err(_) if self.turn_cancelled(id, n) => return Ok(SyncOutcome::Cancelled),
+            Err(e) => return Err(anyhow::Error::from(e)),
+        };
+        if self.turn_cancelled(id, n) {
+            return Ok(SyncOutcome::Cancelled);
+        }
+        // Reuse only the exact `(decl, Found, spawn_seq)` captured when this hot process launched so upgraded CLIs are never polluted, while fresh `write_seq` updates same-CLI current/levels.
+        let cat_ctx = agent
+            .catalog_identity
+            .as_ref()
+            .filter(|(spawn_decl, _, _)| *spawn_decl == decl)
+            .map(|(_, found, seq)| (found.clone(), *seq));
+        let (res, options) = tokio::select! {
+            biased;
+            _ = cancel.wait_for(|v| *v != epoch) => {
+                info!(session = %id, turn = n, "config update cancelled in flight; closing hot agent to prevent late writes");
+                return Ok(SyncOutcome::CloseAgent);
+            }
+            out = reconfigure(&agent.conn, &agent.session, &applied, [&meta.model, &meta.level]) => out,
+        };
+        self.record_catalog(decl, cat_ctx, Some(options), true);
+        match res {
+            Ok(next_applied) => {
+                let defaults = next_applied.default_levels.clone();
+                *agent.applied.lock().unwrap_or_else(|e| e.into_inner()) = next_applied;
+                self.persist_defaults(id, &defaults);
+                info!(session = %id, turn = n, model = ?meta.model, level = ?meta.level, "hot agent reconfigured");
+                Ok(SyncOutcome::Ready)
+            }
+            Err(e) if self.turn_cancelled(id, n) => {
+                info!(session = %id, turn = n, error = %e, "config update interrupted by stop or delete; closing hot agent");
+                Ok(SyncOutcome::CloseAgent)
+            }
+            Err(e) => Err(anyhow::Error::from(e)),
+        }
+    }
 }

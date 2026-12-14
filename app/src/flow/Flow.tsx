@@ -16,6 +16,8 @@ export type FlowProps = {
   onOpen: (role: string) => void;
   /** Core is connected; actions that ask Core (Continue, consult rows, older pages) wait for it, and nothing shows as running. */
   online: () => boolean;
+  /** Optional stricter gate for the stuck Continue button (e.g. disabled while `session.config` is in flight); defaults to `online`. */
+  canContinue?: () => boolean;
   onContinue: () => void;
   /** Reads the page before the first event; resolves when the read ends, whatever its result. */
   onOlder: () => Promise<void>;
@@ -238,7 +240,7 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
 
 const said = (d: Took): string => (d.key === "time.seconds" ? t(d.key, d.values) : t(d.key, d.values));
 
-function StuckFooter(props: { events: () => readonly ThreadEvent[]; online: () => boolean; onContinue: () => void }) {
+function StuckFooter(props: { events: () => readonly ThreadEvent[]; canContinue: () => boolean; onContinue: () => void }) {
   const opacity = createAnimatedValue(0);
   reduceMotion() ? opacity.timing(1, { duration: FADE }) : late(opacity, duration("sheet"));
   const reason = () => {
@@ -262,7 +264,7 @@ function StuckFooter(props: { events: () => readonly ThreadEvent[]; online: () =
         </Text>
       ) : null}
       <View style={{ paddingLeft: icon.box + space(2), flexDirection: "row" }}>
-        <ActionKey testID="continue" label={t("flow.continue")} variant="primary" disabled={!props.online()} onPress={props.onContinue} />
+        <ActionKey testID="continue" label={t("flow.continue")} variant="primary" disabled={!props.canContinue()} onPress={props.onContinue} />
       </View>
     </View>
   );
@@ -339,7 +341,13 @@ export function Flow(props: FlowProps) {
       maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
       onLoadMoreAtStart={() => void pull(true)}
       contentStyle={{ paddingHorizontal: columnPadX(windowSize().width), paddingVertical: PAD_Y, gap: BLOCK_GAP }}
-      footer={() => <View style={CENTERED}>{props.status() === "stuck" ? <StuckFooter events={props.events} online={props.online} onContinue={props.onContinue} /> : null}</View>}
+      footer={() => (
+        <View style={CENTERED}>
+          {props.status() === "stuck" ? (
+            <StuckFooter events={props.events} canContinue={() => (props.canContinue ? props.canContinue() : props.online())} onContinue={props.onContinue} />
+          ) : null}
+        </View>
+      )}
     >
       {(block, index) => {
         const kind = computed(() => block().type);

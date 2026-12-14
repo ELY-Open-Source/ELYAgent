@@ -18,6 +18,7 @@ class FakeCore {
   holdList = false;
   listed: { link: FakeLink; id: number }[] = [];
   created: { link: FakeLink; id: number; params: unknown }[] = [];
+  configs: { link: FakeLink; id: number; params: unknown }[] = [];
   /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead, or undefined to send nothing. */
   faults: (((id: number) => unknown) | null)[] = [];
   /** The thread.read requests in order. */
@@ -91,6 +92,10 @@ class FakeLink implements Link {
     }
     if (request.method === "session.create") {
       this.core.created.push({ link: this, id: request.id, params: request.params });
+      return;
+    }
+    if (request.method === "session.config") {
+      this.core.configs.push({ link: this, id: request.id, params: request.params });
       return;
     }
     if (request.params?.unwatch) {
@@ -666,5 +671,72 @@ test("leave drops the connection when unwatch fails while still left, and keeps 
   await core.call("sessions.list");
   expect(second.closed).toBe(false);
   expect(second.watch).toBe("b");
+  core.close();
+});
+
+test("session metadata monotonic rev converges across out-of-order pushes, session.config replies, stale list snapshots, and Core restarts", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+  const link = [...fake.links][0];
+
+  const snap = (rev: number, model: string | null, level: string | null): Session => ({
+    ...session(SESSION, "rev test"),
+    model,
+    level,
+    rev,
+  });
+
+  // Seed rev 1 (opus / null).
+  link.push({ type: "session", id: SESSION, session: snap(1, "opus", null) });
+  await until(() => core.sessions()[0]?.rev === 1);
+
+  // Order 1: R1(rev 2, sonnet/null) -> R2(rev 3, sonnet/high) -> late P1(rev 2) -> P2(rev 3): must stay sonnet/high, never revert on P1.
+  const c1 = core.call("session.config", { session: SESSION, model: "sonnet", level: null });
+  await until(() => fake.configs.length === 1);
+  link.push({ type: "reply", id: fake.configs[0].id, reply: { method: "session.config", result: snap(2, "sonnet", null) } });
+  await c1;
+  expect(core.sessions()[0]?.model).toBe("sonnet");
+  expect(core.sessions()[0]?.level).toBe(null);
+
+  const c2 = core.call("session.config", { session: SESSION, model: "sonnet", level: "high" });
+  await until(() => fake.configs.length === 2);
+  link.push({ type: "reply", id: fake.configs[1].id, reply: { method: "session.config", result: snap(3, "sonnet", "high") } });
+  await c2;
+  expect(core.sessions()[0]?.model).toBe("sonnet");
+  expect(core.sessions()[0]?.level).toBe("high");
+
+  // Late P1(rev 2) and P2(rev 3) must not revert rev 3.
+  link.push({ type: "session", id: SESSION, session: snap(2, "sonnet", null) });
+  link.push({ type: "session", id: SESSION, session: snap(3, "sonnet", "high") });
+  await until(() => link.queue.length === 0);
+  expect(core.sessions()[0]?.model).toBe("sonnet");
+  expect(core.sessions()[0]?.level).toBe("high");
+
+  // Order 2: another client pushes P4(rev 4, m3/low) BEFORE our local R3(rev 3) arrives -> remote rev 4 wins, never masked.
+  const c3 = core.call("session.config", { session: SESSION, model: "opus", level: "low" });
+  await until(() => fake.configs.length === 3);
+  link.push({ type: "session", id: SESSION, session: snap(5, "m3", "low") });
+  await until(() => core.sessions()[0]?.rev === 5);
+  link.push({ type: "reply", id: fake.configs[2].id, reply: { method: "session.config", result: snap(4, "opus", "low") } });
+  await c3;
+  expect(core.sessions()[0]?.model).toBe("m3");
+  expect(core.sessions()[0]?.level).toBe("low");
+  expect(core.sessions()[0]?.rev).toBe(5);
+
+  // Order 3: stale sessions.list snapshot (rev 2) after rev 5 must keep rev 5 in sessions().
+  fake.holdList = true;
+  fake.cut(0);
+  await until(() => fake.listed.length === 1);
+  // On reconnect (`hello`), rev table cleared so a restarted Core starting at rev 1 is accepted cleanly.
+  const listReq = fake.listed[0];
+  listReq.link.push({ type: "session", id: SESSION, session: snap(3, "sonnet", "high") });
+  listReq.link.push({ type: "reply", id: listReq.id, reply: { method: "sessions.list", result: [snap(1, "opus", null)] } });
+  await until(() => core.listed());
+  expect(core.sessions()[0]?.rev).toBe(3);
+  expect(core.sessions()[0]?.model).toBe("sonnet");
+  expect(core.sessions()[0]?.level).toBe("high");
+
   core.close();
 });

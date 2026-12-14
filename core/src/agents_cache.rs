@@ -229,7 +229,7 @@ impl CachedCatalog {
     }
 }
 
-fn level_key(model: Option<&str>) -> &str {
+pub(crate) fn level_key(model: Option<&str>) -> &str {
     model.unwrap_or("")
 }
 
@@ -381,13 +381,13 @@ impl CatalogCache {
         }
     }
 
-    /// Opportunistically merges live `open_session` / `set_config` options without overwriting other models' levels or stale-resurrecting deleted agents.
-    pub fn merge_options(&self, decl: Decl, found: Found, options: &[SessionConfigOption], seq: u64) {
+    /// Opportunistically merges live `open_session` / `set_config` options; `spawn_seq` guards against deletion or CLI upgrades while `write_seq` orders updates for the same CLI.
+    pub fn merge_options(&self, decl: Decl, found: Found, options: &[SessionConfigOption], spawn_seq: u64, write_seq: u64) {
         let catalog = agents::read(options);
         if catalog.models.is_empty() && catalog.current.is_none() && catalog.levels.is_empty() {
             return;
         }
-        self.apply_catalog(decl, found, &catalog, seq, true);
+        self.apply_catalog(decl, found, &catalog, spawn_seq, write_seq, true);
     }
 
     /// Drops a removed custom agent from the cache and records a deletion generation blocking in-flight writes.
@@ -404,32 +404,32 @@ impl CatalogCache {
     }
 
     fn store_catalog(&self, decl: Decl, found: Found, catalog: &Catalog, seq: u64) {
-        self.apply_catalog(decl, found, catalog, seq, false);
+        self.apply_catalog(decl, found, catalog, seq, seq, false);
     }
 
-    fn apply_catalog(&self, decl: Decl, found: Found, catalog: &Catalog, seq: u64, preserve_empty_models: bool) {
+    fn apply_catalog(&self, decl: Decl, found: Found, catalog: &Catalog, spawn_seq: u64, write_seq: u64, preserve_empty_models: bool) {
         let mut s = lock(&self.state);
-        if s.removed_seqs.get(&decl.id).is_some_and(|&r| r > seq) {
+        if s.removed_seqs.get(&decl.id).is_some_and(|&r| r > spawn_seq) {
             return;
         }
         let id = decl.id.clone();
         match s.entries.get(&id).cloned() {
             Some(prev) if prev.decl == decl && prev.found == found => {
                 let mut merged = prev.clone();
-                if s.models_seqs.get(&id).is_none_or(|&m| m <= seq) {
+                if s.models_seqs.get(&id).is_none_or(|&m| m <= write_seq) {
                     if !preserve_empty_models || !catalog.models.is_empty() {
                         merged.models = catalog.models.clone();
                     }
                     if !preserve_empty_models || catalog.current.is_some() {
                         merged.current = catalog.current.clone();
                     }
-                    s.models_seqs.insert(id.clone(), seq);
+                    s.models_seqs.insert(id.clone(), write_seq);
                 }
                 let model_key = level_key(catalog.current.as_deref().or(merged.current.as_deref())).to_owned();
                 let lkey = (id.clone(), model_key.clone());
-                if s.level_seqs.get(&lkey).is_none_or(|&l| l <= seq) {
+                if s.level_seqs.get(&lkey).is_none_or(|&l| l <= write_seq) {
                     merged.levels_by_model.insert(model_key, catalog.levels.clone());
-                    s.level_seqs.insert(lkey, seq);
+                    s.level_seqs.insert(lkey, write_seq);
                 }
                 if merged != prev {
                     s.entries.insert(id, merged);
@@ -437,7 +437,7 @@ impl CatalogCache {
                 }
             }
             _ => {
-                if s.models_seqs.get(&id).is_some_and(|&m| m > seq) {
+                if s.models_seqs.get(&id).is_some_and(|&m| m > spawn_seq) {
                     return;
                 }
                 let model_key = level_key(catalog.current.as_deref()).to_owned();
@@ -450,9 +450,9 @@ impl CatalogCache {
                     current: catalog.current.clone(),
                     levels_by_model,
                 };
-                s.models_seqs.insert(id.clone(), seq);
+                s.models_seqs.insert(id.clone(), spawn_seq);
                 s.level_seqs.retain(|(agent, _), _| agent != &id);
-                s.level_seqs.insert((id.clone(), model_key), seq);
+                s.level_seqs.insert((id.clone(), model_key), spawn_seq);
                 s.entries.insert(id, entry);
                 self.save_locked(&s.entries);
             }
@@ -649,15 +649,15 @@ mod tests {
         let g_old = cache.next_generation();
         let g_alpha = cache.next_generation();
         let g_beta = cache.next_generation();
-        cache.merge_options(decl.clone(), found.clone(), &opts_b, g_beta);
-        cache.merge_options(decl.clone(), found.clone(), &opts_a, g_alpha);
+        cache.merge_options(decl.clone(), found.clone(), &opts_b, g_beta, g_beta);
+        cache.merge_options(decl.clone(), found.clone(), &opts_a, g_alpha, g_alpha);
         assert_eq!(cache.get(&decl, &found).unwrap().current.as_deref(), Some("beta"));
         assert_eq!(cache.levels_for(&decl, &found, "alpha").unwrap().len(), 2, "concurrent alpha levels must not be dropped when beta finished first");
 
         // Same-value refresh on alpha advances alpha's level seq; late g_old must NOT overwrite g_alpha.
         let g_alpha_same = cache.next_generation();
-        cache.merge_options(decl.clone(), found.clone(), &opts_a, g_alpha_same);
-        cache.merge_options(decl.clone(), found.clone(), &opts_a_old, g_old);
+        cache.merge_options(decl.clone(), found.clone(), &opts_a, g_alpha_same, g_alpha_same);
+        cache.merge_options(decl.clone(), found.clone(), &opts_a_old, g_old, g_old);
 
         let reloaded = CatalogCache::load(&dir);
         assert_eq!(reloaded.levels_for(&decl, &found, "alpha").unwrap().len(), 2);
@@ -671,12 +671,57 @@ mod tests {
 
         let stale_gen = reloaded.next_generation();
         reloaded.remove("claude");
-        reloaded.merge_options(decl.clone(), found.clone(), &opts_a, stale_gen);
+        reloaded.merge_options(decl.clone(), found.clone(), &opts_a, stale_gen, stale_gen);
         assert!(CatalogCache::load(&dir).get(&decl, &found).is_none(), "remove must persist deletion and block stale merges");
 
         fs::write(dir.join(CATALOG_CACHE_FILE), b"{not-json").unwrap();
         let recovered = CatalogCache::load(&dir);
         assert!(recovered.get(&decl, &found).is_none(), "corrupt file must degrade to empty cache");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn merge_options_separates_spawn_identity_guard_from_same_cli_write_order() {
+        let dir = crate::repo_tmp("catalog-seq-split");
+        let decl = test_decl("claude", "claude");
+        let found_v1 = Found { id: "claude".to_owned(), path: PathBuf::from("/bin/claude"), version: Ok("1.0".to_owned()) };
+        let found_v2 = Found { version: Ok("2.0".to_owned()), ..found_v1.clone() };
+        let opts_m1 = make_options(&[("m1", "M1"), ("m2", "M2")], "m1", &[("low", "Low"), ("high", "High")], "high");
+        let opts_m2 = make_options(&[("m1", "M1"), ("m2", "M2")], "m2", &[("med", "Med")], "med");
+        let opts_v2 = make_options(&[("m1", "M1"), ("m2", "M2"), ("m3", "M3")], "m1", &[("low", "Low")], "low");
+
+        // 1. Same CLI/version: hot process spawns at seq=1, refresh runs at seq=2, hot switch to m2 uses write_seq=3 and updates current/levels.
+        let cache = CatalogCache::load(&dir);
+        let spawn_v1 = cache.next_generation();
+        cache.merge_options(decl.clone(), found_v1.clone(), &opts_m1, spawn_v1, spawn_v1);
+        let refresh_v1 = cache.next_generation();
+        cache.store_catalog(decl.clone(), found_v1.clone(), &agents::read(&opts_m1), refresh_v1);
+        let write_m2 = cache.next_generation();
+        cache.merge_options(decl.clone(), found_v1.clone(), &opts_m2, spawn_v1, write_m2);
+        let got = cache.get(&decl, &found_v1).unwrap();
+        assert_eq!(got.current.as_deref(), Some("m2"));
+        assert_eq!(got.levels.len(), 1);
+
+        // 2. Upgraded CLI v2 written at newer seq blocks old v1 process even when v1 allocates a newer write_seq.
+        let refresh_v2 = cache.next_generation();
+        cache.store_catalog(decl.clone(), found_v2.clone(), &agents::read(&opts_v2), refresh_v2);
+        let late_v1_write = cache.next_generation();
+        cache.merge_options(decl.clone(), found_v1.clone(), &opts_m2, spawn_v1, late_v1_write);
+        let got_v2 = cache.get(&decl, &found_v2).unwrap();
+        assert_eq!(got_v2.models.len(), 3);
+        assert_eq!(got_v2.current.as_deref(), Some("m1"));
+        assert!(cache.levels_for(&decl, &found_v2, "m2").is_none());
+
+        // 3. Deleted and re-added with identical (decl, found) blocks old process launched before deletion even with a fresh write_seq.
+        let spawn_before_del = cache.next_generation();
+        cache.store_catalog(decl.clone(), found_v1.clone(), &agents::read(&opts_m1), spawn_before_del);
+        cache.remove("claude");
+        let readd_seq = cache.next_generation();
+        cache.store_catalog(decl.clone(), found_v1.clone(), &agents::read(&opts_m1), readd_seq);
+        let blocked_write = cache.next_generation();
+        cache.merge_options(decl.clone(), found_v1.clone(), &opts_m2, spawn_before_del, blocked_write);
+        assert_eq!(cache.get(&decl, &found_v1).unwrap().current.as_deref(), Some("m1"));
+
         fs::remove_dir_all(&dir).unwrap();
     }
 

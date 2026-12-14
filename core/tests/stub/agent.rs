@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
+    AgentCapabilities, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
     PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionForkCapabilities, SessionMode,
@@ -71,9 +71,33 @@ struct Script {
     /// Leave `initialize` unanswered only when creating this marker file succeeds; later processes proceed normally.
     #[arg(long)]
     hang_once: Option<PathBuf>,
-    /// Comma-separated model ids to advertise via ACP `model` and `thought_level` config options plus session modes.
+    /// Comma-separated model specs (`id` or `id:default|opt2|...`) advertised via ACP `model` and `thought_level` config options.
     #[arg(long, value_delimiter = ',')]
     config_models: Vec<String>,
+    /// Append `[cfg: <model>/<level>]` to each reply when `--config-models` is set.
+    #[arg(long)]
+    report_config: bool,
+    /// Seconds to sleep before answering `session/set_config_option` (for mid-config stop tests).
+    #[arg(long, default_value_t = 0)]
+    slow_config: u64,
+    /// Directory for deterministic `set_config` gating: if `hold-<val>` exists, writes `entered-<val>` and waits for `release-<val>`.
+    #[arg(long)]
+    config_gate: Option<PathBuf>,
+    /// On the Nth prompt, pushes a `ConfigOptionUpdate` resetting config to `(first_model, low)` to test live config-drift handling.
+    #[arg(long)]
+    drift_on: Option<u32>,
+    /// After prompt 1 returns (while Core is idle/Waiting), drifts config to `(first_model, low)`, sends `ConfigOptionUpdate`, and writes this marker file.
+    #[arg(long)]
+    idle_drift_marker: Option<PathBuf>,
+    /// Keep current `thought_level` across `session/set_config_option("model", ...)` and restore saved `(model, level)` on `session/load`.
+    #[arg(long)]
+    sticky_level: bool,
+    /// Pipe-separated `thought_level` options (`default|opt2|...`) advertised WITHOUT a `model` config option.
+    #[arg(long)]
+    levels_only: Option<String>,
+    /// Initial `thought_level` reported by `session/new` and `session/load` instead of the model's default.
+    #[arg(long)]
+    init_level: Option<String>,
     /// With `--tasks`, read PRD.md tasks, consult built-in Swarm roles (when `--ask` is set), write a task file, and create one git commit per ticked item.
     #[arg(long)]
     commit: bool,
@@ -469,19 +493,82 @@ fn stub_modes() -> SessionModeState {
     )
 }
 
-fn stub_config(models: &[String], current_model: &str, current_level: &str) -> Vec<SessionConfigOption> {
-    let model_opts: Vec<SessionConfigSelectOption> = models.iter().map(|m| SessionConfigSelectOption::new(m.clone(), m.clone())).collect();
-    let level_opts: Vec<SessionConfigSelectOption> =
-        ["low", "medium", "high"].into_iter().map(|l| SessionConfigSelectOption::new(l, l)).collect();
-    vec![
-        SessionConfigOption::select("model", "Model", current_model.to_owned(), model_opts).category(SessionConfigOptionCategory::Model),
-        SessionConfigOption::select("thought_level", "Thought Level", current_level.to_owned(), level_opts)
-            .category(SessionConfigOptionCategory::ThoughtLevel),
-    ]
+fn parse_model_spec(spec: &str) -> (&str, String, Vec<String>) {
+    match spec.split_once(':') {
+        Some((id, rest)) => {
+            let levels: Vec<String> = rest.split('|').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+            let default = levels.first().cloned().unwrap_or_else(|| "medium".to_owned());
+            (id, default, levels)
+        }
+        None => (spec, "medium".to_owned(), vec!["low".into(), "medium".into(), "high".into()]),
+    }
+}
+
+fn model_levels(models: &[String], current_model: &str) -> (String, Vec<String>) {
+    for spec in models {
+        let (id, def, levels) = parse_model_spec(spec);
+        if id == current_model {
+            return (def, levels);
+        }
+    }
+    ("medium".to_owned(), vec!["low".into(), "medium".into(), "high".into()])
+}
+
+fn first_model_id(models: &[String]) -> String {
+    models.first().map(|s| parse_model_spec(s).0.to_owned()).unwrap_or_default()
+}
+
+fn levels_only_spec(spec: &str) -> (String, Vec<String>) {
+    let levels: Vec<String> = spec.split('|').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let default = levels.first().cloned().unwrap_or_else(|| "medium".to_owned());
+    (default, levels)
+}
+
+fn stub_config(models: &[String], levels_only: Option<&str>, current_model: &str, current_level: &str) -> Vec<SessionConfigOption> {
+    if let Some(spec) = levels_only {
+        let (_, levels) = levels_only_spec(spec);
+        let level_opts: Vec<SessionConfigSelectOption> = levels.into_iter().map(|l| SessionConfigSelectOption::new(l.clone(), l)).collect();
+        return vec![
+            SessionConfigOption::select("thought_level", "Thought Level", current_level.to_owned(), level_opts)
+                .category(SessionConfigOptionCategory::ThoughtLevel),
+        ];
+    }
+    let model_opts: Vec<SessionConfigSelectOption> = models
+        .iter()
+        .map(|s| {
+            let id = parse_model_spec(s).0.to_owned();
+            SessionConfigSelectOption::new(id.clone(), id)
+        })
+        .collect();
+    let (_, levels) = model_levels(models, current_model);
+    let mut opts = vec![SessionConfigOption::select("model", "Model", current_model.to_owned(), model_opts).category(SessionConfigOptionCategory::Model)];
+    if !levels.is_empty() {
+        let level_opts: Vec<SessionConfigSelectOption> = levels.into_iter().map(|l| SessionConfigSelectOption::new(l.clone(), l)).collect();
+        opts.push(
+            SessionConfigOption::select("thought_level", "Thought Level", current_level.to_owned(), level_opts)
+                .category(SessionConfigOptionCategory::ThoughtLevel),
+        );
+    }
+    opts
+}
+
+fn save_cfg(load: Option<&PathBuf>, session: &str, model: &str, level: &str) -> Result<(), Error> {
+    if let Some(dir) = load {
+        std::fs::write(dir.join(format!("{session}.cfg")), format!("{model}\n{level}\n"))
+            .map_err(|e| Error::internal_error().data(format!("write cfg: {e}")))?;
+    }
+    Ok(())
+}
+
+fn load_cfg(dir: &Path, session: &str) -> Result<Option<(String, String)>, Error> {
+    let raw = read_optional_file(&dir.join(format!("{session}.cfg")))?;
+    let mut lines = raw.lines();
+    let (Some(m), Some(l)) = (lines.next(), lines.next()) else { return Ok(None) };
+    Ok(Some((m.to_owned(), l.to_owned())))
 }
 
 /// Replies with the prompt text and reports the reply's length in bytes as the turn's token usage.
-async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
+async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, prompt_n: u32, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
     let session = prompt.session_id.to_string();
     let forked = state.forks.lock().unwrap_or_else(|e| e.into_inner()).contains(&session);
     let delay = if forked && !script.slow_fork { 0 } else { script.delay };
@@ -520,6 +607,42 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, signal
         kept.push('\n');
         std::fs::write(dir.join(&session), kept).map_err(|e| Error::internal_error().data(e.to_string()))?;
     }
+    if script.report_config
+        && let Some((model, level)) = state.configs.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned()
+    {
+        let label = if model.is_empty() { "-" } else { model.as_str() };
+        text.push_str(&format!(" [cfg: {label}/{level}]"));
+    }
+    if script.drift_on == Some(prompt_n) && (!script.config_models.is_empty() || script.levels_only.is_some()) {
+        let drifted_model = first_model_id(&script.config_models);
+        let drifted_level = "low".to_owned();
+        state.configs.lock().unwrap_or_else(|e| e.into_inner()).insert(session.clone(), (drifted_model.clone(), drifted_level.clone()));
+        let opts = stub_config(&script.config_models, script.levels_only.as_deref(), &drifted_model, &drifted_level);
+        cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(opts))))?;
+    }
+    if prompt_n == 1
+        && let Some(marker) = script.idle_drift_marker.clone()
+        && (!script.config_models.is_empty() || script.levels_only.is_some())
+    {
+        let drift_state = state.clone();
+        let drift_models = script.config_models.clone();
+        let drift_levels = script.levels_only.clone();
+        let sid = prompt.session_id.clone();
+        let session_key = session.clone();
+        let drift_cx = cx.clone();
+        cx.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let drifted_model = first_model_id(&drift_models);
+            let drifted_level = "low".to_owned();
+            drift_state.configs.lock().unwrap_or_else(|e| e.into_inner()).insert(session_key, (drifted_model.clone(), drifted_level.clone()));
+            let opts = stub_config(&drift_models, drift_levels.as_deref(), &drifted_model, &drifted_level);
+            drift_cx.send_notification(SessionNotification::new(sid, SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(opts))))?;
+            if let Err(e) = std::fs::write(&marker, b"1") {
+                warn!(path = %marker.display(), error = %e, "failed to write idle drift marker");
+            }
+            Ok(())
+        })?;
+    }
     let tokens = text.len() as u64;
     let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(text)));
     cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
@@ -538,6 +661,10 @@ async fn main() -> Result<(), Error> {
     let (fork, login, load, can_load, hang_init, hang_once) =
         (script.fork, script.login, script.load.clone(), script.load.is_some(), script.hang_init, script.hang_once.clone());
     let (new_models, load_models, cfg_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
+    let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
+    let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
+    let (slow_config, config_gate, new_init_level, load_init_level) =
+        (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
     Agent
         .v1()
         .name("ely-stub")
@@ -570,10 +697,16 @@ async fn main() -> Result<(), Error> {
                 let id = new_state.session();
                 new_state.bind(&id, request.cwd);
                 let mut resp = NewSessionResponse::new(id.clone());
-                if !new_models.is_empty() {
-                    let first = new_models[0].clone();
-                    new_state.configs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), (first.clone(), "medium".into()));
-                    resp = resp.modes(stub_modes()).config_options(stub_config(&new_models, &first, "medium"));
+                if !new_models.is_empty() || new_levels_only.is_some() {
+                    let first = if new_levels_only.is_some() { String::new() } else { first_model_id(&new_models) };
+                    let lvl = new_init_level.clone().unwrap_or_else(|| {
+                        new_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&new_models, &first).0)
+                    });
+                    new_state.configs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), (first.clone(), lvl.clone()));
+                    if let Err(e) = save_cfg(new_load.as_ref(), &id, &first, &lvl) {
+                        return responder.respond_with_error(e);
+                    }
+                    resp = resp.modes(stub_modes()).config_options(stub_config(&new_models, new_levels_only.as_deref(), &first, &lvl));
                 }
                 info!(session = %id, "session created");
                 responder.respond(resp)
@@ -597,10 +730,23 @@ async fn main() -> Result<(), Error> {
                 load_state.loaded.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), earlier.trim_end().replace('\n', " | "));
                 load_state.bind(&id, request.cwd);
                 let mut resp = LoadSessionResponse::new();
-                if !load_models.is_empty() {
-                    let first = load_models[0].clone();
-                    load_state.configs.lock().unwrap_or_else(|e| e.into_inner()).entry(id.clone()).or_insert_with(|| (first.clone(), "medium".into()));
-                    resp = resp.modes(stub_modes()).config_options(stub_config(&load_models, &first, "medium"));
+                if !load_models.is_empty() || load_levels_only.is_some() {
+                    let first = if load_levels_only.is_some() { String::new() } else { first_model_id(&load_models) };
+                    let lvl = load_init_level.clone().unwrap_or_else(|| {
+                        load_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&load_models, &first).0)
+                    });
+                    let persisted = match load_cfg(dir, &id) {
+                        Ok(p) => p,
+                        Err(e) => return responder.respond_with_error(e),
+                    };
+                    let (m, l) = load_state
+                        .configs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry(id.clone())
+                        .or_insert_with(|| persisted.unwrap_or((first.clone(), lvl.clone())))
+                        .clone();
+                    resp = resp.modes(stub_modes()).config_options(stub_config(&load_models, load_levels_only.as_deref(), &m, &l));
                 }
                 info!(session = %request.session_id, "session loaded");
                 responder.respond(resp)
@@ -615,30 +761,70 @@ async fn main() -> Result<(), Error> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: SetSessionConfigOptionRequest, responder, _cx| {
+            async move |request: SetSessionConfigOptionRequest, responder, cx: ConnectionTo<Client>| {
                 let sid = request.session_id.to_string();
                 let Some(val) = request.value.as_value_id().map(|v| v.to_string()) else {
                     warn!(session = %sid, config = %request.config_id, "non-value-id config option value");
                     return responder.respond_with_error(Error::invalid_params().data("config option value must be a value id"));
                 };
-                let mut map = cfg_state.configs.lock().unwrap_or_else(|e| e.into_inner());
-                let entry = map.entry(sid).or_insert_with(|| (cfg_models.first().cloned().unwrap_or_default(), "medium".into()));
-                match request.config_id.to_string().as_str() {
-                    "model" => entry.0 = val,
-                    "thought_level" => {
-                        if !matches!(val.as_str(), "low" | "medium" | "high") {
-                            warn!(level = %val, "unsupported thought_level");
-                            return responder.respond_with_error(Error::invalid_params().data(format!("unsupported thought_level: {val}")));
+                let cfg_state = cfg_state.clone();
+                let cfg_models = cfg_models.clone();
+                let cfg_levels_only = cfg_levels_only.clone();
+                let cfg_load = cfg_load.clone();
+                let config_gate = config_gate.clone();
+                cx.spawn(async move {
+                    if let Some(gate_dir) = &config_gate
+                        && gate_dir.join(format!("hold-{val}")).exists()
+                    {
+                        if let Err(e) = std::fs::write(gate_dir.join(format!("entered-{val}")), b"1") {
+                            warn!(val = %val, error = %e, "failed to write config gate marker");
+                            return responder.respond_with_error(Error::internal_error().data(format!("gate marker: {e}")));
                         }
-                        entry.1 = val;
+                        let release = gate_dir.join(format!("release-{val}"));
+                        let start = std::time::Instant::now();
+                        while !release.exists() && start.elapsed() < Duration::from_secs(30) {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
                     }
-                    other => {
-                        warn!(config = %other, "unknown config option");
-                        return responder.respond_with_error(Error::invalid_params().data(format!("unknown config option: {other}")));
+                    if slow_config > 0 {
+                        tokio::time::sleep(Duration::from_secs(slow_config)).await;
                     }
-                }
-                let opts = stub_config(&cfg_models, &entry.0, &entry.1);
-                responder.respond(SetSessionConfigOptionResponse::new(opts))
+                    let (opts, cur_m, cur_l) = {
+                        let mut map = cfg_state.configs.lock().unwrap_or_else(|e| e.into_inner());
+                        let first = if cfg_levels_only.is_some() { String::new() } else { first_model_id(&cfg_models) };
+                        let def = cfg_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&cfg_models, &first).0);
+                        let entry = map.entry(sid.clone()).or_insert_with(|| (first, def));
+                        match request.config_id.to_string().as_str() {
+                            "model" => {
+                                let (new_def, _) = model_levels(&cfg_models, &val);
+                                entry.0 = val;
+                                if !sticky_level {
+                                    entry.1 = new_def;
+                                }
+                            }
+                            "thought_level" => {
+                                let allowed = cfg_levels_only
+                                    .as_deref()
+                                    .map(|s| levels_only_spec(s).1)
+                                    .unwrap_or_else(|| model_levels(&cfg_models, &entry.0).1);
+                                if !allowed.iter().any(|l| l == &val) {
+                                    warn!(level = %val, model = %entry.0, "unsupported thought_level");
+                                    return responder.respond_with_error(Error::invalid_params().data(format!("unsupported thought_level: {val}")));
+                                }
+                                entry.1 = val;
+                            }
+                            other => {
+                                warn!(config = %other, "unknown config option");
+                                return responder.respond_with_error(Error::invalid_params().data(format!("unknown config option: {other}")));
+                            }
+                        }
+                        (stub_config(&cfg_models, cfg_levels_only.as_deref(), &entry.0, &entry.1), entry.0.clone(), entry.1.clone())
+                    };
+                    if let Err(e) = save_cfg(cfg_load.as_ref(), &sid, &cur_m, &cur_l) {
+                        return responder.respond_with_error(e);
+                    }
+                    responder.respond(SetSessionConfigOptionResponse::new(opts))
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -665,7 +851,7 @@ async fn main() -> Result<(), Error> {
                 let signal = prompt_state.cancel_signal(&prompt.session_id.to_string());
                 let (script, state, connection) = (script.clone(), prompt_state.clone(), cx.clone());
                 cx.spawn(async move {
-                    responder.respond_with_result(answer(script, state, prompt, signal, connection).await)
+                    responder.respond_with_result(answer(script, state, prompt, n, signal, connection).await)
                 })
             },
             agent_client_protocol::on_receive_request!(),

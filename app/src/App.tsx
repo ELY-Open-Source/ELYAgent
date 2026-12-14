@@ -37,6 +37,7 @@ import type { Link } from "./protocol/Link";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import type { WorkflowSave } from "./protocol/WorkflowSave";
+import { createSessionActions } from "./session/actions";
 import { newDraft } from "./session/draft";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { backShareId, folderName, titleShareId } from "./session/model";
@@ -314,9 +315,14 @@ function App() {
   });
   const showComposer = computed(() => selected() === null || selected()!.thread === "main");
 
+  const canContinue = () => {
+    const current = selected();
+    return current !== null && online() && !composerState.pendingConfig().has(`${current.machine}:${current.session}`);
+  };
+
   const resume = () => {
     const current = selected();
-    if (!current) return;
+    if (!current || !canContinue()) return;
     coreFor(current.machine)
       ?.call("session.send", { session: current.session, text: CONTINUE })
       .catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`));
@@ -332,6 +338,7 @@ function App() {
         status={status}
         onOpen={(role) => pick({ ...sel, thread: role })}
         online={online}
+        canContinue={canContinue}
         onContinue={resume}
         onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
         more={() => !current.complete()}
@@ -349,6 +356,7 @@ function App() {
         status={() => session()?.status ?? null}
         onOpen={(role) => pick({ ...sel, thread: role })}
         online={online}
+        canContinue={canContinue}
         onContinue={resume}
         onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
         more={() => !current.complete()}
@@ -398,6 +406,7 @@ function App() {
   const sendMessage = (text: string) => {
     const current = selected();
     if (!current) return createSession(text);
+    actions.clearError(`${current.machine}:${current.session}`);
     const target = coreFor(current.machine);
     if (!target) return Promise.reject(new Error("machine offline"));
     return target.call("session.send", { session: current.session, text });
@@ -531,16 +540,11 @@ function App() {
     }
   };
 
-  const switchGoal = (on: boolean) => {
-    const current = selected();
-    if (!current) {
-      draft.goal(on);
-      return;
-    }
-    const target = coreFor(current.machine);
-    if (!target) return Promise.reject(new Error("machine offline"));
-    return target.call("session.goal", { session: current.session, on });
-  };
+  const actions = createSessionActions({
+    selected,
+    coreFor,
+    onDraftGoal: (on) => draft.goal(on),
+  });
 
   const notice = () =>
     !desktop && mobileConn
@@ -686,7 +690,8 @@ function App() {
       canSubmit={() => selected() !== null || draft.ready(catalogs.catalog())}
       onSend={sendMessage}
       onStop={stopTurn}
-      onGoal={switchGoal}
+      onGoal={actions.switchGoal}
+      onConfig={actions.updateConfig}
       onSwarm={(swarm) => draft.edit({ swarm })}
       onAgent={(agent, model) => draft.edit({ agent, model })}
       onLevel={(level, levelAgent, levelModel) => draft.edit({ level, levelAgent, levelModel })}
@@ -716,7 +721,7 @@ function App() {
           />
         ) : null
       }
-      error={() => (isDraft() ? draft.current().error : null)}
+      error={() => (isDraft() ? draft.current().error : actions.error())}
       inputRef={input.ref}
     />
   );

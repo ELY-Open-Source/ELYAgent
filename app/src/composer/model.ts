@@ -56,6 +56,21 @@ export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
   return out;
 }
 
+/** Enabled model choices for a single agent, used when switching models mid-session without changing agents. */
+export function modelChoicesForAgent(agents: readonly AgentInfo[], agentId: string | null): AgentChoice[] {
+  if (!agentId) return [];
+  const a = agents.find((entry) => entry.decl.id === agentId);
+  if (!a || !a.found || !a.enabled.on || a.fit === "unusable" || a.enabled.models.length === 0) return [];
+  return a.enabled.models.map((model) => ({
+    value: agentKey(a.decl.id, model),
+    agent: a.decl.id,
+    model,
+    label: model,
+    group: null,
+    display: `${a.decl.name} / ${model}`,
+  }));
+}
+
 /** Human-readable label for a session's agent and optional model. */
 export function formatAgentChoice(agent: string, model: string | null | undefined, agents: readonly AgentInfo[]): string {
   const name = agents.find((a) => a.decl.id === agent)?.decl.name ?? agent;

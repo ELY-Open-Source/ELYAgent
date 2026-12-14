@@ -9,6 +9,7 @@ import type { GoalSwitch } from "./GoalSwitch";
 import type { LinkChoice } from "./LinkChoice";
 import type { Named } from "./Named";
 import type { Send } from "./Send";
+import type { SessionConfig } from "./SessionConfig";
 import type { Target } from "./Target";
 import type { ThreadRead } from "./ThreadRead";
 import type { WorkflowSave } from "./WorkflowSave";
@@ -16,4 +17,4 @@ import type { WorkflowSave } from "./WorkflowSave";
 /**
  * A frontend request: `{"id":1,"method":"session.send","params":{...}}`; `id` comes back on its reply.
  */
-export type Request = { id: number, } & ({ "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "dirs.list", "params": DirsList } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": Target } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice });
+export type Request = { id: number, } & ({ "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "session.config", "params": SessionConfig } | { "method": "dirs.list", "params": DirsList } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": Target } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice });

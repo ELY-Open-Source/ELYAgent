@@ -183,10 +183,11 @@ test("opening the menu refreshes catalogs; removing the focused model while open
   expect(app.shows("text:pick:claude/sonnet")).toBe(true);
 });
 
-test("running session locks Swarm and agent selector, shows Stop beside Send, keeps Send enabled, and allows live Goal toggle", async () => {
+test("running session keeps same-agent model picker live while locking Swarm, shows Stop beside Send, keeps Send enabled, and allows live Goal toggle", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "running" } });
   await app.waitFor("id:composer-stop");
-  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-agent")!.label).toBe("Model");
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(false);
   expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
   expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(false);
   expect(app.accessibility("role:checkbox[Goal]")!.checked).toBe("true");
@@ -216,8 +217,9 @@ test("Send and Stop take the keyboard: Tab reaches them past disabled controls, 
   await app.waitFor("id:composer-stop");
   expect(app.accessibility("id:composer-input")!.label).toBe("Message");
 
-  // From the input, Tab goes to Goal, Stop, then Send; the locked agent and Swarm take no Tab stop.
+  // From the input, Tab goes to Model, Goal, Stop, then Send; locked Swarm takes no Tab stop.
   await app.type("id:composer-input", "by Enter");
+  await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
@@ -229,10 +231,12 @@ test("Send and Stop take the keyboard: Tab reaches them past disabled controls, 
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
   await app.keyboard.press("space");
   await app.waitFor('text:sent:s1:"by Space"');
 
   await app.type("id:composer-input", "x");
+  await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("enter");
@@ -402,4 +406,141 @@ test("empty Agent/Workflow pickers stay disabled unless failed, then recover onl
   await app.press("id:composer-workflow");
   await app.waitFor("id:composer-workflow:menu");
   expect(app.shows("text:recover:1/1")).toBe(true);
+});
+
+test("existing session unlocks same-agent model and level switching, clears level on model switch, ignores same selection, and surfaces config errors", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "existing-config" } });
+  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-level");
+  expect(app.accessibility("id:composer-agent")!.label).toBe("Model");
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(false);
+  expect(app.accessibility("id:composer-level")!.disabled).toBe(false);
+
+  // Model menu lists ONLY current agent's enabled models, hiding other enabled agents like OpenCode.
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  expect(app.shows("id:composer-agent:menu >> text:opus")).toBe(true);
+  expect(app.shows("id:composer-agent:menu >> text:sonnet")).toBe(true);
+  expect(app.shows("id:composer-agent:menu >> text:OpenCode")).toBe(false);
+
+  // Re-selecting already-active opus is a no-op and preserves level.
+  await app.press("id:composer-agent:item:0");
+  await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  expect(app.shows("text:cfg:")).toBe(true);
+  expect(app.shows("text:level:high")).toBe(true);
+
+  // Switching level to Low and then Default calls onConfig without changing model.
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("text:cfg:opus/low")).toBe(true);
+  expect(app.shows("text:level:low")).toBe(true);
+
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:0");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  expect(app.shows("text:cfg:opus/low,opus/none")).toBe(true);
+  expect(app.shows("text:level:none")).toBe(true);
+
+  // Set High again, then switch model to sonnet: level clears to null and level picker hides (uncached for sonnet).
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:3");
+  await app.waitUntil(() => app.shows("text:level:high"));
+
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  expect(app.shows("text:cfg:opus/low,opus/none,opus/high,sonnet/none")).toBe(true);
+  expect(app.shows("text:pick:claude/sonnet")).toBe(true);
+  expect(app.shows("text:level:none")).toBe(true);
+  expect(app.shows("id:composer-level")).toBe(false);
+
+  // Config failure surfaces inline composer.error.config_failed without mutating displayed model.
+  await app.press("id:btn-fail-config");
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:0");
+  await app.waitFor("id:composer-error");
+  expect(app.shows("text:Failed to update model or level")).toBe(true);
+  expect(app.shows("text:pick:claude/sonnet")).toBe(true);
+
+  // Offline disables the model picker.
+  await app.press("id:btn-offline");
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+
+  // Existing session on an agent with zero enabled models keeps model picker disabled.
+  const noModels = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "existing-no-models" } });
+  await noModels.waitFor("id:composer-agent");
+  expect(noModels.accessibility("id:composer-agent")!.label).toBe("Model");
+  expect(noModels.accessibility("id:composer-agent")!.disabled).toBe(true);
+});
+
+test("mid-session config blocks Send, Continue, and Goal while in flight, isolates pending state across machines on offline, and keeps actions error visible until switch", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "existing-config-async" } });
+  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-level");
+  await app.waitFor("id:continue");
+  await app.type("id:composer-input", "hello");
+  await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
+  expect(app.accessibility("id:continue")!.disabled).toBe(false);
+
+  // While session.config is in flight, Send, Continue, Goal, Model, and Level are all disabled.
+  await app.press("id:btn-hold-config");
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
+  expect(app.accessibility("id:continue")!.disabled).toBe(true);
+  expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-level")!.disabled).toBe(true);
+
+  // Switching to another machine (`remote`) and taking `remote` offline must NOT clear `local`'s in-flight pendingConfig!
+  await app.press("id:btn-remote");
+  await app.press("id:btn-remote-offline");
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  await app.press("id:btn-local");
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
+  expect(app.accessibility("id:continue")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+
+  // Rejecting via real createSessionActions leaves composer-error visible (never self-wiped by selection effect) and re-enables Send & Continue.
+  await app.press("id:btn-reject-config");
+  await app.waitFor("id:composer-error");
+  await app.wait(40);
+  expect(app.shows("id:composer-error")).toBe(true);
+  expect(app.shows("text:Failed to update model or level")).toBe(true);
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
+  expect(app.accessibility("id:continue")!.disabled).toBe(false);
+  expect(app.shows("id:composer-agent >> text:Claude Code / opus")).toBe(true);
+
+  // Switching session clears the inline error; switching back stays clean.
+  await app.press("id:btn-s2");
+  await app.waitUntil(() => !app.shows("id:composer-error"));
+  await app.press("id:btn-s1");
+  expect(app.shows("id:composer-error")).toBe(false);
+
+  // Successful config commit unlocks Send, Continue, and follow-up Level edits cleanly.
+  await app.press("id:btn-unhold-config");
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.press("id:composer-agent:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  await app.waitFor("text:cfg:sonnet/none");
+  expect(app.shows("id:composer-agent >> text:Claude Code / sonnet")).toBe(true);
+  expect(app.accessibility("id:continue")!.disabled).toBe(false);
+
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:3");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await app.waitFor("text:cfg:sonnet/none,sonnet/high");
+  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+  await app.press("id:continue");
+  await app.waitFor("text:cont:1");
 });

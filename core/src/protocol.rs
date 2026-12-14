@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 19 requests.
+/// The 20 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -52,6 +52,8 @@ pub enum Call {
     SessionDelete(Target),
     #[serde(rename = "session.goal")]
     SessionGoal(GoalSwitch),
+    #[serde(rename = "session.config")]
+    SessionConfig(SessionConfig),
     #[serde(rename = "dirs.list")]
     DirsList(DirsList),
     /// Also makes this thread the one whose new events are pushed to this connection.
@@ -92,6 +94,7 @@ impl Call {
             Self::SessionStop(_) => "session.stop",
             Self::SessionDelete(_) => "session.delete",
             Self::SessionGoal(_) => "session.goal",
+            Self::SessionConfig(_) => "session.config",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
@@ -130,6 +133,16 @@ pub struct Create {
 pub struct GoalSwitch {
     pub session: String,
     pub on: bool,
+}
+
+/// Changes the model and/or thinking level of an existing session within its current agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionConfig {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -252,6 +265,8 @@ pub enum Reply {
     SessionDelete,
     #[serde(rename = "session.goal")]
     SessionGoal,
+    #[serde(rename = "session.config")]
+    SessionConfig(Box<Meta>),
     #[serde(rename = "dirs.list")]
     DirsList(Dirs),
     #[serde(rename = "thread.read")]

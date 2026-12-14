@@ -208,6 +208,13 @@ impl Core {
                 self.sessions.set_goal(&g.session, g.on)?;
                 Ok(Reply::SessionGoal)
             }
+            Call::SessionConfig(c) => {
+                if c.model.as_deref().is_some_and(|m| m.trim().is_empty()) || c.level.as_deref().is_some_and(|l| l.trim().is_empty()) {
+                    return Err(failure(ErrorKind::BadRequest, "session.config model and level must be non-empty when set".to_owned()));
+                }
+                let meta = self.sessions.set_config(&c.session, c.model, c.level)?;
+                Ok(Reply::SessionConfig(Box::new(meta)))
+            }
             Call::DirsList(d) => blocking("dirs.list", move || dirs::list(d.path.as_deref())).await.map(Reply::DirsList),
             Call::SessionDelete(t) => {
                 self.sessions.delete(&t.session).await?;

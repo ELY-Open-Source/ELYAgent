@@ -4,17 +4,17 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use agent_client_protocol::v1::schema::SessionConfigOption;
 use anyhow::{Context, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::{Semaphore, broadcast, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, error, info, warn};
+use ts_rs::TS;
 
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::agents::{AgentError, Decl, Found, Settings};
@@ -29,7 +29,7 @@ mod followup;
 mod goal;
 mod swarm;
 
-use config::open_session;
+use config::{AppliedConfig, SyncOutcome, open_session};
 #[cfg(test)]
 use config::resolve_model;
 
@@ -85,6 +85,10 @@ pub struct Meta {
     pub created: u64,
     /// Unix milliseconds of the last user message or status change.
     pub active: u64,
+    // Monotonic per-Core revision bumped on every metadata publication so frontends ignore stale pushes or snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rev: Option<u64>,
 }
 
 pub struct New {
@@ -146,11 +150,23 @@ struct Agent {
     worker: Option<String>,
     /// The workflow prompt, taken by the first turn of a new main ACP session.
     preface: Mutex<Option<String>>,
+    /// The model and level last confirmed applied to this live ACP session.
+    applied: Mutex<AppliedConfig>,
+    /// Spawn-time `(decl, Found, seq)` so hot catalog backfills never write old-process options under an upgraded CLI's cache entry.
+    catalog_identity: Option<(Decl, Found, u64)>,
 }
 
 impl Agent {
-    fn new(conn: Connection, session: String, events: UnboundedReceiver<acp::Event>, worker: Option<String>, preface: Option<String>) -> Self {
-        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, preface: Mutex::new(preface) }
+    fn new(
+        conn: Connection,
+        session: String,
+        events: UnboundedReceiver<acp::Event>,
+        worker: Option<String>,
+        preface: Option<String>,
+        applied: AppliedConfig,
+        catalog_identity: Option<(Decl, Found, u64)>,
+    ) -> Self {
+        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, preface: Mutex::new(preface), applied: Mutex::new(applied), catalog_identity }
     }
 }
 
@@ -175,6 +191,7 @@ struct Live {
     ended: watch::Sender<u64>,
     deleting: bool,
     notes: broadcast::Sender<Note>,
+    rev: Arc<AtomicU64>,
     /// Held while the agent is started or closed, so the session never has two agent processes.
     link: Arc<tokio::sync::Mutex<()>>,
     /// Follow-ups waiting in the order asked; one task answers them while `asking`.
@@ -203,7 +220,7 @@ struct Live {
 }
 
 impl Live {
-    fn new(meta: Meta, thread: Thread, seats: HashMap<String, swarm::Seat>, notes: broadcast::Sender<Note>) -> Self {
+    fn new(meta: Meta, thread: Thread, seats: HashMap<String, swarm::Seat>, notes: broadcast::Sender<Note>, rev: Arc<AtomicU64>) -> Self {
         Self {
             meta,
             thread,
@@ -223,6 +240,7 @@ impl Live {
             ended: watch::Sender::new(0),
             deleting: false,
             notes,
+            rev,
             link: Arc::default(),
             asks: VecDeque::new(),
             asking: false,
@@ -242,7 +260,8 @@ impl Live {
         }
     }
 
-    fn publish_meta(&self) {
+    fn publish_meta(&mut self) {
+        self.meta.rev = Some(self.rev.fetch_add(1, Ordering::Relaxed));
         self.notes.send(Note::Session { id: self.meta.id.clone(), meta: Some(self.meta.clone()) }).ok();
     }
 
@@ -308,6 +327,8 @@ pub struct Sessions {
     tickets: Mutex<HashMap<String, swarm::Ticket>>,
     /// Optional scan & catalog caches installed by Core so live sessions refresh cached models/levels.
     caches: Mutex<Option<AgentCaches>>,
+    /// Monotonic revision counter shared with every `Live` session for stale push/snapshot filtering.
+    rev: Arc<AtomicU64>,
 }
 
 /// The first message with whitespace runs collapsed, cut to TITLE_CHARS characters; applied on create and on load.
@@ -321,6 +342,7 @@ impl Sessions {
         fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
         let mut live = HashMap::new();
         let notes = broadcast::Sender::new(NOTES);
+        let rev = Arc::new(AtomicU64::new(1));
         for entry in fs::read_dir(root).with_context(|| format!("list {}", root.display()))? {
             let entry = entry.with_context(|| format!("list {}", root.display()))?;
             let dir = entry.path();
@@ -344,6 +366,7 @@ impl Sessions {
             let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&body).with_context(|| format!("parse {}", meta_path.display()))?;
             meta.run = run;
             meta.title = title(&meta.title);
+            meta.rev = Some(rev.fetch_add(1, Ordering::Relaxed));
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
             let mut thread = Thread::open(&dir.join(MAIN))?;
             let mut events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
@@ -359,7 +382,7 @@ impl Sessions {
                 _ => None,
             });
             let seats = swarm::seats(&dir, &meta.workers)?;
-            let mut session = Live::new(meta, thread, seats, notes.clone());
+            let mut session = Live::new(meta, thread, seats, notes.clone(), rev.clone());
             if session.meta.status == Status::Running {
                 session.meta.run.pending_seq = None;
                 session.meta.run.resume = session.meta.goal;
@@ -372,30 +395,11 @@ impl Sessions {
             live.insert(name, session);
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
-        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default() }))
+        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev }))
     }
 
     pub(crate) fn set_caches(&self, path: OsString, scan: Arc<ScanCache>, catalog: Arc<CatalogCache>) {
         *self.caches.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, scan, catalog));
-    }
-
-    /// Captures the CLI's current `Found` and catalog generation before spawning an agent so late results stay tied to that CLI version.
-    pub(super) async fn prepare_catalog(&self, decl: &Decl) -> Option<(Found, u64)> {
-        let (path, scan, catalog) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-        let seq = catalog.next_generation();
-        match scan.installed(decl, &path, false).await {
-            Ok(found) => Some((found, seq)),
-            Err(e) => {
-                warn!(agent = %decl.id, kind = ?e.kind, error = %e.message, "skipping opportunistic catalog update: CLI probe failed");
-                None
-            }
-        }
-    }
-
-    pub(super) fn record_catalog(&self, decl: Decl, ctx: Option<(Found, u64)>, options: Option<Vec<SessionConfigOption>>) {
-        let (Some((found, seq)), Some(options)) = (ctx, options) else { return };
-        let Some((_, _, catalog)) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-        tokio::task::spawn_blocking(move || catalog.merge_options(decl, found, &options, seq));
     }
 
     /// Replaces the agent settings after they change; agents already running keep going until their session reconnects.
@@ -465,12 +469,13 @@ impl Sessions {
             run: Run { brief: new.goal, ..Run::default() },
             created: at,
             active: at,
+            rev: Some(self.rev.fetch_add(1, Ordering::Relaxed)),
         };
         let home = self.root.join(&id);
         let prompt = new.swarm.map(|s| s.prompt);
         let (thread, seats) = init_home(&self.root, &meta, prompt.as_deref())?;
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
-        live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone()));
+        live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone(), self.rev.clone()));
         if let Err(e) = self.start(&mut live, &id, vec![new.text], Duration::ZERO, Origin::User) {
             drop(live.remove(&id));
             if let Err(r) = discard(&home) {
@@ -613,7 +618,7 @@ impl Sessions {
                 }
             }
             let Some((n, abort)) = &session.turn else { return Ok(()) };
-            if session.agent.is_none() {
+            if session.agent.is_none() || session.prompting != *n {
                 session.cancel_connect.send_modify(|v| *v += 1);
             }
             match &session.agent {
@@ -649,16 +654,15 @@ impl Sessions {
         Ok(())
     }
 
-    /// The single place a turn ends: records any error, closes a failed or aborted agent, then marks the end.
-    async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<()>>) {
-        let (status, failure, aborted) = match inner.await {
-            Ok(Ok(())) => (Status::Waiting, None, false),
-            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), false),
-            Err(e) if e.is_cancelled() => (Status::Waiting, None, true),
-            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), false),
+    /// The single place a turn ends: records any error, closes a failed, aborted, or config-interrupted agent, then marks the end.
+    async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<bool>>) {
+        let (status, failure, close_agent, aborted) = match inner.await {
+            Ok(Ok(close_agent)) => (Status::Waiting, None, close_agent, false),
+            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false),
+            Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true),
+            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), true, false),
         };
-        let closing = failure.is_some() || aborted;
-        let link = self.lock().get(&id).map(|s| s.link.clone()).filter(|_| closing);
+        let link = self.lock().get(&id).map(|s| s.link.clone()).filter(|_| close_agent);
         let _held = match &link {
             Some(link) => Some(link.lock().await),
             None => None,
@@ -675,7 +679,7 @@ impl Sessions {
                 if aborted {
                     info!(session = %id, turn = n, "turn aborted");
                 }
-                let agent = closing.then(|| s.agent.take()).flatten();
+                let agent = close_agent.then(|| s.agent.take()).flatten();
                 if let Some(agent) = &agent {
                     agent.conn.stop();
                 }
@@ -760,27 +764,43 @@ impl Sessions {
         self.lock().get(id).is_none_or(|s| s.stopping || s.deleting || s.turn.as_ref().map(|(m, _)| *m) != Some(n))
     }
 
-    async fn turn(self: Arc<Self>, id: String, n: u64, text: String) -> anyhow::Result<()> {
+    /// Runs one turn; returns `Ok(true)` when the hot agent must be closed (e.g., stop interrupted an in-flight `set_config` RPC).
+    async fn turn(self: Arc<Self>, id: String, n: u64, text: String) -> anyhow::Result<bool> {
         let id = id.as_str();
         if self.turn_cancelled(id, n) {
             info!(session = %id, turn = n, "turn stopped before agent was acquired");
-            return Ok(());
+            return Ok(false);
         }
         let agent = match self.agent(id).await {
             Ok(agent) => agent,
             Err(e) if self.turn_cancelled(id, n) => {
                 info!(session = %id, turn = n, error = %format!("{e:#}"), "turn stopped while acquiring agent");
-                return Ok(());
+                return Ok(false);
             }
             Err(e) => return Err(e),
         };
         let mut events = agent.events.lock().await;
-        let rx = {
+        // Consume any idle-time notifications (such as ConfigOptionUpdate drift) before checking applied config; `start()` already recorded this turn's User/Running events.
+        while let Ok(event) = events.try_recv() {
+            self.event(id, &agent, event)?;
+        }
+        let rx = loop {
+            match self.sync_config(id, n, &agent).await? {
+                SyncOutcome::Ready => {}
+                SyncOutcome::Cancelled => {
+                    info!(session = %id, turn = n, "turn stopped before prompt was sent");
+                    return Ok(false);
+                }
+                SyncOutcome::CloseAgent => return Ok(true),
+            }
             let mut live = self.lock();
             let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                return Ok(());
+                return Ok(false);
             };
+            if agent.needs_config(&s.meta.model, &s.meta.level) {
+                continue;
+            }
             let mut preface = agent.preface.lock().unwrap_or_else(|e| e.into_inner());
             let body = match preface.as_deref() {
                 Some(prompt) => format!("{prompt}\n\n{text}"),
@@ -789,33 +809,34 @@ impl Sessions {
             let rx = agent.conn.start_prompt(&agent.session, &body)?;
             *preface = None;
             s.prompting = n;
-            rx
+            break rx;
         };
         let prompt = async move { rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))? };
         tokio::pin!(prompt);
         loop {
             tokio::select! {
                 biased;
-                Some(event) = events.recv() => self.event(id, event)?,
+                Some(event) = events.recv() => self.event(id, &agent, event)?,
                 turn = &mut prompt => {
                     let turn = turn?;
                     while let Ok(event) = events.try_recv() {
-                        self.event(id, event)?;
+                        self.event(id, &agent, event)?;
                     }
                     info!(session = %id, stop = ?turn.stop_reason, "agent turn finished");
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         }
     }
 
     /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
-    fn event(&self, id: &str, event: acp::Event) -> anyhow::Result<()> {
+    fn event(&self, id: &str, agent: &Agent, event: acp::Event) -> anyhow::Result<()> {
         let kind = match event {
             acp::Event::Text(text) => Kind::Text { text },
             acp::Event::Tool(tool) => Kind::Tool(tool),
-            acp::Event::Config(_) => {
+            acp::Event::Config(options) => {
                 debug!(session = %id, "config update");
+                agent.update_options(options);
                 return Ok(());
             }
             acp::Event::ModeLost(mode) => Kind::Error { message: AcpError::ModeLost(mode).to_string(), kind: Some(protocol::ErrorKind::ModeLost) },
@@ -840,10 +861,11 @@ impl Sessions {
             let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
             tokio::spawn(unrouted(raw));
             let mode = decl.main.mode.as_deref();
-            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level]).await;
-            self.record_catalog(decl.clone(), cat_ctx, options);
+            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level], &meta.run.default_levels).await;
+            let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
+            self.record_catalog(decl.clone(), cat_ctx, options, false);
             match res {
-                Ok(session) => Ok((conn, session, decl.worker.mode)),
+                Ok(opened) => Ok((conn, opened, decl.worker.mode, identity)),
                 Err(e) => {
                     if let Err(c) = conn.close().await {
                         warn!(session = %id, error = %c, "agent close after failed open");
@@ -852,7 +874,7 @@ impl Sessions {
                 }
             }
         };
-        let (conn, session, worker_mode) = tokio::select! {
+        let (conn, opened, worker_mode, identity) = tokio::select! {
             started = started => started?,
             _ = cancel.wait_for(|v| *v != epoch) => {
                 info!(session = %id, "agent startup cancelled by stop or delete");
@@ -875,8 +897,8 @@ impl Sessions {
             _ => None,
         };
         let (to_main, rx) = unbounded_channel();
-        conn.deliver(&session, to_main);
-        let agent = Arc::new(Agent::new(conn, session, rx, worker_mode, preface));
+        conn.deliver(&opened.id, to_main);
+        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, preface, opened.applied, identity));
         match self.keep(id, epoch, &agent)? {
             true => {
                 info!(session = %id, acp = %agent.session, "agent connected");
@@ -898,8 +920,10 @@ impl Sessions {
         let mut live = self.lock();
         let Some(s) = live.get_mut(id).filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch) else { return Ok(false) };
         s.agent = Some(agent.clone());
-        if s.meta.acp.as_deref() != Some(agent.session.as_str()) {
-            let meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
+        let defaults = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).default_levels.clone();
+        if s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults {
+            let mut meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
+            meta.run.default_levels = defaults;
             save(&self.root, &meta)?;
             s.meta = meta;
         }

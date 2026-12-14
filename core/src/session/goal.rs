@@ -1,5 +1,6 @@
 //! Goal: the checklist registered with `ely tasks` decides after each main turn whether the session is done, stuck or goes on.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -81,6 +82,9 @@ pub struct Run {
     /// A Goal session the last Core left running; `resume` continues it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume: bool,
+    /// Agent-advertised default `thought_level` per model key ("" for model-less agents), persisted so cold resets restore defaults cleanly.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_levels: BTreeMap<String, Option<String>>,
 }
 
 fn is_zero(n: &u32) -> bool {

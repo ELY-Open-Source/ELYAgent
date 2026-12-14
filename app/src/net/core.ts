@@ -126,6 +126,10 @@ export class Core {
   private filling = new Map<string, Promise<boolean>>();
   /** Session pushes that arrive while a `sessions.list` is answered, newer than its snapshot. */
   private listing = new Set<Map<string, Session | null>>();
+  /** Highest per-session revision applied on this connection; cleared on reconnect because Core counters restart. */
+  private revs = new Map<string, number>();
+  /** Sessions deleted on this connection so stale replies or snapshots never resurrect them. */
+  private deleted = new Set<string>();
   private stopped = false;
   private attempt = 0;
   private dialGen = 0;
@@ -275,13 +279,12 @@ export class Core {
     this.listing.add(pushed);
     try {
       const created = await this.call("session.create", req);
+      if (this.deleted.has(created.id)) return { session: created, live: false };
       if (pushed.has(created.id)) {
         const latest = pushed.get(created.id);
         return latest ? { session: latest, live: true } : { session: created, live: false };
       }
-      if (!this.sessions().some((s) => s.id === created.id)) {
-        this.sessions.set([created, ...this.sessions()]);
-      }
+      this.applySession(created);
       return { session: created, live: true };
     } finally {
       this.listing.delete(pushed);
@@ -352,19 +355,29 @@ export class Core {
           this.drop(link);
           return;
         }
+        this.revs.clear();
+        this.deleted.clear();
         this.state.set("open");
         this.resync(link);
         return;
       case "reply":
+        if (frame.reply.method === "session.config") {
+          this.applySession(frame.reply.result);
+        }
         this.settle(frame.id, (w) => w.resolve(frame.reply));
         return;
       case "fail":
         this.settle(frame.id, (w) => w.reject(new Failed(frame.error)));
         return;
       case "session": {
-        for (const pushed of this.listing) pushed.set(frame.id, frame.session);
-        const rest = this.sessions().filter((s) => s.id !== frame.id);
-        this.sessions.set(frame.session ? [frame.session, ...rest] : rest);
+        if (frame.session === null) {
+          this.deleted.add(frame.id);
+          this.revs.delete(frame.id);
+          for (const pushed of this.listing) pushed.set(frame.id, null);
+          this.sessions.set(this.sessions().filter((s) => s.id !== frame.id));
+        } else {
+          this.applySession(frame.session);
+        }
         return;
       }
       case "event": {
@@ -407,14 +420,42 @@ export class Core {
     if (this.link === link) this.attempt = 0;
   }
 
-  /** Replaces the session list with Core's, keeping the pushes that arrived while it was answered. */
+  /** Applies a session snapshot only if its revision exceeds the latest seen on this connection and it was not deleted. */
+  private applySession(session: Session): void {
+    if (this.deleted.has(session.id)) return;
+    if (session.rev !== undefined) {
+      const prev = this.revs.get(session.id);
+      if (prev !== undefined && session.rev <= prev) return;
+      this.revs.set(session.id, session.rev);
+    }
+    for (const pushed of this.listing) pushed.set(session.id, session);
+    const rest = this.sessions().filter((s) => s.id !== session.id);
+    this.sessions.set([session, ...rest]);
+  }
+
+  /** Replaces the session list with Core's, keeping newer pushes and any higher-revision metadata already held. */
   private async list(): Promise<void> {
     const pushed = new Map<string, Session | null>();
     this.listing.add(pushed);
     try {
-      const listed = (await this.call("sessions.list")).filter((s) => !pushed.has(s.id));
-      const changed = [...pushed.values()].filter((s): s is Session => s !== null);
-      this.sessions.set([...changed, ...listed]);
+      const listed = await this.call("sessions.list");
+      const currentById = new Map(this.sessions().map((s) => [s.id, s]));
+      const kept: Session[] = [];
+      for (const s of listed) {
+        if (this.deleted.has(s.id) || pushed.has(s.id)) continue;
+        if (s.rev !== undefined) {
+          const prev = this.revs.get(s.id);
+          if (prev !== undefined && s.rev < prev) {
+            const newer = currentById.get(s.id);
+            if (newer) kept.push(newer);
+            continue;
+          }
+          this.revs.set(s.id, s.rev);
+        }
+        kept.push(s);
+      }
+      const changed = [...pushed.values()].filter((s): s is Session => s !== null && !this.deleted.has(s.id));
+      this.sessions.set([...changed, ...kept]);
     } finally {
       this.listing.delete(pushed);
     }
