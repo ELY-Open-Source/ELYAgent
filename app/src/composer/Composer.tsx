@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX } from "nsh";
+import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
@@ -6,6 +6,7 @@ import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
 import { hairline, rowHover } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
+import { press, tactile } from "../ui/motion";
 import { columnPadX, content, lines, radius, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, modelChoicesForAgent, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
@@ -235,7 +236,7 @@ export function ComposerKey(props: {
         if (on()) props.onPress();
       }}
       class={cls()}
-      activeStyle={on() ? { opacity: 0.78 } : undefined}
+      activeStyle={on() ? press() : undefined}
       focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
       style={{
         width: KEY,
@@ -247,6 +248,7 @@ export function ComposerKey(props: {
         backgroundColor: bg(),
         borderWidth: props.primary ? 0 : 1,
         borderColor: props.primary ? "transparent" : hairline(),
+        ...tactile("background-color, border-color, opacity, transform"),
       }}
     >
       <Icon glyph={props.glyph} size="small" variant="current" label={null} />
@@ -275,6 +277,7 @@ export function caret() {
 export function Composer(props: ComposerProps) {
   const state = props.state ?? createComposerState();
   const text = () => state.draft(props.sessionKey());
+  let swarmTrigger: ViewRef | undefined;
 
   let activeKey = untracked(props.sessionKey);
   effect(() => {
@@ -503,6 +506,7 @@ export function Composer(props: ComposerProps) {
             paddingHorizontal: inset(),
             paddingBottom: space(2),
             gap: space(2),
+            ...tactile("border-color"),
           }}
         >
           <Input
@@ -552,6 +556,7 @@ export function Composer(props: ComposerProps) {
                   onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
                   canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
                   resetKey={props.sessionKey}
+                  online={props.online}
                 />
               ) : null}
               {showLevel() ? (
@@ -566,34 +571,42 @@ export function Composer(props: ComposerProps) {
                   disabled={() => (props.locked() ? !canEditExistingConfig() || availableLevels().length === 0 : draftSending() || !props.online())}
                   onSelect={selectLevel}
                   resetKey={props.sessionKey}
+                  online={props.online}
                 />
               ) : null}
-              {isSwarm() ? (
-                <Picker
-                  testID="composer-workflow"
-                  sharedId={props.locked() ? "composer-workflow" : "composer-selector"}
-                  label={() => t("composer.workflow")}
-                  display={() => resolvedWorkflow() ?? ""}
-                  empty={() => t("composer.workflow.none")}
-                  items={existingWorkflowItems}
-                  value={resolvedWorkflow}
-                  disabled={() => (props.locked() ? !canEditExistingSwarm() : draftSending() || !props.online())}
-                  onSelect={selectWorkflow}
-                  onOpen={() => {
-                    props.onRefresh?.();
-                    if (props.canRecoverWorkflows?.()) props.onRefreshWorkflows?.();
-                  }}
-                  onEmptyPress={props.onRefreshWorkflows}
-                  canRecover={props.canRecoverWorkflows}
-                  resetKey={props.sessionKey}
-                />
-              ) : null}
+              <Picker
+                testID="composer-workflow"
+                sharedId={props.locked() ? "composer-workflow" : "composer-selector"}
+                label={() => t("composer.workflow")}
+                display={() => resolvedWorkflow() ?? ""}
+                empty={() => t("composer.workflow.none")}
+                items={existingWorkflowItems}
+                value={resolvedWorkflow}
+                disabled={() => (props.locked() ? !canEditExistingSwarm() : draftSending() || !props.online())}
+                onSelect={selectWorkflow}
+                onOpen={() => {
+                  props.onRefresh?.();
+                  if (props.canRecoverWorkflows?.()) props.onRefreshWorkflows?.();
+                }}
+                onEmptyPress={props.onRefreshWorkflows}
+                canRecover={props.canRecoverWorkflows}
+                resetKey={props.sessionKey}
+                online={props.online}
+                present={isSwarm}
+                onVanish={() => {
+                  const ok = props.locked() ? canEditExistingSwarm() : !draftSending() && props.online();
+                  if (!swarmTrigger || !ok) return;
+                  swarmTrigger.focus();
+                  setAccessibilityFocus(swarmTrigger);
+                }}
+              />
               <GoalControl
                 sessionKey={props.sessionKey}
                 locked={props.locked}
                 checked={goalChecked}
                 running={() => props.status() === "running" && !props.retrying?.()}
                 disabled={() => !props.online() || goalPending() || configPending() || swarmPending() || draftSending()}
+                online={props.online}
                 onToggle={(next) => void toggleGoal(next)}
                 onReplace={() => void toggleGoal(true, true)}
                 style={PILL_MARGIN}
@@ -603,6 +616,7 @@ export function Composer(props: ComposerProps) {
                 locked={props.locked}
                 checked={swarmChecked}
                 disabled={() => draftSending() || !props.online()}
+                online={props.online}
                 canEditExisting={canEditExistingSwarm}
                 items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
                 canRecover={props.canRecoverWorkflows}
@@ -610,6 +624,7 @@ export function Composer(props: ComposerProps) {
                 onRefreshWorkflows={props.onRefreshWorkflows}
                 onDraftToggle={toggleDraftSwarm}
                 onSessionSwarm={(wf) => void updateSwarm(wf)}
+                triggerRef={(el) => (swarmTrigger = el)}
                 style={PILL_MARGIN}
               />
             </View>

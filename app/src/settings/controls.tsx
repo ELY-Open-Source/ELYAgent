@@ -10,14 +10,14 @@ import {
   token,
   untracked,
   View,
-  type AnimatedValue,
+  type AnimatedNode,
   type JSX,
   type ViewRef,
   type ViewStyle,
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
 import { Icon, Input } from "../ui/kit";
-import { crossFade, curve, duration, glide, land, slide } from "../ui/motion";
+import { crossFade, curve, duration, glide, land, press, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
 const SWITCH_W = platform.desktop ? 36 : 44;
@@ -157,7 +157,7 @@ export function ActionKey(props: ActionKeyProps) {
       onPress={() => {
         if (!off()) props.onPress();
       }}
-      activeStyle={off() ? undefined : { opacity: 0.78 }}
+      activeStyle={off() ? undefined : press()}
       focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
       class={textClass()}
       style={{
@@ -172,6 +172,7 @@ export function ActionKey(props: ActionKeyProps) {
         borderWidth: variant() === "subtle" ? 1 : 0,
         borderColor: variant() === "subtle" ? hairline() : "transparent",
         opacity: off() ? dim : 1,
+        ...tactile("background-color, border-color, opacity, transform"),
       }}
     >
       {props.icon ? (
@@ -219,7 +220,7 @@ export function IconKey(props: IconKeyProps) {
         if (!off()) props.onPress();
       }}
       hoverStyle={off() ? undefined : { backgroundColor: rowHover() }}
-      activeStyle={off() ? undefined : { opacity: 0.72 }}
+      activeStyle={off() ? undefined : press()}
       focusVisibleStyle={{ backgroundColor: rowFocus() }}
       class="text-muted-foreground"
       style={{
@@ -230,6 +231,7 @@ export function IconKey(props: IconKeyProps) {
         borderRadius: radius.control,
         opacity: off() ? dim : 1,
         flexShrink: 0,
+        ...tactile("background-color, opacity, transform"),
       }}
     >
       <Icon glyph={props.glyph} size="small" variant="current" label={null} />
@@ -258,7 +260,7 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
         ready = true;
         return;
       }
-      void slide(pos, to, duration("indicator") * 0.55);
+      void land(pos, to);
     });
   });
 
@@ -280,7 +282,7 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
       onPress={() => {
         if (!off()) props.onChange(!on());
       }}
-      activeStyle={off() ? undefined : { opacity: 0.8 }}
+      activeStyle={off() ? undefined : press()}
       focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
       style={{
         width: SWITCH_W,
@@ -293,6 +295,7 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
         paddingHorizontal: SWITCH_INSET,
         opacity: off() ? dim : 1,
         flexShrink: 0,
+        ...tactile("background-color, border-color, opacity, transform"),
       }}
     >
       <View
@@ -302,6 +305,7 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
           borderRadius: SWITCH_KNOB / 2,
           backgroundColor: knobBg(),
           translate: [pos.interpolate({ inputRange: [0, 1], outputRange: [0, SWITCH_TRAVEL] }), 0],
+          ...tactile("background-color"),
         }}
       />
     </View>
@@ -340,6 +344,7 @@ export function InlineInput(props: InlineInputProps) {
         borderWidth: 1,
         borderColor: focused() ? token("ring") : hairline(),
         opacity: off() ? dim : 1,
+        ...tactile("border-color, background-color, opacity"),
       }}
     >
       <Input
@@ -574,6 +579,7 @@ export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
               borderRadius: PILL_R,
               zIndex: 1,
               opacity: off() ? dim : 1,
+              ...tactile("opacity"),
             }}
           >
             <Text
@@ -611,23 +617,23 @@ export type TogglePillProps = {
   sharedBounds?: () => string | undefined;
   sharedTransition?: () => ReturnType<typeof curve> | null;
   onLayout?: (e: { bounds: { size: { width: number; height: number } } }) => void;
-  shellOpacity?: () => AnimatedValue | number;
+  shellOpacity?: () => AnimatedNode | number;
   style?: ViewStyle;
 };
 
 /** Tactile Orthographic toggle pill (`role="checkbox"` or menu trigger `role="button"`): precision LED pip + Inter label on a strict 4 px grid. */
 export function TogglePill(props: TogglePillProps) {
-  const pulse = createAnimatedValue(untracked(props.checked) ? 1 : 0.78);
+  const pulse = createAnimatedValue(untracked(props.checked) ? 1 : 0.75);
   let ready = false;
   effect(() => {
-    const to = props.checked() ? 1 : 0.78;
+    const to = props.checked() ? 1 : 0.75;
     untracked(() => {
       if (!ready || reduceMotion()) {
         pulse.set(to);
         ready = true;
         return;
       }
-      void slide(pulse, to, duration("indicator") * 0.55);
+      void land(pulse, to);
     });
   });
 
@@ -653,13 +659,14 @@ export function TogglePill(props: TogglePillProps) {
         if (asMenu()) props.onMenuPress?.();
         else props.onChange(!on());
       }}
-      activeStyle={!off() ? { opacity: 0.75 } : undefined}
+      activeStyle={!off() ? press() : undefined}
       focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 1 }}
       style={{
         height: row.control,
         justifyContent: "center",
         borderRadius: radius.control,
         opacity: props.shellOpacity ? props.shellOpacity() : off() ? dim : 1,
+        ...tactile("opacity, transform"),
         ...props.style,
       }}
     >
@@ -675,6 +682,7 @@ export function TogglePill(props: TogglePillProps) {
           backgroundColor: token("background"),
           borderWidth: 1,
           borderColor: on() ? token("accent") : hairline(),
+          ...tactile("background-color, border-color"),
         }}
       >
         <View
@@ -686,6 +694,7 @@ export function TogglePill(props: TogglePillProps) {
             borderRadius: PILL_DOT / 2,
             backgroundColor: on() ? token("accent") : token("ely-led-off"),
             transform: [{ scale: pulse }],
+            ...tactile("background-color"),
           }}
         />
         <Text

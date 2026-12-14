@@ -1,6 +1,6 @@
 import { type AnimatedValue } from "nsh";
 import { expect, test } from "nsh/test";
-import { crossFade } from "./motion";
+import { crossFade, EASE_CSS, promptReveal, tactile } from "./motion";
 
 /** An opacity whose fades end when the test says so. */
 function opacity() {
@@ -38,4 +38,21 @@ test("a cross-fade taken over during its fade-out makes no change and no fade-in
   await settle();
   expect(changes).toEqual([]);
   expect(fades.length).toBe(1);
+});
+
+test("promptReveal starts immediately with zero delay over half the sheet duration and tactile uses the A7 curve", () => {
+  const calls: { to: number; options: Record<string, unknown> }[] = [];
+  const value = {
+    timing: (to: number, options: Record<string, unknown>) => {
+      calls.push({ to, options });
+      return Promise.resolve({ finished: true });
+    },
+  } as unknown as AnimatedValue;
+  void promptReveal(value, 280);
+  expect(calls).toEqual([{ to: 1, options: { duration: 140, easing: "easeOut" } }]);
+  expect(tactile("background-color, opacity")).toEqual({
+    transitionProperty: "background-color, opacity",
+    transitionDuration: 120,
+    transitionTimingFunction: EASE_CSS,
+  });
 });

@@ -1,7 +1,7 @@
 import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef, type ViewStyle } from "nsh";
 import { t } from "nsh/i18n";
 import { TogglePill } from "../settings/controls";
-import { crossFade, curve, duration, late } from "../ui/motion";
+import { crossFade, curve, duration, promptReveal } from "../ui/motion";
 import { dim } from "../ui/tokens";
 import { MenuPanel, menuSide, spotOf, type PickerItem } from "./Picker";
 
@@ -11,6 +11,7 @@ export type GoalControlProps = {
   checked: () => boolean;
   running: () => boolean;
   disabled: () => boolean;
+  online?: () => boolean;
   onToggle: (on: boolean) => void;
   onReplace: () => void;
   style?: ViewStyle;
@@ -19,6 +20,7 @@ export type GoalControlProps = {
 /** Goal toggle pill: direct checkbox on drafts or when Goal is off; shared-bounds Replace / Turn off menu when Goal is active on an existing session. */
 export function GoalControl(props: GoalControlProps) {
   const open = signal(false);
+  const closing = signal(false);
   const box = signal({ width: 0, height: 0 });
   const shell = createAnimatedValue(1);
   const reveal = createAnimatedValue(1);
@@ -40,6 +42,7 @@ export function GoalControl(props: GoalControlProps) {
     ++moves;
     cancelLocate();
     target = false;
+    closing.set(false);
     shell.set(1);
     reveal.set(1);
     open.set(false);
@@ -49,6 +52,7 @@ export function GoalControl(props: GoalControlProps) {
     if (next && !canOpen()) return;
     if (next === target) return;
     target = next;
+    closing.set(!next && reduceMotion());
     const id = ++moves;
     if (reduceMotion()) {
       void crossFade(shell, () => id === moves, () => {
@@ -56,6 +60,7 @@ export function GoalControl(props: GoalControlProps) {
           target = false;
           return;
         }
+        closing.set(false);
         reveal.set(1);
         open.set(next);
         if (!next && refocus) restoreFocus();
@@ -66,8 +71,9 @@ export function GoalControl(props: GoalControlProps) {
     if (next) {
       reveal.set(0);
       open.set(true);
-      void late(reveal, duration("sheet"));
+      void promptReveal(reveal, duration("sheet"));
     } else {
+      closing.set(false);
       open.set(false);
       if (refocus) restoreFocus();
     }
@@ -83,13 +89,21 @@ export function GoalControl(props: GoalControlProps) {
   let lastKey = untracked(props.sessionKey);
   effect(() => {
     const nextKey = props.sessionKey();
+    const online = props.online ? props.online() : true;
     const ok = canOpen();
     if (nextKey !== lastKey) {
       lastKey = nextKey;
       resetClosed();
       return;
     }
-    if (!ok) resetClosed();
+    if (!online) {
+      resetClosed();
+      return;
+    }
+    if (!ok) {
+      cancelLocate();
+      if (target) resetClosed();
+    }
   });
   cleanup(() => {
     disposeLocate();
@@ -102,6 +116,7 @@ export function GoalControl(props: GoalControlProps) {
   ];
 
   const choose = (val: string) => {
+    if (!target) return;
     setOpen(false, true);
     if (val === "replace") props.onReplace();
     else if (val === "off") props.onToggle(false);
@@ -124,7 +139,7 @@ export function GoalControl(props: GoalControlProps) {
         sharedBounds={() => (menuMode() && !open() ? "composer-goal" : undefined)}
         sharedTransition={transition}
         onLayout={(e) => box.set(e.bounds.size)}
-        shellOpacity={() => (open() ? 0 : !props.disabled() ? shell : dim)}
+        shellOpacity={() => (open() ? 0 : !props.disabled() ? shell : shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }))}
         style={props.style}
       />
       {open() ? (
@@ -142,6 +157,7 @@ export function GoalControl(props: GoalControlProps) {
           reveal={reveal}
           placement="top"
           showCheck={false}
+          closing={closing}
           onChoose={choose}
           onClose={() => setOpen(false, true)}
         />

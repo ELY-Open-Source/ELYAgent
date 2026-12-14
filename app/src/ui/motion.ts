@@ -1,4 +1,4 @@
-import { inputModality, platform, type AnimatedValue } from "nsh";
+import { inputModality, platform, reduceMotion, type AnimatedValue } from "nsh";
 
 /** Ely's own motion (A7); the component library keeps its 480 ms tokens. */
 const EASE: [number, number, number, number] = [0.32, 0.72, 0, 1];
@@ -24,7 +24,19 @@ export const shift = (ms: number) => ({ type: "bezier", bezier: SHIFT, duration:
 export const slide = (value: AnimatedValue, to: number, ms: number) => value.timing(to, { duration: ms, easing: SHIFT });
 /** Reduced motion's short fade, in or out. */
 export const fade = (opacity: AnimatedValue, to: number) => opacity.timing(to, { duration: FADE });
+export const EASE_CSS = `cubic-bezier(${EASE[0]}, ${EASE[1]}, ${EASE[2]}, ${EASE[3]})` as const;
 export const BOUNCE_CSS = `cubic-bezier(${BOUNCE[0]}, ${BOUNCE[1]}, ${BOUNCE[2]}, ${BOUNCE[3]})` as const;
+
+/** GPU-native transition for hover, focus, and press micro-interactions; collapses to instant under reduced motion. */
+export const tactile = (properties: string, ms = 120) =>
+  ({
+    transitionProperty: reduceMotion() ? "none" : properties,
+    transitionDuration: reduceMotion() ? 0 : ms,
+    transitionTimingFunction: EASE_CSS,
+  }) as const;
+
+/** Tactile key depression on press: 4% micro-scale + ink dim in normal motion, opacity-only under reduced motion. */
+export const press = () => (reduceMotion() ? ({ opacity: 0.8 } as const) : ({ opacity: 0.88, scale: 0.96 } as const));
 
 /** Moves a value along the A7 curve: text that changes size scales with its box. */
 export const glide = (value: AnimatedValue, to: number, ms: number) => value.timing(to, { duration: ms, easing: EASE });
@@ -39,6 +51,9 @@ export async function crossFade(opacity: AnimatedValue, current: () => boolean, 
 
 /** Content only the end state has: shows over the second half of a move of `ms`. */
 export const late = (opacity: AnimatedValue, ms: number) => opacity.timing(1, { delay: ms / 2, duration: ms / 2, easing: "easeOut" });
+
+/** Immediate zero-delay reveal for expanded menus and details: fades in smoothly over the first half of `ms` without a blank-box stall. */
+export const promptReveal = (opacity: AnimatedValue, ms: number) => opacity.timing(1, { duration: Math.round(ms * 0.5), easing: "easeOut" });
 
 /** Content only the start state has: gone within the first 30% of a move of `ms`. */
 export const early = (opacity: AnimatedValue, ms: number) => opacity.timing(0, { duration: ms * 0.3, easing: "easeIn" });

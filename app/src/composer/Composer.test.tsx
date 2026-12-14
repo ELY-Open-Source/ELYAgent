@@ -799,3 +799,91 @@ test("ComposerKey preserves hover ink-inversion across failed send re-enable and
   await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
   expect(app.viewStyle("id:composer-send")!.backgroundColor).toBe(idleBg);
 });
+
+test("reduced motion preserves 75+75ms closing cross-fade on pending existing-session picks while clearing immediately on session switch or offline", async () => {
+  // 1. Existing-session model switch (Picker): pendingConfig keeps closing cross-fade alive at 30ms, blocks second picks, and settles by 160ms.
+  const cfg = await open("./Composer.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true, storage: { scenario: "existing-config-async" } });
+  await cfg.waitFor("id:composer-agent");
+  cfg.clock!.pause();
+  await cfg.press("id:btn-hold-config");
+  await cfg.press("id:composer-agent");
+  await cfg.clock!.runFor(160);
+  expect(cfg.shows("id:composer-agent:menu")).toBe(true);
+  await cfg.press("id:composer-agent:item:1");
+  await cfg.clock!.runFor(30);
+  expect(cfg.shows("id:composer-agent:menu")).toBe(true);
+  await cfg.clock!.runFor(130);
+  expect(cfg.shows("id:composer-agent:menu")).toBe(false);
+  expect(cfg.accessibility("id:composer-agent")!.disabled).toBe(true);
+
+  // 2. Existing-session Goal Turn off (GoalControl): pendingGoal keeps closing fade alive at 30ms, while session switch (ctrl+2) clears immediately.
+  const goal = await open("./Composer.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true, storage: { scenario: "existing-goal" } });
+  await goal.waitFor("id:composer-goal");
+  goal.clock!.pause();
+  await goal.press("id:btn-hold-goal");
+  await goal.press("id:composer-goal");
+  await goal.clock!.runFor(160);
+  expect(goal.shows("id:composer-goal:menu")).toBe(true);
+  await goal.press("id:composer-goal:item:1");
+  await goal.clock!.runFor(30);
+  expect(goal.shows("id:composer-goal:menu")).toBe(true);
+  await goal.keyboard.press("ctrl+2");
+  expect(goal.shows("id:composer-goal:menu")).toBe(false);
+
+  // 3. Existing-session Swarm workflow enable (SwarmControl): pendingSwarm keeps closing fade alive at 30ms, while going offline clears immediately.
+  const swarm = await open("./Composer.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true, storage: { scenario: "existing-swarm" } });
+  await swarm.waitFor("id:composer-swarm");
+  swarm.clock!.pause();
+  await swarm.press("id:btn-hold-swarm");
+  await swarm.press("id:composer-swarm");
+  await swarm.clock!.runFor(160);
+  expect(swarm.shows("id:composer-swarm:menu")).toBe(true);
+  await swarm.press("id:composer-swarm:item:0");
+  await swarm.clock!.runFor(30);
+  expect(swarm.shows("id:composer-swarm:menu")).toBe(true);
+  await swarm.press("id:btn-offline");
+  expect(swarm.shows("id:composer-swarm:menu")).toBe(false);
+
+  // 4. Existing-session composer-workflow immediate "Turn off Swarm" (unheld reply): keeps menu mounted for 75ms fade-out, unmounts cleanly after 75ms, and moves focus to composer-swarm.
+  const wf = await open("./Composer.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true, storage: { scenario: "existing-swarm" } });
+  await wf.waitFor("id:composer-swarm");
+  wf.clock!.pause();
+  await wf.press("id:composer-swarm");
+  await wf.clock!.runFor(160);
+  await wf.press("id:composer-swarm:item:0");
+  await wf.clock!.runFor(160);
+  expect(wf.shows("id:composer-workflow")).toBe(true);
+  await wf.press("id:composer-workflow");
+  await wf.clock!.runFor(160);
+  expect(wf.shows("id:composer-workflow:menu")).toBe(true);
+  const menuHeightBefore = wf.layout("id:composer-workflow:menu")!.height;
+  const triggerWidthBefore = wf.layout("id:composer-workflow")!.width;
+  await wf.press("id:composer-workflow:item:2");
+  await wf.waitFor("text:scalls:fast,off");
+  await wf.clock!.runFor(30);
+  expect(wf.shows("id:composer-workflow:menu")).toBe(true);
+  expect(wf.shows("id:composer-workflow:item:2")).toBe(true);
+  expect(wf.layout("id:composer-workflow:menu")!.height).toBe(menuHeightBefore);
+  expect(wf.layout("id:composer-workflow")!.width).toBe(triggerWidthBefore);
+  await wf.clock!.runFor(60);
+  expect(wf.shows("id:composer-workflow:menu")).toBe(false);
+  expect(wf.shows("id:composer-workflow")).toBe(false);
+  // Keyboard focus transferred from the vanished workflow trigger to composer-swarm: pressing Enter opens its menu.
+  await wf.keyboard.press("enter");
+  await wf.clock!.runFor(160);
+  expect(wf.shows("id:composer-swarm:menu")).toBe(true);
+
+  // 5. Mid-fade-in resolve at 90ms (75..150ms half) on GoalControl completes cleanly without errors or reopening.
+  const goal90 = await open("./Composer.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true, storage: { scenario: "existing-goal" } });
+  await goal90.waitFor("id:composer-goal");
+  goal90.clock!.pause();
+  await goal90.press("id:btn-hold-goal");
+  await goal90.press("id:composer-goal");
+  await goal90.clock!.runFor(160);
+  await goal90.press("id:composer-goal:item:1");
+  await goal90.clock!.runFor(90);
+  expect(goal90.shows("id:composer-goal:menu")).toBe(false);
+  await goal90.press("id:btn-resolve-goal");
+  await goal90.clock!.runFor(80);
+  expect(goal90.accessibility("role:checkbox[Goal]")!.checked).toBe("false");
+});

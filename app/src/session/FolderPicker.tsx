@@ -6,7 +6,7 @@ import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
 import { hairline } from "../settings/controls";
 import { Button, Icon, List, Spinner } from "../ui/kit";
-import { bounce, crossFade, curve, duration, early, glide, late } from "../ui/motion";
+import { bounce, crossFade, curve, duration, early, glide, late, promptReveal, tactile } from "../ui/motion";
 import { dim, icon, radius, space, type } from "../ui/tokens";
 import { dirsErrorKey, folderLabel, folderName, type DirsErrorKey } from "./model";
 
@@ -196,7 +196,7 @@ export function FolderPicker(props: FolderPickerProps) {
     );
   };
 
-  const go = (next: Place) => {
+  const go = (next: Place, immediate = false) => {
     const cached = next.path === null ? null : (cache.get(next.path) ?? null);
     batch(() => {
       place.set(cached ? placeOf(cached) : next);
@@ -206,8 +206,12 @@ export function FolderPicker(props: FolderPickerProps) {
       nav.set(nav() + 1);
     });
     if (!cached) {
-      spin.set(0);
-      void spin.timing(1, { delay: SPINNER_DELAY, duration: 150 });
+      if (immediate) {
+        spin.set(1);
+      } else {
+        spin.set(0);
+        void spin.timing(1, { delay: SPINNER_DELAY, duration: 150 });
+      }
     }
     load(next.path);
   };
@@ -263,7 +267,7 @@ export function FolderPicker(props: FolderPickerProps) {
   const browse = (morph: boolean) => {
     wantTitle = true;
     const home = { path: null, title: "", back: null };
-    if (!morph) return go(home);
+    if (!morph) return go(home, true);
     const id = moves;
     framed.set(true);
     void root?.measure().then((laid) => {
@@ -274,8 +278,8 @@ export function FolderPicker(props: FolderPickerProps) {
       menuShown.set(1);
       void early(menuShown, ms).then(() => ghost.set(false));
       content.set(0);
-      cover(late(content, ms));
-      go(home);
+      cover(promptReveal(content, ms));
+      go(home, true);
     });
   };
 
@@ -310,7 +314,7 @@ export function FolderPicker(props: FolderPickerProps) {
     if (next) {
       reveal.set(0);
       show();
-      cover(late(reveal, duration("sheet")));
+      cover(promptReveal(reveal, duration("sheet")));
     } else {
       show();
       if (refocus) restoreFocus();
@@ -440,6 +444,7 @@ export function FolderPicker(props: FolderPickerProps) {
       focusVisibleStyle={{ backgroundColor: token("muted") }}
       onFocus={() => (focused = null)}
       onPress={up}
+      activeStyle={{ opacity: 0.78 }}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -450,6 +455,7 @@ export function FolderPicker(props: FolderPickerProps) {
         paddingHorizontal: space(2),
         borderRadius: radius.control,
         opacity: backShown,
+        ...tactile("background-color, opacity"),
       }}
     >
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
@@ -586,6 +592,7 @@ export function FolderPicker(props: FolderPickerProps) {
         sharedBounds={open() ? undefined : `${props.testID}:panel`}
         sharedTransition={transition()}
         hoverStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
+        activeStyle={canOpen() ? { opacity: 0.78 } : undefined}
         focusVisibleStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
         onLayout={(e) => box.set(e.bounds.size)}
         onPress={toggle}
@@ -599,6 +606,7 @@ export function FolderPicker(props: FolderPickerProps) {
           paddingHorizontal: space(2),
           borderRadius: radius.control,
           opacity: open() ? 0 : canOpen() ? shell : dim,
+          ...tactile("background-color, opacity"),
         }}
       >
         <Text class={props.value() ? "text-foreground" : "text-muted-foreground"} style={{ flexShrink: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>

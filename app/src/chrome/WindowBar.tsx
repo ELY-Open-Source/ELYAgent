@@ -1,9 +1,10 @@
-import { colorScheme, effect, platform, reduceMotion, signal, Text, token, View, type WindowControl } from "nsh";
+import { colorScheme, effect, platform, signal, Text, token, View, type WindowControl } from "nsh";
 import { currentWindow, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { IconGlyph } from "ely/ui";
 import { hairline } from "../settings/controls";
 import { Icon } from "../ui/kit";
+import { tactile } from "../ui/motion";
 import { space, type } from "../ui/tokens";
 
 /** Height of the custom desktop titlebar (points, aligned to the 4 px grid). */
@@ -58,9 +59,7 @@ function CaptionKey(props: CaptionKeyProps) {
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: hovered() ? (close ? token("accent") : idleHover()) : undefined,
-        transitionProperty: "background-color, opacity",
-        transitionDuration: reduceMotion() ? 0 : 120,
-        transitionTimingFunction: "ease-out",
+        ...tactile("background-color, opacity"),
       }}
     >
       <View
@@ -128,9 +127,7 @@ export function WindowBar(props: WindowBarProps) {
             alignItems: "flex-end",
             justifyContent: "flex-end",
             padding: 2,
-            transitionProperty: "border-color",
-            transitionDuration: reduceMotion() ? 0 : 120,
-            transitionTimingFunction: "ease-out",
+            ...tactile("border-color"),
           }}
         >
           <View
@@ -139,9 +136,7 @@ export function WindowBar(props: WindowBarProps) {
               height: LED_SIZE,
               borderRadius: 1,
               backgroundColor: focused() ? token("accent") : token("ely-led-off"),
-              transitionProperty: "background-color",
-              transitionDuration: reduceMotion() ? 0 : 120,
-              transitionTimingFunction: "ease-out",
+              ...tactile("background-color"),
             }}
           />
         </View>
