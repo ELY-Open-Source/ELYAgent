@@ -14,6 +14,7 @@ import {
 } from "nsh";
 import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
+import { WINDOW_BAR_H, WindowBar } from "./chrome/WindowBar";
 import { caret, Composer, createComposerState } from "./composer/Composer";
 import { cachedLevelsFor } from "./composer/model";
 import { Flow } from "./flow/Flow";
@@ -878,7 +879,9 @@ function App() {
   }
 
   return (
-    <View testID="main" class="flex-1 flex-row bg-background">
+    <View class="flex-1 bg-background">
+      <WindowBar onClose={() => window?.hide()} />
+      <View testID="main" class="flex-1 flex-row bg-background" style={{ minHeight: 0 }}>
       <View
         testID="sidebar"
         style={{
@@ -959,20 +962,18 @@ function App() {
                 : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, ...(settings.wanted() ? { pointerEvents: "none" } : null) }
           }
         >
-          {renderHeader(handleDetailBack)}
-          <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
-            {flow()}
+          <View testID="thread-stage" class="flex-1" style={{ position: "relative", minHeight: 0 }} onLayout={(e) => flowArea.set(e.bounds.size)}>
+            {renderHeader(handleDetailBack)}
+            <View class="flex-1" style={{ minHeight: 0 }}>
+              {flow()}
+            </View>
             {isDraft() ? null : <FloatPanel area={flowArea} followup={renderFollowup} files={renderFiles} />}
           </View>
           {showComposer() ? renderComposer() : null}
         </View>
       </View>
-      <DeleteDialog
-        target={deleteTarget}
-        online={machineOnline}
-        onConfirm={deleteSession}
-        onClose={() => deleteTarget.set(null)}
-      />
+      </View>
+      <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />
     </View>
   );
 }
@@ -980,8 +981,9 @@ function App() {
 mount(() => {
   if (!desktopAvailable) return <App />;
   Application.on("reopen", show);
+  const frameless = platform.os === "windows";
   return (
-    <Window id="main" title={t("app.name")} closeOnPress={false} onClosePress={() => window?.hide()} ref={(w) => (window = w)}>
+    <Window id="main" title={t("app.name")} frame={frameless ? "none" : "default"} titleBar={frameless ? undefined : { style: "hidden", height: WINDOW_BAR_H }} closeOnPress={false} onClosePress={() => window?.hide()} ref={(w) => (window = w)}>
       <App />
     </Window>
   );

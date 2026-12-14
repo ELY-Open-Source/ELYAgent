@@ -10,6 +10,10 @@
   "theme": "themes/orthographic.json",
   "window": {
     "title": "Ely",
+    "titleBar": {
+      "style": "hidden",
+      "height": 36
+    },
     "defaultSize": {
       "width": 1200,
       "height": 800

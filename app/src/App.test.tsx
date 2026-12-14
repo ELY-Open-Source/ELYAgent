@@ -141,3 +141,70 @@ test("opening Settings over an active sidebar search hides the search; Escape cl
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:search-input"));
 });
+
+test("Windows frameless WindowBar renders flush right caption controls, toggles maximize/restore and minimize, switches locale live, and hides to tray on close", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
+  await app.waitFor("id:window-bar");
+  const bar = app.layout("id:window-bar")!;
+  const close = app.layout("id:window-close")!;
+  const main = app.layout("id:main")!;
+  expect(bar.height).toBe(36);
+  expect(main.y).toBe(bar.y + bar.height);
+  expect(close.x + close.width).toBe(1200);
+
+  expect(app.accessibility("id:window-drag")!.label).toBe("Ely");
+  expect(app.accessibility("id:window-minimize")!.label).toBe("Minimize");
+  expect(app.accessibility("id:window-maximize")!.label).toBe("Maximize");
+  expect(app.accessibility("id:window-close")!.label).toBe("Close");
+
+  // Maximize -> Restore -> Normal via custom caption button.
+  await app.press("id:window-maximize");
+  await app.waitUntil(() => app.window("main").state()?.mode === "maximized");
+  expect(app.accessibility("id:window-maximize")!.label).toBe("Restore");
+  await app.press("id:window-maximize");
+  await app.waitUntil(() => app.window("main").state()?.mode === "normal");
+  expect(app.accessibility("id:window-maximize")!.label).toBe("Maximize");
+
+  // Minimize via custom caption button, then restore.
+  await app.press("id:window-minimize");
+  await app.waitUntil(() => app.window("main").state()?.minimized === true);
+  await app.reopen();
+  await app.waitUntil(() => app.window("main").state()?.minimized === false);
+
+  // Switch locale live and verify localized caption accessible names.
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-tab-language");
+  await app.press("id:settings-tab-language");
+  await app.waitFor("id:lang-zh-CN");
+  await app.press("id:lang-zh-CN");
+  await app.waitUntil(() => app.accessibility("id:window-close")!.label === "关闭");
+  expect(app.accessibility("id:window-minimize")!.label).toBe("最小化");
+  expect(app.accessibility("id:window-maximize")!.label).toBe("最大化");
+
+  // Close button hides to tray instead of quitting, and reopen restores visibility.
+  await app.press("id:window-close");
+  expect(app.window("main").state()!.visible).toBe(false);
+  expect(app.quit()).toBe(false);
+  await app.reopen();
+  expect(app.window("main").state()!.visible).toBe(true);
+});
+
+test("macOS and Linux hidden titlebar render WindowBar without duplicate custom Windows caption controls", async () => {
+  for (const os of ["macos", "linux"] as const) {
+    const app = await open("./App.tsx", { width: 1200, height: 800, platform: os, modules: NO_CORE });
+    await app.waitFor("id:window-bar");
+    expect(app.layout("id:window-bar")!.height).toBeGreaterThanOrEqual(36);
+    expect(app.shows("id:window-controls")).toBe(false);
+    expect(app.shows("id:window-close")).toBe(false);
+  }
+});
+
+test("at 1200x480 with an 8-line main composer and 36pt WindowBar, thread-stage preserves enough room for expanded Follow-up history", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 480, platform: "windows", modules: NO_CORE });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "1\n2\n3\n4\n5\n6\n7\n8");
+  expect(app.layout("id:window-bar")!.height).toBe(36);
+  expect(app.layout("id:composer-input")!.height).toBe(160);
+  const stage = app.layout("id:thread-stage")!;
+  expect(stage.height).toBeGreaterThanOrEqual(200);
+});

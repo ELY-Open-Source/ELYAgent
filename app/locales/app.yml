@@ -47,6 +47,18 @@ tray.open:
 tray.quit:
   en: Quit
   zh-CN: 退出
+window.minimize:
+  en: "Minimize"
+  zh-CN: "最小化"
+window.maximize:
+  en: "Maximize"
+  zh-CN: "最大化"
+window.restore:
+  en: "Restore"
+  zh-CN: "还原"
+window.close:
+  en: "Close"
+  zh-CN: "关闭"
 session.new:
   en: "New session"
   zh-CN: "新会话"

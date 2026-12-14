@@ -143,3 +143,21 @@ test("follow-up displays unavailable reasons per answer without locking input, a
   await app.press("id:toggle-online");
   expect(app.accessibility("id:followup-ask")!.disabled).toBe(true);
 });
+
+test("in the 920x206 stage left by 1200x480 with a 36pt WindowBar and 8-line composer, expanded Follow-up keeps answer history visible", async () => {
+  const app = await open("./FollowupPanel.fixture.tsx", { width: 920, height: 206, platform: "windows" });
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:followup-input");
+  await app.press("id:panel-size");
+  await app.waitUntil(() => app.layout("id:float-panel")!.height === 173);
+
+  await app.type("id:followup-input", "Check short viewport");
+  await app.press("id:followup-ask");
+  await app.waitFor("id:followup-answer-1");
+
+  const list = app.layout("id:followup-list")!;
+  const answer = app.layout("id:followup-answer-1")!;
+  expect(list.height).toBeGreaterThanOrEqual(40);
+  expect(answer.height).toBeGreaterThan(0);
+});
