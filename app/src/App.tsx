@@ -317,7 +317,9 @@ function App() {
 
   const canContinue = () => {
     const current = selected();
-    return current !== null && online() && !composerState.pendingConfig().has(`${current.machine}:${current.session}`);
+    if (!current || !online()) return false;
+    const key = `${current.machine}:${current.session}`;
+    return !composerState.pendingConfig().has(key) && !composerState.pendingGoal().has(key);
   };
 
   const resume = () => {
@@ -677,6 +679,7 @@ function App() {
       compact={compact}
       locked={() => selected() !== null}
       status={() => (selected() ? (session()?.status ?? null) : null)}
+      retrying={() => Boolean(selected() && session()?.retrying)}
       goal={() => (selected() ? (session()?.goal ?? false) : draft.current().goal)}
       swarm={() => (selected() ? session()?.workflow != null : draft.current().swarm)}
       agent={() => (selected() ? (session()?.agent ?? null) : draft.current().agent)}

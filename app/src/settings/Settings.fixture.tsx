@@ -85,8 +85,8 @@ function Fixture() {
       sessions:
         idx === 0
           ? [
-              { id: "s1", dir: "/work/ely", agent: "claude", title: "Real Session Title", status: "waiting", goal: false, created: NOW - 60_000, active: NOW - 60_000 },
-              { id: "s2", dir: "/work/ely", agent: "claude", title: "Second Session", status: "waiting", goal: false, created: NOW - 120_000, active: NOW - 120_000 },
+              { id: "s1", dir: "/work/ely", agent: "claude", title: "Real Session Title", status: "waiting", goal: false, created: NOW - 60_000, active: NOW - 60_000, rev: 1 },
+              { id: "s2", dir: "/work/ely", agent: "claude", title: "Second Session", status: "waiting", goal: false, created: NOW - 120_000, active: NOW - 120_000, rev: 1 },
             ]
           : [],
     }));

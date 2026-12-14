@@ -135,7 +135,7 @@ async fn tunnel(State(s): State<Arc<AppState>>, UrlPath(id): UrlPath<String>, he
     if m["online"].as_bool() != Some(true) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let reply = st.peer_reply.unwrap_or_else(|| r#"{"type":"hello","version":1}"#.to_owned());
+    let reply = st.peer_reply.unwrap_or_else(|| r#"{"type":"hello","version":2}"#.to_owned());
     upgrade.on_upgrade(move |ws| echo_peer(ws, reply))
 }
 

@@ -6,7 +6,7 @@ use std::path::Path;
 use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue};
 use tracing::{info, warn};
 
-use super::{Agent, Meta, SessionError, Sessions, save};
+use super::{Agent, Meta, SessionError, Sessions};
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::agents::{Decl, Found};
 use crate::agents_cache::level_key;
@@ -387,7 +387,7 @@ impl Sessions {
             return Ok(s.meta.clone());
         }
         let meta = Meta { model, level, ..s.meta.clone() };
-        save(&self.root, &meta).map_err(SessionError::Store)?;
+        s.save_meta(&self.root, &meta, false).map_err(SessionError::Store)?;
         s.meta = meta;
         s.publish_meta();
         info!(session = %id, model = ?s.meta.model, level = ?s.meta.level, rev = ?s.meta.rev, "session config updated");
@@ -402,7 +402,7 @@ impl Sessions {
         }
         let mut meta = s.meta.clone();
         meta.run.default_levels = defaults.clone();
-        if let Err(e) = save(&self.root, &meta) {
+        if let Err(e) = s.save_meta(&self.root, &meta, false) {
             warn!(session = %id, error = %format!("{e:#}"), "cannot persist observed default_levels");
             return;
         }
@@ -459,5 +459,35 @@ impl Sessions {
             }
             Err(e) => Err(anyhow::Error::from(e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::SessionConfigSelectOption;
+
+    #[test]
+    fn resolve_model_exact_unique_and_ambiguous() {
+        let opt = SessionConfigOption::select(
+            "model",
+            "Model",
+            "default",
+            vec![
+                SessionConfigSelectOption::new("default", "Default"),
+                SessionConfigSelectOption::new("opus", "Opus 5.5"),
+                SessionConfigSelectOption::new("remote-magpie/claude/claude-opus-5-5[1m]", "Claude Opus 5.5 1M"),
+                SessionConfigSelectOption::new("claude-fable-5-1", "Fable 5.1"),
+                SessionConfigSelectOption::new("claude-fable-5", "Fable 5"),
+            ],
+        )
+        .category(SessionConfigOptionCategory::Model);
+        assert_eq!(resolve_model(&opt, "opus").as_deref(), Some("opus"));
+        assert_eq!(resolve_model(&opt, "claude-opus-5-5").as_deref(), Some("remote-magpie/claude/claude-opus-5-5[1m]"));
+        assert_eq!(resolve_model(&opt, "claude-fable-5").as_deref(), Some("claude-fable-5"));
+        assert_eq!(resolve_model(&opt, "fable"), None);
+        assert_eq!(resolve_model(&opt, "missing"), None);
+        let empty = SessionConfigOption::select("model", "Model", "default", Vec::<SessionConfigSelectOption>::new()).category(SessionConfigOptionCategory::Model);
+        assert_eq!(resolve_model(&empty, "custom-v1").as_deref(), Some("custom-v1"));
     }
 }

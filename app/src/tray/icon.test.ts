@@ -5,7 +5,7 @@ import running from "./running.svg";
 import stuck from "./stuck.svg";
 import { trayIcon } from "./icon";
 
-const session = (status: Session["status"]): Session => ({ id: status, dir: "/w", agent: "stub", title: status, status, goal: false, created: 0, active: 0 });
+const session = (status: Session["status"]): Session => ({ id: status, dir: "/w", agent: "stub", title: status, status, goal: false, created: 0, active: 0, rev: 1 });
 
 test("the tray icon is stuck before running before idle", () => {
   expect(trayIcon(true, [])).toBe(idle);

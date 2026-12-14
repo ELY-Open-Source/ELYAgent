@@ -7,6 +7,7 @@ export type PickerItem = {
   value: string;
   label: string;
   group?: string | null;
+  disabled?: boolean;
 };
 
 export type PickerProps = {
@@ -95,15 +96,20 @@ export type MenuListProps = {
   /** The most the list may take: the room the overlay leaves. */
   maxHeight: () => number;
   reveal: AnimatedValue;
+  /** Show the leading checkmark gutter (default true; false for action menus with no selected value). */
+  showCheck?: boolean;
   onChoose: (value: string) => void;
 };
 
 /** Menu rows with arrow keys; stays mounted while `items()` refreshes so List cells and keyboard focus survive updates. */
 export function MenuList(props: MenuListProps) {
   const layout = computed(() => buildLayout(props.items()));
+  const firstEnabled = (list: readonly PickerItem[]) => list.findIndex((i) => !i.disabled);
   const initialItems = props.items();
-  const initialIdx = Math.max(0, initialItems.findIndex((i) => i.value === props.value()));
-  const initialVal = initialItems[initialIdx]?.value ?? null;
+  const matchedIdx = initialItems.findIndex((i) => i.value === props.value() && !i.disabled);
+  const fallbackIdx = firstEnabled(initialItems);
+  const initialIdx = matchedIdx >= 0 ? matchedIdx : Math.max(0, fallbackIdx);
+  const initialVal = initialItems[initialIdx] && !initialItems[initialIdx].disabled ? initialItems[initialIdx].value : null;
   const initialRow = initialVal !== null ? (layout().itemRowIndex.get(initialVal) ?? 0) : 0;
 
   let listRef: ListRef | undefined;
@@ -123,7 +129,7 @@ export function MenuList(props: MenuListProps) {
   const focusItem = (val: string) => {
     const list = props.items();
     const idx = list.findIndex((i) => i.value === val);
-    if (idx < 0) return;
+    if (idx < 0 || list[idx].disabled) return;
     focusedValue = val;
     focusedIndex = idx;
     const rowIdx = layout().itemRowIndex.get(val);
@@ -141,35 +147,50 @@ export function MenuList(props: MenuListProps) {
     const list = props.items();
     if (!list.length) return;
     if (focusedValue !== null) {
-      const kept = list.findIndex((i) => i.value === focusedValue);
+      const kept = list.findIndex((i) => i.value === focusedValue && !i.disabled);
       if (kept >= 0) {
         focusedIndex = kept;
         return;
       }
     }
-    const next = list[Math.min(Math.max(0, focusedIndex), list.length - 1)];
+    const clamped = Math.min(Math.max(0, focusedIndex), list.length - 1);
+    const next = list.slice(clamped).find((i) => !i.disabled) ?? list.find((i) => !i.disabled);
     if (next) focusItem(next.value);
+    else {
+      focusedValue = null;
+      pendingFocus = null;
+    }
   });
 
   const step = (delta: number) => {
     const list = props.items();
     if (!list.length) return;
     const cur = focusedValue !== null ? list.findIndex((i) => i.value === focusedValue) : -1;
-    const next = cur < 0 ? (delta > 0 ? 0 : list.length - 1) : (cur + delta + list.length) % list.length;
-    focusItem(list[next].value);
+    let idx = cur < 0 ? (delta > 0 ? 0 : list.length - 1) : (cur + delta + list.length) % list.length;
+    for (let tried = 0; tried < list.length; tried++) {
+      if (!list[idx].disabled) {
+        focusItem(list[idx].value);
+        return;
+      }
+      idx = (idx + delta + list.length) % list.length;
+    }
   };
 
   keymap.bind({
     down: () => step(1),
     up: () => step(-1),
     home: () => {
-      const first = props.items()[0];
+      const first = props.items().find((i) => !i.disabled);
       if (first) focusItem(first.value);
     },
     end: () => {
       const list = props.items();
-      const last = list[list.length - 1];
-      if (last) focusItem(last.value);
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (!list[i].disabled) {
+          focusItem(list[i].value);
+          return;
+        }
+      }
     },
   });
 
@@ -188,6 +209,8 @@ export function MenuList(props: MenuListProps) {
         const group = () => row() as Extract<MenuRow, { kind: "group" }>;
         const entry = () => row() as Extract<MenuRow, { kind: "item" }>;
         const selected = () => entry().item.value === props.value();
+        const itemDisabled = () => Boolean(entry().item.disabled);
+        const showCheck = props.showCheck ?? true;
         let itemEl: ViewRef | undefined;
         effect(() => {
           if (!itemEl) return;
@@ -197,7 +220,7 @@ export function MenuList(props: MenuListProps) {
           }
           const val = entry().item.value;
           mounted.set(itemEl, val);
-          if (pendingFocus === val) focusNode(itemEl, val);
+          if (pendingFocus === val && !itemDisabled()) focusNode(itemEl, val);
         });
         cleanup(() => {
           if (itemEl) mounted.delete(itemEl);
@@ -227,33 +250,39 @@ export function MenuList(props: MenuListProps) {
                     if (!el) return;
                     const val = entry().item.value;
                     mounted.set(el, val);
-                    if (pendingFocus === val) focusNode(el, val);
+                    if (pendingFocus === val && !itemDisabled()) focusNode(el, val);
                   }}
                   testID={`${props.testID}:item:${entry().index}`}
                   role="menuitem"
-                  focusable
+                  disabled={itemDisabled()}
+                  focusable={!itemDisabled()}
                   accessibilityLabel={entry().item.label}
-                  accessibilityState={{ selected: selected() }}
-                  hoverStyle={{ backgroundColor: token("muted") }}
-                  focusVisibleStyle={{ backgroundColor: token("muted") }}
+                  accessibilityState={{ selected: selected(), disabled: itemDisabled() }}
+                  hoverStyle={itemDisabled() ? undefined : { backgroundColor: token("muted") }}
+                  focusVisibleStyle={itemDisabled() ? undefined : { backgroundColor: token("muted") }}
                   onFocus={() => {
                     focusedValue = entry().item.value;
                     focusedIndex = entry().index;
                   }}
-                  onPress={() => props.onChoose(entry().item.value)}
+                  onPress={() => {
+                    if (!itemDisabled()) props.onChoose(entry().item.value);
+                  }}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
                     gap: space(2),
                     height: ITEM_HEIGHT,
                     paddingHorizontal: ROW_INSET,
+                    opacity: itemDisabled() ? dim : 1,
                   }}
                 >
-                  <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-                    {selected() ? <Icon glyph="check" variant="accent" size="small" label={null} /> : null}
-                  </View>
+                  {showCheck ? (
+                    <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+                      {selected() ? <Icon glyph="check" variant="accent" size="small" label={null} /> : null}
+                    </View>
+                  ) : null}
                   <Text
-                    class={selected() ? "text-foreground" : "text-muted-foreground"}
+                    class={selected() || !showCheck ? "text-foreground" : "text-muted-foreground"}
                     style={{
                       flex: 1,
                       minWidth: 0,
@@ -275,7 +304,7 @@ export function MenuList(props: MenuListProps) {
   );
 }
 
-type MenuPanelProps = {
+export type MenuPanelProps = {
   testID: string;
   sharedId: string;
   label: () => string;
@@ -289,12 +318,13 @@ type MenuPanelProps = {
   shell: AnimatedValue;
   reveal: AnimatedValue;
   placement: "top" | "bottom";
+  showCheck?: boolean;
   onChoose: (value: string) => void;
   onClose: () => void;
 };
 
 /** Expanded menu overlay grown from the trigger by shared bounds. */
-function MenuPanel(props: MenuPanelProps) {
+export function MenuPanel(props: MenuPanelProps) {
   const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
   return (
     <Overlay
@@ -322,7 +352,7 @@ function MenuPanel(props: MenuPanelProps) {
           opacity: props.shell,
         }}
       >
-        <MenuList testID={props.testID} items={props.items} value={props.value} maxHeight={() => MAX_MENU_HEIGHT} reveal={props.reveal} onChoose={props.onChoose} />
+        <MenuList testID={props.testID} items={props.items} value={props.value} maxHeight={() => MAX_MENU_HEIGHT} reveal={props.reveal} showCheck={props.showCheck} onChoose={props.onChoose} />
       </View>
     </Overlay>
   );

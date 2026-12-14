@@ -7,4 +7,4 @@ import type { ThreadEvent } from "./ThreadEvent";
 /**
  * Everything Core sends; the first frame on a connection is `hello`.
  */
-export type Frame = { "type": "hello", version: 1, } | { "type": "reply", id: number, reply: Reply, } | { "type": "fail", id: number, error: Failure, } | { "type": "session", id: string, session: Session | null, } | { "type": "event", session: string, thread: string, event: ThreadEvent, } | { "type": "events", session: string, thread: string, events: Array<ThreadEvent>, };
+export type Frame = { "type": "hello", version: 2, } | { "type": "reply", id: number, reply: Reply, } | { "type": "fail", id: number, error: Failure, } | { "type": "session", id: string, session: Session | null, } | { "type": "event", session: string, thread: string, event: ThreadEvent, } | { "type": "events", session: string, thread: string, events: Array<ThreadEvent>, };

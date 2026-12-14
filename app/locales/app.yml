@@ -188,6 +188,12 @@ composer.stop:
 composer.goal:
   en: "Goal"
   zh-CN: "Goal"
+composer.goal.replace:
+  en: "Replace Goal"
+  zh-CN: "替换 Goal"
+composer.goal.off:
+  en: "Turn off Goal"
+  zh-CN: "关闭 Goal"
 composer.swarm:
   en: "Swarm"
   zh-CN: "Swarm"
@@ -215,6 +221,9 @@ composer.workflow.none:
 composer.error.config_failed:
   en: "Failed to update model or level"
   zh-CN: "切换模型或强度失败"
+composer.error.goal_failed:
+  en: "Failed to update Goal"
+  zh-CN: "更新 Goal 失败"
 new.machine:
   en: "Machine"
   zh-CN: "机器"

@@ -1,4 +1,4 @@
-import { mount, platform, signal, Storage, Text, View } from "nsh";
+import { keymap, mount, platform, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { Flow } from "../flow/Flow";
@@ -87,6 +87,7 @@ function Fixture() {
   const locked = signal(false);
   const thread = signal("main");
   const status = signal<Status | null>(null);
+  const retrying = signal(false);
   const draft = signal<Draft>(freshDraft(0));
   const cachedCatalogs = signal<Record<string, AgentCatalog>>({});
   const agents = signal<AgentInfo[]>(AGENTS);
@@ -101,6 +102,8 @@ function Fixture() {
   const failSend = signal(false);
   const holdSend = signal(false);
   const failGoal = signal(false);
+  const holdGoal = signal(false);
+  const goalCalls = signal<string[]>([]);
   const failConfig = signal(false);
   const holdConfig = signal(false);
   const useActions = signal(false);
@@ -116,11 +119,12 @@ function Fixture() {
   const composerState = createComposerState();
   let settleSend: ((ok: boolean) => void) | null = null;
   let settleConfig: ((ok: boolean) => void) | null = null;
+  let settleGoal: ((ok: boolean) => void) | null = null;
   const machineId = signal("local");
   const machineOnline = signal<Record<string, boolean>>({ local: true, remote: true });
   const isOnline = () => online() && (machineOnline()[machineId()] ?? true);
   const activeKey = () => (machineId() === "local" ? sessionKey() : `${machineId()}:${sessionKey()}`);
-  const canContinue = () => isOnline() && !composerState.pendingConfig().has(activeKey());
+  const canContinue = () => isOnline() && !composerState.pendingConfig().has(activeKey()) && !composerState.pendingGoal().has(activeKey());
 
   const selected = (): ThreadSelection | null => (locked() ? { machine: machineId(), session: sessionKey(), thread: thread() } : null);
   const applyConfigCall = async (m: string | null, l: string | null) => {
@@ -133,14 +137,22 @@ function Fixture() {
     configCalls.set([...configCalls(), `${m ?? "none"}/${l ?? "none"}`]);
     draft.set({ ...draft(), model: m, level: l });
   };
+  const applyGoalCall = async (on: boolean, replace?: boolean) => {
+    if (holdGoal()) {
+      await new Promise<void>((resolve, reject) => {
+        settleGoal = (ok) => (ok ? resolve() : reject(new Error("held goal rejected")));
+      });
+    }
+    if (failGoal()) throw new Error("goal rejected");
+    goalCalls.set([...goalCalls(), replace ? "replace" : on ? "on" : "off"]);
+    draft.set({ ...draft(), goal: on });
+    if (on && (status() === "done" || status() === "stuck")) status.set("waiting");
+    if (retrying() && (!on || replace)) retrying.set(false);
+  };
   const fakeCore = {
-    call: (method: string, params: { model?: string | null; level?: string | null; on?: boolean }) => {
+    call: (method: string, params: { model?: string | null; level?: string | null; on?: boolean; replace?: boolean }) => {
       if (method === "session.config") return applyConfigCall(params.model ?? null, params.level ?? null);
-      if (method === "session.goal") {
-        if (failGoal()) return Promise.reject(new Error("goal rejected"));
-        draft.set({ ...draft(), goal: Boolean(params.on) });
-        return Promise.resolve();
-      }
+      if (method === "session.goal") return applyGoalCall(Boolean(params.on), params.replace);
       return Promise.resolve();
     },
   } as unknown as Core;
@@ -193,6 +205,13 @@ function Fixture() {
       locked.set(false);
       agents.set(LONG_AGENTS);
       draft.set({ ...freshDraft(0), agent: "claude", model: "m80" });
+    } else if (v === "existing-goal") {
+      locked.set(true);
+      enableConfig.set(true);
+      useActions.set(true);
+      status.set("running");
+      cachedCatalogs.set({ claude: CLAUDE_LEVELS });
+      draft.set({ ...freshDraft(0), agent: "claude", model: "opus", level: null, goal: true });
     } else if (v === "running") {
       locked.set(true);
       status.set("running");
@@ -219,6 +238,13 @@ function Fixture() {
       status.set("running");
       online.set(false);
     }
+  });
+
+  keymap.bind({
+    "ctrl+1": () => retrying.set(false),
+    "ctrl+2": () => sessionKey.set("s2"),
+    "ctrl+3": () => draft.set({ ...draft(), goal: false }),
+    "ctrl+4": () => online.set(false),
   });
 
   const refresh = () => {
@@ -254,6 +280,7 @@ function Fixture() {
             state={composerState}
             locked={locked}
             status={status}
+            retrying={retrying}
             goal={() => draft().goal}
             swarm={() => draft().swarm}
             agent={() => draft().agent}
@@ -280,7 +307,11 @@ function Fixture() {
               stops.set(stops() + 1);
               status.set("waiting");
             }}
-            onGoal={async (on) => {
+            onGoal={async (on, replace) => {
+              if (useActions()) {
+                await actions.switchGoal(on, replace);
+                return;
+              }
               if (failGoal()) throw new Error("goal rejected");
               if (raceGoal()) {
                 draft.set({ ...draft(), goal: on });
@@ -289,6 +320,7 @@ function Fixture() {
                 await new Promise((done) => setTimeout(done, 10));
                 return;
               }
+              goalCalls.set([...goalCalls(), replace ? "replace" : on ? "on" : "off"]);
               draft.set({ ...draft(), goal: on });
             }}
             onSwarm={(on) => draft.set({ ...draft(), swarm: on })}
@@ -346,6 +378,8 @@ function Fixture() {
         <Text class="text-foreground">{`refreshes:${refreshes()}`}</Text>
         <Text class="text-foreground">{`recover:${agentRecoveries()}/${workflowRecoveries()}`}</Text>
         <Text class="text-foreground">{`cfg:${configCalls().join(",")}`}</Text>
+        <Text class="text-foreground">{`gcalls:${goalCalls().join(",")}`}</Text>
+        <Text class="text-foreground">{`st:${status() ?? "none"}`}</Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(1) }}>
         <View testID="btn-offline" role="button" onPress={() => online.set(false)}>
           <Text class="text-foreground">offline</Text>
@@ -364,6 +398,24 @@ function Fixture() {
         </View>
         <View testID="btn-fail-goal" role="button" onPress={() => failGoal.set(true)}>
           <Text class="text-foreground">fail-goal</Text>
+        </View>
+        <View testID="btn-hold-goal" role="button" onPress={() => holdGoal.set(true)}>
+          <Text class="text-foreground">hold-goal</Text>
+        </View>
+        <View testID="btn-unhold-goal" role="button" onPress={() => holdGoal.set(false)}>
+          <Text class="text-foreground">unhold-goal</Text>
+        </View>
+        <View testID="btn-resolve-goal" role="button" onPress={() => settleGoal?.(true)}>
+          <Text class="text-foreground">resolve-goal</Text>
+        </View>
+        <View testID="btn-reject-goal" role="button" onPress={() => settleGoal?.(false)}>
+          <Text class="text-foreground">reject-goal</Text>
+        </View>
+        <View testID="btn-status-stuck" role="button" onPress={() => { retrying.set(false); status.set("stuck"); }}>
+          <Text class="text-foreground">st-stuck</Text>
+        </View>
+        <View testID="btn-retrying-on" role="button" onPress={() => { status.set("running"); retrying.set(true); }}>
+          <Text class="text-foreground">retry-on</Text>
         </View>
         <View testID="btn-fail-config" role="button" onPress={() => failConfig.set(true)}>
           <Text class="text-foreground">fail-config</Text>

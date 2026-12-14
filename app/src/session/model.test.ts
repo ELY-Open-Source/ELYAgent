@@ -12,6 +12,7 @@ const mkSession = (id: string, dir: string, active: number): Session => ({
   goal: false,
   created: active,
   active,
+  rev: 1,
 });
 
 const MACHINES: MachineSessions[] = [

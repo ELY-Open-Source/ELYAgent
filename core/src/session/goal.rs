@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use ts_rs::TS;
 
-use super::{AskError, Live, Meta, Sessions, canonical, save};
+use super::{AskError, Live, Meta, Sessions, canonical};
 use crate::files;
 use crate::protocol::ErrorKind;
 use crate::store::{self, Kind, Status};
@@ -20,6 +20,8 @@ use crate::text;
 
 /// Appended to the next message sent after Goal is turned on.
 pub const BRIEF: &str = include_str!("../goal.md");
+/// Appended to the next message sent after Goal is replaced.
+pub const REPLACE_BRIEF: &str = include_str!("../goal_replace.md");
 /// Waits before each retry after a failed turn; then the session is stuck.
 const RETRIES: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(300), Duration::from_secs(900)];
 /// Turns in a row without progress before the session is stuck.
@@ -58,12 +60,72 @@ impl fmt::Display for TasksError {
 
 impl std::error::Error for TasksError {}
 
+/// Which Goal instructions still have to reach the agent in a turn that ends normally.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Brief {
+    #[default]
+    None,
+    Start,
+    Replace,
+}
+
+impl Brief {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub fn text(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Start => Some(BRIEF),
+            Self::Replace => Some(REPLACE_BRIEF),
+        }
+    }
+}
+
+impl Serialize for Brief {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::None => serializer.serialize_str("none"),
+            Self::Start => serializer.serialize_str("start"),
+            Self::Replace => serializer.serialize_str("replace"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Brief {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Brief;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a boolean or one of \"none\", \"start\", \"replace\"")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v { Brief::Start } else { Brief::None })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "none" => Ok(Brief::None),
+                    "start" => Ok(Brief::Start),
+                    "replace" => Ok(Brief::Replace),
+                    other => Err(E::unknown_variant(other, &["none", "start", "replace"])),
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 /// Goal's own state: kept in session.json, never sent to the app.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     /// The brief still has to reach the agent in a turn that ends normally.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub brief: bool,
+    #[serde(default, skip_serializing_if = "Brief::is_none")]
+    pub brief: Brief,
     /// Goal turns in a row without progress.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub idle: u32,
@@ -145,8 +207,9 @@ impl Live {
         if !failed {
             self.meta.run.pending.clear();
         }
-        if !failed && !stopped && std::mem::take(&mut self.carried) {
-            self.meta.run.brief = false;
+        let carried = std::mem::take(&mut self.carried_brief);
+        if !failed && !stopped && carried == Some(self.brief_gen) {
+            self.meta.run.brief = Brief::None;
         }
         if !self.queued.is_empty() {
             return Next { status, start: Some((std::mem::take(&mut self.queued), Duration::ZERO, Origin::User)) };
@@ -170,6 +233,10 @@ impl Live {
             };
         }
         self.meta.run.failures = 0;
+        if !self.meta.run.brief.is_none() {
+            info!(session = %id, "Goal brief has not reached the agent yet; continuing without settling or incrementing idle");
+            return Next { status, start: Some((vec![text::CONTINUE.to_owned()], Duration::ZERO, Origin::Goal)) };
+        }
         let Some(seen) = seen else { return Next { status, start: None } };
         if seen.registered != self.registered {
             info!(session = %id, "checklist registered while it was counted; counted after the next turn");
@@ -227,28 +294,75 @@ impl Live {
 }
 
 impl Sessions {
-    /// Turns Goal on or off; turning it on sends the brief with the next message and starts the counts afresh, HEAD from the next count; turning it off ends a retry wait.
-    pub fn set_goal(&self, id: &str, on: bool) -> Result<(), super::SessionError> {
+    /// Turns Goal on, replaces an existing Goal, or turns it off; enabling or replacing clears any old checklist, resets `Done`/`Stuck` to `Waiting`, and cancels a retry wait when needed.
+    pub fn set_goal(&self, id: &str, on: bool, replace: bool) -> Result<Meta, super::SessionError> {
+        if !on && replace {
+            return Err(super::SessionError::Invalid("session.goal replace requires on = true".to_owned()));
+        }
         let mut live = self.lock();
         let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| super::SessionError::NotFound(id.to_owned()))?;
-        if s.meta.goal == on {
-            return Ok(());
+        if replace && s.turn.is_some() && !s.delayed {
+            return Err(super::SessionError::Running(id.to_owned()));
         }
-        let run = Run { brief: on, idle: 0, failures: 0, head: None, resume: false, ..s.meta.run.clone() };
-        let meta = Meta { goal: on, run, ..s.meta.clone() };
-        save(&self.root, &meta).map_err(super::SessionError::Store)?;
+        if !replace && s.meta.goal == on {
+            return Ok(s.meta.clone());
+        }
+        let cancel_delay = s.delayed && s.turn.is_some() && (!on || replace);
+        let reset_status = on && s.turn.is_none() && matches!(s.meta.status, Status::Done | Status::Stuck);
+        let mut run = Run {
+            brief: match (on, replace) {
+                (false, _) => Brief::None,
+                (true, false) => Brief::Start,
+                (true, true) => Brief::Replace,
+            },
+            idle: 0,
+            failures: 0,
+            head: None,
+            resume: false,
+            ..s.meta.run.clone()
+        };
+        if cancel_delay {
+            run.pending.clear();
+            run.pending_seq = None;
+        }
+        let mut meta = Meta { goal: on, run, ..s.meta.clone() };
+        if on {
+            meta.tasks = None;
+            meta.progress = None;
+        }
+        if cancel_delay {
+            meta.retrying = false;
+        }
+        if reset_status {
+            meta.status = Status::Waiting;
+            meta.retrying = false;
+            meta.active = super::now().map_err(super::SessionError::Store)?;
+        }
+        s.save_meta(&self.root, &meta, cancel_delay).map_err(super::SessionError::Store)?;
         s.meta = meta;
+        s.brief_gen += 1;
+        if on {
+            s.registered += 1;
+        }
         s.publish_meta();
-        info!(session = %id, on, "Goal switched");
-        if let (false, true, Some((n, abort))) = (on, s.delayed, &s.turn) {
+        if reset_status && let Err(e) = s.record(Kind::Status { status: Status::Waiting }) {
+            error!(session = %id, error = %format!("{e:#}"), "cannot record status reset after Goal change");
+        }
+        let updated = s.meta.clone();
+        info!(session = %id, on, replace, reset_status, cancel_delay, "Goal switched");
+        if cancel_delay && let Some((n, abort)) = &s.turn {
             s.stopping = true;
+            if replace && !s.queued.is_empty() {
+                info!(session = %id, dropped = s.queued.len(), "Goal replace drops messages queued during retry wait");
+                s.queued.clear();
+            }
             if s.agent.is_none() {
                 s.cancel_connect.send_modify(|v| *v += 1);
             }
             abort.abort();
-            info!(session = %id, turn = n, "Goal off ends the retry wait");
+            info!(session = %id, turn = n, replace, "Goal change ends the retry wait");
         }
-        Ok(())
+        Ok(updated)
     }
 
     /// Registers the checklist at `path` (relative to `cwd`) for the session running in `cwd`, with its counts and HEAD as the baseline.
@@ -257,15 +371,32 @@ impl Sessions {
             AskError::NoSession(p) => TasksError::NoSession(p),
             other => TasksError::Read(other.to_string()),
         })?;
+        let (dir, turn_n, reg_before) = {
+            let live = self.lock();
+            let s = live
+                .get(&id)
+                .filter(|s| !s.deleting && !s.delayed && (s.meta.run.brief.is_none() || s.carried_brief == Some(s.brief_gen)))
+                .ok_or_else(|| TasksError::NoSession(cwd.to_owned()))?;
+            (s.meta.dir.clone(), s.turn.as_ref().map(|(n, _)| *n), s.registered)
+        };
         let given = cwd.join(path);
         let file = canonical(&given).ok().filter(|f| f.is_file()).ok_or(TasksError::NotFile(given))?;
         let progress = count(&file).map_err(|e| TasksError::Read(format!("{e:#}")))?;
-        let dir = self.lock().get(&id).map(|s| s.meta.dir.clone()).ok_or_else(|| TasksError::NoSession(cwd.to_owned()))?;
         let head = files::base(&dir).map_err(|e| TasksError::Read(e.to_string()))?;
         let mut live = self.lock();
-        let s = live.get_mut(&id).ok_or_else(|| TasksError::NoSession(cwd.to_owned()))?;
+        let s = live
+            .get_mut(&id)
+            .filter(|s| {
+                !s.deleting
+                    && s.meta.status == Status::Running
+                    && !s.delayed
+                    && s.turn.as_ref().map(|(n, _)| *n) == turn_n
+                    && s.registered == reg_before
+                    && (s.meta.run.brief.is_none() || s.carried_brief == Some(s.brief_gen))
+            })
+            .ok_or_else(|| TasksError::NoSession(cwd.to_owned()))?;
         let meta = Meta { tasks: Some(file.clone()), progress: Some(progress), run: Run { head, ..s.meta.run.clone() }, ..s.meta.clone() };
-        save(&self.root, &meta).map_err(|e| TasksError::Read(format!("{e:#}")))?;
+        s.save_meta(&self.root, &meta, false).map_err(|e| TasksError::Read(format!("{e:#}")))?;
         s.meta = meta;
         s.registered += 1;
         s.publish_meta();
@@ -284,5 +415,25 @@ impl Sessions {
                 Err(e) => error!(session = %id, error = %e, "cannot resume the Goal session"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brief_serde_roundtrips_and_accepts_legacy_booleans() {
+        assert_eq!(serde_json::from_str::<Run>(r#"{"brief":true}"#).unwrap().brief, Brief::Start);
+        assert_eq!(serde_json::from_str::<Run>(r#"{"brief":false}"#).unwrap().brief, Brief::None);
+        assert_eq!(serde_json::from_str::<Run>(r#"{}"#).unwrap().brief, Brief::None);
+        assert_eq!(serde_json::from_str::<Run>(r#"{"brief":"none"}"#).unwrap().brief, Brief::None);
+        assert_eq!(serde_json::from_str::<Run>(r#"{"brief":"start"}"#).unwrap().brief, Brief::Start);
+        assert_eq!(serde_json::from_str::<Run>(r#"{"brief":"replace"}"#).unwrap().brief, Brief::Replace);
+        assert!(serde_json::from_str::<Run>(r#"{"brief":"bogus"}"#).is_err());
+        assert!(serde_json::from_str::<Run>(r#"{"brief":1}"#).is_err());
+        assert_eq!(serde_json::to_string(&Run { brief: Brief::None, ..Run::default() }).unwrap(), "{}");
+        assert_eq!(serde_json::to_string(&Run { brief: Brief::Start, ..Run::default() }).unwrap(), r#"{"brief":"start"}"#);
+        assert_eq!(serde_json::to_string(&Run { brief: Brief::Replace, ..Run::default() }).unwrap(), r#"{"brief":"replace"}"#);
     }
 }

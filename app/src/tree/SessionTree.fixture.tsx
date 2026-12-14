@@ -22,6 +22,7 @@ function session(overrides: Partial<Session> & { id: string; title: string }): S
     goal: false,
     created: START - 10 * HOUR,
     active: START - 10 * HOUR,
+    rev: 1,
     ...overrides,
   };
 }

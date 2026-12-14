@@ -10,13 +10,14 @@ import {
   token,
   untracked,
   View,
+  type AnimatedValue,
   type JSX,
   type ViewRef,
   type ViewStyle,
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
 import { Icon, Input } from "../ui/kit";
-import { crossFade, duration, glide, land, slide } from "../ui/motion";
+import { crossFade, curve, duration, glide, land, slide } from "../ui/motion";
 import { dim, icon, row, space, type } from "../ui/tokens";
 
 const SWITCH_W = platform.desktop ? 36 : 44;
@@ -563,15 +564,24 @@ const PILL_CHECK_H = platform.desktop ? space(7) : space(8);
 const PILL_DOT = 6;
 
 export type TogglePillProps = {
+  ref?: (el: ViewRef | undefined) => void;
   testID: string;
   label: string;
   checked: () => boolean;
   disabled: () => boolean;
   onChange: (next: boolean) => void;
+  /** When true, pressing opens an attached menu (`role="button"`) instead of toggling directly. */
+  menuMode?: () => boolean;
+  expanded?: () => boolean;
+  onMenuPress?: () => void;
+  sharedBounds?: () => string | undefined;
+  sharedTransition?: () => ReturnType<typeof curve> | null;
+  onLayout?: (e: { bounds: { size: { width: number; height: number } } }) => void;
+  shellOpacity?: () => AnimatedValue | number;
   style?: ViewStyle;
 };
 
-/** Tactile Orthographic toggle pill (`role="checkbox"`): precision LED pip + Inter label on a strict 4 px grid. */
+/** Tactile Orthographic toggle pill (`role="checkbox"` or menu trigger `role="button"`): precision LED pip + Inter label on a strict 4 px grid. */
 export function TogglePill(props: TogglePillProps) {
   const pulse = createAnimatedValue(untracked(props.checked) ? 1 : 0.78);
   let ready = false;
@@ -589,18 +599,25 @@ export function TogglePill(props: TogglePillProps) {
 
   const on = () => props.checked();
   const off = () => props.disabled();
+  const asMenu = () => Boolean(props.menuMode?.());
 
   return (
     <View
+      ref={props.ref}
       testID={props.testID}
-      role="checkbox"
+      role={asMenu() ? "button" : "checkbox"}
       accessibilityLabel={props.label}
-      accessibilityState={{ checked: on(), disabled: off() }}
+      accessibilityState={asMenu() ? { expanded: Boolean(props.expanded?.()), disabled: off() } : { checked: on(), disabled: off() }}
       disabled={off()}
       focusable={!off()}
       hitSlop={platform.desktop ? undefined : 4}
+      sharedBounds={props.sharedBounds?.()}
+      sharedTransition={props.sharedTransition?.()}
+      onLayout={props.onLayout}
       onPress={() => {
-        if (!off()) props.onChange(!on());
+        if (off()) return;
+        if (asMenu()) props.onMenuPress?.();
+        else props.onChange(!on());
       }}
       activeStyle={!off() ? { opacity: 0.75 } : undefined}
       focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 1 }}
@@ -608,7 +625,7 @@ export function TogglePill(props: TogglePillProps) {
         height: row.control,
         justifyContent: "center",
         borderRadius: space(2),
-        opacity: off() ? dim : 1,
+        opacity: props.shellOpacity ? props.shellOpacity() : off() ? dim : 1,
         ...props.style,
       }}
     >

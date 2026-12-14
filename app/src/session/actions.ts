@@ -67,7 +67,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
     }
   };
 
-  const switchGoal = (on: boolean) => {
+  const switchGoal = async (on: boolean, replace?: boolean) => {
     const current = deps.selected();
     if (!current) {
       deps.onDraftGoal(on);
@@ -76,8 +76,17 @@ export function createSessionActions(deps: SessionActionsDeps) {
     const key = sessionErrorKey(current)!;
     clearError(key);
     const target = deps.coreFor(current.machine);
-    if (!target) return Promise.reject(new Error("machine offline"));
-    return target.call("session.goal", { session: current.session, on });
+    if (!target) {
+      setError(key, t("composer.error.goal_failed"));
+      throw new Error("machine offline");
+    }
+    try {
+      await target.call("session.goal", replace ? { session: current.session, on, replace: true } : { session: current.session, on });
+    } catch (e) {
+      console.error(`app: session.goal failed for ${key}: ${e}`);
+      if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.goal_failed"));
+      throw e;
+    }
   };
 
   return {

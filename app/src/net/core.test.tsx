@@ -19,6 +19,7 @@ class FakeCore {
   listed: { link: FakeLink; id: number }[] = [];
   created: { link: FakeLink; id: number; params: unknown }[] = [];
   configs: { link: FakeLink; id: number; params: unknown }[] = [];
+  goals: { link: FakeLink; id: number; params: unknown }[] = [];
   /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead, or undefined to send nothing. */
   faults: (((id: number) => unknown) | null)[] = [];
   /** The thread.read requests in order. */
@@ -49,7 +50,7 @@ class FakeCore {
     this.down = false;
     const link = new FakeLink(this);
     this.links.add(link);
-    link.push({ type: "hello", version: 1 });
+    link.push({ type: "hello", version: 2 });
     return link;
   };
 
@@ -98,6 +99,10 @@ class FakeLink implements Link {
       this.core.configs.push({ link: this, id: request.id, params: request.params });
       return;
     }
+    if (request.method === "session.goal") {
+      this.core.goals.push({ link: this, id: request.id, params: request.params });
+      return;
+    }
     if (request.params?.unwatch) {
       this.watch = null;
       this.push({ type: "reply", id: request.id, reply: { method: "thread.read", result: [] } });
@@ -129,8 +134,8 @@ class FakeLink implements Link {
   }
 }
 
-function session(id: string, title: string): Session {
-  return { id, dir: "/w", agent: "stub", title, status: "done", goal: false, created: 0, active: 0 };
+function session(id: string, title: string, rev = 1): Session {
+  return { id, dir: "/w", agent: "stub", title, status: "done", goal: false, created: 0, active: 0, rev };
 }
 
 async function until(check: () => boolean): Promise<void> {
@@ -283,7 +288,7 @@ test("a link that goes silent is probed, then dropped and dialled again", async 
       write: async (data: string) => {
         silent.push(JSON.parse(data).method);
       },
-      read: () => (hello ? ((hello = false), Promise.resolve(JSON.stringify({ type: "hello", version: 1 }))) : new Promise<null>(() => {})),
+      read: () => (hello ? ((hello = false), Promise.resolve(JSON.stringify({ type: "hello", version: 2 }))) : new Promise<null>(() => {})),
       close: () => {},
     };
   }, async () => {}, 20);
@@ -510,8 +515,8 @@ test("a session pushed while sessions.list is answered is not undone by the repl
   await until(() => fake.listed.length === 1);
   const { link, id } = fake.listed[0];
   link.push({ type: "session", id: "gone", session: null });
-  link.push({ type: "session", id: "new", session: session("new", "fresh") });
-  link.push({ type: "reply", id, reply: { method: "sessions.list", result: [session("gone", "old"), session("kept", "kept"), session("new", "stale")] } });
+  link.push({ type: "session", id: "new", session: session("new", "fresh", 2) });
+  link.push({ type: "reply", id, reply: { method: "sessions.list", result: [session("gone", "old", 1), session("kept", "kept", 1), session("new", "stale", 1)] } });
   await until(() => core.sessions().length === 2);
   core.close();
   expect(core.sessions().map((s) => `${s.id}:${s.title}`)).toEqual(["new:fresh", "kept:kept"]);
@@ -725,7 +730,7 @@ test("session metadata monotonic rev converges across out-of-order pushes, sessi
   expect(core.sessions()[0]?.level).toBe("low");
   expect(core.sessions()[0]?.rev).toBe(5);
 
-  // Order 3: stale sessions.list snapshot (rev 2) after rev 5 must keep rev 5 in sessions().
+  // Order 3: stale sessions.list snapshot (rev 1) after in-flight push (rev 3) keeps rev 3; newer snapshot (rev 4) beats older in-flight push (rev 2).
   fake.holdList = true;
   fake.cut(0);
   await until(() => fake.listed.length === 1);
@@ -738,5 +743,135 @@ test("session metadata monotonic rev converges across out-of-order pushes, sessi
   expect(core.sessions()[0]?.model).toBe("sonnet");
   expect(core.sessions()[0]?.level).toBe("high");
 
+  // Order 4: session.goal reply applies immediately via monotonic rev and is not reverted by a late lower-rev push.
+  const g1 = core.call("session.goal", { session: SESSION, on: true, replace: true });
+  await until(() => fake.goals.length === 1);
+  const goalSnap: Session = { ...snap(6, "sonnet", "high"), goal: true, status: "waiting", tasks: null, progress: null };
+  fake.goals[0].link.push({ type: "reply", id: fake.goals[0].id, reply: { method: "session.goal", result: goalSnap } });
+  await g1;
+  expect(core.sessions()[0]?.goal).toBe(true);
+  expect(core.sessions()[0]?.status).toBe("waiting");
+  expect(core.sessions()[0]?.rev).toBe(6);
+  fake.goals[0].link.push({ type: "session", id: SESSION, session: { ...snap(5, "sonnet", "high"), goal: false, status: "done" } });
+  await until(() => fake.goals[0].link.queue.length === 0);
+  expect(core.sessions()[0]?.goal).toBe(true);
+  expect(core.sessions()[0]?.status).toBe("waiting");
+
+  // Order 5: higher-rev sessions.list snapshot beats a lower-rev push that arrived while sessions.list was in flight.
+  fake.cut(0);
+  await until(() => fake.listed.length === 2);
+  const listReq2 = fake.listed[1];
+  listReq2.link.push({ type: "session", id: SESSION, session: snap(2, "opus", null) });
+  listReq2.link.push({ type: "reply", id: listReq2.id, reply: { method: "sessions.list", result: [snap(4, "m3", "low")] } });
+  await until(() => core.listed());
+  expect(core.sessions()[0]?.rev).toBe(4);
+  expect(core.sessions()[0]?.model).toBe("m3");
+  expect(core.sessions()[0]?.level).toBe("low");
+
   core.close();
+});
+
+test("reconnect without pre-list push drops old Core high rev and accepts restarted Core revisions", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+  const link1 = [...fake.links][0];
+
+  // Old Core reaches rev=50 with Goal on and retrying=true.
+  link1.push({ type: "session", id: SESSION, session: { ...session(SESSION, "restarted", 50), goal: true, status: "running", retrying: true } });
+  await until(() => core.sessions()[0]?.rev === 50);
+
+  // Core restarts: reconnects with NO pre-list push, first sessions.list returns rev=1, Goal off.
+  fake.holdList = true;
+  fake.cut(0);
+  await until(() => fake.listed.length === 1);
+  // Display preserves pre-reconnect list until first list returns so UI does not flicker.
+  expect(core.sessions()[0]?.rev).toBe(50);
+  const req = fake.listed[0];
+  req.link.push({ type: "reply", id: req.id, reply: { method: "sessions.list", result: [{ ...session(SESSION, "restarted", 1), goal: false, status: "waiting" }] } });
+  await until(() => core.listed());
+  expect(core.sessions()[0]?.rev).toBe(1);
+  expect(core.sessions()[0]?.goal).toBe(false);
+  expect(core.sessions()[0]?.retrying).toBeUndefined();
+
+  // Subsequent session.goal reply (rev=2) on the restarted Core is accepted and not blocked by old rev=50.
+  const call = core.call("session.goal", { session: SESSION, on: true });
+  await until(() => fake.goals.length === 1);
+  fake.goals[0].link.push({ type: "reply", id: fake.goals[0].id, reply: { method: "session.goal", result: { ...session(SESSION, "restarted", 2), goal: true, status: "waiting" } } });
+  await call;
+  expect(core.sessions()[0]?.rev).toBe(2);
+  expect(core.sessions()[0]?.goal).toBe(true);
+  core.close();
+});
+
+test("overlapping sessions.list replies never drop new sessions, keep max rev under server reorder, and honor deletes", async () => {
+  const fake = new FakeCore();
+  fake.holdList = true;
+  const core = new Core(fake.dial, async () => {}, 30);
+  core.run();
+  await until(() => fake.listed.length === 2);
+  const [l1, l2] = fake.listed;
+
+  const snap = (id: string, rev: number, goal: boolean): Session => ({ ...session(id, "overlap", rev), goal });
+
+  // Case A (no prior push): L2 returns new session s1(rev=2) first, then older L1 returns [] -> s1 stays and accepts rev=3.
+  l2.link.push({ type: "reply", id: l2.id, reply: { method: "sessions.list", result: [snap(SESSION, 2, true)] } });
+  await until(() => core.sessions().some((s) => s.id === SESSION && s.rev === 2));
+  l1.link.push({ type: "reply", id: l1.id, reply: { method: "sessions.list", result: [] } });
+  await until(() => core.listed());
+  expect(core.sessions().map((s) => `${s.id}:${s.rev}:${s.goal}`)).toEqual([`${SESSION}:2:true`]);
+  l1.link.push({ type: "session", id: SESSION, session: snap(SESSION, 3, false) });
+  await until(() => core.sessions()[0]?.rev === 3);
+  expect(core.sessions()[0]?.goal).toBe(false);
+
+  // Case B (server executes L2 before L1, replies arbitrary): higher rev wins regardless of reply order.
+  fake.listed.length = 0;
+  fake.cut(0);
+  await until(() => fake.listed.length === 2);
+  const [r1, r2] = fake.listed;
+  r1.link.push({ type: "reply", id: r1.id, reply: { method: "sessions.list", result: [snap(SESSION, 4, false)] } });
+  await until(() => core.listed());
+  r2.link.push({ type: "reply", id: r2.id, reply: { method: "sessions.list", result: [snap(SESSION, 3, true)] } });
+  await until(() => r2.link.queue.length === 0);
+  expect(core.sessions()[0]?.rev).toBe(4);
+  expect(core.sessions()[0]?.goal).toBe(false);
+
+  // Case C (delete push sandwiched between two overlapping lists): second list never resurrects deleted session.
+  fake.listed.length = 0;
+  fake.cut(0);
+  await until(() => fake.listed.length === 2);
+  const [d1, d2] = fake.listed;
+  d1.link.push({ type: "reply", id: d1.id, reply: { method: "sessions.list", result: [snap(SESSION, 1, false)] } });
+  await until(() => core.listed());
+  expect(core.sessions().map((s) => s.id)).toEqual([SESSION]);
+  d1.link.push({ type: "session", id: SESSION, session: null });
+  await until(() => core.sessions().length === 0);
+  d2.link.push({ type: "reply", id: d2.id, reply: { method: "sessions.list", result: [snap(SESSION, 1, false)] } });
+  await until(() => d2.link.queue.length === 0);
+  expect(core.sessions()).toEqual([]);
+  core.close();
+});
+
+test("mismatched protocol version 1 hello is dropped instead of running partial protocol", async () => {
+  let dials = 0;
+  let droppedFirst = false;
+  const core = new Core(async () => {
+    dials += 1;
+    if (dials === 1) {
+      let sent = false;
+      return {
+        write: async () => {},
+        read: () => (sent ? Promise.resolve(null) : ((sent = true), Promise.resolve(JSON.stringify({ type: "hello", version: 1 })))),
+        close: () => {
+          droppedFirst = true;
+        },
+      };
+    }
+    return new FakeCore().dial();
+  }, async () => {});
+  core.run();
+  await until(() => dials === 2 && core.listed());
+  core.close();
+  expect(droppedFirst).toBe(true);
 });

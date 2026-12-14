@@ -189,15 +189,25 @@ test("running session keeps same-agent model picker live while locking Swarm, sh
   expect(app.accessibility("id:composer-agent")!.label).toBe("Model");
   expect(app.accessibility("id:composer-agent")!.disabled).toBe(false);
   expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
-  expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(false);
-  expect(app.accessibility("role:checkbox[Goal]")!.checked).toBe("true");
+  expect(app.accessibility("id:composer-goal")!.disabled).toBe(false);
+  expect(app.accessibility("id:composer-goal")!.role).toBe("button");
 
   await app.type("id:composer-input", "queue while running");
   expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
   await app.press("id:composer-send");
   await app.waitFor('text:sent:s1:"queue while running"');
 
-  await app.press("role:checkbox[Goal]");
+  // Existing running session with Goal ON opens the Goal menu: Replace is disabled while running, Turn off works.
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:0")!.label).toBe("Replace Goal");
+  expect(app.accessibility("id:composer-goal:item:0")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-goal:item:1")!.label).toBe("Turn off Goal");
+  expect(app.accessibility("id:composer-goal:item:1")!.disabled).toBe(false);
+  await expect(app.press("id:composer-goal:item:0")).rejects.toThrow(/disabled/);
+  expect(app.shows("id:composer-goal:menu")).toBe(true);
+  await app.press("id:composer-goal:item:1");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
   await app.waitFor("text:goal:false");
   expect(app.accessibility("role:checkbox[Goal]")!.checked).toBe("false");
 
@@ -543,4 +553,97 @@ test("mid-session config blocks Send, Continue, and Goal while in flight, isolat
   expect(app.shows("id:composer-level >> text:High")).toBe(true);
   await app.press("id:continue");
   await app.waitFor("text:cont:1");
+});
+
+test("existing Goal session Replace/Off menu enforces running vs retrying guard, verifies keyboard skip and selection, locks Send/Continue while pending, auto-closes via async state without outside press, and surfaces goal_failed", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "existing-goal" } });
+  await app.waitFor("id:composer-goal");
+  await app.type("id:composer-input", "new goal prompt");
+
+  // Active running turn: Replace is disabled, keyboard skips it and Enter actually executes Turn off Goal.
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:0")!.disabled).toBe(true);
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  await app.waitFor("text:gcalls:off");
+  await app.waitFor("text:goal:false");
+
+  // Re-enable Goal and enter retry wait (`status: running, retrying: true`): Replace Goal is ENABLED; Down selects Turn off, Up returns to Replace.
+  await app.press("role:checkbox[Goal]");
+  await app.waitFor("text:goal:true");
+  await app.press("id:btn-retrying-on");
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:0")!.disabled).toBe(false);
+  await app.keyboard.press("down");
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  await app.waitFor("text:gcalls:off,on,replace");
+
+  // Retry wait wakes into an active turn while the menu is OPEN (via fixture shortcut, no outside press): Replace disables live and focus shifts to Turn off Goal.
+  await app.press("id:btn-retrying-on");
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:0")!.disabled).toBe(false);
+  await app.keyboard.press("ctrl+1");
+  await app.waitUntil(() => app.accessibility("id:composer-goal:item:0")?.disabled === true);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  await app.waitFor("text:gcalls:off,on,replace,off");
+
+  // Transition to stuck with Goal ON: holding session.goal locks Send, Continue, Model, and Goal; rejection shows goal_failed.
+  await app.press("role:checkbox[Goal]");
+  await app.waitFor("text:goal:true");
+  await app.press("id:btn-status-stuck");
+  await app.waitFor("id:continue");
+  await app.press("id:btn-hold-goal");
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:0")!.disabled).toBe(false);
+  await app.press("id:composer-goal:item:0");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
+  expect(app.accessibility("id:continue")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-goal")!.disabled).toBe(true);
+
+  await app.press("id:btn-reject-goal");
+  await app.waitFor("id:composer-error");
+  await app.wait(30);
+  expect(app.shows("text:Failed to update Goal")).toBe(true);
+  expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
+  expect(app.accessibility("id:continue")!.disabled).toBe(false);
+
+  // Unheld Replace Goal succeeds, clears error, and resets stuck -> waiting.
+  await app.press("id:btn-unhold-goal");
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  await app.press("id:composer-goal:item:0");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  await app.waitFor("text:gcalls:off,on,replace,off,on,replace");
+  await app.waitFor("text:st:waiting");
+  expect(app.shows("id:composer-error")).toBe(false);
+
+  // Deterministic state changes while the menu is OPEN (via fixture shortcut, ZERO pointer press outside) prove GoalControl's own state guard closes the menu.
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  await app.keyboard.press("ctrl+2");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  await app.press("id:btn-s1");
+
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  await app.keyboard.press("ctrl+3");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  expect(app.accessibility("role:checkbox[Goal]")!.checked).toBe("false");
+
+  await app.press("role:checkbox[Goal]");
+  await app.waitFor("text:goal:true");
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  await app.keyboard.press("ctrl+4");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
 });

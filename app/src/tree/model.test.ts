@@ -13,6 +13,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
     goal: false,
     created: 100,
     active: 100,
+    rev: 1,
     ...overrides,
   };
 }

@@ -126,6 +126,7 @@ mod tests {
             level: None,
             title: "t".into(),
             status,
+            retrying: false,
             acp: None,
             base: None,
             workflow: None,
@@ -136,7 +137,7 @@ mod tests {
             run,
             created: 1,
             active: 1,
-            rev: None,
+            rev: 1,
         }
     }
 

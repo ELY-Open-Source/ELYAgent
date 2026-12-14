@@ -31,4 +31,4 @@ created: number,
 /**
  * Unix milliseconds of the last user message or status change.
  */
-active: number, rev?: number, };
+active: number, rev: number, retrying?: boolean, };

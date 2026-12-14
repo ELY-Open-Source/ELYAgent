@@ -30,12 +30,10 @@ mod goal;
 mod swarm;
 
 use config::{AppliedConfig, SyncOutcome, open_session};
-#[cfg(test)]
-use config::resolve_model;
 
 pub(crate) use disk::{canonical, new_id};
 use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, reconcile_pending, save, valid_id};
-pub use goal::{Progress, Run, TasksError};
+pub use goal::{Brief, Progress, Run, TasksError};
 use goal::Origin;
 pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
 
@@ -86,9 +84,11 @@ pub struct Meta {
     /// Unix milliseconds of the last user message or status change.
     pub active: u64,
     // Monotonic per-Core revision bumped on every metadata publication so frontends ignore stale pushes or snapshots.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub rev: Option<u64>,
+    #[serde(default)]
+    pub rev: u64,
+    // True while status is Running only because Goal is waiting out a retry delay (no active turn yet).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retrying: bool,
 }
 
 pub struct New {
@@ -110,6 +110,7 @@ pub enum SessionError {
     /// Another session is running in the same directory.
     DirBusy { dir: PathBuf, session: String },
     Running(String),
+    Invalid(String),
     Files(FilesError),
     /// Starting the agent, forking or prompting failed.
     Agent(anyhow::Error),
@@ -125,6 +126,7 @@ impl fmt::Display for SessionError {
             Self::UnknownAgent(id) => write!(f, "agent {id} is not declared"),
             Self::DirBusy { dir, session } => write!(f, "session {session} is already running in {}", dir.display()),
             Self::Running(id) => write!(f, "session {id} is running"),
+            Self::Invalid(msg) => f.write_str(msg),
             Self::Files(e) => write!(f, "{e}"),
             Self::Agent(e) | Self::Store(e) => write!(f, "{e:#}"),
         }
@@ -213,8 +215,10 @@ struct Live {
     queued: Vec<String>,
     /// The running turn still waits out its delay; stop aborts it at once.
     delayed: bool,
-    /// The running turn's prompt carries the Goal brief.
-    carried: bool,
+    /// Generation bumped on every Goal switch so a turn only clears the brief generation it carried.
+    brief_gen: u64,
+    /// Brief generation carried by the running turn's prompt, if any.
+    carried_brief: Option<u64>,
     /// Bumped by each `ely tasks`, so a count taken before a registration is dropped.
     registered: u64,
 }
@@ -232,7 +236,8 @@ impl Live {
             stopping: false,
             queued: Vec::new(),
             delayed: false,
-            carried: false,
+            brief_gen: 0,
+            carried_brief: None,
             registered: 0,
             agent: None,
             turn: None,
@@ -261,13 +266,28 @@ impl Live {
     }
 
     fn publish_meta(&mut self) {
-        self.meta.rev = Some(self.rev.fetch_add(1, Ordering::Relaxed));
+        self.meta.rev = self.rev.fetch_add(1, Ordering::Relaxed);
         self.notes.send(Note::Session { id: self.meta.id.clone(), meta: Some(self.meta.clone()) }).ok();
+    }
+
+    // All mid-turn metadata writers (goal/config/defaults/register/keep/keep_worker/halt) persist through here; raw `save` is only for init_home, open, start/rollback, wakeup under !stopping, and end.
+    pub(super) fn save_meta(&self, root: &Path, meta: &Meta, stopping_now: bool) -> anyhow::Result<()> {
+        if self.stopping || stopping_now {
+            let mut disk = meta.clone();
+            disk.status = Status::Waiting;
+            disk.retrying = false;
+            disk.run.pending.clear();
+            disk.run.pending_seq = None;
+            disk.run.resume = false;
+            return save(root, &disk);
+        }
+        save(root, meta)
     }
 
     /// Saves the new status before recording it, so the metadata never claims less than the thread shows.
     fn set_status(&mut self, root: &Path, status: Status) -> anyhow::Result<()> {
-        let meta = Meta { status, active: now()?, ..self.meta.clone() };
+        let retrying = status == Status::Running && self.meta.retrying;
+        let meta = Meta { status, retrying, active: now()?, ..self.meta.clone() };
         save(root, &meta)?;
         self.meta = meta;
         self.publish_meta();
@@ -278,6 +298,7 @@ impl Live {
     fn end(&mut self, root: &Path, status: Status) {
         let id = self.meta.id.clone();
         self.meta.status = status;
+        self.meta.retrying = false;
         let saved = now().and_then(|at| {
             self.meta.active = at;
             save(root, &self.meta)
@@ -366,7 +387,7 @@ impl Sessions {
             let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&body).with_context(|| format!("parse {}", meta_path.display()))?;
             meta.run = run;
             meta.title = title(&meta.title);
-            meta.rev = Some(rev.fetch_add(1, Ordering::Relaxed));
+            meta.rev = rev.fetch_add(1, Ordering::Relaxed);
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
             let mut thread = Thread::open(&dir.join(MAIN))?;
             let mut events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
@@ -384,13 +405,20 @@ impl Sessions {
             let seats = swarm::seats(&dir, &meta.workers)?;
             let mut session = Live::new(meta, thread, seats, notes.clone(), rev.clone());
             if session.meta.status == Status::Running {
+                session.meta.retrying = false;
                 session.meta.run.pending_seq = None;
                 session.meta.run.resume = session.meta.goal;
                 session.set_status(root, Status::Waiting)?;
-                info!(session = %name, goal = session.meta.goal, "running session from the last Core marked waiting");
-            } else if last.is_some_and(|s| s != session.meta.status) {
-                session.record(Kind::Status { status: session.meta.status })?;
-                info!(session = %name, status = ?session.meta.status, "thread status aligned with session.json");
+                info!(session = %name, goal = session.meta.goal, resume = session.meta.run.resume, "running session from the last Core marked waiting");
+            } else {
+                if session.meta.retrying {
+                    session.meta.retrying = false;
+                    save(root, &session.meta)?;
+                }
+                if last.is_some_and(|s| s != session.meta.status) {
+                    session.record(Kind::Status { status: session.meta.status })?;
+                    info!(session = %name, status = ?session.meta.status, "thread status aligned with session.json");
+                }
             }
             live.insert(name, session);
         }
@@ -459,6 +487,7 @@ impl Sessions {
             level: new.level,
             title: title(&new.text),
             status: Status::Waiting,
+            retrying: false,
             acp: None,
             base,
             workflow: new.swarm.as_ref().map(|s| s.workflow.clone()),
@@ -466,10 +495,10 @@ impl Sessions {
             goal: new.goal,
             tasks: None,
             progress: None,
-            run: Run { brief: new.goal, ..Run::default() },
+            run: Run { brief: if new.goal { Brief::Start } else { Brief::None }, ..Run::default() },
             created: at,
             active: at,
-            rev: Some(self.rev.fetch_add(1, Ordering::Relaxed)),
+            rev: self.rev.fetch_add(1, Ordering::Relaxed),
         };
         let home = self.root.join(&id);
         let prompt = new.swarm.map(|s| s.prompt);
@@ -507,7 +536,8 @@ impl Sessions {
         busy(live, &session.meta.dir, id)?;
         let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let before = session.meta.clone();
-        let mut meta = Meta { status: Status::Running, active: now().map_err(SessionError::Store)?, ..before.clone() };
+        let retrying = !delay.is_zero();
+        let mut meta = Meta { status: Status::Running, retrying, active: now().map_err(SessionError::Store)?, ..before.clone() };
         (meta.run.pending, meta.run.resume) = (texts.clone(), false);
         meta.run.pending_seq = match origin {
             Origin::Retry => None,
@@ -518,8 +548,8 @@ impl Sessions {
         }
         save(&self.root, &meta).map_err(SessionError::Store)?;
         let mut prompt = texts.join("\n\n");
-        if before.run.brief {
-            prompt = format!("{prompt}\n\n{}", goal::BRIEF);
+        if let Some(extra) = before.run.brief.text() {
+            prompt = format!("{prompt}\n\n{extra}");
         }
         let mut kinds: Vec<Kind> = match origin {
             Origin::Retry => Vec::new(),
@@ -536,7 +566,7 @@ impl Sessions {
             }
         };
         session.meta = meta;
-        session.carried = before.run.brief;
+        session.carried_brief = (!before.run.brief.is_none()).then_some(session.brief_gen);
         session.publish(events);
         session.publish_meta();
         session.started += 1;
@@ -545,8 +575,20 @@ impl Sessions {
         let inner = tokio::spawn(async move {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
-                if let Some(s) = sessions.lock().get_mut(&owned) {
+                let mut live = sessions.lock();
+                if let Some(s) = live.get_mut(&owned)
+                    && !s.stopping
+                    && !s.deleting
+                    && s.turn.as_ref().map(|(m, _)| *m) == Some(n)
+                {
                     s.delayed = false;
+                    if s.meta.retrying {
+                        s.meta.retrying = false;
+                        if let Err(e) = save(&sessions.root, &s.meta) {
+                            error!(session = %owned, error = %format!("{e:#}"), "cannot save retry wakeup");
+                        }
+                        s.publish_meta();
+                    }
                 }
             }
             sessions.turn(owned, n, prompt).await
@@ -611,10 +653,14 @@ impl Sessions {
             let mut live = self.lock();
             let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if session.turn.is_some() {
+                let first = !session.stopping;
                 session.stopping = true;
                 if !session.queued.is_empty() {
                     info!(session = %id, dropped = session.queued.len(), "stop drops the messages queued before it");
                     session.queued.clear();
+                }
+                if first && let Err(e) = session.save_meta(&self.root, &session.meta, true) {
+                    error!(session = %id, error = %format!("{e:#}"), "cannot save stopping state before turn ends");
                 }
             }
             let Some((n, abort)) = &session.turn else { return Ok(()) };
@@ -715,6 +761,7 @@ impl Sessions {
             return;
         }
         session.turn = None;
+        session.delayed = false;
         let next = session.next(status, seen);
         session.ended.send_replace(n);
         self.resume_asks(id, session);
@@ -924,7 +971,7 @@ impl Sessions {
         if s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults {
             let mut meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
             meta.run.default_levels = defaults;
-            save(&self.root, &meta)?;
+            s.save_meta(&self.root, &meta, false)?;
             s.meta = meta;
         }
         Ok(true)
@@ -946,36 +993,5 @@ fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), Sessio
 async fn close(agent: &Agent) {
     if let Err(e) = agent.conn.close().await {
         warn!(acp = %agent.session, error = %e, "agent close");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
-    use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigSelectOption};
-
-    #[test]
-    fn resolve_model_exact_unique_and_ambiguous() {
-        let opt = SessionConfigOption::select(
-            "model",
-            "Model",
-            "default",
-            vec![
-                SessionConfigSelectOption::new("default", "Default"),
-                SessionConfigSelectOption::new("opus", "Opus 5.5"),
-                SessionConfigSelectOption::new("remote-magpie/claude/claude-opus-5-5[1m]", "Claude Opus 5.5 1M"),
-                SessionConfigSelectOption::new("claude-fable-5-1", "Fable 5.1"),
-                SessionConfigSelectOption::new("claude-fable-5", "Fable 5"),
-            ],
-        )
-        .category(SessionConfigOptionCategory::Model);
-        assert_eq!(resolve_model(&opt, "opus").as_deref(), Some("opus"));
-        assert_eq!(resolve_model(&opt, "claude-opus-5-5").as_deref(), Some("remote-magpie/claude/claude-opus-5-5[1m]"));
-        assert_eq!(resolve_model(&opt, "claude-fable-5").as_deref(), Some("claude-fable-5"));
-        assert_eq!(resolve_model(&opt, "fable"), None);
-        assert_eq!(resolve_model(&opt, "missing"), None);
-        let empty = SessionConfigOption::select("model", "Model", "default", Vec::<SessionConfigSelectOption>::new()).category(SessionConfigOptionCategory::Model);
-        assert_eq!(resolve_model(&empty, "custom-v1").as_deref(), Some("custom-v1"));
     }
 }

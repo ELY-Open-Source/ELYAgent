@@ -41,7 +41,7 @@ const WORKFLOWS: Workflow[] = [
 const INITIAL_MACHINES = (): MachineSessions[] => [
   {
     machine: { id: "off", name: "Offline-Box", online: false },
-    sessions: [{ id: "so", dir: "/off/proj", agent: "claude", title: "Offline session", status: "waiting", goal: false, created: 50, active: 50 }],
+    sessions: [{ id: "so", dir: "/off/proj", agent: "claude", title: "Offline session", status: "waiting", goal: false, created: 50, active: 50, rev: 1 }],
   },
   {
     machine: { id: "m1", name: "Workstation", online: true },
@@ -61,14 +61,15 @@ const INITIAL_MACHINES = (): MachineSessions[] => [
         ],
         created: 500,
         active: 500,
+        rev: 1,
       },
-      { id: "s2", dir: "/work/sql", agent: "claude", model: "sonnet", title: "Audit SQL migrations", status: "done", goal: false, created: 300, active: 300 },
-      { id: "s3", dir: "/work/pay", agent: "claude", model: "opus", title: "Fix retry queue", status: "waiting", goal: false, created: 100, active: 100 },
+      { id: "s2", dir: "/work/sql", agent: "claude", model: "sonnet", title: "Audit SQL migrations", status: "done", goal: false, created: 300, active: 300, rev: 1 },
+      { id: "s3", dir: "/work/pay", agent: "claude", model: "opus", title: "Fix retry queue", status: "waiting", goal: false, created: 100, active: 100, rev: 1 },
     ],
   },
   {
     machine: { id: "m2", name: "Mac-M4", online: true },
-    sessions: [{ id: "s4", dir: "/Users/dev/app", agent: "claude", model: "opus", title: "Build iOS archive", status: "running", goal: true, created: 400, active: 400 }],
+    sessions: [{ id: "s4", dir: "/Users/dev/app", agent: "claude", model: "opus", title: "Build iOS archive", status: "running", goal: true, created: 400, active: 400, rev: 1 }],
   },
   { machine: { id: "m3", name: "Linux-Box", online: true }, sessions: [] },
 ];
@@ -269,6 +270,7 @@ function Fixture() {
           goal: req.goal,
           created: 900 + seqId,
           active: 900 + seqId,
+          rev: seqId,
         };
         if (loginFail) {
           eventsBySession.set({

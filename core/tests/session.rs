@@ -220,6 +220,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         level: None,
         title: "t".into(),
         status,
+        retrying: false,
         acp: Some("stub-1".into()),
         base: None,
         workflow: None,
@@ -230,7 +231,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         run: Run::default(),
         created: 1,
         active: 1,
-        rev: None,
+        rev: 1,
     };
     let mut thread = Thread::open(&dir.join("main.jsonl")).unwrap();
     for kind in events {
@@ -508,7 +509,7 @@ async fn a_retry_resends_the_failed_message_unrecorded_and_goal_off_ends_the_wai
     let saved = fs::read_to_string(root.join("sessions").join(&meta.id).join("session.json")).unwrap();
     let listed = serde_json::to_value(sessions.list()).unwrap();
     let off = Instant::now();
-    sessions.set_goal(&meta.id, false).unwrap();
+    sessions.set_goal(&meta.id, false, false).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let ended = off.elapsed();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -517,7 +518,7 @@ async fn a_retry_resends_the_failed_message_unrecorded_and_goal_off_ends_the_wai
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(users(&events), ["the task"], "the retry recorded its message again: {events:?}");
     assert!(saved.contains("\"pending\": [\n    \"the task\"\n  ]"), "{saved}");
-    assert!(saved.contains("\"brief\": true") && saved.contains("\"failures\": 1"), "{saved}");
+    assert!(saved.contains("\"brief\": \"start\"") && saved.contains("\"failures\": 1"), "{saved}");
     let shown = &listed[0];
     assert!(["brief", "failures", "pending", "pending_seq", "run", "idle", "head", "resume"].iter().all(|k| shown.get(k).is_none()), "{shown}");
     assert!(ended < Duration::from_secs(2), "Goal off took {ended:?}");
@@ -529,7 +530,7 @@ async fn goal_turned_on_during_a_turn_sends_the_brief_with_the_next_prompt() {
     let root = workdir("session-goal-late");
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "1"])])).unwrap();
     let meta = sessions.create(new(&root, "slow", "plain")).unwrap();
-    sessions.set_goal(&meta.id, true).unwrap();
+    sessions.set_goal(&meta.id, true, false).unwrap();
     wait_for(&sessions, &meta.id, Status::Stuck).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -710,7 +711,7 @@ async fn goal_retry_wait_stop_and_goal_off_do_not_deadlock_on_hung_followup() {
         async move { sessions.followup(&id, "q".into(), Vec::new()).await }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    sessions.set_goal(&m_off.id, false).unwrap();
+    sessions.set_goal(&m_off.id, false, false).unwrap();
     tokio::time::timeout(Duration::from_secs(5), wait_for(&sessions, &m_off.id, Status::Waiting))
         .await
         .expect("set_goal(false) deadlocked during retry wait");

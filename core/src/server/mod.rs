@@ -205,8 +205,9 @@ impl Core {
                 Ok(Reply::SessionStop)
             }
             Call::SessionGoal(g) => {
-                self.sessions.set_goal(&g.session, g.on)?;
-                Ok(Reply::SessionGoal)
+                let replace = g.replace.unwrap_or(false);
+                let meta = self.sessions.set_goal(&g.session, g.on, replace)?;
+                Ok(Reply::SessionGoal(Box::new(meta)))
             }
             Call::SessionConfig(c) => {
                 if c.model.as_deref().is_some_and(|m| m.trim().is_empty()) || c.level.as_deref().is_some_and(|l| l.trim().is_empty()) {

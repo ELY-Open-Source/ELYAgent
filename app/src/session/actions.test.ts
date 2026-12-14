@@ -74,3 +74,71 @@ test("createSessionActions sends session.config, surfaces failure for active ses
   await expect(actions.updateConfig("sonnet", null)).rejects.toThrow("machine offline");
   expect(actions.error()).toBe("Failed to update model or level");
 });
+
+test("createSessionActions sends session.goal with optional replace and scopes goal_failed to the active session", async () => {
+  const sel = signal<ThreadSelection | null>(null);
+  const calls: { method: string; params: unknown }[] = [];
+  const draftGoals: boolean[] = [];
+  let failNext = false;
+  let rejectHeld: (() => void) | null = null;
+  let holdNext = false;
+  let online = true;
+
+  const fakeCore = {
+    call: (method: string, params: unknown) => {
+      calls.push({ method, params });
+      if (holdNext) {
+        holdNext = false;
+        return new Promise<void>((_, reject) => {
+          rejectHeld = () => reject(new Error("late goal failure"));
+        });
+      }
+      if (failNext) {
+        failNext = false;
+        return Promise.reject(new Error("running"));
+      }
+      return Promise.resolve();
+    },
+  } as unknown as Core;
+
+  const actions = createSessionActions({
+    selected: sel,
+    coreFor: () => (online ? fakeCore : null),
+    onDraftGoal: (on) => draftGoals.push(on),
+  });
+
+  // Draft delegates directly to onDraftGoal without RPC.
+  await actions.switchGoal(true);
+  expect(draftGoals).toEqual([true]);
+  expect(calls).toEqual([]);
+
+  sel.set({ machine: "local", session: "s1", thread: "main" });
+  await actions.switchGoal(true);
+  await actions.switchGoal(true, true);
+  await actions.switchGoal(false);
+  expect(calls).toEqual([
+    { method: "session.goal", params: { session: "s1", on: true } },
+    { method: "session.goal", params: { session: "s1", on: true, replace: true } },
+    { method: "session.goal", params: { session: "s1", on: false } },
+  ]);
+  expect(actions.error()).toBeNull();
+
+  failNext = true;
+  await expect(actions.switchGoal(true, true)).rejects.toThrow("running");
+  await Promise.resolve();
+  expect(actions.error()).toBe("Failed to update Goal");
+
+  // Switching session clears the error; late rejection from s1 does not bleed into s2.
+  holdNext = true;
+  const inflight = actions.switchGoal(false);
+  sel.set({ machine: "local", session: "s2", thread: "main" });
+  await Promise.resolve();
+  expect(actions.error()).toBeNull();
+  rejectHeld!();
+  await expect(inflight).rejects.toThrow("late goal failure");
+  expect(actions.error()).toBeNull();
+
+  online = false;
+  await expect(actions.switchGoal(true)).rejects.toThrow("machine offline");
+  expect(actions.error()).toBe("Failed to update Goal");
+});

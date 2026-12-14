@@ -8,6 +8,7 @@ import { hairline, TogglePill } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
 import { columnPadX, content, lines, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, modelChoicesForAgent, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
+import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
 
 export type ComposerState = {
@@ -137,6 +138,8 @@ export type ComposerProps = {
   locked: () => boolean;
   /** Running shows the Stop button beside Send; null in draft mode. */
   status: () => Status | null;
+  /** True while `status()` is `"running"` only because Goal is waiting out a retry delay. */
+  retrying?: () => boolean;
   goal: () => boolean;
   swarm: () => boolean;
   agent: () => string | null;
@@ -151,7 +154,8 @@ export type ComposerProps = {
   canSubmit?: () => boolean;
   onSend: (text: string) => Promise<unknown>;
   onStop?: () => Promise<unknown>;
-  onGoal: (on: boolean) => Promise<unknown> | void;
+  /** Called when Goal is toggled or replaced (`replace = true`). */
+  onGoal: (on: boolean, replace?: boolean) => Promise<unknown> | void;
   onSwarm?: (on: boolean) => void;
   onAgent?: (agent: string, model: string | null) => void;
   onLevel?: (level: string | null, agent: string | null, model: string | null) => void;
@@ -296,13 +300,13 @@ export function Composer(props: ComposerProps) {
   const goalPending = () => state.pendingGoal().has(props.sessionKey());
   const goalChecked = () => state.pendingGoal().get(props.sessionKey())?.value ?? props.goal();
   const configPending = () => state.pendingConfig().has(props.sessionKey());
-  const canEditExistingConfig = () => props.locked() && Boolean(props.onConfig) && props.online() && !configPending();
+  const canEditExistingConfig = () => props.locked() && Boolean(props.onConfig) && props.online() && !configPending() && !goalPending();
 
   const sendable = () =>
     canSend({
       text: text(),
       online: props.online(),
-      sending: isSending() || configPending(),
+      sending: isSending() || configPending() || goalPending(),
       locked: props.locked(),
       swarm: props.swarm(),
       agent: resolvedAgent(),
@@ -342,14 +346,14 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const toggleGoal = async (next: boolean) => {
+  const toggleGoal = async (next: boolean, replace = false) => {
     if (!props.online() || goalPending() || configPending() || draftSending()) return;
     const key = props.sessionKey();
     const tok = state.beginPendingGoal(key, next);
     try {
-      await props.onGoal(next);
+      await props.onGoal(next, replace || undefined);
     } catch (err) {
-      console.error(`composer: goal toggle failed for ${key}: ${err}`);
+      console.error(`composer: goal update failed for ${key}: ${err}`);
     } finally {
       state.endPendingGoal(key, tok);
     }
@@ -502,12 +506,14 @@ export function Composer(props: ComposerProps) {
                   onSelect={selectLevel}
                 />
               ) : null}
-              <TogglePill
-                testID="composer-goal"
-                label={t("composer.goal")}
+              <GoalControl
+                sessionKey={props.sessionKey}
+                locked={props.locked}
                 checked={goalChecked}
+                running={() => props.status() === "running" && !props.retrying?.()}
                 disabled={() => !props.online() || goalPending() || configPending() || draftSending()}
-                onChange={(next) => void toggleGoal(next)}
+                onToggle={(next) => void toggleGoal(next)}
+                onReplace={() => void toggleGoal(true, true)}
                 style={PILL_MARGIN}
               />
               <TogglePill

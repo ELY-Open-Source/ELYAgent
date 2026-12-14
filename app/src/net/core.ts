@@ -22,7 +22,7 @@ type Params<M extends Method> = Extract<Request, { method: M }> extends { params
 type Result<M extends Method> = Extract<Reply, { method: M }> extends { result: infer R } ? R : undefined;
 type Waiter = { resolve: (reply: Reply) => void; reject: (error: Error) => void };
 
-const VERSION = 1;
+const VERSION = 2;
 /** Dial errors that mean no Core runs; others (a refused token) keep the waiting state. */
 const NO_CORE = ["ENOENT", "ECONNREFUSED"];
 const BACKOFF = [500, 1000, 2000, 4000, 8000];
@@ -124,12 +124,12 @@ export class Core {
   /** The open count of the older-page read in flight. */
   private reading: number | null = null;
   private filling = new Map<string, Promise<boolean>>();
-  /** Session pushes that arrive while a `sessions.list` is answered, newer than its snapshot. */
-  private listing = new Set<Map<string, Session | null>>();
-  /** Highest per-session revision applied on this connection; cleared on reconnect because Core counters restart. */
-  private revs = new Map<string, number>();
+  /** Sessions confirmed on this connection (id -> latest snapshot); cleared on hello and removed only by delete pushes. */
+  private confirmed = new Map<string, Session>();
   /** Sessions deleted on this connection so stale replies or snapshots never resurrect them. */
   private deleted = new Set<string>();
+  /** True once the first `sessions.list` on this connection returned; until then `sessions` keeps the pre-reconnect display list. */
+  private synced = false;
   private stopped = false;
   private attempt = 0;
   private dialGen = 0;
@@ -185,6 +185,7 @@ export class Core {
       this.link = link;
       await this.pump(link);
       this.link = null;
+      this.synced = false;
       this.listed.set(false);
       for (const waiter of this.waiting.values()) waiter.reject(new Error("core: connection closed"));
       this.waiting.clear();
@@ -273,22 +274,13 @@ export class Core {
     }
   }
 
-  /** Creates a session while tracking concurrent pushes so a session deleted before the reply arrives is never re-inserted. */
+  /** Creates a session while respecting concurrent delete or newer pushes so a deleted session is never re-inserted. */
   async create(req: Create): Promise<{ session: Session; live: boolean }> {
-    const pushed = new Map<string, Session | null>();
-    this.listing.add(pushed);
-    try {
-      const created = await this.call("session.create", req);
-      if (this.deleted.has(created.id)) return { session: created, live: false };
-      if (pushed.has(created.id)) {
-        const latest = pushed.get(created.id);
-        return latest ? { session: latest, live: true } : { session: created, live: false };
-      }
-      this.applySession(created);
-      return { session: created, live: true };
-    } finally {
-      this.listing.delete(pushed);
-    }
+    const link = this.link;
+    const created = await this.call("session.create", req);
+    if (this.link !== link || this.deleted.has(created.id)) return { session: created, live: false };
+    this.applySession(created);
+    return { session: this.confirmed.get(created.id) ?? created, live: true };
   }
 
   async call<M extends Method>(method: M, ...params: Params<M> extends undefined ? [] : [Params<M>]): Promise<Result<M>> {
@@ -303,7 +295,8 @@ export class Core {
       console.error(`core: sending ${method} failed: ${e}`);
       throw e;
     }
-    return ((await reply) as { result?: Result<M> }).result as Result<M>;
+    const settled = (await reply) as { result?: Result<M> };
+    return settled.result as Result<M>;
   }
 
   /** Reads frames until the link closes, fails, sends something unusable, or stays silent through a probe. */
@@ -355,13 +348,14 @@ export class Core {
           this.drop(link);
           return;
         }
-        this.revs.clear();
+        this.confirmed.clear();
         this.deleted.clear();
+        this.synced = false;
         this.state.set("open");
         this.resync(link);
         return;
       case "reply":
-        if (frame.reply.method === "session.config") {
+        if (frame.reply.method === "session.config" || frame.reply.method === "session.goal") {
           this.applySession(frame.reply.result);
         }
         this.settle(frame.id, (w) => w.resolve(frame.reply));
@@ -372,9 +366,8 @@ export class Core {
       case "session": {
         if (frame.session === null) {
           this.deleted.add(frame.id);
-          this.revs.delete(frame.id);
-          for (const pushed of this.listing) pushed.set(frame.id, null);
-          this.sessions.set(this.sessions().filter((s) => s.id !== frame.id));
+          this.confirmed.delete(frame.id);
+          if (this.synced) this.sessions.set([...this.confirmed.values()]);
         } else {
           this.applySession(frame.session);
         }
@@ -420,45 +413,29 @@ export class Core {
     if (this.link === link) this.attempt = 0;
   }
 
-  /** Applies a session snapshot only if its revision exceeds the latest seen on this connection and it was not deleted. */
-  private applySession(session: Session): void {
-    if (this.deleted.has(session.id)) return;
-    if (session.rev !== undefined) {
-      const prev = this.revs.get(session.id);
-      if (prev !== undefined && session.rev <= prev) return;
-      this.revs.set(session.id, session.rev);
-    }
-    for (const pushed of this.listing) pushed.set(session.id, session);
-    const rest = this.sessions().filter((s) => s.id !== session.id);
-    this.sessions.set([session, ...rest]);
+  /** Accepts a session snapshot if not deleted and strictly newer than any revision already confirmed on this connection. */
+  private acceptSession(session: Session): boolean {
+    if (this.deleted.has(session.id)) return false;
+    const prev = this.confirmed.get(session.id);
+    if (prev && session.rev <= prev.rev) return false;
+    this.confirmed.set(session.id, session);
+    return true;
   }
 
-  /** Replaces the session list with Core's, keeping newer pushes and any higher-revision metadata already held. */
+  /** Applies a single session update and publishes the confirmed list once this connection has synced. */
+  private applySession(session: Session): void {
+    if (!this.acceptSession(session)) return;
+    if (this.synced) this.sessions.set([...this.confirmed.values()]);
+  }
+
+  /** Merges sessions from Core into `confirmed` and publishes it; list replies add or advance revisions and never remove sessions. */
   private async list(): Promise<void> {
-    const pushed = new Map<string, Session | null>();
-    this.listing.add(pushed);
-    try {
-      const listed = await this.call("sessions.list");
-      const currentById = new Map(this.sessions().map((s) => [s.id, s]));
-      const kept: Session[] = [];
-      for (const s of listed) {
-        if (this.deleted.has(s.id) || pushed.has(s.id)) continue;
-        if (s.rev !== undefined) {
-          const prev = this.revs.get(s.id);
-          if (prev !== undefined && s.rev < prev) {
-            const newer = currentById.get(s.id);
-            if (newer) kept.push(newer);
-            continue;
-          }
-          this.revs.set(s.id, s.rev);
-        }
-        kept.push(s);
-      }
-      const changed = [...pushed.values()].filter((s): s is Session => s !== null && !this.deleted.has(s.id));
-      this.sessions.set([...changed, ...kept]);
-    } finally {
-      this.listing.delete(pushed);
-    }
+    const link = this.link;
+    const listed = await this.call("sessions.list");
+    if (this.link !== link) return;
+    for (const s of listed) this.acceptSession(s);
+    this.synced = true;
+    this.sessions.set([...this.confirmed.values()]);
   }
 
   /** Reads the thread after its last event until Core sends an empty page, one fill per thread at a time, until a thread is opened or left again; false when it dropped the link. */

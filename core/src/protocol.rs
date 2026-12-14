@@ -13,7 +13,7 @@ use crate::session::{Meta, SessionError};
 use crate::store::Event;
 use crate::workflow::WorkflowError;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The machine id this Core gives itself in its machine directory.
 pub const LOCAL: &str = "local";
 
@@ -133,6 +133,10 @@ pub struct Create {
 pub struct GoalSwitch {
     pub session: String,
     pub on: bool,
+    // Replaces an existing Goal with fresh instructions and clears any prior checklist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replace: Option<bool>,
 }
 
 /// Changes the model and/or thinking level of an existing session within its current agent.
@@ -264,7 +268,7 @@ pub enum Reply {
     #[serde(rename = "session.delete")]
     SessionDelete,
     #[serde(rename = "session.goal")]
-    SessionGoal,
+    SessionGoal(Box<Meta>),
     #[serde(rename = "session.config")]
     SessionConfig(Box<Meta>),
     #[serde(rename = "dirs.list")]
@@ -458,6 +462,7 @@ impl From<SessionError> for Failure {
             SessionError::UnknownAgent(_) => ErrorKind::UnknownAgent,
             SessionError::DirBusy { .. } => ErrorKind::DirBusy,
             SessionError::Running(_) => ErrorKind::Running,
+            SessionError::Invalid(_) => ErrorKind::BadRequest,
             SessionError::Files(f) => ErrorKind::from(f),
             SessionError::Agent(a) => ErrorKind::of(a).unwrap_or(ErrorKind::Store),
             SessionError::Store(_) => ErrorKind::Store,
@@ -510,7 +515,7 @@ impl From<anyhow::Error> for Failure {
 #[ts(export)]
 pub enum Frame {
     Hello {
-        #[ts(type = "1")]
+        #[ts(type = "2")]
         version: u32,
     },
     Reply { id: u64, reply: Reply },

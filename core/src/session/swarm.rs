@@ -14,7 +14,7 @@ use tokio::sync::{Semaphore, watch};
 use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
-use super::{Agent, Live, Meta, Note, Sessions, canonical, close, open_session, save, unrouted, valid_id};
+use super::{Agent, Live, Meta, Note, Sessions, canonical, close, open_session, unrouted, valid_id};
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::check::Fit;
 use crate::protocol::Role;
@@ -450,7 +450,7 @@ impl Sessions {
             return Ok(());
         }
         w.acp = Some(acp.to_owned());
-        save(&self.root, &meta)?;
+        s.save_meta(&self.root, &meta, false)?;
         s.meta = meta;
         s.publish_meta();
         Ok(())

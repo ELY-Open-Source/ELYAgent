@@ -84,7 +84,7 @@ struct Client {
 impl Client {
     async fn connect(port: u16) -> Self {
         let mut client = Self { ws: open(port, "local", Some(TOKEN)).await.unwrap(), next: 0, pushes: Vec::new() };
-        assert_eq!(client.frame().await, json!({"type": "hello", "version": 1}));
+        assert_eq!(client.frame().await, json!({"type": "hello", "version": 2}));
         client
     }
 

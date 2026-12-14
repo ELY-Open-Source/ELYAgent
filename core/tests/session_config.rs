@@ -150,7 +150,7 @@ impl Client {
         req.headers_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
         let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         let mut client = Self { ws, next: 0, pushes: Vec::new() };
-        assert_eq!(client.frame().await, json!({"type": "hello", "version": 1}));
+        assert_eq!(client.frame().await, json!({"type": "hello", "version": 2}));
         client
     }
 

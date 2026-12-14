@@ -240,7 +240,7 @@ async fn core_proxies_remote_machine_directory_and_protocol_tunnels() {
 
     // Open a tunnel to Core B THROUGH Core A using only Core A's local token, and run a full ACP session round on Core B.
     let mut ws = dial_ws(port_a, "mac-b", Some(LOCAL_TOKEN)).await.unwrap();
-    assert_eq!(next_json(&mut ws).await, json!({"type": "hello", "version": 1}));
+    assert_eq!(next_json(&mut ws).await, json!({"type": "hello", "version": 2}));
 
     let state_b = root.join("state-b");
     std::fs::create_dir_all(&state_b).unwrap();

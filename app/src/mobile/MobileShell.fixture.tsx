@@ -33,6 +33,7 @@ const SESSIONS: Session[] = [
     status: "waiting",
     created: 1000,
     active: 3000,
+    rev: 1,
     workers: [{ role: { name: "reviewer", agent: "claude", model: null } }],
   },
   {
@@ -47,6 +48,7 @@ const SESSIONS: Session[] = [
     status: "waiting",
     created: 1000,
     active: 2000,
+    rev: 1,
     workers: [],
   },
   {
@@ -61,6 +63,7 @@ const SESSIONS: Session[] = [
     status: "running",
     created: 1000,
     active: 1500,
+    rev: 1,
     workers: LONG_ROLES,
   },
 ];
