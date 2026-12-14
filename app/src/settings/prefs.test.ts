@@ -1,6 +1,20 @@
 import type { ThemeInfo } from "ely/ui";
 import { expect, test } from "nsh/test";
-import { normalizeLanguage, OMARCHY_THEME, PrefsStore, themeLabel, type AppLanguage, type PrefsStorage, type PrefsThemes } from "./prefs";
+import {
+  allowedBackdrops,
+  DEFAULT_OPACITY,
+  normalizeBackdrop,
+  normalizeLanguage,
+  normalizeOpacity,
+  OMARCHY_THEME,
+  PrefsStore,
+  themeLabel,
+  windowLook,
+  withOpacity,
+  type AppLanguage,
+  type PrefsStorage,
+  type PrefsThemes,
+} from "./prefs";
 
 const SAMPLE_THEMES: ThemeInfo[] = [
   { id: "orthographic", name: "ORTHOGRAPHIC", zh: "正交工业" },
@@ -346,4 +360,87 @@ test("storage load and save failures surface storageError without rolling back a
   await store2.setLanguage("en");
   expect(store2.storageError()).toBe(null);
   expect(saveFail.data.get("settings.language")).toBe("en");
+});
+
+test("backdrop and opacity helpers validate per-OS materials, clamp opacity, and map native window attributes", () => {
+  expect(allowedBackdrops("windows")).toEqual(["none", "window", "sidebar", "popover"]);
+  expect(allowedBackdrops("macos")).toEqual(["none", "window", "sidebar", "hud"]);
+  expect(allowedBackdrops("linux")).toEqual(["none", "window"]);
+  expect(allowedBackdrops("ios")).toEqual(["none"]);
+
+  expect(normalizeBackdrop("popover", "windows")).toBe("popover");
+  expect(normalizeBackdrop("hud", "windows")).toBe(null);
+  expect(normalizeBackdrop("hud", "macos")).toBe("hud");
+  expect(normalizeBackdrop("popover", "macos")).toBe(null);
+  expect(normalizeBackdrop("window", "linux")).toBe("window");
+  expect(normalizeBackdrop("popover", "linux")).toBe(null);
+  expect(normalizeBackdrop("window", "ios")).toBe(null);
+
+  expect(normalizeOpacity("75")).toBe(75);
+  expect(normalizeOpacity(-10)).toBe(0);
+  expect(normalizeOpacity(140)).toBe(100);
+  expect(normalizeOpacity("bad")).toBe(null);
+
+  expect(withOpacity("#111111", 100)).toBe("#111111");
+  expect(withOpacity("#111111ff", 50)).toBe("#11111180");
+  expect(withOpacity("#EAE9E4", 0)).toBe("#EAE9E400");
+
+  expect(windowLook("windows", "popover")).toEqual({ backdrop: "popover", transparent: false });
+  expect(windowLook("windows", "window")).toEqual({ backdrop: "window", transparent: false });
+  expect(windowLook("macos", "hud")).toEqual({ backdrop: "hud", transparent: false });
+  expect(windowLook("linux", "window")).toEqual({ backdrop: "window", transparent: true });
+  expect(windowLook("linux", "none")).toEqual({ backdrop: "none", transparent: false });
+  expect(windowLook("ios", "window")).toEqual({ backdrop: "none", transparent: false });
+});
+
+test("PrefsStore restores, previews, persists, and guards desktop backdrop and opacity across platforms", async () => {
+  const mem = memStorage({ "settings.backdrop": "popover", "settings.opacity": "55" });
+  const win = new PrefsStore({
+    storage: mem.storage,
+    themes: fakeThemes({ omarchy: false }).themes,
+    currentLocale: () => "en",
+    setLocale: () => {},
+    os: "windows",
+  });
+  expect(win.backdrop()).toBe("window");
+  expect(win.opacity()).toBe(DEFAULT_OPACITY);
+  expect(win.restored()).toBe(false);
+
+  await win.restore();
+  expect(win.restored()).toBe(true);
+  expect(win.backdrop()).toBe("popover");
+  expect(win.opacity()).toBe(55);
+
+  // previewOpacity updates live without touching storage; setOpacity commits to storage.
+  win.previewOpacity(42);
+  expect(win.opacity()).toBe(42);
+  expect(mem.data.get("settings.opacity")).toBe("55");
+
+  await win.setOpacity(42);
+  expect(mem.data.get("settings.opacity")).toBe("42");
+
+  // Unsupported material for Windows is ignored; valid material persists.
+  await win.setBackdrop("hud");
+  expect(win.backdrop()).toBe("popover");
+  await win.setBackdrop("sidebar");
+  expect(win.backdrop()).toBe("sidebar");
+  expect(mem.data.get("settings.backdrop")).toBe("sidebar");
+
+  // User backdrop/opacity changes made while restore is in flight are not overwritten.
+  const slow = memStorage({ "settings.backdrop": "none", "settings.opacity": "90" });
+  slow.hold();
+  const mac = new PrefsStore({
+    storage: slow.storage,
+    themes: fakeThemes({ omarchy: false }).themes,
+    currentLocale: () => "en",
+    setLocale: () => {},
+    os: "macos",
+  });
+  const restoring = mac.restore();
+  await mac.setBackdrop("hud");
+  await mac.setOpacity(64);
+  slow.release();
+  await restoring;
+  expect(mac.backdrop()).toBe("hud");
+  expect(mac.opacity()).toBe(64);
 });

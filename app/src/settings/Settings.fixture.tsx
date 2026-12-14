@@ -157,7 +157,7 @@ function Fixture() {
       </View>
 
       <View testID="thread" class="flex-1" style={{ minHeight: 0 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingTop: space(2) }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingTop: space(2) }}>
           <View
             testID="toggle-omarchy"
             role="button"
@@ -187,6 +187,12 @@ function Fixture() {
           </Text>
           <Text testID="last-hook" accessibilityLabel={String(prefs().hooked())} style={{ fontSize: type.small.size }}>
             hook:{String(prefs().hooked())}
+          </Text>
+          <Text testID="last-backdrop" accessibilityLabel={prefs().backdrop()} style={{ fontSize: type.small.size }}>
+            backdrop:{prefs().backdrop()}
+          </Text>
+          <Text testID="last-opacity" accessibilityLabel={String(prefs().opacity())} style={{ fontSize: type.small.size }}>
+            opacity:{prefs().opacity()}
           </Text>
           <View testID="reopen-settings" role="button" onPress={() => settings.show()}>
             <Text style={{ fontSize: type.small.size }}>reopen</Text>

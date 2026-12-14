@@ -28,6 +28,7 @@ import { Highlight, type Spot } from "../ui/highlight";
 import { Icon } from "../ui/kit";
 import { crossFade, curve, duration, early, glide, late, press, tactile } from "../ui/motion";
 import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
+import { BackdropCard } from "./BackdropCard";
 import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
 
@@ -567,6 +568,8 @@ export type SettingsPaneProps = {
   machines: () => readonly Machine[];
   tab: () => SettingsTab;
   paneOpacity?: AnimatedValue;
+  /** True while desktop window backdrop blur is active so Settings lets the live blurred surface show through. */
+  translucent?: () => boolean;
   /** Optional back handler on phone Level 2 settings pages, rendering a back arrow beside the title. */
   onBack?: () => void;
   /** Optional shared-element key pairing the tapped Settings directory row with this page's heading. */
@@ -674,7 +677,15 @@ export function SettingsPane(props: SettingsPaneProps) {
   );
 
   return (
-    <View testID="settings-screen" class="flex-1 bg-background" style={{ minHeight: 0, opacity: props.paneOpacity }}>
+    <View
+      testID="settings-screen"
+      class="flex-1"
+      style={{
+        minHeight: 0,
+        opacity: props.paneOpacity,
+        backgroundColor: props.translucent?.() ? undefined : token("background"),
+      }}
+    >
       <View style={{ paddingHorizontal: PAD, paddingTop: space(4), paddingBottom: space(2) }}>
         <View
           onLayout={(e) => {
@@ -749,6 +760,8 @@ export function SettingsPane(props: SettingsPaneProps) {
 
             {shownTab() === "appearance" ? (
               <View testID="settings-appearance" style={{ gap: SECTION_GAP }}>
+                <BackdropCard prefs={props.prefs} />
+
                 {props.prefs.omarchy ? (
                   <SettingsGroup>
                     <View

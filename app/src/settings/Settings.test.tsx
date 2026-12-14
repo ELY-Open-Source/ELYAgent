@@ -409,3 +409,45 @@ test("rapid desktop Settings tab switching settles cleanly in normal glide and r
   await reduced.clock!.runFor(200);
   expect(reduced.shows("id:settings-page-language")).toBe(true);
 });
+
+test("appearance exposes Windows Mica/Acrylic, macOS vibrancy, Linux compositor blur, hides on mobile, and disables opacity when off", async () => {
+  const win = await open("./Settings.fixture.tsx", VIEW);
+  await win.waitFor("id:settings-backdrop");
+  expect(win.shows("id:backdrop-none")).toBe(true);
+  expect(win.shows("id:backdrop-mica")).toBe(true);
+  expect(win.shows("id:backdrop-mica-alt")).toBe(true);
+  expect(win.shows("id:backdrop-acrylic")).toBe(true);
+  expect(win.shows("id:settings-backdrop-linux-hint")).toBe(false);
+  expect(win.shows("id:settings-opacity-slider")).toBe(true);
+  expect(win.accessibility("id:last-backdrop")!.label).toBe("window");
+
+  await win.press("id:backdrop-acrylic");
+  await win.waitUntil(() => win.accessibility("id:last-backdrop")!.label === "popover");
+  await win.press("id:backdrop-mica-alt");
+  await win.waitUntil(() => win.accessibility("id:last-backdrop")!.label === "sidebar");
+  await win.press("id:backdrop-none");
+  await win.waitUntil(() => win.accessibility("id:last-backdrop")!.label === "none");
+  expect(win.accessibility("id:settings-opacity-slider")!.disabled).toBe(true);
+
+  const mac = await open("./Settings.fixture.tsx", { width: 920, height: 640, platform: "macos" });
+  await mac.waitFor("id:settings-backdrop");
+  expect(mac.shows("id:backdrop-window")).toBe(true);
+  expect(mac.shows("id:backdrop-sidebar")).toBe(true);
+  expect(mac.shows("id:backdrop-hud")).toBe(true);
+  expect(mac.shows("id:backdrop-acrylic")).toBe(false);
+  await mac.press("id:backdrop-hud");
+  await mac.waitUntil(() => mac.accessibility("id:last-backdrop")!.label === "hud");
+
+  const linux = await open("./Settings.fixture.tsx", { width: 920, height: 640, platform: "linux" });
+  await linux.waitFor("id:settings-backdrop");
+  expect(linux.shows("id:settings-backdrop-toggle")).toBe(true);
+  expect(linux.shows("id:settings-backdrop-linux-hint")).toBe(true);
+  await linux.press("id:settings-backdrop-toggle");
+  await linux.waitUntil(() => linux.accessibility("id:last-backdrop")!.label === "none");
+  await linux.press("id:settings-backdrop-toggle");
+  await linux.waitUntil(() => linux.accessibility("id:last-backdrop")!.label === "window");
+
+  const ios = await open("./Settings.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await ios.waitFor("id:settings-appearance");
+  expect(ios.shows("id:settings-backdrop")).toBe(false);
+});

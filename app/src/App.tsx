@@ -1,6 +1,7 @@
 import {
   batch,
   cleanup,
+  colorScheme,
   computed,
   createAnimatedValue,
   effect,
@@ -9,11 +10,12 @@ import {
   reduceMotion,
   setAccessibilityFocus,
   signal,
+  token,
   untracked,
   View,
   type ViewRef,
 } from "nsh";
-import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
+import { Application, currentWindow, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { WINDOW_BAR_H, WindowBar } from "./chrome/WindowBar";
 import { caret, Composer, createComposerState } from "./composer/Composer";
@@ -42,7 +44,7 @@ import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
-import { PrefsStore } from "./settings/prefs";
+import { PrefsStore, windowLook, withOpacity } from "./settings/prefs";
 import { hairline } from "./settings/controls";
 import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
@@ -69,12 +71,11 @@ type NavState = {
 let window: WindowRef | undefined;
 const show = () => window?.focus();
 
-function App() {
+function App(props: { prefs: PrefsStore }) {
   const desktop = platform.desktop;
   const followups = new FollowupStore();
   const composerState = createComposerState();
-  const prefs = new PrefsStore();
-  void prefs.restore();
+  const prefs = props.prefs;
   let settingsBtnRef: ViewRef | undefined;
   const settings = createSettingsNav({ onEscape: () => closeSettings(true) });
 
@@ -840,16 +841,28 @@ function App() {
     );
   }
 
+  if (desktop && desktopAvailable) {
+    const win = currentWindow();
+    effect(() => {
+      win.set(windowLook(platform.os, prefs.backdrop()));
+    });
+  }
+
+  const translucent = () => desktop && prefs.restored() && prefs.backdrop() !== "none";
+  const rootBg = () => (translucent() ? withOpacity(token("background"), prefs.opacity()) : token("background"));
+  const sidebarWash = () => (translucent() ? (colorScheme() === "dark" ? "#ffffff08" : "#00000008") : undefined);
+
   return (
-    <View class="flex-1 bg-background">
-      <WindowBar onClose={() => window?.hide()} />
-      <View testID="main" class="flex-1 flex-row bg-background" style={{ minHeight: 0 }}>
+    <View class="flex-1" style={{ backgroundColor: rootBg() }}>
+      <WindowBar onClose={() => window?.hide()} translucent={translucent} />
+      <View testID="main" class="flex-1 flex-row" style={{ minHeight: 0 }}>
       <View
         testID="sidebar"
         style={{
           width: SIDEBAR,
           paddingHorizontal: space(2),
           paddingVertical: space(4),
+          backgroundColor: sidebarWash(),
           borderRightWidth: 1,
           borderRightColor: hairline(),
         }}
@@ -906,6 +919,7 @@ function App() {
               machines={() => machines().map((m) => m.machine)}
               tab={settings.tab}
               paneOpacity={settings.navOpacity}
+              translucent={translucent}
               connection={renderConnection}
               agents={renderAgents}
               workflows={renderWorkflows}
@@ -941,12 +955,25 @@ function App() {
 }
 
 mount(() => {
-  if (!desktopAvailable) return <App />;
+  const prefs = new PrefsStore();
+  void prefs.restore();
+  if (!desktopAvailable) return <App prefs={prefs} />;
   Application.on("reopen", show);
   const frameless = platform.os === "windows";
+  const initLook = windowLook(platform.os, prefs.backdrop());
   return (
-    <Window id="main" title={t("app.name")} frame={frameless ? "none" : "default"} titleBar={frameless ? undefined : { style: "hidden", height: WINDOW_BAR_H }} closeOnPress={false} onClosePress={() => window?.hide()} ref={(w) => (window = w)}>
-      <App />
+    <Window
+      id="main"
+      title={t("app.name")}
+      frame={frameless ? "none" : "default"}
+      titleBar={frameless ? undefined : { style: "hidden", height: WINDOW_BAR_H }}
+      backdrop={initLook.backdrop}
+      transparent={initLook.transparent}
+      closeOnPress={false}
+      onClosePress={() => window?.hide()}
+      ref={(w) => (window = w)}
+    >
+      <App prefs={prefs} />
     </Window>
   );
 });

@@ -1,16 +1,23 @@
 import { Themes, type ThemeInfo } from "ely/ui";
-import { locale, signal, Storage } from "nsh";
+import { locale, platform, signal, Storage } from "nsh";
+import type { Backdrop } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
 
 export type AppLanguage = "zh-CN" | "en";
+export type WindowBackdrop = Backdrop;
 export type ThemeErrorKey = "settings.appearance.failed";
 export type StorageErrorKey = "settings.save.failed" | "settings.load.failed";
 
 export const OMARCHY_THEME = "omarchy";
+export const MIN_OPACITY = 0;
+export const MAX_OPACITY = 100;
+export const DEFAULT_OPACITY = 68;
 
 const KEY_THEME = "settings.theme";
 const KEY_HOOK = "settings.omarchy.hook";
 const KEY_LANGUAGE = "settings.language";
+const KEY_BACKDROP = "settings.backdrop";
+const KEY_OPACITY = "settings.opacity";
 
 export type PrefsStorage = {
   getItem(key: string): Promise<string | null>;
@@ -29,7 +36,56 @@ export type PrefsDeps = {
   themes?: PrefsThemes;
   setLocale?: (tag: AppLanguage) => void;
   currentLocale?: () => string;
+  os?: string;
 };
+
+export function allowedBackdrops(os: string): readonly WindowBackdrop[] {
+  switch (os) {
+    case "windows":
+      return ["none", "window", "sidebar", "popover"];
+    case "macos":
+      return ["none", "window", "sidebar", "hud"];
+    case "linux":
+      return ["none", "window"];
+    default:
+      return ["none"];
+  }
+}
+
+export function defaultBackdropFor(os: string): WindowBackdrop {
+  return os === "windows" || os === "macos" || os === "linux" ? "window" : "none";
+}
+
+export function normalizeBackdrop(raw: string | null | undefined, os: string): WindowBackdrop | null {
+  if (!raw) return null;
+  const val = raw.trim().toLowerCase() as WindowBackdrop;
+  return allowedBackdrops(os).includes(val) ? val : null;
+}
+
+export function normalizeOpacity(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(MIN_OPACITY, Math.min(MAX_OPACITY, Math.round(n)));
+}
+
+/** Applies a 0..100 opacity percentage to a #rrggbb or #rrggbbaa hex color string. */
+export function withOpacity(color: string, percent: number): string {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  if (clamped >= 100 || !color.startsWith("#") || color.length < 7) return color;
+  const alpha = Math.round((clamped / 100) * 255)
+    .toString(16)
+    .padStart(2, "0");
+  return `${color.slice(0, 7)}${alpha}`;
+}
+
+/** Maps a persisted backdrop preference to native NSH window attributes for Windows, macOS, and Linux. */
+export function windowLook(os: string, backdrop: WindowBackdrop): { backdrop: WindowBackdrop; transparent: boolean } {
+  if (os === "windows") return { backdrop, transparent: false };
+  if (os === "macos") return { backdrop, transparent: false };
+  if (os === "linux") return { backdrop, transparent: backdrop !== "none" };
+  return { backdrop: "none", transparent: false };
+}
 
 export function normalizeLanguage(raw: string | null | undefined): AppLanguage | null {
   if (!raw) return null;
@@ -43,13 +99,17 @@ export function themeLabel(info: ThemeInfo, lang: AppLanguage): string {
   return lang === "zh-CN" ? info.zh : info.name;
 }
 
-/** Manages persisted appearance (ELY-NSH palette + Omarchy follow/hook) and live language switching. */
+/** Manages persisted appearance (ELY-NSH palette, Omarchy follow/hook, desktop backdrop/opacity) and live language switching. */
 export class PrefsStore {
   readonly themes: readonly ThemeInfo[];
   readonly omarchy: boolean;
+  readonly os: string;
   readonly theme: () => string;
   readonly hooked: () => boolean;
   readonly language: () => AppLanguage;
+  readonly backdrop: () => WindowBackdrop;
+  readonly opacity: () => number;
+  readonly restored: () => boolean;
   readonly themeError: () => ThemeErrorKey | null;
   readonly storageError: () => StorageErrorKey | null;
 
@@ -59,17 +119,23 @@ export class PrefsStore {
   private readonly _theme;
   private readonly _hooked;
   private readonly _language;
+  private readonly _backdrop;
+  private readonly _opacity;
+  private readonly _restored;
   private readonly _themeError;
   private readonly _storageError;
   private themeRev = 0;
   private hookRev = 0;
   private langRev = 0;
+  private backdropRev = 0;
+  private opacityRev = 0;
   private themeTail: Promise<void> = Promise.resolve();
 
   constructor(deps: PrefsDeps = {}) {
     this.storage = deps.storage ?? Storage;
     this.themeApi = deps.themes ?? Themes;
     this.applyLocale = deps.setLocale ?? ((tag) => setLocale(tag));
+    this.os = deps.os ?? platform.os;
     this.themes = this.themeApi.list();
     let isOmarchy = false;
     try {
@@ -85,30 +151,41 @@ export class PrefsStore {
     this._theme = signal(initialTheme);
     this._hooked = signal(false);
     this._language = signal<AppLanguage>(initialLang);
+    this._backdrop = signal<WindowBackdrop>(defaultBackdropFor(this.os));
+    this._opacity = signal<number>(DEFAULT_OPACITY);
+    this._restored = signal(false);
     this._themeError = signal<ThemeErrorKey | null>(null);
     this._storageError = signal<StorageErrorKey | null>(null);
 
     this.theme = this._theme;
     this.hooked = this._hooked;
     this.language = this._language;
+    this.backdrop = this._backdrop;
+    this.opacity = this._opacity;
+    this.restored = this._restored;
     this.themeError = this._themeError;
     this.storageError = this._storageError;
   }
 
-  /** Restores saved theme, Omarchy hook, and language; skips any field the user already changed while loading. */
+  /** Restores saved theme, Omarchy hook, backdrop, opacity, and language; skips any field the user already changed while loading. */
   async restore(): Promise<void> {
     let savedTheme: string | null = null;
     let savedHook: string | null = null;
     let savedLang: string | null = null;
+    let savedBackdrop: string | null = null;
+    let savedOpacity: string | null = null;
     try {
-      [savedTheme, savedHook, savedLang] = await Promise.all([
+      [savedTheme, savedHook, savedLang, savedBackdrop, savedOpacity] = await Promise.all([
         this.storage.getItem(KEY_THEME),
         this.storage.getItem(KEY_HOOK),
         this.storage.getItem(KEY_LANGUAGE),
+        this.storage.getItem(KEY_BACKDROP),
+        this.storage.getItem(KEY_OPACITY),
       ]);
     } catch (e) {
       console.error(`prefs: restore failed: ${e}`);
       this._storageError.set("settings.load.failed");
+      this._restored.set(true);
       return;
     }
 
@@ -119,6 +196,18 @@ export class PrefsStore {
         this.applyLocale(lang);
       }
     }
+
+    if (this.backdropRev === 0) {
+      const bd = normalizeBackdrop(savedBackdrop, this.os);
+      if (bd !== null) this._backdrop.set(bd);
+    }
+
+    if (this.opacityRev === 0) {
+      const op = normalizeOpacity(savedOpacity);
+      if (op !== null) this._opacity.set(op);
+    }
+
+    this._restored.set(true);
 
     if (this.omarchy && this.hookRev === 0 && savedHook === "on") {
       try {
@@ -247,6 +336,34 @@ export class PrefsStore {
     this.applyLocale(lang);
     if (this.langRev !== rev) return;
     await this.save(KEY_LANGUAGE, lang);
+  }
+
+  /** Switches desktop window backdrop material (Windows Mica/Mica Alt/Acrylic, macOS vibrancy, Linux blur) and persists it. */
+  async setBackdrop(next: WindowBackdrop): Promise<void> {
+    const normalized = normalizeBackdrop(next, this.os);
+    if (normalized === null) return;
+    const rev = ++this.backdropRev;
+    this._backdrop.set(normalized);
+    if (this.backdropRev !== rev) return;
+    await this.save(KEY_BACKDROP, normalized);
+  }
+
+  /** Updates window surface opacity live during slider drag without persisting until drag ends. */
+  previewOpacity(percent: number): void {
+    const normalized = normalizeOpacity(percent);
+    if (normalized === null) return;
+    this.opacityRev += 1;
+    this._opacity.set(normalized);
+  }
+
+  /** Commits and persists desktop window surface opacity (20–100%). */
+  async setOpacity(percent: number): Promise<void> {
+    const normalized = normalizeOpacity(percent);
+    if (normalized === null) return;
+    const rev = ++this.opacityRev;
+    this._opacity.set(normalized);
+    if (this.opacityRev !== rev) return;
+    await this.save(KEY_OPACITY, String(normalized));
   }
 
   private async save(key: string, value: string): Promise<void> {

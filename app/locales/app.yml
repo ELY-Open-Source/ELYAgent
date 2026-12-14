@@ -422,6 +422,36 @@ settings.appearance.omarchy:
 settings.appearance.hook:
   en: "Theme-switch hook"
   zh-CN: "主题切换钩子"
+settings.appearance.blur:
+  en: "Background blur"
+  zh-CN: "背景模糊"
+settings.appearance.blur.off:
+  en: "Off"
+  zh-CN: "关闭"
+settings.appearance.blur.mica:
+  en: "Mica"
+  zh-CN: "Mica"
+settings.appearance.blur.mica_alt:
+  en: "Mica Alt"
+  zh-CN: "Mica Alt"
+settings.appearance.blur.acrylic:
+  en: "Acrylic"
+  zh-CN: "Acrylic"
+settings.appearance.blur.window:
+  en: "Window"
+  zh-CN: "标准"
+settings.appearance.blur.sidebar:
+  en: "Sidebar"
+  zh-CN: "侧栏"
+settings.appearance.blur.hud:
+  en: "HUD"
+  zh-CN: "HUD"
+settings.appearance.blur.linux_hint:
+  en: "Uses transparent window surface; blur strength follows your Linux compositor."
+  zh-CN: "使用透明窗口表面，实际模糊效果由 Linux 合成器（如 Hyprland / KWin）提供。"
+settings.appearance.opacity:
+  en: "Opacity"
+  zh-CN: "不透明度"
 settings.appearance.failed:
   en: "Failed to switch theme"
   zh-CN: "切换主题失败"

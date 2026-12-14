@@ -18,6 +18,8 @@ export type WindowBarProps = {
   onClose: () => void;
   /** Optional window ref override for isolated tests; defaults to `currentWindow()`. */
   win?: WindowRef;
+  /** True while desktop window backdrop blur is active so the parent translucent canvas shows through. */
+  translucent?: () => boolean;
 };
 
 type CaptionKeyProps = {
@@ -90,11 +92,11 @@ export function WindowBar(props: WindowBarProps) {
   return (
     <View
       testID="window-bar"
-      class="bg-background"
       style={{
         height: height(),
         flexDirection: "row",
         alignItems: "center",
+        backgroundColor: props.translucent?.() ? undefined : token("background"),
         borderBottomWidth: 1,
         borderBottomColor: hairline(),
         flexShrink: 0,
