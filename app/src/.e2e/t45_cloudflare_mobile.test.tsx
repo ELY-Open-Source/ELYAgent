@@ -107,6 +107,7 @@ test(
     const saved = JSON.parse(app.storage()[MOBILE_LINK_KEY]) as { id: string; token: string };
     expect(saved.id.length).toBeGreaterThan(0);
     await app.waitFor("id:conn-mobile-revoked", { timeout: 15000 });
+    await app.waitUntil(() => !app.shows(rowA) && !app.shows(rowB), { timeout: 2000 });
     expect(app.shows(rowA)).toBe(false);
     expect(app.shows(rowB)).toBe(false);
   },

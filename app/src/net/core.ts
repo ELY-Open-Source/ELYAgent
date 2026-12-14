@@ -288,6 +288,7 @@ export class Core {
     if (!link || this.state() !== "open") throw new Error(`core: ${method} while not connected`);
     const id = this.next++;
     const reply = new Promise<Reply>((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+    reply.catch(() => {});
     try {
       await link.write(JSON.stringify(params.length ? { id, method, params: params[0] } : { id, method }));
     } catch (e) {
