@@ -10,7 +10,7 @@ use crate::check::Fit;
 use crate::home;
 use crate::protocol::{Role, Workflow};
 
-/// Name of the built-in workflow; it is never written to disk.
+/// Name of the built-in workflow; default template lives in code and user edits persist to `ely.md`.
 pub const BUILTIN: &str = "ely";
 /// The role that edits files; every workflow has it.
 pub const MAIN: &str = "main";
@@ -215,10 +215,16 @@ fn default_name(dir: &Path) -> Result<String, WorkflowError> {
     Ok(BUILTIN.to_owned())
 }
 
-/// The built-in workflow, then every `<name>.md` in `dir` by name; a file that does not parse fails the listing.
+/// The built-in workflow (`ely.md` when customized, else built-in template), then every other `<name>.md` in `dir` by name.
 pub fn list(dir: &Path) -> Result<Vec<Workflow>, WorkflowError> {
     let default = default_name(dir)?;
-    let mut all = vec![builtin()];
+    let ely_path = path(dir, BUILTIN);
+    let ely = match fs::read_to_string(&ely_path) {
+        Ok(text) => Workflow { builtin: true, ..parse(BUILTIN, &text)? },
+        Err(e) if e.kind() == ErrorKind::NotFound => builtin(),
+        Err(e) => return Err(io(e, &ely_path)),
+    };
+    let mut all = vec![ely];
     let entries = match fs::read_dir(dir) {
         Ok(entries) => Some(entries),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -238,7 +244,7 @@ pub fn list(dir: &Path) -> Result<Vec<Workflow>, WorkflowError> {
     for name in names {
         named(&name)?;
         if name == BUILTIN {
-            return Err(invalid(&name, "the built-in workflow is not stored as a file"));
+            continue;
         }
         let text = fs::read_to_string(path(dir, &name)).map_err(|e| io(e, &path(dir, &name)))?;
         all.push(parse(&name, &text)?);
@@ -273,7 +279,7 @@ fn undo(error: WorkflowError, step: &str, done: std::io::Result<()>) -> Workflow
     }
 }
 
-/// Writes `w`, renamed from `previous` when given, then moves the default mark; a failed step undoes the earlier ones. The built-in workflow only takes the default mark. Agents are checked by the caller.
+/// Writes `w`, renamed from `previous` when given, then moves the default mark; a failed step undoes the earlier ones. Built-in `ely` may be edited in place but never renamed or overwritten from another name. Agents are checked by the caller.
 pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), WorkflowError> {
     named(&w.name)?;
     if let Some(p) = previous {
@@ -288,14 +294,37 @@ pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), W
         (false, false) => None,
     };
     if w.name == BUILTIN || previous == Some(BUILTIN) {
-        let fixed = builtin();
-        if previous.is_some_and(|p| p != BUILTIN) || w.name != BUILTIN || w.roles != fixed.roles || w.prompt != fixed.prompt {
+        if previous != Some(BUILTIN) || w.name != BUILTIN {
             return Err(WorkflowError::Builtin(BUILTIN.to_owned()));
         }
-        if let Some(name) = &mark_to {
-            mark(dir, name)?;
+        let ely_path = path(dir, BUILTIN);
+        let old_text = match fs::read_to_string(&ely_path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(io(e, &ely_path)),
+        };
+        let fixed = builtin();
+        if old_text.is_none() && w.roles == fixed.roles && w.prompt == fixed.prompt {
+            if let Some(name) = &mark_to {
+                mark(dir, name)?;
+            }
+            info!(workflow = BUILTIN, default = w.default, "built-in workflow default mark saved");
+            return Ok(());
         }
-        info!(workflow = BUILTIN, default = w.default, "built-in workflow default mark saved");
+        w.builtin = true;
+        check(&w)?;
+        fs::create_dir_all(dir).map_err(|e| io(e, dir))?;
+        home::write_file(&ely_path, render(&w).as_bytes()).map_err(|e| io(e, &ely_path))?;
+        if let Some(name) = &mark_to
+            && let Err(e) = mark(dir, name)
+        {
+            let (step, done) = match &old_text {
+                Some(text) => ("restore the built-in workflow file", home::write_file(&ely_path, text.as_bytes())),
+                None => ("remove the built-in workflow file", fs::remove_file(&ely_path)),
+            };
+            return Err(undo(e, step, done));
+        }
+        info!(workflow = BUILTIN, default = w.default, marker = ?before, "built-in workflow saved");
         return Ok(());
     }
     w.builtin = false;
@@ -435,8 +464,20 @@ mod tests {
         assert!(matches!(save(&dir, Some("gone"), flow("new", &[("main", "claude")], false)), Err(WorkflowError::NotFound(_))));
         let mut ely = builtin();
         ely.default = true;
-        save(&dir, Some(BUILTIN), ely).unwrap();
+        save(&dir, Some(BUILTIN), ely.clone()).unwrap();
         assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, BUILTIN);
+        // Editing built-in ely in place persists to ely.md while keeping builtin=true; renaming it is still refused.
+        let mut edited_ely = ely.clone();
+        edited_ely.roles[0].model = Some("sonnet".into());
+        edited_ely.prompt = "Custom default rules.\n".into();
+        save(&dir, Some(BUILTIN), edited_ely.clone()).unwrap();
+        let reloaded_ely = get(&dir, BUILTIN).unwrap();
+        assert!(reloaded_ely.builtin);
+        assert!(reloaded_ely.default);
+        assert_eq!(reloaded_ely.roles[0].model.as_deref(), Some("sonnet"));
+        assert_eq!(reloaded_ely.prompt, "Custom default rules.\n");
+        assert!(matches!(save(&dir, Some(BUILTIN), flow("renamed", &[("main", "claude")], false)), Err(WorkflowError::Builtin(_))));
+        assert!(matches!(save(&dir, Some("mine"), edited_ely), Err(WorkflowError::Builtin(_))));
         save(&dir, Some("mine"), Workflow { default: true, ..get(&dir, "mine").unwrap() }).unwrap();
         save(&dir, Some("mine"), Workflow { default: false, ..get(&dir, "mine").unwrap() }).unwrap();
         assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, BUILTIN);
@@ -454,11 +495,9 @@ mod tests {
         fs::write(dir.join(".default"), "gone").unwrap();
         assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, BUILTIN);
         fs::remove_file(dir.join(".default")).unwrap();
-        for bad in ["ely.md", "Bad Name.md"] {
-            fs::write(dir.join(bad), "---\nmain: claude\n---\n").unwrap();
-            assert!(matches!(list(&dir), Err(WorkflowError::Invalid { .. })), "{bad}");
-            fs::remove_file(dir.join(bad)).unwrap();
-        }
+        fs::write(dir.join("Bad Name.md"), "---\nmain: claude\n---\n").unwrap();
+        assert!(matches!(list(&dir), Err(WorkflowError::Invalid { .. })));
+        fs::remove_file(dir.join("Bad Name.md")).unwrap();
         fs::write(dir.join("broken.md"), "no header").unwrap();
         assert!(matches!(list(&dir), Err(WorkflowError::Invalid { .. })));
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();

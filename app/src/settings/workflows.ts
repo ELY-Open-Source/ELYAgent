@@ -187,7 +187,8 @@ export function buildWorkflow(
 ): { ok: true; workflow: Workflow } | { ok: false; error: WorkflowErrorKey } {
   const name = draft.name.trim();
   if (!isValidWorkflowName(name)) return { ok: false, error: "workflows.error.name" };
-  if (name === BUILTIN_WORKFLOW) return { ok: false, error: "workflows.error.builtin" };
+  const editingBuiltin = draft.mode === "saved" && draft.builtin && draft.previous === BUILTIN_WORKFLOW;
+  if (name === BUILTIN_WORKFLOW && !editingBuiltin) return { ok: false, error: "workflows.error.builtin" };
 
   const mainIds = new Set(selectableAgents(agents, true).map((a) => a.decl.id));
   const workerIds = new Set(selectableAgents(agents, false).map((a) => a.decl.id));
@@ -244,7 +245,7 @@ export function buildWorkflow(
       roles,
       prompt: draft.prompt,
       default: draft.default,
-      builtin: false,
+      builtin: editingBuiltin,
     },
   };
 }

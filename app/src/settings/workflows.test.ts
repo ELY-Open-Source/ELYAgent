@@ -110,6 +110,15 @@ describe("settings workflows model", () => {
 
     expect(buildWorkflow({ ...base, name: "Bad Name" }, agents)).toEqual({ ok: false, error: "workflows.error.name" });
     expect(buildWorkflow({ ...base, name: "ely" }, agents)).toEqual({ ok: false, error: "workflows.error.builtin" });
+    const editedEly = buildWorkflow(
+      { ...base, mode: "saved", previous: "ely", builtin: true, default: true, name: "ely" },
+      agents,
+    );
+    expect(editedEly.ok).toBe(true);
+    if (editedEly.ok) {
+      expect(editedEly.workflow.name).toBe("ely");
+      expect(editedEly.workflow.builtin).toBe(true);
+    }
     expect(
       buildWorkflow(
         { ...base, roles: [base.roles[0], { key: 9, locked: false, name: "tester", agent: "pi", model: "", level: "" }] },

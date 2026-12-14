@@ -141,14 +141,9 @@ function Fixture() {
       workflowsByMachine[machineId] = list.map((x) => ({ ...x, default: x.name === w.name }));
       return;
     }
-    if (w.name === "ely" || req.previous === "ely") {
-      if (req.previous !== "ely" || w.name !== "ely") {
-        throw new Failed({ kind: "builtin", message: "ely is built-in" });
-      }
-      if (w.default) {
-        workflowsByMachine[machineId] = list.map((x) => ({ ...x, default: x.name === "ely" }));
-      }
-      return;
+    const isBuiltinEdit = req.previous === "ely" && w.name === "ely";
+    if ((w.name === "ely" || req.previous === "ely") && !isBuiltinEdit) {
+      throw new Failed({ kind: "builtin", message: "ely is built-in" });
     }
     const agentList = agentsByMachine[machineId] ?? [];
     for (const r of w.roles) {
@@ -161,7 +156,7 @@ function Fixture() {
     if ((req.previous ?? null) !== w.name && list.some((x) => x.name === w.name)) {
       throw new Failed({ kind: "duplicate", message: "exists" });
     }
-    const next: Workflow = { ...w, builtin: false, roles: w.roles.map((r) => ({ ...r })) };
+    const next: Workflow = { ...w, builtin: isBuiltinEdit, roles: w.roles.map((r) => ({ ...r })) };
     const withoutOld = list.filter((x) => x.name !== (req.previous ?? w.name));
     const merged = [...withoutOld, next].sort((a, b) =>
       a.builtin ? -1 : b.builtin ? 1 : a.name.localeCompare(b.name),

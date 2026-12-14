@@ -2,35 +2,41 @@ import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 1024, height: 820, platform: "windows" } as const;
 
-test("built-in ely is read-only and can be duplicated into an editable workflow", async () => {
+test("built-in ely is editable in place (name locked, delete hidden) and can be duplicated", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
-  expect(app.spanStyle("id:workflow-readonly-name >> text:ely").lineHeight).toBe(20);
+  await app.waitFor("id:workflow-editor");
   expect(app.spanStyle("id:workflow-builtin-ely >> text:Built-in").lineHeight).toBe(16);
 
-  expect(app.shows("id:workflow-editor")).toBe(false);
+  expect(app.enabled("id:workflow-name")).toBe(false);
+  expect(app.value("id:workflow-name")).toBe("ely");
   expect(app.shows("id:workflow-delete")).toBe(false);
   expect(app.shows("id:workflow-set-default")).toBe(false);
   expect(app.shows("id:workflow-builtin-ely")).toBe(true);
   expect(app.shows("id:workflow-default-ely")).toBe(true);
 
+  // Remove disabled writer role (agy) and update ely prompt in place, then save.
+  await app.press("id:workflow-role-remove-3");
+  await app.type("id:workflow-prompt", " Updated default prompt.");
+  await app.press("id:workflow-save");
+  await app.waitUntil(() => !app.enabled("id:workflow-save"));
+  expect(app.shows("id:workflow-builtin-ely")).toBe(true);
+  expect(app.shows("id:workflow-default-ely")).toBe(true);
+
   // Duplicate built-in ely into an editable copy.
   await app.press("id:workflow-duplicate");
-  await app.waitFor("id:workflow-editor");
-  expect(app.shows("text:ely-copy")).toBe(true);
+  await app.waitFor("id:workflow-cancel");
+  expect(app.value("id:workflow-name")).toBe("ely-copy");
+  expect(app.enabled("id:workflow-name")).toBe(true);
 
-  // Disabled `agy` from ely's writer role was stripped, so Save rejects until an enabled Worker agent is chosen.
-  await app.press("id:workflow-save");
-  await app.waitFor("id:workflow-form-error");
-
-  // Cancel returns to read-only ely.
+  // Cancel returns to built-in ely.
   await app.press("id:workflow-cancel");
-  await app.waitFor("id:workflow-readonly");
+  await app.waitUntil(() => app.value("id:workflow-name") === "ely");
+  expect(app.enabled("id:workflow-name")).toBe(false);
 });
 
 test("create workflow with custom role tester, save, set default preserves concurrent edits, rename, and delete", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
@@ -75,14 +81,14 @@ test("create workflow with custom role tester, save, set default preserves concu
   await app.press("id:workflow-item-verify-flow");
   await app.waitFor("id:workflow-delete");
   await app.press("id:workflow-delete");
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
   expect(app.shows("id:workflow-item-verify-flow")).toBe(false);
   expect(app.accessibility("id:composer-workflow-names")!.label).toBe("names:ely");
 });
 
 test("Worker role dropdown excludes disabled and main-only agents, and external model disable blocks save and updates dropdown", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
@@ -124,7 +130,7 @@ test("Worker role dropdown excludes disabled and main-only agents, and external 
 
 test("stale reconnect load cannot overwrite a rename completed while load was in flight", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
@@ -151,7 +157,7 @@ test("stale reconnect load cannot overwrite a rename completed while load was in
 
 test("typing main into a Worker role keeps it editable and reports duplicate role name", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
@@ -170,7 +176,7 @@ test("typing main into a Worker role keeps it editable and reports duplicate rol
 
 test("closing Settings mid-save still updates Composer workflows when Core replies", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
@@ -188,7 +194,7 @@ test("closing Settings mid-save still updates Composer workflows when Core repli
 
 test("role row wraps cleanly within minimum 720px desktop pane width (440px Settings pane -> 392px content)", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", { width: 440, height: 760, platform: "windows" });
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
@@ -207,14 +213,14 @@ test("role row wraps cleanly within minimum 720px desktop pane width (440px Sett
 
 test("Duplicate stays disabled until initial agents.list arrives so copied roles are not cleared", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   // Close settings, arm a held agents.list, then reopen settings: workflows.list lands first while agents.list is still pending.
   await app.press("id:fixture-toggle-settings");
   await app.waitFor("id:composer-workflow");
   await app.press("id:fixture-hold-agents");
   await app.press("id:fixture-toggle-settings");
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   expect(app.enabled("id:workflow-duplicate")).toBe(false);
   expect(app.enabled("id:workflows-new")).toBe(false);
@@ -228,11 +234,11 @@ test("Duplicate stays disabled until initial agents.list arrives so copied roles
   expect(app.shows("text:Codex")).toBe(true);
 });
 
-test("320 pt phone WorkflowsPage fits selector pills, read-only roles, and editable role rows cleanly without overlap", async () => {
+test("320 pt phone WorkflowsPage fits selector pills and editable role rows cleanly without overlap", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
-  for (const id of ["workflow-item-ely", "workflows-new", "workflow-readonly-name", "workflow-duplicate", "workflow-readonly-role-main"]) {
+  for (const id of ["workflow-item-ely", "workflows-new", "workflow-name", "workflow-duplicate", "workflow-role-name-main"]) {
     const rect = app.layout(`id:${id}`)!;
     expect(rect.width).toBeGreaterThan(0);
     expect(rect.height).toBeGreaterThan(0);
@@ -280,7 +286,7 @@ test("320 pt phone WorkflowsPage fits selector pills, read-only roles, and edita
 
 test("64-char workflow name truncates inside pill on 390 pt phone without clipping or overlapping New workflow", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   const longName = "w".repeat(64);
   await app.press("id:workflows-new");
@@ -304,7 +310,7 @@ test("64-char workflow name truncates inside pill on 390 pt phone without clippi
 
 test("clicking an empty Worker agent picker refreshes agents live, and reserved manual model '-' is excluded from workflow picker", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
-  await app.waitFor("id:workflow-readonly");
+  await app.waitFor("id:workflow-editor");
 
   // Disable Worker agents so only main-only `pi` (with manual model "-" and "pi-1") remains enabled.
   await app.press("id:fixture-only-main");

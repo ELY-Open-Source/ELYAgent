@@ -44,7 +44,7 @@ export type WorkflowsPageProps = {
   onDelete: (machineId: string, name: string) => Promise<WorkflowMutationResult>;
 };
 
-/** Settings -> Workflows page: single workflow selector strip, read-only `ely`, shared-header role editor, and prompt editor. */
+/** Settings -> Workflows page: single workflow selector strip, shared-header role editor (including in-place editable built-in `ely`), and prompt editor. */
 export function WorkflowsPage(props: WorkflowsPageProps) {
   const workflows = signal<Workflow[]>([]);
   const agents = signal<AgentInfo[]>([]);
@@ -252,14 +252,15 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
 
   const updateDraft = (patch: Partial<WorkflowDraft>) => {
     const cur = draft();
-    if (!cur || cur.builtin) return;
-    draft.set({ ...cur, ...patch });
+    if (!cur) return;
+    const safePatch = cur.builtin ? { ...patch, name: cur.name } : patch;
+    draft.set({ ...cur, ...safePatch });
     formError.set(null);
   };
 
   const updateRole = (key: number, patch: Partial<Omit<RoleDraft, "key">>) => {
     const cur = draft();
-    if (!cur || cur.builtin) return;
+    if (!cur) return;
     draft.set({
       ...cur,
       roles: cur.roles.map((r) => (r.key === key ? { ...r, ...patch } : r)),
@@ -269,7 +270,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
 
   const addRole = () => {
     const cur = draft();
-    if (!cur || cur.builtin || busy()) return;
+    if (!cur || busy()) return;
     if (workerCount() >= MAX_WORKERS) {
       formError.set("workflows.error.max_workers");
       return;
@@ -287,7 +288,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
 
   const removeRole = (key: number) => {
     const cur = draft();
-    if (!cur || cur.builtin || busy()) return;
+    if (!cur || busy()) return;
     const target = cur.roles.find((r) => r.key === key);
     if (!target || target.locked) return;
     draft.set({ ...cur, roles: cur.roles.filter((r) => r.key !== key) });
@@ -298,7 +299,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   const saveDraft = async () => {
     const id = props.machineId();
     const cur = draft();
-    if (!id || !props.online(id) || !cur || cur.builtin || busy()) return;
+    if (!id || !props.online(id) || !cur || busy()) return;
     const gen = machineGen;
     busy.set(true);
     formError.set(null);
@@ -410,12 +411,9 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   const controlsDisabled = () => busy() || !isOnline();
   const showEmptyLoading = computed(() => isOnline() && loading() && workflows().length === 0);
   const hasWorkflows = computed(() => workflows().length > 0);
-  const editorMode = computed<"none" | "readonly" | "editable">(() => {
-    const d = draft();
-    if (!d) return "none";
-    return d.builtin ? "readonly" : "editable";
-  });
+  const hasDraft = computed(() => draft() !== null);
   const isSavedDraft = computed(() => draft()?.mode === "saved");
+  const isBuiltinDraft = computed(() => draft()?.builtin ?? false);
   const isDefaultDraft = computed(() => draft()?.default ?? false);
 
   return (
@@ -538,125 +536,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
         </Text>
       ) : null}
 
-      {editorMode() === "readonly" ? (
-        <View testID="workflow-readonly" style={{ gap: SECTION_GAP }}>
-          <SettingsGroup>
-            <View
-              style={{
-                paddingHorizontal: space(4),
-                paddingVertical: space(3),
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                flexWrap: "wrap",
-                gap: space(3),
-              }}
-            >
-              <Text
-                testID="workflow-readonly-name"
-                class="text-foreground"
-                style={{ flexShrink: 1, minWidth: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
-              >
-                {draft()?.name ?? ""}
-              </Text>
-              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(2) }}>
-                {!isDefaultDraft() ? (
-                  <ActionKey
-                    testID="workflow-set-default"
-                    label={t("workflows.set_default")}
-                    variant="subtle"
-                    insideCard
-                    disabled={controlsDisabled()}
-                    onPress={() => void setDefault()}
-                  />
-                ) : null}
-                <ActionKey
-                  testID="workflow-duplicate"
-                  label={t("workflows.duplicate")}
-                  variant="subtle"
-                  insideCard
-                  disabled={controlsDisabled() || !loaded()}
-                  onPress={startDuplicate}
-                />
-              </View>
-            </View>
-
-            {narrow() ? null : <RoleColumnHeader withActionSpacer={false} />}
-
-            {(draft()?.roles ?? []).map((r) => (
-              <View>
-                <SettingsSeam />
-                {narrow() ? (
-                  <View testID={`workflow-readonly-role-${r.name}`} style={{ paddingHorizontal: space(4), paddingVertical: space(3), gap: space(1) }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
-                      <Text class="text-foreground font-mono" style={{ flex: 1, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
-                        {r.name}
-                      </Text>
-                      {r.level ? (
-                        <Text class="text-muted-foreground font-mono" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-                          {r.level}
-                        </Text>
-                      ) : null}
-                    </View>
-                    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(2) }}>
-                      <Text class="text-muted-foreground font-mono" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-                        {r.agent}
-                      </Text>
-                      <Text class="text-muted-foreground font-mono" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-                        {r.model || t("workflows.role.model.default")}
-                      </Text>
-                    </View>
-                  </View>
-                ) : (
-                  <View
-                    testID={`workflow-readonly-role-${r.name}`}
-                    style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(3) }}
-                  >
-                    <Text class="text-foreground font-mono" style={{ flex: 1.1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
-                      {r.name}
-                    </Text>
-                    <Text class="text-muted-foreground font-mono" style={{ flex: 1.2, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 1 }}>
-                      {r.agent}
-                    </Text>
-                    <Text class="text-muted-foreground font-mono" style={{ flex: 1.5, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 1 }}>
-                      {r.model || t("workflows.role.model.default")}
-                    </Text>
-                    <Text class="text-muted-foreground font-mono" style={{ flex: 0.85, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 1 }}>
-                      {r.level}
-                    </Text>
-                  </View>
-                )}
-              </View>
-            ))}
-          </SettingsGroup>
-
-          <SettingsGroup>
-            <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
-              <Text class="text-foreground" style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
-                {t("workflows.prompt")}
-              </Text>
-            </View>
-            <SettingsSeam />
-            <View selectable style={{ padding: space(4) }}>
-              <Text
-                testID="workflow-readonly-prompt"
-                class="text-muted-foreground font-mono"
-                style={{ fontSize: type.small.size, lineHeight: type.small.line }}
-              >
-                {draft()?.prompt ?? ""}
-              </Text>
-            </View>
-          </SettingsGroup>
-
-          {formError() !== null ? (
-            <Text testID="workflow-form-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-              {t(formError()!)}
-            </Text>
-          ) : null}
-        </View>
-      ) : null}
-
-      {editorMode() === "editable" ? (
+      {hasDraft() ? (
         <View testID="workflow-editor" style={{ gap: SECTION_GAP }}>
           <SettingsGroup style={{ padding: space(4), gap: space(3) }}>
             <View style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", flexWrap: "wrap", gap: space(3) }}>
@@ -674,7 +554,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                   accessibilityLabel={t("workflows.name")}
                   placeholder={t("workflows.name.placeholder")}
                   value={() => draft()?.name ?? ""}
-                  disabled={controlsDisabled()}
+                  disabled={controlsDisabled() || isBuiltinDraft()}
                   onChange={(name) => updateDraft({ name })}
                 />
               </View>
@@ -707,13 +587,15 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                   />
                 ) : null}
                 {isSavedDraft() ? (
-                  <ActionKey
-                    testID="workflow-delete"
-                    label={t("workflows.delete")}
-                    variant="danger"
-                    disabled={controlsDisabled()}
-                    onPress={() => void deleteSelected()}
-                  />
+                  !isBuiltinDraft() ? (
+                    <ActionKey
+                      testID="workflow-delete"
+                      label={t("workflows.delete")}
+                      variant="danger"
+                      disabled={controlsDisabled()}
+                      onPress={() => void deleteSelected()}
+                    />
+                  ) : null
                 ) : (
                   <ActionKey
                     testID="workflow-cancel"

@@ -274,7 +274,15 @@ impl Core {
                     blocking("workflows.save", move || workflow::set_default(&dir, &name).map_err(Failure::from)).await?;
                     return Ok(Reply::WorkflowsSave);
                 }
-                if w.workflow.name != workflow::BUILTIN {
+                let editing_builtin = w.previous.as_deref() == Some(workflow::BUILTIN) && w.workflow.name == workflow::BUILTIN;
+                let skip_agent_check = if w.workflow.name == workflow::BUILTIN {
+                    !editing_builtin
+                        || workflow::get(&dir, workflow::BUILTIN)
+                            .is_ok_and(|cur| cur.roles == w.workflow.roles && cur.prompt == w.workflow.prompt)
+                } else {
+                    false
+                };
+                if !skip_agent_check {
                     workflow::check_agents(&w.workflow, &settings)?;
                     for r in &w.workflow.roles {
                         settings.usable(&r.agent, r.model.as_deref())?;
