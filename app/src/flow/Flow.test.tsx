@@ -22,10 +22,11 @@ test("the 4 blocks: user message, joined Markdown text, a tool call that opens t
 
   await app.press("id:tool:t1");
   await app.waitFor("id:output:t1");
-  expect(app.shows("id:input:t1")).toBe(true);
+  expect(app.shows("id:path:t1") && app.shows("text:src/auth.rs")).toBe(true);
+  expect(app.shows("id:input:t1")).toBe(false);
   expect(app.accessibility("id:tool:t1")!.expanded).toBe(true);
   await app.press("id:tool:t1");
-  await app.waitUntil(() => !app.shows("id:input:t1"));
+  await app.waitUntil(() => !app.shows("id:output:t1"));
   expect(app.accessibility("id:tool:t1")!.expanded).toBe(false);
 
   await app.press("id:tool:t2");
@@ -218,6 +219,33 @@ test("a tool call opened by hand stays open when its start arrives in an older p
   await app.waitFor("id:work:tool:2:toggle");
   expect(app.accessibility("id:work:tool:2:toggle")!.expanded).toBe(true);
   expect(app.accessibility("id:tool:c1")!.expanded).toBe(true);
-  expect(app.shows("id:input:c1")).toBe(true);
+  expect(app.shows("id:command:c1")).toBe(true);
   expect(app.shows("id:output:c1")).toBe(true);
+});
+
+test("an opened call shows by kind: a command with its output and exit code, a real diff, a search result; a failed edit adds its output", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "kinds" } });
+  await app.waitFor("id:work:tool:2:toggle");
+  for (const id of ["k1", "k2", "k3", "k4", "k5", "k6"]) {
+    if (!app.shows(`id:tool:${id}`)) await app.press("id:work:tool:2:toggle");
+    await app.waitFor(`id:tool:${id}`);
+    await app.press(`id:tool:${id}`);
+  }
+  await app.waitFor("id:exit:k1");
+  expect(app.shows("id:command:k1 >> text:cargo test")).toBe(true);
+  expect(app.shows("id:output:k1 >> text:error: 1 test failed")).toBe(true);
+  expect(app.shows("id:output:k1 >> text:Exit code 2")).toBe(false);
+  expect(app.shows("text:Exit code 2")).toBe(true);
+  expect(app.accessibility("id:diff:k2:0")!.label).toBe("Diff for src/a.rs");
+  expect(app.shows("text:src/b.rs")).toBe(true);
+  expect(app.shows("id:output:k2")).toBe(false);
+  expect(app.shows("id:input:k2")).toBe(false);
+  expect(app.shows("id:output:k3 >> text:Results")).toBe(true);
+  expect(app.shows("id:input:k3")).toBe(false);
+  expect(app.shows("id:diff:k4:0")).toBe(true);
+  expect(app.shows("id:output:k4 >> text:file changed on disk")).toBe(true);
+  expect(app.shows("id:path:k5") && app.shows("text:src/A.rs") && !app.shows("text:SRC/A.RS")).toBe(true);
+  expect(app.shows("id:output:k6 >> text:1801 earlier lines")).toBe(true);
+  expect(app.texts().some((x) => x.startsWith("1802\n") && x.endsWith("\n2001"))).toBe(true);
+  expect(app.shows("id:exit:k6")).toBe(false);
 });

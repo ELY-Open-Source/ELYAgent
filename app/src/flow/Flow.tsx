@@ -3,11 +3,11 @@ import { t } from "nsh/i18n";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
 import { ActionKey, rowFocus, rowHover } from "../settings/controls";
-import { CodeBlock, Icon, List, TextView } from "../ui/kit";
+import { DiffViewer, Icon, List, TextView } from "../ui/kit";
 import { Shimmer } from "../ui/running";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
-import { columnPadX, content, dim, icon, row as rows, space, type } from "../ui/tokens";
-import { BlockCache, contentText, duration as took, lastSeq, rows as turnRows, shown, stuckReason, toolGlyph, toolTitle, workCounts, type Block, type Done, type Row, type Took, type Work } from "./model";
+import { columnPadX, content, dim, icon, radius, row as rows, space, type } from "../ui/tokens";
+import { BlockCache, duration as took, lastSeq, rows as turnRows, stuckReason, toolGlyph, toolTitle, toolView, workCounts, type Block, type Clip, type Done, type Row, type Took, type Work } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
 export type FlowProps = {
@@ -105,6 +105,32 @@ function UserBlock(props: { block: BlockOf<"user"> }) {
   );
 }
 
+const mono = { fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line } as const;
+
+/** A file path as written, case kept. */
+function PathLine(props: { testID: string; path: string }) {
+  return (
+    <Text testID={props.testID} class="text-muted-foreground" style={{ ...mono, numberOfLines: 1 }}>
+      {props.path}
+    </Text>
+  );
+}
+
+/** A tool's text in a framed panel, drawn at once; a clipped text says how many lines it leaves out, above a tail and below a head. */
+function Panel(props: { testID: string; label?: string; clip: Clip }) {
+  const note = () => (props.clip.hidden ? <Text class="text-muted-foreground" style={mono}>{t(props.clip.from === "tail" ? "flow.tool.earlier" : "flow.tool.more", { n: props.clip.hidden })}</Text> : null);
+  return (
+    <View testID={props.testID} class="bg-card" selectable style={{ borderWidth: 1, borderColor: token("border"), borderRadius: radius.control, padding: space(2), gap: space(1) }}>
+      {props.label ? <Text class="text-muted-foreground" style={{ ...mono, fontWeight: type.smallStrong.weight }}>{props.label}</Text> : null}
+      {props.clip.from === "tail" ? note() : null}
+      <Text testID={`${props.testID}:text`} class="text-foreground" style={mono}>
+        {props.clip.text}
+      </Text>
+      {props.clip.from === "head" ? note() : null}
+    </View>
+  );
+}
+
 /** A tool call's input and output: fades in and settles under its row, and fades out before it goes. */
 function ToolDetail(props: { tool: () => Tool; at: string; toggles: Toggles }) {
   const id = props.tool().id;
@@ -130,14 +156,60 @@ function ToolDetail(props: { tool: () => Tool; at: string; toggles: Toggles }) {
       props.toggles.set("open", at, false);
     });
   });
-  const output = () => {
-    const tool = props.tool();
-    return tool.output ?? (tool.content?.length ? contentText(tool.content) : null);
-  };
   return (
     <View style={{ gap: PART_GAP, paddingLeft: icon.box + space(2), opacity, translate: reduceMotion() ? undefined : [0, nudge(opacity, -NUDGE / 2)] }}>
-      {props.tool().input != null ? <CodeBlock testID={`input:${id}`} variant="panel" title={t("flow.tool.input")} code={shown(props.tool().input)} /> : null}
-      {output() != null ? <CodeBlock testID={`output:${id}`} variant="panel" title={t("flow.tool.output")} code={shown(output())} /> : null}
+      {(() => {
+        const view = toolView(props.tool());
+        switch (view.type) {
+          case "command":
+            return [
+              <Panel testID={`command:${id}`} label={t("flow.tool.command")} clip={view.command} />,
+              view.output !== null ? <Panel testID={`output:${id}`} label={t("flow.tool.output")} clip={view.output} /> : null,
+              view.exit !== null ? (
+                <Text testID={`exit:${id}`} class="text-destructive" style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
+                  {t("flow.tool.exit", { code: view.exit })}
+                </Text>
+              ) : null,
+            ];
+          case "diff":
+            return [
+              ...view.diffs.map((d, k) => (
+                <View style={{ gap: space(1) }}>
+                  <PathLine testID={`diff-path:${id}:${k}`} path={d.path} />
+                  {"text" in d ? (
+                    <Panel testID={`diff:${id}:${k}`} clip={d.text} />
+                  ) : (
+                    <DiffViewer
+                      testID={`diff:${id}:${k}`}
+                      label={t("flow.tool.diff", { path: d.path })}
+                      titles={[t("flow.tool.diff.before"), t("flow.tool.diff.after")]}
+                      before={d.before}
+                      after={d.after}
+                      counts={[t("flow.tool.diff.added"), t("flow.tool.diff.removed")]}
+                      modes={[t("flow.tool.diff.split"), t("flow.tool.diff.unified")]}
+                      variant="unified"
+                    />
+                  )}
+                </View>
+              )),
+              view.output !== null ? <Panel testID={`output:${id}`} label={t("flow.tool.output")} clip={view.output} /> : null,
+            ];
+          case "result":
+            return view.path !== null ? (
+              <View style={{ gap: space(1) }}>
+                <PathLine testID={`path:${id}`} path={view.path} />
+                <Panel testID={`output:${id}`} clip={view.text} />
+              </View>
+            ) : (
+              <Panel testID={`output:${id}`} label={t("flow.tool.results")} clip={view.text} />
+            );
+          case "raw":
+            return [
+              view.input !== null ? <Panel testID={`input:${id}`} label={t("flow.tool.input")} clip={view.input} /> : null,
+              view.output !== null ? <Panel testID={`output:${id}`} label={t("flow.tool.output")} clip={view.output} /> : null,
+            ];
+        }
+      })()}
     </View>
   );
 }

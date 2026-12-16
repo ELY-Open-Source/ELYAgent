@@ -94,6 +94,17 @@ const MIXED: ThreadEvent[] = Array.from(
   (_, i) => ({ seq: i + 1, at: 0, ...(i === 0 || i === 200 ? { type: "user", text: `question ${i + 1}` } : { type: "text", text: `paragraph ${i + 1}\n\n` }) }) as ThreadEvent,
 );
 
+/** One opened call of each view: a command that exited 2, a file edit, a search, a failed edit, a read, and a command with 2001 lines of output. */
+const KINDS: ThreadEvent[] = [
+  { type: "user", text: "Look around" },
+  { type: "tool", id: "k1", title: "cargo test", kind: "execute", status: "failed", input: { command: "cargo test" }, output: "Exit code 2\nerror: 1 test failed" },
+  { type: "tool", id: "k2", title: "Edit a.rs", kind: "edit", status: "completed", content: [{ type: "diff", path: "src/a.rs", oldText: "fn a() {}", newText: "fn a() {}\nfn b() {}" }], output: "ok" },
+  { type: "tool", id: "k3", title: "Find", kind: "search", status: "completed", input: { pattern: "**/*.rs" }, output: "src/a.rs" },
+  { type: "tool", id: "k4", title: "Edit b.rs", kind: "edit", status: "failed", content: [{ type: "diff", path: "src/b.rs", oldText: "x", newText: "y" }], output: "file changed on disk" },
+  { type: "tool", id: "k5", title: "Read", kind: "read", status: "completed", input: { file_path: "src/A.rs" }, output: "upper" },
+  { type: "tool", id: "k6", title: "seq 2001", kind: "execute", status: "completed", input: { command: "seq 2001" }, output: Array.from({ length: 2001 }, (_, i) => `${i + 1}`).join("\n") },
+].map((e, i) => ({ ...e, seq: i + 1, at: 0 }) as ThreadEvent);
+
 const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   long: { all: LONG, page: 30 },
   merged: { all: MERGED, page: 200 },
@@ -124,6 +135,9 @@ function Fixture() {
     } else if (v === "work") {
       events.set(WORK);
       status.set("running");
+    } else if (v === "kinds") {
+      events.set(KINDS);
+      status.set("waiting");
     } else if (v === "worker") {
       events.set(WORK);
     } else if (v === "stale") {

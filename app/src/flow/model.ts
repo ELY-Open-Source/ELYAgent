@@ -289,3 +289,85 @@ export function contentText(content: readonly unknown[]): string {
     })
     .join("\n");
 }
+
+/** A shown part of a long text: its head or tail, `CLIP_LINES` lines and `CLIP_CHARS` characters at most; `hidden` counts the lines not shown whole. */
+export type Clip = { text: string; hidden: number; from: "head" | "tail" };
+
+export const CLIP_LINES = 200;
+export const CLIP_CHARS = 20_000;
+
+const lines = (text: string | null | undefined) => (text ? text.replace(/\r?\n$/, "").split(/\r\n|\n/) : []);
+
+/** Clips `text` to its head, or to its tail where the end matters (a command's errors). */
+export function clip(text: string, from: "head" | "tail"): Clip {
+  const all = lines(text);
+  const order = from === "head" ? all : [...all].reverse();
+  const kept: string[] = [];
+  let size = 0;
+  let whole = 0;
+  for (const line of order) {
+    if (kept.length === CLIP_LINES || size >= CLIP_CHARS) break;
+    const room = CLIP_CHARS - size;
+    if (line.length > room) {
+      kept.push(from === "head" ? line.slice(0, room).replace(/[\uD800-\uDBFF]$/, "") : line.slice(line.length - room).replace(/^[\uDC00-\uDFFF]/, ""));
+      size = CLIP_CHARS;
+      break;
+    }
+    kept.push(line);
+    size += line.length + 1;
+    whole++;
+  }
+  if (from === "tail") kept.reverse();
+  return { text: kept.join("\n"), hidden: all.length - whole, from };
+}
+
+/** A file diff: its two sides as lines, or as marked text when comparing them line by line would take more than `DIFF_CELLS` cells. */
+export type Diff = { path: string; before: string[]; after: string[] } | { path: string; text: Clip };
+
+/** The most cells `DiffViewer`'s line-by-line comparison may take, (before + 1) × (after + 1) at 4 bytes each. */
+export const DIFF_CELLS = 1_000_000;
+
+/** How an opened tool call shows: a command with its output and exit code, file diffs, a read or search result, or its raw input and output. */
+export type ToolView =
+  | { type: "command"; command: Clip; output: Clip | null; exit: number | null }
+  | { type: "diff"; diffs: Diff[]; output: Clip | null }
+  | { type: "result"; path: string | null; text: Clip }
+  | { type: "raw"; input: Clip | null; output: Clip | null };
+
+function field(input: Tool["input"], ...names: string[]): string | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  for (const name of names) {
+    const value = (input as Record<string, unknown>)[name];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return null;
+}
+
+/** Picks a tool call's view by its kind, input and content: output is a string `rawOutput`, else the text content blocks other than the call's description, else `rawOutput` as JSON; only a failed command's leading `Exit code N` becomes its exit code. */
+export function toolView(tool: Tool): ToolView {
+  const blocks = tool.content ?? [];
+  const description = field(tool.input, "description");
+  const texts = blocks.filter((block) => {
+    const b = block as { type?: string; content?: { type?: string; text?: unknown } };
+    return b.type === "content" && b.content?.type === "text" && b.content.text !== description;
+  });
+  const said = typeof tool.output === "string" ? tool.output : texts.length ? contentText(texts) : tool.output != null ? shown(tool.output) : null;
+  const diffs = blocks.flatMap((block): Diff[] => {
+    const b = block as { type?: string; path?: unknown; oldText?: string | null; newText?: unknown };
+    if (b.type !== "diff" || typeof b.path !== "string" || typeof b.newText !== "string") return [];
+    const before = lines(b.oldText);
+    const after = lines(b.newText);
+    return [(before.length + 1) * (after.length + 1) <= DIFF_CELLS ? { path: b.path, before, after } : { path: b.path, text: clip([...before.map((l) => `- ${l}`), ...after.map((l) => `+ ${l}`)].join("\n"), "head") }];
+  });
+  if (diffs.length) return { type: "diff", diffs, output: tool.status === "failed" && said !== null ? clip(said, "head") : null };
+  const command = tool.kind === "execute" ? field(tool.input, "command") : null;
+  if (command !== null) {
+    const exit = tool.status === "failed" ? said?.match(/^Exit code (-?\d+)(?:\r?\n|$)/) : null;
+    const output = exit ? said!.slice(exit[0].length) : said;
+    return { type: "command", command: clip(command, "head"), output: output ? clip(output, "tail") : null, exit: exit ? Number(exit[1]) : null };
+  }
+  if (said !== null && tool.kind === "read") return { type: "result", path: field(tool.input, "file_path", "path"), text: clip(said, "head") };
+  if (said !== null && tool.kind === "search") return { type: "result", path: null, text: clip(said, "head") };
+  const raw = tool.output ?? (blocks.length ? contentText(blocks) : null);
+  return { type: "raw", input: tool.input != null ? clip(shown(tool.input), "head") : null, output: raw != null ? clip(shown(raw), "head") : null };
+}

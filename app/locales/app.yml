@@ -191,6 +191,42 @@ flow.tool.input:
 flow.tool.output:
   en: "Output"
   zh-CN: "输出"
+flow.tool.command:
+  en: "Command"
+  zh-CN: "命令"
+flow.tool.exit:
+  en: "Exit code %{code}"
+  zh-CN: "退出码 %{code}"
+flow.tool.results:
+  en: "Results"
+  zh-CN: "结果"
+flow.tool.diff:
+  en: "Diff for %{path}"
+  zh-CN: "%{path} 的差异"
+flow.tool.diff.before:
+  en: "Before"
+  zh-CN: "修改前"
+flow.tool.diff.after:
+  en: "After"
+  zh-CN: "修改后"
+flow.tool.diff.added:
+  en: "+{n}"
+  zh-CN: "+{n}"
+flow.tool.diff.removed:
+  en: "-{n}"
+  zh-CN: "-{n}"
+flow.tool.diff.split:
+  en: "Split"
+  zh-CN: "并排"
+flow.tool.diff.unified:
+  en: "Unified"
+  zh-CN: "统一"
+flow.tool.more:
+  en: "%{n} more lines"
+  zh-CN: "后面还有 %{n} 行"
+flow.tool.earlier:
+  en: "%{n} earlier lines"
+  zh-CN: "前面还有 %{n} 行"
 flow.consult.open:
   en: "Open %{role} thread"
   zh-CN: "打开 %{role} 线程"

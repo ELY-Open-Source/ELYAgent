@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import { BlockCache, blocks, contentText, duration, rows, stuckReason, toolGlyph, toolTitle, workCounts } from "./model";
+import type { Tool } from "../protocol/Tool";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, duration, rows, stuckReason, toolGlyph, toolTitle, toolView, workCounts } from "./model";
 
 let seq = 0;
 const ev = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
@@ -184,4 +185,36 @@ test("text written while a tool call runs stays in the work; only the text after
   expect(answered.map((r) => r.key)).toEqual(["user:1", "work:tool:2", "text:5"]);
   expect(answered[1]).toMatchObject({ answered: true });
   expect((answered[1] as Extract<(typeof answered)[number], { type: "work" }>).items.map((b) => b.key)).toEqual(["tool:2", "text:3"]);
+});
+
+const whole = (text: string, from: "head" | "tail" = "head") => ({ text, hidden: 0, from });
+
+test("toolView picks a call's view from its kind, input and content", () => {
+  expect(toolView({ id: "a", kind: "execute", status: "failed", input: { command: "ls" }, output: "Exit code 255\nnope" })).toEqual({ type: "command", command: whole("ls"), output: whole("nope", "tail"), exit: 255 });
+  expect(toolView({ id: "a", kind: "execute", status: "completed", input: { command: "echo" }, output: "Exit code 2\n" })).toEqual({ type: "command", command: whole("echo"), output: whole("Exit code 2", "tail"), exit: null });
+  expect(toolView({ id: "a", kind: "execute", status: "failed", input: { command: "x" }, output: "Exit code 1" })).toEqual({ type: "command", command: whole("x"), output: null, exit: 1 });
+  expect(toolView({ id: "a", kind: "execute", status: "completed", input: { command: ["git", "add", "a b"] }, output: "ok" })).toMatchObject({ type: "raw" });
+  const described: Tool = { id: "a", kind: "execute", input: { command: "make", description: "Build project" }, content: [{ type: "content", content: { type: "text", text: "Build project" } }, { type: "terminal", terminalId: "t" }] };
+  expect(toolView({ ...described, status: "completed" })).toEqual({ type: "command", command: whole("make"), output: null, exit: null });
+  expect(toolView({ ...described, status: "completed", content: [{ type: "content", content: { type: "text", text: "/project" } }] })).toEqual({ type: "command", command: whole("make"), output: whole("/project", "tail"), exit: null });
+  expect(toolView({ ...described, status: "failed", output: { duration: 3 }, content: [{ type: "content", content: { type: "text", text: "Exit code 2\nBuild failed" } }, { type: "content", content: { type: "image", data: "x" } }] })).toEqual({ type: "command", command: whole("make"), output: whole("Build failed", "tail"), exit: 2 });
+  expect(toolView({ id: "a", kind: "edit", status: "completed", content: [{ type: "diff", path: "f", newText: "a\r\nb\r\n" }, { type: "diff", path: "g", oldText: "x\n", newText: "" }], output: "done" })).toEqual({ type: "diff", diffs: [{ path: "f", before: [], after: ["a", "b"] }, { path: "g", before: ["x"], after: [] }], output: null });
+  const big = "l\n".repeat(1000);
+  expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "h", oldText: big, newText: big + "m" }] })).toEqual({ type: "diff", diffs: [{ path: "h", text: { text: Array(CLIP_LINES).fill("- l").join("\n"), hidden: 2001 - CLIP_LINES, from: "head" } }], output: null });
+  expect(toolView({ id: "a", kind: "read", status: "completed", input: { file_path: "C:\\A.md" }, output: "1\thi" })).toEqual({ type: "result", path: "C:\\A.md", text: whole("1\thi") });
+  expect(toolView({ id: "a", kind: "search", status: "completed", content: [{ type: "content", content: { type: "text", text: "No matches" } }] })).toEqual({ type: "result", path: null, text: whole("No matches") });
+  expect(toolView({ id: "a", kind: "read", status: "pending", input: {} })).toEqual({ type: "raw", input: whole("{}"), output: null });
+  expect(toolView({ id: "a", kind: "other", input: { q: 1 }, output: { r: 2 } })).toEqual({ type: "raw", input: whole('{\n  "q": 1\n}'), output: whole('{\n  "r": 2\n}') });
+});
+
+test("clip keeps a head or a tail within its line and character limits and counts the lines it leaves out", () => {
+  const many = Array.from({ length: 2001 }, (_, i) => `${i + 1}`).join("\n");
+  expect(clip(many, "head")).toEqual({ text: Array.from({ length: CLIP_LINES }, (_, i) => `${i + 1}`).join("\n"), hidden: 2001 - CLIP_LINES, from: "head" });
+  expect(clip(many, "tail")).toEqual({ text: Array.from({ length: CLIP_LINES }, (_, i) => `${2001 - CLIP_LINES + i + 1}`).join("\n"), hidden: 2001 - CLIP_LINES, from: "tail" });
+  const long = "x".repeat(CLIP_CHARS + 5);
+  expect(clip(`a\n${long}`, "head")).toEqual({ text: `a\n${"x".repeat(CLIP_CHARS - 2)}`, hidden: 1, from: "head" });
+  expect(clip(`${long}\nb`, "tail")).toEqual({ text: `${"x".repeat(CLIP_CHARS - 2)}\nb`, hidden: 1, from: "tail" });
+  expect(clip("", "head")).toEqual({ text: "", hidden: 0, from: "head" });
+  expect(clip(`${"x".repeat(CLIP_CHARS - 1)}\u{1F600}`, "head").text).toBe("x".repeat(CLIP_CHARS - 1));
+  expect(clip(`\u{1F600}${"x".repeat(CLIP_CHARS - 1)}`, "tail").text).toBe("x".repeat(CLIP_CHARS - 1));
 });
