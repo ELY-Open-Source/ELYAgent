@@ -41,6 +41,8 @@ jobs:
             trap 'rm -f "$NOTARY_KEY"' EXIT
             (umask 077 && printf '%s' "$NOTARY_KEY_P8" > "$NOTARY_KEY")
           fi
+          nsh_bin="$(bash packaging/nsh.sh)"
+          export PATH="$nsh_bin:$PATH"
           ver="${RELEASE_TAG#v}"
           bash packaging/macos/package.sh "$ver"
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
@@ -61,6 +63,8 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          nsh_bin="$(bash packaging/nsh.sh)"
+          export PATH="$nsh_bin:$PATH"
           ver="${RELEASE_TAG#v}"
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1 -Version "$ver"
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
@@ -81,6 +85,8 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          nsh_bin="$(bash packaging/nsh.sh)"
+          export PATH="$nsh_bin:$PATH"
           ver="${RELEASE_TAG#v}"
           bash packaging/linux/package.sh "$ver"
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true

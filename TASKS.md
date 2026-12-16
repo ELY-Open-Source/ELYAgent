@@ -500,3 +500,6 @@
   - 结果：PRD 验收 25–43 按代码行为改写；`docs/acceptance.md` 新增「本轮改进（25–43）」与「发布前核对」；未读行标题不再加粗（中文字形回退）；diff 加 `DIFF_LINES = 5000`（10 万行新文件实测 3.8 s 卡顿）；0.1.0 → 当前 Core 升级实测通过；停靠面板、设置换页与运行态真窗口逐帧核对。reviewer 第 3 轮通过。
   - 未做：Mac、Omarchy 测试与 runner 的 nsh 版本核对（本会话无 `ELY_REMOTE_*`）；打包应用的真实 agent 冒烟；手机导航逐帧（`--target windows` 不支持手机平台）。
 - [ ] T94 发布 0.1.1：各处版本号改 0.1.1，打 tag `v0.1.1` 推送触发 `release.yml`，核对五平台产物。
+  - 假设：`release.yml` 只有 macOS、Windows、Linux 三个任务。Android 同 `v0.1.0`：本机 Windows 用 `packaging/android/package.ps1`（NSH v0.9.0）出 `.apk`，`gh release upload` 上传并核对。iOS 仓库内没有打包脚本，`v0.1.0` 也没有 iOS 产物，构建要 Mac（本会话连不上），本次不发 iOS，记为未做。
+  - Android 0.1.1：本机出 `dist/Ely-0.1.1-android.apk`（`versionName` 0.1.1，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.0 相同，可覆盖安装），模拟器桌面显示新图标；该包只含 `arm64-v8a`/`armeabi-v7a`，x86_64 模拟器经转译启动即 SIGILL，0.1.0 的包同样如此；改用 `nsh test --target android --device emulator-5554` 以 x86_64 开发宿主打开 `App.tsx`，手机连接引导页正常显示。ARM 真机上的启动未核对。
+  - 首次推送 `v0.1.1`（a2af735）三个任务全失败：macOS 与 Linux runner 的 nsh 是 0.10.0（`nsh.json` 要求 `>=0.9, <0.10`），Windows runner 的 PATH 上没有 nsh（`v0.1.0` 的 Windows 任务同样失败，当时安装包为手动上传）。根因是流水线依赖 runner 的全局 nsh；改为每个任务用 `packaging/nsh.sh` 下载固定的 NSH v0.9.0 到 `.tmp/nsh` 并校验 sha256。`v0.1.1` 没有生成 Release，tag 移到修复后的提交重推。
