@@ -36,7 +36,7 @@ fn enabled(decls: Vec<Decl>) -> Settings {
 }
 
 fn new(dir: &Path, agent: &str, text: &str) -> New {
-    New { dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false }
+    New { dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Default::default() }
 }
 
 fn status(sessions: &Sessions, id: &str) -> Status {
@@ -286,6 +286,8 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         created: 1,
         active: 1,
         rev: 1,
+        permission: Default::default(),
+        permits: Vec::new(),
     };
     let mut thread = Thread::open(&dir.join("main.jsonl")).unwrap();
     for kind in events {

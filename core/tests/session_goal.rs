@@ -375,7 +375,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
         settings.set_agent(&decl.id, true, &found).unwrap();
     }
     let sessions = Sessions::open(&s1, settings.clone()).unwrap();
-    let created = sessions.create(New { dir: work.clone(), agent: "login".into(), model: None, level: None, text: "old goal".into(), swarm: None, goal: true }).unwrap();
+    let created = sessions.create(New { dir: work.clone(), agent: "login".into(), model: None, level: None, text: "old goal".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
     let start = Instant::now();
     loop {
         let m = sessions.list().into_iter().find(|m| m.id == created.id).unwrap();
@@ -457,7 +457,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     let sessions = Sessions::open(&s1, settings.clone()).unwrap();
 
     // Case 1: retry wait -> set_goal(off) -> set_goal(on) -> set_config WITHOUT yielding must keep disk at Waiting/no pending.
-    let c1 = sessions.create(New { dir: work1, agent: "login".into(), model: None, level: None, text: "old".into(), swarm: None, goal: true }).unwrap();
+    let c1 = sessions.create(New { dir: work1, agent: "login".into(), model: None, level: None, text: "old".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
     let t0 = Instant::now();
     loop {
         if sessions.list().into_iter().any(|m| m.id == c1.id && m.retrying) {
@@ -468,7 +468,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     }
     sessions.set_goal(&c1.id, false, false).unwrap();
     sessions.set_goal(&c1.id, true, false).unwrap();
-    sessions.set_config(&c1.id, Some("m2".into()), None).unwrap();
+    sessions.set_config(&c1.id, Some("m2".into()), None, None).unwrap();
     let src1 = s1.join(&c1.id);
     let dst1 = s2.join(&c1.id);
     fs::create_dir_all(&dst1).unwrap();
@@ -494,7 +494,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     re1.delete(&c1.id).await.unwrap();
 
     // Case 2: normal stop() on a running Goal session commits Waiting/no pending to disk immediately before finish() completes.
-    let c2 = sessions.create(New { dir: work2, agent: "slow".into(), model: None, level: None, text: "work".into(), swarm: None, goal: true }).unwrap();
+    let c2 = sessions.create(New { dir: work2, agent: "slow".into(), model: None, level: None, text: "work".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
     tokio::time::sleep(Duration::from_millis(250)).await;
     let stop_fut = sessions.stop(&c2.id);
     tokio::pin!(stop_fut);

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tracing::{debug, info, warn};
 
-use crate::acp::{Media, Step, Tool};
+use crate::acp::{Media, Permit, Step, Tool};
 use crate::protocol::ErrorKind;
 
 /// Bytes read per step when paging from the end of a thread.
@@ -25,7 +25,16 @@ pub enum Status {
     Done,
 }
 
-/// The 10 thread event types of the PRD.
+/// How a forwarded permission request ended: an option the user chose, cancelled by stop or turn end, or rejected because Core restarted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Chosen(String),
+    Cancelled,
+    Rejected,
+}
+
+/// The 11 thread event types of the PRD.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
@@ -39,6 +48,18 @@ pub enum Kind {
     /// Tokens the agent reported for the turn that just ended.
     Usage { tokens: u64 },
     Consult { role: String, ms: u64 },
+    /// A permission request forwarded to the user (no `outcome`), then its end under the same id.
+    Permission {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tool: Option<Box<Tool>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<Permit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        outcome: Option<Resolution>,
+    },
     Status { status: Status },
     /// `kind` is set when the error has a protocol category, such as needs_login; lines written before it have none.
     Error {

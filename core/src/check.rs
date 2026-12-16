@@ -254,6 +254,7 @@ fn take(event: Event, turned: &mut Turned) {
             }
         }
         Event::Config(_) | Event::Thought(_) | Event::Media(_) | Event::Plan(_) | Event::Usage { .. } | Event::Commands(_) => {}
+        Event::Permission(ask) => warn!(id = %ask.id, "self-check session forwarded a permission request"),
         Event::ModeLost(mode) => {
             warn!(%mode, "check session left its Worker mode");
             turned.lost = true;

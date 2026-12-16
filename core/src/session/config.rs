@@ -5,15 +5,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue};
-use anyhow::bail;
+use anyhow::{Context, bail};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
-use super::{Agent, Meta, SessionError, Sessions, close, unrouted};
+use super::{Agent, Meta, Permission, SessionError, Sessions, close, unrouted};
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::agents::{AgentError, Decl, Found};
 use crate::agents_cache::level_key;
+use crate::store::{Kind, Resolution};
 
 /// In-memory ACP configuration applied to a live agent process; dropped when the process ends.
 #[derive(Debug, Clone)]
@@ -34,6 +35,7 @@ pub(super) struct Opened {
     pub id: String,
     pub applied: AppliedConfig,
     pub modes: Vec<acp::Choice>,
+    pub home: Option<acp::Home>,
 }
 
 /// Result of syncing a live hot agent's ACP config before a prompt.
@@ -241,7 +243,7 @@ pub(super) async fn open_session(
         options: config.clone(),
         dirty: false,
     };
-    (Ok(Opened { id: session.id, applied, modes: session.modes }), Some(config))
+    (Ok(Opened { id: session.id, applied, modes: session.modes, home: session.home }), Some(config))
 }
 
 /// Applies only the changed `(model, level)` options on an already-open ACP session, preserving per-model defaults and rejecting un-restorable defaults.
@@ -387,23 +389,49 @@ impl Sessions {
         });
     }
 
-    /// Updates an existing session's model and thinking level within its current agent; returns the authoritative updated `Meta` (with bumped `rev`).
-    pub fn set_config(&self, id: &str, model: Option<String>, level: Option<String>) -> Result<Meta, SessionError> {
+    /// Updates an existing session's model and thinking level within its current agent, and its permission mode when given (applied to a live agent at once); returns the authoritative updated `Meta` (with bumped `rev`).
+    pub fn set_config(&self, id: &str, model: Option<String>, level: Option<String>, permission: Option<Permission>) -> Result<Meta, SessionError> {
         let mut live = self.lock();
         let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        let (model, level) = match (&model, &level, permission) {
+            (None, None, Some(_)) => (s.meta.model.clone(), s.meta.level.clone()),
+            _ => (model, level),
+        };
         self.settings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .usable(&s.meta.agent, model.as_deref())
             .map_err(|e| SessionError::Agent(e.into()))?;
-        if s.meta.model == model && s.meta.level == level {
+        let permission = permission.unwrap_or(s.meta.permission);
+        if s.meta.model == model && s.meta.level == level && s.meta.permission == permission {
             return Ok(s.meta.clone());
         }
-        let meta = Meta { model, level, ..s.meta.clone() };
+        let meta = Meta { model, level, permission, ..s.meta.clone() };
         s.save_meta(&self.root, &meta, false).map_err(SessionError::Store)?;
         s.meta = meta;
+        if let Some(agent) = &s.agent {
+            agent.conn.set_policy(&agent.session, permission.policy());
+        }
         s.publish_meta();
-        info!(session = %id, model = ?s.meta.model, level = ?s.meta.level, rev = ?s.meta.rev, "session config updated");
+        info!(session = %id, model = ?s.meta.model, level = ?s.meta.level, ?permission, rev = ?s.meta.rev, "session config updated");
+        Ok(s.meta.clone())
+    }
+
+    /// Records the user's choice for a waiting permission request, then answers the agent with it; the thread is the record a restart reconciles against.
+    pub fn permit(&self, id: &str, ask: &str, option: &str) -> Result<Meta, SessionError> {
+        let mut live = self.lock();
+        let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        let agent = s.agent.clone().filter(|_| !s.stopping && s.meta.permits.iter().any(|p| p == ask));
+        let agent = agent.ok_or_else(|| SessionError::Agent(AcpError::NoPermit(format!("{ask} with option {option}")).into()))?;
+        let chosen = Kind::Permission { id: ask.to_owned(), tool: None, options: Vec::new(), outcome: Some(Resolution::Chosen(option.to_owned())) };
+        agent.conn.permit(&agent.session, ask, option, || s.record(chosen)).map_err(|e| SessionError::Agent(e.into()))?.map_err(SessionError::Store)?;
+        let mut meta = s.meta.clone();
+        meta.permits.retain(|p| p != ask);
+        if let Err(e) = s.save_meta(&self.root, &meta, false) {
+            error!(session = %id, permission = %ask, error = %format!("{e:#}"), "cannot save the answered permission request; the thread holds the answer");
+        }
+        s.meta = meta;
+        s.publish_meta();
         Ok(s.meta.clone())
     }
 
@@ -488,7 +516,7 @@ impl Sessions {
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
             let mode = decl.main.mode.as_deref();
-            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Approve, mode, [&meta.model, &meta.level], &meta.run.default_levels).await;
+            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Plan, mode, [&meta.model, &meta.level], &meta.run.default_levels).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
             let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), res.is_ok());
             self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps));
@@ -512,7 +540,7 @@ impl Sessions {
         let ((to_main, rx), (to_meta, from_meta)) = (unbounded_channel(), unbounded_channel());
         conn.adopt(&opened.id, to_main, Some(to_meta), &mut raw);
         tokio::spawn(unrouted(raw));
-        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, identity));
+        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, identity, opened.home));
         match self.keep(id, epoch, &agent)? {
             true => {
                 info!(session = %id, acp = %agent.session, "agent connected");
@@ -534,9 +562,11 @@ impl Sessions {
     fn keep(&self, id: &str, epoch: u64, agent: &Arc<Agent>) -> anyhow::Result<bool> {
         let mut live = self.lock();
         let Some(s) = live.get_mut(id).filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch) else { return Ok(false) };
+        let stale = !s.meta.commands.is_empty() || s.meta.context.is_some() || !s.meta.permits.is_empty();
+        s.close_asks(Resolution::Cancelled).context("close the previous agent's permission requests")?;
+        agent.conn.set_policy(&agent.session, s.meta.permission.policy());
         s.agent = Some(agent.clone());
         let defaults = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).default_levels.clone();
-        let stale = !s.meta.commands.is_empty() || s.meta.context.is_some();
         if stale || s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults {
             let mut meta = Meta { acp: Some(agent.session.clone()), commands: Vec::new(), context: None, ..s.meta.clone() };
             meta.run.default_levels = defaults;

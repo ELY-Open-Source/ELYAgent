@@ -89,6 +89,12 @@ struct Script {
     /// Append `[cfg: <model>/<level>]` to each reply when `--config-models` is set.
     #[arg(long)]
     report_config: bool,
+    /// Append `[mode: <id>]`, the session mode last set (`default` before any), to each reply.
+    #[arg(long)]
+    report_mode: bool,
+    /// Ask permission for an execute tool call before answering each `session/set_config_option`.
+    #[arg(long)]
+    ask_on_config: bool,
     /// Seconds to sleep before answering `session/set_config_option` (for mid-config stop tests).
     #[arg(long, default_value_t = 0)]
     slow_config: u64,
@@ -131,6 +137,8 @@ struct State {
     configs: Mutex<HashMap<String, (String, String)>>,
     /// Sessions that received the Goal brief and own TASKS.md ticking.
     task_sessions: Mutex<HashSet<String>>,
+    /// Session mode last set per session.
+    modes: Mutex<HashMap<String, String>>,
 }
 
 impl State {
@@ -653,6 +661,10 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, prompt
         let label = if model.is_empty() { "-" } else { model.as_str() };
         text.push_str(&format!(" [cfg: {label}/{level}]"));
     }
+    if script.report_mode {
+        let mode = state.modes.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned().unwrap_or_else(|| "default".to_owned());
+        text.push_str(&format!(" [mode: {mode}]"));
+    }
     if script.drift_on == Some(prompt_n) && (!script.config_models.is_empty() || script.levels_only.is_some()) {
         let drifted_model = first_model_id(&script.config_models);
         let drifted_level = "low".to_owned();
@@ -703,14 +715,15 @@ async fn main() -> Result<(), Error> {
     let script = Script::parse();
     info!(?script, "stub agent started");
     let state = Arc::new(State::default());
-    let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state) =
-        (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
+    let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state, mode_state) =
+        (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
     let (fork, login, load, can_load, hang_init, hang_once) =
         (script.fork, script.login, script.load.clone(), script.load.is_some(), script.hang_init, script.hang_once.clone());
     let (new_models, load_models, cfg_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
     let rich = script.rich;
+    let ask_on_config = script.ask_on_config;
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
     Agent
@@ -815,6 +828,7 @@ async fn main() -> Result<(), Error> {
         .on_receive_request(
             async move |request: SetSessionModeRequest, responder, _cx| {
                 info!(session = %request.session_id, mode = %request.mode_id, "session mode set");
+                mode_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(request.session_id.to_string(), request.mode_id.to_string());
                 responder.respond(SetSessionModeResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
@@ -831,7 +845,14 @@ async fn main() -> Result<(), Error> {
                 let cfg_levels_only = cfg_levels_only.clone();
                 let cfg_load = cfg_load.clone();
                 let config_gate = config_gate.clone();
+                let ask_cx = cx.clone();
                 cx.spawn(async move {
+                    if ask_on_config {
+                        let fields = ToolCallUpdateFields::new().kind(ToolKind::Execute).raw_input(serde_json::json!({ "command": "rm -rf build" }));
+                        let options = vec![PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce), PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce)];
+                        let response = ask_cx.send_request(RequestPermissionRequest::new(request.session_id.clone(), ToolCallUpdate::new("config", fields), options)).block_task().await?;
+                        info!(session = %sid, outcome = ?response.outcome, "config permission answered");
+                    }
                     if let Some(gate_dir) = &config_gate
                         && gate_dir.join(format!("hold-{val}")).exists()
                     {

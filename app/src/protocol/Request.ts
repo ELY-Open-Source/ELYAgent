@@ -6,6 +6,7 @@ import type { DirsList } from "./DirsList";
 import type { FilePath } from "./FilePath";
 import type { Followup } from "./Followup";
 import type { GoalSwitch } from "./GoalSwitch";
+import type { Grant } from "./Grant";
 import type { LinkChoice } from "./LinkChoice";
 import type { Named } from "./Named";
 import type { Send } from "./Send";
@@ -18,4 +19,4 @@ import type { WorkflowSave } from "./WorkflowSave";
 /**
  * A frontend request: `{"id":1,"method":"session.send","params":{...}}`; `id` comes back on its reply.
  */
-export type Request = { id: number, } & ({ "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "session.config", "params": SessionConfig } | { "method": "session.swarm", "params": SwarmSwitch } | { "method": "dirs.list", "params": DirsList } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": Target } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice });
+export type Request = { id: number, } & ({ "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "session.config", "params": SessionConfig } | { "method": "session.swarm", "params": SwarmSwitch } | { "method": "session.permit", "params": Grant } | { "method": "dirs.list", "params": DirsList } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": Target } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice });

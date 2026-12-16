@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -12,10 +13,10 @@ use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
 use super::goal::{self, Brief, Origin, SwarmNotice};
 use super::swarm::Worker;
-use super::{Agent, CANCEL_WAIT, Live, Meta, SessionError, Sessions, Window, busy, close};
+use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, SessionError, Sessions, Window, busy, close};
 use crate::acp::{self, AcpError};
 use crate::protocol;
-use crate::store::{Kind, Status};
+use crate::store::{Kind, Resolution, Status};
 
 /// Snapshot of Goal brief and Swarm notice carried by a single started turn.
 struct TurnPrompt {
@@ -142,6 +143,9 @@ impl Sessions {
                     info!(session = %id, dropped = session.queued.len(), "stop drops the messages queued before it");
                     session.queued.clear();
                 }
+                if first && let Err(e) = session.close_asks(Resolution::Cancelled) {
+                    error!(session = %id, error = %format!("{e:#}"), "cannot record permission requests cancelled by stop");
+                }
                 if first && let Err(e) = session.save_meta(&self.root, &session.meta, true) {
                     error!(session = %id, error = %format!("{e:#}"), "cannot save stopping state before turn ends");
                 }
@@ -244,6 +248,9 @@ impl Sessions {
         }
         session.turn = None;
         session.delayed = false;
+        if let Err(e) = session.close_asks(Resolution::Cancelled) {
+            error!(session = %id, turn = n, error = %format!("{e:#}"), "cannot record unanswered permission requests");
+        }
         let next = session.next(status, seen, completed);
         session.ended.send_replace(n);
         self.resume_asks(id, session);
@@ -323,12 +330,13 @@ impl Sessions {
                 }
                 SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false }),
             }
+            self.sync_mode(id, &agent).await?;
             let mut live = self.lock();
             let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
                 return Ok(TurnEnd { close_agent: false, completed: false });
             };
-            if agent.needs_config(&s.meta.model, &s.meta.level) {
+            if agent.needs_config(&s.meta.model, &s.meta.level) || agent.home.is_some() && agent.plan.load(Ordering::SeqCst) != (s.meta.permission == Permission::Plan) {
                 continue;
             }
             if matches!(prompt_meta.swarm_notice, SwarmNotice::Workflow | SwarmNotice::Changed) && !s.meta.run.had_swarm {
@@ -337,6 +345,7 @@ impl Sessions {
                 s.save_meta(&self.root, &meta, false)?;
                 s.meta = meta;
             }
+            agent.conn.set_policy(&agent.session, s.meta.permission.policy());
             let body = compose_prompt(preface.as_deref(), &text, prompt_meta.brief.text());
             let rx = agent.conn.start_prompt(&agent.session, &body)?;
             s.prompting = n;
@@ -372,6 +381,19 @@ impl Sessions {
         }
     }
 
+    /// Switches an agent that offers a plan mode into it for the `plan` permission mode, and back to its home mode otherwise; only the turn calls it.
+    async fn sync_mode(&self, id: &str, agent: &Agent) -> anyhow::Result<()> {
+        let Some(home) = &agent.home else { return Ok(()) };
+        let want = self.lock().get(id).is_some_and(|s| s.meta.permission == Permission::Plan);
+        if agent.plan.load(Ordering::SeqCst) != want {
+            if let Some(options) = agent.conn.plan(&agent.session, home, want).await? {
+                agent.update_options(options);
+            }
+            agent.plan.store(want, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
     /// Applies the kept agent's command list and context usage on arrival, idle or not; ends once that agent is no longer the session's.
     pub(super) async fn metadata(sessions: Weak<Self>, agent: Weak<Agent>, id: String, mut from: UnboundedReceiver<acp::Event>) {
         while let Some(event) = from.recv().await {
@@ -385,6 +407,7 @@ impl Sessions {
                     info!(session = %id, count = commands.len(), "agent commands");
                     this.update_meta(&id, &agent, true, |meta| meta.commands = commands)
                 }
+                acp::Event::Permission(ask) => this.asked(&id, &agent, ask),
                 other => {
                     warn!(session = %id, ?other, "non-metadata event on the metadata channel");
                     continue;
@@ -399,6 +422,18 @@ impl Sessions {
                 Err(e) => warn!(session = %id, error = %format!("{e:#}"), "agent metadata not applied"),
             }
         }
+        let Some(this) = sessions.upgrade() else { return };
+        let mut live = this.lock();
+        let Some(s) = live.get_mut(&id).filter(|s| !s.meta.permits.is_empty() && s.agent.as_ref().is_some_and(|a| Arc::as_ptr(a) == agent.as_ptr())) else { return };
+        info!(session = %id, count = s.meta.permits.len(), "agent connection ended; waiting permission requests cancelled");
+        if let Err(e) = s.close_asks(Resolution::Cancelled) {
+            error!(session = %id, error = %format!("{e:#}"), "cannot record permission requests of an ended connection");
+        }
+        let meta = s.meta.clone();
+        if let Err(e) = s.save_meta(&this.root, &meta, false) {
+            error!(session = %id, error = %format!("{e:#}"), "cannot save permission requests of an ended connection");
+        }
+        s.publish_meta();
     }
 
     /// Changes the session's metadata if `agent` is still its agent, saves it when `save` is set, and pushes it; false when the agent is not current.
@@ -415,6 +450,35 @@ impl Sessions {
         Ok(true)
     }
 
+    /// Records a forwarded permission request before listing it as waiting; one the agent no longer waits on is recorded as cancelled at once.
+    fn asked(&self, id: &str, agent: &Weak<Agent>, ask: acp::Ask) -> anyhow::Result<bool> {
+        let mut live = self.lock();
+        let Some(session) = live.get_mut(id) else { return Ok(false) };
+        let Some(current) = session.agent.clone().filter(|a| Arc::as_ptr(a) == agent.as_ptr()) else { return Ok(false) };
+        if session.stopping {
+            current.conn.drop_asks(&current.session, Some(&ask.id));
+        }
+        let waits = current.conn.waits(&current.session, &ask.id);
+        if let Err(e) = session.record(Kind::Permission { id: ask.id.clone(), tool: Some(Box::new(ask.tool)), options: ask.options, outcome: None }) {
+            error!(session = %id, permission = %ask.id, error = %format!("{e:#}"), "cannot record a permission request; the agent gets Cancelled");
+            current.conn.drop_asks(&current.session, Some(&ask.id));
+            return Err(e.context("record permission request"));
+        }
+        if !waits {
+            info!(session = %id, permission = %ask.id, "permission request ended before it was listed");
+            session.record(Kind::Permission { id: ask.id, tool: None, options: Vec::new(), outcome: Some(Resolution::Cancelled) }).context("record ended permission request")?;
+            return Ok(true);
+        }
+        let mut meta = session.meta.clone();
+        meta.permits.push(ask.id);
+        if let Err(e) = session.save_meta(&self.root, &meta, false) {
+            error!(session = %id, error = %format!("{e:#}"), "cannot save the waiting permission request; the thread holds it");
+        }
+        session.meta = meta;
+        session.publish_meta();
+        Ok(true)
+    }
+
     /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
     fn event(&self, id: &str, agent: &Agent, event: acp::Event) -> anyhow::Result<()> {
         let kind = match event {
@@ -423,7 +487,7 @@ impl Sessions {
             acp::Event::Media(media) => Kind::Media(media),
             acp::Event::Plan(steps) => Kind::Plan { steps },
             acp::Event::Tool(tool) => Kind::Tool(tool),
-            acp::Event::Usage { .. } | acp::Event::Commands(_) => bail!("session {id}: a metadata event bypassed metadata()"),
+            acp::Event::Usage { .. } | acp::Event::Commands(_) | acp::Event::Permission(_) => bail!("session {id}: a metadata event bypassed metadata()"),
             acp::Event::Config(options) => {
                 debug!(session = %id, "config update");
                 agent.update_options(options);

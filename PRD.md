@@ -96,7 +96,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 未登录的 agent 在 `session/new` 或 `session/prompt` 返回 ACP 错误，原文因 agent 而异：Authentication required（有时附 `authMethods`）、omp 的 No model selected、Devin 的 Please log in to use Devin。Core 把它标为需登录并原样显示错误，用户在该 agent 自己的 CLI 里登录，Ely 不代为登录。
 
-**权限。** 主 agent 的权限请求全部自动批准。Worker 和追问会话只批准读取、搜索和只读 git 命令，其余一律拒绝。
+**权限。** 主 agent 的权限请求按会话的权限模式处理：`auto`（默认）自动批准；`ask` 转给前端审批，断线不自动批准，停止或轮次结束时未答的记为取消，Core 重启时未答的记为拒绝；`plan` 在 agent 提供 `plan` 会话模式时切到该模式，并按只读规则回答。Worker 和追问会话只批准读取、搜索和只读 git 命令，其余一律拒绝。
 
 - 只读 git 命令的语法：`git --no-optional-locks <diff|log|show|status|blame> <词>* [-- <路径>*]`，其余一律拒绝。`--` 之前的每个词只能是该子命令白名单里的选项，或修订号、路径（字母数字与 `._/~^@{}:-`，不以 `-` 开头）；log 另允许 `-<数字>`。白名单只收不带独立取值的选项，所以必需参数不会被前一个选项吞作取值；`-c`、`-C`、`--git-dir`、`--output`、`--no-index`、`--ext-diff`、`--textconv`、`-v` 不在白名单内。diff、log、show 在 `--` 之前必须有 `--no-ext-diff` 与 `--no-textconv`，blame 在 `--` 之前必须有 `--no-textconv`。命令取自工具调用的 `command`（字符串或数组）或 `CommandLine`（Antigravity）：数组按元素判定，字符串按空白切词后判定；`cmd` 包装一律拒绝；其他 shell 包装先拆出内层命令，拆完仍含引号、反斜杠、`|`、`>`、`<`、`;`、`&`、反引号、`$`、`(`、`)` 或换行的一律拒绝。`--no-optional-locks` 必须有，否则 git status 会回写索引，主会话的提交会撞上 `index.lock`。
 - 只靠权限规则不够：有的 agent 默认模式不发权限请求就执行命令。Worker 参数先把 agent 切到会发请求或只读的模式：Claude Code 用会话模式 `default`，Codex 用会话模式 `read-only`，OpenCode 用会话模式 `plan`（`mode` 类配置项），Antigravity 用会话模式 `default` 加启动参数 `--sandbox`。agent 有可切换的会话模式而 Worker 参数没给模式时，Core 不开 Worker 会话，也不开追问。agent 自带只读沙箱时，Worker 参数同时打开它，内置与用户添加的 agent 都一样。
@@ -117,11 +117,11 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **文件。** 3 个只读操作，范围限制在会话目录内：列目录（遵守 .gitignore，改动文件排最前）、读文件（文本，上限 1 MB）、看 diff（相对会话开始时的提交，含未提交改动）。
 
-**存储。** 每条线程一个只追加的 JSONL 文件，每个事件带递增序号，不用数据库。续接时 `session/load` 会先回放历史，回放内容不写入线程，读线程只以 JSONL 为准。事件有 10 种：用户消息、agent 文本、思考、非文本内容（图片、音频、资源，只记类型和地址）、工具调用、计划、本轮 token 用量、咨询、状态变化、错误。agent 的斜杠命令列表和上下文用量存在会话信息里，不进线程。
+**存储。** 每条线程一个只追加的 JSONL 文件，每个事件带递增序号，不用数据库。续接时 `session/load` 会先回放历史，回放内容不写入线程，读线程只以 JSONL 为准。事件有 11 种：用户消息、agent 文本、思考、非文本内容（图片、音频、资源，只记类型和地址）、工具调用、计划、本轮 token 用量、咨询、状态变化、错误、权限请求（请求与结果同 id，各一条）。agent 的斜杠命令列表和上下文用量存在会话信息里，不进线程。
 
-**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 21 个请求和 2 个推送。
+**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 22 个请求和 2 个推送。
 
-- 会话 9 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`dirs.list`。`session.goal` 随时开关或替换 Goal；`session.config` 在同 agent 内切换模型与思考强度；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
+- 会话 10 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`session.permit`、`dirs.list`。`session.goal` 随时开关或替换 Goal；`session.config` 在同 agent 内切换模型、思考强度与权限模式（`auto` 自动批准、`ask` 转发审批、`plan` 计划模式或只读规则）；`session.permit` 用 agent 给出的选项回答一条待审批请求；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
 - 内容 5 个：`thread.read`、`followup.ask`、`files.tree`、`files.read`、`files.diff`。
 - 设置 7 个：`agents.list`、`agents.update`、`workflows.list`、`workflows.save`、`workflows.delete`、`link.get`、`link.set`。后两个用来选连接方式和发起登录，只接受本机回环连接。
 - 推送 2 个：`session`（会话状态和进度变化）、`event`（线程新增事件，只推前端当前打开的线程）。

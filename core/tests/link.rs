@@ -455,7 +455,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     let s_watch = call_ws(
         &mut ws,
         2,
-        Call::SessionCreate(Create { dir: work_watch, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init watch".into(), goal: false }),
+        Call::SessionCreate(Create { dir: work_watch, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init watch".into(), goal: false, permission: Default::default() }),
     )
     .await["reply"]["result"]["id"]
         .as_str()
@@ -464,7 +464,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     let s_quiet = call_ws(
         &mut ws,
         3,
-        Call::SessionCreate(Create { dir: work_quiet, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init quiet".into(), goal: false }),
+        Call::SessionCreate(Create { dir: work_quiet, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init quiet".into(), goal: false, permission: Default::default() }),
     )
     .await["reply"]["result"]["id"]
         .as_str()

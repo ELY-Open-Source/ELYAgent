@@ -401,6 +401,7 @@
 - A58 提交与 PR：用户原文「先检查点和改动卡片，再提交与 PR」与侧栏「PR 状态」。在本轮改动标签内做提交、推送、建 PR（调 `git` 与 `gh` 命令行，`gh` 未登录时如实报错），侧栏行显示 PR 状态（`gh pr view --json state`，按会话目录分支）。
 - A59 fs/终端客户端能力与建会话传 MCP 服务器不做（A50），交付说明单列告知用户。
 - A60 能力表（T68）：`Caps` 来自 agent 的 `initialize`，与模型目录分开存（`catalog-cache.json` 的 `caps`，按声明与 CLI 判新鲜，同一 Core 运行内序号新者胜）；建会话失败时握手字段取新值、会话模式沿用旧值。终端登录的 `args`/`env` 是 agent 公开声明的启动参数，随 `AgentInfo.caps` 下发并落盘（0600），供 T71 展示命令原文；日志只记数量。
+- A61 权限（T69）：`Meta.permission` 取 `auto`/`ask`/`plan`，由 `session.create` 与 `session.config` 设置；连接按会话路由切换策略（auto＝自动批准，ask＝转发，plan＝只读规则），立即生效；主会话一律以 `Policy::Plan`（只读规则，不要求 Worker 模式）打开，`keep` 在锁内按当时的 `Meta.permission` 设真实路由（advisor `izim31db5ltu233x9kpueqhv`）：Ready 到 `keep` 之间（只有初始模型/强度配置）的请求即使在 auto 下也按只读规则答复，建连期间改的权限在 `keep` 时生效；agent 以会话模式或 `mode` 类配置项提供 `plan` 时，`plan` 在下一轮发 prompt 前（与发 prompt 同一临界区复核）切到该模式，离开时切回应用主模式后的模式。转发的请求 id 为 32 位随机十六进制，走元数据通道（不受轮次阻塞），记线程事件 `permission`（请求一条、结果一条，同 id），待审批 id 存 `Meta.permits`；线程先写、元数据后存，线程是对账依据；`session.permit` 只接受 agent 仍在等待且给出的选项 id；停止（标记 stopping 即取消）、轮次结束、连接结束或换 agent 时 agent 端的等待按取消答复并记录，停止期间新到的请求直接记请求加取消、停止后不接受选择；写请求事件失败时只取消该条并报错；`session.permit` 在连接持有该请求时先记线程结果再答复（连接结束无法在两者之间清掉它）；ask 改 auto 时已挂起的请求仍等用户；Core 重启时线程里无结果的请求按拒绝记录（幂等）。`session.config` 只给权限模式时保留模型与强度。Swarm Worker 与追问副本不变（只读规则）。
 
 任务（自上而下；advisor `x5qjg73nlli5ambsxbc0pip5` 审过拆分）：
 
@@ -410,7 +411,8 @@
   - 未解决（reviewer 第 3 轮打回）：`keep()` 清空旧 agent 的 commands/context 后未推送 session，前端会留着旧值。已按打回意见在 `config.rs` 的 `keep()` 加 `if stale { s.publish_meta(); }`，core 全部测试通过，未经复审；没有测试覆盖"清空后已推送"。
 - [!] T68 Core 能力表：`initialize` 结果与 `ely check` 合成 `AgentInfo.caps`（续接、分叉、会话模式含计划模式、图片/资源提示词、`authMethods`）；前端现有追问判断改为读 caps；后续新控件在各自任务按 caps 门控。
   - 未解决（reviewer 第 3 轮打回）：① `store_caps` 先按身份过滤再比序号，旧版本 CLI 的迟到探测会覆盖新版本的能力；② 落盘用 `json!` 先转 `Value`，非 UTF-8 路径会在持锁时 panic。已按打回意见改为先按 id 比序号、再按身份决定是否沿用会话模式，落盘改为直接序列化借用结构 `Saving`，补跨版本迟到测试；core 全部测试通过，未经复审。
-- [ ] T69 权限请求转发与权限模式：会话权限模式 `auto`（默认，现状）/`ask`（转发前端审批）/`plan`（agent 有计划模式用之，否则只读规则）；线程事件 `permission`（请求、选项、结果，含 A56 提问）；新请求 `session.permit`；待审批计入会话状态；断线不自动批准；Core 重启时待审批按拒绝记录；测试覆盖批准、拒绝、重启。
+- [!] T69 权限请求转发与权限模式：会话权限模式 `auto`（默认，现状）/`ask`（转发前端审批）/`plan`（agent 有计划模式用之，否则只读规则）；线程事件 `permission`（请求、选项、结果，含 A56 提问）；新请求 `session.permit`；待审批计入会话状态；断线不自动批准；Core 重启时待审批按拒绝记录；测试覆盖批准、拒绝、重启。
+  - 未解决（reviewer 第 3 轮打回）：① `waits` 校验到 `conn.permit` 之间连接结束可清掉请求，导致同一 id 先记 Chosen 再补记 Cancelled。已改为 `Connection::permit` 在 asks 锁内先跑记录闭包再发送，删去补记，未经复审。② `session.permit` 只确认内部 oneshot 送出，之后 ACP `responder.respond` 失败只记 warn，线程仍显示 Chosen、permits 已清；需把 respond 结果回传会话层，未修。
 - [ ] T70 提示词内容块：`session.send`/`session.create` 支持图片（base64，≤ 5 MB）与会话目录内文件引用（`resource_link`），按 `promptCapabilities` 校验；用户消息事件记附件元数据。
 - [ ] T71 应用内登录：新请求 `agents.login` 调 ACP `authenticate`（agent 声明的 `authMethods`），结果回写需登录状态；终端类方法只展示命令原文。
 - [ ] T72 每轮检查点与本轮改动（A52）：轮开始前快照，`files.diff` 加可选 `turn`，新请求 `session.rewind`（恢复文件到某轮前，运行中拒绝；回退前先打一个检查点保证可撤销；下一轮 prompt 在 `brief` 同一拼装点附「文件已回退到第 N 轮前」说明）；用户消息事件记轮号；删除会话时清隐藏 ref。

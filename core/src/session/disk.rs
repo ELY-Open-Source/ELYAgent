@@ -182,6 +182,8 @@ mod tests {
             workflow: None,
             workers: Vec::new(),
             goal: false,
+            permission: Default::default(),
+            permits: Vec::new(),
             tasks: None,
             progress: None,
             run,

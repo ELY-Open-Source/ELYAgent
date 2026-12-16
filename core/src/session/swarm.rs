@@ -384,6 +384,7 @@ impl Sessions {
                 debug!(session = %id, %role, "Worker config, usage or command update");
                 return Ok(());
             }
+            acp::Event::Permission(ask) => anyhow::bail!("Worker {role} forwarded permission request {}", ask.id),
             acp::Event::ModeLost(mode) => {
                 if let Err(e) = agent.conn.cancel(&agent.session) {
                     error!(session = %id, %role, error = %e, "cancel of a Worker that lost its mode failed");
@@ -447,7 +448,7 @@ impl Sessions {
         let (to_seat, rx) = unbounded_channel();
         conn.adopt(&opened.id, to_seat, None, &mut raw);
         tokio::spawn(unrouted(raw));
-        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, None));
+        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, None, None));
         let kept = {
             let mut live = self.lock();
             match live.get_mut(id).filter(|s| !s.deleting) {

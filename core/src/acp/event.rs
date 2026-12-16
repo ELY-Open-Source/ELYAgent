@@ -4,7 +4,7 @@ use std::fmt;
 use agent_client_protocol::ErrorCode;
 use agent_client_protocol::v1::schema::{
     AvailableCommand, AvailableCommandInput, ContentBlock, EmbeddedResourceResource, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
+    PermissionOptionKind, SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,6 +25,25 @@ pub enum Event {
     Config(Vec<SessionConfigOption>),
     /// The agent left the Worker mode of a read-only session; the session takes no more prompts.
     ModeLost(String),
+    /// A permission request forwarded to the user; `Connection::permit` answers it.
+    Permission(Ask),
+}
+
+/// A permission request waiting for the user: the tool call it is for and the agent's options.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Ask {
+    pub id: String,
+    pub tool: Tool,
+    pub options: Vec<Permit>,
+}
+
+/// One option the agent offers for a permission request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Permit {
+    pub id: String,
+    pub name: String,
+    #[ts(type = "\"allow_once\" | \"allow_always\" | \"reject_once\" | \"reject_always\"")]
+    pub kind: PermissionOptionKind,
 }
 
 /// One tool call or an update to it; None fields are unchanged since the last event.
@@ -131,17 +150,21 @@ pub fn map(update: SessionUpdate) -> Option<Event> {
             output: c.raw_output,
             content: Some(c.content),
         })),
-        SessionUpdate::ToolCallUpdate(u) => Some(Event::Tool(Tool {
-            id: u.tool_call_id.to_string(),
-            title: u.fields.title,
-            kind: u.fields.kind,
-            status: u.fields.status,
-            input: u.fields.raw_input,
-            output: u.fields.raw_output,
-            content: u.fields.content,
-        })),
+        SessionUpdate::ToolCallUpdate(u) => Some(Event::Tool(tool_update(u))),
         SessionUpdate::ConfigOptionUpdate(u) => Some(Event::Config(u.config_options)),
         _ => None,
+    }
+}
+
+pub fn tool_update(u: ToolCallUpdate) -> Tool {
+    Tool {
+        id: u.tool_call_id.to_string(),
+        title: u.fields.title,
+        kind: u.fields.kind,
+        status: u.fields.status,
+        input: u.fields.raw_input,
+        output: u.fields.raw_output,
+        content: u.fields.content,
     }
 }
 
@@ -237,6 +260,8 @@ pub enum AcpError {
     ModeLocked(String),
     ModeLost(String),
     ProcessGroup(String),
+    /// No pending permission request with this id and option in the session.
+    NoPermit(String),
     Agent(String),
 }
 
@@ -269,6 +294,7 @@ impl fmt::Display for AcpError {
             Self::ModeLocked(id) => write!(f, "{id} holds the Worker mode of a read-only session"),
             Self::ModeLost(m) => write!(f, "agent switched a read-only session to mode {m}"),
             Self::ProcessGroup(m) => write!(f, "cannot contain agent processes: {m}"),
+            Self::NoPermit(m) => write!(f, "no pending permission request {m}"),
             Self::Agent(m) => write!(f, "acp: {m}"),
         }
     }

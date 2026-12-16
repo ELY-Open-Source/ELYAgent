@@ -8,7 +8,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, CancelNotification, ContentBlock, ForkSessionRequest, InitializeRequest, InitializeResponse, LoadSessionRequest,
-    NewSessionRequest, PromptRequest, RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
+    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigOptionValue, SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionModeRequest, StopReason, TextContent, Usage,
 };
@@ -16,15 +16,19 @@ use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, JsonRpcRequ
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
-use super::event::{self, AcpError, Auth, Caps, Choice, Event, Terminal};
+use super::event::{self, AcpError, Ask, Auth, Caps, Choice, Event, Permit, Terminal};
 use super::permission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
     Approve,
     ReadOnly,
+    /// Forwards permission requests of a Ready session as `Event::Permission`.
+    Ask,
+    /// Read-only rules for a main session in plan mode; unlike `ReadOnly` it needs no Worker mode.
+    Plan,
 }
 
 pub struct Session {
@@ -32,6 +36,15 @@ pub struct Session {
     pub config: Vec<SessionConfigOption>,
     /// The session modes the agent offers.
     pub modes: Vec<Choice>,
+    /// The mode the session is in once ready, set only when the agent offers a `plan` mode.
+    pub home: Option<Home>,
+}
+
+/// A mode to return to after plan mode, and whether the agent offers plan as a session mode or a config option.
+#[derive(Debug, Clone)]
+pub struct Home {
+    pub mode: String,
+    via: Via,
 }
 
 #[derive(Debug)]
@@ -66,6 +79,17 @@ struct Worker {
 }
 
 static ROUTE_EPOCH: AtomicU64 = AtomicU64::new(1);
+/// The session mode id the `plan` permission mode switches to.
+pub const PLAN: &str = "plan";
+
+/// A forwarded permission request: its session, the option ids the agent offered, and where its answer goes.
+struct Pending {
+    session: String,
+    options: Vec<String>,
+    reply: oneshot::Sender<RequestPermissionResponse>,
+}
+
+type Asks = Arc<Mutex<HashMap<String, Pending>>>;
 
 struct Route {
     epoch: u64,
@@ -87,7 +111,7 @@ struct Sink {
 impl Sink {
     fn send(&self, sid: &str, event: Event) {
         let to = match (&event, &self.meta) {
-            (Event::Usage { .. } | Event::Commands(_), Some(meta)) => meta,
+            (Event::Usage { .. } | Event::Commands(_) | Event::Permission(_), Some(meta)) => meta,
             _ => &self.events,
         };
         if to.send(event).is_err() {
@@ -143,6 +167,7 @@ pub struct Connection {
     init: InitializeResponse,
     routes: Routes,
     sinks: Sinks,
+    asks: Asks,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     task: Mutex<Option<JoinHandle<Result<(), AcpError>>>>,
 }
@@ -259,13 +284,22 @@ fn offered(modes: Option<&SessionModeState>, config: &[SessionConfigOption]) -> 
     all
 }
 
+/// Where plan mode is offered and the mode to return to: `set` if it was applied as a session mode, else the agent's current one.
+fn home(modes: Option<&SessionModeState>, config: &[SessionConfigOption], set: Option<&str>) -> Option<Home> {
+    if let Some(m) = modes.filter(|m| m.available_modes.iter().any(|a| a.id.to_string() == PLAN)) {
+        return Some(Home { mode: set.map_or_else(|| m.current_mode_id.to_string(), str::to_owned), via: Via::SessionMode });
+    }
+    let option = event::option(config, SessionConfigOptionCategory::Mode).filter(|o| event::values(o).iter().any(|v| v == PLAN))?;
+    Some(Home { mode: event::current(option)?, via: Via::Config(option.id.to_string()) })
+}
+
 fn switchable(modes: Option<&SessionModeState>, config: &[SessionConfigOption]) -> bool {
     modes.is_some_and(|m| m.available_modes.len() > 1)
         || event::option(config, SessionConfigOptionCategory::Mode).is_some_and(|o| event::values(o).len() > 1)
 }
 
-fn lock(routes: &Routes) -> std::sync::MutexGuard<'_, HashMap<String, Route>> {
-    routes.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn route(routes: &Routes, n: &SessionNotification) -> bool {
@@ -302,7 +336,43 @@ fn drift(routes: &Routes, n: &SessionNotification) -> Option<String> {
     Some(now)
 }
 
-fn answer(routes: &Routes, request: &RequestPermissionRequest) -> agent_client_protocol::v1::schema::RequestPermissionResponse {
+/// How a permission request is answered: by rules now, or by the user later.
+enum Reply {
+    Now(RequestPermissionResponse),
+    Later(oneshot::Receiver<RequestPermissionResponse>),
+}
+
+/// Forwards the request of a Ready `Ask` session to its receiver, or to the shared channel until `adopt` sets one; other requests are answered by rules.
+fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(String, Event)>, asks: &Asks, request: &RequestPermissionRequest) -> Reply {
+    let sid = request.session_id.to_string();
+    if lock(routes).get(&sid).map(|r| (r.policy, r.stage)) != Some((Policy::Ask, Stage::Ready)) {
+        return Reply::Now(answer(routes, request));
+    }
+    let mut bytes = [0u8; 16];
+    if let Err(e) = getrandom::fill(&mut bytes) {
+        error!(session = %sid, error = %e, "no random id for a permission request; cancelled");
+        return Reply::Now(cancelled());
+    }
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind }).collect();
+    let (reply, rx) = oneshot::channel();
+    lock(asks).insert(id.clone(), Pending { session: sid.clone(), options: options.iter().map(|o| o.id.clone()).collect(), reply });
+    info!(session = %sid, %id, tool = %request.tool_call.tool_call_id, options = options.len(), "permission forwarded");
+    let event = Event::Permission(Ask { id, tool: event::tool_update(request.tool_call.clone()), options });
+    let sinks = lock(sinks);
+    match sinks.get(&sid) {
+        Some(sink) => sink.send(&sid, event),
+        None if shared.send((sid.clone(), event)).is_err() => warn!(session = %sid, "event receiver dropped"),
+        None => {}
+    }
+    Reply::Later(rx)
+}
+
+fn cancelled() -> RequestPermissionResponse {
+    RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)
+}
+
+fn answer(routes: &Routes, request: &RequestPermissionRequest) -> RequestPermissionResponse {
     let route = lock(routes).get(&request.session_id.to_string()).map(|r| (r.policy, r.stage));
     match route {
         Some((Policy::Approve, Stage::Ready)) => permission::approve(request),
@@ -353,11 +423,13 @@ impl Connection {
         let agent = spawn(&argv)?;
         let routes: Routes = Arc::default();
         let sinks: Sinks = Arc::default();
-        let (notify_routes, permit_routes, notify_sinks) = (routes.clone(), routes.clone(), sinks.clone());
+        let asks: Asks = Arc::default();
+        let (notify_routes, permit_routes, notify_sinks, permit_sinks, permit_asks, permit_events) = (routes.clone(), routes.clone(), sinks.clone(), sinks.clone(), asks.clone(), events.clone());
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop, stop_rx) = oneshot::channel::<()>();
+        let (end_sinks, end_asks) = (sinks.clone(), asks.clone());
         let task = tokio::spawn(async move {
-            Client
+            let ended = Client
                 .v1()
                 .name("ely")
                 .on_receive_notification(
@@ -381,7 +453,22 @@ impl Connection {
                     agent_client_protocol::on_receive_notification!(),
                 )
                 .on_receive_request(
-                    async move |request: RequestPermissionRequest, responder, _cx| responder.respond(answer(&permit_routes, &request)),
+                    async move |request: RequestPermissionRequest, responder, _cx| {
+                        let rx = match ask(&permit_routes, &permit_sinks, &permit_events, &permit_asks, &request) {
+                            Reply::Now(response) => return responder.respond(response),
+                            Reply::Later(rx) => rx,
+                        };
+                        tokio::spawn(async move {
+                            let response = rx.await.unwrap_or_else(|_| {
+                                debug!("permission request ended unanswered");
+                                cancelled()
+                            });
+                            if let Err(e) = responder.respond(response) {
+                                warn!(error = %e, "permission answer not sent");
+                            }
+                        });
+                        Ok(())
+                    },
                     agent_client_protocol::on_receive_request!(),
                 )
                 .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
@@ -394,7 +481,11 @@ impl Connection {
                     Ok(())
                 })
                 .await
-                .map_err(AcpError::from_acp)
+                .map_err(AcpError::from_acp);
+            lock(&end_sinks).clear();
+            lock(&end_asks).clear();
+            debug!("connection ended; session receivers and waiting permission requests dropped");
+            ended
         });
         let cx = match ready_rx.await {
             Ok(cx) => cx,
@@ -405,7 +496,7 @@ impl Connection {
         };
         let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await.map_err(AcpError::from_acp)?;
         info!(agent = ?init.agent_info, load = init.agent_capabilities.load_session, fork = init.agent_capabilities.session_capabilities.fork.is_some(), "initialized");
-        Ok(Self { cx, init, routes, sinks, stop: Mutex::new(Some(stop)), task: Mutex::new(Some(task)) })
+        Ok(Self { cx, init, routes, sinks, asks, stop: Mutex::new(Some(stop)), task: Mutex::new(Some(task)) })
     }
 
     /// Sends the session's later events to `to` instead of the shared channel.
@@ -533,6 +624,7 @@ impl Connection {
                 return Err(e);
             }
         };
+        let home = home(modes.as_ref(), &config, mode.filter(|_| via == Some(Via::SessionMode)));
         let worker = match (policy, mode, via) {
             (Policy::ReadOnly, Some(mode), Some(via)) => {
                 let option = event::option(&config, SessionConfigOptionCategory::Mode).map(|o| o.id.to_string());
@@ -544,7 +636,7 @@ impl Connection {
         let available: Vec<String> = modes.iter().flat_map(|m| &m.available_modes).map(|m| m.id.to_string()).collect();
         info!(session = %id, mode = how, ?policy, current = ?modes.as_ref().map(|m| m.current_mode_id.to_string()), ?available, "session ready");
         let modes = offered(modes.as_ref(), &config);
-        Ok(Session { id, config, modes })
+        Ok(Session { id, config, modes, home })
     }
 
     /// Applies a Worker mode as an ACP session mode, or else as the `mode` category config option.
@@ -620,8 +712,75 @@ impl Connection {
 
     pub fn cancel(&self, session: &str) -> Result<(), AcpError> {
         usable(&self.routes, session, true)?;
+        self.drop_asks(session, None);
         info!(%session, "cancel");
         self.cx.send_notification(CancelNotification::new(session.to_owned())).map_err(AcpError::from_acp)
+    }
+
+    /// Answers the forwarded permission requests of `session` still waiting, or only request `only`, with Cancelled.
+    pub fn drop_asks(&self, session: &str, only: Option<&str>) {
+        let waiting: Vec<(String, Pending)> = {
+            let mut asks = lock(&self.asks);
+            let ids: Vec<String> = asks.iter().filter(|(id, p)| p.session == session && only.is_none_or(|o| o == id.as_str())).map(|(id, _)| id.clone()).collect();
+            ids.into_iter().filter_map(|id| asks.remove(&id).map(|p| (id, p))).collect()
+        };
+        for (id, pending) in waiting {
+            info!(%session, %id, "waiting permission request cancelled");
+            if pending.reply.send(cancelled()).is_err() {
+                debug!(%session, %id, "cancelled permission request already ended");
+            }
+        }
+    }
+
+    /// True while the agent still waits on this forwarded request.
+    pub fn waits(&self, session: &str, id: &str) -> bool {
+        lock(&self.asks).get(id).is_some_and(|p| p.session == session && !p.reply.is_closed())
+    }
+
+    /// Answers a forwarded permission request of `session` with one of the agent's options.
+    /// Runs `record` while the request is held, so a closing connection cannot clear it in between; sends nothing if it fails.
+    pub fn permit<E>(&self, session: &str, id: &str, option: &str, record: impl FnOnce() -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
+        let mut asks = lock(&self.asks);
+        if !asks.get(id).is_some_and(|p| p.session == session && !p.reply.is_closed() && p.options.iter().any(|o| o == option)) {
+            return Err(AcpError::NoPermit(format!("{id} with option {option}")));
+        }
+        if let Err(e) = record() {
+            return Ok(Err(e));
+        }
+        let pending = asks.remove(id).ok_or_else(|| AcpError::NoPermit(id.to_owned()))?;
+        info!(%session, %id, %option, "permission answered by the user");
+        let response = RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())));
+        if pending.reply.send(response).is_err() {
+            error!(%session, %id, "recorded answer not delivered: the agent stopped waiting");
+        }
+        Ok(Ok(()))
+    }
+
+    /// Changes how the session's later permission requests are answered.
+    pub fn set_policy(&self, session: &str, policy: Policy) {
+        match lock(&self.routes).get_mut(session) {
+            Some(r) if r.policy != policy => {
+                info!(%session, from = ?r.policy, to = ?policy, "permission policy set");
+                r.policy = policy;
+            }
+            Some(_) => {}
+            None => warn!(%session, ?policy, "permission policy for an unrouted session"),
+        }
+    }
+
+    /// Switches the session into plan mode, or back to `home`, the way the agent offers plan; returns the new config options when set through one.
+    pub async fn plan(&self, session: &str, home: &Home, on: bool) -> Result<Option<Vec<SessionConfigOption>>, AcpError> {
+        usable(&self.routes, session, false)?;
+        let mode = if on { PLAN } else { home.mode.as_str() };
+        let updated = match &home.via {
+            Via::SessionMode => {
+                self.cx.send_request(SetSessionModeRequest::new(session.to_owned(), mode.to_owned())).block_task().await.map_err(AcpError::from_acp)?;
+                None
+            }
+            Via::Config(option) => Some(self.send_config(session, option, SessionConfigOptionValue::from(mode)).await?),
+        };
+        info!(%session, %mode, via = ?home.via, "plan mode switched");
+        Ok(updated)
     }
 
     /// Starts ending the connection: requests still waiting fail, the agent gets stdin EOF, then is terminated if it lingers.
@@ -787,6 +946,11 @@ mod tests {
         let ids = |modes: Option<&SessionModeState>| offered(modes, &config).into_iter().map(|c| c.id).collect::<Vec<_>>();
         assert_eq!(ids(None), ["build", "plan"], "config-only modes are offered");
         assert_eq!(ids(Some(&two)), ["default", "plan", "build"], "a config value a session mode names is not repeated");
+        let at = |h: Option<Home>| h.map(|h| (h.mode, h.via));
+        assert_eq!(at(home(Some(&two), &[], None)), Some(("default".into(), Via::SessionMode)));
+        assert_eq!(at(home(Some(&two), &[], Some("agent"))), Some(("agent".into(), Via::SessionMode)), "an applied main mode is home");
+        assert_eq!(at(home(None, &config, None)), Some(("build".into(), Via::Config("mode".into()))), "plan offered only as a config value");
+        assert_eq!(at(home(Some(&one), &[], None)), None);
     }
 
     #[test]

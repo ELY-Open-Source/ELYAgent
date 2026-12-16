@@ -9,7 +9,7 @@ use crate::acp::{AcpError, Caps};
 use crate::agents::{AgentError, Catalog, Decl, Enabled, Found};
 use crate::check::{Checks, Fit};
 use crate::files::FilesError;
-use crate::session::{Meta, SessionError};
+use crate::session::{Meta, Permission, SessionError};
 use crate::store::Event;
 use crate::workflow::WorkflowError;
 
@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 21 requests.
+/// The 22 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -56,6 +56,8 @@ pub enum Call {
     SessionConfig(SessionConfig),
     #[serde(rename = "session.swarm")]
     SessionSwarm(SwarmSwitch),
+    #[serde(rename = "session.permit")]
+    SessionPermit(Grant),
     #[serde(rename = "dirs.list")]
     DirsList(DirsList),
     /// Also makes this thread the one whose new events are pushed to this connection.
@@ -98,6 +100,7 @@ impl Call {
             Self::SessionGoal(_) => "session.goal",
             Self::SessionConfig(_) => "session.config",
             Self::SessionSwarm(_) => "session.swarm",
+            Self::SessionPermit(_) => "session.permit",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
@@ -130,6 +133,8 @@ pub struct Create {
     pub text: String,
     #[serde(default)]
     pub goal: bool,
+    #[serde(default, skip_serializing_if = "Permission::is_auto")]
+    pub permission: Permission,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -150,6 +155,18 @@ pub struct SessionConfig {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
+    /// Left unchanged when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permission: Option<Permission>,
+}
+
+/// Answers the forwarded permission request `id` of a session with one of its option ids.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Grant {
+    pub session: String,
+    pub id: String,
+    pub option: String,
 }
 
 /// Enables, switches, or disables Swarm on an existing idle session; `workflow: null` turns Swarm off.
@@ -284,6 +301,8 @@ pub enum Reply {
     SessionConfig(Box<Meta>),
     #[serde(rename = "session.swarm")]
     SessionSwarm(Box<Meta>),
+    #[serde(rename = "session.permit")]
+    SessionPermit(Box<Meta>),
     #[serde(rename = "dirs.list")]
     DirsList(Dirs),
     #[serde(rename = "thread.read")]
@@ -565,6 +584,7 @@ impl From<&AcpError> for ErrorKind {
             AcpError::ModeLost(_) => Self::ModeLost,
             AcpError::ProcessGroup(_) => Self::ProcessGroup,
             AcpError::Agent(_) => Self::Agent,
+            AcpError::NoPermit(_) => Self::Invalid,
         }
     }
 }

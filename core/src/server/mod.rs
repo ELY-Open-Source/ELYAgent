@@ -248,9 +248,10 @@ impl Core {
                 if c.model.as_deref().is_some_and(|m| m.trim().is_empty()) || c.level.as_deref().is_some_and(|l| l.trim().is_empty()) {
                     return Err(failure(ErrorKind::BadRequest, "session.config model and level must be non-empty when set".to_owned()));
                 }
-                let meta = self.sessions.set_config(&c.session, c.model, c.level)?;
+                let meta = self.sessions.set_config(&c.session, c.model, c.level, c.permission)?;
                 Ok(Reply::SessionConfig(Box::new(meta)))
             }
+            Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option)?))),
             Call::SessionSwarm(s) => {
                 let swarm = match s.workflow {
                     Some(name) => {
@@ -360,7 +361,7 @@ impl Core {
         match (c.agent, c.workflow) {
             (Some(agent), None) => {
                 settings.usable(&agent, c.model.as_deref())?;
-                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, swarm: None, goal: c.goal })
+                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, swarm: None, goal: c.goal, permission: c.permission })
             }
             (None, Some(name)) if c.model.is_none() && c.level.is_none() => {
                 let w = workflow::get(&self.workflows(), &name)?;
@@ -371,7 +372,7 @@ impl Core {
                 let (main, workers): (Vec<_>, Vec<_>) = w.roles.into_iter().partition(|r| r.name == workflow::MAIN);
                 let main = main.into_iter().next().ok_or_else(|| failure(ErrorKind::Invalid, format!("workflow {name} has no main role")))?;
                 let swarm = Swarm { workflow: w.name, workers, prompt: w.prompt };
-                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, swarm: Some(swarm), goal: c.goal })
+                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, swarm: Some(swarm), goal: c.goal, permission: c.permission })
             }
             _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model and level, or a workflow alone".to_owned())),
         }

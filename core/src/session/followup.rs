@@ -133,6 +133,10 @@ fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut
         acp::Event::Config(_) | acp::Event::Thought(_) | acp::Event::Media(_) | acp::Event::Plan(_) | acp::Event::Usage { .. } | acp::Event::Commands(_) => {
             debug!(session = %id, %fork, "follow-up update not part of the answer")
         }
+        acp::Event::Permission(ask) => {
+            error!(session = %id, %fork, permission = %ask.id, "follow-up fork forwarded a permission request");
+            return Err(SessionError::Agent(anyhow::anyhow!("follow-up fork {fork} forwarded permission request {}", ask.id)));
+        }
         acp::Event::ModeLost(mode) => {
             if let Err(e) = conn.cancel(fork) {
                 error!(session = %id, %fork, error = %e, "cancel of a follow-up that lost its Worker mode failed");

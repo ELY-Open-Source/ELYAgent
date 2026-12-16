@@ -4,7 +4,7 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -96,6 +96,35 @@ pub struct Meta {
     // True while status is Running only because Goal is waiting out a retry delay (no active turn yet).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retrying: bool,
+    #[serde(default, skip_serializing_if = "Permission::is_auto")]
+    pub permission: Permission,
+    /// Ids of forwarded permission requests waiting for `session.permit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permits: Vec<String>,
+}
+
+/// How the main agent's permission requests are answered: approved, forwarded to the user, or by read-only rules in the agent's plan mode if it has one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    #[default]
+    Auto,
+    Ask,
+    Plan,
+}
+
+impl Permission {
+    pub(crate) fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+
+    fn policy(self) -> acp::Policy {
+        match self {
+            Self::Auto => acp::Policy::Approve,
+            Self::Ask => acp::Policy::Ask,
+            Self::Plan => acp::Policy::Plan,
+        }
+    }
 }
 
 /// Context window tokens in use and its size.
@@ -113,6 +142,7 @@ pub struct New {
     pub text: String,
     pub swarm: Option<Swarm>,
     pub goal: bool,
+    pub permission: Permission,
 }
 
 #[derive(Debug)]
@@ -168,6 +198,9 @@ struct Agent {
     applied: Mutex<AppliedConfig>,
     /// Spawn-time `(decl, Found, seq)` so hot catalog backfills never write old-process options under an upgraded CLI's cache entry.
     catalog_identity: Option<(Decl, Found, u64)>,
+    /// The mode to leave plan mode for when the agent offers one; `plan` is whether plan mode is set now.
+    home: Option<acp::Home>,
+    plan: AtomicBool,
 }
 
 impl Agent {
@@ -178,8 +211,10 @@ impl Agent {
         worker: Option<String>,
         applied: AppliedConfig,
         catalog_identity: Option<(Decl, Found, u64)>,
+        home: Option<acp::Home>,
     ) -> Self {
-        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity }
+        let plan = AtomicBool::new(home.as_ref().is_some_and(|h| h.mode == acp::PLAN));
+        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity, home, plan }
     }
 }
 
@@ -301,6 +336,18 @@ impl Live {
         save(root, meta)
     }
 
+    /// Cancels the agent's waiting permission requests, records their end and clears them; the caller saves the metadata.
+    pub(super) fn close_asks(&mut self, outcome: store::Resolution) -> anyhow::Result<()> {
+        if let Some(agent) = &self.agent {
+            agent.conn.drop_asks(&agent.session, None);
+        }
+        for id in std::mem::take(&mut self.meta.permits) {
+            info!(session = %self.meta.id, %id, ?outcome, "permission request closed");
+            self.record(Kind::Permission { id, tool: None, options: Vec::new(), outcome: Some(outcome.clone()) })?;
+        }
+        Ok(())
+    }
+
     /// Saves the new status before recording it, so the metadata never claims less than the thread shows.
     fn set_status(&mut self, root: &Path, status: Status) -> anyhow::Result<()> {
         let retrying = status == Status::Running && self.meta.retrying;
@@ -369,6 +416,21 @@ pub struct Sessions {
     rev: Arc<AtomicU64>,
 }
 
+/// Ids of permission requests in the thread with no recorded end, in order.
+fn unanswered(events: &[store::Event]) -> Vec<String> {
+    let mut open: Vec<String> = Vec::new();
+    for e in events {
+        if let Kind::Permission { id, outcome, .. } = &e.kind {
+            match outcome {
+                None if !open.contains(id) => open.push(id.clone()),
+                None => {}
+                Some(_) => open.retain(|o| o != id),
+            }
+        }
+    }
+    open
+}
+
 /// The first message with whitespace runs collapsed, cut to TITLE_CHARS characters; applied on create and on load.
 fn title(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect()
@@ -432,6 +494,14 @@ impl Sessions {
             });
             let seats = swarm::seats(&dir, &meta.workers)?;
             let mut session = Live::new(meta, thread, seats, notes.clone(), rev.clone());
+            for id in unanswered(&events) {
+                info!(session = %name, permission = %id, "permission request of the last Core rejected");
+                session.record(Kind::Permission { id, tool: None, options: Vec::new(), outcome: Some(store::Resolution::Rejected) })?;
+            }
+            if !session.meta.permits.is_empty() {
+                session.meta.permits.clear();
+                save(root, &session.meta)?;
+            }
             if session.meta.status == Status::Running {
                 session.meta.retrying = false;
                 session.meta.run.pending_seq = None;
@@ -523,6 +593,8 @@ impl Sessions {
             workflow: new.swarm.as_ref().map(|s| s.workflow.clone()),
             workers: new.swarm.iter().flat_map(|s| &s.workers).map(|role| Worker { role: role.clone(), acp: None }).collect(),
             goal: new.goal,
+            permission: new.permission,
+            permits: Vec::new(),
             tasks: None,
             progress: None,
             run: Run {
