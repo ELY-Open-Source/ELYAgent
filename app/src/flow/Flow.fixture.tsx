@@ -45,6 +45,37 @@ const SANITIZED: ThreadEvent[] = [
   }),
 ];
 
+/** A finished turn whose work ends in a reply, then a turn that runs a command now. */
+const WORK: ThreadEvent[] = [
+  at({ type: "user", text: "Ship it" }),
+  at({ type: "thought", text: "Plan ", at: 1_000 }),
+  at({ type: "thought", text: "the change", at: 1_500 }),
+  at({ type: "tool", id: "w1", title: "Read pay.rs", kind: "read", status: "completed", at: 2_000 }),
+  at({ type: "text", text: "Editing now.", at: 3_000 }),
+  at({ type: "tool", id: "w2", title: "Edit pay.rs", kind: "edit", status: "completed", at: 5_000 }),
+  at({ type: "tool", id: "w3", title: "cargo build", kind: "execute", status: "failed", at: 8_000 }),
+  at({ type: "text", text: "Done, tests pass.", at: 72_000 }),
+  at({ type: "user", text: "Again", at: 80_000 }),
+  at({ type: "tool", id: "w4", title: "cargo test", kind: "execute", status: "in_progress", at: 81_000 }),
+].map((e, i) => ({ ...e, seq: i + 1 }));
+
+/** A turn whose call starts on the page before the one with its update and reply. */
+const SPLIT: ThreadEvent[] = [
+  { type: "user", text: "Build it" },
+  { type: "tool", id: "c1", title: "cargo build", kind: "execute", status: "in_progress", input: { command: "cargo build" } },
+  { type: "text", text: "Compiling." },
+  { type: "tool", id: "c1", status: "completed", output: "built" },
+  { type: "text", text: "Built." },
+].map((e, i) => ({ ...e, seq: i + 1, at: i * 1_000 }) as ThreadEvent);
+
+/** A turn stuck with a call that never got its last update. */
+const STALE: ThreadEvent[] = [
+  { type: "user", text: "Run it" },
+  { type: "tool", id: "s1", title: "cargo run", kind: "execute", status: "in_progress" },
+  { type: "error", message: "agent exited with code 1", kind: "agent" },
+  { type: "status", status: "stuck" },
+].map((e, i) => ({ ...e, seq: i + 1, at: 0 }) as ThreadEvent);
+
 /** 60 user messages: the flow starts with the newest 30 and reads the first 30 when scrolled near the top. */
 const LONG: ThreadEvent[] = Array.from({ length: 60 }, (_, i) => ({ seq: i + 1, at: 0, type: "user", text: `message ${i + 1}` }) as ThreadEvent);
 
@@ -68,6 +99,8 @@ const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   merged: { all: MERGED, page: 200 },
   tall: { all: TALL, page: 200 },
   mixed: { all: MIXED, page: 200 },
+  work: { all: WORK, page: 8 },
+  split: { all: SPLIT, page: 3 },
 };
 
 function Fixture() {
@@ -88,6 +121,14 @@ function Fixture() {
     } else if (v === "sanitized") {
       events.set(SANITIZED);
       status.set("waiting");
+    } else if (v === "work") {
+      events.set(WORK);
+      status.set("running");
+    } else if (v === "worker") {
+      events.set(WORK);
+    } else if (v === "stale") {
+      events.set(STALE);
+      status.set("stuck");
     } else if (v === "offline") {
       online.set(false);
       events.set(BLOCKS);

@@ -154,3 +154,70 @@ test("multi-line tool titles prefer input.description or the first non-empty lin
   expect(app.shows("text:git status --short")).toBe(true);
   expect(app.shows("id:tool-icon:m2")).toBe(true);
 });
+
+test("a turn's work folds under one line: done it sums the turn up and keeps the reply outside, live it shows the running call", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "work" } });
+  await app.waitFor("id:work:thought:2:toggle");
+  const done = "Worked for 8s · Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed";
+  expect(app.shows(`text:${done}`)).toBe(true);
+  expect(app.accessibility("id:work:thought:2:toggle")!.expanded).toBe(false);
+  expect(app.shows("id:work-failed:work:thought:2")).toBe(true);
+  expect(app.shows("id:tool:w1")).toBe(false);
+  expect(app.shows("text:Done, tests pass.")).toBe(true);
+
+  expect(app.shows("id:working:work:tool:10")).toBe(true);
+  expect(app.shows("id:working:work:tool:10 >> text:cargo test")).toBe(true);
+  expect(app.shows("id:tool:w4")).toBe(false);
+
+  await app.press("id:work:thought:2:toggle");
+  await app.waitFor("id:tool:w1");
+  expect(app.shows("text:Plan the change")).toBe(true);
+  expect(app.shows("text:Editing now.")).toBe(true);
+  expect(app.accessibility("id:work:thought:2:toggle")!.expanded).toBe(true);
+  await app.press("id:work:thought:2:toggle");
+  await app.waitUntil(() => !app.shows("id:tool:w1"));
+});
+
+test("a Worker thread with no status event loaded runs: its live work glows without the session's status", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "worker" } });
+  await app.waitFor("id:working:work:tool:10");
+  expect(app.shows("id:working:work:tool:10 >> text:cargo test")).toBe(true);
+  expect(app.accessibility("id:work:tool:10:toggle")!.expanded).toBe(false);
+});
+
+test("a call left running when its turn got stuck does not glow, and its work stays open", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "stale" } });
+  await app.waitFor("id:tool:s1");
+  expect(app.accessibility("id:work:tool:2:toggle")!.expanded).toBe(true);
+  expect(app.shows("id:running:s1")).toBe(false);
+  expect(app.shows("id:working:work:tool:2")).toBe(false);
+});
+
+test("a work row without its user message shows no duration; opened by hand it stays open when an older page joins into its first thought", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "work-offline" } });
+  await app.waitFor("id:work:thought:3:toggle");
+  expect(app.shows("text:Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed")).toBe(true);
+  expect(app.accessibility("id:work:thought:3:toggle")!.expanded).toBe(false);
+  await app.press("id:work:thought:3:toggle");
+  await app.waitFor("id:tool:w1");
+  await app.press("id:reconnect");
+  await app.waitFor("id:work:thought:2:toggle");
+  expect(app.accessibility("id:work:thought:2:toggle")!.expanded).toBe(true);
+  expect(app.shows("text:Plan the change")).toBe(true);
+  expect(app.shows("text:Worked for 8s · Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed")).toBe(true);
+});
+
+test("a tool call opened by hand stays open when its start arrives in an older page", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "split-offline" } });
+  await app.waitFor("id:work:text:3:toggle");
+  await app.press("id:work:text:3:toggle");
+  await app.waitFor("id:tool:c1");
+  await app.press("id:tool:c1");
+  await app.waitFor("id:output:c1");
+  await app.press("id:reconnect");
+  await app.waitFor("id:work:tool:2:toggle");
+  expect(app.accessibility("id:work:tool:2:toggle")!.expanded).toBe(true);
+  expect(app.accessibility("id:tool:c1")!.expanded).toBe(true);
+  expect(app.shows("id:input:c1")).toBe(true);
+  expect(app.shows("id:output:c1")).toBe(true);
+});

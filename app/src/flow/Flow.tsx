@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, View, windowSize, type ListRef, type ViewRef } from "nsh";
+import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, untracked, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
@@ -7,7 +7,7 @@ import { CodeBlock, Icon, List, TextView } from "../ui/kit";
 import { Shimmer } from "../ui/running";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, row as rows, space, type } from "../ui/tokens";
-import { BlockCache, contentText, duration as took, shown, stuckReason, toolGlyph, toolTitle, type Block, type Took } from "./model";
+import { BlockCache, contentText, duration as took, lastSeq, rows as turnRows, shown, stuckReason, toolGlyph, toolTitle, workCounts, type Block, type Done, type Row, type Took, type Work } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
 export type FlowProps = {
@@ -52,6 +52,17 @@ class Toggles {
   private fresh = new Set<string>();
   /** Moves per tool call: a newer press takes over and an older step that finds a newer count does nothing. */
   private moves = new Map<string, number>();
+  /** Per tool id, the seqs its calls were opened at; a seq stays inside its call's span as updates and older pages widen it. */
+  private pins = new Map<string, number[]>();
+
+  keyFor(id: string, first: number, last: number): string {
+    const seq = this.pins.get(id)?.find((n) => n >= first && n <= last);
+    return `${id}@${seq ?? last}`;
+  }
+
+  pin(id: string, seq: number): void {
+    this.pins.set(id, [...(this.pins.get(id) ?? []), seq]);
+  }
 
   move(id: string): number {
     const n = (this.moves.get(id) ?? 0) + 1;
@@ -95,14 +106,15 @@ function UserBlock(props: { block: BlockOf<"user"> }) {
 }
 
 /** A tool call's input and output: fades in and settles under its row, and fades out before it goes. */
-function ToolDetail(props: { tool: () => Tool; toggles: Toggles }) {
+function ToolDetail(props: { tool: () => Tool; at: string; toggles: Toggles }) {
   const id = props.tool().id;
-  const fresh = props.toggles.takeFresh(id);
+  const at = props.at;
+  const fresh = props.toggles.takeFresh(at);
   const opacity = createAnimatedValue(fresh ? 0 : 1);
   if (fresh) reduceMotion() ? opacity.timing(1, { duration: FADE }) : slide(opacity, 1, duration("sheet"));
   let fading = false;
   effect(() => {
-    if (!props.toggles.closing().has(id)) {
+    if (!props.toggles.closing().has(at)) {
       if (fading) {
         fading = false;
         slide(opacity, 1, reduceMotion() ? FADE : duration("sheet"));
@@ -111,11 +123,11 @@ function ToolDetail(props: { tool: () => Tool; toggles: Toggles }) {
     }
     if (fading) return;
     fading = true;
-    const n = props.toggles.move(id);
+    const n = props.toggles.move(at);
     (reduceMotion() ? opacity.timing(0, { duration: FADE }) : slide(opacity, 0, duration("sheet"))).then(() => {
-      if (!props.toggles.current(id, n)) return;
-      props.toggles.set("closing", id, false);
-      props.toggles.set("open", id, false);
+      if (!props.toggles.current(at, n)) return;
+      props.toggles.set("closing", at, false);
+      props.toggles.set("open", at, false);
     });
   });
   const output = () => {
@@ -130,15 +142,17 @@ function ToolDetail(props: { tool: () => Tool; toggles: Toggles }) {
   );
 }
 
-function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: () => boolean }) {
+function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () => boolean }) {
   const tool = () => props.block().tool;
   const id = () => tool().id;
-  const open = () => props.toggles.open().has(id()) && !props.toggles.closing().has(id());
+  const at = () => props.toggles.keyFor(id(), props.block().first, props.block().last);
+  const open = () => props.toggles.open().has(at()) && !props.toggles.closing().has(at());
   const toggle = () => {
     if (!open()) {
-      props.toggles.opened(id());
+      if (!props.toggles.open().has(at())) props.toggles.pin(id(), props.block().last);
+      props.toggles.opened(at());
     } else {
-      props.toggles.set("closing", id(), true);
+      props.toggles.set("closing", at(), true);
     }
   };
   const title = () => toolTitle(tool(), t(`tool.kind.${tool().kind ?? "other"}` as const));
@@ -184,10 +198,10 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
             <Icon glyph={toolGlyph(tool().kind)} variant="muted" size="small" label={null} />
           </View>
         </View>
-        {props.online() && (status() === "pending" || status() === "in_progress") ? <Shimmer testID={`running:${id()}`}>{titleText()}</Shimmer> : titleText()}
+        {props.live() && (status() === "pending" || status() === "in_progress") ? <Shimmer testID={`running:${id()}`}>{titleText()}</Shimmer> : titleText()}
         {status() === "failed" ? <Icon testID={`failed:${id()}`} glyph="alert" variant="accent" size="small" label={null} /> : null}
       </View>
-      {props.toggles.open().has(id()) ? <ToolDetail tool={tool} toggles={props.toggles} /> : null}
+      {props.toggles.open().has(at()) ? <ToolDetail tool={tool} at={at()} toggles={props.toggles} /> : null}
     </View>
   );
 }
@@ -231,6 +245,95 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
 
 const said = (d: Took): string => (d.key === "time.seconds" ? t(d.key, d.values) : t(d.key, d.values));
 
+/** What a live turn does now: the title of the tool call with the latest event, thinking, or working. */
+function nowDoing(work: Work): string {
+  const last = work.items.reduce((a, b) => (lastSeq(b) > lastSeq(a) ? b : a));
+  if (last?.type === "tool") return toolTitle(last.tool, t(`tool.kind.${last.tool.kind ?? "other"}` as const));
+  return last?.type === "thought" ? t("flow.work.thinking") : t("flow.work.running");
+}
+
+/** A finished turn's summary: how long it worked, its tool calls by kind, thoughts and failures. */
+function summary(work: Work): string {
+  const parts = workCounts(work.items).map((c) => t(`${c.key}.${c.n === 1 ? "one" : "other"}` as "flow.work.read.one", { n: c.n }));
+  return (work.start === null ? parts : [t("flow.work.done", { duration: said(took(work.end - work.start)) }), ...parts]).join(" · ");
+}
+
+/** One item of a turn's work. */
+function WorkItem(props: { item: () => Done; toggles: Toggles; live: () => boolean; online: () => boolean; onOpen: (role: string) => void }) {
+  const kind = untracked(() => props.item().type);
+  if (kind === "tool") return <ToolBlock block={props.item as BlockOf<"tool">} toggles={props.toggles} live={props.live} />;
+  if (kind === "consult") return <ConsultBlock block={props.item as BlockOf<"consult">} online={props.online} onOpen={props.onOpen} />;
+  const text = () => (props.item() as Extract<Block, { type: "text" | "thought" }>).text;
+  if (kind === "thought") {
+    return (
+      <View testID={`thought:${props.item().key}`} selectable>
+        <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+          {text()}
+        </Text>
+      </View>
+    );
+  }
+  return <TextView testID={`text:${props.item().key}`} markdown={text()} selectable styles={TEXT} />;
+}
+
+/** A turn's tool calls, thoughts and the text between them under one line (A55, Lody): live it shows what runs now and glows; done it sums the turn up. A turn without a reply opens on its own. */
+function WorkBlock(props: {
+  work: () => Work;
+  live: () => boolean;
+  open: () => boolean;
+  fresh: () => boolean;
+  onToggle: () => void;
+  toggles: Toggles;
+  online: () => boolean;
+  onOpen: (role: string) => void;
+}) {
+  const key = () => props.work().key;
+  const failed = () => props.work().items.some((b) => b.type === "tool" && b.tool.status === "failed");
+  const line = () => (props.live() ? nowDoing(props.work()) : summary(props.work()));
+  const lineText = () => (
+    <Text testID={`work-line:${key()}`} class="text-muted-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+      {line()}
+    </Text>
+  );
+  return (
+    <View testID={key()} style={{ gap: PART_GAP }}>
+      <View
+        testID={`${key()}:toggle`}
+        role="button"
+        focusable
+        accessibilityLabel={line()}
+        accessibilityState={{ expanded: props.open() }}
+        onPress={props.onToggle}
+        hoverStyle={{ backgroundColor: rowHover() }}
+        activeStyle={{ opacity: 0.78 }}
+        focusVisibleStyle={{ backgroundColor: rowFocus() }}
+        style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT, paddingHorizontal: space(1), marginHorizontal: -space(1), borderRadius: space(1), ...tactile("background-color, opacity") }}
+      >
+        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: props.open() ? "0deg" : "-90deg" }}>
+          <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+        </View>
+        {props.live() ? <Shimmer testID={`working:${key()}`}>{lineText()}</Shimmer> : lineText()}
+        {failed() ? <Icon testID={`work-failed:${key()}`} glyph="alert" variant="accent" size="small" label={null} /> : null}
+      </View>
+      {props.open() ? <WorkItems work={props.work} fresh={props.fresh()} toggles={props.toggles} live={props.live} online={props.online} onOpen={props.onOpen} /> : null}
+    </View>
+  );
+}
+
+/** A work row's items, fading in with a small settle when the user opens them (A54); shown at once when the row is drawn open. */
+function WorkItems(props: { work: () => Work; fresh: boolean; toggles: Toggles; live: () => boolean; online: () => boolean; onOpen: (role: string) => void }) {
+  const fresh = props.fresh;
+  const shown = createAnimatedValue(fresh ? 0 : 1);
+  if (fresh) void (reduceMotion() ? shown.timing(1, { duration: FADE }) : slide(shown, 1, duration("sheet")));
+  return (
+    <View testID={`${props.work().key}:items`} style={{ gap: PART_GAP, paddingLeft: icon.box + space(2), opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown, -NUDGE / 2)] }}>
+      <Each of={props.work().items} key={(b) => b.key}>
+        {(item) => <WorkItem item={item} toggles={props.toggles} live={props.live} online={props.online} onOpen={props.onOpen} />}
+      </Each>
+    </View>
+  );
+}
+
 function StuckFooter(props: { events: () => readonly ThreadEvent[]; canContinue: () => boolean; onContinue: () => void }) {
   const opacity = createAnimatedValue(0);
   reduceMotion() ? opacity.timing(1, { duration: FADE }) : slide(opacity, 1, duration("sheet"));
@@ -261,12 +364,46 @@ function StuckFooter(props: { events: () => readonly ThreadEvent[]; canContinue:
   );
 }
 
-/** The selected thread's events as 4 kinds of blocks in a virtual list that opens at the end, reads older pages near the top, and ends with the stuck reason and Continue. */
+/** The selected thread's events as user messages, replies and each turn's work in a virtual list that opens at the end, reads older pages near the top, and ends with the stuck reason and Continue. */
 export function Flow(props: FlowProps) {
   const toggles = new Toggles();
   const cache = new BlockCache();
-  const items = computed(() => cache.update(props.events()));
+  let from: readonly Block[] = [];
+  let drawn: Row[] = [];
+  const items = computed(() => {
+    const list = cache.update(props.events());
+    if (list !== from) [from, drawn] = [list, turnRows(list, drawn)];
+    return drawn;
+  });
   const last = computed(() => items()[items().length - 1]?.key);
+  /** The thread runs: the session's status on the main thread; on a Worker thread its latest status event, or running when none is loaded, since a Worker turn's end status is always on the newest page. */
+  const running = () => (props.status() ?? props.events().findLast((e) => e.type === "status")?.status ?? "running") === "running";
+  /** The work row of the turn that runs now; none when the thread is idle or Core is away. */
+  const live = computed(() => {
+    if (!props.online() || !running()) return null;
+    const list = items();
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].type === "user") return null;
+      if (list[i].type === "work") return list[i].key;
+    }
+    return null;
+  });
+  /** Work rows the user opened or closed, each by a seq inside its span, which only widens as events append and older pages arrive; the rest open when their turn ended without a reply. */
+  const chosen = signal<readonly { seq: number; open: boolean }[]>([]);
+  const choice = (work: Work) => chosen().find((c) => c.seq >= work.first && c.seq <= work.last);
+  const workOpen = (work: Work) => choice(work)?.open ?? (live() !== work.key && !work.answered);
+  /** A seq inside the work row the user just opened, whose items fade in once. */
+  let opening: number | null = null;
+  const toggleWork = (work: Work) => {
+    const open = !workOpen(work);
+    opening = open ? work.last : null;
+    chosen.set([...chosen().filter((c) => c !== choice(work)), { seq: work.last, open }]);
+  };
+  const takeFresh = (work: Work) => {
+    const hit = opening !== null && opening >= work.first && opening <= work.last;
+    if (hit) opening = null;
+    return hit;
+  };
   let list: ListRef | undefined;
   let reading = false;
   /** The first row has its real size; before that the list measures by estimates and every row looks near the top. */
@@ -285,7 +422,7 @@ export function Flow(props: FlowProps) {
     return (await cell?.ref?.measure())?.bounds.size.height ?? null;
   };
   /** An older page's text joined into the row the viewport started in: that row has a new key and grew at its top, so scroll back to the text that was shown. */
-  const keep = async (head: Extract<Block, { type: "text" }>, offset: number, h0: number) => {
+  const keep = async (head: Extract<Row, { type: "text" }>, offset: number, h0: number) => {
     const k = items().findIndex((b) => b.type === "text" && b.from < head.from && b.to >= head.from);
     if (k < 0) return;
     await list?.measureScrollPosition();
@@ -293,12 +430,12 @@ export function Flow(props: FlowProps) {
     if (h1 === null) return console.warn(`flow: no cell for joined row ${items()[k].key}; position not kept`);
     list?.scrollToIndex({ index: k, viewOffset: -(offset + h1 - h0), animated: false });
   };
-  /** Reads a page when the list approaches its start, then more while the viewport stays in reach of the top; asked again when the first row is laid out and on reconnecting. */
+  /** Reads a page when the list approaches its start, then more while the viewport stays in reach of the top or the first row is a turn's work without its user message; asked again when the first row is laid out and on reconnecting. */
   const pull = async (approached = false) => {
     if (!laid || !props.online() || reading) return;
     reading = true;
     try {
-      for (let read = approached; props.online() && props.more() && (read || (await near())); read = false) {
+      for (let read = approached; props.online() && props.more() && (read || items()[0]?.type === "work" || (await near())); read = false) {
         const first = props.events()[0]?.seq;
         const at = await list?.measureScrollPosition();
         const head = items()[0];
@@ -355,18 +492,28 @@ export function Flow(props: FlowProps) {
               void pull();
             }}
           >
-            {kind() === "user" ? <UserBlock block={block as BlockOf<"user">} /> : null}
+            {kind() === "user" ? <UserBlock block={block as () => Extract<Row, { type: "user" }>} /> : null}
             {kind() === "text" ? (
               <TextView
                 testID={`text:${block().key}`}
-                markdown={(block() as Extract<Block, { type: "text" }>).text}
+                markdown={(block() as Extract<Row, { type: "text" }>).text}
                 options={{ streaming: props.online() && props.status() === "running" && block().key === last() }}
                 selectable
                 styles={TEXT}
               />
             ) : null}
-            {kind() === "tool" ? <ToolBlock block={block as BlockOf<"tool">} toggles={toggles} online={props.online} /> : null}
-            {kind() === "consult" ? <ConsultBlock block={block as BlockOf<"consult">} online={props.online} onOpen={props.onOpen} /> : null}
+            {kind() === "work" ? (
+              <WorkBlock
+                work={block as () => Work}
+                live={() => live() === block().key}
+                open={() => workOpen(block() as Work)}
+                fresh={() => takeFresh(block() as Work)}
+                onToggle={() => toggleWork(block() as Work)}
+                toggles={toggles}
+                online={props.online}
+                onOpen={props.onOpen}
+              />
+            ) : null}
           </View>
         );
       }}
