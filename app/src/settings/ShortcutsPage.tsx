@@ -1,0 +1,112 @@
+import { cleanup, effect, keymap, signal, Text, token, View, type ViewRef } from "nsh";
+import { t } from "nsh/i18n";
+import { COMMANDS, recordKey, type CommandId, type Shortcuts } from "../commands/shortcuts";
+import { escapeLayer } from "../ui/escape";
+import { radius, row, space, type } from "../ui/tokens";
+import { ActionKey, hairline, rowHover, SettingsGroup, SettingsRow } from "./controls";
+
+/** The shortcuts page: each command with its keystroke; a press on the key box records the next key press. */
+export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: CommandId) => string }) {
+  const s = props.shortcuts;
+  const note = signal<{ text: string; error: boolean } | null>(null);
+  const small = { fontSize: type.small.size, lineHeight: type.small.line };
+
+  const stop = () => s.recording.set(null);
+  effect(() => {
+    if (s.recording() !== null) escapeLayer({ close: stop, text: true });
+  });
+  cleanup(stop);
+  const start = (id: CommandId, ref: ViewRef | undefined) => {
+    note.set(null);
+    s.recording.set(id);
+    ref?.focus();
+  };
+  const take = (id: CommandId, e: Parameters<typeof recordKey>[0]) => {
+    const got = recordKey(e);
+    if ("wait" in got) return;
+    if ("cancel" in got) return stop();
+    if ("clear" in got) {
+      s.assign(id, null);
+      return stop();
+    }
+    if ("error" in got) {
+      note.set({ text: got.error === "reserved" ? t("settings.shortcuts.reserved", { keys: got.keys }) : t("settings.shortcuts.modifier"), error: true });
+      return;
+    }
+    const from = s.assign(id, got.keys);
+    note.set(from === null ? null : { text: t("settings.shortcuts.moved", { keys: keymap.label(got.keys), command: props.label(from) }), error: false });
+    stop();
+  };
+
+  return (
+    <View testID="settings-shortcuts" style={{ gap: space(3) }}>
+      <Text class="text-muted-foreground" style={small}>
+        {t("settings.shortcuts.hint")}
+      </Text>
+      {note() !== null || s.error() !== null ? (
+        <Text testID="shortcuts-note" class={s.error() !== null || note()!.error ? "text-destructive" : "text-muted-foreground"} style={small}>
+          {s.error() !== null ? t("settings.shortcuts.failed", { reason: s.error()! }) : note()!.text}
+        </Text>
+      ) : null}
+      <SettingsGroup>
+        {COMMANDS.map((id) => {
+          let ref: ViewRef | undefined;
+          const live = () => s.recording() === id;
+          const keys = () => s.keys(id);
+          return (
+            <SettingsRow testID={`shortcut-row:${id}`} label={props.label(id)}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), flexShrink: 1, minWidth: 0 }}>
+                {s.broken()[id] !== undefined ? (
+                  <Text testID={`shortcut-broken:${id}`} class="text-destructive" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                    {t("settings.shortcuts.failed", { reason: s.broken()[id]! })}
+                  </Text>
+                ) : null}
+                <View
+                  ref={(r) => (ref = r)}
+                  testID={`shortcut:${id}`}
+                  role="button"
+                  focusable
+                  accessibilityLabel={t("settings.shortcuts.field", { command: props.label(id) })}
+                  accessibilityValue={{ text: live() ? t("settings.shortcuts.recording") : keys() !== null ? keymap.label(keys()!) : t("settings.shortcuts.none") }}
+                  onPress={() => (live() ? stop() : start(id, ref))}
+                  onKeyDown={(e) => {
+                    if (live()) take(id, e);
+                  }}
+                  onBlur={() => live() && stop()}
+                  captureKeys={live() ? "all" : "none"}
+                  hoverStyle={{ backgroundColor: rowHover() }}
+                  focusVisibleStyle={{ borderColor: token("ring") }}
+                  style={{
+                    minWidth: space(20),
+                    height: row.text,
+                    paddingHorizontal: space(2),
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderWidth: 1,
+                    borderRadius: radius.key,
+                    borderColor: live() ? token("ring") : hairline(),
+                  }}
+                >
+                  <Text class={keys() === null && !live() ? "text-muted-foreground" : "text-foreground"} style={{ ...small, fontFamily: token("font-mono"), numberOfLines: 1 }}>
+                    {live() ? t("settings.shortcuts.recording") : keys() !== null ? keymap.label(keys()!) : t("settings.shortcuts.none")}
+                  </Text>
+                </View>
+              </View>
+            </SettingsRow>
+          );
+        })}
+      </SettingsGroup>
+      <View style={{ flexDirection: "row" }}>
+        <ActionKey
+          testID="shortcuts-reset"
+          label={t("settings.shortcuts.reset")}
+          onPress={() => {
+            stop();
+            note.set(null);
+            s.reset();
+          }}
+        />
+      </View>
+    </View>
+  );
+}

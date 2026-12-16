@@ -1,5 +1,5 @@
 import { batch, cleanup, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
-import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
+import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { DesktopLayout } from "./chrome/DesktopLayout";
 import { WINDOW_BAR_H } from "./chrome/WindowBar";
@@ -40,11 +40,14 @@ import { ConnectionPage } from "./settings/ConnectionPage";
 import { IconKey } from "./settings/controls";
 import { PrefsStore, windowLook } from "./settings/prefs";
 import { createSettingsNav, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
+import { appCommands } from "./commands/app";
+import { bindCommands, CommandPalette } from "./commands/Palette";
+import { createShortcuts } from "./commands/shortcuts";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
-import { trayIcon } from "./tray/icon";
-import { fallbackSelection, isSelected, readUpTo, selectionExists, type ThreadSelection } from "./tree/model";
+import { showTray } from "./tray/icon";
+import { canCreate, fallbackSelection, isSelected, readUpTo, selectionExists, type ThreadSelection } from "./tree/model";
 import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
-import { SessionTree } from "./tree/SessionTree";
+import { SessionTree, type TreeControls } from "./tree/SessionTree";
 
 
 type NavState = {
@@ -214,23 +217,7 @@ function App(props: { prefs: PrefsStore }) {
     }
   });
 
-  if (desktop && desktopConn && desktopAvailable) {
-    effect(() => {
-      const allOnline = machines().filter((m) => m.machine.online);
-      const listed = desktopConn.local.listed() || allOnline.length > 0;
-      const sessions = allOnline.flatMap((m) => m.sessions);
-      Tray.set({
-        icon: trayIcon(listed, sessions),
-        tooltip: t("app.name"),
-        menu: [
-          { label: t("tray.open"), onSelect: show },
-          { label: t("tray.quit"), role: "quit" },
-        ],
-        onClick: show,
-      });
-    });
-    cleanup(() => Tray.set(null));
-  }
+  if (desktop && desktopConn && desktopAvailable) showTray(machines, desktopConn.local.listed, show);
   const notify = desktop ? createNotify() : null;
   notify?.watch({
     machines,
@@ -293,6 +280,7 @@ function App(props: { prefs: PrefsStore }) {
   };
 
   const startNewSession = (at: { machine: string; dir: string } | null) => {
+    if (!canCreate(machines())) return;
     batch(() => {
       closeSettings(false);
       const open = selected();
@@ -834,8 +822,15 @@ function App(props: { prefs: PrefsStore }) {
       chromeOpacity={settings.treeOpacity}
       notice={notice}
       emptyState={desktop ? undefined : mobileEmpty}
+      controls={(c) => (tree = c)}
     />
   );
+
+  const shortcuts = desktop ? createShortcuts() : null;
+  const paletteOpen = signal(false);
+  let tree: TreeControls | undefined;
+  const commands = appCommands({ selected, session, online, canContinue, dockOpen, dockMode, setDock, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen });
+  if (shortcuts) bindCommands(commands, shortcuts);
 
   if (!desktop) {
     return (
@@ -943,6 +938,7 @@ function App(props: { prefs: PrefsStore }) {
           agents={renderAgents}
           workflows={renderWorkflows}
           notify={notify ?? undefined}
+          shortcuts={{ table: shortcuts!, label: (id) => commands[id].label() }}
         />
       )}
       header={renderHeader}
@@ -961,7 +957,12 @@ function App(props: { prefs: PrefsStore }) {
         )
       }
       composer={() => renderComposer()}
-      dialog={() => <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />}
+      dialog={() => (
+        <>
+          <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />
+          <CommandPalette open={paletteOpen} commands={commands} shortcuts={shortcuts!} onClose={() => paletteOpen.set(false)} />
+        </>
+      )}
     />
   );
 }

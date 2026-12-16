@@ -1,6 +1,7 @@
 import { Themes } from "ely/ui";
 import { locale, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
 import { setLocale } from "nsh/i18n";
+import { createShortcuts } from "../commands/shortcuts";
 import { createNotify } from "../net/notify";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, type PanelMode } from "../panel/model";
@@ -71,6 +72,8 @@ function Fixture() {
   };
 
   const prefs = signal(makePrefs(true));
+  const keyed = new Map<string, string>();
+  const shortcuts = createShortcuts({ getItem: async (k) => keyed.get(k) ?? null, setItem: async (k, v) => void keyed.set(k, v) });
   const notified = new Map<string, string>();
   const notify = createNotify(
     { permission: async () => "default", requestPermission: async () => "denied", show: async () => true, on: () => () => {} },
@@ -242,6 +245,7 @@ function Fixture() {
                   </Text>
                 )}
                 notify={notify}
+                shortcuts={{ table: shortcuts, label: (id) => `cmd ${id}` }}
               />
             </View>
           ) : null}

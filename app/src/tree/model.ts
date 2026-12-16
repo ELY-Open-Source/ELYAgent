@@ -64,6 +64,9 @@ const NEEDS: ReadonlySet<RowState | null> = new Set<RowState | null>(["approval"
 export const needsYou = (session: Session) => !session.archived && NEEDS.has(rowState(session));
 
 /** A reply the user has not read: a turn ended after the sequence read up to. */
+/** Whether a new session can start: some machine is online. */
+export const canCreate = (groups: readonly MachineSessions[]) => groups.some((m) => m.machine.online);
+
 export const unread = (session: Session) => (session.ended ?? 0) > (session.seen ?? 0);
 
 /** The turn end to mark read, when the main thread on screen is the one Core pushes, Core is online and the view holds an end above what was read; else null. */

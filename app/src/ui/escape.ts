@@ -1,10 +1,14 @@
-import { cleanup, Keyboard, keymap } from "nsh";
+import { cleanup, Keyboard, keymap, signal, untracked } from "nsh";
 
-/** A layer Escape closes: `text` when it also closes from a text field, `own` when its own field has the focus. */
-export type EscapeLayer = { close: () => void; text: boolean; own?: () => boolean };
+/** A layer Escape closes: `text` when it also closes from a text field, `own` when its own field has the focus, `modal` when it is a dialog over the app. */
+export type EscapeLayer = { close: () => void; text: boolean; own?: () => boolean; modal?: boolean };
 
 /** The open layers, oldest first: each joins as it opens and never moves, so Escape follows the order they opened in. */
 const open: EscapeLayer[] = [];
+const modals = signal(0);
+
+/** Whether a dialog is open over the app; the app's shortcuts rest meanwhile. */
+export const modalOpen = () => modals() > 0;
 
 /** The newest layer that closes from a text field, unless a layer that does not opened after it and its own field is not the focus; with none, the field is left as Escape leaves it. */
 function closeTop() {
@@ -20,6 +24,10 @@ function closeTop() {
 /** Opens `layer` until the calling component or effect ends; NSH runs the newest binding that may fire, the newest layer's out of a text field and the newest `always` one in it. */
 export function escapeLayer(layer: EscapeLayer) {
   open.push(layer);
+  if (layer.modal) modals.set(untracked(modals) + 1);
   keymap.bind({ escape: layer.text ? closeTop : layer.close }, layer.text ? { when: "always" } : undefined);
-  cleanup(() => open.splice(open.indexOf(layer), 1));
+  cleanup(() => {
+    open.splice(open.indexOf(layer), 1);
+    if (layer.modal) modals.set(untracked(modals) - 1);
+  });
 }

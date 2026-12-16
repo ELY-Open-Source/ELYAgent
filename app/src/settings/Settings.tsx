@@ -22,6 +22,7 @@ import {
 } from "nsh";
 import { t } from "nsh/i18n";
 import { Picker } from "../composer/Picker";
+import type { CommandId, Shortcuts } from "../commands/shortcuts";
 import type { Notify } from "../net/notify";
 import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
@@ -30,18 +31,22 @@ import { Icon } from "../ui/kit";
 import { crossFade, duration, NUDGE, nudge, press, slide, tactile } from "../ui/motion";
 import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { BackdropCard } from "./BackdropCard";
+import { ShortcutsPage } from "./ShortcutsPage";
 import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
 
-export const SETTINGS_TABS = ["connection", "agents", "workflows", "appearance", "language"] as const;
-export type SettingsTab = (typeof SETTINGS_TABS)[number];
+const ALL_TABS = ["connection", "agents", "workflows", "appearance", "language", "shortcuts"] as const;
+export type SettingsTab = (typeof ALL_TABS)[number];
+/** The pages this platform shows: shortcuts only on desktop. */
+const SETTINGS_TABS: readonly SettingsTab[] = ALL_TABS.filter((tab) => tab !== "shortcuts" || platform.desktop);
 
-const TAB_LABEL_KEY = {
+export const TAB_LABEL_KEY = {
   connection: "settings.tab.connection",
   agents: "settings.tab.agents",
   workflows: "settings.tab.workflows",
   appearance: "settings.tab.appearance",
   language: "settings.tab.language",
+  shortcuts: "settings.tab.shortcuts",
 } as const;
 
 const TAB_GLYPH: Record<SettingsTab, IconGlyph> = {
@@ -50,6 +55,7 @@ const TAB_GLYPH: Record<SettingsTab, IconGlyph> = {
   workflows: "loop",
   appearance: "eyedropper",
   language: "type",
+  shortcuts: "keyboard",
 };
 
 const R = space(1);
@@ -135,11 +141,10 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
       void half(navOpacity, 1);
       return;
     }
-    const targetTab = nextTab ?? "appearance";
+    tab.set(nextTab ?? "appearance");
     void half(treeOpacity, 0).then(() => {
       if (id !== moves) return;
       batch(() => {
-        tab.set(targetTab);
         open.set(true);
         navMounted.set(true);
         treeParked.set(true);
@@ -478,6 +483,8 @@ export type SettingsPaneProps = {
   connection?: () => JSX.Element | null;
   agents?: (machineId: () => string | null) => JSX.Element | null;
   workflows?: (machineId: () => string | null) => JSX.Element | null;
+  /** The shortcut table and each command's name, for the shortcuts page. */
+  shortcuts?: { table: Shortcuts; label: (id: CommandId) => string };
   /** The desktop-notification switch, shown on the appearance page on desktop. */
   notify?: Notify;
 };
@@ -739,6 +746,8 @@ export function SettingsPane(props: SettingsPaneProps) {
                 ) : null}
               </View>
             ) : null}
+
+            {shownTab() === "shortcuts" && props.shortcuts ? <ShortcutsPage shortcuts={props.shortcuts.table} label={props.shortcuts.label} /> : null}
 
             {shownTab() === "language" ? (
               <View testID="settings-language" style={{ gap: SECTION_GAP }}>

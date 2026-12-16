@@ -126,6 +126,16 @@ test("settings replaces the sidebar with the settings directory, switches langua
   await app.waitFor("id:settings-screen");
 });
 
+test("with every machine offline the new-session shortcut does nothing, so Settings stays open", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
+  await app.waitFor("id:composer-card");
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-screen");
+  await app.keyboard.press("mod+n");
+  await new Promise((r) => setTimeout(r, 300));
+  expect(app.shows("id:settings-screen")).toBe(true);
+});
+
 test("opening Settings over an active sidebar search hides the search; Escape closes Settings first, revealing the search, and the next Escape closes the search", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
   await app.waitFor("id:conn");

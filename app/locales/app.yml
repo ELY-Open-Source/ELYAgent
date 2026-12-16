@@ -149,6 +149,18 @@ tree.state.failed:
 tree.state.plan:
   en: "Plan ready"
   zh-CN: "计划就绪"
+palette.title:
+  en: "Command palette"
+  zh-CN: "命令面板"
+palette.field:
+  en: "Type a command"
+  zh-CN: "输入命令"
+palette.empty:
+  en: "No matching commands"
+  zh-CN: "无匹配命令"
+palette.settings.page:
+  en: "Settings: %{page}"
+  zh-CN: "设置：%{page}"
 notify.approval:
   en: "Waiting for your approval"
   zh-CN: "等待你的审批"

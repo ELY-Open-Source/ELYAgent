@@ -31,7 +31,7 @@ import { ContextMenu, Icon, Input, MenuItem, StatusDot } from "../ui/kit";
 import { Breath } from "../ui/running";
 import { duration, fade, press, slide, tactile } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
-import { ago, formatProgress, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATUS_KEY, statusVariant, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
+import { ago, canCreate as canCreateOn, formatProgress, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATUS_KEY, statusVariant, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
 export type SessionTreeProps = {
   machines: () => readonly MachineSessions[];
@@ -54,6 +54,8 @@ export type SessionTreeProps = {
   notice?: () => JSX.Element | null;
   /** Optional empty-state view shown inside the scrollable area when no rows are displayed and no search query is active. */
   emptyState?: () => JSX.Element | null;
+  /** Hands the caller the search and rename the command palette runs. */
+  controls?: (c: TreeControls) => void;
 };
 
 type Kind<K extends SidebarRow["kind"]> = Extract<SidebarRow, { kind: K }>;
@@ -187,6 +189,14 @@ type ThreadProps = {
 
 const STATE_KEY = { approval: "tree.state.approval", input: "tree.state.input", failed: "tree.state.failed", plan: "tree.state.plan" } as const;
 type Change = Omit<Update, "session">;
+/** What the command palette runs in the sidebar: open the search, rename a row in place, pin or archive with errors shown over the list. */
+export type TreeControls = {
+  search: () => void;
+  /** Whether the session's row is on the list now, and the list takes changes: renaming needs the row. */
+  shows: (machine: string, session: string) => boolean;
+  rename: (machine: string, session: string) => void;
+  update: (target: { machine: string; session: string }, change: Change) => void;
+};
 
 function SessionRow(
   props: ThreadProps & {
@@ -226,7 +236,7 @@ function SessionRow(
   const trashHover = signal(false);
   const canDelete = () => platform.desktop && Boolean(props.onDelete);
   const showDelete = () => canDelete() && online() && (props.near() === key() || props.inside() === key());
-  const editing = () => props.renaming() === key();
+  const editing = computed(() => props.renaming() === key());
   const draft = signal("");
   const label = () => {
     const parts = [stateText(), session().title, when()];
@@ -239,10 +249,10 @@ function SessionRow(
   };
   const target = () => ({ machine: machine().id, session: session().id });
   const update = (change: Change) => props.onUpdate?.(target(), change);
-  const rename = () => {
-    draft.set(session().title);
-    props.renaming.set(key());
-  };
+  const rename = () => props.renaming.set(key());
+  effect(() => {
+    if (editing()) untracked(() => draft.set(session().title));
+  });
   const commit = () => {
     if (!editing()) return;
     props.renaming.set(null);
@@ -503,8 +513,10 @@ export function SessionTree(props: SessionTreeProps) {
   });
 
   let searchRow: ViewRef | undefined;
+  let searchInput: ViewRef | undefined;
   const search = () => {
     if (locked()) return;
+    if (searching()) return searchInput?.focus();
     folded.set(new Set());
     searching.set(true);
   };
@@ -551,7 +563,7 @@ export function SessionTree(props: SessionTreeProps) {
     });
   });
 
-  const canCreate = () => props.machines().some((m) => m.machine.online);
+  const canCreate = () => canCreateOn(props.machines());
   const hasSessions = computed(() => props.machines().some((m) => m.sessions.length > 0));
   const pick = (sel: ThreadSelection) => {
     if (!locked()) props.onSelect(sel);
@@ -574,6 +586,12 @@ export function SessionTree(props: SessionTreeProps) {
         });
       }
     : undefined;
+  props.controls?.({
+    search,
+    shows: (machine, session) => !locked() && model().rows.some((r) => r.key === `session:${machine}:${session}`),
+    rename: (machine, session) => renaming.set(`session:${machine}:${session}`),
+    update: (target, change) => update?.(target, change),
+  });
   const threadProps = { selected: props.selected, onSelect: pick };
 
   return (
@@ -632,6 +650,7 @@ export function SessionTree(props: SessionTreeProps) {
           </View>
           {searching() ? (
             <Input
+              ref={(r) => (searchInput = r)}
               testID="search-input"
               autoFocus
               accessibilityLabel={t("tree.search")}

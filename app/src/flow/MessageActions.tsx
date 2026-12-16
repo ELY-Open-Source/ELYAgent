@@ -66,7 +66,7 @@ export function MessageActions(props: MessageActionsProps) {
   };
   effect(() => {
     if (!asking()) return;
-    escapeLayer({ close, text: true });
+    escapeLayer({ close, text: true, modal: true });
     if (cancelRef) {
       cancelRef.focus();
       setAccessibilityFocus(cancelRef);

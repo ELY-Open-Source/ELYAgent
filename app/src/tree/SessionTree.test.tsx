@@ -541,3 +541,28 @@ test("a session with a pull request shows its number in the row and its state in
   expect(app.texts().filter((x) => x.startsWith("PR #"))).toEqual(["PR #12"]);
   expect(app.accessibility("id:session:local:pinme")!.label).toContain("PR #12 Merged");
 });
+
+test("the palette's rename keeps the typed title over pushes, needs the row on the list, and its search focuses the field again", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "inbox" } });
+  await app.waitFor("id:session:local:pinme");
+  await app.host.send("ctl-shows");
+  await app.waitFor("text:shows:true");
+  await app.host.send("ctl-rename");
+  await app.waitFor("id:rename:local:pinme");
+  await app.clear("id:rename:local:pinme");
+  await app.type("id:rename:local:pinme", "Half typed");
+  await app.host.send("touch-pinme");
+  expect(app.value("id:rename:local:pinme")).toBe("Half typed");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:rename:local:pinme"));
+
+  await app.host.send("ctl-search");
+  await app.type("id:search-input", "zzz");
+  await app.host.send("ctl-shows");
+  await app.waitFor("text:shows:false");
+  await app.type("id:note", "n");
+  await app.host.send("ctl-search");
+  await app.keyboard.press("y");
+  expect(app.value("id:search-input")).toBe("zzzy");
+  expect(app.value("id:note")).toBe("n");
+});

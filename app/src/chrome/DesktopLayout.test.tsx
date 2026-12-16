@@ -20,3 +20,11 @@ test("a wide row keeps the dock beside the thread; a narrow one lays it over the
   await narrow.press("id:panel-toggle");
   await narrow.waitUntil(() => !narrow.shows("id:dock-panel"));
 });
+
+test("two settings pages asked for while the sessions fade out open the second", async () => {
+  const app = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows" });
+  await app.waitFor("id:tree");
+  await app.host.send("pages", ["connection", "language"]);
+  await app.waitUntil(() => app.count("id:tree") === 0);
+  expect(app.texts()).toContain("tab:language");
+});

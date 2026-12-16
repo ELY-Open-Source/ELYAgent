@@ -55,7 +55,7 @@ export function DeleteDialog(props: DeleteDialogProps) {
   };
 
   effect(() => {
-    if (isOpen()) escapeLayer({ close: dismiss, text: true });
+    if (isOpen()) escapeLayer({ close: dismiss, text: true, modal: true });
   });
 
   const submit = async () => {

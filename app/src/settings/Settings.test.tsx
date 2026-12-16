@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
-const TABS = ["connection", "agents", "workflows", "appearance", "language"] as const;
+const TABS = ["connection", "agents", "workflows", "appearance", "language", "shortcuts"] as const;
 
 test("settings sidebar stacks back button, title, and 5 vertical pages with liquid highlight, switches themes and language live", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);
@@ -461,4 +461,43 @@ test("the notification switch starts on, says when the system refuses, and turni
   await app.waitUntil(() => app.count("id:settings-notify-note") === 0);
   await app.press("id:settings-notify-toggle");
   await app.waitFor("id:settings-notify-note");
+});
+
+test("the shortcuts page shows each command's keystroke, records until Escape, and resets to the defaults", async () => {
+  const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.press("id:settings-tab-shortcuts");
+  await app.waitFor("id:settings-shortcuts");
+  expect(app.accessibility("id:shortcut:palette")!.value).toBe("Ctrl+K");
+  expect(app.accessibility("id:shortcut:pin")!.value).toBe("None");
+  await app.press("id:shortcut:pin");
+  await app.waitUntil(() => app.accessibility("id:shortcut:pin")!.value === "Press keys…");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.accessibility("id:shortcut:pin")!.value === "None");
+  expect(app.shows("id:settings-shortcuts")).toBe(true);
+  await app.press("id:shortcuts-reset");
+  expect(app.accessibility("id:shortcut:palette")!.value).toBe("Ctrl+K");
+});
+
+test("on a real window the shortcuts page records a key press, moves a taken keystroke, and refuses a bare key", async () => {
+  const headless = await open("./Settings.fixture.tsx", { ...VIEW, urlScheme: "ely://probe" }).then(
+    () => true,
+    (e: { code?: string }) => {
+      if (e.code !== "ERR_NSH_TEST_UNSUPPORTED") throw e;
+      return false;
+    },
+  );
+  if (headless) return console.warn("settings test: key presses reach a focused view only with --target; recording is checked there");
+  const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.press("id:settings-tab-shortcuts");
+  await app.waitFor("id:settings-shortcuts");
+  await app.press("id:shortcut:pin");
+  await app.keyboard.press("ctrl+k");
+  await app.waitUntil(() => app.accessibility("id:shortcut:pin")!.value === "Ctrl+K");
+  expect(app.accessibility("id:shortcut:palette")!.value).toBe("None");
+  expect(app.texts()).toContain("Ctrl+K moved from cmd palette");
+  await app.press("id:shortcut:new");
+  await app.keyboard.press("y");
+  await app.waitFor("text:Include a modifier key (Ctrl, Alt, Shift, ⌘) or use F1–F24");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.accessibility("id:shortcut:new")!.value === "Ctrl+N");
 });

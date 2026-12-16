@@ -26,6 +26,36 @@ settings.appearance.omarchy:
 settings.appearance.hook:
   en: "Theme-switch hook"
   zh-CN: "主题切换钩子"
+settings.tab.shortcuts:
+  en: "Shortcuts"
+  zh-CN: "快捷键"
+settings.shortcuts.hint:
+  en: "Click a shortcut and press a new key combo. Press Esc to cancel or Backspace to clear."
+  zh-CN: "点击按键框并按下新组合键，按 Esc 取消，按 Backspace 清除。"
+settings.shortcuts.recording:
+  en: "Press keys…"
+  zh-CN: "请按键…"
+settings.shortcuts.none:
+  en: "None"
+  zh-CN: "未设置"
+settings.shortcuts.reset:
+  en: "Reset defaults"
+  zh-CN: "恢复默认"
+settings.shortcuts.field:
+  en: "Shortcut for %{command}"
+  zh-CN: "%{command} 快捷键"
+settings.shortcuts.moved:
+  en: "%{keys} moved from %{command}"
+  zh-CN: "%{keys} 已从「%{command}」移至当前命令"
+settings.shortcuts.modifier:
+  en: "Include a modifier key (Ctrl, Alt, Shift, ⌘) or use F1–F24"
+  zh-CN: "请加修饰键或使用 F1–F24"
+settings.shortcuts.reserved:
+  en: "%{keys} is reserved by the system"
+  zh-CN: "%{keys} 为系统保留快捷键"
+settings.shortcuts.failed:
+  en: "Shortcuts error: %{reason}"
+  zh-CN: "快捷键操作失败：%{reason}"
 settings.notify:
   en: "Desktop notifications"
   zh-CN: "桌面通知"

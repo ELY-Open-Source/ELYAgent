@@ -8,7 +8,7 @@ import { icon, radius, space, type } from "../ui/tokens";
 import { CONTROL, PANEL_MODES, type PanelMode } from "./model";
 
 const GLYPH: Record<PanelMode, IconGlyph> = { changes: "edit", files: "file", workers: "grid", followup: "chat" };
-const LABEL = { changes: "panel.mode.changes", files: "panel.mode.files", workers: "panel.mode.workers", followup: "panel.mode.followup" } as const;
+export const LABEL = { changes: "panel.mode.changes", files: "panel.mode.files", workers: "panel.mode.workers", followup: "panel.mode.followup" } as const;
 /** The narrowest tab that shows its name beside its icon; narrower tabs show the icon and the name as a tooltip. */
 const LABEL_MIN = 76;
 

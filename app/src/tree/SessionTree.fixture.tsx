@@ -7,7 +7,7 @@ import type { Session } from "../protocol/Session";
 import { DeleteDialog, type DeleteTarget } from "../session/DeleteDialog";
 import { escapeLayer } from "../ui/escape";
 import { Input } from "../ui/kit";
-import { SessionTree } from "./SessionTree";
+import { SessionTree, type TreeControls } from "./SessionTree";
 import type { MachineSessions, ThreadSelection } from "./model";
 import { space } from "../ui/tokens";
 
@@ -134,6 +134,12 @@ function Fixture() {
   host.on("bump", () => bumped.set(true));
   host.on("remote-pin", () => inbox.set(inbox().map((s) => (s.id === "pinme" ? { ...s, pinned: true, archived: true } : s))));
   host.on<boolean>("fail-delete", (on) => failDelete.set(Boolean(on)));
+  let controls: TreeControls | undefined;
+  const shows = signal("");
+  host.on("ctl-search", () => controls?.search());
+  host.on("ctl-rename", () => controls?.rename("local", "pinme"));
+  host.on("ctl-shows", () => shows.set(`shows:${controls?.shows("local", "pinme")}`));
+  host.on("touch-pinme", () => inbox.set(inbox().map((s) => (s.id === "pinme" ? { ...s, rev: s.rev + 1 } : s))));
   const filterRemoved = (list: MachineSessions[]): MachineSessions[] =>
     list.map((m) => ({ ...m, sessions: m.sessions.filter((s) => !removed().has(`${m.machine.id}:${s.id}`)) }));
   const single = (): MachineSessions[] =>
@@ -170,6 +176,7 @@ function Fixture() {
           }}
           onSettings={() => settings.set(!settings())}
           settingsOpen={settings}
+          controls={(c) => (controls = c)}
         />
       </View>
       <View class="flex-1" style={{ padding: space(4), gap: space(2) }}>
@@ -179,6 +186,7 @@ function Fixture() {
         <Text testID="deleted" class="text-foreground">{`deleted:${deletedLog()}`}</Text>
         <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
         <Text testID="updates" class="text-foreground">{`updates:${updates().join("|")}`}</Text>
+        <Text testID="shows" class="text-foreground">{shows()}</Text>
         <Input testID="note" accessibilityLabel="Note" class="text-foreground" />
         {settings() ? <SettingsEscape onClose={() => settings.set(false)} /> : null}
       </View>

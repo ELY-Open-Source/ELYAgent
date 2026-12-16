@@ -1,7 +1,7 @@
-import { mount, signal, Text, View } from "nsh";
+import { host, mount, signal, Text, View } from "nsh";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, dockMax, dockOver, dockWidth, type PanelMode } from "../panel/model";
-import { createSettingsNav } from "../settings/Settings";
+import { createSettingsNav, type SettingsTab } from "../settings/Settings";
 import { PrefsStore } from "../settings/prefs";
 import { IconKey } from "../settings/controls";
 import { space } from "../ui/tokens";
@@ -13,6 +13,8 @@ function Fixture() {
   const open = signal(false);
   const mode = signal<PanelMode>("changes");
   const row = signal(0);
+  const page = (tab: SettingsTab) => (settings.wanted() ? settings.select(tab) : settings.show(tab));
+  host.on<SettingsTab[]>("pages", (tabs) => tabs.forEach(page));
   return (
     <DesktopLayout
       prefs={prefs}
@@ -22,7 +24,7 @@ function Fixture() {
       onHide={() => {}}
       sessionTree={() => <View testID="tree" class="flex-1" />}
       settingsSidebar={() => <View />}
-      settingsPane={() => <View />}
+      settingsPane={() => <Text testID="settings-tab">{`tab:${settings.tab()}`}</Text>}
       header={() => (
         <View testID="header" style={{ flexDirection: "row", alignItems: "center", padding: space(3) }}>
           <Text style={{ flex: 1 }}>Title</Text>
