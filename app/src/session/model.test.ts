@@ -127,3 +127,10 @@ test("dirsErrorKey names missing, unreadable and oversized folders and falls bac
   expect(dirsErrorKey("bad_request")).toBe("new.dir.error.failed");
   expect(dirsErrorKey(null)).toBe("new.dir.error.failed");
 });
+
+test("createRequest sends a permission mode other than auto, for one agent and for Swarm", () => {
+  const base = { dir: "/r", text: "go", goal: false, agent: "claude", model: null, workflow: "ely" };
+  expect(createRequest({ ...base, swarm: false, permission: "ask" })?.permission).toBe("ask");
+  expect(createRequest({ ...base, swarm: true, permission: "plan" })?.permission).toBe("plan");
+  expect(createRequest({ ...base, swarm: false, permission: "auto" })?.permission).toBe(undefined);
+});

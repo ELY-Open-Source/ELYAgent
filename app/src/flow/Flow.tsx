@@ -143,7 +143,7 @@ function PathLine(props: { testID: string; path: string }) {
 }
 
 /** A tool's text in a framed panel, drawn at once; a clipped text says how many lines it leaves out, above a tail and below a head. */
-function Panel(props: { testID: string; label?: string; clip: Clip }) {
+export function Panel(props: { testID: string; label?: string; clip: Clip }) {
   const note = () => (props.clip.hidden ? <Text class="text-muted-foreground" style={mono}>{t(props.clip.from === "tail" ? "flow.tool.earlier" : "flow.tool.more", { n: props.clip.hidden })}</Text> : null);
   return (
     <View testID={props.testID} class="bg-card" selectable style={{ borderWidth: 1, borderColor: token("border"), borderRadius: radius.control, padding: space(2), gap: space(1) }}>

@@ -356,7 +356,7 @@ export class Core {
         this.resync(link);
         return;
       case "reply":
-        if (frame.reply.method === "session.config" || frame.reply.method === "session.goal" || frame.reply.method === "session.swarm") {
+        if (frame.reply.method === "session.config" || frame.reply.method === "session.goal" || frame.reply.method === "session.swarm" || frame.reply.method === "session.permit") {
           this.applySession(frame.reply.result);
         }
         this.settle(frame.id, (w) => w.resolve(frame.reply));

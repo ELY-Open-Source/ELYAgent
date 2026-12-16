@@ -17,6 +17,7 @@ import { Application, isAvailable as desktopAvailable, Tray, Window, type Window
 import { t } from "nsh/i18n";
 import { DesktopLayout } from "./chrome/DesktopLayout";
 import { WINDOW_BAR_H } from "./chrome/WindowBar";
+import { Approval, asksFrom, type Ask } from "./composer/Approval";
 import { caret, Composer, createComposerState } from "./composer/Composer";
 import { cachedLevelsFor } from "./composer/model";
 import { Flow } from "./flow/Flow";
@@ -579,6 +580,21 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
+  const asks = computed<Ask[]>(() => {
+    const ids = session()?.permits ?? [];
+    const sel = selected();
+    if (!ids.length || !sel) return [];
+    const main = mainView();
+    const same = main && mainNav()?.selection.machine === sel.machine && main.session === sel.session;
+    return asksFrom(ids, same ? main.events() : []);
+  });
+  effect(() => {
+    const sel = selected();
+    const main = mainView();
+    if (!sel || !main || main.complete() || !asks().some((a) => a.request === null)) return;
+    void coreFor(sel.machine)?.older(main);
+  });
+
   const renderComposer = (compact?: () => boolean) => (
     <Composer
       sessionKey={() => {
@@ -606,6 +622,21 @@ function App(props: { prefs: PrefsStore }) {
       onStop={stopTurn}
       onGoal={actions.switchGoal}
       onConfig={actions.updateConfig}
+      permission={() => (selected() ? (session()?.permission ?? "auto") : draft.current().permission)}
+      onPermission={(permission) => (selected() ? actions.updatePermission(permission) : draft.edit({ permission }))}
+      asking={() => asks().length > 0}
+      approval={() => (
+        <Approval
+          asks={asks}
+          online={online}
+          running={() => session()?.status === "running"}
+          onChoose={(id, option) => {
+            const sel = selected();
+            return sel ? rpc.permit(sel, id, option) : Promise.reject(new Error("no session selected"));
+          }}
+          onStop={stopTurn}
+        />
+      )}
       onSessionSwarm={actions.switchSwarm}
       onSwarm={(swarm) => draft.edit({ swarm })}
       onAgent={(agent, model) => draft.edit({ agent, model })}

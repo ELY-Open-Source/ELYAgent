@@ -3,13 +3,14 @@ import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
 import type { GoalLimit } from "../protocol/GoalLimit";
+import type { Permission } from "../protocol/Permission";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
 import { hairline, rowHover } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
 import { press, tactile } from "../ui/motion";
 import { columnPadX, content, lines, radius, row, space, type } from "../ui/tokens";
-import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, formatAgentChoice, modelChoicesForAgent, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
+import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, mainAgent, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
 import { SwarmControl } from "./SwarmControl";
@@ -173,6 +174,13 @@ export type ComposerProps = {
   onLevel?: (level: string | null, agent: string | null, model: string | null) => void;
   /** Mid-session same-agent model / thinking-level update (`session.config`); undefined keeps existing pickers read-only. */
   onConfig?: (model: string | null, level: string | null) => Promise<unknown> | void;
+  /** The main agent's permission mode: the draft's, or the session's. */
+  permission?: () => Permission;
+  /** Sets the draft's mode, or the session's through `session.config`. */
+  onPermission?: (permission: Permission) => Promise<unknown> | void;
+  /** True while the agent waits on the user; `approval` then takes the input card's place. */
+  asking?: () => boolean;
+  approval?: () => JSX.Element;
   /** Mid-session Swarm enable/switch/disable (`session.swarm`); undefined keeps existing Swarm controls read-only. */
   onSessionSwarm?: (workflow: string | null) => Promise<unknown> | void;
   onWorkflow?: (workflow: string) => void;
@@ -437,6 +445,36 @@ export function Composer(props: ComposerProps) {
     props.onSwarm?.(next);
   };
 
+  const PERMISSIONS: readonly Permission[] = ["auto", "ask", "plan"];
+  const mainCaps = () => {
+    const id = props.locked() ? props.agent() : mainAgent(props.swarm(), resolvedAgent(), props.workflows().find((w) => w.name === resolvedWorkflow()) ?? null);
+    return props.agents().find((a) => a.decl.id === id)?.caps;
+  };
+  const permission = () => {
+    const chosen = props.permission?.() ?? "auto";
+    return props.locked() ? chosen : draftPermission(chosen, mainCaps());
+  };
+  const planOffered = () => offersPlan(mainCaps()) || permission() === "plan";
+  const permissionItems = () => PERMISSIONS.filter((p) => p !== "plan" || planOffered()).map((p) => ({ value: p, label: t(`composer.permission.${p}`) }));
+  const selectPermission = async (value: string) => {
+    const next = PERMISSIONS.find((p) => p === value);
+    if (!next || next === permission() || !props.onPermission) return;
+    if (!props.locked()) {
+      void props.onPermission(next);
+      return;
+    }
+    if (!canEditExistingConfig()) return;
+    const key = props.sessionKey();
+    const tok = state.beginPendingConfig(key);
+    try {
+      await props.onPermission(next);
+    } catch (err) {
+      console.error(`composer: permission update failed for ${key}: ${err}`);
+    } finally {
+      state.endPendingConfig(key, tok);
+    }
+  };
+
   const updateConfig = async (model: string | null, level: string | null) => {
     if (!props.onConfig || !props.online() || isSending() || configPending() || goalPending() || swarmPending()) return;
     const key = props.sessionKey();
@@ -483,6 +521,7 @@ export function Composer(props: ComposerProps) {
     props.onWorkflow?.(name);
   };
 
+  const asking = computed(() => (props.asking?.() ? props.sessionKey() : null));
   const compact = () => Boolean(props.compact?.());
   const narrowPhone = () => !platform.desktop && windowSize().width > 0 && windowSize().width < 360;
   const padX = () => columnPadX(windowSize().width);
@@ -497,7 +536,7 @@ export function Composer(props: ComposerProps) {
             {props.error!()!}
           </Text>
         ) : null}
-        <View
+        {asking() !== null ? props.approval?.() : <View
           testID="composer-card"
           class="bg-card"
           focusWithinStyle={{ borderColor: token("ring") }}
@@ -600,6 +639,20 @@ export function Composer(props: ComposerProps) {
                   setAccessibilityFocus(swarmTrigger);
                 }}
               />
+              {props.onPermission ? (
+                <Picker
+                  testID="composer-permission"
+                  label={() => t("composer.permission")}
+                  display={() => t(`composer.permission.${permission()}`)}
+                  empty={() => t("composer.permission")}
+                  items={permissionItems}
+                  value={permission}
+                  disabled={() => (props.locked() ? !canEditExistingConfig() : draftSending() || !props.online())}
+                  onSelect={(v) => void selectPermission(v)}
+                  resetKey={props.sessionKey}
+                  online={props.online}
+                />
+              ) : null}
               <GoalControl
                 sessionKey={props.sessionKey}
                 locked={props.locked}
@@ -637,7 +690,7 @@ export function Composer(props: ComposerProps) {
               <ComposerKey testID="composer-send" glyph="send" label={() => t("composer.send")} enabled={sendable} primary={true} onPress={() => void submit()} />
             </View>
           </View>
-        </View>
+        </View>}
       </View>
     </View>
   );

@@ -7,6 +7,7 @@ import type { FollowupTarget } from "../panel/followup";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import type { GoalLimit } from "../protocol/GoalLimit";
+import type { Permission } from "../protocol/Permission";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { ThreadSelection } from "../tree/model";
 
@@ -76,6 +77,25 @@ export function createSessionActions(deps: SessionActionsDeps) {
     }
   };
 
+  const updatePermission = async (permission: Permission) => {
+    const current = deps.selected();
+    if (!current) return;
+    const key = sessionErrorKey(current)!;
+    clearError(key);
+    const target = deps.coreFor(current.machine);
+    if (!target) {
+      setError(key, t("composer.error.permission_failed"));
+      throw new Error("machine offline");
+    }
+    try {
+      await target.call("session.config", { session: current.session, permission });
+    } catch (e) {
+      console.error(`app: session.config permission failed for ${key}: ${e}`);
+      if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.permission_failed"));
+      throw e;
+    }
+  };
+
   const switchGoal = async (on: boolean, replace?: boolean, limit?: GoalLimit) => {
     const current = deps.selected();
     if (!current) {
@@ -126,6 +146,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
     clearError,
     clearAllErrors,
     updateConfig,
+    updatePermission,
     switchGoal,
     switchSwarm,
   };
@@ -145,6 +166,8 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     readFile: (target: FilesTarget, path: string) =>
       Promise.resolve().then(() => requireCore(target.machine).call("files.read", { session: target.session, path })),
     diffFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session })),
+    permit: (target: FilesTarget, id: string, option: string) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("session.permit", { session: target.session, id, option })),
     rewind: (target: FilesTarget, turn?: number) =>
       Promise.resolve().then(() => requireCore(target.machine).call("session.rewind", turn === undefined ? { session: target.session } : { session: target.session, turn })),
     turnDiff: (target: FilesTarget, turn: number) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session, turn })),

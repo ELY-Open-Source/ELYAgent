@@ -473,9 +473,48 @@ composer.workflow:
 composer.workflow.none:
   en: "No workflows"
   zh-CN: "无可用工作流"
+composer.permission:
+  en: "Permission mode"
+  zh-CN: "权限模式"
+composer.permission.auto:
+  en: "Auto"
+  zh-CN: "自动"
+composer.permission.ask:
+  en: "Ask"
+  zh-CN: "询问"
+composer.permission.plan:
+  en: "Plan"
+  zh-CN: "计划"
+approval.title:
+  en: "Needs your response"
+  zh-CN: "等待确认"
+approval.position:
+  en: "%{index}/%{total}"
+  zh-CN: "%{index}/%{total}"
+approval.prev:
+  en: "Previous request"
+  zh-CN: "上一条请求"
+approval.next:
+  en: "Next request"
+  zh-CN: "下一条请求"
+approval.stop:
+  en: "Stop"
+  zh-CN: "停止"
+approval.failed:
+  en: "Failed to send response"
+  zh-CN: "发送响应失败"
+approval.loading:
+  en: "Loading request details"
+  zh-CN: "正在加载请求详情"
+approval.tool:
+  en: "Tool request"
+  zh-CN: "工具请求"
 composer.error.config_failed:
   en: "Failed to update model or level"
   zh-CN: "切换模型或强度失败"
+composer.error.permission_failed:
+  en: "Failed to update permission mode"
+  zh-CN: "切换权限模式失败"
 composer.error.goal_failed:
   en: "Failed to update Goal"
   zh-CN: "更新 Goal 失败"

@@ -1,6 +1,8 @@
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
+import type { Caps } from "../protocol/Caps";
 import type { Choice } from "../protocol/Choice";
+import type { Permission } from "../protocol/Permission";
 import type { Workflow } from "../protocol/Workflow";
 
 /** One menu item in the agent/model selector; `model` is null when an enabled agent has no enabled models listed. */
@@ -99,6 +101,19 @@ export function pickAgent(choices: readonly AgentChoice[], agent: string | null,
 }
 
 /** Resolves the active draft workflow against available workflows, falling back to the default workflow. */
+/** True unless the agent's caps are known and list no `plan` mode, the id Core switches to. */
+export const offersPlan = (caps: Caps | null | undefined) => !caps || caps.modes.some((m) => m.id === "plan");
+
+/** The agent a new session's main runs, as Core picks it: a Swarm workflow's `main` role, else the chosen agent. */
+export function mainAgent(swarm: boolean, agent: string | null, workflow: Workflow | null): string | null {
+  return swarm ? (workflow?.roles.find((r) => r.name === "main")?.agent ?? null) : agent;
+}
+
+/** A draft's mode as shown and sent: Plan falls back to auto when the main agent is known to lack a plan mode. */
+export function draftPermission(chosen: Permission, caps: Caps | null | undefined): Permission {
+  return chosen === "plan" && !offersPlan(caps) ? "auto" : chosen;
+}
+
 export function pickWorkflow(workflows: readonly Workflow[], current: string | null): string | null {
   if (current && workflows.some((w) => w.name === current)) return current;
   return defaultWorkflow(workflows);

@@ -1,6 +1,7 @@
 import type { Create } from "../protocol/Create";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Machine } from "../protocol/Machine";
+import type { Permission } from "../protocol/Permission";
 import type { MachineSessions } from "../tree/model";
 
 export type CreateErrorKey =
@@ -104,15 +105,19 @@ export function createRequest(params: {
   model: string | null;
   level?: string | null;
   workflow: string | null;
+  permission?: Permission;
 }): Create | null {
   const dir = params.dir;
   if (dir.trim().length === 0 || params.text.trim().length === 0) return null;
   if (params.swarm) {
     if (!params.workflow) return null;
-    return { dir, workflow: params.workflow, text: params.text, goal: params.goal };
+    const req: Create = { dir, workflow: params.workflow, text: params.text, goal: params.goal };
+    if (params.permission && params.permission !== "auto") req.permission = params.permission;
+    return req;
   }
   if (!params.agent) return null;
   const req: Create = { dir, agent: params.agent, model: params.model, text: params.text, goal: params.goal };
   if (params.level) req.level = params.level;
+  if (params.permission && params.permission !== "auto") req.permission = params.permission;
   return req;
 }

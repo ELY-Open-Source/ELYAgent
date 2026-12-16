@@ -1,10 +1,11 @@
 import { batch, effect, signal } from "nsh";
 import { t } from "nsh/i18n";
-import { agentChoices, cachedLevelsFor, pickAgent, pickLevel, pickWorkflow } from "../composer/model";
+import { agentChoices, cachedLevelsFor, draftPermission, mainAgent, pickAgent, pickLevel, pickWorkflow } from "../composer/model";
 import type { Catalog } from "../net/catalog";
 import { Failed } from "../net/core";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Create } from "../protocol/Create";
+import type { Permission } from "../protocol/Permission";
 import type { Session } from "../protocol/Session";
 import type { MachineSessions } from "../tree/model";
 import { classifyCreateError, createRequest, pickMachine, usedDirectories } from "./model";
@@ -23,6 +24,7 @@ export type Draft = {
   levelAgent: string | null;
   levelModel: string | null;
   workflow: string | null;
+  permission: Permission;
   /** Why the last send failed, until the next send or a change of machine, folder, agent or workflow. */
   error: string | null;
   rev: number;
@@ -42,6 +44,7 @@ const fresh = (rev: number): Draft => ({
   levelAgent: null,
   levelModel: null,
   workflow: null,
+  permission: "auto",
   error: null,
   rev,
 });
@@ -110,6 +113,8 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     const agent = pickAgent(agentChoices(catalog.agents), d.agent, d.model);
     const levels = !d.swarm && agent && agentCatalog ? cachedLevelsFor(agentCatalog(target.id, agent.agent), agent.model) : [];
     const ownedLevel = agent ? levelFor(agent.agent, agent.model) : null;
+    const workflow = pickWorkflow(catalog.workflows, d.workflow);
+    const main = mainAgent(d.swarm, agent?.agent ?? null, catalog.workflows.find((w) => w.name === workflow) ?? null);
     const req = createRequest({
       dir: d.dir,
       text,
@@ -118,7 +123,8 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
       agent: agent?.agent ?? null,
       model: agent?.model ?? null,
       level: pickLevel(levels, ownedLevel),
-      workflow: pickWorkflow(catalog.workflows, d.workflow),
+      workflow,
+      permission: draftPermission(d.permission, catalog.agents.find((a) => a.decl.id === main)?.caps),
     });
     if (!req) throw new Error("incomplete create request");
     creating.set(d.rev);
@@ -156,7 +162,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     /** Points the draft at `dir` on `at`: New from an open session starts in its folder. */
     seed: (at: string, dir: string) => state.set({ ...state(), machine: at, owner: at, dir }),
     choose: move,
-    edit: (change: Partial<Pick<Draft, "dir" | "swarm" | "agent" | "model" | "level" | "levelAgent" | "levelModel" | "workflow">>) => {
+    edit: (change: Partial<Pick<Draft, "dir" | "swarm" | "agent" | "model" | "level" | "levelAgent" | "levelModel" | "workflow" | "permission">>) => {
       const prev = state();
       const targetChanged = change.agent !== undefined || change.model !== undefined;
       const nextAgent = change.agent !== undefined ? change.agent : prev.agent;
