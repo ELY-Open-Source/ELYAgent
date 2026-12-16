@@ -403,7 +403,7 @@
 
 任务（自上而下；advisor `x5qjg73nlli5ambsxbc0pip5` 审过拆分）：
 
-- [ ] T65 PRD「不做」与对比文档：`PRD.md`「不做」按修改意见第四节逐项改（推送→手机仍不做、先桌面通知；git 界面收窄为检查点/改动卡片/提交与 PR；终端暂缓；worktree 第二阶段；ACP 暂时保留；自动更新改为更新检查；删除模糊材质一项，与 `BackdropCard` 一致），重数项数；`docs/ui-compare.md` 写 T3 Code / Cindy / Orca / Lody 对比（A55）。其余章节随各条同步。
+- [x] T65 PRD「不做」与对比文档：`PRD.md`「不做」按修改意见第四节逐项改（推送→手机仍不做、先桌面通知；git 界面收窄为检查点/改动卡片/提交与 PR；终端暂缓；worktree 第二阶段；ACP 暂时保留；自动更新改为更新检查；删除模糊材质一项，与 `BackdropCard` 一致），重数项数；`docs/ui-compare.md` 写 T3 Code / Cindy / Orca / Lody 对比（A55）。其余章节随各条同步。
 - [ ] T66 拆文件（不改行为）：`core/src/session/mod.rs` 拆出轮次收尾与队列相关代码到新模块，`app/src/App.tsx` 拆出桌面主栏与侧栏装配；全部测试通过、行为不变。
 - [ ] T67 Core 补齐被丢弃的 ACP 数据：`acp/event.rs` 映射思考（`AgentThoughtChunk`）、计划（`Plan`）、用量（`UsageUpdate` 与轮末 token）、斜杠命令（`AvailableCommandsUpdate`）、非文本内容块（图片/资源记为带类型的占位）；线程事件新增 `thought`、`plan`、`usage`；命令列表存会话元数据经 `session` 推送；测试桩加对应输出；重生成 TS 类型；`agents.md` 同步。
 - [ ] T68 Core 能力表：`initialize` 结果与 `ely check` 合成 `AgentInfo.caps`（续接、分叉、会话模式含计划模式、图片/资源提示词、`authMethods`）；前端现有追问判断改为读 caps；后续新控件在各自任务按 caps 门控。
