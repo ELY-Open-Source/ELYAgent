@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, duration, rows, stuckReason, toolGlyph, toolTitle, toolView, workCounts } from "./model";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, rows, stuckReason, toolGlyph, toolTitle, toolView, workCounts } from "./model";
 
 let seq = 0;
 const ev = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
@@ -202,6 +202,9 @@ test("toolView picks a call's view from its kind, input and content", () => {
   expect(toolView({ id: "a", kind: "edit", status: "completed", content: [{ type: "diff", path: "f", newText: "a\r\nb\r\n" }, { type: "diff", path: "g", oldText: "x\n", newText: "" }], output: "done" })).toEqual({ type: "diff", diffs: [{ path: "f", before: [], after: ["a", "b"] }, { path: "g", before: ["x"], after: [] }], output: null });
   const big = "l\n".repeat(1000);
   expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "h", oldText: big, newText: big + "m" }] })).toEqual({ type: "diff", diffs: [{ path: "h", text: { text: Array(CLIP_LINES).fill("- l").join("\n"), hidden: 2001 - CLIP_LINES, from: "head" } }], output: null });
+  const created = Array.from({ length: DIFF_LINES + 1 }, (_, i) => `${i}`);
+  expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "Cargo.lock", newText: created.join("\n") }] })).toEqual({ type: "diff", diffs: [{ path: "Cargo.lock", text: { text: created.slice(0, CLIP_LINES).map((l) => `+ ${l}`).join("\n"), hidden: DIFF_LINES + 1 - CLIP_LINES, from: "head" } }], output: null });
+  expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "Cargo.lock", newText: created.slice(1).join("\n") }] })).toEqual({ type: "diff", diffs: [{ path: "Cargo.lock", before: [], after: created.slice(1) }], output: null });
   expect(toolView({ id: "a", kind: "read", status: "completed", input: { file_path: "C:\\A.md" }, output: "1\thi" })).toEqual({ type: "result", path: "C:\\A.md", text: whole("1\thi") });
   expect(toolView({ id: "a", kind: "search", status: "completed", content: [{ type: "content", content: { type: "text", text: "No matches" } }] })).toEqual({ type: "result", path: null, text: whole("No matches") });
   expect(toolView({ id: "a", kind: "read", status: "pending", input: {} })).toEqual({ type: "raw", input: whole("{}"), output: null });

@@ -289,7 +289,7 @@ function SessionRow(
         style={{ ...body, flex: 1, minWidth: 0, caretColor: token("ring") }}
       />
     ) : (
-      <Text class={online() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, flexShrink: 1, minWidth: 0, numberOfLines: 1, fontWeight: chosen() || fresh() ? type.bodyStrong.weight : type.body.weight }}>
+      <Text class={online() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, flexShrink: 1, minWidth: 0, numberOfLines: 1, fontWeight: chosen() ? type.bodyStrong.weight : type.body.weight }}>
         {session().title}
       </Text>
     );

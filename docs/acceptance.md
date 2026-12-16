@@ -210,3 +210,111 @@
   4. **Android**：`nsh package --target android` → `.nsh\out\Ely.apk`（`arm64-v8a`、`armeabi-v7a`）；`acceptance_24_mobile_native_target_via_cloudflare`（`--target android --device emulator-5554`，真 Android 15 模拟器经真实 Cloudflare Wrangler Hub 配对连接；统一读取 `ANDROID_ADB_SERVER_PORT` 默认 `5039` 与 `ELY_ANDROID_DEVICE` 默认 `emulator-5554` 同步传给 `adb` 与 `nsh`，并改用 `adb reverse --no-rebind` 冲突自动换端口、退出仅清理本次绑定，实测运行前后 `adb reverse --list` 均为空）通过（19.66 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
   5. **iOS**：`nsh package --target ios` → `.nsh/out/Ely.app`（链接实编 `prebuilt/ios/libtailscale.a`）；`acceptance_24_mobile_native_target_via_cloudflare`（`--target ios`，真 `iPhone 18 Pro Max` 模拟器经真实 Cloudflare Wrangler Hub 配对连接）通过（154.95 s），Core 核验 1 轮、无 Worker、状态 `waiting`、精确 4 条主线程事件。
 - 实机联调修复：针对真实 iOS/Android 模拟器暴露的软键盘吞首次点击问题，为 `MobileOnboarding.tsx`、`Settings.tsx`、`SessionTree.tsx`、`WorkerStrip.tsx`、`Picker.tsx`、`FolderPicker.tsx` 的可交互 `Scroll`/`List` 补加 `keyboardShouldPersistTaps="handled"`，并在双移动模拟器实测一次点击即可提交与选择。
+
+## 本轮改进（25–43）
+
+日期：2026-12-16。基线提交：`c5d1ff7`（T65–T92）。状态与各条 `TASKS.md` 标记一致：`[!]` 表示 reviewer 第 3 轮未过，未解决问题写在 `TASKS.md` 对应条目下，这里只列证据与编号。
+全量测试（2026-12-16，Windows）：core `cargo test --no-fail-fast` 201 通过、0 失败、10 忽略（PATH 前置 `.tmp/nsh09/bin`，本机 PATH 上的 nsh 已是 0.10.0，与 `nsh.json` 的 `>=0.9, <0.10` 不符）；app `nsh test` 逐文件（`app/src` 下除 `.e2e/` 外 50 个测试文件，逐个记退出码与「N test(s):」计数）427 通过、0 失败、50 个退出码均为 0，`nsh check` 通过；`app/ext/ely-app` `cargo test` 4 通过，`app/ext/ely-tailscale` `cargo test` 13 通过；tailnet `go test ./...` 通过；hub `npm run check` 通过、`npm test` 5/5。
+
+Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测试打开各组件的测试夹具后截图，截图存 `.tmp/t93/shots/`，不入库）：工作组收起与展开（标题「Worked for 8s · Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed」、失败标记、回答在组外、运行中的 `cargo test` 行）、审批卡替换输入卡（1/4、Allow/Always allow/Reject、Stop）、排队卡片（3 条，上下移、编辑、删除、停止并发送）、侧栏「需要处理」区（Approval、Plan ready、未读点、`PR #12`、归档区）、停靠面板四标签与本轮 diff、命令面板（快捷键标签）、首次启动引导（Ready/Needs sign-in/Disabled/Unusable）、版本卡片（新版本与下载）。截图是静态夹具画面，不验证动效。实拍发现：未读会话行加粗的中文标题在 Windows 上逐字粗细不一（部分字形回退到常规字重），已改为未读只用圆点、标题不加粗（见第 32 条）；引导卡「Needs sign-in」的方点颜色很暗。真窗口逐帧（2026-12-16，`--target windows`，`clock.pause()` 后每 `runFor` 一步截图，存 `.tmp/t93/frames/`，不入库）：停靠面板打开（`DesktopLayout.fixture.tsx`），0 ms 不可见，16 ms 起淡入（下划线红通道 54→255，160 ms 到满），下划线左缘从 868.0 pt 单向移到 861.3 pt（6.7 pt），96 ms 停住，无过冲、无飞行；设置换页（`Settings.fixture.tsx` 的真实 `Settings`，外观页按到语言页），新页 0 ms 不可见，16 ms 起淡入（页面区亮度均值 17→41.6，112 ms 到满），页顶从 131.3 pt 单向移到 123.3 pt（8 pt），128 ms 停住；运行中工具行的文字亮度 0–1000 ms 往返（列均值 45→74→68），图标与位置不动。手机两级导航与抽屉不能在 `--target windows` 上以手机平台运行，没有逐帧记录，只有无头测试。
+
+### 25. 思考、计划、用量、斜杠命令、非文本内容进入线程与会话信息（T67）— `[!]`
+
+- `core/tests/session.rs` `thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_and_reset_with_a_new_agent`（`--rich` 测试桩：思考、两步计划、上下文用量、图片链接、`review` 命令）；`app/src/flow/Flow.test.tsx`「a turn shows its latest plan…」。
+- 未解决：`TASKS.md` T67（换 agent 清空命令与用量后的推送，审后已修未复审）。
+
+### 26. 能力表门控控件（T68）— `[!]`
+
+- `core/src/agents_cache.rs` 单测 `caps_keep_the_newest_handshake_apart_from_the_model_catalog`、`core/tests/check.rs` 2/2；`app/src/composer/Extras.test.tsx`「an agent without images offers no attach key…」、`app/src/composer/Approval.test.tsx`「an agent whose caps list no plan mode is not offered Plan」。
+- 未解决：`TASKS.md` T68。
+
+### 27. 权限模式与审批卡（T69、T82）— `[!]`
+
+- `core/tests/session_permit.rs` 5/5（批准、拒绝、停止取消、重启记拒绝；直接调 `Sessions`，未模拟前端断线）；`app/src/composer/Approval.test.tsx` 9/9。
+- 未解决：`TASKS.md` T69（ACP 回复失败未回传会话层）、T82。
+
+### 28. 图片与文件附件、`@` 文件、`/` 命令、上下文用量环（T70、T84）— `[!]`
+
+- `core/tests/session_attach.rs` 4/4；`app/src/composer/Extras.test.tsx` 15/15。
+- 未解决：`TASKS.md` T70、T84（小窗口与横屏键盘下的可用高度）。
+
+### 29. 应用内登录（T71）— `[!]`
+
+- `core/tests/agents_login.rs`；`app/src/settings/AgentsPage.test.tsx`。
+- 未解决：`TASKS.md` T71。
+
+### 30. 每轮检查点、本轮改动、从这里回退（T72、T80、T81）— `[!]`
+
+- `core/tests/session_rewind.rs` 2/2；`app/src/flow/Flow.test.tsx`（本轮改动卡、回退与撤销、无检查点时不提供回退）。
+- 未解决：`TASKS.md` T72、T80、T81。
+
+### 31. 可见消息队列（T73、T83）— `[!]`
+
+- `core/tests/session_queue.rs` 4/4；`app/src/composer/Queue.test.tsx` 8/8。
+- T73 `[x]`；未解决：`TASKS.md` T83（手机横屏键盘下按钮被遮）。
+
+### 32. 生命周期与「需要处理」区（T74、T86）— `[!]`
+
+- `core/tests/session_life.rs` 6/6；`app/src/tree/SessionTree.test.tsx`、`app/src/tree/model.test.ts`。
+- 未解决：`TASKS.md` T74、T86。实拍发现未读行加粗的中文标题在 Windows 上逐字粗细不一（字形回退）；T93 改为未读只用圆点，标题只在选中时加粗。
+
+### 33. 标题生成（T75）— `[x]`
+
+- `core/tests/session_life.rs` `the_first_turn_names_the_session_unless_renamed_or_unforkable`。
+
+### 34. Goal 轮数与 token 上限（T76）— `[!]`
+
+- `core/tests/session_goal.rs` 8/8；`app/src/composer/Composer.test.tsx`「the Goal menu sets a turn limit and a token budget…」。
+- 未解决：`TASKS.md` T76。
+
+### 35. 动效：无飞行与形变，运行态动画（T77）— `[!]`
+
+- `app/src/ui/motion.ts` token；`app/src/mobile/MobileShell.test.tsx`、`app/src/panel/BottomDrawer.test.tsx`、`app/src/flow/Flow.test.tsx`（运行中微光）；停靠面板、设置换页与运行态的真窗口逐帧结果见上文；手机两级导航与抽屉没有逐帧记录。
+- 未解决：`TASKS.md` T77（抽屉淡出期间点按穿透、手机两级导航叠影、`SessionView.test.tsx` 按旧时长断言；同条所列 `FloatPanel.test.tsx` 已随 T85 删除）。
+
+### 36. 工作组折叠与按类型渲染（T78、T79）— `[!]`
+
+- `app/src/flow/Flow.test.tsx` 31/31（工作组、命令输出与退出码、真 diff、搜索结果）；`app/src/flow/model.test.ts` 17/17。
+- 大文件实测（2026-12-16，无头）：新建 1 万行文件的 diff 展开用 0.7 s，10 万行用 3.8 s；T93 加 `DIFF_LINES = 5000`，两侧合计超过 5000 行时改显截断的纯文本（`model.test.ts` 覆盖 5001 行与 5000 行，加断言后单独重跑 17/17 通过；427 条全量结果早于这两条断言）。
+- 未解决：`TASKS.md` T78、T79（T79③ 由上条处理，未经复审）。
+
+### 37. 停靠标签面板（T85）— `[!]`
+
+- `app/src/panel/Dock.test.tsx` 7/7、`app/src/panel/BottomDrawer.test.tsx` 6/6、`app/src/net/core.test.tsx` 35/35。
+- 未解决：`TASKS.md` T85（第 3 轮 2 项审后已修未复审）。
+
+### 38. 提交与 PR（T87）— `[!]`
+
+- `app/src/panel/GitBar.test.tsx` 6/6；`core/src/git.rs` 单测 `commit_and_push_stay_in_the_session_folder_and_its_branch`；`core/tests/session_life.rs` 的 PR 记录、写操作与轮次互斥两测。
+- 未解决：`TASKS.md` T87（5 项）。
+
+### 39. 桌面通知（T88）— `[!]`
+
+- `app/src/net/notify.test.ts` 11/11；`app/src/settings/Settings.test.tsx`（开关）。
+- 未解决：`TASKS.md` T88（审后已修未复审）。
+
+### 40. 命令面板与快捷键（T89）— `[!]`
+
+- `app/src/commands/Palette.test.tsx` 4/4、`app/src/commands/shortcuts.test.ts` 3/3、`app/src/App.test.tsx`。
+- 未解决：`TASKS.md` T89（丢弃坏条目后默认键与保留条目同键）。
+
+### 41. 桌面首次启动引导（T90）— `[!]`
+
+- `app/src/session/Onboarding.test.tsx` 2/2、`app/src/net/catalog.test.ts` 8/8。
+- 未解决：`TASKS.md` T90（终端登录后不重新探测、唯一机器断线后缓存未清、登录与列表无共同序号）。
+
+### 42. 应用图标（T91）— `[x]`
+
+- `app/scripts/gen-icon.py` 生成桌面、iOS（RGB 无透明 1024）、Android 前景与单色层；`nsh check` 接受按平台的 `icon`；托盘三态模板 SVG，`app/src/tray/icon.test.ts` 2/2。打包产物中的图标在 T94 发布时核对。
+
+### 43. 更新检查（T92）— `[!]`
+
+- `core/src/update.rs` 单测 3/3；`app/src/settings/UpdateCard.test.tsx` 4/4；2026-12-16 实测 GitHub 接口返回 `v0.1.0` 与发布页地址。
+- 未解决：`TASKS.md` T92（第 3 轮测试缺口审后已补，未复审）。
+
+### 发布前核对（T93）
+
+- 升级：`v0.1.0` 源码另编 `ely` 与 `ely-stub`，在 `.tmp` 下的独立主目录（`USERPROFILE`）用 0.1.0 Core 添加 agent、建会话、答完一轮；换当前 Core 打开同一目录：会话列表、线程 4 条事件照常读出，再发一条消息经 `session/load` 续接（回答带上一轮内容），日志只有自检与脚本请求格式的告警。0.1.1 前端连 0.1.0 远程 Core 时新请求会被拒，发布说明写明各机器一起升级。
+- 构建机：`release.yml` 只有 macOS、Windows、Linux 三个任务，跑在组织级自托管 runner（`mac-signing`、`elysia-windows`、`omarchy-amd64`，2026-12-16 均在线）；`elysia-windows` 不是本机。`v0.1.0` 的 Android `.apk` 不来自流水线。
+- 未做：Mac 与 Omarchy 上的测试和 runner 上的 nsh 版本核对（本会话没有 `ELY_REMOTE_*` 环境变量，连不上）；打包应用的真实 agent 冒烟。
+- 不在本轮：客户端文件读写与终端能力、建会话时传 MCP 服务器（A50）；限额识别与到点恢复；真正的中途插话与对话回退（A51 只做停止并发送、只回退文件）；`ely check` 命令行输出没有改成能力表（能力表经 `agents.list` 的 `caps` 下发）；首次启动引导只显示登录状态，登录在设置的 agent 页。

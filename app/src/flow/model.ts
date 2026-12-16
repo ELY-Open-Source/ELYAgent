@@ -365,11 +365,14 @@ export function clip(text: string, from: "head" | "tail"): Clip {
   return { text: kept.join("\n"), hidden: all.length - whole, from };
 }
 
-/** A file diff: its two sides as lines, or as marked text when comparing them line by line would take more than `DIFF_CELLS` cells. */
+/** A file diff: its two sides as lines, or as marked text past `DIFF_LINES` lines or `DIFF_CELLS` comparison cells. */
 export type Diff = { path: string; before: string[]; after: string[] } | { path: string; text: Clip };
 
 /** The most cells `DiffViewer`'s line-by-line comparison may take, (before + 1) × (after + 1) at 4 bytes each. */
 export const DIFF_CELLS = 1_000_000;
+
+/** The most lines of both sides `DiffViewer` gets: it builds a view per line, and a 100000-line new file blocked the window for about 4 s. */
+export const DIFF_LINES = 5000;
 
 /** How an opened tool call shows: a command with its output and exit code, file diffs, a read or search result, or its raw input and output. */
 export type ToolView =
@@ -401,7 +404,7 @@ export function toolView(tool: Tool): ToolView {
     if (b.type !== "diff" || typeof b.path !== "string" || typeof b.newText !== "string") return [];
     const before = lines(b.oldText);
     const after = lines(b.newText);
-    return [(before.length + 1) * (after.length + 1) <= DIFF_CELLS ? { path: b.path, before, after } : { path: b.path, text: clip([...before.map((l) => `- ${l}`), ...after.map((l) => `+ ${l}`)].join("\n"), "head") }];
+    return [before.length + after.length <= DIFF_LINES && (before.length + 1) * (after.length + 1) <= DIFF_CELLS ? { path: b.path, before, after } : { path: b.path, text: clip([...before.map((l) => `- ${l}`), ...after.map((l) => `+ ${l}`)].join("\n"), "head") }];
   });
   if (diffs.length) return { type: "diff", diffs, output: tool.status === "failed" && said !== null ? clip(said, "head") : null };
   const command = tool.kind === "execute" ? field(tool.input, "command") : null;
