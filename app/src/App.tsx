@@ -1,7 +1,6 @@
 import {
   batch,
   cleanup,
-  colorScheme,
   computed,
   createAnimatedValue,
   effect,
@@ -10,15 +9,14 @@ import {
   reduceMotion,
   setAccessibilityFocus,
   signal,
-  token,
   untracked,
   View,
   type ViewRef,
-  type ViewStyle,
 } from "nsh";
-import { Application, currentWindow, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
+import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { WINDOW_BAR_H, WindowBar } from "./chrome/WindowBar";
+import { DesktopLayout } from "./chrome/DesktopLayout";
+import { WINDOW_BAR_H } from "./chrome/WindowBar";
 import { caret, Composer, createComposerState } from "./composer/Composer";
 import { cachedLevelsFor } from "./composer/model";
 import { Flow } from "./flow/Flow";
@@ -29,13 +27,13 @@ import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
 import type { ThreadView } from "./net/core";
 import { useDesktopCoreLauncher } from "./net/desktopCore";
+import { createLinkStatus } from "./net/linkStatus";
 import { connectMachines } from "./net/machines";
 import { connectMobileMachines } from "./net/mobile";
 import { FloatPanel } from "./panel/FloatPanel";
 import { FilesPanel } from "./panel/FilesPanel";
 import { FollowupStore } from "./panel/followup";
 import { FollowupPanel } from "./panel/FollowupPanel";
-import type { Link } from "./protocol/Link";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import { createMachineRpc, createSessionActions } from "./session/actions";
@@ -46,17 +44,15 @@ import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
-import { PrefsStore, windowLook, withOpacity } from "./settings/prefs";
-import { hairline } from "./settings/controls";
+import { PrefsStore, windowLook } from "./settings/prefs";
 import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
 import { fallbackSelection, isSelected, selectionExists, type ThreadSelection } from "./tree/model";
 import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
 import { SessionTree } from "./tree/SessionTree";
-import { space, type } from "./ui/tokens";
+import { type } from "./ui/tokens";
 
-const SIDEBAR = 280;
 
 type TitleTransition = {
   share: string | null;
@@ -450,51 +446,7 @@ function App(props: { prefs: PrefsStore }) {
     return machines().some((m) => m.machine.id === id && m.machine.online);
   };
 
-  // Desktop polls local Core for Tailscale expiry; mobile manages its remote hub link directly.
-  const localOnline = () => Boolean(desktopConn && desktopConn.local.state() === "open" && desktopConn.local.listed());
-  const tailscaleExpired = signal(false);
-  let linkSeq = 0;
-  let linkTimer: ReturnType<typeof setInterval> | null = null;
-  const clearLinkTimer = () => {
-    if (linkTimer !== null) {
-      clearInterval(linkTimer);
-      linkTimer = null;
-    }
-  };
-  const applyLinkStatus = (st: Link) => {
-    const expired = st.via?.via === "tailscale" && st.expired;
-    if (tailscaleExpired() !== expired) {
-      tailscaleExpired.set(expired);
-      refreshMachines();
-    }
-  };
-  const syncLinkStatus = (st: Link) => {
-    ++linkSeq;
-    if (localOnline()) applyLinkStatus(st);
-  };
-  if (desktop && desktopConn) {
-    const checkLink = () => {
-      if (!localOnline()) return;
-      const seq = ++linkSeq;
-      void desktopConn.local
-        .call("link.get")
-        .then((st) => {
-          if (seq === linkSeq && localOnline()) applyLinkStatus(st);
-        })
-        .catch((e) => console.warn(`app: link.get failed: ${e}`));
-    };
-    effect(() => {
-      clearLinkTimer();
-      if (!localOnline()) {
-        ++linkSeq;
-        tailscaleExpired.set(false);
-        return;
-      }
-      checkLink();
-      linkTimer = setInterval(checkLink, 30_000);
-    });
-    cleanup(clearLinkTimer);
-  }
+  const { localOnline, tailscaleExpired, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
   const connOnline = () => (desktop ? localOnline() : true);
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
   const setLink = (choice: LinkChoice) => (desktopConn ? desktopConn.local.call("link.set", choice) : mobileConn!.setLink(choice));
@@ -858,104 +810,42 @@ function App(props: { prefs: PrefsStore }) {
     );
   }
 
-  if (desktop && desktopAvailable) {
-    const win = currentWindow();
-    effect(() => {
-      win.set(windowLook(platform.os, prefs.backdrop()));
-    });
-  }
-
-  const translucent = () => desktop && prefs.restored() && prefs.backdrop() !== "none";
-  const rootBg = () => (translucent() ? withOpacity(token("background"), prefs.opacity()) : token("background"));
-  const sidebarWash = () => (translucent() ? (colorScheme() === "dark" ? "#ffffff08" : "#00000008") : undefined);
-  const settingsSlotStyle = (): ViewStyle =>
-    settings.open()
-      ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" as const }) }
-      : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" };
-
   return (
-    <View class="flex-1" style={{ backgroundColor: rootBg() }}>
-      <WindowBar onClose={() => window?.hide()} translucent={translucent} />
-      <View testID="main" class="flex-1 flex-row" style={{ minHeight: 0 }}>
-      <View
-        testID="sidebar"
-        style={{
-          width: SIDEBAR,
-          paddingHorizontal: space(2),
-          paddingVertical: space(4),
-          backgroundColor: sidebarWash(),
-          borderRightWidth: 1,
-          borderRightColor: hairline(),
-        }}
-      >
-        <View class="flex-1" style={{ position: "relative", minHeight: 0 }}>
-          <View
-            accessibilityElementsHidden={settings.open()}
-            importantForAccessibility={settings.open() ? "no-hide-descendants" : "auto"}
-            style={
-              settings.treeParked()
-                ? { display: "none" }
-                : settings.open()
-                  ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
-                  : { flex: 1, minHeight: 0, zIndex: 1 }
-            }
-          >
-            {renderSessionTree()}
-          </View>
-          {settings.navMounted() ? (
-            <View accessibilityElementsHidden={!settings.wanted()} importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"} style={settingsSlotStyle()}>
-              <SettingsSidebar
-                active={settings.wanted}
-                tab={settings.tab}
-                onSelect={settings.select}
-                onClose={() => closeSettings(true)}
-                chromeOpacity={settings.navOpacity}
-                titleScale={settings.titleScale}
-              />
-            </View>
-          ) : null}
-        </View>
-      </View>
-      <View testID="thread" class="flex-1" style={{ position: "relative", zIndex: flying() !== null ? 2 : 0 }}>
-        {settings.navMounted() ? (
-          <View accessibilityElementsHidden={!settings.wanted()} importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"} style={settingsSlotStyle()}>
-            <SettingsPane
-              prefs={prefs}
-              machines={() => machines().map((m) => m.machine)}
-              tab={settings.tab}
-              paneOpacity={settings.navOpacity}
-              translucent={translucent}
-              connection={renderConnection}
-              agents={renderAgents}
-              workflows={renderWorkflows}
-            />
-          </View>
-        ) : null}
-        <View
-          class="flex-1"
-          accessibilityElementsHidden={settings.wanted()}
-          importantForAccessibility={settings.wanted() ? "no-hide-descendants" : "auto"}
-          style={
-            settings.treeParked()
-              ? { display: "none" }
-              : settings.open()
-                ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none", opacity: settings.treeOpacity }
-                : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, ...(settings.wanted() ? { pointerEvents: "none" } : null) }
-          }
-        >
-          <View testID="thread-stage" class="flex-1" style={{ position: "relative", minHeight: 0 }} onLayout={(e) => flowArea.set(e.bounds.size)}>
-            {renderHeader(handleDetailBack)}
-            <View class="flex-1" style={{ minHeight: 0 }}>
-              {flow()}
-            </View>
-            {isDraft() ? null : <FloatPanel area={flowArea} followup={renderFollowup} files={renderFiles} />}
-          </View>
-          {showComposer() ? renderComposer() : null}
-        </View>
-      </View>
-      </View>
-      <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />
-    </View>
+    <DesktopLayout
+      prefs={prefs}
+      settings={settings}
+      flying={flying}
+      onArea={(size) => flowArea.set(size)}
+      onHide={() => window?.hide()}
+      sessionTree={() => renderSessionTree()}
+      settingsSidebar={() => (
+        <SettingsSidebar
+          active={settings.wanted}
+          tab={settings.tab}
+          onSelect={settings.select}
+          onClose={() => closeSettings(true)}
+          chromeOpacity={settings.navOpacity}
+          titleScale={settings.titleScale}
+        />
+      )}
+      settingsPane={(translucent) => (
+        <SettingsPane
+          prefs={prefs}
+          machines={() => machines().map((m) => m.machine)}
+          tab={settings.tab}
+          paneOpacity={settings.navOpacity}
+          translucent={translucent}
+          connection={renderConnection}
+          agents={renderAgents}
+          workflows={renderWorkflows}
+        />
+      )}
+      header={() => renderHeader(handleDetailBack)}
+      flow={flow}
+      panel={() => (isDraft() ? null : <FloatPanel area={flowArea} followup={renderFollowup} files={renderFiles} />)}
+      composer={() => (showComposer() ? renderComposer() : null)}
+      dialog={() => <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />}
+    />
   );
 }
 

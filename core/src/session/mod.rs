@@ -8,16 +8,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use agent_client_protocol::v1::schema::StopReason;
-use anyhow::{Context, anyhow, bail, ensure};
+use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Semaphore, broadcast, oneshot, watch};
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::AbortHandle;
 use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
-use crate::acp::{self, AcpError, Connection};
+use crate::acp::{self, Connection};
 use crate::agents::{Decl, Found, Settings};
 use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::files::{self, FilesError};
@@ -29,8 +28,9 @@ mod disk;
 mod followup;
 mod goal;
 mod swarm;
+mod turn;
 
-use config::{AppliedConfig, SyncOutcome, open_session};
+use config::{AppliedConfig, open_session};
 
 pub(crate) use disk::{canonical, new_id};
 use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_id, valid_prompt_file};
@@ -168,22 +168,6 @@ impl Agent {
     ) -> Self {
         Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity }
     }
-}
-
-/// Snapshot of Goal brief and Swarm notice carried by a single started turn.
-struct TurnPrompt {
-    brief: Brief,
-    brief_gen: u64,
-    swarm_notice: SwarmNotice,
-    swarm_gen: u64,
-    prompt_file: Option<String>,
-    workers: Vec<Worker>,
-}
-
-/// Outcome of a single `turn()` execution: whether the hot agent must close and whether ACP ended cleanly with `EndTurn`.
-struct TurnEnd {
-    close_agent: bool,
-    completed: bool,
 }
 
 type Reply = oneshot::Sender<Result<protocol::Answer, SessionError>>;
@@ -551,102 +535,6 @@ impl Sessions {
         Ok(live[&id].meta.clone())
     }
 
-    /// Runs one turn with `text`; while a turn runs the message waits and goes out when that turn ends.
-    pub fn send(self: &Arc<Self>, id: &str, text: String) -> Result<(), SessionError> {
-        let mut live = self.lock();
-        let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        if s.meta.status == Status::Running {
-            s.queued.push(text);
-            info!(session = %id, queued = s.queued.len(), "message queued until the turn ends");
-            return Ok(());
-        }
-        self.start(&mut live, id, vec![text], Duration::ZERO, Origin::User)
-    }
-
-    /// Runs one turn with the messages after `delay`; user messages restart Goal's counts, a retry's messages are already in the thread. A running session or a busy directory refuses it.
-    fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, texts: Vec<String>, delay: Duration, origin: Origin) -> Result<(), SessionError> {
-        let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        if session.turn.is_some() {
-            return Err(SessionError::Running(id.to_owned()));
-        }
-        busy(live, &session.meta.dir, id)?;
-        let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        let before = session.meta.clone();
-        let retrying = !delay.is_zero();
-        let mut meta = Meta { status: Status::Running, retrying, active: now().map_err(SessionError::Store)?, ..before.clone() };
-        (meta.run.pending, meta.run.resume) = (texts.clone(), false);
-        meta.run.pending_seq = match origin {
-            Origin::Retry => None,
-            _ => Some(session.thread.next_seq()),
-        };
-        if origin == Origin::User {
-            (meta.run.idle, meta.run.failures) = (0, 0);
-        }
-        save(&self.root, &meta).map_err(SessionError::Store)?;
-        let raw_text = texts.join("\n\n");
-        let turn_prompt = TurnPrompt {
-            brief: before.run.brief,
-            brief_gen: session.brief_gen,
-            swarm_notice: before.run.swarm_notice,
-            swarm_gen: session.swarm_gen,
-            prompt_file: prompt_file(&before).map(str::to_owned),
-            workers: before.workers.clone(),
-        };
-        let mut kinds: Vec<Kind> = match origin {
-            Origin::Retry => Vec::new(),
-            _ => texts.into_iter().map(|text| Kind::User { text }).collect(),
-        };
-        kinds.push(Kind::Status { status: Status::Running });
-        let events = match session.thread.append_all(kinds) {
-            Ok(events) => events,
-            Err(e) => {
-                if let Err(r) = save(&self.root, &before) {
-                    error!(session = %id, error = %format!("{r:#}"), "cannot restore session.json after a failed start");
-                }
-                return Err(SessionError::Store(e));
-            }
-        };
-        session.meta = meta;
-        session.carried_brief = None;
-        session.carried_swarm = None;
-        session.publish(events);
-        session.publish_meta();
-        session.started += 1;
-        let n = session.started;
-        let (sessions, owned) = (self.clone(), id.to_owned());
-        let inner = tokio::spawn(async move {
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-                let mut live = sessions.lock();
-                if let Some(s) = live.get_mut(&owned)
-                    && !s.stopping
-                    && !s.deleting
-                    && s.turn.as_ref().map(|(m, _)| *m) == Some(n)
-                {
-                    s.delayed = false;
-                    if s.meta.retrying {
-                        s.meta.retrying = false;
-                        if let Err(e) = save(&sessions.root, &s.meta) {
-                            error!(session = %owned, error = %format!("{e:#}"), "cannot save retry wakeup");
-                        }
-                        s.publish_meta();
-                    }
-                }
-            }
-            sessions.turn(owned, n, raw_text, turn_prompt).await
-        });
-        session.turn = Some((n, inner.abort_handle()));
-        session.delayed = !delay.is_zero();
-        tokio::spawn(self.clone().supervise(id.to_owned(), n, inner));
-        info!(session = %id, turn = n, ?origin, delay_s = delay.as_secs(), "turn started");
-        Ok(())
-    }
-
-    /// Cancels the running turn and waits for it to end; the session becomes waiting.
-    pub async fn stop(&self, id: &str) -> Result<(), SessionError> {
-        self.halt(id).await
-    }
-
     /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins.
     pub async fn delete(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
         {
@@ -689,277 +577,10 @@ impl Sessions {
         Ok(())
     }
 
-    /// Cancels the turn running now and waits for that turn to end; after CANCEL_WAIT it is aborted. Holds no state across awaits.
-    async fn halt(&self, id: &str) -> Result<(), SessionError> {
-        let (n, mut ended) = {
-            let mut live = self.lock();
-            let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            if session.turn.is_some() {
-                let first = !session.stopping;
-                session.stopping = true;
-                if !session.queued.is_empty() {
-                    info!(session = %id, dropped = session.queued.len(), "stop drops the messages queued before it");
-                    session.queued.clear();
-                }
-                if first && let Err(e) = session.save_meta(&self.root, &session.meta, true) {
-                    error!(session = %id, error = %format!("{e:#}"), "cannot save stopping state before turn ends");
-                }
-            }
-            let Some((n, abort)) = &session.turn else { return Ok(()) };
-            if session.agent.is_none() || session.prompting != *n {
-                session.cancel_connect.send_modify(|v| *v += 1);
-            }
-            match &session.agent {
-                _ if session.delayed => {
-                    abort.abort();
-                    info!(session = %id, turn = n, "turn aborted during its delay");
-                }
-                Some(agent) if session.prompting == *n => match agent.conn.cancel(&agent.session) {
-                    Ok(()) => info!(session = %id, turn = n, "cancel sent"),
-                    Err(e) => error!(session = %id, turn = n, error = %e, "cancel failed"),
-                },
-                Some(_) => {
-                    info!(session = %id, turn = n, "stop marked before prompt was sent");
-                }
-                None => {
-                    abort.abort();
-                    info!(session = %id, turn = n, "turn aborted before its agent was ready");
-                }
-            }
-            (*n, session.ended.subscribe())
-        };
-        if tokio::time::timeout(CANCEL_WAIT, ended.wait_for(|e| *e >= n)).await.is_err() {
-            warn!(session = %id, turn = n, "turn did not end after cancel; aborting it");
-            if let Some((m, abort)) = self.lock().get(id).and_then(|s| s.turn.as_ref())
-                && *m == n
-            {
-                abort.abort();
-            }
-            if ended.wait_for(|e| *e >= n).await.is_err() {
-                debug!(session = %id, turn = n, "session removed while its turn ended");
-            }
-        }
-        Ok(())
-    }
-
-    /// The single place a turn ends: records any error, closes a failed, aborted, or config-interrupted agent, then marks the end.
-    async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<TurnEnd>>) {
-        let (status, failure, close_agent, aborted, completed) = match inner.await {
-            Ok(Ok(end)) => (Status::Waiting, None, end.close_agent, false, end.completed),
-            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false, false),
-            Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true, false),
-            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), true, false, false),
-        };
-        let link = self.lock().get(&id).map(|s| s.link.clone()).filter(|_| close_agent);
-        let _held = match &link {
-            Some(link) => Some(link.lock().await),
-            None => None,
-        };
-        let agent = {
-            let mut live = self.lock();
-            live.get_mut(&id).and_then(|s| {
-                if let Some((message, kind)) = &failure {
-                    error!(session = %id, turn = n, error = %message, ?kind, "turn failed");
-                    if let Err(w) = s.record(Kind::Error { message: message.clone(), kind: *kind }) {
-                        error!(session = %id, error = %format!("{w:#}"), "cannot record turn error");
-                    }
-                }
-                if aborted {
-                    info!(session = %id, turn = n, "turn aborted");
-                }
-                let agent = close_agent.then(|| s.agent.take()).flatten();
-                if let Some(agent) = &agent {
-                    agent.conn.stop();
-                }
-                agent
-            })
-        };
-        if let Some(agent) = agent {
-            close(&agent).await;
-        }
-        self.finish(&id, n, status, completed).await;
-    }
-
-    /// Ends the turn and starts what follows it: queued messages, or Goal's next turn after reading its checklist off the lock.
-    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status, completed: bool) {
-        let meta = self.lock().get(id).filter(|s| s.meta.goal && !s.stopping && status == Status::Waiting).map(|s| (s.meta.clone(), s.registered));
-        let seen = match meta {
-            Some((meta, registered)) => match tokio::task::spawn_blocking(move || goal::see(&meta, registered)).await {
-                Ok(seen) => Some(seen),
-                Err(e) => {
-                    error!(session = %id, error = %e, "Goal count task failed");
-                    None
-                }
-            },
-            None => None,
-        };
-        let mut live = self.lock();
-        let Some(session) = live.get_mut(id) else {
-            debug!(session = %id, turn = n, "turn ended after the session was removed");
-            return;
-        };
-        if session.turn.as_ref().map(|(m, _)| *m) != Some(n) {
-            error!(session = %id, turn = n, "turn end does not match the running turn");
-            return;
-        }
-        session.turn = None;
-        session.delayed = false;
-        let next = session.next(status, seen, completed);
-        session.ended.send_replace(n);
-        self.resume_asks(id, session);
-        self.drop_tickets(id, true);
-        let Some((texts, delay, origin)) = next.start else {
-            session.end(&self.root, next.status);
-            return;
-        };
-        if let Err(e) = self.start(&mut live, id, texts, delay, origin) {
-            error!(session = %id, error = %e, "cannot start the next turn");
-            if let Some(s) = live.get_mut(id) {
-                if let Err(w) = s.record(Kind::Error { message: e.to_string(), kind: None }) {
-                    error!(session = %id, error = %format!("{w:#}"), "cannot record the failed next turn");
-                }
-                s.end(&self.root, Status::Stuck);
-            }
-        }
-    }
-
-    /// The session's running agent, started first if there is none; cancels startup if stop or delete fires meanwhile.
-    async fn agent(&self, id: &str) -> anyhow::Result<Arc<Agent>> {
-        let (link, mut cancel, epoch) = {
-            let live = self.lock();
-            let s = live.get(id).filter(|s| !s.deleting && !s.stopping).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
-            (s.link.clone(), s.cancel_connect.subscribe(), *s.cancel_connect.borrow())
-        };
-        let _held = tokio::select! {
-            biased;
-            _ = cancel.wait_for(|v| *v != epoch) => bail!("session {id} stopped or deleted while waiting for agent"),
-            held = link.lock() => held,
-        };
-        let kept = {
-            let live = self.lock();
-            let s = live
-                .get(id)
-                .filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch)
-                .ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
-            s.agent.clone()
-        };
-        match kept {
-            Some(agent) => Ok(agent),
-            None => self.connect(id, cancel, epoch).await,
-        }
-    }
-
-    fn turn_cancelled(&self, id: &str, n: u64) -> bool {
-        self.lock().get(id).is_none_or(|s| s.stopping || s.deleting || s.turn.as_ref().map(|(m, _)| *m) != Some(n))
-    }
-
-    /// Runs one turn; reports whether the hot agent must close and whether the turn ended cleanly with `EndTurn`.
-    async fn turn(self: Arc<Self>, id: String, n: u64, text: String, prompt_meta: TurnPrompt) -> anyhow::Result<TurnEnd> {
-        let id = id.as_str();
-        if self.turn_cancelled(id, n) {
-            info!(session = %id, turn = n, "turn stopped before agent was acquired");
-            return Ok(TurnEnd { close_agent: false, completed: false });
-        }
-        let agent = match self.agent(id).await {
-            Ok(agent) => agent,
-            Err(e) if self.turn_cancelled(id, n) => {
-                info!(session = %id, turn = n, error = %format!("{e:#}"), "turn stopped while acquiring agent");
-                return Ok(TurnEnd { close_agent: false, completed: false });
-            }
-            Err(e) => return Err(e),
-        };
-        let mut events = agent.events.lock().await;
-        // Consume any idle-time notifications (such as ConfigOptionUpdate drift) before checking applied config; `start()` already recorded this turn's User/Running events.
-        while let Ok(event) = events.try_recv() {
-            self.event(id, &agent, event)?;
-        }
-        let preface = self.swarm_preface(id, prompt_meta.swarm_notice, prompt_meta.prompt_file.as_deref(), &prompt_meta.workers)?;
-        let rx = loop {
-            match self.sync_config(id, n, &agent).await? {
-                SyncOutcome::Ready => {}
-                SyncOutcome::Cancelled => {
-                    info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                    return Ok(TurnEnd { close_agent: false, completed: false });
-                }
-                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false }),
-            }
-            let mut live = self.lock();
-            let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
-                info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                return Ok(TurnEnd { close_agent: false, completed: false });
-            };
-            if agent.needs_config(&s.meta.model, &s.meta.level) {
-                continue;
-            }
-            if matches!(prompt_meta.swarm_notice, SwarmNotice::Workflow | SwarmNotice::Changed) && !s.meta.run.had_swarm {
-                let mut meta = s.meta.clone();
-                meta.run.had_swarm = true;
-                s.save_meta(&self.root, &meta, false)?;
-                s.meta = meta;
-            }
-            let body = compose_prompt(preface.as_deref(), &text, prompt_meta.brief.text());
-            let rx = agent.conn.start_prompt(&agent.session, &body)?;
-            s.prompting = n;
-            s.carried_brief = (!prompt_meta.brief.is_none()).then_some(prompt_meta.brief_gen);
-            s.carried_swarm = (!prompt_meta.swarm_notice.is_none()).then_some(prompt_meta.swarm_gen);
-            break rx;
-        };
-        let prompt = async move { rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))? };
-        tokio::pin!(prompt);
-        loop {
-            tokio::select! {
-                biased;
-                Some(event) = events.recv() => self.event(id, &agent, event)?,
-                turn = &mut prompt => {
-                    let turn = turn?;
-                    while let Ok(event) = events.try_recv() {
-                        self.event(id, &agent, event)?;
-                    }
-                    let completed = turn.stop_reason == StopReason::EndTurn;
-                    if !completed && !self.turn_cancelled(id, n) {
-                        warn!(session = %id, stop = ?turn.stop_reason, "agent turn ended without EndTurn");
-                    } else {
-                        info!(session = %id, stop = ?turn.stop_reason, completed, "agent turn finished");
-                    }
-                    return Ok(TurnEnd { close_agent: false, completed });
-                }
-            }
-        }
-    }
-
-    /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
-    fn event(&self, id: &str, agent: &Agent, event: acp::Event) -> anyhow::Result<()> {
-        let kind = match event {
-            acp::Event::Text(text) => Kind::Text { text },
-            acp::Event::Tool(tool) => Kind::Tool(tool),
-            acp::Event::Config(options) => {
-                debug!(session = %id, "config update");
-                agent.update_options(options);
-                return Ok(());
-            }
-            acp::Event::ModeLost(mode) => Kind::Error { message: AcpError::ModeLost(mode).to_string(), kind: Some(protocol::ErrorKind::ModeLost) },
-        };
-        let mut live = self.lock();
-        let session = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
-        session.record(kind).context("record agent event")
-    }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
-}
-
-/// Single assembly point for a turn's outgoing prompt: optional Swarm preface, raw user/Continue text, and optional Goal brief.
-fn compose_prompt(preface: Option<&str>, text: &str, brief: Option<&str>) -> String {
-    let mut out = match preface {
-        Some(p) => format!("{p}\n\n{text}"),
-        None => text.to_owned(),
-    };
-    if let Some(extra) = brief {
-        out.push_str("\n\n");
-        out.push_str(extra);
-    }
-    out
 }
 
 fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), SessionError> {
