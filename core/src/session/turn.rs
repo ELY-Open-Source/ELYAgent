@@ -13,6 +13,7 @@ use super::attach::{self, Message};
 use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
 use super::goal::{self, Brief, Origin, SwarmNotice};
+use super::queue;
 use super::swarm::Worker;
 use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, Rewound, SessionError, Sessions, Window, busy, close};
 use crate::acp::{self, AcpError};
@@ -41,7 +42,7 @@ struct TurnEnd {
 }
 
 impl Sessions {
-    /// Runs one turn with `text` and its attachments; while a turn runs the message waits and goes out when that turn ends.
+    /// Runs one turn with `text` and its attachments; while a turn runs the message joins the session's queue and goes out when that turn ends.
     pub fn send(self: &Arc<Self>, id: &str, text: String, list: Vec<protocol::Attach>) -> Result<(), SessionError> {
         let message = match list.is_empty() {
             true => Message::from(text),
@@ -55,11 +56,11 @@ impl Sessions {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if s.meta.status == Status::Running {
-                s.queued.push(message.clone());
-                info!(session = %id, queued = s.queued.len(), "message queued until the turn ends");
-                return Ok(());
+                let others = queue::others(&live, id)?;
+                let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+                return s.enqueue(&self.root, message.clone(), others);
             }
-            self.start(&mut live, id, vec![message.clone()], Duration::ZERO, Origin::User)
+            self.start(&mut live, id, vec![message.clone()], Duration::ZERO, Origin::User, &[])
         })();
         if result.is_err() {
             attach::discard(&self.root.join(id), &[message]);
@@ -67,8 +68,8 @@ impl Sessions {
         result
     }
 
-    /// Runs one turn with the messages after `delay`; user messages restart Goal's counts, a retry's messages are already in the thread. A running session or a busy directory refuses it.
-    pub(super) fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, messages: Vec<Message>, delay: Duration, origin: Origin) -> Result<(), SessionError> {
+    /// Runs one turn with the messages after `delay`, taking the ids `take` off the queue in the same save; user messages restart Goal's counts, a retry's messages are already in the thread. A running session or a busy directory refuses it.
+    pub(super) fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, messages: Vec<Message>, delay: Duration, origin: Origin, take: &[String]) -> Result<(), SessionError> {
         let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         if session.turn.is_some() || session.rewinding {
             return Err(SessionError::Running(id.to_owned()));
@@ -79,6 +80,7 @@ impl Sessions {
         let retrying = !delay.is_zero();
         let mut meta = Meta { status: Status::Running, retrying, active: now().map_err(SessionError::Store)?, ..before.clone() };
         (meta.run.pending, meta.run.resume) = (messages.clone(), false);
+        meta.queue.retain(|q| !take.contains(&q.id));
         meta.run.turns += 1;
         let number = meta.run.turns;
         meta.run.pending_seq = match origin {
@@ -116,6 +118,7 @@ impl Sessions {
             }
         };
         session.meta = meta;
+        session.sent.extend(take.iter().filter(|t| session.sending.contains(*t)).cloned());
         session.carried_brief = None;
         session.carried_swarm = None;
         session.publish(events);
@@ -153,21 +156,23 @@ impl Sessions {
 
     /// Cancels the running turn and waits for it to end; the session becomes waiting.
     pub async fn stop(&self, id: &str) -> Result<(), SessionError> {
-        self.halt(id).await
+        self.halt(id, None).await
     }
 
-    /// Cancels the turn running now and waits for that turn to end; after CANCEL_WAIT it is aborted. Holds no state across awaits.
-    pub(super) async fn halt(&self, id: &str) -> Result<(), SessionError> {
+    /// Cancels the turn running now, or only turn `only` while it still runs, and waits for it to end; after CANCEL_WAIT it is aborted. Holds no state across awaits.
+    pub(super) async fn halt(&self, id: &str, only: Option<u64>) -> Result<(), SessionError> {
         let (n, mut ended) = {
             let mut live = self.lock();
             let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if let Some(n) = only
+                && session.turn.as_ref().map(|(m, _)| *m) != Some(n)
+            {
+                info!(session = %id, turn = n, "turn already ended; nothing to stop");
+                return Ok(());
+            }
             if session.turn.is_some() {
                 let first = !session.stopping;
                 session.stopping = true;
-                if !session.queued.is_empty() {
-                    info!(session = %id, dropped = session.queued.len(), "stop drops the messages queued before it");
-                    attach::discard(&self.root.join(id), &std::mem::take(&mut session.queued));
-                }
                 if first && let Err(e) = session.close_asks(Resolution::Cancelled) {
                     error!(session = %id, error = %format!("{e:#}"), "cannot record permission requests cancelled by stop");
                 }
@@ -291,12 +296,9 @@ impl Sessions {
             session.end(&self.root, next.status);
             return;
         };
-        let fresh = (origin == Origin::User).then(|| messages.clone());
-        if let Err(e) = self.start(&mut live, id, messages, delay, origin) {
+        let take = std::mem::take(&mut session.due);
+        if let Err(e) = self.start(&mut live, id, messages, delay, origin, &take) {
             error!(session = %id, error = %e, "cannot start the next turn");
-            if let Some(fresh) = &fresh {
-                attach::discard(&self.root.join(id), fresh);
-            }
             if let Some(s) = live.get_mut(id) {
                 if let Err(w) = s.record(Kind::Error { message: e.to_string(), kind: None }) {
                     error!(session = %id, error = %format!("{w:#}"), "cannot record the failed next turn");

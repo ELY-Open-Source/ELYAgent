@@ -259,8 +259,10 @@ impl Live {
             }
             self.meta.run.swarm_notice = SwarmNotice::None;
         }
-        if !self.queued.is_empty() {
-            return Next { status, start: Some((std::mem::take(&mut self.queued), Duration::ZERO, Origin::User)) };
+        let (queued, ids) = self.dequeue(stopped);
+        if !queued.is_empty() {
+            self.due = ids;
+            return Next { status, start: Some((queued, Duration::ZERO, Origin::User)) };
         }
         if stopped || !self.meta.goal {
             return Next { status, start: None };
@@ -381,6 +383,10 @@ impl Sessions {
         if cancel_delay {
             meta.retrying = false;
         }
+        let dropped = match cancel_delay && replace {
+            true => std::mem::take(&mut meta.queue),
+            false => Vec::new(),
+        };
         if reset_status {
             meta.status = Status::Waiting;
             meta.retrying = false;
@@ -400,9 +406,10 @@ impl Sessions {
         info!(session = %id, on, replace, reset_status, cancel_delay, "Goal switched");
         if cancel_delay && let Some((n, abort)) = &s.turn {
             s.stopping = true;
-            if replace && !s.queued.is_empty() {
-                info!(session = %id, dropped = s.queued.len(), "Goal replace drops messages queued during retry wait");
-                attach::discard(&self.root.join(id), &std::mem::take(&mut s.queued));
+            s.go.extend(s.meta.queue.iter().map(|q| q.id.clone()));
+            if !dropped.is_empty() {
+                info!(session = %id, dropped = dropped.len(), "Goal replace drops messages queued during retry wait");
+                attach::discard(&self.root.join(id), &dropped.into_iter().map(attach::Message::from).collect::<Vec<_>>());
             }
             if s.agent.is_none() {
                 s.cancel_connect.send_modify(|v| *v += 1);
@@ -458,7 +465,7 @@ impl Sessions {
         let ids: Vec<String> = live.values().filter(|s| s.meta.run.resume && s.meta.goal && !s.deleting).map(|s| s.meta.id.clone()).collect();
         for id in ids {
             let Some((messages, origin)) = live.get(&id).map(Live::again) else { continue };
-            match self.start(&mut live, &id, messages, Duration::ZERO, origin) {
+            match self.start(&mut live, &id, messages, Duration::ZERO, origin, &[]) {
                 Ok(()) => info!(session = %id, "Goal session resumed after a Core restart"),
                 Err(e) => error!(session = %id, error = %e, "cannot resume the Goal session"),
             }

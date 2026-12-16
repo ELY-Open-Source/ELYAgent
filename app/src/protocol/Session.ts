@@ -2,6 +2,7 @@
 import type { Command } from "./Command";
 import type { Permission } from "./Permission";
 import type { Progress } from "./Progress";
+import type { Queued } from "./Queued";
 import type { Status } from "./Status";
 import type { Window } from "./Window";
 import type { Worker } from "./Worker";
@@ -46,4 +47,8 @@ context?: Window | null, retrying?: boolean, permission?: Permission,
 /**
  * Ids of forwarded permission requests waiting for `session.permit`.
  */
-permits?: Array<string>, };
+permits?: Array<string>, 
+/**
+ * Messages sent while a turn runs, in sending order; kept across a stop and a restart.
+ */
+queue?: Array<Queued>, };

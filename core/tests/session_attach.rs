@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ely::agents::{Decl, Found, Params, Settings};
 use ely::files::FilesError;
-use ely::protocol::Attach;
+use ely::protocol::{Attach, QueueAction};
 use ely::session::{Meta, New, Permission, SessionError, Sessions};
 use ely::store::{self, Attached, AttachedKind, Kind, Status};
 use common::{STUB, workdir};
@@ -150,6 +150,9 @@ async fn images_that_will_never_be_sent_are_removed() {
     let queued = fs::read_dir(root.join("sessions").join(&held.id).join("attachments")).unwrap().count();
     sessions.stop(&held.id).await.unwrap();
     let count = |id: &str| fs::read_dir(root.join("sessions").join(id).join("attachments")).map(|d| d.count()).unwrap_or(0);
+    let kept = count(&held.id);
+    let item = sessions.list().into_iter().find(|m| m.id == held.id).unwrap().queue[0].id.clone();
+    sessions.queue(&held.id, &item, QueueAction::Cancel).await.unwrap();
     let (left_idle, left_held) = (count(&idle.id), count(&held.id));
     let busy = busy.unwrap();
     sessions.stop(&busy.id).await.unwrap();
@@ -158,5 +161,5 @@ async fn images_that_will_never_be_sent_are_removed() {
     }
     fs::remove_dir_all(&root).unwrap();
     assert!(matches!(refused, Err(SessionError::DirBusy { .. })), "{refused:?}");
-    assert_eq!((queued, left_idle, left_held), (1, 0, 0));
+    assert_eq!((queued, kept, left_idle, left_held), (1, 1, 0, 0), "stop keeps a queued image, cancel deletes it");
 }

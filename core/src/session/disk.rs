@@ -188,6 +188,7 @@ mod tests {
             goal: false,
             permission: Default::default(),
             permits: Vec::new(),
+            queue: Vec::new(),
             tasks: None,
             progress: None,
             run,

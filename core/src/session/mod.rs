@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -28,6 +28,7 @@ mod config;
 mod disk;
 mod followup;
 mod goal;
+mod queue;
 mod rewind;
 mod swarm;
 mod turn;
@@ -38,6 +39,7 @@ use config::{AppliedConfig, open_session};
 pub(crate) use disk::{canonical, new_id};
 use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_id, valid_prompt_file};
 pub use goal::{Brief, Progress, Run, SwarmNotice, TasksError};
+pub use queue::Queued;
 pub use rewind::Rewound;
 use goal::Origin;
 pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
@@ -105,6 +107,9 @@ pub struct Meta {
     /// Ids of forwarded permission requests waiting for `session.permit`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permits: Vec<String>,
+    /// Messages sent while a turn runs, in sending order; kept across a stop and a restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<Queued>,
 }
 
 /// How the main agent's permission requests are answered: approved, forwarded to the user, or by read-only rules in the agent's plan mode if it has one.
@@ -262,8 +267,13 @@ struct Live {
     prompting: u64,
     /// Stop or delete asked the running turn to end; only messages sent after the stop follow it.
     stopping: bool,
-    /// Messages sent while a turn runs, sent together when it ends; a stop drops those sent before it.
-    queued: Vec<Message>,
+    /// Ids in `meta.queue` that start when a stopped turn ends: sent after the stop, or sent now.
+    go: Vec<String>,
+    /// Queue ids a `session.queue` send-now waits on, and those of them a started turn took.
+    sending: HashSet<String>,
+    sent: HashSet<String>,
+    /// Queue ids of the messages `next` hands to the turn `finish` starts.
+    due: Vec<String>,
     /// The running turn still waits out its delay; stop aborts it at once.
     delayed: bool,
     /// Generation bumped on every Goal switch so a turn only clears the brief generation it carried.
@@ -293,7 +303,10 @@ impl Live {
             cancel_connect: watch::Sender::new(0),
             prompting: 0,
             stopping: false,
-            queued: Vec::new(),
+            go: Vec::new(),
+            sending: HashSet::new(),
+            sent: HashSet::new(),
+            due: Vec::new(),
             delayed: false,
             brief_gen: 0,
             carried_brief: None,
@@ -607,6 +620,7 @@ impl Sessions {
             goal: new.goal,
             permission: new.permission,
             permits: Vec::new(),
+            queue: Vec::new(),
             tasks: None,
             progress: None,
             run: Run {
@@ -633,7 +647,7 @@ impl Sessions {
         };
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
         live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone(), self.rev.clone()));
-        if let Err(e) = self.start(&mut live, &id, vec![Message { text: new.text, files }], Duration::ZERO, Origin::User) {
+        if let Err(e) = self.start(&mut live, &id, vec![Message { text: new.text, files }], Duration::ZERO, Origin::User, &[]) {
             drop(live.remove(&id));
             if let Err(r) = discard(&home) {
                 error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a session whose first message failed");
@@ -655,7 +669,7 @@ impl Sessions {
             session.cancel_connect.send_modify(|v| *v += 1);
         }
         let mut guard = Deleting { sessions: self, id, armed: true };
-        self.halt(id).await?;
+        self.halt(id, None).await?;
         let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let _held = link.lock().await;
         self.remove_checkpoints(id).await?;

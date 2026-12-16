@@ -183,7 +183,7 @@ async fn one_running_session_per_directory_and_stop_waits() {
     assert!(matches!(not_dir, Some(SessionError::NotDir(_))), "{not_dir:?}");
     assert!(matches!(&busy, Some(SessionError::DirBusy { session, .. }) if *session == slow.id), "{busy:?}");
     queued.unwrap();
-    assert_eq!(slow_events.iter().filter(|k| matches!(k, Kind::User { .. })).count(), 1, "stop kept the queued message: {slow_events:?}");
+    assert_eq!(slow_events.iter().filter(|k| matches!(k, Kind::User { .. })).count(), 1, "the queued message did not start after stop: {slow_events:?}");
     assert_eq!(stopped.0, Status::Waiting);
     assert!(stopped.1 < Duration::from_secs(5), "stop took {:?}", stopped.1);
     assert_eq!(slow_events.last(), Some(&Kind::Status { status: Status::Waiting }));
@@ -289,6 +289,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         rev: 1,
         permission: Default::default(),
         permits: Vec::new(),
+        queue: Vec::new(),
     };
     let mut thread = Thread::open(&dir.join("main.jsonl")).unwrap();
     for kind in events {
