@@ -485,6 +485,48 @@ composer.permission.ask:
 composer.permission.plan:
   en: "Plan"
   zh-CN: "计划"
+composer.attach:
+  en: "Attach image"
+  zh-CN: "添加图片"
+composer.attach.remove:
+  en: "Remove %{name}"
+  zh-CN: "移除 %{name}"
+composer.attach.too_large:
+  en: "%{name} exceeds 5 MB limit"
+  zh-CN: "%{name} 超过 5 MB 上限"
+composer.attach.total:
+  en: "Adding %{name} exceeds the 8 MB message limit"
+  zh-CN: "添加 %{name} 后消息超过 8 MB 上限"
+composer.attach.frame:
+  en: "Message exceeds 8 MB; remove attachments or text"
+  zh-CN: "消息超过 8 MB 上限，请精简文本或移除附件"
+composer.attach.failed:
+  en: "Failed to read %{name}"
+  zh-CN: "无法读取 %{name}"
+composer.attach.no_image:
+  en: "Selected agent does not support images"
+  zh-CN: "当前 agent 不支持图片"
+composer.mention:
+  en: "Files"
+  zh-CN: "文件"
+composer.mention.loading:
+  en: "Loading files"
+  zh-CN: "正在加载文件"
+composer.mention.empty:
+  en: "No matching files"
+  zh-CN: "无匹配文件"
+composer.mention.failed:
+  en: "Failed to load files"
+  zh-CN: "加载文件失败"
+composer.commands:
+  en: "Commands"
+  zh-CN: "命令"
+composer.commands.empty:
+  en: "No matching commands"
+  zh-CN: "无匹配命令"
+composer.context:
+  en: "Context %{percent}% (%{used} / %{size})"
+  zh-CN: "上下文 %{percent}%（%{used} / %{size}）"
 queue.title:
   en: "Queued (%{n})"
   zh-CN: "待发送 (%{n})"
@@ -542,6 +584,9 @@ approval.loading:
 approval.tool:
   en: "Tool request"
   zh-CN: "工具请求"
+composer.error.send_failed:
+  en: "Failed to send: %{reason}"
+  zh-CN: "发送失败：%{reason}"
 composer.error.config_failed:
   en: "Failed to update model or level"
   zh-CN: "切换模型或强度失败"

@@ -5,6 +5,7 @@ import { Failed, type Core } from "../net/core";
 import type { FilesTarget } from "../panel/files";
 import type { FollowupTarget } from "../panel/followup";
 import type { AgentChange } from "../protocol/AgentChange";
+import type { Attach } from "../protocol/Attach";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
@@ -58,6 +59,22 @@ export function createSessionActions(deps: SessionActionsDeps) {
       clearAllErrors();
     }
   });
+
+  const send = async (text: string, attach: Attach[]) => {
+    const current = deps.selected();
+    if (!current) throw new Error("no session selected");
+    const key = sessionErrorKey(current)!;
+    clearError(key);
+    try {
+      const target = deps.coreFor(current.machine);
+      if (!target) throw new Error(`machine ${current.machine} offline`);
+      await target.call("session.send", attach.length ? { session: current.session, text, attach } : { session: current.session, text });
+    } catch (e) {
+      console.error(`app: session.send failed for ${key}: ${e}`);
+      if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.send_failed", { reason: e instanceof Failed ? e.failure.message : String(e) }));
+      throw e;
+    }
+  };
 
   const updateConfig = async (model: string | null, level: string | null) => {
     const current = deps.selected();
@@ -146,6 +163,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
     },
     clearError,
     clearAllErrors,
+    send,
     updateConfig,
     updatePermission,
     switchGoal,

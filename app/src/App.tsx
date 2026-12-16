@@ -18,6 +18,7 @@ import { t } from "nsh/i18n";
 import { DesktopLayout } from "./chrome/DesktopLayout";
 import { WINDOW_BAR_H } from "./chrome/WindowBar";
 import { Approval, asksFrom, type Ask } from "./composer/Approval";
+import type { Attach } from "./protocol/Attach";
 import { caret, Composer, createComposerState } from "./composer/Composer";
 import { cachedLevelsFor } from "./composer/model";
 import { Flow } from "./flow/Flow";
@@ -399,9 +400,10 @@ function App(props: { prefs: PrefsStore }) {
     );
   };
 
-  const createSession = async (text: string) => {
+  const createSession = async (text: string, attach: Attach[]) => {
     const created = await draft.create(
       text,
+      attach,
       catalogs.catalog(),
       (machine, req) => {
         const core = coreFor(machine);
@@ -421,13 +423,9 @@ function App(props: { prefs: PrefsStore }) {
     if (cur && cur.machine === target.machine && cur.session === target.session.id) leave();
   };
 
-  const sendMessage = (text: string) => {
+  const sendMessage = (text: string, attach: Attach[]) => {
     const current = selected();
-    if (!current) return createSession(text);
-    actions.clearError(`${current.machine}:${current.session}`);
-    const target = coreFor(current.machine);
-    if (!target) return Promise.reject(new Error("machine offline"));
-    return target.call("session.send", { session: current.session, text });
+    return current ? actions.send(text, attach) : createSession(text, attach);
   };
 
   const stopTurn = () => {
@@ -619,6 +617,12 @@ function App(props: { prefs: PrefsStore }) {
       online={online}
       canSubmit={() => selected() !== null || draft.ready(catalogs.catalog())}
       onSend={sendMessage}
+      commands={() => (selected() ? (session()?.commands ?? []) : [])}
+      context={() => (selected() ? (session()?.context ?? null) : null)}
+      files={() => {
+        const cur = selected();
+        return cur ? rpc.listFiles({ machine: cur.machine, session: cur.session }) : Promise.reject(new Error("no session selected"));
+      }}
       onStop={stopTurn}
       onGoal={actions.switchGoal}
       onConfig={actions.updateConfig}

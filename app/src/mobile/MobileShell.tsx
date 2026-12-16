@@ -243,6 +243,7 @@ export function MobileShell(props: MobileShellProps) {
   const bottomPad = () => (kb() > 0 ? 0 : Math.max(0, insets().bottom));
   const availableHeight = () => (area().height || 844) - topPad() - (kb() > 0 ? kb() : bottomPad());
   const tightHeight = () => isCompactHeight(availableHeight());
+  const aboveFlow = signal(0);
 
   const detailSwipe = createSwipeLayer(width, () => props.onDetailBack());
   const workerSwipe = createSwipeLayer(width, () => props.onWorkerBack());
@@ -508,10 +509,12 @@ export function MobileShell(props: MobileShellProps) {
               minHeight: 0,
             }}
           >
-            {props.header({ onBack: () => handleDetailBack(false) })}
-            {!props.isDraft() && !(kb() > 0 && tightHeight()) && props.workerBar ? (
-              props.workerBar()
-            ) : null}
+            <View onLayout={(e) => aboveFlow.set(e.bounds.size.height)}>
+              {props.header({ onBack: () => handleDetailBack(false) })}
+              {!props.isDraft() && !(kb() > 0 && tightHeight()) && props.workerBar ? (
+                props.workerBar()
+              ) : null}
+            </View>
             <View class="flex-1" style={{ minHeight: 0 }}>
               {props.flow()}
             </View>
@@ -520,7 +523,7 @@ export function MobileShell(props: MobileShellProps) {
                 style={{ paddingBottom: bottomPad() }}
                 onLayout={(e) => composerHeight.set(e.bounds.size.height)}
               >
-                {props.composer({ compact: () => kb() > 0 && tightHeight(), height: availableHeight })}
+                {props.composer({ compact: () => kb() > 0 && tightHeight(), height: () => availableHeight() - aboveFlow() })}
               </View>
             ) : (
               <View style={{ height: bottomPad() }} />

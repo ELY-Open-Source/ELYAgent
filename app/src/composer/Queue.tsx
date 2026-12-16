@@ -5,7 +5,7 @@ import type { Queued } from "../protocol/Queued";
 import { ActionKey, hairline, IconKey } from "../settings/controls";
 import { Input } from "../ui/kit";
 import { duration, fade, nudge, slide } from "../ui/motion";
-import { content, lines, radius, space, type } from "../ui/tokens";
+import { content, lines, radius, row, space, type } from "../ui/tokens";
 
 export type QueueProps = {
   items: () => readonly Queued[];
@@ -54,7 +54,7 @@ export function Queue(props: QueueProps) {
         {t("queue.title", { n: props.items().length })}
       </Text>
       {props.compact() ? null : (
-      <Scroll testID="queue-list" style={{ flexShrink: 1, maxHeight: Math.max(space(16), props.room()) }} contentStyle={{ gap: space(2) }}>
+      <Scroll testID="queue-list" style={{ flexShrink: 1, maxHeight: Math.max(row.text, props.room()) }} contentStyle={{ gap: space(2) }}>
       <Each of={props.items()} key={(q) => q.id}>
         {(item, index) => {
           const id = item().id;

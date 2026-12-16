@@ -224,6 +224,7 @@ function Fixture() {
   const createSession = async (text: string) => {
     const created = await draft.create(
       text,
+      [],
       catalog(),
       async (machine, req) => {
         if (holdCreate) {

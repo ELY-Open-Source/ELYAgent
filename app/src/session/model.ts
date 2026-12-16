@@ -1,3 +1,4 @@
+import type { Attach } from "../protocol/Attach";
 import type { Create } from "../protocol/Create";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Machine } from "../protocol/Machine";
@@ -99,6 +100,7 @@ export function classifyCreateError(kind: ErrorKind | null | undefined, message?
 export function createRequest(params: {
   dir: string;
   text: string;
+  attach?: Attach[];
   goal: boolean;
   swarm: boolean;
   agent: string | null;
@@ -112,12 +114,14 @@ export function createRequest(params: {
   if (params.swarm) {
     if (!params.workflow) return null;
     const req: Create = { dir, workflow: params.workflow, text: params.text, goal: params.goal };
+    if (params.attach?.length) req.attach = params.attach;
     if (params.permission && params.permission !== "auto") req.permission = params.permission;
     return req;
   }
   if (!params.agent) return null;
   const req: Create = { dir, agent: params.agent, model: params.model, text: params.text, goal: params.goal };
   if (params.level) req.level = params.level;
+  if (params.attach?.length) req.attach = params.attach;
   if (params.permission && params.permission !== "auto") req.permission = params.permission;
   return req;
 }

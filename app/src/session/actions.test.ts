@@ -192,3 +192,26 @@ test("createSessionActions sends session.swarm, distinguishes running/worker bus
   await expect(actions.switchSwarm(null)).rejects.toThrow("machine offline");
   expect(actions.error()).toBe("Failed to update Swarm");
 });
+
+test("a refused session.send shows Core's reason on that session, carries the attachments, and clears on the next send", async () => {
+  const sel = signal<ThreadSelection | null>({ machine: "local", session: "s1", thread: "main" });
+  const calls: unknown[] = [];
+  let refuse = true;
+  const fakeCore = {
+    call: (_: string, params: unknown) => {
+      calls.push(params);
+      return refuse ? Promise.reject(new Failed({ kind: "bad_request", message: "image signature does not match image/png" })) : Promise.resolve();
+    },
+  } as unknown as Core;
+  const actions = createSessionActions({ selected: sel, coreFor: () => fakeCore, onDraftGoal: () => {} });
+  const attach = [{ kind: "file" as const, path: "a.rs" }];
+  let thrown: unknown = null;
+  await actions.send("look", attach).catch((e) => (thrown = e));
+  expect(thrown instanceof Failed).toBe(true);
+  expect(calls[0]).toEqual({ session: "s1", text: "look", attach });
+  expect(actions.error()).toBe("Failed to send: image signature does not match image/png");
+  refuse = false;
+  await actions.send("again", []);
+  expect(calls[1]).toEqual({ session: "s1", text: "again" });
+  expect(actions.error()).toBeNull();
+});

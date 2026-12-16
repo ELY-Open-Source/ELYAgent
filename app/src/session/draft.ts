@@ -1,3 +1,4 @@
+import type { Attach } from "../protocol/Attach";
 import { batch, effect, signal } from "nsh";
 import { t } from "nsh/i18n";
 import { agentChoices, cachedLevelsFor, draftPermission, mainAgent, pickAgent, pickLevel, pickWorkflow } from "../composer/model";
@@ -102,6 +103,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
   /** Sends `session.create` through `send`; once the session exists the draft starts over, and `current` says the user is still on this draft to be taken into it. A failure shows on the draft it came from while that draft still waits on its machine. */
   const create = async (
     text: string,
+    attach: Attach[],
     catalog: Catalog | null,
     send: (machine: string, req: Create) => Promise<Created>,
     agentCatalog?: (machine: string, agent: string) => AgentCatalog | null,
@@ -118,6 +120,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     const req = createRequest({
       dir: d.dir,
       text,
+      attach,
       goal: d.goal,
       swarm: d.swarm,
       agent: agent?.agent ?? null,

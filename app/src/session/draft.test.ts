@@ -35,7 +35,7 @@ test("create sends the mode the picker shows: Plan to a main agent with a plan m
   ] as const) {
     draft.choose("m");
     draft.edit({ dir: "/r", permission: "plan", swarm: false, ...edit });
-    await draft.create("go", catalog, send);
+    await draft.create("go", [], catalog, send);
     expect(sent[sent.length - 1].permission).toBe(want);
   }
 });

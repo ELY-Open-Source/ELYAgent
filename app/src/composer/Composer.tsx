@@ -1,6 +1,10 @@
 import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
+import type { Attach } from "../protocol/Attach";
+import type { Command } from "../protocol/Command";
+import type { FileEntry } from "../protocol/FileEntry";
+import type { Window } from "../protocol/Window";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
 import type { GoalLimit } from "../protocol/GoalLimit";
@@ -9,14 +13,17 @@ import type { QueueAction } from "../protocol/QueueAction";
 import type { Queued } from "../protocol/Queued";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
-import { hairline, rowHover } from "../settings/controls";
+import { hairline, IconKey, rowHover } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
 import { press, tactile } from "../ui/motion";
 import { columnPadX, content, lines, radius, row, space, type } from "../ui/tokens";
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, mainAgent, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
+import { Chips, fileChip, FRAME, frameSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
+import { ContextRing } from "./ContextRing";
 import { Queue } from "./Queue";
+import { Suggest, trigger } from "./Suggest";
 import { SwarmControl } from "./SwarmControl";
 
 export type ComposerState = {
@@ -47,6 +54,14 @@ export type ComposerState = {
   setQueueError: (key: string, message: string | null) => void;
   queueEditing: (key: string) => { id: string; text: string } | null;
   setQueueEditing: (key: string, next: { id: string; text: string } | null) => void;
+  /** The attachments waiting with each session's draft. */
+  chips: (key: string) => readonly Chip[];
+  setChips: (key: string, next: readonly Chip[]) => void;
+  /** Why images were not added, in order, until the next pick or send. */
+  chipErrors: (key: string) => readonly string[];
+  setChipErrors: (key: string, next: readonly string[]) => void;
+  /** Starts a photo pick for `key`: `live` turns false once the key is pruned, and `end` forgets the pick. */
+  beginPick: (key: string) => { live: () => boolean; end: () => void };
 };
 
 /** Per-session reactive state shared across Composer mounts; per-key monotonic tokens isolate machines and stop stale `finally` clears. */
@@ -61,6 +76,9 @@ export function createComposerState(): ComposerState {
   const pendingQueue = signal<ReadonlyMap<string, number>>(new Map());
   const queueErrors = signal<ReadonlyMap<string, string>>(new Map());
   const queueEdits = signal<ReadonlyMap<string, { id: string; text: string }>>(new Map());
+  const chips = signal<ReadonlyMap<string, readonly Chip[]>>(new Map());
+  const chipErrors = signal<ReadonlyMap<string, readonly string[]>>(new Map());
+  const picks = new Map<string, Set<{ dead: boolean }>>();
   const put = <T,>(sig: { (): ReadonlyMap<string, T>; set: (v: ReadonlyMap<string, T>) => void }, key: string, value: T | null) =>
     untracked(() => {
       const next = new Map(sig());
@@ -86,7 +104,18 @@ export function createComposerState(): ComposerState {
     drafts.set(next);
   };
 
+  const setChips = (key: string, next: readonly Chip[]) =>
+    untracked(() => {
+      const kept = new Set(next.map((c) => c.id));
+      for (const c of chips().get(key) ?? []) if (c.url && !kept.has(c.id)) URL.revokeObjectURL(c.url);
+      put(chips, key, next.length ? next : null);
+    });
+
   const prunePrefix = (prefix: string, keep?: ReadonlySet<string>) => {
+    const drop = (key: string) => key.startsWith(prefix) && (!keep || !keep.has(key));
+    for (const key of untracked(chips).keys()) if (drop(key)) setChips(key, []);
+    for (const key of untracked(chipErrors).keys()) if (drop(key)) put(chipErrors, key, null);
+    for (const [key, list] of picks) if (drop(key)) for (const p of list) p.dead = true;
     const cur = drafts();
     let changed = false;
     const next = new Map(cur);
@@ -164,6 +193,22 @@ export function createComposerState(): ComposerState {
     setQueueError: (key, message) => put(queueErrors, key, message),
     queueEditing: (key) => queueEdits().get(key) ?? null,
     setQueueEditing: (key, next) => put(queueEdits, key, next),
+    chips: (key) => chips().get(key) ?? [],
+    setChips,
+    chipErrors: (key) => chipErrors().get(key) ?? [],
+    setChipErrors: (key, next) => put(chipErrors, key, next.length ? next : null),
+    beginPick: (key) => {
+      const p = { dead: false };
+      const list = picks.get(key) ?? new Set();
+      picks.set(key, list.add(p));
+      return {
+        live: () => !p.dead,
+        end: () => {
+          list.delete(p);
+          if (!list.size) picks.delete(key);
+        },
+      };
+    },
   };
 }
 
@@ -194,7 +239,13 @@ export type ComposerProps = {
   online: () => boolean;
   /** False when the caller cannot submit yet (e.g. draft before directory selection in T29); defaults to true. */
   canSubmit?: () => boolean;
-  onSend: (text: string) => Promise<unknown>;
+  onSend: (text: string, attach: Attach[]) => Promise<unknown>;
+  /** The agent's slash commands, offered when the text starts with "/". */
+  commands?: () => readonly Command[];
+  /** Lists the session folder for "@"; not offered on a draft, which has no session yet. */
+  files?: () => Promise<readonly FileEntry[]>;
+  /** The context window the agent last reported. */
+  context?: () => Window | null;
   onStop?: () => Promise<unknown>;
   /** Called when Goal is toggled or replaced (`replace = true`). */
   onGoal: (on: boolean, replace?: boolean, limit?: GoalLimit) => Promise<unknown> | void;
@@ -241,6 +292,8 @@ export type ComposerProps = {
 const PAD = platform.desktop ? space(4) : space(6);
 /** Space inside the card around the input and its row. */
 const INSET = platform.desktop ? space(3) : space(4);
+/** The queue card's padding (Queue's INSET). */
+const QUEUE_INSET = platform.desktop ? space(3) : space(4);
 /** The side of Send and Stop. */
 const KEY = platform.desktop ? space(7) : space(9);
 /** Optical alignment on desktop rows so TogglePill aligns flush with Picker edges when wrapping. */
@@ -405,7 +458,56 @@ export function Composer(props: ComposerProps) {
     return list;
   };
 
+  const chips = () => state.chips(props.sessionKey());
+  const noImage = () => chips().some((c) => c.attach.kind === "image") && mainCaps()?.image === false;
+  const overFrame = computed(() => frameSize(text(), chips()) > FRAME);
+  const attachErrors = () => [
+    ...(noImage() ? [t("composer.attach.no_image")] : []),
+    ...(overFrame() ? [t("composer.attach.frame")] : []),
+    ...state.chipErrors(props.sessionKey()),
+  ];
+  const attach = async () => {
+    const key = props.sessionKey();
+    const pick = state.beginPick(key);
+    const fail = (message: string) => state.setChipErrors(key, [...state.chipErrors(key), message]);
+    state.setChipErrors(key, []);
+    try {
+      await pickImages(text(), state.chips(key), pick.live, (chip) => state.setChips(key, [...state.chips(key), chip]), fail);
+    } catch (e) {
+      console.error(`composer: image picker failed for ${key}: ${e}`);
+      if (pick.live()) fail(String(e));
+    } finally {
+      pick.end();
+    }
+  };
+  const focused = signal(false);
+  const dismissed = signal<{ key: string; text: string } | null>(null);
+  effect(() => {
+    const d = dismissed();
+    if (d && (d.key !== props.sessionKey() || d.text !== text())) dismissed.set(null);
+  });
+  const asked = computed(() => {
+    const at = trigger(text());
+    const d = dismissed();
+    if (!at || (d && d.key === props.sessionKey() && d.text === text()) || draftSending()) return null;
+    if (at.kind === "command" && !(props.commands?.() ?? []).length) return null;
+    if (at.kind === "file" && (!props.files || !props.locked())) return null;
+    return `${props.sessionKey()}:${at.kind}`;
+  });
+  const choose = (kind: "command" | "file", value: string) => {
+    const key = props.sessionKey();
+    const at = trigger(text());
+    if (!at) return;
+    if (kind === "command") state.setDraft(key, `/${value} `);
+    else {
+      state.setDraft(key, text().slice(0, at.start));
+      state.setChips(key, [...state.chips(key), fileChip(value)]);
+    }
+  };
+
   const sendable = () =>
+    !noImage() &&
+    !overFrame() &&
     canSend({
       text: text(),
       online: props.online(),
@@ -425,10 +527,13 @@ export function Composer(props: ComposerProps) {
     if (!sendable()) return;
     const key = props.sessionKey();
     const raw = text();
+    const sent = chips();
     const tok = state.beginSending(key);
     try {
-      await props.onSend(raw);
+      await props.onSend(raw, sent.map((c) => c.attach));
       state.clearDraftIf(key, raw);
+      if (state.chips(key) === sent) state.setChips(key, []);
+      state.setChipErrors(key, []);
     } catch (e) {
       console.error(`composer: send failed for ${key}: ${e}`);
     } finally {
@@ -584,6 +689,29 @@ export function Composer(props: ComposerProps) {
   const padX = () => columnPadX(windowSize().width);
   const padBottom = () => (compact() ? space(2) : narrowPhone() ? space(3) : PAD);
   const inset = () => (narrowPhone() ? space(3) : INSET);
+  const inputH = signal<number>(type.body.line * lines.min);
+  const controlsH = signal<number>(row.control);
+  const notesH = signal(0);
+  const showChips = () => chips().length > 0;
+  effect(() => {
+    if (!attachErrors().length && queueError() === null) notesH.set(0);
+  });
+  /** The heights the queue, the menu and the chips may scroll in: what the composer's height leaves after the input, its controls, the notes and each part's own frame, shared 2 : 2 : 1. */
+  const rooms = computed(() => {
+    const card = padBottom() + (compact() ? space(2) : inset()) + space(2) + 2 + inputH() + space(2) + controlsH();
+    const queue = queued() !== null && !(compact() && queueEditing() === null);
+    const menu = asked() !== null;
+    const listed = showChips() && !compact();
+    const frames =
+      (queue ? 2 * QUEUE_INSET + 2 + type.smallStrong.line + space(4) : queued() !== null ? 2 * QUEUE_INSET + 2 + type.smallStrong.line + space(2) : 0) +
+      (menu ? row.text - space(1) + 1 + space(2) : 0) +
+      (showChips() ? space(2) + (listed ? 0 : type.small.line) : 0) +
+      (notesH() ? notesH() + space(2) : 0);
+    const left = Math.max(0, visible() - card - frames);
+    const parts = (queue ? 2 : 0) + (menu ? 2 : 0) + (listed ? 1 : 0);
+    const share = (w: number) => (parts ? (left * w) / parts : 0);
+    return { queue: share(2), menu: share(2), chips: share(1) };
+  });
 
   return (
     <View testID="composer" style={{ paddingHorizontal: padX(), paddingBottom: padBottom(), alignItems: "center" }}>
@@ -602,14 +730,23 @@ export function Composer(props: ComposerProps) {
             busy={() => state.pendingQueue().has(props.sessionKey())}
             editing={queueEditing}
             onEditing={(next) => state.setQueueEditing(props.sessionKey(), next)}
-            room={() => visible() * (asking() !== null ? 0.15 : 0.35)}
+            room={() => (asking() !== null ? visible() * 0.15 : rooms().queue)}
             compact={() => compact() && queueEditing() === null}
           />
         ) : null}
-        {queueError() !== null ? (
-          <Text testID="queue-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-            {`${t("queue.failed")}\n${queueError()}`}
-          </Text>
+        {attachErrors().length || queueError() !== null ? (
+          <View onLayout={(e) => notesH.set(e.bounds.size.height)} style={{ gap: space(2) }}>
+            {attachErrors().length ? (
+              <Text testID="attach-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+                {attachErrors().join("\n")}
+              </Text>
+            ) : null}
+            {queueError() !== null ? (
+              <Text testID="queue-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+                {`${t("queue.failed")}\n${queueError()}`}
+              </Text>
+            ) : null}
+          </View>
         ) : null}
         {asking() !== null ? props.approval?.(() => visible() * (queued() !== null ? 0.25 : 0.45)) : <View
           testID="composer-card"
@@ -626,6 +763,27 @@ export function Composer(props: ComposerProps) {
             ...tactile("border-color"),
           }}
         >
+          {asked() !== null ? (
+            <Suggest
+              trigger={() => trigger(text())!}
+              commands={() => props.commands?.() ?? []}
+              files={props.files!}
+              taken={() => new Set(chips().flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : [])))}
+              onPick={choose}
+              onClose={() => dismissed.set({ key: props.sessionKey(), text: text() })}
+              keys={focused}
+              room={() => rooms().menu}
+            />
+          ) : null}
+          {showChips() ? (
+            compact() ? (
+              <Text testID="composer-attachments-count" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+                {t("queue.files", { n: chips().length })}
+              </Text>
+            ) : (
+              <Chips items={chips} disabled={draftSending} room={() => rooms().chips} onRemove={(id) => state.setChips(props.sessionKey(), chips().filter((c) => c.id !== id))} />
+            )
+          ) : null}
           <Input
             ref={(r) => props.inputRef?.(r)}
             testID="composer-input"
@@ -635,6 +793,9 @@ export function Composer(props: ComposerProps) {
             value={text()}
             disabled={!props.online() || draftSending()}
             onChange={onInput}
+            onLayout={(e) => inputH.set(e.bounds.size.height)}
+            onFocus={() => focused.set(true)}
+            onBlur={() => focused.set(false)}
             class="text-card-foreground"
             style={{
               fontSize: type.body.size,
@@ -645,7 +806,7 @@ export function Composer(props: ComposerProps) {
               caretColor: token("ring"),
             }}
           />
-          <View testID="composer-controls" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
+          <View testID="composer-controls" onLayout={(e) => controlsH.set(e.bounds.size.height)} style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
             <View
               style={{
                 flex: 1,
@@ -759,6 +920,10 @@ export function Composer(props: ComposerProps) {
               />
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: Math.max(row.control, KEY) }}>
+              {props.context?.() ? <ContextRing window={() => props.context!()!} /> : null}
+              {mainCaps()?.image ? (
+                <IconKey testID="composer-attach" glyph="attach" label={t("composer.attach")} disabled={!props.online() || draftSending() || imageCount(chips()) >= IMAGES} onPress={() => void attach()} />
+              ) : null}
               {props.status() === "running" ? (
                 <ComposerKey testID="composer-stop" glyph="stop" label={() => t("composer.stop")} enabled={() => props.online() && !isStopping()} primary={false} onPress={() => void halt()} />
               ) : null}
