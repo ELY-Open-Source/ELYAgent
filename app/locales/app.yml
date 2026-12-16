@@ -149,6 +149,45 @@ tree.state.failed:
 tree.state.plan:
   en: "Plan ready"
   zh-CN: "计划就绪"
+onboard.title:
+  en: "Get started"
+  zh-CN: "开始使用"
+onboard.lead:
+  en: "Check an agent, pick a folder, and send your first message."
+  zh-CN: "检查可用 agent、选择文件夹，然后发送第一条消息。"
+onboard.step.agents:
+  en: "Check agents"
+  zh-CN: "检查 Agent"
+onboard.step.folder:
+  en: "Choose folder"
+  zh-CN: "选择文件夹"
+onboard.step.send:
+  en: "Send a message"
+  zh-CN: "发送第一条消息"
+onboard.agent.ready:
+  en: "Ready"
+  zh-CN: "已就绪"
+onboard.agent.off:
+  en: "Disabled"
+  zh-CN: "未启用"
+onboard.agent.login:
+  en: "Needs sign-in"
+  zh-CN: "需登录"
+onboard.agents.none:
+  en: "No agents detected. Install one, then rescan in Settings."
+  zh-CN: "未检测到可用 agent。安装后可在设置中重新扫描。"
+onboard.manage:
+  en: "Manage agents"
+  zh-CN: "管理 Agent"
+onboard.folder.none:
+  en: "Choose a folder from the input bar below."
+  zh-CN: "在下方输入区选择一个项目文件夹。"
+onboard.folder.chosen:
+  en: "Selected: %{folder}"
+  zh-CN: "已选文件夹：%{folder}"
+onboard.send.hint:
+  en: "Type your first message below and press Send."
+  zh-CN: "在下方输入框写下第一条消息并发送。"
 palette.title:
   en: "Command palette"
   zh-CN: "命令面板"

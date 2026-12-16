@@ -33,6 +33,7 @@ import { createMachineRpc, createSessionActions } from "./session/actions";
 import { newDraft } from "./session/draft";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { folderName } from "./session/model";
+import { Onboarding } from "./session/Onboarding";
 import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
@@ -155,6 +156,7 @@ function App(props: { prefs: PrefsStore }) {
 
   const closeSettings = (restoreFocus: boolean, immediate = false) => {
     settingsPageOpen.set(false);
+    settingsMachine.set(null);
     settings.close(
       restoreFocus
         ? () => {
@@ -168,22 +170,24 @@ function App(props: { prefs: PrefsStore }) {
     );
   };
 
+  const openPage = (tab: SettingsTab) => (settings.wanted() ? settings.select(tab) : settings.show(tab));
   const openConnectionSettings = () => {
-    if (settings.wanted()) {
-      settings.select("connection");
-    } else {
-      settings.show("connection");
-    }
+    openPage("connection");
     if (!desktop) settingsPageOpen.set(true);
   };
+  const settingsMachine = signal<string | null>(null);
+  const openAgentsSettings = () => {
+    settingsMachine.set(activeMachineId());
+    openPage("agents");
+  };
+  const reloadAgents = () => void catalogs.fetchAgents(activeMachineId()!).catch((e: unknown) => console.error(`app: agents.list for the first-run card failed: ${e}`));
+  const firstRun = () => desktop && canCreate(machines()) && machines().every((m) => m.sessions.length === 0);
+  effect(() => void (!settings.wanted() && untracked(() => firstRun() && activeMachineId() && reloadAgents())));
 
   const toggleSettings = () => {
-    if (settings.wanted()) {
-      closeSettings(true);
-    } else {
-      settingsPageOpen.set(false);
-      settings.show();
-    }
+    if (settings.wanted()) return closeSettings(true);
+    settingsPageOpen.set(false);
+    settings.show();
   };
 
   const leave = (keepDetailOpen = false) => {
@@ -366,7 +370,7 @@ function App(props: { prefs: PrefsStore }) {
   const mainFlow = () => {
     const current = mainView();
     const sel = mainNav()?.selection;
-    if (!current || !sel) return null;
+    if (!current || !sel) return firstRun() ? <Onboarding agents={() => catalogs.listedAgents(activeMachineId())} failed={() => catalogs.agentsFailed(activeMachineId())} onReload={reloadAgents} dir={() => draft.current().dir} onManage={openAgentsSettings} /> : null;
     return (
       <Flow
         events={current.events}
@@ -932,6 +936,7 @@ function App(props: { prefs: PrefsStore }) {
           prefs={prefs}
           machines={() => machines().map((m) => m.machine)}
           tab={settings.tab}
+          machine={settingsMachine}
           paneOpacity={settings.navOpacity}
           translucent={translucent}
           connection={renderConnection}

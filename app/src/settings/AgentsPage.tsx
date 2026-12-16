@@ -34,7 +34,7 @@ import {
 } from "./agents";
 import { ActionKey, InlineInput, rowFocus, rowHover, SettingsGroup, SettingsSeam, ToggleSwitch } from "./controls";
 
-const CHECK_POLL_MS = 2000;
+export const CHECK_POLL_MS = 2000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
 const FIELD_GAP = platform.desktop ? space(3) : space(4);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;

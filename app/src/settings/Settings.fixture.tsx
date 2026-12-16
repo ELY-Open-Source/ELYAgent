@@ -1,5 +1,5 @@
 import { Themes } from "ely/ui";
-import { locale, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
+import { host, locale, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { createShortcuts } from "../commands/shortcuts";
 import { createNotify } from "../net/notify";
@@ -34,6 +34,8 @@ function Fixture() {
 
   const omarchyMode = signal(true);
   const machines = signal<Machine[]>(MACHINES);
+  const asked = signal<string | null>(null);
+  host.on<string>("ask-machine", (id) => asked.set(id));
   const selectedSession = signal("s1");
   let sidebarMountCount = 0;
   const sidebarMounts = signal(0);
@@ -184,6 +186,7 @@ function Fixture() {
             onPress={() => machines.set(machines().length > 1 ? [MACHINES[0]] : MACHINES)}
           >
             <Text style={{ fontSize: type.small.size }}>machines:{String(machines().length)}</Text>
+            <Text style={{ fontSize: type.small.size }}>{`asked:${asked() ?? "none"}`}</Text>
           </View>
           <View testID="toggle-fail-save" role="button" onPress={() => failSave.set(!failSave())}>
             <Text style={{ fontSize: type.small.size }}>failSave:{String(failSave())}</Text>
@@ -232,6 +235,7 @@ function Fixture() {
                 prefs={prefs()}
                 machines={machines}
                 tab={settings.tab}
+                machine={asked}
                 paneOpacity={settings.navOpacity}
                 connection={() => <Text testID="slot-connection">connection-slot</Text>}
                 agents={(machineId) => (

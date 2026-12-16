@@ -137,12 +137,12 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentCatalogs.set(next);
   };
 
-  /** Copies a probe's capabilities onto the same agent, at the same signature, in the machine's listed agents. */
+  /** Puts a probe's reply for one agent, at the same signature, in place of that agent in the machine's listed agents. */
   const syncAgentCaps = (targetId: string, info: AgentInfo, signature: string) => {
-    const withCaps = (agents: readonly AgentInfo[]) =>
-      agents.map((a) => (a.decl.id === info.decl.id && agentSignature(a) === signature ? { ...a, caps: info.caps } : a));
+    const withCaps = (agents: readonly AgentInfo[]) => agents.map((a) => (a.decl.id === info.decl.id && agentSignature(a) === signature ? info : a));
     const latest = agentLatest.get(targetId);
     if (latest) agentLatest.set(targetId, { seq: latest.seq, value: { ...latest.value, agents: withCaps(latest.value.agents) } });
+    bumpStatus();
     const cur = catalog();
     if (cur?.machine === targetId) catalog.set({ ...cur, agents: withCaps(cur.agents) });
   };
@@ -301,6 +301,8 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       if (targetId) {
         agentSeqs.set(targetId, (agentSeqs.get(targetId) ?? 0) + 1);
         agentInFlight.delete(targetId);
+        agentLatest.delete(targetId);
+        agentFailed.delete(targetId);
         workflowSeqs.set(targetId, (workflowSeqs.get(targetId) ?? 0) + 1);
         workflowInFlight.delete(targetId);
         bumpStatus();
@@ -358,6 +360,12 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return !latest || failed.seq > latest.seq;
   };
 
+  /** The machine's agents from its last `agents.list` reply on this connection; null before one arrives. */
+  const listedAgents = (machineId: string | null | undefined): readonly AgentInfo[] | null => {
+    statusTick();
+    return (machineId && agentLatest.get(machineId)?.value.agents) || null;
+  };
+
   const workflowsFailed = (machineId: string | null | undefined): boolean => {
     statusTick();
     if (!machineId || workflowInFlight.has(machineId)) return false;
@@ -374,6 +382,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     cachedAgents,
     cachedWorkflows,
     agentsFailed,
+    listedAgents,
     workflowsFailed,
     agentCatalog,
     fetchAgents: fetchAgentsList,

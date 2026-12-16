@@ -98,6 +98,15 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   await app.waitFor("id:slot-workflows");
   expect(app.shows("id:settings-machine")).toBe(true);
   expect(app.accessibility("id:slot-workflows")!.label).toBe("mac");
+  await app.host.send("ask-machine", "local");
+  await app.waitUntil(() => app.accessibility("id:slot-workflows")!.label === "local");
+  expect(app.texts()).toContain("asked:none");
+  await app.press("id:settings-machine-select");
+  await app.waitFor("id:settings-machine-select:menu");
+  await app.press("id:settings-machine-select:item:1");
+  await app.waitUntil(() => app.accessibility("id:slot-workflows")!.label === "mac");
+  await app.host.send("ask-machine", "local");
+  await app.waitUntil(() => app.accessibility("id:slot-workflows")!.label === "local");
 
   // Single machine hides the machine selector.
   await app.press("id:toggle-single-machine");

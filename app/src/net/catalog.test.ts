@@ -390,3 +390,32 @@ test("a catalog probe's caps reach the listed agent with the same signature", as
   expect(store.agents()[0]?.caps).toEqual({ fork: false });
   expect(store.cachedAgents("local")[0]?.caps).toEqual({ fork: false });
 });
+
+test("a sign-in reply updates the listed agent's login, and the machine's listed agents are unknown until a reply on the current connection", async () => {
+  let login = true;
+  const listed = signal(true);
+  const agent = { decl: { id: "claude", name: "Claude", detect: "claude", command: ["claude"] }, found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } } };
+  const fakeCore = {
+    listed: () => listed(),
+    call: (method: string) => {
+      if (method === "agents.list") return Promise.resolve({ agents: [{ ...agent, login }], catalog: null });
+      if (method === "agents.login") return Promise.resolve({ agents: [{ ...agent, login: false }], catalog: { models: [], current: null, levels: [] } });
+      if (method === "workflows.list") return Promise.resolve([]);
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.listedAgents("local")?.[0]?.login).toBe(true);
+  await store.fetchAgentCatalog("local", "claude", true, "web");
+  expect(store.listedAgents("local")?.[0]?.login).toBe(false);
+  listed.set(false);
+  expect(store.listedAgents("local")).toBe(null);
+  login = false;
+  listed.set(true);
+  expect(store.listedAgents("local")).toBe(null);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.listedAgents("local")?.[0]?.login).toBe(false);
+});

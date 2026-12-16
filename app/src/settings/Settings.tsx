@@ -19,6 +19,7 @@ import {
   type AnimatedValue,
   type JSX,
   type ViewRef,
+  type Signal,
 } from "nsh";
 import { t } from "nsh/i18n";
 import { Picker } from "../composer/Picker";
@@ -474,6 +475,8 @@ export type SettingsPaneProps = {
   prefs: PrefsStore;
   machines: () => readonly Machine[];
   tab: () => SettingsTab;
+  /** A one-time request for the machine the pages show; the pane applies it and clears it. */
+  machine?: Signal<string | null>;
   paneOpacity?: AnimatedValue;
   /** True while desktop window backdrop blur is active so Settings lets the live blurred surface show through. */
   translucent?: () => boolean;
@@ -493,6 +496,14 @@ export type SettingsPaneProps = {
 export function SettingsPane(props: SettingsPaneProps) {
   const shownTab = signal<SettingsTab>(props.tab());
   const selectedMachine = signal<string | null>(null);
+  effect(() => {
+    const asked = props.machine?.();
+    if (asked === null || asked === undefined) return;
+    untracked(() => {
+      selectedMachine.set(asked);
+      props.machine!.set(null);
+    });
+  });
   const headerWidth = signal(platform.desktop ? content : 272);
   const gridWidth = signal(platform.desktop ? content - PAD * 2 : 342);
   const bodyShown = createAnimatedValue(1);
