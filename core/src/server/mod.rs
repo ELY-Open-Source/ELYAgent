@@ -244,7 +244,7 @@ impl Core {
             }
             Call::SessionGoal(g) => {
                 let replace = g.replace.unwrap_or(false);
-                let meta = self.sessions.set_goal(&g.session, g.on, replace)?;
+                let meta = self.sessions.set_goal(&g.session, g.on, replace, g.limit)?;
                 Ok(Reply::SessionGoal(Box::new(meta)))
             }
             Call::SessionConfig(c) => {

@@ -31,6 +31,8 @@ struct TurnPrompt {
     workers: Vec<Worker>,
     /// This turn's number, naming its checkpoint.
     number: u64,
+    /// Goal sent it on its own (a Continue or a retry), so its limit can hold it back.
+    automatic: bool,
     rewound: Option<Rewound>,
 }
 
@@ -40,6 +42,8 @@ struct TurnEnd {
     close_agent: bool,
     completed: bool,
     refused: Option<anyhow::Error>,
+    /// Goal's limit held the prompt back; the turn ends stuck without an error of its own.
+    held: bool,
 }
 
 impl Sessions {
@@ -104,6 +108,7 @@ impl Sessions {
             prompt_file: prompt_file(&before).map(str::to_owned),
             workers: before.workers.clone(),
             number,
+            automatic: origin != Origin::User,
             rewound: before.run.rewound,
         };
         let mut kinds: Vec<Kind> = match origin {
@@ -223,6 +228,7 @@ impl Sessions {
     async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<TurnEnd>>) {
         let (status, failure, close_agent, aborted, completed) = match inner.await {
             Ok(Ok(TurnEnd { refused: Some(e), .. })) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), false, false, false),
+            Ok(Ok(TurnEnd { held: true, .. })) => (Status::Stuck, None, false, false, false),
             Ok(Ok(end)) => (Status::Waiting, None, end.close_agent, false, end.completed),
             Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false, false),
             Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true, false),
@@ -352,14 +358,14 @@ impl Sessions {
         let id = id.as_str();
         if self.turn_cancelled(id, n) {
             info!(session = %id, turn = n, "turn stopped before agent was acquired");
-            return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
+            return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
         }
         self.checkpoint(id, prompt_meta.number).await;
         let agent = match self.agent(id).await {
             Ok(agent) => agent,
             Err(e) if self.turn_cancelled(id, n) => {
                 info!(session = %id, turn = n, error = %format!("{e:#}"), "turn stopped while acquiring agent");
-                return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
+                return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
             }
             Err(e) => return Err(e),
         };
@@ -384,18 +390,23 @@ impl Sessions {
                 SyncOutcome::Ready => {}
                 SyncOutcome::Cancelled => {
                     info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                    return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
+                    return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
                 }
-                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false, refused: None }),
+                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false, refused: None, held: false }),
             }
             self.sync_mode(id, &agent).await?;
             let mut live = self.lock();
             let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
+                return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
             };
             if agent.needs_config(&s.meta.model, &s.meta.level) || agent.home.is_some() && agent.plan.load(Ordering::SeqCst) != (s.meta.permission == Permission::Plan) {
                 continue;
+            }
+            if prompt_meta.automatic && s.over(1).is_some() {
+                info!(session = %id, turn = n, turns = s.meta.run.goal_turns, tokens = s.meta.run.goal_tokens, "automatic Goal turn held back at its limit");
+                s.limited = s.over(1);
+                return Ok(TurnEnd { held: true, ..TurnEnd::default() });
             }
             if matches!(prompt_meta.swarm_notice, SwarmNotice::Workflow | SwarmNotice::Changed) && !s.meta.run.had_swarm {
                 let mut meta = s.meta.clone();
@@ -407,6 +418,11 @@ impl Sessions {
             let notes: Vec<String> = prompt_meta.brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
             let body = compose_prompt(preface.as_deref(), &text, &notes);
             let rx = agent.conn.start_prompt(&agent.session, &body, parts.clone())?;
+            s.meta.run.goal_turns += 1;
+            let counted = s.meta.clone();
+            if let Err(e) = s.save_meta(&self.root, &counted, false) {
+                error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal turn count");
+            }
             s.planned = s.meta.permission == Permission::Plan;
             if prompt_meta.rewound.is_some() && s.meta.run.rewound == prompt_meta.rewound {
                 let mut meta = s.meta.clone();
@@ -433,6 +449,11 @@ impl Sessions {
                     if let Some(usage) = &turn.usage {
                         let mut live = self.lock();
                         let session = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
+                        session.meta.run.goal_tokens += usage.total_tokens;
+                        let counted = session.meta.clone();
+                        if let Err(e) = session.save_meta(&self.root, &counted, false) {
+                            error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal token count");
+                        }
                         session.record(Kind::Usage { tokens: usage.total_tokens }).context("record turn usage")?;
                     }
                     let completed = turn.stop_reason == StopReason::EndTurn;
@@ -441,7 +462,7 @@ impl Sessions {
                     } else {
                         info!(session = %id, stop = ?turn.stop_reason, completed, "agent turn finished");
                     }
-                    return Ok(TurnEnd { close_agent: false, completed, refused: None });
+                    return Ok(TurnEnd { close_agent: false, completed, refused: None, held: false });
                 }
             }
         }

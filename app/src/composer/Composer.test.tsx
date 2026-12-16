@@ -560,11 +560,10 @@ test("existing Goal session Replace/Off menu enforces running vs retrying guard,
   await app.waitFor("id:composer-goal");
   await app.type("id:composer-input", "new goal prompt");
 
-  // Active running turn: Replace is disabled, keyboard skips it and Enter actually executes Turn off Goal.
+  // Active running turn: Replace is disabled, focus starts past it on Turn off Goal and Enter executes it.
   await app.press("id:composer-goal");
   await app.waitFor("id:composer-goal:menu");
   expect(app.accessibility("id:composer-goal:item:0")!.disabled).toBe(true);
-  await app.keyboard.press("up");
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
   await app.waitFor("text:gcalls:off");
@@ -886,4 +885,35 @@ test("reduced motion preserves 75+75ms closing cross-fade on pending existing-se
   await goal90.press("id:btn-resolve-goal");
   await goal90.clock!.runFor(80);
   expect(goal90.accessibility("role:checkbox[Goal]")!.checked).toBe("false");
+});
+
+test("the Goal menu sets a turn limit and a token budget, one checked row per group", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "running" } });
+  await app.waitFor("id:composer-goal");
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:2")!.label).toBe("Unlimited");
+  expect(app.accessibility("id:composer-goal:item:2")!.selected).toBe(true);
+  expect(app.accessibility("id:composer-goal:item:4")!.label).toBe("50 turns");
+  expect(app.accessibility("id:composer-goal:item:6")!.selected).toBe(true);
+  await app.press("id:composer-goal:item:4");
+  await app.waitFor("text:gcalls:limit:50:-");
+  await app.waitUntil(() => !app.shows("id:composer-goal:menu"));
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:4")!.selected).toBe(true);
+  expect(app.accessibility("id:composer-goal:item:2")!.selected).toBe(false);
+  expect(app.accessibility("id:composer-goal:item:8")!.label).toBe("5M tokens");
+  await app.press("id:composer-goal:item:8");
+  await app.waitFor("text:gcalls:limit:50:-,limit:50:5000000");
+});
+
+test("a Goal limit outside the presets shows as its own checked row", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "running", limit: "3" } });
+  await app.waitFor("id:composer-goal");
+  await app.press("id:composer-goal");
+  await app.waitFor("id:composer-goal:menu");
+  expect(app.accessibility("id:composer-goal:item:3")!.label).toBe("3 turns");
+  expect(app.accessibility("id:composer-goal:item:3")!.selected).toBe(true);
+  expect(app.accessibility("id:composer-goal:item:2")!.selected).toBe(false);
 });

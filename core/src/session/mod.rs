@@ -84,6 +84,10 @@ pub struct Meta {
     /// The checklist's counts after the last turn or registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
+    /// The Goal's turn and token limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<protocol::GoalLimit>,
     /// Kept in session.json by `save`, never sent to the app.
     #[serde(skip)]
     #[ts(skip)]
@@ -291,6 +295,8 @@ struct Live {
     sent: HashSet<String>,
     /// The running turn's prompt went out in plan mode.
     planned: bool,
+    /// Why the running Goal turn was held back at its limit before its prompt went out.
+    limited: Option<String>,
     /// Queue ids of the messages `next` hands to the turn `finish` starts.
     due: Vec<String>,
     /// The running turn still waits out its delay; stop aborts it at once.
@@ -326,6 +332,7 @@ impl Live {
             sending: HashSet::new(),
             sent: HashSet::new(),
             planned: false,
+            limited: None,
             due: Vec::new(),
             delayed: false,
             brief_gen: 0,
@@ -690,6 +697,7 @@ impl Sessions {
             attention: None,
             tasks: None,
             progress: None,
+            limit: None,
             run: Run {
                 brief: if new.goal { Brief::Start } else { Brief::None },
                 swarm_notice: if new.swarm.is_some() { SwarmNotice::Workflow } else { SwarmNotice::None },

@@ -15,7 +15,7 @@ use ts_rs::TS;
 use super::attach::{self, Message};
 use super::{AskError, Live, Meta, Rewound, Sessions, canonical};
 use crate::files;
-use crate::protocol::ErrorKind;
+use crate::protocol::{ErrorKind, GoalLimit};
 use crate::store::{self, Kind, Status};
 use crate::text;
 
@@ -165,6 +165,11 @@ pub struct Run {
     /// Goal turns in a row without progress.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub idle: u32,
+    /// Turns and tokens spent since Goal was turned on or replaced, held against `Meta.limit`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub goal_turns: u32,
+    #[serde(default, skip_serializing_if = "is_zero_turns")]
+    pub goal_tokens: u64,
     /// Failed turns in a row, each followed by a retry.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
@@ -246,8 +251,39 @@ pub(super) struct Next {
 }
 
 impl Live {
-    /// Decides what follows a turn that ended with `status` (`completed` is true only on ACP `EndTurn`): messages sent during it go first; a stop leaves the session waiting; otherwise Goal continues, retries or settles.
+    /// What follows a turn: `decide`, then a Goal continuation or retry past the turn or token limit settles as stuck instead.
     pub(super) fn next(&mut self, status: Status, seen: Option<Seen>, completed: bool) -> Next {
+        let limited = self.limited.take();
+        let held = limited.is_some();
+        let next = self.decide(status, seen, completed);
+        let automatic = next.start.as_ref().is_some_and(|(_, _, origin)| *origin != Origin::User);
+        match limited.or_else(|| self.over(1).filter(|_| automatic)) {
+            Some(message) => {
+                info!(session = %self.meta.id, turns = self.meta.run.goal_turns, tokens = self.meta.run.goal_tokens, limit = ?self.meta.limit, held, "Goal stops at its limit");
+                self.note(message, Some(ErrorKind::GoalLimit));
+                self.meta.run.failures = 0;
+                match automatic || next.start.is_none() {
+                    true => Next { status: Status::Stuck, start: None },
+                    false => next,
+                }
+            }
+            None => next,
+        }
+    }
+
+    /// The limit the Goal reaches with `more` prompts past those sent since it was turned on, if any.
+    pub(super) fn over(&self, more: u32) -> Option<String> {
+        let limit = self.meta.limit.filter(|_| self.meta.goal)?;
+        let run = &self.meta.run;
+        match (limit.turns, limit.tokens) {
+            (Some(turns), _) if run.goal_turns + more > turns => Some(format!("Goal limit of {turns} turns reached")),
+            (_, Some(tokens)) if run.goal_tokens >= tokens => Some(format!("Goal limit of {tokens} tokens reached ({} used)", run.goal_tokens)),
+            _ => None,
+        }
+    }
+
+    /// Decides what follows a turn that ended with `status` (`completed` is true only on ACP `EndTurn`): messages sent during it go first; a stop leaves the session waiting; otherwise Goal continues, retries or settles.
+    fn decide(&mut self, status: Status, seen: Option<Seen>, completed: bool) -> Next {
         let id = self.meta.id.clone();
         let stopped = std::mem::take(&mut self.stopping);
         let status = if stopped { Status::Waiting } else { status };
@@ -354,7 +390,7 @@ impl Live {
 
 impl Sessions {
     /// Turns Goal on, replaces an existing Goal, or turns it off; enabling or replacing clears any old checklist, resets `Done`/`Stuck` to `Waiting`, and cancels a retry wait when needed.
-    pub fn set_goal(&self, id: &str, on: bool, replace: bool) -> Result<Meta, super::SessionError> {
+    pub fn set_goal(&self, id: &str, on: bool, replace: bool, limit: Option<GoalLimit>) -> Result<Meta, super::SessionError> {
         if !on && replace {
             return Err(super::SessionError::Invalid("session.goal replace requires on = true".to_owned()));
         }
@@ -363,7 +399,18 @@ impl Sessions {
         if replace && s.turn.is_some() && !s.delayed {
             return Err(super::SessionError::Running(id.to_owned()));
         }
+        if limit.is_some_and(|l| l.turns == Some(0) || l.tokens == Some(0)) {
+            return Err(super::SessionError::Invalid("a Goal limit is at least 1".to_owned()));
+        }
         if !replace && s.meta.goal == on {
+            if limit.is_none() || limit == s.meta.limit.or(Some(GoalLimit::default())) {
+                return Ok(s.meta.clone());
+            }
+            let meta = Meta { limit: limit.filter(|l| *l != GoalLimit::default()), ..s.meta.clone() };
+            s.save_meta(&self.root, &meta, false).map_err(super::SessionError::Store)?;
+            s.meta = meta;
+            s.publish_meta();
+            info!(session = %id, limit = ?s.meta.limit, "Goal limit changed");
             return Ok(s.meta.clone());
         }
         let cancel_delay = s.delayed && s.turn.is_some() && (!on || replace);
@@ -376,6 +423,8 @@ impl Sessions {
             },
             idle: 0,
             failures: 0,
+            goal_turns: if on { 0 } else { s.meta.run.goal_turns },
+            goal_tokens: if on { 0 } else { s.meta.run.goal_tokens },
             head: None,
             resume: false,
             ..s.meta.run.clone()
@@ -384,7 +433,11 @@ impl Sessions {
             run.pending.clear();
             run.pending_seq = None;
         }
-        let mut meta = Meta { goal: on, run, ..s.meta.clone() };
+        let limit = match limit {
+            Some(l) => Some(l).filter(|l| *l != GoalLimit::default()),
+            None => s.meta.limit,
+        };
+        let mut meta = Meta { goal: on, run, limit, ..s.meta.clone() };
         if on {
             meta.tasks = None;
             meta.progress = None;

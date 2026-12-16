@@ -196,6 +196,7 @@ mod tests {
             attention: None,
             tasks: None,
             progress: None,
+            limit: None,
             run,
             created: 1,
             active: 1,

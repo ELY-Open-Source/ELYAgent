@@ -387,7 +387,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
     }
 
     // Replace Goal during retry wait and snapshot disk immediately WITHOUT yielding (before supervise/finish runs).
-    let replaced = sessions.set_goal(&created.id, true, true).unwrap();
+    let replaced = sessions.set_goal(&created.id, true, true, None).unwrap();
     assert!(!replaced.retrying);
     let src = s1.join(&created.id);
     let dst = s2.join(&created.id);
@@ -466,8 +466,8 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
         assert!(t0.elapsed() < WAIT, "c1 never entered retrying");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    sessions.set_goal(&c1.id, false, false).unwrap();
-    sessions.set_goal(&c1.id, true, false).unwrap();
+    sessions.set_goal(&c1.id, false, false, None).unwrap();
+    sessions.set_goal(&c1.id, true, false, None).unwrap();
     sessions.set_config(&c1.id, Some("m2".into()), None, None).unwrap();
     let src1 = s1.join(&c1.id);
     let dst1 = s2.join(&c1.id);
@@ -519,4 +519,108 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     sessions.delete(&c1.id).await.unwrap();
     sessions.delete(&c2.id).await.unwrap();
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn goal_stops_at_its_turn_or_token_limit() {
+    let dir = workdir("goal-limit");
+    let (data, load, work_a, work_b) = (dir.join("data"), dir.join("load"), dir.join("work-a"), dir.join("work-b"));
+    for d in [&load, &work_a, &work_b] {
+        fs::create_dir_all(d).unwrap();
+    }
+    seed_agent(&data, stub_decl("tasker", tasker_args(&dir, &load)));
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+
+    let a = client.ok("session.create", json!({"dir": work_a, "agent": "tasker", "text": "hi"})).await;
+    let sid_a = a["id"].as_str().unwrap().to_owned();
+    client.wait_status(&sid_a, "waiting").await;
+    let zero = client.err("session.goal", json!({"session": &sid_a, "on": true, "limit": {"turns": 0}})).await;
+    assert_eq!(zero["kind"], "bad_request", "{zero}");
+    let on = client.ok("session.goal", json!({"session": &sid_a, "on": true, "limit": {"turns": 5}})).await;
+    assert_eq!(on["limit"], json!({"turns": 5}));
+    let changed = client.ok("session.goal", json!({"session": &sid_a, "on": true, "limit": {"turns": 3}})).await;
+    assert_eq!((changed["goal"].clone(), changed["limit"].clone()), (json!(true), json!({"turns": 3})));
+    client.ok("session.send", json!({"session": &sid_a, "text": "work"})).await;
+    let stuck = client.wait_status(&sid_a, "stuck").await;
+    let events = client.events(&sid_a).await;
+    let users = events.iter().filter(|e| e["type"] == "user").count();
+    let error = events.iter().rev().find(|e| e["type"] == "error").unwrap().clone();
+
+    let b = client.ok("session.create", json!({"dir": work_b, "agent": "tasker", "text": "hi"})).await;
+    let sid_b = b["id"].as_str().unwrap().to_owned();
+    client.wait_status(&sid_b, "waiting").await;
+    client.ok("session.goal", json!({"session": &sid_b, "on": true, "limit": {"tokens": 1}})).await;
+    client.ok("session.send", json!({"session": &sid_b, "text": "work"})).await;
+    let spent = client.wait_status(&sid_b, "stuck").await;
+    let b_error = client.events(&sid_b).await.into_iter().rev().find(|e| e["type"] == "error").unwrap();
+    let cleared = client.ok("session.goal", json!({"session": &sid_b, "on": true, "limit": {}})).await;
+
+    stop_core(client, handle, weak).await;
+    fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!((error["kind"].as_str(), error["message"].as_str()), (Some("goal_limit"), Some("Goal limit of 3 turns reached")));
+    assert_eq!(users, 4, "the first message, the Goal message and 2 Continues: {events:?}");
+    assert!(stuck["progress"]["open"].as_u64().unwrap() > 0, "{stuck}");
+    assert_eq!(spent["attention"], "failed");
+    assert_eq!(b_error["kind"], "goal_limit", "{b_error}");
+    assert!(cleared["limit"].is_null(), "an empty limit clears it: {cleared}");
+}
+
+#[tokio::test]
+async fn a_goal_turn_resumed_past_its_limit_is_held_back() {
+    let dir = workdir("goal-limit-resume");
+    let (root, work) = (dir.join("sessions"), dir.join("work"));
+    fs::create_dir_all(&work).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    let fast = stub_decl("fast", Vec::new());
+    settings.add_custom(fast.clone()).unwrap();
+    settings.set_checks(&fast, pass_checks());
+    settings.set_agent("fast", true, &[Found { id: "fast".into(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+    let sessions = Sessions::open(&root, settings.clone()).unwrap();
+    let created = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "fast".into(), model: None, level: None, text: "hi".into(), swarm: None, goal: false, permission: Default::default() }).unwrap();
+    let start = Instant::now();
+    while sessions.list().into_iter().find(|m| m.id == created.id).unwrap().status == Status::Running {
+        assert!(start.elapsed() < WAIT, "first turn never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(sessions);
+    let path = root.join(&created.id).join("session.json");
+    let mut snap: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for (key, value) in [("goal", json!(true)), ("resume", json!(true)), ("status", json!("running")), ("limit", json!({"turns": 1})), ("goal_turns", json!(1)), ("idle", json!(2))] {
+        snap[key] = value;
+    }
+    snap.as_object_mut().unwrap().remove("acp");
+    fs::write(&path, serde_json::to_vec_pretty(&snap).unwrap()).unwrap();
+    let thread = root.join(&created.id).join("main.jsonl");
+    let texts_before = ely::store::read(&thread, 0, usize::MAX).unwrap().iter().filter(|e| matches!(e.kind, Kind::Text { .. })).count();
+
+    let reopened = Sessions::open(&root, settings).unwrap();
+    reopened.resume();
+    let t0 = Instant::now();
+    let held = loop {
+        let m = reopened.list().into_iter().find(|m| m.id == created.id).unwrap();
+        if m.status == Status::Stuck {
+            break m;
+        }
+        assert!(t0.elapsed() < WAIT, "resumed Goal never stopped at its limit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let events = ely::store::read(&thread, 0, usize::MAX).unwrap();
+    reopened.set_goal(&created.id, true, false, Some(ely::protocol::GoalLimit { turns: Some(3), tokens: None })).unwrap();
+    reopened.send(&created.id, "more".into(), Vec::new()).unwrap();
+    let t1 = Instant::now();
+    while reopened.list().into_iter().find(|m| m.id == created.id).unwrap().status != Status::Stuck {
+        assert!(t1.elapsed() < WAIT, "raised limit never reached: {:?} {:?}", reopened.list(), ely::store::read(&thread, 0, usize::MAX).unwrap());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after = ely::store::read(&thread, events.len() as u64 + 1, usize::MAX).unwrap();
+    reopened.delete(&created.id).await.unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(events.iter().filter(|e| matches!(e.kind, Kind::Text { .. })).count(), texts_before, "the held turn sent no prompt: {events:?}");
+    assert_eq!(events.iter().filter(|e| matches!(e.kind, Kind::Error { kind: Some(ely::protocol::ErrorKind::GoalLimit), .. })).count(), 1, "{events:?}");
+    assert_eq!(events.iter().filter(|e| matches!(e.kind, Kind::Error { .. })).count(), 1, "only the limit, no no_progress and no failed prompt: {events:?}");
+    assert_eq!(held.attention, Some(ely::session::Attention::Failed));
+    assert_eq!(after.iter().filter(|e| matches!(e.kind, Kind::Text { .. })).count(), 2, "the held turn took no count, so the user turn and one Continue fit in 3: {after:?}");
 }

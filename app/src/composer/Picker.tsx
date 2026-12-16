@@ -119,10 +119,15 @@ function buildLayout(list: readonly PickerItem[]) {
   return { rows, itemRowIndex, listHeight: Math.min(MAX_MENU_HEIGHT, totalHeight) };
 }
 
+/** Whether `item` is the menu's value, or one of its values when a menu checks a row per group. */
+function chosen(value: string | readonly string[] | null, item: string): boolean {
+  return Array.isArray(value) ? value.includes(item) : value === item;
+}
+
 export type MenuListProps = {
   testID: string;
   items: () => readonly PickerItem[];
-  value: () => string | null;
+  value: () => string | readonly string[] | null;
   /** The most the list may take: the room the overlay leaves. */
   maxHeight: () => number;
   reveal: AnimatedValue;
@@ -138,7 +143,8 @@ export function MenuList(props: MenuListProps) {
   const layout = computed(() => buildLayout(props.items()));
   const firstEnabled = (list: readonly PickerItem[]) => list.findIndex((i) => !i.disabled);
   const initialItems = props.items();
-  const matchedIdx = initialItems.findIndex((i) => i.value === props.value() && !i.disabled);
+  const initialValue = props.value();
+  const matchedIdx = initialItems.findIndex((i) => typeof initialValue === "string" && i.value === initialValue && !i.disabled);
   const fallbackIdx = firstEnabled(initialItems);
   const initialIdx = matchedIdx >= 0 ? matchedIdx : Math.max(0, fallbackIdx);
   const initialVal = initialItems[initialIdx] && !initialItems[initialIdx].disabled ? initialItems[initialIdx].value : null;
@@ -242,7 +248,7 @@ export function MenuList(props: MenuListProps) {
         const kind = computed(() => row().kind);
         const group = () => row() as Extract<MenuRow, { kind: "group" }>;
         const entry = () => row() as Extract<MenuRow, { kind: "item" }>;
-        const selected = () => entry().item.value === props.value();
+        const selected = () => chosen(props.value(), entry().item.value);
         const itemDisabled = () => Boolean(entry().item.disabled);
         const showCheck = props.showCheck ?? true;
         let itemEl: ViewRef | undefined;
@@ -345,7 +351,7 @@ export type MenuPanelProps = {
   sharedId: string;
   label: () => string;
   items: () => readonly PickerItem[];
-  value: () => string | null;
+  value: () => string | readonly string[] | null;
   anchor: ViewRef | undefined;
   box: () => { width: number; height: number };
   side: () => ReturnType<typeof menuSide>;

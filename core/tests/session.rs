@@ -283,6 +283,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         goal,
         tasks: None,
         progress: None,
+        limit: None,
         run: Run::default(),
         created: 1,
         active: 1,
@@ -574,7 +575,7 @@ async fn a_retry_resends_the_failed_message_unrecorded_and_goal_off_ends_the_wai
     let saved = fs::read_to_string(root.join("sessions").join(&meta.id).join("session.json")).unwrap();
     let listed = serde_json::to_value(sessions.list()).unwrap();
     let off = Instant::now();
-    sessions.set_goal(&meta.id, false, false).unwrap();
+    sessions.set_goal(&meta.id, false, false, None).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let ended = off.elapsed();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -595,7 +596,7 @@ async fn goal_turned_on_during_a_turn_sends_the_brief_with_the_next_prompt() {
     let root = workdir("session-goal-late");
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "1"])])).unwrap();
     let meta = sessions.create(new(&root, "slow", "plain")).unwrap();
-    sessions.set_goal(&meta.id, true, false).unwrap();
+    sessions.set_goal(&meta.id, true, false, None).unwrap();
     wait_for(&sessions, &meta.id, Status::Stuck).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -776,7 +777,7 @@ async fn goal_retry_wait_stop_and_goal_off_do_not_deadlock_on_hung_followup() {
         async move { sessions.followup(&id, "q".into(), Vec::new()).await }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    sessions.set_goal(&m_off.id, false, false).unwrap();
+    sessions.set_goal(&m_off.id, false, false, None).unwrap();
     tokio::time::timeout(Duration::from_secs(5), wait_for(&sessions, &m_off.id, Status::Waiting))
         .await
         .expect("set_goal(false) deadlocked during retry wait");

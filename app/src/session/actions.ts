@@ -6,6 +6,7 @@ import type { FilesTarget } from "../panel/files";
 import type { FollowupTarget } from "../panel/followup";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
+import type { GoalLimit } from "../protocol/GoalLimit";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { ThreadSelection } from "../tree/model";
 
@@ -75,7 +76,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
     }
   };
 
-  const switchGoal = async (on: boolean, replace?: boolean) => {
+  const switchGoal = async (on: boolean, replace?: boolean, limit?: GoalLimit) => {
     const current = deps.selected();
     if (!current) {
       deps.onDraftGoal(on);
@@ -89,7 +90,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
       throw new Error("machine offline");
     }
     try {
-      await target.call("session.goal", replace ? { session: current.session, on, replace: true } : { session: current.session, on });
+      await target.call("session.goal", { session: current.session, on, ...(replace ? { replace: true } : {}), ...(limit ? { limit } : {}) });
     } catch (e) {
       console.error(`app: session.goal failed for ${key}: ${e}`);
       if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.goal_failed"));

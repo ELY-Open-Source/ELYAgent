@@ -163,6 +163,21 @@ pub struct GoalSwitch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub replace: Option<bool>,
+    /// New turn and token limits for the Goal; absent keeps the current ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<GoalLimit>,
+}
+
+/// Where a Goal stops on its own, counted since Goal was turned on or replaced; an absent field has no limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GoalLimit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tokens: Option<u64>,
 }
 
 /// Changes the model and/or thinking level of an existing session within its current agent.
@@ -555,6 +570,8 @@ pub enum ErrorKind {
     Running,
     /// A Goal session made no progress in 3 turns in a row.
     NoProgress,
+    /// A Goal session reached its turn or token limit.
+    GoalLimit,
     UnknownAgent,
     WorkflowNotFound,
     /// A Worker role names an agent that has not passed the self-check for Worker use.

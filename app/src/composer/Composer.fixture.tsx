@@ -6,6 +6,7 @@ import { Failed, type Core } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Status } from "../protocol/Status";
+import type { GoalLimit } from "../protocol/GoalLimit";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Workflow } from "../protocol/Workflow";
 import { createSessionActions } from "../session/actions";
@@ -104,6 +105,7 @@ function Fixture() {
   const failGoal = signal(false);
   const holdGoal = signal(false);
   const goalCalls = signal<string[]>([]);
+  const goalLimit = signal<GoalLimit | null>(null);
   const failConfig = signal(false);
   const holdConfig = signal(false);
   const useActions = signal(false);
@@ -185,6 +187,9 @@ function Fixture() {
     onDraftGoal: (on) => draft.set({ ...draft(), goal: on }),
   });
 
+  Storage.getItem("limit").then((v) => {
+    if (v) goalLimit.set({ turns: Number(v), tokens: 7 * 1_000_000 + 1 });
+  });
   Storage.getItem("scenario").then((v) => {
     if (!v) return;
     if (v === "draft") {
@@ -337,6 +342,7 @@ function Fixture() {
             status={status}
             retrying={retrying}
             goal={() => draft().goal}
+            goalLimit={goalLimit}
             swarm={() => draft().swarm}
             agent={() => draft().agent}
             model={() => draft().model}
@@ -362,7 +368,12 @@ function Fixture() {
               stops.set(stops() + 1);
               status.set("waiting");
             }}
-            onGoal={async (on, replace) => {
+            onGoal={async (on, replace, limit) => {
+              if (limit) {
+                goalLimit.set(limit);
+                goalCalls.set([...goalCalls(), `limit:${limit.turns ?? "-"}:${limit.tokens ?? "-"}`]);
+                return;
+              }
               if (useActions()) {
                 await actions.switchGoal(on, replace);
                 return;

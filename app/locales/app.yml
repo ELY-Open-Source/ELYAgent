@@ -164,6 +164,9 @@ flow.continue:
 flow.stuck.no_progress:
   en: "No progress for 3 turns"
   zh-CN: "连续 3 轮无进度"
+flow.stuck.goal_limit:
+  en: "Goal limit reached"
+  zh-CN: "Goal 已达上限"
 flow.stuck.needs_login:
   en: "Agent requires sign-in"
   zh-CN: "需要登录 agent"
@@ -257,6 +260,21 @@ composer.goal.replace:
 composer.goal.off:
   en: "Turn off Goal"
   zh-CN: "关闭 Goal"
+composer.goal.turns:
+  en: "Turn limit"
+  zh-CN: "轮数上限"
+composer.goal.tokens:
+  en: "Token budget"
+  zh-CN: "Token 预算"
+composer.goal.unlimited:
+  en: "Unlimited"
+  zh-CN: "不限"
+composer.goal.turns_n:
+  en: "%{n} turns"
+  zh-CN: "%{n} 轮"
+composer.goal.tokens_n:
+  en: "%{m}M tokens"
+  zh-CN: "%{m}M tokens"
 composer.swarm:
   en: "Swarm"
   zh-CN: "Swarm"

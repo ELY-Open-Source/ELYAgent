@@ -2,6 +2,7 @@ import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Tex
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
+import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
 import { hairline, rowHover } from "../settings/controls";
@@ -150,6 +151,8 @@ export type ComposerProps = {
   /** True while `status()` is `"running"` only because Goal is waiting out a retry delay. */
   retrying?: () => boolean;
   goal: () => boolean;
+  /** The Goal's turn and token limits on an existing session. */
+  goalLimit?: () => GoalLimit | null;
   swarm: () => boolean;
   agent: () => string | null;
   model: () => string | null;
@@ -164,7 +167,7 @@ export type ComposerProps = {
   onSend: (text: string) => Promise<unknown>;
   onStop?: () => Promise<unknown>;
   /** Called when Goal is toggled or replaced (`replace = true`). */
-  onGoal: (on: boolean, replace?: boolean) => Promise<unknown> | void;
+  onGoal: (on: boolean, replace?: boolean, limit?: GoalLimit) => Promise<unknown> | void;
   onSwarm?: (on: boolean) => void;
   onAgent?: (agent: string, model: string | null) => void;
   onLevel?: (level: string | null, agent: string | null, model: string | null) => void;
@@ -403,12 +406,12 @@ export function Composer(props: ComposerProps) {
     }
   };
 
-  const toggleGoal = async (next: boolean, replace = false) => {
+  const toggleGoal = async (next: boolean, replace = false, limit?: GoalLimit) => {
     if (!props.online() || goalPending() || configPending() || swarmPending() || draftSending()) return;
     const key = props.sessionKey();
     const tok = state.beginPendingGoal(key, next);
     try {
-      await props.onGoal(next, replace || undefined);
+      await props.onGoal(next, replace || undefined, limit);
     } catch (err) {
       console.error(`composer: goal update failed for ${key}: ${err}`);
     } finally {
@@ -609,6 +612,8 @@ export function Composer(props: ComposerProps) {
                 online={props.online}
                 onToggle={(next) => void toggleGoal(next)}
                 onReplace={() => void toggleGoal(true, true)}
+                limit={() => props.goalLimit?.() ?? null}
+                onLimit={(limit) => void toggleGoal(true, false, limit)}
                 style={PILL_MARGIN}
               />
               <SwarmControl

@@ -13,7 +13,7 @@ Ely Agent Desktop 由三部分组成：每台机器上常驻的 Rust 守护进�
 1. Core 常驻后台，前端关闭后会话继续运行；桌面前端关窗后留在系统栏。
 2. 默认是单 agent 对话：选机器、目录、agent 和模型，发消息。
 3. 支持 10 个 agent CLI：Claude Code、Codex、Antigravity、OpenCode、pi、omp、Devin、Grok Build、Factory、Kimi Code。自动检测已安装的，用户决定启用哪些 agent 和哪些模型。
-4. Goal 开关：按任务清单持续运行到全部完成；连续 3 轮无进展判定为卡住。
+4. Goal 开关：按任务清单持续运行到全部完成；连续 3 轮无进展判定为卡住；可设轮数上限与 token 预算，到达即卡住。
 5. Swarm 开关：按工作流启动多个角色，主 agent 用 `ely ask <角色>` 同步咨询只读 Worker。
 6. 工作流和角色由用户定义：可新建、编辑、复制、删除，并指定默认工作流。内置默认是 advisor、reviewer、writer 工作流。
 7. 追问：带着主会话的当前状态提问，只读，不写入主会话。
@@ -121,7 +121,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 26 个请求和 2 个推送。
 
-- 会话 13 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`session.permit`、`session.rewind`、`session.queue`、`session.update`、`dirs.list`。`session.update` 改名、置顶、归档或标为已读到主线程某个序号；会话信息记下最后一次轮次结束的序号，高于已读序号即未读。轮次结束时记下需要处理的原因：卡住为失败；Goal 完成或正常结束且队列空为完成（计划模式下为计划就绪）；停止后队列非空、或 agent 未正常结束为等你输入；新一轮开始时清除，读到轮次结束时清除「完成」。待审批与工作中直接看待审批请求与状态。运行中发出的消息进入会话的队列（存在会话信息里，停止和重启后保留），当前轮结束后按顺序合成一轮发出；停止的那一轮结束时只发出停止之后送来或要求立即发送的消息，其余留在队列里。`session.queue` 编辑、移动、取消或立即发送一条排队消息：立即发送在空闲时直接开一轮，运行中先停止当前轮（ACP 没有中途插话）。`session.rewind` 把会话目录的文件恢复到某一轮开始前的检查点（不带轮号时撤销上一次回退），agent 的上下文不回退；运行中拒绝，回退前先记下当前文件以便撤销，下一轮提示词告诉 agent 文件已回退。`session.goal` 随时开关或替换 Goal；`session.config` 在同 agent 内切换模型、思考强度与权限模式（`auto` 自动批准、`ask` 转发审批、`plan` 计划模式或只读规则）；`session.permit` 用 agent 给出的选项回答一条待审批请求；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`session.create` 与 `session.send` 可带附件：图片以 base64 传入（png、jpeg、gif、webp，解码后 ≤ 5 MiB），Core 存到会话目录 `attachments/` 下，发给 agent 时作为图片块；会话目录内的文件按相对路径引用，发给 agent 时作为 `file://` 资源链接。agent 未声明图片能力时这一轮以错误结束。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
+- 会话 13 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`session.permit`、`session.rewind`、`session.queue`、`session.update`、`dirs.list`。`session.update` 改名、置顶、归档或标为已读到主线程某个序号；会话信息记下最后一次轮次结束的序号，高于已读序号即未读。轮次结束时记下需要处理的原因：卡住为失败；Goal 完成或正常结束且队列空为完成（计划模式下为计划就绪）；停止后队列非空、或 agent 未正常结束为等你输入；新一轮开始时清除，读到轮次结束时清除「完成」。待审批与工作中直接看待审批请求与状态。运行中发出的消息进入会话的队列（存在会话信息里，停止和重启后保留），当前轮结束后按顺序合成一轮发出；停止的那一轮结束时只发出停止之后送来或要求立即发送的消息，其余留在队列里。`session.queue` 编辑、移动、取消或立即发送一条排队消息：立即发送在空闲时直接开一轮，运行中先停止当前轮（ACP 没有中途插话）。`session.rewind` 把会话目录的文件恢复到某一轮开始前的检查点（不带轮号时撤销上一次回退），agent 的上下文不回退；运行中拒绝，回退前先记下当前文件以便撤销，下一轮提示词告诉 agent 文件已回退。`session.goal` 随时开关或替换 Goal，并可设轮数上限与 token 预算（从开启或替换时计数，到达后 Goal 不再续跑或重试，转为卡住）；`session.config` 在同 agent 内切换模型、思考强度与权限模式（`auto` 自动批准、`ask` 转发审批、`plan` 计划模式或只读规则）；`session.permit` 用 agent 给出的选项回答一条待审批请求；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`session.create` 与 `session.send` 可带附件：图片以 base64 传入（png、jpeg、gif、webp，解码后 ≤ 5 MiB），Core 存到会话目录 `attachments/` 下，发给 agent 时作为图片块；会话目录内的文件按相对路径引用，发给 agent 时作为 `file://` 资源链接。agent 未声明图片能力时这一轮以错误结束。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
 - 内容 5 个：`thread.read`、`followup.ask`、`files.tree`、`files.read`、`files.diff`。`files.diff` 带轮号时给出这一轮的改动：从这一轮的检查点到下一轮的检查点，最后一轮到当前文件。
 - 设置 8 个：`agents.list`、`agents.update`、`agents.login`、`workflows.list`、`workflows.save`、`workflows.delete`、`link.get`、`link.set`。后两个用来选连接方式和发起登录，只接受本机回环连接。
 - 推送 2 个：`session`（会话状态和进度变化）、`event`（线程新增事件，只推前端当前打开的线程）。

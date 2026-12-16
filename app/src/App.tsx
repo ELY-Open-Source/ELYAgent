@@ -608,6 +608,7 @@ function App(props: { prefs: PrefsStore }) {
       status={() => (selected() ? (session()?.status ?? null) : null)}
       retrying={() => Boolean(selected() && session()?.retrying)}
       goal={() => (selected() ? (session()?.goal ?? false) : draft.current().goal)}
+      goalLimit={() => session()?.limit ?? null}
       swarm={() => (selected() ? session()?.workflow != null : draft.current().swarm)}
       agent={() => (selected() ? (session()?.agent ?? null) : draft.current().agent)}
       model={() => (selected() ? (session()?.model ?? null) : draft.current().model)}

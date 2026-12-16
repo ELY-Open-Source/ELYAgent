@@ -12,7 +12,7 @@ export type Block =
   | { type: "tool"; key: string; tool: Tool }
   | { type: "consult"; key: string; role: string; ms: number };
 
-export type StuckKey = "flow.stuck.no_progress" | "flow.stuck.needs_login" | "flow.stuck.mode_lost" | "flow.stuck.failed";
+export type StuckKey = "flow.stuck.no_progress" | "flow.stuck.goal_limit" | "flow.stuck.needs_login" | "flow.stuck.mode_lost" | "flow.stuck.failed";
 /** Why a stuck session stopped: a copy key, and the raw detail when the key alone does not say it. */
 export type Stuck = { key: StuckKey; detail: string | null };
 export type Took = { key: "time.seconds"; values: { s: number } } | { key: "time.minutes"; values: { m: number; s: number } };
@@ -22,6 +22,7 @@ export const CONTINUE = "Continue";
 
 const STUCK: Partial<Record<ErrorKind, StuckKey>> = {
   no_progress: "flow.stuck.no_progress",
+  goal_limit: "flow.stuck.goal_limit",
   needs_login: "flow.stuck.needs_login",
   mode_lost: "flow.stuck.mode_lost",
 };
