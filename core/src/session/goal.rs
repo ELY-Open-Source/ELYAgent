@@ -147,6 +147,9 @@ pub struct Run {
     /// The user renamed the session, so generated titles no longer replace it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub renamed: bool,
+    /// The title was generated, so a restart keeps it whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub titled: bool,
     /// The brief still has to reach the agent in a turn that ends normally.
     #[serde(default, skip_serializing_if = "Brief::is_none")]
     pub brief: Brief,

@@ -185,3 +185,48 @@ async fn a_restart_rebuilds_the_turn_end_from_the_thread() {
     assert!(failed1.seen < failed1.ended, "{failed1:?}");
     assert_eq!(after_failed.last().unwrap()["seq"], stuck["seq"], "no waiting is added after the stuck end");
 }
+
+async fn titled(sessions: &Sessions, id: &str) -> Meta {
+    let start = Instant::now();
+    loop {
+        let meta = sessions.list().into_iter().find(|m| m.id == id).expect("session listed");
+        if meta.title.starts_with("stub:") || start.elapsed() > Duration::from_secs(5) {
+            return meta;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_first_turn_names_the_session_unless_renamed_or_unforkable() {
+    let root = workdir("life-title");
+    let (a, b, c) = (root.join("a"), root.join("b"), root.join("c"));
+    for d in [&a, &b, &c] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let sessions = open(&root, &["--fork", "--slow", "2"]);
+    let named = sessions.create(new(&a, "hello there")).unwrap();
+    settled(&sessions, &named.id).await;
+    let named = titled(&sessions, &named.id).await;
+    let renamed = sessions.create(new(&b, "SLOW hello")).unwrap();
+    sessions.update(Update { title: Some("Mine".into()), ..update(&renamed.id) }).unwrap();
+    settled(&sessions, &renamed.id).await;
+    let renamed = titled(&sessions, &renamed.id).await;
+    drop(sessions);
+    let plain = open(&root.join("plain"), &[]);
+    let kept = plain.create(new(&c, "hello there")).unwrap();
+    settled(&plain, &kept.id).await;
+    let kept = titled(&plain, &kept.id).await;
+    plain.delete(&kept.id).await.unwrap();
+    let sessions = open(&root, &["--fork"]);
+    let reopened = sessions.list().into_iter().find(|m| m.id == named.id).unwrap();
+    for id in [&named.id, &renamed.id] {
+        sessions.delete(id).await.unwrap();
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert!(named.title.starts_with("stub: Write a title for this conversation"), "{:?}", named.title);
+    assert_eq!(reopened.title, named.title, "a restart keeps a generated title whole");
+    assert_eq!(renamed.title, "Mine", "a rename stops the generated title");
+    assert_eq!(kept.title, "hello there", "an agent without fork keeps the first message");
+}

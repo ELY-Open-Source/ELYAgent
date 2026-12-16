@@ -292,6 +292,9 @@ impl Sessions {
             error!(session = %id, turn = n, error = %format!("{e:#}"), "cannot record unanswered permission requests");
         }
         let stopped = session.stopping;
+        if completed && session.meta.run.turns == 1 && !session.meta.run.renamed {
+            tokio::spawn(self.clone().retitle(id.to_owned()));
+        }
         let next = session.next(status, seen, completed);
         session.ended.send_replace(n);
         self.resume_asks(id, session);

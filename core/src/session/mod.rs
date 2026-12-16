@@ -531,7 +531,7 @@ impl Sessions {
                     meta.run.swarm_notice = SwarmNotice::Workflow;
                 }
             }
-            if !meta.run.renamed {
+            if !meta.run.renamed && !meta.run.titled {
                 meta.title = title(&meta.title);
             }
             meta.rev = rev.fetch_add(1, Ordering::Relaxed);
