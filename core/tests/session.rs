@@ -290,6 +290,11 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         permission: Default::default(),
         permits: Vec::new(),
         queue: Vec::new(),
+        pinned: false,
+        archived: false,
+        seen: None,
+        ended: None,
+        attention: None,
     };
     let mut thread = Thread::open(&dir.join("main.jsonl")).unwrap();
     for kind in events {

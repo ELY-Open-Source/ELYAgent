@@ -13,6 +13,7 @@ use super::attach::{self, Message};
 use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
 use super::goal::{self, Brief, Origin, SwarmNotice};
+use super::life::{self, Attention};
 use super::queue;
 use super::swarm::Worker;
 use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, Rewound, SessionError, Sessions, Window, busy, close};
@@ -81,6 +82,8 @@ impl Sessions {
         let mut meta = Meta { status: Status::Running, retrying, active: now().map_err(SessionError::Store)?, ..before.clone() };
         (meta.run.pending, meta.run.resume) = (messages.clone(), false);
         meta.queue.retain(|q| !take.contains(&q.id));
+        meta.attention = None;
+        meta.run.stopped = false;
         meta.run.turns += 1;
         let number = meta.run.turns;
         meta.run.pending_seq = match origin {
@@ -288,12 +291,15 @@ impl Sessions {
         if let Err(e) = session.close_asks(Resolution::Cancelled) {
             error!(session = %id, turn = n, error = %format!("{e:#}"), "cannot record unanswered permission requests");
         }
+        let stopped = session.stopping;
         let next = session.next(status, seen, completed);
         session.ended.send_replace(n);
         self.resume_asks(id, session);
         self.drop_tickets(id, true);
         let Some((messages, delay, origin)) = next.start else {
-            session.end(&self.root, next.status);
+            let attention = life::after_turn(next.status, stopped, completed, session.planned, &session.meta);
+            session.meta.run.stopped = stopped;
+            session.end(&self.root, next.status, attention);
             return;
         };
         let take = std::mem::take(&mut session.due);
@@ -303,7 +309,7 @@ impl Sessions {
                 if let Err(w) = s.record(Kind::Error { message: e.to_string(), kind: None }) {
                     error!(session = %id, error = %format!("{w:#}"), "cannot record the failed next turn");
                 }
-                s.end(&self.root, Status::Stuck);
+                s.end(&self.root, Status::Stuck, Some(Attention::Failed));
             }
         }
     }
@@ -398,6 +404,7 @@ impl Sessions {
             let notes: Vec<String> = prompt_meta.brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
             let body = compose_prompt(preface.as_deref(), &text, &notes);
             let rx = agent.conn.start_prompt(&agent.session, &body, parts.clone())?;
+            s.planned = s.meta.permission == Permission::Plan;
             if prompt_meta.rewound.is_some() && s.meta.run.rewound == prompt_meta.rewound {
                 let mut meta = s.meta.clone();
                 meta.run.rewound = None;

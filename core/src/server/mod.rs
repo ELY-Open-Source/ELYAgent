@@ -255,6 +255,7 @@ impl Core {
                 Ok(Reply::SessionConfig(Box::new(meta)))
             }
             Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option)?))),
+            Call::SessionUpdate(u) => Ok(Reply::SessionUpdate(Box::new(self.sessions.update(u)?))),
             Call::SessionQueue(q) => Ok(Reply::SessionQueue(Box::new(self.sessions.queue(&q.session, &q.id, q.action).await?))),
             Call::SessionRewind(r) => {
                 self.sessions.rewind(&r.session, r.turn).await?;

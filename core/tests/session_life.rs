@@ -1,0 +1,187 @@
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ely::agents::{Decl, Found, Params, Settings};
+use ely::protocol::Update;
+use ely::session::{Attention, Meta, New, Permission, SessionError, Sessions};
+use ely::store::Status;
+use common::{STUB, workdir};
+
+fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
+    let mut settings = Settings::default();
+    let decl = Decl {
+        id: "stub".to_owned(),
+        name: "stub".to_owned(),
+        detect: STUB.to_owned(),
+        command: std::iter::once(STUB).chain(args.iter().copied()).map(str::to_owned).collect(),
+        main: Params::default(),
+        worker: Params::default(),
+    };
+    let found = Found { id: decl.id.clone(), path: STUB.into(), version: Ok("stub".to_owned()) };
+    settings.add_custom(decl).unwrap();
+    settings.set_agent(&found.id, true, std::slice::from_ref(&found)).unwrap();
+    Sessions::open(&root.join("sessions"), settings).unwrap()
+}
+
+fn new(dir: &Path, text: &str) -> New {
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto }
+}
+
+fn update(session: &str) -> Update {
+    Update { session: session.to_owned(), title: None, pinned: None, archived: None, seen: None }
+}
+
+async fn settled(sessions: &Sessions, id: &str) -> Meta {
+    let start = Instant::now();
+    loop {
+        let meta = sessions.list().into_iter().find(|m| m.id == id).expect("session listed");
+        if meta.status != Status::Running {
+            return meta;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "session {id} never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn sessions_can_be_renamed_pinned_archived_and_read_and_turns_leave_attention() {
+    let root = workdir("life");
+    let (a, b, c) = (root.join("a"), root.join("b"), root.join("c"));
+    for d in [&a, &b, &c] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let sessions = open(&root, &["--slow", "30"]);
+    let done = sessions.create(new(&a, "hi")).unwrap();
+    let done = settled(&sessions, &done.id).await;
+    let mut renamed = update(&done.id);
+    (renamed.title, renamed.pinned, renamed.archived) = (Some(format!("  New   name {}", "y".repeat(150))), Some(true), Some(true));
+    let renamed = sessions.update(renamed).unwrap();
+    let empty = sessions.update(Update { title: Some(" ".into()), ..update(&done.id) });
+    let long = sessions.update(Update { title: Some("x".repeat(201)), ..update(&done.id) });
+    let ended = done.ended.unwrap();
+    let early = sessions.update(Update { seen: Some(ended - 1), ..update(&done.id) }).unwrap();
+    let read = sessions.update(Update { seen: Some(ended), ..update(&done.id) }).unwrap();
+    let queued = sessions.create(new(&b, "SLOW first")).unwrap();
+    sessions.send(&queued.id, "later".into(), Vec::new()).unwrap();
+    sessions.stop(&queued.id).await.unwrap();
+    let input = settled(&sessions, &queued.id).await;
+    let cleared = sessions.queue(&queued.id, &input.queue[0].id, ely::protocol::QueueAction::Cancel).await.unwrap();
+    let bare = sessions.create(new(&c, "SLOW first")).unwrap();
+    sessions.stop(&bare.id).await.unwrap();
+    let bare = settled(&sessions, &bare.id).await;
+    drop(sessions);
+    let sessions = open(&root, &["--slow", "30"]);
+    let reopened = sessions.list().into_iter().find(|m| m.id == done.id).unwrap();
+    for id in [&done.id, &queued.id, &bare.id] {
+        sessions.delete(id).await.unwrap();
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!((done.attention, done.seen), (Some(Attention::Done), Some(0)), "a clean turn end is done and unread");
+    let title = format!("New name {}", "y".repeat(150));
+    assert_eq!((renamed.title.as_str(), renamed.pinned, renamed.archived), (title.as_str(), true, true));
+    assert!(matches!(empty, Err(SessionError::Invalid(_))), "{empty:?}");
+    assert!(matches!(long, Err(SessionError::Invalid(_))), "{long:?}");
+    assert_eq!(early.attention, Some(Attention::Done), "done stays until the turn end is read");
+    assert_eq!((read.attention, read.seen), (None, Some(ended)));
+    assert_eq!(input.attention, Some(Attention::Input), "a stop with messages left in the queue waits for input");
+    assert_eq!(cleared.attention, None, "cancelling the last message left by a stop clears input");
+    assert_eq!(bare.attention, None, "a stop with an empty queue needs nothing");
+    assert_eq!((reopened.title.as_str(), reopened.pinned, reopened.archived, reopened.seen), (title.as_str(), true, true, Some(ended)), "a long title the user chose survives a restart");
+}
+
+#[tokio::test]
+async fn a_failed_turn_and_a_plan_mode_turn_leave_their_attention() {
+    let root = workdir("life-end");
+    let (a, b) = (root.join("a"), root.join("b"));
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let crash = open(&root.join("crash"), &["--crash-on", "1"]);
+    let failed = crash.create(new(&a, "hi")).unwrap();
+    let failed = settled(&crash, &failed.id).await;
+    crash.delete(&failed.id).await.unwrap();
+    let sessions = open(&root, &[]);
+    let plan = sessions.create(New { permission: Permission::Plan, ..new(&b, "hi") }).unwrap();
+    let plan = settled(&sessions, &plan.id).await;
+    sessions.delete(&plan.id).await.unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!((failed.status, failed.attention), (Status::Stuck, Some(Attention::Failed)));
+    assert_eq!(plan.attention, Some(Attention::Plan), "{plan:?}");
+}
+
+fn lines(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+fn rewrite(path: &Path, values: &[serde_json::Value]) {
+    std::fs::write(path, values.iter().map(|v| format!("{v}\n")).collect::<String>()).unwrap();
+}
+
+fn edit_meta(dir: &Path, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
+    let path = dir.join("session.json");
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(meta.as_object_mut().unwrap());
+    std::fs::write(&path, serde_json::to_vec_pretty(&meta).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_rebuilds_the_turn_end_from_the_thread() {
+    let root = workdir("life-restart");
+    let (a, b) = (root.join("a"), root.join("b"));
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let crash = open(&root, &["--crash-on", "1"]);
+    let failed = crash.create(new(&a, "hi")).unwrap();
+    settled(&crash, &failed.id).await;
+    drop(crash);
+    let sessions = open(&root, &[]);
+    let plan = sessions.create(New { permission: Permission::Plan, ..new(&b, "hi") }).unwrap();
+    settled(&sessions, &plan.id).await;
+    drop(sessions);
+    let (plan_dir, failed_dir) = (root.join("sessions").join(&plan.id), root.join("sessions").join(&failed.id));
+    let mut thread = lines(&plan_dir.join("main.jsonl"));
+    assert_eq!(thread.pop().unwrap()["type"], "status");
+    rewrite(&plan_dir.join("main.jsonl"), &thread);
+    let user = thread.iter().find(|e| e["type"] == "user").unwrap()["seq"].as_u64().unwrap();
+    edit_meta(&plan_dir, |m| {
+        m.remove("ended");
+        m.insert("seen".into(), user.into());
+    });
+    let stuck = lines(&failed_dir.join("main.jsonl")).last().unwrap().clone();
+    assert_eq!((&stuck["type"], &stuck["status"]), (&"status".into(), &"stuck".into()));
+    edit_meta(&failed_dir, |m| {
+        m.insert("status".into(), "running".into());
+        m.insert("pending_seq".into(), user.into());
+        m.remove("attention");
+        m.remove("ended");
+    });
+    let sessions = open(&root, &[]);
+    let first: Vec<Meta> = sessions.list();
+    drop(sessions);
+    let refilled = lines(&plan_dir.join("main.jsonl")).last().unwrap().clone();
+    edit_meta(&plan_dir, |m| {
+        m.remove("ended");
+    });
+    let sessions = open(&root, &[]);
+    let second: Vec<Meta> = sessions.list();
+    let after_failed = lines(&failed_dir.join("main.jsonl"));
+    for id in [&plan.id, &failed.id] {
+        sessions.delete(id).await.unwrap();
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let get = |list: &[Meta], id: &str| list.iter().find(|m| m.id == id).unwrap().clone();
+    let (plan1, failed1, plan2) = (get(&first, &plan.id), get(&first, &failed.id), get(&second, &plan.id));
+    assert_eq!((refilled["type"].as_str(), refilled["status"].as_str()), (Some("status"), Some("waiting")), "the missing turn end is appended");
+    assert_eq!((plan1.attention, plan1.ended, plan1.seen), (Some(Attention::Plan), refilled["seq"].as_u64(), Some(user)), "a saved turn end keeps its attention and is unread");
+    assert_eq!(plan2.ended, plan1.ended, "a second restart finds the same turn end");
+    assert_eq!((failed1.status, failed1.attention, failed1.ended), (Status::Stuck, Some(Attention::Failed), stuck["seq"].as_u64()), "a stuck end the thread holds wins over a running session.json");
+    assert!(failed1.seen < failed1.ended, "{failed1:?}");
+    assert_eq!(after_failed.last().unwrap()["seq"], stuck["seq"], "no waiting is added after the stuck end");
+}

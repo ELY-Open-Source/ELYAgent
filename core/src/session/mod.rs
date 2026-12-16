@@ -28,6 +28,7 @@ mod config;
 mod disk;
 mod followup;
 mod goal;
+mod life;
 mod queue;
 mod rewind;
 mod swarm;
@@ -39,6 +40,7 @@ use config::{AppliedConfig, open_session};
 pub(crate) use disk::{canonical, new_id};
 use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_id, valid_prompt_file};
 pub use goal::{Brief, Progress, Run, SwarmNotice, TasksError};
+pub use life::Attention;
 pub use queue::Queued;
 pub use rewind::Rewound;
 use goal::Origin;
@@ -110,6 +112,21 @@ pub struct Meta {
     /// Messages sent while a turn runs, in sending order; kept across a stop and a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Queued>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// Main-thread sequence the user has read up to; sessions from before read tracking open as read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seen: Option<u64>,
+    /// Main-thread sequence of the last turn end; unread while above `seen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended: Option<u64>,
+    /// Set when a turn ends, cleared when the next starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
 }
 
 /// How the main agent's permission requests are answered: approved, forwarded to the user, or by read-only rules in the agent's plan mode if it has one.
@@ -272,6 +289,8 @@ struct Live {
     /// Queue ids a `session.queue` send-now waits on, and those of them a started turn took.
     sending: HashSet<String>,
     sent: HashSet<String>,
+    /// The running turn's prompt went out in plan mode.
+    planned: bool,
     /// Queue ids of the messages `next` hands to the turn `finish` starts.
     due: Vec<String>,
     /// The running turn still waits out its delay; stop aborts it at once.
@@ -306,6 +325,7 @@ impl Live {
             go: Vec::new(),
             sending: HashSet::new(),
             sent: HashSet::new(),
+            planned: false,
             due: Vec::new(),
             delayed: false,
             brief_gen: 0,
@@ -355,6 +375,8 @@ impl Live {
             disk.run.pending.clear();
             disk.run.pending_seq = None;
             disk.run.resume = false;
+            disk.run.stopped = true;
+            disk.attention = (!disk.queue.is_empty()).then_some(Attention::Input);
             return save(root, &disk);
         }
         save(root, meta)
@@ -383,10 +405,13 @@ impl Live {
     }
 
     /// Ends a turn in memory even when session.json cannot be saved; the failure goes to the log and the thread.
-    fn end(&mut self, root: &Path, status: Status) {
+    fn end(&mut self, root: &Path, status: Status, attention: Option<Attention>) {
         let id = self.meta.id.clone();
         self.meta.status = status;
         self.meta.retrying = false;
+        self.meta.attention = attention;
+        let before = self.meta.ended;
+        self.meta.ended = Some(self.thread.next_seq());
         let saved = now().and_then(|at| {
             self.meta.active = at;
             save(root, &self.meta)
@@ -396,12 +421,19 @@ impl Live {
             if let Err(w) = self.record(Kind::Error { message: format!("{e:#}"), kind: Some(protocol::ErrorKind::Store) }) {
                 error!(session = %id, error = %format!("{w:#}"), "cannot record the save failure");
             }
+            self.meta.ended = Some(self.thread.next_seq());
         }
-        self.publish_meta();
         match self.record(Kind::Status { status }) {
             Ok(()) => info!(session = %id, ?status, "turn ended"),
-            Err(e) => error!(session = %id, error = %format!("{e:#}"), "cannot record turn end"),
+            Err(e) => {
+                error!(session = %id, error = %format!("{e:#}"), "cannot record turn end");
+                self.meta.ended = before;
+                if let Err(w) = save(root, &self.meta) {
+                    error!(session = %id, error = %format!("{w:#}"), "cannot save the turn end without its status event");
+                }
+            }
         }
+        self.publish_meta();
     }
 }
 
@@ -499,7 +531,9 @@ impl Sessions {
                     meta.run.swarm_notice = SwarmNotice::Workflow;
                 }
             }
-            meta.title = title(&meta.title);
+            if !meta.run.renamed {
+                meta.title = title(&meta.title);
+            }
             meta.rev = rev.fetch_add(1, Ordering::Relaxed);
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
             let mut thread = Thread::open(&dir.join(MAIN))?;
@@ -526,21 +560,49 @@ impl Sessions {
                 session.meta.permits.clear();
                 save(root, &session.meta)?;
             }
-            if session.meta.status == Status::Running {
-                session.meta.retrying = false;
-                session.meta.run.pending_seq = None;
-                session.meta.run.resume = session.meta.goal;
-                session.set_status(root, Status::Waiting)?;
-                info!(session = %name, goal = session.meta.goal, resume = session.meta.run.resume, "running session from the last Core marked waiting");
-            } else {
-                if session.meta.retrying {
+            let last_end = events.iter().rev().find_map(|e| match e.kind {
+                Kind::Status { status } if status != Status::Running => Some(e.seq),
+                _ => None,
+            });
+            let this_turn = session.meta.run.pending_seq.or(session.meta.ended.map(|e| e + 1));
+            let mark = session.thread.next_seq();
+            match (session.meta.status, last) {
+                (Status::Running, Some(end)) if end != Status::Running && this_turn.is_some_and(|t| last_end >= Some(t)) => {
+                    session.meta.status = end;
                     session.meta.retrying = false;
+                    session.meta.run.pending_seq = None;
+                    session.meta.attention = life::after_restart(end, &session.meta);
                     save(root, &session.meta)?;
+                    info!(session = %name, status = ?end, attention = ?session.meta.attention, "turn end the thread holds taken over by session.json");
                 }
-                if last.is_some_and(|s| s != session.meta.status) {
-                    session.record(Kind::Status { status: session.meta.status })?;
-                    info!(session = %name, status = ?session.meta.status, "thread status aligned with session.json");
+                (Status::Running, _) => {
+                    session.meta.retrying = false;
+                    session.meta.run.pending_seq = None;
+                    session.meta.run.resume = session.meta.goal;
+                    session.meta.attention = (!session.meta.run.resume).then_some(Attention::Input);
+                    session.set_status(root, Status::Waiting)?;
+                    info!(session = %name, goal = session.meta.goal, resume = session.meta.run.resume, "running session from the last Core marked waiting");
                 }
+                (status, last) => {
+                    if session.meta.retrying {
+                        session.meta.retrying = false;
+                        save(root, &session.meta)?;
+                    }
+                    if last.is_some_and(|s| s != status) {
+                        session.record(Kind::Status { status })?;
+                        info!(session = %name, ?status, "thread status aligned with session.json");
+                    }
+                }
+            }
+            let ended = match session.thread.next_seq() > mark {
+                true => Some(session.thread.next_seq() - 1),
+                false => last_end,
+            };
+            if ended != session.meta.ended || session.meta.seen.is_none() {
+                session.meta.seen = session.meta.seen.or(ended).or(Some(0));
+                session.meta.ended = ended;
+                save(root, &session.meta)?;
+                info!(session = %name, ?ended, seen = ?session.meta.seen, "last turn end taken from the thread");
             }
             live.insert(name, session);
         }
@@ -621,6 +683,11 @@ impl Sessions {
             permission: new.permission,
             permits: Vec::new(),
             queue: Vec::new(),
+            pinned: false,
+            archived: false,
+            seen: Some(0),
+            ended: None,
+            attention: None,
             tasks: None,
             progress: None,
             run: Run {

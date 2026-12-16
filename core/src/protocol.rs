@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 25 requests.
+/// The 26 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -61,6 +61,9 @@ pub enum Call {
     /// Restores the session's files to a turn's checkpoint, or undoes the last rewind; the agent's context stays.
     #[serde(rename = "session.rewind")]
     SessionRewind(Rewind),
+    /// Renames, pins, archives or marks a session read.
+    #[serde(rename = "session.update")]
+    SessionUpdate(Update),
     /// Edits, moves, cancels or sends now one queued message.
     #[serde(rename = "session.queue")]
     SessionQueue(QueueEdit),
@@ -112,6 +115,7 @@ impl Call {
             Self::SessionPermit(_) => "session.permit",
             Self::SessionRewind(_) => "session.rewind",
             Self::SessionQueue(_) => "session.queue",
+            Self::SessionUpdate(_) => "session.update",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
@@ -182,6 +186,24 @@ pub struct Rewind {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub turn: Option<u64>,
+}
+
+/// Lifecycle changes to a session; absent fields stay as they are. `seen` is the main-thread sequence read up to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Update {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seen: Option<u64>,
 }
 
 /// A change to the queued message `id`.
@@ -378,6 +400,8 @@ pub enum Reply {
     SessionRewind,
     #[serde(rename = "session.queue")]
     SessionQueue(Box<Meta>),
+    #[serde(rename = "session.update")]
+    SessionUpdate(Box<Meta>),
     #[serde(rename = "dirs.list")]
     DirsList(Dirs),
     #[serde(rename = "thread.read")]

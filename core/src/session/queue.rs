@@ -9,7 +9,7 @@ use ts_rs::TS;
 use super::attach::{self, Message};
 use super::disk::new_id;
 use super::goal::Origin;
-use super::{Live, Meta, SessionError, Sessions};
+use super::{Attention, Live, Meta, SessionError, Sessions};
 use crate::files::FilesError;
 use crate::protocol::QueueAction;
 use crate::store::Attached;
@@ -110,7 +110,12 @@ impl Sessions {
                     let moved = meta.queue.remove(at);
                     meta.queue.insert(to, moved);
                 }
-                QueueAction::Cancel => dropped = Some(meta.queue.remove(at)),
+                QueueAction::Cancel => {
+                    dropped = Some(meta.queue.remove(at));
+                    if meta.queue.is_empty() && meta.run.stopped && meta.attention == Some(Attention::Input) {
+                        meta.attention = None;
+                    }
+                }
                 QueueAction::Send if s.turn.is_some() => {}
                 QueueAction::Send => {
                     let message = Message::from(meta.queue[at].clone());

@@ -141,6 +141,12 @@ impl SwarmNotice {
 /// Goal and Swarm runtime state kept in session.json, never sent to the app.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {
+    /// The last turn ended by a stop, so its `input` attention lasts only while the queue holds messages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// The user renamed the session, so generated titles no longer replace it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub renamed: bool,
     /// The brief still has to reach the agent in a turn that ends normally.
     #[serde(default, skip_serializing_if = "Brief::is_none")]
     pub brief: Brief,
