@@ -1,0 +1,128 @@
+import { computed, createAnimatedValue, platform, reduceMotion, Scroll, Text, token, View } from "nsh";
+import { t } from "nsh/i18n";
+import type { QueueAction } from "../protocol/QueueAction";
+import type { Queued } from "../protocol/Queued";
+import { ActionKey, hairline, IconKey } from "../settings/controls";
+import { Input } from "../ui/kit";
+import { duration, fade, nudge, slide } from "../ui/motion";
+import { content, lines, radius, space, type } from "../ui/tokens";
+
+export type QueueProps = {
+  items: () => readonly Queued[];
+  running: () => boolean;
+  online: () => boolean;
+  /** Starts a change; the caller keeps the session's one change in flight and its error, so both outlive the cards. */
+  onAction: (id: string, action: QueueAction) => void;
+  /** True while a change of this session's queue is on its way. */
+  busy: () => boolean;
+  /** The message being edited and its unsaved text, kept by the caller per session. */
+  editing: () => { id: string; text: string } | null;
+  onEditing: (next: { id: string; text: string } | null) => void;
+  /** The height the list may take before it scrolls, in points. */
+  room: () => number;
+  /** With the keyboard up on a tight screen only the count shows. */
+  compact: () => boolean;
+};
+
+const INSET = platform.desktop ? space(3) : space(4);
+
+/** The messages waiting for the turn to end, as cards over the input: edit, move, remove, or send one now. */
+export function Queue(props: QueueProps) {
+  const editing = props.editing;
+  const act = props.onAction;
+  const busy = props.busy;
+  const off = () => busy() || !props.online();
+  const reveal = createAnimatedValue(0);
+  void (reduceMotion() ? fade(reveal, 1) : slide(reveal, 1, duration("sheet")));
+  return (
+    <View
+      testID="queue"
+      class="bg-card"
+      style={{
+        width: "100%",
+        maxWidth: content,
+        borderWidth: 1,
+        borderColor: hairline(),
+        borderRadius: radius.panel,
+        padding: INSET,
+        gap: space(2),
+        opacity: reveal,
+        translate: reduceMotion() ? undefined : [0, nudge(reveal)],
+      }}
+    >
+      <Text class="text-muted-foreground" style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
+        {t("queue.title", { n: props.items().length })}
+      </Text>
+      {props.compact() ? null : (
+      <Scroll testID="queue-list" style={{ flexShrink: 1, maxHeight: Math.max(space(16), props.room()) }} contentStyle={{ gap: space(2) }}>
+      <Each of={props.items()} key={(q) => q.id}>
+        {(item, index) => {
+          const id = item().id;
+          const open = computed(() => editing()?.id === id);
+          return (
+            <View testID={`queue-item:${id}`} style={{ gap: space(1), paddingTop: index() ? space(2) : 0, borderTopWidth: index() ? 1 : 0, borderColor: hairline() }}>
+              {open() ? (
+                <View style={{ gap: space(2) }}>
+                  <Input
+                    testID={`queue-input:${id}`}
+                    multiline
+                    accessibilityLabel={t("queue.edit")}
+                    value={editing()?.text ?? ""}
+                    disabled={off()}
+                    onChange={(e) => props.onEditing({ id, text: e.value })}
+                    class="text-card-foreground"
+                    style={{ fontSize: type.body.size, lineHeight: type.body.line, minHeight: type.body.line * lines.min, maxHeight: type.body.line * lines.max, caretColor: token("ring") }}
+                  />
+                  <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
+                    <ActionKey testID={`queue-discard:${id}`} label={t("queue.discard")} insideCard disabled={busy()} onPress={() => props.onEditing(null)} />
+                    <ActionKey
+                      testID={`queue-save:${id}`}
+                      label={t("queue.save")}
+                      variant="primary"
+                      disabled={off() || !(editing()?.text.trim())}
+                      onPress={() => act(id, { kind: "edit", text: editing()!.text })}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(1), rowGap: space(1) }}>
+                  <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0, gap: space(0.5) }}>
+                    <Text testID={`queue-text:${id}`} class="text-card-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, numberOfLines: 2 }}>
+                      {item().text}
+                    </Text>
+                    {item().files?.length ? (
+                      <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+                        {t("queue.files", { n: item().files!.length })}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: space(1), marginLeft: "auto" }}>
+                  <IconKey testID={`queue-up:${id}`} glyph="chevronUp" label={t("queue.up")} disabled={off() || index() === 0} onPress={() => act(id, { kind: "move", to: index() - 1 })} />
+                  <IconKey
+                    testID={`queue-down:${id}`}
+                    glyph="chevronDown"
+                    label={t("queue.down")}
+                    disabled={off() || index() === props.items().length - 1}
+                    onPress={() => act(id, { kind: "move", to: index() + 1 })}
+                  />
+                  <IconKey testID={`queue-edit:${id}`} glyph="edit" label={t("queue.edit")} disabled={off() || editing() !== null} onPress={() => props.onEditing({ id, text: item().text })} />
+                  <IconKey testID={`queue-remove:${id}`} glyph="trash" label={t("queue.remove")} disabled={off()} onPress={() => act(id, { kind: "cancel" })} />
+                  <ActionKey
+                    testID={`queue-send:${id}`}
+                    label={t(props.running() ? "queue.stop_send" : "queue.send_now")}
+                    insideCard
+                    disabled={off()}
+                    onPress={() => act(id, { kind: "send" })}
+                  />
+                  </View>
+                </View>
+              )}
+            </View>
+          );
+        }}
+      </Each>
+      </Scroll>
+      )}
+    </View>
+  );
+}

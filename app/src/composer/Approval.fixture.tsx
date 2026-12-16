@@ -98,9 +98,10 @@ function App() {
           return Promise.resolve();
         }}
         asking={() => asks().length > 0}
-        approval={() => (
+        approval={(room) => (
           <Approval
             asks={asks}
+            room={room}
             online={() => true}
             running={() => status() === "running"}
             onChoose={choose}

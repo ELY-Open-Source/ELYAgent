@@ -1,0 +1,87 @@
+import { mount, signal, Storage, Text, View } from "nsh";
+import { Failed } from "../net/core";
+import type { QueueAction } from "../protocol/QueueAction";
+import type { Queued } from "../protocol/Queued";
+import type { Status } from "../protocol/Status";
+import { space } from "../ui/tokens";
+import { Approval } from "./Approval";
+import { Composer, createComposerState } from "./Composer";
+
+const QUEUE: Queued[] = [
+  { id: "q1", text: "Also update the README" },
+  { id: "q2", text: "Then run the tests", files: [{ kind: "image", name: "shot.png", mime: "image/png" } as never, { kind: "file", name: "a.rs" } as never] },
+  { id: "q3", text: "And open a PR" },
+];
+
+function App() {
+  const scenario = signal("");
+  const queue = signal<Queued[]>([]);
+  const status = signal<Status>("running");
+  const did = signal("");
+  const key = signal("m:s");
+  const state = createComposerState();
+  Storage.getItem("scenario").then((v) => {
+    scenario.set(v ?? "");
+    const more = (n: number) => Array.from({ length: n }, (_, i) => QUEUE.map((q) => ({ ...q, id: `${q.id}${"b".repeat(i + 1)}` }))).flat();
+    queue.set(v === "both" ? [...QUEUE, ...more(1)] : v === "keyboard" ? [...QUEUE, ...more(4)] : QUEUE);
+    if (v === "idle") status.set("waiting");
+  });
+  const onQueue = (id: string, action: QueueAction) => {
+    if (scenario() === "vanish") {
+      queue.set([]);
+      return Promise.reject(new Failed({ kind: "bad_request", message: `no queued message ${id}` }));
+    }
+    if (scenario() === "slow") return new Promise((done) => setTimeout(() => done(did.set(`${action.kind}:${id}`)), 500));
+    if (scenario() === "refuse") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "bad_request", message: `message ${id} is being sent` })), 200));
+    const list = [...queue()];
+    const at = list.findIndex((q) => q.id === id);
+    const [item] = list.splice(at, 1);
+    if (action.kind === "edit") list.splice(at, 0, { ...item, text: action.text });
+    if (action.kind === "move") list.splice(action.to, 0, item);
+    if (action.kind === "send" && status() === "running") status.set("waiting");
+    did.set(`${action.kind}:${id}`);
+    queue.set(list);
+    return Promise.resolve();
+  };
+  return (
+    <View style={{ flex: 1, justifyContent: "flex-end", gap: space(2), paddingBottom: scenario() === "keyboard" ? 444 : 0 }}>
+      <View testID="other-session" role="button" onPress={() => key.set(key() === "m:s" ? "m:t" : "m:s")} style={{ height: space(6) }} />
+      <View testID="elsewhere" role="button" onPress={() => queue.set(queue().slice(1))} style={{ height: space(6) }} />
+      <Text testID="did">{did() || "-"}</Text>
+      <Text testID="order">{queue().map((q) => q.id).join(",") || "empty"}</Text>
+      <Composer
+        sessionKey={key}
+        height={() => (scenario() === "keyboard" ? 400 : 640)}
+        state={state}
+        locked={() => true}
+        status={status}
+        goal={() => false}
+        swarm={() => false}
+        agent={() => "claude"}
+        model={() => null}
+        workflow={() => null}
+        agents={() => []}
+        workflows={() => []}
+        online={() => true}
+        onSend={() => Promise.resolve()}
+        onStop={() => Promise.resolve()}
+        onGoal={() => {}}
+        queue={queue}
+        onQueue={onQueue}
+        asking={() => scenario() === "both"}
+        approval={(room) => (
+          <Approval
+            asks={() => [{ id: "a", request: { tool: { id: "t", title: "Run a build", kind: "execute", input: { command: Array.from({ length: 30 }, (_, i) => `step ${i}`).join("\n") } }, options: [{ id: "y", name: "Allow", kind: "allow_once" }] } }]}
+            room={room}
+            online={() => true}
+            running={() => true}
+            onChoose={() => Promise.resolve()}
+            onStop={() => Promise.resolve()}
+          />
+        )}
+      />
+    </View>
+  );
+}
+
+mount(() => <App />);

@@ -485,6 +485,39 @@ composer.permission.ask:
 composer.permission.plan:
   en: "Plan"
   zh-CN: "计划"
+queue.title:
+  en: "Queued (%{n})"
+  zh-CN: "待发送 (%{n})"
+queue.edit:
+  en: "Edit message"
+  zh-CN: "编辑消息"
+queue.save:
+  en: "Save"
+  zh-CN: "保存"
+queue.discard:
+  en: "Cancel"
+  zh-CN: "取消"
+queue.up:
+  en: "Move up"
+  zh-CN: "上移"
+queue.down:
+  en: "Move down"
+  zh-CN: "下移"
+queue.remove:
+  en: "Remove from queue"
+  zh-CN: "移出队列"
+queue.send_now:
+  en: "Send now"
+  zh-CN: "立即发送"
+queue.stop_send:
+  en: "Stop & send"
+  zh-CN: "停止并发送"
+queue.files:
+  en: "%{n} attached"
+  zh-CN: "%{n} 个附件"
+queue.failed:
+  en: "Failed to update queue"
+  zh-CN: "更新队列失败"
 approval.title:
   en: "Needs your response"
   zh-CN: "等待确认"

@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, platform, reduceMotion, Scroll, signal, Text, token, View, windowSize } from "nsh";
+import { computed, createAnimatedValue, platform, reduceMotion, Scroll, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Panel } from "../flow/Flow";
 import { clip, shown, toolGlyph, toolTitle, type Clip } from "../flow/model";
@@ -34,6 +34,8 @@ export function askTitle(tool: Tool, fallback: string): string {
 
 export type ApprovalProps = {
   asks: () => readonly Ask[];
+  /** The height, in points, the request may take before it scrolls. */
+  room: () => number;
   online: () => boolean;
   running: () => boolean;
   onChoose: (id: string, option: string) => Promise<unknown>;
@@ -133,7 +135,7 @@ export function Approval(props: ApprovalProps) {
         }
         const detail = request.tool ? askDetail(request.tool) : null;
         return (
-          <Scroll testID="approval-body" style={{ flexShrink: 1, maxHeight: Math.max(row.control * 4, windowSize().height * 0.45) }} contentStyle={{ gap: space(2) }}>
+          <Scroll testID="approval-body" style={{ flexShrink: 1, maxHeight: Math.max(row.control * 2, props.room()) }} contentStyle={{ gap: space(2) }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
               <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
                 <Icon glyph={toolGlyph(request.tool?.kind)} size="small" variant="muted" label={null} />

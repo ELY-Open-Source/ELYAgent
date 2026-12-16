@@ -595,7 +595,7 @@ function App(props: { prefs: PrefsStore }) {
     void coreFor(sel.machine)?.older(main);
   });
 
-  const renderComposer = (compact?: () => boolean) => (
+  const renderComposer = (compact?: () => boolean, height?: () => number) => (
     <Composer
       sessionKey={() => {
         const cur = selected();
@@ -624,10 +624,17 @@ function App(props: { prefs: PrefsStore }) {
       onConfig={actions.updateConfig}
       permission={() => (selected() ? (session()?.permission ?? "auto") : draft.current().permission)}
       onPermission={(permission) => (selected() ? actions.updatePermission(permission) : draft.edit({ permission }))}
+      queue={() => (selected() ? (session()?.queue ?? []) : [])}
+      onQueue={(id, action) => {
+        const sel = selected();
+        return sel ? rpc.queue(sel, id, action) : Promise.reject(new Error("no session selected"));
+      }}
       asking={() => asks().length > 0}
-      approval={() => (
+      height={height}
+      approval={(room) => (
         <Approval
           asks={asks}
+          room={room}
           online={online}
           running={() => session()?.status === "running"}
           onChoose={(id, option) => {
@@ -773,7 +780,7 @@ function App(props: { prefs: PrefsStore }) {
                   header={({ onBack }) => renderMainHeader(onBack)}
                   workerBar={renderWorkerBar}
                   flow={mobileMainFlow}
-                  composer={({ compact }) => renderComposer(compact)}
+                  composer={({ compact, height }) => renderComposer(compact, height)}
                   workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
                   workerFlow={mobileWorkerFlow}
                   followup={renderFollowup}

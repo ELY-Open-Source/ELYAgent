@@ -8,6 +8,7 @@ import type { AgentChange } from "../protocol/AgentChange";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
+import type { QueueAction } from "../protocol/QueueAction";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { ThreadSelection } from "../tree/model";
 
@@ -166,6 +167,8 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     readFile: (target: FilesTarget, path: string) =>
       Promise.resolve().then(() => requireCore(target.machine).call("files.read", { session: target.session, path })),
     diffFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session })),
+    queue: (target: FilesTarget, id: string, action: QueueAction) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("session.queue", { session: target.session, id, action })),
     permit: (target: FilesTarget, id: string, option: string) =>
       Promise.resolve().then(() => requireCore(target.machine).call("session.permit", { session: target.session, id, option })),
     rewind: (target: FilesTarget, turn?: number) =>

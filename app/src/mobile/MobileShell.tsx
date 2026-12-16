@@ -203,7 +203,7 @@ export type MobileShellProps = {
   /** Renders Level 2 Main thread conversation stream (`Flow` or null in draft). */
   flow: () => JSX.Element | null;
   /** Renders Level 2 Composer (`Composer`), receiving compact layout flag on tight landscape keyboards. */
-  composer: (opts: { compact: () => boolean }) => JSX.Element | null;
+  composer: (opts: { compact: () => boolean; height: () => number }) => JSX.Element | null;
   /** Renders Worker overlay Header (`ThreadHeader`), receiving the animated back trigger. */
   workerHeader: (opts: { onBack: () => void }) => JSX.Element;
   /** Renders Worker overlay conversation stream (`Flow`). */
@@ -520,7 +520,7 @@ export function MobileShell(props: MobileShellProps) {
                 style={{ paddingBottom: bottomPad() }}
                 onLayout={(e) => composerHeight.set(e.bounds.size.height)}
               >
-                {props.composer({ compact: tightHeight })}
+                {props.composer({ compact: () => kb() > 0 && tightHeight(), height: availableHeight })}
               </View>
             ) : (
               <View style={{ height: bottomPad() }} />

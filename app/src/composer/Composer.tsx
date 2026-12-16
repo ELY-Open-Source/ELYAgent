@@ -1,9 +1,12 @@
 import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
+import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
+import type { QueueAction } from "../protocol/QueueAction";
+import type { Queued } from "../protocol/Queued";
 import type { Status } from "../protocol/Status";
 import type { Workflow } from "../protocol/Workflow";
 import { hairline, rowHover } from "../settings/controls";
@@ -13,6 +16,7 @@ import { columnPadX, content, lines, radius, row, space, type } from "../ui/toke
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, mainAgent, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
+import { Queue } from "./Queue";
 import { SwarmControl } from "./SwarmControl";
 
 export type ComposerState = {
@@ -35,6 +39,14 @@ export type ComposerState = {
   pendingSwarm: () => ReadonlyMap<string, { value: boolean; token: number }>;
   beginPendingSwarm: (key: string, value: boolean) => number;
   endPendingSwarm: (key: string, tok: number) => void;
+  /** One queue change in flight per session, with its error and the message being edited. */
+  pendingQueue: () => ReadonlyMap<string, number>;
+  beginPendingQueue: (key: string) => number;
+  endPendingQueue: (key: string, tok: number) => void;
+  queueError: (key: string) => string | null;
+  setQueueError: (key: string, message: string | null) => void;
+  queueEditing: (key: string) => { id: string; text: string } | null;
+  setQueueEditing: (key: string, next: { id: string; text: string } | null) => void;
 };
 
 /** Per-session reactive state shared across Composer mounts; per-key monotonic tokens isolate machines and stop stale `finally` clears. */
@@ -46,6 +58,16 @@ export function createComposerState(): ComposerState {
   const pendingGoal = signal<ReadonlyMap<string, { value: boolean; token: number }>>(new Map());
   const pendingConfig = signal<ReadonlyMap<string, number>>(new Map());
   const pendingSwarm = signal<ReadonlyMap<string, { value: boolean; token: number }>>(new Map());
+  const pendingQueue = signal<ReadonlyMap<string, number>>(new Map());
+  const queueErrors = signal<ReadonlyMap<string, string>>(new Map());
+  const queueEdits = signal<ReadonlyMap<string, { id: string; text: string }>>(new Map());
+  const put = <T,>(sig: { (): ReadonlyMap<string, T>; set: (v: ReadonlyMap<string, T>) => void }, key: string, value: T | null) =>
+    untracked(() => {
+      const next = new Map(sig());
+      if (value === null) next.delete(key);
+      else next.set(key, value);
+      sig.set(next);
+    });
 
   const setDraft = (key: string, value: string) => {
     const cur = drafts();
@@ -135,6 +157,13 @@ export function createComposerState(): ComposerState {
     pendingSwarm,
     beginPendingSwarm: (key, value) => beginPendingBool(pendingSwarm, key, value),
     endPendingSwarm: (key, tok) => endPendingBool(pendingSwarm, key, tok),
+    pendingQueue,
+    beginPendingQueue: (key) => beginFlag(pendingQueue, key),
+    endPendingQueue: (key, tok) => endFlag(pendingQueue, key, tok),
+    queueError: (key) => queueErrors().get(key) ?? null,
+    setQueueError: (key, message) => put(queueErrors, key, message),
+    queueEditing: (key) => queueEdits().get(key) ?? null,
+    setQueueEditing: (key, next) => put(queueEdits, key, next),
   };
 }
 
@@ -178,9 +207,15 @@ export type ComposerProps = {
   permission?: () => Permission;
   /** Sets the draft's mode, or the session's through `session.config`. */
   onPermission?: (permission: Permission) => Promise<unknown> | void;
+  /** The session's queued messages, shown as cards over the input card. */
+  queue?: () => readonly Queued[];
+  onQueue?: (id: string, action: QueueAction) => Promise<unknown>;
   /** True while the agent waits on the user; `approval` then takes the input card's place. */
   asking?: () => boolean;
-  approval?: () => JSX.Element;
+  /** Gets the height, in points, the request may take before it scrolls. */
+  approval?: (room: () => number) => JSX.Element;
+  /** The height the composer's screen leaves above the keyboard; the window's when absent. */
+  height?: () => number;
   /** Mid-session Swarm enable/switch/disable (`session.swarm`); undefined keeps existing Swarm controls read-only. */
   onSessionSwarm?: (workflow: string | null) => Promise<unknown> | void;
   onWorkflow?: (workflow: string) => void;
@@ -522,6 +557,28 @@ export function Composer(props: ComposerProps) {
   };
 
   const asking = computed(() => (props.asking?.() ? props.sessionKey() : null));
+  const queued = computed(() => (props.onQueue && props.queue?.().length ? props.sessionKey() : null));
+  const queueError = () => state.queueError(props.sessionKey());
+  const queueEditing = () => {
+    const e = state.queueEditing(props.sessionKey());
+    return e && (props.queue?.() ?? []).some((q) => q.id === e.id) ? e : null;
+  };
+  const visible = () => props.height?.() ?? windowSize().height;
+  const queueAction = async (id: string, action: QueueAction) => {
+    const key = props.sessionKey();
+    if (!props.onQueue || state.pendingQueue().has(key)) return;
+    const tok = state.beginPendingQueue(key);
+    state.setQueueError(key, null);
+    try {
+      await props.onQueue(id, action);
+      if (action.kind === "edit") state.setQueueEditing(key, null);
+    } catch (e) {
+      console.error(`composer: queue ${action.kind} of ${id} failed for ${key}: ${e}`);
+      state.setQueueError(key, e instanceof Failed ? e.failure.message : String(e));
+    } finally {
+      state.endPendingQueue(key, tok);
+    }
+  };
   const compact = () => Boolean(props.compact?.());
   const narrowPhone = () => !platform.desktop && windowSize().width > 0 && windowSize().width < 360;
   const padX = () => columnPadX(windowSize().width);
@@ -536,7 +593,25 @@ export function Composer(props: ComposerProps) {
             {props.error!()!}
           </Text>
         ) : null}
-        {asking() !== null ? props.approval?.() : <View
+        {queued() !== null ? (
+          <Queue
+            items={() => props.queue?.() ?? []}
+            running={() => props.status() === "running"}
+            online={props.online}
+            onAction={(id, action) => void queueAction(id, action)}
+            busy={() => state.pendingQueue().has(props.sessionKey())}
+            editing={queueEditing}
+            onEditing={(next) => state.setQueueEditing(props.sessionKey(), next)}
+            room={() => visible() * (asking() !== null ? 0.15 : 0.35)}
+            compact={() => compact() && queueEditing() === null}
+          />
+        ) : null}
+        {queueError() !== null ? (
+          <Text testID="queue-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+            {`${t("queue.failed")}\n${queueError()}`}
+          </Text>
+        ) : null}
+        {asking() !== null ? props.approval?.(() => visible() * (queued() !== null ? 0.25 : 0.45)) : <View
           testID="composer-card"
           class="bg-card"
           focusWithinStyle={{ borderColor: token("ring") }}
