@@ -15,10 +15,13 @@ android)
   if [ -n "${ANDROID_NDK_HOME:-}" ]; then
     ndk_root=$ANDROID_NDK_HOME
   elif [ -n "${LOCALAPPDATA:-}" ]; then
-    ndk_root=$(cygpath -m "$LOCALAPPDATA/Android/Sdk/ndk/28.1.13356709")
+    ndk_base=$(cygpath -m "$LOCALAPPDATA/Android/Sdk/ndk")
+    ndk_root=$(ls -d "$ndk_base"/* 2>/dev/null | sort -V | tail -n 1)
   else
-    ndk_root="${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk/28.1.13356709"
+    ndk_base="${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk"
+    ndk_root=$(ls -d "$ndk_base"/* 2>/dev/null | sort -V | tail -n 1)
   fi
+  [ -n "${ndk_root:-}" ] && [ -d "$ndk_root" ] || { echo "Android NDK not found; set ANDROID_NDK_HOME" >&2; exit 1; }
   if [ -d "$ndk_root/toolchains/llvm/prebuilt/windows-x86_64/bin" ]; then
     ndk="$ndk_root/toolchains/llvm/prebuilt/windows-x86_64/bin"
     clang="$ndk/clang.exe"
@@ -43,8 +46,9 @@ android)
   done
   printf '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.tailscale.libtailscale">\n  <uses-sdk android:minSdkVersion="26"/>\n</manifest>\n' > "$out/android/aar/AndroidManifest.xml"
   : > "$out/android/aar/R.txt"
-  python -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1],'w').writestr('META-INF/MANIFEST.MF','Manifest-Version: 1.0\n')" "$out/android/aar/classes.jar"
-  (cd "$out/android/aar" && python -c "import os,sys,zipfile
+  py=$(command -v python3 || command -v python)
+  "$py" -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1],'w').writestr('META-INF/MANIFEST.MF','Manifest-Version: 1.0\n')" "$out/android/aar/classes.jar"
+  (cd "$out/android/aar" && "$py" -c "import os,sys,zipfile
 z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED)
 [z.write(os.path.join(d,f),os.path.relpath(os.path.join(d,f),'.')) for d,_,fs in os.walk('.') for f in fs if not f.endswith('.aar')]" "$out/android/libtailscale.aar")
   rm -rf "$out/android/aar"

@@ -21,15 +21,14 @@ import type { Catalog } from "../protocol/Catalog";
 import { Icon, StatusDot } from "../ui/kit";
 import { duration, fade, land, press, promptReveal, shift, tactile } from "../ui/motion";
 import { dim, icon, space, type } from "../ui/tokens";
+import { AgentModelsDrawer } from "./AgentModelsDrawer";
 import {
-  agentModels,
   buildCustomDecl,
   canEnableAgent,
   classifyAgentError,
   EMPTY_CUSTOM_DRAFT,
   fitKey,
   formatVersion,
-  isValidModelId,
   type AgentErrorDisplay,
   type CustomAgentDraft,
 } from "./agents";
@@ -70,6 +69,7 @@ type AgentRowProps = {
   onRemove: () => void;
   onLoadCatalog: () => void;
   onModel: (model: string, on: boolean) => void;
+  onEnableAll: (modelIds: string[]) => void;
   onAddModel: (model: string) => Promise<boolean>;
   onLayoutShift?: () => void;
 };
@@ -77,8 +77,6 @@ type AgentRowProps = {
 function AgentRow(props: AgentRowProps) {
   const expanded = signal(false);
   const drawerMounted = signal(false);
-  const manualInput = signal("");
-  const localError = signal<AgentErrorDisplay | null>(null);
   const turn = createAnimatedValue(0);
   const drawerOpacity = createAnimatedValue(0);
   let drawerMoves = 0;
@@ -151,29 +149,10 @@ function AgentRow(props: AgentRowProps) {
     });
   });
 
-  const models = computed(() => {
-    const cur = props.info();
-    if (!cur || !drawerMounted()) return [];
-    return agentModels(cur, props.catalog());
-  });
-  const hasModels = computed(() => models().length > 0);
-  const modelError = () => localError() ?? props.catalogError();
   const dotVariant = () => {
     if (checking()) return "busy" as const;
     if (!installed()) return "offline" as const;
     return enabledOn() ? ("online" as const) : ("idle" as const);
-  };
-
-  const submitManual = async () => {
-    if (props.busy()) return;
-    const raw = manualInput().trim();
-    if (!isValidModelId(raw)) {
-      localError.set({ key: "agents.error.invalid", raw: null });
-      return;
-    }
-    localError.set(null);
-    const ok = await props.onAddModel(raw);
-    if (ok && manualInput().trim() === raw) manualInput.set("");
   };
 
   const displayName = () => props.info()?.decl.name ?? props.id;
@@ -216,7 +195,13 @@ function AgentRow(props: AgentRowProps) {
           hitSlop={platform.desktop ? undefined : 6}
           accessibilityLabel={modelsLabel()}
           accessibilityState={{ expanded: isExpanded() }}
-          onPress={() => expanded.set(!expanded())}
+          onPress={() => {
+            const next = !expanded();
+            expanded.set(next);
+            if (next && props.catalog() === undefined && !props.loadingCatalog()) {
+              props.onLoadCatalog();
+            }
+          }}
           hoverStyle={{ backgroundColor: rowHover() }}
           activeStyle={press()}
           focusVisibleStyle={{ backgroundColor: rowFocus() }}
@@ -316,113 +301,20 @@ function AgentRow(props: AgentRowProps) {
       </View>
 
       {drawerMounted() ? (
-        <View
-          testID={`agent-models-${props.id}`}
-          accessibilityElementsHidden={!isExpanded()}
-          importantForAccessibility={isExpanded() ? "yes" : "no-hide-descendants"}
-          style={{
-            marginLeft: space(6),
-            marginRight: space(4),
-            marginBottom: space(3),
-            paddingLeft: space(3),
-            borderLeftWidth: 2,
-            borderLeftColor: token("accent"),
-            gap: platform.desktop ? space(2) : space(3),
-            opacity: drawerOpacity,
-            pointerEvents: isExpanded() ? "auto" : "none",
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-            <ActionKey
-              testID={`agent-load-models-${props.id}`}
-              label={t(props.loadingCatalog() ? "agents.models.loading" : props.catalog() !== undefined ? "agents.models.refresh" : "agents.models.load")}
-              variant="subtle"
-              icon="loop"
-              insideCard
-              disabled={props.loadingCatalog() || !isExpanded()}
-              onPress={props.onLoadCatalog}
-            />
-          </View>
-
-          {modelError() !== null ? (
-            <Text
-              testID={`agent-models-error-${props.id}`}
-              class="text-destructive"
-              style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
-            >
-              {renderAgentError(modelError()!)}
-            </Text>
-          ) : null}
-
-          {!hasModels() ? (
-            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
-              {t("agents.models.empty")}
-            </Text>
-          ) : (
-            <View style={{ gap: platform.desktop ? space(1) : space(2) }}>
-              <Each of={models()} key={(m) => m.id}>
-                {(model) => (
-                  <View
-                    style={{
-                      minHeight: platform.desktop ? space(8) : space(11),
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: space(3),
-                    }}
-                  >
-                    <Text
-                      class={model().enabled ? "text-foreground" : "text-muted-foreground"}
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        fontSize: type.body.size,
-                        lineHeight: type.body.line,
-                        fontWeight: model().enabled ? type.bodyStrong.weight : type.body.weight,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {model().name}
-                    </Text>
-                    <ToggleSwitch
-                      testID={`agent-model-${props.id}-${untracked(model).id}`}
-                      accessibilityLabel={model().name}
-                      checked={() => model().enabled}
-                      disabled={() => props.busy() || !isExpanded()}
-                      onChange={(on) => props.onModel(untracked(model).id, on)}
-                    />
-                  </View>
-                )}
-              </Each>
-            </View>
-          )}
-
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), maxWidth: space(100) }}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <InlineInput
-                testID={`agent-manual-model-${props.id}`}
-                insideCard
-                disabled={props.busy() || !isExpanded()}
-                accessibilityLabel={t("agents.models.add_placeholder")}
-                placeholder={t("agents.models.add_placeholder")}
-                value={manualInput}
-                onChange={(v) => {
-                  manualInput.set(v);
-                  if (localError() !== null) localError.set(null);
-                }}
-                onSubmit={() => void submitManual()}
-              />
-            </View>
-            <ActionKey
-              testID={`agent-add-model-${props.id}`}
-              label={t("agents.models.add")}
-              variant="subtle"
-              insideCard
-              disabled={props.busy() || !isExpanded()}
-              onPress={() => void submitManual()}
-            />
-          </View>
-        </View>
+        <AgentModelsDrawer
+          id={props.id}
+          info={props.info}
+          catalog={props.catalog}
+          isExpanded={isExpanded}
+          drawerOpacity={drawerOpacity}
+          loadingCatalog={props.loadingCatalog}
+          catalogError={props.catalogError}
+          busy={props.busy}
+          onLoadCatalog={props.onLoadCatalog}
+          onModel={props.onModel}
+          onEnableAll={props.onEnableAll}
+          onAddModel={props.onAddModel}
+        />
       ) : null}
     </View>
   );
@@ -544,17 +436,24 @@ export function AgentsPage(props: AgentsPageProps) {
     }
     latestSigs.set(nextSigs);
 
-    // Prune only entries whose signature no longer matches; never bump catalogSeqs so concurrent valid upgrades survive both arrival orders.
+    // Prune entries whose signature no longer matches, and seed cached catalogs returned inline on `AgentInfo.catalog`.
     const curCats = catalogs();
-    if (curCats.size > 0) {
-      let changed = false;
-      const nextCats = new Map<string, { catalog: Catalog; signature: string }>();
-      for (const [id, entry] of curCats) {
-        if (nextSigs.get(id) === entry.signature) nextCats.set(id, entry);
-        else changed = true;
-      }
-      if (changed) catalogs.set(nextCats);
+    let changed = false;
+    const nextCats = new Map<string, { catalog: Catalog; signature: string }>();
+    for (const [id, entry] of curCats) {
+      if (nextSigs.get(id) === entry.signature) nextCats.set(id, entry);
+      else changed = true;
     }
+    for (const item of list) {
+      if (!item.catalog) continue;
+      const sig = nextSigs.get(item.decl.id)!;
+      const existing = nextCats.get(item.decl.id);
+      if (!existing || existing.signature !== sig || JSON.stringify(existing.catalog) !== JSON.stringify(item.catalog)) {
+        nextCats.set(item.decl.id, { catalog: item.catalog, signature: sig });
+        changed = true;
+      }
+    }
+    if (changed) catalogs.set(nextCats);
 
     agents.set(list);
     const nextIds = list.map((a) => a.decl.id);
@@ -751,6 +650,32 @@ export function AgentsPage(props: AgentsPageProps) {
         catalogLoading.set(done);
       }
     }
+  };
+
+  const enableAllModels = async (machine: string, agentId: string, modelIds: string[]) => {
+    if (modelIds.length === 0) return;
+    const gen = machineGen;
+    pageError.set(null);
+    await withAgentBusy(agentId, gen, async () => {
+      let lastUpdated: Agents | void = undefined;
+      for (const model of modelIds) {
+        if (gen !== machineGen || props.machineId() !== machine) return;
+        try {
+          lastUpdated = await props.onUpdate(machine, { op: "model", agent: agentId, model, on: true });
+        } catch (e) {
+          console.error(`settings.agents: enable_all(${model}) failed for ${machine}/${agentId}: ${e}`);
+          if (gen === machineGen && props.machineId() === machine) {
+            const nextErr = new Map(catalogErrors());
+            nextErr.set(agentId, classifyAgentError(e));
+            catalogErrors.set(nextErr);
+          }
+          break;
+        }
+      }
+      if (gen !== machineGen || props.machineId() !== machine) return;
+      if (lastUpdated) applyUpdated(machine, gen, lastUpdated);
+      else await fetchAgents(machine, false);
+    });
   };
 
   const addManualModel = async (machine: string, agentId: string, model: string): Promise<boolean> => {
@@ -955,6 +880,10 @@ export function AgentsPage(props: AgentsPageProps) {
                       onModel={(model, on) => {
                         const m = machine();
                         if (m) void mutate(m, id, { op: "model", agent: id, model, on });
+                      }}
+                      onEnableAll={(modelIds) => {
+                        const m = machine();
+                        if (m) void enableAllModels(m, id, modelIds);
                       }}
                       onAddModel={(model) => {
                         const m = machine();

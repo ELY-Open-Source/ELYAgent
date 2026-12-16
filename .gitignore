@@ -5,4 +5,5 @@ node_modules/
 *.log
 .wrangler/
 .dev.vars
+dist/
 app/ext/ely-tailscale/prebuilt/

@@ -11,7 +11,7 @@ const ELY: &str = env!("CARGO_BIN_EXE_ely");
 
 fn ely(home: &Path) -> Command {
     let mut cmd = Command::new(ELY);
-    cmd.env("HOME", home).env("USERPROFILE", home).env("PATH", home);
+    cmd.env("HOME", home).env("USERPROFILE", home).env("PATH", home).env("ELY_KEEP_PATH", "1");
     cmd
 }
 

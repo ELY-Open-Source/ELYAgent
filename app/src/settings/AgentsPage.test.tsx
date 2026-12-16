@@ -380,7 +380,7 @@ test("model drawer and custom form expand and collapse cleanly across normal and
   await reduced.press("id:agent-models-btn-claude");
   await reduced.clock!.runFor(30);
   expect(reduced.shows("id:agent-models-claude")).toBe(true);
-  expect(reduced.shows("text:claude-opus-4-6")).toBe(true);
+  expect(reduced.shows("text:Claude Opus 4.6")).toBe(true);
   // Re-opening mid-close cancels unmount and returns cleanly to full opacity.
   await reduced.press("id:agent-models-btn-claude");
   await reduced.clock!.runFor(180);
@@ -401,4 +401,20 @@ test("model drawer and custom form expand and collapse cleanly across normal and
   expect(reduced.shows("id:agents-custom-form")).toBe(true);
   await reduced.clock!.runFor(160);
   expect(reduced.shows("id:agents-custom-form")).toBe(false);
+});
+
+test("expanding Models auto-loads catalog without a manual click and Enable all activates disabled models in one press", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-row-claude");
+
+  // Expanding Claude's drawer auto-loads its ACP catalog immediately (no manual Load models click).
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("role:switch[Claude Sonnet 4.6]");
+
+  // Disable Sonnet so Enable all appears; pressing Enable all turns it back on and hides the button.
+  await app.press("role:switch[Claude Sonnet 4.6]");
+  await app.waitFor("id:agent-enable-all-claude");
+  await app.press("id:agent-enable-all-claude");
+  await app.waitUntil(() => !app.shows("id:agent-enable-all-claude"));
+  expect(app.accessibility("id:composer-choices")!.label).toContain("claude:claude-sonnet-4-6");
 });

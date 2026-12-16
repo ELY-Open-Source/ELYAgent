@@ -14,6 +14,69 @@ conn.offline:
 conn.unreachable:
   en: Core offline. Run %{command}
   zh-CN: Core 未运行，执行 %{command}
+conn.starting:
+  en: "Starting local service"
+  zh-CN: "正在启动本地服务"
+conn.unreachable.desktop:
+  en: "Local service unavailable"
+  zh-CN: "本地服务未就绪"
+conn.retry:
+  en: "Retry"
+  zh-CN: "重试"
+onboarding.subtitle:
+  en: "Connect your computer to control local agents remotely."
+  zh-CN: "连接电脑，远程操控本地 Agent。"
+onboarding.cloudflare.desc:
+  en: "Connect with your hub URL and pairing code."
+  zh-CN: "通过自建中继地址与配对码连接。"
+onboarding.tailscale.desc:
+  en: "Sign in to discover and connect devices on your account."
+  zh-CN: "登录同一账号，自动发现并直连设备。"
+onboarding.loading:
+  en: "Checking connection"
+  zh-CN: "正在检查连接"
+mobile.empty.unlinked.title:
+  en: "No computer connected"
+  zh-CN: "尚未连接电脑"
+mobile.empty.unlinked.body:
+  en: "Set up Cloudflare or Tailscale to reach your machines."
+  zh-CN: "前往设置配置 Cloudflare 或 Tailscale 连接。"
+mobile.empty.connecting.title:
+  en: "Connecting"
+  zh-CN: "正在连接"
+mobile.empty.connecting.body:
+  en: "Syncing online machines."
+  zh-CN: "正在同步在线电脑。"
+mobile.empty.offline.title:
+  en: "No machines online"
+  zh-CN: "暂无在线电脑"
+mobile.empty.offline.body:
+  en: "Make sure Ely is open on your computer."
+  zh-CN: "请确认电脑上的 Ely 已打开。"
+mobile.empty.revoked.title:
+  en: "Pairing revoked"
+  zh-CN: "设备配对已失效"
+mobile.empty.revoked.body:
+  en: "Pair this device again in Connection settings."
+  zh-CN: "请前往连接设置重新配对。"
+mobile.empty.expired.title:
+  en: "Tailscale sign-in expired"
+  zh-CN: "Tailscale 登录已过期"
+mobile.empty.expired.body:
+  en: "Sign in again to reconnect your machines."
+  zh-CN: "请重新登录以恢复连接。"
+mobile.empty.sessions.title:
+  en: "No sessions yet"
+  zh-CN: "暂无会话"
+mobile.empty.sessions.body:
+  en: "Start a new session to begin."
+  zh-CN: "新建一个会话开始工作。"
+mobile.empty.connect_action:
+  en: "Set up connection"
+  zh-CN: "设置连接"
+mobile.empty.retry_action:
+  en: "Retry"
+  zh-CN: "重试"
 conn.tailscale_expired:
   en: Tailscale expired. Sign in again
   zh-CN: Tailscale 登录已过期，重新登录
@@ -515,6 +578,15 @@ agents.models.refresh:
 agents.models.loading:
   en: "Loading models"
   zh-CN: "获取模型中"
+agents.models.auto_hint:
+  en: "Loading models"
+  zh-CN: "正在读取模型"
+agents.models.enable_all:
+  en: "Enable all"
+  zh-CN: "全部启用"
+agents.models.all_enabled:
+  en: "All models enabled"
+  zh-CN: "已启用全部模型"
 agents.models.empty:
   en: "No models"
   zh-CN: "无模型"

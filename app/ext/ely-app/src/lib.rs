@@ -1,4 +1,6 @@
-//! The app's crate: links `ely-ui` / `ely-tailscale` and exposes authentic `ely-base` theme swatches via `ely/app`.
+//! The app's crate: links `ely-ui` / `ely-tailscale`, auto-starts bundled Core on desktop, and exposes `ely-base` theme swatches via `ely/app`.
+mod core_launcher;
+
 use nsh_core::prelude::*;
 pub use ely_tailscale;
 pub use ely_ui;
@@ -52,9 +54,22 @@ impl AppThemes {
     }
 }
 
+/// Desktop Core auto-launcher exposed to JS so packaged apps start Core silently without CLI commands.
+#[module]
+pub struct DesktopCore;
+
+#[module]
+impl DesktopCore {
+    /// Launches bundled `ely up` silently if Core is not already running; returns `true` when bundled Core is live or started.
+    pub fn ensure_started() -> Result<bool, String> {
+        core_launcher::ensure_started()
+    }
+}
+
 #[native_module("ely/app")]
 fn native(registry: &mut Registry) {
     registry.module::<AppThemes>();
+    registry.module::<DesktopCore>();
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ pub mod ask;
 pub mod autostart;
 pub mod check;
 pub mod dirs;
+pub mod env_path;
 pub mod files;
 pub mod home;
 #[cfg(windows)]

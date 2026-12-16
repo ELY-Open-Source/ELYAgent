@@ -81,13 +81,23 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     latestListSeq.set(targetId, (latestListSeq.get(targetId) ?? 0) + 1);
 
     const curMachine = agentCatalogs().get(targetId);
-    if (!curMachine || curMachine.size === 0) return;
     let changed = false;
     const nextMachine = new Map<string, CachedAgentCatalog>();
-    for (const [id, entry] of curMachine) {
-      if (nextSigs.get(id) === entry.signature) {
-        nextMachine.set(id, entry);
-      } else {
+    if (curMachine) {
+      for (const [id, entry] of curMachine) {
+        if (nextSigs.get(id) === entry.signature) {
+          nextMachine.set(id, entry);
+        } else {
+          changed = true;
+        }
+      }
+    }
+    for (const a of agents) {
+      if (!a.catalog) continue;
+      const sig = nextSigs.get(a.decl.id)!;
+      const existing = nextMachine.get(a.decl.id);
+      if (!existing || existing.signature !== sig || JSON.stringify(existing.catalog) !== JSON.stringify(a.catalog)) {
+        nextMachine.set(a.decl.id, { catalog: a.catalog, signature: sig });
         changed = true;
       }
     }

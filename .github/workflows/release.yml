@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    # GUI-session signing runner on macOS with unlocked login keychain.
+    runs-on: [self-hosted, macos-signing]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build, sign, notarize, and upload macOS DMG
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PATH: /Users/zacharyzhang/.local/bin:/Users/zacharyzhang/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+          ELY_SIGN_IDENTITY: "${{ vars.ELY_SIGN_IDENTITY || 'Developer ID Application: Yang Zhang (9PDD8M2SMS)' }}"
+          ELY_NOTARY_PROFILE: ${{ vars.ELY_NOTARY_PROFILE }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NOTARY_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NOTARY_KEY_P8" ]; then
+            mkdir -p .tmp
+            export NOTARY_KEY="$PWD/.tmp/notary.p8"
+            trap 'rm -f "$NOTARY_KEY"' EXIT
+            (umask 077 && printf '%s' "$NOTARY_KEY_P8" > "$NOTARY_KEY")
+          fi
+          ver="${RELEASE_TAG#v}"
+          bash packaging/macos/package.sh "$ver"
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
+          gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-macos-*.dmg --clobber
+
+  windows:
+    runs-on: [self-hosted, windows-build]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build Windows graphical installer and upload
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $ver = $env:RELEASE_TAG.TrimStart("v")
+          & packaging\windows\package.ps1 -Version $ver
+          gh release view $env:RELEASE_TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:RELEASE_TAG --title "Ely $($env:RELEASE_TAG)" --generate-notes
+            if ($LASTEXITCODE -ne 0) { gh release view $env:RELEASE_TAG *> $null }
+          }
+          gh release upload $env:RELEASE_TAG "dist\Ely-$ver-windows-x64-setup.exe" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  linux:
+    runs-on: [self-hosted, omarchy-amd64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build Linux AppImage + deb and upload
+        shell: bash -l {0}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          ver="${RELEASE_TAG#v}"
+          bash packaging/linux/package.sh "$ver"
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
+          gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-linux-*.AppImage dist/ely_"$ver"_amd64.deb --clobber

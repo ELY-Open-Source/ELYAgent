@@ -14,6 +14,7 @@ import {
   untracked,
   View,
   type ViewRef,
+  type ViewStyle,
 } from "nsh";
 import { Application, currentWindow, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
@@ -27,6 +28,7 @@ import { MobileShell } from "./mobile/MobileShell";
 import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
 import type { ThreadView } from "./net/core";
+import { useDesktopCoreLauncher } from "./net/desktopCore";
 import { connectMachines } from "./net/machines";
 import { connectMobileMachines } from "./net/mobile";
 import { FloatPanel } from "./panel/FloatPanel";
@@ -50,7 +52,7 @@ import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type 
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
 import { fallbackSelection, isSelected, selectionExists, type ThreadSelection } from "./tree/model";
-import { renderConnNotice } from "./tree/Notice";
+import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
 import { SessionTree } from "./tree/SessionTree";
 import { space, type } from "./ui/tokens";
 
@@ -102,6 +104,7 @@ function App(props: { prefs: PrefsStore }) {
     composerState.prunePrefix(`${id}:`);
   };
   const desktopConn = desktop ? connectMachines(onDropMachine) : null;
+  const desktopLauncher = desktopConn ? useDesktopCoreLauncher(desktopConn.local) : null;
   const mobileConn = desktop ? null : connectMobileMachines(onDropMachine);
   const coreFor = desktopConn ? desktopConn.coreFor : mobileConn!.coreFor;
   const machines = desktopConn ? desktopConn.machines : mobileConn!.machines;
@@ -508,9 +511,22 @@ function App(props: { prefs: PrefsStore }) {
       : renderConnNotice({
           desktop: true,
           state: desktopConn!.local.state(),
+          starting: desktopLauncher?.starting(),
           tailscaleExpired: tailscaleExpired(),
           onOpenConnection: openConnectionSettings,
+          onRetry: desktopLauncher?.retry,
         });
+
+  const mobileEmpty = () =>
+    !desktop && mobileConn
+      ? renderMobileEmptyState({
+          state: mobileConn.connState(),
+          onlineCount: machines().filter((m) => m.machine.online).length,
+          onOpenConnection: openConnectionSettings,
+          onRetry: () => mobileConn.refresh(true),
+          onNewSession: () => startNewSession(null),
+        })
+      : null;
 
   const handleDetailBack = () => {
     const cur = selected();
@@ -749,6 +765,7 @@ function App(props: { prefs: PrefsStore }) {
       chromeOpacity={settings.treeOpacity}
       flying={flying}
       notice={notice}
+      emptyState={desktop ? undefined : mobileEmpty}
     />
   );
 
@@ -756,7 +773,7 @@ function App(props: { prefs: PrefsStore }) {
     return (
       <View class="flex-1 bg-background" style={{ position: "relative" }}>
         {!onboardingReady() ? (
-          <View testID="mobile-boot" class="flex-1 bg-background" />
+          renderMobileBoot()
         ) : (
           <>
             {!onboarding() || onboardingRevealing() ? (
@@ -851,6 +868,10 @@ function App(props: { prefs: PrefsStore }) {
   const translucent = () => desktop && prefs.restored() && prefs.backdrop() !== "none";
   const rootBg = () => (translucent() ? withOpacity(token("background"), prefs.opacity()) : token("background"));
   const sidebarWash = () => (translucent() ? (colorScheme() === "dark" ? "#ffffff08" : "#00000008") : undefined);
+  const settingsSlotStyle = (): ViewStyle =>
+    settings.open()
+      ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" as const }) }
+      : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" };
 
   return (
     <View class="flex-1" style={{ backgroundColor: rootBg() }}>
@@ -882,15 +903,7 @@ function App(props: { prefs: PrefsStore }) {
             {renderSessionTree()}
           </View>
           {settings.navMounted() ? (
-            <View
-              accessibilityElementsHidden={!settings.wanted()}
-              importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"}
-              style={
-                settings.open()
-                  ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" }) }
-                  : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
-              }
-            >
+            <View accessibilityElementsHidden={!settings.wanted()} importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"} style={settingsSlotStyle()}>
               <SettingsSidebar
                 active={settings.wanted}
                 tab={settings.tab}
@@ -905,15 +918,7 @@ function App(props: { prefs: PrefsStore }) {
       </View>
       <View testID="thread" class="flex-1" style={{ position: "relative", zIndex: flying() !== null ? 2 : 0 }}>
         {settings.navMounted() ? (
-          <View
-            accessibilityElementsHidden={!settings.wanted()}
-            importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"}
-            style={
-              settings.open()
-                ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" }) }
-                : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" }
-            }
-          >
+          <View accessibilityElementsHidden={!settings.wanted()} importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"} style={settingsSlotStyle()}>
             <SettingsPane
               prefs={prefs}
               machines={() => machines().map((m) => m.machine)}

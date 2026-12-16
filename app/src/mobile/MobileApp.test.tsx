@@ -57,6 +57,10 @@ test("phone App first launch chooses Cloudflare, pairs into Storage, transitions
   await app.press("id:connection-submit");
   await app.waitUntil(() => !app.shows("id:mobile-onboarding"));
   await app.waitFor("id:new-session");
+  await app.waitFor("id:mobile-empty-state");
+  expect(app.shows("text:No machines online")).toBe(true);
+  expect(app.shows("id:mobile-empty-retry")).toBe(true);
+  expect(app.shows("id:mobile-empty-connect")).toBe(true);
   expect(pairCount).toBe(2);
   expect(machinesCalls).toBeGreaterThanOrEqual(1);
   expect(JSON.parse(app.storage()[MOBILE_LINK_KEY])).toEqual({
@@ -107,9 +111,11 @@ test("phone App skips onboarding when Cloudflare credentials exist, surfaces rev
   });
 
   await app.waitFor("id:conn-mobile-revoked");
+  await app.waitFor("id:mobile-empty-state");
+  expect(app.shows("text:Pairing revoked")).toBe(true);
   expect(app.shows("id:mobile-onboarding")).toBe(false);
   expect(app.shows("text:Device revoked. Pair again")).toBe(true);
-  await app.press("id:conn-mobile-revoked");
+  await app.press("id:mobile-empty-connect");
   await app.waitFor("id:mobile-settings-page");
   await app.waitFor("id:connection-url");
   expect(app.value("id:connection-url")).toBe("https://hub.revoked");

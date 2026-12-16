@@ -19,9 +19,10 @@ import { t } from "nsh/i18n";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
 import { ConnectionPage } from "../settings/ConnectionPage";
+import { hairline, rowFocus, rowHover, SettingsGroup, SettingsSeam } from "../settings/controls";
 import { Icon } from "../ui/kit";
-import { curve, duration, early, glide, late } from "../ui/motion";
-import { content, dim, icon, row, space, type } from "../ui/tokens";
+import { curve, duration, early, glide, late, tactile } from "../ui/motion";
+import { content, dim, icon, radius, row, space, type } from "../ui/tokens";
 import { createSwipeLayer } from "./MobileShell";
 
 type Method = "cloudflare" | "tailscale";
@@ -31,13 +32,19 @@ const METHOD_LABEL: Record<Method, "connection.cloudflare" | "connection.tailsca
   cloudflare: "connection.cloudflare",
   tailscale: "connection.tailscale",
 };
+const METHOD_DESC: Record<Method, "onboarding.cloudflare.desc" | "onboarding.tailscale.desc"> = {
+  cloudflare: "onboarding.cloudflare.desc",
+  tailscale: "onboarding.tailscale.desc",
+};
+const METHOD_ICON: Record<Method, "link" | "screen"> = {
+  cloudflare: "link",
+  tailscale: "screen",
+};
 const METHOD_SHARE = (m: Method) => `onboarding:method:${m}`;
 const PARALLAX = 0.28;
 const HALF_FADE = 75;
 const PAD = space(6);
-const R = space(2);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
-const wash = () => `${token("muted").slice(0, 7)}80`;
 const lit = () => token("muted");
 
 export type MobileOnboardingProps = {
@@ -371,33 +378,73 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
               maxWidth: content,
               alignSelf: "center",
               paddingHorizontal: PAD,
-              paddingTop: PAD,
+              paddingTop: space(10),
               paddingBottom: PAD,
-              gap: space(8),
+              gap: space(6),
             }}
           >
-            <View
-              ref={(el) => {
-                titleRef = el;
-              }}
-              testID="onboarding-title"
-              role="header"
-              focusable={step() === null}
-              accessibilityLabel={t("settings.tab.connection")}
-              class="focus-visible:text-ring"
-              style={{ opacity: chooseOpacity }}
-            >
-              <Text
-                class="text-foreground"
-                style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
-              >
-                {t("settings.tab.connection")}
-              </Text>
+            <View style={{ gap: space(3) }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), opacity: chooseOpacity }}>
+                <View
+                  class="bg-card"
+                  style={{
+                    width: space(9),
+                    height: space(9),
+                    borderRadius: radius.control,
+                    borderWidth: 1,
+                    borderColor: hairline(),
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Icon glyph="screen" size="small" variant="accent" label={null} />
+                </View>
+                <Text
+                  class="text-muted-foreground"
+                  style={{
+                    fontFamily: token("font-mono"),
+                    fontSize: type.small.size,
+                    lineHeight: type.small.line,
+                    fontWeight: type.smallStrong.weight,
+                    letterSpacing: 0.8,
+                  }}
+                >
+                  {t("app.name").toUpperCase()}
+                </Text>
+              </View>
+
+              <View style={{ gap: space(2) }}>
+                <View
+                  ref={(el) => {
+                    titleRef = el;
+                  }}
+                  testID="onboarding-title"
+                  role="header"
+                  focusable={step() === null}
+                  accessibilityLabel={t("settings.tab.connection")}
+                  class="focus-visible:text-ring"
+                  style={{ opacity: chooseOpacity }}
+                >
+                  <Text
+                    class="text-foreground"
+                    style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
+                  >
+                    {t("settings.tab.connection")}
+                  </Text>
+                </View>
+                <Text
+                  class="text-muted-foreground"
+                  style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight, opacity: chooseOpacity }}
+                >
+                  {t("onboarding.subtitle")}
+                </Text>
+              </View>
             </View>
 
-            <View testID="onboarding-methods" style={{ gap: space(2) }}>
-              {METHODS.map((choice) => {
+            <SettingsGroup testID="onboarding-methods">
+              {METHODS.map((choice, idx) => {
                 const labelKey = METHOD_LABEL[choice];
+                const descKey = METHOD_DESC[choice];
                 const useShare = () => !reduceMotion() && !detailSwipe.dragging() && step() !== choice;
                 const labelNode = () => (
                   <Text
@@ -413,62 +460,91 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                   </Text>
                 );
                 return (
-                  <View
-                    ref={(el) => {
-                      rowRefs[choice] = el;
-                    }}
-                    testID={`onboarding-choose-${choice}`}
-                    role="button"
-                    focusable={step() === null}
-                    disabled={step() !== null || completing()}
-                    accessibilityLabel={t(labelKey)}
-                    hoverStyle={{ backgroundColor: wash() }}
-                    activeStyle={{ opacity: 0.65 }}
-                    focusVisibleStyle={{ backgroundColor: lit() }}
-                    onPress={() => openMethod(choice)}
-                    style={{
-                      minHeight: space(14),
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: space(3),
-                      paddingHorizontal: space(4),
-                      paddingVertical: space(4),
-                      marginHorizontal: -space(4),
-                      borderRadius: R,
-                    }}
-                  >
-                    {useShare() ? (
+                  <View>
+                    {idx > 0 ? <SettingsSeam /> : null}
+                    <View
+                      ref={(el) => {
+                        rowRefs[choice] = el;
+                      }}
+                      testID={`onboarding-choose-${choice}`}
+                      role="button"
+                      focusable={step() === null}
+                      disabled={step() !== null || completing()}
+                      accessibilityLabel={t(labelKey)}
+                      hoverStyle={{ backgroundColor: rowHover() }}
+                      activeStyle={{ opacity: 0.7 }}
+                      focusVisibleStyle={{ backgroundColor: rowFocus() }}
+                      onPress={() => openMethod(choice)}
+                      style={{
+                        minHeight: space(18),
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: space(3),
+                        paddingHorizontal: space(4),
+                        paddingVertical: space(4),
+                        ...tactile("background-color, opacity"),
+                      }}
+                    >
                       <View
-                        sharedElement={METHOD_SHARE(choice)}
-                        sharedTransition={shareTransition()}
-                        style={{ flex: 1, minWidth: 0, overflow: "hidden" }}
-                      >
-                        {returning() === choice ? (
-                          <View style={{ transformOrigin: "left center", scale: returnScale }}>{labelNode()}</View>
-                        ) : (
-                          <View style={{ opacity: chooseOpacity }}>{labelNode()}</View>
-                        )}
-                      </View>
-                    ) : (
-                      <View
-                        testID={`onboarding-row-label-${choice}`}
+                        class="bg-background"
                         style={{
-                          flex: 1,
-                          minWidth: 0,
-                          opacity: !reduceMotion() && !detailSwipe.dragging() && step() === choice ? 0 : 1,
+                          width: space(9),
+                          height: space(9),
+                          borderRadius: radius.control,
+                          borderWidth: 1,
+                          borderColor: hairline(),
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          opacity: chooseOpacity,
                         }}
                       >
-                        <View style={{ opacity: chooseOpacity }}>{labelNode()}</View>
+                        <Icon glyph={METHOD_ICON[choice]} size="small" variant="accent" label={null} />
                       </View>
-                    )}
-                    <View style={{ ...box, opacity: chooseOpacity }}>
-                      <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+                      <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
+                        {useShare() ? (
+                          <View
+                            sharedElement={METHOD_SHARE(choice)}
+                            sharedTransition={shareTransition()}
+                            style={{ minWidth: 0, overflow: "hidden" }}
+                          >
+                            {returning() === choice ? (
+                              <View style={{ transformOrigin: "left center", scale: returnScale }}>{labelNode()}</View>
+                            ) : (
+                              <View style={{ opacity: chooseOpacity }}>{labelNode()}</View>
+                            )}
+                          </View>
+                        ) : (
+                          <View
+                            testID={`onboarding-row-label-${choice}`}
+                            style={{
+                              minWidth: 0,
+                              opacity: !reduceMotion() && !detailSwipe.dragging() && step() === choice ? 0 : 1,
+                            }}
+                          >
+                            <View style={{ opacity: chooseOpacity }}>{labelNode()}</View>
+                          </View>
+                        )}
+                        <Text
+                          class="text-muted-foreground"
+                          style={{
+                            fontSize: type.small.size,
+                            lineHeight: type.small.line,
+                            fontWeight: type.small.weight,
+                            opacity: chooseOpacity,
+                          }}
+                        >
+                          {t(descKey)}
+                        </Text>
+                      </View>
+                      <View style={{ ...box, flexShrink: 0, opacity: chooseOpacity }}>
+                        <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
+                      </View>
                     </View>
                   </View>
                 );
               })}
-            </View>
+            </SettingsGroup>
           </View>
         </Scroll>
       </View>
@@ -599,6 +675,12 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                   </Text>
                 )}
               </View>
+              <Text
+                class="text-muted-foreground"
+                style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, opacity: detailContentOpacity }}
+              >
+                {t(METHOD_DESC[step()!])}
+              </Text>
             </View>
 
             <Scroll testID="onboarding-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0, opacity: detailContentOpacity }}>

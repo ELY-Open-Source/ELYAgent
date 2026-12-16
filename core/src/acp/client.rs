@@ -178,6 +178,11 @@ fn path_env_key() -> String {
     }
 }
 
+fn is_npx(program: &str) -> bool {
+    let stem = std::path::Path::new(program).file_stem().and_then(|s| s.to_str()).unwrap_or(program);
+    stem.eq_ignore_ascii_case("npx")
+}
+
 pub fn spawn(command: &[String]) -> Result<AcpAgent, AcpError> {
     let (program, args) = command.split_first().ok_or_else(|| AcpError::NotFound(String::new()))?;
     let resolved = which::which(program).map_err(|e| {
@@ -186,6 +191,9 @@ pub fn spawn(command: &[String]) -> Result<AcpAgent, AcpError> {
     })?;
     info!(program = %resolved.display(), ?args, "spawn agent");
     let mut config = AcpAgentConfig::new(resolved).args(args.iter().cloned());
+    if is_npx(program) {
+        config = config.env("npm_config_prefer_offline", "true");
+    }
     if let Some(dir) = ely_bin_dir()
         && let Some(path) = prepend_path(&dir, std::env::var_os("PATH").as_deref())
     {

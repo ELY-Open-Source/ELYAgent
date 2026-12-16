@@ -387,6 +387,10 @@ pub struct AgentInfo {
     pub fit: Fit,
     /// A self-check of this agent is running now.
     pub checking: bool,
+    /// Cached model catalog (may be stale-while-revalidate after a CLI patch update), omitted when never probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub catalog: Option<Catalog>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

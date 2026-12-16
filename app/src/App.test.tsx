@@ -3,9 +3,10 @@ import { expect, open, test } from "nsh/test";
 /** A home with no core.json: Core has never started. Stubs drop an error's `code`, so the missing file comes from the real read. */
 const NO_CORE = { os: { homedir: ".tmp/no-core" } };
 
-test("without Core the sidebar says how to start it", async () => {
+test("without Core the sidebar reports unavailable service with a retry button", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
-  await app.waitFor("text:Core offline. Run ely up");
+  await app.waitFor("text:Local service unavailable");
+  expect(app.shows("id:conn-retry")).toBe(true);
   expect(app.layout("id:sidebar")?.width).toBe(280);
   await expect(app.press("id:new-session")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
   expect(app.accessibility("id:thread-title")!.label).toBe("New session");
@@ -112,7 +113,7 @@ test("settings replaces the sidebar with the settings directory, switches langua
   // Escape closes Settings, keeps unsent composer text intact, and returns focus to the sidebar Settings row.
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:settings-screen"));
-  await app.waitFor("text:Core 未运行，执行 ely up");
+  await app.waitFor("text:本地服务未就绪");
   expect(app.shows("id:composer")).toBe(true);
   expect(app.shows("text:keep this draft")).toBe(true);
   await app.keyboard.press("enter");

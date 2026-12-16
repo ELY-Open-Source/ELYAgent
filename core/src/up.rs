@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::path::Path;
 
@@ -6,7 +7,7 @@ use tracing::{error, info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
-use crate::{autostart, home, link, server, text};
+use crate::{autostart, env_path, home, link, server, text};
 
 /// Sends this process's log to `<dir>/logs/<prefix>.<date>.log` without colour codes; keep the guard until exit.
 pub fn log_to(dir: &Path, prefix: &str) -> anyhow::Result<WorkerGuard> {
@@ -27,12 +28,17 @@ pub fn log_to(dir: &Path, prefix: &str) -> anyhow::Result<WorkerGuard> {
 pub fn run() -> anyhow::Result<()> {
     let home = home::home()?;
     let dir = home::data_dir(&home);
+    // Resolve and apply enriched PATH before `log_to` spawns its background writer thread (keeps `set_var` strictly single-threaded).
+    let resolved = env_path::resolve_and_apply(&home, &dir);
     let _guard = log_to(&dir, "core")?;
-    info!(version = env!("CARGO_PKG_VERSION"), dir = %dir.display(), "starting");
-    start(&home, &dir).inspect_err(|e| error!("{e:#}"))
+    info!(version = env!("CARGO_PKG_VERSION"), dir = %dir.display(), path_entries = resolved.entries, "starting");
+    if let Some(warning) = &resolved.warning {
+        warn!("{warning}");
+    }
+    start(&home, &dir, resolved.path).inspect_err(|e| error!("{e:#}"))
 }
 
-fn start(home: &Path, dir: &Path) -> anyhow::Result<()> {
+fn start(home: &Path, dir: &Path, path: OsString) -> anyhow::Result<()> {
     let lock_path = dir.join("core.lock");
     let lock = link::open_lock(&lock_path).with_context(|| lock_path.display().to_string())?;
     match lock.try_lock() {
@@ -47,17 +53,16 @@ fn start(home: &Path, dir: &Path) -> anyhow::Result<()> {
     }
 
     autostart::register(home)?;
-    tokio::runtime::Runtime::new()?.block_on(serve(home, dir))
+    tokio::runtime::Runtime::new()?.block_on(serve(home, dir, path))
 }
 
-async fn serve(home: &Path, dir: &Path) -> anyhow::Result<()> {
+async fn serve(home: &Path, dir: &Path, path: OsString) -> anyhow::Result<()> {
     let mut token = [0u8; 32];
     getrandom::fill(&mut token)?;
     let token: String = token.iter().map(|b| format!("{b:02x}")).collect();
-    let path = std::env::var_os("PATH").unwrap_or_else(|| {
-        warn!("PATH is not set; no agent will be found");
-        Default::default()
-    });
+    if path.is_empty() {
+        warn!("PATH is empty; no agent will be found");
+    }
     let core = server::Core::open(home, dir, token, path)?;
     core.resume_checks().await;
     let listener = core.listen(dir).await?;

@@ -172,11 +172,46 @@ impl Core {
         self.remote_epoch.send_replace(slot.epoch);
     }
 
-    /// Pre-warms the in-memory scan cache and logs which agents are installed.
+    /// Pre-warms the in-memory scan cache, logs installed agents, and warms model catalogs for enabled agents in the background.
     pub async fn scan(self: Arc<Self>) {
-        let decls = self.settings.lock().await.decls();
-        if let Err(e) = self.scan_cache.scan(&decls, &self.path, true).await {
-            error!("agent scan: {e}");
+        let (decls, enabled, cat_seq) = {
+            let settings = self.settings.lock().await;
+            let enabled: Vec<String> = settings.agents.iter().filter(|(_, e)| e.on).map(|(id, _)| id.clone()).collect();
+            (settings.decls(), enabled, self.catalog_cache.next_generation())
+        };
+        let found = match self.scan_cache.scan(&decls, &self.path, true).await {
+            Ok(f) => f,
+            Err(e) => {
+                error!("agent scan: {e}");
+                return;
+            }
+        };
+        let sem = Arc::new(tokio::sync::Semaphore::new(2));
+        for decl in decls {
+            if !enabled.contains(&decl.id) {
+                continue;
+            }
+            let Some(f) = found.iter().find(|f| f.id == decl.id).cloned() else {
+                continue;
+            };
+            if self.catalog_cache.get(&decl, &f).is_some() {
+                continue;
+            }
+            let core = self.clone();
+            let sem = sem.clone();
+            tokio::spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else { return };
+                core.warm_catalog(decl, f, cat_seq).await;
+            });
+        }
+    }
+
+    async fn warm_catalog(self: &Arc<Self>, decl: Decl, found: crate::agents::Found, seq: u64) {
+        if !self.settings.lock().await.decls().contains(&decl) {
+            return;
+        }
+        if let Err(e) = self.catalog_cache.load_or_probe(&decl, &found, &self.home, false, seq).await {
+            warn!(agent = %decl.id, error = %e, "background catalog warm failed");
         }
     }
 
@@ -361,7 +396,7 @@ impl Core {
     }
 
     /// Lists declarations with cached PATH probes (or fresh `--version` probes when `refresh` is set) and optional cached/live model catalog.
-    async fn agents(&self, catalog: Option<String>, refresh: bool) -> Result<Agents, Failure> {
+    async fn agents(self: &Arc<Self>, catalog: Option<String>, refresh: bool) -> Result<Agents, Failure> {
         let (settings, checking, cat_seq) = {
             let settings = self.settings.lock().await;
             (settings.clone(), lock(&self.checking).clone(), self.catalog_cache.next_generation())
@@ -384,18 +419,37 @@ impl Core {
             None => (self.scan_cache.scan(&decls, &self.path, refresh).await?, None),
         };
         let builtin: Vec<String> = agents::builtin().into_iter().map(|d| d.id).collect();
+        let mut stale_to_warm = Vec::new();
         let agents = decls
             .into_iter()
-            .map(|decl| AgentInfo {
-                builtin: builtin.contains(&decl.id),
-                found: found.iter().find(|f| f.id == decl.id).cloned(),
-                enabled: settings.agents.get(&decl.id).cloned().unwrap_or_default(),
-                checks: settings.checks(&decl.id),
-                fit: settings.fit(&decl.id),
-                checking: checking.contains_key(&decl.id),
-                decl,
+            .map(|decl| {
+                let f = found.iter().find(|f| f.id == decl.id).cloned();
+                let enabled = settings.agents.get(&decl.id).cloned().unwrap_or_default();
+                let cached = f.as_ref().and_then(|hit| {
+                    let (cat, fresh) = self.catalog_cache.get_with_stale(&decl, hit)?;
+                    if !fresh && enabled.on {
+                        stale_to_warm.push((decl.clone(), hit.clone()));
+                    }
+                    Some(cat)
+                });
+                AgentInfo {
+                    builtin: builtin.contains(&decl.id),
+                    found: f,
+                    enabled,
+                    checks: settings.checks(&decl.id),
+                    fit: settings.fit(&decl.id),
+                    checking: checking.contains_key(&decl.id),
+                    catalog: cached,
+                    decl,
+                }
             })
             .collect();
+        for (decl, hit) in stale_to_warm {
+            let core = self.clone();
+            tokio::spawn(async move {
+                core.warm_catalog(decl, hit, cat_seq).await;
+            });
+        }
         Ok(Agents { agents, catalog })
     }
 
@@ -424,9 +478,9 @@ impl Core {
                     match snap {
                         Some((decl, cat_seq)) => {
                             let found = self.scan_cache.installed(&decl, &self.path, false).await?;
-                            let models = match self.catalog_cache.models(&decl, &found) {
-                                Some(models) => models,
-                                None => self.catalog_cache.load_or_probe(&decl, &found, &self.home, false, cat_seq).await?.models,
+                            let models = match self.catalog_cache.models_with_stale(&decl, &found) {
+                                Some(models) if models.iter().any(|c| c.id == *model) => models,
+                                _ => self.catalog_cache.load_or_probe(&decl, &found, &self.home, false, cat_seq).await?.models,
                             };
                             Some((decl, vec![found], models))
                         }

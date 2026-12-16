@@ -51,6 +51,8 @@ export type SessionTreeProps = {
   /** Shared-bounds key currently flying into the conversation header, so the source title hides until it lands. */
   flying?: () => string | null;
   notice?: () => JSX.Element | null;
+  /** Optional empty-state view shown inside the scrollable area when no rows are displayed and no search query is active. */
+  emptyState?: () => JSX.Element | null;
 };
 
 type Kind<K extends SidebarRow["kind"]> = Extract<SidebarRow, { kind: K }>;
@@ -457,6 +459,7 @@ export function SessionTree(props: SessionTreeProps) {
   });
 
   const canCreate = () => props.machines().some((m) => m.machine.online);
+  const hasSessions = computed(() => props.machines().some((m) => m.sessions.length > 0));
   const pick = (sel: ThreadSelection) => {
     if (!locked()) props.onSelect(sel);
   };
@@ -601,6 +604,7 @@ export function SessionTree(props: SessionTreeProps) {
             }}
           </Each>
         </View>
+        {!hasSessions() && !query() && props.emptyState ? props.emptyState() : null}
       </Scroll>
       </View>
       {props.onSettings ? (

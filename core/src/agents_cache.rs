@@ -319,6 +319,22 @@ impl CatalogCache {
             .map(CachedCatalog::to_catalog)
     }
 
+    /// Returns a cached catalog for display, permitting a same-path stale hit (`fresh = false`) across CLI patch updates.
+    pub fn get_with_stale(&self, decl: &Decl, found: &Found) -> Option<(Catalog, bool)> {
+        let state = lock(&self.state);
+        let entry = state.entries.get(&decl.id)?;
+        if entry.decl != *decl {
+            return None;
+        }
+        if entry.found == *found {
+            Some((entry.to_catalog(), true))
+        } else if entry.found.path == found.path {
+            Some((entry.to_catalog(), false))
+        } else {
+            None
+        }
+    }
+
     /// Returns cached model choices for validation when enabling a model.
     pub fn models(&self, decl: &Decl, found: &Found) -> Option<Vec<Choice>> {
         lock(&self.state)
@@ -326,6 +342,17 @@ impl CatalogCache {
             .get(&decl.id)
             .filter(|e| e.decl == *decl && e.found == *found)
             .map(|e| e.models.clone())
+    }
+
+    /// Returns cached model choices including a same-path stale entry so toggling a displayed model works while background refresh runs.
+    pub fn models_with_stale(&self, decl: &Decl, found: &Found) -> Option<Vec<Choice>> {
+        let state = lock(&self.state);
+        let entry = state.entries.get(&decl.id)?;
+        if entry.decl == *decl && (entry.found == *found || entry.found.path == found.path) {
+            Some(entry.models.clone())
+        } else {
+            None
+        }
     }
 
     /// Returns cached thought levels recorded for a specific model id.
@@ -343,6 +370,9 @@ impl CatalogCache {
         loop {
             let role = {
                 let mut s = lock(&self.state);
+                if s.removed_seqs.get(&decl.id).is_some_and(|&removed| seq <= removed) {
+                    return Err(AcpError::Agent(format!("agent {} was removed before catalog probe", decl.id)));
+                }
                 if !force
                     && let Some(hit) = s.entries.get(&decl.id).filter(|e| e.decl == *decl && e.found == *found)
                 {
@@ -668,6 +698,12 @@ mod tests {
 
         let upgraded = Found { version: Ok("2.0".to_owned()), ..found.clone() };
         assert!(reloaded.get(&decl, &upgraded).is_none(), "upgraded version must invalidate cached catalog");
+        let (stale_cat, fresh) = reloaded.get_with_stale(&decl, &upgraded).expect("same-path patch bump must serve stale-while-revalidate");
+        assert!(!fresh);
+        assert_eq!(stale_cat.models.len(), 2);
+        assert_eq!(reloaded.models_with_stale(&decl, &upgraded).unwrap().len(), 2);
+        let moved = Found { path: PathBuf::from("/opt/bin/claude"), ..upgraded.clone() };
+        assert!(reloaded.get_with_stale(&decl, &moved).is_none(), "moved executable path must not reuse stale catalog");
 
         let stale_gen = reloaded.next_generation();
         reloaded.remove("claude");
