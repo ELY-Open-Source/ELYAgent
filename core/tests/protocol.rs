@@ -725,7 +725,7 @@ async fn a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn() {
         let dir = after.join("data").join("sessions").join(id);
         fs::create_dir(&dir).unwrap();
         let mut thread = ely::store::Thread::open(&dir.join("main.jsonl")).unwrap();
-        thread.append_all(vec![ely::store::Kind::User { text: "the task".into(), files: Vec::new(), turn: None }, ely::store::Kind::Status { status: ely::store::Status::Running }]).unwrap();
+        thread.append_all(vec![ely::store::Kind::User { text: "the task".into(), files: Vec::new(), turn: None }, ely::store::Kind::Status { status: ely::store::Status::Running, turn: None }]).unwrap();
         drop(thread);
         let meta = json!({"id": id, "dir": project, "agent": "stub", "title": "t", "status": "running", "goal": goal, "created": 1, "active": 1, "brief": goal, "pending": ["the task"]});
         fs::write(dir.join("session.json"), meta.to_string()).unwrap();

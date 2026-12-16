@@ -82,10 +82,10 @@ async fn one_message_runs_one_turn_without_workers_then_waits() {
         events,
         [
             Kind::User { text: "hi".into(), files: Vec::new(), turn: Some(1) },
-            Kind::Status { status: Status::Running },
+            Kind::Status { status: Status::Running, turn: Some(1) },
             Kind::Text { text: "stub: hi".into() },
             Kind::Usage { tokens: 8 },
-            Kind::Status { status: Status::Waiting },
+            Kind::Status { status: Status::Waiting, turn: None },
         ]
     );
     let threads: Vec<&String> = files.iter().filter(|f| f.ends_with(".jsonl")).collect();
@@ -186,7 +186,7 @@ async fn one_running_session_per_directory_and_stop_waits() {
     assert_eq!(slow_events.iter().filter(|k| matches!(k, Kind::User { .. })).count(), 1, "the queued message did not start after stop: {slow_events:?}");
     assert_eq!(stopped.0, Status::Waiting);
     assert!(stopped.1 < Duration::from_secs(5), "stop took {:?}", stopped.1);
-    assert_eq!(slow_events.last(), Some(&Kind::Status { status: Status::Waiting }));
+    assert_eq!(slow_events.last(), Some(&Kind::Status { status: Status::Waiting, turn: None }));
 }
 
 #[tokio::test]
@@ -222,7 +222,7 @@ async fn followup_answers_from_a_fork_while_the_main_turn_runs() {
     assert_eq!(running, Status::Running, "the main turn was interrupted");
     assert_eq!(second.text, "stub: Earlier follow-up questions and answers:\n\nQuestion: first?\nAnswer: stub: first?\n\nQuestion: second?");
     assert_eq!(during, before, "the follow-up added events to the main thread");
-    let finished = [Kind::Text { text: "stub: long".into() }, Kind::Usage { tokens: 10 }, Kind::Status { status: Status::Waiting }];
+    let finished = [Kind::Text { text: "stub: long".into() }, Kind::Usage { tokens: 10 }, Kind::Status { status: Status::Waiting, turn: None }];
     assert_eq!(after, [before.as_slice(), &finished].concat(), "the main turn did not finish on its own");
     assert!(matches!(&no_fork, Some(SessionError::Agent(e)) if ErrorKind::of(e) == Some(ErrorKind::NoFork)), "{no_fork:?}");
     assert!(matches!(missing, Some(SessionError::NotFound(_))), "{missing:?}");
@@ -237,7 +237,7 @@ async fn agent_crash_records_the_error_and_marks_stuck() {
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
-    assert!(matches!(events.as_slice(), [Kind::User { .. }, Kind::Status { status: Status::Running }, Kind::Error { kind: Some(ErrorKind::Agent), .. }, Kind::Status { status: Status::Stuck }]), "{events:?}");
+    assert!(matches!(events.as_slice(), [Kind::User { .. }, Kind::Status { status: Status::Running, .. }, Kind::Error { kind: Some(ErrorKind::Agent), .. }, Kind::Status { status: Status::Stuck, turn: None }]), "{events:?}");
 }
 
 #[tokio::test]
@@ -260,7 +260,7 @@ async fn login_and_disabled_agents_leave_a_typed_error() {
     sessions.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert!(login_events.iter().any(|k| matches!(k, Kind::Error { kind: Some(ErrorKind::NeedsLogin), message } if message.contains("Authentication required"))), "{login_events:?}");
-    assert!(matches!(events.as_slice(), [.., Kind::Error { kind: Some(ErrorKind::AgentDisabled), .. }, Kind::Status { status: Status::Stuck }]), "{events:?}");
+    assert!(matches!(events.as_slice(), [.., Kind::Error { kind: Some(ErrorKind::AgentDisabled), .. }, Kind::Status { status: Status::Stuck, turn: None }]), "{events:?}");
 }
 
 fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
@@ -311,8 +311,8 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
     let (running, behind, half, empty) =
         ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210", "00000000000000000000000000000000", "11111111111111111111111111111111");
     let user = Kind::User { text: "t".into(), files: Vec::new(), turn: None };
-    seed(&root, running, Status::Running, false, &[user.clone(), Kind::Status { status: Status::Running }]);
-    seed(&root, behind, Status::Waiting, false, &[user.clone(), Kind::Status { status: Status::Running }]);
+    seed(&root, running, Status::Running, false, &[user.clone(), Kind::Status { status: Status::Running, turn: None }]);
+    seed(&root, behind, Status::Waiting, false, &[user.clone(), Kind::Status { status: Status::Running, turn: None }]);
     seed(&root, empty, Status::Waiting, false, &[]);
     fs::create_dir(root.join("sessions").join(half)).unwrap();
     fs::write(root.join("sessions").join(half).join("main.jsonl"), "").unwrap();
@@ -325,7 +325,7 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
     drop(sessions);
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(listed, [(running.to_owned(), Status::Waiting), (behind.to_owned(), Status::Waiting)]);
-    assert_eq!(lasts, [Some(Kind::Status { status: Status::Waiting }), Some(Kind::Status { status: Status::Waiting })]);
+    assert_eq!(lasts, [Some(Kind::Status { status: Status::Waiting, turn: None }), Some(Kind::Status { status: Status::Waiting, turn: None })]);
     assert_eq!(saved.status, Status::Waiting);
     assert_eq!(left, [running, behind]);
 }
@@ -412,7 +412,7 @@ async fn abandoned_delete_leaves_the_session_usable() {
     resent.unwrap();
     assert!(stopped < Duration::from_secs(5), "second stop took {stopped:?}");
     assert_eq!(events.iter().filter(|k| matches!(k, Kind::User { .. })).count(), 2, "{events:?}");
-    assert_eq!(events.last(), Some(&Kind::Status { status: Status::Waiting }));
+    assert_eq!(events.last(), Some(&Kind::Status { status: Status::Waiting, turn: None }));
     assert!(left.is_empty(), "{left:?}");
 }
 
@@ -443,7 +443,7 @@ fn goal(dir: &Path, agent: &str, text: &str) -> New {
 
 /// A failed turn was followed by a retry, which records no message of its own.
 fn retrying(events: &[Kind]) -> bool {
-    events.windows(2).any(|w| matches!(w, [Kind::Error { .. }, Kind::Status { status: Status::Running }]))
+    events.windows(2).any(|w| matches!(w, [Kind::Error { .. }, Kind::Status { status: Status::Running, .. }]))
 }
 
 fn users(events: &[Kind]) -> Vec<&str> {
@@ -470,20 +470,20 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
     assert_eq!(dir, Some(format!("Path {} does not exist or is not a regular file", root.join(".").display())));
     assert_eq!((file, progress), (meta.dir.join("list.md"), Progress { open: 1, done: 2, failed: 1 }));
     assert!(outside.is_some_and(|e| e.starts_with("No Ely session found in")));
-    let running = Kind::Status { status: Status::Running };
+    let running = |turn| Kind::Status { status: Status::Running, turn: Some(turn) };
     assert_eq!(
         events,
         [
             Kind::User { text: "first".into(), files: Vec::new(), turn: Some(1) },
-            running.clone(),
+            running(1),
             Kind::Text { text: "stub: first".into() },
             Kind::Usage { tokens: 11 },
             Kind::User { text: "second".into(), files: Vec::new(), turn: Some(2) },
             Kind::User { text: "third".into(), files: Vec::new(), turn: Some(2) },
-            running,
+            running(2),
             Kind::Text { text: "stub: second\n\nthird".into() },
             Kind::Usage { tokens: 19 },
-            Kind::Status { status: Status::Waiting },
+            Kind::Status { status: Status::Waiting, turn: None },
         ]
     );
 }
@@ -503,7 +503,7 @@ async fn goal_without_progress_is_stuck_after_the_third_turn() {
     let first = events.iter().find_map(|k| if let Kind::Text { text } = k { Some(text.clone()) } else { None }).unwrap();
     assert!(first.starts_with("stub: hi\n\nGoal mode is enabled.") && first.contains("`ely tasks <path>`"), "{first}");
     assert!(events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text) } else { None }).skip(1).all(|t| t == "stub: Continue"), "{events:?}");
-    assert!(matches!(events.as_slice(), [.., Kind::Error { kind: Some(ErrorKind::NoProgress), .. }, Kind::Status { status: Status::Stuck }]), "{events:?}");
+    assert!(matches!(events.as_slice(), [.., Kind::Error { kind: Some(ErrorKind::NoProgress), .. }, Kind::Status { status: Status::Stuck, turn: None }]), "{events:?}");
     assert_eq!((saved.status, saved.goal, saved.tasks), (Status::Stuck, true, None));
 }
 
@@ -513,7 +513,7 @@ async fn a_restarted_core_continues_running_goal_sessions_only() {
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
     let (goal_id, plain) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
-    let begun = [Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }, Kind::Text { text: "half".into() }];
+    let begun = [Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running, turn: None }, Kind::Text { text: "half".into() }];
     seed(&root, goal_id, Status::Running, true, &begun);
     seed(&root, plain, Status::Running, false, &begun);
     let agents = || enabled(vec![stub("stub", &["--load", state.to_str().unwrap()])]);
@@ -530,9 +530,9 @@ async fn a_restarted_core_continues_running_goal_sessions_only() {
     assert!(marked.contains("\"status\": \"waiting\"") && marked.contains("\"resume\": true"), "{marked}");
     assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>(), "{resumed:?}");
     assert_eq!(users(&resumed), ["t", text::CONTINUE, text::CONTINUE, text::CONTINUE], "{resumed:?}");
-    assert_eq!(resumed[3], Kind::Status { status: Status::Waiting }, "the restart marks the turn ended first");
+    assert_eq!(resumed[3], Kind::Status { status: Status::Waiting, turn: None }, "the restart marks the turn ended first");
     assert_eq!(plain_status, Status::Waiting);
-    assert_eq!(untouched[3..], [Kind::Status { status: Status::Waiting }]);
+    assert_eq!(untouched[3..], [Kind::Status { status: Status::Waiting, turn: None }]);
 }
 
 #[tokio::test]
@@ -557,7 +557,7 @@ async fn a_failed_goal_turn_waits_to_retry_and_stop_ends_the_wait() {
     assert!(stopped < Duration::from_secs(2), "stop took {stopped:?}");
     assert_eq!(after, Status::Waiting);
     assert!(
-        matches!(events.as_slice(), [Kind::User { .. }, Kind::Status { status: Status::Running }, Kind::Error { .. }, Kind::Status { status: Status::Running }, Kind::Status { status: Status::Waiting }]),
+        matches!(events.as_slice(), [Kind::User { .. }, Kind::Status { status: Status::Running, .. }, Kind::Error { .. }, Kind::Status { status: Status::Running, .. }, Kind::Status { status: Status::Waiting, turn: None }]),
         "{events:?}"
     );
 }
@@ -588,7 +588,7 @@ async fn a_retry_resends_the_failed_message_unrecorded_and_goal_off_ends_the_wai
     let shown = &listed[0];
     assert!(["brief", "failures", "pending", "pending_seq", "run", "idle", "head", "resume"].iter().all(|k| shown.get(k).is_none()), "{shown}");
     assert!(ended < Duration::from_secs(2), "Goal off took {ended:?}");
-    assert_eq!(events.last(), Some(&Kind::Status { status: Status::Waiting }), "{events:?}");
+    assert_eq!(events.last(), Some(&Kind::Status { status: Status::Waiting, turn: None }), "{events:?}");
 }
 
 #[tokio::test]
@@ -672,9 +672,9 @@ async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
     let id_del = "0123456789abcdef0123456789abcdef";
     let id_stop = "fedcba9876543210fedcba9876543210";
     let id_resume = "11223344556677889900aabbccddeeff";
-    seed(&root, id_del, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
-    seed(&root, id_stop, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
-    seed(&root, id_resume, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_del, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting, turn: None }]);
+    seed(&root, id_stop, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting, turn: None }]);
+    seed(&root, id_resume, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting, turn: None }]);
     let resume_meta = root.join("sessions").join(id_resume).join("session.json");
     let mut rm: serde_json::Value = serde_json::from_slice(&fs::read(&resume_meta).unwrap()).unwrap();
     rm["agent"] = serde_json::json!("once");
@@ -821,7 +821,7 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         id_queued,
         Status::Running,
         true,
-        &[Kind::User { text: "A".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }, Kind::Text { text: "stub: A".into() }],
+        &[Kind::User { text: "A".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running, turn: None }, Kind::Text { text: "stub: A".into() }],
     );
     patch(id_queued, &d_queued, serde_json::json!({ "pending": ["B"], "pending_seq": 4, "idle": 0, "failures": 0 }));
 
@@ -833,7 +833,7 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         false,
         &[
             Kind::User { text: "A".into(), files: Vec::new(), turn: None },
-            Kind::Status { status: Status::Running },
+            Kind::Status { status: Status::Running, turn: None },
             Kind::Text { text: "stub: A".into() },
             Kind::User { text: "B".into(), files: Vec::new(), turn: None },
         ],
@@ -846,18 +846,18 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         id_retry,
         Status::Running,
         false,
-        &[Kind::User { text: "A".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }],
+        &[Kind::User { text: "A".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running, turn: None }],
     );
     patch(id_retry, &d_retry, serde_json::json!({ "pending": ["A"], "idle": 2, "failures": 1 }));
 
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
     let first_events = kinds(&sessions, id_first);
-    assert_eq!(first_events, [Kind::User { text: "first".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
+    assert_eq!(first_events, [Kind::User { text: "first".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting, turn: None }]);
     assert_eq!(status(&sessions, id_first), Status::Waiting);
 
     let partial_events = kinds(&sessions, id_partial);
     assert_eq!(users(&partial_events), ["A", "B", "C"], "{partial_events:?}");
-    assert_eq!(partial_events.last(), Some(&Kind::Status { status: Status::Waiting }));
+    assert_eq!(partial_events.last(), Some(&Kind::Status { status: Status::Waiting, turn: None }));
 
     let retry_events = kinds(&sessions, id_retry);
     assert_eq!(users(&retry_events), ["A"], "{retry_events:?}");

@@ -161,6 +161,33 @@ flow.stuck.mode_lost:
 flow.stuck.failed:
   en: "Agent failed; session stopped"
   zh-CN: "agent 出错，已停止"
+flow.plan.title:
+  en: "Plan"
+  zh-CN: "计划"
+flow.plan.progress:
+  en: "%{done}/%{total}"
+  zh-CN: "%{done}/%{total}"
+flow.plan.step.pending:
+  en: "Pending"
+  zh-CN: "待办"
+flow.plan.step.in_progress:
+  en: "In progress"
+  zh-CN: "进行中"
+flow.plan.step.completed:
+  en: "Completed"
+  zh-CN: "已完成"
+flow.status.done:
+  en: "Goal completed"
+  zh-CN: "Goal 已完成"
+flow.error.failed:
+  en: "Agent error"
+  zh-CN: "agent 出错"
+flow.changes.title.one:
+  en: "%{n} file changed"
+  zh-CN: "改动 %{n} 个文件"
+flow.changes.title.other:
+  en: "%{n} files changed"
+  zh-CN: "改动 %{n} 个文件"
 flow.consult:
   en: "Asked %{role} · %{duration}"
   zh-CN: "咨询 %{role} · %{duration}"

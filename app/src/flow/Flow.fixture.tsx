@@ -1,5 +1,6 @@
 import { mount, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
+import { Failed } from "../net/core";
 import type { Status } from "../protocol/Status";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import { space } from "../ui/tokens";
@@ -94,6 +95,88 @@ const MIXED: ThreadEvent[] = Array.from(
   (_, i) => ({ seq: i + 1, at: 0, ...(i === 0 || i === 200 ? { type: "user", text: `question ${i + 1}` } : { type: "text", text: `paragraph ${i + 1}\n\n` }) }) as ThreadEvent,
 );
 
+const step = (content: string, status: string) => ({ content, priority: "medium", status });
+
+/** Four numbered turns: a plan, a reply, an agent error and Goal done in the first, then turns whose changes read empty, find no git, and fail. */
+seq = 0;
+const TIMELINE: ThreadEvent[] = [
+  at({ type: "user", text: "Ship it", turn: 1 }),
+  at({ type: "plan", steps: [step("Edit the config", "in_progress"), step("Run the tests", "pending")] }),
+  at({ type: "tool", id: "e1", title: "Edit config", kind: "edit", status: "completed" }),
+  at({ type: "plan", steps: [step("Edit the config", "completed"), step("Run the tests", "in_progress"), step("Write notes", "pending")] }),
+  at({ type: "thought", text: "Tests next." }),
+  at({ type: "text", text: "Shipped." }),
+  at({ type: "error", message: "rate limited by upstream", kind: "agent" }),
+  at({ type: "status", status: "done" }),
+  at({ type: "user", text: "Again", turn: 2 }),
+  at({ type: "tool", id: "e2", title: "Edit", kind: "edit", status: "completed" }),
+  at({ type: "user", text: "Third", turn: 3 }),
+  at({ type: "tool", id: "e3", title: "Edit", kind: "edit", status: "completed" }),
+  at({ type: "user", text: "Fourth", turn: 4 }),
+  at({ type: "tool", id: "e4", title: "Edit", kind: "edit", status: "completed" }),
+  at({ type: "text", text: "Done." }),
+  at({ type: "status", status: "waiting" }),
+];
+
+const TURN_DIFF = [
+  "diff --git a/src/a.rs b/src/a.rs",
+  "--- a/src/a.rs",
+  "+++ b/src/a.rs",
+  "@@ -1,2 +1,2 @@",
+  " keep",
+  "-old",
+  "+new",
+  "diff --git a/README.md b/README.md",
+  "--- a/README.md",
+  "+++ b/README.md",
+  "@@ -1 +1,2 @@",
+  " title",
+  "+line",
+  "diff --git a/win.txt b/win.txt",
+  "--- a/win.txt",
+  "+++ b/win.txt",
+  "@@ -1 +1 @@",
+  "-hello\r",
+  "+hello",
+  "",
+].join("\n");
+
+/** A Goal turn that fails, then its retry: Core writes the retry's running status with its number and no user message. */
+seq = 0;
+const RETRY: ThreadEvent[] = [
+  at({ type: "user", text: "Keep going", turn: 7 }),
+  at({ type: "status", status: "running", turn: 7 }),
+  at({ type: "tool", id: "r1", title: "Edit", kind: "edit", status: "completed" }),
+  at({ type: "error", message: "agent exited", kind: "agent" }),
+  at({ type: "status", status: "running", turn: 8 }),
+  at({ type: "tool", id: "r2", title: "Edit again", kind: "edit", status: "completed" }),
+  at({ type: "text", text: "Fixed." }),
+  at({ type: "status", status: "waiting" }),
+];
+
+/** Turn 1 changed three files, turn 2 none, turn 3 ran outside git, turn 4's diff is too large, and turns 7 and 8 changed a file each; with `drop` the first read fails to write before Core is seen gone, with `early` turn 7's next checkpoint is missing at first, and with `slow` that answer takes 400 ms. */
+const turnDiff = (turn: number): Promise<string> => {
+  reads.set([...reads(), turn]);
+  if (drop) {
+    drop = false;
+    return Promise.reject(new Error("write failed: socket closed"));
+  }
+  if (early && turn === 7) {
+    early = false;
+    const missing = new Failed({ kind: "no_checkpoint", message: "no checkpoint 8 in this session" });
+    return slow ? new Promise((_, reject) => setTimeout(() => reject(missing), 400)) : Promise.reject(missing);
+  }
+  if (turn === 1 || turn === 7 || turn === 8) return Promise.resolve(turn === 1 ? TURN_DIFF : TURN_DIFF.split("diff --git a/README.md")[0]);
+  if (turn === 2) return Promise.resolve("");
+  if (turn === 3) return Promise.reject(new Failed({ kind: "no_git", message: "not a git work tree" }));
+  return Promise.reject(new Failed({ kind: "too_large", message: "diff is 5000000 bytes, over 4194304" }));
+};
+const reads = signal<number[]>([]);
+const online = signal(true);
+let drop = false;
+let early = false;
+let slow = false;
+
 /** One opened call of each view: a command that exited 2, a file edit, a search, a failed edit, a read, and a command with 2001 lines of output. */
 const KINDS: ThreadEvent[] = [
   { type: "user", text: "Look around" },
@@ -120,7 +203,6 @@ function Fixture() {
   const opened = signal("none");
   const continued = signal(0);
   const older = signal(0);
-  const online = signal(true);
   let paged: { all: ThreadEvent[]; page: number } | null = null;
   Storage.getItem("scenario").then((v) => {
     if (v === "blocks") {
@@ -134,6 +216,24 @@ function Fixture() {
       status.set("waiting");
     } else if (v === "work") {
       events.set(WORK);
+      status.set("running");
+    } else if (v === "timeline") {
+      events.set(TIMELINE);
+      status.set("waiting");
+    } else if (v === "timeline-drop") {
+      drop = true;
+      events.set(TIMELINE);
+      status.set("waiting");
+    } else if (v === "retry") {
+      events.set(RETRY);
+      status.set("waiting");
+    } else if (v === "retry-early" || v === "retry-slow") {
+      early = true;
+      slow = v === "retry-slow";
+      events.set(RETRY.slice(0, 7));
+      status.set("running");
+    } else if (v === "timeline-running") {
+      events.set(TIMELINE.slice(0, 5));
       status.set("running");
     } else if (v === "kinds") {
       events.set(KINDS);
@@ -164,12 +264,22 @@ function Fixture() {
   return (
     <View class="flex-1 flex-row bg-background">
       <View class="flex-1">
-        <Flow events={events} status={status} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} />
+        <Flow events={events} status={status} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} turnDiff={turnDiff} />
       </View>
       <View style={{ width: 160, padding: space(4), gap: space(2) }}>
         <Text class="text-foreground">{`opened:${opened()}`}</Text>
         <Text class="text-foreground">{`continue:${continued()}`}</Text>
         <Text class="text-foreground">{`older:${older()}`}</Text>
+        <Text class="text-foreground">{`reads:${reads().join(",")}`}</Text>
+        <View testID="finish" role="button" onPress={() => {
+          events.set(early || reads().includes(7) ? RETRY : TIMELINE.slice(0, 8));
+          status.set("waiting");
+        }}>
+          <Text class="text-foreground">finish</Text>
+        </View>
+        <View testID="disconnect" role="button" onPress={() => online.set(false)}>
+          <Text class="text-foreground">disconnect</Text>
+        </View>
         <View testID="reconnect" role="button" onPress={() => online.set(true)}>
           <Text class="text-foreground">reconnect</Text>
         </View>

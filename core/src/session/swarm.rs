@@ -121,11 +121,11 @@ pub(super) fn open_seat(home: &Path, role: &str) -> anyhow::Result<Seat> {
     let path = home.join(thread_file(role));
     let mut thread = Thread::open(&path)?;
     let last = store::read(&path, 0, usize::MAX)?.into_iter().rev().find_map(|e| match e.kind {
-        Kind::Status { status } => Some(status),
+        Kind::Status { status, .. } => Some(status),
         _ => None,
     });
     if last == Some(Status::Running) {
-        thread.append(Kind::Status { status: Status::Waiting })?;
+        thread.append(Kind::Status { status: Status::Waiting, turn: None })?;
         info!(thread = %path.display(), "Worker thread running in the last Core marked waiting");
     }
     Ok(Seat { thread, agent: None, pending: VecDeque::new(), running: false })
@@ -308,7 +308,7 @@ impl Sessions {
     async fn consulted(&self, id: &str, role: &str, message: String) -> anyhow::Result<String> {
         let slots = self.lock().get(id).map(|s| s.slots.clone()).with_context(|| format!("session {id} removed"))?;
         let _slot = slots.acquire_owned().await.context("Worker slots closed")?;
-        self.seat_record(id, role, vec![Kind::User { text: message.clone(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }])?;
+        self.seat_record(id, role, vec![Kind::User { text: message.clone(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running, turn: None }])?;
         let reply = self.worker_turn(id, role, &message).await;
         let status = match &reply {
             Ok(_) => Status::Waiting,
@@ -325,7 +325,7 @@ impl Sessions {
                 Status::Stuck
             }
         };
-        let ended = self.seat_record(id, role, vec![Kind::Status { status }]);
+        let ended = self.seat_record(id, role, vec![Kind::Status { status, turn: None }]);
         match (reply, ended) {
             (Ok(reply), Ok(())) => Ok(reply),
             (Ok(_), Err(e)) => Err(e.context("record the Worker turn end")),

@@ -461,7 +461,7 @@ impl Sessions {
             s.registered += 1;
         }
         s.publish_meta();
-        if reset_status && let Err(e) = s.record(Kind::Status { status: Status::Waiting }) {
+        if reset_status && let Err(e) = s.record(Kind::Status { status: Status::Waiting, turn: None }) {
             error!(session = %id, error = %format!("{e:#}"), "cannot record status reset after Goal change");
         }
         let updated = s.meta.clone();

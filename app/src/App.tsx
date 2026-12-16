@@ -338,6 +338,7 @@ function App(props: { prefs: PrefsStore }) {
         events={current.events}
         status={status}
         onOpen={(role) => openConsult(sel, role)}
+        turnDiff={(turn) => rpc.turnDiff(sel, turn).then((r) => r.text)}
         online={online}
         canContinue={canContinue}
         onContinue={resume}
@@ -356,6 +357,7 @@ function App(props: { prefs: PrefsStore }) {
         events={current.events}
         status={() => session()?.status ?? null}
         onOpen={(role) => openConsult(sel, role)}
+        turnDiff={(turn) => rpc.turnDiff(sel, turn).then((r) => r.text)}
         online={online}
         canContinue={canContinue}
         onContinue={resume}

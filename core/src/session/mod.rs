@@ -408,7 +408,7 @@ impl Live {
         save(root, &meta)?;
         self.meta = meta;
         self.publish_meta();
-        self.record(Kind::Status { status })
+        self.record(Kind::Status { status, turn: None })
     }
 
     /// Ends a turn in memory even when session.json cannot be saved; the failure goes to the log and the thread.
@@ -430,7 +430,7 @@ impl Live {
             }
             self.meta.ended = Some(self.thread.next_seq());
         }
-        match self.record(Kind::Status { status }) {
+        match self.record(Kind::Status { status, turn: None }) {
             Ok(()) => info!(session = %id, ?status, "turn ended"),
             Err(e) => {
                 error!(session = %id, error = %format!("{e:#}"), "cannot record turn end");
@@ -554,7 +554,7 @@ impl Sessions {
             }
             prune_prompts(&dir, prompt_file(&meta));
             let last = events.iter().rev().find_map(|e| match e.kind {
-                Kind::Status { status } => Some(status),
+                Kind::Status { status, .. } => Some(status),
                 _ => None,
             });
             let seats = swarm::seats(&dir, &meta.workers)?;
@@ -568,7 +568,7 @@ impl Sessions {
                 save(root, &session.meta)?;
             }
             let last_end = events.iter().rev().find_map(|e| match e.kind {
-                Kind::Status { status } if status != Status::Running => Some(e.seq),
+                Kind::Status { status, .. } if status != Status::Running => Some(e.seq),
                 _ => None,
             });
             let this_turn = session.meta.run.pending_seq.or(session.meta.ended.map(|e| e + 1));
@@ -596,7 +596,7 @@ impl Sessions {
                         save(root, &session.meta)?;
                     }
                     if last.is_some_and(|s| s != status) {
-                        session.record(Kind::Status { status })?;
+                        session.record(Kind::Status { status, turn: None })?;
                         info!(session = %name, ?status, "thread status aligned with session.json");
                     }
                 }

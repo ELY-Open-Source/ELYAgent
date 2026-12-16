@@ -1,13 +1,16 @@
-import { computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, untracked, View, windowSize, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, untracked, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
+import { Failed } from "../net/core";
+import { parseUnifiedDiff, toFilesError, type DiffFile, type FilesError } from "../panel/files";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
 import { ActionKey, rowFocus, rowHover } from "../settings/controls";
 import { DiffViewer, Icon, List, TextView } from "../ui/kit";
-import { Shimmer } from "../ui/running";
+import { Breath, Shimmer } from "../ui/running";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, radius, row as rows, space, type } from "../ui/tokens";
-import { BlockCache, duration as took, lastSeq, rows as turnRows, stuckReason, toolGlyph, toolTitle, toolView, workCounts, type Block, type Clip, type Done, type Row, type Took, type Work } from "./model";
+import { BlockCache, clip, duration as took, lastSeq, rows as turnRows, stuckReason, toolGlyph, toolTitle, toolView, workCounts, type Block, type Changes, type Clip, type Done, type Row, type Took, type Work } from "./model";
+import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
 export type FlowProps = {
@@ -24,6 +27,8 @@ export type FlowProps = {
   onOlder: () => Promise<void>;
   /** The thread has events before the first one held. */
   more: () => boolean;
+  /** Reads a numbered turn's file changes as a unified diff; absent where turns have no changes card. */
+  turnDiff?: (turn: number) => Promise<string>;
   /** Optional handle to the underlying virtual list (used by Omarchy FPS benchmarks). */
   listRef?: (ref: ListRef | undefined) => void;
 };
@@ -338,8 +343,8 @@ function WorkItem(props: { item: () => Done; toggles: Toggles; live: () => boole
   const text = () => (props.item() as Extract<Block, { type: "text" | "thought" }>).text;
   if (kind === "thought") {
     return (
-      <View testID={`thought:${props.item().key}`} selectable>
-        <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+      <View testID={`thought:${props.item().key}`} selectable style={{ borderLeftWidth: 2, borderColor: token("border"), paddingLeft: space(2) }}>
+        <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, fontStyle: "italic" }}>
           {text()}
         </Text>
       </View>
@@ -406,6 +411,152 @@ function WorkItems(props: { work: () => Work; fresh: boolean; toggles: Toggles; 
   );
 }
 
+const card = { borderWidth: 1, borderColor: token("border"), borderRadius: radius.panel, paddingHorizontal: space(3), paddingVertical: space(2), gap: space(1) } as const;
+const small = { fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight } as const;
+const smallStrong = { ...small, fontWeight: type.smallStrong.weight } as const;
+const MARK = 6;
+
+/** One plan step's mark: a check when done, an accent dot (breathing while its turn runs) in progress, a hollow dot pending; it says the state to screen readers. */
+function StepMark(props: { testID: string; status: Step["status"]; live: boolean }) {
+  return (
+    <View testID={props.testID} role="image" accessibilityLabel={t(`flow.plan.step.${props.status}`)} style={{ width: icon.box, height: type.small.line, alignItems: "center", justifyContent: "center" }}>
+      {props.status === "completed" ? (
+        <Icon glyph="check" variant="muted" size="small" label={null} />
+      ) : props.status === "in_progress" ? (
+        props.live ? <Breath /> : <View class="bg-accent" style={{ width: MARK, height: MARK, borderRadius: MARK / 2 }} />
+      ) : (
+        <View style={{ width: MARK, height: MARK, borderRadius: MARK / 2, borderWidth: 1, borderColor: token("muted-foreground") }} />
+      )}
+    </View>
+  );
+}
+
+/** The turn's latest plan: its steps with their state and how many are done. */
+function PlanCard(props: { block: BlockOf<"plan">; live: () => boolean }) {
+  const key = () => props.block().key;
+  const steps = () => props.block().steps;
+  return (
+    <View testID={key()} selectable style={card}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+        <Text class="text-foreground" style={{ ...smallStrong, flex: 1 }}>
+          {t("flow.plan.title")}
+        </Text>
+        <Text testID={`${key()}:progress`} class="text-muted-foreground" style={mono}>
+          {t("flow.plan.progress", { done: steps().filter((s) => s.status === "completed").length, total: steps().length })}
+        </Text>
+      </View>
+      {steps().map((step, k) => (
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space(2) }}>
+          <StepMark testID={`${key()}:step:${k}`} status={step.status} live={props.live()} />
+          <Text
+            class={step.status === "completed" ? "text-muted-foreground" : "text-foreground"}
+            style={{ ...(step.status === "in_progress" ? smallStrong : small), flex: 1, minWidth: 0, textDecorationLine: step.status === "completed" ? "line-through" : undefined }}
+          >
+            {step.content}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** A line with a leading icon: Goal done, or an error with its raw detail under it. */
+function NoteRow(props: { testID: string; glyph: "check" | "alert"; title: string; detail: string | null }) {
+  return (
+    <View testID={props.testID} selectable style={{ gap: space(1) }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT }}>
+        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+          <Icon glyph={props.glyph} variant="accent" size="small" label={null} />
+        </View>
+        <Text class="text-foreground" style={{ ...smallStrong, flex: 1 }}>
+          {props.title}
+        </Text>
+      </View>
+      {props.detail ? (
+        <Text testID={`${props.testID}:detail`} class="text-muted-foreground" style={{ ...small, paddingLeft: icon.box + space(2) }}>
+          {props.detail}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** A finished turn's file changes: the files read, its error, or none to show. */
+type Changed = { files: readonly DiffFile[] } | { error: FilesError } | null;
+
+const count = (key: "files.diff.added" | "files.diff.removed", n: number) => t(key).replace("{n}", String(n));
+
+/** A file's diff as text with its signs, its notes first, a line ending in CRLF marked as the files view marks it. */
+const diffText = (file: DiffFile) => [...file.notes, ...file.lines.map((l) => (l.sign === "@" || l.sign === "\\" ? l.text : l.sign + l.text) + (l.crlf ? "␍" : ""))].join("\n");
+
+/** The files a finished turn changed with their added and removed lines; a file opens to its diff. It fades in once when its read lands, from its first layout, as a list cell draws nothing it animates before. */
+function ChangesCard(props: { row: () => Changes; changed: () => Changed; fresh: boolean; isOpen: (path: string) => boolean; onToggle: (path: string) => void }) {
+  let fresh = props.fresh;
+  const shown = createAnimatedValue(fresh ? 0 : 1);
+  const arrive = () => {
+    if (!fresh) return;
+    fresh = false;
+    void (reduceMotion() ? shown.timing(1, { duration: FADE }) : slide(shown, 1, duration("sheet")));
+  };
+  const key = () => props.row().key;
+  const turn = () => props.row().turn;
+  return (
+    <View testID={key()} onLayout={arrive} style={{ ...card, opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown, NUDGE / 2)] }}>
+      {(() => {
+        const changed = props.changed();
+        if (!changed) return null;
+        if ("error" in changed) return <NoteRow testID={`${key()}:error`} glyph="alert" title={t(changed.error.key)} detail={changed.error.raw} />;
+        const files = changed.files;
+        return [
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+            <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+              <Icon glyph="edit" variant="muted" size="small" label={null} />
+            </View>
+            <Text testID={`${key()}:title`} class="text-foreground" style={{ ...smallStrong, flex: 1 }}>
+              {t(files.length === 1 ? "flow.changes.title.one" : "flow.changes.title.other", { n: files.length })}
+            </Text>
+            <Text class="text-accent" style={mono}>
+              {count("files.diff.added", files.reduce((n, f) => n + f.added, 0))}
+            </Text>
+            <Text class="text-muted-foreground" style={mono}>
+              {count("files.diff.removed", files.reduce((n, f) => n + f.removed, 0))}
+            </Text>
+          </View>,
+          ...files.map((file) => {
+            const open = () => props.isOpen(file.path);
+            return (
+              <View style={{ gap: space(1) }}>
+                <View
+                  testID={`changes-file:${turn()}:${file.path}`}
+                  role="button"
+                  focusable
+                  accessibilityLabel={file.path}
+                  accessibilityState={{ expanded: open() }}
+                  onPress={() => props.onToggle(file.path)}
+                  hoverStyle={{ backgroundColor: rowHover() }}
+                  activeStyle={{ opacity: 0.78 }}
+                  focusVisibleStyle={{ backgroundColor: rowFocus() }}
+                  style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT, paddingHorizontal: space(1), marginHorizontal: -space(1), borderRadius: radius.control, ...tactile("background-color, opacity") }}
+                >
+                  <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: open() ? "0deg" : "-90deg" }}>
+                    <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+                  </View>
+                  <Text class="text-foreground" style={{ ...mono, flex: 1, minWidth: 0, numberOfLines: 1 }}>
+                    {file.path}
+                  </Text>
+                  {file.added > 0 ? <Text class="text-accent" style={mono}>{count("files.diff.added", file.added)}</Text> : null}
+                  {file.removed > 0 ? <Text class="text-muted-foreground" style={mono}>{count("files.diff.removed", file.removed)}</Text> : null}
+                </View>
+                {open() ? <Panel testID={`changes-diff:${turn()}:${file.path}`} clip={clip(diffText(file), "head")} /> : null}
+              </View>
+            );
+          }),
+        ];
+      })()}
+    </View>
+  );
+}
+
 function StuckFooter(props: { events: () => readonly ThreadEvent[]; canContinue: () => boolean; onContinue: () => void }) {
   const opacity = createAnimatedValue(0);
   reduceMotion() ? opacity.timing(1, { duration: FADE }) : slide(opacity, 1, duration("sheet"));
@@ -442,20 +593,100 @@ export function Flow(props: FlowProps) {
   const cache = new BlockCache();
   let from: readonly Block[] = [];
   let drawn: Row[] = [];
-  const items = computed(() => {
+  const all = computed(() => {
     const list = cache.update(props.events());
     if (list !== from) [from, drawn] = [list, turnRows(list, drawn)];
     return drawn;
   });
+  /** Each finished turn's changes as read, by row key; a row without an entry is not read yet. */
+  const diffs = signal<ReadonlyMap<string, Changed>>(new Map());
+  /** Changes rows whose read landed and that have not been drawn since, so they fade in once. */
+  const landed = new Set<string>();
+  const openFiles = signal<ReadonlySet<string>>(new Set());
+  /** The rows shown: a changes row once its read found files or failed; when stuck, not the error the footer shows. */
+  const items = computed(() => {
+    const read = diffs();
+    const hidden = props.status() === "stuck" ? stuckReason(props.events())?.seq : undefined;
+    return all().filter((r) => {
+      if (r.type === "changes") {
+        const c = read.get(r.key);
+        return !!c && ("error" in c || c.files.length > 0);
+      }
+      return !(r.type === "error" && r.last === hidden);
+    });
+  });
   const last = computed(() => items()[items().length - 1]?.key);
   /** The thread runs: the session's status on the main thread; on a Worker thread its latest status event, or running when none is loaded, since a Worker turn's end status is always on the newest page. */
   const running = () => (props.status() ?? props.events().findLast((e) => e.type === "status")?.status ?? "running") === "running";
+  /** Row `k` of `list` is in the turn that runs now. */
+  const inLive = (list: readonly Row[], k: number) => props.online() && running() && !list.slice(k + 1).some((r) => r.type === "user" || r.type === "retry");
+  /** Changes rows queued or read; a read skipped while Core is away leaves the set. */
+  const asked = new Set<string>();
+  /** Rows whose checkpoint was missing while the thread ran, read once more when it is idle and every checkpoint exists. */
+  const later = new Set<string>();
+  /** Rows whose read failed without a reply that stays (files, no git, too large), read again on reconnecting. */
+  const failed = new Set<string>();
+  /** Bumped when a read is deferred, so a thread that went idle while it was on the way queues it again. */
+  const again = signal(0);
+  let reads = Promise.resolve();
+  let gone = false;
+  cleanup(() => (gone = true));
+  /** Reads a turn's changes; a directory without git, or a turn without a checkpoint once the thread is idle, has none to show; other failures show on the card with Core's words. */
+  const readChanges = async (row: Changes, read: (turn: number) => Promise<string>) => {
+    if (gone) return;
+    if (!props.online()) return void asked.delete(row.key);
+    const idle = !running();
+    let got: Changed;
+    try {
+      got = { files: parseUnifiedDiff(await read(row.turn)) };
+    } catch (err) {
+      const kind = err instanceof Failed ? err.failure.kind : null;
+      if (kind === "no_checkpoint" && !idle) {
+        console.info(`flow: turn ${row.turn} has no next checkpoint yet; read again when the thread is idle`);
+        later.add(row.key);
+        asked.delete(row.key);
+        return void again.set(again() + 1);
+      }
+      if (kind === "no_git" || kind === "no_checkpoint") {
+        console.info(`flow: turn ${row.turn} has no changes to show: ${kind}`);
+        got = null;
+      } else {
+        console.error(`flow: reading the changes of turn ${row.turn} failed: ${err}`);
+        if (kind !== "too_large") failed.add(row.key);
+        got = { error: { key: toFilesError(err, "diff").key, raw: err instanceof Error ? err.message : String(err) } };
+      }
+    }
+    if (gone) return;
+    landed.add(row.key);
+    diffs.set(new Map(diffs()).set(row.key, got));
+  };
+  let connected = props.online();
+  /** Reads each turn's changes once it ended (the thread is idle, or a later turn shows agent output), one at a time, while Core is connected; failed reads go again on reconnecting. */
+  effect(() => {
+    const read = props.turnDiff;
+    const list = all();
+    const online = props.online();
+    again();
+    if (online && !connected) {
+      for (const key of failed) asked.delete(key);
+      failed.clear();
+    }
+    connected = online;
+    if (!read || !online) return;
+    const idle = !running();
+    for (const r of list) {
+      if (r.type !== "changes" || asked.has(r.key) || !(idle || (r.settled && !later.has(r.key)))) continue;
+      later.delete(r.key);
+      asked.add(r.key);
+      reads = reads.then(() => readChanges(r, read));
+    }
+  });
   /** The work row of the turn that runs now; none when the thread is idle or Core is away. */
   const live = computed(() => {
     if (!props.online() || !running()) return null;
     const list = items();
     for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].type === "user") return null;
+      if (list[i].type === "user" || list[i].type === "retry") return null;
       if (list[i].type === "work") return list[i].key;
     }
     return null;
@@ -572,6 +803,26 @@ export function Flow(props: FlowProps) {
                 options={{ streaming: props.online() && props.status() === "running" && block().key === last() }}
                 selectable
                 styles={TEXT}
+              />
+            ) : null}
+            {kind() === "retry" && index() > 0 ? <View testID={block().key} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: 1, backgroundColor: token("border") }} /> : null}
+            {kind() === "plan" ? <PlanCard block={block as BlockOf<"plan">} live={() => inLive(items(), index())} /> : null}
+            {kind() === "done" ? <NoteRow testID={block().key} glyph="check" title={t("flow.status.done")} detail={null} /> : null}
+            {kind() === "error" ? (
+              <NoteRow testID={block().key} glyph="alert" title={t((block() as Extract<Row, { type: "error" }>).reason.key)} detail={(block() as Extract<Row, { type: "error" }>).reason.detail} />
+            ) : null}
+            {kind() === "changes" ? (
+              <ChangesCard
+                row={block as () => Changes}
+                changed={() => diffs().get(block().key) ?? null}
+                fresh={landed.delete(block().key)}
+                isOpen={(path) => openFiles().has(`${block().key}\n${path}`)}
+                onToggle={(path) => {
+                  const id = `${block().key}\n${path}`;
+                  const next = new Set(openFiles());
+                  if (!next.delete(id)) next.add(id);
+                  openFiles.set(next);
+                }}
               />
             ) : null}
             {kind() === "work" ? (

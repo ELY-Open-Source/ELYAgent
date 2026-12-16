@@ -115,7 +115,7 @@ impl Sessions {
             Origin::Retry => Vec::new(),
             _ => messages.into_iter().map(|m| Kind::User { text: m.text, files: m.files, turn: Some(number) }).collect(),
         };
-        kinds.push(Kind::Status { status: Status::Running });
+        kinds.push(Kind::Status { status: Status::Running, turn: Some(number) });
         let events = match session.thread.append_all(kinds) {
             Ok(events) => events,
             Err(e) => {

@@ -1,3 +1,4 @@
+import { Failed } from "../net/core";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { FileEntry } from "../protocol/FileEntry";
 
@@ -89,6 +90,13 @@ export function classifyFilesError(kind: ErrorKind | null, message: string | nul
     default:
       return { key: "files.error.failed", raw };
   }
+}
+
+/** A failed files call as copy: Core's error kind when it gave one, else the thrown message. */
+export function toFilesError(err: unknown, context: FilesErrorContext): FilesError {
+  const kind = err instanceof Failed ? err.failure.kind : null;
+  const detail = err instanceof Failed ? err.failure.message : err instanceof Error ? err.message : String(err);
+  return classifyFilesError(kind, detail, context);
 }
 
 function parentOf(path: string): string {

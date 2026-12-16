@@ -1,6 +1,5 @@
 import { cleanup, computed, effect, platform, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Failed } from "../net/core";
 import type { FileEntry } from "../protocol/FileEntry";
 import type { FileText } from "../protocol/FileText";
 import { IconKey, rowFocus, rowHover } from "../settings/controls";
@@ -9,7 +8,7 @@ import { tactile } from "../ui/motion";
 import { dim, icon, radius, space, type } from "../ui/tokens";
 import {
   buildVisibleTree,
-  classifyFilesError,
+  toFilesError,
   filesTargetKey,
   flattenDiffRows,
   parseUnifiedDiff,
@@ -17,7 +16,6 @@ import {
   type DiffRow,
   type FileLine,
   type FilesError,
-  type FilesErrorContext,
   type FilesSubView,
   type FilesTarget,
   type TreeRow,
@@ -32,12 +30,6 @@ export type FilesPanelProps = {
   onRead: (target: FilesTarget, path: string) => Promise<FileText>;
   onDiff: (target: FilesTarget) => Promise<FileText>;
 };
-
-function toFilesError(err: unknown, context: FilesErrorContext): FilesError {
-  const kind = err instanceof Failed ? err.failure.kind : null;
-  const detail = err instanceof Failed ? err.failure.message : err instanceof Error ? err.message : String(err);
-  return classifyFilesError(kind, detail, context);
-}
 
 function ErrorNotice(props: { testID: string; error: () => FilesError }) {
   return (

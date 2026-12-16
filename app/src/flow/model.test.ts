@@ -40,12 +40,13 @@ test("tool updates merge into the call where it started, leaving out fields they
 
 test("the stuck reason is the last error: its own copy for known kinds, the raw message otherwise", () => {
   seq = 0;
-  expect(stuckReason([ev({ type: "error", message: "x", kind: "store" }), ev({ type: "error", message: "late", kind: "no_progress" })])).toEqual({ key: "flow.stuck.no_progress", detail: null });
+  expect(stuckReason([ev({ type: "error", message: "x", kind: "store" }), ev({ type: "error", message: "late", kind: "no_progress" })])).toEqual({ key: "flow.stuck.no_progress", detail: null, seq: 2 });
   expect(stuckReason([ev({ type: "error", message: "Authentication required", kind: "needs_login" })])).toEqual({
     key: "flow.stuck.needs_login",
     detail: "Authentication required",
+    seq: 3,
   });
-  expect(stuckReason([ev({ type: "error", message: "boom" })])).toEqual({ key: "flow.stuck.failed", detail: "boom" });
+  expect(stuckReason([ev({ type: "error", message: "boom" })])).toEqual({ key: "flow.stuck.failed", detail: "boom", seq: 4 });
   expect(stuckReason([ev({ type: "user", text: "hi" })])).toBeNull();
 });
 
@@ -108,7 +109,7 @@ test("BlockCache keeps earlier block references on streaming append and rebuilds
   // Replacing an interior event rebuilds instead of returning stale blocks.
   const alt = { ...u1, text: "changed" } as ThreadEvent;
   const b4 = cache.update([older, alt, t1, t2]);
-  expect(b4[1]).toEqual({ type: "user", key: "user:1", text: "changed", at: 0 });
+  expect(b4[1]).toEqual({ type: "user", key: "user:1", text: "changed", at: 0, turn: null });
 });
 
 test("thought chunks in a row join; each turn's work runs from its user message to its last tool call, thought or consult", () => {
@@ -163,7 +164,7 @@ test("a tool id used again in a later turn is a new call in that turn's work", (
 test("a turn is unanswered when an error ends it or its reply is blank", () => {
   seq = 0;
   const failed = rows(blocks([ev({ type: "user", text: "go" }), ev({ type: "tool", id: "t" }), ev({ type: "text", text: "partial" }), ev({ type: "error", message: "x" }), ev({ type: "status", status: "stuck" })]));
-  expect(failed.map((r) => r.key)).toEqual(["user:1", "work:tool:2", "text:3"]);
+  expect(failed.map((r) => r.key)).toEqual(["user:1", "work:tool:2", "text:3", "error:4"]);
   expect(failed[1]).toMatchObject({ answered: false });
   seq = 0;
   const blank = rows(blocks([ev({ type: "user", text: "go" }), ev({ type: "tool", id: "t" }), ev({ type: "text", text: " \n " })]));
@@ -217,4 +218,70 @@ test("clip keeps a head or a tail within its line and character limits and count
   expect(clip("", "head")).toEqual({ text: "", hidden: 0, from: "head" });
   expect(clip(`${"x".repeat(CLIP_CHARS - 1)}\u{1F600}`, "head").text).toBe("x".repeat(CLIP_CHARS - 1));
   expect(clip(`\u{1F600}${"x".repeat(CLIP_CHARS - 1)}`, "tail").text).toBe("x".repeat(CLIP_CHARS - 1));
+});
+
+test("a turn's plan, reply, errors, Goal done and changes follow its work; the plan takes its latest steps", () => {
+  seq = 0;
+  const step = (content: string, status: string) => ({ content, priority: "medium", status });
+  const list = blocks([
+    ev({ type: "user", text: "go", turn: 3 }),
+    ev({ type: "plan", steps: [step("a", "in_progress"), step("b", "pending")] }),
+    ev({ type: "tool", id: "t", kind: "edit" }),
+    ev({ type: "plan", steps: [step("a", "completed"), step("b", "completed")] }),
+    ev({ type: "text", text: "done" }),
+    ev({ type: "error", message: "boom", kind: "agent" }),
+    ev({ type: "error", message: "late", kind: "no_progress" }),
+    ev({ type: "status", status: "done" }),
+    ev({ type: "status", status: "waiting" }),
+    ev({ type: "user", text: "chat", turn: 4 }),
+    ev({ type: "text", text: "hi" }),
+  ]);
+  const out = rows(list);
+  expect(out.map((r) => r.key)).toEqual(["user:1", "work:tool:3", "plan:2", "text:5", "error:6", "error:7", "done:8", "changes:3", "user:10", "text:11"]);
+  expect(out[2]).toMatchObject({ steps: [step("a", "completed"), step("b", "completed")], first: 2, last: 4 });
+  expect(out[4]).toMatchObject({ reason: { key: "flow.error.failed", detail: "boom" } });
+  expect(out[5]).toMatchObject({ reason: { key: "flow.stuck.no_progress", detail: null } });
+  expect(out[7]).toEqual({ type: "changes", key: "changes:3", turn: 3, settled: true });
+  expect(rows(list, out)[7]).toBe(out[7]);
+  seq = 0;
+  expect(rows(blocks([ev({ type: "user", text: "go" }), ev({ type: "tool", id: "t" })])).map((r) => r.key)).toEqual(["user:1", "work:tool:2"]);
+});
+
+test("a running status with a turn other than its user message's opens that turn; a turn's changes settle once a later turn shows agent output", () => {
+  seq = 0;
+  const head = [
+    ev({ type: "user", text: "go", turn: 7 }),
+    ev({ type: "status", status: "running", turn: 7 }),
+    ev({ type: "plan", steps: [{ content: "a", priority: "medium", status: "pending" }] }),
+    ev({ type: "tool", id: "t", kind: "edit" }),
+    ev({ type: "error", message: "x", kind: "agent" }),
+    ev({ type: "status", status: "running", turn: 8 }),
+    ev({ type: "consult", role: "reviewer", ms: 5 }),
+  ];
+  const early = rows(blocks(head));
+  expect(early.map((r) => r.key)).toEqual(["user:1", "work:tool:4", "plan:3", "error:5", "changes:7", "retry:6", "work:consult:7"]);
+  expect(early[4]).toMatchObject({ turn: 7, settled: false });
+  const out = rows(blocks([...head, ev({ type: "plan", steps: [] }), ev({ type: "tool", id: "t", kind: "edit" })]), early);
+  expect(out.map((r) => r.key)).toEqual(["user:1", "work:tool:4", "plan:3", "error:5", "changes:7", "retry:6", "work:consult:7", "plan:8", "changes:8"]);
+  expect(out[4]).toMatchObject({ turn: 7, settled: true });
+  expect(out[8]).toMatchObject({ turn: 8, settled: false });
+  seq = 0;
+  const resumed = rows(blocks([
+    ev({ type: "user", text: "go", turn: 7 }),
+    ev({ type: "status", status: "waiting" }),
+    ev({ type: "status", status: "running", turn: 8 }),
+    ev({ type: "tool", id: "t", kind: "edit" }),
+    ev({ type: "status", status: "waiting" }),
+  ]));
+  expect(resumed.map((r) => r.key)).toEqual(["user:1", "retry:3", "work:tool:4", "changes:8"]);
+  expect(resumed[3]).toMatchObject({ turn: 8 });
+  seq = 0;
+  const page = rows(blocks([ev({ type: "status", status: "running", turn: 5 }), ev({ type: "tool", id: "t", kind: "edit", at: 9 })]));
+  expect(page.map((r) => r.key)).toEqual(["retry:1", "work:tool:2", "changes:5"]);
+  expect(page[1]).toMatchObject({ start: 0 });
+  const whole = rows(blocks([{ seq: 0, at: 0, type: "user", text: "go", turn: 5 } as ThreadEvent, { seq: 1, at: 0, type: "status", status: "running", turn: 5 } as ThreadEvent, { seq: 2, at: 9, type: "tool", id: "t", kind: "edit" } as ThreadEvent]), page);
+  expect(whole.map((r) => r.key)).toEqual(["user:0", "work:tool:2", "changes:5"]);
+  expect(whole[2]).toBe(page[2]);
+  seq = 0;
+  expect(blocks([ev({ type: "user", text: "old" }), ev({ type: "status", status: "running" })]).map((b) => b.key)).toEqual(["user:1"]);
 });

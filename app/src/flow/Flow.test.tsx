@@ -249,3 +249,86 @@ test("an opened call shows by kind: a command with its output and exit code, a r
   expect(app.texts().some((x) => x.startsWith("1802\n") && x.endsWith("\n2001"))).toBe(true);
   expect(app.shows("id:exit:k6")).toBe(false);
 });
+
+test("a turn shows its latest plan, agent errors inline, Goal done, and the files it changed once it ends", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "timeline" } });
+  await app.waitFor("id:changes:1");
+  expect(app.shows("id:plan:2:progress") && app.shows("text:1/3")).toBe(true);
+  expect(app.accessibility("id:plan:2:step:0")!.label).toBe("Completed");
+  expect(app.accessibility("id:plan:2:step:1")!.label).toBe("In progress");
+  expect(app.accessibility("id:plan:2:step:2")!.label).toBe("Pending");
+  expect(app.shows("id:error:7") && app.shows("text:Agent error") && app.shows("text:rate limited by upstream")).toBe(true);
+  expect(app.shows("id:done:8") && app.shows("text:Goal completed")).toBe(true);
+  expect(app.shows("text:3 files changed")).toBe(true);
+  await app.waitFor("id:changes:4:error");
+  expect(app.shows("text:Diff exceeds 4 MB limit") && app.shows("text:diff is 5000000 bytes, over 4194304")).toBe(true);
+  expect(app.shows("id:changes:2")).toBe(false);
+  expect(app.shows("id:changes:3")).toBe(false);
+  expect(app.shows("text:reads:1,2,3,4")).toBe(true);
+  await app.press("id:changes-file:1:src/a.rs");
+  await app.waitFor("id:changes-diff:1:src/a.rs");
+  expect(app.texts().some((x) => x === "@@ -1,2 +1,2 @@\n keep\n-old\n+new")).toBe(true);
+  expect(app.accessibility("id:changes-file:1:src/a.rs")!.expanded).toBe(true);
+  expect(app.shows("id:changes-diff:1:README.md")).toBe(false);
+  await app.press("id:changes-file:1:win.txt");
+  await app.waitFor("id:changes-diff:1:win.txt");
+  expect(app.texts().some((x) => x === "@@ -1 +1 @@\n-hello␍\n+hello")).toBe(true);
+});
+
+test("a read that fails without a reply that stays shows its error and runs again on reconnecting", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "timeline-drop" } });
+  await app.waitFor("id:changes:1:error");
+  await app.waitFor("text:reads:1,2,3,4");
+  expect(app.shows("text:write failed: socket closed")).toBe(true);
+  await app.press("id:disconnect");
+  await app.press("id:reconnect");
+  await app.waitFor("text:3 files changed");
+  expect(app.shows("text:reads:1,2,3,4,1")).toBe(true);
+  expect(app.shows("id:changes:1:error")).toBe(false);
+});
+
+test("a turn whose next checkpoint is missing while the thread runs is read again once it is idle", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "retry-early" } });
+  await app.waitFor("text:reads:7");
+  await app.wait(300);
+  expect(app.shows("id:changes:7")).toBe(false);
+  await app.press("id:finish");
+  await app.waitFor("id:changes:7");
+  await app.waitFor("text:reads:7,7,8");
+});
+
+test("a missing checkpoint that answers after the thread went idle is read again", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "retry-slow" } });
+  await app.waitFor("text:reads:7");
+  await app.press("id:finish");
+  await app.waitFor("id:changes:7");
+  await app.waitFor("text:reads:7,8,7");
+});
+
+test("a Goal retry starts its own turn under a rule: its own work, and its own changes by the next number", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "retry" } });
+  await app.waitFor("id:changes:8");
+  expect(app.shows("id:retry:5")).toBe(true);
+  expect(app.shows("id:changes:7")).toBe(true);
+  expect(app.shows("text:reads:7,8")).toBe(true);
+  expect(app.shows("id:work:tool:3") && app.shows("id:work:tool:6")).toBe(true);
+});
+
+test("a running turn reads no changes until it ends", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "timeline-running" } });
+  await app.waitFor("id:plan:2");
+  await app.wait(300);
+  expect(app.shows("text:reads:")).toBe(true);
+  expect(app.shows("id:changes:1")).toBe(false);
+  await app.press("id:finish");
+  await app.waitFor("id:changes:1");
+  expect(app.shows("text:reads:1")).toBe(true);
+});
+
+test("a stuck session's last error shows once, in the footer", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "failed" } });
+  await app.waitFor("id:stuck");
+  expect(app.count("text:Agent failed; session stopped")).toBe(1);
+  expect(app.count("text:agent exited with code 1")).toBe(1);
+  expect(app.shows("text:Agent error")).toBe(false);
+});

@@ -238,7 +238,7 @@ mod tests {
         // 2. Complete: thread already has all pending Users + Status -> appends nothing.
         let p2 = root.join("t2.jsonl");
         let mut t2 = Thread::open(&p2).unwrap();
-        let mut e2 = t2.append_all(vec![Kind::User { text: "a".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }]).unwrap();
+        let mut e2 = t2.append_all(vec![Kind::User { text: "a".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running, turn: None }]).unwrap();
         let m2 = sample_meta(id, &root, Status::Running, Run { pending: vec!["a".into()], pending_seq: Some(1), ..Run::default() });
         reconcile_pending(&mut t2, &m2, &mut e2).unwrap();
         assert_eq!(e2.len(), 2, "must not duplicate already-recorded User");
@@ -249,7 +249,7 @@ mod tests {
         let mut t3 = Thread::open(&p3).unwrap();
         let mut e3 = t3.append_all(vec![
             Kind::User { text: "old".into(), files: Vec::new(), turn: None },
-            Kind::Status { status: Status::Running },
+            Kind::Status { status: Status::Running, turn: None },
             Kind::Text { text: "ok".into() },
             Kind::User { text: "b".into(), files: Vec::new(), turn: None },
         ]).unwrap();

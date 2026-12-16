@@ -87,7 +87,13 @@ pub enum Kind {
         #[ts(optional)]
         outcome: Option<Resolution>,
     },
-    Status { status: Status },
+    Status {
+        status: Status,
+        /// The number of the turn a `running` status starts; absent on other statuses and in threads written before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        turn: Option<u64>,
+    },
     /// `kind` is set when the error has a protocol category, such as needs_login; lines written before it have none.
     Error {
         message: String,
@@ -360,7 +366,7 @@ mod tests {
             Kind::Text { text: "**ok**".into() },
             Kind::Tool(tool),
             Kind::Consult { role: "reviewer".into(), ms: 1500 },
-            Kind::Status { status: Status::Waiting },
+            Kind::Status { status: Status::Waiting, turn: None },
             Kind::Error { message: "boom".into(), kind: Some(ErrorKind::NeedsLogin) },
         ]
     }
@@ -375,7 +381,7 @@ mod tests {
         }
         drop(thread);
         let mut thread = Thread::open(&path).unwrap();
-        let more = thread.append_all(vec![Kind::Status { status: Status::Done }, Kind::Status { status: Status::Waiting }]).unwrap();
+        let more = thread.append_all(vec![Kind::Status { status: Status::Done, turn: None }, Kind::Status { status: Status::Waiting, turn: None }]).unwrap();
         let events = read(&path, 0, 200).unwrap();
         let body = fs::read_to_string(&path).unwrap();
         fs::remove_dir_all(&dir).unwrap();

@@ -602,7 +602,7 @@ async fn acceptance_5_goal_and_swarm_builtin_workflow_five_tasks_with_commits() 
 
 fn last_status(events: &[store::Event]) -> Option<Status> {
     events.iter().rev().find_map(|e| match e.kind {
-        Kind::Status { status } => Some(status),
+        Kind::Status { status, .. } => Some(status),
         _ => None,
     })
 }
