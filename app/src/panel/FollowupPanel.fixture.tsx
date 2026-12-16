@@ -54,7 +54,7 @@ function Fixture() {
   return (
     <View testID="fixture" class="flex-1 bg-background" style={{ position: "relative" }} onLayout={(e) => area.set(e.bounds.size)}>
       <View style={{ flexDirection: "row", padding: space(4), gap: space(3) }}>
-        {(["s1", "s2", "s3", "s4"] as const).map((sid) => (
+        {(["s1", "s2", "s3", "s4", "s5"] as const).map((sid) => (
           <View testID={`pick-${sid}`} role="button" focusable onPress={() => current.set(sid)}>
             <Text class="text-foreground" style={{ fontSize: type.small.size }}>{sid}</Text>
           </View>
@@ -78,6 +78,7 @@ function Fixture() {
             target={() => ({ machine: "local", session: current() })}
             store={store}
             online={online}
+            forkable={() => (current() === "s5" ? false : null)}
             onAsk={onAsk}
           />
         )}

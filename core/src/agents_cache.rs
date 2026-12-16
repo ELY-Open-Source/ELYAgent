@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
-use crate::acp::{AcpError, Choice};
+use crate::acp::{AcpError, Caps, Choice};
 use crate::agents::{self, AgentError, Catalog, Decl, Found};
 use crate::home;
 
@@ -221,6 +221,30 @@ pub struct CachedCatalog {
     pub levels_by_model: BTreeMap<String, Vec<Choice>>,
 }
 
+/// An agent's capabilities from its latest `initialize`, independent of its model catalog; `seq` orders writes within one Core run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CachedCaps {
+    decl: Decl,
+    found: Found,
+    caps: Caps,
+    #[serde(skip)]
+    seq: u64,
+}
+
+/// The `catalog-cache.json` layout as read.
+#[derive(Deserialize)]
+struct Saved {
+    entries: BTreeMap<String, CachedCatalog>,
+    caps: BTreeMap<String, CachedCaps>,
+}
+
+/// The `catalog-cache.json` layout as written.
+#[derive(Serialize)]
+struct Saving<'a> {
+    entries: &'a BTreeMap<String, CachedCatalog>,
+    caps: &'a BTreeMap<String, CachedCaps>,
+}
+
 impl CachedCatalog {
     fn to_catalog(&self) -> Catalog {
         let key = level_key(self.current.as_deref());
@@ -249,6 +273,7 @@ struct CatalogState {
     models_seqs: HashMap<String, u64>,
     /// Generation of the latest `levels` write per `(agent_id, model_key)`.
     level_seqs: HashMap<(String, String), u64>,
+    caps: BTreeMap<String, CachedCaps>,
 }
 
 /// Removes an in-flight catalog probe on drop unless a newer probe replaced it.
@@ -278,28 +303,30 @@ impl CatalogCache {
     /// Loads `<dir>/catalog-cache.json`; a missing, unreadable, or corrupt file falls back to an empty cache with a warning.
     pub fn load(dir: &Path) -> Arc<Self> {
         let path = dir.join(CATALOG_CACHE_FILE);
-        let entries = match fs::read(&path) {
-            Ok(body) => match serde_json::from_slice::<BTreeMap<String, CachedCatalog>>(&body) {
-                Ok(map) => map,
+        let empty = || Saved { entries: BTreeMap::new(), caps: BTreeMap::new() };
+        let saved = match fs::read(&path) {
+            Ok(body) => match serde_json::from_slice::<Saved>(&body) {
+                Ok(saved) => saved,
                 Err(e) => {
-                    warn!(path = %path.display(), error = %e, "ignoring corrupt catalog cache");
-                    BTreeMap::new()
+                    warn!(path = %path.display(), error = %e, "ignoring corrupt or old-format catalog cache");
+                    empty()
                 }
             },
-            Err(e) if e.kind() == ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) if e.kind() == ErrorKind::NotFound => empty(),
             Err(e) => {
                 warn!(path = %path.display(), error = %e, "ignoring unreadable catalog cache");
-                BTreeMap::new()
+                empty()
             }
         };
         Arc::new(Self {
             path,
             state: Mutex::new(CatalogState {
-                entries,
+                entries: saved.entries,
                 inflight: HashMap::new(),
                 removed_seqs: HashMap::new(),
                 models_seqs: HashMap::new(),
                 level_seqs: HashMap::new(),
+                caps: saved.caps,
             }),
             next_seq: AtomicU64::new(1),
         })
@@ -333,6 +360,11 @@ impl CatalogCache {
         } else {
             None
         }
+    }
+
+    /// Capabilities for gating controls, only when recorded for this declaration and installed CLI.
+    pub fn caps(&self, decl: &Decl, found: &Found) -> Option<Caps> {
+        lock(&self.state).caps.get(&decl.id).filter(|c| c.decl == *decl && c.found == *found).map(|c| c.caps.clone())
     }
 
     /// Returns cached model choices for validation when enabling a model.
@@ -375,6 +407,7 @@ impl CatalogCache {
                 }
                 if !force
                     && let Some(hit) = s.entries.get(&decl.id).filter(|e| e.decl == *decl && e.found == *found)
+                    && s.caps.get(&decl.id).is_some_and(|c| c.decl == *decl && c.found == *found)
                 {
                     return Ok(hit.to_catalog());
                 }
@@ -400,9 +433,12 @@ impl CatalogCache {
                 }
                 Ok(tx) => {
                     let _guard = CatalogGuard { cache: self.clone(), id: decl.id.clone(), seq };
-                    let res = agents::catalog(decl, cwd).await;
+                    let (caps, res) = agents::catalog(decl, cwd).await;
                     if let Ok(ref catalog) = res {
                         self.store_catalog(decl.clone(), found.clone(), catalog, seq);
+                    }
+                    if let Some(caps) = caps {
+                        self.store_caps(decl, found, caps, res.is_ok(), seq);
                     }
                     tx.send_replace(Some(res.clone()));
                     return res;
@@ -428,13 +464,35 @@ impl CatalogCache {
         s.removed_seqs.insert(id.to_owned(), seq);
         s.models_seqs.remove(id);
         s.level_seqs.retain(|(agent, _), _| agent != id);
-        if s.entries.remove(id).is_some() {
-            self.save_locked(&s.entries);
+        let had_caps = s.caps.remove(id).is_some();
+        if s.entries.remove(id).is_some() || had_caps {
+            self.save_locked(&s);
         }
     }
 
     fn store_catalog(&self, decl: Decl, found: Found, catalog: &Catalog, seq: u64) {
         self.apply_catalog(decl, found, catalog, seq, seq, false);
+    }
+
+    /// Single write path for capabilities: the newest `seq` wins per declaration and CLI; when no session `opened`, known session modes are kept.
+    pub fn store_caps(&self, decl: &Decl, found: &Found, mut caps: Caps, opened: bool, seq: u64) {
+        let mut s = lock(&self.state);
+        if s.removed_seqs.get(&decl.id).is_some_and(|&r| r > seq) {
+            return;
+        }
+        let latest = s.caps.get(&decl.id);
+        if latest.is_some_and(|p| p.seq > seq) {
+            return debug!(agent = %decl.id, seq, "late capabilities dropped");
+        }
+        let prev = latest.filter(|c| c.decl == *decl && c.found == *found);
+        if !opened && let Some(p) = prev {
+            caps.modes = p.caps.modes.clone();
+        }
+        let changed = prev.is_none_or(|p| p.caps != caps);
+        s.caps.insert(decl.id.clone(), CachedCaps { decl: decl.clone(), found: found.clone(), caps, seq });
+        if changed {
+            self.save_locked(&s);
+        }
     }
 
     fn apply_catalog(&self, decl: Decl, found: Found, catalog: &Catalog, spawn_seq: u64, write_seq: u64, preserve_empty_models: bool) {
@@ -463,7 +521,7 @@ impl CatalogCache {
                 }
                 if merged != prev {
                     s.entries.insert(id, merged);
-                    self.save_locked(&s.entries);
+                    self.save_locked(&s);
                 }
             }
             _ => {
@@ -484,14 +542,14 @@ impl CatalogCache {
                 s.level_seqs.retain(|(agent, _), _| agent != &id);
                 s.level_seqs.insert((id.clone(), model_key), spawn_seq);
                 s.entries.insert(id, entry);
-                self.save_locked(&s.entries);
+                self.save_locked(&s);
             }
         }
     }
 
     /// Single write path for `catalog-cache.json` (0600 atomic write); failures warn and never break callers.
-    fn save_locked(&self, entries: &BTreeMap<String, CachedCatalog>) {
-        match serde_json::to_vec_pretty(entries) {
+    fn save_locked(&self, s: &CatalogState) {
+        match serde_json::to_vec_pretty(&Saving { entries: &s.entries, caps: &s.caps }) {
             Ok(body) => {
                 if let Err(e) = home::write_file(&self.path, &body) {
                     warn!(path = %self.path.display(), error = %format!("{e:#}"), "cannot save catalog cache");
@@ -758,6 +816,37 @@ mod tests {
         cache.merge_options(decl.clone(), found_v1.clone(), &opts_m2, spawn_before_del, blocked_write);
         assert_eq!(cache.get(&decl, &found_v1).unwrap().current.as_deref(), Some("m1"));
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn caps_keep_the_newest_handshake_apart_from_the_model_catalog() {
+        let dir = crate::repo_tmp("catalog-caps");
+        let decl = test_decl("claude", "claude");
+        let found = Found { id: "claude".to_owned(), path: PathBuf::from("/bin/claude"), version: Ok("1.0".to_owned()) };
+        let upgraded = Found { version: Ok("2.0".to_owned()), ..found.clone() };
+        let plan = vec![Choice { id: "plan".to_owned(), name: "Plan".to_owned() }];
+        let login = vec![crate::acp::Auth { id: "login".to_owned(), name: "Log in".to_owned(), terminal: None }];
+        let opened = Caps { fork: true, modes: plan.clone(), ..Caps::default() };
+        let cache = CatalogCache::load(&dir);
+        let (old, probe, relogin) = (cache.next_generation(), cache.next_generation(), cache.next_generation());
+        cache.store_caps(&decl, &found, opened.clone(), true, probe);
+        assert!(cache.get(&decl, &found).is_none() && cache.caps(&decl, &found) == Some(opened.clone()), "caps need no model options");
+        cache.store_caps(&decl, &found, Caps { auth: login.clone(), ..Caps::default() }, false, relogin);
+        let needs_login = Caps { auth: login, modes: plan, ..Caps::default() };
+        assert_eq!(cache.caps(&decl, &found), Some(needs_login.clone()), "a newer failed session's handshake wins and keeps known modes");
+        cache.store_caps(&decl, &found, opened, true, old);
+        assert_eq!(cache.caps(&decl, &found), Some(needs_login.clone()), "a late older probe is dropped");
+        assert_eq!(CatalogCache::load(&dir).caps(&decl, &found), Some(needs_login), "caps persist");
+        assert!(cache.caps(&decl, &upgraded).is_none(), "an upgraded CLI has no caps until probed");
+        let v2 = cache.next_generation();
+        cache.store_caps(&decl, &upgraded, Caps::default(), true, v2);
+        cache.store_caps(&decl, &found, Caps::default(), true, old);
+        assert_eq!(cache.caps(&decl, &upgraded), Some(Caps::default()), "a late probe of an older CLI does not replace a newer one");
+        cache.remove("claude");
+        assert!(CatalogCache::load(&dir).caps(&decl, &found).is_none(), "remove drops caps");
+        fs::write(dir.join(CATALOG_CACHE_FILE), br#"{"claude": {}}"#).unwrap();
+        assert!(CatalogCache::load(&dir).get(&decl, &found).is_none(), "an old flat file reads as empty");
         fs::remove_dir_all(&dir).unwrap();
     }
 

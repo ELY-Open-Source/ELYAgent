@@ -13,6 +13,8 @@ export type FollowupPanelProps = {
   target: () => FollowupTarget | null;
   store: FollowupStore;
   online: () => boolean;
+  /** Whether the session's agent can fork, from its capabilities; null when they are unknown. */
+  forkable: () => boolean | null;
   onAsk: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) => Promise<Answer>;
 };
 
@@ -107,7 +109,8 @@ export function FollowupPanel(props: FollowupPanelProps) {
   });
   const entries = computed(() => props.store.entries(key()));
   const draft = computed(() => props.store.draft(key()));
-  const disabled = () => !props.online() || props.target() === null;
+  const noFork = () => props.forkable() === false;
+  const disabled = () => !props.online() || props.target() === null || noFork();
   const canAsk = () => !disabled() && draft().trim().length > 0;
 
   const submit = () => {
@@ -138,6 +141,11 @@ export function FollowupPanel(props: FollowupPanelProps) {
       ) : (
         <View class="flex-1" />
       )}
+      {noFork() ? (
+        <Text testID="followup-no-fork" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+          {t("followup.unavailable.no_fork")}
+        </Text>
+      ) : null}
       <View testID="followup-bar" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2), flexShrink: 1, minHeight: 0 }}>
         <Input
           testID="followup-input"

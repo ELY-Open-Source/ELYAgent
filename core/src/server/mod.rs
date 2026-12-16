@@ -194,7 +194,7 @@ impl Core {
             let Some(f) = found.iter().find(|f| f.id == decl.id).cloned() else {
                 continue;
             };
-            if self.catalog_cache.get(&decl, &f).is_some() {
+            if self.catalog_cache.get(&decl, &f).is_some() && self.catalog_cache.caps(&decl, &f).is_some() {
                 continue;
             }
             let core = self.clone();
@@ -432,11 +432,14 @@ impl Core {
                     }
                     Some(cat)
                 });
+                let checks = settings.checks(&decl.id);
+                let caps = f.as_ref().and_then(|hit| check::caps(self.catalog_cache.caps(&decl, hit), checks.as_ref()));
                 AgentInfo {
                     builtin: builtin.contains(&decl.id),
                     found: f,
                     enabled,
-                    checks: settings.checks(&decl.id),
+                    checks,
+                    caps,
                     fit: settings.fit(&decl.id),
                     checking: checking.contains_key(&decl.id),
                     catalog: cached,

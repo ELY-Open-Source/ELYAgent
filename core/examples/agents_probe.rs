@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
     let mut settings = Settings::default();
     for id in &ids {
         let decl = decls.iter().find(|d| d.id == *id).with_context(|| format!("no built-in agent {id}"))?;
-        let catalog = agents::catalog(decl, &cwd).await?;
+        let catalog = agents::catalog(decl, &cwd).await.1?;
         ensure!(!catalog.models.is_empty(), "{id}: no model option");
         let ids = |c: &[ely::acp::Choice]| c.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
         println!("CATALOG {id} current={:?} models={:?} levels={:?}", catalog.current, ids(&catalog.models), ids(&catalog.levels));

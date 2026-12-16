@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use agent_client_protocol::ErrorCode;
@@ -170,6 +171,33 @@ pub fn value_text(value: &SessionConfigOptionValue) -> String {
         SessionConfigOptionValue::Boolean { value } => value.to_string(),
         other => other.as_value_id().map_or_else(|| format!("{other:?}"), ToString::to_string),
     }
+}
+
+/// What an agent offers, read from `initialize` and a new session: resume, fork, image and resource prompts, session modes and `authenticate` methods.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Caps {
+    pub resume: bool,
+    pub fork: bool,
+    pub image: bool,
+    pub resource: bool,
+    pub modes: Vec<Choice>,
+    pub auth: Vec<Auth>,
+}
+
+/// One `authMethods` entry; `terminal` holds the args and env a terminal login appends to the agent command, and such a method is never sent to `authenticate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Auth {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal: Option<Terminal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Terminal {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
 }
 
 /// One select value: its id for `set_config_option` and the agent's display name.

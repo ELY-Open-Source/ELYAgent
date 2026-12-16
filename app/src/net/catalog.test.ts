@@ -369,3 +369,24 @@ test("fetchAgents and fetchWorkflows dedup in-flight calls and derive failed sta
   settleAgents!(true);
   await Promise.all([p1, p2]);
 });
+
+test("a catalog probe's caps reach the listed agent with the same signature", async () => {
+  let caps: { fork: boolean } | undefined;
+  const agent = { decl: { id: "claude", name: "Claude", detect: "claude", command: ["claude"] }, found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } } };
+  const fakeCore = {
+    listed: () => true,
+    call: (method: string, params?: { catalog?: string }) => {
+      if (method === "agents.list") return Promise.resolve({ agents: [{ ...agent, caps }], catalog: params?.catalog ? { models: [], current: null, levels: [] } : null });
+      if (method === "workflows.list") return Promise.resolve([]);
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.agents()[0]?.caps).toBe(undefined);
+  caps = { fork: false };
+  await store.fetchAgentCatalog("local", "claude");
+  expect(store.agents()[0]?.caps).toEqual({ fork: false });
+  expect(store.cachedAgents("local")[0]?.caps).toEqual({ fork: false });
+});

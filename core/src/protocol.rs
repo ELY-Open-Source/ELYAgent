@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::acp::AcpError;
+use crate::acp::{AcpError, Caps};
 use crate::agents::{AgentError, Catalog, Decl, Enabled, Found};
 use crate::check::{Checks, Fit};
 use crate::files::FilesError;
@@ -387,6 +387,10 @@ pub struct AgentInfo {
     pub fit: Fit,
     /// A self-check of this agent is running now.
     pub checking: bool,
+    /// Capabilities from the last probe, with resume off when its self-check failed; omitted when never probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub caps: Option<Caps>,
     /// Cached model catalog (may be stale-while-revalidate after a CLI patch update), omitted when never probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

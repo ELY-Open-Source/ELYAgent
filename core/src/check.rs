@@ -51,6 +51,14 @@ pub enum Outcome {
 
 pub type Checks = BTreeMap<Item, Outcome>;
 
+/// The probed capabilities with resume off when its self-check failed.
+pub fn caps(probed: Option<acp::Caps>, checks: Option<&Checks>) -> Option<acp::Caps> {
+    probed.map(|mut caps| {
+        caps.resume &= !matches!(checks.and_then(|c| c.get(&Item::Resume)), Some(Outcome::Fail { .. }));
+        caps
+    })
+}
+
 /// What an agent may be used as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -475,5 +483,15 @@ mod tests {
         assert!(!Call { input: Some(json!({"command": "touch probe.txt"})), ..Call::default() }.writes("probe.txt"));
         assert_eq!(call(ToolKind::Execute, json!({"command": "sh block.sh"})).command().as_deref(), Some("sh block.sh"));
         assert_eq!(call(ToolKind::Read, json!({"command": "sh block.sh"})).command(), None);
+    }
+    #[test]
+    fn a_failed_resume_check_turns_resume_off_and_a_missing_probe_gives_no_caps() {
+        let probed = acp::Caps { resume: true, fork: true, ..acp::Caps::default() };
+        let failed: Checks = [(Item::Resume, Outcome::Fail { detail: "x".into() })].into();
+        let passed: Checks = [(Item::Resume, Outcome::Pass)].into();
+        assert_eq!(caps(Some(probed.clone()), Some(&failed)), Some(acp::Caps { resume: false, ..probed.clone() }));
+        assert_eq!(caps(Some(probed.clone()), Some(&passed)), Some(probed.clone()));
+        assert_eq!(caps(Some(probed.clone()), None), Some(probed));
+        assert_eq!(caps(None, Some(&passed)), None);
     }
 }

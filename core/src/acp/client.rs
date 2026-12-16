@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, ForkSessionRequest, InitializeRequest, InitializeResponse, LoadSessionRequest,
+    AuthMethod, CancelNotification, ContentBlock, ForkSessionRequest, InitializeRequest, InitializeResponse, LoadSessionRequest,
     NewSessionRequest, PromptRequest, RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigOptionValue, SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionModeRequest, StopReason, TextContent, Usage,
@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use super::event::{self, AcpError, Event};
+use super::event::{self, AcpError, Auth, Caps, Choice, Event, Terminal};
 use super::permission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +30,8 @@ pub enum Policy {
 pub struct Session {
     pub id: String,
     pub config: Vec<SessionConfigOption>,
+    /// The session modes the agent offers.
+    pub modes: Vec<Choice>,
 }
 
 #[derive(Debug)]
@@ -234,6 +236,29 @@ fn log_update(n: &SessionNotification) {
     }
 }
 
+fn auth(method: &AuthMethod) -> Option<Auth> {
+    let (id, name, terminal) = match method {
+        AuthMethod::Agent(a) => (&a.id, &a.name, None),
+        AuthMethod::Terminal(t) => (&t.id, &t.name, Some(Terminal { args: t.args.clone(), env: t.env.clone().into_iter().collect() })),
+        other => {
+            warn!(id = %other.id(), "auth method of an unknown type skipped");
+            return None;
+        }
+    };
+    Some(Auth { id: id.to_string(), name: name.clone(), terminal })
+}
+
+/// Session modes followed by `mode` category config values that no session mode already names.
+fn offered(modes: Option<&SessionModeState>, config: &[SessionConfigOption]) -> Vec<Choice> {
+    let mut all: Vec<Choice> = modes.iter().flat_map(|m| &m.available_modes).map(|a| Choice { id: a.id.to_string(), name: a.name.clone() }).collect();
+    for choice in event::option(config, SessionConfigOptionCategory::Mode).map(event::choices).unwrap_or_default() {
+        if !all.iter().any(|m| m.id == choice.id) {
+            all.push(choice);
+        }
+    }
+    all
+}
+
 fn switchable(modes: Option<&SessionModeState>, config: &[SessionConfigOption]) -> bool {
     modes.is_some_and(|m| m.available_modes.len() > 1)
         || event::option(config, SessionConfigOptionCategory::Mode).is_some_and(|o| event::values(o).len() > 1)
@@ -415,6 +440,13 @@ impl Connection {
         self.init.agent_capabilities.session_capabilities.fork.is_some()
     }
 
+    /// The agent's capabilities from `initialize`, with the modes of one of its sessions (none when no session opened).
+    pub fn caps(&self, modes: Vec<Choice>) -> Caps {
+        let prompt = &self.init.agent_capabilities.prompt_capabilities;
+        let auth = self.init.auth_methods.iter().filter_map(auth).collect();
+        Caps { resume: self.can_load(), fork: self.can_fork(), image: prompt.image, resource: prompt.embedded_context, modes, auth }
+    }
+
     /// Sends a request whose response is handled inside the dispatch order, before later updates.
     async fn ordered<Req, T>(&self, request: Req, on: impl FnOnce(&Req::Response) -> T + Send + 'static) -> Result<(Req::Response, T), AcpError>
     where
@@ -511,7 +543,8 @@ impl Connection {
         claim.ready(worker);
         let available: Vec<String> = modes.iter().flat_map(|m| &m.available_modes).map(|m| m.id.to_string()).collect();
         info!(session = %id, mode = how, ?policy, current = ?modes.as_ref().map(|m| m.current_mode_id.to_string()), ?available, "session ready");
-        Ok(Session { id, config })
+        let modes = offered(modes.as_ref(), &config);
+        Ok(Session { id, config, modes })
     }
 
     /// Applies a Worker mode as an ACP session mode, or else as the `mode` category config option.
@@ -751,6 +784,9 @@ mod tests {
         let values = vec![SessionConfigSelectOption::new("build", "Build"), SessionConfigSelectOption::new("plan", "Plan")];
         let config = vec![SessionConfigOption::select("mode", "Mode", "build", values).category(SessionConfigOptionCategory::Mode)];
         assert!(switchable(None, &config));
+        let ids = |modes: Option<&SessionModeState>| offered(modes, &config).into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(None), ["build", "plan"], "config-only modes are offered");
+        assert_eq!(ids(Some(&two)), ["default", "plan", "build"], "a config value a session mode names is not repeated");
     }
 
     #[test]

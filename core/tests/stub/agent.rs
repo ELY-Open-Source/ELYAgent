@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
+    AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AvailableCommand, AvailableCommandsUpdate, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
     PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionForkCapabilities, SessionMode,
     SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
     SetSessionModeRequest, SetSessionModeResponse, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind, Usage, UsageUpdate, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, ResourceLink,
+    ToolCallUpdateFields, ToolKind, Usage, UsageUpdate, PromptCapabilities, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, ResourceLink,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Error, Stdio};
@@ -83,7 +83,7 @@ struct Script {
     /// Comma-separated model specs (`id` or `id:default|opt2|...`) advertised via ACP `model` and `thought_level` config options.
     #[arg(long, value_delimiter = ',')]
     config_models: Vec<String>,
-    /// Send a `review` command after `session/new`, a thought, a two-step plan, 120/1000 context usage and an image link before each reply, and 240/1000 usage 200 ms after it.
+    /// Declare image and resource prompts, an `ely-login` authenticate method and an `ely-terminal` terminal login; send a `review` command after `session/new`, a thought, a two-step plan, 120/1000 context usage and an image link before each reply, and 240/1000 usage 200 ms after it.
     #[arg(long)]
     rich: bool,
     /// Append `[cfg: <model>/<level>]` to each reply when `--config-models` is set.
@@ -731,8 +731,14 @@ async fn main() -> Result<(), Error> {
                 if fork {
                     sessions = sessions.fork(SessionForkCapabilities::new());
                 }
-                let capabilities = AgentCapabilities::new().session_capabilities(sessions).load_session(can_load);
-                responder.respond(InitializeResponse::new(init.protocol_version).agent_capabilities(capabilities))
+                let mut capabilities = AgentCapabilities::new().session_capabilities(sessions).load_session(can_load);
+                let mut response = InitializeResponse::new(init.protocol_version);
+                if rich {
+                    capabilities = capabilities.prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true));
+                    let terminal = AuthMethodTerminal::new("ely-terminal", "Terminal").args(vec!["login".to_owned()]);
+                    response = response.auth_methods(vec![AuthMethod::Agent(AuthMethodAgent::new("ely-login", "Log in")), AuthMethod::Terminal(terminal)]);
+                }
+                responder.respond(response.agent_capabilities(capabilities))
             },
             agent_client_protocol::on_receive_request!(),
         )

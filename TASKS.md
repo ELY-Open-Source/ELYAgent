@@ -400,6 +400,7 @@
 - A57 「等你输入」判定：停止后队列非空、或轮次以 agent 请求输入/取消结束 = 等你输入；轮次正常结束且队列空 = 完成（单轮会话）；Goal 完成 = 完成；卡住 = 失败。
 - A58 提交与 PR：用户原文「先检查点和改动卡片，再提交与 PR」与侧栏「PR 状态」。在本轮改动标签内做提交、推送、建 PR（调 `git` 与 `gh` 命令行，`gh` 未登录时如实报错），侧栏行显示 PR 状态（`gh pr view --json state`，按会话目录分支）。
 - A59 fs/终端客户端能力与建会话传 MCP 服务器不做（A50），交付说明单列告知用户。
+- A60 能力表（T68）：`Caps` 来自 agent 的 `initialize`，与模型目录分开存（`catalog-cache.json` 的 `caps`，按声明与 CLI 判新鲜，同一 Core 运行内序号新者胜）；建会话失败时握手字段取新值、会话模式沿用旧值。终端登录的 `args`/`env` 是 agent 公开声明的启动参数，随 `AgentInfo.caps` 下发并落盘（0600），供 T71 展示命令原文；日志只记数量。
 
 任务（自上而下；advisor `x5qjg73nlli5ambsxbc0pip5` 审过拆分）：
 
@@ -407,7 +408,8 @@
 - [x] T66 拆文件（不改行为）：`core/src/session/mod.rs` 拆出轮次收尾与队列相关代码到新模块，`app/src/App.tsx` 拆出桌面主栏与侧栏装配；全部测试通过、行为不变。
 - [!] T67 Core 补齐被丢弃的 ACP 数据：`acp/event.rs` 映射思考（`AgentThoughtChunk`）、计划（`Plan`）、用量（`UsageUpdate` 与轮末 token）、斜杠命令（`AvailableCommandsUpdate`）、非文本内容块（图片/资源记为带类型的占位）；线程事件新增 `thought`、`plan`、`usage`；命令列表存会话元数据经 `session` 推送；测试桩加对应输出；重生成 TS 类型；`agents.md` 同步。
   - 未解决（reviewer 第 3 轮打回）：`keep()` 清空旧 agent 的 commands/context 后未推送 session，前端会留着旧值。已按打回意见在 `config.rs` 的 `keep()` 加 `if stale { s.publish_meta(); }`，core 全部测试通过，未经复审；没有测试覆盖"清空后已推送"。
-- [ ] T68 Core 能力表：`initialize` 结果与 `ely check` 合成 `AgentInfo.caps`（续接、分叉、会话模式含计划模式、图片/资源提示词、`authMethods`）；前端现有追问判断改为读 caps；后续新控件在各自任务按 caps 门控。
+- [!] T68 Core 能力表：`initialize` 结果与 `ely check` 合成 `AgentInfo.caps`（续接、分叉、会话模式含计划模式、图片/资源提示词、`authMethods`）；前端现有追问判断改为读 caps；后续新控件在各自任务按 caps 门控。
+  - 未解决（reviewer 第 3 轮打回）：① `store_caps` 先按身份过滤再比序号，旧版本 CLI 的迟到探测会覆盖新版本的能力；② 落盘用 `json!` 先转 `Value`，非 UTF-8 路径会在持锁时 panic。已按打回意见改为先按 id 比序号、再按身份决定是否沿用会话模式，落盘改为直接序列化借用结构 `Saving`，补跨版本迟到测试；core 全部测试通过，未经复审。
 - [ ] T69 权限请求转发与权限模式：会话权限模式 `auto`（默认，现状）/`ask`（转发前端审批）/`plan`（agent 有计划模式用之，否则只读规则）；线程事件 `permission`（请求、选项、结果，含 A56 提问）；新请求 `session.permit`；待审批计入会话状态；断线不自动批准；Core 重启时待审批按拒绝记录；测试覆盖批准、拒绝、重启。
 - [ ] T70 提示词内容块：`session.send`/`session.create` 支持图片（base64，≤ 5 MB）与会话目录内文件引用（`resource_link`），按 `promptCapabilities` 校验；用户消息事件记附件元数据。
 - [ ] T71 应用内登录：新请求 `agents.login` 调 ACP `authenticate`（agent 声明的 `authMethods`），结果回写需登录状态；终端类方法只展示命令原文。

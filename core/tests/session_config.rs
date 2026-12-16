@@ -101,7 +101,7 @@ async fn wait_cache_entry(data: &Path, agent_id: &str, pred: impl Fn(&Value) -> 
     loop {
         if let Ok(raw) = fs::read_to_string(&path)
             && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
-            && let Some(entry) = parsed.get(agent_id)
+            && let Some(entry) = parsed["entries"].get(agent_id)
         {
             if pred(entry) {
                 return entry.clone();
@@ -704,7 +704,7 @@ async fn hot_v1_reconfigure_does_not_pollute_upgraded_v2_catalog_cache() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     let raw = fs::read_to_string(data.join("catalog-cache.json")).unwrap();
     let parsed: Value = serde_json::from_str(&raw).unwrap();
-    let v2_after = &parsed["cfg"];
+    let v2_after = &parsed["entries"]["cfg"];
     assert_eq!(v2_after["found"]["version"], json!({"Ok": "2.0.0"}), "v1 hot process overwrote v2 cache version: {v2_after}");
     assert_eq!(v2_after["models"], v2_before["models"], "v1 hot process overwrote v2 model list: {v2_after}");
     assert!(

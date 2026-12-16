@@ -14,7 +14,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
-use crate::acp::{AcpError, Choice, Connection, Policy, event};
+use crate::acp::{AcpError, Caps, Choice, Connection, Policy, event};
 use crate::check::{self, Checks, Fit};
 use crate::home;
 
@@ -185,21 +185,29 @@ pub fn read(options: &[SessionConfigOption]) -> Catalog {
     }
 }
 
-/// Opens a main session on a fresh agent process and reads its catalog.
-pub async fn catalog(decl: &Decl, cwd: &Path) -> Result<Catalog, AcpError> {
+/// Opens a main session on a fresh agent process and reads its catalog; the capabilities survive a failed session (such as one needing login) once `initialize` succeeded.
+pub async fn catalog(decl: &Decl, cwd: &Path) -> (Option<Caps>, Result<Catalog, AcpError>) {
     let (tx, _rx) = unbounded_channel();
-    let agent = Connection::start(&decl.command, &decl.main.args, tx).await?;
+    let agent = match Connection::start(&decl.command, &decl.main.args, tx).await {
+        Ok(agent) => agent,
+        Err(e) => return (None, Err(e)),
+    };
     let session = agent.new_session(cwd, Policy::Approve, decl.main.mode.as_deref()).await;
     if let Err(e) = agent.close().await {
         warn!(agent = %decl.id, error = %e, "agent exited uncleanly after the catalog session");
     }
-    let session = session?;
+    let caps = agent.caps(session.as_ref().map(|s| s.modes.clone()).unwrap_or_default());
+    info!(agent = %decl.id, resume = caps.resume, fork = caps.fork, image = caps.image, resource = caps.resource, modes = caps.modes.len(), auth = caps.auth.len(), opened = session.is_ok(), "agent capabilities read");
+    let session = match session {
+        Ok(session) => session,
+        Err(e) => return (Some(caps), Err(e)),
+    };
     let catalog = read(&session.config);
     if catalog.models.is_empty() {
         info!(agent = %decl.id, "agent offers no model option; models are added by id");
     }
     info!(agent = %decl.id, models = catalog.models.len(), current = ?catalog.current, levels = catalog.levels.len(), "model catalog read");
-    Ok(catalog)
+    (Some(caps), Ok(catalog))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

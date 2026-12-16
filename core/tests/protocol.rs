@@ -393,10 +393,10 @@ async fn re_enabling_a_manual_model_does_not_probe_the_acp_catalog() {
     let root = workdir("protocol-manual-model");
     let data = root.join("data");
     fs::create_dir(&data).unwrap();
-    // Seed a custom agent whose ACP command always demands login, with a passing self-check so it can be enabled.
+    // Seed a login-gated agent with passing checks; its catalog fails with needs_login, manual models need no probe.
     let pass = json!({"result": "pass"});
     let settings = json!({
-        "custom": [{"id": "gated", "name": "Gated", "detect": STUB, "command": [STUB, "--login"]}],
+        "custom": [{"id": "gated", "name": "Gated", "detect": STUB, "command": [STUB, "--login", "--rich"]}],
         "agents": {"gated": {"on": true, "models": [], "manual": []}},
         "checks": {"gated": {"stream": pass, "resume": pass, "auto": pass, "read_only": pass, "long": pass, "model": pass}}
     });
@@ -404,7 +404,6 @@ async fn re_enabling_a_manual_model_does_not_probe_the_acp_catalog() {
     let port = start(&root).await;
     let mut client = Client::connect(port).await;
 
-    // Probing the live catalog fails with needs_login, while add_model -> disable -> re-enable succeeds without probing.
     assert_eq!(client.fails("agents.list", Some(json!({"catalog": "gated"}))).await, "needs_login");
     client.ok("agents.update", json!({"op": "add_model", "agent": "gated", "model": "manual-1"})).await;
     client.ok("agents.update", json!({"op": "model", "agent": "gated", "model": "manual-1", "on": false})).await;
@@ -413,8 +412,13 @@ async fn re_enabling_a_manual_model_does_not_probe_the_acp_catalog() {
     let listed = client.ok("agents.list", json!({})).await;
     let gated = listed["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == "gated").unwrap();
     assert_eq!(gated["enabled"]["models"], json!(["manual-1"]));
+    assert_eq!(gated["caps"]["auth"], auth(), "a session needing login keeps the handshake's auth methods");
     drop(client);
     fs::remove_dir_all(&root).unwrap();
+}
+
+fn auth() -> Value {
+    json!([{"id": "ely-login", "name": "Log in"}, {"id": "ely-terminal", "name": "Terminal", "terminal": {"args": ["login"], "env": {}}}])
 }
 
 /// A Core that `ely` finds through `<root>/.config/ely/core.json`, with two checked and enabled stub agents: `main` runs `ely ask` for each `` `ask <role>: <message>` `` it is sent, `quick` waits `slow` seconds on a message starting with SLOW.
@@ -836,14 +840,17 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
 
     let ver_hits = root.join("ver-hits.txt");
     let acp_hits = root.join("acp-hits.txt");
+    let load = root.join("load");
+    fs::create_dir_all(&load).unwrap();
     #[cfg(windows)]
     let wrapper = {
         let p = bin.join("fast.cmd");
         let body = format!(
-            "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo x>>\"{}\"\r\n  echo 1.2.3\r\n  exit /b 0\r\n)\r\necho x>>\"{}\"\r\n\"{}\" --config-models alpha,beta %*\r\n",
+            "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo x>>\"{}\"\r\n  echo 1.2.3\r\n  exit /b 0\r\n)\r\necho x>>\"{}\"\r\n\"{}\" --config-models alpha,beta --rich --fork --load \"{}\" %*\r\n",
             ver_hits.display(),
             acp_hits.display(),
             STUB,
+            load.display(),
         );
         fs::write(&p, body).unwrap();
         p
@@ -853,10 +860,11 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
         use std::os::unix::fs::PermissionsExt;
         let p = bin.join("fast");
         let body = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo x >> \"{}\"\n  echo 1.2.3\n  exit 0\nfi\necho x >> \"{}\"\nexec \"{}\" --config-models alpha,beta \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo x >> \"{}\"\n  echo 1.2.3\n  exit 0\nfi\necho x >> \"{}\"\nexec \"{}\" --config-models alpha,beta --rich --fork --load \"{}\" \"$@\"\n",
             ver_hits.display(),
             acp_hits.display(),
             STUB,
+            load.display(),
         );
         fs::write(&p, body).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
@@ -909,6 +917,10 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
     assert_eq!(cat1["catalog"]["levels"].as_array().unwrap().len(), 3);
     assert!(dir.join("catalog-cache.json").is_file(), "catalog-cache.json must be written");
     assert_eq!(hits(&acp_hits), 1);
+    let caps = |list: &Value| list["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == "fast").unwrap()["caps"].clone();
+    let modes = json!([{"id": "default", "name": "Default"}, {"id": "read-only", "name": "Read-Only"}, {"id": "plan", "name": "Plan"}, {"id": "agent", "name": "Agent"}]);
+    let want = json!({"resume": true, "fork": true, "image": true, "resource": true, "modes": modes, "auth": auth()});
+    assert_eq!(caps(&cat1), want);
 
     client.ok("agents.list", json!({"catalog": "fast"})).await;
     assert_eq!(hits(&acp_hits), 1, "second catalog read must hit cache");
@@ -925,7 +937,7 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
     let (port2, task2) = spawn_core(&dir, &bin, &config).await;
     let mut client2 = Client::connect(port2).await;
     let cat2 = client2.ok("agents.list", json!({"catalog": "fast"})).await;
-    assert_eq!(cat2["catalog"], cat1["catalog"]);
+    assert_eq!((&cat2["catalog"], caps(&cat2)), (&cat1["catalog"], want), "caps survive a Core restart");
     assert_eq!(hits(&acp_hits), 1, "persisted catalog-cache.json must survive Core restart");
 
     client2.ok("agents.list", json!({"catalog": "fast", "refresh": true})).await;

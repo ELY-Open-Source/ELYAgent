@@ -161,3 +161,18 @@ test("in the 920x206 stage left by 1200x480 with a 36pt WindowBar and 8-line com
   expect(list.height).toBeGreaterThanOrEqual(40);
   expect(answer.height).toBeGreaterThan(0);
 });
+
+test("an agent whose capabilities say it cannot fork shows the reason up front and locks the input before any question", async () => {
+  const app = await open("./FollowupPanel.fixture.tsx", VIEW);
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:followup-input");
+  expect(app.shows("id:followup-no-fork")).toBe(false);
+  await app.press("id:pick-s5");
+  await app.waitFor("id:followup-no-fork");
+  expect(app.shows("text:Agent does not support session fork")).toBe(true);
+  expect(app.accessibility("id:followup-input")!.disabled).toBe(true);
+  expect(app.accessibility("id:followup-ask")!.disabled).toBe(true);
+  await app.press("id:pick-s1");
+  await app.waitUntil(() => !app.shows("id:followup-no-fork"));
+});

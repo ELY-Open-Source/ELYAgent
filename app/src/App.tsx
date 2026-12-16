@@ -574,6 +574,11 @@ function App(props: { prefs: PrefsStore }) {
       }}
       store={followups}
       online={online}
+      forkable={() => {
+        const s = session();
+        const caps = s ? catalogs.agents().find((a) => a.decl.id === s.agent)?.caps : undefined;
+        return caps ? caps.fork : null;
+      }}
       onAsk={rpc.askFollowup}
     />
   );

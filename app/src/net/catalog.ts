@@ -137,6 +137,16 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentCatalogs.set(next);
   };
 
+  /** Copies a probe's capabilities onto the same agent, at the same signature, in the machine's listed agents. */
+  const syncAgentCaps = (targetId: string, info: AgentInfo, signature: string) => {
+    const withCaps = (agents: readonly AgentInfo[]) =>
+      agents.map((a) => (a.decl.id === info.decl.id && agentSignature(a) === signature ? { ...a, caps: info.caps } : a));
+    const latest = agentLatest.get(targetId);
+    if (latest) agentLatest.set(targetId, { seq: latest.seq, value: { ...latest.value, agents: withCaps(latest.value.agents) } });
+    const cur = catalog();
+    if (cur?.machine === targetId) catalog.set({ ...cur, agents: withCaps(cur.agents) });
+  };
+
   const fetchAgentCatalog = (targetId: string, agentId: string, refresh = false): Promise<Agents> => {
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
@@ -152,6 +162,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       const signature = acceptCatalogReply(info, startListSeq, latestListSeq.get(targetId) ?? 0, latestAgentSigs().get(targetId)?.get(agentId));
       if (!signature) return res;
       setAgentCatalog(targetId, agentId, { catalog: res.catalog, signature });
+      syncAgentCaps(targetId, info!, signature);
       return res;
     });
   };
