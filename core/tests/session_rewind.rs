@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use ely::agents::{Decl, Found, Params, Settings};
 use ely::files::FilesError;
-use ely::session::{Meta, New, Permission, SessionError, Sessions};
+use ely::session::{Meta, New, Permission, Rewound, Run, SessionError, Sessions};
 use ely::store::{self, Kind, Status};
 use common::{STUB, workdir};
 
@@ -111,9 +111,11 @@ async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone()
     let before = files(&project);
     sessions.rewind(&meta.id, Some(1)).await.unwrap();
     let rewound = files(&project);
+    let marked = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable;
     let thread_kept = kinds(&sessions, &meta.id).len();
     sessions.send(&meta.id, "after".into(), Vec::new()).unwrap();
     settled(&sessions, &meta.id).await;
+    let prompted = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable;
     let undo_ref = git(&project, &["rev-parse", "--git-path", &format!("refs/ely/{}/undo", meta.id)]);
     let lock = project.join(format!("{}.lock", undo_ref.trim()));
     fs::write(&lock, "").unwrap();
@@ -147,6 +149,8 @@ async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone()
     assert!(thread_kept > 10, "Core's data inside the directory is left out: {thread_kept}");
     assert!(!first.contains("data/") && !second.contains("data/"), "{first}{second}");
     assert!(matches!(locked, Err(SessionError::Files(_))), "recording the undo point failed: {locked:?}");
+    assert_eq!(marked, Some(1), "the session publishes the rewind it is in");
+    assert_eq!(prompted, None, "the next prompt ends the published rewind");
     assert_eq!(undone, before, "undo puts back every file the rewind changed, byte for byte");
     assert_eq!((staged.as_str(), head_after), ("", head), "the user's index and HEAD are untouched");
     assert!(refs.lines().any(|r| r.ends_with("/undo")) && refs.lines().filter(|r| !r.ends_with("/undo")).count() == 5, "{refs}");
@@ -175,6 +179,15 @@ async fn a_subdirectory_session_rewinds_from_empty_and_delete_clears_refs_after_
     settled(&sessions, &meta.id).await;
     sessions.rewind(&meta.id, Some(1)).await.unwrap();
     let emptied = files(&sub);
+    let reload = || {
+        let text = fs::read_to_string(root.join("data").join("sessions").join(&meta.id).join("session.json")).unwrap();
+        let run: Run = serde_json::from_str(&text).unwrap();
+        (serde_json::from_str::<Meta>(&text).unwrap().undoable, run.rewound)
+    };
+    let after_rewind = reload();
+    sessions.rewind(&meta.id, None).await.unwrap();
+    let after_undo = reload();
+    let undone = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable;
     sessions.rewind(&meta.id, Some(1)).await.unwrap();
     let top = fs::read_to_string(repo.join("top.txt")).unwrap();
     fs::rename(&sub, repo.join("moved")).unwrap();
@@ -189,6 +202,8 @@ async fn a_subdirectory_session_rewinds_from_empty_and_delete_clears_refs_after_
     fs::remove_dir_all(&root).unwrap();
 
     assert!(emptied.is_empty(), "rewind to an empty directory removes the turn's files: {emptied:?}");
+    assert_eq!(undone, None, "an undo ends the published rewind");
+    assert_eq!((after_rewind, after_undo), ((Some(1), Some(Rewound::Turn(1))), (None, Some(Rewound::Undone))), "session.json reads back after a rewind and after an undo");
     assert_eq!(top, "top\n", "files outside the session directory are untouched");
     assert_eq!(refs_after, "", "delete finds the refs through the recorded git directory");
     assert!(matches!(refused, Err(SessionError::Files(FilesError::NoCheckpoint(_)))), "no checkpoints in Core's own data directory: {refused:?}");

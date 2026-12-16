@@ -7,6 +7,7 @@ import type { Tool } from "../protocol/Tool";
 import { ActionKey, rowFocus, rowHover } from "../settings/controls";
 import { DiffViewer, Icon, List, TextView } from "../ui/kit";
 import { Breath, Shimmer } from "../ui/running";
+import { MessageActions, type MessageActionsProps } from "./MessageActions";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { BlockCache, clip, duration as took, lastSeq, rows as turnRows, stuckReason, toolGlyph, toolTitle, toolView, workCounts, type Block, type Changes, type Clip, type Done, type Row, type Took, type Work } from "./model";
@@ -29,6 +30,16 @@ export type FlowProps = {
   more: () => boolean;
   /** Reads a numbered turn's file changes as a unified diff; absent where turns have no changes card. */
   turnDiff?: (turn: number) => Promise<string>;
+  /** Puts a user message's text in the composer; absent on Worker threads. */
+  onEdit?: (text: string) => void;
+  /** Restores the session's files to before a turn; shown while `checkpoints` holds. */
+  onRewind?: (turn: number) => Promise<void>;
+  /** The session's folder is a git work tree, so its turns have checkpoints. */
+  checkpoints?: () => boolean;
+  /** The turn Core says the files are rewound to before, undoable. */
+  rewound?: () => number | null;
+  /** Undoes the last rewind. */
+  onUndo?: () => Promise<void>;
   /** Optional handle to the underlying virtual list (used by Omarchy FPS benchmarks). */
   listRef?: (ref: ListRef | undefined) => void;
 };
@@ -100,12 +111,22 @@ class Toggles {
 
 type BlockOf<K extends Block["type"]> = () => Extract<Block, { type: K }>;
 
-function UserBlock(props: { block: BlockOf<"user"> }) {
+function UserBlock(props: { block: BlockOf<"user">; actions: Omit<MessageActionsProps, "id" | "text" | "turn" | "hovered"> }) {
+  const hovered = signal(false);
   return (
-    <View class="bg-muted" selectable style={{ alignSelf: "flex-end", maxWidth: "80%", paddingHorizontal: platform.desktop ? space(3) : space(4), paddingVertical: platform.desktop ? space(2) : space(3), borderRadius: space(1) }}>
-      <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: type.body.line }}>
-        {props.block().text}
-      </Text>
+    <View onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)} style={{ alignSelf: "flex-end", maxWidth: "80%", alignItems: "flex-end", gap: space(1) }}>
+      <View class="bg-muted" selectable style={{ paddingHorizontal: platform.desktop ? space(3) : space(4), paddingVertical: platform.desktop ? space(2) : space(3), borderRadius: space(1) }}>
+        <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: type.body.line }}>
+          {props.block().text}
+        </Text>
+      </View>
+      <MessageActions
+        id={props.block().key}
+        text={() => props.block().text}
+        turn={() => props.block().turn}
+        hovered={hovered}
+        {...props.actions}
+      />
     </View>
   );
 }
@@ -620,6 +641,22 @@ export function Flow(props: FlowProps) {
   const running = () => (props.status() ?? props.events().findLast((e) => e.type === "status")?.status ?? "running") === "running";
   /** Row `k` of `list` is in the turn that runs now. */
   const inLive = (list: readonly Row[], k: number) => props.online() && running() && !list.slice(k + 1).some((r) => r.type === "user" || r.type === "retry");
+  /** Turns Core said have no checkpoint to rewind to. */
+  const lacking = signal<ReadonlySet<number>>(new Set());
+  /** The rewound turn's first message carries the note and the undo. */
+  const rewoundKey = computed(() => {
+    const turn = props.rewound?.() ?? null;
+    return turn === null ? null : (all().find((r) => r.type === "user" && r.turn === turn)?.key ?? null);
+  });
+  const rewindable = (turn: number | null) => turn !== null && props.checkpoints?.() === true && !lacking().has(turn) && props.rewound?.() !== turn;
+  const rewind = async (turn: number) => {
+    try {
+      await props.onRewind!(turn);
+    } catch (err) {
+      if (err instanceof Failed && err.failure.kind === "no_checkpoint") lacking.set(new Set(lacking()).add(turn));
+      throw err;
+    }
+  };
   /** Changes rows queued or read; a read skipped while Core is away leaves the set. */
   const asked = new Set<string>();
   /** Rows whose checkpoint was missing while the thread ran, read once more when it is idle and every checkpoint exists. */
@@ -795,7 +832,7 @@ export function Flow(props: FlowProps) {
               void pull();
             }}
           >
-            {kind() === "user" ? <UserBlock block={block as () => Extract<Row, { type: "user" }>} /> : null}
+            {kind() === "user" ? <UserBlock block={block as () => Extract<Row, { type: "user" }>} actions={{ online: props.online, running, onEdit: props.onEdit, onRewind: props.onRewind && rewind, rewindable: () => rewindable((block() as Extract<Row, { type: "user" }>).turn), onUndo: props.onUndo, rewound: () => rewoundKey() === block().key }} /> : null}
             {kind() === "text" ? (
               <TextView
                 testID={`text:${block().key}`}

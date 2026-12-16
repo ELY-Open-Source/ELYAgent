@@ -424,11 +424,17 @@ impl Sessions {
                 error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal turn count");
             }
             s.planned = s.meta.permission == Permission::Plan;
-            if prompt_meta.rewound.is_some() && s.meta.run.rewound == prompt_meta.rewound {
+            let told = prompt_meta.rewound.is_some() && s.meta.run.rewound == prompt_meta.rewound;
+            if told || s.meta.undoable.is_some() {
                 let mut meta = s.meta.clone();
-                meta.run.rewound = None;
-                s.save_meta(&self.root, &meta, false)?;
+                meta.undoable = None;
+                if told {
+                    meta.run.rewound = None;
+                }
+                let saved = s.save_meta(&self.root, &meta, false);
                 s.meta = meta;
+                s.publish_meta();
+                saved?;
             }
             s.prompting = n;
             s.carried_brief = (!prompt_meta.brief.is_none()).then_some(prompt_meta.brief_gen);

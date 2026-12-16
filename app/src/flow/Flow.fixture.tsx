@@ -197,6 +197,14 @@ const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   split: { all: SPLIT, page: 3 },
 };
 
+/** One finished turn of two messages for the message actions; the scenario's suffix picks how Core answers. */
+seq = 0;
+const ACTIONS: ThreadEvent[] = [at({ type: "user", text: "Ship it", turn: 1 }), at({ type: "user", text: "Also the docs", turn: 1 }), at({ type: "status", status: "running", turn: 1 }), at({ type: "text", text: "Shipped." }), at({ type: "status", status: "waiting" })];
+const actions = signal<"none" | "git" | "plain" | "refuse" | "lacking" | "lost" | "rewind-lost" | "undo-fails" | "race">("none");
+/** Core's published rewind: set by a rewind, cleared by an undo or the next prompt. */
+const rewoundTurn = signal<number | null>(null);
+const did = signal<string[]>([]);
+
 function Fixture() {
   const events = signal<readonly ThreadEvent[]>([]);
   const status = signal<Status | null>(null);
@@ -235,6 +243,10 @@ function Fixture() {
     } else if (v === "timeline-running") {
       events.set(TIMELINE.slice(0, 5));
       status.set("running");
+    } else if (v?.startsWith("actions")) {
+      actions.set(v === "actions" ? "git" : (v.slice("actions-".length) as ReturnType<typeof actions>));
+      events.set(ACTIONS);
+      status.set("waiting");
     } else if (v === "kinds") {
       events.set(KINDS);
       status.set("waiting");
@@ -264,13 +276,43 @@ function Fixture() {
   return (
     <View class="flex-1 flex-row bg-background">
       <View class="flex-1">
-        <Flow events={events} status={status} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} turnDiff={turnDiff} />
+        <Flow events={events} status={status} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more}
+          turnDiff={turnDiff}
+          onEdit={(text) => did.set([...did(), `edit ${text}`])}
+          onRewind={async (turn) => {
+            if (actions() === "refuse") throw new Failed({ kind: "running", message: "session s1 is running" });
+            if (actions() === "lacking") throw new Failed({ kind: "no_checkpoint", message: "no checkpoint for turn 1" });
+            did.set([...did(), `rewind ${turn}`]);
+            rewoundTurn.set(turn);
+            if (actions() === "race") {
+              rewoundTurn.set(null);
+              events.set([...events(), at({ type: "status", status: "running", turn: 2 })]);
+            }
+            if (actions() === "rewind-lost") throw new Error("socket closed");
+          }}
+          onUndo={async () => {
+            did.set([...did(), "undo"]);
+            if (actions() === "undo-fails") throw new Failed({ kind: "git", message: "git restore failed" });
+            rewoundTurn.set(null);
+            if (actions() === "lost") throw new Error("socket closed");
+          }}
+          rewound={rewoundTurn}
+          checkpoints={() => actions() !== "none" && actions() !== "plain"}
+        />
       </View>
       <View style={{ width: 160, padding: space(4), gap: space(2) }}>
         <Text class="text-foreground">{`opened:${opened()}`}</Text>
         <Text class="text-foreground">{`continue:${continued()}`}</Text>
         <Text class="text-foreground">{`older:${older()}`}</Text>
         <Text class="text-foreground">{`reads:${reads().join(",")}`}</Text>
+        <Text class="text-foreground">{`did:${did().join(",")}`}</Text>
+        <View testID="run" role="button" onPress={() => {
+          events.set([...events(), at({ type: "status", status: "running", turn: 2 })]);
+          rewoundTurn.set(null);
+          status.set("running");
+        }}>
+          <Text class="text-foreground">run</Text>
+        </View>
         <View testID="finish" role="button" onPress={() => {
           events.set(early || reads().includes(7) ? RETRY : TIMELINE.slice(0, 8));
           status.set("waiting");

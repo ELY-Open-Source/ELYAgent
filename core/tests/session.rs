@@ -296,6 +296,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         seen: None,
         ended: None,
         attention: None,
+        undoable: None,
     };
     let mut thread = Thread::open(&dir.join("main.jsonl")).unwrap();
     for kind in events {

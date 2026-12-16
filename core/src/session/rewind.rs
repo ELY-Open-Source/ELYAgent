@@ -138,10 +138,24 @@ impl Sessions {
         let mut live = self.lock();
         let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         s.rewinding = false;
-        let after = restored?;
+        let after = match restored {
+            Ok(after) => after,
+            Err(e) if turn.is_some() && s.meta.undoable.is_some() => {
+                error!(session = %id, ?turn, error = %e, "rewind failed after the undo point may have moved; the earlier rewind is no longer offered for undo");
+                s.meta.undoable = None;
+                s.publish_meta();
+                if let Err(saved) = save(&self.root, &s.meta) {
+                    error!(session = %id, error = %format!("{saved:#}"), "cannot save the session after a failed rewind");
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
         s.meta.run.rewound = Some(turn.map_or(Rewound::Undone, Rewound::Turn));
-        save(&self.root, &s.meta).map_err(SessionError::Store)?;
+        s.meta.undoable = turn;
+        s.publish_meta();
         info!(session = %id, ?turn, "session files rewound");
+        save(&self.root, &s.meta).map_err(SessionError::Store)?;
         match after {
             Some(e) => {
                 error!(session = %id, error = %e, "files restored but the undo point was not recorded");

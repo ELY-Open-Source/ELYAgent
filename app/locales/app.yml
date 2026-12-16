@@ -188,6 +188,48 @@ flow.changes.title.one:
 flow.changes.title.other:
   en: "%{n} files changed"
   zh-CN: "改动 %{n} 个文件"
+flow.message.copy:
+  en: "Copy"
+  zh-CN: "复制"
+flow.message.copied:
+  en: "Copied"
+  zh-CN: "已复制"
+flow.message.copy_failed:
+  en: "Copy failed"
+  zh-CN: "复制失败"
+flow.message.edit:
+  en: "Edit and resend"
+  zh-CN: "编辑重发"
+flow.message.rewind:
+  en: "Rewind files to here"
+  zh-CN: "从这里回退文件"
+flow.rewind.title:
+  en: "Rewind files?"
+  zh-CN: "回退文件？"
+flow.rewind.body:
+  en: "Restores folder files to before this message. Agent conversation is not rewound. You can undo this."
+  zh-CN: "将文件恢复到此消息之前。仅回退文件，agent 对话不会回退，可撤销。"
+flow.rewind.confirm:
+  en: "Rewind files"
+  zh-CN: "回退文件"
+flow.rewind.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+flow.rewind.running:
+  en: "Cannot rewind while a turn or Worker is running"
+  zh-CN: "有轮次或 Worker 运行中，无法回退"
+flow.rewind.failed:
+  en: "Failed to rewind files"
+  zh-CN: "回退文件失败"
+flow.rewound:
+  en: "Files rewound to before this message"
+  zh-CN: "文件已回退到此消息之前"
+flow.rewound.undo:
+  en: "Undo"
+  zh-CN: "撤销"
+flow.rewound.undo_failed:
+  en: "Failed to undo rewind"
+  zh-CN: "撤销回退失败"
 flow.consult:
   en: "Asked %{role} · %{duration}"
   zh-CN: "咨询 %{role} · %{duration}"

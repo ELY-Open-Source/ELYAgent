@@ -145,6 +145,8 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     readFile: (target: FilesTarget, path: string) =>
       Promise.resolve().then(() => requireCore(target.machine).call("files.read", { session: target.session, path })),
     diffFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session })),
+    rewind: (target: FilesTarget, turn?: number) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("session.rewind", turn === undefined ? { session: target.session } : { session: target.session, turn })),
     turnDiff: (target: FilesTarget, turn: number) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session, turn })),
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),

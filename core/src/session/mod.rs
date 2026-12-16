@@ -131,6 +131,10 @@ pub struct Meta {
     /// Set when a turn ends, cleared when the next starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,
+    /// The turn the files were rewound to before, undoable until an undo or the next prompt; named apart from `Run.rewound`, which shares session.json.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub undoable: Option<u64>,
 }
 
 /// How the main agent's permission requests are answered: approved, forwarded to the user, or by read-only rules in the agent's plan mode if it has one.
@@ -695,6 +699,7 @@ impl Sessions {
             seen: Some(0),
             ended: None,
             attention: None,
+            undoable: None,
             tasks: None,
             progress: None,
             limit: None,

@@ -329,6 +329,18 @@ function App(props: { prefs: PrefsStore }) {
       .finally(() => composerState.endSending(key, tok));
   };
 
+  /** Edit and resend and file rewinds on the main thread's user messages. */
+  const messageActions = (sel: ThreadSelection) => ({
+    onEdit: (text: string) => {
+      composerState.setDraft(`${sel.machine}:${sel.session}`, text);
+      input.focus();
+    },
+    onRewind: (turn: number) => rpc.rewind(sel, turn).then(() => undefined),
+    onUndo: () => rpc.rewind(sel).then(() => undefined),
+    checkpoints: () => session()?.base != null,
+    rewound: () => session()?.undoable ?? null,
+  });
+
   const flow = () => {
     const current = view();
     const sel = selected();
@@ -344,6 +356,7 @@ function App(props: { prefs: PrefsStore }) {
         onContinue={resume}
         onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
         more={() => !current.complete()}
+        {...(sel.thread === "main" ? messageActions(sel) : {})}
       />
     );
   };
@@ -363,6 +376,7 @@ function App(props: { prefs: PrefsStore }) {
         onContinue={resume}
         onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
         more={() => !current.complete()}
+        {...messageActions(sel)}
       />
     );
   };

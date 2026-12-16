@@ -69,4 +69,8 @@ ended?: number,
 /**
  * Set when a turn ends, cleared when the next starts.
  */
-attention?: Attention | null, };
+attention?: Attention | null, 
+/**
+ * The turn the files were rewound to before, undoable until an undo or the next prompt; named apart from `Run.rewound`, which shares session.json.
+ */
+undoable?: number, };
