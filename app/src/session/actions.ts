@@ -11,6 +11,7 @@ import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
 import type { QueueAction } from "../protocol/QueueAction";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
+import type { Update } from "../protocol/Update";
 import type { ThreadSelection } from "../tree/model";
 
 type MachineCatalogs = ReturnType<typeof machineCatalogs>;
@@ -191,6 +192,8 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
       Promise.resolve().then(() => requireCore(target.machine).call("session.permit", { session: target.session, id, option })),
     rewind: (target: FilesTarget, turn?: number) =>
       Promise.resolve().then(() => requireCore(target.machine).call("session.rewind", turn === undefined ? { session: target.session } : { session: target.session, turn })),
+    update: (target: FilesTarget, change: Omit<Update, "session">) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("session.update", { session: target.session, ...change })),
     turnDiff: (target: FilesTarget, turn: number) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session, turn })),
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),

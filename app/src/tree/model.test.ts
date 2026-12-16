@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { ago, fallbackSelection, folderKey, formatProgress, isSelected, selectionExists, sidebarRows, statusVariant } from "./model";
+import { ago, fallbackSelection, folderKey, formatProgress, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, sidebarRows, statusVariant, unread } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -243,4 +243,60 @@ test("fallbackSelection falls back from a removed Worker thread to its live main
   expect(fallbackSelection(groups, { machine: "mac", session: "s1", thread: "reviewer" })).toEqual({ machine: "mac", session: "s1", thread: "reviewer" });
   expect(fallbackSelection(groups, { machine: "mac", session: "s1", thread: "writer" })).toEqual({ machine: "mac", session: "s1", thread: "main" });
   expect(fallbackSelection(groups, { machine: "mac", session: "gone", thread: "writer" })).toBeNull();
+});
+
+test("rowState ranks approval, input, running, failed, plan, done; unread compares the last turn end with what was read", () => {
+  expect(rowState(makeSession({ permits: ["p"], attention: "input", status: "running" }))).toBe("approval");
+  expect(rowState(makeSession({ attention: "input", status: "running" }))).toBe("input");
+  expect(rowState(makeSession({ status: "running" }))).toBe("running");
+  expect(rowState(makeSession({ status: "stuck" }))).toBe("failed");
+  expect(rowState(makeSession({ attention: "failed" }))).toBe("failed");
+  expect(rowState(makeSession({ attention: "plan" }))).toBe("plan");
+  expect(rowState(makeSession({ attention: "done" }))).toBe("done");
+  expect(rowState(makeSession())).toBeNull();
+  expect([unread(makeSession({ ended: 9, seen: 5 })), unread(makeSession({ ended: 5, seen: 5 })), unread(makeSession())]).toEqual([true, false, false]);
+});
+
+test("sidebarRows puts sessions that need the user on top, pinned ones first in their folder, archived ones in a collapsible section at the bottom", () => {
+  const sessions = [
+    makeSession({ id: "old", dir: "/a", active: 10 }),
+    makeSession({ id: "pin", dir: "/a", active: 5, pinned: true }),
+    makeSession({ id: "ask", dir: "/a", active: 20, permits: ["p1"] }),
+    makeSession({ id: "plan", dir: "/b", active: 30, attention: "plan", title: "Plan review" }),
+    makeSession({ id: "run", dir: "/b", active: 40, status: "running" }),
+    makeSession({ id: "gone", dir: "/a", active: 50, archived: true, attention: "failed" }),
+  ];
+  const keys = (r: { rows: { key: string }[] }) => r.rows.map((x) => x.key);
+  const open = sidebarRows([{ machine: mac, sessions }], { machine: "mac", session: "gone", thread: "main" }, none);
+  expect(keys(open)).toEqual([
+    SECTION_KEY.inbox,
+    "session:mac:plan",
+    "session:mac:ask",
+    folderKey("mac", "/b"),
+    "session:mac:run",
+    folderKey("mac", "/a"),
+    "session:mac:pin",
+    "session:mac:old",
+    SECTION_KEY.archived,
+    "session:mac:gone",
+  ]);
+  expect(open.target).toBe("session:mac:gone");
+  const shut = sidebarRows([{ machine: mac, sessions }], { machine: "mac", session: "gone", thread: "main" }, new Set([SECTION_KEY.archived]));
+  expect(keys(shut).slice(-1)).toEqual([SECTION_KEY.archived]);
+  expect(shut.target).toBe(SECTION_KEY.archived);
+  expect(keys(sidebarRows([{ machine: mac, sessions }], null, none, "review"))).toEqual([SECTION_KEY.inbox, "session:mac:plan"]);
+});
+
+test("readUpTo marks a turn end read only while the pushed main thread is on screen with Core online and holds that end", () => {
+  const ended = makeSession({ ended: 9, seen: 4 });
+  const on = { session: ended, pushedMain: true, shown: true, online: true, last: 9 };
+  expect(readUpTo(on)).toBe(9);
+  // A phone in the background, a hidden window, a Worker pushed, Core offline or the end not yet read in: nothing.
+  expect(readUpTo({ ...on, shown: false })).toBeNull();
+  expect(readUpTo({ ...on, pushedMain: false })).toBeNull();
+  expect(readUpTo({ ...on, online: false })).toBeNull();
+  expect(readUpTo({ ...on, last: 8 })).toBeNull();
+  // Back in front, or online again after a reconnect, the same end is asked for again; once Core pushes seen, never.
+  expect(readUpTo({ ...on, shown: true, online: true })).toBe(9);
+  expect(readUpTo({ ...on, session: makeSession({ ended: 9, seen: 9 }) })).toBeNull();
 });

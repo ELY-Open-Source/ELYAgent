@@ -131,6 +131,51 @@ tree.search:
 tree.folder.new:
   en: "New session in %{folder}"
   zh-CN: "在 %{folder} 中新建会话"
+tree.inbox:
+  en: "Needs attention"
+  zh-CN: "需要处理"
+tree.archived:
+  en: "Archived"
+  zh-CN: "已归档"
+tree.state.approval:
+  en: "Approval"
+  zh-CN: "待审批"
+tree.state.input:
+  en: "Waiting"
+  zh-CN: "等你输入"
+tree.state.failed:
+  en: "Failed"
+  zh-CN: "失败"
+tree.state.plan:
+  en: "Plan ready"
+  zh-CN: "计划就绪"
+tree.unread:
+  en: "Unread"
+  zh-CN: "未读"
+tree.pinned:
+  en: "Pinned"
+  zh-CN: "已置顶"
+session.pin:
+  en: "Pin"
+  zh-CN: "置顶"
+session.unpin:
+  en: "Unpin"
+  zh-CN: "取消置顶"
+session.rename:
+  en: "Rename"
+  zh-CN: "重命名"
+session.archive:
+  en: "Archive"
+  zh-CN: "归档"
+session.unarchive:
+  en: "Unarchive"
+  zh-CN: "取消归档"
+session.rename.field:
+  en: "Session name"
+  zh-CN: "会话名称"
+session.update.failed:
+  en: "Failed to update session: %{reason}"
+  zh-CN: "更新会话失败：%{reason}"
 status.running:
   en: Running
   zh-CN: 运行中

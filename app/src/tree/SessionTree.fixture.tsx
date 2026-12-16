@@ -82,7 +82,7 @@ const MULTI: MachineSessions[] = [
         id: "b",
         dir: "/home/dev/csv",
         title: "Export CSV encoding",
-        status: "stuck",
+        status: "waiting",
         goal: true,
         progress: { open: 4, done: 5, failed: 0 },
         workers: [{ role: { name: "writer", agent: "agy" } }],
@@ -99,6 +99,15 @@ const ALL_OFFLINE: MachineSessions[] = [
   },
 ];
 
+const INBOX: Session[] = [
+  session({ id: "ask", title: "Needs approval", permits: ["p1"], active: START - 2 * MIN }),
+  session({ id: "plan", dir: "/work/tools", title: "Plan the migration", attention: "plan", active: START - 5 * MIN }),
+  session({ id: "fresh", title: "未读回复的会话标题很长很长很长很长很长很长很长很长很长很长", attention: "done", ended: 9, seen: 4, active: START - 8 * MIN }),
+  session({ id: "goal", title: "Goal asks", goal: true, progress: { open: 3, done: 2, failed: 0 }, permits: ["p2"], active: START - 3 * MIN }),
+  session({ id: "pinme", title: "Pin me", active: START - 20 * MIN }),
+  session({ id: "shelf", title: "Old work", archived: true, active: START - 30 * MIN }),
+];
+
 /** Settings' Escape as the app makes it: not from a text field. */
 function SettingsEscape(props: { onClose: () => void }) {
   escapeLayer({ close: props.onClose, text: false });
@@ -106,14 +115,16 @@ function SettingsEscape(props: { onClose: () => void }) {
 }
 
 function Fixture() {
-  const mode = signal<"single" | "multi" | "all-offline">("single");
+  const mode = signal<"single" | "multi" | "all-offline" | "inbox">("single");
+  const inbox = signal(INBOX);
+  const updates = signal<string[]>([]);
   const selected = signal<ThreadSelection | null>(null);
   const created = signal({ count: 0, at: "none" });
   const settings = signal(false);
   const dock = signal(false);
   const dockMode = signal<PanelMode>("followup");
   Storage.getItem("scenario").then((v) => {
-    if (v === "single" || v === "multi" || v === "all-offline") mode.set(v);
+    if (v === "single" || v === "multi" || v === "all-offline" || v === "inbox") mode.set(v);
   });
   const bumped = signal(false);
   const removed = signal<ReadonlySet<string>>(new Set());
@@ -121,12 +132,16 @@ function Fixture() {
   const failDelete = signal(false);
   const deletedLog = signal("none");
   host.on("bump", () => bumped.set(true));
+  host.on("remote-pin", () => inbox.set(inbox().map((s) => (s.id === "pinme" ? { ...s, pinned: true, archived: true } : s))));
   host.on<boolean>("fail-delete", (on) => failDelete.set(Boolean(on)));
   const filterRemoved = (list: MachineSessions[]): MachineSessions[] =>
     list.map((m) => ({ ...m, sessions: m.sessions.filter((s) => !removed().has(`${m.machine.id}:${s.id}`)) }));
   const single = (): MachineSessions[] =>
     bumped() ? [{ ...SINGLE[0], sessions: SINGLE[0].sessions.map((s) => (s.id === "older" ? { ...s, active: START + MIN } : s)) }] : SINGLE;
-  const machines = () => filterRemoved(mode() === "multi" ? MULTI : mode() === "all-offline" ? ALL_OFFLINE : single());
+  const machines = () =>
+    filterRemoved(
+      mode() === "multi" ? MULTI : mode() === "all-offline" ? ALL_OFFLINE : mode() === "inbox" ? [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: inbox() }] : single(),
+    );
   const confirmDelete = async (target: DeleteTarget) => {
     if (failDelete()) throw new Error("delete failed");
     const key = `${target.machine}:${target.session.id}`;
@@ -148,6 +163,11 @@ function Fixture() {
             created.set({ count: created().count + 1, at: at ? `${at.machine}:${at.dir}` : "none" });
           }}
           onDelete={platform.desktop ? (target) => deleteTarget.set(target) : undefined}
+          onUpdate={async (target, change) => {
+            updates.set([...updates(), `${target.session}:${JSON.stringify(change)}`]);
+            if (change.title === "boom") throw new Error("a title has 1 to 80 characters, not 0");
+            inbox.set(inbox().map((s) => (s.id === target.session ? { ...s, ...change } : s)));
+          }}
           onSettings={() => settings.set(!settings())}
           settingsOpen={settings}
         />
@@ -158,6 +178,7 @@ function Fixture() {
         <Text testID="new-count" class="text-foreground">{`new:${created().count}:${created().at}`}</Text>
         <Text testID="deleted" class="text-foreground">{`deleted:${deletedLog()}`}</Text>
         <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
+        <Text testID="updates" class="text-foreground">{`updates:${updates().join("|")}`}</Text>
         <Input testID="note" accessibilityLabel="Note" class="text-foreground" />
         {settings() ? <SettingsEscape onClose={() => settings.set(false)} /> : null}
       </View>

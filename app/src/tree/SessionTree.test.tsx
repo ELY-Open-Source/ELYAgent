@@ -444,3 +444,93 @@ test("offline machine disables session delete and phone omits desktop session de
   await phone.waitFor("id:session:local:swarm");
   expect(phone.shows("id:session-delete:local:swarm")).toBe(false);
 });
+
+test("Needs attention holds approval and plan sessions on top with their state; Archived folds at the bottom; an unread reply shows a dot", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "inbox" } });
+  await app.waitFor("id:section:inbox");
+  const y = (id: string) => app.layout(`id:${id}`)!.y;
+  expect(y("section:inbox")).toBeLessThan(y("session:local:ask"));
+  expect(y("session:local:plan")).toBeLessThan(y("folder:local:/work/pay"));
+  expect(app.shows("text:Approval")).toBe(true);
+  expect(app.shows("text:Plan ready")).toBe(true);
+  expect(app.accessibility("id:session:local:ask")!.label).toMatch(/^Approval, Needs approval, /);
+  expect(app.shows("id:unread:local:fresh")).toBe(true);
+  expect(app.accessibility("id:session:local:fresh")!.label).toMatch(/^Done, .*, Unread$/);
+  // A long title shortens and leaves its unread dot inside the title box.
+  const dot = app.layout("id:unread:local:fresh")!;
+  const box = app.layout("id:title:local:fresh")!;
+  expect(dot.x + dot.width).toBeLessThanOrEqual(box.x + box.width);
+  expect(dot.width).toBe(6);
+  // An approval outranks Goal progress at the row's end; the label keeps both.
+  expect(app.accessibility("id:session:local:goal")!.label).toMatch(/^Approval, Goal asks, 2\/5/);
+  expect(app.shows("text:2/5")).toBe(false);
+
+  expect(app.accessibility("id:section:archived")!.label).toBe("Archived");
+  expect(app.shows("id:session:local:shelf")).toBe(false);
+  await app.press("id:section:archived");
+  await app.waitFor("id:session:local:shelf");
+  expect(y("section:archived")).toBeLessThan(y("session:local:shelf"));
+});
+
+test("the row's context menu pins, renames and archives through onUpdate; Escape cancels a rename and Core's error shows over the list", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "inbox" } });
+  await app.waitFor("id:session:local:pinme");
+  await app.rightClick("id:session:local:pinme");
+  expect(app.menu()!.map((m) => m.label)).toEqual(["Pin", "Rename", "Archive", "Delete session"]);
+  await app.chooseMenuItem("Pin");
+  await app.waitFor("id:pinned:local:pinme");
+  expect(app.accessibility("id:session:local:pinme")!.label).toContain("Pinned");
+  const pay = app.layout("id:folder:local:/work/pay")!.y;
+  expect(app.layout("id:session:local:pinme")!.y).toBe(pay + app.layout("id:folder:local:/work/pay")!.height);
+  await app.rightClick("id:session:local:pinme");
+  expect(app.menu()!.map((m) => m.label)[0]).toBe("Unpin");
+  await app.closeMenu();
+
+  await app.rightClick("id:session:local:pinme");
+  await app.chooseMenuItem("Rename");
+  await app.waitFor("id:rename:local:pinme");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:rename:local:pinme"));
+  expect(app.shows("text:Pin me")).toBe(true);
+
+  await app.rightClick("id:session:local:pinme");
+  await app.chooseMenuItem("Rename");
+  await app.clear("id:rename:local:pinme");
+  await app.type("id:rename:local:pinme", "Renamed work");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:Renamed work");
+
+  await app.rightClick("id:session:local:pinme");
+  await app.chooseMenuItem("Rename");
+  await app.clear("id:rename:local:pinme");
+  await app.type("id:rename:local:pinme", "boom");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:tree-update-error");
+  expect(app.shows("text:Failed to update session: a title has 1 to 80 characters, not 0")).toBe(true);
+
+  await app.rightClick("id:session:local:pinme");
+  await app.chooseMenuItem("Archive");
+  await app.waitUntil(() => !app.shows("id:session:local:pinme"));
+  expect(app.shows("id:tree-update-error")).toBe(false);
+  expect(app.shows("text:updates:pinme:{\"pinned\":true}|pinme:{\"title\":\"Renamed work\"}|pinme:{\"title\":\"boom\"}|pinme:{\"archived\":true}")).toBe(true);
+});
+
+test("on a phone a held row opens a sheet with the same actions but Delete", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { width: 390, height: 844, platform: "android", storage: { scenario: "inbox" } });
+  await app.waitFor("id:session:local:pinme");
+  await app.longPress("id:session:local:pinme");
+  await app.waitFor("id:session-action:archive");
+  expect(["pin", "rename", "archive", "delete"].map((a) => app.shows(`id:session-action:${a}`))).toEqual([true, true, true, false]);
+  await app.press("id:session-action:archive");
+  await app.waitUntil(() => !app.shows("id:session:local:pinme"));
+});
+
+test("a menu item does what its label said when the menu opened, even after another client changed the session", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "inbox" } });
+  await app.waitFor("id:session:local:pinme");
+  await app.rightClick("id:session:local:pinme");
+  expect(app.menu()!.map((m) => m.label).slice(0, 3)).toEqual(["Pin", "Rename", "Archive"]);
+  await app.host.send("remote-pin");
+  await app.chooseMenuItem("Pin");
+  await app.waitFor("text:updates:pinme:{\"pinned\":true}");
+});

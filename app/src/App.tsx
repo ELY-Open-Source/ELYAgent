@@ -4,6 +4,7 @@ import {
   computed,
   createAnimatedValue,
   effect,
+  lifecycle,
   mount,
   platform,
   reduceMotion,
@@ -54,7 +55,7 @@ import { PrefsStore, windowLook } from "./settings/prefs";
 import { createSettingsNav, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
-import { fallbackSelection, isSelected, selectionExists, type ThreadSelection } from "./tree/model";
+import { fallbackSelection, isSelected, readUpTo, selectionExists, type ThreadSelection } from "./tree/model";
 import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
 import { SessionTree } from "./tree/SessionTree";
 
@@ -65,6 +66,8 @@ type NavState = {
 };
 
 let window: WindowRef | undefined;
+/** The main window, once made: whether it is on screen gates marking replies read. */
+const mainWindow = signal<WindowRef | undefined>(undefined);
 const show = () => window?.focus();
 
 function App(props: { prefs: PrefsStore }) {
@@ -632,6 +635,31 @@ function App(props: { prefs: PrefsStore }) {
     );
   };
 
+  /** Marks the main thread's last turn end read while it is on screen; Core's pushed `seen` ends it, a reconnect retries it. */
+  const marking = new Set<string>();
+  effect(() => {
+    const sel = mainNav()?.selection;
+    const cur = session();
+    const main = mainView();
+    if (!sel || !cur || !main || cur.id !== sel.session) return;
+    const pushed = watching()?.selection;
+    const ended = readUpTo({
+      session: cur,
+      pushedMain: pushed?.machine === sel.machine && pushed.session === sel.session && pushed.thread === "main",
+      shown: !settings.wanted() && (desktop ? mainWindow()?.state()?.visible === true : lifecycle() === "active" && detailOpen()),
+      online: coreFor(sel.machine)?.state() === "open",
+      last: main.last(),
+    });
+    if (ended === null) return;
+    const mark = `${sel.machine}:${cur.id}:${ended}`;
+    if (marking.has(mark)) return;
+    marking.add(mark);
+    rpc
+      .update(sel, { seen: ended })
+      .catch((e: unknown) => console.error(`app: marking ${mark} read failed: ${e}`))
+      .finally(() => marking.delete(mark));
+  });
+
   const asks = computed<Ask[]>(() => {
     const ids = session()?.permits ?? [];
     const sel = selected();
@@ -798,6 +826,7 @@ function App(props: { prefs: PrefsStore }) {
       onSelect={pickFromTree}
       onNew={startNewSession}
       onDelete={desktop ? (target) => deleteTarget.set(target) : undefined}
+      onUpdate={(target, change) => rpc.update(target, change).then(() => undefined)}
       onSettings={toggleSettings}
       settingsOpen={settings.wanted}
       settingsRef={(r) => (settingsBtnRef = r)}
@@ -954,7 +983,10 @@ mount(() => {
       transparent={initLook.transparent}
       closeOnPress={false}
       onClosePress={() => window?.hide()}
-      ref={(w) => (window = w)}
+      ref={(w) => {
+        window = w;
+        mainWindow.set(w);
+      }}
     >
       <App prefs={prefs} />
     </Window>

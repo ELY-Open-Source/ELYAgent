@@ -29,8 +29,9 @@ type RowBase = {
   y: number;
 };
 
-/** A row of the sidebar list: a machine's name (with more than one machine), a folder, a session in it, or a Worker of the selected session. */
+/** A row of the sidebar list: a section's head (Needs attention, Archived), a machine's name (with more than one machine), a folder, a session, or a Worker of the selected session. */
 export type SidebarRow =
+  | (RowBase & { kind: "section"; section: "inbox" | "archived"; open: boolean })
   | (RowBase & { kind: "machine" })
   | (RowBase & { kind: "folder"; dir: string; label: string; open: boolean })
   | (RowBase & { kind: "session"; session: Session })
@@ -43,8 +44,38 @@ export const folderKey = (machine: string, dir: string) => `folder:${machine}:${
 const fold = (text: string) => Array.from(text, (c) => c.toLowerCase().toUpperCase().toLowerCase()).join("");
 
 const byActivity = (a: Session, b: Session) => b.active - a.active || b.created - a.created || a.id.localeCompare(b.id);
+const pinnedFirst = (a: Session, b: Session) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || byActivity(a, b);
 
-/** A machine's sessions by folder: newest activity first, among folders and within each. */
+/** What a session row shows, by priority: an approval waits, input waits, a turn runs, it failed, a plan is ready, it is done. */
+export type RowState = "approval" | "input" | "running" | "failed" | "plan" | "done";
+
+export function rowState(session: Session): RowState | null {
+  if (session.permits?.length) return "approval";
+  if (session.attention === "input") return "input";
+  if (session.status === "running") return "running";
+  if (session.attention === "failed" || session.status === "stuck") return "failed";
+  if (session.attention === "plan") return "plan";
+  if (session.attention === "done" || session.status === "done") return "done";
+  return null;
+}
+
+/** The states the Needs attention section holds. */
+const NEEDS: ReadonlySet<RowState | null> = new Set<RowState | null>(["approval", "input", "failed", "plan"]);
+export const needsYou = (session: Session) => !session.archived && NEEDS.has(rowState(session));
+
+/** A reply the user has not read: a turn ended after the sequence read up to. */
+export const unread = (session: Session) => (session.ended ?? 0) > (session.seen ?? 0);
+
+/** The turn end to mark read, when the main thread on screen is the one Core pushes, Core is online and the view holds an end above what was read; else null. */
+export function readUpTo(at: { session: Session; pushedMain: boolean; shown: boolean; online: boolean; last: number | null }): number | null {
+  const ended = at.session.ended ?? 0;
+  if (!at.pushedMain || !at.shown || !at.online || ended <= (at.session.seen ?? 0) || (at.last ?? 0) < ended) return null;
+  return ended;
+}
+
+export const SECTION_KEY = { inbox: "section:inbox", archived: "section:archived" } as const;
+
+/** A machine's sessions by folder: newest activity first among folders, pinned then newest within each. */
 function folders(sessions: readonly Session[]): { dir: string; sessions: Session[] }[] {
   const by = new Map<string, Session[]>();
   for (const session of [...sessions].sort(byActivity)) {
@@ -52,10 +83,10 @@ function folders(sessions: readonly Session[]): { dir: string; sessions: Session
     if (list) list.push(session);
     else by.set(session.dir, [session]);
   }
-  return [...by].map(([dir, list]) => ({ dir, sessions: list }));
+  return [...by].map(([dir, list]) => ({ dir, sessions: list.sort(pinnedFirst) }));
 }
 
-/** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's while that is collapsed. A query keeps the sessions whose title holds it in any case, with their folders and machines. */
+/** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's or section's while that is collapsed. Sessions that need the user sit in Needs attention on top, archived ones in Archived at the bottom (collapsed until opened), the rest in their folders. A query keeps the sessions whose title holds it in any case, with their folders and machines. */
 export function sidebarRows(
   groups: readonly MachineSessions[],
   selected: ThreadSelection | null,
@@ -72,33 +103,51 @@ export function sidebarRows(
     y = row.y + rowHeight;
   };
   const at = (pad: number) => ({ pad, y: y + pad });
-  for (const { machine, sessions } of groups) {
-    const kept = q ? sessions.filter((s) => fold(s.title).includes(q)) : sessions;
-    if (q && !kept.length) continue;
+  const pushSession = (machine: Machine, session: Session) => {
+    const own = `${machine.id}:${session.id}`;
+    push({ kind: "session", key: `session:${own}`, machine, session, ...at(0) });
+    if (selected?.machine !== machine.id || selected.session !== session.id) return;
+    if (selected.thread === "main") target = `session:${own}`;
+    for (const worker of session.workers ?? []) {
+      const role = worker.role.name;
+      push({ kind: "worker", key: `worker:${own}:${role}`, machine, session, role, ...at(0) });
+      if (selected.thread === role) target = `worker:${own}:${role}`;
+    }
+  };
+  const holds = (machine: Machine, list: readonly Session[]) => selected?.machine === machine.id && list.some((s) => s.id === selected.session);
+  const kept = groups.map(({ machine, sessions }) => ({ machine, sessions: q ? sessions.filter((s) => fold(s.title).includes(q)) : sessions }));
+  const flat = (pick: (s: Session) => boolean) =>
+    kept.flatMap(({ machine, sessions }) => sessions.filter(pick).map((session) => ({ machine, session }))).sort((a, b) => byActivity(a.session, b.session));
+
+  const inbox = flat(needsYou);
+  if (inbox.length) {
+    push({ kind: "section", key: SECTION_KEY.inbox, section: "inbox", open: true, machine: inbox[0].machine, ...at(0) });
+    for (const { machine, session } of inbox) pushSession(machine, session);
+  }
+  for (const { machine, sessions } of kept) {
+    const rest = sessions.filter((s) => !s.archived && !needsYou(s));
+    if (q && !rest.length) continue;
     if (groups.length > 1) push({ kind: "machine", key: `machine:${machine.id}`, machine, ...at(rows.length ? MACHINE_GAP : 0) });
-    const list = folders(kept);
-    const dirs = sessions.map((s) => s.dir);
-    for (const folder of list) {
+    const dirs = groups.find((g) => g.machine.id === machine.id)!.sessions.map((s) => s.dir);
+    for (const folder of folders(rest)) {
       const key = folderKey(machine.id, folder.dir);
       const open = !collapsed.has(key);
       const after = rows.length > 0 && rows[rows.length - 1].kind !== "machine";
       push({ kind: "folder", key, machine, dir: folder.dir, label: folderLabel(folder.dir, dirs), open, ...at(after ? FOLDER_GAP : 0) });
-      const holds = selected?.machine === machine.id && folder.sessions.some((s) => s.id === selected.session);
       if (!open) {
-        if (holds) target = key;
+        if (holds(machine, folder.sessions)) target = key;
         continue;
       }
-      for (const session of folder.sessions) {
-        const own = `${machine.id}:${session.id}`;
-        push({ kind: "session", key: `session:${own}`, machine, session, ...at(0) });
-        if (selected?.machine !== machine.id || selected.session !== session.id) continue;
-        if (selected.thread === "main") target = `session:${own}`;
-        for (const worker of session.workers ?? []) {
-          const role = worker.role.name;
-          push({ kind: "worker", key: `worker:${own}:${role}`, machine, session, role, ...at(0) });
-          if (selected.thread === role) target = `worker:${own}:${role}`;
-        }
-      }
+      for (const session of folder.sessions) pushSession(machine, session);
+    }
+  }
+  const archived = flat((s) => Boolean(s.archived));
+  if (archived.length) {
+    const open = !collapsed.has(SECTION_KEY.archived);
+    push({ kind: "section", key: SECTION_KEY.archived, section: "archived", open, machine: archived[0].machine, ...at(rows.length ? MACHINE_GAP : 0) });
+    for (const { machine, session } of archived) {
+      if (open) pushSession(machine, session);
+      else if (holds(machine, [session])) target = SECTION_KEY.archived;
     }
   }
   return { rows, target };
