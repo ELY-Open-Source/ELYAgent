@@ -54,22 +54,17 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
       - name: Build Windows graphical installer and upload
-        shell: powershell
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $env:PATH = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:PATH"
-          $ver = $env:RELEASE_TAG.TrimStart("v")
-          & packaging\windows\package.ps1 -Version $ver
-          gh release view $env:RELEASE_TAG *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $env:RELEASE_TAG --title "Ely $($env:RELEASE_TAG)" --generate-notes
-            if ($LASTEXITCODE -ne 0) { gh release view $env:RELEASE_TAG *> $null }
-          }
-          gh release upload $env:RELEASE_TAG "dist\Ely-$ver-windows-x64-setup.exe" --clobber
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          ver="${RELEASE_TAG#v}"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1 -Version "$ver"
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
+          gh release upload "$RELEASE_TAG" "dist/Ely-$ver-windows-x64-setup.exe" --clobber
 
   linux:
     runs-on: [self-hosted, omarchy-amd64]
