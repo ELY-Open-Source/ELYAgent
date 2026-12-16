@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 27 requests.
+/// The 28 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -96,6 +96,9 @@ pub enum Call {
     WorkflowsSave(WorkflowSave),
     #[serde(rename = "workflows.delete")]
     WorkflowsDelete(Named),
+    /// Asks GitHub for the latest release of ELY.
+    #[serde(rename = "update.check")]
+    UpdateCheck,
     /// Loopback connections only.
     #[serde(rename = "link.get")]
     LinkGet,
@@ -132,6 +135,7 @@ impl Call {
             Self::WorkflowsList => "workflows.list",
             Self::WorkflowsSave(_) => "workflows.save",
             Self::WorkflowsDelete(_) => "workflows.delete",
+            Self::UpdateCheck => "update.check",
             Self::LinkGet => "link.get",
             Self::LinkSet(_) => "link.set",
         }
@@ -492,6 +496,8 @@ pub enum Reply {
     WorkflowsSave,
     #[serde(rename = "workflows.delete")]
     WorkflowsDelete,
+    #[serde(rename = "update.check")]
+    UpdateCheck(Release),
     #[serde(rename = "link.get")]
     LinkGet(Link),
     /// `login` is the URL to open to sign in when needed; `id` is the committed machine ID for Cloudflare.
@@ -516,6 +522,15 @@ pub struct Answer {
 pub struct FollowupTurn {
     pub question: String,
     pub answer: String,
+}
+
+/// This Core's version and the latest GitHub release; `url` is the release page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Release {
+    pub current: String,
+    pub latest: String,
+    pub url: String,
+    pub newer: bool,
 }
 
 /// None lists the home folder; on Windows "" lists the drives.

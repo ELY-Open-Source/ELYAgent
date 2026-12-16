@@ -119,11 +119,11 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **存储。** 每条线程一个只追加的 JSONL 文件，每个事件带递增序号，不用数据库。续接时 `session/load` 会先回放历史，回放内容不写入线程，读线程只以 JSONL 为准。事件有 11 种：用户消息（附件只记元数据）、agent 文本、思考、非文本内容（图片、音频、资源，只记类型和地址）、工具调用、计划、本轮 token 用量、咨询、状态变化、错误、权限请求（请求与结果同 id，各一条）。agent 的斜杠命令列表和上下文用量存在会话信息里，不进线程。
 
-**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 27 个请求和 2 个推送。
+**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 28 个请求和 2 个推送。
 
 - 会话 13 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`session.permit`、`session.rewind`、`session.queue`、`session.update`、`dirs.list`。`session.update` 改名、置顶、归档或标为已读到主线程某个序号；会话信息记下最后一次轮次结束的序号，高于已读序号即未读。轮次结束时记下需要处理的原因：卡住为失败；Goal 完成或正常结束且队列空为完成（计划模式下为计划就绪）；停止后队列非空、或 agent 未正常结束为等你输入；新一轮开始时清除，读到轮次结束时清除「完成」。待审批与工作中直接看待审批请求与状态。运行中发出的消息进入会话的队列（存在会话信息里，停止和重启后保留），当前轮结束后按顺序合成一轮发出；停止的那一轮结束时只发出停止之后送来或要求立即发送的消息，其余留在队列里。`session.queue` 编辑、移动、取消或立即发送一条排队消息：立即发送在空闲时直接开一轮，运行中先停止当前轮（ACP 没有中途插话）。`session.rewind` 把会话目录的文件恢复到某一轮开始前的检查点（不带轮号时撤销上一次回退），agent 的上下文不回退；运行中拒绝，回退前先记下当前文件以便撤销，下一轮提示词告诉 agent 文件已回退。`session.goal` 随时开关或替换 Goal，并可设轮数上限与 token 预算（从开启或替换时计数，到达后 Goal 不再续跑或重试，转为卡住）；`session.config` 在同 agent 内切换模型、思考强度与权限模式（`auto` 自动批准、`ask` 转发审批、`plan` 计划模式或只读规则）；`session.permit` 用 agent 给出的选项回答一条待审批请求；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`session.create` 与 `session.send` 可带附件：图片以 base64 传入（png、jpeg、gif、webp，解码后 ≤ 5 MiB），Core 存到会话目录 `attachments/` 下，发给 agent 时作为图片块；会话目录内的文件按相对路径引用，发给 agent 时作为 `file://` 资源链接。agent 未声明图片能力时这一轮以错误结束。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
 - 内容 6 个：`thread.read`、`followup.ask`、`files.tree`、`files.read`、`files.diff`、`session.git`。`session.git` 读会话目录所在分支、上游、待推送提交数、目录下未提交文件数与分支的 PR（`gh pr view`），或在目录下提交（只暂存并提交会话目录内的改动，不含 Core 数据目录）、推送（按当时检出的分支名推到它的远端上游；没有远端上游或跟踪的是本地分支时推到 `origin` 并设上游）、建 PR（`gh pr create`，须已推送且无待推送提交）；提交、推送、建 PR 在会话运行中拒绝，同一会话的 `session.git` 依次执行；git 或 gh 失败时原样报错，gh 读不到 PR 时只报这一项；命令成功但随后读不到状态时回复空，前端再读一次。读到的 PR 记在会话信息里，侧栏行显示编号与状态。`files.diff` 带轮号时给出这一轮的改动：从这一轮的检查点到下一轮的检查点，最后一轮到当前文件。
-- 设置 8 个：`agents.list`、`agents.update`、`agents.login`、`workflows.list`、`workflows.save`、`workflows.delete`、`link.get`、`link.set`。后两个用来选连接方式和发起登录，只接受本机回环连接。
+- 设置 9 个：`agents.list`、`agents.update`、`agents.login`、`workflows.list`、`workflows.save`、`workflows.delete`、`update.check`、`link.get`、`link.set`。`update.check` 向 GitHub Releases 查最新发布，返回 Core 当前版本、最新版本、发布页地址与是否更新，不下载不安装。最后两个用来选连接方式和发起登录，只接受本机回环连接。
 - 推送 2 个：`session`（会话状态和进度变化）、`event`（线程新增事件，只推前端当前打开的线程）。
 
 ## 工作流（Swarm 与 Goal）
@@ -188,7 +188,7 @@ writer: agy gemini-4-neon medium
 - 连接：二选一。桌面端配置本机 Core，手机端配置手机自己；Cloudflare 填 hub 地址和配对码，Tailscale 点登录。
 - Agent：检测到的 agent 及版本，逐个启用；每个 agent 下的模型，逐个启用或手动添加；添加自定义 ACP agent。
 - 工作流：列表；编辑名称、角色表和 prompt；复制、删除、设为默认。
-- 外观：ELY-NSH 的配色，在 Omarchy 上跟随系统主题；桌面端另有桌面通知开关（默认开）：出现新的审批请求，或一轮结束且需要处理（等你输入、失败、计划就绪、完成）时发系统通知，窗口在前台且正看该会话时不发，点通知打开该会话。
+- 外观：ELY-NSH 的配色，在 Omarchy 上跟随系统主题；桌面端另有桌面通知开关（默认开）：出现新的审批请求，或一轮结束且需要处理（等你输入、失败、计划就绪、完成）时发系统通知，窗口在前台且正看该会话时不发，点通知打开该会话。桌面端外观页另有版本卡片：打开时经本机 Core 查一次最新版本，有新版本显示下载按钮（在浏览器打开发布页），可手动再查。
 - 语言：中文、英文。
 - 快捷键（桌面端）：每条命令一行，点按键框后按新组合键改绑（Esc 取消，Backspace 清除，须带修饰键或为 F1–F24，系统保留的拒绝，已被占用的从原命令移过来），可恢复默认；表存本机。
 

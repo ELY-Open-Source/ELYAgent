@@ -20,6 +20,7 @@ pub mod session;
 pub mod store;
 pub mod text;
 pub mod up;
+pub mod update;
 pub mod workflow;
 
 /// A fresh `<repo>/.tmp/<name>-<pid>` directory; links are removed, never followed, so tests stay inside the repo.

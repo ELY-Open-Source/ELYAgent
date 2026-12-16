@@ -14,6 +14,7 @@ import { MobileShell } from "./mobile/MobileShell";
 import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
 import { createNotify } from "./net/notify";
+import { createUpdateCheck } from "./net/update";
 import type { ThreadView } from "./net/core";
 import { useDesktopCoreLauncher } from "./net/desktopCore";
 import { createLinkStatus } from "./net/linkStatus";
@@ -228,10 +229,7 @@ function App(props: { prefs: PrefsStore }) {
     listed: (machine) => coreFor(machine)?.listed() === true,
     selected,
     viewing: (machine, session) => mainWindow()?.state()?.focused === true && !settings.wanted() && selected()?.machine === machine && selected()?.session === session,
-    open: (sel) => {
-      show();
-      pickFromTree(sel);
-    },
+    open: (sel) => (show(), pickFromTree(sel)),
   });
 
   const pick = (next: ThreadSelection) => {
@@ -449,6 +447,7 @@ function App(props: { prefs: PrefsStore }) {
 
   const { localOnline, tailscaleExpired, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
   const connOnline = () => (desktop ? localOnline() : true);
+  const update = desktopConn ? createUpdateCheck(localOnline, () => desktopConn.local.call("update.check")) : undefined;
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
   const setLink = (choice: LinkChoice) => (desktopConn ? desktopConn.local.call("link.set", choice) : mobileConn!.setLink(choice));
 
@@ -943,6 +942,7 @@ function App(props: { prefs: PrefsStore }) {
           agents={renderAgents}
           workflows={renderWorkflows}
           notify={notify ?? undefined}
+          update={update}
           shortcuts={{ table: shortcuts!, label: (id) => commands[id].label() }}
         />
       )}

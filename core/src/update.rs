@@ -1,0 +1,96 @@
+//! `update.check`: the latest GitHub release against this Core's version; nothing is downloaded or installed.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use tracing::{info, warn};
+
+use crate::protocol::{ErrorKind, Failure, Release};
+
+const LATEST: &str = "https://api.github.com/repos/ELY-Open-Source/ELYAgent/releases/latest";
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Deserialize)]
+struct Latest {
+    tag_name: String,
+    html_url: String,
+}
+
+pub async fn check() -> Result<Release, Failure> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(concat!("ely/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| fail(ErrorKind::Io, format!("update check client: {e}")))?;
+    let resp = client
+        .get(LATEST)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| fail(ErrorKind::Upstream, format!("GitHub releases unreachable: {e}")))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        warn!(%status, "update check rate limited by GitHub");
+        return Err(fail(ErrorKind::RateLimited, format!("GitHub releases rate limited ({status})")));
+    }
+    if !status.is_success() {
+        warn!(%status, "update check failed");
+        return Err(fail(ErrorKind::Upstream, format!("GitHub releases answered {status}")));
+    }
+    let latest: Latest = resp.json().await.map_err(|e| fail(ErrorKind::Upstream, format!("GitHub release reply: {e}")))?;
+    release(latest, CURRENT)
+}
+
+fn release(l: Latest, current: &str) -> Result<Release, Failure> {
+    let latest = l.tag_name.strip_prefix('v').unwrap_or(&l.tag_name).to_owned();
+    let newer = parse(&latest)? > parse(current)?;
+    info!(current, latest = %latest, newer, "update checked");
+    Ok(Release { current: current.to_owned(), latest, url: l.html_url, newer })
+}
+
+fn parse(version: &str) -> Result<(u64, u64, u64), Failure> {
+    let bad = || fail(ErrorKind::Upstream, format!("release version is not x.y.z: {version:?}"));
+    let mut parts = version.split('.').map(|p| match p.bytes().all(|b| b.is_ascii_digit()) {
+        true => p.parse::<u64>().map_err(|_| bad()),
+        false => Err(bad()),
+    });
+    let triple = (parts.next().ok_or_else(bad)??, parts.next().ok_or_else(bad)??, parts.next().ok_or_else(bad)??);
+    if parts.next().is_some() {
+        return Err(bad());
+    }
+    Ok(triple)
+}
+
+fn fail(kind: ErrorKind, message: String) -> Failure {
+    Failure { kind, message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn latest(tag: &str) -> Latest {
+        Latest { tag_name: tag.to_owned(), html_url: format!("https://github.com/ELY-Open-Source/ELYAgent/releases/tag/{tag}") }
+    }
+
+    #[test]
+    fn newer_tag_is_offered_with_its_page() {
+        let r = release(latest("v0.1.10"), "0.1.9").unwrap();
+        assert!(r.newer);
+        assert_eq!((r.current.as_str(), r.latest.as_str()), ("0.1.9", "0.1.10"));
+        assert!(r.url.ends_with("/tag/v0.1.10"));
+    }
+
+    #[test]
+    fn same_or_older_tag_is_not_newer() {
+        assert!(!release(latest("v0.1.0"), "0.1.0").unwrap().newer);
+        assert!(!release(latest("0.0.9"), "0.1.0").unwrap().newer);
+    }
+
+    #[test]
+    fn malformed_tag_fails_upstream() {
+        for tag in ["nightly", "v0.1", "v0.1.1-rc1", "v0.1.1.2", "v0.1.+2", "v0..1", "v 0.1.1"] {
+            assert_eq!(release(latest(tag), "0.1.0").unwrap_err().kind, ErrorKind::Upstream, "{tag}");
+        }
+    }
+}

@@ -25,6 +25,7 @@ import { t } from "nsh/i18n";
 import { Picker } from "../composer/Picker";
 import type { CommandId, Shortcuts } from "../commands/shortcuts";
 import type { Notify } from "../net/notify";
+import type { UpdateCheck } from "../net/update";
 import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
@@ -32,6 +33,7 @@ import { Icon } from "../ui/kit";
 import { crossFade, duration, NUDGE, nudge, press, slide, tactile } from "../ui/motion";
 import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { BackdropCard } from "./BackdropCard";
+import { UpdateCard } from "./UpdateCard";
 import { ShortcutsPage } from "./ShortcutsPage";
 import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
@@ -490,6 +492,8 @@ export type SettingsPaneProps = {
   shortcuts?: { table: Shortcuts; label: (id: CommandId) => string };
   /** The desktop-notification switch, shown on the appearance page on desktop. */
   notify?: Notify;
+  /** The update check against GitHub Releases, shown on the appearance page on desktop. */
+  update?: UpdateCheck;
 };
 
 /** Main-column Settings content for the page selected in SettingsSidebar. */
@@ -663,6 +667,8 @@ export function SettingsPane(props: SettingsPaneProps) {
                 <BackdropCard prefs={props.prefs} />
 
                 {props.notify ? <NotifyCard notify={props.notify} /> : null}
+
+                {props.update ? <UpdateCard update={props.update} /> : null}
 
                 {props.prefs.omarchy ? (
                   <SettingsGroup>

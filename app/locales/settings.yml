@@ -56,6 +56,33 @@ settings.shortcuts.reserved:
 settings.shortcuts.failed:
   en: "Shortcuts error: %{reason}"
   zh-CN: "快捷键操作失败：%{reason}"
+settings.update:
+  en: "Version"
+  zh-CN: "版本"
+settings.update.current:
+  en: "Current version: %{version}"
+  zh-CN: "当前版本：%{version}"
+settings.update.checking:
+  en: "Checking for updates"
+  zh-CN: "正在检查更新"
+settings.update.latest:
+  en: "Up to date"
+  zh-CN: "已是最新版本"
+settings.update.available:
+  en: "Version %{version} available"
+  zh-CN: "发现新版本 %{version}"
+settings.update.download:
+  en: "Download"
+  zh-CN: "下载"
+settings.update.check:
+  en: "Check now"
+  zh-CN: "检查更新"
+settings.update.failed:
+  en: "Update check failed: %{reason}"
+  zh-CN: "检查更新失败：%{reason}"
+settings.update.offline:
+  en: "Core offline; cannot check for updates"
+  zh-CN: "本机 Core 离线，无法检查更新"
 settings.notify:
   en: "Desktop notifications"
   zh-CN: "桌面通知"

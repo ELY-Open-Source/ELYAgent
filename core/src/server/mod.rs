@@ -28,6 +28,7 @@ use crate::check::{self, Outcome};
 use crate::dirs;
 use crate::files;
 use crate::git;
+use crate::update;
 use crate::link::{HelperStatus, LinkManager, TailscaleRuntime};
 use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, GitAction, LOCAL, Machine, Reply, ThreadRead, fit_page};
 use crate::remote::{MAX_WS_BYTES, Remote, RemoteError, relay, sanitize_peers, valid_machine_id};
@@ -295,6 +296,7 @@ impl Core {
                 let meta = self.sessions.set_swarm(&s.session, swarm).await?;
                 Ok(Reply::SessionSwarm(Box::new(meta)))
             }
+            Call::UpdateCheck => update::check().await.map(Reply::UpdateCheck),
             Call::DirsList(d) => blocking("dirs.list", move || dirs::list(d.path.as_deref())).await.map(Reply::DirsList),
             Call::SessionDelete(t) => {
                 self.sessions.delete(&t.session).await?;
