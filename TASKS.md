@@ -384,3 +384,52 @@
   - 已测（macOS `cindy-s-mac-mini` Apple Silicon，经 `cindy_ssh`，不含真窗口实拍与 4 个验收套件）：`core/` clippy 0 告警，`lib` 88/88（1 ignored）、除验收外 11 个集成套件 71/71（`check` 2、`link` 4、`protocol` 12/1 ignored、`remote` 4、`session` 23、`session_config` 8/1 ignored、`session_goal` 6、`session_swarm` 3、`stub` 5、`tailscale` 1、`up` 3）；`app/ext/ely-app` clippy 0 告警、`cargo test --lib` 1/1；`app/` `nsh check .` 通过、无头 `nsh test .` 335/335 通过（基线 `80056b2`）。
   - 环境阻塞：本会话未配置 `ELY_REMOTE_*` 环境变量且 `cindy_ssh` 无 Omarchy 主机，Linux Omarchy 未复验；本节无手机端实拍。
   - 顾问终审（`advisor`，report_id `adb0azjmrmfqgk3wx6aaqqqo`，2026-12-14，基线 `80056b2`，只读未运行）：可以交付，无须先改代码的阻断项。T60c 两项与 T63a 一项第 3 轮后修复经代码核对到位，两任务保持 `[!]`（未经第 4 轮复审）。按终审条件已在 Windows 补跑 4 个验收套件，非忽略 12/12 全过（期间修掉 `core.ts:291` 未捕获拒绝与 `t45_cloudflare_mobile.test.tsx:110` 126ms 淡出竞态）。证据边界：真窗口实拍仅 Windows（macOS/Linux 顶栏与手机未实拍）；macOS 跑完 lib/11 个非验收集成套件/无头前端（未跑 4 个验收套件）；Linux 未验；真实 agent 仅 `codex` 中途换模型；性能为扫描函数基准；视觉与动效待用户本人验收确认。
+
+## 8 对标 T3 Code / Cindy / Orca / Lody 的 Core 与 UI 改进，发布 0.1.1（2026-12-15 用户修改意见）
+
+假设（本节，查不到即取 recommended option）：
+
+- A49 Worker 配置：用户目标里有两套 Worker 规则。按第一套建：advisor `claude-code`/`claude-fable-5-2`/medium；reviewer `codex`/`gpt-6.3-astra`/high；writer `acp`(agy)/`gemini-4-neon`/medium。第二套的 reviewer「pi + kimi k3.1-pro」不可建：`list_available_models` 里 `k3.1-pro` 只在 `claude_code` 引擎下，`pi` 引擎无此模型。
+- A50 范围（按修改意见第四、五节）：不做终端、worktree/并行开发者、原生通道（插话/对话回退/限额恢复）、插件、机器人、远程桌面、内置浏览器、看板、内置 MCP 服务器、可写 Worker、账号团队、Web 端、离线缓存、手机推送（只做桌面与应用内本地通知）。ACP 客户端 fs/terminal 能力与建会话传 MCP 服务器暂缓：agent 自己执行工具，Core 代执行不带来用户可见能力，终端扩大远程攻击面。
+- A51 ACP 上的近似：「改为插话」= 停止当前轮后立即发送这条（ACP 无 steering）；「从这里回退」= 把会话目录文件恢复到该轮开始前的检查点，agent 上下文不回退（ACP 无 rewind），界面如实标为回退文件；「编辑重发」= 文本回填输入框，作为新消息发送。
+- A52 每轮检查点：每轮开始前用临时索引（`GIT_INDEX_FILE`）`git add -A` + `write-tree` + `commit-tree` 快照工作区（含未跟踪、遵守 .gitignore），写隐藏 ref `refs/ely/<会话 id>/<轮号>`，不动用户索引、HEAD 与分支；非 git 目录不做检查点，改动卡片不显示。
+- A53 标题生成：首轮结束后若 agent 声明分叉，分叉只读副本请它用 ≤ 8 个词概括标题（英文 prompt，Core 内置），失败记 warn 保留首条消息前 30 字；用户改名后不再自动改。
+- A54 动效（取代 A7 的飞行形变）：用户反馈「切换动画飞来飞去」。新规则：不做跨区域飞行（会话行→标题的 `sharedElement` 飞行、浮层按钮→面板形变、设置标题移位全部删除）；状态切换只用透明度 + ≤ 8px 位移 + 0.98–1 缩放，桌面 120–200 ms、手机 200–280 ms，曲线 (.2,0,0,1)，无过冲；侧栏高亮条只在同一列表内纵向滑动、不拉伸；减弱动效时只淡入淡出。运行中用文字微光（shimmer）+ 呼吸点表示，不用转圈。
+- A55 Lody 对比结论写入 `docs/ui-compare.md`（Lody 开源仓库 `LodyAI/Lody` 源码实读），作为 T76–T88 过审依据之一。
+- A56 「提问」卡片：ACP 没有独立的提问请求；agent 的提问经 `session/request_permission` 带非批准/拒绝类选项到达，审批卡按选项原文渲染，二者同一数据源（T68）。
+- A57 「等你输入」判定：停止后队列非空、或轮次以 agent 请求输入/取消结束 = 等你输入；轮次正常结束且队列空 = 完成（单轮会话）；Goal 完成 = 完成；卡住 = 失败。
+- A58 提交与 PR：用户原文「先检查点和改动卡片，再提交与 PR」与侧栏「PR 状态」。在本轮改动标签内做提交、推送、建 PR（调 `git` 与 `gh` 命令行，`gh` 未登录时如实报错），侧栏行显示 PR 状态（`gh pr view --json state`，按会话目录分支）。
+- A59 fs/终端客户端能力与建会话传 MCP 服务器不做（A50），交付说明单列告知用户。
+
+任务（自上而下；advisor `x5qjg73nlli5ambsxbc0pip5` 审过拆分）：
+
+- [ ] T65 PRD「不做」与对比文档：`PRD.md`「不做」按修改意见第四节逐项改（推送→手机仍不做、先桌面通知；git 界面收窄为检查点/改动卡片/提交与 PR；终端暂缓；worktree 第二阶段；ACP 暂时保留；自动更新改为更新检查；删除模糊材质一项，与 `BackdropCard` 一致），重数项数；`docs/ui-compare.md` 写 T3 Code / Cindy / Orca / Lody 对比（A55）。其余章节随各条同步。
+- [ ] T66 拆文件（不改行为）：`core/src/session/mod.rs` 拆出轮次收尾与队列相关代码到新模块，`app/src/App.tsx` 拆出桌面主栏与侧栏装配；全部测试通过、行为不变。
+- [ ] T67 Core 补齐被丢弃的 ACP 数据：`acp/event.rs` 映射思考（`AgentThoughtChunk`）、计划（`Plan`）、用量（`UsageUpdate` 与轮末 token）、斜杠命令（`AvailableCommandsUpdate`）、非文本内容块（图片/资源记为带类型的占位）；线程事件新增 `thought`、`plan`、`usage`；命令列表存会话元数据经 `session` 推送；测试桩加对应输出；重生成 TS 类型；`agents.md` 同步。
+- [ ] T68 Core 能力表：`initialize` 结果与 `ely check` 合成 `AgentInfo.caps`（续接、分叉、会话模式含计划模式、图片/资源提示词、`authMethods`）；前端现有追问判断改为读 caps；后续新控件在各自任务按 caps 门控。
+- [ ] T69 权限请求转发与权限模式：会话权限模式 `auto`（默认，现状）/`ask`（转发前端审批）/`plan`（agent 有计划模式用之，否则只读规则）；线程事件 `permission`（请求、选项、结果，含 A56 提问）；新请求 `session.permit`；待审批计入会话状态；断线不自动批准；Core 重启时待审批按拒绝记录；测试覆盖批准、拒绝、重启。
+- [ ] T70 提示词内容块：`session.send`/`session.create` 支持图片（base64，≤ 5 MB）与会话目录内文件引用（`resource_link`），按 `promptCapabilities` 校验；用户消息事件记附件元数据。
+- [ ] T71 应用内登录：新请求 `agents.login` 调 ACP `authenticate`（agent 声明的 `authMethods`），结果回写需登录状态；终端类方法只展示命令原文。
+- [ ] T72 每轮检查点与本轮改动（A52）：轮开始前快照，`files.diff` 加可选 `turn`，新请求 `session.rewind`（恢复文件到某轮前，运行中拒绝；回退前先打一个检查点保证可撤销；下一轮 prompt 在 `brief` 同一拼装点附「文件已回退到第 N 轮前」说明）；用户消息事件记轮号；删除会话时清隐藏 ref。
+- [ ] T73 可见消息队列：排队消息进 `Meta.queue`（id、文本），新请求 `session.queue`（编辑、重排、取消、立即发送＝停止后发送，A51）；停止不再丢弃队列，转等你并保留；重启后恢复。
+- [ ] T74 会话生命周期：新请求 `session.update`（改名、置顶、归档、已读到序号）；`Meta` 加 `pinned`、`archived`、`seen`、`attention`（待审批/等你输入/失败/计划就绪/完成，判定见 A57）。
+- [ ] T75 标题生成（A53）：首轮结束后分叉只读副本生成标题，失败记 warn 保留原标题；用户改名后不再自动改。
+- [ ] T76 Goal 上限：`GoalSwitch` 加可选最大轮数与 token 预算（用 T67 用量），超限转卡住并写原因；前端 Goal 控件可设。
+- [ ] T77 动效重做（A54）：删除飞行/形变/拉伸（`SessionTree`、`ThreadHeader`、`Settings`、`FolderPicker`、`MobileOnboarding`、`WorkerStrip`、`FloatPanel` 只删飞行不打磨），`motion.ts` 换新 token；侧栏、设置、选择器、面板、手机两级导航与抽屉统一淡入 + 小位移；运行中微光与呼吸点原件；真窗口逐帧核对：无飞行、运行态动画流畅。
+- [ ] T78 时间线（一）工作组：一轮内的工具调用与思考折叠成一个工作组（标题按类计数、耗时、编辑数、失败标记），运行中显示当前动作与微光动画，最终回答留在组外；被中断或无回答的轮保持展开。
+- [ ] T79 时间线（二）按类型渲染工具：命令+输出+退出码、真 diff（`DiffViewer`）、搜索/读取结果、其余原始输入输出。
+- [ ] T80 时间线（三）思考块、计划卡、本轮改动卡（T72）、状态行、错误行。
+- [ ] T81 单条消息操作：复制、编辑重发、从这里回退文件（A51，按 T68 能力与 T72 检查点显示，标明只回退文件）。
+- [ ] T82 输入区（一）：权限模式选择器（按 caps）；审批/提问卡片出现在输入区上方并替换底部控件（1/N 切换、停止 agent）。
+- [ ] T83 输入区（二）：排队消息卡片（编辑、重排、取消、停止并发送）。
+- [ ] T84 输入区（三）：图片附件（按 caps）、@ 文件、/ 命令、上下文用量环。
+- [ ] T85 右侧停靠标签面板替换浮动按钮：标签为本轮改动、文件、Worker、追问；可开合、可调宽；Worker 线程在此查看；手机底部抽屉用同一组标签。
+- [ ] T86 侧栏收件箱：顶部「需要处理」置顶区（待审批、等你输入、失败、计划就绪），行状态按优先级显示，未读标记，置顶/改名/归档操作，归档区；保留文件夹分组。
+- [ ] T87 提交与 PR（A58）：本轮改动标签内提交、推送、建 PR；侧栏行 PR 状态。
+- [ ] T88 桌面通知：轮次结束、需要审批、卡住时发系统通知（窗口在前台且正看该会话时不发），点通知打开该会话；设置页开关。
+- [ ] T89 命令面板与可重绑定快捷键：`CommandPalette` 覆盖全部现有操作；快捷键表存本地设置，设置页「快捷键」页改绑与恢复默认。
+- [ ] T90 桌面首次启动引导：无会话时检测 agent、显示安装与登录状态（T71）、选文件夹开始第一个会话，替换空白主栏。
+- [ ] T91 应用图标重做：五平台图标（桌面、托盘模板、iOS 无透明 1024、Android 自适应），与正交工业风一致。
+- [ ] T92 更新检查：Core 查询 GitHub Releases 最新版本，设置页显示新版本与下载链接（不自动安装）。
+- [ ] T93 验收：`docs/acceptance.md` 增补本节验收条目，PRD 协议/验收章节终核，全量测试（core、app、tailnet、hub），Windows 真窗口实拍与逐帧核对，advisor 终审，输出核对表与 [!] 清单。
+- [ ] T94 发布 0.1.1：各处版本号改 0.1.1，打 tag `v0.1.1` 推送触发 `release.yml`，核对五平台产物。
