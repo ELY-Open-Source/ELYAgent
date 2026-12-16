@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 use super::{Agent, Meta, Permission, SessionError, Sessions, close, unrouted};
 use crate::acp::{self, AcpError, Connection, Policy};
 use crate::agents::{AgentError, Decl, Found};
-use crate::agents_cache::level_key;
+use crate::agents_cache::{Opening, level_key};
 use crate::store::{Kind, Resolution};
 
 /// In-memory ACP configuration applied to a live agent process; dropped when the process ends.
@@ -375,7 +375,7 @@ impl Sessions {
     }
 
     /// Merges a live session's options into the catalog cache, and a main session's capabilities with whether its session `opened`.
-    pub(super) fn record_catalog(&self, decl: Decl, ctx: Option<(Found, u64)>, options: Option<Vec<SessionConfigOption>>, fresh_write: bool, caps: Option<(acp::Caps, bool)>) {
+    pub(super) fn record_catalog(&self, decl: Decl, ctx: Option<(Found, u64)>, options: Option<Vec<SessionConfigOption>>, fresh_write: bool, caps: Option<(acp::Caps, Opening)>) {
         let Some((found, spawn_seq)) = ctx else { return };
         let Some((_, _, catalog)) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         let write_seq = if fresh_write { catalog.next_generation() } else { spawn_seq };
@@ -383,8 +383,8 @@ impl Sessions {
             if let Some(options) = options {
                 catalog.merge_options(decl.clone(), found.clone(), &options, spawn_seq, write_seq);
             }
-            if let Some((caps, opened)) = caps {
-                catalog.store_caps(&decl, &found, caps, opened, spawn_seq);
+            if let Some((caps, opening)) = caps {
+                catalog.store_caps(&decl, &found, caps, opening, spawn_seq);
             }
         });
     }
@@ -518,7 +518,7 @@ impl Sessions {
             let mode = decl.main.mode.as_deref();
             let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Plan, mode, [&meta.model, &meta.level], &meta.run.default_levels).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
-            let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), res.is_ok());
+            let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), Opening::of(&res));
             self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps));
             match res {
                 Ok(opened) => Ok((conn, raw, opened, decl.worker.mode, identity)),

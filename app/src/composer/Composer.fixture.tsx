@@ -22,7 +22,7 @@ const AGENTS: AgentInfo[] = [
     enabled: { on: true, models: ["opus", "sonnet"], manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   },
   {
     decl: { id: "codex", name: "Codex", detect: "codex", command: ["codex"] },
@@ -31,7 +31,7 @@ const AGENTS: AgentInfo[] = [
     enabled: { on: false, models: ["gpt"], manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   },
   {
     decl: { id: "opencode", name: "OpenCode", detect: "opencode", command: ["opencode"] },
@@ -40,7 +40,7 @@ const AGENTS: AgentInfo[] = [
     enabled: { on: true, models: [], manual: [] },
     checks: null,
     fit: "main_only",
-    checking: false,
+    checking: false, login: false,
   },
 ];
 
@@ -52,7 +52,7 @@ const LONG_AGENTS: AgentInfo[] = [
     enabled: { on: true, models: Array.from({ length: 85 }, (_, i) => `m${i}`), manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   },
 ];
 

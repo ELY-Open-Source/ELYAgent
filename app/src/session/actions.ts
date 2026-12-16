@@ -146,6 +146,7 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     diffFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session })),
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),
+    loginAgent: (machineId: string, agentId: string, method: string) => catalogs.fetchAgentCatalog(machineId, agentId, true, method),
     updateAgent: async (machineId: string, change: AgentChange) => {
       await requireCore(machineId).call("agents.update", change);
       if (change.op === "remove") catalogs.clearAgentCatalog(machineId, change.id);

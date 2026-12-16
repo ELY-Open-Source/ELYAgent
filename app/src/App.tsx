@@ -672,6 +672,7 @@ function App(props: { prefs: PrefsStore }) {
       machineId={machineId}
       online={machineOnline}
       onList={rpc.listAgents}
+      onLogin={rpc.loginAgent}
       onUpdate={rpc.updateAgent}
       initialAgents={catalogs.cachedAgents}
       initialCatalog={catalogs.agentCatalog}

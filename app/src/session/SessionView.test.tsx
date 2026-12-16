@@ -775,7 +775,7 @@ test("automatic fallback to another agent clears the prior agent's thinking leve
     enabled: { on: true, models: ["opus"], manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   };
   const codex = {
     decl: { id: "codex", name: "Codex", detect: "codex", command: ["codex"] },
@@ -784,7 +784,7 @@ test("automatic fallback to another agent clears the prior agent's thinking leve
     enabled: { on: true, models: ["gpt"], manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   };
   await app.host.send("set-agents", [claude, codex]);
   await app.host.send("cache-catalog", {
@@ -828,7 +828,7 @@ test("re-selecting the already-checked default model keeps High, while a catalog
     enabled: { on: true, models: ["opus", "sonnet"], manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   };
   await app.host.send("set-agents", [claudeOpusAndSonnet]);
   await app.host.send("cache-catalog", {

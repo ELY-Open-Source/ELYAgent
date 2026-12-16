@@ -147,7 +147,8 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     if (cur?.machine === targetId) catalog.set({ ...cur, agents: withCaps(cur.agents) });
   };
 
-  const fetchAgentCatalog = (targetId: string, agentId: string, refresh = false): Promise<Agents> => {
+  /** Reads one agent's catalog; with `login`, signs in by that method first and reads the catalog Core returns. */
+  const fetchAgentCatalog = (targetId: string, agentId: string, refresh = false, login?: string): Promise<Agents> => {
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
     const key = catalogKey(targetId, agentId);
@@ -155,7 +156,11 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentCatalogSeqs.set(key, seq);
     const startListSeq = latestListSeq.get(targetId) ?? 0;
     const dropGen = dropGens.get(targetId) ?? 0;
-    return target.call("agents.list", refresh ? { catalog: agentId, refresh: true } : { catalog: agentId }).then((res) => {
+    const call =
+      login !== undefined
+        ? target.call("agents.login", { agent: agentId, method: login })
+        : target.call("agents.list", refresh ? { catalog: agentId, refresh: true } : { catalog: agentId });
+    return call.then((res) => {
       if ((dropGens.get(targetId) ?? 0) !== dropGen || agentCatalogSeqs.get(key) !== seq) return res;
       const info = res.agents.find((a) => a.decl.id === agentId);
       if (!res.catalog) return res;

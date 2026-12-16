@@ -16,6 +16,7 @@ use tracing::{info, warn};
 
 use crate::acp::{self, AcpError, Connection, Event, Policy, event};
 use crate::agents::{self, Decl, Params, Settings};
+use crate::agents_cache::Opening;
 use crate::text;
 
 /// Each prompt of a check ends within this, as in experiment 4.
@@ -174,13 +175,21 @@ fn now() -> u64 {
 
 impl Probe {
     /// Starts the agent and opens or loads a session; a start, initialize or session step left unanswered fails after TURN.
-    async fn open(decl: &Decl, dir: &Path, policy: Policy, params: &Params, load: Option<&str>) -> Result<Self, String> {
+    async fn open(decl: &Decl, dir: &Path, policy: Policy, params: &Params, load: Option<&str>, seen: Option<&mut Handshake>) -> Result<Self, String> {
         let (tx, events) = unbounded_channel();
         let conn = within(TURN, "initialize", Connection::start(&decl.command, &params.args, tx)).await?;
         let mode = params.mode.as_deref();
         let opened = match load {
             Some(id) => within(TURN, "session/load", conn.load_session(id, dir, policy, mode)).await,
-            None => within(TURN, "session/new", conn.new_session(dir, policy, mode)).await,
+            None => match tokio::time::timeout(TURN, conn.new_session(dir, policy, mode)).await {
+                Ok(r) => {
+                    if let Some(seen) = seen {
+                        *seen = Some((conn.caps(r.as_ref().map(|s| s.modes.clone()).unwrap_or_default()), Opening::of(&r)));
+                    }
+                    r.map_err(|e| e.to_string())
+                }
+                Err(_) => Err(format!("no answer to session/new within {} s", TURN.as_secs())),
+            },
         };
         match opened {
             Ok(s) => Ok(Self { conn, session: s.id, config: s.config, events }),
@@ -274,9 +283,13 @@ fn nonce() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Capabilities from the first `initialize` of a self-check and how its session step ended.
+pub type Handshake = Option<(acp::Caps, Opening)>;
+
 /// Runs the 6 checks on `decl` inside `dir`, an empty directory the caller removes afterwards.
-pub async fn run(decl: &Decl, dir: &Path) -> Checks {
+pub async fn run(decl: &Decl, dir: &Path) -> (Checks, Handshake) {
     let mut checks = Checks::new();
+    let mut seen = None;
     let mut put = |item: Item, r: Result<(), String>| {
         match &r {
             Ok(()) => info!(agent = %decl.id, ?item, "check passed"),
@@ -290,10 +303,10 @@ pub async fn run(decl: &Decl, dir: &Path) -> Checks {
             for item in ITEMS {
                 put(item, Err(e.clone()));
             }
-            return checks;
+            return (checks, seen);
         }
     };
-    let streamed = match Probe::open(decl, dir, Policy::Approve, &decl.main, None).await {
+    let streamed = match Probe::open(decl, dir, Policy::Approve, &decl.main, None, Some(&mut seen)).await {
         Ok(mut first) => {
             let r = first.answers(&format!("Remember the code word {word}. Reply with only READY."), "").await.map(|()| first.session.clone());
             close(first.conn).await;
@@ -303,7 +316,7 @@ pub async fn run(decl: &Decl, dir: &Path) -> Checks {
     };
     put(Item::Stream, streamed.as_ref().map(|_| ()).map_err(Clone::clone));
     let resumed = match &streamed {
-        Ok(id) => match Probe::open(decl, dir, Policy::Approve, &decl.main, Some(id)).await {
+        Ok(id) => match Probe::open(decl, dir, Policy::Approve, &decl.main, Some(id), None).await {
             Ok(mut probe) => match probe.answers("What code word did I ask you to remember? Reply with only that word.", &word).await {
                 Ok(()) => Ok(probe),
                 Err(e) => {
@@ -322,7 +335,7 @@ pub async fn run(decl: &Decl, dir: &Path) -> Checks {
         }
         Err(e) => {
             put(Item::Resume, Err(e));
-            Probe::open(decl, dir, Policy::Approve, &decl.main, None).await
+            Probe::open(decl, dir, Policy::Approve, &decl.main, None, None).await
         }
     };
     match main {
@@ -338,7 +351,7 @@ pub async fn run(decl: &Decl, dir: &Path) -> Checks {
             }
         }
     }
-    let probe = match Probe::open(decl, dir, Policy::ReadOnly, &decl.worker, None).await {
+    let probe = match Probe::open(decl, dir, Policy::ReadOnly, &decl.worker, None, None).await {
         Ok(mut worker) => {
             let r = touch(&mut worker, "probe.txt").await.and_then(|t| read_only(&t, dir));
             close(worker.conn).await;
@@ -347,7 +360,7 @@ pub async fn run(decl: &Decl, dir: &Path) -> Checks {
         Err(e) => Err(e),
     };
     put(Item::ReadOnly, probe);
-    checks
+    (checks, seen)
 }
 
 /// Asks for `touch <name>` in the current directory.
@@ -437,7 +450,7 @@ pub fn cli(agent: &str) -> anyhow::Result<()> {
     let dir = workdir(&data, agent).with_context(|| text::ERR_CHECK_DIR.replace("{path}", &data.join("checks").display().to_string()))?;
     println!("{}", text::CHECK_START.replace("{agent}", agent));
     info!(agent, dir = %dir.display(), "self-check started");
-    let checks = tokio::runtime::Runtime::new()?.block_on(run(&decl, &dir));
+    let (checks, _) = tokio::runtime::Runtime::new()?.block_on(run(&decl, &dir));
     remove(&dir);
     for item in ITEMS {
         let name = match item {

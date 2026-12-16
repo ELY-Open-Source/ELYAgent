@@ -21,6 +21,7 @@ import type { Catalog } from "../protocol/Catalog";
 import { Icon, StatusDot } from "../ui/kit";
 import { duration, fade, land, press, promptReveal, shift, tactile } from "../ui/motion";
 import { dim, icon, space, type } from "../ui/tokens";
+import { AgentLogin, needsLogin } from "./AgentLogin";
 import { AgentModelsDrawer } from "./AgentModelsDrawer";
 import {
   buildCustomDecl,
@@ -48,6 +49,7 @@ export type AgentsPageProps = {
   online: (machineId: string | null) => boolean;
   onList: (machineId: string, catalog?: string, refresh?: boolean) => Promise<Agents>;
   onUpdate: (machineId: string, change: AgentChange) => Promise<Agents | void>;
+  onLogin: (machineId: string, agentId: string, method: string) => Promise<Agents>;
   /** Optional already-cached agents for instant first paint before background refresh returns. */
   initialAgents?: (machineId: string) => readonly AgentInfo[];
   /** Optional already-cached per-agent catalog for instant display when expanding models. */
@@ -64,10 +66,12 @@ type AgentRowProps = {
   catalog: () => Catalog | undefined;
   loadingCatalog: () => boolean;
   catalogError: () => AgentErrorDisplay | null;
+  loginError: () => AgentErrorDisplay | null;
   busy: () => boolean;
   onEnable: (on: boolean) => void;
   onRemove: () => void;
   onLoadCatalog: () => void;
+  onLogin: (method: string) => void;
   onModel: (model: string, on: boolean) => void;
   onEnableAll: (modelIds: string[]) => void;
   onAddModel: (model: string) => Promise<boolean>;
@@ -300,6 +304,10 @@ function AgentRow(props: AgentRowProps) {
         ) : null}
       </View>
 
+      {needsLogin(props.info()) ? (
+        <AgentLogin id={props.id} info={props.info} running={props.loadingCatalog} busy={props.busy} error={props.loginError} onLogin={props.onLogin} />
+      ) : null}
+
       {drawerMounted() ? (
         <AgentModelsDrawer
           id={props.id}
@@ -351,6 +359,7 @@ export function AgentsPage(props: AgentsPageProps) {
   const latestSigs = signal<ReadonlyMap<string, string>>(new Map());
   const catalogLoading = signal<ReadonlySet<string>>(new Set());
   const catalogErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
+  const loginErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
   const busyAgents = signal<ReadonlySet<string>>(new Set());
   const narrow = signal(!platform.desktop);
 
@@ -414,10 +423,11 @@ export function AgentsPage(props: AgentsPageProps) {
       next.delete(id);
       catalogs.set(next);
     }
-    if (catalogErrors().has(id)) {
-      const next = new Map(catalogErrors());
+    for (const errors of [catalogErrors, loginErrors]) {
+      if (!errors().has(id)) continue;
+      const next = new Map(errors());
       next.delete(id);
-      catalogErrors.set(next);
+      errors.set(next);
     }
     if (catalogLoading().has(id)) {
       const next = new Set(catalogLoading());
@@ -522,6 +532,7 @@ export function AgentsPage(props: AgentsPageProps) {
       latestSigs.set(new Map());
       catalogLoading.set(new Set());
       catalogErrors.set(new Map());
+      loginErrors.set(new Map());
       busyAgents.set(new Set());
       resetCustom();
       customDraft.set({ ...EMPTY_CUSTOM_DRAFT });
@@ -610,7 +621,8 @@ export function AgentsPage(props: AgentsPageProps) {
     });
   };
 
-  const loadCatalog = async (machine: string, agentId: string) => {
+  /** Reads an agent's catalog, or signs in by `login` first; a sign-in failure shows on the agent row, and a success clears the catalog error too. */
+  const loadCatalog = async (machine: string, agentId: string, login?: string) => {
     if (catalogLoading().has(agentId)) return;
     const gen = machineGen;
     const cseq = (catalogSeqs.get(agentId) ?? 0) + 1;
@@ -620,13 +632,18 @@ export function AgentsPage(props: AgentsPageProps) {
     const nextLoading = new Set(catalogLoading());
     nextLoading.add(agentId);
     catalogLoading.set(nextLoading);
-    const clearedErr = new Map(catalogErrors());
-    clearedErr.delete(agentId);
-    catalogErrors.set(clearedErr);
+    const errors = login === undefined ? catalogErrors : loginErrors;
+    const clearErr = (from: typeof errors) => {
+      const clearedErr = new Map(from());
+      clearedErr.delete(agentId);
+      from.set(clearedErr);
+    };
+    clearErr(errors);
 
     try {
-      const res = await props.onList(machine, agentId, refresh);
+      const res = login === undefined ? await props.onList(machine, agentId, refresh) : await props.onLogin(machine, agentId, login);
       if (gen !== machineGen || catalogSeqs.get(agentId) !== cseq || props.machineId() !== machine) return;
+      if (login !== undefined) clearErr(catalogErrors);
       // Only read `res.catalog` after shared signature validation; `res.agents` was snapshotted before the slow ACP probe.
       if (res.catalog) {
         const replyInfo = res.agents.find((a) => a.decl.id === agentId);
@@ -637,12 +654,15 @@ export function AgentsPage(props: AgentsPageProps) {
           catalogs.set(nextCats);
         }
       }
+      if (login !== undefined || agents().find((a) => a.decl.id === agentId)?.login) void fetchAgents(machine, false);
     } catch (e) {
-      console.error(`settings.agents: catalog load failed for ${machine}/${agentId}: ${e}`);
+      console.error(`settings.agents: ${login === undefined ? "catalog load" : `login (${login})`} failed for ${machine}/${agentId}: ${e}`);
       if (gen !== machineGen || catalogSeqs.get(agentId) !== cseq || props.machineId() !== machine) return;
-      const nextErr = new Map(catalogErrors());
-      nextErr.set(agentId, classifyAgentError(e));
-      catalogErrors.set(nextErr);
+      const nextErr = new Map(errors());
+      const shown = classifyAgentError(e);
+      nextErr.set(agentId, shown);
+      errors.set(nextErr);
+      if (shown.key === "agents.error.needs_login" && login === undefined) void fetchAgents(machine, false);
     } finally {
       if (gen === machineGen && catalogSeqs.get(agentId) === cseq) {
         const done = new Set(catalogLoading());
@@ -864,6 +884,7 @@ export function AgentsPage(props: AgentsPageProps) {
                       catalog={() => catalogFor(id)}
                       loadingCatalog={() => catalogLoading().has(id)}
                       catalogError={() => catalogErrors().get(id) ?? null}
+                      loginError={() => loginErrors().get(id) ?? null}
                       busy={() => busyAgents().has(id)}
                       onEnable={(on) => {
                         const m = machine();
@@ -876,6 +897,10 @@ export function AgentsPage(props: AgentsPageProps) {
                       onLoadCatalog={() => {
                         const m = machine();
                         if (m) void loadCatalog(m, id);
+                      }}
+                      onLogin={(method) => {
+                        const m = machine();
+                        if (m) void loadCatalog(m, id, method);
                       }}
                       onModel={(model, on) => {
                         const m = machine();

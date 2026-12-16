@@ -27,7 +27,7 @@ function makeAgent(id: string, fit: AgentInfo["fit"], on: boolean, models: strin
     enabled: { on, models, manual: [] },
     checks: null,
     fit,
-    checking: false,
+    checking: false, login: false,
   };
 }
 

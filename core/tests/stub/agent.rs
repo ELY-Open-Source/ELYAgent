@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AvailableCommand, AvailableCommandsUpdate, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
+    AgentCapabilities, AuthMethod, AuthMethodAgent, AuthenticateRequest, AuthenticateResponse, AuthMethodTerminal, AvailableCommand, AvailableCommandsUpdate, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
     PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionForkCapabilities, SessionMode,
@@ -50,6 +50,9 @@ struct Script {
     /// Refuse `session/new` with Authentication required, as an agent that is not logged in does.
     #[arg(long)]
     login: bool,
+    /// Refuse `session/new` with Authentication required until this file exists; `authenticate` with `ely-login` creates it.
+    #[arg(long)]
+    login_file: Option<PathBuf>,
     /// Send `stub: started` as soon as a prompt in a session from `session/new` arrives.
     #[arg(long)]
     ack: bool,
@@ -725,6 +728,7 @@ async fn main() -> Result<(), Error> {
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
     let rich = script.rich;
+    let (login_file, auth_file) = (script.login_file.clone(), script.login_file.clone());
     let ask_on_config = script.ask_on_config;
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
@@ -750,8 +754,11 @@ async fn main() -> Result<(), Error> {
                 let mut response = InitializeResponse::new(init.protocol_version);
                 if rich {
                     capabilities = capabilities.prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true));
-                    let terminal = AuthMethodTerminal::new("ely-terminal", "Terminal").args(vec!["login".to_owned()]);
-                    response = response.auth_methods(vec![AuthMethod::Agent(AuthMethodAgent::new("ely-login", "Log in")), AuthMethod::Terminal(terminal)]);
+                    let mut methods = vec![AuthMethod::Agent(AuthMethodAgent::new("ely-login", "Log in"))];
+                    if init.client_capabilities.auth.terminal {
+                        methods.push(AuthMethod::Terminal(AuthMethodTerminal::new("ely-terminal", "Terminal").args(vec!["login".to_owned()])));
+                    }
+                    response = response.auth_methods(methods);
                 }
                 responder.respond(response.agent_capabilities(capabilities))
             },
@@ -759,7 +766,7 @@ async fn main() -> Result<(), Error> {
         )
         .on_receive_request(
             async move |request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
-                if login {
+                if login || login_file.as_ref().is_some_and(|f| !f.exists()) {
                     warn!("session refused: not logged in");
                     return responder.respond_with_error(Error::auth_required());
                 }
@@ -784,6 +791,22 @@ async fn main() -> Result<(), Error> {
                     cx.send_notification(SessionNotification::new(id, SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![review]))))?;
                 }
                 Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: AuthenticateRequest, responder, _cx| {
+                if request.method_id.to_string() != "ely-login" {
+                    warn!(method = %request.method_id, "authenticate with an unknown method");
+                    return responder.respond_with_error(Error::invalid_params());
+                }
+                if let Some(f) = &auth_file
+                    && let Err(e) = std::fs::write(f, b"1")
+                {
+                    return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                }
+                info!("logged in");
+                responder.respond(AuthenticateResponse::new())
             },
             agent_client_protocol::on_receive_request!(),
         )

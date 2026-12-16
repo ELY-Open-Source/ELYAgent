@@ -10,6 +10,7 @@ import {
   fitKey,
   formatVersion,
   isValidModelId,
+  loginCommand,
   splitArgs,
 } from "./agents";
 
@@ -21,7 +22,7 @@ function sampleAgent(overrides: Partial<AgentInfo> = {}): AgentInfo {
     enabled: { on: true, models: ["sonnet"], manual: ["custom-1"] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
     ...overrides,
   };
 }
@@ -102,7 +103,7 @@ test("version formatting, enable gating, fit keys, model validation, and error c
 
   expect(canEnableAgent(sampleAgent())).toBe(true);
   expect(canEnableAgent(sampleAgent({ found: null }))).toBe(false);
-  expect(canEnableAgent(sampleAgent({ checking: true }))).toBe(false);
+  expect(canEnableAgent(sampleAgent({ checking: true, login: false }))).toBe(false);
   expect(canEnableAgent(sampleAgent({ fit: "unusable" }))).toBe(false);
   expect(canEnableAgent(sampleAgent({ fit: "main_only" }))).toBe(true);
 
@@ -127,4 +128,10 @@ test("version formatting, enable gating, fit keys, model validation, and error c
     raw: null,
   });
   expect(classifyAgentError(new Error("boom"))).toEqual({ key: "agents.error.failed", raw: null });
+});
+
+test("loginCommand puts env first and single-quotes empty parts and parts with shell characters", () => {
+  const decl = { id: "x", name: "X", detect: "x", command: ["npx", "-y", "my agent"] };
+  expect(loginCommand(decl, { args: ["login", 'say "hi"'], env: { A: "1", B: "two words" } })).toBe(`A=1 B='two words' npx -y 'my agent' login 'say "hi"'`);
+  expect(loginCommand(decl, { args: ["", "it's", "a&b", "--url=https://x.io/a"], env: {} })).toBe(`npx -y 'my agent' '' 'it'\\''s' 'a&b' --url=https://x.io/a`);
 });

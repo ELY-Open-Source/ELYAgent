@@ -94,7 +94,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 启动命令取自 ACP registry 2026-09-07 的快照，实验 1 在 Windows、实验 2 在 Windows 与 Linux 上逐条验证过：agy 1.5.27 没有 `agy_acp_server.par`，入口是 `agy acp`；`npx` 加 `-y`，首次安装时不等确认。omp 不在 registry 里，命令来自第三方教程，实验 2 确认可用。分叉一列是实验 3 里 `initialize` 返回的声明；Claude Code、Antigravity、OpenCode 实测分叉成功，Codex 的副本回答正确。这项能力在协议里仍是草案。
 
-未登录的 agent 在 `session/new` 或 `session/prompt` 返回 ACP 错误，原文因 agent 而异：Authentication required（有时附 `authMethods`）、omp 的 No model selected、Devin 的 Please log in to use Devin。Core 把它标为需登录并原样显示错误，用户在该 agent 自己的 CLI 里登录，Ely 不代为登录。
+未登录的 agent 在 `session/new` 或 `session/prompt` 返回 ACP 错误，原文因 agent 而异：Authentication required（有时附 `authMethods`）、omp 的 No model selected、Devin 的 Please log in to use Devin。Core 把它标为需登录并原样显示错误。agent 在 `initialize` 里声明的登录方法显示在设置页：应用内方法由 `agents.login` 在新起的 agent 进程上调 ACP `authenticate`，成功后重读模型目录；终端方法只展示命令原文（环境变量、agent 命令、方法参数），用户在终端运行。
 
 **权限。** 主 agent 的权限请求按会话的权限模式处理：`auto`（默认）自动批准；`ask` 转给前端审批，断线不自动批准，停止或轮次结束时未答的记为取消，Core 重启时未答的记为拒绝；`plan` 在 agent 提供 `plan` 会话模式时切到该模式，并按只读规则回答。Worker 和追问会话只批准读取、搜索和只读 git 命令，其余一律拒绝。
 
@@ -119,11 +119,11 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **存储。** 每条线程一个只追加的 JSONL 文件，每个事件带递增序号，不用数据库。续接时 `session/load` 会先回放历史，回放内容不写入线程，读线程只以 JSONL 为准。事件有 11 种：用户消息（附件只记元数据）、agent 文本、思考、非文本内容（图片、音频、资源，只记类型和地址）、工具调用、计划、本轮 token 用量、咨询、状态变化、错误、权限请求（请求与结果同 id，各一条）。agent 的斜杠命令列表和上下文用量存在会话信息里，不进线程。
 
-**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 22 个请求和 2 个推送。
+**协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 23 个请求和 2 个推送。
 
 - 会话 10 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`session.permit`、`dirs.list`。`session.goal` 随时开关或替换 Goal；`session.config` 在同 agent 内切换模型、思考强度与权限模式（`auto` 自动批准、`ask` 转发审批、`plan` 计划模式或只读规则）；`session.permit` 用 agent 给出的选项回答一条待审批请求；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`session.create` 与 `session.send` 可带附件：图片以 base64 传入（png、jpeg、gif、webp，解码后 ≤ 5 MiB），Core 存到会话目录 `attachments/` 下，发给 agent 时作为图片块；会话目录内的文件按相对路径引用，发给 agent 时作为 `file://` 资源链接。agent 未声明图片能力时这一轮以错误结束。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
 - 内容 5 个：`thread.read`、`followup.ask`、`files.tree`、`files.read`、`files.diff`。
-- 设置 7 个：`agents.list`、`agents.update`、`workflows.list`、`workflows.save`、`workflows.delete`、`link.get`、`link.set`。后两个用来选连接方式和发起登录，只接受本机回环连接。
+- 设置 8 个：`agents.list`、`agents.update`、`agents.login`、`workflows.list`、`workflows.save`、`workflows.delete`、`link.get`、`link.set`。后两个用来选连接方式和发起登录，只接受本机回环连接。
 - 推送 2 个：`session`（会话状态和进度变化）、`event`（线程新增事件，只推前端当前打开的线程）。
 
 ## 工作流（Swarm 与 Goal）

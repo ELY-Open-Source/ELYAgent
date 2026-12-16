@@ -55,7 +55,23 @@ function makeInitialTen(): AgentInfo[] {
     },
     checks: null,
     fit,
-    checking: false,
+    checking: false, login: false,
+    ...(id === "pi"
+      ? {
+          login: true,
+          caps: {
+            resume: false,
+            fork: false,
+            image: false,
+            resource: false,
+            modes: [],
+            auth: [
+              { id: "ely-login", name: "Log in" },
+              { id: "ely-terminal", name: "Terminal", terminal: { args: ["login"], env: { PI_MODE: "x y" } } },
+            ],
+          },
+        }
+      : null),
   }));
 }
 
@@ -76,7 +92,7 @@ function Fixture() {
         enabled: { on: true, models: ["claude-opus-4-6"], manual: [] },
         checks: null,
         fit: "worker",
-        checking: false,
+        checking: false, login: false,
       },
     ],
   };
@@ -89,6 +105,8 @@ function Fixture() {
   const failNextListAny = signal(false);
   const pollErrors = signal(0);
   const catalogCalls = signal(0);
+  let piLoggedIn = false;
+  let piLoginTries = 0;
   const pageKey = signal(0);
   const seededAgents = signal<AgentInfo[]>([]);
   const seededCatalogs = signal<Record<string, Catalog>>({});
@@ -151,9 +169,10 @@ function Fixture() {
     }
     let catalog: Catalog | null = null;
     if (catalogId) {
-      if (catalogId === "pi") {
+      if (catalogId === "pi" && !piLoggedIn) {
         throw new Failed({ kind: "needs_login", message: "Authentication required" });
       }
+      if (catalogId === "pi") return { agents: snapshot, catalog: { models: [{ id: "pi-1", name: "Pi One" }], current: null, levels: [] } };
       const entry = list.find((a) => a.decl.id === catalogId);
       if (entry && !entry.builtin) {
         // Return distinct models per custom command so reusing an ID exposes any stale catalog cache.
@@ -175,6 +194,14 @@ function Fixture() {
   const onList = (machineId: string, catalogId?: string): Promise<Agents> => {
     if (!catalogId && machineId === "local") return fetchLocalShared();
     return rawList(machineId, catalogId);
+  };
+
+  const onLogin = (machineId: string, agentId: string, method: string): Promise<Agents> => {
+    if (agentId !== "pi" || method !== "ely-login") return Promise.reject(new Failed({ kind: "bad_request", message: method }));
+    if (++piLoginTries === 1) return Promise.reject(new Failed({ kind: "needs_login", message: "Login cancelled" }));
+    piLoggedIn = true;
+    for (const a of storeByMachine[machineId] ?? []) if (a.decl.id === agentId) a.login = false;
+    return rawList(machineId, agentId);
   };
 
   const onUpdate = async (machineId: string, change: AgentChange): Promise<void> => {
@@ -214,7 +241,7 @@ function Fixture() {
           enabled: { on: false, models: [], manual: [] },
           checks: null,
           fit: "unusable",
-          checking: true,
+          checking: true, login: false,
         });
         return;
       }
@@ -355,6 +382,7 @@ function Fixture() {
                   machineId={machineId}
                   online={machineOnline}
                   onList={onList}
+                  onLogin={onLogin}
                   onUpdate={onUpdate}
                   initialAgents={(m) => (m === "local" ? seededAgents() : [])}
                   initialCatalog={(m, id) => (m === "local" ? (seededCatalogs()[id] ?? null) : null)}

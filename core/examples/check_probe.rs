@@ -15,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
     let dir = PathBuf::from(args.next().context(USAGE)?);
     let id = args.next().context(USAGE)?;
     let decl = agents::builtin().into_iter().find(|d| d.id == id).context(USAGE)?;
-    let checks = check::run(&decl, &dir).await;
+    let (checks, _) = check::run(&decl, &dir).await;
     println!("{}", serde_json::json!({ id: checks }));
     Ok(())
 }

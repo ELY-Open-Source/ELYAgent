@@ -80,7 +80,7 @@ const DRAFT_AGENTS: AgentInfo[] = [
     enabled: { on: true, models: ["opus"], manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   },
 ];
 

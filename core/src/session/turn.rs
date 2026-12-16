@@ -223,6 +223,12 @@ impl Sessions {
             live.get_mut(&id).and_then(|s| {
                 if let Some((message, kind)) = &failure {
                     error!(session = %id, turn = n, error = %message, ?kind, "turn failed");
+                    if *kind == Some(protocol::ErrorKind::NeedsLogin)
+                        && let Some((decl, found, _)) = s.agent.as_ref().and_then(|a| a.catalog_identity.as_ref())
+                        && let Some((_, _, catalog)) = &*self.caches.lock().unwrap_or_else(|e| e.into_inner())
+                    {
+                        catalog.mark_login(decl, found, catalog.next_generation());
+                    }
                     if let Err(w) = s.record(Kind::Error { message: message.clone(), kind: *kind }) {
                         error!(session = %id, error = %format!("{w:#}"), "cannot record turn error");
                     }

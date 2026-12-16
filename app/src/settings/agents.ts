@@ -4,6 +4,7 @@ import type { Catalog } from "../protocol/Catalog";
 import type { Decl } from "../protocol/Decl";
 import type { Fit } from "../protocol/Fit";
 import type { Params } from "../protocol/Params";
+import type { Terminal } from "../protocol/Terminal";
 
 export type AgentErrorKey =
   | "agents.error.duplicate"
@@ -121,6 +122,13 @@ function buildParams(rawMode: string, rawArgs: string): Params | undefined | nul
   if (mode) params.mode = mode;
   if (args.length > 0) params.args = args;
   return params;
+}
+
+/** The POSIX shell command a terminal login runs: its env, the agent command, then its args; any part with a shell character, or empty, is single-quoted. */
+export function loginCommand(decl: Decl, terminal: Terminal): string {
+  const quote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+  const env = Object.entries(terminal.env).map(([k, v]) => `${k}=${quote(v)}`);
+  return [...env, ...[...decl.command, ...terminal.args].map(quote)].join(" ");
 }
 
 export function isValidModelId(raw: string): boolean {

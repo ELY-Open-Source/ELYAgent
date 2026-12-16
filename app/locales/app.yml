@@ -645,8 +645,17 @@ agents.error.unusable:
   en: "Self-check failed; cannot enable"
   zh-CN: "自检未通过，无法启用"
 agents.error.needs_login:
-  en: "Sign in via the agent CLI first"
-  zh-CN: "请先在命令行登录该 agent"
+  en: "Sign in to this agent first"
+  zh-CN: "请先登录该 agent"
+agents.login.with:
+  en: "Sign in: %{name}"
+  zh-CN: "登录：%{name}"
+agents.login.running:
+  en: "Signing in"
+  zh-CN: "登录中"
+agents.login.terminal:
+  en: "Run in terminal to sign in"
+  zh-CN: "在终端运行以下命令登录"
 agents.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"

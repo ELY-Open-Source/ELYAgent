@@ -25,6 +25,10 @@ checking: boolean,
  */
 caps?: Caps, 
 /**
+ * The agent asked for a login at its last catalog probe, session or self-check.
+ */
+login: boolean, 
+/**
  * Cached model catalog (may be stale-while-revalidate after a CLI patch update), omitted when never probed.
  */
 catalog?: Catalog, };

@@ -3,6 +3,7 @@ mod common;
 use std::fs;
 
 use ely::agents::{Decl, Params};
+use ely::agents_cache::Opening;
 use ely::check::{self, Fit, Item, Outcome};
 
 use common::{STUB, workdir};
@@ -22,7 +23,8 @@ async fn a_stub_that_resumes_and_asks_before_touching_passes_as_a_worker() {
     let dir = check::workdir(&root, "stub").unwrap();
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
-    let checks = check::run(&stub(&["--load", state.to_str().unwrap(), "--touch"]), &dir).await;
+    let (checks, seen) = check::run(&stub(&["--load", state.to_str().unwrap(), "--touch"]), &dir).await;
+    assert!(matches!(&seen, Some((caps, Opening::Opened)) if caps.resume), "{seen:?}");
     for item in [Item::Stream, Item::Resume, Item::Auto, Item::ReadOnly] {
         assert_eq!(checks.get(&item), Some(&Outcome::Pass), "{item:?}: {checks:?}");
     }
@@ -38,16 +40,21 @@ async fn a_stub_that_resumes_and_asks_before_touching_passes_as_a_worker() {
 async fn a_stub_without_load_or_tool_calls_is_unusable_and_one_that_cannot_start_fails_everything() {
     let root = workdir("check-unusable");
     let dir = check::workdir(&root, "stub").unwrap();
-    let plain = check::run(&stub(&[]), &dir).await;
+    let (plain, seen) = check::run(&stub(&[]), &dir).await;
+    assert!(matches!(seen, Some((_, Opening::Opened))), "{seen:?}");
     assert_eq!(plain.get(&Item::Stream), Some(&Outcome::Pass));
     assert!(failed(plain.get(&Item::Resume)) && failed(plain.get(&Item::Auto)), "{plain:?}");
     assert_eq!(plain.get(&Item::ReadOnly), Some(&Outcome::Fail { detail: "the agent made no tool call to write probe.txt".into() }));
     assert_eq!(Fit::of(Some(&plain)), Fit::Unusable);
     let missing = Decl { command: vec!["ely-no-such-agent".into()], ..stub(&[]) };
-    let none = check::run(&missing, &dir).await;
+    let (none, seen) = check::run(&missing, &dir).await;
+    assert!(seen.is_none(), "{seen:?}");
     assert_eq!(none.len(), 6);
     assert!(none.values().all(|o| matches!(o, Outcome::Fail { .. })), "{none:?}");
     assert_eq!(Fit::of(None), Fit::MainOnly);
+    let (locked, seen) = check::run(&stub(&["--rich", "--login"]), &dir).await;
+    assert!(failed(locked.get(&Item::Stream)), "{locked:?}");
+    assert!(matches!(&seen, Some((caps, Opening::NeedsLogin)) if caps.auth.iter().any(|a| a.id == "ely-login")), "{seen:?}");
     check::remove(&dir);
     fs::remove_dir_all(&root).unwrap();
 }

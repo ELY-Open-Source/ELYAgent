@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 22 requests.
+/// The 23 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -75,6 +75,9 @@ pub enum Call {
     AgentsList(AgentsList),
     #[serde(rename = "agents.update")]
     AgentsUpdate(AgentChange),
+    /// Signs in through `authenticate` with one of the agent's non-terminal methods, then reads its catalog again.
+    #[serde(rename = "agents.login")]
+    AgentsLogin(Login),
     #[serde(rename = "workflows.list")]
     WorkflowsList,
     #[serde(rename = "workflows.save")]
@@ -109,6 +112,7 @@ impl Call {
             Self::FilesDiff(_) => "files.diff",
             Self::AgentsList(_) => "agents.list",
             Self::AgentsUpdate(_) => "agents.update",
+            Self::AgentsLogin(_) => "agents.login",
             Self::WorkflowsList => "workflows.list",
             Self::WorkflowsSave(_) => "workflows.save",
             Self::WorkflowsDelete(_) => "workflows.delete",
@@ -236,6 +240,12 @@ pub struct FilePath {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Login {
+    pub agent: String,
+    pub method: String,
+}
+
 /// `catalog` names an agent whose models and levels are read by opening a session with it; `refresh` bypasses scan/catalog caches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct AgentsList {
@@ -336,6 +346,8 @@ pub enum Reply {
     AgentsList(Agents),
     #[serde(rename = "agents.update")]
     AgentsUpdate,
+    #[serde(rename = "agents.login")]
+    AgentsLogin(Agents),
     #[serde(rename = "workflows.list")]
     WorkflowsList(Vec<Workflow>),
     #[serde(rename = "workflows.save")]
@@ -427,6 +439,8 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub caps: Option<Caps>,
+    /// The agent asked for a login at its last catalog probe, session or self-check.
+    pub login: bool,
     /// Cached model catalog (may be stale-while-revalidate after a CLI patch update), omitted when never probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

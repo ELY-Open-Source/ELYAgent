@@ -227,6 +227,9 @@ struct CachedCaps {
     decl: Decl,
     found: Found,
     caps: Caps,
+    /// The latest handshake or prompt asked for a login.
+    #[serde(default)]
+    login: bool,
     #[serde(skip)]
     seq: u64,
 }
@@ -243,6 +246,16 @@ struct Saved {
 struct Saving<'a> {
     entries: &'a BTreeMap<String, CachedCatalog>,
     caps: &'a BTreeMap<String, CachedCaps>,
+}
+
+impl Opening {
+    pub fn of<T>(res: &Result<T, AcpError>) -> Self {
+        match res {
+            Ok(_) => Self::Opened,
+            Err(AcpError::NeedsLogin(_)) => Self::NeedsLogin,
+            Err(_) => Self::Failed,
+        }
+    }
 }
 
 impl CachedCatalog {
@@ -274,6 +287,14 @@ struct CatalogState {
     /// Generation of the latest `levels` write per `(agent_id, model_key)`.
     level_seqs: HashMap<(String, String), u64>,
     caps: BTreeMap<String, CachedCaps>,
+}
+
+/// How the session step after the `initialize` that produced capabilities ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    Opened,
+    NeedsLogin,
+    Failed,
 }
 
 /// Removes an in-flight catalog probe on drop unless a newer probe replaced it.
@@ -363,6 +384,25 @@ impl CatalogCache {
     }
 
     /// Capabilities for gating controls, only when recorded for this declaration and installed CLI.
+    /// Whether the latest handshake or prompt of this declaration and CLI asked for a login.
+    pub fn login(&self, decl: &Decl, found: &Found) -> bool {
+        lock(&self.state).caps.get(&decl.id).is_some_and(|c| c.decl == *decl && c.found == *found && c.login)
+    }
+
+    /// Marks a recorded agent as needing a login after a prompt asked for one; a newer handshake wins.
+    pub fn mark_login(&self, decl: &Decl, found: &Found, seq: u64) {
+        let mut s = lock(&self.state);
+        let Some(c) = s.caps.get_mut(&decl.id).filter(|c| c.decl == *decl && c.found == *found && c.seq < seq) else {
+            return debug!(agent = %decl.id, seq, "login mark dropped: no current capabilities");
+        };
+        c.seq = seq;
+        if !c.login {
+            c.login = true;
+            info!(agent = %decl.id, "agent needs a login");
+            self.save_locked(&s);
+        }
+    }
+
     pub fn caps(&self, decl: &Decl, found: &Found) -> Option<Caps> {
         lock(&self.state).caps.get(&decl.id).filter(|c| c.decl == *decl && c.found == *found).map(|c| c.caps.clone())
     }
@@ -414,6 +454,7 @@ impl CatalogCache {
                 if let Some(existing) = s.inflight.get(&decl.id)
                     && existing.decl == *decl
                     && existing.found == *found
+                    && !(refresh && existing.seq < seq)
                 {
                     Err(existing.rx.clone())
                 } else {
@@ -434,11 +475,11 @@ impl CatalogCache {
                 Ok(tx) => {
                     let _guard = CatalogGuard { cache: self.clone(), id: decl.id.clone(), seq };
                     let (caps, res) = agents::catalog(decl, cwd).await;
-                    if let Ok(ref catalog) = res {
+                    if let Ok(catalog) = &res {
                         self.store_catalog(decl.clone(), found.clone(), catalog, seq);
                     }
                     if let Some(caps) = caps {
-                        self.store_caps(decl, found, caps, res.is_ok(), seq);
+                        self.store_caps(decl, found, caps, Opening::of(&res), seq);
                     }
                     tx.send_replace(Some(res.clone()));
                     return res;
@@ -474,8 +515,8 @@ impl CatalogCache {
         self.apply_catalog(decl, found, catalog, seq, seq, false);
     }
 
-    /// Single write path for capabilities: the newest `seq` wins per declaration and CLI; when no session `opened`, known session modes are kept.
-    pub fn store_caps(&self, decl: &Decl, found: &Found, mut caps: Caps, opened: bool, seq: u64) {
+    /// Single write path for capabilities and login state: the newest `seq` wins per declaration and CLI; when no session opened, known session modes are kept, and so is the login state unless the agent asked for one.
+    pub fn store_caps(&self, decl: &Decl, found: &Found, mut caps: Caps, opening: Opening, seq: u64) {
         let mut s = lock(&self.state);
         if s.removed_seqs.get(&decl.id).is_some_and(|&r| r > seq) {
             return;
@@ -485,11 +526,19 @@ impl CatalogCache {
             return debug!(agent = %decl.id, seq, "late capabilities dropped");
         }
         let prev = latest.filter(|c| c.decl == *decl && c.found == *found);
-        if !opened && let Some(p) = prev {
+        if opening != Opening::Opened && let Some(p) = prev {
             caps.modes = p.caps.modes.clone();
         }
-        let changed = prev.is_none_or(|p| p.caps != caps);
-        s.caps.insert(decl.id.clone(), CachedCaps { decl: decl.clone(), found: found.clone(), caps, seq });
+        let login = match opening {
+            Opening::Opened => false,
+            Opening::NeedsLogin => true,
+            Opening::Failed => prev.is_some_and(|p| p.login),
+        };
+        let changed = prev.is_none_or(|p| p.caps != caps || p.login != login);
+        if prev.is_none_or(|p| p.login != login) {
+            info!(agent = %decl.id, login, "agent login state recorded");
+        }
+        s.caps.insert(decl.id.clone(), CachedCaps { decl: decl.clone(), found: found.clone(), caps, login, seq });
         if changed {
             self.save_locked(&s);
         }
@@ -830,21 +879,39 @@ mod tests {
         let opened = Caps { fork: true, modes: plan.clone(), ..Caps::default() };
         let cache = CatalogCache::load(&dir);
         let (old, probe, relogin) = (cache.next_generation(), cache.next_generation(), cache.next_generation());
-        cache.store_caps(&decl, &found, opened.clone(), true, probe);
+        cache.store_caps(&decl, &found, opened.clone(), Opening::Opened, probe);
         assert!(cache.get(&decl, &found).is_none() && cache.caps(&decl, &found) == Some(opened.clone()), "caps need no model options");
-        cache.store_caps(&decl, &found, Caps { auth: login.clone(), ..Caps::default() }, false, relogin);
+        cache.store_caps(&decl, &found, Caps { auth: login.clone(), ..Caps::default() }, Opening::NeedsLogin, relogin);
         let needs_login = Caps { auth: login, modes: plan, ..Caps::default() };
         assert_eq!(cache.caps(&decl, &found), Some(needs_login.clone()), "a newer failed session's handshake wins and keeps known modes");
-        cache.store_caps(&decl, &found, opened, true, old);
+        assert!(cache.login(&decl, &found), "a needs-login handshake marks the agent");
+        cache.store_caps(&decl, &found, opened.clone(), Opening::Opened, old);
         assert_eq!(cache.caps(&decl, &found), Some(needs_login.clone()), "a late older probe is dropped");
-        assert_eq!(CatalogCache::load(&dir).caps(&decl, &found), Some(needs_login), "caps persist");
+        assert!(cache.login(&decl, &found), "a late older probe keeps the login mark");
+        assert_eq!(CatalogCache::load(&dir).caps(&decl, &found), Some(needs_login.clone()), "caps persist");
+        assert!(CatalogCache::load(&dir).login(&decl, &found), "the login mark persists");
+        let failed = cache.next_generation();
+        cache.store_caps(&decl, &found, needs_login.clone(), Opening::Failed, failed);
+        assert!(cache.login(&decl, &found), "another failure keeps the login mark");
+        let signed = cache.next_generation();
+        cache.store_caps(&decl, &found, opened.clone(), Opening::Opened, signed);
+        assert!(!cache.login(&decl, &found), "an opened session clears the login mark");
+        cache.mark_login(&decl, &found, old);
+        assert!(!cache.login(&decl, &found), "an older prompt failure is dropped");
+        cache.mark_login(&decl, &found, cache.next_generation());
+        assert!(cache.login(&decl, &found), "a newer prompt failure marks the agent");
         assert!(cache.caps(&decl, &upgraded).is_none(), "an upgraded CLI has no caps until probed");
+        cache.mark_login(&decl, &upgraded, cache.next_generation());
+        assert!(!cache.login(&decl, &upgraded), "a prompt failure without recorded caps writes nothing");
         let v2 = cache.next_generation();
-        cache.store_caps(&decl, &upgraded, Caps::default(), true, v2);
-        cache.store_caps(&decl, &found, Caps::default(), true, old);
+        cache.store_caps(&decl, &upgraded, Caps::default(), Opening::Opened, v2);
+        cache.store_caps(&decl, &found, Caps::default(), Opening::Opened, old);
         assert_eq!(cache.caps(&decl, &upgraded), Some(Caps::default()), "a late probe of an older CLI does not replace a newer one");
+        cache.store_caps(&decl, &upgraded, Caps::default(), Opening::NeedsLogin, cache.next_generation());
         cache.remove("claude");
         assert!(CatalogCache::load(&dir).caps(&decl, &found).is_none(), "remove drops caps");
+        cache.store_caps(&decl, &upgraded, Caps::default(), Opening::Failed, cache.next_generation());
+        assert!(!cache.login(&decl, &upgraded), "an agent added again does not inherit the login mark");
         fs::write(dir.join(CATALOG_CACHE_FILE), br#"{"claude": {}}"#).unwrap();
         assert!(CatalogCache::load(&dir).get(&decl, &found).is_none(), "an old flat file reads as empty");
         fs::remove_dir_all(&dir).unwrap();

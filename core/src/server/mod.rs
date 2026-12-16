@@ -21,6 +21,7 @@ use anyhow::Context;
 use tracing::{error, info, warn};
 
 use crate::ask::{AskReply, AskRequest, TasksReply, TasksRequest, WaitRequest};
+use crate::acp::Connection;
 use crate::agents::{self, AgentError, Decl, Settings};
 use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::check::{self, Outcome};
@@ -194,7 +195,7 @@ impl Core {
             let Some(f) = found.iter().find(|f| f.id == decl.id).cloned() else {
                 continue;
             };
-            if self.catalog_cache.get(&decl, &f).is_some() && self.catalog_cache.caps(&decl, &f).is_some() {
+            if self.catalog_cache.get(&decl, &f).is_some() && self.catalog_cache.caps(&decl, &f).is_some() && !self.catalog_cache.login(&decl, &f) {
                 continue;
             }
             let core = self.clone();
@@ -210,7 +211,8 @@ impl Core {
         if !self.settings.lock().await.decls().contains(&decl) {
             return;
         }
-        if let Err(e) = self.catalog_cache.load_or_probe(&decl, &found, &self.home, false, seq).await {
+        let refresh = self.catalog_cache.login(&decl, &found);
+        if let Err(e) = self.catalog_cache.load_or_probe(&decl, &found, &self.home, refresh, seq).await {
             warn!(agent = %decl.id, error = %e, "background catalog warm failed");
         }
     }
@@ -282,6 +284,20 @@ impl Core {
             Call::ThreadRead(_) => unreachable!("thread.read is answered in order on its connection"),
             Call::AgentsList(a) => self.agents(a.catalog, a.refresh.unwrap_or(false)).await.map(Reply::AgentsList),
             Call::AgentsUpdate(change) => self.update(change).await.map(|()| Reply::AgentsUpdate),
+            Call::AgentsLogin(l) => {
+                let decl = self.login(&l.agent, &l.method).await?;
+                let settings = self.settings.lock().await;
+                if !settings.decls().contains(&decl) {
+                    warn!(agent = %l.agent, "agent removed or replaced during its login");
+                    return Err(AgentError::Unknown(l.agent).into());
+                }
+                if settings.custom.contains(&decl) && settings.checks(&l.agent).is_some_and(|c| c.values().any(|o| *o != Outcome::Pass)) {
+                    info!(agent = %l.agent, "self-check runs again after login");
+                    self.start_check(decl);
+                }
+                drop(settings);
+                self.agents(Some(l.agent), true).await.map(Reply::AgentsLogin)
+            }
             Call::FilesTree(t) => {
                 let (dir, base) = self.sessions.files(&t.session)?;
                 blocking("files.tree", move || files::tree(&dir, base.as_deref()).map_err(Failure::from)).await.map(Reply::FilesTree)
@@ -398,6 +414,30 @@ impl Core {
     }
 
     /// Lists declarations with cached PATH probes (or fresh `--version` probes when `refresh` is set) and optional cached/live model catalog.
+    /// Runs `authenticate` on a fresh agent process; only methods the agent declares and Core can complete are accepted.
+    async fn login(&self, agent: &str, method: &str) -> Result<Decl, Failure> {
+        let decl = self.settings.lock().await.decls().into_iter().find(|d| d.id == agent).ok_or_else(|| AgentError::Unknown(agent.to_owned()))?;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
+        let known = conn.caps(Vec::new()).auth.into_iter().find(|a| a.id == method);
+        let result = match known {
+            Some(a) if a.terminal.is_none() => {
+                info!(%agent, %method, "agent login started");
+                conn.authenticate(method).await.map_err(Failure::from)
+            }
+            Some(_) => Err(failure(ErrorKind::BadRequest, format!("login method {method} of {agent} runs in a terminal"))),
+            None => Err(failure(ErrorKind::BadRequest, format!("{agent} declares no login method {method}"))),
+        };
+        if let Err(e) = conn.close().await {
+            warn!(%agent, error = %e, "agent exited uncleanly after login");
+        }
+        match &result {
+            Ok(()) => info!(%agent, %method, "agent login finished"),
+            Err(e) => warn!(%agent, %method, error = %e.message, "agent login failed"),
+        }
+        result.map(|()| decl)
+    }
+
     async fn agents(self: &Arc<Self>, catalog: Option<String>, refresh: bool) -> Result<Agents, Failure> {
         let (settings, checking, cat_seq) = {
             let settings = self.settings.lock().await;
@@ -436,6 +476,7 @@ impl Core {
                 });
                 let checks = settings.checks(&decl.id);
                 let caps = f.as_ref().and_then(|hit| check::caps(self.catalog_cache.caps(&decl, hit), checks.as_ref()));
+                let login = f.as_ref().is_some_and(|hit| self.catalog_cache.login(&decl, hit));
                 AgentInfo {
                     builtin: builtin.contains(&decl.id),
                     found: f,
@@ -444,6 +485,7 @@ impl Core {
                     caps,
                     fit: settings.fit(&decl.id),
                     checking: checking.contains_key(&decl.id),
+                    login,
                     catalog: cached,
                     decl,
                 }
@@ -573,20 +615,21 @@ impl Core {
     fn start_check(self: &Arc<Self>, decl: Decl) {
         let run = self.runs.fetch_add(1, Ordering::Relaxed);
         lock(&self.checking).insert(decl.id.clone(), run);
-        tokio::spawn(self.clone().check(decl, run));
+        tokio::spawn(self.clone().check(decl, run, self.catalog_cache.next_generation()));
     }
 
-    /// Runs the self-check of an added agent in a fresh directory; only the current run of that agent stores results, and it clears the running flag under the settings lock, so a listing sees the flag or the results.
-    async fn check(self: Arc<Self>, decl: Decl, run: u64) {
-        let checks = match check::workdir(&self.dir, &decl.id) {
+    /// Runs the self-check of an added agent in a fresh directory; only the current run of that agent stores results and the capabilities of its first handshake (at `seq`), and it clears the running flag under the settings lock, so a listing sees the flag or the results.
+    async fn check(self: Arc<Self>, decl: Decl, run: u64, seq: u64) {
+        let found = self.scan_cache.installed(&decl, &self.path, false).await;
+        let (checks, seen) = match check::workdir(&self.dir, &decl.id) {
             Ok(dir) => {
-                let checks = check::run(&decl, &dir).await;
+                let ran = check::run(&decl, &dir).await;
                 check::remove(&dir);
-                checks
+                ran
             }
             Err(e) => {
                 error!(agent = %decl.id, error = %format!("{e:#}"), "cannot create the check directory");
-                check::ITEMS.into_iter().map(|i| (i, Outcome::Fail { detail: format!("{e:#}") })).collect()
+                (check::ITEMS.into_iter().map(|i| (i, Outcome::Fail { detail: format!("{e:#}") })).collect(), None)
             }
         };
         let mut settings = self.settings.lock().await;
@@ -595,6 +638,11 @@ impl Core {
             return;
         }
         lock(&self.checking).remove(&decl.id);
+        match (found, seen) {
+            (Ok(found), Some((caps, opening))) => self.catalog_cache.store_caps(&decl, &found, caps, opening, seq),
+            (Err(e), _) => warn!(agent = %decl.id, error = %e.message, "agent not found for its self-check; capabilities not recorded"),
+            (Ok(_), None) => info!(agent = %decl.id, "self-check had no handshake; capabilities not recorded"),
+        }
         let mut next = settings.clone();
         if next.set_checks(&decl, checks) {
             match next.save(&self.dir) {

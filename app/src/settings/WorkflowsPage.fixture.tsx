@@ -35,7 +35,7 @@ function makeAgents(): AgentInfo[] {
       enabled: { on: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"], manual: [] },
       checks: null,
       fit: "worker",
-      checking: false,
+      checking: false, login: false,
     },
     {
       decl: { id: "codex", name: "Codex", detect: "codex", command: ["codex", "acp"] },
@@ -44,7 +44,7 @@ function makeAgents(): AgentInfo[] {
       enabled: { on: true, models: ["gpt-5.4"], manual: [] },
       checks: null,
       fit: "worker",
-      checking: false,
+      checking: false, login: false,
     },
     {
       decl: { id: "pi", name: "pi", detect: "pi", command: ["pi", "acp"] },
@@ -53,7 +53,7 @@ function makeAgents(): AgentInfo[] {
       enabled: { on: true, models: ["pi-1"], manual: [] },
       checks: null,
       fit: "main_only",
-      checking: false,
+      checking: false, login: false,
     },
     {
       decl: { id: "agy", name: "Antigravity", detect: "agy", command: ["agy", "acp"] },
@@ -62,7 +62,7 @@ function makeAgents(): AgentInfo[] {
       enabled: { on: false, models: ["gemini-4-neon"], manual: [] },
       checks: null,
       fit: "worker",
-      checking: false,
+      checking: false, login: false,
     },
   ];
 }

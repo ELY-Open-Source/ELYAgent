@@ -29,7 +29,7 @@ const AGENTS: AgentInfo[] = [
     enabled: { on: true, models: ["opus", "sonnet"], manual: [] },
     checks: null,
     fit: "worker",
-    checking: false,
+    checking: false, login: false,
   },
 ];
 

@@ -11,7 +11,7 @@ const mkAgent = (id: string, name: string, opts: { found?: boolean; on?: boolean
   enabled: { on: opts.on ?? true, models: opts.models ?? [], manual: [] },
   checks: null,
   fit: opts.fit ?? "worker",
-  checking: false,
+  checking: false, login: false,
 });
 
 const mkWorkflow = (name: string, isDefault = false): Workflow => ({

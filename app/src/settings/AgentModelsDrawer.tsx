@@ -7,7 +7,7 @@ import { space, type } from "../ui/tokens";
 import { agentModels, isValidModelId, type AgentErrorDisplay } from "./agents";
 import { ActionKey, InlineInput, ToggleSwitch } from "./controls";
 
-function renderAgentError(err: AgentErrorDisplay): string {
+export function renderAgentError(err: AgentErrorDisplay): string {
   return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
 }
 

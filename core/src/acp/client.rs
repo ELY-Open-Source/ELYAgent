@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthMethod, CancelNotification, ContentBlock, ForkSessionRequest, ImageContent, InitializeRequest, InitializeResponse, LoadSessionRequest,
+    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock, ForkSessionRequest, ImageContent, InitializeRequest, InitializeResponse, LoadSessionRequest,
     NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigOptionValue, SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionModeRequest, StopReason, TextContent, Usage,
@@ -494,7 +494,8 @@ impl Connection {
                 return Err(ended.err().unwrap_or_else(|| AcpError::Agent("connection ended before ready".into())));
             }
         };
-        let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await.map_err(AcpError::from_acp)?;
+        let client = ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true));
+        let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(client)).block_task().await.map_err(AcpError::from_acp)?;
         info!(agent = ?init.agent_info, load = init.agent_capabilities.load_session, fork = init.agent_capabilities.session_capabilities.fork.is_some(), "initialized");
         Ok(Self { cx, init, routes, sinks, asks, stop: Mutex::new(Some(stop)), task: Mutex::new(Some(task)) })
     }
@@ -790,6 +791,12 @@ impl Connection {
         };
         info!(%session, %mode, via = ?home.via, "plan mode switched");
         Ok(updated)
+    }
+
+    /// Signs in with `method`; the agent may wait for the user to finish in a browser.
+    pub async fn authenticate(&self, method: &str) -> Result<(), AcpError> {
+        self.cx.send_request(AuthenticateRequest::new(method.to_owned())).block_task().await.map_err(AcpError::from_acp)?;
+        Ok(())
     }
 
     /// Starts ending the connection: requests still waiting fail, the agent gets stdin EOF, then is terminated if it lingers.

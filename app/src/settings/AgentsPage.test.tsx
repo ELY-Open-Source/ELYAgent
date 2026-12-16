@@ -63,12 +63,26 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   const app = await open("./AgentsPage.fixture.tsx", VIEW);
   await app.waitFor("id:agent-row-pi");
 
+  // A disabled agent that asked for a login already shows its sign-in methods on its row, and a failed sign-in shows there too.
+  expect(app.shows("id:agent-login-pi-ely-login")).toBe(true);
+  await app.press("id:agent-login-pi-ely-login");
+  await app.waitFor("text:Sign in to this agent first: Login cancelled");
+  expect(app.shows("id:agent-login-error-pi")).toBe(true);
+
   // Enable pi and load its catalog: needs_login surfaces both localized hint and verbatim Core message.
   await app.press("role:switch[pi]");
   await app.waitFor("id:agent-models-btn-pi");
   await app.press("id:agent-models-btn-pi");
   await app.press("id:agent-load-models-pi");
-  await app.waitFor("text:Sign in via the agent CLI first: Authentication required");
+  await app.waitFor("text:Sign in to this agent first: Authentication required");
+
+  // The terminal method shows its command; the in-app method signs in and loads the catalog.
+  expect(app.shows("text:Run in terminal to sign in")).toBe(true);
+  expect(app.shows("text:PI_MODE='x y' pi acp login")).toBe(true);
+  await app.press("id:agent-login-pi-ely-login");
+  await app.waitFor("role:switch[Pi One]");
+  expect(app.shows("text:Sign in to this agent first: Authentication required")).toBe(false);
+  expect(app.shows("id:agent-login-pi-ely-login")).toBe(false);
 
   // Open Add Custom Agent form; invalid submission shows validation error.
   await app.press("id:agents-custom-toggle");
