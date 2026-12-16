@@ -1,6 +1,8 @@
 import { host, mount, platform, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { FloatPanel } from "../panel/FloatPanel";
+import { DockPanel } from "../panel/DockPanel";
+import { DOCK, type PanelMode } from "../panel/model";
+import { IconKey } from "../settings/controls";
 import type { Session } from "../protocol/Session";
 import { DeleteDialog, type DeleteTarget } from "../session/DeleteDialog";
 import { escapeLayer } from "../ui/escape";
@@ -108,7 +110,8 @@ function Fixture() {
   const selected = signal<ThreadSelection | null>(null);
   const created = signal({ count: 0, at: "none" });
   const settings = signal(false);
-  const area = signal({ width: 0, height: 0 });
+  const dock = signal(false);
+  const dockMode = signal<PanelMode>("followup");
   Storage.getItem("scenario").then((v) => {
     if (v === "single" || v === "multi" || v === "all-offline") mode.set(v);
   });
@@ -149,17 +152,26 @@ function Fixture() {
           settingsOpen={settings}
         />
       </View>
-      <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => area.set(e.bounds.size)}>
-        <View style={{ padding: space(4), gap: space(2) }}>
-          <Text testID="sel" class="text-foreground">{selected() ? `${selected()!.machine}:${selected()!.session}:${selected()!.thread}` : "none"}</Text>
-          <Text testID="new-count" class="text-foreground">{`new:${created().count}:${created().at}`}</Text>
-          <Text testID="deleted" class="text-foreground">{`deleted:${deletedLog()}`}</Text>
-          <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
-          <Input testID="note" accessibilityLabel="Note" class="text-foreground" />
-          {settings() ? <SettingsEscape onClose={() => settings.set(false)} /> : null}
-        </View>
-        <FloatPanel area={area} followup={() => <Text class="text-foreground">Follow-up slot</Text>} files={() => <Text class="text-foreground">Files slot</Text>} />
+      <View class="flex-1" style={{ padding: space(4), gap: space(2) }}>
+        <IconKey testID="panel-toggle" glyph="menu" label="Panel" onPress={() => dock.set(!dock())} />
+        <Text testID="sel" class="text-foreground">{selected() ? `${selected()!.machine}:${selected()!.session}:${selected()!.thread}` : "none"}</Text>
+        <Text testID="new-count" class="text-foreground">{`new:${created().count}:${created().at}`}</Text>
+        <Text testID="deleted" class="text-foreground">{`deleted:${deletedLog()}`}</Text>
+        <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
+        <Input testID="note" accessibilityLabel="Note" class="text-foreground" />
+        {settings() ? <SettingsEscape onClose={() => settings.set(false)} /> : null}
       </View>
+      {dock() ? (
+        <DockPanel
+          mode={dockMode}
+          onMode={(m) => dockMode.set(m)}
+          width={() => DOCK.initial}
+          max={() => DOCK.initial}
+          onWidth={() => {}}
+          body={() => <Text class="text-foreground">Follow-up slot</Text>}
+          onClose={() => dock.set(false)}
+        />
+      ) : null}
       <DeleteDialog
         target={deleteTarget}
         online={(id) => machines().some((m) => m.machine.id === id && m.machine.online)}

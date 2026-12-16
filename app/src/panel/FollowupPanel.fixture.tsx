@@ -4,7 +4,8 @@ import type { Answer } from "../protocol/Answer";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import { space, type } from "../ui/tokens";
-import { FloatPanel } from "./FloatPanel";
+import { DockPanel } from "./DockPanel";
+import { DOCK, dockMax, dockWidth, type PanelMode } from "./model";
 import { FollowupStore, type FollowupTarget } from "./followup";
 import { FollowupPanel } from "./FollowupPanel";
 
@@ -25,6 +26,9 @@ const QUEUE: Record<string, Outcome[]> = {
 
 function Fixture() {
   const area = signal({ width: 0, height: 0 });
+  const mode = signal<PanelMode>("followup");
+  const want = signal<number>(DOCK.initial);
+  const dock = signal(false);
   const current = signal("s1");
   const online = signal(true);
   const lastAsked = signal("");
@@ -59,6 +63,9 @@ function Fixture() {
             <Text class="text-foreground" style={{ fontSize: type.small.size }}>{sid}</Text>
           </View>
         ))}
+        <View testID="panel-toggle" role="button" focusable onPress={() => dock.set(!dock())}>
+          <Text class="text-foreground" style={{ fontSize: type.small.size }}>panel</Text>
+        </View>
         <View testID="toggle-online" role="button" focusable onPress={() => online.set(!online())}>
           <Text class="text-foreground" style={{ fontSize: type.small.size }}>{online() ? "online" : "offline"}</Text>
         </View>
@@ -71,23 +78,32 @@ function Fixture() {
         <Text testID="last-asked" accessibilityLabel={lastAsked()} class="text-muted-foreground" style={{ fontSize: type.small.size }}>{lastAsked()}</Text>
         <Text testID="last-earlier" accessibilityLabel={lastEarlier()} class="text-muted-foreground" style={{ fontSize: type.small.size }}>{lastEarlier()}</Text>
       </View>
-      <FloatPanel
-        area={area}
-        followup={() => (
-          <FollowupPanel
-            target={() => ({ machine: "local", session: current() })}
-            store={store}
-            online={online}
-            forkable={() => (current() === "s5" ? false : null)}
-            onAsk={onAsk}
+      <View class="flex-1 flex-row" style={{ minHeight: 0 }}>
+        <View class="flex-1" />
+        {dock() ? (
+          <DockPanel
+            mode={mode}
+            onMode={(m) => mode.set(m)}
+            width={() => dockWidth(want(), area().width)}
+            max={() => dockMax(area().width)}
+            onWidth={(w) => want.set(dockWidth(w, area().width))}
+            onClose={() => dock.set(false)}
+            body={(m) => (m === "followup" ? (
+              <FollowupPanel
+                target={() => ({ machine: "local", session: current() })}
+                store={store}
+                online={online}
+                forkable={() => (current() === "s5" ? false : null)}
+                onAsk={onAsk}
+              />
+            ) : m === "files" ? (
+              <View testID="slot-files">
+                <Text class="text-foreground" style={{ fontSize: type.small.size }}>Files</Text>
+              </View>
+            ) : null)}
           />
-        )}
-        files={() => (
-          <View testID="slot-files">
-            <Text class="text-foreground" style={{ fontSize: type.small.size }}>Files</Text>
-          </View>
-        )}
-      />
+        ) : null}
+      </View>
     </View>
   );
 }

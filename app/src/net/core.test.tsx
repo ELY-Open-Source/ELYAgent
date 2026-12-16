@@ -512,6 +512,95 @@ test("an older page answered after the thread was left changes nothing and keeps
   expect(view.events().map((e) => e.seq)).toEqual([4, 5]);
 });
 
+test("an older page answered after the watch moved to another thread still lands in its view", async () => {
+  const fake = new FakeCore();
+  fake.append(5);
+  fake.append(1, "w");
+  fake.pageSize = 2;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 5 && fake.reads.length === 2);
+  const link = [...fake.links][0];
+  let held: number | null = null;
+  fake.faults = [(id) => void (held = id)];
+  const reading = core.older(view);
+  await until(() => held !== null);
+  const worker = core.watch(SESSION, "w");
+  await until(() => worker.last() === 1);
+  link.push({ type: "reply", id: held!, reply: { method: "thread.read", result: fake.events.slice(1, 3) } });
+  await reading;
+  const closed = link.closed;
+  core.close();
+  expect(closed).toBe(false);
+  expect(view.events().map((e) => e.seq)).toEqual([2, 3, 4, 5]);
+});
+
+test("the same page asked for again after the watch left and came back is read once and keeps the connection", async () => {
+  const fake = new FakeCore();
+  fake.append(5);
+  fake.append(1, "w");
+  fake.pageSize = 2;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 5 && fake.reads.length === 2);
+  const link = [...fake.links][0];
+  let held: number | null = null;
+  fake.faults = [(id) => void (held = id)];
+  const reading = core.older(view);
+  await until(() => held !== null);
+  core.watch(SESSION, "w");
+  core.watch(SESSION, "main");
+  await core.older(view);
+  link.push({ type: "reply", id: held!, reply: { method: "thread.read", result: fake.events.slice(1, 3) } });
+  await reading;
+  const closed = link.closed;
+  const before = fake.reads.filter((r) => r.before !== null);
+  core.close();
+  expect(closed).toBe(false);
+  expect(before).toEqual([{ after: null, before: 4 }]);
+  expect(view.events().map((e) => e.seq)).toEqual([2, 3, 4, 5]);
+});
+
+test("an older page reply without a result drops the connection", async () => {
+  const fake = new FakeCore();
+  fake.append(5);
+  fake.pageSize = 2;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 5 && fake.reads.length === 2);
+  const link = [...fake.links][0];
+  fake.faults = [(id) => ({ type: "reply", id, reply: { method: "thread.read" } })];
+  await core.older(view);
+  const closed = link.closed;
+  core.close();
+  expect(closed).toBe(true);
+  expect(view.events().map((e) => e.seq)).toEqual([4, 5]);
+});
+
+test("a read asked for while a page lands is not dropped", async () => {
+  const fake = new FakeCore();
+  fake.append(7);
+  fake.pageSize = 2;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 7 && fake.reads.length === 2);
+  effect(() => {
+    if (view.events().length > 2 && !view.complete()) void core.older(view);
+  });
+  await core.older(view);
+  await until(() => view.complete());
+  core.close();
+  expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});
+
 test("a session pushed while sessions.list is answered is not undone by the reply", async () => {
   const fake = new FakeCore();
   fake.holdList = true;

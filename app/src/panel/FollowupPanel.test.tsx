@@ -4,7 +4,7 @@ const VIEW = { width: 920, height: 640, platform: "windows" } as const;
 
 /** The field and the Ask key sit in the panel's padding with no box of their own: the same inset to the field's left, the key's right and its bottom. */
 function expectInset(app: App) {
-  const panel = app.layout("id:float-panel")!;
+  const panel = app.layout("id:panel-body")!;
   const bar = app.layout("id:followup-bar")!;
   const input = app.layout("id:followup-input")!;
   const ask = app.layout("id:followup-ask")!;
@@ -29,39 +29,17 @@ test("the follow-up input has no label and no box inside the panel; it grows lik
   expect(expectInset(app).height).toBe(160);
 });
 
-test("in a short compact panel the field stops growing at the room the panel has and scrolls; the Ask key stays inside at the bottom right", async () => {
-  const app = await open("./FollowupPanel.fixture.tsx", { width: 440, height: 306, platform: "windows" });
-  await app.waitFor("id:panel-toggle");
+test("in a short dock the field keeps 2 lines, scrolls past them, and the Ask key stays inside at the bottom right", async () => {
+  const app = await open("./FollowupPanel.fixture.tsx", { width: 480, height: 220, platform: "windows" });
   await app.press("id:panel-toggle");
   await app.waitFor("id:followup-input");
+  expect(app.layout("id:dock-panel")!.width).toBe(240);
+  expect(expectInset(app).height).toBe(40);
   await app.type("id:followup-input", "1\n2\n3\n4\n5\n6\n7\n8");
-  expect(app.layout("id:float-panel")!.height).toBe(171);
   const header = app.layout("id:panel-header")!;
   expect(app.layout("id:followup-bar")!.y).toBeGreaterThan(header.y + header.height);
-  expect(expectInset(app).height).toBeLessThan(160);
-});
-
-test("in the lowest panel the flow allows, the field keeps 2 lines, scrolls past them, and the Ask key stays inside at the bottom right, compact and expanded, on the desktop and the phone", async () => {
-  for (const [view, line, heights] of [
-    [{ width: 920, height: 186, platform: "windows" }, 20, [146, 154]],
-    [{ width: 390, height: 240, platform: "ios" }, 24, [158, 200]],
-  ] as const) {
-    const app = await open("./FollowupPanel.fixture.tsx", view);
-    await app.waitFor("id:panel-toggle");
-    await app.press("id:panel-toggle");
-    await app.waitFor("id:followup-input");
-    expect(app.layout("id:float-panel")!.height).toBe(heights[0]);
-    expect(expectInset(app).height).toBe(line * 2);
-    await app.type("id:followup-input", "1\n2\n3\n4\n5\n6\n7\n8");
-    for (const [i, press] of [[0, false], [1, true]] as const) {
-      if (press) await app.press("id:panel-size");
-      await app.waitUntil(() => app.layout("id:float-panel")!.height === heights[i]);
-      const header = app.layout("id:panel-header")!;
-      expect(app.layout("id:followup-bar")!.y).toBeGreaterThan(header.y + header.height);
-      const input = expectInset(app);
-      expect([input.height >= line * 2, input.height < line * 8]).toEqual([true, true]);
-    }
-  }
+  const input = expectInset(app);
+  expect([input.height >= 40, input.height < 160]).toEqual([true, true]);
 });
 
 test("follow-up shows pending state, renders markdown answer with optional tokens, sends earlier Q&A, and keeps history across tab switch and reopen", async () => {
@@ -101,7 +79,7 @@ test("follow-up shows pending state, renders markdown answer with optional token
   await app.waitFor("id:followup-answer-1");
   expect(app.shows("id:followup-answer-2")).toBe(true);
 
-  await app.press("id:panel-close");
+  await app.press("id:panel-toggle");
   await app.waitUntil(() => !app.shows("id:followup-panel"));
   await app.press("id:panel-toggle");
   await app.waitFor("id:followup-answer-1");
@@ -144,13 +122,11 @@ test("follow-up displays unavailable reasons per answer without locking input, a
   expect(app.accessibility("id:followup-ask")!.disabled).toBe(true);
 });
 
-test("in the 920x206 stage left by 1200x480 with a 36pt WindowBar and 8-line composer, expanded Follow-up keeps answer history visible", async () => {
-  const app = await open("./FollowupPanel.fixture.tsx", { width: 920, height: 206, platform: "windows" });
+test("in the dock of the smallest window (720x480 less the 36pt WindowBar), Follow-up keeps answer history visible", async () => {
+  const app = await open("./FollowupPanel.fixture.tsx", { width: 440, height: 444, platform: "windows" });
   await app.waitFor("id:panel-toggle");
   await app.press("id:panel-toggle");
   await app.waitFor("id:followup-input");
-  await app.press("id:panel-size");
-  await app.waitUntil(() => app.layout("id:float-panel")!.height === 173);
 
   await app.type("id:followup-input", "Check short viewport");
   await app.press("id:followup-ask");

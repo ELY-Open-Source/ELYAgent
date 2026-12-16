@@ -360,8 +360,7 @@ function Fixture() {
           <Text testID="worker-marker">{`thread:${selected()?.thread ?? ""}`}</Text>
         </View>
       )}
-      followup={() => <Text testID="drawer-followup">Follow-up ready</Text>}
-      files={() => <Text testID="drawer-files">Files ready</Text>}
+      panel={(m) => <Text testID={`drawer-${m}`}>{`${m} ready`}</Text>}
       settingsDir={({ onOpenPage }) => (
         <View style={{ flex: 1, position: "relative" }}>
           <View testID="dir-edge-probe" style={{ position: "absolute", left: -12, top: 240, width: 16, height: 120, zIndex: 10 }} />

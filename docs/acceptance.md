@@ -121,7 +121,7 @@
   - 主会话随后自然跑完至 `waiting`，核对主线程仅含恰好 5 条事件（`1:user`、`2:status(running)`、`3:text(stub: started)`、`4:text(stub: long running main task)`、`5:status(waiting)`），零追问事件混入主线程。
 - 补充实测（Windows）：`core/tests/session.rs` `followup_answers_from_a_fork_while_the_main_turn_runs` 通过。
 
-### 16. 文件浮层改动文件排最前；请求会话目录之外路径被拒绝 — `[x]`
+### 16. 面板文件页改动文件排最前；请求会话目录之外路径被拒绝 — `[x]`
 
 - 实测（Windows）：`core/tests/acceptance_t44.rs` `acceptance_15_and_16_live_followup_and_files_overlay_security` 驱动真实 Core（隔离 `git` 路径）与真实 `App.tsx`（`app/src/.e2e/t44_panel.test.tsx`）全栈通过：
   - 仓库基线含干净文件 `a-clean.txt`、`m-clean.txt`，工作区改动/新增字典序靠后的 `z-changed.txt`。切至文件浮层后，`id:files-row-c:z-changed.txt` 布局纵坐标位于 `a-clean.txt` 与 `m-clean.txt` 之上且带改动标记，点击可打开查看内容 `"modified line"`。
@@ -175,7 +175,7 @@
 
 ## 界面与平台（22–24）
 
-### 22. Omarchy 上对话流流式输出时，滚动和浮层开合保持 120 FPS — `[!]`
+### 22. Omarchy 上对话流流式输出时，滚动和面板开合保持 120 FPS — `[!]`
 
 - 未达成与环境阻塞说明（并非纯环境阻塞）：（1）Omarchy 虚拟机 Hyprland `Virtual-1` 最高原生刷新率 `1280 × 800 @ 74.99 Hz`，缺 ≥ 120 Hz 实体屏；（2）实测使用虚拟机内开启优化的开发构建（`CARGO_PROFILE_DEV_OPT_LEVEL=3`），非 `nsh package` 发布包；（3）浮层开合场景在 75 Hz 下最高仅 64/75（85%），未设定也未证明持续满帧；（4）T46 第 3 轮 reviewer 留下两处测试夹具假阳性（见下），故本条整体记 `[!]`。
 - 实测（Linux Omarchy 虚拟机，Wayland + Hyprland `Virtual-1` 经 `hyprctl eval` 切至原生 `1280×800 @ 74.99 Hz`，`1024×720` 窗口，`CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false` 开发构建）：`app/src/.e2e/t46_perf_omarchy.test.tsx`（`t46_perf_omarchy.fixture.tsx` 挂载真实 `Flow` 预填 120 轮 + 20 Hz 实时流式输出 + 真实 `FloatPanel`，`nsh -v test src/.e2e/t46_perf_omarchy.test.tsx --target linux --fps`）`1 passed, 0 failed`（58.9 s），经日志校验脚本核验 `@@perf` 顺序闭合、全部窗口 `hz=75`、滚动中间窗 ≥ 71.25 且两场景全部窗 `p95 ≤ 8.33 ms`（`STRICT_PERF_PASS`）：

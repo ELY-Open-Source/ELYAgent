@@ -147,19 +147,19 @@ test("a search left empty goes back when the field loses the focus; one with tex
   await app.waitUntil(() => !app.shows("id:session:local:dup"));
 });
 
-test("Escape closes the newest open layer from any text field: the float panel opened over the search first, then the search, which returns the focus to its row", async () => {
+test("Escape closes the newest open layer from any text field: the docked panel opened over the search first, then the search, which returns the focus to its row", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
   await app.press("id:search");
   await app.type("id:search-input", "sand");
   await app.waitUntil(() => !app.shows("id:session:local:older"));
   await app.press("id:panel-toggle");
-  await app.waitUntil(() => app.layout("id:float-panel")!.width > 40);
+  await app.waitUntil(() => app.shows("id:dock-panel"));
 
   // Typing puts the focus back in the search field.
   await app.type("id:search-input", "b");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => app.layout("id:float-panel")!.width === 40);
+  await app.waitUntil(() => !app.shows("id:dock-panel"));
   expect(app.shows("id:search-input")).toBe(true);
   expect(app.shows("id:session:local:dup")).toBe(true);
 
@@ -203,7 +203,7 @@ const ORDERS: Layer[][] = [
   ["search", "panel", "settings"],
 ];
 
-/** The fixture with Settings, the float panel and a search for "san" opened in `order`. */
+/** The fixture with Settings, the docked panel and a search for "san" opened in `order`. */
 async function layered(order: Layer[]) {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
@@ -213,7 +213,7 @@ async function layered(order: Layer[]) {
       await app.waitFor("text:settings:true");
     } else if (layer === "panel") {
       await app.press("id:panel-toggle");
-      await app.waitUntil(() => app.layout("id:float-panel")!.width > 40);
+      await app.waitUntil(() => app.shows("id:dock-panel"));
     } else {
       await app.press("id:search");
       await app.type("id:search-input", "san");
@@ -225,7 +225,7 @@ async function layered(order: Layer[]) {
 
 const opened = (app: App) => ({
   settings: app.shows("text:settings:true"),
-  panel: app.layout("id:float-panel")!.width > 40,
+  panel: app.shows("id:dock-panel"),
   search: app.shows("id:search-input"),
 });
 
@@ -237,7 +237,7 @@ async function escapes(app: App, layer: Layer | null, order: Layer[]) {
   expect({ order, ...opened(app) }).toEqual({ order, settings: layer !== "settings", panel: layer !== "panel", search: layer !== "search" });
 }
 
-test("out of a text field Escape closes the newest of Settings, the float panel and the search, whatever order they opened in", async () => {
+test("out of a text field Escape closes the newest of Settings, the docked panel and the search, whatever order they opened in", async () => {
   for (const order of ORDERS) {
     const app = await layered(order);
     await app.press("id:session:local:dup");
@@ -270,15 +270,15 @@ test("Settings closed in between leaves the others in the order they opened in",
   await first.waitFor("text:settings:false");
   await first.keyboard.press("escape");
   await first.waitUntil(() => !first.shows("id:search-input"));
-  expect(first.layout("id:float-panel")!.width > 40).toBe(true);
+  expect(first.shows("id:dock-panel")).toBe(true);
   await first.keyboard.press("escape");
-  await first.waitUntil(() => first.layout("id:float-panel")!.width === 40);
+  await first.waitUntil(() => !first.shows("id:dock-panel"));
 
   const second = await layered(["search", "panel", "settings"]);
   await second.press("id:open-settings");
   await second.waitFor("text:settings:false");
   await second.keyboard.press("escape");
-  await second.waitUntil(() => second.layout("id:float-panel")!.width === 40);
+  await second.waitUntil(() => !second.shows("id:dock-panel"));
   expect(second.shows("id:search-input")).toBe(true);
   await second.keyboard.press("escape");
   await second.waitUntil(() => !second.shows("id:search-input"));

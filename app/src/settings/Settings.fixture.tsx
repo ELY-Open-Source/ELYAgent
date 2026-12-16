@@ -1,13 +1,14 @@
 import { Themes } from "ely/ui";
 import { locale, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
 import { setLocale } from "nsh/i18n";
-import { FloatPanel } from "../panel/FloatPanel";
+import { DockPanel } from "../panel/DockPanel";
+import { DOCK, type PanelMode } from "../panel/model";
 import type { Machine } from "../protocol/Machine";
 import { ThreadHeader } from "../session/ThreadHeader";
 import { SessionTree } from "../tree/SessionTree";
 import type { MachineSessions } from "../tree/model";
 import { space, type } from "../ui/tokens";
-import { hairline } from "./controls";
+import { hairline, IconKey } from "./controls";
 import { PrefsStore, type PrefsStorage, type PrefsThemes } from "./prefs";
 import { createSettingsNav, SettingsPane, SettingsSidebar } from "./Settings";
 
@@ -36,7 +37,8 @@ function Fixture() {
   const sidebarMounts = signal(0);
   const closedCount = signal(0);
   const hiddenFocused = signal(0);
-  const flowArea = signal({ width: 0, height: 0 });
+  const dock = signal(false);
+  const dockMode = signal<PanelMode>("followup");
   let settingsBtnRef: ViewRef | undefined;
   const settings = createSettingsNav({ open: true, onEscape: () => closeSettings() });
 
@@ -257,6 +259,7 @@ function Fixture() {
               folder={() => null}
               parentTitle={() => null}
               onBack={() => {}}
+              trailing={() => <IconKey testID="panel-toggle" glyph="menu" label="Panel" onPress={() => dock.set(!dock())} />}
             />
             <View
               testID="hidden-probe"
@@ -267,8 +270,19 @@ function Fixture() {
             >
               <Text>Hidden probe</Text>
             </View>
-            <View class="flex-1" style={{ position: "relative" }} onLayout={(e) => flowArea.set(e.bounds.size)}>
-              <FloatPanel area={flowArea} followup={() => <Text testID="panel-body">Followup body</Text>} />
+            <View class="flex-1 flex-row" style={{ minHeight: 0 }}>
+              <View class="flex-1" />
+              {dock() ? (
+                <DockPanel
+                  mode={dockMode}
+                  onMode={(m) => dockMode.set(m)}
+                  width={() => DOCK.initial}
+                  max={() => DOCK.initial}
+                  onWidth={() => {}}
+                  body={() => <Text>Followup body</Text>}
+                  onClose={() => dock.set(false)}
+                />
+              ) : null}
             </View>
           </View>
         </View>

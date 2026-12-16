@@ -92,11 +92,13 @@ export function classifyFilesError(kind: ErrorKind | null, message: string | nul
   }
 }
 
+/** The text Core or the transport gave for a failed call. */
+export const failureText = (err: unknown): string =>
+  err instanceof Failed ? err.failure.message : err instanceof Error ? err.message : String(err);
+
 /** A failed files call as copy: Core's error kind when it gave one, else the thrown message. */
 export function toFilesError(err: unknown, context: FilesErrorContext): FilesError {
-  const kind = err instanceof Failed ? err.failure.kind : null;
-  const detail = err instanceof Failed ? err.failure.message : err instanceof Error ? err.message : String(err);
-  return classifyFilesError(kind, detail, context);
+  return classifyFilesError(err instanceof Failed ? err.failure.kind : null, failureText(err), context);
 }
 
 function parentOf(path: string): string {

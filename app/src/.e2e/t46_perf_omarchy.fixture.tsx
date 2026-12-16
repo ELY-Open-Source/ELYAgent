@@ -1,6 +1,7 @@
 import { cleanup, mount, signal, Text, View, type ListRef } from "nsh";
 import { Flow } from "../flow/Flow";
-import { FloatPanel } from "../panel/FloatPanel";
+import { DockPanel } from "../panel/DockPanel";
+import { DOCK, dockMax, dockWidth, type PanelMode } from "../panel/model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import { space, type } from "../ui/tokens";
 
@@ -30,6 +31,9 @@ const SCROLL_DISTANCE = 3600;
 
 function PerfWorkspace() {
   const area = signal({ width: 1200, height: 800 });
+  const dock = signal(false);
+  const dockMode = signal<PanelMode>("changes");
+  const want = signal<number>(DOCK.initial);
   const initial = buildInitialEvents(120);
   const events = signal<ThreadEvent[]>(initial);
   const chunks = signal(0);
@@ -134,33 +138,46 @@ function PerfWorkspace() {
         <View testID="perf-stop" role="button" focusable onPress={stopStreaming}>
           <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>stop</Text>
         </View>
+        <View testID="panel-toggle" role="button" focusable onPress={() => dock.set(!dock())}>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>panel</Text>
+        </View>
       </View>
-      <View class="flex-1" style={{ minHeight: 0 }}>
-        <Flow
-          events={events}
-          status={() => "running"}
-          onOpen={() => {}}
-          online={() => true}
-          onContinue={() => {}}
-          onOlder={async () => {}}
-          more={() => false}
-          listRef={(r) => (listRef = r)}
-        />
+      <View class="flex-1 flex-row" style={{ minHeight: 0 }}>
+        <View class="flex-1" style={{ minHeight: 0 }}>
+          <Flow
+            events={events}
+            status={() => "running"}
+            onOpen={() => {}}
+            online={() => true}
+            onContinue={() => {}}
+            onOlder={async () => {}}
+            more={() => false}
+            listRef={(r) => (listRef = r)}
+          />
+        </View>
+        {dock() ? (
+          <DockPanel
+            mode={dockMode}
+            onMode={(m) => dockMode.set(m)}
+            width={() => dockWidth(want(), area().width)}
+            max={() => dockMax(area().width)}
+            onWidth={(w) => want.set(dockWidth(w, area().width))}
+            onClose={() => dock.set(false)}
+            body={(m) =>
+              m === "followup" ? (
+                <View testID="perf-followup" style={{ gap: space(2) }}>
+                  <Text class="text-foreground" style={{ fontSize: type.body.size }}>Live follow-up view</Text>
+                </View>
+              ) : m === "files" ? (
+                <View testID="perf-files" style={{ gap: space(2) }}>
+                  <Text class="text-foreground" style={{ fontSize: type.body.size }}>src/App.tsx</Text>
+                  <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>src/flow/Flow.tsx</Text>
+                </View>
+              ) : null
+            }
+          />
+        ) : null}
       </View>
-      <FloatPanel
-        area={area}
-        followup={() => (
-          <View testID="perf-followup" style={{ gap: space(2) }}>
-            <Text class="text-foreground" style={{ fontSize: type.body.size }}>Live follow-up view</Text>
-          </View>
-        )}
-        files={() => (
-          <View testID="perf-files" style={{ gap: space(2) }}>
-            <Text class="text-foreground" style={{ fontSize: type.body.size }}>src/App.tsx</Text>
-            <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>src/flow/Flow.tsx</Text>
-          </View>
-        )}
-      />
     </View>
   );
 }

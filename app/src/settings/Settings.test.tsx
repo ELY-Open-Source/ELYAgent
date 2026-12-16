@@ -112,17 +112,17 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   expect(app.layout("id:open-settings-title")!.x).toBe(headingX);
 });
 
-test("closing settings over an active session with open FloatPanel returns focus to the sidebar Settings row without ThreadHeader stealing it", async () => {
+test("closing settings over an active session with open the docked panel returns focus to the sidebar Settings row without ThreadHeader stealing it", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);
   await app.waitFor("id:settings-screen");
 
-  // Close initial settings via back button to reveal the active session with ThreadHeader and FloatPanel.
+  // Close initial settings via back button to reveal the active session with ThreadHeader and the docked panel.
   await app.press("id:settings-close");
   await app.waitFor("text:Real Session Title");
   await app.press("id:panel-toggle");
   await app.waitFor("id:panel-body");
 
-  // Open settings from the bottom sidebar row while FloatPanel is open; hidden session tree and pane are unreachable.
+  // Open settings from the bottom sidebar row while the docked panel is open; hidden session tree and pane are unreachable.
   await app.press("id:open-settings");
   await app.waitFor("id:settings-screen");
   expect(app.shows("id:settings-sidebar")).toBe(true);
@@ -135,7 +135,7 @@ test("closing settings over an active session with open FloatPanel returns focus
   }
   expect(app.accessibility("id:hidden-focused")!.label).toBe("0");
 
-  // Escape closes settings (not FloatPanel) and returns focus to the bottom Settings row.
+  // Escape closes settings (not the docked panel) and returns focus to the bottom Settings row.
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:settings-screen"));
   expect(app.shows("text:Real Session Title")).toBe(true);
@@ -207,13 +207,13 @@ test("reduced motion keeps Escape and click ownership aligned with wanted during
   await app.waitFor("id:settings-appearance");
   app.clock!.pause();
 
-  // Close initial Settings so the session sidebar and FloatPanel are active.
+  // Close initial Settings so the session sidebar and the docked panel are active.
   await app.keyboard.press("escape");
   await app.clock!.runFor(80);
   await app.clock!.runFor(100);
   expect(app.shows("id:open-settings")).toBe(true);
 
-  // 1. FloatPanel open -> click Settings -> press Escape at 40 ms: cancels opening, preserves FloatPanel, returns focus to Settings row.
+  // 1. the docked panel open -> click Settings -> press Escape at 40 ms: cancels opening, preserves the docked panel, returns focus to Settings row.
   await app.press("id:panel-toggle");
   await app.clock!.runFor(200);
   expect(app.shows("id:panel-body")).toBe(true);
@@ -237,12 +237,12 @@ test("reduced motion keeps Escape and click ownership aligned with wanted during
   expect(app.shows("id:settings-screen")).toBe(false);
   expect(app.shows("id:panel-body")).toBe(true);
 
-  // Close FloatPanel so case 2 tests with no FloatPanel open.
+  // Close the docked panel so case 2 tests with no the docked panel open.
   await app.keyboard.press("escape");
   await app.clock!.runFor(200);
   expect(app.shows("id:panel-body")).toBe(false);
 
-  // 2. No FloatPanel -> click Settings -> press Escape at 40 ms: cancels opening cleanly.
+  // 2. No the docked panel -> click Settings -> press Escape at 40 ms: cancels opening cleanly.
   await app.press("id:open-settings");
   await app.clock!.runFor(40);
   expect(app.shows("id:settings-screen")).toBe(false);
@@ -287,7 +287,7 @@ test("reduced motion keeps Escape and click ownership aligned with wanted during
   await app.clock!.runFor(100);
   expect(app.shows("id:settings-screen")).toBe(false);
 
-  // Double-Escape LIFO during Settings close fade-out: open FloatPanel, open Settings, Escape twice 40 ms apart closes both layers.
+  // Double-Escape LIFO during Settings close fade-out: open the docked panel, open Settings, Escape twice 40 ms apart closes both layers.
   await app.press("id:panel-toggle");
   await app.clock!.runFor(200);
   expect(app.shows("id:panel-body")).toBe(true);

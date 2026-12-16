@@ -32,10 +32,13 @@ import { useDesktopCoreLauncher } from "./net/desktopCore";
 import { createLinkStatus } from "./net/linkStatus";
 import { connectMachines } from "./net/machines";
 import { connectMobileMachines } from "./net/mobile";
-import { FloatPanel } from "./panel/FloatPanel";
+import { ChangesPanel, latestTurn } from "./panel/ChangesPanel";
+import { DockPanel } from "./panel/DockPanel";
 import { FilesPanel } from "./panel/FilesPanel";
 import { FollowupStore } from "./panel/followup";
 import { FollowupPanel } from "./panel/FollowupPanel";
+import { DOCK, dockMax, dockOver, dockWidth, type PanelMode } from "./panel/model";
+import { WorkersPanel } from "./panel/WorkersPanel";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import { createMachineRpc, createSessionActions } from "./session/actions";
@@ -46,6 +49,7 @@ import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
+import { IconKey } from "./settings/controls";
 import { PrefsStore, windowLook } from "./settings/prefs";
 import { createSettingsNav, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
@@ -76,7 +80,12 @@ function App(props: { prefs: PrefsStore }) {
   const selected = () => nav()?.selection ?? null;
   const view = signal<ThreadView | null>(null);
   const mainView = signal<ThreadView | null>(null);
-  const flowArea = signal({ width: 0, height: 0 });
+  /** The selection whose thread Core pushes now; a Worker's starts once the main thread's reads end. */
+  const watching = signal<NavState | null>(null);
+  const dockOpen = signal(false);
+  const dockMode = signal<PanelMode>("changes");
+  const dockWant = signal<number>(DOCK.initial);
+  const threadRow = signal(0);
   const detailOpen = signal(false);
   const settingsPageOpen = signal(false);
   const onboardingReady = signal(desktop);
@@ -242,14 +251,34 @@ function App(props: { prefs: PrefsStore }) {
     }
     watchedMachine = next.machine;
     const nextNav: NavState = { selection: next, seq: ++navSeq };
+    const prevMain = mainNav();
+    const sameMain = prevMain !== null && prevMain.selection.machine === next.machine && prevMain.selection.session === next.session;
+    if (next.thread !== "main") {
+      // Core pushes one thread per connection: let the main thread's reads end, then move the watch to the Worker.
+      const current = mainView();
+      const main = sameMain && current ? current : target.watch(next.session, "main");
+      batch(() => {
+        if (!sameMain) {
+          mainNav.set({ selection: { ...next, thread: "main" }, seq: nextNav.seq });
+          mainView.set(main);
+        }
+        nav.set(nextNav);
+        view.set(target.view(next.session, next.thread));
+      });
+      void target.filled(main).then((ok) => {
+        if (nav() !== nextNav) return;
+        if (!ok) console.warn(`app: reading main of ${next.session} failed before watching ${next.thread}; it fills when watched again`);
+        target.watch(next.session, next.thread);
+        watching.set(nextNav);
+      });
+      return;
+    }
     const nextView = target.watch(next.session, next.thread);
+    watching.set(nextNav);
     nav.set(nextNav);
     view.set(nextView);
     if (next.thread === "main") {
-      const prevMain = mainNav();
-      if (!prevMain || prevMain.selection.machine !== next.machine || prevMain.selection.session !== next.session) {
-        mainNav.set(nextNav);
-      }
+      if (!sameMain) mainNav.set(nextNav);
       mainView.set(nextView);
     }
   };
@@ -281,12 +310,6 @@ function App(props: { prefs: PrefsStore }) {
     return coreFor(current.machine)?.sessions().find((s) => s.id === current.session) ?? null;
   };
 
-  const status = () => {
-    const current = selected();
-    if (!current || current.thread !== "main") return null;
-    return session()?.status ?? null;
-  };
-
   const online = () => {
     const id = activeMachineId();
     if (!id) return false;
@@ -298,7 +321,15 @@ function App(props: { prefs: PrefsStore }) {
     const cur = selected();
     return cur !== null && cur.thread !== "main";
   });
-  const showComposer = computed(() => selected() === null || selected()!.thread === "main");
+  if (desktop) {
+    effect(() => {
+      if (!isWorker()) return;
+      batch(() => {
+        dockOpen.set(true);
+        dockMode.set("workers");
+      });
+    });
+  }
 
   const canContinue = () => {
     const current = selected();
@@ -343,29 +374,9 @@ function App(props: { prefs: PrefsStore }) {
     rewound: () => session()?.undoable ?? null,
   });
 
-  const flow = () => {
-    const current = view();
-    const sel = selected();
-    if (!current || !sel) return null;
-    return (
-      <Flow
-        events={current.events}
-        status={status}
-        onOpen={(role) => openConsult(sel, role)}
-        turnDiff={(turn) => rpc.turnDiff(sel, turn).then((r) => r.text)}
-        online={online}
-        canContinue={canContinue}
-        onContinue={resume}
-        onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
-        more={() => !current.complete()}
-        {...(sel.thread === "main" ? messageActions(sel) : {})}
-      />
-    );
-  };
-
-  const mobileMainFlow = () => {
+  const mainFlow = () => {
     const current = mainView();
-    const sel = selected();
+    const sel = mainNav()?.selection;
     if (!current || !sel) return null;
     return (
       <Flow
@@ -383,7 +394,7 @@ function App(props: { prefs: PrefsStore }) {
     );
   };
 
-  const mobileWorkerFlow = () => {
+  const workerFlow = () => {
     const current = view();
     const sel = selected();
     if (!current || !sel || sel.thread === "main") return null;
@@ -477,14 +488,7 @@ function App(props: { prefs: PrefsStore }) {
         })
       : null;
 
-  const handleDetailBack = () => {
-    const cur = selected();
-    if (desktop && cur && cur.thread !== "main") {
-      pick({ ...cur, thread: "main" });
-      return;
-    }
-    if (!desktop) leave();
-  };
+  const handleDetailBack = () => leave();
 
   const handleWorkerBack = () => {
     const cur = selected();
@@ -523,28 +527,30 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
-  const renderHeader = (onBack: () => void) => (
+  /** Closing the dock, or leaving its Workers tab, returns the watch to the main thread. */
+  const setDock = (open: boolean, mode: PanelMode) => {
+    if (isWorker() && (!open || mode !== "workers")) handleWorkerBack();
+    batch(() => {
+      dockOpen.set(open);
+      dockMode.set(mode);
+    });
+  };
+
+  const renderHeader = () => (
     <ThreadHeader
       transitionKey={() => {
-        const cur = nav();
-        return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : `new:${draft.current().rev}`;
+        const cur = mainNav();
+        return cur && selected() ? `${cur.selection.machine}:${cur.selection.session}:main:${cur.seq}` : `new:${draft.current().rev}`;
       }}
       draft={isDraft}
-      title={() => {
-        const cur = selected();
-        if (!cur) return t("session.new");
-        return cur.thread === "main" ? (session()?.title ?? "") : cur.thread;
-      }}
-      folder={() => {
-        const dir = selected()?.thread === "main" ? session()?.dir : undefined;
-        return dir ? folderName(dir) : null;
-      }}
-      parentTitle={() => {
-        const cur = selected();
-        if (!cur || cur.thread === "main") return null;
-        return session()?.title ?? "";
-      }}
-      onBack={onBack}
+      title={() => (selected() ? (session()?.title ?? "") : t("session.new"))}
+      folder={() => (selected() && session() ? folderName(session()!.dir) : null)}
+      parentTitle={() => null}
+      trailing={() =>
+        isDraft() ? null : (
+          <IconKey testID="panel-toggle" glyph="menu" label={t(dockOpen() ? "panel.close" : "panel.open")} onPress={() => setDock(!dockOpen(), dockMode())} />
+        )
+      }
     />
   );
 
@@ -578,6 +584,54 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
+  const mainTurn = computed(() => {
+    const sel = selected();
+    const main = mainView();
+    return sel && main && main.session === sel.session && mainNav()?.selection.machine === sel.machine ? latestTurn(main.events()) : null;
+  });
+
+  const renderPanel = (mode: PanelMode) => {
+    const target = () => {
+      const cur = selected();
+      return cur ? { machine: cur.machine, session: cur.session } : null;
+    };
+    if (mode === "files") return renderFiles();
+    if (mode === "followup") return renderFollowup();
+    if (mode === "workers") {
+      return (
+        <WorkersPanel
+          workers={() => session()?.workers ?? []}
+          open={() => (desktop && isWorker() ? selected()!.thread : null)}
+          online={online}
+          onOpen={(role) => {
+            const cur = selected();
+            if (cur) pick({ ...cur, thread: role });
+          }}
+          onBack={handleWorkerBack}
+          flow={workerFlow}
+        />
+      );
+    }
+    return (
+      <ChangesPanel
+        target={target}
+        turn={mainTurn}
+        running={() => session()?.status === "running"}
+        online={online}
+        onDiff={rpc.turnDiff}
+        more={() => {
+          const main = mainView();
+          return main !== null && !main.complete();
+        }}
+        onOlder={() => {
+          const sel = selected();
+          const main = mainView();
+          if (sel && main) void coreFor(sel.machine)?.older(main);
+        }}
+      />
+    );
+  };
+
   const asks = computed<Ask[]>(() => {
     const ids = session()?.permits ?? [];
     const sel = selected();
@@ -592,6 +646,12 @@ function App(props: { prefs: PrefsStore }) {
     if (!sel || !main || main.complete() || !asks().some((a) => a.request === null)) return;
     void coreFor(sel.machine)?.older(main);
   });
+  if (desktop) {
+    // A request that came while a Worker is watched is not in the main thread yet: watch the main thread to load it.
+    effect(() => {
+      if (isWorker() && watching() === nav() && asks().some((a) => a.request === null)) untracked(handleWorkerBack);
+    });
+  }
 
   const renderComposer = (compact?: () => boolean, height?: () => number) => (
     <Composer
@@ -783,12 +843,11 @@ function App(props: { prefs: PrefsStore }) {
                   list={() => renderSessionTree()}
                   header={({ onBack }) => renderMainHeader(onBack)}
                   workerBar={renderWorkerBar}
-                  flow={mobileMainFlow}
+                  flow={mainFlow}
                   composer={({ compact, height }) => renderComposer(compact, height)}
                   workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
-                  workerFlow={mobileWorkerFlow}
-                  followup={renderFollowup}
-                  files={renderFiles}
+                  workerFlow={workerFlow}
+                  panel={renderPanel}
                   settingsDir={({ onOpenPage }) => (
                     <SettingsSidebar
                       active={() => settings.wanted() && !settingsPageOpen()}
@@ -832,7 +891,8 @@ function App(props: { prefs: PrefsStore }) {
     <DesktopLayout
       prefs={prefs}
       settings={settings}
-      onArea={(size) => flowArea.set(size)}
+      onRow={(width) => threadRow.set(width)}
+      panelOver={() => dockOver(threadRow())}
       onHide={() => window?.hide()}
       sessionTree={() => renderSessionTree()}
       settingsSidebar={() => (
@@ -856,10 +916,22 @@ function App(props: { prefs: PrefsStore }) {
           workflows={renderWorkflows}
         />
       )}
-      header={() => renderHeader(handleDetailBack)}
-      flow={flow}
-      panel={() => (isDraft() ? null : <FloatPanel area={flowArea} followup={renderFollowup} files={renderFiles} />)}
-      composer={() => (showComposer() ? renderComposer() : null)}
+      header={renderHeader}
+      flow={mainFlow}
+      panel={() =>
+        isDraft() || !dockOpen() ? null : (
+          <DockPanel
+            mode={dockMode}
+            onMode={(mode) => setDock(true, mode)}
+            width={() => dockWidth(dockWant(), threadRow())}
+            max={() => dockMax(threadRow())}
+            onWidth={(want) => dockWant.set(dockWidth(want, threadRow()))}
+            body={renderPanel}
+            onClose={() => setDock(false, dockMode())}
+          />
+        )
+      }
+      composer={() => renderComposer()}
       dialog={() => <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />}
     />
   );

@@ -23,11 +23,14 @@ test("FAB opens bottom drawer at half height, respects safe areas, switches tabs
   await app.press("id:bg-action");
   await app.waitFor("text:bg-clicks:1");
 
-  // Tapping FAB opens drawer to half detent with Follow-up slot active and content above bottom safe area.
+  // Tapping FAB opens drawer to half detent on the first tab (Changes); the four tabs match the desktop dock's.
   await app.press("id:panel-toggle");
   await app.waitFor("id:bottom-drawer");
   await app.waitFor("text:drawer-open:true");
-  expect(app.shows("id:slot-followup")).toBe(true);
+  expect(app.shows("id:slot-changes")).toBe(true);
+  expect(["changes", "files", "workers", "followup"].map((m) => app.accessibility(`id:panel-tab-${m}`)!.selected)).toEqual([true, false, false, false]);
+  await app.press("id:panel-tab-followup");
+  await app.waitFor("id:slot-followup");
   expect(app.shows("id:slot-files")).toBe(false);
   expect(app.accessibility("id:panel-tab-followup")!.selected).toBe(true);
 
@@ -68,6 +71,7 @@ test("focusing real follow-up Input lifts bottom drawer above the soft keyboard 
   const app = await open("./BottomDrawer.fixture.tsx", { ...PHONE, host: {} });
   await app.waitFor("id:panel-toggle");
   await app.press("id:panel-toggle");
+  await app.press("id:panel-tab-followup");
   await app.waitFor("id:slot-followup-input");
 
   // Focus and type in the real Input, then simulate a 336 pt iOS soft keyboard.
@@ -103,6 +107,7 @@ test("landscape 844x390 with 220 pt keyboard keeps drawer top inside screen and 
   const app = await open("./BottomDrawer.fixture.tsx", LANDSCAPE);
   await app.waitFor("id:panel-toggle");
   await app.press("id:panel-toggle");
+  await app.press("id:panel-tab-followup");
   await app.waitFor("id:slot-followup-input");
 
   await app.host.send("keyboard", 220);
@@ -187,7 +192,7 @@ test("reduced motion swaps height only at cross-fade midpoint, handles 75 ms dou
   await app.press("id:panel-toggle");
   await app.clock!.runFor(160);
   expect(app.shows("id:bottom-drawer")).toBe(true);
-  expect(app.shows("id:slot-followup")).toBe(true);
+  expect(app.shows("id:slot-changes")).toBe(true);
   const halfH = app.layout("id:panel-body")!.height;
 
   // Expanding must keep half height during the first 75 ms fade-out, then switch at midpoint.

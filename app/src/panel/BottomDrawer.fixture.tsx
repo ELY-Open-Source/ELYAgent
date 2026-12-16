@@ -34,34 +34,35 @@ function Fixture() {
         fabBottom={() => 120}
         keyboardHeight={kb}
         onOpenChange={(open) => openState.set(open)}
-        followup={() => (
-          <View testID="slot-followup" style={{ flex: 1, justifyContent: "space-between", minHeight: 0 }}>
-            <Text>Follow-up slot</Text>
-            <View testID="slot-followup-bottom" style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
-              <Input
-                testID="slot-followup-input"
-                placeholder="Ask"
-                value={draft()}
-                onChange={(e) => draft.set(e.value)}
-                style={{ flex: 1, minHeight: 36 }}
-              />
-              <View
-                testID="slot-followup-send"
-                role="button"
-                focusable
-                onPress={() => draft.set("")}
-                style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
-              >
-                <Text>Send</Text>
+        body={(m) =>
+          m === "followup" ? (
+            <View testID="slot-followup" style={{ flex: 1, justifyContent: "space-between", minHeight: 0 }}>
+              <Text>Follow-up slot</Text>
+              <View testID="slot-followup-bottom" style={{ flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
+                <Input
+                  testID="slot-followup-input"
+                  placeholder="Ask"
+                  value={draft()}
+                  onChange={(e) => draft.set(e.value)}
+                  style={{ flex: 1, minHeight: 36 }}
+                />
+                <View
+                  testID="slot-followup-send"
+                  role="button"
+                  focusable
+                  onPress={() => draft.set("")}
+                  style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Text>Send</Text>
+                </View>
               </View>
             </View>
-          </View>
-        )}
-        files={() => (
-          <View testID="slot-files" style={{ flex: 1 }}>
-            <Text>Files slot</Text>
-          </View>
-        )}
+          ) : (
+            <View testID={`slot-${m}`} style={{ flex: 1 }}>
+              <Text>{`${m} slot`}</Text>
+            </View>
+          )
+        }
       />
     </View>
   );

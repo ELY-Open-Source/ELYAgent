@@ -122,7 +122,8 @@ export class Core {
   /** Counts opens and leaves, so a read sent before one is ignored even when the same view is opened again. */
   private opened = 0;
   /** The open count of the older-page read in flight. */
-  private reading: number | null = null;
+  /** Each thread's page read in flight, by the first event it reads before. */
+  private reading = new Map<string, number>();
   private filling = new Map<string, Promise<boolean>>();
   /** Sessions confirmed on this connection (id -> latest snapshot); cleared on hello and removed only by delete pushes. */
   private confirmed = new Map<string, Session>();
@@ -216,14 +217,25 @@ export class Core {
     if (this.link) this.drop(this.link);
   }
 
-  /** Opens the thread: reads it after its last event, which also makes it the thread Core pushes, now and after every reconnect. */
-  watch(session: string, thread: string): ThreadView {
+  /** The thread's view, made on first use; only `watch` reads into it. */
+  view(session: string, thread: string): ThreadView {
     const key = `${session}/${thread}`;
     let view = this.threads.get(key);
     if (!view) {
       view = new ThreadView(session, thread);
       this.threads.set(key, view);
     }
+    return view;
+  }
+
+  /** Settles once the reads that catch the view up have ended (at once when none runs). */
+  filled(view: ThreadView): Promise<boolean> {
+    return this.filling.get(`${view.session}/${view.thread}`) ?? Promise.resolve(true);
+  }
+
+  /** Opens the thread: reads it after its last event, which also makes it the thread Core pushes, now and after every reconnect. */
+  watch(session: string, thread: string): ThreadView {
+    const view = this.view(session, thread);
     this.current = view;
     this.opened += 1;
     if (this.state() === "open") this.fill(view);
@@ -251,14 +263,19 @@ export class Core {
   /** Reads the page before the open thread's first event, one page at a time, until the thread's start. */
   async older(view: ThreadView): Promise<void> {
     const first = view.first();
-    if (this.current !== view || this.reading === this.opened || view.complete() || first === null || this.state() !== "open") return;
     const key = `${view.session}/${view.thread}`;
+    if (this.current !== view || this.reading.get(key) === first || view.complete() || first === null || this.state() !== "open") return;
     const opened = this.opened;
     const link = this.link;
-    this.reading = opened;
+    this.reading.set(key, first);
     try {
-      const page = await this.call("thread.read", { session: view.session, thread: view.thread, before: first });
-      if (this.opened !== opened) return;
+      let page: ThreadEvent[];
+      try {
+        page = await this.call("thread.read", { session: view.session, thread: view.thread, before: first });
+      } finally {
+        // Open the lock before the page lands, so the read it asks for is not dropped.
+        if (this.reading.get(key) === first) this.reading.delete(key);
+      }
       if (!view.prepend(page)) throw new Error(`a page before ${first} did not end right before it`);
     } catch (e) {
       if (this.opened !== opened) {
@@ -269,8 +286,6 @@ export class Core {
         console.error(`core: reading before ${first} in ${key} failed, dropping the connection: ${e}`);
         if (link) this.drop(link);
       }
-    } finally {
-      if (this.reading === opened) this.reading = null;
     }
   }
 

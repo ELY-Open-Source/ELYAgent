@@ -56,6 +56,8 @@ test(
       // Open BottomDrawer -> Follow-up (real fork) and Files (real session directory).
       await app.press("id:panel-toggle");
       await app.waitFor("id:bottom-drawer", { timeout: 5_000 });
+      await app.press("id:panel-tab-followup");
+      await app.waitFor("id:followup-input", { timeout: 5_000 });
       await app.type("id:followup-input", "fork check");
       await app.press("id:followup-ask");
       await app.waitFor("text:stub: fork check", { timeout: 15_000 });

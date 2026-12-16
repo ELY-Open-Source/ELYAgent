@@ -13,7 +13,7 @@ import {
 } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { BottomDrawer, type BottomDrawerControl } from "../panel/BottomDrawer";
-import { PANEL_MARGIN } from "../panel/model";
+import { PANEL_MARGIN, type PanelMode } from "../panel/model";
 import type { SettingsNav, SettingsTab } from "../settings/Settings";
 import { crossFade, duration, land, nearer, NUDGE, slide } from "../ui/motion";
 import { isCompactHeight, space } from "../ui/tokens";
@@ -208,10 +208,8 @@ export type MobileShellProps = {
   workerHeader: (opts: { onBack: () => void }) => JSX.Element;
   /** Renders Worker overlay conversation stream (`Flow`). */
   workerFlow: () => JSX.Element | null;
-  /** Renders Follow-up slot inside BottomDrawer. */
-  followup: () => JSX.Element | null;
-  /** Renders Files slot inside BottomDrawer. */
-  files: () => JSX.Element | null;
+  /** Renders each BottomDrawer tab's body. */
+  panel: (mode: PanelMode) => JSX.Element | null;
   /** Renders Settings Level 1 directory (`SettingsSidebar`). */
   settingsDir: (opts: { onOpenPage: (tab: SettingsTab) => void }) => JSX.Element;
   /** Renders Settings Level 2 page (`SettingsPane`). */
@@ -608,16 +606,15 @@ export function MobileShell(props: MobileShellProps) {
         </View>
       ) : null}
 
-      {/* Floating Follow-up / Files bottom drawer sits above both Main and Worker layers, below Settings. */}
-      {props.detailOpen() && !props.isDraft() && !props.settings.wanted() ? (
+      {/* Floating panel bottom drawer over the main thread, below Settings; the Worker page has none, as Core pushes only the Worker's thread then. */}
+      {props.detailOpen() && !props.isDraft() && !props.isWorker() && !props.settings.wanted() ? (
         <BottomDrawer
           area={area}
-          fabBottom={() => (!props.isWorker() && props.showComposer() ? composerHeight() : bottomPad()) + kb() + PANEL_MARGIN}
+          fabBottom={() => (props.showComposer() ? composerHeight() : bottomPad()) + kb() + PANEL_MARGIN}
           keyboardHeight={kb}
           onControl={(c) => (drawerCtrl = c)}
           onOpenChange={(open) => drawerOpen.set(open)}
-          followup={props.followup}
-          files={props.files}
+          body={props.panel}
         />
       ) : null}
 

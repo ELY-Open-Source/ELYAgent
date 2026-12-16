@@ -82,20 +82,17 @@ test(
     await app.press("id:composer-send");
     await app.waitUntil(() => app.texts().some((s) => s.includes("[ask tester -> stub: verify checkout flow]")), { timeout: 20000 });
 
-    // Click `tester` in sidebar and verify the view actually switched to the read-only Worker thread (not main).
+    // Click `tester` in sidebar: the docked Workers tab shows its read-only thread beside the main thread.
     await app.press(`id:worker-title:local:${sid}:tester`);
-    await app.waitFor("id:thread-back", { timeout: 10000 });
-    await app.waitUntil(() => app.accessibility("id:thread-title")?.label === "tester", { timeout: 10000 });
-    await app.waitUntil(() => !app.texts().some((s) => s.includes("[ask tester ->")), { timeout: 10000 });
+    await app.waitFor("id:dock-panel >> id:workers-role", { timeout: 10000 });
+    expect(app.shows("id:panel-header >> text:tester") || app.shows("id:panel-body >> text:tester")).toBe(true);
+    const inDock = (text: string) => app.shows(`id:panel-body >> text:${text}`);
     await app.waitUntil(
-      () =>
-        app.texts().includes("verify login flow") &&
-        app.texts().includes("stub: verify login flow") &&
-        app.texts().includes("verify checkout flow") &&
-        app.texts().includes("stub: verify checkout flow"),
+      () => inDock("verify login flow") && inDock("stub: verify login flow") && inDock("verify checkout flow") && inDock("stub: verify checkout flow"),
       { timeout: 10000 },
     );
-    expect(app.shows("id:composer-input")).toBe(false);
+    expect(app.shows("id:panel-body >> id:composer-input")).toBe(false);
+    expect(app.texts().some((s) => s.includes("[ask tester -> stub: verify checkout flow]"))).toBe(true);
 
     core.close();
   },

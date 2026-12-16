@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, platform, reduceMotion, safeAreaInsets, setAccessibilityFocus, signal, Text, token, View, windowSize, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, platform, reduceMotion, safeAreaInsets, setAccessibilityFocus, signal, Text, token, View, windowSize, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Icon } from "../ui/kit";
 import { crossFade, duration, NUDGE, rise } from "../ui/motion";
@@ -19,6 +19,8 @@ export type ThreadHeaderProps = {
   /** Moves focus to the title on initial mount (used for phone overlays so focus leaves the covered layer). */
   focusOnMount?: boolean;
   onBack?: () => void;
+  /** Controls after the title, outside its fade. */
+  trailing?: () => JSX.Element | null;
 };
 
 const BACK_MAX_WIDTH = 220;
@@ -108,8 +110,8 @@ export function ThreadHeader(props: ThreadHeaderProps) {
   };
 
   return (
-    <View testID="thread-header" style={{ paddingHorizontal: padX(), paddingTop: space(4), paddingBottom: space(2), opacity: shown, translate: [0, offset] }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: row.control }}>
+    <View testID="thread-header" style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: padX(), paddingTop: space(4), paddingBottom: space(2) }}>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space(2), minHeight: row.control, opacity: shown, translate: [0, offset] }}>
         {displayedParent() !== null ? (
           <View
             testID="thread-back"
@@ -217,6 +219,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
           </Text>
         </View>
       </View>
+      {props.trailing?.() ?? null}
     </View>
   );
 }

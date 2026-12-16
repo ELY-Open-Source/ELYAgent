@@ -1,4 +1,4 @@
-import { colorScheme, platform, token, View, effect, reduceMotion, type JSX, type ViewStyle } from "nsh";
+import { colorScheme, platform, signal, token, View, effect, reduceMotion, type JSX, type ViewStyle } from "nsh";
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
 import { hairline } from "../settings/controls";
 import { windowLook, withOpacity, type PrefsStore } from "../settings/prefs";
@@ -12,7 +12,10 @@ const SIDEBAR = 280;
 type DesktopLayoutProps = {
   prefs: PrefsStore;
   settings: ReturnType<typeof createSettingsNav>;
-  onArea: (size: { width: number; height: number }) => void;
+  /** The width the thread and the docked panel share. */
+  onRow: (width: number) => void;
+  /** The panel lies over the thread's right side below its header, instead of beside it. */
+  panelOver: () => boolean;
   onHide: () => void;
   sessionTree: () => JSX.Element;
   settingsSidebar: () => JSX.Element;
@@ -24,9 +27,10 @@ type DesktopLayoutProps = {
   dialog: () => JSX.Element;
 };
 
-/** The desktop window: bar, sidebar with the session tree or settings directory, and the thread or settings page. */
+/** The desktop window: bar, sidebar with the session tree or settings directory, and the thread with its docked panel or the settings page. */
 export function DesktopLayout(props: DesktopLayoutProps) {
   const { prefs, settings } = props;
+  const headerHeight = signal(0);
   if (desktopAvailable) {
     const win = currentWindow();
     effect(() => {
@@ -97,14 +101,20 @@ export function DesktopLayout(props: DesktopLayoutProps) {
                 : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, translate: settled(), ...(settings.wanted() ? { pointerEvents: "none" } : null) }
           }
         >
-          <View testID="thread-stage" class="flex-1" style={{ position: "relative", minHeight: 0 }} onLayout={(e) => props.onArea(e.bounds.size)}>
-            {props.header()}
-            <View class="flex-1" style={{ minHeight: 0 }}>
-              {props.flow()}
+          <View testID="thread-row" class="flex-1 flex-row" style={{ position: "relative", minHeight: 0 }} onLayout={(e) => props.onRow(e.bounds.size.width)}>
+            <View class="flex-1" style={{ minWidth: 0, minHeight: 0 }}>
+              <View testID="thread-stage" class="flex-1" style={{ position: "relative", minHeight: 0 }}>
+                <View onLayout={(e) => headerHeight.set(e.bounds.size.height)}>{props.header()}</View>
+                <View class="flex-1" style={{ minHeight: 0 }}>
+                  {props.flow()}
+                </View>
+              </View>
+              {props.composer()}
             </View>
-            {props.panel()}
+            <View class={props.panelOver() ? "bg-background" : undefined} style={props.panelOver() ? { flexDirection: "row", position: "absolute", top: headerHeight(), right: 0, bottom: 0, zIndex: 3 } : { flexDirection: "row", flexShrink: 0 }}>
+              {props.panel()}
+            </View>
           </View>
-          {props.composer()}
         </View>
       </View>
       </View>

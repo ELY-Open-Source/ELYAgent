@@ -31,7 +31,7 @@ export type FilesPanelProps = {
   onDiff: (target: FilesTarget) => Promise<FileText>;
 };
 
-function ErrorNotice(props: { testID: string; error: () => FilesError }) {
+export function ErrorNotice(props: { testID: string; error: () => FilesError }) {
   return (
     <View testID={props.testID} selectable style={{ gap: space(1), paddingVertical: space(2) }}>
       <Text
@@ -121,7 +121,7 @@ function TreeRowView(props: {
   );
 }
 
-function DiffRowView(props: { row: () => DiffRow }) {
+export function DiffRowView(props: { row: () => DiffRow }) {
   return (
     <View>
       {(() => {
@@ -198,7 +198,7 @@ function DiffRowView(props: { row: () => DiffRow }) {
   );
 }
 
-/** Files mode inside the floating panel: read-only directory tree (changed files first), file viewer, and unified git diff. */
+/** Files mode inside the panel: read-only directory tree (changed files first), file viewer, and unified git diff. */
 export function FilesPanel(props: FilesPanelProps) {
   const subView = signal<FilesSubView>("tree");
   const entries = signal<FileEntry[]>([]);

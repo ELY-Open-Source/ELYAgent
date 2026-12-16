@@ -76,7 +76,9 @@ test("two-level phone navigation keeps unselected Swarm Workers collapsed (A42),
   // Open BottomDrawer from FAB, verify slot, close it.
   await app.press("id:panel-toggle");
   await app.waitFor("id:bottom-drawer");
-  expect(app.shows("id:drawer-followup")).toBe(true);
+  expect(app.shows("id:drawer-changes")).toBe(true);
+  await app.press("id:panel-tab-followup");
+  await app.waitFor("id:drawer-followup");
   await app.press("id:panel-close");
   await app.waitUntil(() => !app.shows("id:bottom-drawer"));
 
@@ -85,6 +87,8 @@ test("two-level phone navigation keeps unselected Swarm Workers collapsed (A42),
   await app.waitFor("id:mobile-worker");
   await app.waitFor("text:thread:reviewer");
   expect(app.accessibility("id:mobile-worker >> id:thread-title")!.label).toBe("reviewer");
+  // The Worker page has no drawer: Core pushes only the Worker thread there.
+  expect(app.shows("id:panel-toggle")).toBe(false);
   expect(app.texts()).toContain("Ship phone UI");
 
   await app.dragAndHold("id:worker-edge-probe", { x: 140 });

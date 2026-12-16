@@ -8,7 +8,6 @@ import {
   safeAreaInsets,
   setAccessibilityFocus,
   signal,
-  Text,
   untracked,
   View,
   type JSX,
@@ -19,8 +18,9 @@ import { t } from "nsh/i18n";
 import { hairline, IconKey } from "../settings/controls";
 import { Icon } from "../ui/kit";
 import { crossFade, duration, land, NUDGE, slide } from "../ui/motion";
-import { icon, radius, space, type } from "../ui/tokens";
+import { icon, radius, space } from "../ui/tokens";
 import { CONTROL, drawerDetent, drawerGeometry, FAB_RADIUS, FAB_SIZE, HEADER_BUTTONS, PANEL_GAP, PANEL_MARGIN, type DrawerDetent, type PanelMode } from "./model";
+import { TabBar, tabMotion } from "./Tabs";
 
 export type BottomDrawerControl = {
   isOpen: () => boolean;
@@ -36,10 +36,8 @@ export type BottomDrawerProps = {
   onControl?: (ctrl: BottomDrawerControl | null) => void;
   /** Called whenever the sheet mounts or finishes closing so the parent can pause edge swipe-back. */
   onOpenChange?: (open: boolean) => void;
-  /** Content rendered for Follow-up mode. */
-  followup?: () => JSX.Element | null;
-  /** Content rendered for Files mode. */
-  files?: () => JSX.Element | null;
+  /** The body of each tab. */
+  body: (mode: PanelMode) => JSX.Element | null;
   /** Optional soft-keyboard height override (defaults to `keyboardFrame().height`). */
   keyboardHeight?: () => number;
 };
@@ -49,7 +47,6 @@ const HEADER_H = space(2) + GRABBER_H + space(2) + CONTROL + space(2);
 const OVERSCROLL = space(6);
 const SHEET_RADIUS = radius.panel;
 const SHEET_PAD_X = space(5);
-const TAB_MAX_WIDTH = 128;
 
 /** Phone bottom drawer: floating button opens an opaque sheet with 1:1 vertical drag, velocity-projected detent landing, and safe-area padding. */
 export function BottomDrawer(props: BottomDrawerProps) {
@@ -59,23 +56,18 @@ export function BottomDrawer(props: BottomDrawerProps) {
   const dragging = signal(false);
   const detent = signal<DrawerDetent>("closed");
   const shownDetent = signal<"expanded" | "half">("half");
-  const mode = signal<PanelMode>("followup");
+  const mode = signal<PanelMode>("changes");
+  const tabs = tabMotion(mode);
 
   const sheetY = createAnimatedValue(1000);
   const sheetShown = createAnimatedValue(1);
   /** The backdrop's fade when a button opens or closes the sheet; a drag dims it by position instead. */
   const scrim = createAnimatedValue(1);
   const fabShown = createAnimatedValue(1);
-  const pill = createAnimatedValue(0);
-  const bodyShift = createAnimatedValue(0);
-  const bodyShown = createAnimatedValue(1);
 
   let fabRef: ViewRef | undefined;
-  let followupTabRef: ViewRef | undefined;
-  let filesTabRef: ViewRef | undefined;
+  const tabRefs = new Map<PanelMode, ViewRef>();
   let moves = 0;
-  let tabMoves = 0;
-  let targetMode: PanelMode = "followup";
   let pendingFocus = false;
 
   const kbHeight = () => (props.keyboardHeight ? props.keyboardHeight() : keyboardFrame().height);
@@ -88,14 +80,10 @@ export function BottomDrawer(props: BottomDrawerProps) {
   const sheetPadLeft = () => SHEET_PAD_X + Math.max(0, insets().left);
   const sheetPadRight = () => SHEET_PAD_X + Math.max(0, insets().right);
   const sheetPadBottom = () => (kbHeight() > 0 ? space(2) : Math.max(space(4), bottomInset()));
-  const tabWidth = () => {
-    const avail = Math.max(CONTROL * 2, (props.area().width || 390) - sheetPadLeft() - sheetPadRight() - HEADER_BUTTONS);
-    return Math.max(CONTROL, Math.min(TAB_MAX_WIDTH, Math.floor(avail / 2)));
-  };
-  const showTabLabels = () => tabWidth() >= 76;
+  const tabsWidth = () => Math.max(CONTROL * 4, (props.area().width || 390) - sheetPadLeft() - sheetPadRight() - HEADER_BUTTONS - space(2));
   const visibleHeight = () => (shownDetent() === "expanded" ? geom().expandedHeight : geom().halfHeight);
   const bodyHeight = () => Math.max(0, visibleHeight() - 1 - HEADER_H);
-  const activeTabRef = () => (mode() === "followup" ? followupTabRef : filesTabRef);
+  const activeTabRef = () => tabRefs.get(mode());
 
   const focusView = (el: ViewRef | undefined) => {
     if (!el) return;
@@ -258,36 +246,16 @@ export function BottomDrawer(props: BottomDrawerProps) {
   };
 
   const selectMode = (next: PanelMode) => {
-    if (!openTarget() || next === targetMode) return;
-    targetMode = next;
-    const id = ++tabMoves;
-    const target = next === "followup" ? 0 : 1;
-    if (reduceMotion()) {
-      bodyShift.set(0);
-      void crossFade(bodyShown, () => id === tabMoves, () => {
-        mode.set(next);
-        pill.set(target);
-      });
-      return;
-    }
-    const ms = duration("indicator");
-    mode.set(next);
-    bodyShown.set(0);
-    bodyShift.set((next === "files" ? 1 : -1) * NUDGE);
-    void slide(pill, target, ms);
-    void slide(bodyShift, 0, ms);
-    void slide(bodyShown, 1, ms);
+    if (openTarget()) mode.set(next);
   };
 
   props.onControl?.({ isOpen: () => openTarget() || mounted(), close: closeDrawer });
   cleanup(() => {
     ++moves;
-    ++tabMoves;
     props.onOpenChange?.(false);
     props.onControl?.(null);
   });
 
-  const isFollowup = computed(() => mode() === "followup");
   const fabBottomPos = () => (props.fabBottom ? props.fabBottom() : bottomInset() + PANEL_MARGIN);
 
   return (
@@ -403,89 +371,21 @@ export function BottomDrawer(props: BottomDrawerProps) {
               </View>
 
               <View testID="panel-header" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
-                <View
-                  testID="panel-tabs"
-                  role="tablist"
-                  style={{ position: "relative", flexDirection: "row", alignItems: "center", width: tabWidth() * 2, height: CONTROL }}
-                >
-                  <View
-                    testID="panel-tab-pill"
-                    class="bg-accent"
-                    style={{
-                      position: "absolute",
-                      left: space(2),
-                      bottom: 0,
-                      width: Math.max(space(4), tabWidth() - space(4)),
-                      height: 2,
-                      borderRadius: 1,
-                      translate: [pill.interpolate({ inputRange: [0, 1], outputRange: [0, tabWidth()], extrapolate: "extend" }), 0],
-                    }}
-                  />
-                  <View
-                    ref={(r) => {
-                      followupTabRef = r;
-                      if (r && pendingFocus && mode() === "followup") focusView(r);
-                    }}
-                    testID="panel-tab-followup"
-                    role="tab"
-                    focusable={openTarget()}
-                    accessibilityLabel={t("panel.mode.followup")}
-                    accessibilityState={{ selected: mode() === "followup" }}
-                    onPress={() => selectMode("followup")}
-                    style={{ width: tabWidth(), height: CONTROL, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space(1), overflow: "hidden" }}
-                  >
-                    <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                      <Icon glyph="chat" variant={mode() === "followup" ? "accent" : "muted"} size="small" label={null} />
-                    </View>
-                    {showTabLabels() ? (
-                      <Text
-                        class={mode() === "followup" ? "text-foreground" : "text-muted-foreground"}
-                        style={{
-                          flexShrink: 1,
-                          minWidth: 0,
-                          fontSize: type.small.size,
-                          lineHeight: type.small.line,
-                          fontWeight: mode() === "followup" ? type.smallStrong.weight : type.small.weight,
-                          numberOfLines: 1,
-                        }}
-                      >
-                        {t("panel.mode.followup")}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <View
-                    ref={(r) => {
-                      filesTabRef = r;
-                      if (r && pendingFocus && mode() === "files") focusView(r);
-                    }}
-                    testID="panel-tab-files"
-                    role="tab"
-                    focusable={openTarget()}
-                    accessibilityLabel={t("panel.mode.files")}
-                    accessibilityState={{ selected: mode() === "files" }}
-                    onPress={() => selectMode("files")}
-                    style={{ width: tabWidth(), height: CONTROL, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space(1), overflow: "hidden" }}
-                  >
-                    <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                      <Icon glyph="file" variant={mode() === "files" ? "accent" : "muted"} size="small" label={null} />
-                    </View>
-                    {showTabLabels() ? (
-                      <Text
-                        class={mode() === "files" ? "text-foreground" : "text-muted-foreground"}
-                        style={{
-                          flexShrink: 1,
-                          minWidth: 0,
-                          fontSize: type.small.size,
-                          lineHeight: type.small.line,
-                          fontWeight: mode() === "files" ? type.smallStrong.weight : type.small.weight,
-                          numberOfLines: 1,
-                        }}
-                      >
-                        {t("panel.mode.files")}
-                      </Text>
-                    ) : null}
-                  </View>
-                </View>
+                <TabBar
+                  mode={mode}
+                  onSelect={selectMode}
+                  width={tabsWidth}
+                  pill={tabs.pill}
+                  focusable={openTarget}
+                  tabRef={(m, r) => {
+                    if (!r) {
+                      tabRefs.delete(m);
+                      return;
+                    }
+                    tabRefs.set(m, r);
+                    if (pendingFocus && mode() === m) focusView(r);
+                  }}
+                />
 
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space(1) }}>
                   <IconKey
@@ -514,11 +414,11 @@ export function BottomDrawer(props: BottomDrawerProps) {
                 paddingRight: sheetPadRight(),
                 paddingBottom: sheetPadBottom(),
                 gap: PANEL_GAP,
-                opacity: bodyShown,
-                translate: [bodyShift, 0],
+                opacity: tabs.shown,
+                translate: [tabs.shift, 0],
               }}
             >
-              {isFollowup() ? (props.followup ? props.followup() : null) : props.files ? props.files() : null}
+              {props.body(mode())}
             </View>
           </View>
         </View>

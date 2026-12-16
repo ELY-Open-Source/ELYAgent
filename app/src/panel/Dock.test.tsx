@@ -1,0 +1,133 @@
+import { expect, open, test } from "nsh/test";
+import { latestTurn } from "./ChangesPanel";
+
+const VIEW = { width: 920, height: 640, platform: "windows" } as const;
+
+test("the dock spans the row's height at 360, its left edge drags or steps it between 240 and half the row, and Escape closes it", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.waitFor("id:dock-panel");
+  const row = app.layout("id:row")!;
+  const dock = app.layout("id:dock-panel")!;
+  expect([dock.width, dock.height, dock.x + dock.width]).toEqual([360, row.height, row.x + row.width]);
+  expect(app.accessibility("id:panel-resize")!.label).toBe("Resize panel");
+
+  await app.drag("id:panel-resize", { x: -60 });
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 420);
+  await app.drag("id:panel-resize", { x: -400 });
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === row.width / 2);
+  await app.drag("id:panel-resize", { x: 600 });
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 240);
+  expect(app.viewStyle("id:panel-resize-guide")!.effectiveOpacity).toBe(0);
+
+  // The focused edge steps 32 with the arrow keys: left widens, right narrows, never under 240.
+  const rest = app.viewStyle("id:panel-resize")!.backgroundColor;
+  for (let i = 0; i < 40 && app.viewStyle("id:panel-resize")!.backgroundColor === rest; i++) await app.keyboard.press("tab");
+  expect(app.viewStyle("id:panel-resize")!.backgroundColor).not.toBe(rest);
+  await app.keyboard.press("left");
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 272);
+  await app.keyboard.press("right");
+  await app.keyboard.press("right");
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 240);
+
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:dock-panel"));
+});
+
+test("the four tabs share the header, name themselves when wide enough, and switch the body", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.waitFor("id:changes-turn");
+  const modes = ["changes", "files", "workers", "followup"];
+  expect(modes.map((m) => app.accessibility(`id:panel-tab-${m}`)!.label)).toEqual(["Changes", "Files", "Workers", "Follow-up"]);
+  expect(modes.map((m) => app.accessibility(`id:panel-tab-${m}`)!.selected)).toEqual([true, false, false, false]);
+  expect(app.shows("text:Changes")).toBe(true);
+  const header = app.layout("id:panel-header")!;
+  const tabs = app.layout("id:panel-tabs")!;
+  expect(tabs.x + tabs.width).toBeLessThanOrEqual(header.x + header.width - 12);
+
+  await app.press("id:panel-tab-files");
+  await app.waitFor("id:slot-files");
+  expect(app.shows("id:changes-panel")).toBe(false);
+  expect(app.accessibility("id:panel-tab-files")!.selected).toBe(true);
+
+  await app.drag("id:panel-resize", { x: 200 });
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 240);
+  expect(app.shows("text:Changes")).toBe(false);
+  expect(app.accessibility("id:panel-tab-changes")!.label).toBe("Changes");
+});
+
+test("Changes reads the latest turn's diff, again when the turn ends and on Refresh, and shows empty, none and errors", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.waitFor("id:files-diff-file-src/auth.rs");
+  expect(app.shows("text:Turn 1")).toBe(true);
+  expect(app.accessibility("id:reads")!.label).toBe("1:false");
+
+  await app.press("id:toggle-running");
+  await app.waitUntil(() => app.accessibility("id:reads")!.label === "1:false,1:true");
+  await app.press("id:changes-refresh");
+  await app.waitUntil(() => app.accessibility("id:reads")!.label === "1:false,1:true,1:true");
+
+  await app.press("id:turn-2");
+  await app.waitFor("text:No files changed in this turn");
+  await app.press("id:turn-3");
+  await app.waitFor("id:changes-error");
+  expect(app.shows("text:Not a git repository")).toBe(true);
+  expect(app.shows("text:not a git work tree")).toBe(true);
+  await app.press("id:turn-4");
+  await app.waitFor("id:changes-error-detail");
+  expect(app.shows("text:turn 4 has no checkpoint")).toBe(true);
+  await app.press("id:turn-none");
+  await app.waitFor("text:No turns yet");
+});
+
+test("offline Changes waits, and reads once it is back; with earlier pages unread it reads them for the turn", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.waitFor("id:files-diff-file-src/auth.rs");
+  await app.press("id:toggle-online");
+  await app.press("id:turn-2");
+  await app.wait(100);
+  expect(app.accessibility("id:reads")!.label).toBe("1:false");
+  expect(app.enabled("id:changes-refresh")).toBe(false);
+  await app.press("id:toggle-online");
+  await app.waitUntil(() => app.accessibility("id:reads")!.label === "1:false,2:false");
+
+  await app.press("id:turn-none");
+  await app.press("id:toggle-more");
+  await app.waitUntil(() => app.accessibility("id:older")!.label === "1");
+  await app.waitFor("text:No turns yet");
+});
+
+test("Workers lists each role with its agent, opens one's thread under a back row, and says when there are none", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.press("id:panel-tab-workers");
+  await app.waitFor("id:worker-open:reviewer");
+  expect(app.shows("text:codex · gpt-5")).toBe(true);
+  expect(app.shows("text:claude")).toBe(true);
+
+  // In the narrowest dock a long role shortens and keeps its agent and arrow inside the row.
+  await app.drag("id:panel-resize", { x: 400 });
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 240);
+  const long = app.layout("id:worker-open:migration-compatibility-reviewer-1")!;
+  const dock = app.layout("id:dock-panel")!;
+  expect(long.x + long.width).toBeLessThanOrEqual(dock.x + dock.width - 12);
+  expect(app.layout("id:worker-open:migration-compatibility-reviewer-1 >> text:gemini · gemini-2.5-pro")!.width).toBeGreaterThan(40);
+
+  await app.press("id:worker-open:reviewer");
+  await app.waitFor("text:flow:reviewer");
+  expect(app.accessibility("id:workers-back")!.label).toBe("Back to Workers");
+  await app.press("id:workers-back");
+  await app.waitFor("id:worker-open:writer");
+
+  await app.press("id:toggle-online");
+  expect(app.enabled("id:worker-open:writer")).toBe(false);
+  await app.press("id:no-workers");
+  await app.waitFor("text:No Workers in this session");
+});
+
+test("latestTurn takes the last turn number from a user message or a running status, and none from threads without them", () => {
+  const user = (seq: number, turn?: number) => ({ seq, at: 0, type: "user" as const, text: "", ...(turn ? { turn } : {}) });
+  const running = (seq: number, turn?: number) => ({ seq, at: 0, type: "status" as const, status: "running" as const, ...(turn ? { turn } : {}) });
+  expect(latestTurn([])).toBe(null);
+  expect(latestTurn([user(1), running(2), { seq: 3, at: 0, type: "text", text: "x" }])).toBe(null);
+  expect(latestTurn([user(1, 1), running(2, 1), user(3, 2), running(4, 2), { seq: 5, at: 0, type: "text", text: "x" }])).toBe(2);
+  expect(latestTurn([user(1, 2), running(2, 3)])).toBe(3);
+});

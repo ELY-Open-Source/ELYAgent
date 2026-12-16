@@ -26,8 +26,9 @@ test(
     await app.waitFor("text:stub: started", { timeout: 15000 });
     await app.waitFor("id:composer-stop", { timeout: 5000 });
 
-    // While main turn is still running, open FloatPanel -> Follow-up and ask a question.
+    // While main turn is still running, open the docked panel -> Follow-up and ask a question.
     await app.press("id:panel-toggle");
+    await app.press("id:panel-tab-followup");
     await app.waitFor("id:followup-input", { timeout: 5000 });
     await app.type("id:followup-input", "side question while busy");
     await app.press("id:followup-ask");
@@ -60,7 +61,7 @@ test(
       "status:waiting",
     ]);
 
-    // Acceptance 16: switch FloatPanel to Files tab and verify `z-changed.txt` sorts above clean `a-clean.txt` & `m-clean.txt`.
+    // Acceptance 16: switch the docked panel to the Files tab and verify `z-changed.txt` sorts above clean `a-clean.txt` & `m-clean.txt`.
     await app.press("id:panel-tab-files");
     await app.waitFor("id:files-row-c:z-changed.txt", { timeout: 10000 });
     await app.waitFor("id:files-row-t:a-clean.txt", { timeout: 10000 });

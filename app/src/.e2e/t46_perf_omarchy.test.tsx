@@ -36,7 +36,7 @@ function parseScrollState(app: App): { start: number; mid: number; end: number }
 }
 
 test(
-  "acceptance 22: streaming conversation flow continuous round-trip scroll and FloatPanel open/expand/tab/close frame cost",
+  "acceptance 22: streaming conversation flow continuous round-trip scroll and docked panel open/resize/tab/close frame cost",
   async () => {
     const app = await open("./t46_perf_omarchy.fixture.tsx", { width: 1024, height: 720 });
     await app.waitFor("id:perf-start", { timeout: 15000 });
@@ -64,23 +64,21 @@ test(
     // Let the trailing 1-second nsh::fps window flush cleanly before starting the next @@perf scenario.
     await app.wait(1100);
 
-    // Scenario 2: FloatPanel open, expand/restore, tab switch, and close cycles while Flow keeps rendering live tokens.
+    // Scenario 2: docked panel open, resize, tab switch, and close cycles while Flow keeps rendering live tokens.
     console.log("@@perf stream_panel");
     let prevToken = requireRenderedFlowToken(app);
     for (let cycle = 0; cycle < 2; cycle++) {
       await app.press("id:panel-toggle");
-      await app.waitFor("id:panel-close", { timeout: 5000 });
-      const beforeBox = app.layout("id:float-panel");
-      expect(beforeBox).not.toBeNull();
-      const beforeW = beforeBox!.width;
-      await app.press("id:panel-size");
-      await app.waitUntil(() => Math.abs((app.layout("id:float-panel")?.width ?? beforeW) - beforeW) > 20, { timeout: 5000 });
+      await app.waitFor("id:dock-panel", { timeout: 5000 });
+      const beforeW = app.layout("id:dock-panel")!.width;
+      await app.drag("id:panel-resize", { x: -80 });
+      await app.waitUntil(() => Math.abs((app.layout("id:dock-panel")?.width ?? beforeW) - beforeW) > 20, { timeout: 5000 });
       await app.press("id:panel-tab-files");
       await app.waitFor("id:perf-files", { timeout: 5000 });
       await app.press("id:panel-tab-followup");
       await app.waitFor("id:perf-followup", { timeout: 5000 });
-      await app.press("id:panel-close");
-      await app.waitUntil(() => !app.shows("id:panel-close") && app.shows("id:panel-toggle"), { timeout: 5000 });
+      await app.press("id:panel-toggle");
+      await app.waitUntil(() => !app.shows("id:dock-panel"), { timeout: 5000 });
       await app.waitUntil(() => (renderedFlowToken(app) ?? 0) >= prevToken + 10, { timeout: 10000 });
       prevToken = requireRenderedFlowToken(app);
     }

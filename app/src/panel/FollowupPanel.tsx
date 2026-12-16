@@ -101,7 +101,7 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
   );
 }
 
-/** Follow-up mode inside the floating panel: asks against the main session's fork, carries earlier Q&A, and renders token usage or failures. */
+/** Follow-up mode inside the panel: asks against the main session's fork, carries earlier Q&A, and renders token usage or failures. */
 export function FollowupPanel(props: FollowupPanelProps) {
   const key = computed(() => {
     const t = props.target();
