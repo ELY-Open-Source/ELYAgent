@@ -740,6 +740,81 @@ changes.turn:
 changes.empty:
   en: "No files changed in this turn"
   zh-CN: "本轮无文件改动"
+git.branch.detached:
+  en: "Detached HEAD"
+  zh-CN: "分离 HEAD"
+git.changed:
+  en: "%{n} changed"
+  zh-CN: "%{n} 个改动"
+git.clean:
+  en: "Working tree clean"
+  zh-CN: "无未提交改动"
+git.ahead:
+  en: "%{n} ahead"
+  zh-CN: "%{n} 个待推送"
+git.unpublished:
+  en: "Unpublished"
+  zh-CN: "未推送到远端"
+git.commit.field:
+  en: "Commit message"
+  zh-CN: "提交说明"
+git.commit:
+  en: "Commit"
+  zh-CN: "提交"
+git.push:
+  en: "Push"
+  zh-CN: "推送"
+git.pr.create:
+  en: "Create PR"
+  zh-CN: "创建 PR"
+git.pr.title.field:
+  en: "PR title"
+  zh-CN: "PR 标题"
+git.pr.body.field:
+  en: "Description (optional)"
+  zh-CN: "描述（可选）"
+git.pr.submit:
+  en: "Create PR"
+  zh-CN: "创建 PR"
+git.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+git.pr.number:
+  en: "PR #%{n}"
+  zh-CN: "PR #%{n}"
+git.pr.state.open:
+  en: "Open"
+  zh-CN: "打开"
+git.pr.state.draft:
+  en: "Draft"
+  zh-CN: "草稿"
+git.pr.state.merged:
+  en: "Merged"
+  zh-CN: "已合并"
+git.pr.state.closed:
+  en: "Closed"
+  zh-CN: "已关闭"
+git.pr.view:
+  en: "View PR"
+  zh-CN: "查看 PR"
+git.status.failed:
+  en: "Failed to read git status: %{reason}"
+  zh-CN: "读取 git 状态失败：%{reason}"
+git.commit.failed:
+  en: "Commit failed: %{reason}"
+  zh-CN: "提交失败：%{reason}"
+git.push.failed:
+  en: "Push failed: %{reason}"
+  zh-CN: "推送失败：%{reason}"
+git.pr.failed:
+  en: "Failed to create PR: %{reason}"
+  zh-CN: "创建 PR 失败：%{reason}"
+git.pr.unavailable:
+  en: "PR status unavailable: %{reason}"
+  zh-CN: "无法获取 PR 状态：%{reason}"
+git.none:
+  en: "Not a git repository; commit unavailable"
+  zh-CN: "当前目录不是 git 仓库，无法提交"
 changes.none:
   en: "No turns yet"
   zh-CN: "暂无轮次"

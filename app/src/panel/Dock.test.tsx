@@ -131,3 +131,13 @@ test("latestTurn takes the last turn number from a user message or a running sta
   expect(latestTurn([user(1, 1), running(2, 1), user(3, 2), running(4, 2), { seq: 5, at: 0, type: "text", text: "x" }])).toBe(2);
   expect(latestTurn([user(1, 2), running(2, 3)])).toBe(3);
 });
+
+test("the git area under the changes takes at most half the panel and scrolls within it", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.waitFor("id:git-scroll");
+  const panel = app.layout("id:changes-panel")!;
+  const git = app.layout("id:git-scroll")!;
+  expect(git.height).toBeLessThanOrEqual(panel.height / 2 + 1);
+  expect(git.height).toBeGreaterThan(panel.height / 2 - 2);
+  expect(app.layout("id:changes-turn")!.y).toBeLessThan(git.y);
+});

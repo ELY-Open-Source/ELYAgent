@@ -7,6 +7,7 @@ import type { FollowupTarget } from "../panel/followup";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { Attach } from "../protocol/Attach";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
+import type { GitAction } from "../protocol/GitAction";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
 import type { QueueAction } from "../protocol/QueueAction";
@@ -194,6 +195,7 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
       Promise.resolve().then(() => requireCore(target.machine).call("session.rewind", turn === undefined ? { session: target.session } : { session: target.session, turn })),
     update: (target: FilesTarget, change: Omit<Update, "session">) =>
       Promise.resolve().then(() => requireCore(target.machine).call("session.update", { session: target.session, ...change })),
+    git: (target: FilesTarget, action: GitAction) => Promise.resolve().then(() => requireCore(target.machine).call("session.git", { session: target.session, action })),
     turnDiff: (target: FilesTarget, turn: number) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session, turn })),
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),

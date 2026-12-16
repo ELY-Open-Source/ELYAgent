@@ -6,7 +6,7 @@ use ts_rs::TS;
 
 use super::{Meta, SessionError, Sessions};
 use crate::acp::AcpError;
-use crate::protocol::Update;
+use crate::protocol::{Pr, Update};
 use crate::store::Status;
 
 /// Longest title `session.update` accepts, in characters.
@@ -108,5 +108,20 @@ impl Sessions {
         s.publish_meta();
         info!(session = %id, renamed = change.title.is_some(), pinned = ?change.pinned, archived = ?change.archived, seen = ?change.seen, "session updated");
         Ok(s.meta.clone())
+    }
+
+    /// Records the pull request `session.git` read for the session's folder.
+    pub fn set_pr(&self, id: &str, pr: Option<Pr>) -> Result<(), SessionError> {
+        let mut live = self.lock();
+        let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        if s.meta.pr == pr {
+            return Ok(());
+        }
+        let meta = Meta { pr, ..s.meta.clone() };
+        s.save_meta(&self.root, &meta, false).map_err(SessionError::Store)?;
+        info!(session = %id, pr = ?meta.pr, "pull request recorded");
+        s.meta = meta;
+        s.publish_meta();
+        Ok(())
     }
 }

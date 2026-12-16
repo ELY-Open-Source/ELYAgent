@@ -230,3 +230,48 @@ async fn the_first_turn_names_the_session_unless_renamed_or_unforkable() {
     assert_eq!(renamed.title, "Mine", "a rename stops the generated title");
     assert_eq!(kept.title, "hello there", "an agent without fork keeps the first message");
 }
+
+#[tokio::test]
+async fn a_pull_request_read_by_session_git_is_kept_and_survives_a_restart() {
+    let root = workdir("life-pr");
+    let dir = root.join("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sessions = open(&root, &[]);
+    let id = sessions.create(new(&dir, "hi")).unwrap().id;
+    settled(&sessions, &id).await;
+    let pr = ely::protocol::Pr { number: 12, state: ely::protocol::PrState::Open, url: "https://github.com/ely/app/pull/12".to_owned() };
+    sessions.set_pr(&id, Some(pr.clone())).unwrap();
+    let kept = sessions.list().into_iter().find(|m| m.id == id).unwrap().pr;
+    drop(sessions);
+    let sessions = open(&root, &[]);
+    let reopened = sessions.list().into_iter().find(|m| m.id == id).unwrap().pr;
+    sessions.set_pr(&id, None).unwrap();
+    let cleared = sessions.list().into_iter().find(|m| m.id == id).unwrap().pr;
+    let missing = sessions.set_pr("nope", None);
+    sessions.delete(&id).await.unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!((kept.as_ref(), reopened.as_ref(), cleared), (Some(&pr), Some(&pr), None));
+    assert!(matches!(missing, Err(SessionError::NotFound(_))), "{missing:?}");
+}
+
+#[tokio::test]
+async fn git_writes_wait_for_the_turn_and_a_deleted_session_takes_none() {
+    let root = workdir("life-git");
+    let dir = root.join("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sessions = open(&root, &["--slow", "30"]);
+    let id = sessions.create(new(&dir, "SLOW first")).unwrap().id;
+    let running_write = sessions.git_check(&id, true);
+    let running_read = sessions.git_check(&id, false);
+    sessions.stop(&id).await.unwrap();
+    settled(&sessions, &id).await;
+    let idle_write = sessions.git_check(&id, true);
+    sessions.delete(&id).await.unwrap();
+    let deleted = sessions.git_check(&id, false);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert!(matches!(running_write, Err(SessionError::Running(_))), "{running_write:?}");
+    assert!(running_read.is_ok() && idle_write.is_ok(), "{running_read:?} {idle_write:?}");
+    assert!(matches!(deleted, Err(SessionError::NotFound(_))), "{deleted:?}");
+}

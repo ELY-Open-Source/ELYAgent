@@ -85,6 +85,7 @@ function Fixture() {
                     older.set(older() + 1);
                     more.set(false);
                   }}
+                  git={<View testID="git-tall" style={{ height: 900 }} />}
                 />
               ) : m === "workers" ? (
                 <WorkersPanel

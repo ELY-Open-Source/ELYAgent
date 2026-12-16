@@ -58,7 +58,7 @@ fn io(what: impl fmt::Display) -> impl FnOnce(io::Error) -> FilesError {
 }
 
 /// Variables that point git at another repository, index or object store (`git rev-parse --local-env-vars`).
-const LOCAL_ENV: [&str; 15] = [
+pub(crate) const LOCAL_ENV: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
     "GIT_CONFIG_PARAMETERS",

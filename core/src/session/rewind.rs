@@ -9,6 +9,7 @@ use super::disk::{canonical, plain, save};
 use super::{Live, SessionError, Sessions, busy};
 use crate::checkpoint::{self, Spot};
 use crate::files::FilesError;
+use crate::store::Status;
 
 const REWOUND: &str = include_str!("../rewound.md");
 const REWOUND_UNDO: &str = include_str!("../rewound_undo.md");
@@ -68,7 +69,35 @@ fn inside(dir: &Path, data: &Path) -> Result<Option<String>, FilesError> {
     parts.map(|p| Some(p.join("/"))).ok_or_else(|| FilesError::Git(format!("Core's data directory {} is not UTF-8", data.display())))
 }
 
+/// The session directory, Core's data directory inside it relative to it, and the session's `session.git` lock.
+pub type GitSpot = (PathBuf, Option<String>, Arc<tokio::sync::Mutex<()>>);
+
 impl Sessions {
+    /// The session directory, Core's data directory inside it to leave out, and the lock `session.git` holds; a directory inside the data directory is refused.
+    pub fn git_spot(&self, id: &str) -> Result<GitSpot, SessionError> {
+        let live = self.lock();
+        let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        let data = self.root.parent().unwrap_or(&self.root);
+        let data = canonical(data).map_err(|e| SessionError::Files(FilesError::Io(format!("resolve {}: {e}", data.display()))))?;
+        if s.meta.dir.starts_with(&data) {
+            return Err(SessionError::Files(FilesError::Git(format!("the session directory is inside Core's data directory {}", data.display()))));
+        }
+        Ok((s.meta.dir.clone(), inside(&s.meta.dir, &data).map_err(SessionError::Files)?, s.git.clone()))
+    }
+
+    /// Refuses `session.git` on a deleted session, and a write while this session's turn, rewind or Workers, or another session in its directory, run.
+    pub fn git_check(&self, id: &str, write: bool) -> Result<(), SessionError> {
+        let live = self.lock();
+        let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        if !write {
+            return Ok(());
+        }
+        if s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || s.seats.values().any(|seat| seat.running) {
+            return Err(SessionError::Running(id.to_owned()));
+        }
+        busy(&live, &s.meta.dir, id)
+    }
+
     fn tracked_in(&self, id: &str, live: &HashMap<String, Live>) -> Result<Tracked, SessionError> {
         let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         s.meta.base.as_ref().ok_or(SessionError::Files(FilesError::NoGit))?;

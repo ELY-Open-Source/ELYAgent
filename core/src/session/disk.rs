@@ -195,6 +195,7 @@ mod tests {
             ended: None,
             attention: None,
             undoable: None,
+            pr: None,
             tasks: None,
             progress: None,
             limit: None,

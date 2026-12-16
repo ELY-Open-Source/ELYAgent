@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 26 requests.
+/// The 27 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -67,6 +67,9 @@ pub enum Call {
     /// Edits, moves, cancels or sends now one queued message.
     #[serde(rename = "session.queue")]
     SessionQueue(QueueEdit),
+    /// Reads the session folder's branch and pull request, or commits, pushes or opens a pull request there.
+    #[serde(rename = "session.git")]
+    SessionGit(GitAct),
     #[serde(rename = "dirs.list")]
     DirsList(DirsList),
     /// Also makes this thread the one whose new events are pushed to this connection.
@@ -116,6 +119,7 @@ impl Call {
             Self::SessionRewind(_) => "session.rewind",
             Self::SessionQueue(_) => "session.queue",
             Self::SessionUpdate(_) => "session.update",
+            Self::SessionGit(_) => "session.git",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
@@ -237,6 +241,50 @@ pub enum QueueAction {
     Move { to: u32 },
     Cancel,
     Send,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GitAct {
+    pub session: String,
+    pub action: GitAction,
+}
+
+/// `commit` stages and commits every change under the session folder; `push` sets the upstream on `origin` when the branch has none; `pr` runs `gh pr create`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitAction {
+    Status,
+    Commit { message: String },
+    Push,
+    Pr { title: String, body: String },
+}
+
+/// The session folder's branch (None when detached), its upstream, commits not pushed, changed files under the folder and the branch's pull request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GitState {
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub changed: u32,
+    pub pr: Option<Pr>,
+    /// Why `gh` could not tell the pull request, such as gh missing or signed out.
+    pub pr_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Pr {
+    pub number: u64,
+    pub state: PrState,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PrState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
 }
 
 /// The session's changes since it began, or one turn's changes when `turn` is set.
@@ -417,6 +465,9 @@ pub enum Reply {
     SessionQueue(Box<Meta>),
     #[serde(rename = "session.update")]
     SessionUpdate(Box<Meta>),
+    /// None after a write whose command succeeded when the state could not be read again.
+    #[serde(rename = "session.git")]
+    SessionGit(Option<GitState>),
     #[serde(rename = "dirs.list")]
     DirsList(Dirs),
     #[serde(rename = "thread.read")]

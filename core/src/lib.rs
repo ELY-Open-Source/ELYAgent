@@ -8,6 +8,7 @@ pub mod check;
 pub mod dirs;
 pub mod env_path;
 pub mod files;
+pub mod git;
 pub mod home;
 #[cfg(windows)]
 pub mod job;

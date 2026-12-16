@@ -34,6 +34,7 @@ import { createLinkStatus } from "./net/linkStatus";
 import { connectMachines } from "./net/machines";
 import { connectMobileMachines } from "./net/mobile";
 import { ChangesPanel, latestTurn } from "./panel/ChangesPanel";
+import { GitBar } from "./panel/GitBar";
 import { DockPanel } from "./panel/DockPanel";
 import { FilesPanel } from "./panel/FilesPanel";
 import { FollowupStore } from "./panel/followup";
@@ -631,6 +632,7 @@ function App(props: { prefs: PrefsStore }) {
           const main = mainView();
           if (sel && main) void coreFor(sel.machine)?.older(main);
         }}
+        git={<GitBar target={target} online={online} running={() => session()?.status === "running"} stamp={() => `${session()?.ended ?? 0}:${session()?.status}:${mainTurn() ?? 0}`} title={() => session()?.title ?? ""} onGit={rpc.git} />}
       />
     );
   };

@@ -3,6 +3,7 @@ import type { Attention } from "./Attention";
 import type { Command } from "./Command";
 import type { GoalLimit } from "./GoalLimit";
 import type { Permission } from "./Permission";
+import type { Pr } from "./Pr";
 import type { Progress } from "./Progress";
 import type { Queued } from "./Queued";
 import type { Status } from "./Status";
@@ -73,4 +74,8 @@ attention?: Attention | null,
 /**
  * The turn the files were rewound to before, undoable until an undo or the next prompt; named apart from `Run.rewound`, which shares session.json.
  */
-undoable?: number, };
+undoable?: number, 
+/**
+ * The pull request of the folder's branch when `session.git` last read it.
+ */
+pr?: Pr, };

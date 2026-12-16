@@ -6,6 +6,7 @@ import type { DiffTarget } from "./DiffTarget";
 import type { DirsList } from "./DirsList";
 import type { FilePath } from "./FilePath";
 import type { Followup } from "./Followup";
+import type { GitAct } from "./GitAct";
 import type { GoalSwitch } from "./GoalSwitch";
 import type { Grant } from "./Grant";
 import type { LinkChoice } from "./LinkChoice";
@@ -22,6 +23,6 @@ import type { Update } from "./Update";
 import type { WorkflowSave } from "./WorkflowSave";
 
 /**
- * The 26 requests.
+ * The 27 requests.
  */
-export type Call = { "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "session.config", "params": SessionConfig } | { "method": "session.swarm", "params": SwarmSwitch } | { "method": "session.permit", "params": Grant } | { "method": "session.rewind", "params": Rewind } | { "method": "session.update", "params": Update } | { "method": "session.queue", "params": QueueEdit } | { "method": "dirs.list", "params": DirsList } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": DiffTarget } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "agents.login", "params": Login } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice };
+export type Call = { "method": "sessions.list" } | { "method": "session.create", "params": Create } | { "method": "session.send", "params": Send } | { "method": "session.stop", "params": Target } | { "method": "session.delete", "params": Target } | { "method": "session.goal", "params": GoalSwitch } | { "method": "session.config", "params": SessionConfig } | { "method": "session.swarm", "params": SwarmSwitch } | { "method": "session.permit", "params": Grant } | { "method": "session.rewind", "params": Rewind } | { "method": "session.update", "params": Update } | { "method": "session.queue", "params": QueueEdit } | { "method": "session.git", "params": GitAct } | { "method": "dirs.list", "params": DirsList } | { "method": "thread.read", "params": ThreadRead } | { "method": "followup.ask", "params": Followup } | { "method": "files.tree", "params": Target } | { "method": "files.read", "params": FilePath } | { "method": "files.diff", "params": DiffTarget } | { "method": "agents.list", "params": AgentsList } | { "method": "agents.update", "params": AgentChange } | { "method": "agents.login", "params": Login } | { "method": "workflows.list" } | { "method": "workflows.save", "params": WorkflowSave } | { "method": "workflows.delete", "params": Named } | { "method": "link.get" } | { "method": "link.set", "params": LinkChoice };

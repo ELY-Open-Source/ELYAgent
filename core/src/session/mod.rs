@@ -135,6 +135,10 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub undoable: Option<u64>,
+    /// The pull request of the folder's branch when `session.git` last read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pr: Option<protocol::Pr>,
 }
 
 /// How the main agent's permission requests are answered: approved, forwarded to the user, or by read-only rules in the agent's plan mode if it has one.
@@ -319,6 +323,8 @@ struct Live {
     rewinding: bool,
     /// Held while checkpoint git work on this session runs, so delete removes its refs only after.
     checkpoints: Arc<tokio::sync::Mutex<()>>,
+    /// Held while `session.git` runs, so its pull request is recorded in the order the reads ran.
+    git: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Live {
@@ -346,6 +352,7 @@ impl Live {
             registered: 0,
             rewinding: false,
             checkpoints: Arc::default(),
+            git: Arc::default(),
             agent: None,
             turn: None,
             started: 0,
@@ -700,6 +707,7 @@ impl Sessions {
             ended: None,
             attention: None,
             undoable: None,
+            pr: None,
             tasks: None,
             progress: None,
             limit: None,

@@ -104,7 +104,7 @@ const INBOX: Session[] = [
   session({ id: "plan", dir: "/work/tools", title: "Plan the migration", attention: "plan", active: START - 5 * MIN }),
   session({ id: "fresh", title: "未读回复的会话标题很长很长很长很长很长很长很长很长很长很长", attention: "done", ended: 9, seen: 4, active: START - 8 * MIN }),
   session({ id: "goal", title: "Goal asks", goal: true, progress: { open: 3, done: 2, failed: 0 }, permits: ["p2"], active: START - 3 * MIN }),
-  session({ id: "pinme", title: "Pin me", active: START - 20 * MIN }),
+  session({ id: "pinme", title: "Pin me", active: START - 20 * MIN, pr: { number: 12, state: "merged", url: "https://github.com/ely/app/pull/12" } }),
   session({ id: "shelf", title: "Old work", archived: true, active: START - 30 * MIN }),
 ];
 

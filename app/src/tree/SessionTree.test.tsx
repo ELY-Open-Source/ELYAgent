@@ -534,3 +534,10 @@ test("a menu item does what its label said when the menu opened, even after anot
   await app.chooseMenuItem("Pin");
   await app.waitFor("text:updates:pinme:{\"pinned\":true}");
 });
+
+test("a session with a pull request shows its number in the row and its state in the row's label", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "inbox" } });
+  await app.waitFor("text:PR #12");
+  expect(app.texts().filter((x) => x.startsWith("PR #"))).toEqual(["PR #12"]);
+  expect(app.accessibility("id:session:local:pinme")!.label).toContain("PR #12 Merged");
+});

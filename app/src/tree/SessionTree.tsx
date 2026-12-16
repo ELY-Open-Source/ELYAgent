@@ -21,6 +21,7 @@ import {
 import { Menu, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { failureText } from "../panel/files";
+import { PR_STATE_KEY } from "../panel/GitBar";
 import type { Session } from "../protocol/Session";
 import type { Update } from "../protocol/Update";
 import { hairline } from "../settings/controls";
@@ -230,6 +231,8 @@ function SessionRow(
   const label = () => {
     const parts = [stateText(), session().title, when()];
     if (session().pinned) parts.push(t("tree.pinned"));
+    const pr = session().pr;
+    if (pr) parts.push(`${t("git.pr.number", { n: pr.number })} ${t(PR_STATE_KEY[pr.state])}`);
     if (fresh()) parts.push(t("tree.unread"));
     if (!online()) parts.push(t("conn.offline"));
     return parts.join(", ");
@@ -322,6 +325,17 @@ function SessionRow(
           {title()}
           {fresh() && !editing() ? <View testID={`unread:${id()}`} class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0 }} /> : null}
         </View>
+        {session().pr && !editing() ? (
+          <Text
+            testID={`pr:${id()}`}
+            accessibilityElementsHidden={true}
+            importantForAccessibility="no-hide-descendants"
+            class={session().pr!.state === "open" || session().pr!.state === "merged" ? "text-accent" : "text-muted-foreground"}
+            style={{ ...small, fontFamily: token("font-mono"), flexShrink: 0 }}
+          >
+            {t("git.pr.number", { n: session().pr!.number })}
+          </Text>
+        ) : null}
         {session().pinned && !editing() ? (
           <View testID={`pinned:${id()}`} accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={{ ...box, flexShrink: 0 }}>
             <Icon glyph="pin" size="small" variant="muted" label={null} />

@@ -27,8 +27,9 @@ use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::check::{self, Outcome};
 use crate::dirs;
 use crate::files;
+use crate::git;
 use crate::link::{HelperStatus, LinkManager, TailscaleRuntime};
-use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, LOCAL, Machine, Reply, ThreadRead, fit_page};
+use crate::protocol::{AgentChange, AgentInfo, Agents, Call, Create, ErrorKind, Failure, FileText, GitAction, LOCAL, Machine, Reply, ThreadRead, fit_page};
 use crate::remote::{MAX_WS_BYTES, Remote, RemoteError, relay, sanitize_peers, valid_machine_id};
 use crate::session::{New, Sessions, Swarm};
 use crate::workflow;
@@ -257,6 +258,18 @@ impl Core {
             Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option)?))),
             Call::SessionUpdate(u) => Ok(Reply::SessionUpdate(Box::new(self.sessions.update(u)?))),
             Call::SessionQueue(q) => Ok(Reply::SessionQueue(Box::new(self.sessions.queue(&q.session, &q.id, q.action).await?))),
+            Call::SessionGit(g) => {
+                let (dir, exclude, lock) = self.sessions.git_spot(&g.session)?;
+                let _held = lock.lock_owned().await;
+                self.sessions.git_check(&g.session, !matches!(g.action, GitAction::Status))?;
+                let state = blocking("session.git", move || git::run(&dir, exclude.as_deref(), g.action).map_err(Failure::from)).await?;
+                if let Some(st) = state.as_ref().filter(|st| st.pr_error.is_none())
+                    && let Err(e) = self.sessions.set_pr(&g.session, st.pr.clone())
+                {
+                    error!(session = %g.session, error = %e, "pull request not recorded; the next read records it");
+                }
+                Ok(Reply::SessionGit(state))
+            }
             Call::SessionRewind(r) => {
                 self.sessions.rewind(&r.session, r.turn).await?;
                 Ok(Reply::SessionRewind)
