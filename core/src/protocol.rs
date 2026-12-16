@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 23 requests.
+/// The 24 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -58,6 +58,9 @@ pub enum Call {
     SessionSwarm(SwarmSwitch),
     #[serde(rename = "session.permit")]
     SessionPermit(Grant),
+    /// Restores the session's files to a turn's checkpoint, or undoes the last rewind; the agent's context stays.
+    #[serde(rename = "session.rewind")]
+    SessionRewind(Rewind),
     #[serde(rename = "dirs.list")]
     DirsList(DirsList),
     /// Also makes this thread the one whose new events are pushed to this connection.
@@ -70,7 +73,7 @@ pub enum Call {
     #[serde(rename = "files.read")]
     FilesRead(FilePath),
     #[serde(rename = "files.diff")]
-    FilesDiff(Target),
+    FilesDiff(DiffTarget),
     #[serde(rename = "agents.list")]
     AgentsList(AgentsList),
     #[serde(rename = "agents.update")]
@@ -104,6 +107,7 @@ impl Call {
             Self::SessionConfig(_) => "session.config",
             Self::SessionSwarm(_) => "session.swarm",
             Self::SessionPermit(_) => "session.permit",
+            Self::SessionRewind(_) => "session.rewind",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
@@ -165,6 +169,24 @@ pub struct SessionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub permission: Option<Permission>,
+}
+
+/// A rewind to before `turn`, or of the last rewind when absent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Rewind {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn: Option<u64>,
+}
+
+/// The session's changes since it began, or one turn's changes when `turn` is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DiffTarget {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn: Option<u64>,
 }
 
 /// Answers the forwarded permission request `id` of a session with one of its option ids.
@@ -330,6 +352,8 @@ pub enum Reply {
     SessionSwarm(Box<Meta>),
     #[serde(rename = "session.permit")]
     SessionPermit(Box<Meta>),
+    #[serde(rename = "session.rewind")]
+    SessionRewind,
     #[serde(rename = "dirs.list")]
     DirsList(Dirs),
     #[serde(rename = "thread.read")]
@@ -514,6 +538,7 @@ pub enum ErrorKind {
     TooLarge,
     NotText,
     NoGit,
+    NoCheckpoint,
     Git,
     Io,
 }
@@ -645,6 +670,7 @@ impl From<&FilesError> for ErrorKind {
             FilesError::TooLarge { .. } => Self::TooLarge,
             FilesError::NotText(_) => Self::NotText,
             FilesError::NoGit => Self::NoGit,
+            FilesError::NoCheckpoint(_) => Self::NoCheckpoint,
             FilesError::Git(_) => Self::Git,
             FilesError::Io(_) => Self::Io,
         }

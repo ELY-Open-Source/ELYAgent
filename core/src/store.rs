@@ -61,6 +61,10 @@ pub enum Kind {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<Attached>,
+        /// The number of the turn it started; absent in threads written before checkpoints.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        turn: Option<u64>,
     },
     Text { text: String },
     Thought { text: String },
@@ -352,7 +356,7 @@ mod tests {
             content: None,
         };
         vec![
-            Kind::User { text: "go".into(), files: Vec::new() },
+            Kind::User { text: "go".into(), files: Vec::new(), turn: None },
             Kind::Text { text: "**ok**".into() },
             Kind::Tool(tool),
             Kind::Consult { role: "reviewer".into(), ms: 1500 },
@@ -432,7 +436,7 @@ mod tests {
         let dir = crate::repo_tmp("store-cut");
         let path = dir.join("t.jsonl");
         let mut thread = Thread::open(&path).unwrap();
-        thread.append(Kind::User { text: "a".into(), files: Vec::new() }).unwrap();
+        thread.append(Kind::User { text: "a".into(), files: Vec::new(), turn: None }).unwrap();
         drop(thread);
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(format!(r#"{{"seq":2,"at":1,"type":"text","text":"{}"#, "x".repeat(200)).as_bytes()).unwrap();

@@ -55,7 +55,7 @@ pub(super) struct Seat {
     agent: Option<Arc<Agent>>,
     /// Consults in the order asked; one runner task takes them one by one while `running`.
     pending: VecDeque<Pending>,
-    running: bool,
+    pub(super) running: bool,
 }
 
 struct Pending {
@@ -308,7 +308,7 @@ impl Sessions {
     async fn consulted(&self, id: &str, role: &str, message: String) -> anyhow::Result<String> {
         let slots = self.lock().get(id).map(|s| s.slots.clone()).with_context(|| format!("session {id} removed"))?;
         let _slot = slots.acquire_owned().await.context("Worker slots closed")?;
-        self.seat_record(id, role, vec![Kind::User { text: message.clone(), files: Vec::new() }, Kind::Status { status: Status::Running }])?;
+        self.seat_record(id, role, vec![Kind::User { text: message.clone(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }])?;
         let reply = self.worker_turn(id, role, &message).await;
         let status = match &reply {
             Ok(_) => Status::Waiting,

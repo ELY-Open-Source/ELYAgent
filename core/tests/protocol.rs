@@ -576,6 +576,11 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     client.ok("workflows.save", json!({"workflow": workflow("five", &roles, false)})).await;
     let busy = client.ok("session.create", start("five", "`ask w1: SLOW first`")).await;
     let busy = busy["id"].as_str().unwrap().to_owned();
+    let asked = std::time::Instant::now();
+    while !thread(&mut client, &busy, "w1").await.iter().any(|e| e["type"] == "user" && e["text"] == "SLOW first") {
+        assert!(asked.elapsed() < WAIT, "the main turn never asked w1");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let submit = |role: &str, message: &str, ticket: String| {
         let body = json!({"ticket": ticket, "cwd": project.join("sub"), "role": role, "message": message});
         async move { serde_json::from_str::<Value>(&post(port, "/api/ask", Some(TOKEN), &body).await.1).unwrap() }
@@ -720,7 +725,7 @@ async fn a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn() {
         let dir = after.join("data").join("sessions").join(id);
         fs::create_dir(&dir).unwrap();
         let mut thread = ely::store::Thread::open(&dir.join("main.jsonl")).unwrap();
-        thread.append_all(vec![ely::store::Kind::User { text: "the task".into(), files: Vec::new() }, ely::store::Kind::Status { status: ely::store::Status::Running }]).unwrap();
+        thread.append_all(vec![ely::store::Kind::User { text: "the task".into(), files: Vec::new(), turn: None }, ely::store::Kind::Status { status: ely::store::Status::Running }]).unwrap();
         drop(thread);
         let meta = json!({"id": id, "dir": project, "agent": "stub", "title": "t", "status": "running", "goal": goal, "created": 1, "active": 1, "brief": goal, "pending": ["the task"]});
         fs::write(dir.join("session.json"), meta.to_string()).unwrap();

@@ -81,14 +81,15 @@ async fn one_message_runs_one_turn_without_workers_then_waits() {
     assert_eq!(
         events,
         [
-            Kind::User { text: "hi".into(), files: Vec::new() },
+            Kind::User { text: "hi".into(), files: Vec::new(), turn: Some(1) },
             Kind::Status { status: Status::Running },
             Kind::Text { text: "stub: hi".into() },
             Kind::Usage { tokens: 8 },
             Kind::Status { status: Status::Waiting },
         ]
     );
-    assert_eq!(files, ["main.jsonl", "session.json"], "only the main thread exists");
+    let threads: Vec<&String> = files.iter().filter(|f| f.ends_with(".jsonl")).collect();
+    assert_eq!(threads, ["main.jsonl"], "only the main thread exists: {files:?}");
     assert!(left.is_empty(), "delete left {left:?}");
 }
 
@@ -302,7 +303,7 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
     let root = workdir("session-restart");
     let (running, behind, half, empty) =
         ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210", "00000000000000000000000000000000", "11111111111111111111111111111111");
-    let user = Kind::User { text: "t".into(), files: Vec::new() };
+    let user = Kind::User { text: "t".into(), files: Vec::new(), turn: None };
     seed(&root, running, Status::Running, false, &[user.clone(), Kind::Status { status: Status::Running }]);
     seed(&root, behind, Status::Waiting, false, &[user.clone(), Kind::Status { status: Status::Running }]);
     seed(&root, empty, Status::Waiting, false, &[]);
@@ -326,7 +327,7 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
 async fn reopen_collapses_titles_saved_before_the_rule() {
     let root = workdir("session-old-title");
     let id = "0123456789abcdef0123456789abcdef";
-    seed(&root, id, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }]);
+    seed(&root, id, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }]);
     let path = root.join("sessions").join(id).join("session.json");
     let mut meta: Meta = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     meta.title = format!("{}Fix auth", " ".repeat(30));
@@ -466,12 +467,12 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
     assert_eq!(
         events,
         [
-            Kind::User { text: "first".into(), files: Vec::new() },
+            Kind::User { text: "first".into(), files: Vec::new(), turn: Some(1) },
             running.clone(),
             Kind::Text { text: "stub: first".into() },
             Kind::Usage { tokens: 11 },
-            Kind::User { text: "second".into(), files: Vec::new() },
-            Kind::User { text: "third".into(), files: Vec::new() },
+            Kind::User { text: "second".into(), files: Vec::new(), turn: Some(2) },
+            Kind::User { text: "third".into(), files: Vec::new(), turn: Some(2) },
             running,
             Kind::Text { text: "stub: second\n\nthird".into() },
             Kind::Usage { tokens: 19 },
@@ -505,7 +506,7 @@ async fn a_restarted_core_continues_running_goal_sessions_only() {
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
     let (goal_id, plain) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
-    let begun = [Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Running }, Kind::Text { text: "half".into() }];
+    let begun = [Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }, Kind::Text { text: "half".into() }];
     seed(&root, goal_id, Status::Running, true, &begun);
     seed(&root, plain, Status::Running, false, &begun);
     let agents = || enabled(vec![stub("stub", &["--load", state.to_str().unwrap()])]);
@@ -664,9 +665,9 @@ async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
     let id_del = "0123456789abcdef0123456789abcdef";
     let id_stop = "fedcba9876543210fedcba9876543210";
     let id_resume = "11223344556677889900aabbccddeeff";
-    seed(&root, id_del, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
-    seed(&root, id_stop, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
-    seed(&root, id_resume, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_del, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_stop, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_resume, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
     let resume_meta = root.join("sessions").join(id_resume).join("session.json");
     let mut rm: serde_json::Value = serde_json::from_slice(&fs::read(&resume_meta).unwrap()).unwrap();
     rm["agent"] = serde_json::json!("once");
@@ -813,7 +814,7 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         id_queued,
         Status::Running,
         true,
-        &[Kind::User { text: "A".into(), files: Vec::new() }, Kind::Status { status: Status::Running }, Kind::Text { text: "stub: A".into() }],
+        &[Kind::User { text: "A".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }, Kind::Text { text: "stub: A".into() }],
     );
     patch(id_queued, &d_queued, serde_json::json!({ "pending": ["B"], "pending_seq": 4, "idle": 0, "failures": 0 }));
 
@@ -824,10 +825,10 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         Status::Running,
         false,
         &[
-            Kind::User { text: "A".into(), files: Vec::new() },
+            Kind::User { text: "A".into(), files: Vec::new(), turn: None },
             Kind::Status { status: Status::Running },
             Kind::Text { text: "stub: A".into() },
-            Kind::User { text: "B".into(), files: Vec::new() },
+            Kind::User { text: "B".into(), files: Vec::new(), turn: None },
         ],
     );
     patch(id_partial, &d_partial, serde_json::json!({ "pending": ["B", "C"], "pending_seq": 4 }));
@@ -838,13 +839,13 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         id_retry,
         Status::Running,
         false,
-        &[Kind::User { text: "A".into(), files: Vec::new() }, Kind::Status { status: Status::Running }],
+        &[Kind::User { text: "A".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running }],
     );
     patch(id_retry, &d_retry, serde_json::json!({ "pending": ["A"], "idle": 2, "failures": 1 }));
 
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
     let first_events = kinds(&sessions, id_first);
-    assert_eq!(first_events, [Kind::User { text: "first".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
+    assert_eq!(first_events, [Kind::User { text: "first".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Waiting }]);
     assert_eq!(status(&sessions, id_first), Status::Waiting);
 
     let partial_events = kinds(&sessions, id_partial);

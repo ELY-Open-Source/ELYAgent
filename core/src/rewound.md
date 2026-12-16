@@ -1,0 +1,1 @@
+The files in this directory were restored to how they were before turn {turn}. Changes made to files since then are gone; this conversation was not rewound, so check the files before relying on earlier edits.

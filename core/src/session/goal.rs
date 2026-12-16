@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 use ts_rs::TS;
 
 use super::attach::{self, Message};
-use super::{AskError, Live, Meta, Sessions, canonical};
+use super::{AskError, Live, Meta, Rewound, Sessions, canonical};
 use crate::files;
 use crate::protocol::ErrorKind;
 use crate::store::{self, Kind, Status};
@@ -171,12 +171,25 @@ pub struct Run {
     /// A Goal session the last Core left running; `resume` continues it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume: bool,
+    /// Turns started so far; the next turn's checkpoint and user events take the next number.
+    #[serde(default, skip_serializing_if = "is_zero_turns")]
+    pub turns: u64,
+    /// The repository's common git directory, recorded at the first checkpoint so delete can remove its refs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dir: Option<PathBuf>,
+    /// A file rewind the agent has not been told about yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewound: Option<Rewound>,
     /// Agent-advertised default `thought_level` per model key ("" for model-less agents), persisted so cold resets restore defaults cleanly.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub default_levels: BTreeMap<String, Option<String>>,
 }
 
 fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_turns(n: &u64) -> bool {
     *n == 0
 }
 

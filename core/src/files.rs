@@ -29,6 +29,8 @@ pub enum FilesError {
     NotText(String),
     /// The session has no base commit: its directory was not in a git work tree when it was created.
     NoGit,
+    /// No checkpoint was taken for this point: a turn number, or `undo` for the state before the last rewind.
+    NoCheckpoint(String),
     Git(String),
     Io(String),
 }
@@ -42,6 +44,7 @@ impl fmt::Display for FilesError {
             Self::TooLarge { path, len, limit } => write!(f, "{path} is {len} bytes; the limit is {limit}"),
             Self::NotText(p) => write!(f, "{p} is not UTF-8 text"),
             Self::NoGit => write!(f, "the session directory was not in a git work tree when the session began"),
+            Self::NoCheckpoint(at) => write!(f, "no checkpoint {at} in this session"),
             Self::Git(m) => write!(f, "git: {m}"),
             Self::Io(m) => f.write_str(m),
         }
@@ -78,10 +81,22 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    git_env(dir, args, &[])
+}
+
+/// Runs git in `dir` without the caller's repository variables, then with `env` set.
+pub(crate) fn git_env<I, S>(dir: &Path, args: I, env: &[(&str, &OsStr)]) -> io::Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).arg("--no-optional-locks").arg("--no-lazy-fetch").args(args).stdin(Stdio::null()).env("LC_ALL", "C").env("LANGUAGE", "C");
     for name in LOCAL_ENV {
         cmd.env_remove(name);
+    }
+    for (name, value) in env {
+        cmd.env(name, value);
     }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
@@ -94,8 +109,17 @@ where
     I: IntoIterator<Item = S> + Clone,
     S: AsRef<OsStr>,
 {
+    run_env(dir, args, ok, &[])
+}
+
+/// `run` with `env` set for git.
+pub(crate) fn run_env<I, S>(dir: &Path, args: I, ok: &[i32], env: &[(&str, &OsStr)]) -> Result<Vec<u8>, FilesError>
+where
+    I: IntoIterator<Item = S> + Clone,
+    S: AsRef<OsStr>,
+{
     let line = args.clone().into_iter().map(|a| a.as_ref().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
-    let out = git(dir, args).map_err(|e| FilesError::Git(format!("run git {line}: {e}")))?;
+    let out = git_env(dir, args, env).map_err(|e| FilesError::Git(format!("run git {line}: {e}")))?;
     if !out.status.code().is_some_and(|c| ok.contains(&c)) {
         return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -157,10 +181,23 @@ fn root(dir: &Path) -> Result<PathBuf, FilesError> {
 }
 
 /// Runs `work` on the session directory, checking before and after that it still resolves to itself.
-fn pinned<T>(dir: &Path, work: impl FnOnce() -> Result<T, FilesError>) -> Result<T, FilesError> {
+pub(crate) fn pinned<T>(dir: &Path, work: impl FnOnce() -> Result<T, FilesError>) -> Result<T, FilesError> {
     root(dir)?;
     let out = work()?;
     root(dir)?;
+    Ok(out)
+}
+
+/// The diff from `revs[0]` to the working tree, or to `revs[1]`, limited to `dir` and `PAGE_BYTES`.
+pub(crate) fn tree_diff(dir: &Path, revs: &[&str]) -> Result<Vec<u8>, FilesError> {
+    let mut args = vec!["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "--relative"];
+    args.extend(revs);
+    args.push("--");
+    let out = run(dir, args, &[0])?;
+    if out.len() > PAGE_BYTES {
+        warn!(dir = %dir.display(), bytes = out.len(), limit = PAGE_BYTES, "diff exceeds size limit");
+        return Err(FilesError::TooLarge { path: "diff".into(), len: out.len() as u64, limit: PAGE_BYTES as u64 });
+    }
     Ok(out)
 }
 
@@ -410,15 +447,7 @@ fn open(path: &Path) -> io::Result<File> {
 pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
     let base = base.ok_or(FilesError::NoGit)?;
     pinned(dir, || {
-        let mut out = run(
-            dir,
-            ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "--relative", base, "--"],
-            &[0],
-        )?;
-        if out.len() > PAGE_BYTES {
-            warn!(dir = %dir.display(), bytes = out.len(), limit = PAGE_BYTES, "diff exceeds size limit");
-            return Err(FilesError::TooLarge { path: "diff".into(), len: out.len() as u64, limit: PAGE_BYTES as u64 });
-        }
+        let mut out = tree_diff(dir, &[base])?;
         let new = untracked(dir)?;
         for path in &new {
             let mut args = ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null"]

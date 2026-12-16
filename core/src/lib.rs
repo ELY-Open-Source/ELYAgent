@@ -3,6 +3,7 @@ pub mod agents;
 pub mod agents_cache;
 pub mod ask;
 pub mod autostart;
+pub mod checkpoint;
 pub mod check;
 pub mod dirs;
 pub mod env_path;

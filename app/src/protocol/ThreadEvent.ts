@@ -12,4 +12,8 @@ export type ThreadEvent = { seq: number,
 /**
  * Unix time in milliseconds.
  */
-at: number, } & ({ "type": "user", text: string, files?: Array<Attached>, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage", tokens: number, } | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, outcome?: Resolution, } | { "type": "status", status: Status, } | { "type": "error", message: string, kind?: ErrorKind, });
+at: number, } & ({ "type": "user", text: string, files?: Array<Attached>, 
+/**
+ * The number of the turn it started; absent in threads written before checkpoints.
+ */
+turn?: number, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage", tokens: number, } | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, outcome?: Resolution, } | { "type": "status", status: Status, } | { "type": "error", message: string, kind?: ErrorKind, });

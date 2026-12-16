@@ -28,6 +28,7 @@ mod config;
 mod disk;
 mod followup;
 mod goal;
+mod rewind;
 mod swarm;
 mod turn;
 
@@ -37,6 +38,7 @@ use config::{AppliedConfig, open_session};
 pub(crate) use disk::{canonical, new_id};
 use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_id, valid_prompt_file};
 pub use goal::{Brief, Progress, Run, SwarmNotice, TasksError};
+pub use rewind::Rewound;
 use goal::Origin;
 pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
 
@@ -274,6 +276,10 @@ struct Live {
     carried_swarm: Option<u64>,
     /// Bumped by each `ely tasks`, so a count taken before a registration is dropped.
     registered: u64,
+    /// `session.rewind` is restoring files; no turn starts and no other session runs in the directory meanwhile.
+    rewinding: bool,
+    /// Held while checkpoint git work on this session runs, so delete removes its refs only after.
+    checkpoints: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Live {
@@ -294,6 +300,8 @@ impl Live {
             swarm_gen: 0,
             carried_swarm: None,
             registered: 0,
+            rewinding: false,
+            checkpoints: Arc::default(),
             agent: None,
             turn: None,
             started: 0,
@@ -640,6 +648,9 @@ impl Sessions {
         {
             let mut live = self.lock();
             let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if session.rewinding {
+                return Err(SessionError::Running(id.to_owned()));
+            }
             session.deleting = true;
             session.cancel_connect.send_modify(|v| *v += 1);
         }
@@ -647,6 +658,7 @@ impl Sessions {
         self.halt(id).await?;
         let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let _held = link.lock().await;
+        self.remove_checkpoints(id).await?;
         let dir = self.root.join(id);
         let (mut session, workers) = {
             let mut live = self.lock();
@@ -684,7 +696,7 @@ impl Sessions {
 }
 
 fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), SessionError> {
-    match live.values().find(|s| s.meta.id != id && s.meta.status == Status::Running && s.meta.dir == dir) {
+    match live.values().find(|s| s.meta.id != id && (s.meta.status == Status::Running || s.rewinding) && s.meta.dir == dir) {
         Some(other) => Err(SessionError::DirBusy { dir: other.meta.dir.clone(), session: other.meta.id.clone() }),
         None => Ok(()),
     }

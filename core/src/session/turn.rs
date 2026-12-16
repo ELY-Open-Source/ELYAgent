@@ -14,7 +14,7 @@ use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
 use super::goal::{self, Brief, Origin, SwarmNotice};
 use super::swarm::Worker;
-use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, SessionError, Sessions, Window, busy, close};
+use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, Rewound, SessionError, Sessions, Window, busy, close};
 use crate::acp::{self, AcpError};
 use crate::protocol;
 use crate::store::{Attached, Kind, Resolution, Status};
@@ -27,6 +27,9 @@ struct TurnPrompt {
     swarm_gen: u64,
     prompt_file: Option<String>,
     workers: Vec<Worker>,
+    /// This turn's number, naming its checkpoint.
+    number: u64,
+    rewound: Option<Rewound>,
 }
 
 /// Outcome of a single `turn()` execution: whether the hot agent must close, whether ACP ended cleanly with `EndTurn`, and a prompt Core could not build.
@@ -67,7 +70,7 @@ impl Sessions {
     /// Runs one turn with the messages after `delay`; user messages restart Goal's counts, a retry's messages are already in the thread. A running session or a busy directory refuses it.
     pub(super) fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, messages: Vec<Message>, delay: Duration, origin: Origin) -> Result<(), SessionError> {
         let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        if session.turn.is_some() {
+        if session.turn.is_some() || session.rewinding {
             return Err(SessionError::Running(id.to_owned()));
         }
         busy(live, &session.meta.dir, id)?;
@@ -76,6 +79,8 @@ impl Sessions {
         let retrying = !delay.is_zero();
         let mut meta = Meta { status: Status::Running, retrying, active: now().map_err(SessionError::Store)?, ..before.clone() };
         (meta.run.pending, meta.run.resume) = (messages.clone(), false);
+        meta.run.turns += 1;
+        let number = meta.run.turns;
         meta.run.pending_seq = match origin {
             Origin::Retry => None,
             _ => Some(session.thread.next_seq()),
@@ -93,10 +98,12 @@ impl Sessions {
             swarm_gen: session.swarm_gen,
             prompt_file: prompt_file(&before).map(str::to_owned),
             workers: before.workers.clone(),
+            number,
+            rewound: before.run.rewound,
         };
         let mut kinds: Vec<Kind> = match origin {
             Origin::Retry => Vec::new(),
-            _ => messages.into_iter().map(|m| Kind::User { text: m.text, files: m.files }).collect(),
+            _ => messages.into_iter().map(|m| Kind::User { text: m.text, files: m.files, turn: Some(number) }).collect(),
         };
         kinds.push(Kind::Status { status: Status::Running });
         let events = match session.thread.append_all(kinds) {
@@ -140,7 +147,7 @@ impl Sessions {
         session.turn = Some((n, inner.abort_handle()));
         session.delayed = !delay.is_zero();
         tokio::spawn(self.clone().supervise(id.to_owned(), n, inner));
-        info!(session = %id, turn = n, ?origin, delay_s = delay.as_secs(), "turn started");
+        info!(session = %id, turn = n, number, ?origin, delay_s = delay.as_secs(), "turn started");
         Ok(())
     }
 
@@ -336,6 +343,7 @@ impl Sessions {
             info!(session = %id, turn = n, "turn stopped before agent was acquired");
             return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
         }
+        self.checkpoint(id, prompt_meta.number).await;
         let agent = match self.agent(id).await {
             Ok(agent) => agent,
             Err(e) if self.turn_cancelled(id, n) => {
@@ -385,8 +393,15 @@ impl Sessions {
                 s.meta = meta;
             }
             agent.conn.set_policy(&agent.session, s.meta.permission.policy());
-            let body = compose_prompt(preface.as_deref(), &text, prompt_meta.brief.text());
+            let notes: Vec<String> = prompt_meta.brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
+            let body = compose_prompt(preface.as_deref(), &text, &notes);
             let rx = agent.conn.start_prompt(&agent.session, &body, parts.clone())?;
+            if prompt_meta.rewound.is_some() && s.meta.run.rewound == prompt_meta.rewound {
+                let mut meta = s.meta.clone();
+                meta.run.rewound = None;
+                s.save_meta(&self.root, &meta, false)?;
+                s.meta = meta;
+            }
             s.prompting = n;
             s.carried_brief = (!prompt_meta.brief.is_none()).then_some(prompt_meta.brief_gen);
             s.carried_swarm = (!prompt_meta.swarm_notice.is_none()).then_some(prompt_meta.swarm_gen);
@@ -541,12 +556,12 @@ impl Sessions {
 }
 
 /// Single assembly point for a turn's outgoing prompt: optional Swarm preface, raw user/Continue text, and optional Goal brief.
-fn compose_prompt(preface: Option<&str>, text: &str, brief: Option<&str>) -> String {
+fn compose_prompt(preface: Option<&str>, text: &str, notes: &[String]) -> String {
     let mut out = match preface {
         Some(p) => format!("{p}\n\n{text}"),
         None => text.to_owned(),
     };
-    if let Some(extra) = brief {
+    for extra in notes {
         out.push_str("\n\n");
         out.push_str(extra);
     }

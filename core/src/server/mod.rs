@@ -255,6 +255,10 @@ impl Core {
                 Ok(Reply::SessionConfig(Box::new(meta)))
             }
             Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option)?))),
+            Call::SessionRewind(r) => {
+                self.sessions.rewind(&r.session, r.turn).await?;
+                Ok(Reply::SessionRewind)
+            }
             Call::SessionSwarm(s) => {
                 let swarm = match s.workflow {
                     Some(name) => {
@@ -307,6 +311,9 @@ impl Core {
                 blocking("files.read", move || files::read(&dir, &f.path).map_err(Failure::from)).await.map(|text| Reply::FilesRead(FileText { text }))
             }
             Call::FilesDiff(t) => {
+                if let Some(turn) = t.turn {
+                    return Ok(Reply::FilesDiff(FileText { text: self.sessions.turn_diff(&t.session, turn).await? }));
+                }
                 let (dir, base) = self.sessions.files(&t.session)?;
                 blocking("files.diff", move || files::diff(&dir, base.as_deref()).map_err(Failure::from)).await.map(|text| Reply::FilesDiff(FileText { text }))
             }
