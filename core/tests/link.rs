@@ -455,7 +455,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     let s_watch = call_ws(
         &mut ws,
         2,
-        Call::SessionCreate(Create { dir: work_watch, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init watch".into(), goal: false, permission: Default::default() }),
+        Call::SessionCreate(Create { attach: Vec::new(), dir: work_watch, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init watch".into(), goal: false, permission: Default::default() }),
     )
     .await["reply"]["result"]["id"]
         .as_str()
@@ -464,7 +464,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     let s_quiet = call_ws(
         &mut ws,
         3,
-        Call::SessionCreate(Create { dir: work_quiet, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init quiet".into(), goal: false, permission: Default::default() }),
+        Call::SessionCreate(Create { attach: Vec::new(), dir: work_quiet, agent: Some("stub".into()), workflow: None, model: None, level: None, text: "init quiet".into(), goal: false, permission: Default::default() }),
     )
     .await["reply"]["result"]["id"]
         .as_str()
@@ -484,7 +484,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     let _ = hub.next_uplink_frame().await; // hello
 
     // Run a real turn on unwatched s_quiet: 0 event/events frames may traverse /api/uplink.
-    let send_q = call_ws(&mut ws, 5, Call::SessionSend(SendMsg { session: s_quiet.clone(), text: "unwatched turn".into() })).await;
+    let send_q = call_ws(&mut ws, 5, Call::SessionSend(SendMsg { attach: Vec::new(), session: s_quiet.clone(), text: "unwatched turn".into() })).await;
     assert_eq!(send_q["type"], "reply");
     sleep(Duration::from_millis(450)).await;
     while let Ok(frame) = hub.uplink_frames.try_recv() {
@@ -510,7 +510,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
 
     // Run a real turn on watched s_watch: stub emits 5 rapid events (User, Status, Text, Usage, Status) coalesced into 1 `events` frame.
     let start = Instant::now();
-    let send_w = call_ws(&mut ws, 6, Call::SessionSend(SendMsg { session: s_watch.clone(), text: "watched burst".into() })).await;
+    let send_w = call_ws(&mut ws, 6, Call::SessionSend(SendMsg { attach: Vec::new(), session: s_watch.clone(), text: "watched burst".into() })).await;
     assert_eq!(send_w["type"], "reply");
 
     let mut event_frames = 0usize;
@@ -556,7 +556,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
 
     // Failed thread.read for a nonexistent session must restore watch and keep buffered events for s_watch intact.
     let before_fail_seq = *seqs.last().unwrap();
-    let send_w2 = call_ws(&mut ws, 7, Call::SessionSend(SendMsg { session: s_watch.clone(), text: "survive failed read".into() })).await;
+    let send_w2 = call_ws(&mut ws, 7, Call::SessionSend(SendMsg { attach: Vec::new(), session: s_watch.clone(), text: "survive failed read".into() })).await;
     assert_eq!(send_w2["type"], "reply");
     let bad_read = serde_json::to_string(&Request {
         id: 11,
@@ -619,7 +619,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     let mut saw_c2 = Vec::new();
     let base_seq = *seqs2.last().unwrap();
     for round in 0..4u64 {
-        let r = call_ws(&mut ws, 20 + round, Call::SessionSend(SendMsg { session: s_watch.clone(), text: format!("multi {round}") })).await;
+        let r = call_ws(&mut ws, 20 + round, Call::SessionSend(SendMsg { attach: Vec::new(), session: s_watch.clone(), text: format!("multi {round}") })).await;
         assert_eq!(r["type"], "reply");
         let mut waiting_c1 = false;
         let mut waiting_c2 = false;
@@ -677,7 +677,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
             unwatched += 1;
         }
     }
-    let after_unwatch = call_ws(&mut ws, 30, Call::SessionSend(SendMsg { session: s_watch.clone(), text: "after unwatch".into() })).await;
+    let after_unwatch = call_ws(&mut ws, 30, Call::SessionSend(SendMsg { attach: Vec::new(), session: s_watch.clone(), text: "after unwatch".into() })).await;
     assert_eq!(after_unwatch["type"], "reply");
     sleep(Duration::from_millis(450)).await;
     while let Ok(frame) = hub.uplink_frames.try_recv() {

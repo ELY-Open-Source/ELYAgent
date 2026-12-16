@@ -60,7 +60,7 @@ pub(super) fn reconcile_pending(thread: &mut Thread, meta: &Meta, events: &mut V
     if present >= meta.run.pending.len() {
         return Ok(());
     }
-    let missing: Vec<Kind> = meta.run.pending[present..].iter().cloned().map(|text| Kind::User { text }).collect();
+    let missing: Vec<Kind> = meta.run.pending[present..].iter().cloned().map(|m| Kind::User { text: m.text, files: m.files }).collect();
     let appended = thread.append_all(missing)?;
     info!(session = %meta.id, start_seq, present, added = appended.len(), "reconciled unwritten pending user messages on open");
     events.extend(appended);
@@ -84,16 +84,20 @@ pub(super) fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
 
 /// The resolved directory; on Windows a plain drive path drops the `\\?\` prefix agents may not accept.
 pub(crate) fn canonical(dir: &Path) -> std::io::Result<PathBuf> {
-    let path = fs::canonicalize(dir)?;
+    Ok(plain(fs::canonicalize(dir)?))
+}
+
+/// `path` without the Windows `\\?\` prefix when it names a drive path; unchanged elsewhere.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
             && rest.as_bytes().get(1) == Some(&b':')
         {
-            return Ok(PathBuf::from(rest));
+            return PathBuf::from(rest);
         }
     }
-    Ok(path)
+    path
 }
 
 /// Returns true for legacy `prompt.md` or immutable versioned `prompt.<32-hex>.md` filenames.
@@ -221,13 +225,13 @@ mod tests {
         let m1 = sample_meta(id, &root, Status::Running, Run { pending: vec!["first".into()], pending_seq: Some(1), ..Run::default() });
         reconcile_pending(&mut t1, &m1, &mut e1).unwrap();
         assert_eq!(e1.len(), 1);
-        assert_eq!(e1[0].kind, Kind::User { text: "first".into() });
+        assert_eq!(e1[0].kind, Kind::User { text: "first".into(), files: Vec::new() });
         drop(t1);
 
         // 2. Complete: thread already has all pending Users + Status -> appends nothing.
         let p2 = root.join("t2.jsonl");
         let mut t2 = Thread::open(&p2).unwrap();
-        let mut e2 = t2.append_all(vec![Kind::User { text: "a".into() }, Kind::Status { status: Status::Running }]).unwrap();
+        let mut e2 = t2.append_all(vec![Kind::User { text: "a".into(), files: Vec::new() }, Kind::Status { status: Status::Running }]).unwrap();
         let m2 = sample_meta(id, &root, Status::Running, Run { pending: vec!["a".into()], pending_seq: Some(1), ..Run::default() });
         reconcile_pending(&mut t2, &m2, &mut e2).unwrap();
         assert_eq!(e2.len(), 2, "must not duplicate already-recorded User");
@@ -237,22 +241,22 @@ mod tests {
         let p3 = root.join("t3.jsonl");
         let mut t3 = Thread::open(&p3).unwrap();
         let mut e3 = t3.append_all(vec![
-            Kind::User { text: "old".into() },
+            Kind::User { text: "old".into(), files: Vec::new() },
             Kind::Status { status: Status::Running },
             Kind::Text { text: "ok".into() },
-            Kind::User { text: "b".into() },
+            Kind::User { text: "b".into(), files: Vec::new() },
         ]).unwrap();
         let m3 = sample_meta(id, &root, Status::Running, Run { pending: vec!["b".into(), "c".into()], pending_seq: Some(4), ..Run::default() });
         reconcile_pending(&mut t3, &m3, &mut e3).unwrap();
         let kinds3: Vec<Kind> = e3.iter().map(|e| e.kind.clone()).collect();
-        assert_eq!(kinds3.last(), Some(&Kind::User { text: "c".into() }));
+        assert_eq!(kinds3.last(), Some(&Kind::User { text: "c".into(), files: Vec::new() }));
         assert_eq!(e3.len(), 5, "must append only the second missing pending message");
         drop(t3);
 
         // 4. Retry: pending_seq is None -> appends nothing even when pending is non-empty.
         let p4 = root.join("t4.jsonl");
         let mut t4 = Thread::open(&p4).unwrap();
-        let mut e4 = t4.append_all(vec![Kind::User { text: "old".into() }]).unwrap();
+        let mut e4 = t4.append_all(vec![Kind::User { text: "old".into(), files: Vec::new() }]).unwrap();
         let m4 = sample_meta(id, &root, Status::Running, Run { pending: vec!["old".into()], pending_seq: None, ..Run::default() });
         reconcile_pending(&mut t4, &m4, &mut e4).unwrap();
         assert_eq!(e4.len(), 1, "Retry (pending_seq: None) must not append User");

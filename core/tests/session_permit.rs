@@ -43,7 +43,7 @@ fn open_with(root: &Path, extra: &[&str]) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, text: &str, permission: Permission) -> New {
-    New { dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission }
 }
 
 fn kinds(sessions: &Sessions, id: &str) -> Vec<Kind> {
@@ -87,7 +87,7 @@ async fn ask_mode_forwards_requests_and_the_users_choice_decides() {
     let after_allow = sessions.permit(&meta.id, &ask, "allow").unwrap();
     let done = meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let allowed = project.join("a.txt").is_file();
-    sessions.send(&meta.id, "then `touch b.txt`".into()).unwrap();
+    sessions.send(&meta.id, "then `touch b.txt`".into(), Vec::new()).unwrap();
     let second = meta_once(&sessions, &meta.id, |m| !m.permits.is_empty()).await.permits[0].clone();
     sessions.permit(&meta.id, &second, "reject").unwrap();
     meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
@@ -167,7 +167,7 @@ async fn plan_mode_uses_the_agents_plan_mode_and_read_only_rules_until_switched_
     meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let planned = project.join("d.txt").exists();
     let switched = sessions.set_config(&meta.id, None, None, Some(Permission::Auto)).unwrap();
-    sessions.send(&meta.id, "`touch e.txt`".into()).unwrap();
+    sessions.send(&meta.id, "`touch e.txt`".into(), Vec::new()).unwrap();
     meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     let auto = project.join("e.txt").is_file();

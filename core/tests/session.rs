@@ -36,7 +36,7 @@ fn enabled(decls: Vec<Decl>) -> Settings {
 }
 
 fn new(dir: &Path, agent: &str, text: &str) -> New {
-    New { dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Default::default() }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Default::default() }
 }
 
 fn status(sessions: &Sessions, id: &str) -> Status {
@@ -81,7 +81,7 @@ async fn one_message_runs_one_turn_without_workers_then_waits() {
     assert_eq!(
         events,
         [
-            Kind::User { text: "hi".into() },
+            Kind::User { text: "hi".into(), files: Vec::new() },
             Kind::Status { status: Status::Running },
             Kind::Text { text: "stub: hi".into() },
             Kind::Usage { tokens: 8 },
@@ -121,9 +121,9 @@ async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_an
     let session_json = root.join("sessions").join(&meta.id).join("session.json");
     let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_json).unwrap()).unwrap();
     sessions.set_settings(enabled(vec![stub("stub", &["--load", load])]));
-    sessions.send(&meta.id, "crash".into()).unwrap();
+    sessions.send(&meta.id, "crash".into(), Vec::new()).unwrap();
     wait_for(&sessions, &meta.id, Status::Stuck).await;
-    sessions.send(&meta.id, "again".into()).unwrap();
+    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let fresh = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
     let resaved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_json).unwrap()).unwrap();
@@ -166,7 +166,7 @@ async fn one_running_session_per_directory_and_stop_waits() {
     let not_dir = sessions.create(new(&root.join("missing"), "stub", "x")).err();
     let slow = sessions.create(new(&project, "slow", "long")).unwrap();
     let busy = sessions.create(new(&project.join("."), "stub", "second")).err();
-    let queued = sessions.send(&slow.id, "more".into());
+    let queued = sessions.send(&slow.id, "more".into(), Vec::new());
     tokio::time::sleep(Duration::from_millis(500)).await;
     let started = Instant::now();
     sessions.stop(&slow.id).await.unwrap();
@@ -253,7 +253,7 @@ async fn login_and_disabled_agents_leave_a_typed_error() {
     let mut off = agents();
     off.set_agent("crash", false, &[]).unwrap();
     sessions.set_settings(off);
-    sessions.send(&meta.id, "second".to_owned()).unwrap();
+    sessions.send(&meta.id, "second".to_owned(), Vec::new()).unwrap();
     wait_for(&sessions, &meta.id, Status::Stuck).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -302,7 +302,7 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
     let root = workdir("session-restart");
     let (running, behind, half, empty) =
         ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210", "00000000000000000000000000000000", "11111111111111111111111111111111");
-    let user = Kind::User { text: "t".into() };
+    let user = Kind::User { text: "t".into(), files: Vec::new() };
     seed(&root, running, Status::Running, false, &[user.clone(), Kind::Status { status: Status::Running }]);
     seed(&root, behind, Status::Waiting, false, &[user.clone(), Kind::Status { status: Status::Running }]);
     seed(&root, empty, Status::Waiting, false, &[]);
@@ -326,7 +326,7 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
 async fn reopen_collapses_titles_saved_before_the_rule() {
     let root = workdir("session-old-title");
     let id = "0123456789abcdef0123456789abcdef";
-    seed(&root, id, Status::Waiting, false, &[Kind::User { text: "t".into() }]);
+    seed(&root, id, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }]);
     let path = root.join("sessions").join(id).join("session.json");
     let mut meta: Meta = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     meta.title = format!("{}Fix auth", " ".repeat(30));
@@ -368,7 +368,7 @@ async fn stop_and_delete_together_end_the_turn_and_remove_everything() {
     let meta = sessions.create(new(&root.join("."), "slow", "long")).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (stopped, deleted) = tokio::join!(sessions.stop(&meta.id), sessions.delete(&meta.id));
-    let again = sessions.send(&meta.id, "x".into()).err();
+    let again = sessions.send(&meta.id, "x".into(), Vec::new()).err();
     let left = names(&root.join("sessions"));
     let listed = sessions.list();
     let resolved = fs::canonicalize(&meta.dir).unwrap() == fs::canonicalize(&root).unwrap();
@@ -391,7 +391,7 @@ async fn abandoned_delete_leaves_the_session_usable() {
         std::future::poll_fn(|cx| Poll::Ready(delete.as_mut().poll(cx).is_pending())).await
     };
     wait_for(&sessions, &meta.id, Status::Waiting).await;
-    let resent = sessions.send(&meta.id, "again".into());
+    let resent = sessions.send(&meta.id, "again".into(), Vec::new());
     tokio::time::sleep(Duration::from_millis(500)).await;
     let started = Instant::now();
     sessions.stop(&meta.id).await.unwrap();
@@ -439,7 +439,7 @@ fn retrying(events: &[Kind]) -> bool {
 }
 
 fn users(events: &[Kind]) -> Vec<&str> {
-    events.iter().filter_map(|k| if let Kind::User { text } = k { Some(text.as_str()) } else { None }).collect()
+    events.iter().filter_map(|k| if let Kind::User { text, .. } = k { Some(text.as_str()) } else { None }).collect()
 }
 
 #[tokio::test]
@@ -447,8 +447,8 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
     let root = workdir("session-queue");
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "2"])])).unwrap();
     let meta = sessions.create(new(&root, "slow", "first")).unwrap();
-    sessions.send(&meta.id, "second".into()).unwrap();
-    sessions.send(&meta.id, "third".into()).unwrap();
+    sessions.send(&meta.id, "second".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "third".into(), Vec::new()).unwrap();
     fs::write(root.join("list.md"), "- [ ] a\n  * [x] b\n+ [X] c\n- [!] d\n-[ ] no\n- [ x] no\n").unwrap();
     let missing = sessions.register(&root, Path::new("gone.md")).err().map(|e| e.to_string());
     let dir = sessions.register(&root, Path::new(".")).err().map(|e| e.to_string());
@@ -466,12 +466,12 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
     assert_eq!(
         events,
         [
-            Kind::User { text: "first".into() },
+            Kind::User { text: "first".into(), files: Vec::new() },
             running.clone(),
             Kind::Text { text: "stub: first".into() },
             Kind::Usage { tokens: 11 },
-            Kind::User { text: "second".into() },
-            Kind::User { text: "third".into() },
+            Kind::User { text: "second".into(), files: Vec::new() },
+            Kind::User { text: "third".into(), files: Vec::new() },
             running,
             Kind::Text { text: "stub: second\n\nthird".into() },
             Kind::Usage { tokens: 19 },
@@ -505,7 +505,7 @@ async fn a_restarted_core_continues_running_goal_sessions_only() {
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
     let (goal_id, plain) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
-    let begun = [Kind::User { text: "t".into() }, Kind::Status { status: Status::Running }, Kind::Text { text: "half".into() }];
+    let begun = [Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Running }, Kind::Text { text: "half".into() }];
     seed(&root, goal_id, Status::Running, true, &begun);
     seed(&root, plain, Status::Running, false, &begun);
     let agents = || enabled(vec![stub("stub", &["--load", state.to_str().unwrap()])]);
@@ -607,7 +607,7 @@ async fn send_immediately_followed_by_stop_does_not_run_orphaned_prompt() {
     let meta = sessions.create(new(&root, "stub", "warm")).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     for i in 0..20 {
-        sessions.send(&meta.id, format!("cancelled-{i}")).unwrap();
+        sessions.send(&meta.id, format!("cancelled-{i}"), Vec::new()).unwrap();
         if i >= 10 {
             tokio::task::yield_now().await;
         }
@@ -617,7 +617,7 @@ async fn send_immediately_followed_by_stop_does_not_run_orphaned_prompt() {
         assert_eq!(status(&sessions, &meta.id), Status::Waiting);
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    sessions.send(&meta.id, "kept".into()).unwrap();
+    sessions.send(&meta.id, "kept".into(), Vec::new()).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -641,14 +641,14 @@ async fn failed_save_leaves_no_orphan_event_in_thread() {
     fs::remove_file(&meta_path).unwrap();
     fs::create_dir(&meta_path).unwrap();
 
-    let err = sessions.send(&meta.id, "rejected-save".into()).err();
+    let err = sessions.send(&meta.id, "rejected-save".into(), Vec::new()).err();
     assert!(matches!(err, Some(SessionError::Store(_))), "{err:?}");
     assert_eq!(kinds(&sessions, &meta.id), before, "failed save must leave no orphan event in main.jsonl");
     assert!(sub.try_recv().is_err(), "failed save must not publish any thread event");
 
     fs::remove_dir(&meta_path).unwrap();
     fs::write(&meta_path, &saved).unwrap();
-    sessions.send(&meta.id, "after-restore".into()).unwrap();
+    sessions.send(&meta.id, "after-restore".into(), Vec::new()).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     let seqs: Vec<u64> = store::read(&sessions.thread_path(&meta.id, "main").unwrap(), 0, 1000).unwrap().into_iter().map(|e| e.seq).collect();
@@ -664,9 +664,9 @@ async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
     let id_del = "0123456789abcdef0123456789abcdef";
     let id_stop = "fedcba9876543210fedcba9876543210";
     let id_resume = "11223344556677889900aabbccddeeff";
-    seed(&root, id_del, Status::Waiting, false, &[Kind::User { text: "t".into() }, Kind::Status { status: Status::Waiting }]);
-    seed(&root, id_stop, Status::Waiting, false, &[Kind::User { text: "t".into() }, Kind::Status { status: Status::Waiting }]);
-    seed(&root, id_resume, Status::Waiting, false, &[Kind::User { text: "t".into() }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_del, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_stop, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
+    seed(&root, id_resume, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
     let resume_meta = root.join("sessions").join(id_resume).join("session.json");
     let mut rm: serde_json::Value = serde_json::from_slice(&fs::read(&resume_meta).unwrap()).unwrap();
     rm["agent"] = serde_json::json!("once");
@@ -703,7 +703,7 @@ async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
     let mut asking_stop_2 = Box::pin(sessions.followup(id_stop, "q2".into(), Vec::new()));
     assert!(std::future::poll_fn(|cx| Poll::Ready(asking_stop_2.as_mut().poll(cx).is_pending())).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    sessions.send(id_stop, "go".into()).unwrap();
+    sessions.send(id_stop, "go".into(), Vec::new()).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     tokio::time::timeout(Duration::from_secs(5), sessions.stop(id_stop)).await.expect("stop deadlocked with queued second followup").unwrap();
     let stop_ans_1 = tokio::time::timeout(Duration::from_secs(5), asking_stop_1).await.expect("first followup hung after stop").unwrap();
@@ -725,7 +725,7 @@ async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
     }
     let mut asking_r2 = Box::pin(sessions.followup(id_resume, "q2".into(), Vec::new()));
     assert!(std::future::poll_fn(|cx| Poll::Ready(asking_r2.as_mut().poll(cx).is_pending())).await, "q2 must queue behind q1");
-    sessions.send(id_resume, "go".into()).unwrap();
+    sessions.send(id_resume, "go".into(), Vec::new()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), sessions.stop(id_resume)).await.expect("stop deadlocked on hang-once followup").unwrap();
     let r1 = tokio::time::timeout(Duration::from_secs(5), asking_r1).await.expect("q1 hung after stop").unwrap();
     assert!(r1.is_err(), "q1 must fail cleanly after stop: {r1:?}");
@@ -813,7 +813,7 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         id_queued,
         Status::Running,
         true,
-        &[Kind::User { text: "A".into() }, Kind::Status { status: Status::Running }, Kind::Text { text: "stub: A".into() }],
+        &[Kind::User { text: "A".into(), files: Vec::new() }, Kind::Status { status: Status::Running }, Kind::Text { text: "stub: A".into() }],
     );
     patch(id_queued, &d_queued, serde_json::json!({ "pending": ["B"], "pending_seq": 4, "idle": 0, "failures": 0 }));
 
@@ -824,10 +824,10 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         Status::Running,
         false,
         &[
-            Kind::User { text: "A".into() },
+            Kind::User { text: "A".into(), files: Vec::new() },
             Kind::Status { status: Status::Running },
             Kind::Text { text: "stub: A".into() },
-            Kind::User { text: "B".into() },
+            Kind::User { text: "B".into(), files: Vec::new() },
         ],
     );
     patch(id_partial, &d_partial, serde_json::json!({ "pending": ["B", "C"], "pending_seq": 4 }));
@@ -838,13 +838,13 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         id_retry,
         Status::Running,
         false,
-        &[Kind::User { text: "A".into() }, Kind::Status { status: Status::Running }],
+        &[Kind::User { text: "A".into(), files: Vec::new() }, Kind::Status { status: Status::Running }],
     );
     patch(id_retry, &d_retry, serde_json::json!({ "pending": ["A"], "idle": 2, "failures": 1 }));
 
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
     let first_events = kinds(&sessions, id_first);
-    assert_eq!(first_events, [Kind::User { text: "first".into() }, Kind::Status { status: Status::Waiting }]);
+    assert_eq!(first_events, [Kind::User { text: "first".into(), files: Vec::new() }, Kind::Status { status: Status::Waiting }]);
     assert_eq!(status(&sessions, id_first), Status::Waiting);
 
     let partial_events = kinds(&sessions, id_partial);

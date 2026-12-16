@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use ts_rs::TS;
 
+use super::attach::{self, Message};
 use super::{AskError, Live, Meta, Sessions, canonical};
 use crate::files;
 use crate::protocol::ErrorKind;
@@ -163,7 +164,7 @@ pub struct Run {
     pub head: Option<String>,
     /// The running turn's messages, sent again if it fails before the agent opened a session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending: Vec<String>,
+    pub pending: Vec<Message>,
     /// Starting seq in `main.jsonl` where `pending` User events begin; None when already recorded or empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_seq: Option<u64>,
@@ -219,7 +220,7 @@ pub(super) fn see(meta: &Meta, registered: u64) -> Seen {
 /// What comes after a turn: its end status and, if any, the next turn's messages, delay, and whether Goal sends them.
 pub(super) struct Next {
     pub status: Status,
-    pub start: Option<(Vec<String>, Duration, Origin)>,
+    pub start: Option<(Vec<Message>, Duration, Origin)>,
 }
 
 impl Live {
@@ -256,8 +257,8 @@ impl Live {
             return match RETRIES.get(self.meta.run.failures as usize - 1) {
                 Some(wait) => {
                     info!(session = %id, retry = self.meta.run.failures, wait_s = wait.as_secs(), "Goal retries the failed turn");
-                    let (texts, origin) = self.again();
-                    Next { status, start: Some((texts, *wait, origin)) }
+                    let (messages, origin) = self.again();
+                    Next { status, start: Some((messages, *wait, origin)) }
                 }
                 None => {
                     warn!(session = %id, "Goal turn failed after all retries; stuck");
@@ -269,12 +270,12 @@ impl Live {
         self.meta.run.failures = 0;
         if !self.meta.run.brief.is_none() && carried != Some(self.brief_gen) {
             info!(session = %id, "Goal brief was enabled during this turn; continuing without settling or incrementing idle");
-            return Next { status, start: Some((vec![text::CONTINUE.to_owned()], Duration::ZERO, Origin::Goal)) };
+            return Next { status, start: Some((vec![Message::from(text::CONTINUE)], Duration::ZERO, Origin::Goal)) };
         }
         let Some(seen) = seen else { return Next { status, start: None } };
         if seen.registered != self.registered {
             info!(session = %id, "checklist registered while it was counted; counted after the next turn");
-            return Next { status, start: Some((vec![text::CONTINUE.to_owned()], Duration::ZERO, Origin::Goal)) };
+            return Next { status, start: Some((vec![Message::from(text::CONTINUE)], Duration::ZERO, Origin::Goal)) };
         }
         let head = match seen.head {
             Ok(head) => head,
@@ -308,14 +309,14 @@ impl Live {
             self.meta.run.idle = 0;
             return Next { status: Status::Stuck, start: None };
         }
-        Next { status, start: Some((vec![text::CONTINUE.to_owned()], Duration::ZERO, Origin::Goal)) }
+        Next { status, start: Some((vec![Message::from(text::CONTINUE)], Duration::ZERO, Origin::Goal)) }
     }
 
     /// What a retry or a restart sends: the unfinished turn's messages again, or Continue when none are kept.
-    fn again(&self) -> (Vec<String>, Origin) {
+    fn again(&self) -> (Vec<Message>, Origin) {
         match self.meta.run.pending.is_empty() {
             false => (self.meta.run.pending.clone(), Origin::Retry),
-            true => (vec![text::CONTINUE.to_owned()], Origin::Goal),
+            true => (vec![Message::from(text::CONTINUE)], Origin::Goal),
         }
     }
 
@@ -388,7 +389,7 @@ impl Sessions {
             s.stopping = true;
             if replace && !s.queued.is_empty() {
                 info!(session = %id, dropped = s.queued.len(), "Goal replace drops messages queued during retry wait");
-                s.queued.clear();
+                attach::discard(&self.root.join(id), &std::mem::take(&mut s.queued));
             }
             if s.agent.is_none() {
                 s.cancel_connect.send_modify(|v| *v += 1);
@@ -443,8 +444,8 @@ impl Sessions {
         let mut live = self.lock();
         let ids: Vec<String> = live.values().filter(|s| s.meta.run.resume && s.meta.goal && !s.deleting).map(|s| s.meta.id.clone()).collect();
         for id in ids {
-            let Some((texts, origin)) = live.get(&id).map(Live::again) else { continue };
-            match self.start(&mut live, &id, texts, Duration::ZERO, origin) {
+            let Some((messages, origin)) = live.get(&id).map(Live::again) else { continue };
+            match self.start(&mut live, &id, messages, Duration::ZERO, origin) {
                 Ok(()) => info!(session = %id, "Goal session resumed after a Core restart"),
                 Err(e) => error!(session = %id, error = %e, "cannot resume the Goal session"),
             }

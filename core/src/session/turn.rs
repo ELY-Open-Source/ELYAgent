@@ -9,6 +9,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
+use super::attach::{self, Message};
 use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
 use super::goal::{self, Brief, Origin, SwarmNotice};
@@ -16,7 +17,7 @@ use super::swarm::Worker;
 use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, SessionError, Sessions, Window, busy, close};
 use crate::acp::{self, AcpError};
 use crate::protocol;
-use crate::store::{Kind, Resolution, Status};
+use crate::store::{Attached, Kind, Resolution, Status};
 
 /// Snapshot of Goal brief and Swarm notice carried by a single started turn.
 struct TurnPrompt {
@@ -28,27 +29,43 @@ struct TurnPrompt {
     workers: Vec<Worker>,
 }
 
-/// Outcome of a single `turn()` execution: whether the hot agent must close and whether ACP ended cleanly with `EndTurn`.
+/// Outcome of a single `turn()` execution: whether the hot agent must close, whether ACP ended cleanly with `EndTurn`, and a prompt Core could not build.
+#[derive(Default)]
 struct TurnEnd {
     close_agent: bool,
     completed: bool,
+    refused: Option<anyhow::Error>,
 }
 
 impl Sessions {
-    /// Runs one turn with `text`; while a turn runs the message waits and goes out when that turn ends.
-    pub fn send(self: &Arc<Self>, id: &str, text: String) -> Result<(), SessionError> {
-        let mut live = self.lock();
-        let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        if s.meta.status == Status::Running {
-            s.queued.push(text);
-            info!(session = %id, queued = s.queued.len(), "message queued until the turn ends");
-            return Ok(());
+    /// Runs one turn with `text` and its attachments; while a turn runs the message waits and goes out when that turn ends.
+    pub fn send(self: &Arc<Self>, id: &str, text: String, list: Vec<protocol::Attach>) -> Result<(), SessionError> {
+        let message = match list.is_empty() {
+            true => Message::from(text),
+            false => {
+                let dir = self.lock().get(id).filter(|s| !s.deleting).map(|s| s.meta.dir.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+                let ready = attach::check(&dir, list)?;
+                Message { text, files: attach::store(&self.root.join(id), ready)? }
+            }
+        };
+        let result = (|| {
+            let mut live = self.lock();
+            let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if s.meta.status == Status::Running {
+                s.queued.push(message.clone());
+                info!(session = %id, queued = s.queued.len(), "message queued until the turn ends");
+                return Ok(());
+            }
+            self.start(&mut live, id, vec![message.clone()], Duration::ZERO, Origin::User)
+        })();
+        if result.is_err() {
+            attach::discard(&self.root.join(id), &[message]);
         }
-        self.start(&mut live, id, vec![text], Duration::ZERO, Origin::User)
+        result
     }
 
     /// Runs one turn with the messages after `delay`; user messages restart Goal's counts, a retry's messages are already in the thread. A running session or a busy directory refuses it.
-    pub(super) fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, texts: Vec<String>, delay: Duration, origin: Origin) -> Result<(), SessionError> {
+    pub(super) fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, messages: Vec<Message>, delay: Duration, origin: Origin) -> Result<(), SessionError> {
         let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         if session.turn.is_some() {
             return Err(SessionError::Running(id.to_owned()));
@@ -58,7 +75,7 @@ impl Sessions {
         let before = session.meta.clone();
         let retrying = !delay.is_zero();
         let mut meta = Meta { status: Status::Running, retrying, active: now().map_err(SessionError::Store)?, ..before.clone() };
-        (meta.run.pending, meta.run.resume) = (texts.clone(), false);
+        (meta.run.pending, meta.run.resume) = (messages.clone(), false);
         meta.run.pending_seq = match origin {
             Origin::Retry => None,
             _ => Some(session.thread.next_seq()),
@@ -67,7 +84,8 @@ impl Sessions {
             (meta.run.idle, meta.run.failures) = (0, 0);
         }
         save(&self.root, &meta).map_err(SessionError::Store)?;
-        let raw_text = texts.join("\n\n");
+        let raw_text = messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        let files: Vec<Attached> = messages.iter().flat_map(|m| m.files.iter().cloned()).collect();
         let turn_prompt = TurnPrompt {
             brief: before.run.brief,
             brief_gen: session.brief_gen,
@@ -78,7 +96,7 @@ impl Sessions {
         };
         let mut kinds: Vec<Kind> = match origin {
             Origin::Retry => Vec::new(),
-            _ => texts.into_iter().map(|text| Kind::User { text }).collect(),
+            _ => messages.into_iter().map(|m| Kind::User { text: m.text, files: m.files }).collect(),
         };
         kinds.push(Kind::Status { status: Status::Running });
         let events = match session.thread.append_all(kinds) {
@@ -117,7 +135,7 @@ impl Sessions {
                     }
                 }
             }
-            sessions.turn(owned, n, raw_text, turn_prompt).await
+            sessions.turn(owned, n, raw_text, files, turn_prompt).await
         });
         session.turn = Some((n, inner.abort_handle()));
         session.delayed = !delay.is_zero();
@@ -141,7 +159,7 @@ impl Sessions {
                 session.stopping = true;
                 if !session.queued.is_empty() {
                     info!(session = %id, dropped = session.queued.len(), "stop drops the messages queued before it");
-                    session.queued.clear();
+                    attach::discard(&self.root.join(id), &std::mem::take(&mut session.queued));
                 }
                 if first && let Err(e) = session.close_asks(Resolution::Cancelled) {
                     error!(session = %id, error = %format!("{e:#}"), "cannot record permission requests cancelled by stop");
@@ -189,6 +207,7 @@ impl Sessions {
     /// The single place a turn ends: records any error, closes a failed, aborted, or config-interrupted agent, then marks the end.
     async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<TurnEnd>>) {
         let (status, failure, close_agent, aborted, completed) = match inner.await {
+            Ok(Ok(TurnEnd { refused: Some(e), .. })) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), false, false, false),
             Ok(Ok(end)) => (Status::Waiting, None, end.close_agent, false, end.completed),
             Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false, false),
             Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true, false),
@@ -255,12 +274,16 @@ impl Sessions {
         session.ended.send_replace(n);
         self.resume_asks(id, session);
         self.drop_tickets(id, true);
-        let Some((texts, delay, origin)) = next.start else {
+        let Some((messages, delay, origin)) = next.start else {
             session.end(&self.root, next.status);
             return;
         };
-        if let Err(e) = self.start(&mut live, id, texts, delay, origin) {
+        let fresh = (origin == Origin::User).then(|| messages.clone());
+        if let Err(e) = self.start(&mut live, id, messages, delay, origin) {
             error!(session = %id, error = %e, "cannot start the next turn");
+            if let Some(fresh) = &fresh {
+                attach::discard(&self.root.join(id), fresh);
+            }
             if let Some(s) = live.get_mut(id) {
                 if let Err(w) = s.record(Kind::Error { message: e.to_string(), kind: None }) {
                     error!(session = %id, error = %format!("{w:#}"), "cannot record the failed next turn");
@@ -301,17 +324,17 @@ impl Sessions {
     }
 
     /// Runs one turn; reports whether the hot agent must close and whether the turn ended cleanly with `EndTurn`.
-    async fn turn(self: Arc<Self>, id: String, n: u64, text: String, prompt_meta: TurnPrompt) -> anyhow::Result<TurnEnd> {
+    async fn turn(self: Arc<Self>, id: String, n: u64, text: String, files: Vec<Attached>, prompt_meta: TurnPrompt) -> anyhow::Result<TurnEnd> {
         let id = id.as_str();
         if self.turn_cancelled(id, n) {
             info!(session = %id, turn = n, "turn stopped before agent was acquired");
-            return Ok(TurnEnd { close_agent: false, completed: false });
+            return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
         }
         let agent = match self.agent(id).await {
             Ok(agent) => agent,
             Err(e) if self.turn_cancelled(id, n) => {
                 info!(session = %id, turn = n, error = %format!("{e:#}"), "turn stopped while acquiring agent");
-                return Ok(TurnEnd { close_agent: false, completed: false });
+                return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
             }
             Err(e) => return Err(e),
         };
@@ -320,21 +343,31 @@ impl Sessions {
         while let Ok(event) = events.try_recv() {
             self.event(id, &agent, event)?;
         }
+        let parts = match files.is_empty() {
+            true => Vec::new(),
+            false => {
+                let dir = self.lock().get(id).map(|s| s.meta.dir.clone()).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
+                match attach::parts(&self.root.join(id), &dir, &files, agent.conn.images()) {
+                    Ok(parts) => parts,
+                    Err(e) => return Ok(TurnEnd { refused: Some(e), ..TurnEnd::default() }),
+                }
+            }
+        };
         let preface = self.swarm_preface(id, prompt_meta.swarm_notice, prompt_meta.prompt_file.as_deref(), &prompt_meta.workers)?;
         let rx = loop {
             match self.sync_config(id, n, &agent).await? {
                 SyncOutcome::Ready => {}
                 SyncOutcome::Cancelled => {
                     info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                    return Ok(TurnEnd { close_agent: false, completed: false });
+                    return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
                 }
-                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false }),
+                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false, refused: None }),
             }
             self.sync_mode(id, &agent).await?;
             let mut live = self.lock();
             let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                return Ok(TurnEnd { close_agent: false, completed: false });
+                return Ok(TurnEnd { close_agent: false, completed: false, refused: None });
             };
             if agent.needs_config(&s.meta.model, &s.meta.level) || agent.home.is_some() && agent.plan.load(Ordering::SeqCst) != (s.meta.permission == Permission::Plan) {
                 continue;
@@ -347,7 +380,7 @@ impl Sessions {
             }
             agent.conn.set_policy(&agent.session, s.meta.permission.policy());
             let body = compose_prompt(preface.as_deref(), &text, prompt_meta.brief.text());
-            let rx = agent.conn.start_prompt(&agent.session, &body)?;
+            let rx = agent.conn.start_prompt(&agent.session, &body, parts.clone())?;
             s.prompting = n;
             s.carried_brief = (!prompt_meta.brief.is_none()).then_some(prompt_meta.brief_gen);
             s.carried_swarm = (!prompt_meta.swarm_notice.is_none()).then_some(prompt_meta.swarm_gen);
@@ -375,7 +408,7 @@ impl Sessions {
                     } else {
                         info!(session = %id, stop = ?turn.stop_reason, completed, "agent turn finished");
                     }
-                    return Ok(TurnEnd { close_agent: false, completed });
+                    return Ok(TurnEnd { close_agent: false, completed, refused: None });
                 }
             }
         }

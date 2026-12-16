@@ -131,6 +131,8 @@ pub struct Create {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attach: Vec<Attach>,
     #[serde(default)]
     pub goal: bool,
     #[serde(default, skip_serializing_if = "Permission::is_auto")]
@@ -181,6 +183,21 @@ pub struct SwarmSwitch {
 pub struct Send {
     pub session: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attach: Vec<Attach>,
+}
+
+/// A file to attach: an image inline as base64 (at most 5 MiB decoded; png, jpeg, gif or webp), or a file in the session directory by relative path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Attach {
+    Image {
+        mime: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    File { path: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

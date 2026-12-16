@@ -375,7 +375,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
         settings.set_agent(&decl.id, true, &found).unwrap();
     }
     let sessions = Sessions::open(&s1, settings.clone()).unwrap();
-    let created = sessions.create(New { dir: work.clone(), agent: "login".into(), model: None, level: None, text: "old goal".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
+    let created = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "login".into(), model: None, level: None, text: "old goal".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
     let start = Instant::now();
     loop {
         let m = sessions.list().into_iter().find(|m| m.id == created.id).unwrap();
@@ -410,10 +410,10 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
     assert_eq!(m2.status, Status::Waiting, "restarted replaced session must wait for user input, not auto-Continue");
     assert!(!m2.retrying);
     let evs_before = ely::store::read(&reopened.thread_path(&created.id, "main").unwrap(), 0, usize::MAX).unwrap();
-    assert!(evs_before.iter().all(|e| !matches!(&e.kind, Kind::User { text } if text == "Continue")), "unexpected auto-Continue: {evs_before:?}");
+    assert!(evs_before.iter().all(|e| !matches!(&e.kind, Kind::User { text, .. } if text == "Continue")), "unexpected auto-Continue: {evs_before:?}");
 
     // Sending a fresh user message after restart delivers goal_replace.md cleanly.
-    reopened.send(&created.id, "brand new goal".into()).unwrap();
+    reopened.send(&created.id, "brand new goal".into(), Vec::new()).unwrap();
     let t0 = Instant::now();
     loop {
         let m = reopened.list().into_iter().find(|m| m.id == created.id).unwrap();
@@ -457,7 +457,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     let sessions = Sessions::open(&s1, settings.clone()).unwrap();
 
     // Case 1: retry wait -> set_goal(off) -> set_goal(on) -> set_config WITHOUT yielding must keep disk at Waiting/no pending.
-    let c1 = sessions.create(New { dir: work1, agent: "login".into(), model: None, level: None, text: "old".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
+    let c1 = sessions.create(New { attach: Vec::new(), dir: work1, agent: "login".into(), model: None, level: None, text: "old".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
     let t0 = Instant::now();
     loop {
         if sessions.list().into_iter().any(|m| m.id == c1.id && m.retrying) {
@@ -490,11 +490,11 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     let m1 = re1.list().into_iter().find(|m| m.id == c1.id).unwrap();
     assert_eq!(m1.status, Status::Waiting, "reopened off->on session must not auto-Continue");
     let evs1 = ely::store::read(&re1.thread_path(&c1.id, "main").unwrap(), 0, usize::MAX).unwrap();
-    assert!(evs1.iter().all(|e| !matches!(&e.kind, Kind::User { text } if text == "Continue")), "{evs1:?}");
+    assert!(evs1.iter().all(|e| !matches!(&e.kind, Kind::User { text, .. } if text == "Continue")), "{evs1:?}");
     re1.delete(&c1.id).await.unwrap();
 
     // Case 2: normal stop() on a running Goal session commits Waiting/no pending to disk immediately before finish() completes.
-    let c2 = sessions.create(New { dir: work2, agent: "slow".into(), model: None, level: None, text: "work".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
+    let c2 = sessions.create(New { attach: Vec::new(), dir: work2, agent: "slow".into(), model: None, level: None, text: "work".into(), swarm: None, goal: true, permission: Default::default() }).unwrap();
     tokio::time::sleep(Duration::from_millis(250)).await;
     let stop_fut = sessions.stop(&c2.id);
     tokio::pin!(stop_fut);

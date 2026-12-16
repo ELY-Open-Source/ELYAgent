@@ -232,7 +232,8 @@ impl Core {
                 Ok(Reply::SessionCreate(Box::new(blocking("session.create", move || sessions.create(new).map_err(Failure::from)).await?)))
             }
             Call::SessionSend(s) => {
-                self.sessions.send(&s.session, s.text)?;
+                let sessions = self.sessions.clone();
+                blocking("session.send", move || sessions.send(&s.session, s.text, s.attach).map_err(Failure::from)).await?;
                 Ok(Reply::SessionSend)
             }
             Call::SessionStop(t) => {
@@ -361,7 +362,7 @@ impl Core {
         match (c.agent, c.workflow) {
             (Some(agent), None) => {
                 settings.usable(&agent, c.model.as_deref())?;
-                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, swarm: None, goal: c.goal, permission: c.permission })
+                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, attach: c.attach, swarm: None, goal: c.goal, permission: c.permission })
             }
             (None, Some(name)) if c.model.is_none() && c.level.is_none() => {
                 let w = workflow::get(&self.workflows(), &name)?;
@@ -372,7 +373,7 @@ impl Core {
                 let (main, workers): (Vec<_>, Vec<_>) = w.roles.into_iter().partition(|r| r.name == workflow::MAIN);
                 let main = main.into_iter().next().ok_or_else(|| failure(ErrorKind::Invalid, format!("workflow {name} has no main role")))?;
                 let swarm = Swarm { workflow: w.name, workers, prompt: w.prompt };
-                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, swarm: Some(swarm), goal: c.goal, permission: c.permission })
+                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, attach: c.attach, swarm: Some(swarm), goal: c.goal, permission: c.permission })
             }
             _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model and level, or a workflow alone".to_owned())),
         }

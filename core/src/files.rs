@@ -338,17 +338,23 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
     Ok(entries)
 }
 
-/// A UTF-8 text file of at most MAX_READ bytes; `rel` may not leave `dir`, by `..`, an absolute path or a link.
-pub fn read(dir: &Path, rel: &str) -> Result<String, FilesError> {
+/// The resolved path of the regular file `rel`, which may not leave `dir` by `..`, an absolute path or a link.
+pub fn locate(dir: &Path, rel: &str) -> Result<PathBuf, FilesError> {
     let lexical = Path::new(rel);
     if lexical.as_os_str().is_empty() || lexical.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
-        warn!(dir = %dir.display(), path = rel, "read outside the session directory refused");
+        warn!(dir = %dir.display(), path = rel, "path outside the session directory refused");
         return Err(FilesError::Outside(rel.to_owned()));
     }
     let path = resolve(dir, rel)?;
     if !fs::metadata(&path).map_err(io(format!("stat {rel}")))?.is_file() {
         return Err(FilesError::NotFile(rel.to_owned()));
     }
+    Ok(path)
+}
+
+/// A UTF-8 text file of at most MAX_READ bytes found by `locate`.
+pub fn read(dir: &Path, rel: &str) -> Result<String, FilesError> {
+    let path = locate(dir, rel)?;
     let file = open(&path).map_err(io(format!("open {rel}")))?;
     let meta = file.metadata().map_err(io(format!("stat {rel}")))?;
     if !meta.is_file() {

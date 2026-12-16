@@ -25,6 +25,25 @@ pub enum Status {
     Done,
 }
 
+/// A file attached to a user message: an image Core stored under the session's home, or a file in the session directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Attached {
+    pub kind: AttachedKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// Relative to the session's home for an image, to the session directory for a file.
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachedKind {
+    Image,
+    File,
+}
+
 /// How a forwarded permission request ended: an option the user chose, cancelled by stop or turn end, or rejected because Core restarted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -38,7 +57,11 @@ pub enum Resolution {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
-    User { text: String },
+    User {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<Attached>,
+    },
     Text { text: String },
     Thought { text: String },
     Media(Media),
@@ -329,7 +352,7 @@ mod tests {
             content: None,
         };
         vec![
-            Kind::User { text: "go".into() },
+            Kind::User { text: "go".into(), files: Vec::new() },
             Kind::Text { text: "**ok**".into() },
             Kind::Tool(tool),
             Kind::Consult { role: "reviewer".into(), ms: 1500 },
@@ -409,7 +432,7 @@ mod tests {
         let dir = crate::repo_tmp("store-cut");
         let path = dir.join("t.jsonl");
         let mut thread = Thread::open(&path).unwrap();
-        thread.append(Kind::User { text: "a".into() }).unwrap();
+        thread.append(Kind::User { text: "a".into(), files: Vec::new() }).unwrap();
         drop(thread);
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(format!(r#"{{"seq":2,"at":1,"type":"text","text":"{}"#, "x".repeat(200)).as_bytes()).unwrap();

@@ -27,12 +27,12 @@ pub fn write_file(path: &Path, body: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
-    write_private(&tmp, body)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        if let Err(e) = fs::remove_file(&tmp) {
-            tracing::warn!(path = %tmp.display(), error = %e, "temporary file left after failed rename");
-        }
-    })
+    let clean = |_: &std::io::Error| match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!(path = %tmp.display(), error = %e, "temporary file left after a failed write"),
+        _ => {}
+    };
+    write_private(&tmp, body).inspect_err(clean)?;
+    fs::rename(&tmp, path).inspect_err(clean)
 }
 
 fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {

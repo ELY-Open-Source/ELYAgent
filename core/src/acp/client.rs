@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthMethod, CancelNotification, ContentBlock, ForkSessionRequest, InitializeRequest, InitializeResponse, LoadSessionRequest,
-    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory,
+    AuthMethod, CancelNotification, ContentBlock, ForkSessionRequest, ImageContent, InitializeRequest, InitializeResponse, LoadSessionRequest,
+    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigOptionValue, SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionModeRequest, StopReason, TextContent, Usage,
 };
@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
-use super::event::{self, AcpError, Ask, Auth, Caps, Choice, Event, Permit, Terminal};
+use super::event::{self, AcpError, Ask, Auth, Caps, Choice, Event, Part, Permit, Terminal};
 use super::permission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,6 +532,10 @@ impl Connection {
     }
 
     /// The agent's capabilities from `initialize`, with the modes of one of its sessions (none when no session opened).
+    pub fn images(&self) -> bool {
+        self.init.agent_capabilities.prompt_capabilities.image
+    }
+
     pub fn caps(&self, modes: Vec<Choice>) -> Caps {
         let prompt = &self.init.agent_capabilities.prompt_capabilities;
         let auth = self.init.auth_methods.iter().filter_map(auth).collect();
@@ -686,9 +690,14 @@ impl Connection {
     }
 
     /// Enqueues a prompt synchronously so callers holding a lock can order it against `cancel`, returning a receiver for the turn result.
-    pub fn start_prompt(&self, session: &str, text: &str) -> Result<oneshot::Receiver<Result<Turn, AcpError>>, AcpError> {
+    pub fn start_prompt(&self, session: &str, text: &str, parts: Vec<Part>) -> Result<oneshot::Receiver<Result<Turn, AcpError>>, AcpError> {
         usable(&self.routes, session, false)?;
-        let request = PromptRequest::new(session.to_owned(), vec![ContentBlock::Text(TextContent::new(text))]);
+        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+        blocks.extend(parts.into_iter().map(|p| match p {
+            Part::Image { mime, data } => ContentBlock::Image(ImageContent::new(data, mime)),
+            Part::Link { name, uri } => ContentBlock::ResourceLink(ResourceLink::new(name, uri)),
+        }));
+        let request = PromptRequest::new(session.to_owned(), blocks);
         let (tx, rx) = oneshot::channel();
         let sid = session.to_owned();
         let handler = move |r: Result<<PromptRequest as JsonRpcRequest>::Response, agent_client_protocol::Error>| {
@@ -706,7 +715,7 @@ impl Connection {
     }
 
     pub async fn prompt(&self, session: &str, text: &str) -> Result<Turn, AcpError> {
-        let rx = self.start_prompt(session, text)?;
+        let rx = self.start_prompt(session, text, Vec::new())?;
         rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))?
     }
 

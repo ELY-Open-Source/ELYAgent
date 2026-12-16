@@ -660,6 +660,7 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "clap",
  "futures-util",
  "gethostname",

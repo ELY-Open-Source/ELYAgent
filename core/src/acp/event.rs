@@ -81,6 +81,13 @@ pub struct Media {
     pub name: Option<String>,
 }
 
+/// A prompt block after the text: an image as base64, or a link to a file by `file://` URI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    Image { mime: String, data: String },
+    Link { name: String, uri: String },
+}
+
 /// One entry of the agent's plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Step {

@@ -169,11 +169,13 @@ impl State {
 }
 
 fn reply(prompt: &PromptRequest) -> String {
-    let text: Vec<&str> = prompt
+    let text: Vec<String> = prompt
         .prompt
         .iter()
         .filter_map(|b| match b {
-            ContentBlock::Text(t) => Some(t.text.as_str()),
+            ContentBlock::Text(t) => Some(t.text.clone()),
+            ContentBlock::Image(i) => Some(format!("[image {} {}]", i.mime_type, i.data.len())),
+            ContentBlock::ResourceLink(l) => Some(format!("[link {} {}]", l.name, l.uri)),
             _ => None,
         })
         .collect();

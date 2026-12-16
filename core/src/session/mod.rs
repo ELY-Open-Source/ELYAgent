@@ -23,6 +23,7 @@ use crate::files::{self, FilesError};
 use crate::protocol;
 use crate::store::{self, Kind, Status, Thread};
 
+mod attach;
 mod config;
 mod disk;
 mod followup;
@@ -30,6 +31,7 @@ mod goal;
 mod swarm;
 mod turn;
 
+use attach::Message;
 use config::{AppliedConfig, open_session};
 
 pub(crate) use disk::{canonical, new_id};
@@ -140,6 +142,7 @@ pub struct New {
     pub model: Option<String>,
     pub level: Option<String>,
     pub text: String,
+    pub attach: Vec<protocol::Attach>,
     pub swarm: Option<Swarm>,
     pub goal: bool,
     pub permission: Permission,
@@ -258,7 +261,7 @@ struct Live {
     /// Stop or delete asked the running turn to end; only messages sent after the stop follow it.
     stopping: bool,
     /// Messages sent while a turn runs, sent together when it ends; a stop drops those sent before it.
-    queued: Vec<String>,
+    queued: Vec<Message>,
     /// The running turn still waits out its delay; stop aborts it at once.
     delayed: bool,
     /// Generation bumped on every Goal switch so a turn only clears the brief generation it carried.
@@ -573,6 +576,7 @@ impl Sessions {
             return Err(SessionError::NotDir(dir));
         }
         let base = files::base(&dir).map_err(SessionError::Files)?;
+        let ready = attach::check(&dir, new.attach)?;
         let id = new_id().map_err(SessionError::Store)?;
         let at = now().map_err(SessionError::Store)?;
         let mut live = self.lock();
@@ -610,9 +614,18 @@ impl Sessions {
         let home = self.root.join(&id);
         let prompt = new.swarm.map(|s| s.prompt);
         let (thread, seats) = init_home(&self.root, &meta, prompt.as_deref())?;
+        let files = match attach::store(&home, ready) {
+            Ok(files) => files,
+            Err(e) => {
+                if let Err(r) = discard(&home) {
+                    error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a session whose attachments failed");
+                }
+                return Err(e);
+            }
+        };
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
         live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone(), self.rev.clone()));
-        if let Err(e) = self.start(&mut live, &id, vec![new.text], Duration::ZERO, Origin::User) {
+        if let Err(e) = self.start(&mut live, &id, vec![Message { text: new.text, files }], Duration::ZERO, Origin::User) {
             drop(live.remove(&id));
             if let Err(r) = discard(&home) {
                 error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a session whose first message failed");
