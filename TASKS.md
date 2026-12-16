@@ -491,7 +491,8 @@
   - 第 1 轮修正：列表以该机器的 `agents.list` 回复为准（`agentsListed`），失败时显示请求失败与重试；「管理 Agent」把设置的机器切到新会话所在机器（`SettingsPane.machine`）；状态按设置页与输入区的规则（需登录含自定义 agent 流式自检失败且有登录方法、`fit` 不可用）；有自检中的 agent 时每 2 秒重读列表；空态与列表用同一过滤（已安装或自检中）；`onboard.agents.none` 去掉「本地」，退回 writer 重写。
   - 第 2 轮修正（advisor 根因：同一机器的 agent 状态有两个所有者，引导又拼了第三份；机器请求是一次性的却被当成持续状态）：引导读该机器本连接最后一次 `agents.list` 回复本身（`listedAgents`，断线即清，未知显示加载中）；轮询不带 `fresh`，在途复用；登录回复把 `login` 与 `caps` 一并写回共享记录，设置卸载后照样生效；设置关闭时引导重读一次（覆盖终端登录）；`SettingsPane.machine` 是一次性请求，读到即清。
   - 第 3 轮未通过。问题 1（登录回复只合并 login/caps，旧的流式自检失败与 checking 留下）：审后已修，回复的整条 agent 记录替换列表中同签名的那条，未复审。问题 5（设置淡出时按 Esc 取消，机器请求未清）：审后已修，`closeSettings` 清空请求，未复审。问题 2 未解决：终端登录后关闭设置只发不带 catalog 的 `agents.list`，Core 不重新探测，CLI 未变时仍显示需登录。问题 3 未解决：草稿唯一在线机器断线后 `activeMachineId` 变为 null，清缓存分支被跳过，重连后新回复到达前仍显示上次连接的状态。问题 4 未解决：关闭设置触发的列表请求与登录不共用序号，登录后回来的旧列表回复会把 login 覆盖回 true。
-- [ ] T91 应用图标重做：五平台图标（桌面、托盘模板、iOS 无透明 1024、Android 自适应），与正交工业风一致。
+- [x] T91 应用图标重做：五平台图标（桌面、托盘模板、iOS 无透明 1024、Android 自适应），与正交工业风一致。
+  - 实现假设：标志是正交的「E」：右侧开口的方括号（与托盘的方框同源），中横与竖笔断开（模板切口），末端是光标块，强调色取主题 accent `#FF4400`、纸色 `#F7F6F2`、墨色 `#111111`；底板哑光、12 格制图网格与四角裁切标记，无光泽与辉光。`app/scripts/gen-icon.py`（PIL，4 倍超采样）生成 `icon.png`（桌面，透明边距 100/1024 的超椭圆）、`icon-ios.png`（满幅 RGB 无透明）、`icon-android.png` 与 `icon-android-mono.png`（自适应前景与单色层，标志在安全区内）；`nsh.json` 的 `icon` 按平台给出（NSH 0.9 支持按平台映射与 Android `foreground`/`background`/`monochrome`，由 `nsh check` 无警告核实）；托盘 3 个模板 SVG 换成同一标志（空闲：方括号与中横；运行：中横加光标块；卡住：暂停双竖）。打包产物中的图标在 T94 发布流水线出包时核对（本机 Windows 打包 10 分钟内未完成）。
 - [ ] T92 更新检查：Core 查询 GitHub Releases 最新版本，设置页显示新版本与下载链接（不自动安装）。
 - [ ] T93 验收：`docs/acceptance.md` 增补本节验收条目，PRD 协议/验收章节终核，全量测试（core、app、tailnet、hub），Windows 真窗口实拍与逐帧核对，advisor 终审，输出核对表与 [!] 清单。
 - [ ] T94 发布 0.1.1：各处版本号改 0.1.1，打 tag `v0.1.1` 推送触发 `release.yml`，核对五平台产物。

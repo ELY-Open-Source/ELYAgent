@@ -3,7 +3,17 @@
   "id": "dev.ely.agent",
   "version": "0.1.0",
   "build": 1,
-  "icon": "assets/icon.png",
+  "icon": {
+    "macos": "assets/icon.png",
+    "windows": "assets/icon.png",
+    "linux": "assets/icon.png",
+    "ios": "assets/icon-ios.png",
+    "android": {
+      "foreground": "assets/icon-android.png",
+      "background": "#111111",
+      "monochrome": "assets/icon-android-mono.png"
+    }
+  },
   "singleInstance": true,
   "nsh": ">=0.9, <0.10",
   "entry": "src/App.tsx",
