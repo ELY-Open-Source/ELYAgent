@@ -5,14 +5,13 @@ import { cachedLevelsFor } from "../composer/model";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Session } from "../protocol/Session";
-import { folderName, titleShareId } from "../session/model";
+import { folderName } from "../session/model";
 import { NewSession } from "../session/NewSession";
 import { ThreadHeader } from "../session/ThreadHeader";
 import { PrefsStore } from "../settings/prefs";
-import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "../settings/Settings";
+import { createSettingsNav, SettingsPane, SettingsSidebar, type SettingsTab } from "../settings/Settings";
 import type { MachineSessions, ThreadSelection } from "../tree/model";
 import { SessionTree } from "../tree/SessionTree";
-import { type } from "../ui/tokens";
 import { MobileShell } from "./MobileShell";
 import { WorkerStrip } from "./WorkerStrip";
 
@@ -131,12 +130,8 @@ function Fixture() {
   const back = createTestBack();
   const composerState = createComposerState();
   const selected = signal<ThreadSelection | null>(null);
-  const mainShare = signal<string | null>(null);
-  const mainFont = signal<number>(type.title.size);
   const mainSeq = signal(0);
-  const workerShare = signal<string | null>(null);
   const workerSeq = signal(0);
-  const flying = signal<string | null>(null);
   const detailOpen = signal(false);
   const settingsPageOpen = signal(false);
   const leaves = signal(0);
@@ -188,23 +183,19 @@ function Fixture() {
     return cur !== null && cur.thread !== "main";
   };
 
-  const openMain = (next: ThreadSelection, shareKey: string | null, fontSize: number) => {
+  const openMain = (next: ThreadSelection) => {
     batch(() => {
       selected.set(next);
-      mainShare.set(shareKey);
-      mainFont.set(fontSize);
       mainSeq.set(mainSeq() + 1);
-      workerShare.set(null);
       detailOpen.set(true);
     });
   };
 
-  const openWorker = (role: string, shareKey: string | null) => {
+  const openWorker = (role: string) => {
     const cur = selected();
     if (!cur) return;
     batch(() => {
       selected.set({ ...cur, thread: role });
-      workerShare.set(shareKey);
       workerSeq.set(workerSeq() + 1);
     });
   };
@@ -219,12 +210,7 @@ function Fixture() {
 
   const onWorkerBack = () => {
     const cur = selected();
-    if (cur && cur.thread !== "main") {
-      batch(() => {
-        selected.set({ ...cur, thread: "main" });
-        workerShare.set(null);
-      });
-    }
+    if (cur && cur.thread !== "main") selected.set({ ...cur, thread: "main" });
   };
 
   return (
@@ -233,9 +219,7 @@ function Fixture() {
       detailOpen={detailOpen}
       isDraft={isDraft}
       isWorker={isWorker}
-      workerHasShare={() => Boolean(workerShare())}
       showComposer={() => true}
-      flying={flying}
       settings={settings}
       settingsPageOpen={settingsPageOpen}
       keyboardHeight={kb}
@@ -252,15 +236,14 @@ function Fixture() {
         settingsPageOpen.set(true);
       }}
       onSettingsPageBack={() => settingsPageOpen.set(false)}
-      list={({ settingsRevealed }) => (
+      list={() => (
         <SessionTree
           machines={() => MACHINES}
           selected={selected}
-          onSelect={(next) => openMain(next, titleShareId(next.machine, next.session, next.thread), type.body.size)}
+          onSelect={openMain}
           onNew={() => {
             batch(() => {
               selected.set(null);
-              mainShare.set(null);
               mainSeq.set(mainSeq() + 1);
               detailOpen.set(true);
             });
@@ -270,11 +253,8 @@ function Fixture() {
             settings.show();
           }}
           settingsOpen={settings.wanted}
-          settingsRevealed={settingsRevealed}
-          settingsShare={SETTINGS_SHARE}
-          settingsScale={settings.returnScale}
+          settingsCovers
           chromeOpacity={settings.treeOpacity}
-          flying={flying}
           notice={() => <Text testID="leave-count">{`leaves:${leaves()} sends:${sends()}`}</Text>}
         />
       )}
@@ -285,15 +265,11 @@ function Fixture() {
             return cur ? `${cur.machine}:${cur.session}:main:${mainSeq()}` : `new:${mainSeq()}`;
           }}
           draft={isDraft}
-          shareKey={mainShare}
-          originFontSize={mainFont}
           title={() => (selected() ? (session()?.title ?? "") : "New session")}
           folder={() => (selected() && session() ? folderName(session()!.dir) : null)}
           parentTitle={() => null}
-          backShareKey={() => null}
           showBack={() => true}
           onBack={onBack}
-          onFlying={(k) => flying.set(k)}
         />
       )}
       workerBar={() => (
@@ -301,9 +277,8 @@ function Fixture() {
           machine={() => selected()?.machine ?? null}
           session={() => selected()?.session ?? null}
           workers={() => session()?.workers ?? []}
-          activeWorker={() => (isWorker() ? selected()!.thread : null)}
           online={() => true}
-          onOpen={(role, shareKey) => openWorker(role, shareKey)}
+          onOpen={openWorker}
         />
       )}
       flow={() =>
@@ -371,16 +346,12 @@ function Fixture() {
             return cur ? `${cur.machine}:${cur.session}:${cur.thread}:${workerSeq()}` : "worker:none";
           }}
           draft={() => false}
-          shareKey={workerShare}
-          originFontSize={() => type.small.size}
           title={() => selected()?.thread ?? ""}
           folder={() => null}
           parentTitle={() => session()?.title ?? ""}
-          backShareKey={() => null}
           showBack={() => false}
           focusOnMount
           onBack={onBack}
-          onFlying={(k) => flying.set(k)}
         />
       )}
       workerFlow={() => (
@@ -391,12 +362,11 @@ function Fixture() {
       )}
       followup={() => <Text testID="drawer-followup">Follow-up ready</Text>}
       files={() => <Text testID="drawer-files">Files ready</Text>}
-      settingsDir={({ pageShare, pageReturnScale, returningTab, onOpenPage }) => (
+      settingsDir={({ onOpenPage }) => (
         <View style={{ flex: 1, position: "relative" }}>
           <View testID="dir-edge-probe" style={{ position: "absolute", left: -12, top: 240, width: 16, height: 120, zIndex: 10 }} />
           <SettingsSidebar
             active={() => settings.wanted() && !settingsPageOpen()}
-            covered={() => settings.wanted() && settingsPageOpen()}
             tab={settings.tab}
             onSelect={onOpenPage}
             onClose={() => {
@@ -404,23 +374,16 @@ function Fixture() {
               settings.close();
             }}
             chromeOpacity={settings.navOpacity}
-            titleScale={settings.titleScale}
             showSelection={false}
-            pageShare={pageShare}
-            pageReturnScale={pageReturnScale}
-            returningTab={returningTab}
           />
         </View>
       )}
-      settingsPage={({ onBack, titleShare, titleScale, contentOpacity }) => (
+      settingsPage={({ onBack }) => (
         <SettingsPane
           prefs={prefs}
           machines={() => MACHINES.map((m) => m.machine)}
           tab={settings.tab}
           onBack={onBack}
-          titleShare={titleShare}
-          titleScale={titleScale}
-          contentOpacity={contentOpacity}
           connection={() => (
             <View testID="mock-conn-page" style={{ minHeight: 240, position: "relative" }}>
               <View testID="page-edge-probe" style={{ position: "absolute", left: -24, top: 80, width: 16, height: 120 }} />

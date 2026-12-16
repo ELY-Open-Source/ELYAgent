@@ -1,5 +1,5 @@
-import { createAnimatedValue, effect, reduceMotion, untracked, View } from "nsh";
-import { crossFade, duration, early, fade, glide, land, promptReveal, slide } from "./motion";
+import { createAnimatedValue, effect, reduceMotion, untracked, View, type AnimatedValue } from "nsh";
+import { crossFade, duration, fade, slide } from "./motion";
 import { space } from "./tokens";
 
 /** The row a highlight lights, by key, and that row's box in its column. */
@@ -8,24 +8,19 @@ export type Spot = { key: string; y: number; h: number };
 const R = space(1);
 /** The middle's unscaled height, divisible by common DPI fractions so pixel snapping never skews scaleY. */
 const BASE = 100;
-/** How far the leading edge reaches past its row before it settles back. */
-const REACH = space(2);
 
-/** A move to a row of another key: which way it goes, where its leading edge reaches first, REACH past the row, then where that edge and the trailing one settle. */
-export function stretch(from: Spot, to: Spot) {
-  const down = to.y > from.y;
-  const lead = down ? to.y + to.h : to.y;
-  return { down, reach: lead + (down ? REACH : -REACH), lead, tail: down ? to.y : to.y + to.h };
+/** Slides both edges to `to` on one curve and time, so a fill between rows of one height keeps that height all the way. */
+export function follow(top: AnimatedValue, bottom: AnimatedValue, to: Spot) {
+  void slide(top, to.y, duration("indicator"));
+  void slide(bottom, to.y + to.h, duration("indicator"));
 }
 
-/** The selection's fill under a column of rows (A8): to a row of another key it stretches over the way, then settles; with its own row it slides; it fades in and out with the selection. Two caps and a middle that only translate and scale keep its corners at any length. */
+/** The selection's fill under a column of rows (A54): it slides to the next row of its column without stretching and fades in and out with the selection. Two caps and a middle that only translate and scale keep its corners at any length. */
 export function Highlight(props: { target: () => Spot | null; testID?: string }) {
   const top = createAnimatedValue(0);
   const bottom = createAnimatedValue(0);
   const shown = createAnimatedValue(0);
   let at: Spot | null = null;
-  /** Counts the target's changes, so a settle a later change overtook stays undone. */
-  let moves = 0;
   /** Counts the fill's fades, so a cross-fade a later fade overtook stays undone; a row moving under it does not. */
   let fades = 0;
 
@@ -34,43 +29,27 @@ export function Highlight(props: { target: () => Spot | null; testID?: string })
     bottom.set(spot.y + spot.h);
   };
 
-  const flow = (from: Spot, to: Spot, id: number) => {
-    const ms = duration("indicator");
-    const first = Math.round(ms * 0.35);
-    const way = stretch(from, to);
-    const [lead, tail] = way.down ? [bottom, top] : [top, bottom];
-    void glide(lead, way.reach, first).then(() => {
-      if (id !== moves) return;
-      void land(lead, way.lead);
-      void glide(tail, way.tail, ms - first);
-    });
-  };
-
   effect(() => {
     const next = props.target();
     untracked(() => {
       const from = at;
       at = next;
-      const id = ++moves;
       const still = reduceMotion();
       if (!next) {
         fades++;
-        if (from) void (still ? fade(shown, 0) : early(shown, duration("indicator")));
+        if (from) void (still ? fade(shown, 0) : slide(shown, 0, duration("indicator")));
       } else if (!from) {
         fades++;
         place(next);
-        void (still ? fade(shown, 1) : promptReveal(shown, duration("indicator")));
+        void (still ? fade(shown, 1) : slide(shown, 1, duration("indicator")));
       } else if (from.key !== next.key) {
         if (still) {
           const mine = ++fades;
           void crossFade(shown, () => mine === fades, () => place(at!));
-        } else flow(from, next, id);
+        } else follow(top, bottom, next);
       } else if (from.y !== next.y || from.h !== next.h) {
         if (still) place(next);
-        else {
-          void slide(top, next.y, duration("sheet"));
-          void slide(bottom, next.y + next.h, duration("sheet"));
-        }
+        else follow(top, bottom, next);
       }
     });
   });

@@ -26,7 +26,7 @@ import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
 import { Icon } from "../ui/kit";
-import { crossFade, curve, duration, early, glide, late, press, tactile } from "../ui/motion";
+import { crossFade, duration, NUDGE, nudge, press, slide, tactile } from "../ui/motion";
 import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { BackdropCard } from "./BackdropCard";
 import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
@@ -34,9 +34,6 @@ import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./
 
 export const SETTINGS_TABS = ["connection", "agents", "workflows", "appearance", "language"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
-
-/** Shared-element key pairing the sidebar's bottom Settings row text with the Settings sidebar heading. */
-export const SETTINGS_SHARE = "settings:title";
 
 const TAB_LABEL_KEY = {
   connection: "settings.tab.connection",
@@ -96,8 +93,6 @@ export type SettingsNav = {
   navMounted: () => boolean;
   treeOpacity: AnimatedValue;
   navOpacity: AnimatedValue;
-  titleScale: AnimatedValue;
-  returnScale: AnimatedValue;
   select: (tab: SettingsTab) => void;
   show: (tab?: SettingsTab) => void;
   close: (after?: () => void, immediate?: boolean) => void;
@@ -105,7 +100,7 @@ export type SettingsNav = {
   deferFocus: (fn: () => void) => boolean;
 };
 
-/** Coordinates the session <-> settings transition across both columns, shared title scale, early/late fades, and 150 ms reduced-motion cross-fade. */
+/** Coordinates the session <-> settings transition across both columns: the leaving column fades out, then the arriving one fades in with a nudge (A54); reduced motion cross-fades. */
 export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab; onEscape?: () => void }): SettingsNav {
   const startOpen = options?.open ?? false;
   const open = signal(startOpen);
@@ -115,8 +110,6 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
   const navMounted = signal(startOpen);
   const treeOpacity = createAnimatedValue(startOpen ? 0 : 1);
   const navOpacity = createAnimatedValue(startOpen ? 1 : 0);
-  const titleScale = createAnimatedValue(1);
-  const returnScale = createAnimatedValue(1);
   let moves = 0;
   let pendingAfter: (() => void) | undefined;
 
@@ -126,56 +119,32 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
     return true;
   };
 
+  /** One half of the swap: the leaving column fades out whole, then the arriving one fades in (A54, each half timed alone). */
+  const half = (value: AnimatedValue, to: number) =>
+    reduceMotion() ? value.timing(to, { duration: HALF_FADE }) : slide(value, to, duration("indicator"));
+
   const show = (nextTab?: SettingsTab) => {
     if (wanted()) return;
     wanted.set(true);
     pendingAfter = undefined;
     const id = ++moves;
-    const ms = duration("sheet");
     if (open()) {
       // Interrupted during Settings' fade-out half: restore Settings without unmounting.
       if (nextTab !== undefined) tab.set(nextTab);
-      titleScale.set(1);
-      returnScale.set(1);
-      void navOpacity.timing(1, { duration: HALF_FADE });
+      void half(navOpacity, 1);
       return;
     }
     const targetTab = nextTab ?? "appearance";
-    if (reduceMotion()) {
-      titleScale.set(1);
-      returnScale.set(1);
-      void treeOpacity.timing(0, { duration: HALF_FADE }).then(() => {
-        if (id !== moves) return;
-        batch(() => {
-          tab.set(targetTab);
-          open.set(true);
-          navMounted.set(true);
-          treeParked.set(true);
-        });
-        navOpacity.set(0);
-        void navOpacity.timing(1, { duration: HALF_FADE });
+    void half(treeOpacity, 0).then(() => {
+      if (id !== moves) return;
+      batch(() => {
+        tab.set(targetTab);
+        open.set(true);
+        navMounted.set(true);
+        treeParked.set(true);
       });
-      return;
-    }
-
-    const interrupting = navMounted();
-    batch(() => {
-      tab.set(targetTab);
-      open.set(true);
-      navMounted.set(true);
-      treeParked.set(false);
-    });
-    titleScale.set(type.body.size / type.title.size);
-    returnScale.set(1);
-    void glide(titleScale, 1, ms);
-    if (interrupting) {
-      void navOpacity.timing(1, { duration: ms * 0.5, easing: "easeOut" });
-    } else {
       navOpacity.set(0);
-      void late(navOpacity, ms);
-    }
-    void early(treeOpacity, ms).then(() => {
-      if (id === moves && open()) treeParked.set(true);
+      void half(navOpacity, 1);
     });
   };
 
@@ -184,15 +153,12 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
     wanted.set(false);
     pendingAfter = undefined;
     const id = ++moves;
-    const ms = duration("sheet");
     if (immediate) {
       batch(() => {
         open.set(false);
         navMounted.set(false);
         treeParked.set(false);
       });
-      titleScale.set(1);
-      returnScale.set(1);
       treeOpacity.set(1);
       navOpacity.set(0);
       after?.();
@@ -200,49 +166,23 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
     }
     if (!open()) {
       // Interrupted during Session's fade-out half: restore Session without swapping.
-      titleScale.set(1);
-      returnScale.set(1);
-      void treeOpacity.timing(1, { duration: HALF_FADE });
+      void half(treeOpacity, 1);
       after?.();
       return;
     }
-    if (reduceMotion()) {
-      titleScale.set(1);
-      returnScale.set(1);
-      pendingAfter = after;
-      void navOpacity.timing(0, { duration: HALF_FADE }).then(() => {
-        if (id !== moves) return;
-        const run = pendingAfter;
-        pendingAfter = undefined;
-        batch(() => {
-          open.set(false);
-          navMounted.set(false);
-          treeParked.set(false);
-        });
-        run?.();
-        treeOpacity.set(0);
-        void treeOpacity.timing(1, { duration: HALF_FADE });
+    pendingAfter = after;
+    void half(navOpacity, 0).then(() => {
+      if (id !== moves) return;
+      const run = pendingAfter;
+      pendingAfter = undefined;
+      batch(() => {
+        open.set(false);
+        navMounted.set(false);
+        treeParked.set(false);
       });
-      return;
-    }
-
-    const wasParked = treeParked();
-    batch(() => {
-      open.set(false);
-      treeParked.set(false);
-    });
-    after?.();
-    returnScale.set(type.title.size / type.body.size);
-    titleScale.set(1);
-    void glide(returnScale, 1, ms);
-    if (wasParked) {
+      run?.();
       treeOpacity.set(0);
-      void late(treeOpacity, ms);
-    } else {
-      void treeOpacity.timing(1, { duration: ms * 0.5, easing: "easeOut" });
-    }
-    void early(navOpacity, ms).then(() => {
-      if (id === moves && !open()) navMounted.set(false);
+      void half(treeOpacity, 1);
     });
   };
 
@@ -264,8 +204,6 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
     navMounted,
     treeOpacity,
     navOpacity,
-    titleScale,
-    returnScale,
     select: (next) => tab.set(next),
     show,
     close,
@@ -274,25 +212,17 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
 }
 
 export type SettingsSidebarProps = {
-  /** False while fading out on close so sharedElement detaches and focus/input stop while Highlight keeps running. */
+  /** False while fading out on close so focus and input stop while Highlight keeps running. */
   active: () => boolean;
-  /** True on phone when Settings directory stays mounted under a Settings Level 2 page so the heading stays visible on swipe-back. */
-  covered?: () => boolean;
   tab: () => SettingsTab;
   onSelect: (tab: SettingsTab) => void;
   onClose: () => void;
   chromeOpacity?: AnimatedValue;
-  titleScale?: AnimatedValue;
   /** False on phone Level 1 settings directory where rows push Level 2 pages instead of highlighting one beside it. */
   showSelection?: boolean;
-  /** Optional shared-element key per row for phone Level 1 -> Level 2 settings page title continuity. */
-  pageShare?: (tab: SettingsTab) => string | undefined;
-  /** Optional scale animated value for a row label returning from a phone Level 2 settings page. */
-  pageReturnScale?: AnimatedValue;
-  returningTab?: () => SettingsTab | null;
 };
 
-/** Left sidebar directory when Settings is open: back button + shared "Settings" heading + 5 icon-aligned vertical pages with liquid highlight. */
+/** Left sidebar directory when Settings is open: back button + "Settings" heading + 5 icon-aligned vertical pages with a sliding highlight. */
 export function SettingsSidebar(props: SettingsSidebarProps) {
   let headingRef: ViewRef | undefined;
   const focusHeading = () => {
@@ -310,10 +240,11 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     { equals: (a, b) => a.key === b.key && a.y === b.y && a.h === b.h },
   );
 
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
-
   const view = (
-    <View testID="settings-sidebar" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
+    <View
+      testID="settings-sidebar"
+      style={{ flex: 1, minHeight: 0, gap: space(2), opacity: props.chromeOpacity, translate: props.chromeOpacity && !reduceMotion() ? [0, nudge(props.chromeOpacity)] : undefined }}
+    >
       <View style={{ height: rows.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(2) }}>
         <View
           style={{
@@ -321,7 +252,6 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
             height: icon.box + space(2),
             marginLeft: -space(1),
             marginRight: -space(1),
-            opacity: props.chromeOpacity,
           }}
         >
           <View
@@ -359,33 +289,18 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
           role="header"
           accessibilityLabel={t("settings.title")}
           class="focus-visible:text-ring"
-          style={{ flex: 1, minWidth: 0, opacity: reduceMotion() ? props.chromeOpacity : 1 }}
+          style={{ flex: 1, minWidth: 0 }}
         >
-          {reduceMotion() ? (
-            <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
-              {t("settings.title")}
-            </Text>
-          ) : props.active() ? (
-            <View sharedElement={SETTINGS_SHARE} sharedTransition={transition()} style={{ overflow: "hidden" }}>
-              <View style={props.titleScale ? { transformOrigin: "left center", scale: props.titleScale } : undefined}>
-                <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
-                  {t("settings.title")}
-                </Text>
-              </View>
-            </View>
-          ) : props.covered?.() ? (
-            <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
-              {t("settings.title")}
-            </Text>
-          ) : null}
+          <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
+            {t("settings.title")}
+          </Text>
         </View>
       </View>
 
-      <View testID="settings-tabs" role="tablist" style={{ position: "relative", opacity: props.chromeOpacity }}>
+      <View testID="settings-tabs" role="tablist" style={{ position: "relative" }}>
         {props.showSelection !== false ? <Highlight testID="settings-tab-pill" target={spot} /> : null}
         {SETTINGS_TABS.map((item) => {
           const selected = () => props.showSelection !== false && props.tab() === item;
-          const share = () => (reduceMotion() ? undefined : props.pageShare?.(item));
           const labelNode = () => (
             <Text
               class={selected() || props.showSelection === false ? "text-foreground" : "text-muted-foreground"}
@@ -427,21 +342,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
               <View style={box}>
                 <Icon glyph={TAB_GLYPH[item]} size="small" variant={selected() || props.showSelection === false ? "current" : "muted"} label={null} />
               </View>
-              {share() ? (
-                <View sharedElement={share()} sharedTransition={transition()} style={{ overflow: "hidden", flex: 1, minWidth: 0 }}>
-                  <View
-                    style={
-                      props.pageReturnScale && props.returningTab?.() === item
-                        ? { transformOrigin: "left center", scale: props.pageReturnScale }
-                        : undefined
-                    }
-                  >
-                    {labelNode()}
-                  </View>
-                </View>
-              ) : (
-                <View style={{ flex: 1, minWidth: 0 }}>{labelNode()}</View>
-              )}
+              <View style={{ flex: 1, minWidth: 0 }}>{labelNode()}</View>
             </View>
           );
         })}
@@ -572,10 +473,6 @@ export type SettingsPaneProps = {
   translucent?: () => boolean;
   /** Optional back handler on phone Level 2 settings pages, rendering a back arrow beside the title. */
   onBack?: () => void;
-  /** Optional shared-element key pairing the tapped Settings directory row with this page's heading. */
-  titleShare?: () => string | undefined;
-  titleScale?: AnimatedValue;
-  contentOpacity?: AnimatedValue;
   /** Slots filled by Connection, Agents, and Workflows pages. */
   connection?: () => JSX.Element | null;
   agents?: (machineId: () => string | null) => JSX.Element | null;
@@ -609,12 +506,12 @@ export function SettingsPane(props: SettingsPaneProps) {
         void crossFade(bodyShown, () => id === tabMoves, () => shownTab.set(next));
       } else {
         const dir = SETTINGS_TABS.indexOf(next) >= SETTINGS_TABS.indexOf(prev) ? 1 : -1;
-        const shiftMs = Math.round(duration("sheet") * 0.7);
+        const shiftMs = duration("indicator");
         shownTab.set(next);
-        bodyShift.set(dir * 8);
-        bodyShown.set(0.3);
-        void glide(bodyShift, 0, shiftMs);
-        void glide(bodyShown, 1, shiftMs);
+        bodyShift.set(dir * NUDGE);
+        bodyShown.set(0);
+        void slide(bodyShift, 0, shiftMs);
+        void slide(bodyShown, 1, shiftMs);
       }
     });
   });
@@ -642,8 +539,6 @@ export function SettingsPane(props: SettingsPaneProps) {
   const inlineMachineMax = computed(() => Math.min(240, Math.max(120, Math.floor(headerWidth() * 0.42))));
   const lang = () => props.prefs.language();
   const swatches = loadSwatches();
-  const titleTransition = () => (reduceMotion() ? null : curve(duration("screen")));
-  const titleShare = () => (reduceMotion() ? undefined : props.titleShare?.());
 
   const cardWidth = computed(() => {
     const w = Math.max(240, gridWidth());
@@ -658,12 +553,11 @@ export function SettingsPane(props: SettingsPaneProps) {
         flexShrink: 1,
         minWidth: 0,
         ...(inline ? { maxWidth: inlineMachineMax(), marginRight: -space(2) } : { alignSelf: "flex-start", maxWidth: "100%" }),
-        opacity: props.contentOpacity ?? bodyShown,
+        opacity: bodyShown,
       }}
     >
       <Picker
         testID="settings-machine-select"
-        sharedId="settings:machine"
         placement="bottom"
         label={() => t("new.machine")}
         display={targetMachineName}
@@ -683,6 +577,7 @@ export function SettingsPane(props: SettingsPaneProps) {
       style={{
         minHeight: 0,
         opacity: props.paneOpacity,
+        translate: props.paneOpacity && !reduceMotion() ? [0, nudge(props.paneOpacity)] : undefined,
         backgroundColor: props.translucent?.() ? undefined : token("background"),
       }}
     >
@@ -711,7 +606,6 @@ export function SettingsPane(props: SettingsPaneProps) {
                   alignItems: "center",
                   justifyContent: "center",
                   borderRadius: R,
-                  opacity: props.contentOpacity,
                 }}
               >
                 <View style={{ ...box, rotate: "180deg" }}>
@@ -719,36 +613,21 @@ export function SettingsPane(props: SettingsPaneProps) {
                 </View>
               </View>
             ) : null}
-            {titleShare() ? (
-              <View sharedElement={titleShare()} sharedTransition={titleTransition()} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-                <View style={props.titleScale ? { transformOrigin: "left center", scale: props.titleScale } : undefined}>
-                  <Text
-                    testID="settings-page-title"
-                    role="header"
-                    class="text-foreground"
-                    style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
-                  >
-                    {t(TAB_LABEL_KEY[shownTab()])}
-                  </Text>
-                </View>
-              </View>
-            ) : (
-              <Text
-                testID="settings-page-title"
-                role="header"
-                class="text-foreground"
-                style={{ flex: 1, minWidth: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
-              >
-                {t(TAB_LABEL_KEY[shownTab()])}
-              </Text>
-            )}
+            <Text
+              testID="settings-page-title"
+              role="header"
+              class="text-foreground"
+              style={{ flex: 1, minWidth: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1, opacity: bodyShown }}
+            >
+              {t(TAB_LABEL_KEY[shownTab()])}
+            </Text>
             {showMachine() && !stackMachine() ? renderMachinePicker(true) : null}
           </View>
           {showMachine() && stackMachine() ? renderMachinePicker(false) : null}
         </View>
       </View>
 
-      <Scroll keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0, opacity: props.contentOpacity }}>
+      <Scroll keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0 }}>
         <View style={{ paddingHorizontal: PAD, paddingTop: space(2), paddingBottom: space(6) }}>
           <View
             testID={`settings-page-${shownTab()}`}

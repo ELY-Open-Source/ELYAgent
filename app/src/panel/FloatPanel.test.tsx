@@ -5,7 +5,7 @@ const VIEW = { width: 920, height: 640, platform: "windows" } as const;
 const FAB = 40;
 const MARGIN = 16;
 
-test("collapsed bottom-right button morphs into opaque panel, keeps fixed anchor across compact/expanded, switches Follow-up/Files, and closes with Escape", async () => {
+test("collapsed bottom-right button opens an opaque panel in place, keeps fixed anchor across compact/expanded, switches Follow-up/Files, and closes with Escape", async () => {
   const app = await open("./FloatPanel.fixture.tsx", VIEW);
   await app.waitFor("id:panel-toggle");
 
@@ -111,7 +111,7 @@ test("fixed anchor cannot be dragged away from bottom-right corner", async () =>
   expect(after.y).toBe(before.y);
 });
 
-test("reduced motion uses 150 ms cross-fade without liquid bridge and supports rapid cancellation", async () => {
+test("reduced motion uses 150 ms cross-fade and supports rapid cancellation", async () => {
   const app = await open("./FloatPanel.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true });
   await app.waitFor("id:panel-toggle");
   app.clock!.pause();
@@ -120,17 +120,15 @@ test("reduced motion uses 150 ms cross-fade without liquid bridge and supports r
   await app.press("id:panel-toggle");
   await app.clock!.runFor(30);
   expect(app.layout("id:float-panel")!.width).toBe(FAB);
-  expect(app.shows("id:float-liquid-bridge")).toBe(false);
   await app.press("id:panel-toggle");
   await app.clock!.runFor(200);
   expect(app.layout("id:float-panel")!.width).toBe(FAB);
   expect(app.viewStyle("id:float-panel")!.opacity).toBe(1);
 
-  // Opening completes after 150 ms without mounting the liquid bridge.
+  // Opening completes after 150 ms.
   await app.press("id:panel-toggle");
   await app.clock!.runFor(160);
   expect(app.layout("id:float-panel")!.width).toBe(360);
-  expect(app.shows("id:float-liquid-bridge")).toBe(false);
   expect(app.viewStyle("id:float-panel")!.opacity).toBe(1);
 
   // Switching mode cross-fades cleanly.
@@ -180,32 +178,32 @@ test("reduced motion keeps tab indicator aligned when size and mode cross-fades 
   expect(app.layout("id:panel-tab-pill")!.width).toBe(43);
 });
 
-test("toggling size during open transition still unmounts the liquid bridge cleanly", async () => {
-  const app = await open("./FloatPanel.fixture.tsx", { ...VIEW, clock: {} });
-  await app.waitFor("id:panel-toggle");
-  app.clock!.pause();
-
-  await app.press("id:panel-toggle");
-  expect(app.shows("id:float-liquid-bridge")).toBe(true);
-  // Wait past the 30% hit-testing handoff so panel controls are active while the bridge is still fading out.
-  await app.clock!.runFor(100);
-  await app.press("id:panel-size");
-  await app.clock!.runFor(400);
-  expect(app.shows("id:float-liquid-bridge")).toBe(false);
-  expect(app.layout("id:float-panel")!.width).toBe(Math.round(VIEW.width * 0.5));
-});
-
-test("pressing the still-visible collapsed button during the opening early fade reverses the transition", async () => {
+test("opening takes the panel's box at once (no morph) and resizing mid-fade lands on the new size", async () => {
   const app = await open("./FloatPanel.fixture.tsx", { ...VIEW, clock: {} });
   await app.waitFor("id:panel-toggle");
   app.clock!.pause();
 
   await app.press("id:panel-toggle");
   await app.clock!.runFor(40);
-  // FAB is still visible (< 30% of 280 ms) and still receives the second press to reverse open.
+  expect(app.layout("id:float-panel")!.width).toBe(360);
+  await app.clock!.runFor(60);
+  await app.press("id:panel-size");
+  await app.clock!.runFor(400);
+  expect(app.viewStyle("id:float-panel")!.opacity).toBe(1);
+  expect(app.layout("id:float-panel")!.width).toBe(Math.round(VIEW.width * 0.5));
+});
+
+test("closing during the opening fade goes back to the collapsed button", async () => {
+  const app = await open("./FloatPanel.fixture.tsx", { ...VIEW, clock: {} });
+  await app.waitFor("id:panel-toggle");
+  app.clock!.pause();
+
   await app.press("id:panel-toggle");
+  await app.clock!.runFor(40);
+  await app.press("id:panel-close");
   await app.clock!.runFor(320);
   expect(app.layout("id:float-panel")!.width).toBe(FAB);
+  expect(app.viewStyle("id:float-panel")!.opacity).toBe(1);
   expect(app.accessibility("id:panel-toggle")!.expanded).toBe(false);
 });
 

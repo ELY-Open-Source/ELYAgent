@@ -1,7 +1,7 @@
 import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
 import { hairline } from "../settings/controls";
 import { Icon, List } from "../ui/kit";
-import { crossFade, curve, duration, promptReveal, tactile } from "../ui/motion";
+import { crossFade, duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
 export type PickerItem = {
@@ -13,8 +13,6 @@ export type PickerItem = {
 
 export type PickerProps = {
   testID: string;
-  /** Shared element key matching the closed button and the expanded menu panel. */
-  sharedId: string;
   label: () => string;
   display: () => string;
   empty: () => string;
@@ -130,7 +128,6 @@ export type MenuListProps = {
   value: () => string | readonly string[] | null;
   /** The most the list may take: the room the overlay leaves. */
   maxHeight: () => number;
-  reveal: AnimatedValue;
   /** Show the leading checkmark gutter (default true; false for action menus with no selected value). */
   showCheck?: boolean;
   /** True while the menu is fading out after a selection: blocks further pointer and keyboard picks. */
@@ -241,7 +238,7 @@ export function MenuList(props: MenuListProps) {
       each={layout().rows}
       keyExtractor={(row) => row.key}
       initialScrollIndex={initialRow}
-      style={{ height: Math.min(layout().listHeight, props.maxHeight()), opacity: props.reveal }}
+      style={{ height: Math.min(layout().listHeight, props.maxHeight()) }}
       contentStyle={{ paddingVertical: space(1) }}
     >
       {(row) => {
@@ -348,7 +345,6 @@ export function MenuList(props: MenuListProps) {
 
 export type MenuPanelProps = {
   testID: string;
-  sharedId: string;
   label: () => string;
   items: () => readonly PickerItem[];
   value: () => string | readonly string[] | null;
@@ -366,9 +362,8 @@ export type MenuPanelProps = {
   onClose: () => void;
 };
 
-/** Expanded menu overlay grown from the trigger by shared bounds. */
+/** Expanded menu overlay in place of its trigger: it fades in with a nudge from the trigger's side (A54). */
 export function MenuPanel(props: MenuPanelProps) {
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
   return (
     <Overlay
       anchor={props.anchor}
@@ -384,8 +379,6 @@ export function MenuPanel(props: MenuPanelProps) {
         testID={`${props.testID}:menu`}
         role="menu"
         accessibilityLabel={props.label()}
-        sharedBounds={props.sharedId}
-        sharedTransition={transition()}
         class="bg-card"
         style={{
           overflow: "hidden",
@@ -394,17 +387,18 @@ export function MenuPanel(props: MenuPanelProps) {
           borderWidth: 1,
           borderColor: hairline(),
           borderRadius: radius.panel,
-          opacity: props.shell,
+          opacity: reduceMotion() ? props.shell : props.reveal,
+          translate: reduceMotion() ? undefined : [0, nudge(props.reveal, props.placement === "top" ? NUDGE / 2 : -NUDGE / 2)],
           pointerEvents: props.closing?.() ? "none" : "auto",
         }}
       >
-        <MenuList testID={props.testID} items={props.items} value={props.value} maxHeight={() => MAX_MENU_HEIGHT} reveal={props.reveal} showCheck={props.showCheck} closing={props.closing} onChoose={props.onChoose} />
+        <MenuList testID={props.testID} items={props.items} value={props.value} maxHeight={() => MAX_MENU_HEIGHT} showCheck={props.showCheck} closing={props.closing} onChoose={props.onChoose} />
       </View>
     </Overlay>
   );
 }
 
-/** Button that expands in place into an opaque menu via shared bounds, with zero-delay prompt reveal and 150 ms cross-fade under reduced motion. */
+/** Button that opens an opaque menu in its place: the menu fades in with a small settle, and cross-fades under reduced motion. */
 export function Picker(props: PickerProps) {
   const open = signal(false);
   const closing = signal(false);
@@ -461,7 +455,7 @@ export function Picker(props: PickerProps) {
     if (next) {
       reveal.set(0);
       open.set(true);
-      void promptReveal(reveal, duration("sheet"));
+      void slide(reveal, 1, duration("sheet"));
     } else {
       closing.set(false);
       frozen.set(null);
@@ -535,7 +529,6 @@ export function Picker(props: PickerProps) {
   const shownDisplay = () => (frozen() ? frozen()!.display : props.display());
   const current = () => shownDisplay() || props.empty();
   const muted = () => !shownDisplay();
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
 
   return (
     <>
@@ -549,8 +542,6 @@ export function Picker(props: PickerProps) {
             focusable={canInteract()}
             accessibilityLabel={props.label()}
             accessibilityState={{ expanded: open(), disabled: !canInteract() }}
-            sharedBounds={open() ? undefined : props.sharedId}
-            sharedTransition={transition()}
             hoverStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
             activeStyle={canInteract() ? { opacity: 0.78 } : undefined}
             focusVisibleStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
@@ -589,7 +580,6 @@ export function Picker(props: PickerProps) {
           {open() ? (
             <MenuPanel
               testID={props.testID}
-              sharedId={props.sharedId}
               label={props.label}
               items={shownItems}
               value={shownValue}

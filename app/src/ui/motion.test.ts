@@ -1,6 +1,6 @@
-import { type AnimatedValue } from "nsh";
+import { platform, type AnimatedValue } from "nsh";
 import { expect, test } from "nsh/test";
-import { crossFade, EASE_CSS, promptReveal, tactile } from "./motion";
+import { crossFade, duration, EASE_CSS, land, NUDGE, nudge, rise, tactile } from "./motion";
 
 /** An opacity whose fades end when the test says so. */
 function opacity() {
@@ -40,19 +40,42 @@ test("a cross-fade taken over during its fade-out makes no change and no fade-in
   expect(fades.length).toBe(1);
 });
 
-test("promptReveal starts immediately with zero delay over half the sheet duration and tactile uses the A7 curve", () => {
+/** A value that records its timings and ends them at once. */
+function recorder() {
   const calls: { to: number; options: Record<string, unknown> }[] = [];
   const value = {
     timing: (to: number, options: Record<string, unknown>) => {
       calls.push({ to, options });
       return Promise.resolve({ finished: true });
     },
+    set: (to: number) => calls.push({ to, options: { set: true } }),
+    interpolate: (config: unknown) => config,
   } as unknown as AnimatedValue;
-  void promptReveal(value, 280);
-  expect(calls).toEqual([{ to: 1, options: { duration: 140, easing: "easeOut" } }]);
+  return { value, calls };
+}
+
+test("A54 motion runs on (.2,0,0,1) within the platform's range: a released drag lands on the curve, not a spring, and tactile shares it", () => {
+  const [low, high] = platform.desktop ? [120, 200] : [200, 280];
+  for (const kind of ["screen", "sheet", "indicator"] as const) {
+    expect(duration(kind) >= low && duration(kind) <= high).toBe(true);
+  }
+  const { value, calls } = recorder();
+  void land(value, 0);
+  expect(calls).toEqual([{ to: 0, options: { duration: duration("sheet"), easing: [0.2, 0, 0, 1] } }]);
+  expect(EASE_CSS).toBe("cubic-bezier(0.2, 0, 0, 1)");
   expect(tactile("background-color, opacity")).toEqual({
     transitionProperty: "background-color, opacity",
     transitionDuration: 120,
     transitionTimingFunction: EASE_CSS,
   });
+});
+
+test("rise fades in and settles a nudge of at most 8 together; nudge maps a fade to its offset", () => {
+  const shown = recorder();
+  const offset = recorder();
+  void rise(shown.value, offset.value, 200);
+  expect(shown.calls).toEqual([{ to: 1, options: { duration: 200, easing: [0.2, 0, 0, 1] } }]);
+  expect(offset.calls).toEqual([{ to: 0, options: { duration: 200, easing: [0.2, 0, 0, 1] } }]);
+  expect(NUDGE).toBe(8);
+  expect(nudge(shown.value) as unknown).toEqual({ inputRange: [0, 1], outputRange: [4, 0] });
 });

@@ -330,7 +330,7 @@ test("interrupting settings open, close, and tab highlight mid-flight keeps the 
   await app.waitFor("id:settings-sidebar");
   await app.clock!.runFor(400);
 
-  // Pressing Escape while the vertical Highlight is mid-stretch keeps the live Highlight mounted during its early fade-out.
+  // Pressing Escape while the vertical Highlight is mid-slide keeps the live Highlight mounted during its fade-out.
   app.clock!.pause();
   await app.press("id:settings-tab-connection");
   await app.clock!.runFor(90);
@@ -343,12 +343,12 @@ test("interrupting settings open, close, and tab highlight mid-flight keeps the 
   expect(app.shows("id:settings-sidebar")).toBe(false);
   expect(app.shows("id:settings-screen")).toBe(false);
 
-  // Reopen, close, then immediately reopen 40 ms later (during early fade-out of the real SettingsSidebar).
+  // Reopen, close, then reopen while the session column fades back in (the second half of the close).
   await app.press("id:open-settings");
   await app.waitFor("id:settings-sidebar");
   app.clock!.pause();
   await app.press("id:settings-close");
-  await app.clock!.runFor(40);
+  await app.clock!.runFor(160);
   await app.press("id:open-settings");
   await app.clock!.runFor(400);
   app.clock!.resume();
@@ -356,7 +356,7 @@ test("interrupting settings open, close, and tab highlight mid-flight keeps the 
   await app.waitFor("id:settings-screen");
   expect(app.accessibility("id:open-settings")).toBe(null);
 
-  // Close, let it settle, open, then press Escape 40 ms later (before treeParked triggers at 84 ms).
+  // Close, let it settle, open, then press Escape 40 ms later (while the session column is still fading out).
   await app.press("id:settings-close");
   await app.waitUntil(() => !app.shows("id:settings-screen"));
   app.clock!.pause();

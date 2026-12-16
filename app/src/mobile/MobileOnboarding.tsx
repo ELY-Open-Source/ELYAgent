@@ -21,7 +21,7 @@ import type { LinkChoice } from "../protocol/LinkChoice";
 import { ConnectionPage } from "../settings/ConnectionPage";
 import { hairline, rowFocus, rowHover, SettingsGroup, SettingsSeam } from "../settings/controls";
 import { Icon } from "../ui/kit";
-import { curve, duration, early, glide, late, tactile } from "../ui/motion";
+import { duration, NUDGE, slide, tactile } from "../ui/motion";
 import { content, dim, icon, radius, row, space, type } from "../ui/tokens";
 import { createSwipeLayer } from "./MobileShell";
 
@@ -40,8 +40,6 @@ const METHOD_ICON: Record<Method, "link" | "screen"> = {
   cloudflare: "link",
   tailscale: "screen",
 };
-const METHOD_SHARE = (m: Method) => `onboarding:method:${m}`;
-const PARALLAX = 0.28;
 const HALF_FADE = 75;
 const PAD = space(6);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
@@ -72,7 +70,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
   const area = signal({ width: 0, height: 0 });
   const step = signal<Method | null>(null);
   const wanted = signal<Method | null>(null);
-  const returning = signal<Method | null>(null);
   const saving = signal(false);
   const authOpen = signal(false);
   const completing = signal(false);
@@ -86,10 +83,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
   const width = () => Math.max(1, area().width || 390);
 
   const chooseOpacity = createAnimatedValue(1);
-  const detailBg = createAnimatedValue(1);
-  const detailContentOpacity = createAnimatedValue(0);
-  const titleScale = createAnimatedValue(1);
-  const returnScale = createAnimatedValue(1);
   const exitX = createAnimatedValue(0);
   const exitOpacity = createAnimatedValue(1);
 
@@ -116,14 +109,9 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
     batch(() => {
       wanted.set(null);
       step.set(null);
-      returning.set(null);
       saving.set(false);
       authOpen.set(false);
     });
-    detailBg.set(1);
-    detailContentOpacity.set(1);
-    titleScale.set(1);
-    returnScale.set(1);
     chooseOpacity.set(1);
     if (prev) queueMicrotask(() => {
       if (id === navMoves && !done && !disposed) focusChoiceRow(prev);
@@ -147,17 +135,12 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
     const id = ++navMoves;
     wanted.set(m);
     if (reduceMotion()) {
-      titleScale.set(1);
-      returnScale.set(1);
-      returning.set(null);
       void chooseOpacity.timing(0, { duration: HALF_FADE }).then(() => {
         if (id !== navMoves || done || disposed) return;
         batch(() => {
           step.set(m);
           detailSwipe.reset();
         });
-        detailBg.set(1);
-        detailContentOpacity.set(1);
         detailSwipe.shown.set(0);
         void detailSwipe.shown.timing(1, { duration: HALF_FADE }).then(() => {
           if (id === navMoves && !done && !disposed) focusDetailTitle();
@@ -165,19 +148,9 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
       });
       return;
     }
-    const ms = duration("screen");
-    batch(() => {
-      returning.set(null);
-      step.set(m);
-      detailSwipe.reset();
-    });
-    titleScale.set(type.bodyStrong.size / type.title.size);
-    detailBg.set(0);
-    detailContentOpacity.set(0);
-    void glide(titleScale, 1, ms);
-    void detailBg.timing(1, { duration: Math.round(ms * 0.45), easing: "easeOut" });
-    void late(detailContentOpacity, ms);
-    void early(chooseOpacity, ms);
+    step.set(m);
+    detailSwipe.animateIn();
+    void slide(chooseOpacity, 0, duration("screen"));
     queueMicrotask(() => {
       if (id === navMoves && !done && !disposed) focusDetailTitle();
     });
@@ -193,14 +166,9 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
       detailSwipe.reset();
       batch(() => {
         step.set(null);
-        returning.set(null);
         authOpen.set(false);
       });
       chooseOpacity.set(1);
-      detailBg.set(1);
-      detailContentOpacity.set(1);
-      titleScale.set(1);
-      returnScale.set(1);
       if (prev) queueMicrotask(() => focusChoiceRow(prev));
       return;
     }
@@ -215,7 +183,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
         if (id !== navMoves || done || disposed) return;
         batch(() => {
           step.set(null);
-          returning.set(null);
           authOpen.set(false);
           detailSwipe.reset();
         });
@@ -226,24 +193,13 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
       });
       return;
     }
-    const ms = duration("screen");
-    batch(() => {
-      returning.set(prev);
+    authOpen.set(false);
+    void slide(chooseOpacity, 1, duration("screen"));
+    detailSwipe.animateOut(() => {
+      if (id !== navMoves || done || disposed) return;
       step.set(null);
-      authOpen.set(false);
-      detailSwipe.reset();
+      if (prev) focusChoiceRow(prev);
     });
-    returnScale.set(type.title.size / type.bodyStrong.size);
-    chooseOpacity.set(0);
-    void late(chooseOpacity, ms);
-    void glide(returnScale, 1, ms).then(() => {
-      if (id === navMoves && !done && !disposed) returning.set(null);
-    });
-    if (prev) {
-      queueMicrotask(() => {
-        if (id === navMoves && !done && !disposed) focusChoiceRow(prev);
-      });
-    }
   };
 
   const handleComplete = () => {
@@ -259,7 +215,9 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
       });
       return;
     }
-    void glide(exitX, -width(), duration("screen")).then(() => {
+    const ms = duration("screen");
+    void slide(exitX, -NUDGE, ms);
+    void slide(exitOpacity, 0, ms).then(() => {
       if (!disposed) props.onDone();
     });
   };
@@ -272,8 +230,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
     if (!canSwipeDetail() || disposed) return;
     ++navMoves;
     chooseOpacity.set(1);
-    detailBg.set(1);
-    detailContentOpacity.set(1);
     detailSwipe.onStart();
   };
 
@@ -303,8 +259,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
     if (e.phase === "start" || e.phase === "move") {
       predictiveCommitted = false;
       chooseOpacity.set(1);
-      detailBg.set(1);
-      detailContentOpacity.set(1);
       detailSwipe.setProgress(e.progress);
     } else if (e.phase === "cancel") {
       predictiveCommitted = false;
@@ -327,7 +281,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
     detailSwipe.dispose();
   });
 
-  const shareTransition = () => (reduceMotion() ? null : curve(duration("screen")));
   const chooseHidden = () => step() !== null && !detailSwipe.dragging();
 
   return (
@@ -360,10 +313,10 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
           paddingBottom: bottomPad(),
           pointerEvents: step() === null && wanted() === null && !completing() ? "auto" : "none",
           translate: [
-            detailSwipe.dragging()
+            !reduceMotion() && detailSwipe.dragging()
               ? detailSwipe.x.interpolate({
                   inputRange: [0, width()],
-                  outputRange: [-Math.round(width() * PARALLAX), 0],
+                  outputRange: [-NUDGE, 0],
                   extrapolate: "clamp",
                 })
               : 0,
@@ -445,7 +398,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
               {METHODS.map((choice, idx) => {
                 const labelKey = METHOD_LABEL[choice];
                 const descKey = METHOD_DESC[choice];
-                const useShare = () => !reduceMotion() && !detailSwipe.dragging() && step() !== choice;
                 const labelNode = () => (
                   <Text
                     class="text-foreground"
@@ -502,29 +454,9 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                         <Icon glyph={METHOD_ICON[choice]} size="small" variant="accent" label={null} />
                       </View>
                       <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
-                        {useShare() ? (
-                          <View
-                            sharedElement={METHOD_SHARE(choice)}
-                            sharedTransition={shareTransition()}
-                            style={{ minWidth: 0, overflow: "hidden" }}
-                          >
-                            {returning() === choice ? (
-                              <View style={{ transformOrigin: "left center", scale: returnScale }}>{labelNode()}</View>
-                            ) : (
-                              <View style={{ opacity: chooseOpacity }}>{labelNode()}</View>
-                            )}
-                          </View>
-                        ) : (
-                          <View
-                            testID={`onboarding-row-label-${choice}`}
-                            style={{
-                              minWidth: 0,
-                              opacity: !reduceMotion() && !detailSwipe.dragging() && step() === choice ? 0 : 1,
-                            }}
-                          >
-                            <View style={{ opacity: chooseOpacity }}>{labelNode()}</View>
-                          </View>
-                        )}
+                        <View testID={`onboarding-row-label-${choice}`} style={{ minWidth: 0, opacity: chooseOpacity }}>
+                          {labelNode()}
+                        </View>
                         <Text
                           class="text-muted-foreground"
                           style={{
@@ -579,7 +511,7 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
             accessibilityElementsHidden={true}
             importantForAccessibility="no-hide-descendants"
             class="bg-background"
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: detailBg, pointerEvents: "none" }}
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" }}
           />
           <View
             testID="onboarding-edge"
@@ -609,7 +541,7 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                 gap: space(3),
               }}
             >
-              <View style={{ opacity: detailContentOpacity }}>
+              <View>
                 <View
                   testID="onboarding-back"
                   role="button"
@@ -655,35 +587,22 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                 accessibilityLabel={t(METHOD_LABEL[step()!])}
                 class="focus-visible:text-ring"
               >
-                {!reduceMotion() && !detailSwipe.dragging() ? (
-                  <View sharedElement={METHOD_SHARE(step()!)} sharedTransition={shareTransition()} style={{ overflow: "hidden" }}>
-                    <View style={{ transformOrigin: "left center", scale: titleScale }}>
-                      <Text
-                        class="text-foreground"
-                        style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
-                      >
-                        {t(METHOD_LABEL[step()!])}
-                      </Text>
-                    </View>
-                  </View>
-                ) : (
-                  <Text
-                    class="text-foreground"
-                    style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
-                  >
-                    {t(METHOD_LABEL[step()!])}
-                  </Text>
-                )}
+                <Text
+                  class="text-foreground"
+                  style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
+                >
+                  {t(METHOD_LABEL[step()!])}
+                </Text>
               </View>
               <Text
                 class="text-muted-foreground"
-                style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, opacity: detailContentOpacity }}
+                style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
               >
                 {t(METHOD_DESC[step()!])}
               </Text>
             </View>
 
-            <Scroll testID="onboarding-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0, opacity: detailContentOpacity }}>
+            <Scroll testID="onboarding-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0 }}>
               <View
                 style={{
                   width: "100%",

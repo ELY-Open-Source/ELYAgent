@@ -1,7 +1,7 @@
 import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef, type ViewStyle } from "nsh";
 import { t } from "nsh/i18n";
 import { TogglePill } from "../settings/controls";
-import { crossFade, curve, duration, promptReveal } from "../ui/motion";
+import { crossFade, duration, slide } from "../ui/motion";
 import { dim } from "../ui/tokens";
 import { MenuPanel, menuSide, spotOf, type PickerItem } from "./Picker";
 
@@ -86,7 +86,7 @@ export function SwarmControl(props: SwarmControlProps) {
     if (next) {
       reveal.set(0);
       open.set(true);
-      void promptReveal(reveal, duration("sheet"));
+      void slide(reveal, 1, duration("sheet"));
     } else {
       closing.set(false);
       open.set(false);
@@ -144,7 +144,6 @@ export function SwarmControl(props: SwarmControlProps) {
     if (!next && props.canEditExisting()) props.onSessionSwarm(null);
   };
 
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
 
   return (
     <View>
@@ -161,8 +160,6 @@ export function SwarmControl(props: SwarmControlProps) {
         expanded={open}
         onChange={onChange}
         onMenuPress={onMenuPress}
-        sharedBounds={() => (canOpen() && !open() ? "composer-swarm" : undefined)}
-        sharedTransition={transition}
         onLayout={(e) => box.set(e.bounds.size)}
         shellOpacity={() => (open() ? 0 : !pillDisabled() ? shell : shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }))}
         style={props.style}
@@ -170,7 +167,6 @@ export function SwarmControl(props: SwarmControlProps) {
       {open() ? (
         <MenuPanel
           testID="composer-swarm"
-          sharedId="composer-swarm"
           label={() => t("composer.workflow")}
           items={props.items}
           value={() => null}

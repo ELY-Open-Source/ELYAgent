@@ -15,18 +15,17 @@ import { BackHandler } from "nsh/mobile";
 import { BottomDrawer, type BottomDrawerControl } from "../panel/BottomDrawer";
 import { PANEL_MARGIN } from "../panel/model";
 import type { SettingsNav, SettingsTab } from "../settings/Settings";
-import { crossFade, duration, glide, land, late, nearer } from "../ui/motion";
-import { isCompactHeight, space, type } from "../ui/tokens";
+import { crossFade, duration, land, nearer, NUDGE, slide } from "../ui/motion";
+import { isCompactHeight, space } from "../ui/tokens";
 
-const PARALLAX = 0.28;
 
-/** Decides whether a horizontal swipe-back drag pops the screen or springs back, projecting release velocity 0.2 s ahead (A7). */
+/** Decides whether a horizontal swipe-back drag pops the screen or settles back, projecting release velocity 0.2 s ahead. */
 export function swipeBackDecision(x: number, velocityX: number, width: number): "pop" | "stay" {
   const span = Math.max(1, width);
   return nearer(Math.max(0, x), velocityX, [0, span]) > 0 ? "pop" : "stay";
 }
 
-/** Coordinates 1:1 edge swipe-back, predictive back, and slide-in/out on one overlay layer with interruption-safe state. */
+/** Coordinates 1:1 edge swipe-back, predictive back, and the fade-and-nudge in and out (A54) of one overlay layer with interruption-safe state. */
 export function createSwipeLayer(getWidth: () => number, onPop: () => void, onStay?: () => void) {
   const x = createAnimatedValue(0);
   const shown = createAnimatedValue(1);
@@ -37,23 +36,30 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
   const takeOver = () => {
     const id = ++moves;
     closing.set(false);
-    shown.set(1);
+    return id;
+  };
+
+  /** A drag holds the layer: an unfinished fade completes from where it is, never jumping to full. */
+  const hold = () => {
+    const id = takeOver();
+    void slide(shown, 1, duration("indicator"));
     return id;
   };
 
   const reset = () => {
     takeOver();
     dragging.set(false);
+    shown.set(1);
     x.set(0);
   };
 
   const onStart = () => {
-    takeOver();
+    hold();
     dragging.set(true);
   };
 
   const onEnd = (e: PanEvent) => {
-    const id = takeOver();
+    const id = hold();
     const w = Math.max(1, getWidth());
     const curX = Math.max(0, e.value?.x ?? e.translation.x);
     const pop = !e.cancelled && swipeBackDecision(curX, e.velocity.x, w) === "pop";
@@ -66,7 +72,7 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
         });
         return;
       }
-      void land(x, 0, e.cancelled ? 0 : e.velocity.x).then(() => {
+      void land(x, 0).then(() => {
         if (id === moves) {
           dragging.set(false);
           onStay?.();
@@ -84,7 +90,7 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
       });
       return;
     }
-    void land(x, w, e.velocity.x).then(() => {
+    void land(x, w).then(() => {
       if (id === moves) {
         dragging.set(false);
         closing.set(false);
@@ -95,63 +101,62 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
   };
 
   const animateIn = () => {
-    const id = takeOver();
-    const w = Math.max(1, getWidth());
+    takeOver();
+    dragging.set(false);
+    shown.set(0);
     if (reduceMotion()) {
       x.set(0);
-      dragging.set(false);
-      shown.set(0);
       void shown.timing(1, { duration: 150 });
       return;
     }
-    dragging.set(true);
-    x.set(w);
-    void glide(x, 0, duration("screen")).then(() => {
-      if (id === moves) dragging.set(false);
-    });
+    const ms = duration("screen");
+    x.set(NUDGE);
+    void slide(x, 0, ms);
+    void slide(shown, 1, ms);
   };
 
   const animateOut = (after: () => void) => {
     if (closing()) return;
     const id = takeOver();
-    const w = Math.max(1, getWidth());
     closing.set(true);
+    dragging.set(false);
     if (reduceMotion()) {
       void crossFade(shown, () => id === moves, () => {
         x.set(0);
-        dragging.set(false);
         closing.set(false);
         after();
       });
       return;
     }
-    dragging.set(true);
-    void glide(x, w, duration("screen")).then(() => {
-      if (id === moves) {
-        dragging.set(false);
-        closing.set(false);
-        x.set(0);
-        after();
-      }
+    const ms = duration("sheet");
+    void slide(x, NUDGE, ms);
+    void slide(shown, 0, ms).then(() => {
+      if (id !== moves) return;
+      closing.set(false);
+      x.set(0);
+      shown.set(1);
+      after();
     });
   };
 
   const setProgress = (progress: number) => {
-    takeOver();
+    hold();
     const w = Math.max(1, getWidth());
     dragging.set(progress > 0);
     x.set(Math.max(0, Math.min(1, progress)) * w);
   };
 
   const cancelProgress = () => {
-    const id = takeOver();
+    const id = hold();
     if (reduceMotion()) {
-      x.set(0);
-      dragging.set(false);
-      onStay?.();
+      void crossFade(shown, () => id === moves, () => {
+        x.set(0);
+        dragging.set(false);
+        onStay?.();
+      });
       return;
     }
-    void land(x, 0, 0).then(() => {
+    void land(x, 0).then(() => {
       if (id === moves) {
         dragging.set(false);
         onStay?.();
@@ -173,12 +178,8 @@ export type MobileShellProps = {
   isDraft: () => boolean;
   /** True when a Swarm Worker overlay is open on top of the main thread. */
   isWorker: () => boolean;
-  /** True when the Worker overlay opened via a shared element (title continuity) rather than a slide push. */
-  workerHasShare?: () => boolean;
   /** True when Composer is visible at the bottom of the main thread. */
   showComposer: () => boolean;
-  /** Active shared-element key while a title glides into the active header. */
-  flying: () => string | null;
   /** Shared Settings navigation controller. */
   settings: SettingsNav;
   /** Whether Settings Level 2 (individual Settings page) is open over Settings Directory. */
@@ -194,7 +195,7 @@ export type MobileShellProps = {
   /** Closes Settings Level 2 page back to Settings Directory. */
   onSettingsPageBack: () => void;
   /** Renders Level 1 Sessions list (`SessionTree`). */
-  list: (opts: { settingsRevealed: () => boolean }) => JSX.Element;
+  list: () => JSX.Element;
   /** Renders Level 2 Main/Draft Header (`ThreadHeader`), receiving the animated back trigger. */
   header: (opts: { onBack: () => void }) => JSX.Element;
   /** Optional Swarm Worker role bar shown below the main-thread header. */
@@ -212,19 +213,9 @@ export type MobileShellProps = {
   /** Renders Files slot inside BottomDrawer. */
   files: () => JSX.Element | null;
   /** Renders Settings Level 1 directory (`SettingsSidebar`). */
-  settingsDir: (opts: {
-    pageShare: (tab: SettingsTab) => string | undefined;
-    pageReturnScale: ReturnType<typeof createAnimatedValue>;
-    returningTab: () => SettingsTab | null;
-    onOpenPage: (tab: SettingsTab) => void;
-  }) => JSX.Element;
+  settingsDir: (opts: { onOpenPage: (tab: SettingsTab) => void }) => JSX.Element;
   /** Renders Settings Level 2 page (`SettingsPane`). */
-  settingsPage: (opts: {
-    onBack: () => void;
-    titleShare: () => string | undefined;
-    titleScale: ReturnType<typeof createAnimatedValue>;
-    contentOpacity: ReturnType<typeof createAnimatedValue>;
-  }) => JSX.Element;
+  settingsPage: (opts: { onBack: () => void }) => JSX.Element;
   /** Optional soft-keyboard height override (defaults to `keyboardFrame().height`). */
   keyboardHeight?: () => number;
   /** Optional override for Android BackHandler (used by headless predictive-back tests). */
@@ -233,26 +224,14 @@ export type MobileShellProps = {
   onDebugOffsets?: (read: () => Promise<{ detail: number; worker: number; dir: number; page: number }>) => void;
 };
 
-export const SETTINGS_PAGE_SHARE = (tab: SettingsTab) => `settings:page:${tab}`;
-
 /** Phone two-level navigation shell: Sessions <-> Thread <-> Worker and Settings Dir <-> Settings Page, with 1:1 edge swipe-back, BottomDrawer, and safe areas. */
 export function MobileShell(props: MobileShellProps) {
   const insets = safeAreaInsets();
   const area = signal({ width: 390, height: 844 });
   const composerHeight = signal(0);
   const drawerOpen = signal(false);
-  const returningTab = signal<SettingsTab | null>(null);
-
-  const detailBg = createAnimatedValue(1);
-  const detailBody = createAnimatedValue(1);
-  const workerBg = createAnimatedValue(1);
-  const workerBody = createAnimatedValue(1);
-  const pageTitleScale = createAnimatedValue(1);
-  const pageReturnScale = createAnimatedValue(1);
-  const pageContentOpacity = createAnimatedValue(1);
 
   let drawerCtrl: BottomDrawerControl | null = null;
-  let pageMoves = 0;
   let wasDetailOpen = untracked(props.detailOpen);
   let wasWorkerOpen = untracked(() => props.detailOpen() && props.isWorker());
 
@@ -283,76 +262,25 @@ export function MobileShell(props: MobileShellProps) {
     page: await settingsPageSwipe.x.getValue(),
   }));
 
-  // Coordinate Level 2 main entrance (shared-element title vs draft push) and clean reset on external close.
+  // Level 2 main and draft screens fade in from a nudge; an external close resets the layers.
   effect(() => {
     const open = props.detailOpen();
     if (open === wasDetailOpen) return;
     wasDetailOpen = open;
     untracked(() => {
-      if (!open) {
-        detailSwipe.reset();
-        workerSwipe.reset();
-        detailBg.set(1);
-        detailBody.set(1);
-        workerBg.set(1);
-        workerBody.set(1);
-        drawerOpen.set(false);
-        return;
-      }
-      if (props.isDraft()) {
-        detailBg.set(1);
-        detailBody.set(1);
-        detailSwipe.animateIn();
-        return;
-      }
+      if (open) return detailSwipe.animateIn();
       detailSwipe.reset();
-      if (reduceMotion()) {
-        detailBg.set(0);
-        detailBody.set(0);
-        void detailBg.timing(1, { duration: 150 });
-        void detailBody.timing(1, { duration: 150 });
-      } else {
-        const ms = duration("sheet");
-        detailBg.set(0);
-        detailBody.set(0);
-        void detailBg.timing(1, { duration: Math.round(ms * 0.45), easing: "easeOut" });
-        void late(detailBody, ms);
-      }
+      workerSwipe.reset();
+      drawerOpen.set(false);
     });
   });
 
-  // Coordinate Worker overlay entrance over the mounted main thread and clean reset on close.
+  // The Worker overlay fades in the same way over the mounted main thread.
   effect(() => {
     const open = props.detailOpen() && props.isWorker();
     if (open === wasWorkerOpen) return;
     wasWorkerOpen = open;
-    untracked(() => {
-      if (!open) {
-        workerSwipe.reset();
-        workerBg.set(1);
-        workerBody.set(1);
-        return;
-      }
-      if (!props.workerHasShare?.()) {
-        workerBg.set(1);
-        workerBody.set(1);
-        workerSwipe.animateIn();
-        return;
-      }
-      workerSwipe.reset();
-      if (reduceMotion()) {
-        workerBg.set(0);
-        workerBody.set(0);
-        void workerBg.timing(1, { duration: 150 });
-        void workerBody.timing(1, { duration: 150 });
-      } else {
-        const ms = duration("sheet");
-        workerBg.set(0);
-        workerBody.set(0);
-        void workerBg.timing(1, { duration: Math.round(ms * 0.45), easing: "easeOut" });
-        void late(workerBody, ms);
-      }
-    });
+    untracked(() => (open ? workerSwipe.animateIn() : workerSwipe.reset()));
   });
 
   // Clear any residual swipe/predictive-back offset whenever a Settings layer closes.
@@ -365,8 +293,6 @@ export function MobileShell(props: MobileShellProps) {
 
   const handleDetailBack = (fromPredictive = false) => {
     if (!props.detailOpen()) return;
-    detailBg.set(1);
-    detailBody.set(1);
     if (fromPredictive) {
       detailSwipe.reset();
       props.onDetailBack();
@@ -377,8 +303,6 @@ export function MobileShell(props: MobileShellProps) {
 
   const handleWorkerBack = (fromPredictive = false) => {
     if (!props.detailOpen() || !props.isWorker()) return;
-    workerBg.set(1);
-    workerBody.set(1);
     if (fromPredictive) {
       workerSwipe.reset();
       props.onWorkerBack();
@@ -387,59 +311,21 @@ export function MobileShell(props: MobileShellProps) {
     workerSwipe.animateOut(() => props.onWorkerBack());
   };
 
-  const onDetailPanStart = () => {
-    detailBg.set(1);
-    detailBody.set(1);
-    detailSwipe.onStart();
-  };
-
-  const onWorkerPanStart = () => {
-    workerBg.set(1);
-    workerBody.set(1);
-    workerSwipe.onStart();
-  };
-
   const onSettingsDirPanStart = () => {
     props.settings.treeOpacity.set(1);
     settingsDirSwipe.onStart();
   };
 
   const finishCloseSettingsPage = (fromSwipe: boolean) => {
-    const tab = props.settings.tab();
-    const id = ++pageMoves;
+    if (!fromSwipe) return settingsPageSwipe.animateOut(() => props.onSettingsPageBack());
     settingsPageSwipe.reset();
-    if (fromSwipe || reduceMotion()) {
-      returningTab.set(null);
-      pageReturnScale.set(1);
-      props.onSettingsPageBack();
-      return;
-    }
-    returningTab.set(tab);
     props.onSettingsPageBack();
-    const ms = duration("screen");
-    pageReturnScale.set(type.title.size / type.body.size);
-    void glide(pageReturnScale, 1, ms).then(() => {
-      if (id === pageMoves) returningTab.set(null);
-    });
   };
 
   const openSettingsPage = (tab: SettingsTab) => {
-    ++pageMoves;
-    returningTab.set(null);
-    settingsPageSwipe.reset();
     props.settings.navOpacity.set(1);
     props.onSettingsPageOpen(tab);
-    if (reduceMotion()) {
-      pageTitleScale.set(1);
-      pageContentOpacity.set(0);
-      void pageContentOpacity.timing(1, { duration: 150 });
-      return;
-    }
-    const ms = duration("screen");
-    pageTitleScale.set(type.body.size / type.title.size);
-    pageContentOpacity.set(0);
-    void glide(pageTitleScale, 1, ms);
-    void late(pageContentOpacity, ms);
+    settingsPageSwipe.animateIn();
   };
 
   // Android hardware back button & predictive back gesture support.
@@ -483,13 +369,7 @@ export function MobileShell(props: MobileShellProps) {
             ? detailSwipe
             : null;
     if (!active || drawerCtrl?.isOpen()) return;
-    if (active === detailSwipe) {
-      detailBg.set(1);
-      detailBody.set(1);
-    } else if (active === workerSwipe) {
-      workerBg.set(1);
-      workerBody.set(1);
-    } else if (active === settingsDirSwipe && (e.phase === "start" || e.phase === "move")) {
+    if (active === settingsDirSwipe && (e.phase === "start" || e.phase === "move")) {
       props.settings.treeOpacity.set(1);
     }
     if (e.phase === "start" || e.phase === "move") {
@@ -505,7 +385,6 @@ export function MobileShell(props: MobileShellProps) {
   });
 
   cleanup(() => {
-    ++pageMoves;
     stopBackPress();
     stopBackProgress();
     detailSwipe.dispose();
@@ -541,10 +420,10 @@ export function MobileShell(props: MobileShellProps) {
           paddingBottom: bottomPad() + space(2),
           pointerEvents: listCovered() ? "none" : "auto",
           translate: [
-            activeTopDragging()
+            !reduceMotion() && activeTopDragging()
               ? activeTopSwipeX().interpolate({
                   inputRange: [0, Math.max(1, width())],
-                  outputRange: [-Math.round(width() * PARALLAX), 0],
+                  outputRange: [-NUDGE, 0],
                   extrapolate: "clamp",
                 })
               : 0,
@@ -552,7 +431,7 @@ export function MobileShell(props: MobileShellProps) {
           ],
         }}
       >
-        {props.list({ settingsRevealed: () => settingsDirSwipe.dragging() })}
+        {props.list()}
       </View>
 
       {/* Subtle scrim revealed only while dragging a Level 2 screen back over Level 1. */}
@@ -586,7 +465,7 @@ export function MobileShell(props: MobileShellProps) {
           importantForAccessibility={props.settings.wanted() || (props.isWorker() && !workerSwipe.dragging()) ? "no-hide-descendants" : "auto"}
           pan={detailCanSwipe() ? { x: detailSwipe.x } : undefined}
           panActivation={detailCanSwipe() ? { edge: "left" } : undefined}
-          onPanStart={detailCanSwipe() ? onDetailPanStart : undefined}
+          onPanStart={detailCanSwipe() ? detailSwipe.onStart : undefined}
           onPanEnd={detailCanSwipe() ? detailSwipe.onEnd : undefined}
           style={{
             position: "absolute",
@@ -594,14 +473,14 @@ export function MobileShell(props: MobileShellProps) {
             right: 0,
             bottom: 0,
             left: 0,
-            zIndex: props.flying() !== null && !props.isWorker() ? 4 : 2,
+            zIndex: 2,
             opacity: detailSwipe.shown,
             pointerEvents: props.settings.wanted() || props.isWorker() || detailSwipe.closing() ? "none" : "auto",
             translate: [
-              workerSwipe.dragging()
+              !reduceMotion() && workerSwipe.dragging()
                 ? workerSwipe.x.interpolate({
                     inputRange: [0, Math.max(1, width())],
-                    outputRange: [-Math.round(width() * PARALLAX), 0],
+                    outputRange: [-NUDGE, 0],
                     extrapolate: "clamp",
                   })
                 : detailSwipe.x.interpolate({
@@ -617,7 +496,7 @@ export function MobileShell(props: MobileShellProps) {
             accessibilityElementsHidden={true}
             importantForAccessibility="no-hide-descendants"
             class="bg-background"
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: detailBg, pointerEvents: "none" }}
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" }}
           />
           <View
             class="flex-1"
@@ -631,14 +510,14 @@ export function MobileShell(props: MobileShellProps) {
           >
             {props.header({ onBack: () => handleDetailBack(false) })}
             {!props.isDraft() && !(kb() > 0 && tightHeight()) && props.workerBar ? (
-              <View style={{ opacity: detailBody }}>{props.workerBar()}</View>
+              props.workerBar()
             ) : null}
-            <View class="flex-1" style={{ minHeight: 0, opacity: detailBody }}>
+            <View class="flex-1" style={{ minHeight: 0 }}>
               {props.flow()}
             </View>
             {props.showComposer() ? (
               <View
-                style={{ paddingBottom: bottomPad(), opacity: detailBody }}
+                style={{ paddingBottom: bottomPad() }}
                 onLayout={(e) => composerHeight.set(e.bounds.size.height)}
               >
                 {props.composer({ compact: tightHeight })}
@@ -681,7 +560,7 @@ export function MobileShell(props: MobileShellProps) {
           importantForAccessibility={props.settings.wanted() ? "no-hide-descendants" : "auto"}
           pan={workerCanSwipe() ? { x: workerSwipe.x } : undefined}
           panActivation={workerCanSwipe() ? { edge: "left" } : undefined}
-          onPanStart={workerCanSwipe() ? onWorkerPanStart : undefined}
+          onPanStart={workerCanSwipe() ? workerSwipe.onStart : undefined}
           onPanEnd={workerCanSwipe() ? workerSwipe.onEnd : undefined}
           style={{
             position: "absolute",
@@ -689,7 +568,7 @@ export function MobileShell(props: MobileShellProps) {
             right: 0,
             bottom: 0,
             left: 0,
-            zIndex: props.flying() !== null && props.isWorker() ? 6 : 4,
+            zIndex: 4,
             opacity: workerSwipe.shown,
             pointerEvents: props.settings.wanted() || workerSwipe.closing() ? "none" : "auto",
             translate: [
@@ -706,7 +585,7 @@ export function MobileShell(props: MobileShellProps) {
             accessibilityElementsHidden={true}
             importantForAccessibility="no-hide-descendants"
             class="bg-background"
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: workerBg, pointerEvents: "none" }}
+            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" }}
           />
           <View
             class="flex-1"
@@ -719,7 +598,7 @@ export function MobileShell(props: MobileShellProps) {
             }}
           >
             {props.workerHeader({ onBack: () => handleWorkerBack(false) })}
-            <View class="flex-1" style={{ minHeight: 0, opacity: workerBody }}>
+            <View class="flex-1" style={{ minHeight: 0 }}>
               {props.workerFlow()}
             </View>
           </View>
@@ -763,10 +642,10 @@ export function MobileShell(props: MobileShellProps) {
             opacity: settingsDirSwipe.shown,
             pointerEvents: props.settings.wanted() && !dirCovered() ? "auto" : "none",
             translate: [
-              settingsPageSwipe.dragging()
+              !reduceMotion() && settingsPageSwipe.dragging()
                 ? settingsPageSwipe.x.interpolate({
                     inputRange: [0, Math.max(1, width())],
-                    outputRange: [-Math.round(width() * PARALLAX), 0],
+                    outputRange: [-NUDGE, 0],
                     extrapolate: "clamp",
                   })
                 : settingsDirSwipe.x.interpolate({
@@ -792,12 +671,7 @@ export function MobileShell(props: MobileShellProps) {
               pointerEvents: "none",
             }}
           />
-          {props.settingsDir({
-            pageShare: (tab) => (props.settingsPageOpen() && props.settings.tab() === tab ? undefined : SETTINGS_PAGE_SHARE(tab)),
-            pageReturnScale,
-            returningTab,
-            onOpenPage: openSettingsPage,
-          })}
+          {props.settingsDir({ onOpenPage: openSettingsPage })}
         </View>
       ) : null}
 
@@ -833,12 +707,7 @@ export function MobileShell(props: MobileShellProps) {
           }}
         >
           <View class="flex-1" style={{ minHeight: 0, paddingBottom: bottomPad() }}>
-            {props.settingsPage({
-              onBack: () => finishCloseSettingsPage(false),
-              titleShare: () => SETTINGS_PAGE_SHARE(props.settings.tab()),
-              titleScale: pageTitleScale,
-              contentOpacity: pageContentOpacity,
-            })}
+            {props.settingsPage({ onBack: () => finishCloseSettingsPage(false) })}
           </View>
         </View>
       ) : null}

@@ -9,7 +9,7 @@ import type { MachineSessions } from "../tree/model";
 import { space, type } from "../ui/tokens";
 import { hairline } from "./controls";
 import { PrefsStore, type PrefsStorage, type PrefsThemes } from "./prefs";
-import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar } from "./Settings";
+import { createSettingsNav, SettingsPane, SettingsSidebar } from "./Settings";
 
 const MACHINES: Machine[] = [
   { id: "local", name: "RaidenMei", online: true },
@@ -123,8 +123,7 @@ function Fixture() {
               onSettings={() => (settings.wanted() ? closeSettings() : settings.show())}
               settingsOpen={settings.wanted}
               settingsRef={(r) => (settingsBtnRef = r)}
-              settingsShare={SETTINGS_SHARE}
-              settingsScale={settings.returnScale}
+              settingsCovers
               deferFocus={settings.deferFocus}
               chromeOpacity={settings.treeOpacity}
             />
@@ -149,7 +148,6 @@ function Fixture() {
                 onSelect={settings.select}
                 onClose={closeSettings}
                 chromeOpacity={settings.navOpacity}
-                titleScale={settings.titleScale}
               />
             </View>
           ) : null}
@@ -255,12 +253,9 @@ function Fixture() {
             <ThreadHeader
               transitionKey={() => "local:s1:main:1"}
               draft={() => false}
-              shareKey={() => null}
-              originFontSize={() => type.title.size}
               title={() => "Real Session Title"}
               folder={() => null}
               parentTitle={() => null}
-              backShareKey={() => null}
               onBack={() => {}}
             />
             <View

@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, type Bounds, type ListRef, type ViewRef } from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MENU_MARGIN, MenuList, menuSide, MIN_MENU_WIDTH, ROW_INSET, spotOf, TRIGGER, TRIGGER_WIDTH } from "../composer/Picker";
 import { Failed } from "../net/core";
@@ -6,7 +6,7 @@ import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
 import { hairline } from "../settings/controls";
 import { Button, Icon, List, Spinner } from "../ui/kit";
-import { bounce, crossFade, curve, duration, early, glide, late, promptReveal, tactile } from "../ui/motion";
+import { crossFade, duration, EASE, NUDGE, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, space, type } from "../ui/tokens";
 import { dirsErrorKey, folderLabel, folderName, type DirsErrorKey } from "./model";
 
@@ -55,41 +55,27 @@ export function FolderPicker(props: FolderPickerProps) {
   const open = signal(false);
   const box = signal({ width: 0, height: 0 });
   const room = signal(Number.POSITIVE_INFINITY);
-  const side = signal<string>(props.placement);
   const place = signal<Place | null>(null);
   const listing = signal<Dirs | null>(null);
   const failure = signal<DirsErrorKey | null>(null);
   /** Core answered this visit's listing; the rows shown before it may be an earlier visit's. */
   const answered = signal(false);
-  /** The menu, fading out over the browser it turned into. */
-  const ghost = signal(false);
-  /** The overlay's root holds the browser's box a frame before the panel grows into it: a root that grows under `animateLayout` keeps its old box in NSH, drawn so on macOS and measured so on Linux. */
-  const framed = signal(false);
   /** The folder going up came from: the parent's list opens scrolled to it. */
   const arriving = signal<string | null>(null);
-  /** The title going up leaves, sinking toward the list as it fades; a list row cannot take it, as List cells mount after the commit. */
-  const leaving = signal<{ text: string; at: Bounds } | null>(null);
-  /** Bumps per move between folders: the title, back key and rows are new views, so shared elements pair with the released ones. */
+  /** Bumps per move between folders: the title, back key and rows are new views, so the new title takes focus. */
   const nav = signal(0);
   const shell = createAnimatedValue(1);
   const reveal = createAnimatedValue(1);
-  const menuShown = createAnimatedValue(1);
   const content = createAnimatedValue(1);
   const rowsShown = createAnimatedValue(1);
-  const backShown = createAnimatedValue(1);
   const spin = createAnimatedValue(0);
-  const leaveShown = createAnimatedValue(1);
-  const leaveY = createAnimatedValue(0);
-  const leaveScale = createAnimatedValue(1);
-  const titleScale = createAnimatedValue(1);
-  const backScale = createAnimatedValue(1);
+  const contentShift = createAnimatedValue(0);
+  const lift = createAnimatedValue(0);
   const cache = new Map<string, Dirs>();
   const mounted = new Map<string, ViewRef>();
   let trigger: ViewRef | undefined;
   const { spot, locate, reposition, cancel: cancelLocate, dispose: disposeLocate } = spotOf(() => trigger);
   const across = computed(() => menuSide(spot()));
-  let root: ViewRef | undefined;
-  let panel: ViewRef | undefined;
   let listRef: ListRef | undefined;
   let moves = 0;
   let hops = 0;
@@ -98,12 +84,10 @@ export function FolderPicker(props: FolderPickerProps) {
   let wantTitle = false;
   /** A late fade covering the rows is running: a listing that lands meanwhile shows with it. */
   let covered = false;
-  let titleAt: Bounds | null = null;
   let focused: string | null = null;
   let pending: string | null = null;
 
   const browsing = computed(() => place() !== null);
-  const menuUp = computed(() => !browsing() || ghost());
   const backPath = computed(() => place()?.back?.path ?? null);
   /** A folder opens once this visit's listing is in, unless it is the drives or cannot be read; one with too many subfolders to list still opens (A42). */
   const openable = computed(() => {
@@ -117,8 +101,6 @@ export function FolderPicker(props: FolderPickerProps) {
   });
   const state = computed(() => (problem() !== null ? "error" : listing() === null ? "loading" : listing()!.dirs.length ? "rows" : "empty"));
   const canOpen = () => !props.disabled();
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
-  const share = (path: string | null) => (reduceMotion() || path === null ? undefined : `${props.testID}:dir:${path}`);
   const bodyHeight = () => Math.max(ITEM_HEIGHT, Math.min(MAX_MENU_HEIGHT, room() - HEADER - BORDERS));
   const menuItems = () => [...props.used().map((d) => ({ value: d, label: folderLabel(d, props.used()) })), { value: BROWSE, label: t("new.dir.browse") }];
 
@@ -136,17 +118,15 @@ export function FolderPicker(props: FolderPickerProps) {
     ++hops;
     cache.clear();
     covered = false;
-    for (const v of [menuShown, content, rowsShown, backShown, leaveShown, titleScale, backScale]) v.set(1);
+    for (const v of [content, rowsShown]) v.set(1);
+    contentShift.set(0);
     spin.set(0);
     batch(() => {
       place.set(null);
       listing.set(null);
       failure.set(null);
       answered.set(false);
-      ghost.set(false);
-      framed.set(false);
       arriving.set(null);
-      leaving.set(null);
     });
   };
 
@@ -157,11 +137,11 @@ export function FolderPicker(props: FolderPickerProps) {
     });
   };
 
-  /** Fades in what a slow listing brings, unless a running late fade already covers it. */
+  /** Fades in what a slow listing brings, unless a running fade already covers it. */
   const arrive = () => {
     if (covered || reduceMotion()) return;
     rowsShown.set(0);
-    void rowsShown.timing(1, { duration: 150 });
+    void slide(rowsShown, 1, duration("sheet"));
   };
 
   const load = (path: string | null) => {
@@ -210,13 +190,13 @@ export function FolderPicker(props: FolderPickerProps) {
         spin.set(1);
       } else {
         spin.set(0);
-        void spin.timing(1, { delay: SPINNER_DELAY, duration: 150 });
+        void spin.timing(1, { delay: SPINNER_DELAY, duration: duration("sheet"), easing: EASE });
       }
     }
     load(next.path);
   };
 
-  /** Moves between folders: down, the pressed row's name becomes the title and the title the back key; up, the back key becomes the title. */
+  /** Moves between folders: the new folder's title and rows fade in from a nudge on the side it lies (A54). */
   const navigate = (how: "down" | "up", next: Place) => {
     wantTitle = true;
     if (reduceMotion()) {
@@ -224,30 +204,11 @@ export function FolderPicker(props: FolderPickerProps) {
       void crossFade(content, () => id === hops && open(), () => go(next));
       return;
     }
-    const ms = duration("sheet");
     const from = place();
-    titleScale.set(type.small.size / type.title.size);
-    void glide(titleScale, 1, ms);
-    if (how === "down") {
-      backShown.set(1);
-      backScale.set(type.title.size / type.small.size);
-      void glide(backScale, 1, ms);
-    } else {
-      backShown.set(0);
-      void late(backShown, ms);
-      if (from && titleAt) {
-        leaving.set({ text: from.title, at: titleAt });
-        leaveShown.set(1);
-        leaveY.set(0);
-        leaveScale.set(1);
-        void glide(leaveY, ITEM_HEIGHT, ms);
-        void glide(leaveScale, type.small.size / type.title.size, ms);
-        void early(leaveShown, ms).then(({ finished }) => finished && leaving.set(null));
-      }
-    }
     arriving.set(how === "up" ? (from?.path ?? null) : null);
-    rowsShown.set(0);
-    cover(late(rowsShown, ms));
+    content.set(0);
+    contentShift.set(how === "down" ? NUDGE : -NUDGE);
+    cover(rise(content, contentShift, duration("sheet")));
     go(next);
   };
 
@@ -263,24 +224,16 @@ export function FolderPicker(props: FolderPickerProps) {
     navigate("up", { path: from.back.path, title: from.back.title, back: null });
   };
 
-  /** Turns the menu into the browser at the home folder; the panel grows to fit as the menu fades out over it. */
-  const browse = (morph: boolean) => {
+  /** Turns the menu into the browser at the home folder, which fades in where the menu was. */
+  const browse = (fades: boolean) => {
     wantTitle = true;
     const home = { path: null, title: "", back: null };
-    if (!morph) return go(home, true);
-    const id = moves;
-    framed.set(true);
-    void root?.measure().then((laid) => {
-      if (!laid || id !== moves) return;
-      const ms = duration("sheet");
-      panel?.animateLayout(bounce(ms));
-      ghost.set(true);
-      menuShown.set(1);
-      void early(menuShown, ms).then(() => ghost.set(false));
+    if (fades) {
       content.set(0);
-      cover(promptReveal(content, ms));
-      go(home, true);
-    });
+      contentShift.set(NUDGE);
+      cover(rise(content, contentShift, duration("sheet")));
+    }
+    go(home, true);
   };
 
   const toggle = () =>
@@ -313,8 +266,9 @@ export function FolderPicker(props: FolderPickerProps) {
     shell.set(1);
     if (next) {
       reveal.set(0);
+      lift.set(props.placement === "top" ? NUDGE / 2 : -NUDGE / 2);
       show();
-      cover(promptReveal(reveal, duration("sheet")));
+      cover(rise(reveal, lift, duration("sheet")));
     } else {
       show();
       if (refocus) restoreFocus();
@@ -425,7 +379,7 @@ export function FolderPicker(props: FolderPickerProps) {
         <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
           <Icon glyph="folder" variant="muted" size="small" label={null} />
         </View>
-        <View sharedElement={share(d().path)} sharedTransition={transition()} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
+        <View style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
           <Text class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}>
             {d().name}
           </Text>
@@ -434,7 +388,7 @@ export function FolderPicker(props: FolderPickerProps) {
     );
   };
 
-  const backKey = (path: string) => (
+  const backKey = () => (
     <View
       testID={`${props.testID}:back`}
       role="button"
@@ -454,29 +408,25 @@ export function FolderPicker(props: FolderPickerProps) {
         marginLeft: -space(2),
         paddingHorizontal: space(2),
         borderRadius: radius.control,
-        opacity: backShown,
         ...tactile("background-color, opacity"),
       }}
     >
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
         <Icon glyph="arrowRight" variant="muted" size="small" label={null} />
       </View>
-      <View sharedElement={share(path)} sharedTransition={transition()} style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
-        <View style={{ transformOrigin: "left center", scale: backScale }}>
-          <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
-            {place()?.back?.title ?? ""}
-          </Text>
-        </View>
+      <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
+        <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+          {place()?.back?.title ?? ""}
+        </Text>
       </View>
     </View>
   );
 
   const header = () => {
     nav();
-    const path = untracked(place)?.path ?? null;
     return (
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: HEADER, paddingHorizontal: ROW_INSET }}>
-        {backPath() !== null ? backKey(backPath()!) : null}
+        {backPath() !== null ? backKey() : null}
         <View
           ref={(el) => {
             if (el && wantTitle) {
@@ -489,31 +439,13 @@ export function FolderPicker(props: FolderPickerProps) {
           focusable
           accessibilityLabel={place()?.title ?? ""}
           onFocus={() => (focused = null)}
-          onLayout={(e) => (titleAt = e.bounds)}
-          sharedElement={share(path)}
-          sharedTransition={transition()}
           style={{ flex: 1, minWidth: 0, overflow: "hidden" }}
         >
-          <View style={{ transformOrigin: "left center", scale: titleScale }}>
-            <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
-              {place()?.title ?? ""}
-            </Text>
-          </View>
+          <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
+            {place()?.title ?? ""}
+          </Text>
         </View>
         {openable() ? <Button testID={`${props.testID}:open`} label={t("new.dir.open")} variant="accent" size="small" onPress={pickHere} /> : null}
-        {leaving() ? (
-          <View
-            accessibilityElementsHidden={true}
-            importantForAccessibility="no-hide-descendants"
-            style={{ position: "absolute", pointerEvents: "none", left: leaving()!.at.origin.x, top: leaving()!.at.origin.y, width: leaving()!.at.size.width, height: leaving()!.at.size.height, justifyContent: "center", opacity: leaveShown }}
-          >
-            <View style={{ transformOrigin: "left center", translate: [0, leaveY], scale: leaveScale }}>
-              <Text class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}>
-                {leaving()!.text}
-              </Text>
-            </View>
-          </View>
-        ) : null}
       </View>
     );
   };
@@ -560,16 +492,14 @@ export function FolderPicker(props: FolderPickerProps) {
   };
 
   const menu = () => (
-    <View style={ghost() ? { position: "absolute", left: 0, right: 0, [side() === "top" ? "bottom" : "top"]: 0, pointerEvents: "none" } : undefined}>
-      <MenuList testID={props.testID} items={menuItems} value={() => props.value() || null} maxHeight={() => room() - BORDERS} reveal={menuShown} onChoose={choose} />
-    </View>
+    <MenuList testID={props.testID} items={menuItems} value={() => props.value() || null} maxHeight={() => room() - BORDERS} onChoose={choose} />
   );
 
   const browser = () => (
-    <View style={{ opacity: content }}>
+    <View style={{ opacity: content, translate: [contentShift, 0] }}>
       {header()}
       {body()}
-      {!ghost() ? <Keys step={step} edge={(end) => focusRow(end ? (listing()?.dirs.length ?? 0) - 1 : 0)} /> : null}
+      <Keys step={step} edge={(end) => focusRow(end ? (listing()?.dirs.length ?? 0) - 1 : 0)} />
     </View>
   );
 
@@ -589,8 +519,6 @@ export function FolderPicker(props: FolderPickerProps) {
         accessibilityLabel={t("new.dir")}
         accessibilityValue={{ text: label() }}
         accessibilityState={{ expanded: open(), disabled: !canOpen() }}
-        sharedBounds={open() ? undefined : `${props.testID}:panel`}
-        sharedTransition={transition()}
         hoverStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
         activeStyle={canOpen() ? { opacity: 0.78 } : undefined}
         focusVisibleStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
@@ -625,28 +553,16 @@ export function FolderPicker(props: FolderPickerProps) {
           margin={MENU_MARGIN}
           onPosition={(e) => {
             room.set(e.available.height);
-            side.set(e.placement);
             void reposition();
           }}
           onPressOutside={() => setOpen(false, true)}
           onCancel={() => setOpen(false, true)}
         >
-          <View
-            ref={(r) => (root = r)}
-            testID={`${props.testID}:frame`}
-            style={
-              framed()
-                ? { width: across().room, height: HEADER + bodyHeight() + BORDERS, alignItems: across().align === "end" ? "flex-end" : "flex-start", justifyContent: side() === "top" ? "flex-end" : "flex-start" }
-                : undefined
-            }
-          >
+          <View testID={`${props.testID}:frame`}>
             <View
-              ref={(r) => (panel = r)}
               testID={`${props.testID}:panel`}
               role={browsing() ? undefined : "menu"}
               accessibilityLabel={t("new.dir")}
-              sharedBounds={`${props.testID}:panel`}
-              sharedTransition={transition()}
               class="bg-card"
               style={{
                 overflow: "hidden",
@@ -656,11 +572,11 @@ export function FolderPicker(props: FolderPickerProps) {
                 borderColor: hairline(),
                 borderRadius: radius.panel,
                 opacity: shell,
+                translate: [0, lift],
               }}
             >
               <View style={{ opacity: reveal }}>
-                {browsing() ? browser() : null}
-                {menuUp() ? menu() : null}
+                {browsing() ? browser() : menu()}
               </View>
             </View>
           </View>

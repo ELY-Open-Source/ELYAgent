@@ -94,21 +94,6 @@ export function classifyCreateError(kind: ErrorKind | null | undefined, message?
   return { key: createErrorKey(kind) };
 }
 
-/** Shared-element key pairing a sidebar row title with the conversation header title. */
-export function titleShareId(machine: string, session: string, thread: string): string {
-  return `title:${machine}:${session}:${thread}`;
-}
-
-/** Shared-element key pairing a Worker header's back button with the main session header title. */
-export function backShareId(machine: string, session: string): string {
-  return `title-back:${machine}:${session}`;
-}
-
-/** Shared-element key pairing a phone Worker strip chip with the Worker thread header title. */
-export function workerBarShareId(machine: string, session: string, role: string): string {
-  return `worker-bar:${machine}:${session}:${role}`;
-}
-
 /** Builds a `session.create` payload preserving both directory and message whitespace; null when required fields are blank. */
 export function createRequest(params: {
   dir: string;

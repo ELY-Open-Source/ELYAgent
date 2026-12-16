@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Session } from "../protocol/Session";
 import type { MachineSessions } from "../tree/model";
-import { backShareId, classifyCreateError, createErrorKey, createRequest, dirsErrorKey, folderLabel, folderName, onlineMachines, pickMachine, titleShareId, usedDirectories } from "./model";
+import { classifyCreateError, createErrorKey, createRequest, dirsErrorKey, folderLabel, folderName, onlineMachines, pickMachine, usedDirectories } from "./model";
 
 const mkSession = (id: string, dir: string, active: number): Session => ({
   id,
@@ -95,12 +95,6 @@ test("createRequest builds single-agent or Swarm payloads and preserves both dir
   expect(createRequest({ dir: "/repo", text: "   ", goal: false, swarm: false, agent: "claude", model: null, workflow: null })).toBeNull();
   expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: true, agent: "claude", model: null, workflow: null })).toBeNull();
   expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: false, agent: null, model: null, workflow: "ely" })).toBeNull();
-});
-
-test("titleShareId and backShareId produce distinct deterministic shared-bounds keys", () => {
-  expect(titleShareId("m1", "s1", "main")).toBe("title:m1:s1:main");
-  expect(titleShareId("m1", "s1", "reviewer")).toBe("title:m1:s1:reviewer");
-  expect(backShareId("m1", "s1")).toBe("title-back:m1:s1");
 });
 
 test("folderName takes the last part of a Windows or Unix path, keeps a backslash inside a Unix name, and keeps drive roots and /", () => {

@@ -2,7 +2,7 @@ import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFoc
 import { t } from "nsh/i18n";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import { TogglePill } from "../settings/controls";
-import { crossFade, curve, duration, promptReveal } from "../ui/motion";
+import { crossFade, duration, slide } from "../ui/motion";
 import { dim } from "../ui/tokens";
 import { MenuPanel, menuSide, spotOf, type PickerItem } from "./Picker";
 
@@ -83,7 +83,7 @@ export function GoalControl(props: GoalControlProps) {
     if (next) {
       reveal.set(0);
       open.set(true);
-      void promptReveal(reveal, duration("sheet"));
+      void slide(reveal, 1, duration("sheet"));
     } else {
       closing.set(false);
       open.set(false);
@@ -147,7 +147,6 @@ export function GoalControl(props: GoalControlProps) {
     else if (kind === "tokens") props.onLimit({ turns: props.limit()?.turns, tokens: n });
   };
 
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
 
   return (
     <View>
@@ -161,8 +160,6 @@ export function GoalControl(props: GoalControlProps) {
         expanded={open}
         onChange={props.onToggle}
         onMenuPress={toggleMenu}
-        sharedBounds={() => (menuMode() && !open() ? "composer-goal" : undefined)}
-        sharedTransition={transition}
         onLayout={(e) => box.set(e.bounds.size)}
         shellOpacity={() => (open() ? 0 : !props.disabled() ? shell : shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }))}
         style={props.style}
@@ -170,7 +167,6 @@ export function GoalControl(props: GoalControlProps) {
       {open() ? (
         <MenuPanel
           testID="composer-goal"
-          sharedId="composer-goal"
           label={() => t("composer.goal")}
           items={items}
           value={chosen}

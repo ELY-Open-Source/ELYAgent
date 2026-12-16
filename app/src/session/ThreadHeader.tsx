@@ -1,7 +1,7 @@
-import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, safeAreaInsets, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, platform, reduceMotion, safeAreaInsets, setAccessibilityFocus, signal, Text, token, View, windowSize, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Icon } from "../ui/kit";
-import { crossFade, curve, duration, glide, late } from "../ui/motion";
+import { crossFade, duration, NUDGE, rise } from "../ui/motion";
 import { columnPadX, icon, radius, row, space, type } from "../ui/tokens";
 
 export type ThreadHeaderProps = {
@@ -9,51 +9,29 @@ export type ThreadHeaderProps = {
   transitionKey: () => string;
   /** A new session's draft: going to it leaves focus to the input, where its first message is written. */
   draft: () => boolean;
-  /** Shared-bounds key matching the clicked sidebar row or Worker back button; null skips shared transition. */
-  shareKey: () => string | null;
-  /** Font size of the source title so resizing text scales smoothly instead of cross-fading. */
-  originFontSize: () => number;
   title: () => string;
   /** The folder of a main thread, shown before its title as a path; null on a Worker thread or a draft. */
   folder: () => string | null;
   /** Main session title shown in the back button on a Worker thread; null on a main thread. */
   parentTitle: () => string | null;
-  /** Shared-bounds key held by the Worker back button so returning continues into the main title. */
-  backShareKey: () => string | null;
   /** When true on phone Level 2, shows a back arrow even without a Worker parentTitle. */
   showBack?: () => boolean;
   /** Moves focus to the title on initial mount (used for phone overlays so focus leaves the covered layer). */
   focusOnMount?: boolean;
   onBack?: () => void;
-  /** Called with the active `shareKey` while the title is gliding, and `null` once settled. */
-  onFlying?: (shareKey: string | null) => void;
 };
 
 const BACK_MAX_WIDTH = 220;
 const FOLDER_MAX_WIDTH = 240;
 
-/** Conversation header paired via NSH `sharedElement` with sidebar rows and the Worker back trigger, scaling text without cross-fading. */
+/** Conversation header: a new thread's path and title fade in from a small nudge in place (A54). */
 export function ThreadHeader(props: ThreadHeaderProps) {
   const insets = safeAreaInsets();
   const displayedTitle = signal(props.title());
   const displayedParent = signal(props.parentTitle());
   const displayedFolder = signal(props.folder());
-  const settledKey = signal<string | null>(null);
-  /** Flips with every new `transitionKey()`, a draft's too, so the new `<View sharedElement>` mounts in the same commit the source row unmounts. */
-  let slotKey = props.transitionKey();
-  let flipped = false;
-  const slot = computed(() => {
-    const key = props.transitionKey();
-    if (key !== slotKey) {
-      slotKey = key;
-      flipped = !flipped;
-    }
-    return flipped;
-  });
-  const sc = createAnimatedValue(1);
   const shown = createAnimatedValue(1);
-  const backShown = createAnimatedValue(1);
-  const folderShown = createAnimatedValue(1);
+  const offset = createAnimatedValue(0);
 
   let titleRef: ViewRef | undefined;
   let moves = 0;
@@ -87,89 +65,33 @@ export function ThreadHeader(props: ThreadHeaderProps) {
     const prevKey = lastKey;
     lastKey = key;
     const id = ++moves;
-    const share = props.shareKey();
     if ((prevKey !== null || props.focusOnMount) && !props.draft()) focusTitle();
-
-    if (reduceMotion()) {
-      sc.set(1);
-      backShown.set(1);
-      folderShown.set(1);
-      props.onFlying?.(null);
-      if (prevKey !== null) {
-        fading = true;
-        void crossFade(shown, () => id === moves, () => {
-          fading = false;
-          displayedTitle.set(props.title());
-          displayedParent.set(props.parentTitle());
-          displayedFolder.set(props.folder());
-        }).then(() => {
-          if (id === moves) fading = false;
-        });
-      } else {
+    const show = () => {
+      displayedTitle.set(props.title());
+      displayedParent.set(props.parentTitle());
+      displayedFolder.set(props.folder());
+    };
+    if (prevKey !== null && reduceMotion()) {
+      fading = true;
+      void crossFade(shown, () => id === moves, () => {
         fading = false;
-        displayedTitle.set(nextTitle);
-        displayedParent.set(nextParent);
-        displayedFolder.set(nextFolder);
-        if (share) {
-          shown.set(0);
-          void shown.timing(1, { duration: 150 });
-        } else {
-          shown.set(1);
-        }
-      }
+        show();
+      }).then(() => {
+        if (id === moves) fading = false;
+      });
       return;
     }
-
     fading = false;
-    const newFolder = nextFolder !== untracked(displayedFolder);
-    displayedTitle.set(nextTitle);
-    displayedParent.set(nextParent);
-    displayedFolder.set(nextFolder);
-    shown.set(1);
-    if (!share) {
-      sc.set(1);
-      backShown.set(1);
-      folderShown.set(1);
-      props.onFlying?.(null);
-      return;
-    }
-
-    const ms = duration("sheet");
-    const startScale = props.originFontSize() / type.title.size;
-    sc.set(startScale);
-    props.onFlying?.(share);
-    const anims: Promise<unknown>[] = [glide(sc, 1, ms)];
-    if (nextParent !== null || props.showBack?.()) {
-      backShown.set(0);
-      anims.push(late(backShown, ms));
-    } else {
-      backShown.set(1);
-    }
-    if (nextFolder !== null && newFolder) {
-      folderShown.set(0);
-      anims.push(late(folderShown, ms));
-    } else {
-      folderShown.set(1);
-    }
-    Promise.all(anims).then(() => {
-      if (id === moves) {
-        settledKey.set(key);
-        props.onFlying?.(null);
-      }
-    });
+    show();
+    if (prevKey === null) return;
+    shown.set(0);
+    offset.set(NUDGE / 2);
+    void rise(shown, offset, duration("sheet"));
   });
 
   cleanup(() => {
     ++moves;
-    props.onFlying?.(null);
   });
-
-  const transition = () => (reduceMotion() ? null : curve(duration("sheet")));
-  const activeShare = () => {
-    const share = props.shareKey();
-    if (reduceMotion() || !share || settledKey() === props.transitionKey()) return undefined;
-    return share;
-  };
 
   const padX = () => columnPadX(windowSize().width);
   const innerWidth = () =>
@@ -186,7 +108,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
   };
 
   return (
-    <View testID="thread-header" style={{ paddingHorizontal: padX(), paddingTop: space(4), paddingBottom: space(2) }}>
+    <View testID="thread-header" style={{ paddingHorizontal: padX(), paddingTop: space(4), paddingBottom: space(2), opacity: shown, translate: [0, offset] }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: row.control }}>
         {displayedParent() !== null ? (
           <View
@@ -207,17 +129,12 @@ export function ThreadHeader(props: ThreadHeaderProps) {
               marginLeft: -space(2),
               paddingHorizontal: space(2),
               borderRadius: radius.control,
-              opacity: backShown,
             }}
           >
             <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
               <Icon glyph="arrowRight" variant="muted" size="small" label={null} />
             </View>
-            <View
-              sharedElement={reduceMotion() ? undefined : (props.backShareKey() ?? undefined)}
-              sharedTransition={transition()}
-              style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}
-            >
+            <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
               <Text
                 class="text-muted-foreground"
                 style={{
@@ -248,7 +165,6 @@ export function ThreadHeader(props: ThreadHeaderProps) {
               alignItems: "center",
               justifyContent: "center",
               borderRadius: radius.control,
-              opacity: backShown,
             }}
           >
             <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
@@ -268,7 +184,6 @@ export function ThreadHeader(props: ThreadHeaderProps) {
               flexShrink: platform.desktop ? 0 : 1,
               minWidth: 0,
               maxWidth: folderMaxWidth(),
-              opacity: folderShown,
             }}
           >
             <Text class="text-muted-foreground" style={{ flexShrink: 1, numberOfLines: 1, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
@@ -279,38 +194,28 @@ export function ThreadHeader(props: ThreadHeaderProps) {
             </Text>
           </View>
         ) : null}
-        {(() => {
-          const renderTitle = () => (
-            <View
-              ref={(el) => {
-                titleRef = el;
-                if (el && pendingFocus) focusTitle();
-              }}
-              testID="thread-title"
-              role="header"
-              focusable
-              accessibilityLabel={displayedTitle()}
-              sharedElement={activeShare()}
-              sharedTransition={transition()}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                overflow: "hidden",
-                opacity: shown,
-              }}
-            >
-              <View style={{ transformOrigin: "left center", scale: sc }}>
-                <Text
-                  class="text-foreground"
-                  style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
-                >
-                  {displayedTitle()}
-                </Text>
-              </View>
-            </View>
-          );
-          return slot() ? renderTitle() : renderTitle();
-        })()}
+        <View
+          ref={(el) => {
+            titleRef = el;
+            if (el && pendingFocus) focusTitle();
+          }}
+          testID="thread-title"
+          role="header"
+          focusable
+          accessibilityLabel={displayedTitle()}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "hidden",
+          }}
+        >
+          <Text
+            class="text-foreground"
+            style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight, numberOfLines: 1 }}
+          >
+            {displayedTitle()}
+          </Text>
+        </View>
       </View>
     </View>
   );

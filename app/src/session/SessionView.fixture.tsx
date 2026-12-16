@@ -15,9 +15,9 @@ import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Workflow } from "../protocol/Workflow";
 import { isSelected, type MachineSessions, type ThreadSelection } from "../tree/model";
 import { SessionTree } from "../tree/SessionTree";
-import { isCompactHeight, space, type } from "../ui/tokens";
+import { isCompactHeight, space } from "../ui/tokens";
 import { newDraft } from "./draft";
-import { backShareId, folderName, titleShareId } from "./model";
+import { folderName } from "./model";
 import { NewSession } from "./NewSession";
 import { ThreadHeader } from "./ThreadHeader";
 
@@ -121,18 +121,12 @@ const FOLDERS: Record<string, { home: string; dirs: Record<string, Dirs> }> = {
   },
 };
 
-type TitleTransition = {
-  share: string | null;
-  fontSize: number;
-};
-
 function Fixture() {
   const machines = signal<MachineSessions[]>(INITIAL_MACHINES());
   const agents = signal<AgentInfo[]>(AGENTS);
-  const nav = signal<{ selection: ThreadSelection; share: string | null; fontSize: number; seq: number } | null>(null);
+  const nav = signal<{ selection: ThreadSelection; seq: number } | null>(null);
   const selected = () => nav()?.selection ?? null;
   const draft = newDraft(machines, () => selected() === null);
-  const flying = signal<string | null>(null);
   const agentCatalogs = signal<Record<string, AgentCatalog>>({});
   let navSeq = 0;
   const lastCreate = signal<string>("none");
@@ -205,26 +199,13 @@ function Fixture() {
     return eventsBySession()[`${cur.session}:${cur.thread}`] ?? [];
   };
 
-  const pick = (next: ThreadSelection, transition?: TitleTransition) => {
+  const pick = (next: ThreadSelection) => {
     if (isSelected(selected(), next.machine, next.session, next.thread)) return;
-    nav.set({
-      selection: next,
-      share: transition?.share ?? null,
-      fontSize: transition?.fontSize ?? type.title.size,
-      seq: ++navSeq,
-    });
-  };
-
-  const pickFromTree = (next: ThreadSelection) => {
-    pick(next, {
-      share: titleShareId(next.machine, next.session, next.thread),
-      fontSize: next.thread === "main" ? type.body.size : type.small.size,
-    });
+    nav.set({ selection: next, seq: ++navSeq });
   };
 
   const leave = () => {
     nav.set(null);
-    flying.set(null);
     draft.reset();
   };
 
@@ -294,7 +275,7 @@ function Fixture() {
     <View testID="fixture" class="flex-1 flex-row bg-background">
       {platform.desktop ? (
         <View testID="sidebar" style={{ width: 280, padding: space(4), gap: space(2) }}>
-        <SessionTree machines={machines} selected={selected} onSelect={pickFromTree} onNew={startNew} flying={flying} />
+        <SessionTree machines={machines} selected={selected} onSelect={pick} onNew={startNew} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(1) }}>
           <View testID="btn-hold" role="button" onPress={() => (holdCreate = true)}>
             <Text style={{ fontSize: 10 }}>hold</Text>
@@ -339,18 +320,15 @@ function Fixture() {
         </View>
         <Text testID="status-dirs" style={{ fontSize: 10 }}>{`dirs:${dirsAsked()}`}</Text>
         <Text testID="status-create" style={{ fontSize: 10 }}>{`created:${lastCreate()}`}</Text>
-        <Text testID="status-flying" style={{ fontSize: 10 }}>{`flying:${flying() ?? "none"}`}</Text>
       </View>
       ) : null}
-      <View testID="thread" class="flex-1" style={{ zIndex: flying() !== null ? 2 : 0 }}>
+      <View testID="thread" class="flex-1">
         <ThreadHeader
           transitionKey={() => {
             const cur = nav();
             return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : `new:${draft.current().rev}`;
           }}
           draft={isDraft}
-          shareKey={() => nav()?.share ?? null}
-          originFontSize={() => nav()?.fontSize ?? type.title.size}
           title={() => {
             const cur = selected();
             if (!cur) return t("session.new");
@@ -365,17 +343,12 @@ function Fixture() {
             if (!cur || cur.thread === "main") return null;
             return currentSession()?.title ?? "";
           }}
-          backShareKey={() => {
-            const cur = selected();
-            return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
-          }}
           onBack={() => {
             const cur = selected();
             if (cur && cur.thread !== "main") {
-              pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
+              pick({ ...cur, thread: "main" });
             }
           }}
-          onFlying={(k) => flying.set(k)}
         />
         <View testID="thread-body" class="flex-1">
           {isDraft() ? null : (

@@ -71,30 +71,20 @@ test("a folder collapses and expands from its row and keeps the selection inside
   expect(app.accessibility("id:session:local:swarm")!.selected).toBe(true);
 });
 
-test("rows a change takes out fade where they were while the rest close up; with reduced motion they fade in 150 ms", async () => {
-  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, clock: {}, storage: { scenario: "single" } });
-  await app.waitFor("id:session:local:swarm");
-  const top = app.layout("id:session-rows")!.y;
-  app.clock!.pause();
-  await app.press(`id:${PAY}:toggle`);
-  expect(app.layout("id:session:local:swarm")!.y - top).toBe(28);
-  expect(app.layout("id:session:local:older")!.y - top).toBe(56);
-  expect(app.layout(`id:${TOOLS}`)!.y - top).toBe(36);
-  await app.clock!.runFor(300);
-  await app.waitUntil(() => !app.shows("id:session:local:swarm") && !app.shows("id:session:local:older"));
-
-  const still = await open("./SessionTree.fixture.tsx", { ...SIZE, clock: {}, reducedMotion: true, storage: { scenario: "single" } });
-  await still.waitFor("id:session:local:swarm");
-  const base = still.layout("id:session-rows")!.y;
-  still.clock!.pause();
-  await still.press(`id:${PAY}:toggle`);
-  expect(still.layout("id:session:local:swarm")!.y - base).toBe(28);
-  expect(still.layout(`id:${TOOLS}`)!.y - base).toBe(36);
-  await still.clock!.runFor(160);
-  await still.waitUntil(() => !still.shows("id:session:local:swarm"));
+test("rows a change takes out leave at once and the rest close up in the same frame, so no two rows ever share a place", async () => {
+  for (const reducedMotion of [false, true]) {
+    const app = await open("./SessionTree.fixture.tsx", { ...SIZE, clock: {}, reducedMotion, storage: { scenario: "single" } });
+    await app.waitFor("id:session:local:swarm");
+    const top = app.layout("id:session-rows")!.y;
+    app.clock!.pause();
+    await app.press(`id:${PAY}:toggle`);
+    expect(app.shows("id:session:local:swarm")).toBe(false);
+    expect(app.shows("id:session:local:older")).toBe(false);
+    expect(app.layout(`id:${TOOLS}`)!.y - top).toBe(36);
+  }
 });
 
-test("Search turns into a field in place and takes the top; matches by title in any case close up while the rest fade where they were; Escape brings it all back and returns the focus", async () => {
+test("Search turns into a field in place and takes the top; matches by title in any case close up while the rest leave at once; Escape brings it all back and returns the focus", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, clock: {}, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
   const head = app.layout("id:new-session")!.y;
@@ -114,11 +104,9 @@ test("Search turns into a field in place and takes the top; matches by title in 
   await app.type("id:search-input", "SAND");
   expect(app.layout(`id:${PLAY}`)!.y - top).toBe(0);
   expect(app.layout("id:session:local:dup")!.y - top).toBe(28);
-  expect(app.layout("id:session:local:older")!.y - top).toBe(56);
-  expect(app.layout(`id:${TOOLS}`)!.y - top).toBe(92);
-  await app.clock!.runFor(300);
-  await app.waitUntil(() => !app.shows("id:session:local:older") && !app.shows(`id:${TOOLS}`) && !app.shows(`id:${PAY}`));
-  expect(app.shows("id:session:local:dup")).toBe(true);
+  expect(app.shows("id:session:local:older")).toBe(false);
+  expect(app.shows(`id:${TOOLS}`)).toBe(false);
+  expect(app.shows(`id:${PAY}`)).toBe(false);
   app.clock!.resume();
 
   await app.keyboard.press("escape");

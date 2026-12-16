@@ -656,77 +656,59 @@ test("with reduced motion the folder browser cross-fades between folders and sti
   expect(folder(app)).toBe("dev");
 });
 
-test("row title pairs via sharedElement, hides the source title during flight, handles rapid interruption, and Worker back glides back", async () => {
+test("a new thread's header changes in place (no title flies) and rapid switches and Worker back settle on the last", async () => {
   const app = await open("./SessionView.fixture.tsx", { ...VIEW, clock: {} });
   await app.waitFor("id:session:m1:s1");
   app.clock!.pause();
 
   await app.press("id:session:m1:s1");
   await app.waitFor("id:thread-title");
-  await app.waitUntil(() => app.shows("text:flying:title:m1:s1:main"));
-
-  // Mid-flight: source row title is hidden (no duplicate fixed+moving copy), target title is visible immediately.
-  await app.clock!.runFor(60);
-  expect(app.viewStyle("id:title:m1:s1")!.opacity).toBe(0);
+  await app.clock!.runFor(40);
   expect(app.accessibility("id:thread-title")!.label).toBe("Refactor payment callback");
-  expect(app.viewStyle("id:thread-title")!.opacity).toBe(1);
+  expect(app.shows("id:title:m1:s1")).toBe(true);
 
-  // Interrupt mid-flight by selecting s2: s1 source title returns to 1, s2 source hides to 0, then both settle cleanly.
+  // Interrupting mid-fade lands on the latest thread.
   await app.press("id:session:m1:s2");
   await app.waitUntil(() => app.accessibility("id:thread-title")!.label === "Audit SQL migrations");
-  await app.clock!.runFor(50);
-  expect(app.viewStyle("id:title:m1:s1")!.opacity).toBe(1);
-  expect(app.viewStyle("id:title:m1:s2")!.opacity).toBe(0);
   await app.clock!.runFor(350);
-  expect(app.shows("text:flying:none")).toBe(true);
-  expect(app.viewStyle("id:title:m1:s2")!.opacity).toBe(1);
+  expect(app.viewStyle("id:thread-header")!.opacity).toBe(1);
+  expect(app.shows("id:title:m1:s2")).toBe(true);
 
   // Workers list under the selected session only: back to s1, then its reviewer.
   await app.press("id:session:m1:s1");
   await app.waitUntil(() => app.accessibility("id:thread-title")!.label === "Refactor payment callback");
   await app.clock!.runFor(350);
-  expect(app.shows("text:flying:none")).toBe(true);
 
-  // Clicking a Worker row hides its source title during flight and shows back button; pressing back returns synchronously.
   await app.press("id:worker:m1:s1:reviewer");
   await app.waitFor("id:thread-back");
-  await app.waitUntil(() => app.shows("text:flying:title:m1:s1:reviewer"));
-  expect(app.viewStyle("id:worker-title:m1:s1:reviewer")!.opacity).toBe(0);
   await app.clock!.runFor(350);
-  expect(app.shows("text:flying:none")).toBe(true);
-  expect(app.viewStyle("id:worker-title:m1:s1:reviewer")!.opacity).toBe(1);
+  expect(app.viewStyle("id:thread-header")!.opacity).toBe(1);
   expect(app.accessibility("id:thread-title")!.label).toBe("reviewer");
   expect(app.shows("id:composer")).toBe(false);
 
   await app.press("id:thread-back");
   await app.waitUntil(() => !app.shows("id:thread-back"));
-  await app.waitUntil(() => app.shows("text:flying:title-back:m1:s1"));
   await app.clock!.runFor(350);
-  expect(app.shows("text:flying:none")).toBe(true);
   expect(app.accessibility("id:thread-title")!.label).toBe("Refactor payment callback");
   expect(app.shows("id:composer")).toBe(true);
 });
 
-test("reduced motion switches thread titles with a 150 ms cross-fade without hiding source rows or moving titles", async () => {
+test("reduced motion switches thread titles with a 150 ms cross-fade without moving them", async () => {
   const app = await open("./SessionView.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true });
   await app.waitFor("id:session:m1:s1");
   app.clock!.pause();
 
   await app.press("id:session:m1:s1");
   await app.waitFor("id:thread-title");
-  await app.clock!.runFor(40);
-  expect(app.shows("text:flying:none")).toBe(true);
-  expect(app.viewStyle("id:title:m1:s1")!.opacity).toBe(1);
-  await app.clock!.runFor(140);
-  expect(app.viewStyle("id:thread-title")!.opacity).toBe(1);
+  await app.clock!.runFor(180);
+  expect(app.viewStyle("id:thread-header")!.opacity).toBe(1);
 
   await app.press("id:session:m1:s2");
   await app.clock!.runFor(35);
   expect(app.accessibility("id:thread-title")!.label).toBe("Refactor payment callback");
-  expect(app.shows("text:flying:none")).toBe(true);
   await app.clock!.runFor(140);
   expect(app.accessibility("id:thread-title")!.label).toBe("Audit SQL migrations");
-  expect(app.viewStyle("id:thread-title")!.opacity).toBe(1);
+  expect(app.viewStyle("id:thread-header")!.opacity).toBe(1);
 });
 
 test("cached thinking level flows from draft picker into session.create and locks onto the created session", async () => {

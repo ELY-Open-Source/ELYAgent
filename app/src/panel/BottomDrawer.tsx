@@ -18,7 +18,7 @@ import {
 import { t } from "nsh/i18n";
 import { hairline, IconKey } from "../settings/controls";
 import { Icon } from "../ui/kit";
-import { crossFade, duration, early, land, late } from "../ui/motion";
+import { crossFade, duration, land, NUDGE, slide } from "../ui/motion";
 import { icon, radius, space, type } from "../ui/tokens";
 import { CONTROL, drawerDetent, drawerGeometry, FAB_RADIUS, FAB_SIZE, HEADER_BUTTONS, PANEL_GAP, PANEL_MARGIN, type DrawerDetent, type PanelMode } from "./model";
 
@@ -63,9 +63,11 @@ export function BottomDrawer(props: BottomDrawerProps) {
 
   const sheetY = createAnimatedValue(1000);
   const sheetShown = createAnimatedValue(1);
+  /** The backdrop's fade when a button opens or closes the sheet; a drag dims it by position instead. */
+  const scrim = createAnimatedValue(1);
   const fabShown = createAnimatedValue(1);
   const pill = createAnimatedValue(0);
-  const pillStretch = createAnimatedValue(1);
+  const bodyShift = createAnimatedValue(0);
   const bodyShown = createAnimatedValue(1);
 
   let fabRef: ViewRef | undefined;
@@ -128,59 +130,68 @@ export function BottomDrawer(props: BottomDrawerProps) {
     });
   });
 
-  const settleTo = (next: DrawerDetent, velocity: number) => {
+  /** Where a detent rests now: read when used, so a keyboard or viewport change during a fade is never undone. */
+  const restOf = (d: "expanded" | "half") => (d === "expanded" ? 0 : geom().halfY);
+
+  /** `dragged`: a release that finishes the drag in place; otherwise a button's change, which fades in place (A54). */
+  const settleTo = (next: DrawerDetent, dragged: boolean) => {
     const id = ++moves;
-    const g = geom();
+    const ms = duration("sheet");
     dragging.set(false);
     if (next === "closed") {
       openTarget.set(false);
       detent.set("closed");
       pendingFocus = false;
+      const gone = () => {
+        if (id !== moves || openTarget()) return;
+        mounted.set(false);
+        props.onOpenChange?.(false);
+        sheetY.set(geom().closedY);
+        sheetShown.set(1);
+        scrim.set(1);
+        fabShown.set(1);
+        focusView(fabRef);
+      };
       if (reduceMotion()) {
-        void sheetShown.timing(0, { duration: 75 }).then(() => {
-          if (id !== moves) return;
-          mounted.set(false);
-          props.onOpenChange?.(false);
-          sheetY.set(g.closedY);
-          sheetShown.set(1);
-          fabShown.set(1);
-          focusView(fabRef);
-        });
+        void sheetShown.timing(0, { duration: 75 }).then(gone);
         return;
       }
-      const ms = duration("sheet");
-      void late(fabShown, ms);
-      void land(sheetY, g.closedY, velocity).then(() => {
-        if (id === moves && !openTarget()) {
-          mounted.set(false);
-          props.onOpenChange?.(false);
-          focusView(fabRef);
-        }
-      });
+      void slide(fabShown, 1, ms);
+      if (dragged) {
+        void land(sheetY, geom().closedY).then(gone);
+        return;
+      }
+      void slide(sheetY, restOf(shownDetent()) + NUDGE, ms);
+      void slide(scrim, 0, ms);
+      void slide(sheetShown, 0, ms).then(gone);
       return;
     }
 
-    const destY = next === "expanded" ? 0 : g.halfY;
     openTarget.set(true);
     mounted.set(true);
     detent.set(next);
+    const show = () => {
+      shownDetent.set(next);
+      sheetY.set(restOf(next));
+      fabShown.set(0);
+    };
     if (reduceMotion()) {
-      if (next === shownDetent()) {
-        sheetY.set(destY);
-        fabShown.set(0);
-        void sheetShown.timing(1, { duration: 75 });
-        return;
-      }
-      void crossFade(sheetShown, () => id === moves, () => {
-        shownDetent.set(next);
-        sheetY.set(destY);
-        fabShown.set(0);
-      });
+      void crossFade(sheetShown, () => id === moves, show);
       return;
     }
-    shownDetent.set(next);
-    sheetShown.set(1);
-    void land(sheetY, destY, velocity);
+    if (dragged) {
+      shownDetent.set(next);
+      void land(sheetY, restOf(next));
+      return;
+    }
+    const half = duration("indicator");
+    void slide(sheetShown, 0, half).then(({ finished }) => {
+      if (!finished || id !== moves) return;
+      show();
+      sheetY.set(restOf(next) + NUDGE);
+      void slide(sheetY, restOf(next), half);
+      void slide(sheetShown, 1, half);
+    });
   };
 
   const openDrawer = () => {
@@ -202,28 +213,34 @@ export function BottomDrawer(props: BottomDrawerProps) {
       });
       return;
     }
-    sheetShown.set(1);
-    sheetY.set(g.closedY);
+    sheetShown.set(0);
+    scrim.set(0);
+    sheetY.set(g.halfY + NUDGE);
     const ms = duration("sheet");
-    void early(fabShown, ms);
-    void land(sheetY, g.halfY, 0);
+    void slide(fabShown, 0, ms);
+    void slide(scrim, 1, ms);
+    void slide(sheetY, g.halfY, ms);
+    void slide(sheetShown, 1, ms);
     focusActiveTab();
   };
 
+  /** A closing drawer takes no input: a second close or a grab cannot reopen it half-faded. */
   const closeDrawer = () => {
-    if (!openTarget() && !mounted()) return;
-    settleTo("closed", 0);
+    if (!openTarget()) return;
+    settleTo("closed", false);
   };
 
   const toggleDetent = () => {
     if (!openTarget()) return;
-    settleTo(detent() === "expanded" ? "half" : "expanded", 0);
+    settleTo(detent() === "expanded" ? "half" : "expanded", false);
   };
 
   const onGrab = () => {
     ++moves;
     dragging.set(true);
     sheetShown.set(1);
+    scrim.set(1);
+    fabShown.set(0);
   };
 
   const onRelease = (e: PanEvent) => {
@@ -237,7 +254,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
         ? "expanded"
         : "half"
       : drawerDetent(curY, e.velocity.y, g.halfY, g.closedY);
-    settleTo(next, e.cancelled ? 0 : e.velocity.y);
+    settleTo(next, true);
   };
 
   const selectMode = (next: PanelMode) => {
@@ -246,19 +263,20 @@ export function BottomDrawer(props: BottomDrawerProps) {
     const id = ++tabMoves;
     const target = next === "followup" ? 0 : 1;
     if (reduceMotion()) {
-      pillStretch.set(1);
+      bodyShift.set(0);
       void crossFade(bodyShown, () => id === tabMoves, () => {
         mode.set(next);
         pill.set(target);
       });
       return;
     }
+    const ms = duration("indicator");
     mode.set(next);
-    bodyShown.set(1);
-    void land(pill, target);
-    void pillStretch.timing(1.38, { duration: 90, easing: "easeOut" }).then(() => {
-      if (id === tabMoves) void land(pillStretch, 1);
-    });
+    bodyShown.set(0);
+    bodyShift.set((next === "files" ? 1 : -1) * NUDGE);
+    void slide(pill, target, ms);
+    void slide(bodyShift, 0, ms);
+    void slide(bodyShown, 1, ms);
   };
 
   props.onControl?.({ isOpen: () => openTarget() || mounted(), close: closeDrawer });
@@ -308,29 +326,31 @@ export function BottomDrawer(props: BottomDrawerProps) {
       {mounted() ? (
         <View
           testID="drawer-layer"
-          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: openTarget() ? "auto" : "none" }}
         >
-          <View
-            testID="drawer-backdrop"
-            role="button"
-            accessibilityLabel={t("panel.close")}
-            onPress={closeDrawer}
-            class="bg-foreground"
-            style={{
-              position: "absolute",
-              top: 0,
-              right: 0,
-              bottom: 0,
-              left: 0,
-              opacity: reduceMotion()
-                ? sheetShown.interpolate({ inputRange: [0, 1], outputRange: [0, 0.36], extrapolate: "clamp" })
-                : sheetY.interpolate({
-                    inputRange: [0, Math.max(1, geom().halfY), Math.max(2, geom().closedY)],
-                    outputRange: [0.42, 0.34, 0],
-                    extrapolate: "clamp",
-                  }),
-            }}
-          />
+          <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: reduceMotion() ? 1 : scrim }}>
+            <View
+              testID="drawer-backdrop"
+              role="button"
+              accessibilityLabel={t("panel.close")}
+              onPress={closeDrawer}
+              class="bg-foreground"
+              style={{
+                position: "absolute",
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
+                opacity: reduceMotion()
+                  ? sheetShown.interpolate({ inputRange: [0, 1], outputRange: [0, 0.36], extrapolate: "clamp" })
+                  : sheetY.interpolate({
+                      inputRange: [0, Math.max(1, geom().halfY), Math.max(2, geom().closedY)],
+                      outputRange: [0.42, 0.34, 0],
+                      extrapolate: "clamp",
+                    }),
+              }}
+            />
+          </View>
 
           <View
             testID="bottom-drawer"
@@ -399,8 +419,6 @@ export function BottomDrawer(props: BottomDrawerProps) {
                       height: 2,
                       borderRadius: 1,
                       translate: [pill.interpolate({ inputRange: [0, 1], outputRange: [0, tabWidth()], extrapolate: "extend" }), 0],
-                      scale: [pillStretch, 1],
-                      transformOrigin: "center center",
                     }}
                   />
                   <View
@@ -497,6 +515,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
                 paddingBottom: sheetPadBottom(),
                 gap: PANEL_GAP,
                 opacity: bodyShown,
+                translate: [bodyShift, 0],
               }}
             >
               {isFollowup() ? (props.followup ? props.followup() : null) : props.files ? props.files() : null}

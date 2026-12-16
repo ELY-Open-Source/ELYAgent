@@ -39,30 +39,22 @@ import type { Session } from "./protocol/Session";
 import { createMachineRpc, createSessionActions } from "./session/actions";
 import { newDraft } from "./session/draft";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
-import { backShareId, folderName, titleShareId } from "./session/model";
+import { folderName } from "./session/model";
 import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
 import { PrefsStore, windowLook } from "./settings/prefs";
-import { createSettingsNav, SETTINGS_SHARE, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
+import { createSettingsNav, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { trayIcon } from "./tray/icon";
 import { fallbackSelection, isSelected, selectionExists, type ThreadSelection } from "./tree/model";
 import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
 import { SessionTree } from "./tree/SessionTree";
-import { type } from "./ui/tokens";
 
-
-type TitleTransition = {
-  share: string | null;
-  fontSize: number;
-};
 
 type NavState = {
   selection: ThreadSelection;
-  share: string | null;
-  fontSize: number;
   seq: number;
 };
 
@@ -82,7 +74,6 @@ function App(props: { prefs: PrefsStore }) {
   const selected = () => nav()?.selection ?? null;
   const view = signal<ThreadView | null>(null);
   const mainView = signal<ThreadView | null>(null);
-  const flying = signal<string | null>(null);
   const flowArea = signal({ width: 0, height: 0 });
   const detailOpen = signal(false);
   const settingsPageOpen = signal(false);
@@ -196,7 +187,6 @@ function App(props: { prefs: PrefsStore }) {
     mainNav.set(null);
     view.set(null);
     mainView.set(null);
-    flying.set(null);
     draft.reset();
     composerState.prunePrefix("new:");
     coreFor(watchedMachine)?.leave();
@@ -241,7 +231,7 @@ function App(props: { prefs: PrefsStore }) {
     cleanup(() => Tray.set(null));
   }
 
-  const pick = (next: ThreadSelection, transition?: TitleTransition) => {
+  const pick = (next: ThreadSelection) => {
     if (isSelected(selected(), next.machine, next.session, next.thread)) return;
     const target = coreFor(next.machine);
     if (!target) return;
@@ -249,12 +239,7 @@ function App(props: { prefs: PrefsStore }) {
       coreFor(watchedMachine)?.leave();
     }
     watchedMachine = next.machine;
-    const nextNav: NavState = {
-      selection: next,
-      share: transition?.share ?? null,
-      fontSize: transition?.fontSize ?? type.title.size,
-      seq: ++navSeq,
-    };
+    const nextNav: NavState = { selection: next, seq: ++navSeq };
     const nextView = target.watch(next.session, next.thread);
     nav.set(nextNav);
     view.set(nextView);
@@ -270,10 +255,7 @@ function App(props: { prefs: PrefsStore }) {
   const pickFromTree = (next: ThreadSelection) => {
     batch(() => {
       closeSettings(false);
-      pick(next, {
-        share: titleShareId(next.machine, next.session, next.thread),
-        fontSize: next.thread === "main" ? type.body.size : type.small.size,
-      });
+      pick(next);
       if (!desktop) detailOpen.set(true);
     });
   };
@@ -483,7 +465,7 @@ function App(props: { prefs: PrefsStore }) {
   const handleDetailBack = () => {
     const cur = selected();
     if (desktop && cur && cur.thread !== "main") {
-      pick({ ...cur, thread: "main" }, { share: backShareId(cur.machine, cur.session), fontSize: type.small.size });
+      pick({ ...cur, thread: "main" });
       return;
     }
     if (!desktop) leave();
@@ -501,16 +483,12 @@ function App(props: { prefs: PrefsStore }) {
         return cur ? `${cur.selection.machine}:${cur.selection.session}:main:${cur.seq}` : `new:${draft.current().rev}`;
       }}
       draft={isDraft}
-      shareKey={() => mainNav()?.share ?? null}
-      originFontSize={() => mainNav()?.fontSize ?? type.title.size}
       title={() => (selected() ? (session()?.title ?? "") : t("session.new"))}
       folder={() => (selected() && session() ? folderName(session()!.dir) : null)}
       parentTitle={() => null}
-      backShareKey={() => null}
       showBack={() => true}
       focusOnMount
       onBack={onBack}
-      onFlying={(k) => flying.set(k)}
     />
   );
 
@@ -521,16 +499,12 @@ function App(props: { prefs: PrefsStore }) {
         return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : "worker:none";
       }}
       draft={() => false}
-      shareKey={() => nav()?.share ?? null}
-      originFontSize={() => nav()?.fontSize ?? type.small.size}
       title={() => selected()?.thread ?? ""}
       folder={() => null}
       parentTitle={() => session()?.title ?? ""}
-      backShareKey={() => null}
       showBack={() => false}
       focusOnMount
       onBack={onBack}
-      onFlying={(k) => flying.set(k)}
     />
   );
 
@@ -541,8 +515,6 @@ function App(props: { prefs: PrefsStore }) {
         return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : `new:${draft.current().rev}`;
       }}
       draft={isDraft}
-      shareKey={() => nav()?.share ?? null}
-      originFontSize={() => nav()?.fontSize ?? type.title.size}
       title={() => {
         const cur = selected();
         if (!cur) return t("session.new");
@@ -557,12 +529,7 @@ function App(props: { prefs: PrefsStore }) {
         if (!cur || cur.thread === "main") return null;
         return session()?.title ?? "";
       }}
-      backShareKey={() => {
-        const cur = selected();
-        return cur && cur.thread !== "main" ? backShareId(cur.machine, cur.session) : null;
-      }}
       onBack={onBack}
-      onFlying={(k) => flying.set(k)}
     />
   );
 
@@ -698,16 +665,15 @@ function App(props: { prefs: PrefsStore }) {
       machine={() => selected()?.machine ?? null}
       session={() => selected()?.session ?? null}
       workers={() => session()?.workers ?? []}
-      activeWorker={() => (isWorker() ? selected()!.thread : null)}
       online={online}
-      onOpen={(role, shareKey) => {
+      onOpen={(role) => {
         const cur = selected();
-        if (cur) pick({ ...cur, thread: role }, { share: shareKey, fontSize: type.small.size });
+        if (cur) pick({ ...cur, thread: role });
       }}
     />
   );
 
-  const renderSessionTree = (settingsRevealed?: () => boolean) => (
+  const renderSessionTree = () => (
     <SessionTree
       machines={machines}
       selected={selected}
@@ -716,13 +682,10 @@ function App(props: { prefs: PrefsStore }) {
       onDelete={desktop ? (target) => deleteTarget.set(target) : undefined}
       onSettings={toggleSettings}
       settingsOpen={settings.wanted}
-      settingsRevealed={settingsRevealed}
       settingsRef={(r) => (settingsBtnRef = r)}
-      settingsShare={SETTINGS_SHARE}
-      settingsScale={settings.returnScale}
+      settingsCovers
       deferFocus={settings.deferFocus}
       chromeOpacity={settings.treeOpacity}
-      flying={flying}
       notice={notice}
       emptyState={desktop ? undefined : mobileEmpty}
     />
@@ -746,9 +709,7 @@ function App(props: { prefs: PrefsStore }) {
                   detailOpen={detailOpen}
                   isDraft={isDraft}
                   isWorker={isWorker}
-                  workerHasShare={() => Boolean(nav()?.share)}
                   showComposer={() => true}
-                  flying={flying}
                   settings={settings}
                   settingsPageOpen={settingsPageOpen}
                   onDetailBack={handleDetailBack}
@@ -761,7 +722,7 @@ function App(props: { prefs: PrefsStore }) {
                     });
                   }}
                   onSettingsPageBack={() => settingsPageOpen.set(false)}
-                  list={({ settingsRevealed }) => renderSessionTree(settingsRevealed)}
+                  list={() => renderSessionTree()}
                   header={({ onBack }) => renderMainHeader(onBack)}
                   workerBar={renderWorkerBar}
                   flow={mobileMainFlow}
@@ -770,30 +731,22 @@ function App(props: { prefs: PrefsStore }) {
                   workerFlow={mobileWorkerFlow}
                   followup={renderFollowup}
                   files={renderFiles}
-                  settingsDir={({ pageShare, pageReturnScale, returningTab, onOpenPage }) => (
+                  settingsDir={({ onOpenPage }) => (
                     <SettingsSidebar
                       active={() => settings.wanted() && !settingsPageOpen()}
-                      covered={() => settings.wanted() && settingsPageOpen()}
                       tab={settings.tab}
                       onSelect={onOpenPage}
                       onClose={() => closeSettings(true)}
                       chromeOpacity={settings.navOpacity}
-                      titleScale={settings.titleScale}
                       showSelection={false}
-                      pageShare={pageShare}
-                      pageReturnScale={pageReturnScale}
-                      returningTab={returningTab}
                     />
                   )}
-                  settingsPage={({ onBack, titleShare, titleScale, contentOpacity }) => (
+                  settingsPage={({ onBack }) => (
                     <SettingsPane
                       prefs={prefs}
                       machines={() => machines().map((m) => m.machine)}
                       tab={settings.tab}
                       onBack={onBack}
-                      titleShare={titleShare}
-                      titleScale={titleScale}
-                      contentOpacity={contentOpacity}
                       connection={renderConnection}
                       agents={renderAgents}
                       workflows={renderWorkflows}
@@ -821,7 +774,6 @@ function App(props: { prefs: PrefsStore }) {
     <DesktopLayout
       prefs={prefs}
       settings={settings}
-      flying={flying}
       onArea={(size) => flowArea.set(size)}
       onHide={() => window?.hide()}
       sessionTree={() => renderSessionTree()}
@@ -832,7 +784,6 @@ function App(props: { prefs: PrefsStore }) {
           onSelect={settings.select}
           onClose={() => closeSettings(true)}
           chromeOpacity={settings.navOpacity}
-          titleScale={settings.titleScale}
         />
       )}
       settingsPane={(translucent) => (

@@ -36,7 +36,6 @@ export function NewSession(props: NewSessionProps) {
       several() ? (
         <Picker
           testID="new-machine"
-          sharedId="new-machine"
           label={() => t("new.machine")}
           display={() => resolved()?.name ?? ""}
           empty={() => t("new.machine.none")}

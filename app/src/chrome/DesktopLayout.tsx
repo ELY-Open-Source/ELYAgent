@@ -1,9 +1,10 @@
-import { colorScheme, platform, token, View, effect, type JSX, type Signal, type ViewStyle } from "nsh";
+import { colorScheme, platform, token, View, effect, reduceMotion, type JSX, type ViewStyle } from "nsh";
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
 import { hairline } from "../settings/controls";
 import { windowLook, withOpacity, type PrefsStore } from "../settings/prefs";
 import type { createSettingsNav } from "../settings/Settings";
 import { space } from "../ui/tokens";
+import { nudge } from "../ui/motion";
 import { WindowBar } from "./WindowBar";
 
 const SIDEBAR = 280;
@@ -11,7 +12,6 @@ const SIDEBAR = 280;
 type DesktopLayoutProps = {
   prefs: PrefsStore;
   settings: ReturnType<typeof createSettingsNav>;
-  flying: Signal<string | null>;
   onArea: (size: { width: number; height: number }) => void;
   onHide: () => void;
   sessionTree: () => JSX.Element;
@@ -36,6 +36,8 @@ export function DesktopLayout(props: DesktopLayoutProps) {
   const translucent = () => prefs.restored() && prefs.backdrop() !== "none";
   const rootBg = () => (translucent() ? withOpacity(token("background"), prefs.opacity()) : token("background"));
   const sidebarWash = () => (translucent() ? (colorScheme() === "dark" ? "#ffffff08" : "#00000008") : undefined);
+  /** The conversation column settles in with its fade back from Settings (A54). */
+  const settled = (): ViewStyle["translate"] => (reduceMotion() ? undefined : [0, nudge(settings.treeOpacity)]);
   const settingsSlotStyle = (): ViewStyle =>
     settings.open()
       ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" as const }) }
@@ -77,7 +79,7 @@ export function DesktopLayout(props: DesktopLayoutProps) {
           ) : null}
         </View>
       </View>
-      <View testID="thread" class="flex-1" style={{ position: "relative", zIndex: props.flying() !== null ? 2 : 0 }}>
+      <View testID="thread" class="flex-1" style={{ position: "relative" }}>
         {settings.navMounted() ? (
           <View accessibilityElementsHidden={!settings.wanted()} importantForAccessibility={!settings.wanted() ? "no-hide-descendants" : "auto"} style={settingsSlotStyle()}>
             {props.settingsPane(translucent)}
@@ -91,8 +93,8 @@ export function DesktopLayout(props: DesktopLayoutProps) {
             settings.treeParked()
               ? { display: "none" }
               : settings.open()
-                ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none", opacity: settings.treeOpacity }
-                : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, ...(settings.wanted() ? { pointerEvents: "none" } : null) }
+                ? { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none", opacity: settings.treeOpacity, translate: settled() }
+                : { flex: 1, minHeight: 0, zIndex: 1, opacity: settings.treeOpacity, translate: settled(), ...(settings.wanted() ? { pointerEvents: "none" } : null) }
           }
         >
           <View testID="thread-stage" class="flex-1" style={{ position: "relative", minHeight: 0 }} onLayout={(e) => props.onArea(e.bounds.size)}>

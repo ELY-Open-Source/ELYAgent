@@ -15,8 +15,7 @@ import { t } from "nsh/i18n";
 import { hairline, IconKey, rowFocus, rowHover } from "../settings/controls";
 import { escapeLayer } from "../ui/escape";
 import { Icon } from "../ui/kit";
-import { Liquid } from "../ui/liquid";
-import { bounce, BOUNCE_CSS, crossFade, duration, early, glide, land, late, press, tactile } from "../ui/motion";
+import { crossFade, duration, NUDGE, press, rise, SETTLE, slide, tactile } from "../ui/motion";
 import { icon, radius, space, type } from "../ui/tokens";
 import { BORDER, CONTROL, FAB_SIZE, HEADER_BUTTONS, nextPanelSize, PANEL_GAP, PANEL_MARGIN, panelGeometry, panelPad, type PanelMode, type PanelSize } from "./model";
 
@@ -32,44 +31,35 @@ export type FloatPanelProps = {
 const MAX_TAB_WIDTH = 104;
 const TAB_TEXT_MIN_WIDTH = 68;
 const HALF_FADE = 75;
-const LIQUID_BRIDGE = { r1: 8, r2: 5, reach: 48, width: 68, height: 22 } as const;
 
 function EscapeKey(props: { onClose: () => void }) {
   escapeLayer({ close: props.onClose, text: true });
   return null;
 }
 
-/** Fixed bottom-right button that liquid-morphs into an opaque panel (Follow-up / Files, compact / expanded) with metaball adhesion and spring bounce. */
+/** Fixed bottom-right button that opens an opaque panel (Follow-up / Files, compact / expanded) in place: the button fades out, the panel fades and rises in (A54). */
 export function FloatPanel(props: FloatPanelProps) {
   const open = signal(false);
   const openTarget = signal(false);
   const mode = signal<PanelMode>("followup");
   const size = signal<PanelSize>("compact");
-  const lifted = signal(false);
-  const bridging = signal(false);
   const hit = signal<"fab" | "panel">("fab");
-  const morphMs = signal(duration("sheet"));
 
   const shown = createAnimatedValue(1);
   const reveal = createAnimatedValue(0);
   const fabShown = createAnimatedValue(1);
-  const neck = createAnimatedValue(0);
-  const bridgeShown = createAnimatedValue(0);
+  const offset = createAnimatedValue(0);
   const pill = createAnimatedValue(0);
-  const pillStretch = createAnimatedValue(1);
   const bodyShown = createAnimatedValue(1);
   const bodyShift = createAnimatedValue(0);
 
-  let shellRef: ViewRef | undefined;
   let fabRef: ViewRef | undefined;
   let followupTabRef: ViewRef | undefined;
   let filesTabRef: ViewRef | undefined;
   let moves = 0;
-  let bridgeMoves = 0;
   let tabMoves = 0;
   let targetSize: PanelSize = "compact";
   let targetMode: PanelMode = "followup";
-  let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
   const panelRadius = () => radius.panel;
 
@@ -93,62 +83,34 @@ export function FloatPanel(props: FloatPanelProps) {
     openTarget.set(next);
     const id = ++moves;
     targetSize = size();
-    clearTimeout(settleTimer);
-    const ms = duration("sheet");
-
+    const swap = () => {
+      open.set(next);
+      hit.set(next ? "panel" : "fab");
+      reveal.set(next ? 1 : 0);
+      fabShown.set(next ? 0 : 1);
+      focusView(next ? activeTabRef() : fabRef);
+    };
     if (reduceMotion()) {
-      ++bridgeMoves;
-      bridging.set(false);
-      lifted.set(false);
-      neck.set(0);
-      bridgeShown.set(0);
-      bodyShift.set(0);
-      void crossFade(shown, () => id === moves, () => {
-        open.set(next);
-        hit.set(next ? "panel" : "fab");
-        reveal.set(next ? 1 : 0);
-        fabShown.set(next ? 0 : 1);
-        focusView(next ? activeTabRef() : fabRef);
-      });
+      offset.set(0);
+      void crossFade(shown, () => id === moves, swap);
       return;
     }
-
-    const bid = ++bridgeMoves;
-    morphMs.set(ms);
-    shown.set(1);
-    lifted.set(true);
-    bridging.set(true);
-    shellRef?.animateLayout(bounce(ms));
-    open.set(next);
-    settleTimer = setTimeout(() => {
-      if (id === moves) lifted.set(false);
-    }, ms);
-    bridgeShown.set(1);
-    void bridgeShown.timing(0, { delay: Math.round(ms * 0.45), duration: Math.round(ms * 0.5), easing: "easeOut" }).then(() => {
-      if (bid === bridgeMoves) bridging.set(false);
-    });
+    const ms = duration("sheet");
     if (next) {
-      reveal.set(0);
-      const handoff = early(fabShown, ms);
-      if (hit() === "fab") {
-        void handoff.then(() => {
-          if (id === moves) hit.set("panel");
-        });
-      }
-      void reveal.timing(1, { delay: Math.round(ms * 0.25), duration: Math.round(ms * 0.55), easing: "easeOut" });
-      void land(neck, LIQUID_BRIDGE.reach);
-      focusView(activeTabRef());
-    } else {
-      const handoff = early(reveal, ms);
-      if (hit() === "panel") {
-        void handoff.then(() => {
-          if (id === moves) hit.set("fab");
-        });
-      }
-      void late(fabShown, ms);
-      void land(neck, 0);
-      focusView(fabRef);
+      swap();
+      shown.set(0);
+      offset.set(NUDGE);
+      void rise(shown, offset, ms);
+      return;
     }
+    const half = duration("indicator");
+    void slide(offset, NUDGE, half);
+    void slide(shown, 0, half).then(({ finished }) => {
+      if (!finished || id !== moves) return;
+      swap();
+      offset.set(0);
+      void slide(shown, 1, half);
+    });
   };
 
   const toggleSize = () => {
@@ -156,24 +118,17 @@ export function FloatPanel(props: FloatPanelProps) {
     const next = nextPanelSize(targetSize);
     targetSize = next;
     const id = ++moves;
-    clearTimeout(settleTimer);
     if (reduceMotion()) {
-      ++bridgeMoves;
-      bridging.set(false);
-      neck.set(0);
-      bridgeShown.set(0);
       void crossFade(shown, () => id === moves, () => size.set(next));
       return;
     }
-    const ms = duration("sheet");
-    morphMs.set(ms);
-    shown.set(1);
-    lifted.set(true);
-    shellRef?.animateLayout(bounce(ms));
-    size.set(next);
-    settleTimer = setTimeout(() => {
-      if (id === moves) lifted.set(false);
-    }, ms);
+    const half = duration("indicator");
+    void slide(offset, NUDGE, half);
+    void slide(shown, 0, half).then(({ finished }) => {
+      if (!finished || id !== moves) return;
+      size.set(next);
+      void rise(shown, offset, half);
+    });
   };
 
   const selectMode = (next: PanelMode) => {
@@ -183,7 +138,6 @@ export function FloatPanel(props: FloatPanelProps) {
     const target = next === "followup" ? 0 : 1;
 
     if (reduceMotion()) {
-      pillStretch.set(1);
       bodyShift.set(0);
       if (next === mode()) {
         void bodyShown.timing(1, { duration: HALF_FADE });
@@ -197,55 +151,28 @@ export function FloatPanel(props: FloatPanelProps) {
     }
 
     const dir = next === "files" ? 1 : -1;
-    const shiftMs = Math.round(duration("indicator") * 0.6);
+    const ms = duration("indicator");
     mode.set(next);
-    bodyShift.set(dir * 8);
-    bodyShown.set(0.3);
-    void glide(bodyShift, 0, shiftMs);
-    void glide(bodyShown, 1, shiftMs);
-    void land(pill, target);
-    void pillStretch.timing(1.38, { duration: 90, easing: "easeOut" }).then(() => {
-      if (id === tabMoves) void land(pillStretch, 1);
-    });
+    bodyShift.set(dir * NUDGE);
+    bodyShown.set(0);
+    void slide(bodyShift, 0, ms);
+    void slide(bodyShown, 1, ms);
+    void slide(pill, target, ms);
   };
 
   cleanup(() => {
     ++moves;
-    ++bridgeMoves;
     ++tabMoves;
-    clearTimeout(settleTimer);
   });
 
   const isFollowup = computed(() => mode() === "followup");
-  const showBody = computed(() => open() || lifted());
-
   return (
     <View
       testID="float-anchor"
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "box-none" }}
     >
       {openTarget() ? <EscapeKey onClose={() => setOpen(false)} /> : null}
-      {bridging() && !reduceMotion() ? (
-        <View
-          testID="float-liquid-bridge"
-          accessibilityElementsHidden={true}
-          importantForAccessibility="no-hide-descendants"
-          style={{
-            position: "absolute",
-            right: PANEL_MARGIN + FAB_SIZE / 2 - (LIQUID_BRIDGE.width - LIQUID_BRIDGE.r1),
-            bottom: PANEL_MARGIN + FAB_SIZE / 2 - LIQUID_BRIDGE.height / 2,
-            zIndex: 5,
-            rotate: "-135deg",
-            transformOrigin: `${LIQUID_BRIDGE.r1}px ${LIQUID_BRIDGE.height / 2}px`,
-            opacity: bridgeShown,
-            pointerEvents: "none",
-          }}
-        >
-          <Liquid {...LIQUID_BRIDGE} at={neck} />
-        </View>
-      ) : null}
       <View
-        ref={(r) => (shellRef = r)}
         testID="float-panel"
         class="bg-card"
         style={{
@@ -257,12 +184,12 @@ export function FloatPanel(props: FloatPanelProps) {
           width: box().width,
           height: box().height,
           borderRadius: box().radius,
-          transitionProperty: reduceMotion() ? "none" : "border-radius",
-          transitionDuration: morphMs(),
-          transitionTimingFunction: BOUNCE_CSS,
           overflow: "hidden",
-          zIndex: lifted() ? 4 : 3,
+          zIndex: 3,
           opacity: shown,
+          transformOrigin: "100% 100%",
+          translate: [0, offset],
+          scale: offset.interpolate({ inputRange: [0, NUDGE], outputRange: [1, SETTLE] }),
         }}
       >
         <View
@@ -313,7 +240,7 @@ export function FloatPanel(props: FloatPanelProps) {
             height: contentBox().height,
             padding: pad(),
             gap: PANEL_GAP,
-            opacity: !open() && !lifted() ? 0 : reveal,
+            opacity: !open() ? 0 : reveal,
             pointerEvents: hit() === "panel" ? "auto" : "none",
           }}
         >
@@ -334,8 +261,6 @@ export function FloatPanel(props: FloatPanelProps) {
                   height: 2,
                   borderRadius: 1,
                   translate: [pill.interpolate({ inputRange: [0, 1], outputRange: [0, tabWidth()], extrapolate: "extend" }), 0],
-                  scale: [pillStretch, 1],
-                  transformOrigin: "center center",
                 }}
               />
               <View
@@ -425,7 +350,7 @@ export function FloatPanel(props: FloatPanelProps) {
             </View>
           </View>
           <View testID="panel-body" class="flex-1" style={{ minHeight: 0, opacity: bodyShown, translate: [bodyShift, 0] }}>
-            {showBody() ? (isFollowup() ? (props.followup ? props.followup() : null) : (props.files ? props.files() : null)) : null}
+            {open() ? (isFollowup() ? (props.followup ? props.followup() : null) : (props.files ? props.files() : null)) : null}
           </View>
         </View>
       </View>

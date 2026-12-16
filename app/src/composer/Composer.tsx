@@ -547,7 +547,6 @@ export function Composer(props: ComposerProps) {
               {!isSwarm() || props.locked() ? (
                 <Picker
                   testID="composer-agent"
-                  sharedId="composer-selector"
                   label={() => (props.locked() ? t("composer.model") : t("composer.agent"))}
                   display={agentDisplay}
                   empty={() => t("composer.agent.none")}
@@ -565,7 +564,6 @@ export function Composer(props: ComposerProps) {
               {showLevel() ? (
                 <Picker
                   testID="composer-level"
-                  sharedId="composer-level"
                   label={() => t("composer.level")}
                   display={levelDisplay}
                   empty={() => t("composer.level")}
@@ -579,7 +577,6 @@ export function Composer(props: ComposerProps) {
               ) : null}
               <Picker
                 testID="composer-workflow"
-                sharedId={props.locked() ? "composer-workflow" : "composer-selector"}
                 label={() => t("composer.workflow")}
                 display={() => resolvedWorkflow() ?? ""}
                 empty={() => t("composer.workflow.none")}

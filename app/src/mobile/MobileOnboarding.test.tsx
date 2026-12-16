@@ -195,18 +195,22 @@ test("Tailscale completing while a swipe-back spring is in flight still finishes
   await app.waitFor("text:pings=1");
 });
 
-test("normal-motion open hides stationary Step 1 row label at 40ms so no ghost text duplicates the flying shared title", async () => {
+test("normal-motion open lays the detail out over the whole screen at once and leaves the chosen row where it was", async () => {
   const app = await open("./MobileOnboarding.fixture.tsx", { ...PHONE, clock: {} });
 
   await app.waitFor("id:onboarding-choose-tailscale");
+  const row = app.layout("id:onboarding-choose-tailscale")!;
   app.clock!.pause();
   await app.press("id:onboarding-choose-tailscale");
   await app.clock!.runFor(40);
 
-  expect(app.shows("id:onboarding-detail")).toBe(true);
-  expect(app.viewStyle("id:onboarding-row-label-tailscale")!.opacity).toBe(0);
+  const detail = app.layout("id:onboarding-detail")!;
+  expect([detail.x, detail.width, detail.height]).toEqual([0, PHONE.width, PHONE.height]);
+  const still = app.layout("id:onboarding-choose-tailscale")!;
+  expect([still.x, still.y, still.width, still.height]).toEqual([row.x, row.y, row.width, row.height]);
 
   await app.clock!.runFor(600);
+  expect(app.viewStyle("id:onboarding-detail")!.opacity).toBe(1);
   app.clock!.resume();
   await app.waitFor("id:connection-tailscale-signin");
 });

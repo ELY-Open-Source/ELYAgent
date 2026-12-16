@@ -10,7 +10,6 @@ import {
   token,
   untracked,
   View,
-  type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
 import { acceptCatalogReply, agentSignature } from "../net/catalog";
@@ -19,7 +18,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Catalog } from "../protocol/Catalog";
 import { Icon, StatusDot } from "../ui/kit";
-import { duration, fade, land, press, promptReveal, shift, tactile } from "../ui/motion";
+import { duration, fade, press, slide, tactile } from "../ui/motion";
 import { dim, icon, space, type } from "../ui/tokens";
 import { AgentLogin, needsLogin } from "./AgentLogin";
 import { AgentModelsDrawer } from "./AgentModelsDrawer";
@@ -75,13 +74,11 @@ type AgentRowProps = {
   onModel: (model: string, on: boolean) => void;
   onEnableAll: (modelIds: string[]) => void;
   onAddModel: (model: string) => Promise<boolean>;
-  onLayoutShift?: () => void;
 };
 
 function AgentRow(props: AgentRowProps) {
   const expanded = signal(false);
   const drawerMounted = signal(false);
-  const turn = createAnimatedValue(0);
   const drawerOpacity = createAnimatedValue(0);
   let drawerMoves = 0;
   cleanup(() => {
@@ -120,14 +117,12 @@ function AgentRow(props: AgentRowProps) {
     untracked(() => {
       if (!ready) {
         ready = true;
-        turn.set(to);
         drawerOpacity.set(to);
         drawerMounted.set(open);
         return;
       }
       const id = ++drawerMoves;
       if (reduceMotion()) {
-        turn.set(to);
         if (open) {
           const wasMounted = drawerMounted();
           drawerMounted.set(true);
@@ -140,12 +135,10 @@ function AgentRow(props: AgentRowProps) {
         }
         return;
       }
-      props.onLayoutShift?.();
-      void land(turn, to);
       if (open) {
         drawerMounted.set(true);
         drawerOpacity.set(0);
-        void promptReveal(drawerOpacity, duration("sheet"));
+        void slide(drawerOpacity, 1, duration("sheet"));
       } else {
         drawerMounted.set(false);
         drawerOpacity.set(0);
@@ -230,7 +223,7 @@ function AgentRow(props: AgentRowProps) {
           >
             {modelsLabel()}
           </Text>
-          <View style={{ ...box, rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }}>
+          <View style={{ ...box, rotate: isExpanded() ? "0deg" : "-90deg" }}>
             <Icon glyph="chevronDown" size="small" variant="muted" label={null} />
           </View>
         </View>
@@ -374,8 +367,6 @@ export function AgentsPage(props: AgentsPageProps) {
   let listSeq = 0;
   let machineGen = 0;
   let customMoves = 0;
-  let listRef: ViewRef | undefined;
-  let pageRef: ViewRef | undefined;
   let lastMachine: string | null = null;
   let lastOnline = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -405,11 +396,10 @@ export function AgentsPage(props: AgentsPageProps) {
       }
       return;
     }
-    pageRef?.animateLayout(shift(duration("sheet")));
     if (next) {
       customMounted.set(true);
       customOpacity.set(0);
-      void promptReveal(customOpacity, duration("sheet"));
+      void slide(customOpacity, 1, duration("sheet"));
     } else {
       customMounted.set(false);
       customOpacity.set(0);
@@ -781,7 +771,7 @@ export function AgentsPage(props: AgentsPageProps) {
           </Text>
         </View>
       ) : (
-        <View ref={(r) => (pageRef = r)} testID="settings-agents" style={{ gap: SECTION_GAP }}>
+        <View testID="settings-agents" style={{ gap: SECTION_GAP }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2), flexWrap: "wrap" }}>
             <ActionKey
               testID="agents-refresh"
@@ -871,7 +861,7 @@ export function AgentsPage(props: AgentsPageProps) {
               <StatusDot label={t("agents.loading")} variant="busy" size="small" />
             </View>
           ) : (
-            <SettingsGroup ref={(r) => (listRef = r)} testID="agents-list">
+            <SettingsGroup testID="agents-list">
               <Each of={agentIds()} key={(id) => id}>
                 {(idRef) => {
                   const id = untracked(idRef);
@@ -913,9 +903,6 @@ export function AgentsPage(props: AgentsPageProps) {
                       onAddModel={(model) => {
                         const m = machine();
                         return m ? addManualModel(m, id, model) : Promise.resolve(false);
-                      }}
-                      onLayoutShift={() => {
-                        if (!reduceMotion()) listRef?.animateLayout(shift(duration("sheet")));
                       }}
                     />
                   );

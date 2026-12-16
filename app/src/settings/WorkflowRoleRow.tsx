@@ -11,7 +11,6 @@ const CELL_H = platform.desktop ? row.control : space(10);
 
 type PickerCellProps = {
   testID: string;
-  sharedId: string;
   label: () => string;
   display: () => string;
   empty: () => string;
@@ -83,7 +82,6 @@ function PickerCell(props: PickerCellProps) {
       ) : (
         <Picker
           testID={props.testID}
-          sharedId={props.sharedId}
           placement="bottom"
           label={props.label}
           display={props.display}
@@ -201,7 +199,6 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const agentCell = () => (
     <PickerCell
       testID={`workflow-role-agent-${rowTag()}`}
-      sharedId={`wf-agent-${rowTag()}`}
       label={() => t("workflows.role.agent")}
       display={agentDisplay}
       empty={agentPlaceholder}
@@ -220,7 +217,6 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const modelCell = () => (
     <PickerCell
       testID={`workflow-role-model-${rowTag()}`}
-      sharedId={`wf-model-${rowTag()}`}
       label={() => t("workflows.role.model")}
       display={modelDisplay}
       empty={() => t("workflows.role.model")}

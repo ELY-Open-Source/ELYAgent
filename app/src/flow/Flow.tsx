@@ -3,8 +3,9 @@ import { t } from "nsh/i18n";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
 import { ActionKey, rowFocus, rowHover } from "../settings/controls";
-import { CodeBlock, Icon, List, Spinner, TextView } from "../ui/kit";
-import { curve, duration, early, glide, land, promptReveal, tactile } from "../ui/motion";
+import { CodeBlock, Icon, List, TextView } from "../ui/kit";
+import { Shimmer } from "../ui/running";
+import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, row as rows, space, type } from "../ui/tokens";
 import { BlockCache, contentText, duration as took, shown, stuckReason, toolGlyph, toolTitle, type Block, type Took } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -93,27 +94,26 @@ function UserBlock(props: { block: BlockOf<"user"> }) {
   );
 }
 
-/** A tool call's input and output: fades in promptly as the row expands, and fades out over the first 30% before shrinking. */
-function ToolDetail(props: { tool: () => Tool; toggles: Toggles; onGone: () => void }) {
+/** A tool call's input and output: fades in and settles under its row, and fades out before it goes. */
+function ToolDetail(props: { tool: () => Tool; toggles: Toggles }) {
   const id = props.tool().id;
   const fresh = props.toggles.takeFresh(id);
   const opacity = createAnimatedValue(fresh ? 0 : 1);
-  if (fresh) reduceMotion() ? opacity.timing(1, { duration: FADE }) : promptReveal(opacity, duration("sheet"));
+  if (fresh) reduceMotion() ? opacity.timing(1, { duration: FADE }) : slide(opacity, 1, duration("sheet"));
   let fading = false;
   effect(() => {
     if (!props.toggles.closing().has(id)) {
       if (fading) {
         fading = false;
-        glide(opacity, 1, reduceMotion() ? FADE : duration("sheet") / 2);
+        slide(opacity, 1, reduceMotion() ? FADE : duration("sheet"));
       }
       return;
     }
     if (fading) return;
     fading = true;
     const n = props.toggles.move(id);
-    (reduceMotion() ? opacity.timing(0, { duration: FADE }) : early(opacity, duration("sheet"))).then(() => {
+    (reduceMotion() ? opacity.timing(0, { duration: FADE }) : slide(opacity, 0, duration("sheet"))).then(() => {
       if (!props.toggles.current(id, n)) return;
-      props.onGone();
       props.toggles.set("closing", id, false);
       props.toggles.set("open", id, false);
     });
@@ -123,7 +123,7 @@ function ToolDetail(props: { tool: () => Tool; toggles: Toggles; onGone: () => v
     return tool.output ?? (tool.content?.length ? contentText(tool.content) : null);
   };
   return (
-    <View style={{ gap: PART_GAP, paddingLeft: icon.box + space(2), opacity }}>
+    <View style={{ gap: PART_GAP, paddingLeft: icon.box + space(2), opacity, translate: reduceMotion() ? undefined : [0, nudge(opacity, -NUDGE / 2)] }}>
       {props.tool().input != null ? <CodeBlock testID={`input:${id}`} variant="panel" title={t("flow.tool.input")} code={shown(props.tool().input)} /> : null}
       {output() != null ? <CodeBlock testID={`output:${id}`} variant="panel" title={t("flow.tool.output")} code={shown(output())} /> : null}
     </View>
@@ -131,26 +131,11 @@ function ToolDetail(props: { tool: () => Tool; toggles: Toggles; onGone: () => v
 }
 
 function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: () => boolean }) {
-  let row: ViewRef | undefined;
   const tool = () => props.block().tool;
   const id = () => tool().id;
   const open = () => props.toggles.open().has(id()) && !props.toggles.closing().has(id());
-  const turn = createAnimatedValue(open() ? 1 : 0);
-  let shownId = id();
-  effect(() => {
-    if (id() === shownId) return;
-    shownId = id();
-    turn.set(open() ? 1 : 0);
-  });
-  const grow = () => {
-    if (!reduceMotion()) row?.animateLayout(curve(duration("sheet")));
-  };
   const toggle = () => {
-    const opening = !open();
-    if (reduceMotion()) turn.set(opening ? 1 : 0);
-    else land(turn, opening ? 1 : 0);
-    if (opening) {
-      grow();
+    if (!open()) {
       props.toggles.opened(id());
     } else {
       props.toggles.set("closing", id(), true);
@@ -158,8 +143,13 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
   };
   const title = () => toolTitle(tool(), t(`tool.kind.${tool().kind ?? "other"}` as const));
   const status = () => tool().status;
+  const titleText = () => (
+    <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+      {title()}
+    </Text>
+  );
   return (
-    <View ref={(r) => (row = r)} style={{ gap: PART_GAP }}>
+    <View style={{ gap: PART_GAP }}>
       <View
         testID={`tool:${id()}`}
         role="button"
@@ -182,7 +172,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: space(1) }}>
-          <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", transform: [{ rotate: turn.interpolate({ inputRange: [0, 1], outputRange: ["-90deg", "0deg"] }) }] }}>
+          <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: open() ? "0deg" : "-90deg" }}>
             <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
           </View>
           <View
@@ -194,13 +184,10 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; online: ()
             <Icon glyph={toolGlyph(tool().kind)} variant="muted" size="small" label={null} />
           </View>
         </View>
-        <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
-          {title()}
-        </Text>
-        {props.online() && (status() === "pending" || status() === "in_progress") ? <Spinner label={title()} variant="dots" size="small" /> : null}
+        {props.online() && (status() === "pending" || status() === "in_progress") ? <Shimmer testID={`running:${id()}`}>{titleText()}</Shimmer> : titleText()}
         {status() === "failed" ? <Icon testID={`failed:${id()}`} glyph="alert" variant="accent" size="small" label={null} /> : null}
       </View>
-      {props.toggles.open().has(id()) ? <ToolDetail tool={tool} toggles={props.toggles} onGone={grow} /> : null}
+      {props.toggles.open().has(id()) ? <ToolDetail tool={tool} toggles={props.toggles} /> : null}
     </View>
   );
 }
@@ -246,7 +233,7 @@ const said = (d: Took): string => (d.key === "time.seconds" ? t(d.key, d.values)
 
 function StuckFooter(props: { events: () => readonly ThreadEvent[]; canContinue: () => boolean; onContinue: () => void }) {
   const opacity = createAnimatedValue(0);
-  reduceMotion() ? opacity.timing(1, { duration: FADE }) : promptReveal(opacity, duration("sheet"));
+  reduceMotion() ? opacity.timing(1, { duration: FADE }) : slide(opacity, 1, duration("sheet"));
   const reason = () => {
     const r = stuckReason(props.events());
     if (!r) console.warn("flow: stuck session without an error event");

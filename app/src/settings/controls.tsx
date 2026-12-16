@@ -17,7 +17,7 @@ import {
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
 import { Icon, Input } from "../ui/kit";
-import { crossFade, curve, duration, glide, land, press, tactile } from "../ui/motion";
+import { crossFade, duration, NUDGE, press, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
 const SWITCH_W = platform.desktop ? 36 : 44;
@@ -45,10 +45,9 @@ export function rowFocus(): string {
 }
 
 /** Single-layer opaque `bg-card` settings group: separates from `bg-background` by surface elevation alone, never an outer border. */
-export function SettingsGroup(props: { ref?: (el: ViewRef | undefined) => void; testID?: string; hidden?: boolean; children?: JSX.Element; style?: ViewStyle }) {
+export function SettingsGroup(props: { testID?: string; hidden?: boolean; children?: JSX.Element; style?: ViewStyle }) {
   return (
     <View
-      ref={props.ref}
       testID={props.testID}
       accessibilityElementsHidden={props.hidden}
       importantForAccessibility={props.hidden ? "no-hide-descendants" : undefined}
@@ -251,19 +250,21 @@ export type ToggleSwitchProps = {
   onChange: (next: boolean) => void;
 };
 
-/** Pill switch with GPU-translated thumb, high-contrast accent track across all 10 themes, and `role="switch"`. */
+/** Pill switch whose thumb fades in at its new end (A54), high-contrast accent track across all 10 themes, and `role="switch"`. */
 export function ToggleSwitch(props: ToggleSwitchProps) {
-  const pos = createAnimatedValue(untracked(props.checked) ? 1 : 0);
+  const knob = createAnimatedValue(1);
+  const shift = createAnimatedValue(0);
   let ready = false;
   effect(() => {
-    const to = props.checked() ? 1 : 0;
+    const on = props.checked();
     untracked(() => {
-      if (!ready || reduceMotion()) {
-        pos.set(to);
+      if (!ready) {
         ready = true;
         return;
       }
-      void land(pos, to);
+      knob.set(0);
+      shift.set(on ? -NUDGE / 2 : NUDGE / 2);
+      void rise(knob, shift, duration("indicator"));
     });
   });
 
@@ -307,7 +308,9 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
           height: SWITCH_KNOB,
           borderRadius: SWITCH_KNOB / 2,
           backgroundColor: knobBg(),
-          translate: [pos.interpolate({ inputRange: [0, 1], outputRange: [0, SWITCH_TRAVEL] }), 0],
+          marginLeft: on() ? SWITCH_TRAVEL : 0,
+          opacity: knob,
+          translate: [shift, 0],
           ...tactile("background-color"),
         }}
       />
@@ -380,7 +383,6 @@ export function InlineInput(props: InlineInputProps) {
 const PILL_INSET = 3;
 const PILL_R = radius.panel - PILL_INSET;
 const PILL_BASE = 100;
-const PILL_REACH = space(2);
 
 export type SegmentedOption<T extends string> = {
   id: T;
@@ -396,14 +398,13 @@ export type SegmentedPillProps<T extends string> = {
   onChange: (next: T) => void;
 };
 
-/** Horizontal segmented control whose concentric capsule stretches toward the chosen tab, then settles (A7). */
+/** Horizontal segmented control whose concentric capsule slides to the chosen tab without stretching (A54). */
 export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
   const pillLeft = createAnimatedValue(PILL_INSET);
   const pillRight = createAnimatedValue(PILL_INSET + PILL_R * 2 + 1);
   const pillShown = createAnimatedValue(0);
 
   const rects = new Map<T, { x: number; w: number }>();
-  let trackWidth = 0;
   let placed = false;
   let animating = false;
   let moves = 0;
@@ -454,21 +455,9 @@ export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
       });
       return;
     }
-    const rightward = initial.left >= start.x;
     const ms = duration("indicator");
-    const first = Math.round(ms * 0.35);
-    const [lead, tail] = rightward ? [pillRight, pillLeft] : [pillLeft, pillRight];
-    const leadInit = rightward ? initial.right : initial.left;
-    const maxRight = trackWidth > 0 ? Math.max(leadInit, trackWidth - PILL_INSET) : leadInit + PILL_REACH;
-    const reach = rightward ? Math.min(maxRight, leadInit + PILL_REACH) : Math.max(PILL_INSET, leadInit - PILL_REACH);
-    void glide(lead, reach, first).then(() => {
-      if (moveId !== moves) return;
-      const t = targetOf();
-      const leadTarget = rightward ? t.right : t.left;
-      const tailTarget = rightward ? t.left : t.right;
-      void Promise.all([land(lead, leadTarget), glide(tail, tailTarget, ms - first)]).then(() => {
-        if (moveId === moves) snap(to);
-      });
+    void Promise.all([slide(pillLeft, initial.left, ms), slide(pillRight, initial.right, ms)]).then(() => {
+      if (moveId === moves) snap(to);
     });
   };
 
@@ -511,9 +500,6 @@ export function SegmentedPill<T extends string>(props: SegmentedPillProps<T>) {
   return (
     <View
       role="tablist"
-      onLayout={(e) => {
-        if (e.bounds.size.width > 0) trackWidth = e.bounds.size.width;
-      }}
       style={{
         position: "relative",
         flexDirection: "row",
@@ -617,8 +603,6 @@ export type TogglePillProps = {
   menuMode?: () => boolean;
   expanded?: () => boolean;
   onMenuPress?: () => void;
-  sharedBounds?: () => string | undefined;
-  sharedTransition?: () => ReturnType<typeof curve> | null;
   onLayout?: (e: { bounds: { size: { width: number; height: number } } }) => void;
   shellOpacity?: () => AnimatedNode | number;
   style?: ViewStyle;
@@ -626,20 +610,6 @@ export type TogglePillProps = {
 
 /** Tactile Orthographic toggle pill (`role="checkbox"` or menu trigger `role="button"`): precision LED pip + Inter label on a strict 4 px grid. */
 export function TogglePill(props: TogglePillProps) {
-  const pulse = createAnimatedValue(untracked(props.checked) ? 1 : 0.75);
-  let ready = false;
-  effect(() => {
-    const to = props.checked() ? 1 : 0.75;
-    untracked(() => {
-      if (!ready || reduceMotion()) {
-        pulse.set(to);
-        ready = true;
-        return;
-      }
-      void land(pulse, to);
-    });
-  });
-
   const on = () => props.checked();
   const off = () => props.disabled();
   const asMenu = () => Boolean(props.menuMode?.());
@@ -654,8 +624,6 @@ export function TogglePill(props: TogglePillProps) {
       disabled={off()}
       focusable={!off()}
       hitSlop={platform.desktop ? undefined : 4}
-      sharedBounds={props.sharedBounds?.()}
-      sharedTransition={props.sharedTransition?.()}
       onLayout={props.onLayout}
       onPress={() => {
         if (off()) return;
@@ -696,7 +664,6 @@ export function TogglePill(props: TogglePillProps) {
             height: PILL_DOT,
             borderRadius: PILL_DOT / 2,
             backgroundColor: on() ? token("accent") : token("ely-led-off"),
-            transform: [{ scale: pulse }],
             ...tactile("background-color"),
           }}
         />
