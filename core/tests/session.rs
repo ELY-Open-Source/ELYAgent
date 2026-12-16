@@ -84,11 +84,63 @@ async fn one_message_runs_one_turn_without_workers_then_waits() {
             Kind::User { text: "hi".into() },
             Kind::Status { status: Status::Running },
             Kind::Text { text: "stub: hi".into() },
+            Kind::Usage { tokens: 8 },
             Kind::Status { status: Status::Waiting },
         ]
     );
     assert_eq!(files, ["main.jsonl", "session.json"], "only the main thread exists");
     assert!(left.is_empty(), "delete left {left:?}");
+}
+
+/// The session's metadata once `done` holds for it, waiting at most 10 seconds.
+async fn meta_once(sessions: &Sessions, id: &str, done: impl Fn(&Meta) -> bool) -> Meta {
+    let start = Instant::now();
+    loop {
+        let meta = sessions.list().into_iter().find(|m| m.id == id).expect("session listed");
+        if done(&meta) {
+            return meta;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "session {id} metadata never matched: {meta:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_and_reset_with_a_new_agent() {
+    let root = workdir("session-rich");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let load = root.join("load");
+    fs::create_dir(&load).unwrap();
+    let load = load.to_str().unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &["--rich", "--crash-on", "2", "--load", load])])).unwrap();
+    let meta = sessions.create(new(&project, "stub", "hi")).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let events = kinds(&sessions, &meta.id);
+    let idle = meta_once(&sessions, &meta.id, |m| m.context.map(|c| c.used) == Some(240)).await;
+    let session_json = root.join("sessions").join(&meta.id).join("session.json");
+    let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_json).unwrap()).unwrap();
+    sessions.set_settings(enabled(vec![stub("stub", &["--load", load])]));
+    sessions.send(&meta.id, "crash".into()).unwrap();
+    wait_for(&sessions, &meta.id, Status::Stuck).await;
+    sessions.send(&meta.id, "again".into()).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let fresh = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let resaved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_json).unwrap()).unwrap();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let json: Vec<serde_json::Value> = events.iter().map(|k| serde_json::to_value(k).unwrap()).collect();
+    let types: Vec<&str> = json.iter().map(|v| v["type"].as_str().unwrap()).collect();
+    assert_eq!(types, ["user", "status", "thought", "plan", "media", "text", "usage", "status"]);
+    assert_eq!(json[2]["text"], "stub: thinking");
+    assert_eq!(json[3]["steps"], serde_json::json!([{"content": "read", "priority": "high", "status": "completed"}, {"content": "reply", "priority": "medium", "status": "in_progress"}]));
+    assert_eq!(json[4], serde_json::json!({"type": "media", "kind": "resource_link", "mime": "image/png", "uri": "file:///shot.png", "name": "shot.png"}));
+    assert_eq!(json[6], serde_json::json!({"type": "usage", "tokens": "stub: hi".len()}));
+    assert_eq!(idle.commands.iter().map(|c| (c.name.as_str(), c.description.as_str())).collect::<Vec<_>>(), [("review", "Review changes")]);
+    assert_eq!(idle.context.map(|c| (c.used, c.size)), Some((240, 1000)));
+    assert_eq!(saved["commands"][0]["name"], "review", "commands are saved with the session");
+    assert_eq!((fresh.commands.len(), fresh.context), (0, None), "the new agent kept the old agent's commands or context");
+    assert!(resaved.get("commands").is_none() && resaved.get("context").is_none(), "{resaved}");
 }
 
 #[tokio::test]
@@ -169,7 +221,7 @@ async fn followup_answers_from_a_fork_while_the_main_turn_runs() {
     assert_eq!(running, Status::Running, "the main turn was interrupted");
     assert_eq!(second.text, "stub: Earlier follow-up questions and answers:\n\nQuestion: first?\nAnswer: stub: first?\n\nQuestion: second?");
     assert_eq!(during, before, "the follow-up added events to the main thread");
-    let finished = [Kind::Text { text: "stub: long".into() }, Kind::Status { status: Status::Waiting }];
+    let finished = [Kind::Text { text: "stub: long".into() }, Kind::Usage { tokens: 10 }, Kind::Status { status: Status::Waiting }];
     assert_eq!(after, [before.as_slice(), &finished].concat(), "the main turn did not finish on its own");
     assert!(matches!(&no_fork, Some(SessionError::Agent(e)) if ErrorKind::of(e) == Some(ErrorKind::NoFork)), "{no_fork:?}");
     assert!(matches!(missing, Some(SessionError::NotFound(_))), "{missing:?}");
@@ -221,6 +273,8 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         title: "t".into(),
         status,
         retrying: false,
+        commands: Vec::new(),
+        context: None,
         acp: Some("stub-1".into()),
         base: None,
         workflow: None,
@@ -413,10 +467,12 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
             Kind::User { text: "first".into() },
             running.clone(),
             Kind::Text { text: "stub: first".into() },
+            Kind::Usage { tokens: 11 },
             Kind::User { text: "second".into() },
             Kind::User { text: "third".into() },
             running,
             Kind::Text { text: "stub: second\n\nthird".into() },
+            Kind::Usage { tokens: 19 },
             Kind::Status { status: Status::Waiting },
         ]
     );

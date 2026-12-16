@@ -56,6 +56,7 @@ test(
       "status:running",
       "text:stub: started",
       "text:stub: long running main task",
+      "usage",
       "status:waiting",
     ]);
 

@@ -895,7 +895,7 @@ async fn acceptance_24_mobile_native_target_via_cloudflare() {
             other => other.to_owned(),
         })
         .collect();
-    assert_eq!(summary, [format!("user:{prompt}"), "status:running".into(), format!("text:stub: {prompt}"), "status:waiting".into()]);
+    assert_eq!(summary, [format!("user:{prompt}"), "status:running".into(), format!("text:stub: {prompt}"), "usage".into(), "status:waiting".into()]);
 
     drop(client);
     core.kill_now();

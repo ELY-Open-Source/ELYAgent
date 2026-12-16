@@ -341,7 +341,7 @@ mod tests {
         Note::Event {
             session: session.into(),
             thread: thread.into(),
-            event: Event { seq: 1, at: 1, kind: Kind::Text { text: "x".into() } },
+            event: Box::new(Event { seq: 1, at: 1, kind: Kind::Text { text: "x".into() } }),
         }
     }
 

@@ -326,10 +326,10 @@ async fn sessions_threads_and_agents_over_the_socket() {
     assert_eq!((&text["session"], &text["thread"], &text["event"]["text"]), (&json!(id), &json!("main"), &json!("stub: hello there")));
     client.push(session_push(&id, Some("waiting"))).await;
     other.push(session_push(&id, Some("waiting"))).await;
-    assert_eq!(types(&client.ok("thread.read", read.clone()).await), ["1:user", "2:status", "3:text", "4:status"]);
-    assert_eq!(types(&client.ok("thread.read", json!({"session": id, "thread": "main", "after": 2})).await), ["3:text", "4:status"]);
+    assert_eq!(types(&client.ok("thread.read", read.clone()).await), ["1:user", "2:status", "3:text", "4:usage", "5:status"]);
+    assert_eq!(types(&client.ok("thread.read", json!({"session": id, "thread": "main", "after": 2})).await), ["3:text", "4:usage", "5:status"]);
     assert_eq!(types(&client.ok("thread.read", json!({"session": id, "thread": "main", "before": 3})).await), ["1:user", "2:status"]);
-    assert_eq!(types(&client.ok("thread.read", json!({"session": id, "thread": "main", "before": 1000})).await).len(), 4);
+    assert_eq!(types(&client.ok("thread.read", json!({"session": id, "thread": "main", "before": 1000})).await).len(), 5);
     assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "main", "after": 1, "before": 3}))).await, "bad_request");
     assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "reviewer"}))).await, "thread_not_found");
     fs::write(project.join("made.txt"), "made\n").unwrap();
@@ -352,8 +352,8 @@ async fn sessions_threads_and_agents_over_the_socket() {
     client.push(|f| f["type"] == "event" && f["event"]["type"] == "user" && f["event"]["text"] == "stop me").await;
     client.ok("session.stop", json!({"session": id})).await;
     client.push(session_push(&id, Some("waiting"))).await;
-    let events = client.ok("thread.read", json!({"session": id, "thread": "main", "after": 4})).await;
-    assert_eq!(types(&events), ["5:user", "6:status", "7:status"]);
+    let events = client.ok("thread.read", json!({"session": id, "thread": "main", "after": 5})).await;
+    assert_eq!(types(&events), ["6:user", "7:status", "8:status"]);
     assert_eq!(events[2]["status"], "waiting");
     assert!(other.pushes.iter().chain(client.pushes.iter()).all(|f| f["type"] != "event" || f["session"] == id.as_str()));
     assert!(other.pushes.iter().all(|f| f["type"] != "event"), "a connection that read no thread got event pushes");
@@ -524,12 +524,12 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     assert_eq!(meta["workers"].as_array().unwrap().len(), 1);
     waiting(&mut client, &id, WAIT).await;
     let main = thread(&mut client, &id, "main").await;
-    assert_eq!(types(&json!(main)), ["1:user", "2:status", "3:consult", "4:text", "5:status"]);
+    assert_eq!(types(&json!(main)), ["1:user", "2:status", "3:consult", "4:text", "5:usage", "6:status"]);
     assert_eq!((&main[0]["text"], &main[2]["role"]), (&json!("`ask tester: hello`"), &json!("tester")));
     let said = main[3]["text"].as_str().unwrap();
     assert!(said.starts_with("stub: PROMPT-MARK") && said.ends_with("[ask tester -> stub: hello]"), "{said}");
     let tester = thread(&mut client, &id, "tester").await;
-    assert_eq!(types(&json!(tester)), ["1:user", "2:status", "3:text", "4:status"]);
+    assert_eq!(types(&json!(tester)), ["1:user", "2:status", "3:text", "4:usage", "5:status"]);
     assert_eq!((&tester[0]["text"], &tester[2]["text"]), (&json!("hello"), &json!("stub: hello")));
     assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "a"}))).await, "thread_not_found");
 
@@ -543,7 +543,7 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     assert_eq!(users.len(), 2, "user messages are the two sent");
     assert!(users.iter().all(|u| !u["text"].as_str().unwrap().contains("stub:")));
     assert_eq!(main.iter().filter(|e| e["type"] == "consult").count(), 2);
-    assert_eq!(thread(&mut client, &id, "tester").await.len(), 8);
+    assert_eq!(thread(&mut client, &id, "tester").await.len(), 10);
 
     let (ok, _, err) = ely(&root, &project.join("sub"), &["ask", "tester"], "hi");
     assert!(!ok && err.contains(&ely::text::ERR_NO_SESSION.replace("{path}", "")[..17]), "{err}");

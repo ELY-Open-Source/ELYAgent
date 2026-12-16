@@ -162,7 +162,7 @@ impl Live {
     fn record_seat(&mut self, role: &str, kinds: Vec<Kind>) -> anyhow::Result<()> {
         let seat = self.seats.get_mut(role).ok_or_else(|| anyhow!("session {} has no Worker {role}", self.meta.id))?;
         for event in seat.thread.append_all(kinds)? {
-            self.notes.send(Note::Event { session: self.meta.id.clone(), thread: role.to_owned(), event }).ok();
+            self.notes.send(Note::Event { session: self.meta.id.clone(), thread: role.to_owned(), event: Box::new(event) }).ok();
         }
         Ok(())
     }
@@ -360,6 +360,9 @@ impl Sessions {
         while let Ok(event) = events.try_recv() {
             self.worker_event(id, role, &agent, event, &mut reply)?;
         }
+        if let Some(usage) = &turn.usage {
+            self.seat_record(id, role, vec![Kind::Usage { tokens: usage.total_tokens }])?;
+        }
         if turn.stop_reason != StopReason::EndTurn {
             bail!(AcpError::Agent(format!("the Worker ended with {:?} instead of a reply", turn.stop_reason)));
         }
@@ -374,8 +377,11 @@ impl Sessions {
                 Kind::Text { text: t }
             }
             acp::Event::Tool(tool) => Kind::Tool(tool),
-            acp::Event::Config(_) => {
-                debug!(session = %id, %role, "Worker config update");
+            acp::Event::Thought(text) => Kind::Thought { text },
+            acp::Event::Media(media) => Kind::Media(media),
+            acp::Event::Plan(steps) => Kind::Plan { steps },
+            acp::Event::Config(_) | acp::Event::Usage { .. } | acp::Event::Commands(_) => {
+                debug!(session = %id, %role, "Worker config, usage or command update");
                 return Ok(());
             }
             acp::Event::ModeLost(mode) => {
@@ -421,12 +427,11 @@ impl Sessions {
             let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
-            tokio::spawn(unrouted(raw));
             let mode = decl.worker.mode.as_deref();
             let (res, options) = open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, mode, [&worker.role.model, &worker.role.level], &BTreeMap::new()).await;
             self.record_catalog(decl.clone(), cat_ctx, options, false);
             match res {
-                Ok(opened) => Ok((conn, opened, decl.worker.mode)),
+                Ok(opened) => Ok((conn, raw, opened, decl.worker.mode)),
                 Err(e) => {
                     if let Err(c) = conn.close().await {
                         warn!(session = %id, %role, error = %c, "Worker agent close after failed open");
@@ -435,12 +440,13 @@ impl Sessions {
                 }
             }
         };
-        let (conn, opened, worker_mode) = tokio::select! {
+        let (conn, mut raw, opened, worker_mode) = tokio::select! {
             started = started => started?,
             _ = closed.wait_for(|c| *c) => bail!("session {id} removed while its Worker {role} started; the agent gets stdin EOF"),
         };
         let (to_seat, rx) = unbounded_channel();
-        conn.deliver(&opened.id, to_seat);
+        conn.adopt(&opened.id, to_seat, None, &mut raw);
+        tokio::spawn(unrouted(raw));
         let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, None));
         let kept = {
             let mut live = self.lock();

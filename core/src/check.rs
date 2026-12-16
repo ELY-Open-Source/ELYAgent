@@ -245,7 +245,7 @@ fn take(event: Event, turned: &mut Turned) {
                 call.done = Some(at);
             }
         }
-        Event::Config(_) => {}
+        Event::Config(_) | Event::Thought(_) | Event::Media(_) | Event::Plan(_) | Event::Usage { .. } | Event::Commands(_) => {}
         Event::ModeLost(mode) => {
             warn!(%mode, "check session left its Worker mode");
             turned.lost = true;

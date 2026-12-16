@@ -394,7 +394,7 @@ async fn acceptance_12_and_13_custom_tester_workflow_and_main_user_counts() {
     let main1 = client.ok("thread.read", json!({"session": sid1, "thread": "main"})).await;
     let main1_arr = main1.as_array().unwrap();
     let types1: Vec<&str> = main1_arr.iter().map(|e| e["type"].as_str().unwrap()).collect();
-    assert_eq!(types1, ["user", "status", "consult", "text", "status", "user", "status", "consult", "text", "status"]);
+    assert_eq!(types1, ["user", "status", "consult", "text", "usage", "status", "user", "status", "consult", "text", "usage", "status"]);
     let users1: Vec<&str> = main1_arr.iter().filter(|e| e["type"] == "user").map(|e| e["text"].as_str().unwrap()).collect();
     assert_eq!(users1, ["`ask tester: verify login flow`", "`ask tester: verify checkout flow`"]);
     let texts1: Vec<&str> = main1_arr.iter().filter(|e| e["type"] == "text").map(|e| e["text"].as_str().unwrap()).collect();
@@ -453,7 +453,7 @@ async fn acceptance_12_and_13_custom_tester_workflow_and_main_user_counts() {
                 turn_texts = 0;
             }
             "text" => turn_texts += 1,
-            "status" | "consult" => {}
+            "status" | "consult" | "usage" => {}
             other => panic!("unexpected event type in main thread: {other}: {ev}"),
         }
     }

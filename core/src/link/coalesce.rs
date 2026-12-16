@@ -126,7 +126,7 @@ impl EventCoalescer {
                     return Ok(());
                 }
                 if self.window.is_none() {
-                    out.push(Frame::Event { session, thread, event });
+                    out.push(Frame::Event { session, thread, event: *event });
                     return Ok(());
                 }
                 let ev_bytes = serde_json::to_vec(&event).map_err(PushError::Encode)?.len() + 1;
@@ -145,7 +145,7 @@ impl EventCoalescer {
                 }
                 let slot = self.pending.get_or_insert_with(|| PendingEvents { session, thread, events: Vec::new(), bytes: ENVELOPE });
                 slot.bytes += ev_bytes;
-                slot.events.push(event);
+                slot.events.push(*event);
                 self.total_bytes += added;
                 self.arm();
                 Ok(())
@@ -168,17 +168,17 @@ mod tests {
         let ev = |seq, text: String| Event { seq, at: 1000 + seq, kind: crate::store::Kind::Text { text } };
 
         // Unwatched thread produces nothing and does not arm the timer.
-        coalescer.push(Note::Event { session: "s2".into(), thread: "main".into(), event: ev(1, "x".into()) }, watch.as_ref(), &mut out).unwrap();
+        coalescer.push(Note::Event { session: "s2".into(), thread: "main".into(), event: Box::new(ev(1, "x".into())) }, watch.as_ref(), &mut out).unwrap();
         assert!(out.is_empty());
         assert!(!coalescer.armed());
 
         // Seven 2.2 MiB events fit under 16 MiB and never bypass the timer; an 8th overflows cleanly.
         let big = "a".repeat(2_200_000);
         for seq in 1..=7u64 {
-            coalescer.push(Note::Event { session: "s1".into(), thread: "main".into(), event: ev(seq, big.clone()) }, watch.as_ref(), &mut out).unwrap();
+            coalescer.push(Note::Event { session: "s1".into(), thread: "main".into(), event: Box::new(ev(seq, big.clone())) }, watch.as_ref(), &mut out).unwrap();
         }
         assert!(out.is_empty(), "oversized batches must never bypass the 250ms cadence");
-        let over = coalescer.push(Note::Event { session: "s1".into(), thread: "main".into(), event: ev(8, big.clone()) }, watch.as_ref(), &mut out);
+        let over = coalescer.push(Note::Event { session: "s1".into(), thread: "main".into(), event: Box::new(ev(8, big.clone())) }, watch.as_ref(), &mut out);
         assert!(matches!(over, Err(PushError::Overflow { .. })), "queue above 4 * PAGE_BYTES must overflow");
 
         let start = Instant::now();
@@ -209,7 +209,7 @@ mod tests {
         let mut next_seq = 7u64;
         while burst_start.elapsed() < Duration::from_millis(600) {
             next_seq += 1;
-            coalescer.push(Note::Event { session: "s1".into(), thread: "main".into(), event: ev(next_seq, format!("m{next_seq}")) }, watch.as_ref(), &mut out).unwrap();
+            coalescer.push(Note::Event { session: "s1".into(), thread: "main".into(), event: Box::new(ev(next_seq, format!("m{next_seq}"))) }, watch.as_ref(), &mut out).unwrap();
             assert!(out.is_empty());
             tokio::select! {
                 _ = coalescer.wait_flush(), if coalescer.armed() => {

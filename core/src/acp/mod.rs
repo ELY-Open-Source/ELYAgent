@@ -3,5 +3,5 @@ pub mod event;
 mod permission;
 
 pub use client::{Connection, Policy, Session, Turn, spawn};
-pub use event::{AcpError, Choice, Event, Tool};
+pub use event::{AcpError, Choice, Command, Event, Media, Step, Tool};
 pub use permission::{approve, command, worker_permission};

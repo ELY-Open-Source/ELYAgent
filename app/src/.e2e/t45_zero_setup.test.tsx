@@ -54,6 +54,7 @@ test(
       "user:hello zero setup",
       "status:running",
       "text:stub: hello zero setup",
+      "usage",
       "status:waiting",
     ]);
     core.close();

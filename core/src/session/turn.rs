@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::StopReason;
 use anyhow::{Context, anyhow, bail};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, warn};
 
@@ -11,7 +12,7 @@ use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
 use super::goal::{self, Brief, Origin, SwarmNotice};
 use super::swarm::Worker;
-use super::{Agent, CANCEL_WAIT, Live, Meta, SessionError, Sessions, busy, close};
+use super::{Agent, CANCEL_WAIT, Live, Meta, SessionError, Sessions, Window, busy, close};
 use crate::acp::{self, AcpError};
 use crate::protocol;
 use crate::store::{Kind, Status};
@@ -263,7 +264,7 @@ impl Sessions {
     }
 
     /// The session's running agent, started first if there is none; cancels startup if stop or delete fires meanwhile.
-    pub(super) async fn agent(&self, id: &str) -> anyhow::Result<Arc<Agent>> {
+    pub(super) async fn agent(self: &Arc<Self>, id: &str) -> anyhow::Result<Arc<Agent>> {
         let (link, mut cancel, epoch) = {
             let live = self.lock();
             let s = live.get(id).filter(|s| !s.deleting && !s.stopping).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
@@ -354,6 +355,11 @@ impl Sessions {
                     while let Ok(event) = events.try_recv() {
                         self.event(id, &agent, event)?;
                     }
+                    if let Some(usage) = &turn.usage {
+                        let mut live = self.lock();
+                        let session = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
+                        session.record(Kind::Usage { tokens: usage.total_tokens }).context("record turn usage")?;
+                    }
                     let completed = turn.stop_reason == StopReason::EndTurn;
                     if !completed && !self.turn_cancelled(id, n) {
                         warn!(session = %id, stop = ?turn.stop_reason, "agent turn ended without EndTurn");
@@ -366,11 +372,58 @@ impl Sessions {
         }
     }
 
+    /// Applies the kept agent's command list and context usage on arrival, idle or not; ends once that agent is no longer the session's.
+    pub(super) async fn metadata(sessions: Weak<Self>, agent: Weak<Agent>, id: String, mut from: UnboundedReceiver<acp::Event>) {
+        while let Some(event) = from.recv().await {
+            let Some(this) = sessions.upgrade() else {
+                debug!(session = %id, "sessions dropped; metadata task ends");
+                return;
+            };
+            let applied = match event {
+                acp::Event::Usage { used, size } => this.update_meta(&id, &agent, false, |meta| meta.context = Some(Window { used, size })),
+                acp::Event::Commands(commands) => {
+                    info!(session = %id, count = commands.len(), "agent commands");
+                    this.update_meta(&id, &agent, true, |meta| meta.commands = commands)
+                }
+                other => {
+                    warn!(session = %id, ?other, "non-metadata event on the metadata channel");
+                    continue;
+                }
+            };
+            match applied {
+                Ok(true) => {}
+                Ok(false) => {
+                    info!(session = %id, "agent replaced or session gone; metadata task ends");
+                    return;
+                }
+                Err(e) => warn!(session = %id, error = %format!("{e:#}"), "agent metadata not applied"),
+            }
+        }
+    }
+
+    /// Changes the session's metadata if `agent` is still its agent, saves it when `save` is set, and pushes it; false when the agent is not current.
+    fn update_meta(&self, id: &str, agent: &Weak<Agent>, save: bool, change: impl FnOnce(&mut Meta)) -> anyhow::Result<bool> {
+        let mut live = self.lock();
+        let Some(session) = live.get_mut(id).filter(|s| s.agent.as_ref().is_some_and(|a| Arc::as_ptr(a) == agent.as_ptr())) else { return Ok(false) };
+        let mut meta = session.meta.clone();
+        change(&mut meta);
+        if save {
+            session.save_meta(&self.root, &meta, false).context("save agent metadata")?;
+        }
+        session.meta = meta;
+        session.publish_meta();
+        Ok(true)
+    }
+
     /// Records one agent event; a failed write ends the turn so the thread never silently loses events.
     fn event(&self, id: &str, agent: &Agent, event: acp::Event) -> anyhow::Result<()> {
         let kind = match event {
             acp::Event::Text(text) => Kind::Text { text },
+            acp::Event::Thought(text) => Kind::Thought { text },
+            acp::Event::Media(media) => Kind::Media(media),
+            acp::Event::Plan(steps) => Kind::Plan { steps },
             acp::Event::Tool(tool) => Kind::Tool(tool),
+            acp::Event::Usage { .. } | acp::Event::Commands(_) => bail!("session {id}: a metadata event bypassed metadata()"),
             acp::Event::Config(options) => {
                 debug!(session = %id, "config update");
                 agent.update_options(options);

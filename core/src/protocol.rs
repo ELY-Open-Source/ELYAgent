@@ -539,7 +539,7 @@ pub enum Frame {
     /// `id` is 0 when the request had no readable id.
     Fail { id: u64, error: Failure },
     /// Push: a session changed, or was deleted when `session` is null.
-    Session { id: String, session: Option<Meta> },
+    Session { id: String, session: Option<Box<Meta>> },
     /// Push: a new event of the thread this connection last read; it may repeat events that read returned.
     Event { session: String, thread: String, event: Event },
     /// Push: coalesced batch of new events of the watched thread (used over Cloudflare uplink at <= 4 frames/s).

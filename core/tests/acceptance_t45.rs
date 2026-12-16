@@ -860,13 +860,13 @@ async fn acceptance_18_and_19_cloudflare_two_machines_and_one_phone() {
                 other => other.to_owned(),
             })
             .collect();
-        let mut expected = Vec::with_capacity(23);
+        let mut expected = Vec::with_capacity(26);
         for (prompt, completed) in [(init_p, true), (d_stop, false), (d_live, true), (p_stop, false), (p_live, true)] {
             expected.push(format!("user:{prompt}"));
             expected.push("status:running".to_owned());
             expected.push("text:stub: started".to_owned());
             if completed {
-                expected.push(format!("text:stub: {prompt}"));
+                expected.extend([format!("text:stub: {prompt}"), "usage".to_owned()]);
             }
             expected.push("status:waiting".to_owned());
         }
@@ -986,9 +986,9 @@ async fn acceptance_21_real_60s_disconnect_and_reconnect() {
     let out = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "nsh test t45_reconnect failed:\n{out}");
 
-    // Also verify on-disk main thread has contiguous 1..=N sequence numbers and exact 6 turns (24 events).
+    // Also verify on-disk main thread has contiguous 1..=N sequence numbers and exact 6 turns (30 events).
     let disk_events = ely::store::read(&cfg_dir.join("sessions").join(&sid).join("main.jsonl"), 0, 200).unwrap();
-    assert_eq!(disk_events.len(), 24, "expected 6 turns x 4 events = 24 events, got {}", disk_events.len());
+    assert_eq!(disk_events.len(), 30, "expected 6 turns x 5 events = 30 events, got {}", disk_events.len());
     for (i, ev) in disk_events.iter().enumerate() {
         assert_eq!(ev.seq, (i as u64) + 1);
     }

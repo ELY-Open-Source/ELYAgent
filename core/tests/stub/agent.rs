@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
+    AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification, ConfigOptionUpdate, ContentBlock, ContentChunk, ForkSessionRequest, ForkSessionResponse, InitializeRequest,
     InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
     PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionCapabilities,
     SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionForkCapabilities, SessionMode,
     SessionModeState, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
     SetSessionModeRequest, SetSessionModeResponse, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind, Usage,
+    ToolCallUpdateFields, ToolKind, Usage, UsageUpdate, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, ResourceLink,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Error, Stdio};
@@ -83,6 +83,9 @@ struct Script {
     /// Comma-separated model specs (`id` or `id:default|opt2|...`) advertised via ACP `model` and `thought_level` config options.
     #[arg(long, value_delimiter = ',')]
     config_models: Vec<String>,
+    /// Send a `review` command after `session/new`, a thought, a two-step plan, 120/1000 context usage and an image link before each reply, and 240/1000 usage 200 ms after it.
+    #[arg(long)]
+    rich: bool,
     /// Append `[cfg: <model>/<level>]` to each reply when `--config-models` is set.
     #[arg(long)]
     report_config: bool,
@@ -576,6 +579,22 @@ fn load_cfg(dir: &Path, session: &str) -> Result<Option<(String, String)>, Error
     Ok(Some((m.to_owned(), l.to_owned())))
 }
 
+/// Streams a thought, a plan, a context usage update and an image link, the updates Core maps besides text and tools.
+fn rich(prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(), Error> {
+    let sid = prompt.session_id.clone();
+    let thought = ContentChunk::new(ContentBlock::Text(TextContent::new("stub: thinking")));
+    cx.send_notification(SessionNotification::new(sid.clone(), SessionUpdate::AgentThoughtChunk(thought)))?;
+    let plan = Plan::new(vec![
+        PlanEntry::new("read", PlanEntryPriority::High, PlanEntryStatus::Completed),
+        PlanEntry::new("reply", PlanEntryPriority::Medium, PlanEntryStatus::InProgress),
+    ]);
+    cx.send_notification(SessionNotification::new(sid.clone(), SessionUpdate::Plan(plan)))?;
+    cx.send_notification(SessionNotification::new(sid.clone(), SessionUpdate::UsageUpdate(UsageUpdate::new(120, 1000))))?;
+    let link = ContentChunk::new(ContentBlock::ResourceLink(ResourceLink::new("shot.png", "file:///shot.png").mime_type("image/png")));
+    cx.send_notification(SessionNotification::new(sid, SessionUpdate::AgentMessageChunk(link)))?;
+    Ok(())
+}
+
 /// Replies with the prompt text and reports the reply's length in bytes as the turn's token usage.
 async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, prompt_n: u32, signal: Arc<Notify>, cx: ConnectionTo<Client>) -> Result<PromptResponse, Error> {
     let session = prompt.session_id.to_string();
@@ -605,6 +624,9 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, prompt
     }
     if script.touch {
         touch(&state, &prompt, &cx).await?;
+    }
+    if script.rich {
+        rich(&prompt, &cx)?;
     }
     let mut text = reply(&prompt);
     if let Some(ely) = &script.ask {
@@ -664,6 +686,13 @@ async fn answer(script: Script, state: Arc<State>, prompt: PromptRequest, prompt
     let tokens = text.len() as u64;
     let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new(text)));
     cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
+    if script.rich {
+        let (sid, late) = (prompt.session_id.clone(), cx.clone());
+        cx.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            late.send_notification(SessionNotification::new(sid, SessionUpdate::UsageUpdate(UsageUpdate::new(240, 1000))))
+        })?;
+    }
     info!(%session, forked, "prompt answered");
     Ok(PromptResponse::new(StopReason::EndTurn).usage(Usage::new(tokens, 0, tokens)))
 }
@@ -681,6 +710,7 @@ async fn main() -> Result<(), Error> {
     let (new_models, load_models, cfg_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
+    let rich = script.rich;
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
     Agent
@@ -707,7 +737,7 @@ async fn main() -> Result<(), Error> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: NewSessionRequest, responder, _cx| {
+            async move |request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
                 if login {
                     warn!("session refused: not logged in");
                     return responder.respond_with_error(Error::auth_required());
@@ -727,7 +757,12 @@ async fn main() -> Result<(), Error> {
                     resp = resp.modes(stub_modes()).config_options(stub_config(&new_models, new_levels_only.as_deref(), &first, &lvl));
                 }
                 info!(session = %id, "session created");
-                responder.respond(resp)
+                responder.respond(resp)?;
+                if rich {
+                    let review = AvailableCommand::new("review", "Review changes");
+                    cx.send_notification(SessionNotification::new(id, SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![review]))))?;
+                }
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )

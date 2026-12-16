@@ -405,7 +405,8 @@
 
 - [x] T65 PRD「不做」与对比文档：`PRD.md`「不做」按修改意见第四节逐项改（推送→手机仍不做、先桌面通知；git 界面收窄为检查点/改动卡片/提交与 PR；终端暂缓；worktree 第二阶段；ACP 暂时保留；自动更新改为更新检查；删除模糊材质一项，与 `BackdropCard` 一致），重数项数；`docs/ui-compare.md` 写 T3 Code / Cindy / Orca / Lody 对比（A55）。其余章节随各条同步。
 - [x] T66 拆文件（不改行为）：`core/src/session/mod.rs` 拆出轮次收尾与队列相关代码到新模块，`app/src/App.tsx` 拆出桌面主栏与侧栏装配；全部测试通过、行为不变。
-- [ ] T67 Core 补齐被丢弃的 ACP 数据：`acp/event.rs` 映射思考（`AgentThoughtChunk`）、计划（`Plan`）、用量（`UsageUpdate` 与轮末 token）、斜杠命令（`AvailableCommandsUpdate`）、非文本内容块（图片/资源记为带类型的占位）；线程事件新增 `thought`、`plan`、`usage`；命令列表存会话元数据经 `session` 推送；测试桩加对应输出；重生成 TS 类型；`agents.md` 同步。
+- [!] T67 Core 补齐被丢弃的 ACP 数据：`acp/event.rs` 映射思考（`AgentThoughtChunk`）、计划（`Plan`）、用量（`UsageUpdate` 与轮末 token）、斜杠命令（`AvailableCommandsUpdate`）、非文本内容块（图片/资源记为带类型的占位）；线程事件新增 `thought`、`plan`、`usage`；命令列表存会话元数据经 `session` 推送；测试桩加对应输出；重生成 TS 类型；`agents.md` 同步。
+  - 未解决（reviewer 第 3 轮打回）：`keep()` 清空旧 agent 的 commands/context 后未推送 session，前端会留着旧值。已按打回意见在 `config.rs` 的 `keep()` 加 `if stale { s.publish_meta(); }`，core 全部测试通过，未经复审；没有测试覆盖"清空后已推送"。
 - [ ] T68 Core 能力表：`initialize` 结果与 `ely check` 合成 `AgentInfo.caps`（续接、分叉、会话模式含计划模式、图片/资源提示词、`authMethods`）；前端现有追问判断改为读 caps；后续新控件在各自任务按 caps 门控。
 - [ ] T69 权限请求转发与权限模式：会话权限模式 `auto`（默认，现状）/`ask`（转发前端审批）/`plan`（agent 有计划模式用之，否则只读规则）；线程事件 `permission`（请求、选项、结果，含 A56 提问）；新请求 `session.permit`；待审批计入会话状态；断线不自动批准；Core 重启时待审批按拒绝记录；测试覆盖批准、拒绝、重启。
 - [ ] T70 提示词内容块：`session.send`/`session.create` 支持图片（base64，≤ 5 MB）与会话目录内文件引用（`resource_link`），按 `promptCapabilities` 校验；用户消息事件记附件元数据。

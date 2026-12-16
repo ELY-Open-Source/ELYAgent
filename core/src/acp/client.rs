@@ -13,7 +13,7 @@ use agent_client_protocol::v1::schema::{
     SetSessionModeRequest, StopReason, TextContent, Usage,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, Client, JsonRpcRequest, LineDirection};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -74,7 +74,25 @@ struct Route {
 
 type Routes = Arc<Mutex<HashMap<String, Route>>>;
 /// Per-session event receivers; a session without one goes to the connection's shared event channel.
-type Sinks = Arc<Mutex<HashMap<String, UnboundedSender<Event>>>>;
+type Sinks = Arc<Mutex<HashMap<String, Sink>>>;
+
+/// Where one session's events go; command and usage updates take `meta` when it is set.
+struct Sink {
+    events: UnboundedSender<Event>,
+    meta: Option<UnboundedSender<Event>>,
+}
+
+impl Sink {
+    fn send(&self, sid: &str, event: Event) {
+        let to = match (&event, &self.meta) {
+            (Event::Usage { .. } | Event::Commands(_), Some(meta)) => meta,
+            _ => &self.events,
+        };
+        if to.send(event).is_err() {
+            warn!(session = %sid, "event receiver dropped");
+        }
+    }
+}
 
 /// Owns a route this call created; dropping it before `ready` removes only its own generation.
 struct Claim {
@@ -323,14 +341,13 @@ impl Connection {
                         if route(&notify_routes, &n) {
                             let sid = n.session_id.to_string();
                             let lost = drift(&notify_routes, &n).map(Event::ModeLost);
-                            let sink = notify_sinks.lock().unwrap_or_else(PoisonError::into_inner).get(&sid).cloned();
+                            let sinks = notify_sinks.lock().unwrap_or_else(PoisonError::into_inner);
+                            let sink = sinks.get(&sid);
                             for e in event::map(n.update).into_iter().chain(lost) {
-                                let sent = match &sink {
-                                    Some(sink) => sink.send(e).is_ok(),
-                                    None => events.send((sid.clone(), e)).is_ok(),
-                                };
-                                if !sent {
-                                    warn!(session = %sid, "event receiver dropped");
+                                match sink {
+                                    Some(sink) => sink.send(&sid, e),
+                                    None if events.send((sid.clone(), e)).is_err() => warn!(session = %sid, "event receiver dropped"),
+                                    None => {}
                                 }
                             }
                         }
@@ -368,7 +385,21 @@ impl Connection {
 
     /// Sends the session's later events to `to` instead of the shared channel.
     pub fn deliver(&self, session: &str, to: UnboundedSender<Event>) {
-        self.sinks.lock().unwrap_or_else(PoisonError::into_inner).insert(session.to_owned(), to);
+        self.sinks.lock().unwrap_or_else(PoisonError::into_inner).insert(session.to_owned(), Sink { events: to, meta: None });
+    }
+
+    /// Moves the session's events already on the shared channel to `to` (commands and usage to `meta` if set), then routes its later events the same way; the sinks lock keeps the agent's order.
+    pub fn adopt(&self, session: &str, to: UnboundedSender<Event>, meta: Option<UnboundedSender<Event>>, shared: &mut UnboundedReceiver<(String, Event)>) {
+        let sink = Sink { events: to, meta };
+        let mut sinks = self.sinks.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Ok((sid, event)) = shared.try_recv() {
+            if sid == session {
+                sink.send(&sid, event);
+            } else {
+                debug!(acp = %sid, ?event, "event of no open session dropped");
+            }
+        }
+        sinks.insert(session.to_owned(), sink);
     }
 
     /// Stops delivering the session's events to its own receiver.

@@ -2,7 +2,7 @@ use std::fmt;
 
 use agent_client_protocol::ErrorCode;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
+    AvailableCommand, AvailableCommandInput, ContentBlock, EmbeddedResourceResource, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
     SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,13 @@ const LOGIN_MESSAGES: [&str; 2] = ["No model selected", "Please log in"];
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Text(String),
+    Thought(String),
+    Media(Media),
     Tool(Tool),
+    Plan(Vec<Step>),
+    /// Context window tokens in use and its size.
+    Usage { used: u64, size: u64 },
+    Commands(Vec<Command>),
     Config(Vec<SessionConfigOption>),
     /// The agent left the Worker mode of a read-only session; the session takes no more prompts.
     ModeLost(String),
@@ -42,13 +48,79 @@ pub struct Tool {
     pub content: Option<Vec<ToolCallContent>>,
 }
 
+/// A non-text block of the agent's reply: its type and where it points, never its bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Media {
+    #[ts(type = "\"image\" | \"audio\" | \"resource\" | \"resource_link\"")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// One entry of the agent's plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Step {
+    pub content: String,
+    #[ts(type = "\"high\" | \"medium\" | \"low\"")]
+    pub priority: PlanEntryPriority,
+    #[ts(type = "\"pending\" | \"in_progress\" | \"completed\"")]
+    pub status: PlanEntryStatus,
+}
+
+/// A slash command the agent offers; `hint` describes its free-text input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Command {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+fn media(block: ContentBlock) -> Option<Media> {
+    let (kind, mime, uri, name) = match block {
+        ContentBlock::Image(i) => ("image", Some(i.mime_type), i.uri, None),
+        ContentBlock::Audio(a) => ("audio", Some(a.mime_type), None, None),
+        ContentBlock::ResourceLink(l) => ("resource_link", l.mime_type, Some(l.uri), Some(l.name)),
+        ContentBlock::Resource(r) => match r.resource {
+            EmbeddedResourceResource::TextResourceContents(t) => ("resource", t.mime_type, Some(t.uri), None),
+            EmbeddedResourceResource::BlobResourceContents(b) => ("resource", b.mime_type, Some(b.uri), None),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Media { kind: kind.into(), mime, uri, name })
+}
+
+fn step(e: PlanEntry) -> Step {
+    Step { content: e.content, priority: e.priority, status: e.status }
+}
+
+fn command(c: AvailableCommand) -> Command {
+    let hint = c.input.and_then(|i| match i {
+        AvailableCommandInput::Unstructured(u) => Some(u.hint),
+        _ => None,
+    });
+    Command { name: c.name, description: c.description, hint }
+}
+
 /// Maps one ACP update to an Ely stream event; updates Ely does not show return None.
 pub fn map(update: SessionUpdate) -> Option<Event> {
     match update {
         SessionUpdate::AgentMessageChunk(c) => match c.content {
             ContentBlock::Text(t) => Some(Event::Text(t.text)),
-            _ => None,
+            other => media(other).map(Event::Media),
         },
+        SessionUpdate::AgentThoughtChunk(c) => match c.content {
+            ContentBlock::Text(t) => Some(Event::Thought(t.text)),
+            other => media(other).map(Event::Media),
+        },
+        SessionUpdate::Plan(p) => Some(Event::Plan(p.entries.into_iter().map(step).collect())),
+        SessionUpdate::UsageUpdate(u) => Some(Event::Usage { used: u.used, size: u.size }),
+        SessionUpdate::AvailableCommandsUpdate(u) => Some(Event::Commands(u.available_commands.into_iter().map(command).collect())),
         SessionUpdate::ToolCall(c) => Some(Event::Tool(Tool {
             id: c.tool_call_id.to_string(),
             title: Some(c.title),
@@ -180,8 +252,8 @@ impl std::error::Error for AcpError {}
 mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{
-        ConfigOptionUpdate, ContentChunk, TextContent, ToolCall, ToolCallUpdate,
-        ToolCallUpdateFields, UsageUpdate,
+        AvailableCommandsUpdate, ConfigOptionUpdate, ContentChunk, ImageContent, Plan, TextContent, ToolCall, ToolCallUpdate,
+        ToolCallUpdateFields, UnstructuredCommandInput, UsageUpdate,
     };
     use serde_json::json;
 
@@ -208,12 +280,19 @@ mod tests {
     }
 
     #[test]
-    fn drops_replayed_user_text_thoughts_and_usage() {
+    fn drops_replayed_user_text_and_maps_thoughts_plans_usage_commands_and_media() {
         let user = SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("q"))));
-        let thought = SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("t"))));
         assert_eq!(map(user), None);
-        assert_eq!(map(thought), None);
-        assert_eq!(map(SessionUpdate::UsageUpdate(UsageUpdate::new(10, 100))), None);
+        let thought = SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("t"))));
+        assert_eq!(map(thought), Some(Event::Thought("t".into())));
+        assert_eq!(map(SessionUpdate::UsageUpdate(UsageUpdate::new(10, 100))), Some(Event::Usage { used: 10, size: 100 }));
+        let plan = Plan::new(vec![PlanEntry::new("a", PlanEntryPriority::Low, PlanEntryStatus::Pending)]);
+        assert_eq!(map(SessionUpdate::Plan(plan)), Some(Event::Plan(vec![Step { content: "a".into(), priority: PlanEntryPriority::Low, status: PlanEntryStatus::Pending }])));
+        let review = AvailableCommand::new("review", "Review").input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("what to review")));
+        let commands = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![review]));
+        assert_eq!(map(commands), Some(Event::Commands(vec![Command { name: "review".into(), description: "Review".into(), hint: Some("what to review".into()) }])));
+        let image = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Image(ImageContent::new("AAAA", "image/png"))));
+        assert_eq!(map(image), Some(Event::Media(Media { kind: "image".into(), mime: Some("image/png".into()), uri: None, name: None })));
     }
 
     #[test]

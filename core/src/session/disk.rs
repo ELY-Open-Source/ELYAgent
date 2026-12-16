@@ -175,6 +175,8 @@ mod tests {
             title: "t".into(),
             status,
             retrying: false,
+            commands: Vec::new(),
+            context: None,
             acp: None,
             base: None,
             workflow: None,

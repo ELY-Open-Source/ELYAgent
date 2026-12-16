@@ -448,7 +448,7 @@ async fn acceptance_1_session_continues_after_frontend_disconnects() {
     let final_meta = list.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
     assert_eq!(final_meta["status"], "waiting", "{final_meta}");
     let evs = read_thread(&mut c2, &id, "main").await;
-    assert_eq!(evs.len(), 5, "expected exact 5 events: {evs:?}");
+    assert_eq!(evs.len(), 6, "expected exact 6 events: {evs:?}");
     assert_contiguous_seqs("acc1 main", &evs);
     assert_eq!(evs[0]["type"], "user");
     assert_eq!(evs[0]["text"], "run while disconnected");
@@ -458,8 +458,9 @@ async fn acceptance_1_session_continues_after_frontend_disconnects() {
     assert_eq!(evs[2]["text"], "stub: started");
     assert_eq!(evs[3]["type"], "text");
     assert_eq!(evs[3]["text"], "stub: run while disconnected");
-    assert_eq!(evs[4]["type"], "status");
-    assert_eq!(evs[4]["status"], "waiting");
+    assert_eq!(evs[4]["type"], "usage");
+    assert_eq!(evs[5]["type"], "status");
+    assert_eq!(evs[5]["status"], "waiting");
 
     drop(c2);
     core.kill_now();

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tracing::{debug, info, warn};
 
-use crate::acp::Tool;
+use crate::acp::{Media, Step, Tool};
 use crate::protocol::ErrorKind;
 
 /// Bytes read per step when paging from the end of a thread.
@@ -25,13 +25,19 @@ pub enum Status {
     Done,
 }
 
-/// The 6 thread event types of the PRD.
+/// The 10 thread event types of the PRD.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
     User { text: String },
     Text { text: String },
+    Thought { text: String },
+    Media(Media),
     Tool(Tool),
+    /// The agent's whole plan as of this event; each event replaces the last.
+    Plan { steps: Vec<Step> },
+    /// Tokens the agent reported for the turn that just ended.
+    Usage { tokens: u64 },
     Consult { role: String, ms: u64 },
     Status { status: Status },
     /// `kind` is set when the error has a protocol category, such as needs_login; lines written before it have none.

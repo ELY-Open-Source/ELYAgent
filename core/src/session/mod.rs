@@ -87,9 +87,22 @@ pub struct Meta {
     // Monotonic per-Core revision bumped on every metadata publication so frontends ignore stale pushes or snapshots.
     #[serde(default)]
     pub rev: u64,
+    /// Slash commands the agent last offered for this session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<acp::Command>,
+    /// The context window as the agent last reported it; saved with other metadata changes, cleared when a new agent starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Window>,
     // True while status is Running only because Goal is waiting out a retry delay (no active turn yet).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retrying: bool,
+}
+
+/// Context window tokens in use and its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Window {
+    pub used: u64,
+    pub size: u64,
 }
 
 pub struct New {
@@ -140,8 +153,8 @@ impl std::error::Error for SessionError {}
 #[derive(Debug, Clone)]
 pub enum Note {
     /// The session's metadata, or None once it is deleted.
-    Session { id: String, meta: Option<Meta> },
-    Event { session: String, thread: String, event: store::Event },
+    Session { id: String, meta: Option<Box<Meta>> },
+    Event { session: String, thread: String, event: Box<store::Event> },
 }
 
 /// One agent process hosting one session's ACP session and the follow-up forks of it.
@@ -173,10 +186,10 @@ impl Agent {
 type Reply = oneshot::Sender<Result<protocol::Answer, SessionError>>;
 type AgentCaches = (OsString, Arc<ScanCache>, Arc<CatalogCache>);
 
-/// Logs events the connection delivered to no session receiver: those sent before a receiver was set; ends with the connection.
+/// Logs events the connection delivered to no session receiver; ends with the connection.
 async fn unrouted(mut raw: UnboundedReceiver<(String, acp::Event)>) {
     while let Some((sid, event)) = raw.recv().await {
-        debug!(acp = %sid, ?event, "event before its session receiver was set dropped");
+        debug!(acp = %sid, ?event, "event of no open session dropped");
     }
 }
 
@@ -265,13 +278,13 @@ impl Live {
     /// Pushes new events of the main thread; a send fails only when no frontend is connected.
     fn publish(&self, events: Vec<store::Event>) {
         for event in events {
-            self.notes.send(Note::Event { session: self.meta.id.clone(), thread: MAIN_THREAD.to_owned(), event }).ok();
+            self.notes.send(Note::Event { session: self.meta.id.clone(), thread: MAIN_THREAD.to_owned(), event: Box::new(event) }).ok();
         }
     }
 
     fn publish_meta(&mut self) {
         self.meta.rev = self.rev.fetch_add(1, Ordering::Relaxed);
-        self.notes.send(Note::Session { id: self.meta.id.clone(), meta: Some(self.meta.clone()) }).ok();
+        self.notes.send(Note::Session { id: self.meta.id.clone(), meta: Some(Box::new(self.meta.clone())) }).ok();
     }
 
     // All mid-turn metadata writers (goal/config/defaults/register/keep/keep_worker/halt) persist through here; raw `save` is only for init_home, open, start/rollback, wakeup under !stopping, and end.
@@ -503,6 +516,8 @@ impl Sessions {
             title: title(&new.text),
             status: Status::Waiting,
             retrying: false,
+            commands: Vec::new(),
+            context: None,
             acp: None,
             base,
             workflow: new.swarm.as_ref().map(|s| s.workflow.clone()),

@@ -28,6 +28,7 @@ test("acceptance 17: with no setup the app connects to this machine's Core, and 
     "user:hello",
     "status:running",
     "text:stub: hello",
+    "usage",
     "status:waiting",
   ]);
   expect(core.sessions().find((s) => s.id === session.id)?.workers ?? []).toEqual([]);

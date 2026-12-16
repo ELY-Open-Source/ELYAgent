@@ -76,7 +76,7 @@ impl Sessions {
         }
     }
 
-    async fn answer(&self, id: &str, question: String, earlier: Vec<protocol::FollowupTurn>) -> Result<protocol::Answer, SessionError> {
+    async fn answer(self: &Arc<Self>, id: &str, question: String, earlier: Vec<protocol::FollowupTurn>) -> Result<protocol::Answer, SessionError> {
         let meta = {
             let live = self.lock();
             let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
@@ -130,7 +130,9 @@ fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut
     match event {
         acp::Event::Text(t) => text.push_str(&t),
         acp::Event::Tool(tool) => debug!(session = %id, %fork, ?tool, "follow-up tool call"),
-        acp::Event::Config(_) => debug!(session = %id, %fork, "follow-up config update"),
+        acp::Event::Config(_) | acp::Event::Thought(_) | acp::Event::Media(_) | acp::Event::Plan(_) | acp::Event::Usage { .. } | acp::Event::Commands(_) => {
+            debug!(session = %id, %fork, "follow-up update not part of the answer")
+        }
         acp::Event::ModeLost(mode) => {
             if let Err(e) = conn.cancel(fork) {
                 error!(session = %id, %fork, error = %e, "cancel of a follow-up that lost its Worker mode failed");

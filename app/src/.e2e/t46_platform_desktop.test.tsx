@@ -85,6 +85,7 @@ test(
       `user:${cfg.prompt}`,
       "status:running",
       `text:stub: ${cfg.prompt}`,
+      "usage",
       "status:waiting",
     ]);
     core.close();
