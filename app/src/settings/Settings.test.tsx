@@ -451,3 +451,14 @@ test("appearance exposes Windows Mica/Acrylic, macOS vibrancy, Linux compositor 
   await ios.waitFor("id:settings-appearance");
   expect(ios.shows("id:settings-backdrop")).toBe(false);
 });
+
+test("the notification switch starts on, says when the system refuses, and turning it off clears that", async () => {
+  const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.waitFor("id:settings-notify");
+  await app.waitFor("id:settings-notify-note");
+  expect(app.texts()).toContain("Notifications are disabled for Ely in system settings.");
+  await app.press("id:settings-notify-toggle");
+  await app.waitUntil(() => app.count("id:settings-notify-note") === 0);
+  await app.press("id:settings-notify-toggle");
+  await app.waitFor("id:settings-notify-note");
+});

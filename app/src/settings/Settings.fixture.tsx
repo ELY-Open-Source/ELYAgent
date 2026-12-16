@@ -1,6 +1,7 @@
 import { Themes } from "ely/ui";
 import { locale, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
 import { setLocale } from "nsh/i18n";
+import { createNotify } from "../net/notify";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, type PanelMode } from "../panel/model";
 import type { Machine } from "../protocol/Machine";
@@ -70,6 +71,11 @@ function Fixture() {
   };
 
   const prefs = signal(makePrefs(true));
+  const notified = new Map<string, string>();
+  const notify = createNotify(
+    { permission: async () => "default", requestPermission: async () => "denied", show: async () => true, on: () => () => {} },
+    { getItem: async (k) => notified.get(k) ?? null, setItem: async (k, v) => void notified.set(k, v) },
+  );
 
   const closeSettings = () => {
     closedCount.set(closedCount() + 1);
@@ -235,6 +241,7 @@ function Fixture() {
                     workflows:{machineId() ?? "none"}
                   </Text>
                 )}
+                notify={notify}
               />
             </View>
           ) : null}

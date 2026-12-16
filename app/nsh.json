@@ -27,6 +27,7 @@
   "capabilities": {
     "application": true,
     "picker": true,
+    "notifications": true,
     "homeDir": true,
     "fs": {
       "read": [

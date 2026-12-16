@@ -149,6 +149,21 @@ tree.state.failed:
 tree.state.plan:
   en: "Plan ready"
   zh-CN: "计划就绪"
+notify.approval:
+  en: "Waiting for your approval"
+  zh-CN: "等待你的审批"
+notify.input:
+  en: "Waiting for your input"
+  zh-CN: "等待你的输入"
+notify.failed:
+  en: "Session stuck or failed"
+  zh-CN: "会话卡住或失败"
+notify.plan:
+  en: "Plan is ready for review"
+  zh-CN: "计划已就绪"
+notify.done:
+  en: "Turn completed"
+  zh-CN: "本轮已完成"
 tree.unread:
   en: "Unread"
   zh-CN: "未读"

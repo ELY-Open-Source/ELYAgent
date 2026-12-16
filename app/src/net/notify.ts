@@ -1,0 +1,163 @@
+import { cleanup, effect, Notifications, signal, Storage, untracked, type NotificationPermission, type ShowNotificationOptions } from "nsh";
+import { t } from "nsh/i18n";
+import { failureText } from "../panel/files";
+import type { Session } from "../protocol/Session";
+import type { MachineSessions, ThreadSelection } from "../tree/model";
+
+export type NotifyKind = "approval" | "input" | "failed" | "plan" | "done";
+
+const KEY = "settings.notify";
+const BODY = { approval: "notify.approval", input: "notify.input", failed: "notify.failed", plan: "notify.plan", done: "notify.done" } as const;
+const PREFIX = "session:";
+
+type Mark = Pick<Session, "permits" | "ended">;
+
+/** What changed between two sightings of a session that calls for a notification: a new approval request, or a turn end that left attention. */
+export function notifyKind(prev: Mark | undefined, next: Session): NotifyKind | null {
+  if (!prev) return null;
+  const before = new Set(prev.permits ?? []);
+  if ((next.permits ?? []).some((id) => !before.has(id))) return "approval";
+  if ((next.ended ?? 0) <= (prev.ended ?? 0)) return null;
+  return next.attention ?? null;
+}
+
+export const notifyId = (sel: { machine: string; session: string }): string => `${PREFIX}${JSON.stringify([sel.machine, sel.session])}`;
+
+/** The session a pressed notification names, or null for an id this app did not make. */
+export function pressTarget(id: string): ThreadSelection | null {
+  if (!id.startsWith(PREFIX)) return null;
+  const parsed: unknown = JSON.parse(id.slice(PREFIX.length));
+  if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") return null;
+  return { machine: parsed[0], session: parsed[1], thread: "main" };
+}
+
+export type NotifyApi = {
+  permission(): Promise<NotificationPermission>;
+  requestPermission(): Promise<NotificationPermission>;
+  show(options: ShowNotificationOptions): Promise<boolean>;
+  on(event: "press", listener: (press: { id: string }) => void): () => void;
+};
+
+export type NotifyStore = {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+};
+
+/** The desktop-notification switch (stored, on by default) and the system's permission; turning it on asks the system at once, and each notification waits for that answer. */
+export function createNotify(api: NotifyApi = Notifications, store: NotifyStore = Storage) {
+  const wanted = signal(true);
+  const permission = signal<NotificationPermission | null>(null);
+  const error = signal<string | null>(null);
+  const settled = signal(false);
+
+  const fail = (what: string, e: unknown) => {
+    console.error(`notify: ${what} failed: ${e}`);
+    error.set(failureText(e));
+  };
+
+  const ask = async (request: boolean): Promise<NotificationPermission | null> => {
+    try {
+      const now = await api.permission();
+      const answer = request && now === "default" && wanted() ? await api.requestPermission() : now;
+      permission.set(answer);
+      return answer;
+    } catch (e) {
+      fail("reading the notification permission", e);
+      return null;
+    }
+  };
+
+  let grant: Promise<NotificationPermission | null> = (async () => {
+    try {
+      const saved = await store.getItem(KEY);
+      if (saved !== null) wanted.set(saved === "on");
+    } catch (e) {
+      fail("reading the notification setting", e);
+    }
+    const answer = await ask(wanted());
+    settled.set(true);
+    return answer;
+  })();
+
+  const set = async (on: boolean) => {
+    error.set(null);
+    wanted.set(on);
+    if (on) grant = ask(true);
+    try {
+      await store.setItem(KEY, on ? "on" : "off");
+    } catch (e) {
+      if (wanted() === on) wanted.set(!on);
+      fail(on ? "turning notifications on" : "turning notifications off", e);
+    }
+  };
+
+  /** Shows a notification for each session that turned to need the user and still does once the system answers, unless the user is viewing it; a press opens the session once its machine lists it on the current connection, unless the user picks another first. */
+  const watch = (deps: {
+    machines: () => readonly MachineSessions[];
+    listed: (machine: string) => boolean;
+    viewing: (machine: string, session: string) => boolean;
+    selected: () => ThreadSelection | null;
+    open: (sel: ThreadSelection) => void;
+  }) => {
+    let seen = new Map<string, Mark>();
+    const find = (machine: string, id: string) => deps.machines().find((m) => m.machine.id === machine)?.sessions.find((s) => s.id === id);
+    const deliver = async (machine: string, s: Session, kind: NotifyKind, fresh: readonly string[]) => {
+      const key = notifyId({ machine, session: s.id });
+      const answer = await grant;
+      const now = untracked(() => find(machine, s.id));
+      const still = now !== undefined && (kind === "approval" ? fresh.some((id) => (now.permits ?? []).includes(id)) : now.ended === s.ended && now.attention === kind);
+      if (answer !== "granted" || !untracked(wanted) || !still || untracked(() => deps.viewing(machine, s.id))) return;
+      try {
+        const shown = await api.show({ id: key, title: now.title, body: t(BODY[kind]) });
+        if (!shown) console.error(`notify: the system did not take the ${kind} notification of ${key}`);
+      } catch (e) {
+        console.error(`notify: showing the ${kind} notification of ${key} failed: ${e}`);
+      }
+    };
+    effect(() => {
+      const all = deps.machines();
+      const next = new Map<string, Mark>();
+      for (const m of all) {
+        for (const s of m.sessions) {
+          const key = notifyId({ machine: m.machine.id, session: s.id });
+          const prev = seen.get(key);
+          const kind = notifyKind(prev, s);
+          next.set(key, { permits: s.permits, ended: s.ended });
+          const fresh = (s.permits ?? []).filter((id) => !(prev?.permits ?? []).includes(id));
+          if (kind !== null && untracked(wanted)) void deliver(m.machine.id, s, kind, fresh);
+        }
+      }
+      seen = next;
+    });
+    const pressed = signal<{ sel: ThreadSelection; from: ThreadSelection | null } | null>(null);
+    effect(() => {
+      const p = pressed();
+      if (!p) return;
+      const current = deps.selected();
+      if (current?.machine !== p.from?.machine || current?.session !== p.from?.session || current?.thread !== p.from?.thread) {
+        pressed.set(null);
+        console.warn(`notify: dropped the pressed notification of ${p.sel.machine}/${p.sel.session}: another session was picked first`);
+        return;
+      }
+      if (!deps.listed(p.sel.machine)) return;
+      pressed.set(null);
+      if (find(p.sel.machine, p.sel.session)) untracked(() => deps.open(p.sel));
+      else console.error(`notify: the pressed notification names ${p.sel.machine}/${p.sel.session}, which its machine no longer lists`);
+    });
+    cleanup(
+      api.on("press", (press) => {
+        try {
+          const sel = pressTarget(press.id);
+          if (sel) pressed.set({ sel, from: untracked(deps.selected) });
+          else console.error(`notify: a pressed notification ${press.id} names no session`);
+        } catch (e) {
+          console.error(`notify: reading the pressed notification ${press.id} failed: ${e}`);
+        }
+      }),
+    );
+  };
+
+  return { wanted, permission, error, settled, set, watch };
+}
+
+export type Notify = ReturnType<typeof createNotify>;

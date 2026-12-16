@@ -1,19 +1,4 @@
-import {
-  batch,
-  cleanup,
-  computed,
-  createAnimatedValue,
-  effect,
-  lifecycle,
-  mount,
-  platform,
-  reduceMotion,
-  setAccessibilityFocus,
-  signal,
-  untracked,
-  View,
-  type ViewRef,
-} from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
 import { Application, isAvailable as desktopAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { DesktopLayout } from "./chrome/DesktopLayout";
@@ -28,6 +13,7 @@ import { MobileOnboarding } from "./mobile/MobileOnboarding";
 import { MobileShell } from "./mobile/MobileShell";
 import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
+import { createNotify } from "./net/notify";
 import type { ThreadView } from "./net/core";
 import { useDesktopCoreLauncher } from "./net/desktopCore";
 import { createLinkStatus } from "./net/linkStatus";
@@ -245,6 +231,17 @@ function App(props: { prefs: PrefsStore }) {
     });
     cleanup(() => Tray.set(null));
   }
+  const notify = desktop ? createNotify() : null;
+  notify?.watch({
+    machines,
+    listed: (machine) => coreFor(machine)?.listed() === true,
+    selected,
+    viewing: (machine, session) => mainWindow()?.state()?.focused === true && !settings.wanted() && selected()?.machine === machine && selected()?.session === session,
+    open: (sel) => {
+      show();
+      pickFromTree(sel);
+    },
+  });
 
   const pick = (next: ThreadSelection) => {
     if (isSelected(selected(), next.machine, next.session, next.thread)) return;
@@ -945,6 +942,7 @@ function App(props: { prefs: PrefsStore }) {
           connection={renderConnection}
           agents={renderAgents}
           workflows={renderWorkflows}
+          notify={notify ?? undefined}
         />
       )}
       header={renderHeader}

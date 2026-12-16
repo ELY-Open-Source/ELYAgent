@@ -26,6 +26,21 @@ settings.appearance.omarchy:
 settings.appearance.hook:
   en: "Theme-switch hook"
   zh-CN: "主题切换钩子"
+settings.notify:
+  en: "Desktop notifications"
+  zh-CN: "桌面通知"
+settings.notify.hint:
+  en: "Notify when a turn ends or needs attention, unless you are viewing it."
+  zh-CN: "轮次结束或需要处理时通知，正在查看该会话时不通知。"
+settings.notify.denied:
+  en: "Notifications are disabled for Ely in system settings."
+  zh-CN: "已在系统设置中关闭 Ely 的通知权限。"
+settings.notify.unavailable:
+  en: "Desktop notifications are unavailable on this system."
+  zh-CN: "当前系统或版本不支持桌面通知。"
+settings.notify.failed:
+  en: "Notification permission error: %{reason}"
+  zh-CN: "通知权限出错：%{reason}"
 settings.appearance.blur:
   en: "Background blur"
   zh-CN: "背景模糊"

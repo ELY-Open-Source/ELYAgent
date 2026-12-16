@@ -22,6 +22,7 @@ import {
 } from "nsh";
 import { t } from "nsh/i18n";
 import { Picker } from "../composer/Picker";
+import type { Notify } from "../net/notify";
 import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
@@ -477,6 +478,8 @@ export type SettingsPaneProps = {
   connection?: () => JSX.Element | null;
   agents?: (machineId: () => string | null) => JSX.Element | null;
   workflows?: (machineId: () => string | null) => JSX.Element | null;
+  /** The desktop-notification switch, shown on the appearance page on desktop. */
+  notify?: Notify;
 };
 
 /** Main-column Settings content for the page selected in SettingsSidebar. */
@@ -641,6 +644,8 @@ export function SettingsPane(props: SettingsPaneProps) {
               <View testID="settings-appearance" style={{ gap: SECTION_GAP }}>
                 <BackdropCard prefs={props.prefs} />
 
+                {props.notify ? <NotifyCard notify={props.notify} /> : null}
+
                 {props.prefs.omarchy ? (
                   <SettingsGroup>
                     <View
@@ -804,5 +809,42 @@ export function SettingsPane(props: SettingsPaneProps) {
         </View>
       </Scroll>
     </View>
+  );
+}
+
+function NotifyCard(props: { notify: Notify }) {
+  const n = props.notify;
+  const note = () => {
+    if (n.error() !== null) return t("settings.notify.failed", { reason: n.error()! });
+    if (n.wanted() && n.permission() === "denied") return t("settings.notify.denied");
+    if (n.permission() === "unavailable") return t("settings.notify.unavailable");
+    return null;
+  };
+  const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
+  return (
+    <SettingsGroup testID="settings-notify">
+      <View style={{ paddingHorizontal: space(4), paddingVertical: space(2), minHeight: space(11), flexDirection: "row", alignItems: "center", gap: space(4) }}>
+        <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
+          <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.bodyStrong.weight }}>
+            {t("settings.notify")}
+          </Text>
+          <Text class="text-muted-foreground" style={small}>
+            {t("settings.notify.hint")}
+          </Text>
+          {note() !== null ? (
+            <Text testID="settings-notify-note" class={n.error() !== null ? "text-destructive" : "text-muted-foreground"} style={small}>
+              {note()}
+            </Text>
+          ) : null}
+        </View>
+        <ToggleSwitch
+          testID="settings-notify-toggle"
+          accessibilityLabel={t("settings.notify")}
+          checked={n.wanted}
+          disabled={() => !n.settled() || n.permission() === "unavailable"}
+          onChange={(on) => void n.set(on)}
+        />
+      </View>
+    </SettingsGroup>
   );
 }
