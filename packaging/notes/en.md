@@ -1,1 +1,1 @@
-Adds signed in-app updates on Windows and macOS, APK download links on Android, and release page links on Linux. Fixes Windows installer failures when upgrading while Ely is running.
+Adds signed in-app updates on Windows and macOS (APK link on Android, release page on Linux), fixes Windows upgrades while running, large-folder loading in Files, and message copying, and moves main agent selection out of workflows into the composer.
