@@ -558,12 +558,13 @@
 - A78 草稿：NSH `Storage` 键 `draft:<机器>:<会话 id 或 new>`，400 ms 去抖，只存文字，发送成功后删。
 - A79 发给 agent、用户看不到的提示文字（重试说明、技能块包装、MCP 工具说明）也走 writer，英文。
 - A80 顾问时刻 (a)（2026-12-17）全部采纳：拆文件提到核心与前端各节最前；属性测试按模块拆细，批次 6 提到 `@` 之前；自动化加 4 条防护（PRD 自动化一段、验收 57）；MCP 掩码与 `${变量}` 来源写进 PRD；实验 10 加测 4 项；「震撼」写成 PRD 验收 58 与假设 16；拆 T105、T110、T119、T122、T123（旧编号）。
-- A81 不变量清单在 `.tmp/research/bug-catalog.md`（不入库）：351 个修过的 bug（100 个没有回归测试）、不变量 I01–I72、19 处疑似违反。疑似违反按模块分进 T105–T107、T119、T122、T137：先写测试复现，复现了再修根因；复现不了的写进 `docs/invariants.md` 并说明。
-- A82 嵌套文件夹（I08，疑似违反 19）：判定规则见 PRD `session.rewind` 与 `session.git`；轮次照旧只限同一文件夹。
-- A83 `sessions.list` 帧大小（I42，疑似违反 3）：claude 会话的 `Meta.commands` 约 70 KB，约 60 个会话就超 4 MiB；分页规则见 PRD 协议「会话」一条，字段名 `after` 与 `more`。
+- A81 不变量清单是 `docs/invariants.md`（T103 由调研清单 `.tmp/research/bug-catalog.md` 转写，后者不入库）：351 个修过的 bug、不变量 I01–I72、89 处疑似违反（V01–V93；V11、V19、V21、V29 按文档本该如此已删，编号不复用）。疑似违反表的「处理任务」一列是唯一来源：已知未修的归所属 [!] 条目的复审批次，新发现的按不变量归属性测试任务；先写测试复现，复现了再修根因并在该行写明，复现不了的写明原因。
+- A82 嵌套文件夹（I08，V16）：判定规则见 PRD `session.rewind` 与 `session.git`；轮次照旧只限同一文件夹。
+- A83 `sessions.list` 帧大小（I42，V52）：claude 会话的 `Meta.commands` 约 70 KB，约 60 个会话就超 4 MiB；分页规则见 PRD 协议「会话」一条，字段名 `after` 与 `more`。
 - A84 自动化防护实现（规则以 PRD 自动化一段为准）：结束 agent 进程即 `Live.agent` 置空，再发消息走续接；超出保留数的运行会话走删除会话的流程（含检查点 ref）；`POST /api/automations` 创建时按 `ELY_SESSION` 查到运行会话则拒绝；文件夹忙提示由前端从会话列表找同文件夹运行中的会话及其自动化，不改协议。
 - A85 MCP 掩码实现（规则以 PRD MCP 一段为准）：掩码是 `••••••`；`mcp.save` 收到掩码时保留同名服务器同一键的原值，原值不存在则报 invalid。
 - A86 设计终审：判定以 PRD 验收 58 与假设 16 为准；T136 另在 Android 模拟器实拍。
+- A87 `docs/invariants.md` 的条目正文（bug 现象、不变量表述、反例）沿用调研清单的英文，表头与说明用中文：351 条现象与 72 条精确表述译成中文容易走样，属性测试按英文表述写。
 
 任务（自上而下）：
 
@@ -576,14 +577,16 @@
 
 - [!] T102 实验 10：`core/examples/mcp_probe.rs`（`serve` 子命令是最小 stdio MCP 服务器，一个 `echo` 工具，调用记到文件；探针自身拷到带空格的目录作服务器命令，对应 `ely mcp` 的形态），经 `mcpServers` 交给 claude、codex、agy：新建会话后让 agent 调用、杀进程续接后再调用、分叉带服务器与不带服务器各调用一次；每个服务器一份日志，一行一条 JSON 记录，按标记计调用次数；技能文本块按回答全文判定；命令列表分没收到、含、不含三态；另发一个 SKILL.md 正文文本块，看 agent 是否照做；记下各 agent `initialize` 的 `mcpCapabilities`；另测 4 项：`ask` 与 `plan` 模式下 MCP 工具调用是否经权限请求、只读 Worker 里是否经权限请求、Windows 上命令路径含空格能否启动、三个主力是否自己读 `.agents/skills`。结果写 `docs/experiments.md` 与 PRD 先验证结果表第 10 行；不过则先改 PRD。
   - [!] 三轮复审未通过（第 1 轮 9 项、第 2 轮 5 项已改；第 2 次打回后顾问时刻 (b) 结论 lfldzukqxwpleuoyk1ky7qi0 已采纳：探针与结论都没区分「没测到」与「测到没有」，探针改为 JSON 记录计次、技能文本块按全文判定、命令列表三态，结论按证据收窄并重跑）。第 3 轮剩 2 项：① PRD 协议段把未正常结束的轮次都记为等你输入，与「权限」里计划档拒绝切换模式后记为计划就绪冲突；② `has_native_probe` 按子串匹配，不输出命中的命令名。两项已改（协议段加例外并指向「权限」；探针改为名字完全相等并输出名字含该串的命令，第四次运行得 codex 记为 `$native-probe`，实验记录与 PRD 按第四次改写），未经复审。
-- [ ] T103 Bug 目录与不变量：按 A81 的清单，`docs/invariants.md` 列出全部修过的 bug（任务、模块、现象）→ 不变量（I##，精确表述）→ 检查方法（属性测试、有界穷举、模型对照、集成、代码论证）→ 测试位置；另列没有 bug 触及但代码依赖的隐式不变量；加 `proptest` dev 依赖、TS 随机生成助手与 `scripts/invariants.py`（按 A76 核对）。
+- [!] T103 Bug 目录与不变量：按 A81 的清单，`docs/invariants.md` 列出全部修过的 bug（任务、模块、现象）→ 不变量（I##，精确表述）→ 检查方法（属性测试、有界穷举、模型对照、集成、代码论证）→ 测试位置（现有测试写成 `路径::名字`）；另列没有 bug 触及但代码依赖的隐式不变量（11 条）与 89 处疑似违反及其处理任务；`scripts/invariants.py` 按 PRD 验收 56 核对。`proptest` dev 依赖与 TS 随机生成助手改由第一个用到它们的任务加（T105、T122），不先加未用的依赖。
+  - 实现：条目正文沿用调研清单的英文（A87）；结论全部为「未证明」，各写补测试的任务；脚本此时报 2 条不变量没有测试（I27 要真实 agent 目录，I71 是发布流水线），由 T119、T140 补齐。第 2 次打回后按顾问 (b) 报告 p8oz3thvb1nt4v4gspfxgqhs：根因是分句没有写依据；三张表逐句核对，每个分句只留有依据的部分（本条名下 bug 的修复、PRD 或假设原文、现有测试断言），在 PRD 与假设里查例外写进分句，改写的分句附断言它的代码或测试行，bug 性质只复述那次修复，来源为 new 的疑似违反逐条对 PRD，按文档本该如此的删去（V11、V19、V21、V29）；另补 V92（A68 的 opencode 只读例外未实现）、V93（手机面板按钮的按压与淡入同写不透明度）与 V85 的 T58 窄屏键盘情形。脚本只认注释与字符串之外、没被跳过的测试声明（规则写在 `docs/invariants.md` 开头），文件须在仓库里且不被忽略；35 个改坏的副本全部报错或按预期通过（文档：bug 指向不存在的不变量、编号重复、标题计数不符、结论格式、结论多于一个、反例已修未写 V##、结论里的 V## 不属于本条、测试找不到或不唯一、普通函数冒充测试、仓库外路径、处理任务不在本文件；源码：注释、块注释、字符串里的测试、`test.skip`、`test.todo`、`describe.skip`、`#[ignore]`、原始字符串、普通函数、`t.Skip`、被忽略的文件、普通 `.ts` 文件、Rust 嵌套块注释、`Test` 后接小写字母的 Go 函数，另有 4 例真测试照常算）。
+  - 未解决（第 3 轮打回，4 项已修、未经复审）：①普通 `.ts` 文件也按测试文件扫——现只认 `.test.ts`/`.test.tsx`/`.test.mjs`、`_test.go`、`.rs`；②Rust 块注释可嵌套，正则在第一个 `*/` 停下——现逐字扫描并按层数配对；③Go 只查 `Test` 前缀——现按 go test 规则排除 `Test` 后紧跟小写字母；④V32 后半（仓库外遵守上级 .gitignore）按 A29 与 I23 是本该如此——已删去，只留大小写一半。
 
 ### 9.3 核心
 
 - [ ] T104 拆文件（Core，不改行为）：`files.rs`、`protocol.rs`、`server/mod.rs`、`acp/client.rs`、`agents_cache.rs`，测试侧 `tests/stub/agent.rs`、`tests/protocol.rs`，按职责拆成目录模块，给本节新增代码留出余量；全部测试通过，生成的 TS 类型不变。
-- [ ] T105 Core 属性测试（一）存储与会话（I01–I11、I19–I21）：store 序号、分页、续写，session 队列、生命周期、检查点、回退、附件，disk 对账；疑似违反 4、6、7、8、13、14、19（按 A82）先复现再修根因。
-- [ ] T106 Core 属性测试（二）agent 一侧（I28–I33、I37–I40）：agents 声明校验与读写往返、agents_cache 新鲜度与序号、check 判定、env_path、job、acp permission（只读命令语法有界穷举，含 shell 展开）、event 映射、client 路由，以及测试本身（I72：临时目录隔离、进程树回收、不碰真实 HKCU）；疑似违反 1、2（权限绕过）、9、15、17 后半（`initialize` 无超时）。
-- [ ] T107 Core 属性测试（三）协议、服务与文件（I22–I25、I34–I36、I41–I44）：protocol 往返与帧大小、server/conn 顺序与单次回复、files 不出会话目录、git 解析、update 版本全序、dirs、cli；疑似违反 3（按 A83）、10、16、17 前半。
+- [ ] T105 Core 属性测试（一）存储与会话（I01–I11、I19–I21）：store 序号、分页、续写，session 队列、生命周期、检查点、回退、附件，disk 对账；加 `proptest` dev 依赖（第一个用到它的任务）；疑似违反按 A81（V16 按 A82）。
+- [ ] T106 Core 属性测试（二）agent 一侧（I28–I33、I37–I40）：agents 声明校验与读写往返、agents_cache 新鲜度与序号、check 判定、env_path、job、acp permission（只读命令语法有界穷举，含 shell 展开）、event 映射、client 路由，以及测试本身（I72：临时目录隔离、进程树回收、不碰真实 HKCU）；疑似违反按 A81。
+- [ ] T107 Core 属性测试（三）协议、服务与文件（I22–I25、I34–I36、I41–I44）：protocol 往返与帧大小、server/conn 顺序与单次回复、files 不出会话目录、git 解析、update 版本全序、dirs、cli；疑似违反按 A81（V52 按 A83）。
 - [ ] T108 找文件：`files.find` 按 PRD 核心「文件」与 A74：排序、含文件夹、扫描上限与 `truncated`；20,000 文件仓库的性能测试。
 - [ ] T109 MCP 配置：按 PRD 核心「MCP」与 A72：`mcp.json` 读写与校验、`${名}` 展开与缺变量标注、按 `mcpCapabilities` 过滤、主会话的 `session/new`/`load` 传入（Worker 与追问不带，实验 10）；掩码按 A85；计划档回退按 PRD「权限」（现有缺陷，实验 10：codex 没有计划模式，只读规则回退下 MCP 调用不经审批执行，`read-only` 模式下先请求权限）：没有计划模式的 agent 切到它的 Worker 会话模式，测试桩加一个无计划模式、有 Worker 模式的场景；计划档拒绝 switch_mode 请求，随后以 Cancelled 结束的一轮记为计划就绪（实验 10：claude 请求 Approve Plan 被拒后以 Cancelled 结束，现记为等你输入），测试桩加这一场景；`mcp.list`/`mcp.save`/`mcp.check`（stdio、http、sse 三种握手与 `tools/list`，按 A72）；测试桩记录收到的 `mcpServers`。
 - [ ] T110 技能：发现两处目录、YAML 头、同名优先、停用名单；`skills.list`/`skills.update`；`Attach::Skill` 展开为文本块（包装文字 writer）；线程只记名字。
@@ -598,13 +601,13 @@
 
 ### 9.4 工作流
 
-- [ ] T119 工作流属性测试（I12–I18、I26、I27）：Goal 决策（进度、卡住、重试、上限、额度等待）用模型对照随机轮次序列；Swarm 同角色排队与 ≤ 3 并发；工作流文件解析∘写出往返；疑似违反 11、12 先复现再修。
+- [ ] T119 工作流属性测试（I12–I18、I26、I27）：Goal 决策（进度、卡住、重试、上限、额度等待）用模型对照随机轮次序列；Swarm 同角色排队与 ≤ 3 并发；工作流文件解析∘写出往返；疑似违反按 A81。
 - [ ] T120 [!] 复审批次 4（工作流）：T19 T21 T22 T54 T60c T74 T76（T22③ 由 T114 修，只复核）。
 
 ### 9.5 前端
 
 - [ ] T121 拆文件（前端，不改行为）：`App.tsx`、`composer/Composer.tsx`、`settings/Settings.tsx`，测试侧 `net/core.test.tsx`、`composer/Composer.test.tsx`，按职责拆；`nsh test .` 全过。
-- [ ] T122 前端属性测试（一）连接与会话模型（I52–I57、I62、I63）：net/core 收敛（修订号、补齐、乱序）、catalog、mobile、desktopCore、update、session/model、composer/model；疑似违反 5 先复现再修。
+- [ ] T122 前端属性测试（一）连接与会话模型（I52–I57、I62、I63）：net/core 收敛（修订号、补齐、乱序）、catalog、mobile、desktopCore、update、session/model、composer/model；加 TS 随机生成助手（第一个用到它的任务）；疑似违反按 A81。
 - [ ] T123 前端属性测试（二）界面模型（I58–I61、I64–I68）：notify、flow 分块、panel/files `mergeFolder`、tree/model 行状态、settings 校验与 Core 一致、commands 无键冲突、onboarding、层的关闭顺序。
 - [ ] T124 [!] 复审批次 6（前端，先于 `@`）：T33 T35 T50d T63a T77 T58 T83 T84，并一次修 T40①（与 T58②、T83①、T84② 同根）。
 - [ ] T125 `@`：光标处触发、去抖查询 `files.find`、保留上次结果不闪、命中字符高亮、文件夹（选中只写文字）、原位写入 `@路径`、发送时把菜单写入且仍在文字里的文件路径转成文件引用。
@@ -622,7 +625,7 @@
 
 ### 9.6 连接
 
-- [ ] T137 连接属性测试（I45–I51）：coalesce（每线程 ≤ 4 帧/秒、合并上限、顺序不变）、hub wire 编解码 Rust 与 TS 往返一致、配对码与令牌哈希、remote relay 顺序与 5 秒排空、Tailscale 连失 3 次离线；疑似违反 18 先复现再修。
+- [ ] T137 连接属性测试（I45–I51）：coalesce（每线程 ≤ 4 帧/秒、合并上限、顺序不变）、hub wire 编解码 Rust 与 TS 往返一致、配对码与令牌哈希、remote relay 顺序与 5 秒排空、Tailscale 连失 3 次离线；疑似违反按 A81。
 - [ ] T138 [!] 复审批次 9（连接）：T09 T36 T38 T39 T40 T41。
 
 ### 9.7 验收
