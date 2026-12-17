@@ -515,7 +515,7 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     assert_eq!(default, "pair");
 
     let start = |workflow: &str, text: &str| json!({"dir": project, "workflow": workflow, "text": text});
-    assert_eq!(client.fails("session.create", Some(json!({"dir": project, "agent": "main", "workflow": "pair", "text": "x"}))).await, "bad_request");
+    assert_eq!(client.fails("session.create", Some(json!({"dir": project, "model": "m", "workflow": "pair", "text": "x"}))).await, "bad_request");
     assert_eq!(client.fails("session.create", Some(start("ghost", "x"))).await, "workflow_not_found");
     let meta = client.ok("session.create", start(&default, "`ask tester: hello`")).await;
     let id = meta["id"].as_str().unwrap().to_owned();

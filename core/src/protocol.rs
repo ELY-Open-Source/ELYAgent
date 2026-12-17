@@ -146,7 +146,7 @@ impl Call {
     }
 }
 
-/// Either `agent` with an optional model and level, or `workflow` for a Swarm session whose roles pick them.
+/// `agent` with an optional model and level runs main, plus `workflow` for a Swarm session's Workers; older clients send `workflow` alone and its `main` line picks main.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Create {
     pub dir: PathBuf,

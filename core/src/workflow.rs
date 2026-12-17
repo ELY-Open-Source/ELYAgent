@@ -12,7 +12,7 @@ use crate::protocol::{Role, Workflow};
 
 /// Name of the built-in workflow; default template lives in code and user edits persist to `ely.md`.
 pub const BUILTIN: &str = "ely";
-/// The role that edits files; every workflow has it.
+/// The role that edits files, chosen in the composer; only older workflow files name it.
 pub const MAIN: &str = "main";
 pub const MAX_WORKERS: usize = 8;
 /// Holds the name of the default workflow; absent means the built-in one.
@@ -55,7 +55,6 @@ pub fn builtin() -> Workflow {
     Workflow {
         name: BUILTIN.to_owned(),
         roles: vec![
-            role(MAIN, "claude", Some("opus"), Some("medium")),
             role("advisor", "claude", Some("fable"), Some("medium")),
             role("reviewer", "codex", Some("gpt-6.2-sol"), Some("high")),
             role("writer", "agy", Some("gemini-4-neon"), Some("medium")),
@@ -74,7 +73,7 @@ fn invalid(name: &str, reason: impl Into<String>) -> WorkflowError {
     WorkflowError::Invalid { name: name.to_owned(), reason: reason.into() }
 }
 
-/// Names and roles: names of lowercase letters, digits and `-`; one `main`; at most 8 Workers; unique role names.
+/// Names and roles: names of lowercase letters, digits and `-`; at most 8 Workers; unique role names.
 fn check(w: &Workflow) -> Result<(), WorkflowError> {
     if !word(&w.name) || w.name.len() > 64 {
         return Err(invalid(&w.name, "names use lowercase letters, digits and -"));
@@ -91,10 +90,7 @@ fn check(w: &Workflow) -> Result<(), WorkflowError> {
             return Err(invalid(&w.name, format!("role {}: agent, model and level are single words", r.name)));
         }
     }
-    if !w.roles.iter().any(|r| r.name == MAIN) {
-        return Err(invalid(&w.name, "no main role"));
-    }
-    if w.roles.len() - 1 > MAX_WORKERS {
+    if w.roles.iter().filter(|r| r.name != MAIN).count() > MAX_WORKERS {
         return Err(invalid(&w.name, format!("more than {MAX_WORKERS} Worker roles")));
     }
     Ok(())
@@ -427,18 +423,19 @@ mod tests {
         let bad = [
             "main: claude\n---\n",
             "---\nmain: claude\n",
-            "---\nreviewer: codex\n---\n",
             "---\nmain: claude\nmain: codex\n---\n",
             "---\nmain claude\n---\n",
             "---\nmain: claude a b c\n---\n",
             "---\nMain: claude\n---\n",
             &format!("---\nmain: claude\n{nine}---\n"),
+            &format!("---\n{nine}---\n"),
         ];
         for text in bad {
             assert!(matches!(parse("w", text), Err(WorkflowError::Invalid { .. })), "{text:?}");
         }
         let eight: String = (0..8).map(|i| format!("w{i}: codex\n")).collect();
         assert_eq!(parse("w", &format!("---\nmain: claude\n{eight}---\n")).unwrap().roles.len(), 9);
+        assert_eq!(parse("w", "---\nreviewer: codex\n---\n").unwrap().roles.len(), 1, "the composer picks main, so a workflow may list Workers only");
         assert!(matches!(parse("Bad Name", "---\nmain: claude\n---\n"), Err(WorkflowError::Invalid { .. })));
     }
 

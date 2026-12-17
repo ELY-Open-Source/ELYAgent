@@ -111,15 +111,9 @@ export function createRequest(params: {
 }): Create | null {
   const dir = params.dir;
   if (dir.trim().length === 0 || params.text.trim().length === 0) return null;
-  if (params.swarm) {
-    if (!params.workflow) return null;
-    const req: Create = { dir, workflow: params.workflow, text: params.text, goal: params.goal };
-    if (params.attach?.length) req.attach = params.attach;
-    if (params.permission && params.permission !== "auto") req.permission = params.permission;
-    return req;
-  }
-  if (!params.agent) return null;
+  if (!params.agent || (params.swarm && !params.workflow)) return null;
   const req: Create = { dir, agent: params.agent, model: params.model, text: params.text, goal: params.goal };
+  if (params.swarm) req.workflow = params.workflow;
   if (params.level) req.level = params.level;
   if (params.attach?.length) req.attach = params.attach;
   if (params.permission && params.permission !== "auto") req.permission = params.permission;

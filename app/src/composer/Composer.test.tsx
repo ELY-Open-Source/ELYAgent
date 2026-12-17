@@ -69,7 +69,7 @@ test("reduced motion: menu opens, rapid double-press cancels opening, and select
   expect(app.shows("text:pick:opencode/")).toBe(true);
 });
 
-test("checking Swarm replaces agent/model selector with workflow dropdown defaulting to the default workflow, and New resets all draft fields", async () => {
+test("checking Swarm adds a workflow dropdown defaulting to the default workflow beside the agent/model picker that picks main, and New resets all draft fields", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft-readonly-send" } });
   await app.waitFor("role:checkbox[Swarm]");
   expect(app.shows("id:composer-agent")).toBe(true);
@@ -81,7 +81,7 @@ test("checking Swarm replaces agent/model selector with workflow dropdown defaul
   await app.press("role:checkbox[Goal]");
   await app.press("role:checkbox[Swarm]");
   await app.waitFor("id:composer-workflow");
-  expect(app.shows("id:composer-agent")).toBe(false);
+  expect(app.shows("id:composer-agent")).toBe(true);
   expect(app.shows("text:ely")).toBe(true);
 
   await app.press("id:composer-workflow");
@@ -293,7 +293,7 @@ test("Worker thread is read-only and renders no composer", async () => {
   expect(app.shows("id:composer")).toBe(false);
 });
 
-test("cached thinking levels show a Level picker only for matching cached models, reset on model switch, and hide in Swarm", async () => {
+test("cached thinking levels show a Level picker only for matching cached models, reset on model switch, and stay in Swarm", async () => {
   const plain = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
   await plain.waitFor("id:composer-agent");
   expect(plain.shows("id:composer-level")).toBe(false);
@@ -330,13 +330,14 @@ test("cached thinking levels show a Level picker only for matching cached models
   await app.waitUntil(() => !app.shows("id:composer-level"));
   expect(app.shows("text:level:none")).toBe(true);
 
-  // Switch back to opus, then toggle Swarm: level picker hides in Swarm mode.
+  // Switch back to opus, then toggle Swarm: the level picker stays, since the chosen model is main.
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.press("id:composer-agent:item:0");
   await app.waitFor("id:composer-level");
   await app.press("role:checkbox[Swarm]");
-  await app.waitUntil(() => !app.shows("id:composer-level"));
+  await app.waitFor("id:composer-workflow");
+  expect(app.shows("id:composer-level")).toBe(true);
 });
 
 test("locked session displays its saved thinking level disabled even without a cached catalog", async () => {

@@ -4,6 +4,7 @@ import type { Role } from "../protocol/Role";
 import type { Workflow } from "../protocol/Workflow";
 
 export const BUILTIN_WORKFLOW = "ely";
+/** Older workflow files name the session's own agent `main`; the composer picks it now, so the editor leaves it out. */
 export const MAIN_ROLE = "main";
 export const MAX_WORKERS = 8;
 /** Sentinel value for the "Default" model option; Core rejects "-" as a real model name so it never collides. */
@@ -13,7 +14,6 @@ const WORD_RE = /^[a-z0-9-]+$/;
 
 export type RoleDraft = {
   key: number;
-  locked: boolean;
   name: string;
   agent: string;
   model: string;
@@ -55,10 +55,12 @@ export function isValidSingleWord(text: string): boolean {
   return text.length > 0 && text !== "-" && !/\s/.test(text);
 }
 
-/** Agents selectable in the workflow editor: enabled only; main excludes unusable, Worker requires Worker self-check fit. */
-export function selectableAgents(agents: readonly AgentInfo[], isMain: boolean): AgentInfo[] {
-  return agents.filter((a) => a.enabled.on && (isMain ? a.fit !== "unusable" : a.fit === "worker"));
+/** Agents selectable for a Worker role: enabled and passed the self-check for Worker use. */
+export function selectableAgents(agents: readonly AgentInfo[]): AgentInfo[] {
+  return agents.filter((a) => a.enabled.on && a.fit === "worker");
 }
+
+const workers = (roles: readonly Role[]) => roles.filter((r) => r.name !== MAIN_ROLE);
 
 /** Models selectable for an agent in the workflow editor: only enabled single-word models valid in Core workflow format. */
 export function selectableModels(agents: readonly AgentInfo[], agentId: string): string[] {
@@ -66,21 +68,16 @@ export function selectableModels(agents: readonly AgentInfo[], agentId: string):
   return info ? info.enabled.models.filter(isValidSingleWord) : [];
 }
 
-/** Converts a saved workflow into an editable draft with stable role keys, keeping `main` first. */
+/** Converts a saved workflow into an editable draft of its Worker roles with stable role keys. */
 export function toDraft(workflow: Workflow, nextKey: () => number): WorkflowDraft {
-  const ordered = [
-    ...workflow.roles.filter((r) => r.name === MAIN_ROLE),
-    ...workflow.roles.filter((r) => r.name !== MAIN_ROLE),
-  ];
   return {
     mode: "saved",
     previous: workflow.name,
     builtin: workflow.builtin,
     default: workflow.default,
     name: workflow.name,
-    roles: ordered.map((r) => ({
+    roles: workers(workflow.roles).map((r) => ({
       key: nextKey(),
-      locked: r.name === MAIN_ROLE,
       name: r.name,
       agent: r.agent,
       model: r.model ?? "",
@@ -90,16 +87,15 @@ export function toDraft(workflow: Workflow, nextKey: () => number): WorkflowDraf
   };
 }
 
-/** Creates a blank new workflow draft with a `main` role prefilled from the first enabled main-capable agent. */
-export function newWorkflowDraft(agents: readonly AgentInfo[], nextKey: () => number): WorkflowDraft {
-  const firstMain = selectableAgents(agents, true)[0]?.decl.id ?? "";
+/** Creates a blank new workflow draft with no Worker roles yet. */
+export function newWorkflowDraft(): WorkflowDraft {
   return {
     mode: "new",
     previous: null,
     builtin: false,
     default: false,
     name: "",
-    roles: [{ key: nextKey(), locked: true, name: MAIN_ROLE, agent: firstMain, model: "", level: "" }],
+    roles: [],
     prompt: "",
   };
 }
@@ -128,27 +124,19 @@ export function duplicateDraft(
   agents: readonly AgentInfo[],
   nextKey: () => number,
 ): WorkflowDraft {
-  const ordered = [
-    ...source.roles.filter((r) => r.name === MAIN_ROLE),
-    ...source.roles.filter((r) => r.name !== MAIN_ROLE),
-  ];
-  const mainIds = new Set(selectableAgents(agents, true).map((a) => a.decl.id));
-  const workerIds = new Set(selectableAgents(agents, false).map((a) => a.decl.id));
+  const workerIds = new Set(selectableAgents(agents).map((a) => a.decl.id));
   return {
     mode: "new",
     previous: null,
     builtin: false,
     default: false,
     name: nextCopyName(source.name, existing),
-    roles: ordered.map((r) => {
-      const isMain = r.name === MAIN_ROLE;
-      const allowed = isMain ? mainIds : workerIds;
-      const agent = allowed.has(r.agent) ? r.agent : "";
+    roles: workers(source.roles).map((r) => {
+      const agent = workerIds.has(r.agent) ? r.agent : "";
       const models = agent ? selectableModels(agents, agent) : [];
       const model = r.model && models.includes(r.model) ? r.model : "";
       return {
         key: nextKey(),
-        locked: isMain,
         name: r.name,
         agent,
         model,
@@ -164,10 +152,7 @@ export function isDraftDirty(draft: WorkflowDraft, saved: Workflow | undefined):
   if (draft.mode === "new" || !saved) return true;
   if (draft.name.trim() !== saved.name) return true;
   if (draft.prompt !== saved.prompt) return true;
-  const savedOrdered = [
-    ...saved.roles.filter((r) => r.name === MAIN_ROLE),
-    ...saved.roles.filter((r) => r.name !== MAIN_ROLE),
-  ];
+  const savedOrdered = workers(saved.roles);
   if (draft.roles.length !== savedOrdered.length) return true;
   for (let i = 0; i < draft.roles.length; i++) {
     const a = draft.roles[i];
@@ -190,27 +175,22 @@ export function buildWorkflow(
   const editingBuiltin = draft.mode === "saved" && draft.builtin && draft.previous === BUILTIN_WORKFLOW;
   if (name === BUILTIN_WORKFLOW && !editingBuiltin) return { ok: false, error: "workflows.error.builtin" };
 
-  const mainIds = new Set(selectableAgents(agents, true).map((a) => a.decl.id));
-  const workerIds = new Set(selectableAgents(agents, false).map((a) => a.decl.id));
+  const workerIds = new Set(selectableAgents(agents).map((a) => a.decl.id));
   const byId = new Map(agents.map((a) => [a.decl.id, a]));
   const seen = new Set<string>();
   const roles: Role[] = [];
-  let hasMain = false;
 
   for (const row of draft.roles) {
     const rname = row.name.trim();
-    if (!isValidWord(rname) || seen.has(rname)) return { ok: false, error: "workflows.error.role_name" };
+    if (!isValidWord(rname) || seen.has(rname) || rname === MAIN_ROLE) return { ok: false, error: "workflows.error.role_name" };
     seen.add(rname);
-    const isMain = rname === MAIN_ROLE;
-    if (isMain) hasMain = true;
 
     const agent = row.agent.trim();
     if (!agent) return { ok: false, error: "workflows.error.role_agent" };
     if (!isValidSingleWord(agent)) return { ok: false, error: "workflows.error.role_field" };
-    const allowed = isMain ? mainIds : workerIds;
-    if (!allowed.has(agent)) {
+    if (!workerIds.has(agent)) {
       const info = byId.get(agent);
-      if (!isMain && info && info.enabled.on && info.fit !== "worker") {
+      if (info && info.enabled.on && info.fit !== "worker") {
         return { ok: false, error: "workflows.error.not_worker" };
       }
       return { ok: false, error: "workflows.error.role_agent" };
@@ -235,8 +215,7 @@ export function buildWorkflow(
     });
   }
 
-  if (!hasMain) return { ok: false, error: "workflows.error.role_name" };
-  if (roles.length - 1 > MAX_WORKERS) return { ok: false, error: "workflows.error.max_workers" };
+  if (roles.length > MAX_WORKERS) return { ok: false, error: "workflows.error.max_workers" };
 
   return {
     ok: true,

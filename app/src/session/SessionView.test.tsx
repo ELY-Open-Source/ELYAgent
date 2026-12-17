@@ -112,7 +112,7 @@ test("creating a single-agent or Swarm session sends the chosen folder and the m
   expect(app.accessibility("id:thread-title")!.label).toBe("fn run() {}");
   expect(app.accessibility("id:thread-folder")!.label).toBe("app");
 
-  // New resets the fields, keeps the open session's machine and folder, and sends a Swarm session with the default workflow.
+  // New resets the fields, keeps the open session's machine and folder, and sends a Swarm session with the default workflow and the chosen main agent.
   await app.press("id:session:m1:s2");
   await app.waitUntil(() => app.accessibility("id:thread-title")?.label === "Audit SQL migrations");
   await app.press("id:new-session");
@@ -128,7 +128,7 @@ test("creating a single-agent or Swarm session sends the chosen folder and the m
   await app.waitFor("id:thread-header");
   expect(
     app.shows(
-      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/sql", workflow: "ely", text: "Ship swarm", goal: false } })}`,
+      `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/sql", agent: "claude", model: "opus", text: "Ship swarm", goal: false, workflow: "ely" } })}`,
     ),
   ).toBe(true);
 

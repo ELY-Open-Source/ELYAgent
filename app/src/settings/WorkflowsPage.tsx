@@ -224,7 +224,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   const workerCount = computed(() => {
     const d = draft();
     if (!d) return 0;
-    return d.roles.filter((r) => !r.locked).length;
+    return d.roles.length;
   });
 
   const selectWorkflow = (w: Workflow) => {
@@ -234,7 +234,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
 
   const startNew = () => {
     if (busy() || !loaded()) return;
-    setDraft(newWorkflowDraft(agents(), allocKey));
+    setDraft(newWorkflowDraft());
   };
 
   const startDuplicate = () => {
@@ -275,11 +275,11 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
       formError.set("workflows.error.max_workers");
       return;
     }
-    const firstWorker = selectableAgents(agents(), false)[0]?.decl.id ?? "";
+    const firstWorker = selectableAgents(agents())[0]?.decl.id ?? "";
     const key = allocKey();
     draft.set({
       ...cur,
-      roles: [...cur.roles, { key, locked: false, name: "", agent: firstWorker, model: "", level: "" }],
+      roles: [...cur.roles, { key, name: "", agent: firstWorker, model: "", level: "" }],
     });
     roleKeys.set([...roleKeys(), key]);
     formError.set(null);
@@ -290,7 +290,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
     const cur = draft();
     if (!cur || busy()) return;
     const target = cur.roles.find((r) => r.key === key);
-    if (!target || target.locked) return;
+    if (!target) return;
     draft.set({ ...cur, roles: cur.roles.filter((r) => r.key !== key) });
     roleKeys.set(roleKeys().filter((k) => k !== key));
     formError.set(null);

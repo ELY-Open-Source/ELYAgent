@@ -1,7 +1,7 @@
 import type { Attach } from "../protocol/Attach";
 import { batch, effect, signal } from "nsh";
 import { t } from "nsh/i18n";
-import { agentChoices, cachedLevelsFor, draftPermission, mainAgent, pickAgent, pickLevel, pickWorkflow } from "../composer/model";
+import { agentChoices, cachedLevelsFor, draftPermission, pickAgent, pickLevel, pickWorkflow } from "../composer/model";
 import type { Catalog } from "../net/catalog";
 import { Failed } from "../net/core";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
@@ -113,10 +113,9 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     if (!target) throw new Error("no online machine");
     if (!catalog || catalog.machine !== target.id) throw new Error("catalog not ready for target machine");
     const agent = pickAgent(agentChoices(catalog.agents), d.agent, d.model);
-    const levels = !d.swarm && agent && agentCatalog ? cachedLevelsFor(agentCatalog(target.id, agent.agent), agent.model) : [];
+    const levels = agent && agentCatalog ? cachedLevelsFor(agentCatalog(target.id, agent.agent), agent.model) : [];
     const ownedLevel = agent ? levelFor(agent.agent, agent.model) : null;
     const workflow = pickWorkflow(catalog.workflows, d.workflow);
-    const main = mainAgent(d.swarm, agent?.agent ?? null, catalog.workflows.find((w) => w.name === workflow) ?? null);
     const req = createRequest({
       dir: d.dir,
       text,
@@ -127,7 +126,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
       model: agent?.model ?? null,
       level: pickLevel(levels, ownedLevel),
       workflow,
-      permission: draftPermission(d.permission, catalog.agents.find((a) => a.decl.id === main)?.caps),
+      permission: draftPermission(d.permission, catalog.agents.find((a) => a.decl.id === agent?.agent)?.caps),
     });
     if (!req) throw new Error("incomplete create request");
     creating.set(d.rev);

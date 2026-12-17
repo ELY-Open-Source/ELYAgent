@@ -368,9 +368,6 @@ workflows.role.add:
 workflows.role.remove:
   en: "Remove role"
   zh-CN: "删除角色"
-workflows.role.none_agent:
-  en: "No enabled agents"
-  zh-CN: "无已启用 agent"
 workflows.role.none_worker:
   en: "No Worker agents"
   zh-CN: "无可用 Worker agent"
@@ -378,8 +375,8 @@ workflows.prompt:
   en: "Prompt"
   zh-CN: "Prompt"
 workflows.prompt.placeholder:
-  en: "Instructions for main"
-  zh-CN: "给 main 的指令"
+  en: "Instructions for the selected agent"
+  zh-CN: "给所选主 agent 的指令"
 workflows.error.name:
   en: "Use lowercase letters, digits, and -"
   zh-CN: "仅限小写字母、数字和 -"

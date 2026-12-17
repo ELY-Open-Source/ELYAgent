@@ -14,8 +14,12 @@ test("built-in ely is editable in place (name locked, delete hidden) and can be 
   expect(app.shows("id:workflow-builtin-ely")).toBe(true);
   expect(app.shows("id:workflow-default-ely")).toBe(true);
 
+  // An older ely file's main line is not a row: the composer picks main.
+  expect(app.shows("text:main")).toBe(false);
+  expect(app.shows("id:workflow-role-name-1")).toBe(true);
+
   // Remove disabled writer role (agy) and update ely prompt in place, then save.
-  await app.press("id:workflow-role-remove-3");
+  await app.press("id:workflow-role-remove-2");
   await app.type("id:workflow-prompt", " Updated default prompt.");
   await app.press("id:workflow-save");
   await app.waitUntil(() => !app.enabled("id:workflow-save"));
@@ -43,8 +47,8 @@ test("create workflow with custom role tester, save, set default preserves concu
 
   await app.type("id:workflow-name", "qa-flow");
   await app.press("id:workflow-role-add");
-  await app.waitFor("id:workflow-role-name-5");
-  await app.type("id:workflow-role-name-5", "tester");
+  await app.waitFor("id:workflow-role-name-3");
+  await app.type("id:workflow-role-name-3", "tester");
   await app.type("id:workflow-prompt", "Initial prompt.");
   await app.press("id:workflow-save");
 
@@ -93,24 +97,24 @@ test("Worker role dropdown excludes disabled and main-only agents, and external 
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
   await app.press("id:workflow-role-add");
-  await app.waitFor("id:workflow-role-agent-5");
+  await app.waitFor("id:workflow-role-agent-3");
 
   // Open Worker role's agent picker: Claude Code and Codex appear; main-only `pi` and disabled `Antigravity` do not.
-  await app.press("id:workflow-role-agent-5");
-  await app.waitFor("id:workflow-role-agent-5:menu");
-  expect(app.shows("id:workflow-role-agent-5:menu >> text:Claude Code")).toBe(true);
-  expect(app.shows("id:workflow-role-agent-5:menu >> text:Codex")).toBe(true);
-  expect(app.shows("id:workflow-role-agent-5:menu >> text:Antigravity")).toBe(false);
-  expect(app.shows("id:workflow-role-agent-5:menu >> text:pi")).toBe(false);
-  await app.press("id:workflow-role-agent-5:menu >> text:Claude Code");
+  await app.press("id:workflow-role-agent-3");
+  await app.waitFor("id:workflow-role-agent-3:menu");
+  expect(app.shows("id:workflow-role-agent-3:menu >> text:Claude Code")).toBe(true);
+  expect(app.shows("id:workflow-role-agent-3:menu >> text:Codex")).toBe(true);
+  expect(app.shows("id:workflow-role-agent-3:menu >> text:Antigravity")).toBe(false);
+  expect(app.shows("id:workflow-role-agent-3:menu >> text:pi")).toBe(false);
+  await app.press("id:workflow-role-agent-3:menu >> text:Claude Code");
 
-  // Pick claude-sonnet-4-6 on main role, then externally disable it while editor stays open.
-  await app.press("id:workflow-role-model-main");
-  await app.waitFor("id:workflow-role-model-main:menu");
-  await app.press("id:workflow-role-model-main:menu >> text:claude-sonnet-4-6");
+  // Pick claude-sonnet-4-6 on the Worker role, then externally disable it while editor stays open.
+  await app.press("id:workflow-role-model-3");
+  await app.waitFor("id:workflow-role-model-3:menu");
+  await app.press("id:workflow-role-model-3:menu >> text:claude-sonnet-4-6");
 
   await app.type("id:workflow-name", "model-check");
-  await app.type("id:workflow-role-name-5", "reviewer");
+  await app.type("id:workflow-role-name-3", "reviewer");
   await app.press("id:fixture-external-disable-sonnet");
 
   // Attempting to Save refreshes agents and rejects the now-disabled model.
@@ -119,11 +123,11 @@ test("Worker role dropdown excludes disabled and main-only agents, and external 
   expect(app.shows("id:workflow-item-model-check")).toBe(false);
 
   // Re-opening Model picker no longer lists claude-sonnet-4-6; choosing Default lets Save succeed.
-  await app.press("id:workflow-role-model-main");
-  await app.waitFor("id:workflow-role-model-main:menu");
-  expect(app.shows("id:workflow-role-model-main:menu >> text:claude-opus-4-6")).toBe(true);
-  expect(app.shows("id:workflow-role-model-main:menu >> text:claude-sonnet-4-6")).toBe(false);
-  await app.press("id:workflow-role-model-main:menu >> text:Default");
+  await app.press("id:workflow-role-model-3");
+  await app.waitFor("id:workflow-role-model-3:menu");
+  expect(app.shows("id:workflow-role-model-3:menu >> text:claude-opus-4-6")).toBe(true);
+  expect(app.shows("id:workflow-role-model-3:menu >> text:claude-sonnet-4-6")).toBe(false);
+  await app.press("id:workflow-role-model-3:menu >> text:Default");
   await app.press("id:workflow-save");
   await app.waitFor("id:workflow-item-model-check");
 });
@@ -155,7 +159,7 @@ test("stale reconnect load cannot overwrite a rename completed while load was in
   expect(app.shows("id:workflow-item-old-flow")).toBe(false);
 });
 
-test("typing main into a Worker role keeps it editable and reports duplicate role name", async () => {
+test("typing main into a Worker role keeps it editable and reports the name as invalid, since the composer picks main", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
   await app.waitFor("id:workflow-editor");
 
@@ -163,13 +167,13 @@ test("typing main into a Worker role keeps it editable and reports duplicate rol
   await app.waitFor("id:workflow-editor");
   await app.type("id:workflow-name", "dup-role");
   await app.press("id:workflow-role-add");
-  await app.waitFor("id:workflow-role-name-5");
-  await app.type("id:workflow-role-name-5", "main");
+  await app.waitFor("id:workflow-role-name-3");
+  await app.type("id:workflow-role-name-3", "main");
   await app.press("id:workflow-save");
   await app.waitFor("id:workflow-form-error");
 
-  await app.clear("id:workflow-role-name-5");
-  await app.type("id:workflow-role-name-5", "reviewer");
+  await app.clear("id:workflow-role-name-3");
+  await app.type("id:workflow-role-name-3", "reviewer");
   await app.press("id:workflow-save");
   await app.waitFor("id:workflow-item-dup-role");
 });
@@ -199,11 +203,11 @@ test("role row wraps cleanly within minimum 720px desktop pane width (440px Sett
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
   await app.press("id:workflow-role-add");
-  await app.waitFor("id:workflow-role-remove-5");
+  await app.waitFor("id:workflow-role-remove-3");
 
-  const row = app.layout("id:workflow-role-5")!;
-  const level = app.layout("id:workflow-role-level-5")!;
-  const remove = app.layout("id:workflow-role-remove-5")!;
+  const row = app.layout("id:workflow-role-3")!;
+  const level = app.layout("id:workflow-role-level-3")!;
+  const remove = app.layout("id:workflow-role-remove-3")!;
 
   expect(level.width).toBeGreaterThanOrEqual(80);
   expect(remove.width).toBeGreaterThanOrEqual(24);
@@ -230,15 +234,15 @@ test("Duplicate stays disabled until initial agents.list arrives so copied roles
   await app.waitUntil(() => app.enabled("id:workflow-duplicate"));
   await app.press("id:workflow-duplicate");
   await app.waitFor("id:workflow-editor");
-  expect(app.shows("text:Claude Code")).toBe(true);
   expect(app.shows("text:Codex")).toBe(true);
+  expect(app.shows("text:gpt-5.4")).toBe(true);
 });
 
 test("320 pt phone WorkflowsPage fits selector pills and editable role rows cleanly without overlap", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
   await app.waitFor("id:workflow-editor");
 
-  for (const id of ["workflow-item-ely", "workflows-new", "workflow-name", "workflow-duplicate", "workflow-role-name-main"]) {
+  for (const id of ["workflow-item-ely", "workflows-new", "workflow-name", "workflow-duplicate", "workflow-role-name-1"]) {
     const rect = app.layout(`id:${id}`)!;
     expect(rect.width).toBeGreaterThan(0);
     expect(rect.height).toBeGreaterThan(0);
@@ -263,17 +267,16 @@ test("320 pt phone WorkflowsPage fits selector pills and editable role rows clea
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
   await app.press("id:workflow-role-add");
-  await app.waitFor("id:workflow-role-remove-5");
+  await app.waitFor("id:workflow-role-remove-3");
 
   for (const id of [
     "workflow-name",
     "workflow-save",
-    "workflow-role-name-main",
-    "workflow-role-name-5",
-    "workflow-role-level-5",
-    "workflow-role-agent-5",
-    "workflow-role-model-5",
-    "workflow-role-remove-5",
+    "workflow-role-name-3",
+    "workflow-role-level-3",
+    "workflow-role-agent-3",
+    "workflow-role-model-3",
+    "workflow-role-remove-3",
     "workflow-prompt",
   ]) {
     const rect = app.layout(`id:${id}`)!;
@@ -308,34 +311,23 @@ test("64-char workflow name truncates inside pill on 390 pt phone without clippi
   expect(separated).toBe(true);
 });
 
-test("clicking an empty Worker agent picker refreshes agents live, and reserved manual model '-' is excluded from workflow picker", async () => {
+test("clicking an empty Worker agent picker refreshes agents live", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
   await app.waitFor("id:workflow-editor");
 
-  // Disable Worker agents so only main-only `pi` (with manual model "-" and "pi-1") remains enabled.
+  // Disable Worker agents so only main-only `pi` remains enabled.
   await app.press("id:fixture-only-main");
   await app.press("id:workflows-new");
   await app.waitFor("id:workflow-editor");
   await app.press("id:workflow-role-add");
-  await app.waitFor("id:workflow-role-agent-5");
+  await app.waitFor("id:workflow-role-agent-3");
   await app.waitFor("text:No Worker agents");
-
-  // Select `pi` on main role; its Model menu lists Default and pi-1, never a duplicate/colliding "-" entry.
-  await app.press("id:workflow-role-agent-main");
-  await app.waitFor("id:workflow-role-agent-main:menu");
-  await app.press("id:workflow-role-agent-main:menu >> text:pi");
-  await app.press("id:workflow-role-model-main");
-  await app.waitFor("id:workflow-role-model-main:menu");
-  expect(app.shows("id:workflow-role-model-main:menu >> text:Default")).toBe(true);
-  expect(app.shows("id:workflow-role-model-main:menu >> text:pi-1")).toBe(true);
-  expect(app.shows("id:workflow-role-model-main:menu >> text:-")).toBe(false);
-  await app.keyboard.press("escape");
 
   // Another client enables Codex (Worker-capable); clicking the empty Worker agent cell refreshes agents and unlocks Codex.
   await app.press("id:fixture-enable-worker");
-  await app.press("id:workflow-role-agent-5");
+  await app.press("id:workflow-role-agent-3");
   await app.waitUntil(() => !app.shows("text:No Worker agents"));
-  await app.press("id:workflow-role-agent-5");
-  await app.waitFor("id:workflow-role-agent-5:menu");
-  expect(app.shows("id:workflow-role-agent-5:menu >> text:Codex")).toBe(true);
+  await app.press("id:workflow-role-agent-3");
+  await app.waitFor("id:workflow-role-agent-3:menu");
+  expect(app.shows("id:workflow-role-agent-3:menu >> text:Codex")).toBe(true);
 });

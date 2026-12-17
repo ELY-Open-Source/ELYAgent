@@ -327,11 +327,7 @@ function Fixture() {
           role="button"
           focusable
           onPress={() => {
-            agentsByMachine.local = agentsByMachine.local.map((a) =>
-              a.decl.id === "pi"
-                ? { ...a, enabled: { on: true, models: ["-", "pi-1"], manual: ["-"] } }
-                : { ...a, enabled: { ...a.enabled, on: false } },
-            );
+            agentsByMachine.local = agentsByMachine.local.map((a) => (a.decl.id === "pi" ? a : { ...a, enabled: { ...a.enabled, on: false } }));
             syncedAgents.set(cloneAgents(agentsByMachine.local));
           }}
         >

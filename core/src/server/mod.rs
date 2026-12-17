@@ -287,17 +287,7 @@ impl Core {
                 let swarm = match s.workflow {
                     Some(name) => {
                         let settings = self.settings.lock().await;
-                        let w = workflow::get(&self.workflows(), &name)?;
-                        workflow::check_worker_agents(&w, &settings)?;
-                        let workers: Vec<crate::protocol::Role> = w.roles.into_iter().filter(|r| r.name != workflow::MAIN).collect();
-                        for r in &workers {
-                            settings.usable(&r.agent, r.model.as_deref()).map_err(|e| {
-                                let mut f = Failure::from(e);
-                                f.message = format!("role {}: {}", r.name, f.message);
-                                f
-                            })?;
-                        }
-                        Some(Swarm { workflow: w.name, workers, prompt: w.prompt })
+                        Some(self.swarm(&settings, &name)?)
                     }
                     None => None,
                 };
@@ -405,16 +395,32 @@ impl Core {
         self.dir.join("workflows")
     }
 
-    /// The agent's session, or a Swarm session whose main role picks agent, model and level; every role must be usable now. Holds the settings lock, so workflow saves wait.
+    /// The Workers of workflow `name`, each usable now; a `main` line from an older file is left out.
+    fn swarm(&self, settings: &crate::agents::Settings, name: &str) -> Result<Swarm, Failure> {
+        let w = workflow::get(&self.workflows(), name)?;
+        workflow::check_worker_agents(&w, settings)?;
+        let workers: Vec<crate::protocol::Role> = w.roles.into_iter().filter(|r| r.name != workflow::MAIN).collect();
+        for r in &workers {
+            settings.usable(&r.agent, r.model.as_deref()).map_err(|e| {
+                let mut f = Failure::from(e);
+                f.message = format!("role {}: {}", r.name, f.message);
+                f
+            })?;
+        }
+        Ok(Swarm { workflow: w.name, workers, prompt: w.prompt })
+    }
+
+    /// The chosen agent's session, with the Workers of a workflow when one is given; a workflow alone (older clients) takes its `main` line. Holds the settings lock, so workflow saves wait.
     async fn new_session(&self, c: Create) -> Result<New, Failure> {
         if c.text.split_whitespace().next().is_none() {
             return Err(failure(ErrorKind::BadRequest, "session.create needs a first message with text".to_owned()));
         }
         let settings = self.settings.lock().await;
         match (c.agent, c.workflow) {
-            (Some(agent), None) => {
+            (Some(agent), workflow) => {
                 settings.usable(&agent, c.model.as_deref())?;
-                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, attach: c.attach, swarm: None, goal: c.goal, permission: c.permission })
+                let swarm = workflow.map(|name| self.swarm(&settings, &name)).transpose()?;
+                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, attach: c.attach, swarm, goal: c.goal, permission: c.permission })
             }
             (None, Some(name)) if c.model.is_none() && c.level.is_none() => {
                 let w = workflow::get(&self.workflows(), &name)?;
@@ -427,7 +433,7 @@ impl Core {
                 let swarm = Swarm { workflow: w.name, workers, prompt: w.prompt };
                 Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, attach: c.attach, swarm: Some(swarm), goal: c.goal, permission: c.permission })
             }
-            _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model and level, or a workflow alone".to_owned())),
+            _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model, level and workflow, or a workflow alone".to_owned())),
         }
     }
 

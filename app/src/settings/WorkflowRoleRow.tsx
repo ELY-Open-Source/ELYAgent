@@ -5,7 +5,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import { Icon } from "../ui/kit";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 import { hairline, InlineInput, rowFocus, rowHover, SettingsSeam } from "./controls";
-import { DEFAULT_MODEL_VALUE, MAIN_ROLE, selectableAgents, selectableModels, type RoleDraft } from "./workflows";
+import { DEFAULT_MODEL_VALUE, selectableAgents, selectableModels, type RoleDraft } from "./workflows";
 
 const CELL_H = platform.desktop ? row.control : space(10);
 
@@ -132,11 +132,10 @@ export type RoleEditorRowProps = {
   onRemove: () => void;
 };
 
-/** One editable workflow role row: static mono `main` or Worker name, inline Agent/Model pickers, level, and remove action. */
+/** One editable Worker role row: name, inline Agent/Model pickers, level, and remove action. */
 export function RoleEditorRow(props: RoleEditorRowProps) {
-  const isMain = computed(() => props.row()?.locked ?? false);
-  const rowTag = () => (isMain() ? MAIN_ROLE : String(props.rowKey));
-  const agentList = computed(() => selectableAgents(props.agents(), isMain()));
+  const rowTag = () => String(props.rowKey);
+  const agentList = computed(() => selectableAgents(props.agents()));
   const agentItems = computed<PickerItem[]>(() =>
     agentList().map((a) => ({ value: a.decl.id, label: a.decl.name })),
   );
@@ -169,32 +168,21 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   };
   const agentPlaceholder = () => {
     if (agentItems().length > 0) return t("workflows.role.agent");
-    return isMain() ? t("workflows.role.none_agent") : t("workflows.role.none_worker");
+    return t("workflows.role.none_worker");
   };
 
-  const roleCell = () =>
-    isMain() ? (
-      <View style={{ minHeight: CELL_H, justifyContent: "center", paddingHorizontal: props.narrow() ? 0 : space(3) }}>
-        <Text
-          testID="workflow-role-name-main"
-          class="text-foreground font-mono"
-          style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight, numberOfLines: 1 }}
-        >
-          {MAIN_ROLE}
-        </Text>
-      </View>
-    ) : (
-      <InlineInput
-        testID={`workflow-role-name-${rowTag()}`}
-        insideCard
-        mono
-        accessibilityLabel={t("workflows.role.name")}
-        placeholder={t("workflows.role.name.placeholder")}
-        value={() => props.row()?.name ?? ""}
-        disabled={props.busy()}
-        onChange={(name) => props.onChange({ name })}
-      />
-    );
+  const roleCell = () => (
+    <InlineInput
+      testID={`workflow-role-name-${rowTag()}`}
+      insideCard
+      mono
+      accessibilityLabel={t("workflows.role.name")}
+      placeholder={t("workflows.role.name.placeholder")}
+      value={() => props.row()?.name ?? ""}
+      disabled={props.busy()}
+      onChange={(name) => props.onChange({ name })}
+    />
+  );
 
   const agentCell = () => (
     <PickerCell
@@ -243,35 +231,33 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
 
   const removeSlot = (slotWidth: number) => (
     <View style={{ width: slotWidth, minHeight: CELL_H, alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-      {isMain() ? null : (
-        <View
-          testID={`workflow-role-remove-${props.rowKey}`}
-          role="button"
-          focusable={!props.busy()}
-          disabled={props.busy()}
-          hitSlop={platform.desktop ? undefined : 6}
-          accessibilityLabel={t("workflows.role.remove")}
-          accessibilityState={{ disabled: props.busy() }}
-          hoverStyle={props.busy() ? undefined : { backgroundColor: rowHover() }}
-          activeStyle={props.busy() ? undefined : { opacity: 0.65 }}
-          focusVisibleStyle={{ backgroundColor: rowFocus() }}
-          onPress={() => {
-            if (!props.busy()) props.onRemove();
-          }}
-          style={{
-            width: Math.min(slotWidth, space(7)),
-            height: space(7),
-            borderRadius: space(1),
-            alignItems: "center",
-            justifyContent: "center",
-            opacity: props.busy() ? dim : 1,
-          }}
-        >
-          <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-            <Icon glyph="close" size="small" variant="muted" label={null} />
-          </View>
+      <View
+        testID={`workflow-role-remove-${props.rowKey}`}
+        role="button"
+        focusable={!props.busy()}
+        disabled={props.busy()}
+        hitSlop={platform.desktop ? undefined : 6}
+        accessibilityLabel={t("workflows.role.remove")}
+        accessibilityState={{ disabled: props.busy() }}
+        hoverStyle={props.busy() ? undefined : { backgroundColor: rowHover() }}
+        activeStyle={props.busy() ? undefined : { opacity: 0.65 }}
+        focusVisibleStyle={{ backgroundColor: rowFocus() }}
+        onPress={() => {
+          if (!props.busy()) props.onRemove();
+        }}
+        style={{
+          width: Math.min(slotWidth, space(7)),
+          height: space(7),
+          borderRadius: space(1),
+          alignItems: "center",
+          justifyContent: "center",
+          opacity: props.busy() ? dim : 1,
+        }}
+      >
+        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+          <Icon glyph="close" size="small" variant="muted" label={null} />
         </View>
-      )}
+      </View>
     </View>
   );
 

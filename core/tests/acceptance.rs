@@ -470,9 +470,10 @@ async fn acceptance_1_session_continues_after_frontend_disconnects() {
 #[tokio::test(flavor = "multi_thread")]
 async fn acceptance_4_swarm_default_workflow_and_switching_default() {
     let root = TempRoot::new("acc4");
-    let (p1, p2, bin, state) = (root.join("p1"), root.join("p2"), root.join("shims"), root.join("state"));
-    fs::create_dir_all(&p1).unwrap();
-    fs::create_dir_all(&p2).unwrap();
+    let (p1, p2, p3, bin, state) = (root.join("p1"), root.join("p2"), root.join("p3"), root.join("shims"), root.join("state"));
+    for p in [&p1, &p2, &p3] {
+        fs::create_dir_all(p).unwrap();
+    }
     write_builtin_shims(&bin, &root, &state, false);
     let core = ChildCore::spawn(&root, prepend_path(&bin));
     let mut client = Client::connect(core.port, &core.token).await;
@@ -482,8 +483,8 @@ async fn acceptance_4_swarm_default_workflow_and_switching_default() {
     let def1 = flows.as_array().unwrap().iter().find(|w| w["default"] == true).unwrap()["name"].as_str().unwrap().to_owned();
     assert_eq!(def1, "ely");
 
-    let s1 = client.ok("session.create", json!({"dir": p1, "workflow": def1, "text": "swarm only default"})).await;
-    assert_eq!(s1["goal"], false);
+    let s1 = client.ok("session.create", json!({"dir": p1, "agent": "claude", "model": "opus", "level": "medium", "workflow": def1, "text": "swarm only default"})).await;
+    assert_eq!((&s1["goal"], &s1["agent"], &s1["model"], &s1["level"]), (&json!(false), &json!("claude"), &json!("opus"), &json!("medium")), "the composer's choice is main: {s1}");
     let roles1: Vec<&str> = s1["workers"].as_array().unwrap().iter().map(|w| w["role"]["name"].as_str().unwrap()).collect();
     assert_eq!(roles1, ["advisor", "reviewer", "writer"]);
     reaches(&mut client, s1["id"].as_str().unwrap(), "waiting", Duration::from_secs(15)).await;
@@ -506,7 +507,15 @@ async fn acceptance_4_swarm_default_workflow_and_switching_default() {
     let s2 = client.ok("session.create", json!({"dir": p2, "workflow": def2, "text": "swarm custom default"})).await;
     let roles2: Vec<&str> = s2["workers"].as_array().unwrap().iter().map(|w| w["role"]["name"].as_str().unwrap()).collect();
     assert_eq!(roles2, ["tester"]);
+    assert_eq!((&s2["agent"], &s2["model"]), (&json!("claude"), &json!("opus")), "a workflow alone (older clients) takes its main line: {s2}");
     reaches(&mut client, s2["id"].as_str().unwrap(), "waiting", Duration::from_secs(15)).await;
+
+    // A request naming main wins over the workflow's older main line.
+    let s3 = client.ok("session.create", json!({"dir": p3, "agent": "codex", "model": "gpt-6.2-sol", "level": "high", "workflow": def2, "text": "swarm request main"})).await;
+    assert_eq!((&s3["agent"], &s3["model"], &s3["level"]), (&json!("codex"), &json!("gpt-6.2-sol"), &json!("high")), "{s3}");
+    let roles3: Vec<&str> = s3["workers"].as_array().unwrap().iter().map(|w| w["role"]["name"].as_str().unwrap()).collect();
+    assert_eq!(roles3, ["tester"]);
+    reaches(&mut client, s3["id"].as_str().unwrap(), "waiting", Duration::from_secs(15)).await;
 
     drop(client);
     core.kill_now();
@@ -532,11 +541,11 @@ async fn acceptance_5_goal_and_swarm_builtin_workflow_five_tasks_with_commits() 
     enable_builtin_flagships(&mut client).await;
 
     let meta = client
-        .ok("session.create", json!({"dir": project, "workflow": "ely", "goal": true, "text": "Complete all 5 tasks from PRD.md"}))
+        .ok("session.create", json!({"dir": project, "agent": "claude", "model": "opus", "level": "medium", "workflow": "ely", "goal": true, "text": "Complete all 5 tasks from PRD.md"}))
         .await;
     let id = meta["id"].as_str().unwrap().to_owned();
-    assert_eq!(meta["goal"], true);
-    assert_eq!(meta["workflow"], "ely");
+    assert_eq!((&meta["goal"], &meta["workflow"]), (&json!(true), &json!("ely")));
+    assert_eq!((&meta["agent"], &meta["model"], &meta["level"]), (&json!("claude"), &json!("opus"), &json!("medium")), "{meta}");
     let workers: Vec<&str> = meta["workers"].as_array().unwrap().iter().map(|w| w["role"]["name"].as_str().unwrap()).collect();
     assert_eq!(workers, ["advisor", "reviewer", "writer"]);
 

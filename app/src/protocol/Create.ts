@@ -3,6 +3,6 @@ import type { Attach } from "./Attach";
 import type { Permission } from "./Permission";
 
 /**
- * Either `agent` with an optional model and level, or `workflow` for a Swarm session whose roles pick them.
+ * `agent` with an optional model and level runs main, plus `workflow` for a Swarm session's Workers; older clients send `workflow` alone and its `main` line picks main.
  */
 export type Create = { dir: string, agent?: string | null, workflow?: string | null, model?: string | null, level?: string | null, text: string, attach?: Array<Attach>, goal: boolean, permission?: Permission, };

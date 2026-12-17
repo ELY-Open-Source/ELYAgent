@@ -53,8 +53,7 @@ describe("settings workflows model", () => {
       makeAgent("custom-pending", "main_only", true, []),
     ];
 
-    expect(selectableAgents(agents, true).map((a) => a.decl.id)).toEqual(["claude", "pi", "custom-pending"]);
-    expect(selectableAgents(agents, false).map((a) => a.decl.id)).toEqual(["claude"]);
+    expect(selectableAgents(agents).map((a) => a.decl.id)).toEqual(["claude"]);
     expect(selectableModels(agents, "claude")).toEqual(["claude-opus-5-5"]);
     expect(selectableModels(agents, "codex")).toEqual([]);
     expect(selectableModels(agents, "missing")).toEqual([]);
@@ -64,7 +63,7 @@ describe("settings workflows model", () => {
     expect(selectableModels(withReserved, "claude")).toEqual(["claude-opus-5-5"]);
   });
 
-  test("duplicateDraft picks a unique valid name and strips unavailable agents/models", () => {
+  test("duplicateDraft picks a unique valid name, leaves an older file's main line out, and strips unavailable agents/models", () => {
     const agents = [
       makeAgent("claude", "worker", true, ["claude-sonnet-4"]),
       makeAgent("codex", "worker", true, ["gpt-6.2-sol"]),
@@ -75,9 +74,10 @@ describe("settings workflows model", () => {
     expect(dup.name).toBe("ely-copy-2");
     expect(dup.builtin).toBe(false);
     expect(dup.default).toBe(false);
-    expect(dup.roles[0]).toEqual({ key: 1, locked: true, name: "main", agent: "claude", model: "", level: "medium" });
-    expect(dup.roles[1]).toEqual({ key: 2, locked: false, name: "reviewer", agent: "codex", model: "gpt-6.2-sol", level: "high" });
-    expect(dup.roles[2]).toEqual({ key: 3, locked: false, name: "writer", agent: "", model: "", level: "medium" });
+    expect(dup.roles).toEqual([
+      { key: 1, name: "reviewer", agent: "codex", model: "gpt-6.2-sol", level: "high" },
+      { key: 2, name: "writer", agent: "", model: "", level: "medium" },
+    ]);
     expect(nextCopyName("a".repeat(64), []).length).toBe(64);
   });
 
@@ -88,9 +88,10 @@ describe("settings workflows model", () => {
       makeAgent("codex", "worker", false, ["gpt-6.2-sol"]),
     ];
     let seq = 1;
-    const base = newWorkflowDraft(agents, () => seq++);
+    const base = newWorkflowDraft();
+    expect(base.roles).toEqual([]);
     base.name = "qa-flow";
-    base.roles.push({ key: seq++, locked: false, name: "tester", agent: "claude", model: "claude-opus-5-5", level: "high" });
+    base.roles.push({ key: seq++, name: "tester", agent: "claude", model: "claude-opus-5-5", level: "high" });
     base.prompt = "Run tests.\n";
 
     const ok = buildWorkflow(base, agents);
@@ -98,10 +99,7 @@ describe("settings workflows model", () => {
       ok: true,
       workflow: {
         name: "qa-flow",
-        roles: [
-          { name: "main", agent: "claude", model: null, level: null },
-          { name: "tester", agent: "claude", model: "claude-opus-5-5", level: "high" },
-        ],
+        roles: [{ name: "tester", agent: "claude", model: "claude-opus-5-5", level: "high" }],
         prompt: "Run tests.\n",
         default: false,
         builtin: false,
@@ -121,33 +119,31 @@ describe("settings workflows model", () => {
     }
     expect(
       buildWorkflow(
-        { ...base, roles: [base.roles[0], { key: 9, locked: false, name: "tester", agent: "pi", model: "", level: "" }] },
+        { ...base, roles: [{ key: 9, name: "tester", agent: "pi", model: "", level: "" }] },
         agents,
       ),
     ).toEqual({ ok: false, error: "workflows.error.not_worker" });
     expect(
       buildWorkflow(
-        { ...base, roles: [base.roles[0], { key: 9, locked: false, name: "tester", agent: "codex", model: "", level: "" }] },
+        { ...base, roles: [{ key: 9, name: "tester", agent: "codex", model: "", level: "" }] },
         agents,
       ),
     ).toEqual({ ok: false, error: "workflows.error.role_agent" });
     expect(
       buildWorkflow(
-        { ...base, roles: [base.roles[0], { key: 9, locked: false, name: "tester", agent: "claude", model: "disabled-m", level: "" }] },
+        { ...base, roles: [{ key: 9, name: "tester", agent: "claude", model: "disabled-m", level: "" }] },
         agents,
       ),
     ).toEqual({ ok: false, error: "workflows.error.invalid" });
     expect(
       buildWorkflow(
-        { ...base, roles: [base.roles[0], { key: 9, locked: false, name: "tester", agent: "claude", model: "", level: "-" }] },
+        { ...base, roles: [{ key: 9, name: "tester", agent: "claude", model: "", level: "-" }] },
         agents,
       ),
     ).toEqual({ ok: false, error: "workflows.error.role_field" });
 
-    const nineWorkers = [
-      base.roles[0],
-      ...Array.from({ length: 9 }, (_, i) => ({ key: 20 + i, locked: false, name: `w${i}`, agent: "claude", model: "", level: "" })),
-    ];
+    expect(buildWorkflow({ ...base, roles: [{ key: 9, name: "main", agent: "claude", model: "", level: "" }] }, agents)).toEqual({ ok: false, error: "workflows.error.role_name" });
+    const nineWorkers = Array.from({ length: 9 }, (_, i) => ({ key: 20 + i, name: `w${i}`, agent: "claude", model: "", level: "" }));
     expect(buildWorkflow({ ...base, roles: nineWorkers }, agents)).toEqual({
       ok: false,
       error: "workflows.error.max_workers",
@@ -158,12 +154,13 @@ describe("settings workflows model", () => {
     let seq = 1;
     const saved: Workflow = {
       name: "mine",
-      roles: [{ name: "main", agent: "claude", model: null, level: "medium" }],
+      roles: [{ name: "main", agent: "claude", model: null, level: "medium" }, { name: "tester", agent: "claude", model: null, level: null }],
       prompt: "Go.\n",
       default: false,
       builtin: false,
     };
     const draft = toDraft(saved, () => seq++);
+    expect(draft.roles.map((r) => r.name)).toEqual(["tester"]);
     expect(isDraftDirty(draft, saved)).toBe(false);
     expect(isDraftDirty({ ...draft, prompt: "Changed.\n" }, saved)).toBe(true);
     expect(isDraftDirty({ ...draft, name: "renamed" }, saved)).toBe(true);

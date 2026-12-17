@@ -61,7 +61,7 @@ test("createErrorKey maps known create errors and falls back to generic failure 
   expect(classifyCreateError("workflow_not_found", "missing")).toEqual({ key: "new.error.workflow_not_found" });
 });
 
-test("createRequest builds single-agent or Swarm payloads and preserves both directory and message whitespace", () => {
+test("createRequest builds single-agent or Swarm payloads, Swarm also carrying the chosen main agent, and preserves both directory and message whitespace", () => {
   const code = "  fn main() {}\n";
   expect(createRequest({ dir: "/repo/trailing ", text: code, goal: true, swarm: false, agent: "claude", model: "opus", workflow: "ely" })).toEqual({
     dir: "/repo/trailing ",
@@ -72,10 +72,15 @@ test("createRequest builds single-agent or Swarm payloads and preserves both dir
   });
   expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: true, agent: "claude", model: "opus", level: "high", workflow: "ely" })).toEqual({
     dir: "/repo",
+    agent: "claude",
+    model: "opus",
+    level: "high",
     workflow: "ely",
     text: code,
     goal: false,
   });
+  expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: true, agent: null, model: null, workflow: "ely" })).toBeNull();
+  expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: true, agent: "claude", model: null, workflow: null })).toBeNull();
   expect(createRequest({ dir: "/repo", text: code, goal: false, swarm: false, agent: "claude", model: "opus", level: "high", workflow: null })).toEqual({
     dir: "/repo",
     agent: "claude",

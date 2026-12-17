@@ -17,7 +17,7 @@ import { hairline, IconKey, rowHover } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
 import { press, tactile } from "../ui/motion";
 import { columnPadX, content, lines, radius, row, space, type } from "../ui/tokens";
-import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, mainAgent, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
+import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
 import { Chips, fileChip, FRAME, frameSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
@@ -417,7 +417,6 @@ export function Composer(props: ComposerProps) {
 
   const isSwarm = computed(() => props.swarm());
   const availableLevels = computed<readonly Choice[]>(() => {
-    if (!props.locked() && props.swarm()) return [];
     const a = resolvedAgent();
     if (!a || !props.levels) return [];
     return props.levels(a, resolvedModel());
@@ -428,7 +427,6 @@ export function Composer(props: ComposerProps) {
     return pickLevel(availableLevels(), cur);
   };
   const showLevel = computed(() => {
-    if (!props.locked() && props.swarm()) return false;
     return availableLevels().length > 0 || (props.locked() && Boolean(resolvedLevel()));
   });
   const levelDisplay = () => {
@@ -587,7 +585,7 @@ export function Composer(props: ComposerProps) {
 
   const PERMISSIONS: readonly Permission[] = ["auto", "ask", "plan"];
   const mainCaps = () => {
-    const id = props.locked() ? props.agent() : mainAgent(props.swarm(), resolvedAgent(), props.workflows().find((w) => w.name === resolvedWorkflow()) ?? null);
+    const id = props.locked() ? props.agent() : resolvedAgent();
     return props.agents().find((a) => a.decl.id === id)?.caps;
   };
   const permission = () => {
@@ -819,23 +817,21 @@ export function Composer(props: ComposerProps) {
               }}
             >
               {props.lead?.()}
-              {!isSwarm() || props.locked() ? (
-                <Picker
-                  testID="composer-agent"
-                  label={() => (props.locked() ? t("composer.model") : t("composer.agent"))}
-                  display={agentDisplay}
-                  empty={() => t("composer.agent.none")}
-                  items={() => activeAgentChoices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
-                  value={agentValue}
-                  disabled={() => (props.locked() ? !canEditExistingConfig() || sameAgentChoices().length === 0 : draftSending() || !props.online())}
-                  onSelect={selectAgent}
-                  onOpen={props.onRefresh}
-                  onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
-                  canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
-                  resetKey={props.sessionKey}
-                  online={props.online}
-                />
-              ) : null}
+              <Picker
+                testID="composer-agent"
+                label={() => (props.locked() ? t("composer.model") : t("composer.agent"))}
+                display={agentDisplay}
+                empty={() => t("composer.agent.none")}
+                items={() => activeAgentChoices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
+                value={agentValue}
+                disabled={() => (props.locked() ? !canEditExistingConfig() || sameAgentChoices().length === 0 : draftSending() || !props.online())}
+                onSelect={selectAgent}
+                onOpen={props.onRefresh}
+                onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
+                canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
+                resetKey={props.sessionKey}
+                online={props.online}
+              />
               {showLevel() ? (
                 <Picker
                   testID="composer-level"

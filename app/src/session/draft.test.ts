@@ -17,7 +17,7 @@ const agent = (id: string, modes: string[] | null): AgentInfo => ({
   ...(modes ? { caps: { resume: false, fork: false, image: false, resource: false, modes: modes.map((m) => ({ id: m, name: m })), auth: [] } } : {}),
 });
 
-test("create sends the mode the picker shows: Plan to a main agent with a plan mode, auto to one known without it, a Swarm judged by its main role", async () => {
+test("create sends the mode the picker shows: Plan to a main agent with a plan mode, auto to one known without it, a Swarm judged by the chosen agent too", async () => {
   const machines = signal([{ machine: { id: "m", name: "m", online: true }, sessions: [] }]);
   const draft = newDraft(machines as never, () => true);
   const agents = [agent("planner", ["default", "plan"]), agent("plain", ["default"])];
@@ -31,7 +31,8 @@ test("create sends the mode the picker shows: Plan to a main agent with a plan m
   for (const [edit, want] of [
     [{ agent: "planner" }, "plan"],
     [{ agent: "plain" }, undefined],
-    [{ agent: "planner", swarm: true, workflow: "w" }, undefined],
+    [{ agent: "planner", swarm: true, workflow: "w" }, "plan"],
+    [{ agent: "plain", swarm: true, workflow: "w" }, undefined],
   ] as const) {
     draft.choose("m");
     draft.edit({ dir: "/r", permission: "plan", swarm: false, ...edit });

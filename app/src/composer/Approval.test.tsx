@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { draftPermission, mainAgent, offersPlan } from "./model";
+import { draftPermission, offersPlan } from "./model";
 import { askDetail, askTitle, asksFrom } from "./Approval";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
@@ -126,12 +126,8 @@ test("askDetail shows the input exactly: a string as it is, arrays kept apart, e
   expect(askTitle({ id: "q", title: "Which color?\nPick one for the theme." }, "Tool request")).toBe("Which color?\nPick one for the theme.");
 });
 
-test("a draft's main agent and mode follow Core: a Swarm workflow's main role, and Plan only where caps allow it", () => {
+test("a draft offers Plan only where the main agent's caps allow it", () => {
   const caps = (modes: string[]) => ({ resume: false, fork: false, image: false, resource: false, modes: modes.map((id) => ({ id, name: id })), auth: [] });
-  const wf = { name: "w", roles: [{ name: "main", agent: "b" }, { name: "review", agent: "a" }], prompt: "", default: false, builtin: false };
-  expect(mainAgent(true, "a", wf)).toBe("b");
-  expect(mainAgent(false, "a", wf)).toBe("a");
-  expect(mainAgent(true, "a", { ...wf, roles: [] })).toBe(null);
   expect(offersPlan(undefined)).toBe(true);
   expect(draftPermission("plan", caps(["default", "plan"]))).toBe("plan");
   expect(draftPermission("plan", caps(["default"]))).toBe("auto");

@@ -22,11 +22,8 @@ test(
     await app.waitFor("id:workflow-editor", { timeout: 10000 });
     await app.type("id:workflow-name", "qa-tester");
 
-    // Pick `main-stub` for main role.
-    await app.press("id:workflow-role-agent-main");
-    await app.waitFor("id:workflow-role-agent-main:menu", { timeout: 10000 });
-    await app.press("id:workflow-role-agent-main:menu >> text:Main Stub");
-    await app.waitUntil(() => !app.shows("id:workflow-role-agent-main:menu"));
+    // The workflow lists Workers only; main is picked in the composer.
+    expect(app.shows("id:workflow-role-agent-main")).toBe(false);
 
     // Add custom Worker role `tester` using `tester-stub`.
     await app.press("id:workflow-role-add");
@@ -59,6 +56,12 @@ test(
     await app.press("id:composer-swarm");
     await app.waitFor("id:composer-workflow", { timeout: 10000 });
     expect(app.shows("id:composer-workflow >> text:qa-tester")).toBe(true);
+
+    // Main is the composer's choice: `main-stub`.
+    await app.press("id:composer-agent");
+    await app.waitFor("id:composer-agent:menu", { timeout: 10000 });
+    await app.press("id:composer-agent:menu >> text:Main Stub");
+    await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
 
     // Send first prompt consulting custom role `tester`.
     await app.type("id:composer-input", "`ask tester: verify login flow`");

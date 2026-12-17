@@ -65,20 +65,23 @@ test("acceptance 8: Settings Agents page lists all 10 real installed CLIs with v
   await app.waitFor("id:workflows-new", { timeout: 15000 });
   await app.waitUntil(() => !app.accessibility("id:workflows-new")!.disabled, { timeout: 15000 });
   await app.press("id:workflows-new");
-  await app.waitFor("id:workflow-role-agent-main", { timeout: 10000 });
-  await app.press("id:workflow-role-agent-main");
-  await app.waitFor("id:workflow-role-agent-main:menu");
-  expect(app.shows("id:workflow-role-agent-main:menu >> text:Claude Code")).toBe(true);
-  expect(app.shows("id:workflow-role-agent-main:menu >> text:Codex")).toBe(false);
+  await app.waitFor("id:workflow-role-add", { timeout: 10000 });
+  await app.press("id:workflow-role-add");
+  await app.waitUntil(() => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].some((k) => app.shows(`id:workflow-role-agent-${k}`)), { timeout: 10000 });
+  const role = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].find((k) => app.shows(`id:workflow-role-agent-${k}`))!;
+  await app.press(`id:workflow-role-agent-${role}`);
+  await app.waitFor(`id:workflow-role-agent-${role}:menu`);
+  expect(app.shows(`id:workflow-role-agent-${role}:menu >> text:Claude Code`)).toBe(true);
+  expect(app.shows(`id:workflow-role-agent-${role}:menu >> text:Codex`)).toBe(false);
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:workflow-role-agent-main:menu"));
+  await app.waitUntil(() => !app.shows(`id:workflow-role-agent-${role}:menu`));
 
-  await app.press("id:workflow-role-model-main");
-  await app.waitFor("id:workflow-role-model-main:menu");
-  expect(app.shows("id:workflow-role-model-main:menu >> text:acc8-keep")).toBe(true);
-  expect(app.shows("id:workflow-role-model-main:menu >> text:acc8-drop")).toBe(false);
+  await app.press(`id:workflow-role-model-${role}`);
+  await app.waitFor(`id:workflow-role-model-${role}:menu`);
+  expect(app.shows(`id:workflow-role-model-${role}:menu >> text:acc8-keep`)).toBe(true);
+  expect(app.shows(`id:workflow-role-model-${role}:menu >> text:acc8-drop`)).toBe(false);
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:workflow-role-model-main:menu"));
+  await app.waitUntil(() => !app.shows(`id:workflow-role-model-${role}:menu`));
 
   // Close Settings and verify Composer picker also hides disabled codex and disabled model acc8-drop.
   await app.press("id:settings-close");

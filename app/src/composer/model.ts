@@ -104,11 +104,6 @@ export function pickAgent(choices: readonly AgentChoice[], agent: string | null,
 /** True unless the agent's caps are known and list no `plan` mode, the id Core switches to. */
 export const offersPlan = (caps: Caps | null | undefined) => !caps || caps.modes.some((m) => m.id === "plan");
 
-/** The agent a new session's main runs, as Core picks it: a Swarm workflow's `main` role, else the chosen agent. */
-export function mainAgent(swarm: boolean, agent: string | null, workflow: Workflow | null): string | null {
-  return swarm ? (workflow?.roles.find((r) => r.name === "main")?.agent ?? null) : agent;
-}
-
 /** A draft's mode as shown and sent: Plan falls back to auto when the main agent is known to lack a plan mode. */
 export function draftPermission(chosen: Permission, caps: Caps | null | undefined): Permission {
   return chosen === "plan" && !offersPlan(caps) ? "auto" : chosen;
@@ -145,5 +140,5 @@ export function canSend(params: {
 }): boolean {
   if (params.ready === false || !params.online || params.sending || params.text.trim().length === 0) return false;
   if (params.locked) return true;
-  return params.swarm ? params.workflow !== null : params.agent !== null;
+  return params.agent !== null && (!params.swarm || params.workflow !== null);
 }
