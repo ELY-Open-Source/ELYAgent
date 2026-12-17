@@ -63,7 +63,7 @@ Ely Agent Desktop 由三部分组成：每台机器上常驻的 Rust 守护进�
 | 9 | 内嵌 Tailscale：Core 的 tsnet 助手在 Linux、macOS、Windows 各起一个节点；NSH 手机应用在 iOS 和 Android 上链接 libtailscale 并在应用内登录 | 手机没有安装 Tailscale 应用也能连上三台机器；Core 拿到对端的登录名；应用切到后台再回来后连接恢复 |
 | 10 | 经 ACP 的 `mcpServers` 把一个 stdio MCP 服务器交给三个主力（新建、续接、分叉），让 agent 调用它的工具；把一份 SKILL.md 正文作为文本块随消息发出 | 三个主力在新建与续接后都调用成功，分叉副本能列出该工具；agent 按技能正文执行。另记录四项，结果写进本 PRD：`ask` 与 `plan` 模式下 MCP 工具调用是否经权限请求；只读 Worker 里是否经权限请求；Windows 上命令路径含空格时能否启动；三个主力是否自己读 `.agents/skills` |
 
-**结果（2026-12-11，记录在 `docs/experiments.md`）。** 5 项按标准通过（1、3、4、5、6），4 项环境阻塞（2、7、8、9）。环境阻塞的实验，已测部分照常进入实现；挡住的只有下表最后一列，那些条目在验收时记 `[!]`，直到补齐条件复测。实验 1、3、4、5、6 只在本机 Windows 上跑过，实验 2 在 Windows 与 Omarchy，实验 7 只在 Omarchy；Linux、macOS 上的 agent 行为在验收时核对（TASKS T43）。
+**结果（2026-12-11，实验 10 为 2026-12-17，记录在 `docs/experiments.md`）。** 6 项按标准通过（1、3、4、5、6、10），4 项环境阻塞（2、7、8、9）。环境阻塞的实验，已测部分照常进入实现；挡住的只有下表最后一列，那些条目在验收时记 `[!]`，直到补齐条件复测。实验 1、3、4、5、6 只在本机 Windows 上跑过，实验 2 在 Windows 与 Omarchy，实验 7 只在 Omarchy；Linux、macOS 上的 agent 行为在验收时核对（TASKS T43）。
 
 | # | 结果 | 对本 PRD 的改动 | 挡住的条目 |
 | --- | --- | --- | --- |
@@ -76,6 +76,7 @@ Ely Agent Desktop 由三部分组成：每台机器上常驻的 Rust 守护进�
 | 7 | 列表、形变、metaball、系统栏图标通过；120 FPS 未测成：测试机都没有 ≥ 120 Hz 的实体屏，Omarchy 是虚拟显示器：120 Hz 模式下每秒 59–60 帧，原生 75 Hz 下 74–75 帧，headless 120 Hz 输出 66–77 帧 | 真形变和 metaball 桥可用；形变时内容按形变框裁切 | 验收 22（TASKS T46）。需要 ≥ 120 Hz 实体屏的 Linux 机器复测，或由你接受替代指标（帧耗时 p95 ≤ 8.33 ms，原生刷新率下持续满帧）后改标准 |
 | 8 | 带 SQLite Durable Object 的 Worker 按部署按钮的命令从公开仓库子目录部署成功，`HUB_SECRET` 已声明；按钮网页流程没测，测试账号订阅了 Workers Paid | Worker 的 `tsconfig` 的 `lib` 只写 `es2022` | 部署按钮一项（TASKS T37）与验收 18 的 Cloudflare 部署一步：需要在登录了 Workers Free 账号（订阅里没有 `workers_paid`）的浏览器里点一次按钮，确认设置页提示填写 `HUB_SECRET`，且部署成功 |
 | 9 | Headscale 控制面下三条标准都满足（Android 15、iOS 27.2 模拟器）；没有 Tailscale 账号，官方控制面和应用内登录没测 | 手机端构建与启动的 4 处要求，见连接一节 | 应用内登录与官方控制面（TASKS T39、T41、T42），验收 18、19 的 Tailscale 部分（TASKS T45）。需要一个 Tailscale 账号，在真机上做一次应用内登录；验收 19 另需一个不同登录名的账号作对端，验证它读不到会话数据 |
+| 10 | 通过（2026-12-17，本机 Windows，第四次运行）：三个主力在新建、续接与带服务器的分叉后各调用 1 次，技能文本块的回答都恰为指定暗号；分叉不带服务器时调用不到 Core 没交的服务器。另 4 项：不切模式时 claude 与 codex 调用 MCP 工具不请求权限，agy 请求；切到 Worker 模式后三个调用 Core 交的工具都先请求权限，被只读规则拒绝；计划档下 claude 请求权限被拒（第三次运行改为请求切换模式，被拒后以 Cancelled 结束），agy 只写计划，codex 没有 `plan` 模式、不请求权限就调用；命令路径含空格时三个都能启动；codex（记为 `$技能名`）与 agy 把 `.agents/skills` 下的技能列进自己的命令列表，claude 收到的命令列表里没有 | Worker 与追问不交 MCP；没有 `plan` 模式的 agent 在计划档切到它的 Worker 会话模式；计划档拒绝切换模式请求，这样结束的一轮记为计划就绪；codex 被拒后的结束方式按版本记；`/` 写明 codex 与 agy 自己列出的技能命令属于它们 | 无 |
 
 ## 核心（Rust）
 
@@ -100,13 +101,14 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 未登录的 agent 在 `session/new` 或 `session/prompt` 返回 ACP 错误，原文因 agent 而异：Authentication required（有时附 `authMethods`）、omp 的 No model selected、Devin 的 Please log in to use Devin。Core 把它标为需登录并原样显示错误。agent 在 `initialize` 里声明的登录方法显示在设置页：应用内方法由 `agents.login` 在新起的 agent 进程上调 ACP `authenticate`，成功后重读模型目录；终端方法只展示命令原文（环境变量、agent 命令、方法参数），用户在终端运行。
 
-**权限。** 主 agent 的权限请求按会话的权限模式处理：`auto`（默认）自动批准；`ask` 转给前端审批，断线不自动批准，停止或轮次结束时未答的记为取消，Core 重启时未答的记为拒绝；`plan` 在 agent 提供 `plan` 会话模式时切到该模式，并按只读规则回答。Worker 和追问会话只批准读取、搜索和只读 git 命令，其余一律拒绝。
+**权限。** 主 agent 的权限请求按会话的权限模式处理：`auto`（默认）自动批准；`ask` 转给前端审批，断线不自动批准，停止或轮次结束时未答的记为取消，Core 重启时未答的记为拒绝；`plan` 在 agent 提供 `plan` 会话模式时切到该模式，没有时切到它的 Worker 会话模式，并按只读规则回答；两种模式都没有时只按只读规则回答，与该 agent 的 Worker 相同。依据（实验 10，只测了 codex）：codex 没有 `plan` 模式，不切模式时不请求权限就调用了 MCP 工具，切到 `read-only` 后先请求权限，被拒。计划档只让经权限请求的操作按只读规则回答，agent 不发请求的读写不受它限制（实验 10：claude 与 agy 在计划档不请求权限就在会话文件夹外写了自己的计划文件）。agent 在计划档请求切换模式（如 claude 的 Approve Plan，类别 switch_mode）时同样拒绝；claude 随后以 Cancelled 结束这一轮，Core 把这样结束的一轮记为计划就绪（实验 10）。Worker 和追问会话只批准读取、搜索和只读 git 命令，其余一律拒绝。
 
 - 只读 git 命令的语法：`git --no-optional-locks <diff|log|show|status|blame> <词>* [-- <路径>*]`，其余一律拒绝。`--` 之前的每个词只能是该子命令白名单里的选项，或修订号、路径（字母数字与 `._/~^@{}:-`，不以 `-` 开头）；log 另允许 `-<数字>`。白名单只收不带独立取值的选项，所以必需参数不会被前一个选项吞作取值；`-c`、`-C`、`--git-dir`、`--output`、`--no-index`、`--ext-diff`、`--textconv`、`-v` 不在白名单内。diff、log、show 在 `--` 之前必须有 `--no-ext-diff` 与 `--no-textconv`，blame 在 `--` 之前必须有 `--no-textconv`。命令取自工具调用的 `command`（字符串或数组）或 `CommandLine`（Antigravity）：数组按元素判定，字符串按空白切词后判定；`cmd` 包装一律拒绝；其他 shell 包装先拆出内层命令，拆完仍含引号、反斜杠、`|`、`>`、`<`、`;`、`&`、反引号、`$`、`(`、`)` 或换行的一律拒绝。`--no-optional-locks` 必须有，否则 git status 会回写索引，主会话的提交会撞上 `index.lock`。
 - 只靠权限规则不够：有的 agent 默认模式不发权限请求就执行命令。Worker 参数先把 agent 切到会发请求或只读的模式：Claude Code 用会话模式 `default`，Codex 用会话模式 `read-only`，OpenCode 用会话模式 `plan`（`mode` 类配置项），Antigravity 用会话模式 `default` 加启动参数 `--sandbox`。agent 有可切换的会话模式而 Worker 参数没给模式时，Core 不开 Worker 会话，也不开追问。agent 自带只读沙箱时，Worker 参数同时打开它，内置与用户添加的 agent 都一样。
 - agent 自带的沙箱不算独立屏障：Antigravity 在沙箱拦下写入后会申请绕过沙箱，拒绝仍靠 Worker 规则。
 - 规则只检查 agent 发来的命令，不防仓库自身的配置（如 `core.fsmonitor`、hooks）。
-- Codex 在 Worker 下（会话模式 `read-only`）的权限请求被拒后，整个回合以 Cancelled 结束，Worker 的回答会被截断。Core 把这种结束原样记为错误事件。
+- agent 自己从配置读到的 MCP 服务器（如项目的 `.mcp.json`）不经 Core，Core 撤不掉；它们在 Worker 与追问里的调用是否经权限请求，未测（实验 10 只测了 Core 交的服务器）。
+- Codex 在 Worker 下（会话模式 `read-only`）的权限请求被拒后：codex-acp 2.13.0 整个回合以 Cancelled 结束，回答被截断（实验 4）；2.16.0 回合以 EndTurn 结束，接着回答（实验 10）。Core 把不是 EndTurn 的结束原样记为错误事件。
 
 **自检。** `ely check <agent>` 对一个 agent 跑 6 项检查：流式输出、续接、全自动、只读探针、长命令、模型选择。前 3 项任一不过，该 agent 不可用。只读探针不过，它只能当主 agent。内置 10 个的结果随版本发布；用户添加的 agent 自检通过后才能当 Worker。
 
@@ -121,7 +123,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **文件。** 4 个只读操作，范围限制在会话目录内：列目录（遵守 .gitignore，每次只列一个文件夹的直接子项，展开时再取下一层；列根时另带全部改动文件，改动文件排最前）、找文件（给 `@` 菜单：按查询返回最多 50 个文件与文件夹，文件名前缀、文件名包含、路径包含、按序包含依次排前，同档里改动文件在前、路径短的在前；遍历遵守 .gitignore，最多扫 100,000 个条目，扫不完时回复注明）、读文件（文本，上限 1 MB）、看 diff（相对会话开始时的提交，含未提交改动）。
 
-**MCP。** 配置存在该机器的 `~/.config/ely/mcp.json`，形状与 Claude Code 的 `mcpServers` 相同，便于粘贴：stdio 服务器写 `command`、`args`、`env`，http 与 sse 服务器写 `type`、`url`、`headers`；值里的 `${变量}` 取 Core 进程的环境变量（桌面应用拉起的 Core 读不到 shell 配置文件里设的变量）；每个服务器可单独停用。Core 在 `session/new`、`session/load`、`session/fork` 时把启用的服务器交给 agent：主会话都带；Worker 与追问只读，只在实验 10 测得该 agent 的 MCP 工具调用经权限请求时才带；http 与 sse 只交给在 `initialize` 声明支持的 agent。缺变量或 agent 不支持的服务器不交，日志记原因，设置页标出。设置页可检查一个服务器：启动或连上它，做 MCP 握手并列出工具，失败时原样显示错误。前端读到的配置里，`env` 与 `headers` 的字面值换成掩码（`${变量}` 原样），保存时掩码保留原值，密钥不离开这台机器。
+**MCP。** 配置存在该机器的 `~/.config/ely/mcp.json`，形状与 Claude Code 的 `mcpServers` 相同，便于粘贴：stdio 服务器写 `command`、`args`、`env`，http 与 sse 服务器写 `type`、`url`、`headers`；值里的 `${变量}` 取 Core 进程的环境变量（桌面应用拉起的 Core 读不到 shell 配置文件里设的变量）；每个服务器可单独停用。Core 在主会话的 `session/new` 与 `session/load` 时把启用的服务器交给 agent，不交给 Worker 与追问（`session/fork`）：实验 10 里三个主力在 Worker 会话模式下（追问也切到这个模式）调用 Core 交的 MCP 工具都先请求权限，类别 other 或 execute，只读规则全部拒绝，交了也用不了；agent 自带的 MCP 服务器见「权限」；http 与 sse 只交给在 `initialize` 声明支持的 agent。缺变量或 agent 不支持的服务器不交，日志记原因，设置页标出。设置页可检查一个服务器：启动或连上它，做 MCP 握手并列出工具，失败时原样显示错误。前端读到的配置里，`env` 与 `headers` 的字面值换成掩码（`${变量}` 原样），保存时掩码保留原值，密钥不离开这台机器。
 
 **Ely 的 MCP 服务器。** `ely mcp` 是给 agent 用的 stdio MCP 服务器，Core 只把它交给主会话（命令是 Core 自身的路径加 `mcp`，环境变量 `ELY_SESSION` 是会话 id），Worker 与追问不带。工具 4 个：`automation_create`、`automation_list`、`automation_delete` 经本机回环调 Core（凭 `core.json` 的令牌），只管该会话所在文件夹的自动化；自动化开的会话调用 `automation_create` 时 Core 拒绝，防止自我复制；`use_skill` 按名字返回技能正文与技能文件夹路径，工具说明里列出已启用技能的名字与说明。
 
@@ -133,7 +135,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **协议。** 前端和 Core 之间是 JSON over WebSocket，带版本号。类型在 Rust 里定义一次，TypeScript 类型由它生成。共 38 个请求和 3 个推送。
 
-- 会话 13 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`session.permit`、`session.rewind`、`session.queue`、`session.update`、`dirs.list`。`sessions.list` 按约 1 MiB 分页（带上一页最后一个会话 id，回复注明是否还有），前端连续取完，会话再多也不超出帧上限。`session.update` 改名、置顶、归档或标为已读到主线程某个序号；会话信息记下最后一次轮次结束的序号，高于已读序号即未读。轮次结束时记下需要处理的原因：卡住为失败；Goal 完成或正常结束且队列空为完成（计划模式下为计划就绪）；停止后队列非空、或 agent 未正常结束为等你输入；新一轮开始时清除，读到轮次结束时清除「完成」。待审批与工作中直接看待审批请求与状态。运行中发出的消息进入会话的队列（存在会话信息里，停止和重启后保留），当前轮结束后按顺序合成一轮发出；停止的那一轮结束时只发出停止之后送来或要求立即发送的消息，其余留在队列里。`session.queue` 编辑、移动、取消或立即发送一条排队消息：立即发送在空闲时直接开一轮，运行中先停止当前轮（ACP 没有中途插话）。`session.rewind` 把会话目录的文件恢复到某一轮开始前的检查点（不带轮号时撤销上一次回退），agent 的上下文不回退；运行中拒绝，另一个会话正在包含本会话文件夹或在其内的文件夹里运行时也拒绝（文件夹忙），回退前先记下当前文件以便撤销，下一轮提示词告诉 agent 文件已回退。`session.goal` 随时开关或替换 Goal，并可设轮数上限与 token 预算（从开启或替换时计数，到达后 Goal 不再续跑或重试，转为卡住）；`session.config` 在同 agent 内切换模型、思考强度与权限模式（`auto` 自动批准、`ask` 转发审批、`plan` 计划模式或只读规则）；`session.permit` 用 agent 给出的选项回答一条待审批请求；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`session.create` 与 `session.send` 可带附件：图片以 base64 传入（png、jpeg、gif、webp，解码后 ≤ 5 MiB），Core 存到会话目录 `attachments/` 下，发给 agent 时作为图片块；会话目录内的文件按相对路径引用，发给 agent 时作为 `file://` 资源链接；技能按名字引用，发给 agent 时按上文「技能」展开。agent 未声明图片能力时这一轮以错误结束。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
+- 会话 13 个：`sessions.list`、`session.create`、`session.send`、`session.stop`、`session.delete`、`session.goal`、`session.config`、`session.swarm`、`session.permit`、`session.rewind`、`session.queue`、`session.update`、`dirs.list`。`sessions.list` 按约 1 MiB 分页（带上一页最后一个会话 id，回复注明是否还有），前端连续取完，会话再多也不超出帧上限。`session.update` 改名、置顶、归档或标为已读到主线程某个序号；会话信息记下最后一次轮次结束的序号，高于已读序号即未读。轮次结束时记下需要处理的原因：卡住为失败；Goal 完成或正常结束且队列空为完成（计划模式下为计划就绪）；停止后队列非空、或 agent 未正常结束为等你输入（计划档里拒绝切换模式请求后以 Cancelled 结束的一轮除外，按上文「权限」记为计划就绪）；新一轮开始时清除，读到轮次结束时清除「完成」。待审批与工作中直接看待审批请求与状态。运行中发出的消息进入会话的队列（存在会话信息里，停止和重启后保留），当前轮结束后按顺序合成一轮发出；停止的那一轮结束时只发出停止之后送来或要求立即发送的消息，其余留在队列里。`session.queue` 编辑、移动、取消或立即发送一条排队消息：立即发送在空闲时直接开一轮，运行中先停止当前轮（ACP 没有中途插话）。`session.rewind` 把会话目录的文件恢复到某一轮开始前的检查点（不带轮号时撤销上一次回退），agent 的上下文不回退；运行中拒绝，另一个会话正在包含本会话文件夹或在其内的文件夹里运行时也拒绝（文件夹忙），回退前先记下当前文件以便撤销，下一轮提示词告诉 agent 文件已回退。`session.goal` 随时开关或替换 Goal，并可设轮数上限与 token 预算（从开启或替换时计数，到达后 Goal 不再续跑或重试，转为卡住）；`session.config` 在同 agent 内切换模型、思考强度与权限模式（`auto` 自动批准、`ask` 转发审批、`plan` 按上文「权限」）；`session.permit` 用 agent 给出的选项回答一条待审批请求；`session.swarm` 在空闲时开启、切换或关闭 Swarm。`session.create` 与 `session.send` 可带附件：图片以 base64 传入（png、jpeg、gif、webp，解码后 ≤ 5 MiB），Core 存到会话目录 `attachments/` 下，发给 agent 时作为图片块；会话目录内的文件按相对路径引用，发给 agent 时作为 `file://` 资源链接；技能按名字引用，发给 agent 时按上文「技能」展开。agent 未声明图片能力时这一轮以错误结束。`dirs.list` 列出一个文件夹下的子文件夹，供新建会话时选文件夹：缺省是用户主目录，Windows 上空路径列出各盘；只列文件夹名，不读文件。
 - 内容 7 个：`thread.read`、`followup.ask`、`files.tree`、`files.find`、`files.read`、`files.diff`、`session.git`。`files.tree` 带可选 `path` 时只列该文件夹的直接子项，缺省列根并另带全部改动文件；`files.find` 带查询，按上文「文件」的排序给 `@` 菜单最多 50 个文件与文件夹。`session.git` 读会话目录所在分支、上游、待推送提交数、目录下未提交文件数与分支的 PR（`gh pr view`），或在目录下提交（只暂存并提交会话目录内的改动，不含 Core 数据目录）、推送（按当时检出的分支名推到它的远端上游；没有远端上游或跟踪的是本地分支时推到 `origin` 并设上游）、建 PR（`gh pr create`，须已推送且无待推送提交）；提交、推送、建 PR 在会话运行中拒绝，另一个会话正在包含本会话文件夹或在其内的文件夹里运行时也拒绝，同一会话的 `session.git` 依次执行；git 或 gh 失败时原样报错，gh 读不到 PR 时只报这一项；命令成功但随后读不到状态时回复空，前端再读一次。读到的 PR 记在会话信息里，侧栏行显示编号与状态。`files.diff` 带轮号时给出这一轮的改动：从这一轮的检查点到下一轮的检查点，最后一轮到当前文件。
 - 自动化 4 个：`automations.list`（带每个自动化的下次运行时刻与上次错误）、`automations.save`（新建或修改，含开关）、`automations.delete`（已有的运行会话保留，回到文件夹分组）、`automations.run`（立即运行一次）。
 - 设置 14 个：`agents.list`、`agents.update`、`agents.login`、`workflows.list`、`workflows.save`、`workflows.delete`、`mcp.list`、`mcp.save`、`mcp.check`、`skills.list`、`skills.update`、`update.check`、`link.get`、`link.set`。`mcp.list` 带每个服务器的问题（缺哪个变量）；`mcp.save` 整份替换配置；`mcp.check` 检查一个服务器并返回工具名。`skills.list` 带文件夹时列用户技能与该文件夹的技能，不带时另列有会话的各文件夹的技能；`skills.update` 按名字启用或停用。`update.check` 向 GitHub Releases 查最新发布，返回 Core 当前版本、最新版本、发布页地址与是否更新，不下载不安装。最后两个用来选连接方式和发起登录，只接受本机回环连接。
@@ -199,7 +201,7 @@ writer: agy gemini-4-neon medium
 **输入区。** 4 条规则：
 
 - `@` 在光标处触发（行首或空白之后，句中也可以）：按输入向 Core 查会话文件夹，列出最多 8 个文件与文件夹，命中的字符高亮，查询中保留上一次的结果，不闪加载状态。选中后在原位写入 `@路径`；发送时仍在文字里、由菜单写入的文件路径作为文件引用，文件夹只作文字。
-- `/` 在消息开头触发：先列 agent 的斜杠命令，再列已启用的技能。新会话没有命令列表时，用同一 agent 在同一文件夹最近一个会话的命令，没有就用该 agent 最近一个会话的。命令显示参数提示，选中写入 `/命令 `；技能选中后成为附件，`/` 文字清掉。
+- `/` 在消息开头触发：先列 agent 的斜杠命令，再列已启用的技能（codex 与 agy 自己把 `.agents/skills` 下的技能列进它们的命令列表，codex 记为 `$技能名`，实验 10；这些命令属于 agent，Ely 停用技能不影响它们）。新会话没有命令列表时，用同一 agent 在同一文件夹最近一个会话的命令，没有就用该 agent 最近一个会话的。命令显示参数提示，选中写入 `/命令 `；技能选中后成为附件，`/` 文字清掉。
 - 草稿按机器与会话存在本机，重启或更新后恢复，发送后清空。
 - 桌面端 Enter 发送、Shift+Enter 换行；快捷键页可改为 Ctrl+Enter（macOS 为 ⌘+Enter）发送、Enter 换行。输入区、追问与排队消息的编辑一致。
 
@@ -347,7 +349,7 @@ writer: agy gemini-4-neon medium
 46. 到点时文件夹里有运行中的会话：这次运行等到文件夹空闲才开始。Core 停止期间错过 3 次，启动后只补跑 1 次。运行占着文件夹时，在该文件夹新建会话的提示写明是哪个自动化，并能打开该运行。
 47. 规则的下次运行时刻对每天、工作日、每隔、一次都正确；夏令时跳过的那天 02:30 记为 03:30，重复的那天只跑第一次（属性测试）。
 48. 在 MCP 页加一个 stdio 服务器，检查显示它的工具数；新会话里 agent 能调用它的工具；停用后新会话不再带它；值里的变量缺失时 MCP 页写明缺哪个变量。
-49. `~/.agents/skills` 与会话文件夹 `.agents/skills` 下的技能出现在技能页与 `/` 菜单；停用后不再出现在 `/` 菜单，技能页里该行开关为关；从 `/` 选一个技能发送，agent 收到技能正文与技能文件夹路径；主 agent 经 `use_skill` 读到技能正文。
+49. `~/.agents/skills` 与会话文件夹 `.agents/skills` 下的技能出现在技能页与 `/` 菜单；停用后 `/` 菜单的技能区不再列它（codex 与 agy 命令区里它们自己列出的该技能照常显示），技能页里该行开关为关；从 `/` 选一个技能发送，agent 收到技能正文与技能文件夹路径；主 agent 经 `use_skill` 读到技能正文。
 50. 在 20,000 个文件的仓库里，输入第 20,000 个文件名的一部分能在 `@` 菜单里找到它；光标在句中时 `@` 也能触发；文件夹可选，选中只写入文字；选中文件后 `@路径` 留在原处，发送时作为文件引用。
 51. 新会话里 `/` 列出同一 agent 在该文件夹最近一个会话的命令与已启用技能，并显示参数提示；Core 重启后已有会话的 `/` 仍列出命令。
 52. 发送键设为 Ctrl+Enter（macOS ⌘+Enter）时 Enter 换行、该组合键发送；设为 Enter 时 Enter 发送、Shift+Enter 换行；输入区、追问与排队编辑一致，重启后保留。

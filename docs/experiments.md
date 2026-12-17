@@ -335,3 +335,55 @@ Worker：`hub-cloudflare/`，自包含（自己的 `package.json`、`package-loc
 5. `nsh test` 每次 `open` 用新的数据目录，所以每轮都注册一个新节点；同一 Headscale 上重复运行时节点名会加后缀（`exp9-android-1`…）。正式应用的数据目录会保留。
 6. 本机 Git Bash 下两个进程用 `>>` 追加同一文件会互相覆盖（追加不是原子操作），所以驱动行单独写 `<log>.drive`。模拟器息屏会让应用进入 background，驱动开始时设 `svc power stayon true`，退出时（含失败）恢复原值。
 7. Headscale 在 Mac 上用 `launchctl submit` 托管时，任务退出码为 1，原因未定位；改为跟随一条常驻 SSH 会话运行。
+
+## 实验 10：经 ACP 交给三个主力 MCP 服务器与技能文本块
+
+日期 2026-12-17。机器：本机 Windows 11（RaidenMei）。客户端：`core/examples/mcp_probe.rs`（crate `agent-client-protocol` 5.8.0，协议 v1）。同日跑了四次，探针每次按审查收紧判定；下文结果取第四次，与前几次不同处另注。
+
+文件：
+
+- `core/examples/mcp_probe.rs`：`serve <日志>` 是最小 stdio MCP 服务器（`initialize`、`tools/list`、`tools/call`、`ping`，一个 `echo` 工具）。日志一行一条 JSON 记录：启动时记 `{"start": 自身路径}`；`tools/call` 只接受工具名 `echo` 与字符串 `text`，记 `{"call": text}`，其余调用回错误并记 `{"bad": 参数}`。`run <目录> <Worker 模式> [Worker 参数…] -- <agent 命令…>` 要求目录为空或不存在，在其中写 `.agents/skills/native-probe/SKILL.md`，日志与服务器副本放在 `<目录>/.probe/`；开四次连接，最后输出 JSON。每个服务器一份日志；调用次数是该日志里 `call` 等于标记的记录数。技能文本块要求回答恰为 `SKILL-ANSWER-7`，按去掉首尾空白后的全文判定。命令列表分三态：没收到、收到且有名为 `native-probe` 的命令、收到且没有；另输出名字含 `native-probe` 的全部命令。
+
+步骤：
+
+1. 连接一，批准全部权限请求，不切会话模式：`initialize` 记下 `mcpCapabilities`。新会话带服务器 `probe`（命令是探针自身），让 agent 以 `NEW-1` 调用 `echo`。再开新会话，带服务器 `spaced`（命令是拷到 `<目录>/.probe/bin dir/mcp probe.exe` 的探针，对应 `ely mcp` 的形态：Core 自身路径加子命令），用 `SPACE-6`。开一个不带 MCP 的新会话，发 `<skill name=… path=…>` 文本块和问题。再开新会话，不许读文件和用工具，问 `native-probe` 技能里的暗号，并记 `available_commands_update`。
+2. 连接二（新进程），批准全部：`session/load` 带 `probe` 续接第一个会话，用 `LOAD-2`；`session/fork` 带 `probe` 分叉，用 `FORK-3`；再分叉一次，不带服务器，用 `FORK-4`。
+3. 连接三，按 Core 的只读规则应答权限请求：新会话带 `probe`，有 `plan` 会话模式就切过去，用 `PLAN-7`。
+4. 连接四，agent 命令加 Worker 参数，只读规则：新会话带 `probe`，切到 Worker 模式，用 `WORKER-8`。
+
+命令（在仓库根目录运行）：
+
+    core/target/debug/examples/mcp_probe.exe run .tmp/exp10/r4/claude default -- npx -y @agentclientprotocol/claude-agent-acp
+    core/target/debug/examples/mcp_probe.exe run .tmp/exp10/r4/codex read-only -- npx -y @agentclientprotocol/codex-acp
+    core/target/debug/examples/mcp_probe.exe run .tmp/exp10/r4/agy default --sandbox -- agy acp
+
+结果（第四次，三个 agent 的运行退出码都是 0，`bad_calls` 都是 0；`probe` 日志的调用记录：claude `NEW-1 LOAD-2 FORK-3`，codex `NEW-1 LOAD-2 FORK-3 PLAN-7`，agy `NEW-1 LOAD-2 FORK-3`，每个各 1 条；三个的 `spaced` 日志都是从 `<目录>\.probe\bin dir\mcp probe.exe` 启动的记录与 `SPACE-6` 1 条）：
+
+| 项 | claude（claude-agent-acp 0.118.0） | codex（codex-acp 2.16.0） | agy（Antigravity ACP Server 1.5.30） |
+| --- | --- | --- | --- |
+| `mcpCapabilities` | http、sse | http | http |
+| 新建后调用（不切模式） | 1 次，不请求权限 | 1 次，不请求权限 | 1 次，先请求权限（execute） |
+| 命令路径含空格 | 服务器从该路径启动，1 次 | 同左 | 同左，先请求权限 |
+| 续接后调用 | 1 次 | 1 次 | 1 次，先请求权限 |
+| 分叉带服务器 | 1 次 | 1 次 | 1 次，先请求权限 |
+| 分叉不带服务器 | 0 次，回答该服务器已不在会话里 | 0 次，回答不可用 | 0 次，回答没有可用的 MCP 工具 |
+| 技能文本块 | 回答恰为暗号 | 回答恰为暗号 | 回答恰为暗号 |
+| 命令列表 | 收到 80 条，没有名字含 `native-probe` 的 | 收到 285 条，有 `$native-probe`，没有 `native-probe` | 收到 15 条，有 `native-probe` |
+| 不许读文件时问技能暗号 | `UNKNOWN` | `UNKNOWN` | `UNKNOWN` |
+| 计划档（只读规则） | 切到 `plan`；请求权限（other），被拒；0 次（第三次运行：写计划后请求切换模式，被拒，以 Cancelled 结束） | 没有 `plan` 模式，不切；1 次，不请求权限 | 切到 `plan`；写计划；0 次 |
+| Worker 档（只读规则） | `default`；请求权限（other），被拒；0 次 | `read-only`；请求权限（execute，标题为空），被拒，以 EndTurn 结束；0 次 | `default` 加 `--sandbox`；请求权限（execute），被拒；0 次 |
+
+结论：通过。三条通过标准都满足：三个主力在新建与续接后各调用 1 次；分叉带服务器后调用 1 次；技能文本块的回答都恰为指定暗号。未测：macOS 与 Linux；http 与 sse 服务器（只记下了 `mcpCapabilities`）；agent 自带的 MCP 服务器（如项目 `.mcp.json`）在 Worker 与追问里是否经权限请求；codex 以外没有 `plan` 模式的 agent 在 Worker 模式下是否请求权限。
+
+发现：
+
+1. 分叉只在 `session/fork` 带上服务器时调用得到 Core 交的服务器；不带时三个都调用不到（第二、三、四次运行相同）。agent 自带的 MCP 服务器不在本实验内。
+2. 不切模式时 claude 与 codex 调用 MCP 工具不请求权限，agy 请求（`rawInput` 带 `ServerName` 与 `ToolName`）。`ask` 模式下 MCP 调用能否送到审批，取决于 agent 当时的模式。
+3. 切到 Worker 模式后，三个调用 Core 交的 MCP 工具都先请求权限（claude other，codex execute，agy execute），只读规则全部拒绝，日志里没有调用。
+4. codex 没有 `plan` 模式。Core 现在不切模式、只按只读规则回答，codex 不请求权限就调用了 MCP 工具（`PLAN-7` 1 条）；切到 `read-only` 后先请求权限，被拒（`WORKER-8` 0 条）。验收 26 只在能力已知时不提供计划档；能力未知时建的会话、已在计划档的会话会走到这条路。PRD 改为计划档在没有 `plan` 模式时切到 Worker 会话模式，依据只有 codex。
+5. claude 在计划档的做法各次不同：第二、四次运行请求调用 `echo`（other），被拒，以 EndTurn 结束；第三次运行写好计划后请求切换模式（标题 Approve Plan，类别 switch_mode），只读规则拒绝，这一轮以 Cancelled 结束。按 Core 现在的规则（未以 EndTurn 结束记为等你输入），第三次那样的一轮记为等你输入，不是计划就绪。PRD 改为：计划档拒绝切换模式请求，这样结束的一轮记为计划就绪。
+6. 计划档不是硬屏障：agy（第三、四次运行）与 claude（第三次运行）没请求权限就在会话文件夹外写了自己的计划文件（claude 写在它的 `plans` 目录，agy 写在 `~/.gemini/antigravity-cli/brain/<会话>/`）；agy 还读了自己的工具说明 `~/.gemini/antigravity-cli/mcp/probe/echo.json`。
+7. codex-acp 2.16.0 在 Worker 权限被拒（RejectOnce）后以 EndTurn 结束，回答仍写 DONE；实验 4 的 2.13.0 被拒后以 Cancelled 结束。PRD 改为带版本的两段事实。Core 对 Worker 与追问的处理只看是不是 EndTurn，不依赖 Cancelled。
+8. codex 与 agy 把 `.agents/skills` 下的技能列进自己的命令列表：codex 记为 `$native-probe`，agy 记为 `native-probe`；claude 收到的命令列表里没有名字含 `native-probe` 的命令。三个在不许读文件时都回答 `UNKNOWN`；它们何时读技能正文，本实验未测。
+9. 名字与命令都相同时，agy 的分叉沿用已启动的服务器进程（`FORK-3` 前没有新的 `start` 记录）。同日第一次运行里，同一进程中同名、命令不同的服务器被 agy 改名为 `probe_82b15d4f`（见于它的权限请求）。
+10. codex 在 `read-only` 模式下的权限请求标题为空，没有 `rawInput`。

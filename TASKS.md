@@ -574,7 +574,8 @@
 
 ### 9.2 先验证
 
-- [ ] T102 实验 10：`scripts/exp10/echo_mcp.py`（最小 stdio MCP 服务器，一个 `echo` 工具，调用记到文件）与 `core/examples/mcp_probe.rs`，经 `mcpServers` 交给 claude、codex、agy：新建会话后让 agent 调用、杀进程续接后再调用、分叉副本列出工具；另发一个 SKILL.md 正文文本块，看 agent 是否照做；记下各 agent `initialize` 的 `mcpCapabilities`；另测 4 项：`ask` 与 `plan` 模式下 MCP 工具调用是否经权限请求、只读 Worker 里是否经权限请求、Windows 上命令路径含空格能否启动、三个主力是否自己读 `.agents/skills`。结果写 `docs/experiments.md` 与 PRD 先验证结果表第 10 行；不过则先改 PRD。
+- [!] T102 实验 10：`core/examples/mcp_probe.rs`（`serve` 子命令是最小 stdio MCP 服务器，一个 `echo` 工具，调用记到文件；探针自身拷到带空格的目录作服务器命令，对应 `ely mcp` 的形态），经 `mcpServers` 交给 claude、codex、agy：新建会话后让 agent 调用、杀进程续接后再调用、分叉带服务器与不带服务器各调用一次；每个服务器一份日志，一行一条 JSON 记录，按标记计调用次数；技能文本块按回答全文判定；命令列表分没收到、含、不含三态；另发一个 SKILL.md 正文文本块，看 agent 是否照做；记下各 agent `initialize` 的 `mcpCapabilities`；另测 4 项：`ask` 与 `plan` 模式下 MCP 工具调用是否经权限请求、只读 Worker 里是否经权限请求、Windows 上命令路径含空格能否启动、三个主力是否自己读 `.agents/skills`。结果写 `docs/experiments.md` 与 PRD 先验证结果表第 10 行；不过则先改 PRD。
+  - [!] 三轮复审未通过（第 1 轮 9 项、第 2 轮 5 项已改；第 2 次打回后顾问时刻 (b) 结论 lfldzukqxwpleuoyk1ky7qi0 已采纳：探针与结论都没区分「没测到」与「测到没有」，探针改为 JSON 记录计次、技能文本块按全文判定、命令列表三态，结论按证据收窄并重跑）。第 3 轮剩 2 项：① PRD 协议段把未正常结束的轮次都记为等你输入，与「权限」里计划档拒绝切换模式后记为计划就绪冲突；② `has_native_probe` 按子串匹配，不输出命中的命令名。两项已改（协议段加例外并指向「权限」；探针改为名字完全相等并输出名字含该串的命令，第四次运行得 codex 记为 `$native-probe`，实验记录与 PRD 按第四次改写），未经复审。
 - [ ] T103 Bug 目录与不变量：按 A81 的清单，`docs/invariants.md` 列出全部修过的 bug（任务、模块、现象）→ 不变量（I##，精确表述）→ 检查方法（属性测试、有界穷举、模型对照、集成、代码论证）→ 测试位置；另列没有 bug 触及但代码依赖的隐式不变量；加 `proptest` dev 依赖、TS 随机生成助手与 `scripts/invariants.py`（按 A76 核对）。
 
 ### 9.3 核心
@@ -584,7 +585,7 @@
 - [ ] T106 Core 属性测试（二）agent 一侧（I28–I33、I37–I40）：agents 声明校验与读写往返、agents_cache 新鲜度与序号、check 判定、env_path、job、acp permission（只读命令语法有界穷举，含 shell 展开）、event 映射、client 路由，以及测试本身（I72：临时目录隔离、进程树回收、不碰真实 HKCU）；疑似违反 1、2（权限绕过）、9、15、17 后半（`initialize` 无超时）。
 - [ ] T107 Core 属性测试（三）协议、服务与文件（I22–I25、I34–I36、I41–I44）：protocol 往返与帧大小、server/conn 顺序与单次回复、files 不出会话目录、git 解析、update 版本全序、dirs、cli；疑似违反 3（按 A83）、10、16、17 前半。
 - [ ] T108 找文件：`files.find` 按 PRD 核心「文件」与 A74：排序、含文件夹、扫描上限与 `truncated`；20,000 文件仓库的性能测试。
-- [ ] T109 MCP 配置：按 PRD 核心「MCP」与 A72：`mcp.json` 读写与校验、`${名}` 展开与缺变量标注、按 `mcpCapabilities` 过滤、`session/new`/`load`/`fork` 传入（主会话；Worker 与追问按实验 10 的权限结果决定带不带）；掩码按 A85；`mcp.list`/`mcp.save`/`mcp.check`（stdio、http、sse 三种握手与 `tools/list`，按 A72）；测试桩记录收到的 `mcpServers`。
+- [ ] T109 MCP 配置：按 PRD 核心「MCP」与 A72：`mcp.json` 读写与校验、`${名}` 展开与缺变量标注、按 `mcpCapabilities` 过滤、主会话的 `session/new`/`load` 传入（Worker 与追问不带，实验 10）；掩码按 A85；计划档回退按 PRD「权限」（现有缺陷，实验 10：codex 没有计划模式，只读规则回退下 MCP 调用不经审批执行，`read-only` 模式下先请求权限）：没有计划模式的 agent 切到它的 Worker 会话模式，测试桩加一个无计划模式、有 Worker 模式的场景；计划档拒绝 switch_mode 请求，随后以 Cancelled 结束的一轮记为计划就绪（实验 10：claude 请求 Approve Plan 被拒后以 Cancelled 结束，现记为等你输入），测试桩加这一场景；`mcp.list`/`mcp.save`/`mcp.check`（stdio、http、sse 三种握手与 `tools/list`，按 A72）；测试桩记录收到的 `mcpServers`。
 - [ ] T110 技能：发现两处目录、YAML 头、同名优先、停用名单；`skills.list`/`skills.update`；`Attach::Skill` 展开为文本块（包装文字 writer）；线程只记名字。
 - [ ] T111 自动化 Core（一）规则与存储：`automations.json`（0600）读写与校验、三种规则与下次时刻（`jiff`，属性测试含夏令时空档与重叠）、`automations.list/save/delete/run` 与 `automations` 推送；PRD 协议同步。
 - [ ] T112 自动化 Core（二）运行：调度任务（最近到期或 60 秒醒一次，存盘与会话结束时重算）、开会话（`Meta.automation`）、等文件夹空闲与合并错过、一次性在会话建成后关闭、开会话失败记原因不重试、A84 防护（进程回收、保留 20 次、运行会话不能建自动化）、`POST /api/automations`。
