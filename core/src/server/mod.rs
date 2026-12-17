@@ -329,7 +329,11 @@ impl Core {
             }
             Call::FilesTree(t) => {
                 let (dir, base) = self.sessions.files(&t.session)?;
-                blocking("files.tree", move || files::tree(&dir, base.as_deref()).map_err(Failure::from)).await.map(Reply::FilesTree)
+                blocking("files.tree", move || files::tree(&dir, base.as_deref(), t.path.as_deref()).map_err(Failure::from)).await.map(Reply::FilesTree)
+            }
+            Call::FilesFind(t) => {
+                let (dir, base) = self.sessions.files(&t.session)?;
+                blocking("files.find", move || files::find(&dir, base.as_deref()).map_err(Failure::from)).await.map(Reply::FilesFind)
             }
             Call::FilesRead(f) => {
                 let (dir, _) = self.sessions.files(&f.session)?;

@@ -35,7 +35,7 @@ pub struct Request {
     pub call: Call,
 }
 
-/// The 28 requests.
+/// The 29 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -78,7 +78,10 @@ pub enum Call {
     #[serde(rename = "followup.ask")]
     FollowupAsk(Followup),
     #[serde(rename = "files.tree")]
-    FilesTree(Target),
+    FilesTree(TreeAt),
+    /// Up to 5000 files anywhere in the session directory, changed files first, for the `@` menu.
+    #[serde(rename = "files.find")]
+    FilesFind(Target),
     #[serde(rename = "files.read")]
     FilesRead(FilePath),
     #[serde(rename = "files.diff")]
@@ -127,6 +130,7 @@ impl Call {
             Self::ThreadRead(_) => "thread.read",
             Self::FollowupAsk(_) => "followup.ask",
             Self::FilesTree(_) => "files.tree",
+            Self::FilesFind(_) => "files.find",
             Self::FilesRead(_) => "files.read",
             Self::FilesDiff(_) => "files.diff",
             Self::AgentsList(_) => "agents.list",
@@ -366,6 +370,16 @@ pub struct Followup {
     pub earlier: Vec<FollowupTurn>,
 }
 
+/// One folder of the session directory: its entries, plus every changed file when `path` is the root.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TreeAt {
+    pub session: String,
+    /// A folder relative to the session directory, `/`-separated; the root when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct FilePath {
     pub session: String,
@@ -480,6 +494,8 @@ pub enum Reply {
     FollowupAsk(Answer),
     #[serde(rename = "files.tree")]
     FilesTree(Vec<FileEntry>),
+    #[serde(rename = "files.find")]
+    FilesFind(Vec<FileEntry>),
     #[serde(rename = "files.read")]
     FilesRead(FileText),
     #[serde(rename = "files.diff")]

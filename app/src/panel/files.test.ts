@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { FileEntry } from "../protocol/FileEntry";
 import {
+  mergeFolder,
   buildVisibleTree,
   classifyFilesError,
   flattenDiffRows,
@@ -46,6 +47,26 @@ test("buildVisibleTree pins changed files first without duplicating changed root
     { key: "t:src/main.rs", label: "main.rs", depth: 1 },
     { key: "t:Cargo.toml", label: "Cargo.toml", depth: 0 },
   ]);
+});
+
+test("mergeFolder replaces what was known of a folder and keeps changed files the root listed in it", () => {
+  const root: FileEntry[] = [
+    { path: "out/tracked.txt", dir: false, changed: true },
+    { path: "src/new.rs", dir: false, changed: true },
+    { path: "src", dir: true, changed: false },
+    { path: "out", dir: true, changed: false },
+  ];
+  const src = mergeFolder(root, "src", [
+    { path: "src/new.rs", dir: false, changed: true },
+    { path: "src/lib", dir: true, changed: false },
+  ]);
+  expect(src.map((e) => e.path)).toEqual(["out/tracked.txt", "src", "out", "src/new.rs", "src/lib"]);
+  const out = mergeFolder(src, "out", []);
+  expect(out.map((e) => e.path)).toContain("out/tracked.txt");
+  const again = mergeFolder([...src, { path: "src/gone.rs", dir: false, changed: false }], "src", [{ path: "src/lib", dir: true, changed: false }]);
+  const ignored = mergeFolder([{ path: "out", dir: true, changed: false }, { path: "out/sub", dir: true, changed: false }, { path: "out/sub/a", dir: false, changed: true }], "out", []);
+  expect(ignored.map((e) => e.path)).toEqual(["out", "out/sub", "out/sub/a"]);
+  expect(again.map((e) => e.path)).toEqual(["out/tracked.txt", "src", "out", "src/new.rs", "src/lib"]);
 });
 
 test("splitFileLines normalizes CRLF and strips one trailing newline", () => {

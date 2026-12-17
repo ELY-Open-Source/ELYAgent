@@ -696,7 +696,7 @@ function App(props: { prefs: PrefsStore }) {
       context={() => (selected() ? (session()?.context ?? null) : null)}
       files={() => {
         const cur = selected();
-        return cur ? rpc.listFiles({ machine: cur.machine, session: cur.session }) : Promise.reject(new Error("no session selected"));
+        return cur ? rpc.findFiles({ machine: cur.machine, session: cur.session }) : Promise.reject(new Error("no session selected"));
       }}
       onStop={stopTurn}
       onGoal={actions.switchGoal}

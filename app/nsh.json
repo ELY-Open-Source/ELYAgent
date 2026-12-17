@@ -41,6 +41,7 @@
   "capabilities": {
     "application": true,
     "picker": true,
+    "clipboard": true,
     "notifications": true,
     "homeDir": true,
     "fs": {

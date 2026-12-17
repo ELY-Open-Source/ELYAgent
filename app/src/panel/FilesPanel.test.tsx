@@ -32,9 +32,31 @@ test("files panel lists changed files first, expands folders, opens file text, a
   expect(folderBox.y).toBeLessThan(cargoBox.y);
   expect(app.shows("id:files-changed-c:src/auth.rs")).toBe(true);
 
-  // Expanding `src` reveals `main.rs`, and pressing a file loads numbered text lines.
+  // The root lists one level: `src/main.rs` arrives only when `src` is expanded, which lists that folder once.
+  expect(app.shows("id:files-row-t:src/main.rs")).toBe(false);
+  expect(app.accessibility("id:folder-calls")!.label).toBe("-");
   await app.press("id:files-row-t:src");
   await app.waitFor("id:files-row-t:src/main.rs");
+  expect(app.accessibility("id:folder-calls")!.label).toBe("src");
+  await app.press("id:files-row-t:src");
+  await app.press("id:files-row-t:src");
+  await app.waitFor("id:files-row-t:src/main.rs");
+  expect(app.accessibility("id:folder-calls")!.label).toBe("src");
+
+  // A folder that cannot be listed shows why above the tree, which stays usable.
+  await app.press("id:files-row-t:locked");
+  await app.waitFor("id:files-folder-error");
+  expect(app.shows("text:list locked: Access is denied. (os error 5)")).toBe(true);
+  expect(app.shows("id:files-row-t:src/main.rs")).toBe(true);
+  await app.press("id:files-row-t:locked");
+
+  // Refreshing lists the root again and every expanded folder.
+  await app.press("id:files-refresh");
+  await app.waitUntil(() => app.accessibility("id:folder-calls")!.label === "src,locked,src");
+  await app.waitFor("id:files-row-t:src/main.rs");
+  expect(app.accessibility("id:tree-calls")!.label).toBe("2");
+
+  // Pressing a file loads numbered text lines.
   await app.press("id:files-row-c:src/auth.rs");
   await app.waitFor("id:files-line-1");
   expect(app.shows("text:pub fn verify() -> bool {")).toBe(true);
@@ -115,4 +137,92 @@ test("files panel surfaces outside_dir, too_large, diff_too_large without reconn
   // Coming back online loads unattempted s1 automatically.
   await app.press("id:toggle-online");
   await app.waitFor("id:files-row-c:src/auth.rs");
+});
+
+test("files panel drops folder listings begun before a refresh, lists folders expanded offline on reconnect, and forgets folders that are gone", async () => {
+  const app = await open("./FilesPanel.fixture.tsx", VIEW);
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:panel-tab-files");
+  await app.press("id:panel-tab-files");
+  await app.waitFor("id:files-row-t:src");
+  const calls = () => app.accessibility("id:folder-calls")!.label;
+
+  // A folder listed while a refresh is pending is listed again after the new root arrives.
+  await app.press("id:toggle-hold-tree");
+  await app.press("id:files-refresh");
+  await app.press("id:files-row-t:src");
+  await app.waitFor("id:files-row-t:src/main.rs");
+  await app.press("id:files-row-t:src");
+  await app.press("id:release-tree");
+  await app.press("id:toggle-hold-tree");
+  await app.waitUntil(() => app.accessibility("id:tree-calls")!.label === "2");
+  await app.press("id:files-row-t:src");
+  await app.waitUntil(() => calls() === "src,src");
+  await app.waitFor("id:files-row-t:src/main.rs");
+  await app.press("id:files-row-t:src");
+
+  // After a refresh forgets `src`, expanding it offline lists nothing until the connection is back.
+  await app.press("id:files-refresh");
+  await app.waitUntil(() => app.accessibility("id:tree-calls")!.label === "3");
+  await app.press("id:toggle-online");
+  await app.press("id:files-row-t:src");
+  expect(calls()).toBe("src,src");
+  await app.press("id:toggle-online");
+  await app.waitUntil(() => calls() === "src,src,src");
+  await app.waitFor("id:files-row-t:src/main.rs");
+
+  // A refresh after the expanded folder is deleted forgets it instead of failing on every refresh.
+  await app.press("id:toggle-src-gone");
+  await app.press("id:files-refresh");
+  await app.waitUntil(() => !app.shows("id:files-row-t:src"));
+  await app.press("id:toggle-src-gone");
+  await app.press("id:files-refresh");
+  await app.waitFor("id:files-row-t:src");
+  expect(calls()).toBe("src,src,src");
+  expect(app.shows("id:files-folder-error")).toBe(false);
+  expect(app.shows("id:files-row-t:src/main.rs")).toBe(false);
+});
+
+test("a folder that failed to list is not listed again when another folder loads, and its error goes once a refresh drops it", async () => {
+  const app = await open("./FilesPanel.fixture.tsx", VIEW);
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:panel-tab-files");
+  await app.press("id:panel-tab-files");
+  await app.waitFor("id:files-row-t:src");
+  const calls = () => app.accessibility("id:folder-calls")!.label;
+
+  await app.press("id:files-row-t:locked");
+  await app.waitFor("id:files-folder-error");
+  await app.press("id:files-row-t:src");
+  await app.waitFor("id:files-row-t:src/main.rs");
+  expect(calls()).toBe("locked,src");
+  expect(app.shows("id:files-folder-error")).toBe(true);
+  await app.press("id:files-row-t:locked");
+  expect(app.shows("id:files-folder-error")).toBe(false);
+
+  // A folder collapsed before its failure arrives leaves no error behind.
+  await app.press("id:toggle-hold-locked");
+  await app.press("id:files-row-t:locked");
+  await app.waitUntil(() => calls() === "locked,src,locked");
+  await app.press("id:files-row-t:locked");
+  await app.press("id:release-tree");
+  await app.press("id:toggle-hold-locked");
+  await app.wait(50);
+  expect(app.shows("id:files-folder-error")).toBe(false);
+
+  // A folder that fails while a refresh is pending, and is gone from the new root, leaves no error behind.
+  await app.press("id:files-row-t:src");
+  await app.press("id:files-refresh");
+  await app.waitUntil(() => app.accessibility("id:tree-calls")!.label === "2");
+  await app.press("id:toggle-src-gone");
+  await app.press("id:toggle-hold-tree");
+  await app.press("id:files-refresh");
+  await app.press("id:files-row-t:src");
+  await app.waitFor("id:files-folder-error");
+  await app.press("id:release-tree");
+  await app.waitUntil(() => !app.shows("id:files-row-t:src"));
+  expect(app.shows("id:files-folder-error")).toBe(false);
+  expect(calls()).toBe("locked,src,locked,src");
 });

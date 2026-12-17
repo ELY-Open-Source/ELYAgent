@@ -238,6 +238,16 @@ fn skipped_paths(e: &ignore::Error, root: &Path, out: &mut HashSet<String>) {
     }
 }
 
+/// Whether the walk to `folder` passes through `path` or lists it.
+fn on_way(folder: &str, path: &str) -> bool {
+    folder == path || folder.starts_with(&format!("{path}/")) || parent_of(path) == folder
+}
+
+/// The folder holding `path`, `""` at the root.
+fn parent_of(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..i])
+}
+
 /// True when `path` is itself a skipped unreadable entry or sits beneath one.
 fn under_skipped(path: &str, skipped: &HashSet<String>) -> bool {
     if skipped.is_empty() {
@@ -255,12 +265,47 @@ fn under_skipped(path: &str, skipped: &HashSet<String>) -> bool {
     }
 }
 
-/// Every file and directory under `dir` that .gitignore does not exclude, changed files first; `.git` is left out.
-pub fn tree(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
-    pinned(dir, || walk(dir, base))
+/// The files and directories directly in folder `sub` of `dir` (the root when None) that .gitignore does not exclude, changed files first; the root also lists every changed file below it; `.git` is left out.
+pub fn tree(dir: &Path, base: Option<&str>, sub: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+    pinned(dir, || {
+        let folder = folder(dir, sub)?;
+        walk(dir, base, Some(&folder))
+    })
 }
 
-fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+/// Up to FIND_FILES files anywhere under `dir` that .gitignore does not exclude, for the composer's `@` menu; changed files first.
+pub fn find(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+    pinned(dir, || Ok(walk(dir, base, None)?.into_iter().filter(|e| !e.dir).take(FIND_FILES).collect()))
+}
+
+/// Most files `find` walks to and returns.
+pub const FIND_FILES: usize = 5000;
+
+/// The checked folder `sub` of `dir`, `/`-separated without a trailing `/`; `""` for the root.
+fn folder(dir: &Path, sub: Option<&str>) -> Result<String, FilesError> {
+    Ok(match sub.filter(|s| !s.is_empty()) {
+        None => String::new(),
+        Some(raw) => {
+            let sub = raw.strip_suffix('/').unwrap_or(raw);
+            let odd = sub.split('/').any(|s| s.is_empty() || s == "." || s == "..");
+            if odd || sub.contains('\\') || Path::new(sub).components().any(|c| !matches!(c, Component::Normal(_))) {
+                warn!(dir = %dir.display(), path = raw, "folder outside the session directory refused");
+                return Err(FilesError::Outside(raw.to_owned()));
+            }
+            let path = resolve(dir, sub)?;
+            if !fs::metadata(&path).map_err(io(format!("stat {sub}")))?.is_dir() {
+                return Err(FilesError::NotFound(sub.to_owned()));
+            }
+            fs::read_dir(&path).map_err(io(format!("list {sub}")))?;
+            sub.to_owned()
+        }
+    })
+}
+
+/// Entries directly in `folder`, the root also with every changed file; with no folder, every entry down to FIND_FILES files.
+fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+    let depth = folder.map(|f| if f.is_empty() { 1 } else { f.split('/').count() + 1 });
+
     let changed: Vec<OsString> = match base {
         Some(base) => {
             let mut changed = paths(run(dir, ["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv", base, "--"], &[0])?)?;
@@ -270,23 +315,26 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
         None => Vec::new(),
     };
     let names: HashSet<String> = changed.iter().filter_map(|p| slash(Path::new(p))).collect();
+    let (root, want) = (dir.to_path_buf(), folder.map(str::to_owned));
     let walk = WalkBuilder::new(dir)
+        .max_depth(depth)
         .standard_filters(false)
         .git_ignore(true)
         .git_exclude(true)
         .git_global(true)
         .parents(true)
         .require_git(false)
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             let utf8 = e.file_name().to_str().is_some();
             if !utf8 {
                 warn!(path = %e.path().display(), "name is not UTF-8; left out of the file tree");
             }
-            utf8 && e.file_name() != ".git"
+            utf8 && e.file_name() != ".git" && e.path().strip_prefix(&root).ok().and_then(slash).is_some_and(|p| p.is_empty() || want.as_deref().is_none_or(|w| on_way(w, &p)))
         })
         .build();
     let mut entries = Vec::new();
     let mut skipped = HashSet::new();
+    let mut files = 0;
     for entry in walk {
         let entry = match entry {
             Ok(entry) => entry,
@@ -305,19 +353,38 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
             continue;
         }
         let Some(path) = slash(rel) else { continue };
+        if folder.is_some_and(|f| parent_of(&path) != f) {
+            continue;
+        }
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if is_dir && folder.is_some() {
+            match fs::read_dir(entry.path()) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    warn!(dir = %dir.display(), %path, error = %e, "unreadable folder skipped in file tree");
+                    skipped.insert(path);
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(FilesError::Io(format!("list {path}: {e}"))),
+            }
+        }
         entries.push(FileEntry { changed: !is_dir && names.contains(&path), path, dir: is_dir });
+        if folder.is_none() && !is_dir {
+            files += 1;
+            if files == FIND_FILES {
+                info!(dir = %dir.display(), limit = FIND_FILES, "file list stopped at its limit");
+                break;
+            }
+        }
     }
     if !skipped.is_empty() {
         entries.retain(|e| !under_skipped(&e.path, &skipped));
     }
-    let root_canon = if skipped.is_empty() {
-        None
-    } else {
-        Some(fs::canonicalize(dir).map_err(io(format!("canonicalize {}", dir.display())))?)
-    };
+    let mut root_canon = None;
     let mut listed: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
-    for rel in &changed {
+    let mut readable: HashSet<String> = entries.iter().filter(|e| e.dir).map(|e| e.path.clone()).collect();
+    for rel in changed.iter().filter(|_| folder.is_none_or(str::is_empty)) {
         let rel = Path::new(rel);
         let Some(path) = slash(rel) else {
             warn!(dir = %dir.display(), path = %rel.display(), "changed name is not UTF-8; left out of the file tree");
@@ -330,6 +397,9 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
             warn!(dir = %dir.display(), %path, "changed entry under skipped unreadable directory omitted");
             continue;
         }
+        if !folders_readable(dir, &path, &mut readable, &mut skipped)? {
+            continue;
+        }
         let full = dir.join(rel);
         let meta = match fs::symlink_metadata(&full) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -338,9 +408,16 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
                 continue;
             }
             Err(e) => return Err(FilesError::Io(format!("stat {path}: {e}"))),
+            Ok(meta) if meta.is_dir() => {
+                debug!(dir = %dir.display(), %path, "changed path is now a folder; its files are listed instead");
+                continue;
+            }
             Ok(meta) => meta,
         };
         // On case-insensitive volumes a git index entry may differ in casing from the on-disk unreadable directory.
+        if !skipped.is_empty() && root_canon.is_none() {
+            root_canon = Some(fs::canonicalize(dir).map_err(io(format!("canonicalize {}", dir.display())))?);
+        }
         if let Some(root_c) = &root_canon {
             let probe = if meta.file_type().is_symlink() { full.parent().unwrap_or(dir) } else { &full };
             match fs::canonicalize(probe) {
@@ -371,8 +448,46 @@ fn walk(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
         entries.push(FileEntry { path, dir: false, changed: true });
     }
     entries.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
-    info!(dir = %dir.display(), entries = entries.len(), changed = names.len(), "file tree listed");
+    info!(dir = %dir.display(), folder = folder.unwrap_or("*"), entries = entries.len(), changed = names.len(), "file tree listed");
     Ok(entries)
+}
+
+/// Whether every folder above changed entry `path` is a real folder that can be listed; an unreadable one joins `skipped`, as the walk would have left it out.
+fn folders_readable(dir: &Path, path: &str, readable: &mut HashSet<String>, skipped: &mut HashSet<String>) -> Result<bool, FilesError> {
+    let mut folders: Vec<&str> = Path::new(path).ancestors().skip(1).filter_map(|p| p.to_str()).filter(|p| !p.is_empty()).collect();
+    folders.reverse();
+    for folder in folders {
+        if readable.contains(folder) {
+            continue;
+        }
+        match fs::symlink_metadata(dir.join(folder)) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                debug!(dir = %dir.display(), %path, %folder, "changed entry under a link or a file omitted");
+                return Ok(false);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                warn!(dir = %dir.display(), %path, %folder, error = %e, "changed entry under unreadable directory omitted");
+                skipped.insert(folder.to_owned());
+                return Ok(false);
+            }
+            Err(e) => return Err(FilesError::Io(format!("stat {folder}: {e}"))),
+        }
+        match fs::read_dir(dir.join(folder)) {
+            Ok(_) => {
+                readable.insert(folder.to_owned());
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                warn!(dir = %dir.display(), %path, %folder, error = %e, "changed entry under unreadable directory omitted");
+                skipped.insert(folder.to_owned());
+                return Ok(false);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(FilesError::Io(format!("list {folder}: {e}"))),
+        }
+    }
+    Ok(true)
 }
 
 /// The resolved path of the regular file `rel`, which may not leave `dir` by `..`, an absolute path or a link.
@@ -510,9 +625,13 @@ mod tests {
         fs::write(dir.join("src/new.txt"), "new\n").unwrap();
         fs::write(dir.join("out/tracked.txt"), "b\n").unwrap();
         fs::write(dir.join("out/build.bin"), "x").unwrap();
-        let entries = tree(&dir, base.as_deref()).unwrap();
+        let entries = tree(&dir, base.as_deref(), None).unwrap();
+        let src = tree(&dir, base.as_deref(), Some("src")).unwrap();
+        let out = tree(&dir, base.as_deref(), Some("out/")).unwrap();
+        let found = find(&dir, base.as_deref()).unwrap();
+        let refused = [Some("../x"), Some("src/../.."), Some("edited.txt"), Some("missing"), Some("src\\kept.txt"), Some("/"), Some("src//x"), Some("src/./x")].map(|sub| tree(&dir, base.as_deref(), sub).err());
         let diff = diff(&dir, base.as_deref()).unwrap();
-        let plain = tree(&dir, None).unwrap();
+        let plain = tree(&dir, None, None).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         let listed: Vec<(&str, bool, bool)> = entries.iter().map(|e| (e.path.as_str(), e.dir, e.changed)).collect();
         assert_eq!(
@@ -523,13 +642,67 @@ mod tests {
                 ("src/new.txt", false, true),
                 (".gitignore", false, false),
                 ("out", true, false),
-                ("src", true, false),
-                ("src/kept.txt", false, false)
+                ("src", true, false)
             ]
         );
+        let src: Vec<(&str, bool)> = src.iter().map(|e| (e.path.as_str(), e.changed)).collect();
+        assert_eq!(src, [("src/new.txt", true), ("src/kept.txt", false)]);
+        assert!(out.is_empty(), "an ignored folder lists nothing; its changed files come with the root: {out:?}");
+        let found: Vec<(&str, bool)> = found.iter().map(|e| (e.path.as_str(), e.changed)).collect();
+        assert_eq!(found, [("edited.txt", true), ("out/tracked.txt", true), ("src/new.txt", true), (".gitignore", false), ("src/kept.txt", false)]);
+        assert!(matches!(&refused, [Some(FilesError::Outside(_)), Some(FilesError::Outside(_)), Some(FilesError::NotFound(_)), Some(FilesError::NotFound(_)), Some(FilesError::Outside(_)), Some(FilesError::Outside(_)), Some(FilesError::Outside(_)), Some(FilesError::Outside(_))]), "{refused:?}");
         assert!(base.is_some_and(|b| b.len() >= 40));
         assert!(diff.contains("-one\n+two\n") && diff.contains("+++ b/src/new.txt") && diff.contains("+++ b/out/tracked.txt") && !diff.contains("build.bin"), "{diff}");
-        assert!(plain.iter().all(|e| !e.changed) && plain.len() == 5);
+        assert!(plain.iter().all(|e| !e.changed) && plain.len() == 3, "{plain:?}");
+    }
+
+    #[test]
+    fn find_stops_at_its_file_limit_even_with_more_changed_files() {
+        let dir = repo("files-find-cap");
+        let base = base(&dir).unwrap();
+        fs::create_dir(dir.join("many")).unwrap();
+        for i in 0..FIND_FILES + 10 {
+            fs::write(dir.join("many").join(format!("{i}.txt")), "").unwrap();
+        }
+        let found = find(&dir, base.as_deref());
+        let level = tree(&dir, None, Some("many"));
+        fs::remove_dir_all(&dir).unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.len(), FIND_FILES);
+        assert!(found.iter().all(|e| e.changed), "changed files come first");
+        assert_eq!(level.unwrap().len(), FIND_FILES + 10, "a folder lists all its entries");
+    }
+
+    #[test]
+    fn changed_paths_behind_links_or_swapped_between_file_and_folder_are_not_backfilled() {
+        let dir = repo("files-swapped");
+        fs::create_dir(dir.join("nest")).unwrap();
+        fs::write(dir.join("nest/a.txt"), "a\n").unwrap();
+        git_ok(&dir, &["add", "-A"]);
+        git_ok(&dir, &["commit", "-qm", "init"]);
+        let base = base(&dir).unwrap();
+        let outside = tmp("files-swapped-outside");
+        fs::write(outside.join("kept.txt"), "outside\n").unwrap();
+        fs::remove_dir_all(dir.join("src")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, dir.join("src")).unwrap();
+        #[cfg(windows)]
+        assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dir.join("src")).arg(&outside).output().unwrap().status.success());
+        fs::remove_file(dir.join("edited.txt")).unwrap();
+        fs::create_dir(dir.join("edited.txt")).unwrap();
+        fs::write(dir.join("edited.txt/new.txt"), "new\n").unwrap();
+        fs::remove_dir_all(dir.join("nest")).unwrap();
+        fs::write(dir.join("nest"), "now a file\n").unwrap();
+        let root = tree(&dir, base.as_deref(), None);
+        let found = find(&dir, base.as_deref());
+        fs::remove_dir(dir.join("src")).or_else(|_| fs::remove_file(dir.join("src"))).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+        let (root, found) = (root.unwrap(), found.unwrap());
+        assert!(root.iter().chain(&found).all(|e| !e.path.starts_with("src/")), "nothing is listed through a link: {root:?} {found:?}");
+        assert!(root.iter().any(|e| e.path == "edited.txt" && e.dir && !e.changed), "{root:?}");
+        assert!(found.iter().any(|e| e.path == "edited.txt/new.txt") && found.iter().all(|e| e.path != "edited.txt"), "{found:?}");
+        assert!(root.iter().any(|e| e.path == "nest" && !e.dir && e.changed), "{root:?}");
     }
 
     #[test]
@@ -610,8 +783,10 @@ mod tests {
         let dir = tmp("files-badrule");
         fs::create_dir(dir.join("sub")).unwrap();
         fs::write(dir.join("sub/.gitignore"), "[z-a]\n").unwrap();
-        let listed = tree(&dir, None);
+        let root = tree(&dir, None, None);
+        let listed = tree(&dir, None, Some("sub"));
         fs::remove_dir_all(&dir).unwrap();
+        assert!(root.is_ok_and(|r| r.len() == 1), "the root does not read sub/.gitignore");
         assert!(matches!(listed, Err(FilesError::Io(_))), "{listed:?}");
     }
 
@@ -623,7 +798,7 @@ mod tests {
         let base = base(&dir).unwrap();
         let link = dir.with_extension("link");
         std::os::unix::fs::symlink(&dir, &link).unwrap();
-        let results = [("read", read(&link, "edited.txt").map(|_| ())), ("tree", tree(&link, base.as_deref()).map(|_| ())), ("diff", diff(&link, base.as_deref()).map(|_| ()))];
+        let results = [("read", read(&link, "edited.txt").map(|_| ())), ("tree", tree(&link, base.as_deref(), None).map(|_| ())), ("diff", diff(&link, base.as_deref()).map(|_| ()))];
         fs::remove_file(&link).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         for (name, r) in results {
@@ -640,7 +815,7 @@ mod tests {
         git_ok(&dir, &["commit", "-qm", "init"]);
         let base = base(&dir).unwrap();
         fs::write(dir.join(OsStr::from_bytes(b"bad\xff.txt")), "x\n").unwrap();
-        let entries = tree(&dir, base.as_deref());
+        let entries = tree(&dir, base.as_deref(), None);
         let diff = diff(&dir, base.as_deref());
         fs::remove_dir_all(&dir).unwrap();
         assert!(entries.as_ref().is_ok_and(|e| e.len() == 4 && e.iter().all(|e| !e.changed && !e.path.contains('\u{fffd}'))), "{entries:?}");
@@ -726,6 +901,9 @@ mod tests {
         let dir = repo("files-unreadable-subdir");
         let locked = dir.join("locked");
         let locked_index = dir.join("LockedCase");
+        let deep = dir.join("nest/locked");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("deep.txt"), "v1\n").unwrap();
         fs::create_dir(&locked).unwrap();
         fs::create_dir(&locked_index).unwrap();
         fs::write(locked.join("exact.txt"), "v1\n").unwrap();
@@ -734,6 +912,7 @@ mod tests {
         git_ok(&dir, &["commit", "-qm", "init"]);
         let base = base(&dir).unwrap();
         fs::write(locked.join("exact.txt"), "v2\n").unwrap();
+        fs::write(deep.join("deep.txt"), "v2\n").unwrap();
         fs::write(locked_index.join("cased.txt"), "v2\n").unwrap();
         git_ok(&dir, &["add", "LockedCase/cased.txt"]);
         // Rename LockedCase -> lockedcase via a temp name so case-insensitive volumes exercise git index vs on-disk casing mismatch.
@@ -757,7 +936,12 @@ mod tests {
                 }
             }
         }
-        let targets = vec![locked.clone(), locked_case.clone()];
+        let targets = vec![locked.clone(), locked_case.clone(), deep.clone()];
+        let deep_hidden = |base: Option<&str>| {
+            let listed: Vec<String> = [tree(&dir, base, None), tree(&dir, base, Some("nest")), find(&dir, base)].into_iter().flat_map(Result::unwrap).map(|e| e.path).collect();
+            assert!(!listed.iter().any(|p| p.starts_with("nest/locked")), "a changed file below an unreadable folder at any depth is left out: {listed:?}");
+            assert!(matches!(tree(&dir, base, Some("nest/locked")), Err(FilesError::Io(_))), "an unreadable folder itself is an error, not an empty listing");
+        };
         let _unlock = Unlock(targets.clone());
         #[cfg(unix)]
         {
@@ -775,7 +959,7 @@ mod tests {
                 if mode == 0o111 {
                     assert!(fs::symlink_metadata(locked.join("exact.txt")).is_ok(), "0111 should still stat child so backfill path is exercised");
                 }
-                let entries = tree(&dir, base.as_deref()).unwrap();
+                let entries = tree(&dir, base.as_deref(), None).unwrap();
                 let listed: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
                 assert!(listed.contains(&"edited.txt"), "mode {mode:#o}: {listed:?}");
                 assert!(
@@ -785,6 +969,7 @@ mod tests {
                     }),
                     "mode {mode:#o}: {listed:?}"
                 );
+                deep_hidden(base.as_deref());
             }
         }
         #[cfg(windows)]
@@ -796,7 +981,7 @@ mod tests {
             }
             assert!(fs::symlink_metadata(locked.join("exact.txt")).is_ok(), "NTFS traverse should still stat exact child");
             assert!(fs::symlink_metadata(dir.join("LockedCase").join("cased.txt")).is_ok(), "NTFS traverse should still stat index-cased child");
-            let entries = tree(&dir, base.as_deref()).unwrap();
+            let entries = tree(&dir, base.as_deref(), None).unwrap();
             let listed: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
             assert!(listed.contains(&"edited.txt"), "{listed:?}");
             assert!(
@@ -806,6 +991,7 @@ mod tests {
                 }),
                 "{listed:?}"
             );
+            deep_hidden(base.as_deref());
         }
         drop(_unlock);
         fs::remove_dir_all(&dir).unwrap();

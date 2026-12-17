@@ -15,6 +15,7 @@ const TREES: Record<string, FileEntry[]> = {
     { path: "src", dir: true, changed: false },
     { path: "src/main.rs", dir: false, changed: false },
     { path: "escape.link", dir: false, changed: false },
+    { path: "locked", dir: true, changed: false },
   ],
   s2: [
     { path: "notes.txt", dir: false, changed: false },
@@ -61,19 +62,30 @@ function Fixture() {
   const current = signal("s1");
   const online = signal(true);
   const holdTree = signal(false);
+  const srcGone = signal(false);
+  const holdLocked = signal(false);
   const treeCalls = signal(0);
   const diffCalls = signal(0);
   let releaseTree: (() => void) | null = null;
 
-  const onTree = async (target: FilesTarget): Promise<FileEntry[]> => {
-    treeCalls.set(treeCalls() + 1);
-    if (holdTree()) {
+  const folderCalls = signal<string[]>([]);
+  const onTree = async (target: FilesTarget, folder: string | null): Promise<FileEntry[]> => {
+    if (folder === null) treeCalls.set(treeCalls() + 1);
+    else folderCalls.set([...folderCalls(), folder]);
+    if ((holdTree() && folder === null) || (holdLocked() && folder === "locked")) {
       await new Promise<void>((r) => (releaseTree = r));
     }
     if (target.session === "s5") {
       throw new Failed({ kind: "too_large", message: "reply is 11500056 bytes; the limit is 4194304" });
     }
-    return TREES[target.session] ?? [];
+    if (folder === "locked") {
+      throw new Failed({ kind: "io", message: "list locked: Access is denied. (os error 5)" });
+    }
+    if (srcGone() && folder === "src") {
+      throw new Failed({ kind: "file_not_found", message: "src" });
+    }
+    const parent = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+    return (TREES[target.session] ?? []).filter((e) => !(srcGone() && (e.path === "src" || e.path.startsWith("src/")))).filter((e) => parent(e.path) === (folder ?? "") || (folder === null && e.changed));
   };
 
   const onRead = async (target: FilesTarget, path: string): Promise<FileText> => {
@@ -121,11 +133,20 @@ function Fixture() {
         <View testID="toggle-hold-tree" role="button" focusable onPress={() => holdTree.set(!holdTree())}>
           <Text class="text-foreground" style={{ fontSize: type.small.size }}>{holdTree() ? "hold" : "fast"}</Text>
         </View>
+        <View testID="toggle-hold-locked" role="button" focusable onPress={() => holdLocked.set(!holdLocked())}>
+          <Text class="text-foreground" style={{ fontSize: type.small.size }}>{holdLocked() ? "hold locked" : "free locked"}</Text>
+        </View>
+        <View testID="toggle-src-gone" role="button" focusable onPress={() => srcGone.set(!srcGone())}>
+          <Text class="text-foreground" style={{ fontSize: type.small.size }}>{srcGone() ? "no src" : "src"}</Text>
+        </View>
         <View testID="release-tree" role="button" focusable onPress={() => { releaseTree?.(); releaseTree = null; }}>
           <Text class="text-foreground" style={{ fontSize: type.small.size }}>release</Text>
         </View>
         <Text testID="tree-calls" accessibilityLabel={String(treeCalls())} class="text-muted-foreground" style={{ fontSize: type.small.size }}>
           {String(treeCalls())}
+        </Text>
+        <Text testID="folder-calls" accessibilityLabel={folderCalls().join(",") || "-"} class="text-muted-foreground" style={{ fontSize: type.small.size }}>
+          {folderCalls().join(",") || "-"}
         </Text>
         <Text testID="diff-calls" accessibilityLabel={String(diffCalls())} class="text-muted-foreground" style={{ fontSize: type.small.size }}>
           {String(diffCalls())}

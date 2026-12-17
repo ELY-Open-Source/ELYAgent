@@ -101,9 +101,21 @@ export function toFilesError(err: unknown, context: FilesErrorContext): FilesErr
   return classifyFilesError(err instanceof Failed ? err.failure.kind : null, failureText(err), context);
 }
 
-function parentOf(path: string): string {
+/** The folder holding `path`, `""` for the root. */
+export function parentOf(path: string): string {
   const slash = path.lastIndexOf("/");
   return slash < 0 ? "" : path.slice(0, slash);
+}
+
+/** Puts one folder's listing in place of what was known of it; changed files from the root's listing and the folders above them stay. */
+export function mergeFolder(entries: readonly FileEntry[], folder: string, listing: readonly FileEntry[]): FileEntry[] {
+  const listed = new Set(listing.map((e) => e.path));
+  const above = new Set<string>();
+  for (const e of entries) {
+    for (let p = e.changed ? parentOf(e.path) : ""; p !== ""; p = parentOf(p)) above.add(p);
+  }
+  const kept = entries.filter((e) => !listed.has(e.path) && (parentOf(e.path) !== folder || e.changed || above.has(e.path)));
+  return [...kept, ...listing];
 }
 
 function baseOf(path: string): string {

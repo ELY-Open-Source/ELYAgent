@@ -183,7 +183,9 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
   return {
     askFollowup: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) =>
       Promise.resolve().then(() => requireCore(target.machine).call("followup.ask", { session: target.session, question, earlier })),
-    listFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.tree", { session: target.session })),
+    listFiles: (target: FilesTarget, folder: string | null) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("files.tree", folder === null ? { session: target.session } : { session: target.session, path: folder })),
+    findFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.find", { session: target.session })),
     readFile: (target: FilesTarget, path: string) =>
       Promise.resolve().then(() => requireCore(target.machine).call("files.read", { session: target.session, path })),
     diffFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session })),
