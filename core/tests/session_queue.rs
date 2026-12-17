@@ -152,29 +152,37 @@ async fn a_message_being_sent_now_cannot_be_changed_and_its_sender_hears_it_went
 }
 
 #[tokio::test]
-async fn all_queues_together_stay_within_one_session_list_reply() {
+async fn full_queues_in_many_sessions_are_all_kept_and_listed_page_by_page() {
     let root = workdir("queue-all");
     let sessions = open(&root);
     let text = "x".repeat(60 << 10);
     let mut ids = Vec::new();
-    let mut refused = None;
-    for n in 0..18 {
+    let mut sent = Vec::new();
+    for n in 0..24 {
         let dir = root.join(format!("p{n}"));
         std::fs::create_dir_all(&dir).unwrap();
         let s = sessions.create(new(&dir, "SLOW first")).unwrap();
         ids.push(s.id.clone());
-        if let Err(e) = sessions.send(&s.id, text.clone(), Vec::new()) {
-            refused = Some((n, e));
+        sent.push(sessions.send(&s.id, text.clone(), Vec::new()).map_err(|e| e.to_string()));
+    }
+    let (mut pages, mut after, mut listed) = (Vec::new(), None::<String>, Vec::new());
+    loop {
+        let (page, more) = sessions.page(after.as_deref()).unwrap();
+        pages.push(serde_json::to_vec(&page).unwrap().len());
+        after = page.last().map(|m| m.id.clone());
+        listed.extend(page.into_iter().filter(|m| m.queue.len() == 1).map(|m| m.id));
+        if !more {
             break;
         }
     }
-    let listed = serde_json::to_vec(&sessions.list()).unwrap().len();
     for id in &ids {
         sessions.stop(id).await.unwrap();
         sessions.delete(id).await.unwrap();
     }
     std::fs::remove_dir_all(&root).unwrap();
 
-    assert!(matches!(refused, Some((17, SessionError::Files(ely::files::FilesError::TooLarge { .. })))), "{refused:?}");
-    assert!(listed < 4 << 20, "{listed}");
+    assert!(sent.iter().all(Result::is_ok), "{sent:?}");
+    ids.sort();
+    assert_eq!(listed, ids);
+    assert!(pages.len() >= 2 && pages.iter().all(|&b| b <= ely::session::LIST_PAGE_BYTES), "{pages:?}");
 }

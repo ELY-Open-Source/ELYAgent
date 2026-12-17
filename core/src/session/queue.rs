@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,8 +15,6 @@ use crate::store::Attached;
 
 /// Serialized bytes one session's queue may hold.
 const QUEUE_BYTES: usize = 64 << 10;
-/// Serialized bytes all sessions' queues may hold together, so `sessions.list` stays within one reply.
-const ALL_QUEUES_BYTES: usize = 1 << 20;
 
 /// A message sent while a turn runs, waiting in the session's queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -35,12 +32,12 @@ impl From<Queued> for Message {
 }
 
 impl Live {
-    /// Adds `message` to the queue and saves it; `others` is the size of every other session's queue. One sent after a stop follows that stopped turn.
-    pub(super) fn enqueue(&mut self, root: &std::path::Path, message: Message, others: usize) -> Result<(), SessionError> {
+    /// Adds `message` to the queue and saves it. One sent after a stop follows that stopped turn.
+    pub(super) fn enqueue(&mut self, root: &std::path::Path, message: Message) -> Result<(), SessionError> {
         let item = Queued { id: new_id().map_err(SessionError::Store)?, text: message.text, files: message.files };
         let mut meta = self.meta.clone();
         meta.queue.push(item.clone());
-        fits(&meta.queue, others)?;
+        fits(&meta.queue)?;
         self.save_meta(root, &meta, false).map_err(SessionError::Store)?;
         self.meta = meta;
         if self.stopping {
@@ -62,24 +59,11 @@ impl Live {
     }
 }
 
-/// Bytes of every queue but `id`'s.
-pub(super) fn others(live: &HashMap<String, Live>, id: &str) -> Result<usize, SessionError> {
-    live.values().filter(|s| s.meta.id != id).try_fold(0, |sum, s| Ok(sum + size(&s.meta.queue)?))
-}
-
-fn size(queue: &[Queued]) -> Result<usize, SessionError> {
-    Ok(serde_json::to_vec(queue).map_err(|e| SessionError::Store(e.into()))?.len())
-}
-
-/// Refuses a queue over `QUEUE_BYTES`, or one that with the other queues would pass `ALL_QUEUES_BYTES`.
-fn fits(queue: &[Queued], others: usize) -> Result<(), SessionError> {
-    let own = size(queue)?;
-    let (len, limit) = match own > QUEUE_BYTES {
-        true => (own, QUEUE_BYTES),
-        false => (own + others, ALL_QUEUES_BYTES),
-    };
-    match len > limit {
-        true => Err(SessionError::Files(FilesError::TooLarge { path: "queue".into(), len: len as u64, limit: limit as u64 })),
+/// Refuses a queue over `QUEUE_BYTES`.
+fn fits(queue: &[Queued]) -> Result<(), SessionError> {
+    let len = serde_json::to_vec(queue).map_err(|e| SessionError::Store(e.into()))?.len();
+    match len > QUEUE_BYTES {
+        true => Err(SessionError::Files(FilesError::TooLarge { path: "queue".into(), len: len as u64, limit: QUEUE_BYTES as u64 })),
         false => Ok(()),
     }
 }
@@ -89,10 +73,6 @@ impl Sessions {
     pub async fn queue(self: &Arc<Self>, id: &str, item: &str, action: QueueAction) -> Result<Meta, SessionError> {
         let stop = {
             let mut live = self.lock();
-            let others = match action {
-                QueueAction::Edit { .. } => others(&live, id)?,
-                _ => 0,
-            };
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             let at = s.meta.queue.iter().position(|q| q.id == item).ok_or_else(|| SessionError::Invalid(format!("no queued message {item}")))?;
             if s.sending.contains(item) {
@@ -103,7 +83,7 @@ impl Sessions {
             match action {
                 QueueAction::Edit { ref text } => {
                     meta.queue[at].text = text.clone();
-                    fits(&meta.queue, others)?;
+                    fits(&meta.queue)?;
                 }
                 QueueAction::Move { to } => {
                     let to = usize::try_from(to).ok().filter(|t| *t < meta.queue.len()).ok_or_else(|| SessionError::Invalid(format!("queue position {to} out of range")))?;

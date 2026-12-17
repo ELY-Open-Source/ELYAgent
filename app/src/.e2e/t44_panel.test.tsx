@@ -47,7 +47,7 @@ test(
     const core = new Core(local);
     core.run();
     await app.waitUntil(() => core.state() === "open", { timeout: 10000 });
-    const sessions = await core.call("sessions.list");
+    const sessions = (await core.call("sessions.list", {})).sessions;
     expect(sessions.length).toBe(1);
     const sid = sessions[0].id;
     expect(sessions[0].status).toBe("waiting");

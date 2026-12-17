@@ -240,7 +240,7 @@ async fn core_proxies_remote_machine_directory_and_protocol_tunnels() {
 
     // Open a tunnel to Core B THROUGH Core A using only Core A's local token, and run a full ACP session round on Core B.
     let mut ws = dial_ws(port_a, "mac-b", Some(LOCAL_TOKEN)).await.unwrap();
-    assert_eq!(next_json(&mut ws).await, json!({"type": "hello", "version": 2}));
+    assert_eq!(next_json(&mut ws).await, json!({"type": "hello", "version": ely::protocol::VERSION}));
 
     let state_b = root.join("state-b");
     std::fs::create_dir_all(&state_b).unwrap();
@@ -294,8 +294,8 @@ async fn core_proxies_remote_machine_directory_and_protocol_tunnels() {
     // Verify Core A itself has 0 sessions while Core B has the created session.
     let mut local_ws = dial_ws(port_a, "local", Some(LOCAL_TOKEN)).await.unwrap();
     assert_eq!(next_json(&mut local_ws).await["type"], "hello");
-    local_ws.send(WsMsg::Text(json!({"id": 1, "method": "sessions.list"}).to_string().into())).await.unwrap();
-    assert_eq!(next_json(&mut local_ws).await["reply"]["result"].as_array().unwrap().len(), 0);
+    local_ws.send(WsMsg::Text(json!({"id": 1, "method": "sessions.list", "params": {}}).to_string().into())).await.unwrap();
+    assert_eq!(next_json(&mut local_ws).await["reply"]["result"]["sessions"].as_array().unwrap().len(), 0);
 
     // When the hub temporarily errors on /api/machines, Core A still returns local + last known peers marked offline.
     hub_state.lock().unwrap().fail_dir = true;

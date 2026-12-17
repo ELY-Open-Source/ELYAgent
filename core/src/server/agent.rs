@@ -4,10 +4,13 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use super::{Core, failure, lock};
-use crate::acp::Connection;
+use crate::acp::{self, Connection, OPEN};
 use crate::agents::{self, AgentError, Decl};
 use crate::check::{self, Outcome};
 use crate::protocol::{AgentChange, AgentInfo, Agents, ErrorKind, Failure};
+
+/// A login the user started in the browser ends after this.
+const LOGIN: std::time::Duration = std::time::Duration::from_secs(600);
 
 impl Core {
     /// Pre-warms the in-memory scan cache, logs installed agents, and warms model catalogs for enabled agents in the background.
@@ -54,16 +57,16 @@ impl Core {
         }
     }
 
-    /// Runs `authenticate` on a fresh agent process; only methods the agent declares and Core can complete are accepted.
+    /// Runs `authenticate` on a fresh agent process; only methods the agent declares and Core can complete are accepted. Initialize fails after `OPEN`, a login the user leaves unfinished after `LOGIN`.
     pub(super) async fn login(&self, agent: &str, method: &str) -> Result<Decl, Failure> {
         let decl = self.settings.lock().await.decls().into_iter().find(|d| d.id == agent).ok_or_else(|| AgentError::Unknown(agent.to_owned()))?;
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
+        let conn = acp::within(OPEN, "initialize", Connection::start(&decl.command, &decl.main.args, tx)).await?;
         let known = conn.caps(Vec::new()).auth.into_iter().find(|a| a.id == method);
         let result = match known {
             Some(a) if a.terminal.is_none() => {
                 info!(%agent, %method, "agent login started");
-                conn.authenticate(method).await.map_err(Failure::from)
+                acp::within(LOGIN, "authenticate", conn.authenticate(method)).await.map_err(Failure::from)
             }
             Some(_) => Err(failure(ErrorKind::BadRequest, format!("login method {method} of {agent} runs in a terminal"))),
             None => Err(failure(ErrorKind::BadRequest, format!("{agent} declares no login method {method}"))),

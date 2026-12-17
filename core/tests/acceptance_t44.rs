@@ -311,7 +311,7 @@ async fn wait_checked(client: &mut Client, id: &str) -> Value {
 async fn reaches(client: &mut Client, id: &str, status: &str, limit: Duration) -> Value {
     let start = Instant::now();
     loop {
-        let list = client.ok("sessions.list", Value::Null).await;
+        let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
         if let Some(meta) = list.as_array().unwrap().iter().find(|m| m["id"] == id && m["status"] == status) {
             return meta.clone();
         }
@@ -383,7 +383,7 @@ async fn acceptance_12_and_13_custom_tester_workflow_and_main_user_counts() {
     run_nsh_e2e(&root, "src/.e2e/t44_workflow.test.tsx").await;
 
     // Verify Acceptance 12 & 13 on the UI-created Swarm session (2 manual sends + 0 Continue = 2 user messages, 1 main text per turn, no standalone Worker reply events).
-    let list = client.ok("sessions.list", Value::Null).await;
+    let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
     let s1 = &list.as_array().unwrap()[0];
     let sid1 = s1["id"].as_str().unwrap();
     assert_eq!(s1["workflow"], "qa-tester");
@@ -498,7 +498,7 @@ async fn acceptance_15_and_16_live_followup_and_files_overlay_security() {
     run_nsh_e2e(&root, "src/.e2e/t44_panel.test.tsx").await;
 
     // Verify Acceptance 16 security over real Core WS: outside-dir paths (relative traversal & absolute) are rejected with `outside_dir`.
-    let list = client.ok("sessions.list", Value::Null).await;
+    let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
     let sid = list.as_array().unwrap()[0]["id"].as_str().unwrap();
     assert_eq!(client.fails("files.read", json!({"session": sid, "path": "../outside-secret.txt"})).await, "outside_dir");
     assert_eq!(

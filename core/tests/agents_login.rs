@@ -354,3 +354,65 @@ async fn i29_a_warm_up_started_after_a_login_clears_the_mark() {
     assert!(!login, "the warm-up that opened a session clears the login mark");
     assert!(caps.is_some_and(|c| c.image), "the warm-up's capabilities are recorded");
 }
+
+/// Waits in real time until `gate` holds `name`, failing if `step` ends first.
+async fn reach<T: std::fmt::Debug>(gate: &Path, name: &str, step: &mut std::pin::Pin<&mut impl std::future::Future<Output = T>>) {
+    let start = Instant::now();
+    while !gate.join(name).exists() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the agent never got {name}");
+        tokio::select! {
+            r = step.as_mut() => panic!("answered before {name}: {r:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
+}
+
+/// I43 (V56): an agent that answers initialize but never session/new ends the catalog with an error after OPEN.
+#[tokio::test]
+async fn a_catalog_whose_session_never_opens_fails_after_open() {
+    let gate = workdir("agents-new-gate");
+    let args = vec!["--new-gate".to_owned(), gate.to_string_lossy().into_owned()];
+    let decl = Decl { id: "held".into(), name: "held".into(), command: vec![STUB.to_owned()], detect: STUB.to_owned(), main: Params { args, mode: None }, worker: Params::default() };
+    let step = ely::agents::catalog(&decl, &gate);
+    tokio::pin!(step);
+    reach(&gate, "new", &mut step).await;
+    tokio::time::pause();
+    let (paused, real) = (tokio::time::Instant::now(), Instant::now());
+    let (caps, r) = step.await;
+    let (waited, took) = (paused.elapsed(), real.elapsed());
+    fs::remove_dir_all(&gate).unwrap();
+    assert!(caps.is_some(), "initialize was answered");
+    assert!(r.as_ref().is_err_and(|e| e.to_string().contains("no answer to session/new within 300 s")), "{r:?}");
+    assert!(waited + Duration::from_secs(1) >= ely::acp::OPEN && took < Duration::from_secs(10), "{waited:?} {took:?}");
+}
+
+/// I43 (V56): a login whose authenticate is never answered fails after 600 s.
+#[tokio::test]
+async fn a_login_never_authenticated_fails_after_ten_minutes() {
+    let gate = workdir("agents-auth-held");
+    let g = gate.to_string_lossy().into_owned();
+    let bench = Bench::open("agents-auth-timeout", |s, _| stub(s, "held", &["--rich", "--auth-gate", &g], true, false)).await;
+    let mut ws = bench.client().await;
+    ws.send(Message::Text(json!({"id": 1, "method": "agents.login", "params": {"agent": "held", "method": "ely-login"}}).to_string().into())).await.unwrap();
+    let answer = async {
+        loop {
+            if let Message::Text(text) = ws.next().await.expect("socket open").unwrap() {
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["id"] == json!(1) {
+                    return frame;
+                }
+            }
+        }
+    };
+    tokio::pin!(answer);
+    reach(&gate, "asked", &mut answer).await;
+    tokio::time::pause();
+    let (paused, real) = (tokio::time::Instant::now(), Instant::now());
+    let frame = answer.await;
+    let (waited, took) = (paused.elapsed(), real.elapsed());
+    bench.close(vec![ws]).await;
+    fs::remove_dir_all(&gate).unwrap();
+    assert_eq!(frame["type"], json!("fail"), "{frame}");
+    assert!(frame["error"]["message"].as_str().is_some_and(|m| m.contains("no answer to authenticate within 600 s")), "{frame}");
+    assert!(waited + Duration::from_secs(1) >= Duration::from_secs(600) && took < Duration::from_secs(10), "{waited:?} {took:?}");
+}

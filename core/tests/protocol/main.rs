@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod agents;
+mod conn;
 mod goal;
 mod socket;
 mod swarm;
@@ -86,7 +87,7 @@ struct Client {
 impl Client {
     async fn connect(port: u16) -> Self {
         let mut client = Self { ws: open(port, "local", Some(TOKEN)).await.unwrap(), next: 0, pushes: Vec::new() };
-        assert_eq!(client.frame().await, json!({"type": "hello", "version": 2}));
+        assert_eq!(client.frame().await, json!({"type": "hello", "version": ely::protocol::VERSION}));
         client
     }
 
@@ -224,7 +225,7 @@ fn ely(home: &Path, dir: &Path, args: &[&str], stdin: &str) -> (bool, String, St
 async fn waiting(client: &mut Client, id: &str, limit: Duration) {
     let start = std::time::Instant::now();
     loop {
-        let list = client.ok("sessions.list", Value::Null).await;
+        let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
         if list.as_array().unwrap().iter().any(|m| m["id"] == id && m["status"] == "waiting") {
             return;
         }

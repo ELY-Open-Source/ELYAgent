@@ -98,7 +98,7 @@ impl Client {
         req.headers_mut().insert("Authorization", format!("Bearer {TOKEN}").parse().unwrap());
         let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         let mut c = Self { ws, next: 1, notes: Vec::new() };
-        assert_eq!(c.recv().await, json!({"type": "hello", "version": 2}));
+        assert_eq!(c.recv().await, json!({"type": "hello", "version": ely::protocol::VERSION}));
         c
     }
 
@@ -140,7 +140,7 @@ impl Client {
     async fn wait_status(&mut self, sid: &str, want: &str) -> Value {
         let start = Instant::now();
         loop {
-            let list = self.ok("sessions.list", Value::Null).await;
+            let list = self.ok("sessions.list", json!({})).await["sessions"].clone();
             if let Some(m) = list.as_array().unwrap().iter().find(|m| m["id"] == sid)
                 && m["status"] == want
             {

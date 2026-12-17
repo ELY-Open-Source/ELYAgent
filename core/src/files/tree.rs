@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 use ignore::WalkBuilder;
 use tracing::{debug, info, warn};
 
-use super::git::{paths, run, untracked};
+use super::git::{paths, run, untracked, work_tree};
 use super::read::resolve;
 use super::{FilesError, io, pinned};
 use crate::protocol::FileEntry;
@@ -116,7 +116,8 @@ fn folder(dir: &Path, sub: Option<&str>) -> Result<String, FilesError> {
 fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
     let depth = folder.map(|f| if f.is_empty() { 1 } else { f.split('/').count() + 1 });
 
-    let changed: Vec<OsString> = match base {
+    let in_repo = work_tree(dir)?;
+    let changed: Vec<OsString> = match base.filter(|_| in_repo) {
         Some(base) => {
             let mut changed = paths(run(dir, ["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv", base, "--"], &[0])?)?;
             changed.extend(untracked(dir)?);
@@ -125,15 +126,17 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<File
         None => Vec::new(),
     };
     let names: HashSet<String> = changed.iter().filter_map(|p| slash(Path::new(p))).collect();
+    let ignorecase = in_repo && String::from_utf8_lossy(&run(dir, ["config", "--type=bool", "--get", "core.ignorecase"], &[0, 1])?).trim() == "true";
     let (root, want) = (dir.to_path_buf(), folder.map(str::to_owned));
     let walk = WalkBuilder::new(dir)
         .max_depth(depth)
+        .ignore_case_insensitive(ignorecase)
         .standard_filters(false)
         .git_ignore(true)
         .git_exclude(true)
         .git_global(true)
         .parents(true)
-        .require_git(false)
+        .require_git(in_repo)
         .filter_entry(move |e| {
             let utf8 = e.file_name().to_str().is_some();
             if !utf8 {

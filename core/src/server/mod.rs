@@ -252,4 +252,28 @@ mod tests {
         drop(core);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// I43 (V56): agents.login on an agent that never answers initialize fails after OPEN instead of holding the request forever.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_on_an_agent_that_never_initializes_fails_after_open() {
+        let dir = crate::repo_tmp("server-mute-login");
+        #[cfg(windows)]
+        let (agent, body) = (dir.join("mute.cmd"), "@ping -n 8 127.0.0.1 >nul\r\n");
+        #[cfg(unix)]
+        let (agent, body) = (dir.join("mute"), "#!/bin/sh\nsleep 7\n");
+        crate::write_script(&agent, body);
+        let command = agent.to_str().unwrap().to_owned();
+        let decl = crate::agents::Decl { id: "mute".into(), name: "Mute".into(), command: vec![command.clone()], detect: command, main: Default::default(), worker: Default::default() };
+        let mut settings = Settings::load(&dir).unwrap();
+        settings.add_custom(decl).unwrap();
+        settings.save(&dir).unwrap();
+        let core = Core::open(&dir, &dir, "tok".to_owned(), OsString::new()).unwrap();
+        let (paused, real) = (tokio::time::Instant::now(), std::time::Instant::now());
+        let r = core.login("mute", "ely-login").await;
+        let (waited, took) = (paused.elapsed(), real.elapsed());
+        drop(core);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(r.as_ref().is_err_and(|e| e.message.contains("no answer to initialize within 300 s")), "{r:?}");
+        assert!(waited >= crate::acp::OPEN && took < std::time::Duration::from_secs(5), "{waited:?} {took:?}");
+    }
 }

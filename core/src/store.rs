@@ -346,7 +346,7 @@ fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow
 }
 
 #[cfg(test)]
-mod props;
+pub(crate) mod props;
 
 #[cfg(test)]
 mod tests {

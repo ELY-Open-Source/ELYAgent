@@ -1,13 +1,19 @@
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use ely::agents::Settings;
 use futures_util::SinkExt;
+use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::TestRunner;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::common::{STUB, workdir};
-use crate::{Client, TOKEN, checked, get, git, open, refused, session_push, start, types};
+use crate::{Client, TOKEN, checked, get, git, open, post, refused, session_push, start, types};
 
 #[tokio::test]
 async fn machine_directory_and_tunnel_need_the_local_token() {
@@ -28,8 +34,63 @@ async fn machine_directory_and_tunnel_need_the_local_token() {
     assert_eq!(refused(open(port, "local", Some("wrong")).await), 401);
     assert_eq!(refused(open(port, "elsewhere", Some(TOKEN)).await), 404);
     let mut client = Client::connect(port).await;
-    assert_eq!(client.ok("sessions.list", Value::Null).await, json!([]));
+    assert_eq!(client.ok("sessions.list", json!({})).await["sessions"].clone(), json!([]));
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// I44 (V57): a command request with a missing or wrong token gets 401 whatever its body, before the body arrives; only an authorized one has its body read.
+#[tokio::test]
+async fn command_requests_check_the_token_before_the_body() {
+    let root = workdir("protocol-auth-body");
+    let port = start(&root).await;
+    let bodies = [json!({}), json!("x"), json!(null), json!({"role": 1}), json!({"cwd": "/", "role": "r", "ticket": "t", "message": "m"})];
+    for path in ["/api/ask", "/api/wait", "/api/tasks", "/api/quit"] {
+        for body in &bodies {
+            for token in [None, Some("wrong"), Some(&TOKEN[1..])] {
+                assert_eq!(post(port, path, token, body).await.0, 401, "{path} {body} {token:?}");
+            }
+        }
+    }
+    for path in ["/api/ask", "/api/wait", "/api/tasks"] {
+        for body in &bodies[..4] {
+            let (status, _) = post(port, path, Some(TOKEN), body).await;
+            assert!((400..500).contains(&status) && status != 401, "{path} {body} {status}");
+        }
+    }
+    let json = prop_oneof![Just(Value::Null), any::<bool>().prop_map(Value::from), any::<i64>().prop_map(Value::from), "[ -~]{0,12}".prop_map(Value::from)];
+    let cases = ("[!-~]{0,40}", prop::collection::btree_map("[a-z]{1,8}", json, 0..5), 0usize..4);
+    let mut runner = TestRunner::deterministic();
+    for _ in 0..64 {
+        let (token, fields, path) = cases.new_tree(&mut runner).unwrap().current();
+        let path = ["/api/ask", "/api/wait", "/api/tasks", "/api/quit"][path];
+        let body = Value::Object(fields.into_iter().collect());
+        let token = if token == TOKEN { format!("{token}x") } else { token };
+        assert_eq!(post(port, path, Some(&token), &body).await.0, 401, "{path} {body} {token:?}");
+    }
+    for path in ["/api/ask", "/api/wait", "/api/tasks"] {
+        for token in [None, Some("wrong")] {
+            assert_eq!(partial(port, path, token).await.as_deref(), Some("401"), "{path} {token:?}");
+        }
+        assert_eq!(partial(port, path, Some(TOKEN)).await, None, "{path} answered before its body arrived");
+    }
+    assert_eq!(get(port, "/api/machines", Some(TOKEN)).await.0, 200);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The status of a request whose body never arrives past its first byte, or None if none comes within a second.
+async fn partial(port: u16, path: &str, token: Option<&str>) -> Option<String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let request = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n{{");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut head = [0u8; 12];
+    match tokio::time::timeout(Duration::from_secs(1), stream.read_exact(&mut head)).await {
+        Ok(read) => {
+            read.unwrap();
+            Some(String::from_utf8_lossy(&head[9..12]).into_owned())
+        }
+        Err(_) => None,
+    }
 }
 
 #[tokio::test]
@@ -167,7 +228,7 @@ async fn sessions_threads_and_agents_over_the_socket() {
     fs::write(project.join("quotes.txt"), format!("{}\n", "\"".repeat(200)).repeat(13_000)).unwrap();
     assert_eq!(client.fails("files.diff", Some(json!({"session": id}))).await, "too_large");
     fs::remove_file(project.join("quotes.txt")).unwrap();
-    let listed = client.ok("sessions.list", Value::Null).await;
+    let listed = client.ok("sessions.list", json!({})).await["sessions"].clone();
     assert_eq!((listed.as_array().unwrap().len(), &listed[0]["id"]), (1, &json!(id)));
 
     client.ok("session.send", json!({"session": id, "text": "stop me"})).await;
@@ -183,7 +244,7 @@ async fn sessions_threads_and_agents_over_the_socket() {
 
     client.ok("session.delete", json!({"session": id})).await;
     other.push(session_push(&id, None)).await;
-    assert_eq!(client.ok("sessions.list", Value::Null).await, json!([]));
+    assert_eq!(client.ok("sessions.list", json!({})).await["sessions"].clone(), json!([]));
 
     client.ok("agents.update", json!({"op": "enable", "id": "stub", "on": false})).await;
     client.ok("agents.update", json!({"op": "remove", "id": "stub"})).await;
@@ -219,7 +280,7 @@ async fn the_desktop_app_connects_with_no_setup() {
     let run = nsh.env("HOME", home_dir).env("USERPROFILE", home_dir).env("CARGO_HOME", cargo).env("RUSTUP_HOME", rustup).output().await.unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "nsh test failed:\n{out}");
-    let list = client.ok("sessions.list", Value::Null).await;
+    let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
     assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
     let prompts = fs::read_to_string(state.join(list[0]["acp"].as_str().unwrap())).unwrap();
     assert_eq!(prompts, "stub: hello\n", "the stub got one prompt");

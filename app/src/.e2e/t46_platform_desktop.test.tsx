@@ -72,7 +72,7 @@ test(
     const core = new Core(local);
     core.run();
     await app.waitUntil(() => core.state() === "open", { timeout: 10000 });
-    const sessions = await core.call("sessions.list");
+    const sessions = (await core.call("sessions.list", {})).sessions;
     const created = sessions.find((s) => s.title === cfg.prompt);
     expect(created).toBeDefined();
     expect(created!.status).toBe("waiting");

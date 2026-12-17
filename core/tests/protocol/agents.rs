@@ -200,7 +200,7 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
     let sid_bad = sess_bad["id"].as_str().unwrap().to_owned();
     let deadline = std::time::Instant::now() + WAIT;
     loop {
-        let meta = client3.ok("sessions.list", Value::Null).await;
+        let meta = client3.ok("sessions.list", json!({})).await["sessions"].clone();
         if meta.as_array().unwrap().iter().find(|s| s["id"] == sid_bad).is_some_and(|s| s["status"] == "stuck") {
             break;
         }

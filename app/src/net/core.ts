@@ -22,7 +22,7 @@ type Params<M extends Method> = Extract<Request, { method: M }> extends { params
 type Result<M extends Method> = Extract<Reply, { method: M }> extends { result: infer R } ? R : undefined;
 type Waiter = { resolve: (reply: Reply) => void; reject: (error: Error) => void };
 
-const VERSION = 2;
+const VERSION = 3;
 /** Dial errors that mean no Core runs; others (a refused token) keep the waiting state. */
 const NO_CORE = ["ENOENT", "ECONNREFUSED"];
 const BACKOFF = [500, 1000, 2000, 4000, 8000];
@@ -110,6 +110,8 @@ export class ThreadView {
 /** A Core over one machine's tunnel: reconnects on its own and keeps the open thread filled from the last sequence it holds. */
 export class Core {
   readonly state = signal<ConnState>("connecting");
+  /** True while the Core said hello with an older protocol than this app speaks. */
+  readonly outdated = signal(false);
   readonly sessions = signal<Session[]>([]);
   /** True once this connection's `sessions.list` came back; until then `sessions` may be an earlier Core's. */
   readonly listed = signal(false);
@@ -359,6 +361,7 @@ export class Core {
   private handle(link: Link, frame: Frame): void {
     switch (frame.type) {
       case "hello":
+        this.outdated.set(frame.version < VERSION);
         if (frame.version !== VERSION) {
           console.error(`core: protocol version ${frame.version}, this app speaks ${VERSION}`);
           this.drop(link);
@@ -444,12 +447,19 @@ export class Core {
     if (this.synced) this.sessions.set([...this.confirmed.values()]);
   }
 
-  /** Merges sessions from Core into `confirmed` and publishes it; list replies add or advance revisions and never remove sessions. */
+  /** Merges every page of sessions from Core into `confirmed` and publishes it; list replies add or advance revisions and never remove sessions. */
   private async list(): Promise<void> {
     const link = this.link;
-    const listed = await this.call("sessions.list");
-    if (this.link !== link) return;
-    for (const s of listed) this.acceptSession(s);
+    let after: string | undefined;
+    for (;;) {
+      const page = await this.call("sessions.list", after === undefined ? {} : { after });
+      if (this.link !== link) return;
+      for (const s of page.sessions) this.acceptSession(s);
+      const last = page.sessions[page.sessions.length - 1];
+      if (!page.more) break;
+      if (!last) throw new Error("sessions.list said more after an empty page");
+      after = last.id;
+    }
     this.synced = true;
     this.sessions.set([...this.confirmed.values()]);
   }

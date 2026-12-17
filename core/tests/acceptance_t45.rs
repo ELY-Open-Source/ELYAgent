@@ -413,7 +413,7 @@ async fn wait_checked(client: &mut Client, id: &str) -> Value {
 async fn reaches(client: &mut Client, id: &str, status: &str, limit: Duration) -> Value {
     let start = Instant::now();
     loop {
-        let list = client.ok("sessions.list", Value::Null).await;
+        let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
         if let Some(meta) = list.as_array().unwrap().iter().find(|m| m["id"] == id && m["status"] == status) {
             return meta.clone();
         }

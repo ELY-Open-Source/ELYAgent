@@ -11,12 +11,20 @@ use tracing::{error, info, warn};
 use crate::files::{self, FilesError, LOCAL_ENV};
 use crate::protocol::{GitAction, GitState, Pr, PrState};
 
-fn git<S: AsRef<str>>(dir: &Path, args: &[S]) -> Result<String, FilesError> {
-    files::run_env(dir, args.iter().map(|a| a.as_ref()), &[0], &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))]).map(|out| String::from_utf8_lossy(&out).into_owned())
+fn git<S: AsRef<str>>(dir: &Path, args: &[S]) -> Result<(), FilesError> {
+    files::run_env(dir, args.iter().map(|a| a.as_ref()), &[0], &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))]).map(drop)
 }
 
-/// Runs the action in `dir`, leaving out `exclude` (Core's data directory relative to `dir`), then reads the state; None when a write succeeded but the state could not be read again.
+/// Runs the action in `dir`, leaving out `exclude` (Core's data directory relative to `dir`), then reads the state; None when a write succeeded but the state could not be read again, the folder no longer resolving to itself included. A session folder that no longer resolves to itself is refused.
 pub fn run(dir: &Path, exclude: Option<&str>, action: GitAction) -> Result<Option<GitState>, FilesError> {
+    if matches!(action, GitAction::Status) {
+        return files::pinned(dir, || act(dir, exclude, action));
+    }
+    files::pinned(dir, || Ok(()))?;
+    act(dir, exclude, action)
+}
+
+fn act(dir: &Path, exclude: Option<&str>, action: GitAction) -> Result<Option<GitState>, FilesError> {
     if files::base(dir)?.is_none() {
         return Err(FilesError::NoGit);
     }
@@ -25,7 +33,7 @@ pub fn run(dir: &Path, exclude: Option<&str>, action: GitAction) -> Result<Optio
         return read(dir, &spec).map(Some);
     }
     write(dir, &spec, action)?;
-    match read(dir, &spec) {
+    match files::pinned(dir, || read(dir, &spec)) {
         Ok(st) => Ok(Some(st)),
         Err(e) => {
             error!(dir = %dir.display(), error = %e, "the write succeeded but the state could not be read again");
@@ -73,19 +81,28 @@ fn write(dir: &Path, spec: &[String], action: GitAction) -> Result<(), FilesErro
     Ok(())
 }
 
-/// The checked-out branch's name, read once so every later step names it rather than HEAD.
+/// The checked-out branch's name from its full ref, read once so every later step names it rather than HEAD; a short name would read `heads/<name>` beside a same-named tag.
 fn branch(dir: &Path) -> Result<String, FilesError> {
-    let out = files::run_env(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"], &[0, 1], &[])?;
-    let name = String::from_utf8_lossy(&out).trim().to_owned();
-    if name.is_empty() {
-        return Err(FilesError::Git("HEAD is detached; check out a branch first".to_owned()));
+    let out = files::run_env(dir, ["symbolic-ref", "--quiet", "HEAD"], &[0, 1], &[])?;
+    let head = utf8(out, "the checked-out branch name")?.trim_end_matches('\n').to_owned();
+    match head.strip_prefix("refs/heads/") {
+        Some(name) if !name.is_empty() => Ok(name.to_owned()),
+        _ if head.is_empty() => Err(FilesError::Git("HEAD is detached; check out a branch first".to_owned())),
+        _ => Err(FilesError::Git(format!("HEAD points at {head}, not a branch"))),
     }
-    Ok(name)
+}
+
+/// Command output as text; output that is not UTF-8 is refused rather than read with replacement characters, which could name another ref.
+fn utf8(out: Vec<u8>, what: &str) -> Result<String, FilesError> {
+    String::from_utf8(out).map_err(|e| {
+        warn!(what, bytes = ?e.as_bytes(), "command output is not UTF-8");
+        FilesError::Git(format!("{what} is not UTF-8"))
+    })
 }
 
 /// The remote and remote branch `branch` tracks, None when it tracks nothing or a local branch (remote `.`).
 fn upstream(dir: &Path, branch: &str) -> Result<Option<(String, String)>, FilesError> {
-    let get = |key: String| -> Result<String, FilesError> { files::run_env(dir, ["config", "--get", key.as_str()], &[0, 1], &[]).map(|o| String::from_utf8_lossy(&o).trim().to_owned()) };
+    let get = |key: String| -> Result<String, FilesError> { Ok(utf8(files::run_env(dir, ["config", "--get", key.as_str()], &[0, 1], &[])?, &key)?.trim_end_matches('\n').to_owned()) };
     let (remote, merge) = (get(format!("branch.{branch}.remote"))?, get(format!("branch.{branch}.merge"))?);
     Ok((!remote.is_empty() && remote != "." && !merge.is_empty()).then_some((remote, merge)))
 }
@@ -107,18 +124,27 @@ fn read(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
 /// The branch and counts under `spec`; an upstream that is a local branch or that git no longer compares against (deleted on the remote) counts as none.
 fn read_counts(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
     let args: Vec<&str> = ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--"].into_iter().chain(spec.iter().map(String::as_str)).collect();
-    let out = git(dir, &args)?;
+    let out = files::run_env(dir, &args, &[0], &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))])?;
     let mut st = GitState { branch: None, upstream: None, ahead: 0, changed: 0, pr: None, pr_error: None };
     let mut compared = false;
-    for line in out.lines() {
-        if let Some(head) = line.strip_prefix("# branch.head ") {
-            st.branch = (head != "(detached)").then(|| head.to_owned());
-        } else if let Some(up) = line.strip_prefix("# branch.upstream ") {
-            st.upstream = Some(up.to_owned());
-        } else if let Some(ab) = line.strip_prefix("# branch.ab +") {
+    for raw in out.split(|b| *b == b'\n') {
+        if let Some(head) = raw.strip_prefix(b"# branch.head ") {
+            st.branch = match std::str::from_utf8(head) {
+                Ok("(detached)") => None,
+                Ok(head) => Some(head.to_owned()),
+                Err(_) => {
+                    warn!(dir = %dir.display(), "the checked-out branch name is not UTF-8; shown as no branch");
+                    None
+                }
+            };
+            continue;
+        }
+        if let Some(up) = raw.strip_prefix(b"# branch.upstream ") {
+            st.upstream = Some(utf8(up.to_vec(), "the upstream name")?);
+        } else if let Some(ab) = raw.strip_prefix(b"# branch.ab +") {
             compared = true;
-            st.ahead = ab.split(' ').next().and_then(|n| n.parse().ok()).ok_or_else(|| FilesError::Git(format!("unreadable branch.ab line: {line}")))?;
-        } else if !line.starts_with('#') && !line.is_empty() {
+            st.ahead = std::str::from_utf8(ab).ok().and_then(|ab| ab.split(' ').next()?.parse().ok()).ok_or_else(|| FilesError::Git(format!("unreadable branch.ab line: {}", String::from_utf8_lossy(raw))))?;
+        } else if !raw.starts_with(b"#") && !raw.is_empty() {
             st.changed += 1;
         }
     }
@@ -177,7 +203,7 @@ fn gh(dir: &Path, args: &[&str]) -> Result<String, FilesError> {
     if !out.status.success() {
         return Err(FilesError::Git(format!("gh {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    utf8(out.stdout, &format!("the output of gh {line}"))
 }
 
 #[cfg(test)]
@@ -248,6 +274,7 @@ mod tests {
         assert_eq!((st.upstream.as_deref(), st.ahead), (Some("origin/main"), 0));
 
         sh(&repo, &["checkout", "-q", "-b", "feature", "--track", "main"]);
+        sh(&repo, &["update-ref", "refs/tags/feature", "HEAD"]);
         fs::write(app.join("c.txt"), "c\n").unwrap();
         let st = act(GitAction::Commit { message: "add c".to_owned() }).unwrap();
         assert_eq!((st.branch.as_deref(), st.upstream.as_deref(), st.ahead), (Some("feature"), None, 0), "a branch tracking a local branch is unpublished");
@@ -260,5 +287,85 @@ mod tests {
         sh(&repo, &["checkout", "-q", "--detach"]);
         assert!(matches!(act(GitAction::Push), Err(FilesError::Git(m)) if m.contains("detached")));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// I25 (B255): a commit whose post-commit hook turns the session folder into a link still reports success, with no state.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_that_succeeds_before_the_folder_moves_is_not_reported_as_failed() {
+        let root = canonical(&crate::repo_tmp("git-moved")).unwrap();
+        let (repo, hooks) = (root.join("repo"), root.join("hooks"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&hooks).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        for kv in [["user.name", "ely"], ["user.email", "ely@test"], ["commit.gpgSign", "false"], ["core.hooksPath", &hooks.to_string_lossy()]] {
+            sh(&repo, &["config", kv[0], kv[1]]);
+        }
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        sh(&repo, &["add", "a.txt"]);
+        sh(&repo, &["commit", "-q", "-m", "base"]);
+        let moved = root.join("moved");
+        crate::write_script(&hooks.join("post-commit"), &format!("#!/bin/sh\nmv '{}' '{}' && ln -s '{}' '{}'\n", repo.display(), moved.display(), moved.display(), repo.display()));
+        fs::write(repo.join("b.txt"), "b\n").unwrap();
+        let done = run(&repo, None, GitAction::Commit { message: "add b".to_owned() });
+        assert!(matches!(done, Ok(None)), "{done:?}");
+        assert_eq!(sh(&moved, &["log", "-1", "--format=%s"]).trim(), "add b");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// I25 (B382): a checked-out branch whose name is not UTF-8 is refused for push and shown as no branch, never read as the U+FFFD branch beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_name_outside_utf8_is_refused_not_replaced() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = canonical(&crate::repo_tmp("git-odd-branch")).unwrap();
+        let (remote, repo) = (root.join("remote.git"), root.join("repo"));
+        fs::create_dir_all(&remote).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        sh(&remote, &["init", "-q", "--bare"]);
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        for kv in [["user.name", "ely"], ["user.email", "ely@test"], ["commit.gpgSign", "false"], ["core.hooksPath", "no-hooks"]] {
+            sh(&repo, &["config", kv[0], kv[1]]);
+        }
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        sh(&repo, &["branch", "topic\u{fffd}"]);
+        let head = sh(&repo, &["rev-parse", "HEAD"]);
+        fs::write(repo.join(".git/packed-refs"), [format!("# pack-refs with: peeled\n{} ", head.trim()).as_bytes(), b"refs/heads/topic\xff\n"].concat()).unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"refs/heads/topic\xff");
+        let made = files::git_env(&repo, [OsStr::new("symbolic-ref"), OsStr::new("HEAD"), odd], &[]).unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let status = run(&repo, None, GitAction::Status).unwrap().unwrap();
+        let pushed = run(&repo, None, GitAction::Push);
+        let remote_refs = sh(&remote, &["for-each-ref", "--format=%(refname)"]);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(status.branch, None);
+        assert!(matches!(&pushed, Err(FilesError::Git(m)) if m.contains("not UTF-8")), "{pushed:?}");
+        assert_eq!(remote_refs.trim(), "", "nothing was pushed");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config { cases: 24, ..Default::default() })]
+
+        /// I25 (B382): the branch read for a push is exactly the checked-out one, beside a same-named tag and a branch named with its trailing whitespace trimmed.
+        #[test]
+        fn i25_the_branch_is_the_checked_out_name_exactly(name in "[a1_\u{3000}\u{a0}\u{e9}-]{1,6}(/[a1\u{3000}]{1,3})?") {
+            let root = canonical(&crate::repo_tmp("git-branch")).unwrap();
+            sh(&root, &["init", "-q", "-b", "main"]);
+            for kv in [["user.name", "ely"], ["user.email", "ely@test"], ["commit.gpgSign", "false"], ["core.hooksPath", "no-hooks"]] {
+                sh(&root, &["config", kv[0], kv[1]]);
+            }
+            sh(&root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+            let valid = files::git_env(&root, ["check-ref-format", "--branch", name.as_str()], &[]).unwrap().status.success() && !name.starts_with('-');
+            proptest::prop_assume!(valid);
+            let trimmed = name.trim();
+            if trimmed != name && !trimmed.is_empty() && files::git_env(&root, ["check-ref-format", "--branch", trimmed], &[]).unwrap().status.success() {
+                sh(&root, &["branch", trimmed]);
+            }
+            sh(&root, &["checkout", "-q", "-b", &name]);
+            sh(&root, &["update-ref", &format!("refs/tags/{name}"), "HEAD"]);
+            proptest::prop_assert_eq!(branch(&root).unwrap(), name);
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 }

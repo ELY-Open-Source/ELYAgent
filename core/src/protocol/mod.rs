@@ -10,13 +10,15 @@ mod call;
 mod error;
 mod reply;
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod tests;
 
 pub use call::*;
 pub use error::*;
 pub use reply::*;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The machine id this Core gives itself in its machine directory.
 pub const LOCAL: &str = "local";
 
@@ -44,7 +46,7 @@ pub struct Request {
 #[ts(export)]
 pub enum Frame {
     Hello {
-        #[ts(type = "2")]
+        #[ts(type = "3")]
         version: u32,
     },
     Reply { id: u64, reply: Reply },

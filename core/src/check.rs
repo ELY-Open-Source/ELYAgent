@@ -184,14 +184,6 @@ async fn collect(limit: Duration, events: &mut UnboundedReceiver<(String, Event)
     tokio::time::timeout(limit, run).await.ok()
 }
 
-/// Fails a step the agent does not answer within `limit`.
-async fn within<T>(limit: Duration, what: &str, step: impl Future<Output = Result<T, AcpError>>) -> Result<T, String> {
-    match tokio::time::timeout(limit, step).await {
-        Ok(r) => r.map_err(|e| e.to_string()),
-        Err(_) => Err(format!("no answer to {what} within {} s", limit.as_secs())),
-    }
-}
-
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -200,10 +192,10 @@ impl Probe {
     /// Starts the agent and opens or loads a session; a start, initialize or session step left unanswered fails after TURN.
     async fn open(decl: &Decl, dir: &Path, policy: Policy, params: &Params, load: Option<&str>, seen: Option<&mut Handshake>) -> Result<Self, String> {
         let (tx, events) = unbounded_channel();
-        let conn = within(TURN, "initialize", Connection::start(&decl.command, &params.args, tx)).await?;
+        let conn = acp::within(TURN, "initialize", Connection::start(&decl.command, &params.args, tx)).await.map_err(|e| e.to_string())?;
         let mode = params.mode.as_deref();
         let opened = match load {
-            Some(id) => within(TURN, "session/load", conn.load_session(id, dir, policy, mode)).await,
+            Some(id) => acp::within(TURN, "session/load", conn.load_session(id, dir, policy, mode)).await.map_err(|e| e.to_string()),
             None => match tokio::time::timeout(TURN, conn.new_session(dir, policy, mode)).await {
                 Ok(r) => {
                     if let Some(seen) = seen {
@@ -442,7 +434,7 @@ async fn model(probe: &Probe) -> Result<(), String> {
     let pick = catalog.models.iter().find(|m| Some(&m.id) != catalog.current.as_ref()).or(catalog.models.first()).ok_or("model option has no values")?;
     let id = option.id.to_string();
     let set = probe.conn.set_config(&probe.session, &id, SessionConfigOptionValue::from(pick.id.as_str()));
-    let config = within(TURN, "session/set_config_option", set).await?;
+    let config = acp::within(TURN, "session/set_config_option", set).await.map_err(|e| e.to_string())?;
     match agents::read(&config).current {
         Some(now) if now == pick.id => Ok(()),
         now => Err(format!("asked for {}, agent reports {now:?}", pick.id)),

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::ToolCallStatus;
 use ely::agents::{Decl, Found, Params, Settings};
-use ely::session::{Meta, New, Permission, Sessions};
+use ely::session::{META_BYTES, Meta, New, Permission, Sessions, meta_bytes};
 use ely::store::{self, Kind, Resolution, Status};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -261,5 +261,82 @@ fn i40_an_answer_racing_the_agent_exit_ends_the_request_once() {
     drop(rt);
     println!("asked {asked}, accepted {accepted}, refused while listed {window}");
     assert!(asked >= 24 && window >= 3, "too few races: asked {asked}, accepted {accepted}, refused while listed {window}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// I42 (B387): a permission request that would take the session's metadata past META_BYTES is cancelled, not listed; a level already past it fails the session's creation or turn first; the listed metadata never passes the limit, turn bookkeeping at the limit is saved, and the request ends once.
+#[test]
+fn i42_a_permission_request_past_the_metadata_limit_is_cancelled() {
+    let root = workdir("permit-limit");
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let levels = root.join("levels");
+    let args = vec!["--touch".into(), "--levels-file".into(), levels.to_string_lossy().into_owned()];
+    let sessions = rt.block_on(async { open(&root, Path::new(STUB), &[("stub".into(), args)]) });
+    let size = |m: &Meta| meta_bytes(m).unwrap();
+    let run = |n: usize, level: String| -> Result<(usize, Option<usize>, Vec<Resolution>, bool), String> {
+        let project = root.join(format!("p{n:02}"));
+        fs::create_dir(&project).map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            fs::write(&levels, format!("l|{level}")).map_err(|e| e.to_string())?;
+            let id = match sessions.create(New { level: Some(level), ..new(&project, "stub") }) {
+                Ok(meta) => meta.id,
+                Err(e) if e.to_string().contains("is over") => return Ok((0, None, Vec::new(), true)),
+                Err(e) => return Err(e.to_string()),
+            };
+            let (mut largest, mut listed_at) = (0, None);
+            let start = Instant::now();
+            let meta = loop {
+                let meta = sessions.list().into_iter().find(|m| m.id == id).ok_or("session not listed")?;
+                largest = largest.max(size(&meta));
+                if let Some(ask) = meta.permits.first() {
+                    listed_at = Some(size(&meta));
+                    sessions.permit(&id, ask, "reject").map_err(|e| format!("reject: {e}"))?;
+                }
+                if meta.ended.is_some() && meta.status != Status::Running && meta.permits.is_empty() {
+                    break meta;
+                }
+                if start.elapsed() > WAIT {
+                    return Err(format!("turn never ended: {} permits", meta.permits.len()));
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            };
+            let events = store::read(&sessions.thread_path(&id, "main").map_err(|e| e.to_string())?, 0, 10_000).map_err(|e| e.to_string())?;
+            let ends = events.iter().filter_map(|e| if let Kind::Permission { outcome: Some(r), .. } = &e.kind { Some(r.clone()) } else { None }).collect();
+            let refused = events.iter().any(|e| matches!(&e.kind, Kind::Error { message, .. } if message.contains("is over")));
+            sessions.delete(&meta.id).await.map_err(|e| format!("delete: {e}"))?;
+            Ok((largest, listed_at, ends, refused))
+        })
+    };
+    let (_, probe, ends, _) = run(0, "l".into()).unwrap();
+    assert_eq!(ends, [Resolution::Chosen("reject".into())]);
+    let with_one = probe.expect("the probe request is listed");
+    let mut seen = (0, 0, 0);
+    for (n, over) in [-60i64, -30, -8, 8, 30, 60, 200].into_iter().enumerate() {
+        let level = "l".repeat((META_BYTES as i64 - with_one as i64 + 1 + over) as usize);
+        let (largest, listed_at, ends, refused) = run(n + 1, level).unwrap_or_else(|e| panic!("over {over}: {e}"));
+        assert!(largest <= META_BYTES, "over {over}: metadata of {largest} bytes listed");
+        if refused {
+            assert!(over > 0 && ends.is_empty(), "over {over}: only a level past the limit fails the turn, before any request: {ends:?}");
+            seen.2 += 1;
+            continue;
+        }
+        assert_eq!(ends.len(), 1, "over {over}: the request ends once: {ends:?}");
+        match listed_at {
+            Some(_) => {
+                assert!(over < 0, "over {over}: listed past the limit");
+                assert_eq!(ends, [Resolution::Chosen("reject".into())]);
+                seen.0 += 1;
+            }
+            None => {
+                assert!(over > 0, "over {over}: cancelled under the limit");
+                assert_eq!(ends, [Resolution::Cancelled]);
+                seen.1 += 1;
+            }
+        }
+    }
+    rt.block_on(common::idle(&sessions));
+    drop(sessions);
+    drop(rt);
+    assert_eq!(seen, (3, 2, 2), "listed, cancelled, refused");
     fs::remove_dir_all(&root).unwrap();
 }

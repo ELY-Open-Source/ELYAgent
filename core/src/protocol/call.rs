@@ -12,7 +12,7 @@ use crate::session::Permission;
 #[ts(export)]
 pub enum Call {
     #[serde(rename = "sessions.list")]
-    SessionsList,
+    SessionsList(SessionsPage),
     #[serde(rename = "session.create")]
     SessionCreate(Create),
     #[serde(rename = "session.send")]
@@ -84,7 +84,7 @@ pub enum Call {
 impl Call {
     pub fn method(&self) -> &'static str {
         match self {
-            Self::SessionsList => "sessions.list",
+            Self::SessionsList(_) => "sessions.list",
             Self::SessionCreate(_) => "session.create",
             Self::SessionSend(_) => "session.send",
             Self::SessionStop(_) => "session.stop",
@@ -430,6 +430,13 @@ pub enum LinkChoice {
 pub struct FollowupTurn {
     pub question: String,
     pub answer: String,
+}
+
+/// A page of `sessions.list`: the sessions after the id `after`, the first page without it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionsPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 /// None lists the home folder; on Windows "" lists the drives.

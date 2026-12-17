@@ -14,7 +14,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
-use crate::acp::{AcpError, Caps, Choice, Connection, Policy, event};
+use crate::acp::{self, AcpError, Caps, Choice, Connection, OPEN, Policy, event};
 use crate::check::{self, Checks, Fit};
 use crate::home;
 
@@ -185,14 +185,17 @@ pub fn read(options: &[SessionConfigOption]) -> Catalog {
     }
 }
 
-/// Opens a main session on a fresh agent process and reads its catalog; the capabilities survive a failed session (such as one needing login) once `initialize` succeeded.
+/// Opens a main session on a fresh agent process and reads its catalog; the capabilities survive a failed session (such as one needing login) once `initialize` succeeded. Each step fails after `OPEN`.
 pub async fn catalog(decl: &Decl, cwd: &Path) -> (Option<Caps>, Result<Catalog, AcpError>) {
     let (tx, _rx) = unbounded_channel();
-    let agent = match Connection::start(&decl.command, &decl.main.args, tx).await {
+    let agent = match acp::within(OPEN, "initialize", Connection::start(&decl.command, &decl.main.args, tx)).await {
         Ok(agent) => agent,
-        Err(e) => return (None, Err(e)),
+        Err(e) => {
+            warn!(agent = %decl.id, error = %e, "catalog agent did not start");
+            return (None, Err(e));
+        }
     };
-    let session = agent.new_session(cwd, Policy::Approve, decl.main.mode.as_deref()).await;
+    let session = acp::within(OPEN, "session/new", agent.new_session(cwd, Policy::Approve, decl.main.mode.as_deref())).await;
     if let Err(e) = agent.close().await {
         warn!(agent = %decl.id, error = %e, "agent exited uncleanly after the catalog session");
     }
@@ -691,6 +694,26 @@ mod tests {
         assert!(took < Duration::from_secs(3), "{took:?}");
         assert!(!late, "the probe or a descendant kept running");
         r
+    }
+
+    /// I43 (V56): an agent that never answers initialize ends the catalog with an error after OPEN instead of holding agents.list forever.
+    #[tokio::test(start_paused = true)]
+    async fn a_catalog_from_an_agent_that_never_initializes_fails_after_open() {
+        let dir = crate::repo_tmp("agents-mute");
+        #[cfg(windows)]
+        let (agent, body) = (dir.join("mute.cmd"), "@ping -n 8 127.0.0.1 >nul\r\n");
+        #[cfg(unix)]
+        let (agent, body) = (dir.join("mute"), "#!/bin/sh\nsleep 7\n");
+        crate::write_script(&agent, body);
+        let d = decl("mute", "Mute", &[agent.to_str().unwrap()], None, &[]);
+        let started = std::time::Instant::now();
+        let (paused, real) = (tokio::time::Instant::now(), started);
+        let (caps, r) = catalog(&d, &dir).await;
+        let (waited, took) = (paused.elapsed(), real.elapsed());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(caps.is_none(), "{caps:?}");
+        assert!(r.as_ref().is_err_and(|e| e.to_string().contains("no answer to initialize within 300 s")), "{r:?}");
+        assert!(waited >= crate::acp::OPEN && took < Duration::from_secs(5), "{waited:?} {took:?}");
     }
 
     #[tokio::test]

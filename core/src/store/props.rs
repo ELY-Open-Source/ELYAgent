@@ -42,7 +42,7 @@ fn attached() -> impl Strategy<Value = Attached> {
         .prop_map(|(image, name, mime, path, size)| Attached { kind: if image { AttachedKind::Image } else { AttachedKind::File }, name, mime, path, size })
 }
 
-fn kind() -> impl Strategy<Value = Kind> {
+pub(crate) fn kind() -> impl Strategy<Value = Kind> {
     let media = (select(vec!["image", "audio", "resource", "resource_link"]), proptest::option::of(text()), proptest::option::of(text()), proptest::option::of(text()))
         .prop_map(|(kind, mime, uri, name)| Media { kind: kind.to_owned(), mime, uri, name });
     let step = (text(), select(vec![PlanEntryPriority::High, PlanEntryPriority::Medium, PlanEntryPriority::Low]), select(vec![PlanEntryStatus::Pending, PlanEntryStatus::InProgress, PlanEntryStatus::Completed]))

@@ -93,4 +93,48 @@ mod tests {
             assert_eq!(release(latest(tag), "0.1.0").unwrap_err().kind, ErrorKind::Upstream, "{tag}");
         }
     }
+
+    /// I34: every text of up to 6 symbols parses exactly when it is three non-empty runs of ASCII digits joined by dots, each fitting u64.
+    #[test]
+    fn i34_parse_accepts_exactly_three_ascii_digit_parts() {
+        let symbols = ["0", "1", "9", ".", "a", "+", "²", "١"];
+        let mut texts = vec![String::new()];
+        let mut layer = vec![String::new()];
+        for _ in 0..6 {
+            layer = layer.iter().flat_map(|t| symbols.iter().map(move |s| format!("{t}{s}"))).collect();
+            texts.extend(layer.iter().cloned());
+        }
+        let max = u64::MAX.to_string();
+        let over = "18446744073709551616";
+        texts.extend([format!("{max}.0.{max}"), format!("{over}.0.0"), format!("0.{over}.0"), format!("00{max}.1.2")]);
+        for text in &texts {
+            let parts: Vec<&str> = text.split('.').collect();
+            let want = parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u64>().is_ok());
+            assert_eq!(parse(text).is_ok(), want, "{text:?}");
+        }
+    }
+
+    /// I34: newer is a strict total order over all versions with parts up to 3 and at the u64 edges.
+    #[test]
+    fn i34_newer_is_a_strict_total_order() {
+        let parts = [0u64, 1, 2, 3, u64::MAX - 1, u64::MAX];
+        let mut versions = Vec::new();
+        for a in parts {
+            for b in parts {
+                versions.extend(parts.iter().map(|c| format!("{a}.{b}.{c}")));
+            }
+        }
+        let newer = |a: &str, b: &str| release(latest(&format!("v{a}")), b).unwrap().newer;
+        let table: Vec<Vec<bool>> = versions.iter().map(|a| versions.iter().map(|b| newer(a, b)).collect()).collect();
+        let n = versions.len();
+        for i in 0..n {
+            assert!(!table[i][i], "{} newer than itself", versions[i]);
+            for j in 0..n {
+                assert_eq!(u8::from(table[i][j]) + u8::from(table[j][i]) + u8::from(i == j), 1, "{} vs {}", versions[i], versions[j]);
+                for k in 0..n {
+                    assert!(!(table[i][j] && table[j][k]) || table[i][k], "{} > {} > {}", versions[i], versions[j], versions[k]);
+                }
+            }
+        }
+    }
 }

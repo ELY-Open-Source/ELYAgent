@@ -10,7 +10,7 @@ use crate::dirs;
 use crate::files;
 use crate::git;
 use crate::update;
-use crate::protocol::{Call, Create, ErrorKind, Failure, FileText, GitAction, Reply, ThreadRead, fit_page};
+use crate::protocol::{Call, Create, ErrorKind, Failure, FileText, GitAction, Reply, Sessions, ThreadRead, fit_page};
 use crate::session::{New, Swarm};
 use crate::workflow;
 use crate::store;
@@ -18,7 +18,13 @@ use crate::store;
 impl Core {
     pub(super) async fn call(self: &Arc<Self>, call: Call, loopback: bool) -> Result<Reply, Failure> {
         match call {
-            Call::SessionsList => Ok(Reply::SessionsList(self.sessions.list())),
+            Call::SessionsList(p) => match self.sessions.page(p.after.as_deref()) {
+                Ok((sessions, more)) => Ok(Reply::SessionsList(Sessions { sessions, more })),
+                Err(e) => {
+                    error!(error = %e, "cannot measure a sessions.list page");
+                    Err(failure(ErrorKind::Io, format!("cannot list sessions: {e}")))
+                }
+            },
             Call::SessionCreate(c) => {
                 let (sessions, new) = (self.sessions.clone(), self.new_session(c).await?);
                 Ok(Reply::SessionCreate(Box::new(blocking("session.create", move || sessions.create(new).map_err(Failure::from)).await?)))

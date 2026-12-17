@@ -466,7 +466,7 @@ fn a_non_utf8_agent_path_never_panics_a_save() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// I29: concurrent saves through the temporary-file-and-rename writer all succeed and leave a reader only whole files, each one a writer wrote; the file never goes missing.
+/// I29: concurrent saves through the temporary-file-and-rename writer all succeed and leave a reader only whole files, each one a writer wrote; the file never goes missing (Windows denies opening it while a rename replaces it).
 #[test]
 fn concurrent_saves_leave_only_whole_files() {
     let dir = crate::repo_tmp("catalog-atomic");
@@ -479,7 +479,10 @@ fn concurrent_saves_leave_only_whole_files() {
         let reader = s.spawn(|| {
             let mut seen = 0;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let got = fs::read(&path).unwrap();
+                let got = match fs::read(&path) {
+                    Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+                    got => got.unwrap(),
+                };
                 assert!(bodies.contains(&got), "a reader saw a partial or mixed file of {} bytes", got.len());
                 seen += 1;
             }

@@ -60,7 +60,7 @@ class FakeLink implements Link {
       params?: { after?: number | null; unwatch?: boolean | null };
     };
     if (req.method === "sessions.list") {
-      this.push({ type: "reply", id: req.id, reply: { method: "sessions.list", result: this.sessions } });
+      this.push({ type: "reply", id: req.id, reply: { method: "sessions.list", result: { sessions: this.sessions, more: false } } });
     } else if (req.method === "thread.read") {
       const after = req.params?.after ?? null;
       const result = req.params?.unwatch ? [] : after === null ? [...this.events] : this.events.filter((e) => e.seq > after);
@@ -136,7 +136,7 @@ test("connectMobileMachines supports Tailscale login, ely- discovery over loopba
     dialed.push({ url, token: tok, id });
     const link = new FakeLink();
     activeLinks.push(link);
-    queueMicrotask(() => link.push({ type: "hello", version: 2 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
     return link;
   };
 
@@ -315,7 +315,7 @@ test("Tailscale background resume preserves Core, watched ThreadView, drafts, an
   const dial = (url: string, tok: string, id: string) => async () => {
     dialed.push({ url, token: tok, id });
     const link = new FakeLink([session], events);
-    queueMicrotask(() => link.push({ type: "hello", version: 2 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
     return link;
   };
 
@@ -387,7 +387,7 @@ test("known Tailscale machines stay greyed out with cached sessions when peer go
   };
   const dial = () => async () => {
     const link = new FakeLink([session]);
-    queueMicrotask(() => link.push({ type: "hello", version: 2 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
     return link;
   };
 
@@ -519,7 +519,7 @@ test("re-signing into the same Tailscale account while Starting preserves existi
   };
   const dial = () => async () => {
     const link = new FakeLink();
-    queueMicrotask(() => link.push({ type: "hello", version: 2 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
     return link;
   };
 
@@ -595,7 +595,7 @@ test("first Tailscale snapshot ignores never-seen offline ely- peers, keeps know
   const dial = (_url: string, _tok: string, id: string) => async () => {
     dialed.push(id);
     const link = new FakeLink([session]);
-    queueMicrotask(() => link.push({ type: "hello", version: 2 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
     return link;
   };
 
@@ -694,7 +694,7 @@ test("switching Tailscale -> Cloudflare -> Tailscale serializes a slow stop ahea
   };
   const dial = () => async () => {
     const link = new FakeLink();
-    queueMicrotask(() => link.push({ type: "hello", version: 2 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
     return link;
   };
 

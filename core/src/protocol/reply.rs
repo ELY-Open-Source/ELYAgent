@@ -14,7 +14,7 @@ use crate::store::Event;
 #[ts(export)]
 pub enum Reply {
     #[serde(rename = "sessions.list")]
-    SessionsList(Vec<Meta>),
+    SessionsList(Sessions),
     #[serde(rename = "session.create")]
     SessionCreate(Box<Meta>),
     #[serde(rename = "session.send")]
@@ -94,6 +94,13 @@ pub struct Release {
     pub latest: String,
     pub url: String,
     pub newer: bool,
+}
+
+/// About 1 MiB of sessions in id order; `more` when sessions after the last one remain.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct Sessions {
+    pub sessions: Vec<Meta>,
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

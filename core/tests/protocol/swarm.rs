@@ -156,7 +156,7 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     let most = spans.iter().map(|(s, _)| spans.iter().filter(|(a, b)| a <= s && s < b).count()).max().unwrap();
     assert_eq!(most, 3, "{spans:?}");
 
-    for s in client.ok("sessions.list", Value::Null).await.as_array().unwrap().clone() {
+    for s in client.ok("sessions.list", json!({})).await["sessions"].clone().as_array().unwrap().clone() {
         client.ok("session.delete", json!({"session": s["id"]})).await;
     }
     fs::remove_dir_all(&root).unwrap();

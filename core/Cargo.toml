@@ -50,4 +50,5 @@ winreg = "0.55"
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["test-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

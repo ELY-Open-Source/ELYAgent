@@ -2,13 +2,15 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Request;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, Path as UrlPath, State};
+use axum::extract::{ConnectInfo, FromRequest, Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use tokio::net::TcpListener;
+use serde::de::DeserializeOwned;
 use tracing::{info, warn};
 
 use super::conn::{Peer, connection, run_connection};
@@ -168,29 +170,41 @@ async fn quit(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<Sock
     StatusCode::NO_CONTENT.into_response()
 }
 
-async fn ask(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<AskRequest>) -> Response {
-    if !core.authorized(&headers) {
-        warn!(%peer, "ask refused: missing or wrong token");
-        return StatusCode::UNAUTHORIZED.into_response();
+/// The body of an authorized command request, read only after the token check so a bad token gets 401 without reading the body.
+async fn body<T: DeserializeOwned>(core: &Core, peer: SocketAddr, what: &str, req: Request) -> Result<T, Response> {
+    if !core.authorized(req.headers()) {
+        warn!(%peer, "{what} refused: missing or wrong token");
+        return Err(StatusCode::UNAUTHORIZED.into_response());
     }
+    Json::<T>::from_request(req, &()).await.map(|Json(r)| r).map_err(|e| {
+        warn!(%peer, error = %e, "{what} refused: bad body");
+        e.into_response()
+    })
+}
+
+async fn ask(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let r: AskRequest = match body(&core, peer, "ask", req).await {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     info!(%peer, role = %r.role, ticket = %r.ticket, cwd = %r.cwd.display(), "ely ask");
     Json(AskReply::from(core.sessions.ask(&r.cwd, &r.role, &r.ticket, r.message))).into_response()
 }
 
-async fn wait(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<WaitRequest>) -> Response {
-    if !core.authorized(&headers) {
-        warn!(%peer, "wait refused: missing or wrong token");
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn wait(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let r: WaitRequest = match body(&core, peer, "wait", req).await {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     info!(%peer, ticket = %r.ticket, ms = r.ms, "ely wait");
     Json(AskReply::from(core.sessions.wait(&r.ticket, Duration::from_millis(r.ms)).await)).into_response()
 }
 
-async fn tasks(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<TasksRequest>) -> Response {
-    if !core.authorized(&headers) {
-        warn!(%peer, "tasks refused: missing or wrong token");
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
+async fn tasks(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let r: TasksRequest = match body(&core, peer, "tasks", req).await {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     info!(%peer, path = %r.path.display(), cwd = %r.cwd.display(), "ely tasks");
     let sessions = core.sessions.clone();
     let reply = tokio::task::spawn_blocking(move || sessions.register(&r.cwd, &r.path)).await;

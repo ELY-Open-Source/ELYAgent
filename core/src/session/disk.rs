@@ -10,7 +10,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
-use super::{Meta, Run, SessionError, swarm};
+use super::{META_BYTES, Meta, Permission, Run, SessionError, swarm};
 use crate::home;
 use crate::store::{self, Kind, Status, Thread};
 
@@ -76,8 +76,37 @@ pub(super) fn discard(dir: &Path) -> anyhow::Result<()> {
     fs::remove_dir_all(dir).with_context(|| format!("remove {}", dir.display()))
 }
 
+/// Bytes of the session's JSON with its fixed-size bookkeeping (status, marks, counts, times) left out: the part users and agents size.
+pub fn meta_bytes(meta: &Meta) -> serde_json::Result<usize> {
+    let sized = Meta {
+        status: Status::Waiting,
+        retrying: false,
+        attention: None,
+        ended: None,
+        seen: None,
+        undoable: None,
+        rev: 0,
+        active: 0,
+        created: 0,
+        context: None,
+        progress: None,
+        limit: None,
+        goal: false,
+        pinned: false,
+        archived: false,
+        permission: Permission::Auto,
+        ..meta.clone()
+    };
+    Ok(serde_json::to_vec(&sized)?.len())
+}
+
 pub(super) fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
     let path = root.join(&meta.id).join(META);
+    let size = meta_bytes(meta).context("encode session")?;
+    if size > META_BYTES {
+        error!(session = %meta.id, size, limit = META_BYTES, "session metadata over the size limit not saved");
+        anyhow::bail!("session {} metadata of {size} bytes is over {META_BYTES}", meta.id);
+    }
     let body = serde_json::to_vec_pretty(&Stored { meta, run: meta.run.clone() }).context("encode session")?;
     home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))
 }
@@ -220,6 +249,32 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert!(matches!(err, Some(SessionError::Store(_))), "{err:?}");
         assert_eq!(kept.as_deref(), Some("precious"), "existing directory was deleted after create_dir failed");
+    }
+
+    /// I42: a session whose metadata grew past META_BYTES (a 5 MiB thinking level) is not saved, and the saved file stays as it was.
+    #[test]
+    fn metadata_over_the_size_limit_is_not_saved() {
+        let root = crate::repo_tmp("session-meta-cap");
+        let id = "0123456789abcdef0123456789abcdef";
+        fs::create_dir(root.join(id)).unwrap();
+        let meta = sample_meta(id, &root, Status::Waiting, Run::default());
+        save(&root, &meta).unwrap();
+        let before = fs::read(root.join(id).join(META)).unwrap();
+        let fits = Meta { level: Some("l".repeat(META_BYTES / 2)), ..meta.clone() };
+        let big = Meta { level: Some("l".repeat(5 << 20)), ..meta };
+        let refused = save(&root, &big);
+        let after = fs::read(root.join(id).join(META)).unwrap();
+        let kept = save(&root, &fits);
+        let pad = META_BYTES - meta_bytes(&fits).unwrap();
+        let full = Meta { level: Some("l".repeat(META_BYTES / 2 + pad)), ..fits };
+        let marked = Meta { status: Status::Running, attention: Some(super::super::Attention::Input), ended: Some(u64::MAX), rev: u64::MAX, active: u64::MAX, ..full.clone() };
+        let at_limit = (save(&root, &full), save(&root, &marked), save(&root, &Meta { model: Some("m".into()), ..full }));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(refused.is_err_and(|e| e.to_string().contains("is over")));
+        assert_eq!(after, before);
+        assert!(kept.is_ok(), "{kept:?}");
+        assert!(at_limit.0.is_ok() && at_limit.1.is_ok(), "bookkeeping saves at the limit: {at_limit:?}");
+        assert!(at_limit.2.is_err(), "a model name past the limit");
     }
 
     #[test]

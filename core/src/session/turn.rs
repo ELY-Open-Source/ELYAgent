@@ -14,7 +14,6 @@ use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
 use super::goal::{self, Brief, Origin, SwarmNotice};
 use super::life::{self, Attention};
-use super::queue;
 use super::swarm::Worker;
 use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, Rewound, SessionError, Sessions, Window, busy, close};
 use crate::acp::{self, AcpError};
@@ -61,9 +60,7 @@ impl Sessions {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if s.meta.status == Status::Running {
-                let others = queue::others(&live, id)?;
-                let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-                return s.enqueue(&self.root, message.clone(), others);
+                return s.enqueue(&self.root, message.clone());
             }
             self.start(&mut live, id, vec![message.clone()], Duration::ZERO, Origin::User, &[])
         })();
@@ -509,6 +506,7 @@ impl Sessions {
                 acp::Event::Usage { used, size } => this.update_meta(&id, &agent, false, |meta| meta.context = Some(Window { used, size })),
                 acp::Event::Commands(commands) => {
                     info!(session = %id, count = commands.len(), "agent commands");
+                    let commands = super::cap_commands(&id, commands);
                     this.update_meta(&id, &agent, true, |meta| meta.commands = commands)
                 }
                 acp::Event::Permission(ask) => this.asked(&id, &agent, ask),
@@ -574,9 +572,12 @@ impl Sessions {
             return Ok(true);
         }
         let mut meta = session.meta.clone();
-        meta.permits.push(ask.id);
+        meta.permits.push(ask.id.clone());
         if let Err(e) = session.save_meta(&self.root, &meta, false) {
-            error!(session = %id, error = %format!("{e:#}"), "cannot save the waiting permission request; the thread holds it");
+            error!(session = %id, permission = %ask.id, error = %format!("{e:#}"), "cannot save the waiting permission request; the agent gets Cancelled");
+            current.conn.drop_asks(&current.session, Some(&ask.id));
+            session.record(Kind::Permission { id: ask.id, tool: None, options: Vec::new(), outcome: Some(Resolution::Cancelled) }).context("record unsaved permission request")?;
+            return Err(e.context("save waiting permission request"));
         }
         session.meta = meta;
         session.publish_meta();

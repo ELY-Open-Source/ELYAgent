@@ -11,7 +11,7 @@ use crate::{Client, ELY, checked, ely, start, thread};
 async fn reaches(client: &mut Client, id: &str, status: &str) -> Value {
     let start = std::time::Instant::now();
     loop {
-        let list = client.ok("sessions.list", Value::Null).await;
+        let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
         if let Some(meta) = list.as_array().unwrap().iter().find(|m| m["id"] == id && m["status"] == status) {
             return meta.clone();
         }
@@ -49,7 +49,7 @@ async fn goal_runs_a_registered_checklist_to_done() {
     client.ok("session.send", json!({"session": b_id, "text": "now with goal"})).await;
     let b_done = reaches(&mut client, &b_id, "done").await;
     client.ok("session.goal", json!({"session": b_id, "on": false})).await;
-    let b_off = client.ok("sessions.list", Value::Null).await.as_array().unwrap().iter().find(|m| m["id"] == b_id).unwrap().clone();
+    let b_off = client.ok("sessions.list", json!({})).await["sessions"].clone().as_array().unwrap().iter().find(|m| m["id"] == b_id).unwrap().clone();
     let lists = [&first, &second].map(|d| fs::read_to_string(d.join("TASKS.md")).unwrap());
     drop(client);
     fs::remove_dir_all(&root).unwrap();
@@ -96,7 +96,7 @@ async fn a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn() {
     reaches(&mut client, goal_id, "stuck").await;
     let events = thread(&mut client, goal_id, "main").await;
     let untouched = thread(&mut client, plain, "main").await;
-    let plain_meta = client.ok("sessions.list", Value::Null).await.as_array().unwrap().iter().find(|m| m["id"] == plain).unwrap().clone();
+    let plain_meta = client.ok("sessions.list", json!({})).await["sessions"].clone().as_array().unwrap().iter().find(|m| m["id"] == plain).unwrap().clone();
     drop(client);
     fs::remove_dir_all(&root).unwrap();
 

@@ -148,7 +148,7 @@ impl Client {
         req.headers_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
         let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         let mut client = Self { ws, next: 0, pushes: Vec::new() };
-        assert_eq!(client.frame().await, json!({"type": "hello", "version": 2}));
+        assert_eq!(client.frame().await, json!({"type": "hello", "version": ely::protocol::VERSION}));
         client
     }
 
@@ -279,7 +279,7 @@ async fn mid_session_config_switches_hot_model_and_level_resets_default_and_reje
     assert_eq!(r2["model"], json!("m2"));
     assert!(r2.get("level").is_none() || r2["level"].is_null());
     assert!(r2["rev"].as_u64().expect("rev") > rev1);
-    let list = client.ok("sessions.list", Value::Null).await;
+    let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
     let meta = list.as_array().unwrap().iter().find(|s| s["id"] == sid).unwrap();
     assert_eq!(meta["model"], json!("m2"));
     assert!(meta.get("level").is_none() || meta["level"].is_null());
@@ -802,7 +802,7 @@ async fn real_codex_mid_session_config_switch() {
     async fn wait_done(client: &mut Client, sid: &str) -> (String, Value) {
         let start = Instant::now();
         loop {
-            let list = client.ok("sessions.list", Value::Null).await;
+            let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
             let meta = list.as_array().unwrap().iter().find(|s| s["id"] == sid).expect("session").clone();
             let status = meta["status"].as_str().unwrap().to_owned();
             if status != "running" {

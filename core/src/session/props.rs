@@ -10,6 +10,7 @@ use serde_json::json;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::attach::{self, MAX_IMAGE, Message};
+use crate::acp;
 use super::disk::{MAIN, META, canonical};
 use super::life::Attention;
 use super::{Sessions, title};
@@ -485,5 +486,74 @@ async fn i05_only_the_write_back_recreates_session_json_and_a_failed_one_ends_th
             assert!(again.list().is_empty() && !home.exists(), "a restart kept the session the delete ended");
         }
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+proptest! {
+    /// I42: the kept slash commands are the longest leading run whose JSON fits COMMANDS_BYTES.
+    #[test]
+    fn i42_kept_commands_are_the_longest_fitting_prefix(sizes in prop::collection::vec(prop_oneof![0usize..40_000, (super::COMMANDS_BYTES - 40)..super::COMMANDS_BYTES], 0..40)) {
+        let commands: Vec<acp::Command> = sizes.iter().enumerate().map(|(i, n)| acp::Command { name: format!("c{i}"), description: "d".repeat(*n), hint: None }).collect();
+        let kept = super::cap_commands("s", commands.clone());
+        let size = |cs: &[acp::Command]| serde_json::to_vec(cs).unwrap().len();
+        prop_assert_eq!(&kept[..], &commands[..kept.len()]);
+        prop_assert!(size(&kept) <= super::COMMANDS_BYTES);
+        prop_assert!(kept.len() == commands.len() || size(&commands[..kept.len() + 1]) > super::COMMANDS_BYTES);
+    }
+}
+
+/// I42 (B387): a session.json whose session JSON is over META_BYTES even after its commands are cut is refused at load, naming the file.
+#[test]
+fn a_session_over_the_metadata_limit_is_refused_at_load() {
+    let root = case_dir("prop-meta-load");
+    let id = format!("{:032x}", 1);
+    let home = root.join(&id);
+    fs::create_dir(&home).unwrap();
+    Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Text { text: "reply".into() }]).unwrap();
+    let body = json!({"id": id, "dir": root, "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1, "level": "l".repeat(super::META_BYTES)});
+    fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+    let opened = Sessions::open(&root, Settings::default()).map(|_| ());
+    fs::remove_dir_all(&root).unwrap();
+    assert!(opened.as_ref().is_err_and(|e| e.to_string().contains(META)), "{opened:?}");
+}
+
+proptest! {
+    #![proptest_config(config(24))]
+
+    /// I42 (V52): sessions.list pages cover every session once in id order; each page holds at most LIST_PAGE_BYTES of sessions beyond its first and its reply frame fits 4 MiB, however many sessions with large slash-command lists there are, one of them over 4 MiB included.
+    #[test]
+    fn i42_session_pages_cover_every_session_and_fit_the_frame(sizes in prop::collection::vec(prop_oneof![12 => 0usize..90_000, 1 => (4usize << 20)..(5 << 20)], 1..60)) {
+        let root = case_dir("prop-pages");
+        for (i, size) in sizes.iter().enumerate() {
+            let id = format!("{:032x}", i + 1);
+            let home = root.join(&id);
+            fs::create_dir(&home).unwrap();
+            Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Text { text: "reply".into() }]).unwrap();
+            let commands: Vec<_> = (0..size / 1000).map(|k| json!({"name": format!("c{k}"), "description": "d".repeat(1000)})).collect();
+            let body = json!({"id": id, "dir": root, "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": i, "commands": commands});
+            fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+        }
+        let sessions = Sessions::open(&root, Settings::default()).unwrap();
+        let (mut seen, mut after, mut pages) = (Vec::new(), None::<String>, 0);
+        loop {
+            let (page, more) = sessions.page(after.as_deref()).unwrap();
+            pages += 1;
+            prop_assert!(!page.is_empty() || (!more && seen.len() == sizes.len()), "an empty page only ends the list");
+            let bytes: Vec<usize> = page.iter().map(|m| serde_json::to_vec(m).unwrap().len()).collect();
+            prop_assert!(bytes.len() <= 1 || bytes.iter().sum::<usize>() <= super::LIST_PAGE_BYTES, "a page of {:?} bytes", bytes);
+            let reply = crate::protocol::Frame::Reply { id: 1, reply: crate::protocol::Reply::SessionsList(crate::protocol::Sessions { sessions: page.clone(), more }) };
+            prop_assert!(serde_json::to_vec(&reply).unwrap().len() <= crate::server::PAGE_BYTES);
+            seen.extend(page.iter().map(|m| m.id.clone()));
+            after = page.last().map(|m| m.id.clone());
+            if !more {
+                break;
+            }
+        }
+        drop(sessions);
+        fs::remove_dir_all(&root).unwrap();
+        let want: Vec<String> = (1..=sizes.len()).map(|i| format!("{i:032x}")).collect();
+        prop_assert_eq!(seen, want);
+        let total: usize = sizes.iter().map(|s| (s / 1000 * 1030).min(super::COMMANDS_BYTES)).sum();
+        prop_assert!(pages >= total / super::LIST_PAGE_BYTES, "{} pages for about {} bytes", pages, total);
     }
 }

@@ -40,6 +40,7 @@ mod turn;
 use attach::Message;
 use config::{AppliedConfig, open_session};
 
+pub use disk::meta_bytes;
 pub(crate) use disk::{canonical, new_id};
 use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_id, valid_prompt_file};
 pub use goal::{Brief, Progress, Run, SwarmNotice, TasksError};
@@ -49,6 +50,12 @@ pub use rewind::Rewound;
 use goal::Origin;
 pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
 
+/// Bytes of session JSON one `sessions.list` page holds beyond its first session.
+pub const LIST_PAGE_BYTES: usize = 1 << 20;
+/// Most bytes of slash-command JSON kept for a session, so one session always fits a list page frame.
+pub const COMMANDS_BYTES: usize = 256 << 10;
+/// Most bytes of a session's JSON as `meta_bytes` counts it; a save past it fails, so one list page fits a frame.
+pub const META_BYTES: usize = LIST_PAGE_BYTES;
 /// Name of the main thread in the protocol; Worker threads are named by their role.
 pub const MAIN_THREAD: &str = "main";
 const NOTES: usize = 4096;
@@ -536,6 +543,20 @@ fn unanswered(events: &[store::Event]) -> Vec<String> {
     open
 }
 
+/// The leading commands whose JSON array fits COMMANDS_BYTES; the rest are dropped with a warning.
+pub(super) fn cap_commands(id: &str, mut commands: Vec<acp::Command>) -> Vec<acp::Command> {
+    let mut bytes = 1usize;
+    let keep = commands.iter().position(|c| {
+        bytes = bytes.saturating_add(serde_json::to_vec(c).map_or(usize::MAX, |v| v.len() + 1));
+        bytes > COMMANDS_BYTES
+    });
+    if let Some(keep) = keep {
+        warn!(session = %id, offered = commands.len(), kept = keep, limit = COMMANDS_BYTES, "slash commands over the size limit dropped");
+        commands.truncate(keep);
+    }
+    commands
+}
+
 /// The first message with whitespace runs collapsed, cut to TITLE_CHARS graphemes and then TITLE_MAX characters without a trailing space; applied on create and on load.
 fn title(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -572,6 +593,9 @@ impl Sessions {
             let body = fs::read(&meta_path).with_context(|| format!("read {}", meta_path.display()))?;
             let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&body).with_context(|| format!("parse {}", meta_path.display()))?;
             meta.run = run;
+            meta.commands = cap_commands(&meta.id, std::mem::take(&mut meta.commands));
+            let size = meta_bytes(&meta).context("encode session")?;
+            ensure!(size <= META_BYTES, "{} holds {size} bytes of session metadata, over {META_BYTES}", meta_path.display());
             if let Some(pf) = meta.run.prompt_file.as_deref() {
                 ensure!(valid_prompt_file(pf), "{} holds invalid prompt_file {:?}", dir.display(), pf);
             }
@@ -692,11 +716,25 @@ impl Sessions {
         Working(self.working.clone())
     }
 
-    /// Sessions by most recent activity first.
+    /// Sessions in id order.
     pub fn list(&self) -> Vec<Meta> {
         let mut metas: Vec<Meta> = self.lock().values().map(|l| l.meta.clone()).collect();
-        metas.sort_by_key(|m| std::cmp::Reverse(m.active));
+        metas.sort_by(|a, b| a.id.cmp(&b.id));
         metas
+    }
+
+    /// The sessions after `after` in id order, up to LIST_PAGE_BYTES of JSON and at least one, and whether more follow.
+    pub fn page(&self, after: Option<&str>) -> serde_json::Result<(Vec<Meta>, bool)> {
+        let (mut page, mut bytes) = (Vec::new(), 0);
+        for meta in self.list().into_iter().filter(|m| after.is_none_or(|a| m.id.as_str() > a)) {
+            let size = serde_json::to_vec(&meta)?.len();
+            if !page.is_empty() && bytes + size > LIST_PAGE_BYTES {
+                return Ok((page, true));
+            }
+            bytes += size;
+            page.push(meta);
+        }
+        Ok((page, false))
     }
 
     /// The directory and diff base of a session, for the file views.

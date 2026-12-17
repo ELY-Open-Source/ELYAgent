@@ -418,7 +418,7 @@ async fn wait_checked(client: &mut Client, id: &str) -> Value {
 async fn reaches(client: &mut Client, id: &str, status: &str, limit: Duration) -> Value {
     let start = Instant::now();
     loop {
-        let list = client.ok("sessions.list", Value::Null).await;
+        let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
         if let Some(meta) = list.as_array().unwrap().iter().find(|m| m["id"] == id && m["status"] == status) {
             return meta.clone();
         }
@@ -873,7 +873,7 @@ async fn acceptance_24_mobile_native_target_via_cloudflare() {
     .await;
 
     // Verify Acceptance 2 on Core: 1 turn, no Workers, status waiting, exact 4 events.
-    let sessions = client.ok("sessions.list", Value::Null).await;
+    let sessions = client.ok("sessions.list", json!({})).await["sessions"].clone();
     let s = sessions.as_array().unwrap().iter().find(|s| s["title"] == prompt).expect("mobile-created session on Core");
     assert_eq!(s["status"], "waiting");
     assert_eq!(s["goal"], false);

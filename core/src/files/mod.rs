@@ -12,6 +12,8 @@ use crate::session::canonical;
 mod git;
 mod read;
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod tests;
 mod tree;
 
@@ -33,7 +35,7 @@ pub enum FilesError {
     NotFile(String),
     TooLarge { path: String, len: u64, limit: u64 },
     NotText(String),
-    /// The session has no base commit: its directory was not in a git work tree when it was created.
+    /// No diff: the session has no base commit, or its directory is no longer in a git work tree, or git is not installed.
     NoGit,
     /// No checkpoint was taken for this point: a turn number, or `undo` for the state before the last rewind.
     NoCheckpoint(String),
@@ -49,7 +51,7 @@ impl fmt::Display for FilesError {
             Self::NotFile(p) => write!(f, "{p} is not a regular file"),
             Self::TooLarge { path, len, limit } => write!(f, "{path} is {len} bytes; the limit is {limit}"),
             Self::NotText(p) => write!(f, "{p} is not UTF-8 text"),
-            Self::NoGit => write!(f, "the session directory was not in a git work tree when the session began"),
+            Self::NoGit => write!(f, "the session has no diff base, its directory is no longer in a git work tree, or git is not installed"),
             Self::NoCheckpoint(at) => write!(f, "no checkpoint {at} in this session"),
             Self::Git(m) => write!(f, "git: {m}"),
             Self::Io(m) => f.write_str(m),

@@ -17,10 +17,15 @@ pub fn data_dir(home: &Path) -> PathBuf {
 /// Writes `core.json`: the port and token, and this Core's version and executable, which the desktop app compares with its own bundled Core.
 pub fn write_core_file(dir: &Path, port: u16, token: &str) -> anyhow::Result<PathBuf> {
     let path = dir.join("core.json");
-    let exe = std::env::current_exe().inspect_err(|e| tracing::warn!(error = %e, "core.json written without the executable path"));
-    let body = serde_json::json!({ "port": port, "token": token, "version": env!("CARGO_PKG_VERSION"), "exe": exe.ok() }).to_string();
+    let body = serde_json::json!({ "port": port, "token": token, "version": env!("CARGO_PKG_VERSION"), "exe": exe_text(std::env::current_exe()) }).to_string();
     write_file(&path, body.as_bytes()).with_context(|| text::ERR_TOKEN.replace("{path}", &path.display().to_string()))?;
     Ok(path)
+}
+
+/// The executable path as core.json records it; null, with a warning, when it is unknown or not UTF-8.
+fn exe_text(exe: std::io::Result<PathBuf>) -> Option<String> {
+    let exe = exe.inspect_err(|e| tracing::warn!(error = %e, "core.json written without the executable path")).ok()?;
+    exe.into_os_string().into_string().inspect_err(|p| tracing::warn!(path = ?p, "core.json written without the executable path: it is not UTF-8")).ok()
 }
 
 /// Writes an owner-only temporary file unique to this call, then renames it over `path`.
@@ -48,4 +53,40 @@ fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)?.write_all(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    /// I36 (V48): an executable path that is not UTF-8 is recorded as null instead of panicking.
+    #[test]
+    fn an_executable_path_outside_utf8_is_recorded_as_null() {
+        #[cfg(unix)]
+        let odd = PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"/opt/\xff/ely"));
+        #[cfg(windows)]
+        let odd = PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x43, 0x3a, 0x5c, 0xd800, 0x5c, 0x65]));
+        assert_eq!(super::exe_text(Ok(odd)), None);
+        assert_eq!(super::exe_text(Ok(PathBuf::from("/opt/ely/ely"))).as_deref(), Some("/opt/ely/ely"));
+        assert_eq!(super::exe_text(Err(std::io::Error::other("gone"))), None);
+    }
+
+    proptest::proptest! {
+        /// I36 (V48): any executable path is recorded as exactly its text when that is UTF-8, else as null, and core.json stays JSON.
+        #[test]
+        fn i36_the_executable_path_is_its_text_or_null(units in proptest::collection::vec(proptest::prop_oneof![0u16..0x80, 0xd800u16..0xe000, 0u16..=0xffff], 0..12)) {
+            #[cfg(windows)]
+            let (exe, text) = (<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&units), String::from_utf16(&units).ok());
+            #[cfg(unix)]
+            let (exe, text) = {
+                let bytes: Vec<u8> = units.iter().map(|u| (*u % 256) as u8).collect();
+                (<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&bytes).to_owned(), String::from_utf8(bytes).ok())
+            };
+            let got = super::exe_text(Ok(PathBuf::from(exe)));
+            proptest::prop_assert_eq!(&got, &text);
+            let body = serde_json::to_string(&serde_json::json!({"exe": got})).unwrap();
+            let back: serde_json::Value = serde_json::from_str(&body).unwrap();
+            proptest::prop_assert_eq!(back["exe"].as_str(), text.as_deref());
+        }
+    }
 }

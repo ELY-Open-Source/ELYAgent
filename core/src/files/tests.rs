@@ -132,6 +132,45 @@ fn repository_without_commits_diffs_against_the_empty_tree() {
     assert!(matches!(no_git, Err(FilesError::NoGit)), "{no_git:?}");
 }
 
+/// I23 (V32): ignore rules match without case exactly when git's core.ignorecase is on, as git's own listing does.
+#[test]
+fn ignore_rules_follow_core_ignorecase() {
+    let dir = repo("files-ignorecase");
+    fs::write(dir.join(".gitignore"), "Build/\n").unwrap();
+    fs::create_dir(dir.join("build")).unwrap();
+    fs::write(dir.join("build").join("x.txt"), "x\n").unwrap();
+    let mut seen = Vec::new();
+    for on in ["true", "false"] {
+        git_ok(&dir, &["config", "core.ignorecase", on]);
+        let listed = tree(&dir, None, None).unwrap().iter().any(|e| e.path == "build");
+        let found = find(&dir, None).unwrap().iter().any(|e| e.path == "build/x.txt");
+        let by_git = git(&dir, ["ls-files", "--others", "--exclude-standard"]).unwrap();
+        seen.push((on, listed, found, String::from_utf8_lossy(&by_git.stdout).contains("build/x.txt")));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(seen, [("true", false, false, false), ("false", true, true, true)]);
+}
+
+/// I24 (V36): a git repository cloned inside the session folder is left out of the diff instead of failing it, and files beside it still show.
+#[test]
+fn a_repository_inside_the_session_folder_does_not_fail_the_diff() {
+    let dir = repo("files-nested");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    let lib = dir.join("vendor").join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    git_ok(&lib, &["init", "-q"]);
+    fs::write(lib.join("inner.txt"), "inner\n").unwrap();
+    git_ok(&lib, &["add", "-A"]);
+    git_ok(&lib, &["commit", "-qm", "inner"]);
+    fs::write(dir.join("vendor").join("beside.txt"), "beside\n").unwrap();
+    let diff = diff(&dir, base.as_deref());
+    fs::remove_dir_all(&dir).unwrap();
+    let diff = diff.unwrap();
+    assert!(diff.contains("+++ b/vendor/beside.txt") && !diff.contains("inner"), "{diff}");
+}
+
 #[test]
 fn read_returns_text_and_refuses_paths_outside_the_directory() {
     let dir = tmp("files-read");
@@ -213,7 +252,14 @@ fn a_session_directory_turned_into_a_link_is_refused() {
     let base = base(&dir).unwrap();
     let link = dir.with_extension("link");
     std::os::unix::fs::symlink(&dir, &link).unwrap();
-    let results = [("read", read(&link, "edited.txt").map(|_| ())), ("tree", tree(&link, base.as_deref(), None).map(|_| ())), ("diff", diff(&link, base.as_deref()).map(|_| ()))];
+    let git = |action| crate::git::run(&link, None, action).map(|_| ());
+    let results = [
+        ("read", read(&link, "edited.txt").map(|_| ())),
+        ("tree", tree(&link, base.as_deref(), None).map(|_| ())),
+        ("diff", diff(&link, base.as_deref()).map(|_| ())),
+        ("git status", git(crate::protocol::GitAction::Status)),
+        ("git commit", git(crate::protocol::GitAction::Commit { message: "m".into() })),
+    ];
     fs::remove_file(&link).unwrap();
     fs::remove_dir_all(&dir).unwrap();
     for (name, r) in results {

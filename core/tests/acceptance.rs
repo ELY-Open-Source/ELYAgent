@@ -261,7 +261,7 @@ impl Client {
 async fn reaches(client: &mut Client, id: &str, status: &str, limit: Duration) -> Value {
     let start = Instant::now();
     loop {
-        let list = client.ok("sessions.list", Value::Null).await;
+        let list = client.ok("sessions.list", json!({})).await["sessions"].clone();
         if let Some(meta) = list.as_array().unwrap().iter().find(|m| m["id"] == id && m["status"] == status) {
             return meta.clone();
         }
@@ -407,7 +407,7 @@ async fn acceptance_1_session_continues_after_frontend_disconnects() {
     loop {
         let evs = read_thread(&mut c1, &id, "main").await;
         if evs.iter().any(|e| e["type"] == "text" && e["text"] == "stub: started") {
-            let list = c1.ok("sessions.list", Value::Null).await;
+            let list = c1.ok("sessions.list", json!({})).await["sessions"].clone();
             let live = list.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
             assert_eq!(live["status"], "running", "turn already finished before disconnect: {live}");
             assert!(!evs.iter().any(|e| e["type"] == "status" && e["status"] == "waiting"), "already waiting: {evs:?}");
@@ -440,7 +440,7 @@ async fn acceptance_1_session_continues_after_frontend_disconnects() {
 
     // Reconnect a brand new frontend client and verify immediately (no wait loop) that every event is present.
     let mut c2 = Client::connect(core.port, &core.token).await;
-    let list = c2.ok("sessions.list", Value::Null).await;
+    let list = c2.ok("sessions.list", json!({})).await["sessions"].clone();
     let final_meta = list.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap();
     assert_eq!(final_meta["status"], "waiting", "{final_meta}");
     let evs = read_thread(&mut c2, &id, "main").await;

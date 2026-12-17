@@ -220,4 +220,69 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
     }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Entry {
+        Folder,
+        File,
+        FolderLink,
+        FileLink,
+        Broken,
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 48, failure_persistence: None, ..Default::default() })]
+
+        /// I35: the rows are exactly the folders, links to folders included, each at canonical(path)/name, sorted by name without case, with the parent folder, and the reply fits the frame.
+        #[test]
+        fn i35_rows_are_the_folders_sorted_without_case(entries in proptest::collection::btree_map(
+            proptest::sample::select(vec!["a", "B", "c", ".h", "d e", "ü", "x1", "Zz", "_"]),
+            proptest::sample::select(vec![Entry::Folder, Entry::File, Entry::FolderLink, Entry::FileLink, Entry::Broken]),
+            0..9,
+        )) {
+            let root = canonical(&crate::repo_tmp("prop-dirs")).unwrap();
+            let (dir, target) = (root.join("dir"), root.join("target"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&target).unwrap();
+            fs::write(root.join("file"), "x").unwrap();
+            let mut want = Vec::new();
+            for (name, kind) in &entries {
+                let at = dir.join(name);
+                match kind {
+                    Entry::Folder => fs::create_dir(&at).unwrap(),
+                    #[cfg(unix)]
+                    Entry::FolderLink => std::os::unix::fs::symlink(&target, &at).unwrap(),
+                    #[cfg(unix)]
+                    Entry::FileLink => std::os::unix::fs::symlink(root.join("file"), &at).unwrap(),
+                    #[cfg(unix)]
+                    Entry::Broken => std::os::unix::fs::symlink(root.join("gone"), &at).unwrap(),
+                    #[cfg(windows)]
+                    Entry::FolderLink => {
+                        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&at).arg(&target).output().unwrap();
+                        assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stderr));
+                    }
+                    #[cfg(windows)]
+                    Entry::FileLink | Entry::Broken => fs::write(&at, "x").unwrap(),
+                    Entry::File => fs::write(&at, "x").unwrap(),
+                }
+                let folder = matches!(kind, Entry::Folder | Entry::FolderLink);
+                if folder {
+                    want.push(name.to_string());
+                }
+            }
+            want.sort_by_key(|n| (n.to_lowercase(), n.clone()));
+            let listed = list(Some(dir.to_str().unwrap()));
+            fs::remove_dir_all(&root).unwrap();
+            let listed = listed.unwrap();
+            proptest::prop_assert_eq!(names(&listed), want.iter().map(String::as_str).collect::<Vec<_>>());
+            proptest::prop_assert_eq!(&listed.path, dir.to_str().unwrap());
+            proptest::prop_assert_eq!(listed.parent.as_deref(), root.to_str());
+            for d in &listed.dirs {
+                let path = dir.join(&d.name);
+                proptest::prop_assert_eq!(Some(d.path.as_str()), path.to_str());
+            }
+            proptest::prop_assert_eq!(listed.unlisted, None);
+            proptest::prop_assert!(serde_json::to_vec(&listed).unwrap().len() + ENVELOPE <= PAGE_BYTES);
+        }
+    }
 }

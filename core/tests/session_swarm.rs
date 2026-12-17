@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use common::{STUB, idle, workdir};
 use ely::agents::{Decl, Found, Settings};
 use ely::check::{ITEMS, Outcome};
-use ely::protocol::{Call, Request, Role, SwarmSwitch};
+use ely::protocol::{Call, Request, Role, SessionsPage, SwarmSwitch};
 use ely::server::{Core, serve};
 use ely::session::{New, Sessions, Swarm};
 use ely::store::{Kind, Status};
@@ -45,7 +45,7 @@ impl Ws {
         req.headers_mut().insert("Authorization", format!("Bearer {TOKEN}").parse().unwrap());
         let (ws, _) = connect_async(req).await.unwrap();
         let mut c = Self { ws, next_id: 1, pushes: Vec::new() };
-        assert_eq!(c.recv().await, json!({"type": "hello", "version": 2}));
+        assert_eq!(c.recv().await, json!({"type": "hello", "version": ely::protocol::VERSION}));
         c
     }
 
@@ -91,8 +91,8 @@ impl Ws {
     async fn wait_status(&mut self, sid: &str, want: &str) -> Value {
         let t0 = Instant::now();
         loop {
-            let list = self.ok(Call::SessionsList).await;
-            if let Some(m) = list.as_array().unwrap().iter().find(|m| m["id"] == sid && m["status"] == want) {
+            let list = self.ok(Call::SessionsList(SessionsPage { after: None })).await;
+            if let Some(m) = list["sessions"].as_array().unwrap().iter().find(|m| m["id"] == sid && m["status"] == want) {
                 return m.clone();
             }
             assert!(t0.elapsed() < WAIT, "session {sid} never reached {want}");

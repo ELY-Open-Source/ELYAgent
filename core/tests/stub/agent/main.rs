@@ -125,6 +125,9 @@ struct Script {
     /// Pipe-separated `thought_level` options (`default|opt2|...`) advertised WITHOUT a `model` config option.
     #[arg(long)]
     levels_only: Option<String>,
+    /// File holding the `--levels-only` list, for levels too long for a command line.
+    #[arg(long)]
+    levels_file: Option<PathBuf>,
     /// Initial `thought_level` reported by `session/new` and `session/load` instead of the model's default.
     #[arg(long)]
     init_level: Option<String>,
@@ -146,6 +149,9 @@ struct Script {
     /// Directory: `authenticate` writes `asked` there and answers once `release` exists.
     #[arg(long)]
     auth_gate: Option<PathBuf>,
+    /// Directory: `session/new` writes `new` there and answers once `release` exists.
+    #[arg(long)]
+    new_gate: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -253,8 +259,11 @@ async fn main() -> Result<(), Error> {
         return gated_version(&log);
     }
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
-    let script = Script::parse();
+    let mut script = Script::parse();
     info!(?script, "stub agent started");
+    if let Some(file) = &script.levels_file {
+        script.levels_only = Some(std::fs::read_to_string(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display())));
+    }
     let linger = Duration::from_secs(script.linger);
     let state = Arc::new(State { pid: script.pid.unwrap_or_else(std::process::id), ..State::default() });
     let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state, mode_state) =
@@ -266,6 +275,7 @@ async fn main() -> Result<(), Error> {
     let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
     let rich = script.rich;
     let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
+    let new_gate = script.new_gate.clone();
     let ask_on_config = script.ask_on_config;
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
@@ -306,6 +316,14 @@ async fn main() -> Result<(), Error> {
                 if login || login_file.as_ref().is_some_and(|f| !f.exists()) {
                     warn!("session refused: not logged in");
                     return responder.respond_with_error(Error::auth_required());
+                }
+                if let Some(gate) = &new_gate {
+                    if let Err(e) = std::fs::write(gate.join("new"), b"1") {
+                        return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                    }
+                    while !gate.join("release").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
                 }
                 let id = new_state.session();
                 new_state.bind(&id, request.cwd);

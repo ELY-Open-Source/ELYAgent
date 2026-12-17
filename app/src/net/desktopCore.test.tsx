@@ -16,6 +16,7 @@ test("a Core left by an in-app update is replaced once idle, trying again every 
       },
     },
   });
+  await app.host.send("listed", true);
   await app.waitUntil(() => realigns === 1);
   await app.clock!.fastForward(5_000);
   await app.host.send("running", true);
@@ -32,4 +33,25 @@ test("a Core left by an in-app update is replaced once idle, trying again every 
   await app.waitFor("text:reconnects:1");
   await app.clock!.fastForward(60_000);
   expect(realigns).toBe(3);
+});
+
+test("a Core that speaks an older protocol is replaced though the app cannot list its sessions", async () => {
+  let realigns = 0;
+  const app = await open("./desktopCore.fixture.tsx", {
+    platform: "windows",
+    modules: {
+      "ely/app": {
+        "DesktopCore.ensureStarted": false,
+        "DesktopCore.realign": () => {
+          realigns += 1;
+          return "restarted";
+        },
+      },
+    },
+  });
+  await app.waitFor("text:reconnects:0");
+  expect(realigns).toBe(0);
+  await app.host.send("older", true);
+  await app.waitUntil(() => realigns === 1);
+  await app.waitFor("text:reconnects:1");
 });

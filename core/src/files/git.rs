@@ -63,14 +63,20 @@ where
     run_env(dir, args, ok, &[])
 }
 
-/// `run` with `env` set for git.
+/// `run` with `env` set for git; git not installed is `NoGit`.
 pub(crate) fn run_env<I, S>(dir: &Path, args: I, ok: &[i32], env: &[(&str, &OsStr)]) -> Result<Vec<u8>, FilesError>
 where
     I: IntoIterator<Item = S> + Clone,
     S: AsRef<OsStr>,
 {
     let line = args.clone().into_iter().map(|a| a.as_ref().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
-    let out = git_env(dir, args, env).map_err(|e| FilesError::Git(format!("run git {line}: {e}")))?;
+    let out = git_env(dir, args, env).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => {
+            warn!(dir = %dir.display(), command = %line, "git is not installed");
+            FilesError::NoGit
+        }
+        _ => FilesError::Git(format!("run git {line}: {e}")),
+    })?;
     if !out.status.code().is_some_and(|c| ok.contains(&c)) {
         return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -78,12 +84,12 @@ where
     Ok(out.stdout)
 }
 
-/// The commit a new session's diff is taken against: HEAD, the empty tree in a repository without commits, or None outside a work tree or without git.
-pub fn base(dir: &Path) -> Result<Option<String>, FilesError> {
+/// Whether `dir` is in a git work tree; false outside one or when git is not installed.
+pub(super) fn work_tree(dir: &Path) -> Result<bool, FilesError> {
     let inside = match git(dir, ["rev-parse", "--is-inside-work-tree"]) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            info!(dir = %dir.display(), "git is not installed; the session has no diff base");
-            return Ok(None);
+            info!(dir = %dir.display(), "git is not installed");
+            return Ok(false);
         }
         Err(e) => return Err(FilesError::Git(format!("run git rev-parse: {e}"))),
         Ok(out) => out,
@@ -93,7 +99,16 @@ pub fn base(dir: &Path) -> Result<Option<String>, FilesError> {
         return Err(FilesError::Git(format!("git rev-parse --is-inside-work-tree exited with {}: {}", inside.status, stderr.trim())));
     }
     if inside.stdout.trim_ascii() != b"true" {
-        info!(dir = %dir.display(), stderr = %stderr.trim(), "not a git work tree; the session has no diff base");
+        info!(dir = %dir.display(), stderr = %stderr.trim(), "not a git work tree");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// The commit a new session's diff is taken against: HEAD, the empty tree in a repository without commits, or None outside a work tree or without git.
+pub fn base(dir: &Path) -> Result<Option<String>, FilesError> {
+    if !work_tree(dir)? {
+        info!(dir = %dir.display(), "the session has no diff base");
         return Ok(None);
     }
     let base = match run(dir, ["rev-parse", "--verify", "--quiet", "HEAD"], &[0, 1])?.trim_ascii() {
@@ -139,9 +154,16 @@ pub(crate) fn tree_diff(dir: &Path, revs: &[&str]) -> Result<Vec<u8>, FilesError
 pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
     let base = base.ok_or(FilesError::NoGit)?;
     pinned(dir, || {
+        if !work_tree(dir)? {
+            return Err(FilesError::NoGit);
+        }
         let mut out = tree_diff(dir, &[base])?;
         let new = untracked(dir)?;
         for path in &new {
+            if path.to_string_lossy().ends_with('/') {
+                info!(dir = %dir.display(), path = %path.to_string_lossy(), "a repository inside the session folder is left out of the diff");
+                continue;
+            }
             let mut args = ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null"]
                 .map(OsStr::new)
                 .to_vec();

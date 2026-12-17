@@ -28,7 +28,7 @@ use ely::link::{
     HubFrame, SavedLink, cli_cloudflare_in, decode_hub_frame, encode_binary, encode_close, encode_text,
     normalize_code, valid_conn_id,
 };
-use ely::protocol::{Call, Create, ErrorKind, LinkChoice, Machine, Request, Send as SendMsg, ThreadRead};
+use ely::protocol::{Call, Create, ErrorKind, LinkChoice, Machine, Request, Send as SendMsg, SessionsPage, ThreadRead};
 use ely::server::{self, Core};
 use ely::text;
 
@@ -332,7 +332,7 @@ async fn link_set_persists_connects_uplink_coalesces_watched_events_and_stops_on
     let HubFrame::Text { data, .. } = hub.next_uplink_frame().await else { panic!("expected fail") };
     assert_eq!(serde_json::from_str::<Value>(&data).unwrap()["error"]["kind"], "forbidden");
 
-    hub.send_cmd(HubCmd::Text("c_remote_1".into(), r#"{"id":3,"method":"sessions.list"}"#.into()));
+    hub.send_cmd(HubCmd::Text("c_remote_1".into(), r#"{"id":3,"method":"sessions.list","params":{}}"#.into()));
     let HubFrame::Text { data, .. } = hub.next_uplink_frame().await else { panic!("expected reply") };
     assert_eq!(serde_json::from_str::<Value>(&data).unwrap()["reply"]["method"], "sessions.list");
 
@@ -471,8 +471,8 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
         .unwrap()
         .to_owned();
     for _ in 0..40 {
-        let list = call_ws(&mut ws, 4, Call::SessionsList).await;
-        let all_waiting = list["reply"]["result"].as_array().unwrap().iter().all(|s| s["status"] == "waiting");
+        let list = call_ws(&mut ws, 4, Call::SessionsList(SessionsPage { after: None })).await;
+        let all_waiting = list["reply"]["result"]["sessions"].as_array().unwrap().iter().all(|s| s["status"] == "waiting");
         if all_waiting {
             break;
         }
