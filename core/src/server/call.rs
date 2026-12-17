@@ -9,8 +9,9 @@ use crate::check::Outcome;
 use crate::dirs;
 use crate::files;
 use crate::git;
+use crate::mcp;
 use crate::update;
-use crate::protocol::{Call, Create, ErrorKind, Failure, FileText, GitAction, Reply, Sessions, ThreadRead, fit_page};
+use crate::protocol::{Call, Create, ErrorKind, Failure, FileText, GitAction, McpTools, Reply, Sessions, ThreadRead, fit_page};
 use crate::session::{New, Swarm};
 use crate::workflow;
 use crate::store;
@@ -124,6 +125,17 @@ impl Core {
                 blocking("files.diff", move || files::diff(&dir, base.as_deref()).map_err(Failure::from)).await.map(|text| Reply::FilesDiff(FileText { text }))
             }
             Call::FollowupAsk(f) => Ok(Reply::FollowupAsk(self.sessions.followup(&f.session, f.question, f.earlier).await?)),
+            Call::McpList => {
+                let _settings = self.settings.lock().await;
+                let dir = self.dir.clone();
+                blocking("mcp.list", move || mcp::load(&dir).map(|s| mcp::entries(&s)).map_err(Failure::from)).await.map(Reply::McpList)
+            }
+            Call::McpSave(servers) => {
+                let _settings = self.settings.lock().await;
+                let dir = self.dir.clone();
+                blocking("mcp.save", move || mcp::save(&dir, servers).map(|s| mcp::entries(&s)).map_err(Failure::from)).await.map(Reply::McpSave)
+            }
+            Call::McpCheck(n) => Ok(Reply::McpCheck(McpTools { tools: mcp::check(&self.dir, &n.name).await? })),
             Call::WorkflowsList => {
                 let _settings = self.settings.lock().await;
                 let dir = self.workflows();

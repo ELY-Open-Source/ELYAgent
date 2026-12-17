@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ConfigOptionUpdate, ContentBlock, ContentChunk, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
+    ConfigOptionUpdate, ContentBlock, CurrentModeUpdate, ContentChunk, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink, SessionNotification,
     SessionUpdate, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
 };
@@ -65,6 +65,20 @@ async fn touch(state: &State, prompt: &PromptRequest, cx: &ConnectionTo<Client>,
     Ok(())
 }
 
+/// Asks to leave plan mode as a switch_mode tool call, as Claude Code's Approve Plan does; false when refused.
+async fn exit_plan(prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<bool, Error> {
+    let fields = ToolCallUpdateFields::new().kind(ToolKind::SwitchMode).title("Ready to code?");
+    let options = vec![
+        PermissionOption::new("default", "Yes", PermissionOptionKind::AllowOnce),
+        PermissionOption::new("plan", "No, keep planning", PermissionOptionKind::RejectOnce),
+    ];
+    let request = RequestPermissionRequest::new(prompt.session_id.clone(), ToolCallUpdate::new("exit-plan", fields), options);
+    let response = cx.send_request(request).block_task().await?;
+    let allowed = matches!(&response.outcome, RequestPermissionOutcome::Selected(s) if s.option_id.to_string() == "default");
+    info!(session = %prompt.session_id, allowed, "exit plan answered");
+    Ok(allowed)
+}
+
 /// Streams a thought, a plan, a context usage update and an image link, the updates Core maps besides text and tools.
 fn rich(prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(), Error> {
     let sid = prompt.session_id.clone();
@@ -111,6 +125,9 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
     if script.touch {
         touch(&state, &prompt, &cx, script.exit_on_ask).await?;
     }
+    if reply(&prompt).contains("`exit plan`") && !exit_plan(&prompt, &cx).await? {
+        return Ok(PromptResponse::new(StopReason::Cancelled));
+    }
     if script.rich {
         rich(&prompt, &cx)?;
     }
@@ -142,6 +159,10 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
     if script.report_mode {
         let mode = state.modes.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned().unwrap_or_else(|| "default".to_owned());
         text.push_str(&format!(" [mode: {mode}]"));
+    }
+    if let Some(mode) = reply(&prompt).split("`leave to ").nth(1).and_then(|r| r.split('`').next()) {
+        state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(session.clone(), mode.to_owned());
+        cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new(mode.to_owned()))))?;
     }
     if script.drift_on == Some(prompt_n) && (!script.config_models.is_empty() || script.levels_only.is_some()) {
         let drifted_model = first_model_id(&script.config_models);

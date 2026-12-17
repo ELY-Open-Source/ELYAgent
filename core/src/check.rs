@@ -195,8 +195,8 @@ impl Probe {
         let conn = acp::within(TURN, "initialize", Connection::start(&decl.command, &params.args, tx)).await.map_err(|e| e.to_string())?;
         let mode = params.mode.as_deref();
         let opened = match load {
-            Some(id) => acp::within(TURN, "session/load", conn.load_session(id, dir, policy, mode)).await.map_err(|e| e.to_string()),
-            None => match tokio::time::timeout(TURN, conn.new_session(dir, policy, mode)).await {
+            Some(id) => acp::within(TURN, "session/load", conn.load_session(id, dir, policy, [mode, None], Vec::new())).await.map_err(|e| e.to_string()),
+            None => match tokio::time::timeout(TURN, conn.new_session(dir, policy, [mode, None], Vec::new())).await {
                 Ok(r) => {
                     if let Some(seen) = seen {
                         *seen = Some((conn.caps(r.as_ref().map(|s| s.modes.clone()).unwrap_or_default()), Opening::of(&r)));

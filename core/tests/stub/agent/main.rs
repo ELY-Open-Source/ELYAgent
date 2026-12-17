@@ -10,7 +10,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthenticateRequest, AuthenticateResponse, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AvailableCommand,
     AvailableCommandsUpdate, CancelNotification, ForkSessionRequest, ForkSessionResponse, InitializeRequest, InitializeResponse,
-    LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
+    LoadSessionRequest, LoadSessionResponse, McpCapabilities, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
     PromptCapabilities, PromptRequest, RequestPermissionRequest, SessionCapabilities, SessionForkCapabilities, SessionNotification,
     SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
     ToolCallUpdate, ToolCallUpdateFields, ToolKind,
@@ -23,6 +23,7 @@ use tracing::{error, info, warn};
 
 mod config;
 mod goal;
+mod mcp;
 mod prompt;
 mod swarm;
 
@@ -152,6 +153,18 @@ struct Script {
     /// Directory: `session/new` writes `new` there and answers once `release` exists.
     #[arg(long)]
     new_gate: Option<PathBuf>,
+    /// Append `{"method", "servers"}` to this file for each `session/new`, `session/load` and `session/fork`, with the `mcpServers` it carried.
+    #[arg(long)]
+    mcp_log: Option<PathBuf>,
+    /// Comma-separated session modes offered on `session/new` and `session/load`, the first current; overrides the modes `--config-models` offers.
+    #[arg(long, value_delimiter = ',')]
+    modes: Vec<String>,
+    /// Declare `mcpCapabilities.http` and `.sse` in `initialize`.
+    #[arg(long)]
+    mcp_caps: bool,
+    /// Run as a stdio MCP server instead of an ACP agent (see `mcp.rs`).
+    #[arg(long)]
+    mcp_serve: bool,
 }
 
 #[derive(Default)]
@@ -260,6 +273,9 @@ async fn main() -> Result<(), Error> {
     }
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
     let mut script = Script::parse();
+    if script.mcp_serve {
+        return mcp::serve().await;
+    }
     info!(?script, "stub agent started");
     if let Some(file) = &script.levels_file {
         script.levels_only = Some(std::fs::read_to_string(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display())));
@@ -273,9 +289,11 @@ async fn main() -> Result<(), Error> {
     let (new_models, load_models, cfg_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
-    let rich = script.rich;
+    let (rich, mcp_caps) = (script.rich, script.mcp_caps);
     let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
     let new_gate = script.new_gate.clone();
+    let (new_log, load_log, fork_log) = (script.mcp_log.clone(), script.mcp_log.clone(), script.mcp_log.clone());
+    let (new_modes, load_modes) = (script.modes.clone(), script.modes.clone());
     let ask_on_config = script.ask_on_config;
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
@@ -298,6 +316,9 @@ async fn main() -> Result<(), Error> {
                     sessions = sessions.fork(SessionForkCapabilities::new());
                 }
                 let mut capabilities = AgentCapabilities::new().session_capabilities(sessions).load_session(can_load);
+                if mcp_caps {
+                    capabilities = capabilities.mcp_capabilities(McpCapabilities::new().http(true).sse(true));
+                }
                 let mut response = InitializeResponse::new(init.protocol_version);
                 if rich {
                     capabilities = capabilities.prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true));
@@ -325,6 +346,9 @@ async fn main() -> Result<(), Error> {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                 }
+                if let Err(e) = mcp::record(new_log.as_deref(), "new", &request.mcp_servers) {
+                    return responder.respond_with_error(e);
+                }
                 let id = new_state.session();
                 new_state.bind(&id, request.cwd);
                 let mut resp = NewSessionResponse::new(id.clone());
@@ -338,6 +362,10 @@ async fn main() -> Result<(), Error> {
                         return responder.respond_with_error(e);
                     }
                     resp = resp.modes(stub_modes()).config_options(stub_config(&new_models, new_levels_only.as_deref(), &first, &lvl));
+                }
+                if let Some(modes) = mcp::modes(&new_modes) {
+                    new_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), modes.current_mode_id.to_string());
+                    resp = resp.modes(modes);
                 }
                 info!(session = %id, "session created");
                 responder.respond(resp)?;
@@ -379,6 +407,9 @@ async fn main() -> Result<(), Error> {
                     warn!(session = %request.session_id, "load requested but not declared");
                     return responder.respond_with_error(Error::method_not_found());
                 };
+                if let Err(e) = mcp::record(load_log.as_deref(), "load", &request.mcp_servers) {
+                    return responder.respond_with_error(e);
+                }
                 let id = request.session_id.to_string();
                 let earlier = match read_optional_file(&dir.join(&id)) {
                     Ok(s) => s,
@@ -407,6 +438,10 @@ async fn main() -> Result<(), Error> {
                         .or_insert_with(|| persisted.unwrap_or((first.clone(), lvl.clone())))
                         .clone();
                     resp = resp.modes(stub_modes()).config_options(stub_config(&load_models, load_levels_only.as_deref(), &m, &l));
+                }
+                if let Some(modes) = mcp::modes(&load_modes) {
+                    load_state.modes.lock().unwrap_or_else(|e| e.into_inner()).entry(request.session_id.to_string()).or_insert_with(|| modes.current_mode_id.to_string());
+                    resp = resp.modes(modes);
                 }
                 info!(session = %request.session_id, "session loaded");
                 responder.respond(resp)
@@ -501,6 +536,9 @@ async fn main() -> Result<(), Error> {
                 if !fork {
                     warn!(session = %request.session_id, "fork requested but not declared");
                     return responder.respond_with_error(Error::method_not_found());
+                }
+                if let Err(e) = mcp::record(fork_log.as_deref(), "fork", &request.mcp_servers) {
+                    return responder.respond_with_error(e);
                 }
                 let id = fork_state.session();
                 fork_state.forks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());

@@ -98,7 +98,7 @@ def test_found(ref, files, scanned):
 
 def main():
     text = DOC.read_text(encoding="utf-8")
-    tasks = set(re.findall(r"^- \[[ x!]\] (T\d+)\b", (ROOT / "TASKS.md").read_text(encoding="utf-8"), re.M))
+    tasks = set(re.findall(r"^- \[[ x!]\] (T\d+[a-z]?)\b", (ROOT / "TASKS.md").read_text(encoding="utf-8"), re.M))
     errors = []
     sections = {}
     for heading, width in (("不变量", 7), ("修过的 bug", 6), ("疑似违反", 7)):

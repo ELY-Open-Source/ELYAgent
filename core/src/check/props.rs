@@ -177,7 +177,7 @@ fn i31_a_check_turn_ends_within_its_limit_events_and_drain_included() {
                 for n in 0..if producer == "late" { LATE } else { 0 } {
                     late.send(("s".to_owned(), Event::Text(format!("{n} ")))).unwrap();
                 }
-                Ok(acp::Turn { stop_reason: StopReason::EndTurn, usage: None })
+                Ok(acp::Turn { stop_reason: StopReason::EndTurn, usage: None, left_plan: false })
             };
             let began = std::time::Instant::now();
             let got = rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), collect(limit, &mut rx, prompt)).await });

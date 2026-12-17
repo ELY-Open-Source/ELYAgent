@@ -462,3 +462,32 @@ proptest! {
         }
     }
 }
+
+fn plan_case() -> impl Strategy<Value = (Vec<&'static str>, Vec<&'static str>, Option<&'static str>)> {
+    let ids = ["plan", "default", "read-only", "ask"];
+    (proptest::sample::subsequence(ids.to_vec(), 0..=4), proptest::sample::subsequence(ids.to_vec(), 0..=4), proptest::option::of(proptest::sample::select(ids.to_vec())))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// T109: plan mode goes to `plan` where offered, else to the fallback where offered, as a session mode before a config value, and returns to the current mode.
+    #[test]
+    fn t109_plan_mode_uses_plan_else_the_worker_mode((modes, values, fallback) in plan_case()) {
+        use agent_client_protocol::v1::schema::{SessionMode, SessionModeState};
+        let state = modes.first().map(|first| SessionModeState::new(*first, modes.iter().map(|m| SessionMode::new(*m, *m)).collect()));
+        let choices: Vec<SessionConfigSelectOption> = values.iter().map(|v| SessionConfigSelectOption::new(*v, *v)).collect();
+        let config: Vec<SessionConfigOption> = values.first().map(|first| SessionConfigOption::select("mode", "Mode", *first, choices).category(SessionConfigOptionCategory::Mode)).into_iter().collect();
+        let got = super::session::home(state.as_ref(), &config, None, fallback).map(|h| (h.mode, h.plan, h.via));
+        let pick = |plan: &str| {
+            if modes.contains(&plan) {
+                Some((modes[0].to_owned(), plan.to_owned(), Via::SessionMode))
+            } else if values.contains(&plan) {
+                Some((values[0].to_owned(), plan.to_owned(), Via::Config("mode".into())))
+            } else {
+                None
+            }
+        };
+        prop_assert_eq!(got, pick("plan").or_else(|| fallback.and_then(pick)));
+    }
+}

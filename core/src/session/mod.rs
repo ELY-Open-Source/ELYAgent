@@ -512,6 +512,8 @@ impl Drop for Deleting<'_> {
 /// All sessions of this machine; each lives in `<root>/<id>/` with `session.json` and the main thread `main.jsonl`.
 pub struct Sessions {
     root: PathBuf,
+    /// The data directory holding `root`, where `mcp.json` lives.
+    data: PathBuf,
     /// Checked each time an agent starts, so a turn never runs an agent or model the settings no longer allow.
     settings: Mutex<Settings>,
     live: Mutex<HashMap<String, Live>>,
@@ -682,7 +684,8 @@ impl Sessions {
             live.insert(name, session);
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
-        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
+        let data = root.parent().with_context(|| format!("{} has no parent directory", root.display()))?.to_owned();
+        Ok(Arc::new(Self { root: root.to_owned(), data, settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
     }
 
     pub(crate) fn set_caches(&self, path: OsString, scan: Arc<ScanCache>, catalog: Arc<CatalogCache>) {

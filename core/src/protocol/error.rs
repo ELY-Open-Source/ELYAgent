@@ -4,6 +4,7 @@ use ts_rs::TS;
 use crate::acp::AcpError;
 use crate::agents::AgentError;
 use crate::files::FilesError;
+use crate::mcp::McpError;
 use crate::session::SessionError;
 use crate::workflow::WorkflowError;
 
@@ -30,6 +31,9 @@ pub enum ErrorKind {
     GoalLimit,
     UnknownAgent,
     WorkflowNotFound,
+    McpNotFound,
+    /// An MCP server did not start or answer the handshake; `message` is its own error.
+    McpCheck,
     /// A Worker role names an agent that has not passed the self-check for Worker use.
     NotWorker,
     Builtin,
@@ -98,6 +102,18 @@ impl From<WorkflowError> for Failure {
             WorkflowError::Invalid { .. } => ErrorKind::Invalid,
             WorkflowError::NotWorker { .. } => ErrorKind::NotWorker,
             WorkflowError::Io(_) => ErrorKind::Io,
+        };
+        Self { kind, message: e.to_string() }
+    }
+}
+
+impl From<McpError> for Failure {
+    fn from(e: McpError) -> Self {
+        let kind = match &e {
+            McpError::Invalid(_) => ErrorKind::Invalid,
+            McpError::NotFound(_) => ErrorKind::McpNotFound,
+            McpError::Check(_) => ErrorKind::McpCheck,
+            McpError::Io(_) => ErrorKind::Io,
         };
         Self { kind, message: e.to_string() }
     }

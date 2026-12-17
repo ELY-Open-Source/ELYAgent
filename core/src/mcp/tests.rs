@@ -1,0 +1,211 @@
+use std::collections::BTreeMap;
+use std::fs;
+
+use agent_client_protocol::v1::schema::McpServer as AcpServer;
+use proptest::prelude::*;
+
+use super::*;
+
+const UNSET: &str = "ELY_TEST_SURELY_UNSET_9F3";
+
+fn dir(name: &str) -> PathBuf {
+    let d = crate::repo_tmp(name);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn parse(json: &str) -> McpServers {
+    serde_json::from_str(json).unwrap()
+}
+
+fn vars(name: &str) -> Option<String> {
+    match name {
+        "A" => Some("a".to_owned()),
+        "B_2" => Some("bee".to_owned()),
+        _ => None,
+    }
+}
+
+#[test]
+fn variables_expand_and_missing_ones_are_named_once_in_order() {
+    let mut missing = Vec::new();
+    assert_eq!(expand("x${A}y${B_2}${A}", &vars, &mut missing), "xaybeea");
+    assert_eq!(expand("$A ${ A} ${1X} ${A", &vars, &mut missing), "$A ${ A} ${1X} ${A", "only a dollar sign, a brace, a name and a brace make a variable");
+    assert_eq!(expand("${Z}-${Y}-${Z}", &vars, &mut missing), "--");
+    assert_eq!(missing, ["Z", "Y"]);
+    assert!(only_variables("${A}") && only_variables("${A}${B_2}"));
+    assert!(!only_variables("") && !only_variables("Bearer ${A}") && !only_variables("${A} ") && !only_variables("${A"));
+}
+
+#[test]
+fn a_missing_file_holds_no_servers_and_a_broken_one_is_an_error() {
+    let d = dir("mcp-load");
+    let empty = load(&d).unwrap();
+    fs::write(path(&d), "{").unwrap();
+    let broken = load(&d);
+    fs::write(path(&d), r#"{"mcpServers": {"x": {"command": "c", "cwd": "/"}}}"#).unwrap();
+    let unknown = load(&d);
+    fs::write(path(&d), r#"{"mcpServers": {}, "other": 1}"#).unwrap();
+    let outer = load(&d);
+    fs::remove_dir_all(&d).unwrap();
+    assert!(empty.servers.is_empty());
+    for r in [broken, unknown, outer] {
+        assert!(matches!(r, Err(McpError::Invalid(_))), "{r:?}");
+    }
+}
+
+#[test]
+fn servers_are_validated_by_transport() {
+    let bad = [
+        r#"{"mcpServers": {"x": {}}}"#,
+        r#"{"mcpServers": {"x": {"command": " "}}}"#,
+        r#"{"mcpServers": {"x": {"command": "c", "url": "http://h"}}}"#,
+        r#"{"mcpServers": {"x": {"url": "http://h"}}}"#,
+        r#"{"mcpServers": {"x": {"type": "http"}}}"#,
+        r#"{"mcpServers": {"x": {"type": "http", "url": "ftp://h"}}}"#,
+        r#"{"mcpServers": {"x": {"type": "sse", "url": "http://h", "command": "c"}}}"#,
+        r#"{"mcpServers": {"x": {"type": "sse", "url": "http://h", "env": {"K": "v"}}}}"#,
+        r#"{"mcpServers": {" x": {"command": "c"}}}"#,
+        r#"{"mcpServers": {"": {"command": "c"}}}"#,
+        r#"{"mcpServers": {"x": {"command": "c", "env": {"": "v"}}}}"#,
+    ];
+    for json in bad {
+        assert!(matches!(validate(&parse(json)), Err(McpError::Invalid(_))), "{json}");
+    }
+    let good = r#"{"mcpServers": {"s": {"type": "stdio", "command": "npx", "args": ["-y", "x"], "env": {"K": "${A}"}}, "h": {"type": "http", "url": "${URL}", "headers": {"Authorization": "Bearer t"}}, "e": {"type": "sse", "url": "https://h/sse", "disabled": true}}}"#;
+    validate(&parse(good)).unwrap();
+}
+
+#[test]
+fn the_list_masks_literals_and_save_puts_them_back() {
+    let d = dir("mcp-mask");
+    let saved = parse(&format!(r#"{{"mcpServers": {{"s": {{"command": "c", "env": {{"TOKEN": "secret", "HOME_DIR": "${{PATH}}", "MIX": "a${{PATH}}"}}}}, "h": {{"type": "http", "url": "http://h/${{{UNSET}}}", "headers": {{"Authorization": "Bearer secret"}}}}}}}}"#));
+    save(&d, saved.clone()).unwrap();
+    let listed = entries(&load(&d).unwrap());
+    let s = &listed.iter().find(|e| e.name == "s").unwrap();
+    assert_eq!((s.server.env["TOKEN"].as_str(), s.server.env["HOME_DIR"].as_str(), s.server.env["MIX"].as_str()), (MASK, "${PATH}", MASK));
+    assert!(s.missing.is_empty());
+    let h = &listed.iter().find(|e| e.name == "h").unwrap();
+    assert_eq!((h.server.headers["Authorization"].as_str(), h.missing.as_slice()), (MASK, [UNSET.to_owned()].as_slice()));
+    let back = McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect() };
+    let written = save(&d, back).unwrap();
+    let mut renamed = written.clone();
+    let moved = renamed.servers.remove("s").unwrap();
+    renamed.servers.insert("t".to_owned(), McpServer { env: BTreeMap::from([("TOKEN".to_owned(), MASK.to_owned())]), ..moved });
+    let orphan = save(&d, renamed);
+    let on_disk = load(&d).unwrap();
+    #[cfg(unix)]
+    let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(path(&d)).unwrap().permissions()) & 0o777;
+    fs::remove_dir_all(&d).unwrap();
+    assert_eq!(written, saved, "masked values come back as saved");
+    assert!(matches!(orphan, Err(McpError::Invalid(_))), "a mask without a saved value of that server and key is refused: {orphan:?}");
+    assert_eq!(on_disk, saved, "a refused save leaves the file");
+    #[cfg(unix)]
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn a_session_gets_the_enabled_resolved_servers_its_agent_supports() {
+    let d = dir("mcp-session");
+    let json = format!(
+        r#"{{"mcpServers": {{"s": {{"command": "c${{PATH}}", "args": ["--k", "${{PATH}}"], "env": {{"K": "v"}}}}, "off": {{"command": "c", "disabled": true}}, "gap": {{"command": "c", "args": ["${{{UNSET}}}"]}}, "h": {{"type": "http", "url": "http://h", "headers": {{"A": "b"}}}}, "e": {{"type": "sse", "url": "http://e"}}}}}}"#
+    );
+    fs::write(path(&d), json).unwrap();
+    let none = for_session(&d, false, false).unwrap();
+    let http = for_session(&d, true, false).unwrap();
+    let both = for_session(&d, true, true).unwrap();
+    fs::write(path(&d), "[").unwrap();
+    let broken = for_session(&d, true, true);
+    fs::remove_dir_all(&d).unwrap();
+    let names = |v: &[AcpServer]| v.iter().map(|s| serde_json::to_value(s).unwrap()["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(names(&none), ["s"]);
+    assert_eq!(names(&http), ["h", "s"]);
+    assert_eq!(names(&both), ["e", "h", "s"]);
+    let path_var = std::env::var("PATH").unwrap();
+    let stdio = serde_json::to_value(&none[0]).unwrap();
+    assert_eq!(stdio["command"], format!("c{path_var}"));
+    assert_eq!(stdio["args"], serde_json::json!(["--k", path_var]));
+    assert_eq!(stdio["env"], serde_json::json!([{"name": "K", "value": "v"}]));
+    let h = serde_json::to_value(&http[0]).unwrap();
+    assert_eq!((h["type"].as_str(), h["url"].as_str(), &h["headers"]), (Some("http"), Some("http://h"), &serde_json::json!([{"name": "A", "value": "b"}])));
+    assert!(matches!(broken, Err(McpError::Invalid(_))), "{broken:?}");
+}
+
+fn value() -> impl Strategy<Value = String> {
+    prop_oneof!["[a-z]{0,4}", "\\$\\{[A-Z]{1,3}\\}", "[a-z]{0,2}\\$\\{[A-Z]{1,2}\\}[a-z]{0,2}", Just(MASK.to_owned())]
+}
+
+fn server() -> impl Strategy<Value = McpServer> {
+    let values = || prop::collection::btree_map("[A-Z]{1,3}", value(), 0..4);
+    (any::<bool>(), values(), values(), any::<bool>()).prop_map(|(stdio, env, headers, disabled)| match stdio {
+        true => McpServer { command: Some("c".to_owned()), env, disabled, ..McpServer::default() },
+        false => McpServer { kind: Some(McpKind::Http), url: Some("http://h".to_owned()), headers, disabled, ..McpServer::default() },
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// T109 (A85): the list never shows a literal value, and saving what it shows writes back exactly what was saved.
+    #[test]
+    fn t109_saving_the_masked_list_keeps_every_saved_value(servers in prop::collection::btree_map("[a-z]{1,4}", server(), 0..4)) {
+        let saved = McpServers { servers: servers.into_iter().map(|(n, mut s)| {
+            for v in s.env.values_mut().chain(s.headers.values_mut()).filter(|v| v.as_str() == MASK) {
+                *v = "lit".to_owned();
+            }
+            (n, s)
+        }).collect() };
+        let d = dir("prop-mcp-mask");
+        let first = save(&d, saved.clone());
+        let listed = entries(&saved);
+        let again = save(&d, McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect() });
+        fs::remove_dir_all(&d).unwrap();
+        prop_assert_eq!(first.unwrap(), saved.clone());
+        prop_assert_eq!(again.unwrap(), saved.clone());
+        for e in &listed {
+            let original = &saved.servers[&e.name];
+            for (shown, real) in e.server.env.values().zip(original.env.values()).chain(e.server.headers.values().zip(original.headers.values())) {
+                prop_assert!(shown == MASK || (shown == real && only_variables(real)), "{} shown for {}", shown, real);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn t109_a_stdio_server_that_never_answers_times_out_with_its_stderr() {
+    let d = dir("mcp-quiet");
+    let script = d.join(if cfg!(windows) { "quiet.cmd" } else { "quiet.sh" });
+    let body = if cfg!(windows) { "@echo off\r\necho waiting-on-stderr 1>&2\r\nping -n 30 127.0.0.1 >nul\r\n" } else { "#!/bin/sh\necho waiting-on-stderr >&2\nsleep 30\n" };
+    crate::write_script(&script, body);
+    let server = McpServer { command: Some(script.display().to_string()), ..McpServer::default() };
+    let start = std::time::Instant::now();
+    let failed = check::stdio(&server, std::time::Duration::from_secs(2)).await;
+    let took = start.elapsed();
+    fs::remove_dir_all(&d).unwrap();
+    assert!(matches!(&failed, Err(m) if m.contains("no answer within 2 s") && m.contains("waiting-on-stderr")), "{failed:?}");
+    assert!(took < std::time::Duration::from_millis(2700), "the process tree ends at the limit, so stderr closes: took {took:?}");
+}
+
+#[test]
+fn t109_masking_covers_every_form_and_a_cut_tail() {
+    let server = McpServer { env: BTreeMap::from([("K".into(), " a\"b ".into())]), headers: BTreeMap::from([("H".into(), "tok".into())]), ..McpServer::default() };
+    let forms = check::secrets(&server);
+    assert_eq!(check::masked("x a\"b y", 0, &forms), "x••••••y", "the value as written, spaces included");
+    assert_eq!(check::masked(r#"{"m":"a\"b"}"#, 0, &forms), r#"{"m":"••••••"}"#);
+    assert_eq!(check::masked("toktok-tok", 0, &forms), "••••••-••••••");
+    assert_eq!(check::masked("okk\ntok", 2, &forms), "k\n••••••", "a cut tail starts after the bytes kept for a secret cut in two");
+}
+
+#[test]
+fn t109_mcp_json_stays_under_the_limit() {
+    let d = dir("mcp-limit");
+    let big = McpServers { servers: BTreeMap::from([("s".into(), McpServer { command: Some("c".into()), args: vec!["x".repeat(LIMIT)], disabled: true, ..McpServer::default() })]) };
+    let saved = save(&d, big);
+    let written = path(&d).exists();
+    fs::write(path(&d), format!(r#"{{"mcpServers": {{"s": {{"command": "{}"}}}}}}"#, "c".repeat(LIMIT))).unwrap();
+    let loaded = load(&d);
+    fs::remove_dir_all(&d).unwrap();
+    assert!(matches!(&saved, Err(McpError::Invalid(m)) if m.contains("over")), "{saved:?}");
+    assert!(!written, "a refused save writes nothing");
+    assert!(matches!(&loaded, Err(McpError::Invalid(m)) if m.contains("over")), "{loaded:?}");
+}

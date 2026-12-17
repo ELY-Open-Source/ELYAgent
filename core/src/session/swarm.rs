@@ -436,7 +436,7 @@ impl Sessions {
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
             let mode = decl.worker.mode.as_deref();
-            let (res, options) = open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, mode, [&worker.role.model, &worker.role.level], &BTreeMap::new()).await;
+            let (res, options) = open_session(&conn, &meta.dir, worker.acp.as_deref(), Policy::ReadOnly, [mode, None], [&worker.role.model, &worker.role.level], &BTreeMap::new(), Vec::new()).await;
             self.record_catalog(decl.clone(), cat_ctx, options, false, None);
             match res {
                 Ok(opened) => Ok((conn, raw, opened, decl.worker.mode)),

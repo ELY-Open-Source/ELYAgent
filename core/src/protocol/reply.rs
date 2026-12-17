@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ErrorKind, GitState, Workflow};
+use super::{ErrorKind, GitState, McpServer, Workflow};
 use crate::acp::Caps;
 use crate::agents::{Catalog, Decl, Enabled, Found};
 use crate::check::{Checks, Fit};
@@ -66,6 +66,12 @@ pub enum Reply {
     WorkflowsSave,
     #[serde(rename = "workflows.delete")]
     WorkflowsDelete,
+    #[serde(rename = "mcp.list")]
+    McpList(Vec<McpEntry>),
+    #[serde(rename = "mcp.save")]
+    McpSave(Vec<McpEntry>),
+    #[serde(rename = "mcp.check")]
+    McpCheck(McpTools),
     #[serde(rename = "update.check")]
     UpdateCheck(Release),
     #[serde(rename = "link.get")]
@@ -185,4 +191,19 @@ pub struct Link {
 pub enum LinkVia {
     Cloudflare { url: String },
     Tailscale { login: String },
+}
+
+/// One saved MCP server as the settings page shows it: literals in `env` and `headers` masked, and the variables it names that Core's environment lacks.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct McpEntry {
+    pub name: String,
+    pub server: McpServer,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+/// The tool names a server listed after the MCP handshake.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct McpTools {
+    pub tools: Vec<String>,
 }

@@ -1,4 +1,4 @@
-//! I38: a command the Worker read-only rule approves, run as text by every shell found here or as arguments, reaches git with exactly its words (cmd drops `^` escapes) and writes nothing; shells run with a home folder of their own, so login shells read its profile, never the user's.
+//! I38: a command the Worker read-only rule approves, run as text by every shell found here or as arguments, reaches git with exactly its words (cmd drops `^` escapes outside double quotes) and writes nothing; shells run with a home folder of their own, so login shells read its profile, never the user's.
 mod common;
 
 use std::collections::BTreeMap;
@@ -226,19 +226,26 @@ fn as_argv(parts: &[String], bench: &Bench, desk: &Desk) -> Vec<Vec<String>> {
     invoke(cmd, bench, desk)
 }
 
-/// A word as cmd passes it on: `^x` becomes `x` and a trailing `^` goes.
-fn cmd_unescape(word: &str) -> String {
-    let mut out = String::new();
-    let mut chars = word.chars();
+/// Text as cmd passes it on: outside double quotes `^x` becomes `x` and a trailing `^` goes; inside them `^` stays.
+fn cmd_unescape(text: &str) -> String {
+    let (mut out, mut quoted, mut chars) = (String::new(), false, text.chars());
     while let Some(c) = chars.next() {
-        out.extend(if c == '^' { chars.next() } else { Some(c) });
+        quoted ^= c == '"';
+        out.extend(if c == '^' && !quoted { chars.next() } else { Some(c) });
     }
     out
 }
 
 /// The arguments the fake git must get when `shell` runs an approved `input`, and whether `input` is wrapped in a shell, which may never reach the fake git (a shell missing here, Git's launcher with its own git, a flag the shell refuses).
 fn expected(input: &Value, shell: &str) -> (Vec<String>, bool) {
-    let words = command(input).unwrap().split_whitespace().skip(1).map(|w| if shell == "cmd" { cmd_unescape(w) } else { w.to_owned() }).collect();
+    let mut passed = input.clone();
+    let key = if passed.get("command").is_some() { "command" } else { "CommandLine" };
+    if shell == "cmd"
+        && let Some(Value::String(text)) = passed.get_mut(key)
+    {
+        *text = cmd_unescape(text);
+    }
+    let words = command(&passed).unwrap().split_whitespace().skip(1).map(str::to_owned).collect();
     let first = match input.get("command").or_else(|| input.get("CommandLine")).unwrap() {
         Value::String(text) => text.split_whitespace().next().map(str::to_owned),
         Value::Array(parts) => parts[0].as_str().map(str::to_owned),
@@ -426,6 +433,18 @@ fn i38_every_short_approved_word_reaches_git_whole_from_each_shell() {
     fs::remove_dir_all(&root).unwrap();
     eprintln!("approved {} of 11110 words", approved.len());
     assert!(wrong.is_empty() && approved.len() > 4000, "{} approved: {wrong:#?}", approved.len());
+}
+
+#[test]
+fn i38_cmd_keeps_a_caret_inside_quotes() {
+    let root = workdir("permission-caret");
+    let bench = bench(&root);
+    let desk = desk(&bench, 0);
+    let input = json!({"command": "pwsh -c \"git --no-optional-locks diff --no-ext-diff --no-textconv a^@\""});
+    let ran = allowed(&input).then(|| check(&input, &bench, &desk));
+    fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(ran, Some(Ok(_))), "{ran:?}");
+    assert_eq!(cmd_unescape("git a^b \"c^d\" ^"), "git ab \"c^d\" ");
 }
 
 #[test]

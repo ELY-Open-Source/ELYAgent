@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use agent_client_protocol::v1::schema::{SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue};
-use anyhow::{Context, bail};
+use agent_client_protocol::v1::schema::{McpServer, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue};
+use anyhow::{Context, anyhow, bail};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
@@ -150,13 +150,14 @@ pub(super) async fn open_session(
     dir: &Path,
     acp: Option<&str>,
     policy: Policy,
-    mode: Option<&str>,
+    modes: [Option<&str>; 2],
     [model, level]: [&Option<String>; 2],
     persisted_defaults: &BTreeMap<String, Option<String>>,
+    servers: Vec<McpServer>,
 ) -> (Result<Opened, AcpError>, Option<Vec<SessionConfigOption>>) {
     let session = match acp {
-        Some(acp) => conn.load_session(acp, dir, policy, mode).await,
-        None => conn.new_session(dir, policy, mode).await,
+        Some(acp) => conn.load_session(acp, dir, policy, modes, servers).await,
+        None => conn.new_session(dir, policy, modes, servers).await,
     };
     let session = match session {
         Ok(s) => s,
@@ -515,8 +516,10 @@ impl Sessions {
             let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
-            let mode = decl.main.mode.as_deref();
-            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Plan, mode, [&meta.model, &meta.level], &meta.run.default_levels).await;
+            let modes = [decl.main.mode.as_deref(), decl.worker.mode.as_deref()];
+            let (http, sse) = conn.mcp();
+            let servers = crate::mcp::for_session(&self.data, http, sse).map_err(|e| anyhow!("{e}"))?;
+            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Plan, modes, [&meta.model, &meta.level], &meta.run.default_levels, servers).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
             let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), Opening::of(&res));
             self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps));

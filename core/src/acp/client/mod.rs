@@ -41,14 +41,15 @@ pub struct Session {
     pub config: Vec<SessionConfigOption>,
     /// The session modes the agent offers.
     pub modes: Vec<Choice>,
-    /// The mode the session is in once ready, set only when the agent offers a `plan` mode.
+    /// The mode the session is in once ready, set only when the agent offers a `plan` mode or the fallback mode.
     pub home: Option<Home>,
 }
 
-/// A mode to return to after plan mode, and whether the agent offers plan as a session mode or a config option.
+/// The mode plan mode switches to, the mode to return to after it, and whether the agent offers them as session modes or a config option.
 #[derive(Debug, Clone)]
 pub struct Home {
     pub mode: String,
+    pub plan: String,
     via: Via,
 }
 
@@ -56,6 +57,8 @@ pub struct Home {
 pub struct Turn {
     pub stop_reason: StopReason,
     pub usage: Option<Usage>,
+    /// The agent asked to leave plan mode during the prompt and was refused.
+    pub left_plan: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +104,8 @@ struct Route {
     policy: Policy,
     stage: Stage,
     worker: Option<Worker>,
+    /// In plan mode the agent asked to switch modes during the current prompt and was refused.
+    left_plan: bool,
 }
 
 type Routes = Arc<Mutex<HashMap<String, Route>>>;
@@ -141,7 +146,7 @@ impl Claim {
             return None;
         }
         let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
-        map.insert(id.to_owned(), Route { epoch, policy, stage, worker: None });
+        map.insert(id.to_owned(), Route { epoch, policy, stage, worker: None, left_plan: false });
         Some(Self { routes: routes.clone(), id: id.to_owned(), epoch, armed: true })
     }
 
@@ -310,6 +315,12 @@ impl Connection {
         Caps { resume: self.can_load(), fork: self.can_fork(), image: prompt.image, resource: prompt.embedded_context, modes, auth }
     }
 
+    /// Whether the agent takes MCP servers over http and over sse, from `initialize`.
+    pub fn mcp(&self) -> (bool, bool) {
+        let mcp = &self.init.agent_capabilities.mcp_capabilities;
+        (mcp.http, mcp.sse)
+    }
+
     /// Sends a request whose response is handled inside the dispatch order, before later updates.
     async fn ordered<Req, T>(&self, request: Req, on: impl FnOnce(&Req::Response) -> T + Send + 'static) -> Result<(Req::Response, T), AcpError>
     where
@@ -344,10 +355,15 @@ impl Connection {
         let request = PromptRequest::new(session.to_owned(), blocks);
         let (tx, rx) = oneshot::channel();
         let sid = session.to_owned();
+        if let Some(r) = lock(&self.routes).get_mut(session) {
+            r.left_plan = false;
+        }
+        let routes = self.routes.clone();
         let handler = move |r: Result<<PromptRequest as JsonRpcRequest>::Response, agent_client_protocol::Error>| {
             let turn = r.map_err(AcpError::from_acp).map(|r| {
-                info!(session = %sid, stop = ?r.stop_reason, usage = ?r.usage, "turn finished");
-                Turn { stop_reason: r.stop_reason, usage: r.usage }
+                let left_plan = lock(&routes).get(&sid).is_some_and(|r| r.left_plan);
+                info!(session = %sid, stop = ?r.stop_reason, usage = ?r.usage, left_plan, "turn finished");
+                Turn { stop_reason: r.stop_reason, usage: r.usage, left_plan }
             });
             if tx.send(turn).is_err() {
                 debug!(session = %sid, "prompt response dropped by caller");

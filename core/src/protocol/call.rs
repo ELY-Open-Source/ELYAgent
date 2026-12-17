@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::agents::Decl;
 use crate::session::Permission;
 
-/// The 29 requests.
+/// The 32 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -70,6 +70,15 @@ pub enum Call {
     WorkflowsSave(WorkflowSave),
     #[serde(rename = "workflows.delete")]
     WorkflowsDelete(Named),
+    /// The MCP servers in `mcp.json`, `env` and `headers` literals masked.
+    #[serde(rename = "mcp.list")]
+    McpList,
+    /// Replaces every server; a masked value keeps the saved one of that server and key.
+    #[serde(rename = "mcp.save")]
+    McpSave(McpServers),
+    /// Starts or reaches one saved server, does the MCP handshake and lists its tools.
+    #[serde(rename = "mcp.check")]
+    McpCheck(Named),
     /// Asks GitHub for the latest release of ELY.
     #[serde(rename = "update.check")]
     UpdateCheck,
@@ -110,6 +119,9 @@ impl Call {
             Self::WorkflowsList => "workflows.list",
             Self::WorkflowsSave(_) => "workflows.save",
             Self::WorkflowsDelete(_) => "workflows.delete",
+            Self::McpList => "mcp.list",
+            Self::McpSave(_) => "mcp.save",
+            Self::McpCheck(_) => "mcp.check",
             Self::UpdateCheck => "update.check",
             Self::LinkGet => "link.get",
             Self::LinkSet(_) => "link.set",
@@ -423,6 +435,44 @@ pub struct WorkflowSave {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Named {
     pub name: String,
+}
+
+/// `mcp.json`: servers by name, the shape of Claude Code's `mcpServers`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct McpServers {
+    #[serde(rename = "mcpServers")]
+    pub servers: std::collections::BTreeMap<String, McpServer>,
+}
+
+/// One server: `command`, `args` and `env` for stdio; `type`, `url` and `headers` for http and sse; `${NAME}` takes Core's environment variable.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<McpKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string>")]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string>")]
+    pub headers: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum McpKind {
+    Stdio,
+    Http,
+    Sse,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

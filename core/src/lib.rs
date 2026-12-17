@@ -13,6 +13,7 @@ pub mod home;
 #[cfg(windows)]
 pub mod job;
 pub mod link;
+pub mod mcp;
 pub mod protocol;
 pub mod remote;
 pub mod server;

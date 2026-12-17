@@ -252,10 +252,10 @@ pub(super) struct Next {
 
 impl Live {
     /// What follows a turn: `decide`, then a Goal continuation or retry past the turn or token limit settles as stuck instead.
-    pub(super) fn next(&mut self, status: Status, seen: Option<Seen>, completed: bool) -> Next {
+    pub(super) fn next(&mut self, status: Status, seen: Option<Seen>, ended: [bool; 2]) -> Next {
         let limited = self.limited.take();
         let held = limited.is_some();
-        let next = self.decide(status, seen, completed);
+        let next = self.decide(status, seen, ended);
         let automatic = next.start.as_ref().is_some_and(|(_, _, origin)| *origin != Origin::User);
         match limited.or_else(|| self.over(1).filter(|_| automatic)) {
             Some(message) => {
@@ -282,8 +282,8 @@ impl Live {
         }
     }
 
-    /// Decides what follows a turn that ended with `status` (`completed` is true only on ACP `EndTurn`): messages sent during it go first; a stop leaves the session waiting; otherwise Goal continues, retries or settles.
-    fn decide(&mut self, status: Status, seen: Option<Seen>, completed: bool) -> Next {
+    /// Decides what follows a turn that ended with `status` (`completed` only on ACP `EndTurn`, `plan` when a plan-mode turn left its plan ready): messages sent during it go first; a stop or a ready plan leaves the session waiting; otherwise Goal continues, retries or settles.
+    fn decide(&mut self, status: Status, seen: Option<Seen>, [completed, plan]: [bool; 2]) -> Next {
         let id = self.meta.id.clone();
         let stopped = std::mem::take(&mut self.stopping);
         let status = if stopped { Status::Waiting } else { status };
@@ -310,6 +310,10 @@ impl Live {
             return Next { status, start: Some((queued, Duration::ZERO, Origin::User)) };
         }
         if stopped || !self.meta.goal {
+            return Next { status, start: None };
+        }
+        if plan {
+            info!(session = %id, "Goal waits: the plan is ready");
             return Next { status, start: None };
         }
         if failed {

@@ -14,7 +14,7 @@ fn config(cases: u32) -> ProptestConfig {
 }
 
 /// Keys whose string values pick a variant, so a mutation keeps them.
-const TAGS: [&str; 5] = ["method", "kind", "op", "via", "permission"];
+const TAGS: [&str; 6] = ["method", "kind", "op", "via", "permission", "type"];
 
 /// Valid params for every method and every tagged variant inside them, minimal and with every optional field.
 fn corpus() -> Vec<Value> {
@@ -78,6 +78,10 @@ fn corpus() -> Vec<Value> {
         ("link.get", Value::Null),
         ("link.set", json!({"via": "cloudflare", "url": "u", "code": "c"})),
         ("link.set", json!({"via": "tailscale"})),
+        ("mcp.list", Value::Null),
+        ("mcp.save", json!({"mcpServers": {}})),
+        ("mcp.save", json!({"mcpServers": {"s": {"command": "c", "args": ["a"], "env": {"K": "v"}, "disabled": true}, "i": {"type": "stdio", "command": "c"}, "h": {"type": "http", "url": "u", "headers": {"H": "v"}}, "e": {"type": "sse", "url": "u"}}})),
+        ("mcp.check", json!({"name": "s"})),
     ];
     calls.into_iter().map(|(method, params)| if params.is_null() { json!({"method": method}) } else { json!({"method": method, "params": params}) }).collect()
 }
@@ -111,7 +115,7 @@ fn i41_the_corpus_parses_and_names_every_method_of_the_ts_call_type() {
         named.insert(parsed.call.method().to_owned());
     }
     assert_eq!(named, ts_methods());
-    assert_eq!(named.len(), 29);
+    assert_eq!(named.len(), 32);
 }
 
 proptest! {
@@ -259,6 +263,9 @@ fn i41_generated_types_accept_core_json() {
         Reply::LinkGet(Link { via: None, online: false, revoked: false, expired: false }),
         Reply::LinkSet { login: None, id: Some("i".into()) },
         Reply::LinkSet { login: Some("l".into()), id: None },
+        Reply::McpList(vec![McpEntry { name: "n".into(), server: McpServer { kind: Some(McpKind::Http), url: Some("u".into()), ..McpServer::default() }, missing: vec!["V".into()] }]),
+        Reply::McpSave(Vec::new()),
+        Reply::McpCheck(McpTools { tools: vec!["t".into()] }),
     ];
     let methods: BTreeSet<String> = replies.iter().map(|r| serde_json::to_value(r).unwrap()["method"].as_str().unwrap().to_owned()).collect();
     assert_eq!(methods.len(), Reply::decl(&ts_rs::Config::from_env()).matches("\"method\": \"").count(), "{methods:?}");

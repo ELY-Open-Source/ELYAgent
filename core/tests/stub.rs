@@ -30,7 +30,7 @@ async fn stub_replies_without_touching_files_or_forking() {
     let dir = workdir("stub-reply");
     let (agent, mut rx) = start(&[]).await;
     assert!(!agent.can_fork());
-    let session = agent.new_session(&dir, Policy::Approve, None).await.unwrap();
+    let session = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
     let turn = agent.prompt(&session.id, "hello").await.unwrap();
     let forked = agent.fork(&session.id, &dir, None).await;
     agent.close().await.unwrap();
@@ -46,7 +46,7 @@ async fn stub_replies_without_touching_files_or_forking() {
 async fn stub_delays_replies_and_honours_cancel() {
     let dir = workdir("stub-delay");
     let (agent, mut rx) = start(&["--delay", "2"]).await;
-    let session = agent.new_session(&dir, Policy::Approve, None).await.unwrap();
+    let session = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
     let started = Instant::now();
     let slow = agent.prompt(&session.id, "wait").await.unwrap();
     let waited = started.elapsed();
@@ -75,7 +75,7 @@ fn stub_rejects_crash_on_zero() {
 async fn stub_crashes_on_the_scripted_prompt() {
     let dir = workdir("stub-crash");
     let (agent, _rx) = start(&["--crash-on", "2"]).await;
-    let session = agent.new_session(&dir, Policy::Approve, None).await.unwrap();
+    let session = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
     let first = agent.prompt(&session.id, "one").await;
     let second = agent.prompt(&session.id, "two").await;
     let closed = agent.close().await;
@@ -91,7 +91,7 @@ async fn stub_forks_when_declared() {
     let dir = workdir("stub-fork");
     let (agent, mut rx) = start(&["--fork"]).await;
     assert!(agent.can_fork());
-    let main = agent.new_session(&dir, Policy::Approve, None).await.unwrap();
+    let main = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
     let fork = agent.fork(&main.id, &dir, None).await.unwrap();
     let turn = agent.prompt(&fork.id, "side").await.unwrap();
     agent.close().await.unwrap();
@@ -117,7 +117,7 @@ async fn stub_session_ids_never_repeat_across_processes() {
                 let (agent, _rx) = start(&["--load", &load]).await;
                 let mut made = Vec::new();
                 for _ in 0..2 {
-                    made.push(agent.new_session(&dir, Policy::Approve, None).await.unwrap().id);
+                    made.push(agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap().id);
                 }
                 agent.close().await.unwrap();
                 made
@@ -144,7 +144,7 @@ async fn stub_session_ids_stay_distinct_when_a_process_id_comes_back() {
     for _ in 0..8 {
         let (agent, _rx) = start(&["--load", &load, "--pid", "4242"]).await;
         for _ in 0..2 {
-            ids.push(agent.new_session(&dir, Policy::Approve, None).await.unwrap().id);
+            ids.push(agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap().id);
         }
         agent.close().await.unwrap();
     }

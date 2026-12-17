@@ -30,7 +30,7 @@ fn chosen(routes: &Routes, session: &str) -> String {
 
 fn put(routes: &Routes, id: &str, policy: Policy, stage: Stage, worker: Option<Worker>) {
     let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
-    lock(routes).insert(id.into(), Route { epoch, policy, stage, worker });
+    lock(routes).insert(id.into(), Route { epoch, policy, stage, worker, left_plan: false });
 }
 
 fn note(sid: &str, update: SessionUpdate) -> SessionNotification {
@@ -146,11 +146,18 @@ fn worker_mode_is_required_only_when_modes_switch() {
     let ids = |modes: Option<&SessionModeState>| offered(modes, &config).into_iter().map(|c| c.id).collect::<Vec<_>>();
     assert_eq!(ids(None), ["build", "plan"], "config-only modes are offered");
     assert_eq!(ids(Some(&two)), ["default", "plan", "build"], "a config value a session mode names is not repeated");
-    let at = |h: Option<Home>| h.map(|h| (h.mode, h.via));
-    assert_eq!(at(home(Some(&two), &[], None)), Some(("default".into(), Via::SessionMode)));
-    assert_eq!(at(home(Some(&two), &[], Some("agent"))), Some(("agent".into(), Via::SessionMode)), "an applied main mode is home");
-    assert_eq!(at(home(None, &config, None)), Some(("build".into(), Via::Config("mode".into()))), "plan offered only as a config value");
-    assert_eq!(at(home(Some(&one), &[], None)), None);
+    let at = |h: Option<Home>| h.map(|h| (h.mode, h.plan, h.via));
+    let plan = || "plan".to_owned();
+    assert_eq!(at(home(Some(&two), &[], None, Some("default"))), Some(("default".into(), plan(), Via::SessionMode)), "plan wins over the fallback");
+    assert_eq!(at(home(Some(&two), &[], Some("agent"), None)), Some(("agent".into(), plan(), Via::SessionMode)), "an applied main mode is home");
+    assert_eq!(at(home(None, &config, None, None)), Some(("build".into(), plan(), Via::Config("mode".into()))), "plan offered only as a config value");
+    assert_eq!(at(home(Some(&one), &[], None, None)), None);
+    let ro = SessionModeState::new("default", vec![SessionMode::new("default", "Default"), SessionMode::new("read-only", "Read only")]);
+    assert_eq!(at(home(Some(&ro), &[], None, Some("read-only"))), Some(("default".into(), "read-only".into(), Via::SessionMode)), "T109: no plan mode falls back to the Worker mode");
+    assert_eq!(at(home(Some(&ro), &[], None, Some("absent"))), None);
+    let build = vec![SessionConfigSelectOption::new("build", "Build"), SessionConfigSelectOption::new("ask", "Ask")];
+    let asks = vec![SessionConfigOption::select("mode", "Mode", "build", build).category(SessionConfigOptionCategory::Mode)];
+    assert_eq!(at(home(None, &asks, None, Some("ask"))), Some(("build".into(), "ask".into(), Via::Config("mode".into()))));
 }
 
 #[test]

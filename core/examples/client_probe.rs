@@ -33,7 +33,7 @@ async fn turn(agent: &Connection, session: &str, prompt: &str) -> anyhow::Result
 async fn first_run(command: &[String], cwd: &Path, mode: Option<&str>) -> anyhow::Result<String> {
     let (tx, mut rx) = unbounded_channel();
     let agent = Connection::start(command, &[], tx).await?;
-    let main = agent.new_session(cwd, Policy::Approve, None).await?;
+    let main = agent.new_session(cwd, Policy::Approve, [None, None], Vec::new()).await?;
     match event::option(&main.config, SessionConfigOptionCategory::ThoughtLevel) {
         Some(o) => {
             let now = event::current(o);
@@ -82,7 +82,7 @@ async fn resume(command: &[String], cwd: &Path, id: &str) -> anyhow::Result<()> 
         println!("LOAD unsupported");
         return Ok(agent.close().await?);
     }
-    agent.load_session(id, cwd, Policy::Approve, None).await?;
+    agent.load_session(id, cwd, Policy::Approve, [None, None], Vec::new()).await?;
     let replayed = drain(&mut rx);
     ensure!(replayed.is_empty(), "replay leaked {} events", replayed.len());
     turn(&agent, id, "What code word did I ask you to remember? Reply with only the word.").await?;

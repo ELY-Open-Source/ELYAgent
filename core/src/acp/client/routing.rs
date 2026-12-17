@@ -1,4 +1,4 @@
-use agent_client_protocol::v1::schema::{RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate};
+use agent_client_protocol::v1::schema::{RequestPermissionOutcome, ToolKind, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
@@ -127,7 +127,13 @@ pub(super) fn cancelled() -> RequestPermissionResponse {
 }
 
 pub(super) fn answer(routes: &Routes, request: &RequestPermissionRequest) -> RequestPermissionResponse {
-    let route = lock(routes).get(&request.session_id.to_string()).map(|r| (r.policy, r.stage));
+    let route = lock(routes).get_mut(&request.session_id.to_string()).map(|r| {
+        if r.policy == Policy::Plan && r.stage == Stage::Ready && request.tool_call.fields.kind == Some(ToolKind::SwitchMode) {
+            info!(session = %request.session_id, "the agent asked to leave plan mode; refused, the plan is ready");
+            r.left_plan = true;
+        }
+        (r.policy, r.stage)
+    });
     match route {
         Some((Policy::Approve, Stage::Ready)) => permission::approve(request),
         Some((policy, stage)) => {

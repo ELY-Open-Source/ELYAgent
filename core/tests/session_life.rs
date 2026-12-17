@@ -11,6 +11,11 @@ use ely::store::Status;
 use common::{STUB, idle, workdir};
 
 fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
+    open_as(root, args, None)
+}
+
+/// Sessions with one stub agent whose Worker mode is `worker`.
+fn open_as(root: &Path, args: &[&str], worker: Option<&str>) -> Arc<Sessions> {
     let mut settings = Settings::default();
     let decl = Decl {
         id: "stub".to_owned(),
@@ -18,7 +23,7 @@ fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
         detect: STUB.to_owned(),
         command: std::iter::once(STUB).chain(args.iter().copied()).map(str::to_owned).collect(),
         main: Params::default(),
-        worker: Params::default(),
+        worker: Params { mode: worker.map(str::to_owned), args: Vec::new() },
     };
     let found = Found { id: decl.id.clone(), path: STUB.into(), version: Ok("stub".to_owned()) };
     settings.add_custom(decl).unwrap();
@@ -276,4 +281,54 @@ async fn git_writes_wait_for_the_turn_and_a_deleted_session_takes_none() {
     assert!(matches!(running_write, Err(SessionError::Running(_))), "{running_write:?}");
     assert!(running_read.is_ok() && idle_write.is_ok(), "{running_read:?} {idle_write:?}");
     assert!(matches!(deleted, Err(SessionError::NotFound(_))), "{deleted:?}");
+}
+
+#[tokio::test]
+async fn t109_plan_mode_falls_back_to_the_worker_mode_and_a_refused_exit_is_plan_ready() {
+    let root = workdir("life-plan-fallback");
+    let dirs: Vec<_> = ["a", "b", "c", "d", "e", "f"].iter().map(|n| root.join(n)).collect();
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let sessions = open_as(&root, &["--modes", "default,read-only", "--report-mode"], Some("read-only"));
+    let mut ended = Vec::new();
+    for (dir, permission, text) in [(&dirs[0], Permission::Plan, "hi"), (&dirs[1], Permission::Auto, "hi"), (&dirs[2], Permission::Plan, "`exit plan`"), (&dirs[3], Permission::Auto, "`exit plan`")] {
+        let made = sessions.create(New { permission, ..new(dir, text) }).unwrap();
+        let meta = settled(&sessions, &made.id).await;
+        let thread = std::fs::read_to_string(sessions.thread_path(&made.id, "main").unwrap()).unwrap();
+        ended.push((meta.status, meta.attention, thread));
+    }
+    let goal = sessions.create(New { permission: Permission::Plan, goal: true, ..new(&dirs[4], "`exit plan`") }).unwrap();
+    let goal = settled(&sessions, &goal.id).await;
+    let goal_users = std::fs::read_to_string(sessions.thread_path(&goal.id, "main").unwrap()).unwrap().matches("\"type\":\"user\"").count();
+    let drift = sessions.create(New { permission: Permission::Plan, ..new(&dirs[5], "hi `leave to default`") }).unwrap();
+    settled(&sessions, &drift.id).await;
+    sessions.send(&drift.id, "again".into(), Vec::new()).unwrap();
+    settled(&sessions, &drift.id).await;
+    let drifted = std::fs::read_to_string(sessions.thread_path(&drift.id, "main").unwrap()).unwrap();
+    for meta in sessions.list() {
+        sessions.delete(&meta.id).await.unwrap();
+    }
+    let mid = open_as(&root.join("mid"), &["--ack", "--delay", "2"], None);
+    let switched = mid.create(new(&dirs[0], "`exit plan`")).unwrap();
+    let start = Instant::now();
+    while !std::fs::read_to_string(mid.thread_path(&switched.id, "main").unwrap()).unwrap().contains("stub: started") {
+        assert!(start.elapsed() < Duration::from_secs(30), "the agent never got the prompt");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    mid.set_config(&switched.id, None, None, Some(Permission::Plan)).unwrap();
+    let switched = settled(&mid, &switched.id).await;
+    mid.delete(&switched.id).await.unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!((switched.status, switched.attention), (Status::Waiting, Some(Attention::Input)), "a turn that started outside plan mode is not plan ready");
+    assert_eq!((goal.status, goal.attention, goal_users), (Status::Waiting, Some(Attention::Plan), 1), "Goal waits once the plan is ready");
+    assert!(drifted.contains("stub: again [mode: read-only]"), "plan mode is set again after the agent left it between turns: {drifted}");
+    let [plan, auto, refused, allowed] = ended.try_into().unwrap();
+    assert!(plan.2.contains("stub: hi [mode: read-only]"), "plan mode without a plan mode uses the Worker mode: {}", plan.2);
+    assert_eq!((plan.0, plan.1), (Status::Waiting, Some(Attention::Plan)));
+    assert!(auto.2.contains("stub: hi [mode: default]"), "{}", auto.2);
+    assert_eq!((refused.0, refused.1), (Status::Waiting, Some(Attention::Plan)), "a refused exit from plan mode ends Cancelled with the plan ready: {}", refused.2);
+    assert!(!refused.2.contains("stub: `exit plan`"), "{}", refused.2);
+    assert_eq!((allowed.0, allowed.1), (Status::Waiting, Some(Attention::Done)), "auto approves the switch: {}", allowed.2);
 }

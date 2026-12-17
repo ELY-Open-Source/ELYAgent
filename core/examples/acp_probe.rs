@@ -32,8 +32,8 @@ async fn main() -> anyhow::Result<()> {
     });
     let agent = Connection::start(&args[sep + 1..], &[], tx).await?;
     let session = match session.as_str() {
-        "new" => agent.new_session(&cwd, Policy::Approve, None).await?,
-        id => agent.load_session(id, &cwd, Policy::Approve, None).await?,
+        "new" => agent.new_session(&cwd, Policy::Approve, [None, None], Vec::new()).await?,
+        id => agent.load_session(id, &cwd, Policy::Approve, [None, None], Vec::new()).await?,
     };
     let turn = agent.prompt(&session.id, &prompt).await?;
     agent.close().await?;

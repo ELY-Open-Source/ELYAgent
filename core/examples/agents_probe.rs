@@ -17,7 +17,7 @@ async fn refresh(decl: &ely::agents::Decl, cwd: &std::path::Path, catalog: &agen
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = Connection::start(&decl.command, &decl.main.args, tx).await?;
-    let session = agent.new_session(cwd, Policy::Approve, None).await?;
+    let session = agent.new_session(cwd, Policy::Approve, [None, None], Vec::new()).await?;
     let option = event::option(&session.config, SessionConfigOptionCategory::Model).context("model option")?.id.to_string();
     let set = agent.set_config(&session.id, &option, SessionConfigOptionValue::from(other.id.as_str())).await;
     agent.close().await?;

@@ -43,6 +43,8 @@ struct TurnEnd {
     refused: Option<anyhow::Error>,
     /// Goal's limit held the prompt back; the turn ends stuck without an error of its own.
     held: bool,
+    /// The agent ended Cancelled after asking to leave plan mode and being refused.
+    plan_ready: bool,
 }
 
 impl Sessions {
@@ -229,13 +231,13 @@ impl Sessions {
     }
     /// The single place a turn ends: records any error, closes a failed, aborted, or config-interrupted agent, then marks the end.
     async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<TurnEnd>>) {
-        let (status, failure, close_agent, aborted, completed) = match inner.await {
-            Ok(Ok(TurnEnd { refused: Some(e), .. })) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), false, false, false),
-            Ok(Ok(TurnEnd { held: true, .. })) => (Status::Stuck, None, false, false, false),
-            Ok(Ok(end)) => (Status::Waiting, None, end.close_agent, false, end.completed),
-            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false, false),
-            Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true, false),
-            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), true, false, false),
+        let (status, failure, close_agent, aborted, ended) = match inner.await {
+            Ok(Ok(TurnEnd { refused: Some(e), .. })) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), false, false, [false; 2]),
+            Ok(Ok(TurnEnd { held: true, .. })) => (Status::Stuck, None, false, false, [false; 2]),
+            Ok(Ok(end)) => (Status::Waiting, None, end.close_agent, false, [end.completed, end.plan_ready]),
+            Ok(Err(e)) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), true, false, [false; 2]),
+            Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true, [false; 2]),
+            Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), true, false, [false; 2]),
         };
         let missing = self.lock().get(&id).filter(|s| s.checkpointed < s.meta.run.turns).map(|s| s.meta.run.turns);
         if let Some(turn) = missing {
@@ -275,11 +277,11 @@ impl Sessions {
         if let Some(agent) = agent {
             close(&agent).await;
         }
-        self.finish(&id, n, status, completed).await;
+        self.finish(&id, n, status, ended).await;
     }
 
     /// Ends the turn and starts what follows it: queued messages, or Goal's next turn after reading its checklist off the lock.
-    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status, completed: bool) {
+    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status, [completed, plan_ready]: [bool; 2]) {
         let meta = self.lock().get(id).filter(|s| s.meta.goal && !s.stopping && status == Status::Waiting).map(|s| (s.meta.clone(), s.registered));
         let seen = match meta {
             Some((meta, registered)) => match tokio::task::spawn_blocking(move || goal::see(&meta, registered)).await {
@@ -309,12 +311,13 @@ impl Sessions {
         if completed && session.meta.run.turns == 1 && !session.meta.run.renamed {
             tokio::spawn(self.clone().retitle(id.to_owned()));
         }
-        let next = session.next(status, seen, completed);
+        let plan = plan_ready && session.planned;
+        let next = session.next(status, seen, [completed, plan]);
         session.ended.send_replace(n);
         self.resume_asks(id, session);
         self.drop_tickets(id, true);
         let Some((messages, delay, origin)) = next.start else {
-            let attention = life::after_turn(next.status, stopped, completed, session.planned, &session.meta);
+            let attention = life::after_turn(next.status, stopped, completed || plan, session.planned, &session.meta);
             session.meta.run.stopped = stopped;
             session.end(&self.root, next.status, attention);
             return;
@@ -366,14 +369,14 @@ impl Sessions {
         let id = id.as_str();
         if self.turn_cancelled(id, n) {
             info!(session = %id, turn = n, "turn stopped before agent was acquired");
-            return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
+            return Ok(TurnEnd::default());
         }
         self.checkpoint(id, prompt_meta.number).await;
         let agent = match self.agent(id).await {
             Ok(agent) => agent,
             Err(e) if self.turn_cancelled(id, n) => {
                 info!(session = %id, turn = n, error = %format!("{e:#}"), "turn stopped while acquiring agent");
-                return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
+                return Ok(TurnEnd::default());
             }
             Err(e) => return Err(e),
         };
@@ -398,15 +401,15 @@ impl Sessions {
                 SyncOutcome::Ready => {}
                 SyncOutcome::Cancelled => {
                     info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                    return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
+                    return Ok(TurnEnd::default());
                 }
-                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, completed: false, refused: None, held: false }),
+                SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, ..TurnEnd::default() }),
             }
             self.sync_mode(id, &agent).await?;
             let mut live = self.lock();
             let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
-                return Ok(TurnEnd { close_agent: false, completed: false, refused: None, held: false });
+                return Ok(TurnEnd::default());
             };
             if agent.needs_config(&s.meta.model, &s.meta.level) || agent.home.is_some() && agent.plan.load(Ordering::SeqCst) != (s.meta.permission == Permission::Plan) {
                 continue;
@@ -471,22 +474,23 @@ impl Sessions {
                         session.record(Kind::Usage { tokens: usage.total_tokens }).context("record turn usage")?;
                     }
                     let completed = turn.stop_reason == StopReason::EndTurn;
-                    if !completed && !self.turn_cancelled(id, n) {
+                    let plan_ready = turn.left_plan && turn.stop_reason == StopReason::Cancelled && !self.turn_cancelled(id, n);
+                    if !completed && !plan_ready && !self.turn_cancelled(id, n) {
                         warn!(session = %id, stop = ?turn.stop_reason, "agent turn ended without EndTurn");
                     } else {
-                        info!(session = %id, stop = ?turn.stop_reason, completed, "agent turn finished");
+                        info!(session = %id, stop = ?turn.stop_reason, completed, plan_ready, "agent turn finished");
                     }
-                    return Ok(TurnEnd { close_agent: false, completed, refused: None, held: false });
+                    return Ok(TurnEnd { completed, plan_ready, ..TurnEnd::default() });
                 }
             }
         }
     }
 
-    /// Switches an agent that offers a plan mode into it for the `plan` permission mode, and back to its home mode otherwise; only the turn calls it.
+    /// Sets the plan mode again at every `plan` turn, since the agent may leave it between turns, and returns to the home mode after; only the turn calls it.
     async fn sync_mode(&self, id: &str, agent: &Agent) -> anyhow::Result<()> {
         let Some(home) = &agent.home else { return Ok(()) };
         let want = self.lock().get(id).is_some_and(|s| s.meta.permission == Permission::Plan);
-        if agent.plan.load(Ordering::SeqCst) != want {
+        if want || agent.plan.load(Ordering::SeqCst) {
             if let Some(options) = agent.conn.plan(&agent.session, home, want).await? {
                 agent.update_options(options);
             }

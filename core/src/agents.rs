@@ -149,7 +149,7 @@ async fn version(path: &Path, limit: Duration) -> Result<String, String> {
 
 /// Kills the probe's process group unless the probe returned normally: timeout, error, or a cancelled future.
 #[cfg(unix)]
-struct Group(Option<u32>);
+pub(crate) struct Group(pub(crate) Option<u32>);
 
 #[cfg(unix)]
 impl Drop for Group {
@@ -195,7 +195,7 @@ pub async fn catalog(decl: &Decl, cwd: &Path) -> (Option<Caps>, Result<Catalog, 
             return (None, Err(e));
         }
     };
-    let session = acp::within(OPEN, "session/new", agent.new_session(cwd, Policy::Approve, decl.main.mode.as_deref())).await;
+    let session = acp::within(OPEN, "session/new", agent.new_session(cwd, Policy::Approve, [decl.main.mode.as_deref(), None], Vec::new())).await;
     if let Err(e) = agent.close().await {
         warn!(agent = %decl.id, error = %e, "agent exited uncleanly after the catalog session");
     }

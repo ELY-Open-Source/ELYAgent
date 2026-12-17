@@ -554,6 +554,57 @@ export const requests: Request[] = [
     "params": {
       "via": "tailscale"
     }
+  },
+  {
+    "id": 57,
+    "method": "mcp.list"
+  },
+  {
+    "id": 58,
+    "method": "mcp.save",
+    "params": {
+      "mcpServers": {}
+    }
+  },
+  {
+    "id": 59,
+    "method": "mcp.save",
+    "params": {
+      "mcpServers": {
+        "e": {
+          "type": "sse",
+          "url": "u"
+        },
+        "h": {
+          "type": "http",
+          "url": "u",
+          "headers": {
+            "H": "v"
+          }
+        },
+        "i": {
+          "type": "stdio",
+          "command": "c"
+        },
+        "s": {
+          "command": "c",
+          "args": [
+            "a"
+          ],
+          "env": {
+            "K": "v"
+          },
+          "disabled": true
+        }
+      }
+    }
+  },
+  {
+    "id": 60,
+    "method": "mcp.check",
+    "params": {
+      "name": "s"
+    }
   }
 ];
 
@@ -2100,6 +2151,45 @@ export const frames: Frame[] = [
       "method": "link.set",
       "result": {
         "login": "l"
+      }
+    }
+  },
+  {
+    "type": "reply",
+    "id": 34,
+    "reply": {
+      "method": "mcp.list",
+      "result": [
+        {
+          "name": "n",
+          "server": {
+            "type": "http",
+            "url": "u"
+          },
+          "missing": [
+            "V"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "reply",
+    "id": 35,
+    "reply": {
+      "method": "mcp.save",
+      "result": []
+    }
+  },
+  {
+    "type": "reply",
+    "id": 36,
+    "reply": {
+      "method": "mcp.check",
+      "result": {
+        "tools": [
+          "t"
+        ]
       }
     }
   }
