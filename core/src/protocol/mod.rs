@@ -1,0 +1,92 @@
+//! Frames between the frontend and Core over one WebSocket per machine; `cargo test` writes their TypeScript to `app/src/protocol/`.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::session::Meta;
+use crate::store::Event;
+
+mod call;
+mod error;
+mod reply;
+#[cfg(test)]
+mod tests;
+
+pub use call::*;
+pub use error::*;
+pub use reply::*;
+
+pub const VERSION: u32 = 2;
+/// The machine id this Core gives itself in its machine directory.
+pub const LOCAL: &str = "local";
+
+/// One entry of `GET /api/machines`, the same shape the hub returns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+}
+
+/// A frontend request: `{"id":1,"method":"session.send","params":{...}}`; `id` comes back on its reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Request {
+    pub id: u64,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+/// Everything Core sends; the first frame on a connection is `hello`.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Frame {
+    Hello {
+        #[ts(type = "2")]
+        version: u32,
+    },
+    Reply { id: u64, reply: Reply },
+    /// `id` is 0 when the request had no readable id.
+    Fail { id: u64, error: Failure },
+    /// Push: a session changed, or was deleted when `session` is null.
+    Session { id: String, session: Option<Box<Meta>> },
+    /// Push: a new event of the thread this connection last read; it may repeat events that read returned.
+    Event { session: String, thread: String, event: Event },
+    /// Push: coalesced batch of new events of the watched thread (used over Cloudflare uplink at <= 4 frames/s).
+    Events { session: String, thread: String, events: Vec<Event> },
+}
+
+/// Encodes a frame; any reply larger than `page_bytes` becomes `too_large` so the WebSocket stays open.
+pub(crate) fn encode_frame(frame: &Frame, page_bytes: usize) -> Result<String, serde_json::Error> {
+    let text = serde_json::to_string(frame)?;
+    if let Frame::Reply { id, .. } = frame
+        && text.len() > page_bytes
+    {
+        tracing::warn!(id, bytes = text.len(), limit = page_bytes, "reply exceeds frame limit");
+        let fail = Frame::Fail { id: *id, error: Failure { kind: ErrorKind::TooLarge, message: format!("reply is {} bytes; the limit is {page_bytes}", text.len()) } };
+        return serde_json::to_string(&fail);
+    }
+    Ok(text)
+}
+
+/// Cuts a page to `page_bytes` of serialized events (leaving `envelope` room) from its oldest or newest end, keeping at least one.
+pub(crate) fn fit_page(mut events: Vec<Event>, oldest: bool, page_bytes: usize, envelope: usize) -> anyhow::Result<Vec<Event>> {
+    if !oldest {
+        events.reverse();
+    }
+    let (mut total, mut keep) = (envelope, 0);
+    for event in &events {
+        total += serde_json::to_vec(event)?.len() + 1;
+        if keep > 0 && total > page_bytes {
+            break;
+        }
+        keep += 1;
+    }
+    events.truncate(keep);
+    if !oldest {
+        events.reverse();
+    }
+    Ok(events)
+}

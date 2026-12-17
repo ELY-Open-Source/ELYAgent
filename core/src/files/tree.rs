@@ -1,0 +1,301 @@
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Component, Path};
+
+use ignore::WalkBuilder;
+use tracing::{debug, info, warn};
+
+use super::git::{paths, run, untracked};
+use super::read::resolve;
+use super::{FilesError, io, pinned};
+use crate::protocol::FileEntry;
+
+/// The protocol form of `rel`, `/`-separated; None when a part is not UTF-8, as `files.read` could not take it back.
+fn slash(rel: &Path) -> Option<String> {
+    rel.components().map(|c| c.as_os_str().to_str()).collect::<Option<Vec<_>>>().map(|parts| parts.join("/"))
+}
+
+/// Non-root PermissionDenied errors are skipped so locked cache subdirectories do not break the whole file tree.
+pub(super) fn skippable_walk_error(e: &ignore::Error, root: &Path) -> bool {
+    match e {
+        ignore::Error::WithDepth { depth, err } => *depth > 0 && skippable_walk_error(err, root),
+        ignore::Error::WithPath { path, err } => path != root && skippable_walk_error(err, root),
+        ignore::Error::Partial(errs) => !errs.is_empty() && errs.iter().all(|err| skippable_walk_error(err, root)),
+        ignore::Error::Io(io) => io.kind() == io::ErrorKind::PermissionDenied,
+        _ => false,
+    }
+}
+
+/// Collects relative paths of skipped non-root PermissionDenied entries so the tree omits them and their descendants.
+pub(super) fn skipped_paths(e: &ignore::Error, root: &Path, out: &mut HashSet<String>) {
+    match e {
+        ignore::Error::WithDepth { err, .. } => skipped_paths(err, root, out),
+        ignore::Error::WithPath { path, .. } => {
+            if let Ok(rel) = path.strip_prefix(root)
+                && let Some(rel) = slash(rel)
+                && !rel.is_empty()
+            {
+                out.insert(rel);
+            }
+        }
+        ignore::Error::Partial(errs) => {
+            for err in errs {
+                skipped_paths(err, root, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the walk to `folder` passes through `path` or lists it.
+fn on_way(folder: &str, path: &str) -> bool {
+    folder == path || folder.starts_with(&format!("{path}/")) || parent_of(path) == folder
+}
+
+/// The folder holding `path`, `""` at the root.
+fn parent_of(path: &str) -> &str {
+    path.rfind('/').map_or("", |i| &path[..i])
+}
+
+/// True when `path` is itself a skipped unreadable entry or sits beneath one.
+pub(super) fn under_skipped(path: &str, skipped: &HashSet<String>) -> bool {
+    if skipped.is_empty() {
+        return false;
+    }
+    let mut cur = path;
+    loop {
+        if skipped.contains(cur) {
+            return true;
+        }
+        match cur.rfind('/') {
+            Some(i) => cur = &cur[..i],
+            None => return false,
+        }
+    }
+}
+
+/// The files and directories directly in folder `sub` of `dir` (the root when None) that .gitignore does not exclude, changed files first; the root also lists every changed file below it; `.git` is left out.
+pub fn tree(dir: &Path, base: Option<&str>, sub: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+    pinned(dir, || {
+        let folder = folder(dir, sub)?;
+        walk(dir, base, Some(&folder))
+    })
+}
+
+/// Up to FIND_FILES files anywhere under `dir` that .gitignore does not exclude, for the composer's `@` menu; changed files first.
+pub fn find(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+    pinned(dir, || Ok(walk(dir, base, None)?.into_iter().filter(|e| !e.dir).take(FIND_FILES).collect()))
+}
+
+/// Most files `find` walks to and returns.
+pub const FIND_FILES: usize = 5000;
+
+/// The checked folder `sub` of `dir`, `/`-separated without a trailing `/`; `""` for the root.
+fn folder(dir: &Path, sub: Option<&str>) -> Result<String, FilesError> {
+    Ok(match sub.filter(|s| !s.is_empty()) {
+        None => String::new(),
+        Some(raw) => {
+            let sub = raw.strip_suffix('/').unwrap_or(raw);
+            let odd = sub.split('/').any(|s| s.is_empty() || s == "." || s == "..");
+            if odd || sub.contains('\\') || Path::new(sub).components().any(|c| !matches!(c, Component::Normal(_))) {
+                warn!(dir = %dir.display(), path = raw, "folder outside the session directory refused");
+                return Err(FilesError::Outside(raw.to_owned()));
+            }
+            let path = resolve(dir, sub)?;
+            if !fs::metadata(&path).map_err(io(format!("stat {sub}")))?.is_dir() {
+                return Err(FilesError::NotFound(sub.to_owned()));
+            }
+            fs::read_dir(&path).map_err(io(format!("list {sub}")))?;
+            sub.to_owned()
+        }
+    })
+}
+
+/// Entries directly in `folder`, the root also with every changed file; with no folder, every entry down to FIND_FILES files.
+fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+    let depth = folder.map(|f| if f.is_empty() { 1 } else { f.split('/').count() + 1 });
+
+    let changed: Vec<OsString> = match base {
+        Some(base) => {
+            let mut changed = paths(run(dir, ["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv", base, "--"], &[0])?)?;
+            changed.extend(untracked(dir)?);
+            changed
+        }
+        None => Vec::new(),
+    };
+    let names: HashSet<String> = changed.iter().filter_map(|p| slash(Path::new(p))).collect();
+    let (root, want) = (dir.to_path_buf(), folder.map(str::to_owned));
+    let walk = WalkBuilder::new(dir)
+        .max_depth(depth)
+        .standard_filters(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .parents(true)
+        .require_git(false)
+        .filter_entry(move |e| {
+            let utf8 = e.file_name().to_str().is_some();
+            if !utf8 {
+                warn!(path = %e.path().display(), "name is not UTF-8; left out of the file tree");
+            }
+            utf8 && e.file_name() != ".git" && e.path().strip_prefix(&root).ok().and_then(slash).is_some_and(|p| p.is_empty() || want.as_deref().is_none_or(|w| on_way(w, &p)))
+        })
+        .build();
+    let mut entries = Vec::new();
+    let mut skipped = HashSet::new();
+    let mut files = 0;
+    for entry in walk {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if skippable_walk_error(&e, dir) => {
+                skipped_paths(&e, dir, &mut skipped);
+                warn!(dir = %dir.display(), error = %e, "unreadable entry skipped in file tree");
+                continue;
+            }
+            Err(e) => return Err(FilesError::Io(format!("list {}: {e}", dir.display()))),
+        };
+        if let Some(e) = entry.error() {
+            return Err(FilesError::Io(format!("list {}: {e}", dir.display())));
+        }
+        let Ok(rel) = entry.path().strip_prefix(dir) else { continue };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let Some(path) = slash(rel) else { continue };
+        if folder.is_some_and(|f| parent_of(&path) != f) {
+            continue;
+        }
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+        if is_dir && folder.is_some() {
+            match fs::read_dir(entry.path()) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    warn!(dir = %dir.display(), %path, error = %e, "unreadable folder skipped in file tree");
+                    skipped.insert(path);
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(FilesError::Io(format!("list {path}: {e}"))),
+            }
+        }
+        entries.push(FileEntry { changed: !is_dir && names.contains(&path), path, dir: is_dir });
+        if folder.is_none() && !is_dir {
+            files += 1;
+            if files == FIND_FILES {
+                info!(dir = %dir.display(), limit = FIND_FILES, "file list stopped at its limit");
+                break;
+            }
+        }
+    }
+    if !skipped.is_empty() {
+        entries.retain(|e| !under_skipped(&e.path, &skipped));
+    }
+    let mut root_canon = None;
+    let mut listed: HashSet<String> = entries.iter().map(|e| e.path.clone()).collect();
+    let mut readable: HashSet<String> = entries.iter().filter(|e| e.dir).map(|e| e.path.clone()).collect();
+    for rel in changed.iter().filter(|_| folder.is_none_or(str::is_empty)) {
+        let rel = Path::new(rel);
+        let Some(path) = slash(rel) else {
+            warn!(dir = %dir.display(), path = %rel.display(), "changed name is not UTF-8; left out of the file tree");
+            continue;
+        };
+        if listed.contains(&path) {
+            continue;
+        }
+        if under_skipped(&path, &skipped) {
+            warn!(dir = %dir.display(), %path, "changed entry under skipped unreadable directory omitted");
+            continue;
+        }
+        if !folders_readable(dir, &path, &mut readable, &mut skipped)? {
+            continue;
+        }
+        let full = dir.join(rel);
+        let meta = match fs::symlink_metadata(&full) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                warn!(dir = %dir.display(), %path, error = %e, "unreadable changed entry skipped in file tree");
+                continue;
+            }
+            Err(e) => return Err(FilesError::Io(format!("stat {path}: {e}"))),
+            Ok(meta) if meta.is_dir() => {
+                debug!(dir = %dir.display(), %path, "changed path is now a folder; its files are listed instead");
+                continue;
+            }
+            Ok(meta) => meta,
+        };
+        // On case-insensitive volumes a git index entry may differ in casing from the on-disk unreadable directory.
+        if !skipped.is_empty() && root_canon.is_none() {
+            root_canon = Some(fs::canonicalize(dir).map_err(io(format!("canonicalize {}", dir.display())))?);
+        }
+        if let Some(root_c) = &root_canon {
+            let probe = if meta.file_type().is_symlink() { full.parent().unwrap_or(dir) } else { &full };
+            match fs::canonicalize(probe) {
+                Ok(real) => {
+                    if let Ok(real_rel) = real.strip_prefix(root_c)
+                        && let Some(real_path) = slash(real_rel)
+                        && under_skipped(&real_path, &skipped)
+                    {
+                        warn!(dir = %dir.display(), %path, resolved = %real_path, "changed entry resolving inside skipped unreadable directory omitted");
+                        continue;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    warn!(dir = %dir.display(), %path, error = %e, "unreadable changed entry skipped in file tree");
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(FilesError::Io(format!("canonicalize {path}: {e}"))),
+            }
+        }
+        debug!(dir = %dir.display(), %path, "changed file under an ignore rule listed");
+        for parent in rel.ancestors().skip(1).filter_map(slash).filter(|p| !p.is_empty()) {
+            if listed.insert(parent.clone()) {
+                entries.push(FileEntry { path: parent, dir: true, changed: false });
+            }
+        }
+        listed.insert(path.clone());
+        entries.push(FileEntry { path, dir: false, changed: true });
+    }
+    entries.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
+    info!(dir = %dir.display(), folder = folder.unwrap_or("*"), entries = entries.len(), changed = names.len(), "file tree listed");
+    Ok(entries)
+}
+
+/// Whether every folder above changed entry `path` is a real folder that can be listed; an unreadable one joins `skipped`, as the walk would have left it out.
+fn folders_readable(dir: &Path, path: &str, readable: &mut HashSet<String>, skipped: &mut HashSet<String>) -> Result<bool, FilesError> {
+    let mut folders: Vec<&str> = Path::new(path).ancestors().skip(1).filter_map(|p| p.to_str()).filter(|p| !p.is_empty()).collect();
+    folders.reverse();
+    for folder in folders {
+        if readable.contains(folder) {
+            continue;
+        }
+        match fs::symlink_metadata(dir.join(folder)) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                debug!(dir = %dir.display(), %path, %folder, "changed entry under a link or a file omitted");
+                return Ok(false);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                warn!(dir = %dir.display(), %path, %folder, error = %e, "changed entry under unreadable directory omitted");
+                skipped.insert(folder.to_owned());
+                return Ok(false);
+            }
+            Err(e) => return Err(FilesError::Io(format!("stat {folder}: {e}"))),
+        }
+        match fs::read_dir(dir.join(folder)) {
+            Ok(_) => {
+                readable.insert(folder.to_owned());
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                warn!(dir = %dir.display(), %path, %folder, error = %e, "changed entry under unreadable directory omitted");
+                skipped.insert(folder.to_owned());
+                return Ok(false);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(FilesError::Io(format!("list {folder}: {e}"))),
+        }
+    }
+    Ok(true)
+}

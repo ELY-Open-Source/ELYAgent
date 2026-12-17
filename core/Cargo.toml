@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "ely-stub"
-path = "tests/stub/agent.rs"
+path = "tests/stub/agent/main.rs"
 test = false
 
 [[bin]]

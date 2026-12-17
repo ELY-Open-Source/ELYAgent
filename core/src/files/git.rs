@@ -1,0 +1,166 @@
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use tracing::{debug, info, warn};
+
+use super::{FilesError, pinned};
+use crate::server::PAGE_BYTES;
+
+/// Variables that point git at another repository, index or object store (`git rev-parse --local-env-vars`).
+pub(crate) const LOCAL_ENV: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+pub(super) fn git<I, S>(dir: &Path, args: I) -> io::Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    git_env(dir, args, &[])
+}
+
+/// Runs git in `dir` without the caller's repository variables, then with `env` set.
+pub(crate) fn git_env<I, S>(dir: &Path, args: I, env: &[(&str, &OsStr)]) -> io::Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).arg("--no-optional-locks").arg("--no-lazy-fetch").args(args).stdin(Stdio::null()).env("LC_ALL", "C").env("LANGUAGE", "C");
+    for name in LOCAL_ENV {
+        cmd.env_remove(name);
+    }
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    cmd.output()
+}
+
+/// Runs git and returns its stdout; an exit code outside `ok` is an error carrying stderr.
+pub(super) fn run<I, S>(dir: &Path, args: I, ok: &[i32]) -> Result<Vec<u8>, FilesError>
+where
+    I: IntoIterator<Item = S> + Clone,
+    S: AsRef<OsStr>,
+{
+    run_env(dir, args, ok, &[])
+}
+
+/// `run` with `env` set for git.
+pub(crate) fn run_env<I, S>(dir: &Path, args: I, ok: &[i32], env: &[(&str, &OsStr)]) -> Result<Vec<u8>, FilesError>
+where
+    I: IntoIterator<Item = S> + Clone,
+    S: AsRef<OsStr>,
+{
+    let line = args.clone().into_iter().map(|a| a.as_ref().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+    let out = git_env(dir, args, env).map_err(|e| FilesError::Git(format!("run git {line}: {e}")))?;
+    if !out.status.code().is_some_and(|c| ok.contains(&c)) {
+        return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    debug!(dir = %dir.display(), command = %line, bytes = out.stdout.len(), "git ran");
+    Ok(out.stdout)
+}
+
+/// The commit a new session's diff is taken against: HEAD, the empty tree in a repository without commits, or None outside a work tree or without git.
+pub fn base(dir: &Path) -> Result<Option<String>, FilesError> {
+    let inside = match git(dir, ["rev-parse", "--is-inside-work-tree"]) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            info!(dir = %dir.display(), "git is not installed; the session has no diff base");
+            return Ok(None);
+        }
+        Err(e) => return Err(FilesError::Git(format!("run git rev-parse: {e}"))),
+        Ok(out) => out,
+    };
+    let stderr = String::from_utf8_lossy(&inside.stderr);
+    if !inside.status.success() && !stderr.contains("not a git repository") {
+        return Err(FilesError::Git(format!("git rev-parse --is-inside-work-tree exited with {}: {}", inside.status, stderr.trim())));
+    }
+    if inside.stdout.trim_ascii() != b"true" {
+        info!(dir = %dir.display(), stderr = %stderr.trim(), "not a git work tree; the session has no diff base");
+        return Ok(None);
+    }
+    let base = match run(dir, ["rev-parse", "--verify", "--quiet", "HEAD"], &[0, 1])?.trim_ascii() {
+        b"" => run(dir, ["hash-object", "-t", "tree", "--stdin"], &[0])?,
+        _ => run(dir, ["rev-parse", "--verify", "HEAD^{commit}"], &[0])?,
+    };
+    let base = String::from_utf8(base.trim_ascii().to_vec()).map_err(|_| FilesError::Git("commit id is not UTF-8".to_owned()))?;
+    info!(dir = %dir.display(), %base, "session diff base");
+    Ok(Some(base))
+}
+
+/// NUL-separated paths as git wrote them; on Unix they may be any bytes, on Windows git writes UTF-8.
+pub(super) fn paths(out: Vec<u8>) -> Result<Vec<OsString>, FilesError> {
+    out.split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| -> Result<OsString, FilesError> {
+            #[cfg(unix)]
+            return Ok(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(p).to_owned());
+            #[cfg(windows)]
+            String::from_utf8(p.to_vec()).map(OsString::from).map_err(|_| FilesError::Git(format!("path {} is not UTF-8", String::from_utf8_lossy(p))))
+        })
+        .collect()
+}
+
+pub(super) fn untracked(dir: &Path) -> Result<Vec<OsString>, FilesError> {
+    paths(run(dir, ["ls-files", "--others", "--exclude-standard", "-z"], &[0])?)
+}
+
+/// The diff from `revs[0]` to the working tree, or to `revs[1]`, limited to `dir` and `PAGE_BYTES`.
+pub(crate) fn tree_diff(dir: &Path, revs: &[&str]) -> Result<Vec<u8>, FilesError> {
+    let mut args = vec!["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", "--relative"];
+    args.extend(revs);
+    args.push("--");
+    let out = run(dir, args, &[0])?;
+    if out.len() > PAGE_BYTES {
+        warn!(dir = %dir.display(), bytes = out.len(), limit = PAGE_BYTES, "diff exceeds size limit");
+        return Err(FilesError::TooLarge { path: "diff".into(), len: out.len() as u64, limit: PAGE_BYTES as u64 });
+    }
+    Ok(out)
+}
+
+/// The unified diff from the session's base commit to the working tree, untracked files included as new files.
+pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
+    let base = base.ok_or(FilesError::NoGit)?;
+    pinned(dir, || {
+        let mut out = tree_diff(dir, &[base])?;
+        let new = untracked(dir)?;
+        for path in &new {
+            let mut args = ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null"]
+                .map(OsStr::new)
+                .to_vec();
+            args.push(path);
+            let new_file = git(dir, &args).map_err(|e| FilesError::Git(format!("run git diff --no-index {}: {e}", path.to_string_lossy())))?;
+            let stderr = String::from_utf8_lossy(&new_file.stderr);
+            if new_file.status.code() != Some(1) || new_file.stdout.is_empty() {
+                return Err(FilesError::Git(format!("git diff --no-index {} exited with {}: {}", path.to_string_lossy(), new_file.status, stderr.trim())));
+            }
+            if !stderr.trim().is_empty() {
+                warn!(dir = %dir.display(), path = %path.to_string_lossy(), stderr = %stderr.trim(), "git diff --no-index warned");
+            }
+            out.extend(new_file.stdout);
+            if out.len() > PAGE_BYTES {
+                warn!(dir = %dir.display(), bytes = out.len(), limit = PAGE_BYTES, "diff exceeds size limit");
+                return Err(FilesError::TooLarge { path: "diff".into(), len: out.len() as u64, limit: PAGE_BYTES as u64 });
+            }
+        }
+        info!(dir = %dir.display(), %base, untracked = new.len(), bytes = out.len(), "diff taken");
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    })
+}

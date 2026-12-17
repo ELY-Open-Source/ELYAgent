@@ -13,15 +13,15 @@
 
 ### 2. 不勾开关：一条消息一轮、无 Worker 线程、结束转等你 — `[x]`
 
-- 实测（Windows）：`core/tests/session.rs` `one_message_runs_one_turn_without_workers_then_waits` 与 `core/tests/protocol.rs` `the_desktop_app_connects_with_no_setup`（驱动 `app/src/.e2e/desktop.test.tsx`）均通过。单条消息只执行一轮，无 Worker 线程，主线程事件为 `user -> running -> text -> waiting`，会话状态为 `waiting`。
+- 实测（Windows）：`core/tests/session.rs` `one_message_runs_one_turn_without_workers_then_waits` 与 `core/tests/protocol/socket.rs` `the_desktop_app_connects_with_no_setup`（驱动 `app/src/.e2e/desktop.test.tsx`）均通过。单条消息只执行一轮，无 Worker 线程，主线程事件为 `user -> running -> text -> waiting`，会话状态为 `waiting`。
 
 ### 3. 只勾 Goal、5 步任务：登记清单并无人值守跑完，无 `[ ]`，状态完成 — `[x]`
 
-- 实测（Windows）：`core/tests/protocol.rs` `goal_runs_a_registered_checklist_to_done` 通过。不启用 Swarm，经真实 `ely tasks TASKS.md` 登记 5 项清单，Core 自动发送 5 次 `Continue` 无人值守跑完，最终 `TASKS.md` 无 `[ ]` 且含 5 项 `- [x]`，`progress = {open: 0, done: 5, failed: 0}`，状态变为 `done`。
+- 实测（Windows）：`core/tests/protocol/goal.rs` `goal_runs_a_registered_checklist_to_done` 通过。不启用 Swarm，经真实 `ely tasks TASKS.md` 登记 5 项清单，Core 自动发送 5 次 `Continue` 无人值守跑完，最终 `TASKS.md` 无 `[ ]` 且含 5 项 `- [x]`，`progress = {open: 0, done: 5, failed: 0}`，状态变为 `done`。
 
 ### 4. 只勾 Swarm：按默认工作流建全部角色；换默认工作流后新建会话角色随之改变 — `[x]`
 
-- 实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_4_swarm_default_workflow_and_switching_default` 与 `core/tests/protocol.rs` `swarm_sessions_consult_workers_with_ely_ask` 均通过。默认工作流 `ely` 建出 `advisor`、`reviewer`、`writer` 全部 3 个角色（不勾 Goal，一轮后转 `waiting`）；保存 `qa-flow`（角色 `tester`）并设为默认后，新建会话角色变为 `tester`。
+- 实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_4_swarm_default_workflow_and_switching_default` 与 `core/tests/protocol/swarm.rs` `swarm_sessions_consult_workers_with_ely_ask` 均通过。默认工作流 `ely` 建出 `advisor`、`reviewer`、`writer` 全部 3 个角色（不勾 Goal，一轮后转 `waiting`）；保存 `qa-flow`（角色 `tester`）并设为默认后，新建会话角色变为 `tester`。
 
 ### 5. 同时勾 Goal 和 Swarm，内置工作流 + 5 任务示例 PRD：无人值守跑完，每条任务有对应提交 — `[x]`
 
@@ -35,7 +35,7 @@
 ### 7. Goal 运行中杀掉 Core 再启动：自动续跑，各线程序号连续无重复 — `[x]`
 
 - 实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_7_kill_real_core_process_and_restart_resumes_goal` 三平台全部通过（Windows 36.66 s、macOS 31.55 s、Linux Omarchy 30.77 s 含全部 5 项）。测试起真实独立 Core 子进程运行 Goal + Swarm（`main`、`advisor`、`writer`、`reviewer`）5 任务会话：第 1 轮先完成 `advisor` 咨询并登记 `TASKS.md`，第 2 轮完成 `writer` 咨询并进入 `reviewer`（`--delay 3`）运行态后立即强杀 Core；进程退出后通过 `ely::store::read` 逐线程校验崩溃前状态（`main` 与 `reviewer` 末态均为 `Running`，`advisor` 与 `writer` 均非空且末态为 `Waiting`）。随后重启新 Core 子进程指向同一数据目录，自动续跑至 `done`（`5 done / 0 open`），全部 4 条线程（`main`、`advisor`、`writer`、`reviewer`）严格保留崩溃前前缀、序号连续 `1..=N` 无重复，`reviewer` 在崩溃前缀后恰好补写 `waiting` 并续接后续咨询，`main` 用户消息保持恰好 1 条初始 + 5 条 `Continue` 无重复。
-- 补充实测（Windows）：`core/tests/protocol.rs` `a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn` 与 `core/tests/session.rs` `a_restarted_core_continues_running_goal_sessions_only` 均通过（确认仅开着 Goal 的运行中会话自动续跑，普通会话标为 `waiting`）。
+- 补充实测（Windows）：`core/tests/protocol/goal.rs` `a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn` 与 `core/tests/session.rs` `a_restarted_core_continues_running_goal_sessions_only` 均通过（确认仅开着 Goal 的运行中会话自动续跑，普通会话标为 `waiting`）。
 
 ## Agent（8–11）
 
@@ -88,7 +88,7 @@
 ### 11. 添加自定义 ACP agent：自检通过前不能选作 Worker，通过后可以 — `[x]`
 
 - 实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_11_custom_agent_blocked_as_worker_before_self_check_and_allowed_after` 三平台全部通过。添加带 `--delay 1` 的自定义 ACP agent 后立即调用 `workflows.save` 将其作为 Worker 角色被拒绝（`not_worker`）；待 Core 自动后台自检完成（`checking = false, fit = worker`）后启用并再次保存工作流通过。
-- 前端与 Core 补充实测：`core/tests/check.rs` 2/2、`core/tests/protocol.rs` `an_added_agent_without_results_is_checked_when_core_starts`、`app/src/settings/AgentsPage.test.tsx` 自定义 agent 添加/自检轮询/解锁测试均通过。
+- 前端与 Core 补充实测：`core/tests/check.rs` 2/2、`core/tests/protocol/agents.rs` `an_added_agent_without_results_is_checked_when_core_starts`、`app/src/settings/AgentsPage.test.tsx` 自定义 agent 添加/自检轮询/解锁测试均通过。
 
 ## 工作流（12–14）
 
@@ -98,18 +98,18 @@
   - 在设置 → 工作流界面新建 `qa-tester`，添加自定义角色 `tester`（选 `Tester Stub`）、填写 prompt、保存并点击设为默认（`id:workflow-default-qa-tester`）。
   - 关闭设置后在主输入区通过真实文件夹浏览器选 `project-swarm`、勾选 Swarm（确认默认工作流为 `qa-tester`）并发出 `` `ask tester: verify login flow` ``。
   - 确认侧栏会话下出现 `tester` 行（`id:worker-title:local:<sid>:tester`），主线程显示 `Asked tester` 与回复 `[ask tester -> stub: verify login flow]`；点击 `tester` 行后顶栏显示返回键（`id:thread-back`）与标题 `tester`（`id:thread-title`），主线程 `[ask tester ->` 包装消失，显示 `tester` 线程独有的原始提问与回复且无输入框。
-- 补充实测（Windows）：`core/tests/protocol.rs` `swarm_sessions_consult_workers_with_ely_ask` 与 `app/src/settings/WorkflowsPage.test.tsx` 通过。
+- 补充实测（Windows）：`core/tests/protocol/swarm.rs` `swarm_sessions_consult_workers_with_ely_ask` 与 `app/src/settings/WorkflowsPage.test.tsx` 通过。
 
 ### 13. Swarm 会话全程中主线程用户消息数 = 人工发送数 + 自动「继续」数，Worker 回复未作为消息出现在主线程 — `[x]`
 
 - 实测（Windows）：`core/tests/acceptance_t44.rs` `acceptance_12_and_13_custom_tester_workflow_and_main_user_counts` 同时校验两种会话的主线程逐轮事件结构：
   - 纯 Swarm 会话（经真实 UI 人工发送 2 条、均咨询 `tester`）：主线程恰好 10 条事件（`["user","status","consult","text","status"]` 重复 2 轮），`type == "user"` 恰好 2 条、`type == "text"` 恰好 2 条（每轮仅主 agent 自身 1 条回复，无作为独立 `user` 或 `text` 事件插入的 Worker 回复）；`tester` 线程独立记录 2 条回复（`stub: verify login flow`、`stub: verify checkout flow`）。
   - Goal + Swarm 5 任务会话（2 次人工发送 + 5 次自动 `Continue`，跨 `advisor`/`writer`/`reviewer` 咨询）：主线程 `type == "user"` 恰好 7 条（`["Finish all 5 tasks", "Continue" × 5, "`ask reviewer: final sanity check`"]`），逐轮事件检查确认恰好 7 轮且每轮仅 1 条主 agent `text`（无独立插入的 Worker 回复、无 `failed:`、末轮主回复以 `[ask reviewer -> stub: final sanity check]` 结尾）；`advisor`/`writer`/`reviewer` 各自线程记录其全部回复（含末轮 `stub: final sanity check`）。
-- 补充实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_5` 与 `core/tests/protocol.rs` `swarm_sessions_consult_workers_with_ely_ask` 均通过。
+- 补充实测（Windows、macOS、Linux）：`core/tests/acceptance.rs` `acceptance_5` 与 `core/tests/protocol/swarm.rs` `swarm_sessions_consult_workers_with_ely_ask` 均通过。
 
 ### 14. `reviewer` 换 12 分钟回复的测试桩：主 agent 经 `PENDING` 与 `ely wait` 取到回复，无重发、无跳过 — `[x]`
 
-- 实测（Windows）：`core/tests/protocol.rs` `a_slow_worker_is_waited_for_through_pending_and_ely_wait`（`--ignored`，真实耗时 **723.23 s**，PASS）。`reviewer` 使用 `--slow 720`（12 分钟）测试桩，主 agent 调 `ely ask reviewer` 在 480 s 阻塞上限后收到 `PENDING <ticket>`，继而调 `ely wait <ticket>` 取回回复 `[ask reviewer -> PENDING; wait -> stub: SLOW review]`；`consult.ms >= 720_000`；`reviewer` 线程内 `type == "user"` 恰好 1 条（未重发、未跳过）。
+- 实测（Windows）：`core/tests/protocol/swarm.rs` `a_slow_worker_is_waited_for_through_pending_and_ely_wait`（`--ignored`，真实耗时 **723.23 s**，PASS）。`reviewer` 使用 `--slow 720`（12 分钟）测试桩，主 agent 调 `ely ask reviewer` 在 480 s 阻塞上限后收到 `PENDING <ticket>`，继而调 `ely wait <ticket>` 取回回复 `[ask reviewer -> PENDING; wait -> stub: SLOW review]`；`consult.ms >= 720_000`；`reviewer` 线程内 `type == "user"` 恰好 1 条（未重发、未跳过）。
 
 ## 追问与文件（15–16）
 
@@ -126,7 +126,7 @@
 - 实测（Windows）：`core/tests/acceptance_t44.rs` `acceptance_15_and_16_live_followup_and_files_overlay_security` 驱动真实 Core（隔离 `git` 路径）与真实 `App.tsx`（`app/src/.e2e/t44_panel.test.tsx`）全栈通过：
   - 仓库基线含干净文件 `a-clean.txt`、`m-clean.txt`，工作区改动/新增字典序靠后的 `z-changed.txt`。切至文件浮层后，`id:files-row-c:z-changed.txt` 布局纵坐标位于 `a-clean.txt` 与 `m-clean.txt` 之上且带改动标记，点击可打开查看内容 `"modified line"`。
   - 经真实 Core WebSocket 请求目录外文件（`../outside-secret.txt`、`sub/../../outside-secret.txt` 以及目录外绝对路径）全部返回 `outside_dir` 拒绝，目录内 `z-changed.txt` 正常读取。
-- 补充实测：macOS（10/10）与 Linux Omarchy（11/11）通过 `core/src/files.rs` 含 `#[cfg(unix)]` 符号链接逃逸拒绝单测（`read_returns_text_and_refuses_paths_outside_the_directory` 与 `a_session_directory_turned_into_a_link_is_refused`）；Windows 通过 `core/tests/protocol.rs` `sessions_threads_and_agents_over_the_socket`、`core/src/files.rs` 非 Unix 单测与 `app/src/panel/FilesPanel.test.tsx`。
+- 补充实测：macOS（10/10）与 Linux Omarchy（11/11）通过 `core/src/files/tests.rs` 含 `#[cfg(unix)]` 符号链接逃逸拒绝单测（`read_returns_text_and_refuses_paths_outside_the_directory` 与 `a_session_directory_turned_into_a_link_is_refused`）；Windows 通过 `core/tests/protocol/socket.rs` `sessions_threads_and_agents_over_the_socket`、`core/src/files/tests.rs` 非 Unix 单测与 `app/src/panel/FilesPanel.test.tsx`。
 
 ## 连接（17–21）
 
@@ -135,7 +135,7 @@
 - 实测（Windows）：`core/tests/acceptance_t45.rs` `acceptance_17_desktop_zero_setup_via_ui_composer` 驱动随机 64 位令牌且无 `link.json` 的真实隔离 Core 与真实 `App.tsx`（`app/src/.e2e/t45_zero_setup.test.tsx`，带 `assertIsolatedCore()` 守卫）通过：
   - 零连接配置自动连上本机 Core，系统栏图标初始化为 `idle.svg`；经文件夹浏览器选 `project-zero`，不勾 Goal 与 Swarm，经真实输入卡片发出 `"hello zero setup"`。
   - 系统栏按 `[idle, running, idle]` 切换，对话流显示 `stub: hello zero setup`，Core 状态变为 `waiting`、`goal=false`、`workflow=null`、`workers=[]`，主线程恰好 4 条事件（`user:hello zero setup`、`status:running`、`text:stub: hello zero setup`、`status:waiting`）。
-- 补充实测（Windows）：`core/tests/protocol.rs` `the_desktop_app_connects_with_no_setup`（驱动 `app/src/.e2e/desktop.test.tsx`）通过。
+- 补充实测（Windows）：`core/tests/protocol/socket.rs` `the_desktop_app_connects_with_no_setup`（驱动 `app/src/.e2e/desktop.test.tsx`）通过。
 
 ### 18. 两种方式各做一遍：2 台机器 + 1 部手机，双方均见两机会话并可发消息与停止；Tailscale 无应用、无地址 — `[!]`
 
@@ -157,7 +157,7 @@
 - tailnet 其他登录名用户（初次拒连有测试；存续期间登录名变更断开证据不足且有已知竞态，记 `[!]`）：
   - 初次接入拒收不同登录名：`tailnet/` `TestIncomingAndOutboundWSRelay`、`core/tests/tailscale.rs`（`/api/tailnet` 同登录名门禁）与 `app/ext/ely-tailscale` `lookup_rejects_other_login_offline_and_expired_peers` 通过。
   - 未过审/证据不足（见 `TASKS.md` T39 未解决）：`tailnet/tailnet_test.go:621–635` `TestIncomingRelayClosesOnIdentityChangeAndPausedPeerExpiry` 被 reviewer 第 3 轮认定客户端 3 秒读超时自断会造成假通过，不能证明服务端在存续期间登录名变更后主动断开；且 T39 另有两处旧状态快照写回竞态（`tailnet/main.go:168–221`、`core/src/link/mod.rs:196–208`）未修复。
-- 不带本机令牌的回环连接（已通过，Windows）：`core/tests/protocol.rs` `machine_directory_and_tunnel_need_the_local_token`、`core/tests/acceptance_t45.rs` 与 Android/iOS `mobile-tailscale.test.tsx` 均实测无令牌或错令牌访问回环接口返回 `401`。
+- 不带本机令牌的回环连接（已通过，Windows）：`core/tests/protocol/socket.rs` `machine_directory_and_tunnel_need_the_local_token`、`core/tests/acceptance_t45.rs` 与 Android/iOS `mobile-tailscale.test.tsx` 均实测无令牌或错令牌访问回环接口返回 `401`。
 
 ### 20. Cloudflare 模拟日（3 台机器，2 个会话各观看 8 小时）请求数 ≤ 免费额度 30% — `[x]`
 
@@ -225,7 +225,7 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 
 ### 26. 能力表门控控件（T68）— `[!]`
 
-- `core/src/agents_cache.rs` 单测 `caps_keep_the_newest_handshake_apart_from_the_model_catalog`、`core/tests/check.rs` 2/2；`app/src/composer/Extras.test.tsx`「an agent without images offers no attach key…」、`app/src/composer/Approval.test.tsx`「an agent whose caps list no plan mode is not offered Plan」。
+- `core/src/agents_cache/tests.rs` 单测 `caps_keep_the_newest_handshake_apart_from_the_model_catalog`、`core/tests/check.rs` 2/2；`app/src/composer/Extras.test.tsx`「an agent without images offers no attach key…」、`app/src/composer/Approval.test.tsx`「an agent whose caps list no plan mode is not offered Plan」。
 - 未解决：`TASKS.md` T68。
 
 ### 27. 权限模式与审批卡（T69、T82）— `[!]`

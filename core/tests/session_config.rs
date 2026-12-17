@@ -743,8 +743,10 @@ async fn config_changed_during_running_turn_applies_to_next_turn_and_survives_re
         .ok("session.create", json!({"dir": work, "agent": "cfg", "model": "m1", "level": "low", "text": "running-turn"}))
         .await;
     let sid = created["id"].as_str().unwrap().to_owned();
-    client.ok("thread.read", json!({"session": &sid, "thread": "main"})).await;
-    client.wait_text(&sid, "stub: started").await;
+    let read = client.ok("thread.read", json!({"session": &sid, "thread": "main"})).await;
+    if !read.as_array().unwrap().iter().any(|e| e["text"] == "stub: started") {
+        client.wait_text(&sid, "stub: started").await;
+    }
 
     // Change config while turn 1 is still running: turn 1 finishes on m1/low, turn 2 applies m2/high.
     client.ok("session.config", json!({"session": &sid, "model": "m2", "level": "high"})).await;

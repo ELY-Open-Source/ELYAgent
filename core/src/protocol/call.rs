@@ -1,0 +1,440 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::agents::Decl;
+use crate::session::Permission;
+
+/// The 29 requests.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "method", content = "params")]
+#[ts(export)]
+pub enum Call {
+    #[serde(rename = "sessions.list")]
+    SessionsList,
+    #[serde(rename = "session.create")]
+    SessionCreate(Create),
+    #[serde(rename = "session.send")]
+    SessionSend(Send),
+    #[serde(rename = "session.stop")]
+    SessionStop(Target),
+    #[serde(rename = "session.delete")]
+    SessionDelete(Target),
+    #[serde(rename = "session.goal")]
+    SessionGoal(GoalSwitch),
+    #[serde(rename = "session.config")]
+    SessionConfig(SessionConfig),
+    #[serde(rename = "session.swarm")]
+    SessionSwarm(SwarmSwitch),
+    #[serde(rename = "session.permit")]
+    SessionPermit(Grant),
+    /// Restores the session's files to a turn's checkpoint, or undoes the last rewind; the agent's context stays.
+    #[serde(rename = "session.rewind")]
+    SessionRewind(Rewind),
+    /// Renames, pins, archives or marks a session read.
+    #[serde(rename = "session.update")]
+    SessionUpdate(Update),
+    /// Edits, moves, cancels or sends now one queued message.
+    #[serde(rename = "session.queue")]
+    SessionQueue(QueueEdit),
+    /// Reads the session folder's branch and pull request, or commits, pushes or opens a pull request there.
+    #[serde(rename = "session.git")]
+    SessionGit(GitAct),
+    #[serde(rename = "dirs.list")]
+    DirsList(DirsList),
+    /// Also makes this thread the one whose new events are pushed to this connection.
+    #[serde(rename = "thread.read")]
+    ThreadRead(ThreadRead),
+    #[serde(rename = "followup.ask")]
+    FollowupAsk(Followup),
+    #[serde(rename = "files.tree")]
+    FilesTree(TreeAt),
+    /// Up to 5000 files anywhere in the session directory, changed files first, for the `@` menu.
+    #[serde(rename = "files.find")]
+    FilesFind(Target),
+    #[serde(rename = "files.read")]
+    FilesRead(FilePath),
+    #[serde(rename = "files.diff")]
+    FilesDiff(DiffTarget),
+    #[serde(rename = "agents.list")]
+    AgentsList(AgentsList),
+    #[serde(rename = "agents.update")]
+    AgentsUpdate(AgentChange),
+    /// Signs in through `authenticate` with one of the agent's non-terminal methods, then reads its catalog again.
+    #[serde(rename = "agents.login")]
+    AgentsLogin(Login),
+    #[serde(rename = "workflows.list")]
+    WorkflowsList,
+    #[serde(rename = "workflows.save")]
+    WorkflowsSave(WorkflowSave),
+    #[serde(rename = "workflows.delete")]
+    WorkflowsDelete(Named),
+    /// Asks GitHub for the latest release of ELY.
+    #[serde(rename = "update.check")]
+    UpdateCheck,
+    /// Loopback connections only.
+    #[serde(rename = "link.get")]
+    LinkGet,
+    /// Loopback connections only.
+    #[serde(rename = "link.set")]
+    LinkSet(LinkChoice),
+}
+
+impl Call {
+    pub fn method(&self) -> &'static str {
+        match self {
+            Self::SessionsList => "sessions.list",
+            Self::SessionCreate(_) => "session.create",
+            Self::SessionSend(_) => "session.send",
+            Self::SessionStop(_) => "session.stop",
+            Self::SessionDelete(_) => "session.delete",
+            Self::SessionGoal(_) => "session.goal",
+            Self::SessionConfig(_) => "session.config",
+            Self::SessionSwarm(_) => "session.swarm",
+            Self::SessionPermit(_) => "session.permit",
+            Self::SessionRewind(_) => "session.rewind",
+            Self::SessionQueue(_) => "session.queue",
+            Self::SessionUpdate(_) => "session.update",
+            Self::SessionGit(_) => "session.git",
+            Self::DirsList(_) => "dirs.list",
+            Self::ThreadRead(_) => "thread.read",
+            Self::FollowupAsk(_) => "followup.ask",
+            Self::FilesTree(_) => "files.tree",
+            Self::FilesFind(_) => "files.find",
+            Self::FilesRead(_) => "files.read",
+            Self::FilesDiff(_) => "files.diff",
+            Self::AgentsList(_) => "agents.list",
+            Self::AgentsUpdate(_) => "agents.update",
+            Self::AgentsLogin(_) => "agents.login",
+            Self::WorkflowsList => "workflows.list",
+            Self::WorkflowsSave(_) => "workflows.save",
+            Self::WorkflowsDelete(_) => "workflows.delete",
+            Self::UpdateCheck => "update.check",
+            Self::LinkGet => "link.get",
+            Self::LinkSet(_) => "link.set",
+        }
+    }
+}
+
+/// `agent` with an optional model and level runs main, plus `workflow` for a Swarm session's Workers; older clients send `workflow` alone and its `main` line picks main.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Create {
+    pub dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attach: Vec<Attach>,
+    #[serde(default)]
+    pub goal: bool,
+    #[serde(default, skip_serializing_if = "Permission::is_auto")]
+    pub permission: Permission,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GoalSwitch {
+    pub session: String,
+    pub on: bool,
+    // Replaces an existing Goal with fresh instructions and clears any prior checklist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replace: Option<bool>,
+    /// New turn and token limits for the Goal; absent keeps the current ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<GoalLimit>,
+}
+
+/// Where a Goal stops on its own, counted since Goal was turned on or replaced; an absent field has no limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GoalLimit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tokens: Option<u64>,
+}
+
+/// Changes the model and/or thinking level of an existing session within its current agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionConfig {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// Left unchanged when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permission: Option<Permission>,
+}
+
+/// A rewind to before `turn`, or of the last rewind when absent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Rewind {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn: Option<u64>,
+}
+
+/// Lifecycle changes to a session; absent fields stay as they are. `seen` is the main-thread sequence read up to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Update {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seen: Option<u64>,
+}
+
+/// A change to the queued message `id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct QueueEdit {
+    pub session: String,
+    pub id: String,
+    pub action: QueueAction,
+}
+
+/// `send` sends the message now: alone at once when idle, or after stopping the running turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueueAction {
+    Edit { text: String },
+    Move { to: u32 },
+    Cancel,
+    Send,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GitAct {
+    pub session: String,
+    pub action: GitAction,
+}
+
+/// `commit` stages and commits every change under the session folder; `push` sets the upstream on `origin` when the branch has none; `pr` runs `gh pr create`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitAction {
+    Status,
+    Commit { message: String },
+    Push,
+    Pr { title: String, body: String },
+}
+
+/// The session folder's branch (None when detached), its upstream, commits not pushed, changed files under the folder and the branch's pull request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GitState {
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub changed: u32,
+    pub pr: Option<Pr>,
+    /// Why `gh` could not tell the pull request, such as gh missing or signed out.
+    pub pr_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Pr {
+    pub number: u64,
+    pub state: PrState,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PrState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+/// The session's changes since it began, or one turn's changes when `turn` is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DiffTarget {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn: Option<u64>,
+}
+
+/// Answers the forwarded permission request `id` of a session with one of its option ids.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Grant {
+    pub session: String,
+    pub id: String,
+    pub option: String,
+}
+
+/// Enables, switches, or disables Swarm on an existing idle session; `workflow: null` turns Swarm off.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SwarmSwitch {
+    pub session: String,
+    #[serde(default)]
+    pub workflow: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Send {
+    pub session: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attach: Vec<Attach>,
+}
+
+/// A file to attach: an image inline as base64 (at most 5 MiB decoded; png, jpeg, gif or webp), or a file in the session directory by relative path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Attach {
+    Image {
+        mime: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    File { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Target {
+    pub session: String,
+}
+
+/// Up to 200 events: after `after`, before `before`, the latest ones when neither is given, or `unwatch: true` to clear the watch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadRead {
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unwatch: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Followup {
+    pub session: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<FollowupTurn>,
+}
+
+/// One folder of the session directory: its entries, plus every changed file when `path` is the root.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct TreeAt {
+    pub session: String,
+    /// A folder relative to the session directory, `/`-separated; the root when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FilePath {
+    pub session: String,
+    /// Relative to the session directory.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Login {
+    pub agent: String,
+    pub method: String,
+}
+
+/// `catalog` names an agent whose models and levels are read by opening a session with it; `refresh` bypasses scan/catalog caches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct AgentsList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AgentChange {
+    Add { decl: Decl },
+    Remove { id: String },
+    Enable { id: String, on: bool },
+    Model { agent: String, model: String, on: bool },
+    AddModel { agent: String, model: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Role {
+    pub name: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Workflow {
+    pub name: String,
+    pub roles: Vec<Role>,
+    pub prompt: String,
+    pub default: bool,
+    pub builtin: bool,
+}
+
+/// Saves `workflow`; `previous` is its old name when it is renamed, and `default_only` moves only the `.default` marker without touching the file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct WorkflowSave {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    pub workflow: Workflow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Named {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum LinkChoice {
+    Cloudflare { url: String, code: String },
+    Tailscale,
+}
+
+/// One earlier follow-up question and answer sent along with the next question.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FollowupTurn {
+    pub question: String,
+    pub answer: String,
+}
+
+/// None lists the home folder; on Windows "" lists the drives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DirsList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}

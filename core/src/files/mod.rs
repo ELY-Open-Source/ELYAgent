@@ -1,0 +1,81 @@
+//! Read-only views of a session directory: its tree, one text file, and the diff since the session began.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use tracing::warn;
+
+use crate::session::canonical;
+
+mod git;
+mod read;
+#[cfg(test)]
+mod tests;
+mod tree;
+
+#[cfg(test)]
+pub(crate) use git::git_env;
+pub(crate) use git::{LOCAL_ENV, run_env, tree_diff};
+pub use git::{base, diff};
+pub use read::{locate, read};
+pub use tree::{FIND_FILES, find, tree};
+
+/// Largest file `read` returns, in bytes.
+pub const MAX_READ: u64 = 1024 * 1024;
+
+#[derive(Debug)]
+pub enum FilesError {
+    NotFound(String),
+    /// The path leaves the session directory, lexically or through a link.
+    Outside(String),
+    NotFile(String),
+    TooLarge { path: String, len: u64, limit: u64 },
+    NotText(String),
+    /// The session has no base commit: its directory was not in a git work tree when it was created.
+    NoGit,
+    /// No checkpoint was taken for this point: a turn number, or `undo` for the state before the last rewind.
+    NoCheckpoint(String),
+    Git(String),
+    Io(String),
+}
+
+impl fmt::Display for FilesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(p) => write!(f, "{p} does not exist"),
+            Self::Outside(p) => write!(f, "{p} is outside the session directory"),
+            Self::NotFile(p) => write!(f, "{p} is not a regular file"),
+            Self::TooLarge { path, len, limit } => write!(f, "{path} is {len} bytes; the limit is {limit}"),
+            Self::NotText(p) => write!(f, "{p} is not UTF-8 text"),
+            Self::NoGit => write!(f, "the session directory was not in a git work tree when the session began"),
+            Self::NoCheckpoint(at) => write!(f, "no checkpoint {at} in this session"),
+            Self::Git(m) => write!(f, "git: {m}"),
+            Self::Io(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for FilesError {}
+
+fn io(what: impl fmt::Display) -> impl FnOnce(io::Error) -> FilesError {
+    move |e| FilesError::Io(format!("{what}: {e}"))
+}
+
+/// The session directory resolved; refused once it or a parent has become a link.
+fn root(dir: &Path) -> Result<PathBuf, FilesError> {
+    if canonical(dir).map_err(io(format!("resolve {}", dir.display())))? != dir {
+        warn!(dir = %dir.display(), "session directory now resolves elsewhere; refused");
+        return Err(FilesError::Outside(dir.display().to_string()));
+    }
+    fs::canonicalize(dir).map_err(io(format!("resolve {}", dir.display())))
+}
+
+/// Runs `work` on the session directory, checking before and after that it still resolves to itself.
+pub(crate) fn pinned<T>(dir: &Path, work: impl FnOnce() -> Result<T, FilesError>) -> Result<T, FilesError> {
+    root(dir)?;
+    let out = work()?;
+    root(dir)?;
+    Ok(out)
+}

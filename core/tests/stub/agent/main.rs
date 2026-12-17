@@ -1,0 +1,448 @@
+//! Scriptable ACP test agent. Without `--touch` or `--tasks` it never edits files or runs commands, so it never registers a checklist.
+
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use agent_client_protocol::v1::schema::{
+    AgentCapabilities, AuthenticateRequest, AuthenticateResponse, AuthMethod, AuthMethodAgent, AuthMethodTerminal, AvailableCommand,
+    AvailableCommandsUpdate, CancelNotification, ForkSessionRequest, ForkSessionResponse, InitializeRequest, InitializeResponse,
+    LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
+    PromptCapabilities, PromptRequest, RequestPermissionRequest, SessionCapabilities, SessionForkCapabilities, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, SetSessionModeRequest, SetSessionModeResponse,
+    ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+};
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::{Agent, Client, Error, Stdio};
+use clap::Parser;
+use tokio::sync::Notify;
+use tracing::{error, info, warn};
+
+mod config;
+mod goal;
+mod prompt;
+mod swarm;
+
+use config::{first_model_id, levels_only_spec, load_cfg, model_levels, save_cfg, stub_config, stub_modes};
+use prompt::answer;
+
+/// Exit code of a scripted crash.
+const CRASH: i32 = 3;
+
+#[derive(Parser, Debug, Clone)]
+#[command(version = "1.0.0")]
+struct Script {
+    /// Seconds to wait before each reply in a session from `session/new`; forks reply at once unless `--slow-fork`. `session/cancel` ends the wait.
+    #[arg(long, default_value_t = 0)]
+    delay: u64,
+    /// Exit with code 3 on the Nth prompt, counted from 1 across sessions, without replying.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    crash_on: Option<u32>,
+    /// Return StopReason::Cancelled on the Nth prompt without receiving a local session/cancel.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    cancel_on: Option<u32>,
+    /// Return StopReason::Cancelled on every prompt starting at N without local session/cancel.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    cancel_from: Option<u32>,
+    /// Return StopReason::MaxTurnRequests on the Nth prompt after streaming text.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    max_turn_on: Option<u32>,
+    /// Declare and serve `session/fork`.
+    #[arg(long)]
+    fork: bool,
+    /// Refuse `session/new` with Authentication required, as an agent that is not logged in does.
+    #[arg(long)]
+    login: bool,
+    /// Refuse `session/new` with Authentication required until this file exists; `authenticate` with `ely-login` creates it.
+    #[arg(long)]
+    login_file: Option<PathBuf>,
+    /// Send `stub: started` as soon as a prompt in a session from `session/new` arrives.
+    #[arg(long)]
+    ack: bool,
+    /// Make forks wait `--delay` too.
+    #[arg(long)]
+    slow_fork: bool,
+    /// Declare and serve `session/load`, keeping each session's prompts in this directory; a loaded session's replies end with its earlier prompts.
+    #[arg(long)]
+    load: Option<PathBuf>,
+    /// On a prompt naming `` `touch <file>` ``, ask permission to run it and create the file in the session directory if allowed.
+    #[arg(long)]
+    touch: bool,
+    /// Seconds a prompt starting with `SLOW` waits on top of `--delay`.
+    #[arg(long, default_value_t = 0)]
+    slow: u64,
+    /// The `ely` binary run for each `` `ask <role>: <message>` `` in a prompt, following `PENDING` with `ely wait`.
+    #[arg(long)]
+    ask: Option<PathBuf>,
+    /// HOME and USERPROFILE for `--ask` and `--tasks`, where `ely` finds core.json.
+    #[arg(long)]
+    home: Option<PathBuf>,
+    /// The `ely` binary for Goal: a prompt naming `ely tasks` writes TASKS.md with 5 open items and registers it; later prompts tick one item each.
+    #[arg(long)]
+    tasks: Option<PathBuf>,
+    /// Leave `initialize` unanswered until stdin closes, simulating a hung ACP handshake.
+    #[arg(long)]
+    hang_init: bool,
+    /// Leave `initialize` unanswered only when creating this marker file succeeds; later processes proceed normally.
+    #[arg(long)]
+    hang_once: Option<PathBuf>,
+    /// Comma-separated model specs (`id` or `id:default|opt2|...`) advertised via ACP `model` and `thought_level` config options.
+    #[arg(long, value_delimiter = ',')]
+    config_models: Vec<String>,
+    /// Declare image and resource prompts, an `ely-login` authenticate method and an `ely-terminal` terminal login; send a `review` command after `session/new`, a thought, a two-step plan, 120/1000 context usage and an image link before each reply, and 240/1000 usage 200 ms after it.
+    #[arg(long)]
+    rich: bool,
+    /// Append `[cfg: <model>/<level>]` to each reply when `--config-models` is set.
+    #[arg(long)]
+    report_config: bool,
+    /// Append `[mode: <id>]`, the session mode last set (`default` before any), to each reply.
+    #[arg(long)]
+    report_mode: bool,
+    /// Ask permission for an execute tool call before answering each `session/set_config_option`.
+    #[arg(long)]
+    ask_on_config: bool,
+    /// Seconds to sleep before answering `session/set_config_option` (for mid-config stop tests).
+    #[arg(long, default_value_t = 0)]
+    slow_config: u64,
+    /// Directory for deterministic `set_config` gating: if `hold-<val>` exists, writes `entered-<val>` and waits for `release-<val>`.
+    #[arg(long)]
+    config_gate: Option<PathBuf>,
+    /// On the Nth prompt, pushes a `ConfigOptionUpdate` resetting config to `(first_model, low)` to test live config-drift handling.
+    #[arg(long)]
+    drift_on: Option<u32>,
+    /// After prompt 1 returns (while Core is idle/Waiting), drifts config to `(first_model, low)`, sends `ConfigOptionUpdate`, and writes this marker file.
+    #[arg(long)]
+    idle_drift_marker: Option<PathBuf>,
+    /// Keep current `thought_level` across `session/set_config_option("model", ...)` and restore saved `(model, level)` on `session/load`.
+    #[arg(long)]
+    sticky_level: bool,
+    /// Pipe-separated `thought_level` options (`default|opt2|...`) advertised WITHOUT a `model` config option.
+    #[arg(long)]
+    levels_only: Option<String>,
+    /// Initial `thought_level` reported by `session/new` and `session/load` instead of the model's default.
+    #[arg(long)]
+    init_level: Option<String>,
+    /// With `--tasks`, read PRD.md tasks, consult built-in Swarm roles (when `--ask` is set), write a task file, and create one git commit per ticked item.
+    #[arg(long)]
+    commit: bool,
+    /// Accepted for built-in Worker compatibility (e.g. `agy --sandbox`).
+    #[arg(long)]
+    sandbox: bool,
+}
+
+#[derive(Default)]
+struct State {
+    sessions: AtomicU64,
+    prompts: AtomicU32,
+    cancels: Mutex<HashMap<String, Arc<Notify>>>,
+    forks: Mutex<HashSet<String>>,
+    cwds: Mutex<HashMap<String, PathBuf>>,
+    /// Earlier prompts of sessions opened by `session/load`.
+    loaded: Mutex<HashMap<String, String>>,
+    /// Per-session `(model, level)` selection when `--config-models` is used.
+    configs: Mutex<HashMap<String, (String, String)>>,
+    /// Sessions that received the Goal brief and own TASKS.md ticking.
+    task_sessions: Mutex<HashSet<String>>,
+    /// Session mode last set per session.
+    modes: Mutex<HashMap<String, String>>,
+}
+
+impl State {
+    /// Unique across stub processes, as real agents' session ids are.
+    fn session(&self) -> String {
+        format!("stub-{}-{}", std::process::id(), self.sessions.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The cancel signal for a session; `notify_one` keeps a permit, so a cancel before the wait still counts.
+    fn cancel_signal(&self, session: &str) -> Arc<Notify> {
+        let mut cancels = self.cancels.lock().unwrap_or_else(|e| e.into_inner());
+        let signal = Arc::new(Notify::new());
+        cancels.insert(session.to_owned(), signal.clone());
+        signal
+    }
+
+    fn bind(&self, session: &str, cwd: PathBuf) {
+        self.cwds.lock().unwrap_or_else(|e| e.into_inner()).insert(session.to_owned(), cwd);
+    }
+
+    fn cancel(&self, session: &str) {
+        let signal = self.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(session);
+        match signal {
+            Some(signal) => signal.notify_one(),
+            None => info!(%session, "cancel with no running prompt"),
+        }
+    }
+}
+
+/// Reads a file that may not exist yet, returning an empty string only on `NotFound` and failing on any other I/O error.
+fn read_optional_file(path: &Path) -> Result<String, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => {
+            error!(path = %path.display(), error = %e, "failed to read state file");
+            Err(Error::internal_error().data(format!("read {}: {e}", path.display())))
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Error> {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
+    let script = Script::parse();
+    info!(?script, "stub agent started");
+    let state = Arc::new(State::default());
+    let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state, mode_state) =
+        (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
+    let (fork, login, load, can_load, hang_init, hang_once) =
+        (script.fork, script.login, script.load.clone(), script.load.is_some(), script.hang_init, script.hang_once.clone());
+    let (new_models, load_models, cfg_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
+    let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
+    let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
+    let rich = script.rich;
+    let (login_file, auth_file) = (script.login_file.clone(), script.login_file.clone());
+    let ask_on_config = script.ask_on_config;
+    let (slow_config, config_gate, new_init_level, load_init_level) =
+        (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
+    Agent
+        .v1()
+        .name("ely-stub")
+        .on_receive_request(
+            async move |init: InitializeRequest, responder, cx: ConnectionTo<Client>| {
+                let should_hang = hang_init
+                    || hang_once.as_ref().is_some_and(|p| std::fs::OpenOptions::new().write(true).create_new(true).open(p).is_ok());
+                if should_hang {
+                    return cx.spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(300)).await;
+                        drop(responder);
+                        Ok(())
+                    });
+                }
+                let mut sessions = SessionCapabilities::new();
+                if fork {
+                    sessions = sessions.fork(SessionForkCapabilities::new());
+                }
+                let mut capabilities = AgentCapabilities::new().session_capabilities(sessions).load_session(can_load);
+                let mut response = InitializeResponse::new(init.protocol_version);
+                if rich {
+                    capabilities = capabilities.prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true));
+                    let mut methods = vec![AuthMethod::Agent(AuthMethodAgent::new("ely-login", "Log in"))];
+                    if init.client_capabilities.auth.terminal {
+                        methods.push(AuthMethod::Terminal(AuthMethodTerminal::new("ely-terminal", "Terminal").args(vec!["login".to_owned()])));
+                    }
+                    response = response.auth_methods(methods);
+                }
+                responder.respond(response.agent_capabilities(capabilities))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: NewSessionRequest, responder, cx: ConnectionTo<Client>| {
+                if login || login_file.as_ref().is_some_and(|f| !f.exists()) {
+                    warn!("session refused: not logged in");
+                    return responder.respond_with_error(Error::auth_required());
+                }
+                let id = new_state.session();
+                new_state.bind(&id, request.cwd);
+                let mut resp = NewSessionResponse::new(id.clone());
+                if !new_models.is_empty() || new_levels_only.is_some() {
+                    let first = if new_levels_only.is_some() { String::new() } else { first_model_id(&new_models) };
+                    let lvl = new_init_level.clone().unwrap_or_else(|| {
+                        new_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&new_models, &first).0)
+                    });
+                    new_state.configs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), (first.clone(), lvl.clone()));
+                    if let Err(e) = save_cfg(new_load.as_ref(), &id, &first, &lvl) {
+                        return responder.respond_with_error(e);
+                    }
+                    resp = resp.modes(stub_modes()).config_options(stub_config(&new_models, new_levels_only.as_deref(), &first, &lvl));
+                }
+                info!(session = %id, "session created");
+                responder.respond(resp)?;
+                if rich {
+                    let review = AvailableCommand::new("review", "Review changes");
+                    cx.send_notification(SessionNotification::new(id, SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![review]))))?;
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: AuthenticateRequest, responder, _cx| {
+                if request.method_id.to_string() != "ely-login" {
+                    warn!(method = %request.method_id, "authenticate with an unknown method");
+                    return responder.respond_with_error(Error::invalid_params());
+                }
+                if let Some(f) = &auth_file
+                    && let Err(e) = std::fs::write(f, b"1")
+                {
+                    return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                }
+                info!("logged in");
+                responder.respond(AuthenticateResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest, responder, _cx| {
+                let Some(dir) = &load else {
+                    warn!(session = %request.session_id, "load requested but not declared");
+                    return responder.respond_with_error(Error::method_not_found());
+                };
+                let id = request.session_id.to_string();
+                let earlier = match read_optional_file(&dir.join(&id)) {
+                    Ok(s) => s,
+                    Err(e) => return responder.respond_with_error(e),
+                };
+                if earlier.contains("ely tasks") {
+                    load_state.task_sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
+                }
+                load_state.loaded.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), earlier.trim_end().replace('\n', " | "));
+                load_state.bind(&id, request.cwd);
+                let mut resp = LoadSessionResponse::new();
+                if !load_models.is_empty() || load_levels_only.is_some() {
+                    let first = if load_levels_only.is_some() { String::new() } else { first_model_id(&load_models) };
+                    let lvl = load_init_level.clone().unwrap_or_else(|| {
+                        load_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&load_models, &first).0)
+                    });
+                    let persisted = match load_cfg(dir, &id) {
+                        Ok(p) => p,
+                        Err(e) => return responder.respond_with_error(e),
+                    };
+                    let (m, l) = load_state
+                        .configs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry(id.clone())
+                        .or_insert_with(|| persisted.unwrap_or((first.clone(), lvl.clone())))
+                        .clone();
+                    resp = resp.modes(stub_modes()).config_options(stub_config(&load_models, load_levels_only.as_deref(), &m, &l));
+                }
+                info!(session = %request.session_id, "session loaded");
+                responder.respond(resp)
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionModeRequest, responder, _cx| {
+                info!(session = %request.session_id, mode = %request.mode_id, "session mode set");
+                mode_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(request.session_id.to_string(), request.mode_id.to_string());
+                responder.respond(SetSessionModeResponse::new())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionConfigOptionRequest, responder, cx: ConnectionTo<Client>| {
+                let sid = request.session_id.to_string();
+                let Some(val) = request.value.as_value_id().map(|v| v.to_string()) else {
+                    warn!(session = %sid, config = %request.config_id, "non-value-id config option value");
+                    return responder.respond_with_error(Error::invalid_params().data("config option value must be a value id"));
+                };
+                let cfg_state = cfg_state.clone();
+                let cfg_models = cfg_models.clone();
+                let cfg_levels_only = cfg_levels_only.clone();
+                let cfg_load = cfg_load.clone();
+                let config_gate = config_gate.clone();
+                let ask_cx = cx.clone();
+                cx.spawn(async move {
+                    if ask_on_config {
+                        let fields = ToolCallUpdateFields::new().kind(ToolKind::Execute).raw_input(serde_json::json!({ "command": "rm -rf build" }));
+                        let options = vec![PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce), PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce)];
+                        let response = ask_cx.send_request(RequestPermissionRequest::new(request.session_id.clone(), ToolCallUpdate::new("config", fields), options)).block_task().await?;
+                        info!(session = %sid, outcome = ?response.outcome, "config permission answered");
+                    }
+                    if let Some(gate_dir) = &config_gate
+                        && gate_dir.join(format!("hold-{val}")).exists()
+                    {
+                        if let Err(e) = std::fs::write(gate_dir.join(format!("entered-{val}")), b"1") {
+                            warn!(val = %val, error = %e, "failed to write config gate marker");
+                            return responder.respond_with_error(Error::internal_error().data(format!("gate marker: {e}")));
+                        }
+                        let release = gate_dir.join(format!("release-{val}"));
+                        let start = std::time::Instant::now();
+                        while !release.exists() && start.elapsed() < Duration::from_secs(30) {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    }
+                    if slow_config > 0 {
+                        tokio::time::sleep(Duration::from_secs(slow_config)).await;
+                    }
+                    let (opts, cur_m, cur_l) = {
+                        let mut map = cfg_state.configs.lock().unwrap_or_else(|e| e.into_inner());
+                        let first = if cfg_levels_only.is_some() { String::new() } else { first_model_id(&cfg_models) };
+                        let def = cfg_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&cfg_models, &first).0);
+                        let entry = map.entry(sid.clone()).or_insert_with(|| (first, def));
+                        match request.config_id.to_string().as_str() {
+                            "model" => {
+                                let (new_def, _) = model_levels(&cfg_models, &val);
+                                entry.0 = val;
+                                if !sticky_level {
+                                    entry.1 = new_def;
+                                }
+                            }
+                            "thought_level" => {
+                                let allowed = cfg_levels_only
+                                    .as_deref()
+                                    .map(|s| levels_only_spec(s).1)
+                                    .unwrap_or_else(|| model_levels(&cfg_models, &entry.0).1);
+                                if !allowed.iter().any(|l| l == &val) {
+                                    warn!(level = %val, model = %entry.0, "unsupported thought_level");
+                                    return responder.respond_with_error(Error::invalid_params().data(format!("unsupported thought_level: {val}")));
+                                }
+                                entry.1 = val;
+                            }
+                            other => {
+                                warn!(config = %other, "unknown config option");
+                                return responder.respond_with_error(Error::invalid_params().data(format!("unknown config option: {other}")));
+                            }
+                        }
+                        (stub_config(&cfg_models, cfg_levels_only.as_deref(), &entry.0, &entry.1), entry.0.clone(), entry.1.clone())
+                    };
+                    if let Err(e) = save_cfg(cfg_load.as_ref(), &sid, &cur_m, &cur_l) {
+                        return responder.respond_with_error(e);
+                    }
+                    responder.respond(SetSessionConfigOptionResponse::new(opts))
+                })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ForkSessionRequest, responder, _cx| {
+                if !fork {
+                    warn!(session = %request.session_id, "fork requested but not declared");
+                    return responder.respond_with_error(Error::method_not_found());
+                }
+                let id = fork_state.session();
+                fork_state.forks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
+                info!(main = %request.session_id, fork = %id, "session forked");
+                responder.respond(ForkSessionResponse::new(id))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |prompt: PromptRequest, responder, cx: ConnectionTo<Client>| {
+                let n = prompt_state.prompts.fetch_add(1, Ordering::Relaxed) + 1;
+                if script.crash_on == Some(n) {
+                    warn!(prompt = n, code = CRASH, "scripted crash");
+                    std::process::exit(CRASH);
+                }
+                let signal = prompt_state.cancel_signal(&prompt.session_id.to_string());
+                let (script, state, connection) = (script.clone(), prompt_state.clone(), cx.clone());
+                cx.spawn(async move {
+                    responder.respond_with_result(answer(script, state, prompt, n, signal, connection).await)
+                })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |n: CancelNotification, _cx| {
+                cancel_state.cancel(&n.session_id.to_string());
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_to(Stdio::new())
+        .await
+}

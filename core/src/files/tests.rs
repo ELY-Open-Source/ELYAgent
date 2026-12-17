@@ -1,0 +1,414 @@
+use std::collections::HashSet;
+#[cfg(windows)]
+use std::process::Command;
+
+use super::git::git;
+use super::tree::{skippable_walk_error, skipped_paths, under_skipped};
+use super::*;
+use crate::server::PAGE_BYTES;
+
+/// A test directory in the form sessions store: resolved, without the Windows `\\?\` prefix.
+fn tmp(name: &str) -> PathBuf {
+    canonical(&crate::repo_tmp(name)).unwrap()
+}
+
+fn git_ok(dir: &Path, args: &[&str]) {
+    let out = git(dir, [&["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=no-hooks"][..], args].concat()).unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn repo(name: &str) -> std::path::PathBuf {
+    let dir = tmp(name);
+    git_ok(&dir, &["init", "-q"]);
+    fs::write(dir.join(".gitignore"), "out/\n").unwrap();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(dir.join("src/kept.txt"), "kept\n").unwrap();
+    fs::write(dir.join("edited.txt"), "one\n").unwrap();
+    fs::create_dir(dir.join("out")).unwrap();
+    fs::write(dir.join("out/tracked.txt"), "a\n").unwrap();
+    git_ok(&dir, &["add", "-f", "out/tracked.txt"]);
+    dir
+}
+
+#[test]
+fn tree_lists_changed_files_first_and_skips_ignored_ones() {
+    let dir = repo("files-tree");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    fs::write(dir.join("edited.txt"), "two\n").unwrap();
+    fs::write(dir.join("src/new.txt"), "new\n").unwrap();
+    fs::write(dir.join("out/tracked.txt"), "b\n").unwrap();
+    fs::write(dir.join("out/build.bin"), "x").unwrap();
+    let entries = tree(&dir, base.as_deref(), None).unwrap();
+    let src = tree(&dir, base.as_deref(), Some("src")).unwrap();
+    let out = tree(&dir, base.as_deref(), Some("out/")).unwrap();
+    let found = find(&dir, base.as_deref()).unwrap();
+    let refused = [Some("../x"), Some("src/../.."), Some("edited.txt"), Some("missing"), Some("src\\kept.txt"), Some("/"), Some("src//x"), Some("src/./x")].map(|sub| tree(&dir, base.as_deref(), sub).err());
+    let diff = diff(&dir, base.as_deref()).unwrap();
+    let plain = tree(&dir, None, None).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let listed: Vec<(&str, bool, bool)> = entries.iter().map(|e| (e.path.as_str(), e.dir, e.changed)).collect();
+    assert_eq!(
+        listed,
+        [
+            ("edited.txt", false, true),
+            ("out/tracked.txt", false, true),
+            ("src/new.txt", false, true),
+            (".gitignore", false, false),
+            ("out", true, false),
+            ("src", true, false)
+        ]
+    );
+    let src: Vec<(&str, bool)> = src.iter().map(|e| (e.path.as_str(), e.changed)).collect();
+    assert_eq!(src, [("src/new.txt", true), ("src/kept.txt", false)]);
+    assert!(out.is_empty(), "an ignored folder lists nothing; its changed files come with the root: {out:?}");
+    let found: Vec<(&str, bool)> = found.iter().map(|e| (e.path.as_str(), e.changed)).collect();
+    assert_eq!(found, [("edited.txt", true), ("out/tracked.txt", true), ("src/new.txt", true), (".gitignore", false), ("src/kept.txt", false)]);
+    assert!(matches!(&refused, [Some(FilesError::Outside(_)), Some(FilesError::Outside(_)), Some(FilesError::NotFound(_)), Some(FilesError::NotFound(_)), Some(FilesError::Outside(_)), Some(FilesError::Outside(_)), Some(FilesError::Outside(_)), Some(FilesError::Outside(_))]), "{refused:?}");
+    assert!(base.is_some_and(|b| b.len() >= 40));
+    assert!(diff.contains("-one\n+two\n") && diff.contains("+++ b/src/new.txt") && diff.contains("+++ b/out/tracked.txt") && !diff.contains("build.bin"), "{diff}");
+    assert!(plain.iter().all(|e| !e.changed) && plain.len() == 3, "{plain:?}");
+}
+
+#[test]
+fn find_stops_at_its_file_limit_even_with_more_changed_files() {
+    let dir = repo("files-find-cap");
+    let base = base(&dir).unwrap();
+    fs::create_dir(dir.join("many")).unwrap();
+    for i in 0..FIND_FILES + 10 {
+        fs::write(dir.join("many").join(format!("{i}.txt")), "").unwrap();
+    }
+    let found = find(&dir, base.as_deref());
+    let level = tree(&dir, None, Some("many"));
+    fs::remove_dir_all(&dir).unwrap();
+    let found = found.unwrap();
+    assert_eq!(found.len(), FIND_FILES);
+    assert!(found.iter().all(|e| e.changed), "changed files come first");
+    assert_eq!(level.unwrap().len(), FIND_FILES + 10, "a folder lists all its entries");
+}
+
+#[test]
+fn changed_paths_behind_links_or_swapped_between_file_and_folder_are_not_backfilled() {
+    let dir = repo("files-swapped");
+    fs::create_dir(dir.join("nest")).unwrap();
+    fs::write(dir.join("nest/a.txt"), "a\n").unwrap();
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    let outside = tmp("files-swapped-outside");
+    fs::write(outside.join("kept.txt"), "outside\n").unwrap();
+    fs::remove_dir_all(dir.join("src")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, dir.join("src")).unwrap();
+    #[cfg(windows)]
+    assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dir.join("src")).arg(&outside).output().unwrap().status.success());
+    fs::remove_file(dir.join("edited.txt")).unwrap();
+    fs::create_dir(dir.join("edited.txt")).unwrap();
+    fs::write(dir.join("edited.txt/new.txt"), "new\n").unwrap();
+    fs::remove_dir_all(dir.join("nest")).unwrap();
+    fs::write(dir.join("nest"), "now a file\n").unwrap();
+    let root = tree(&dir, base.as_deref(), None);
+    let found = find(&dir, base.as_deref());
+    fs::remove_dir(dir.join("src")).or_else(|_| fs::remove_file(dir.join("src"))).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    let (root, found) = (root.unwrap(), found.unwrap());
+    assert!(root.iter().chain(&found).all(|e| !e.path.starts_with("src/")), "nothing is listed through a link: {root:?} {found:?}");
+    assert!(root.iter().any(|e| e.path == "edited.txt" && e.dir && !e.changed), "{root:?}");
+    assert!(found.iter().any(|e| e.path == "edited.txt/new.txt") && found.iter().all(|e| e.path != "edited.txt"), "{found:?}");
+    assert!(root.iter().any(|e| e.path == "nest" && !e.dir && e.changed), "{root:?}");
+}
+
+#[test]
+fn repository_without_commits_diffs_against_the_empty_tree() {
+    let dir = repo("files-empty");
+    let base = base(&dir).unwrap();
+    let diff = diff(&dir, base.as_deref()).unwrap();
+    let no_git = super::diff(&dir, None);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(base.as_deref(), Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904"));
+    assert!(diff.contains("+++ b/edited.txt") && diff.contains("+++ b/src/kept.txt"), "{diff}");
+    assert!(matches!(no_git, Err(FilesError::NoGit)), "{no_git:?}");
+}
+
+#[test]
+fn read_returns_text_and_refuses_paths_outside_the_directory() {
+    let dir = tmp("files-read");
+    let inner = dir.join("inner");
+    fs::create_dir(&inner).unwrap();
+    fs::write(inner.join("a.txt"), "hello\n").unwrap();
+    fs::write(dir.join("secret.txt"), "secret\n").unwrap();
+    fs::write(inner.join("big.txt"), vec![b'a'; MAX_READ as usize + 1]).unwrap();
+    fs::write(inner.join("max.txt"), vec![b'a'; MAX_READ as usize]).unwrap();
+    fs::write(inner.join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
+    let absolute = dir.join("secret.txt").to_string_lossy().into_owned();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("secret.txt"), inner.join("link.txt")).unwrap();
+    let results = [
+        ("a.txt", read(&inner, "a.txt").map(|t| t.len())),
+        ("./a.txt", read(&inner, "./a.txt").map(|t| t.len())),
+        ("max.txt", read(&inner, "max.txt").map(|t| t.len())),
+    ];
+    let refused = [
+        ("../secret.txt", read(&inner, "../secret.txt")),
+        ("a.txt/../../secret.txt", read(&inner, "a.txt/../../secret.txt")),
+        ("absolute", read(&inner, &absolute)),
+        ("", read(&inner, "")),
+    ];
+    let big = read(&inner, "big.txt");
+    let bin = read(&inner, "bin.dat");
+    let missing = read(&inner, "missing.txt");
+    let directory = read(&dir, "inner");
+    #[cfg(unix)]
+    let link = read(&inner, "link.txt");
+    fs::remove_dir_all(&dir).unwrap();
+    for (name, r) in results {
+        assert!(r.is_ok(), "{name}: {r:?}");
+    }
+    for (name, r) in refused {
+        assert!(matches!(r, Err(FilesError::Outside(_))), "{name}: {r:?}");
+    }
+    assert!(matches!(big, Err(FilesError::TooLarge { len, .. }) if len == MAX_READ + 1), "{big:?}");
+    assert!(matches!(bin, Err(FilesError::NotText(_))), "{bin:?}");
+    assert!(matches!(missing, Err(FilesError::NotFound(_))), "{missing:?}");
+    assert!(matches!(directory, Err(FilesError::NotFile(_))), "{directory:?}");
+    #[cfg(unix)]
+    assert!(matches!(link, Err(FilesError::Outside(_))), "{link:?}");
+}
+
+#[test]
+fn a_head_whose_commit_is_missing_is_an_error() {
+    let dir = repo("files-badhead");
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let head = String::from_utf8(git(&dir, ["rev-parse", "HEAD"]).unwrap().stdout).unwrap();
+    let object = dir.join(".git/objects").join(&head[..2]).join(head[2..].trim());
+    let mut perms = fs::metadata(&object).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(&object, perms).unwrap();
+    fs::remove_file(&object).unwrap();
+    let result = base(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(result, Err(FilesError::Git(_))), "{result:?}");
+}
+
+#[test]
+fn a_broken_ignore_rule_fails_the_listing() {
+    let dir = tmp("files-badrule");
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/.gitignore"), "[z-a]\n").unwrap();
+    let root = tree(&dir, None, None);
+    let listed = tree(&dir, None, Some("sub"));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(root.is_ok_and(|r| r.len() == 1), "the root does not read sub/.gitignore");
+    assert!(matches!(listed, Err(FilesError::Io(_))), "{listed:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_directory_turned_into_a_link_is_refused() {
+    let dir = repo("files-moved");
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    let link = dir.with_extension("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let results = [("read", read(&link, "edited.txt").map(|_| ())), ("tree", tree(&link, base.as_deref(), None).map(|_| ())), ("diff", diff(&link, base.as_deref()).map(|_| ()))];
+    fs::remove_file(&link).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    for (name, r) in results {
+        assert!(matches!(r, Err(FilesError::Outside(_))), "{name}: {r:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_utf8_are_left_out_of_the_tree_but_diffed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = repo("files-bytes");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    fs::write(dir.join(OsStr::from_bytes(b"bad\xff.txt")), "x\n").unwrap();
+    let entries = tree(&dir, base.as_deref(), None);
+    let diff = diff(&dir, base.as_deref());
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(entries.as_ref().is_ok_and(|e| e.len() == 3 && e.iter().all(|e| !e.changed && !e.path.contains('\u{fffd}'))), "{entries:?}");
+    assert!(diff.as_ref().is_ok_and(|d| d.contains("+++ \"b/bad\\377.txt\"")), "{diff:?}");
+}
+
+#[test]
+fn a_diff_over_the_frame_cap_returns_too_large() {
+    let dir = repo("files-big-diff");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    let line = format!("{}\n", "x".repeat(200));
+    fs::write(dir.join("big.txt"), line.repeat(22_000)).unwrap();
+    let res = diff(&dir, base.as_deref());
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(res, Err(FilesError::TooLarge { limit, .. }) if limit == PAGE_BYTES as u64), "{res:?}");
+}
+
+#[test]
+fn diff_pins_submodule_short_even_when_repo_sets_submodule_log() {
+    let dir = repo("files-submod-parent");
+    let sub = tmp("files-submod-child");
+    git_ok(&sub, &["init", "-q"]);
+    fs::write(sub.join("a.txt"), "one\n").unwrap();
+    git_ok(&sub, &["add", "-A"]);
+    git_ok(&sub, &["commit", "-qm", "sub1"]);
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    git_ok(&dir, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.to_str().unwrap(), "sub"]);
+    git_ok(&dir, &["commit", "-qm", "add sub"]);
+    git_ok(&dir, &["config", "diff.submodule", "log"]);
+    let base = base(&dir).unwrap();
+    let work = dir.join("sub");
+    fs::write(work.join("a.txt"), "two\n").unwrap();
+    git_ok(&work, &["add", "-A"]);
+    git_ok(&work, &["commit", "-qm", "sub2"]);
+    let out = diff(&dir, base.as_deref()).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&sub).unwrap();
+    assert!(out.contains("diff --git a/sub b/sub"), "{out}");
+    assert!(out.contains("-Subproject commit ") && out.contains("+Subproject commit "), "{out}");
+    assert!(!out.starts_with("Submodule "), "{out}");
+}
+
+#[test]
+fn skippable_walk_error_skips_only_non_root_permission_denied() {
+    let root = Path::new("/work");
+    let perm = || ignore::Error::Io(io::Error::from(io::ErrorKind::PermissionDenied));
+    let child = || ignore::Error::WithDepth {
+        depth: 1,
+        err: Box::new(ignore::Error::WithPath { path: root.join("cache/locked"), err: Box::new(perm()) }),
+    };
+    let other = || ignore::Error::WithDepth {
+        depth: 1,
+        err: Box::new(ignore::Error::WithPath {
+            path: root.join("sub"),
+            err: Box::new(ignore::Error::Io(io::Error::from(io::ErrorKind::Other))),
+        }),
+    };
+    let root_depth0 = ignore::Error::WithDepth {
+        depth: 0,
+        err: Box::new(ignore::Error::WithPath { path: root.to_path_buf(), err: Box::new(perm()) }),
+    };
+    let root_path = ignore::Error::WithPath { path: root.to_path_buf(), err: Box::new(perm()) };
+    assert!(skippable_walk_error(&child(), root));
+    assert!(!skippable_walk_error(&root_depth0, root));
+    assert!(!skippable_walk_error(&root_path, root));
+    assert!(!skippable_walk_error(&other(), root));
+    assert!(skippable_walk_error(&ignore::Error::Partial(vec![child(), child()]), root));
+    assert!(!skippable_walk_error(&ignore::Error::Partial(vec![child(), other()]), root));
+    assert!(!skippable_walk_error(&ignore::Error::Partial(vec![]), root));
+    let mut skipped = HashSet::new();
+    skipped_paths(&child(), root, &mut skipped);
+    assert!(under_skipped("cache/locked", &skipped));
+    assert!(under_skipped("cache/locked/secret.txt", &skipped));
+    assert!(!under_skipped("cache/locked2/ok.txt", &skipped));
+    assert!(!under_skipped("cache", &skipped));
+}
+
+#[test]
+fn unreadable_subdirectory_and_its_changed_files_are_omitted_from_tree() {
+    let dir = repo("files-unreadable-subdir");
+    let locked = dir.join("locked");
+    let locked_index = dir.join("LockedCase");
+    let deep = dir.join("nest/locked");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("deep.txt"), "v1\n").unwrap();
+    fs::create_dir(&locked).unwrap();
+    fs::create_dir(&locked_index).unwrap();
+    fs::write(locked.join("exact.txt"), "v1\n").unwrap();
+    fs::write(locked_index.join("cased.txt"), "v1\n").unwrap();
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    fs::write(locked.join("exact.txt"), "v2\n").unwrap();
+    fs::write(deep.join("deep.txt"), "v2\n").unwrap();
+    fs::write(locked_index.join("cased.txt"), "v2\n").unwrap();
+    git_ok(&dir, &["add", "LockedCase/cased.txt"]);
+    // Rename LockedCase -> lockedcase via a temp name so case-insensitive volumes exercise git index vs on-disk casing mismatch.
+    let temp_name = dir.join("lockedcase_tmp");
+    let locked_case = dir.join("lockedcase");
+    fs::rename(&locked_index, &temp_name).unwrap();
+    fs::rename(&temp_name, &locked_case).unwrap();
+    struct Unlock(Vec<PathBuf>);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
+                }
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("icacls").arg(p).arg("/reset").output();
+                }
+            }
+        }
+    }
+    let targets = vec![locked.clone(), locked_case.clone(), deep.clone()];
+    let deep_hidden = |base: Option<&str>| {
+        let listed: Vec<String> = [tree(&dir, base, None), tree(&dir, base, Some("nest")), find(&dir, base)].into_iter().flat_map(Result::unwrap).map(|e| e.path).collect();
+        assert!(!listed.iter().any(|p| p.starts_with("nest/locked")), "a changed file below an unreadable folder at any depth is left out: {listed:?}");
+        assert!(matches!(tree(&dir, base, Some("nest/locked")), Err(FilesError::Io(_))), "an unreadable folder itself is an error, not an empty listing");
+    };
+    let _unlock = Unlock(targets.clone());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o000u32, 0o111u32] {
+            for p in &targets {
+                fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            if fs::read_dir(&locked).is_ok() {
+                // Running as root bypasses POSIX directory read permission bits.
+                drop(_unlock);
+                fs::remove_dir_all(&dir).unwrap();
+                return;
+            }
+            if mode == 0o111 {
+                assert!(fs::symlink_metadata(locked.join("exact.txt")).is_ok(), "0111 should still stat child so backfill path is exercised");
+            }
+            let entries = tree(&dir, base.as_deref(), None).unwrap();
+            let listed: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+            assert!(listed.contains(&"edited.txt"), "mode {mode:#o}: {listed:?}");
+            assert!(
+                !listed.iter().any(|p| {
+                    let lower = p.to_ascii_lowercase();
+                    lower == "locked" || lower.starts_with("locked/") || lower == "lockedcase" || lower.starts_with("lockedcase/")
+                }),
+                "mode {mode:#o}: {listed:?}"
+            );
+            deep_hidden(base.as_deref());
+        }
+    }
+    #[cfg(windows)]
+    {
+        for p in &targets {
+            let out = Command::new("icacls").arg(p).args(["/deny", "*S-1-1-0:(R)"]).output().unwrap();
+            assert!(out.status.success(), "icacls deny failed: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(fs::read_dir(p).is_err(), "locked directory should be unreadable");
+        }
+        assert!(fs::symlink_metadata(locked.join("exact.txt")).is_ok(), "NTFS traverse should still stat exact child");
+        assert!(fs::symlink_metadata(dir.join("LockedCase").join("cased.txt")).is_ok(), "NTFS traverse should still stat index-cased child");
+        let entries = tree(&dir, base.as_deref(), None).unwrap();
+        let listed: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(listed.contains(&"edited.txt"), "{listed:?}");
+        assert!(
+            !listed.iter().any(|p| {
+                let lower = p.to_ascii_lowercase();
+                lower == "locked" || lower.starts_with("locked/") || lower == "lockedcase" || lower.starts_with("lockedcase/")
+            }),
+            "{listed:?}"
+        );
+        deep_hidden(base.as_deref());
+    }
+    drop(_unlock);
+    fs::remove_dir_all(&dir).unwrap();
+}

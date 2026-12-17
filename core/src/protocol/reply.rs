@@ -1,0 +1,174 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::{ErrorKind, GitState, Workflow};
+use crate::acp::Caps;
+use crate::agents::{Catalog, Decl, Enabled, Found};
+use crate::check::{Checks, Fit};
+use crate::session::Meta;
+use crate::store::Event;
+
+/// The result of each request, tagged with its method.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(tag = "method", content = "result")]
+#[ts(export)]
+pub enum Reply {
+    #[serde(rename = "sessions.list")]
+    SessionsList(Vec<Meta>),
+    #[serde(rename = "session.create")]
+    SessionCreate(Box<Meta>),
+    #[serde(rename = "session.send")]
+    SessionSend,
+    #[serde(rename = "session.stop")]
+    SessionStop,
+    #[serde(rename = "session.delete")]
+    SessionDelete,
+    #[serde(rename = "session.goal")]
+    SessionGoal(Box<Meta>),
+    #[serde(rename = "session.config")]
+    SessionConfig(Box<Meta>),
+    #[serde(rename = "session.swarm")]
+    SessionSwarm(Box<Meta>),
+    #[serde(rename = "session.permit")]
+    SessionPermit(Box<Meta>),
+    #[serde(rename = "session.rewind")]
+    SessionRewind,
+    #[serde(rename = "session.queue")]
+    SessionQueue(Box<Meta>),
+    #[serde(rename = "session.update")]
+    SessionUpdate(Box<Meta>),
+    /// None after a write whose command succeeded when the state could not be read again.
+    #[serde(rename = "session.git")]
+    SessionGit(Option<GitState>),
+    #[serde(rename = "dirs.list")]
+    DirsList(Dirs),
+    #[serde(rename = "thread.read")]
+    ThreadRead(Vec<Event>),
+    #[serde(rename = "followup.ask")]
+    FollowupAsk(Answer),
+    #[serde(rename = "files.tree")]
+    FilesTree(Vec<FileEntry>),
+    #[serde(rename = "files.find")]
+    FilesFind(Vec<FileEntry>),
+    #[serde(rename = "files.read")]
+    FilesRead(FileText),
+    #[serde(rename = "files.diff")]
+    FilesDiff(FileText),
+    #[serde(rename = "agents.list")]
+    AgentsList(Agents),
+    #[serde(rename = "agents.update")]
+    AgentsUpdate,
+    #[serde(rename = "agents.login")]
+    AgentsLogin(Agents),
+    #[serde(rename = "workflows.list")]
+    WorkflowsList(Vec<Workflow>),
+    #[serde(rename = "workflows.save")]
+    WorkflowsSave,
+    #[serde(rename = "workflows.delete")]
+    WorkflowsDelete,
+    #[serde(rename = "update.check")]
+    UpdateCheck(Release),
+    #[serde(rename = "link.get")]
+    LinkGet(Link),
+    /// `login` is the URL to open to sign in when needed; `id` is the committed machine ID for Cloudflare.
+    #[serde(rename = "link.set")]
+    LinkSet {
+        login: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Answer {
+    pub text: String,
+    /// Tokens used, when the agent reports usage.
+    pub tokens: Option<u64>,
+}
+
+/// This Core's version and the latest GitHub release; `url` is the release page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Release {
+    pub current: String,
+    pub latest: String,
+    pub url: String,
+    pub newer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Dirs {
+    /// The listed folder; "" is the list of drives on Windows.
+    pub path: String,
+    /// The folder above; "" above a drive root on Windows, none above `/` and above the drives.
+    pub parent: Option<String>,
+    pub dirs: Vec<Dir>,
+    /// Why `dirs` is empty for a folder that exists: `io` when it cannot be read, `too_large` when its subfolders do not fit in one reply.
+    pub unlisted: Option<ErrorKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Dir {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FileEntry {
+    pub path: String,
+    pub dir: bool,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FileText {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct Agents {
+    pub agents: Vec<AgentInfo>,
+    /// The catalog asked for in the request.
+    pub catalog: Option<Catalog>,
+}
+
+/// A declaration with its PATH scan result and the user's choices.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct AgentInfo {
+    pub decl: Decl,
+    pub builtin: bool,
+    pub found: Option<Found>,
+    pub enabled: Enabled,
+    /// Self-check results; None when never checked.
+    pub checks: Option<Checks>,
+    pub fit: Fit,
+    /// A self-check of this agent is running now.
+    pub checking: bool,
+    /// Capabilities from the last probe, with resume off when its self-check failed; omitted when never probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub caps: Option<Caps>,
+    /// The agent asked for a login at its last catalog probe, session or self-check.
+    pub login: bool,
+    /// Cached model catalog (may be stale-while-revalidate after a CLI patch update), omitted when never probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub catalog: Option<Catalog>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Link {
+    pub via: Option<LinkVia>,
+    pub online: bool,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub expired: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum LinkVia {
+    Cloudflare { url: String },
+    Tailscale { login: String },
+}
