@@ -1,0 +1,35 @@
+import { expect, open, test } from "nsh/test";
+
+test("a Core left by an in-app update is replaced once idle, trying again every 30 s while Core reports it busy, not sooner on session updates", async () => {
+  const answers = ["busy", "busy", "restarted"];
+  let realigns = 0;
+  const app = await open("./desktopCore.fixture.tsx", {
+    platform: "windows",
+    clock: {},
+    modules: {
+      "ely/app": {
+        "DesktopCore.ensureStarted": false,
+        "DesktopCore.realign": () => {
+          realigns += 1;
+          return answers.shift() ?? "current";
+        },
+      },
+    },
+  });
+  await app.waitUntil(() => realigns === 1);
+  await app.clock!.fastForward(5_000);
+  await app.host.send("running", true);
+  await app.host.send("running", false);
+  await app.clock!.fastForward(24_000);
+  expect(realigns).toBe(1);
+  await app.clock!.fastForward(1_000);
+  await app.waitUntil(() => realigns === 2);
+  await app.host.send("running", true);
+  await app.clock!.fastForward(30_000);
+  expect(realigns).toBe(2);
+  await app.host.send("running", false);
+  await app.waitUntil(() => realigns === 3);
+  await app.waitFor("text:reconnects:1");
+  await app.clock!.fastForward(60_000);
+  expect(realigns).toBe(3);
+});

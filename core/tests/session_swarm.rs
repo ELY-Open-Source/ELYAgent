@@ -397,6 +397,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
     }
     let err = sessions.set_swarm(&m_retry.id, Some(mk_swarm("wf", "fast"))).await.unwrap_err();
     assert!(matches!(err, ely::session::SessionError::Running(_)), "{err:?}");
+    assert!(!sessions.close_if_idle(), "a Goal retry wait must keep Core open");
     sessions.stop(&m_retry.id).await.unwrap();
 
     // 3. Idle main turn BUT a Worker is still running -> Running; once Worker finishes, disable succeeds and drops tickets.
@@ -418,6 +419,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
     // Main is Waiting (`turn.is_none()`), yet Worker `helper` is still running its 2 s turn.
     let err = sessions.set_swarm(&m_wk.id, None).await.unwrap_err();
     assert!(matches!(err, ely::session::SessionError::Running(_)), "running Worker must block set_swarm: {err:?}");
+    assert!(!sessions.close_if_idle(), "a running Worker must keep Core open");
     let reply = sessions.wait(ticket, Duration::from_secs(10)).await.unwrap();
     assert!(matches!(reply, ely::session::Asked::Reply(_)));
     // Wait briefly for runner loop to mark seat.running = false after delivering watch outcome.
@@ -453,6 +455,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     sessions.set_swarm(&m_persist.id, None).await.unwrap();
+    assert!(sessions.close_if_idle(), "Core stayed open with every session idle");
     drop(sessions);
 
     let reopened = Sessions::open(&s1, settings).unwrap();

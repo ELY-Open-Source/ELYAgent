@@ -58,6 +58,13 @@ pub(super) struct Seat {
     pub(super) running: bool,
 }
 
+impl Seat {
+    /// Whether a consult runs or waits.
+    pub(super) fn busy(&self) -> bool {
+        self.running || !self.pending.is_empty()
+    }
+}
+
 struct Pending {
     message: String,
     asked: Instant,
@@ -518,7 +525,7 @@ impl Sessions {
         let (updated, closing, obsolete_prompt) = {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            if s.turn.is_some() || s.seats.values().any(|seat| seat.running || !seat.pending.is_empty()) {
+            if s.turn.is_some() || s.seats.values().any(Seat::busy) {
                 return Err(SessionError::Running(id.to_owned()));
             }
             let home = self.root.join(id);

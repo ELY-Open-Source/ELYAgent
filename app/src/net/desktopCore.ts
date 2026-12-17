@@ -3,8 +3,9 @@ import { DesktopCore } from "ely/app";
 import type { Core } from "./core";
 
 const START_GRACE_MS = 6_000;
+const REALIGN_RETRY_MS = 30_000;
 
-/** Auto-starts the bundled `ely` Core daemon on desktop and tracks its brief startup window before showing retry. */
+/** Auto-starts the bundled `ely` Core daemon on desktop, tracks its brief startup window before showing retry, and once per run replaces a Core an in-app update left running with the bundled one, trying again every 30 s while Core reports a session or Worker running. */
 export function useDesktopCoreLauncher(localCore: Core) {
   const starting = signal(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -16,6 +17,15 @@ export function useDesktopCoreLauncher(localCore: Core) {
     }
   };
 
+  const grace = () => {
+    starting.set(true);
+    clearTimer();
+    timer = setTimeout(() => {
+      timer = null;
+      starting.set(false);
+    }, START_GRACE_MS);
+  };
+
   const launch = (redial: boolean) => {
     let started = false;
     try {
@@ -23,16 +33,41 @@ export function useDesktopCoreLauncher(localCore: Core) {
     } catch (e) {
       console.error(`app: failed to start bundled Core: ${e}`);
     }
-    if (started && localCore.state() !== "open") {
-      starting.set(true);
-      clearTimer();
-      timer = setTimeout(() => {
-        timer = null;
-        starting.set(false);
-      }, START_GRACE_MS);
-    }
+    if (started && localCore.state() !== "open") grace();
     if (redial || started) localCore.reconnect();
   };
+
+  const tries = signal(0);
+  let again: ReturnType<typeof setTimeout> | null = null;
+  let aligned = false;
+  let asking = false;
+  effect(() => {
+    tries();
+    if (aligned || asking || again !== null || localCore.state() !== "open" || !localCore.listed() || localCore.sessions().some((s) => s.status === "running")) return;
+    asking = true;
+    DesktopCore.realign().then(
+      (done) => {
+        asking = false;
+        aligned = done !== "busy";
+        if (done === "busy") {
+          console.info(`app: the running Core is older than the bundled one but busy; trying again in ${REALIGN_RETRY_MS / 1000} s`);
+          again = setTimeout(() => {
+            again = null;
+            tries.set(tries() + 1);
+          }, REALIGN_RETRY_MS);
+        }
+        if (done !== "restarted") return;
+        console.info("app: replaced the running Core with the bundled one");
+        grace();
+        localCore.reconnect();
+      },
+      (e: unknown) => {
+        asking = false;
+        aligned = true;
+        console.error(`app: replacing the running Core with the bundled one failed: ${e}`);
+      },
+    );
+  });
 
   effect(() => {
     if (localCore.state() === "open") {
@@ -40,7 +75,10 @@ export function useDesktopCoreLauncher(localCore: Core) {
       starting.set(false);
     }
   });
-  cleanup(clearTimer);
+  cleanup(() => {
+    clearTimer();
+    if (again !== null) clearTimeout(again);
+  });
 
   launch(false);
 

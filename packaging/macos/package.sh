@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds, embeds Core + ely-tailnet, signs, notarizes, and packages Ely-<ver>-macos-<arch>.dmg.
+# Builds, embeds Core + ely-tailnet, signs, notarizes, and packages Ely-<ver>-macos-<arch>.dmg and the update archive Ely-<ver>-macos-<updater arch>.tar.gz.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -102,16 +102,26 @@ if [ -n "$sign" ]; then
     xcrun notarytool submit "$dmg" --key "$notary_key" --key-id "$notary_key_id" --issuer "$notary_issuer" --wait
     xcrun stapler staple "$dmg"
     spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+    xcrun stapler staple "$app"
   elif [ -n "$notary_profile" ]; then
     echo "Submitting $dmg to Apple notary service (keychain profile: $notary_profile)..."
     xcrun notarytool submit "$dmg" --keychain-profile "$notary_profile" --wait
     xcrun stapler staple "$dmg"
     spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+    xcrun stapler staple "$app"
   else
     echo "package.sh: signed DMG without notarization (no ELY_NOTARY_PROFILE or NOTARY_KEY_*)" >&2
     exit 1
   fi
 fi
 
-echo "Created macOS installer: $dmg"
-ls -lh "$dmg"
+case "$arch" in
+  arm64) update_arch="aarch64" ;;
+  *) update_arch="$arch" ;;
+esac
+archive="$dist/Ely-${version}-macos-${update_arch}.tar.gz"
+rm -f "$archive"
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$work" Ely.app
+
+echo "Created macOS installer: $dmg and update archive: $archive"
+ls -lh "$dmg" "$archive"

@@ -95,10 +95,7 @@ fn is_core_listening() -> bool {
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
     use std::time::{Duration, Instant};
 
-    let Some(home) = home_dir() else { return false };
-    let path = home.join(".config").join("ely").join("core.json");
-    let Ok(body) = std::fs::read_to_string(path) else { return false };
-    let Some((port, token)) = extract_core_info(&body) else { return false };
+    let Some(CoreFile { port, token, .. }) = read_core_file() else { return false };
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
         return false;
@@ -151,33 +148,134 @@ fn is_ely_machines_response(bytes: &[u8]) -> bool {
     trimmed.starts_with('[') && (trimmed.contains("\"id\":\"local\"") || trimmed.contains("\"id\": \"local\""))
 }
 
+/// What a running Core wrote in `core.json`.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn extract_core_info(json: &str) -> Option<(u16, String)> {
-    let port = extract_port(json)?;
-    let token = extract_token(json)?;
-    Some((port, token))
+#[derive(Debug, PartialEq)]
+struct CoreFile {
+    port: u16,
+    token: String,
+    version: Option<String>,
+    exe: Option<PathBuf>,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn extract_port(json: &str) -> Option<u16> {
-    let idx = json.find("\"port\"")?;
-    let rest = &json[idx + 6..];
-    let colon = rest.find(':')?;
-    let digits: String = rest[colon + 1..].chars().skip_while(|c| c.is_ascii_whitespace()).take_while(|c| c.is_ascii_digit()).collect();
-    let port: u16 = digits.parse().ok()?;
-    (port > 0).then_some(port)
+fn parse_core_file(json: &str) -> Option<CoreFile> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let port = u16::try_from(v["port"].as_u64()?).ok().filter(|p| *p > 0)?;
+    let token = v["token"].as_str().filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))?;
+    Some(CoreFile { port, token: token.to_owned(), version: v["version"].as_str().map(str::to_owned), exe: v["exe"].as_str().map(PathBuf::from) })
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn extract_token(json: &str) -> Option<String> {
-    let idx = json.find("\"token\"")?;
-    let rest = &json[idx + 7..];
-    let colon = rest.find(':')?;
-    let after = rest[colon + 1..].trim_start();
-    let after = after.strip_prefix('"')?;
-    let end = after.find('"')?;
-    let tok = &after[..end];
-    (!tok.is_empty() && tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| tok.to_owned())
+fn read_core_file() -> Option<CoreFile> {
+    let body = std::fs::read_to_string(home_dir()?.join(".config").join("ely").join("core.json")).ok()?;
+    parse_core_file(&body)
+}
+
+/// Whether `realign` found the Core current, found it stale but busy, or restarted it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Realign {
+    Current,
+    Busy,
+    Restarted,
+}
+
+/// Replaces a Core that an in-app update left running (another version at the bundled path) with the bundled Core; the same `core.json` read decides and addresses the quit.
+pub fn realign() -> Result<Realign, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(Realign::Current)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use std::time::{Duration, Instant};
+        let (Some(bin), Some(file)) = (find_core_binary(), read_core_file()) else { return Ok(Realign::Current) };
+        if !is_stale(&file, &bin, &bundled_version(&bin)?) {
+            return Ok(Realign::Current);
+        }
+        if !request_quit(&file)? {
+            return Ok(Realign::Busy);
+        }
+        let lock = home_dir().ok_or("no home directory")?.join(".config").join("ely").join("core.lock");
+        let start = Instant::now();
+        while !lock_free(&lock)? {
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err(format!("Core still holds {} 15 s after /api/quit", lock.display()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        spawn_detached(&bin)?;
+        Ok(Realign::Restarted)
+    }
+}
+
+/// The bundled Core's version, as `ely --version` prints it (`ely 0.1.2`).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn bundled_version(bin: &Path) -> Result<String, String> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!("run {} --version: {e}", bin.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match parse_version(&text) {
+        Some(v) if out.status.success() => Ok(v),
+        _ => Err(format!("{} --version printed {:?} ({})", bin.display(), text.trim(), out.status)),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn parse_version(stdout: &str) -> Option<String> {
+    stdout.trim().strip_prefix("ely ").filter(|v| !v.is_empty() && !v.contains(char::is_whitespace)).map(str::to_owned)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn is_stale(file: &CoreFile, bin: &Path, version: &str) -> bool {
+    let (Some(running), Some(exe)) = (file.version.as_deref(), file.exe.as_deref()) else { return false };
+    let same = |a: &Path, b: &Path| std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok() == Some(a));
+    running != version && same(exe, bin)
+}
+
+/// Sends `POST /api/quit`; false when Core refuses because a session or Worker runs.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn request_quit(file: &CoreFile) -> Result<bool, String> {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::time::Duration;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, file.port)).map_err(|e| format!("connect to Core: {e}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+    let req = format!("POST /api/quit HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", file.port, file.token);
+    stream.write_all(req.as_bytes()).map_err(|e| format!("send /api/quit: {e}"))?;
+    let (mut head, mut n) = ([0u8; 12], 0);
+    // Core may stop before its reply is flushed; the lock wait decides whether it stopped.
+    while n < head.len() {
+        match stream.read(&mut head[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
+    match &head[..n] {
+        b"HTTP/1.1 401" => Err("Core refused /api/quit: wrong token".into()),
+        b"HTTP/1.1 409" => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn lock_free(path: &Path) -> Result<bool, String> {
+    let file = match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(format!("open {}: {e}", path.display())),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", path.display())),
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -200,12 +298,81 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extract_core_info_parses_port_and_token() {
-        assert_eq!(extract_core_info(r#"{"port":45123,"token":"abc123"}"#), Some((45123, "abc123".into())));
-        assert_eq!(extract_core_info("{\n  \"token\": \"deadbeef\",\n  \"port\" : 8080\n}"), Some((8080, "deadbeef".into())));
-        assert_eq!(extract_core_info(r#"{"port":0,"token":"abc"}"#), None);
-        assert_eq!(extract_core_info(r#"{"port":8080}"#), None);
-        assert_eq!(extract_core_info(r#"{"port":8080,"token":"bad\r\n"}"#), None);
+    fn parse_core_file_reads_port_token_version_and_exe() {
+        let file = parse_core_file(r#"{"port":45123,"token":"abc123","version":"0.1.2","exe":"C:\\Ely\\core\\ely.exe"}"#).unwrap();
+        assert_eq!((file.port, file.token.as_str(), file.version.as_deref()), (45123, "abc123", Some("0.1.2")));
+        assert_eq!(file.exe, Some(PathBuf::from(r"C:\Ely\core\ely.exe")));
+        let old = parse_core_file("{\n  \"token\": \"deadbeef\",\n  \"port\" : 8080\n}").unwrap();
+        assert_eq!((old.port, old.version, old.exe), (8080, None, None));
+        assert_eq!(parse_core_file(r#"{"port":0,"token":"abc"}"#), None);
+        assert_eq!(parse_core_file(r#"{"port":8080}"#), None);
+        assert_eq!(parse_core_file(r#"{"port":8080,"token":"bad\r\n"}"#), None);
+    }
+
+    #[test]
+    fn stale_only_for_another_version_of_the_bundled_core() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.tmp/ely-app-stale");
+        std::fs::create_dir_all(dir.join("core")).unwrap();
+        let bin = dir.join("core").join(CORE_NAME);
+        std::fs::write(&bin, b"").unwrap();
+        let other = dir.join(CORE_NAME);
+        std::fs::write(&other, b"").unwrap();
+        let file = |version: Option<&str>, exe: &Path| CoreFile { port: 1, token: "t".into(), version: version.map(str::to_owned), exe: Some(exe.to_owned()) };
+        assert!(is_stale(&file(Some("0.1.1"), &bin), &bin, "0.1.2"));
+        assert!(!is_stale(&file(Some("0.1.2"), &bin), &bin, "0.1.2"), "same version");
+        assert!(!is_stale(&file(Some("0.1.1"), &other), &bin, "0.1.2"), "a Core from elsewhere, such as a dev build");
+        assert!(!is_stale(&file(None, &bin), &bin, "0.1.2"), "a Core older than core.json's version field");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bundled_version_reads_ely_version_output() {
+        assert_eq!(parse_version("ely 0.1.2\n"), Some("0.1.2".into()));
+        assert_eq!(parse_version("ely \n"), None);
+        assert_eq!(parse_version("error: unexpected argument"), None);
+        assert!(bundled_version(Path::new("Cargo.toml")).is_err(), "not an executable");
+    }
+
+    #[test]
+    fn request_quit_reads_busy_and_wrong_token() {
+        use std::io::{Read, Write};
+        let reply = |status: &'static [&'static str]| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 512];
+                let n = conn.read(&mut req).unwrap();
+                assert!(req[..n].starts_with(b"POST /api/quit "), "{}", String::from_utf8_lossy(&req[..n]));
+                for part in status {
+                    conn.write_all(part.as_bytes()).unwrap();
+                    conn.flush().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+            let got = request_quit(&CoreFile { port, token: "t".into(), version: None, exe: None });
+            server.join().unwrap();
+            got
+        };
+        assert_eq!(reply(&["HTTP/1.1 204 No Content\r\n\r\n"]), Ok(true));
+        assert_eq!(reply(&[]), Ok(true), "Core stopped before replying");
+        assert_eq!(reply(&["HTTP/1.1 409 Conflict\r\n\r\n"]), Ok(false));
+        assert_eq!(reply(&["HTTP/1.1 4", "09 Conflict\r\n\r\n"]), Ok(false), "a status line split across reads");
+        assert!(reply(&["HTTP/1.1 401 Unauthorized\r\n\r\n"]).is_err());
+    }
+
+    #[test]
+    fn lock_free_until_another_handle_holds_it() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.tmp/ely-app-lock");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("core.lock");
+        assert!(lock_free(&path).unwrap(), "missing lock file");
+        let held = std::fs::File::create(&path).unwrap();
+        held.lock().unwrap();
+        assert!(!lock_free(&path).unwrap());
+        drop(held);
+        assert!(lock_free(&path).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

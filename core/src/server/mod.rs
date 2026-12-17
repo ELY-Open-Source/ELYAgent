@@ -89,6 +89,8 @@ pub struct Core {
     listen_port: AtomicU16,
     /// Persisted remote link credentials and active uplink supervisor.
     link: LinkManager,
+    /// Notified by `POST /api/quit`: `ely up` stops as on ctrl-c.
+    quit: tokio::sync::Notify,
 }
 
 impl Core {
@@ -118,7 +120,13 @@ impl Core {
             remote_epoch,
             listen_port: AtomicU16::new(0),
             link,
+            quit: tokio::sync::Notify::new(),
         }))
+    }
+
+    /// Resolves once `POST /api/quit` asked this Core to stop.
+    pub async fn quitting(&self) {
+        self.quit.notified().await
     }
 
     pub fn machine_name(&self) -> &str {
@@ -690,6 +698,7 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()
         .route("/api/ask", post(ask))
         .route("/api/wait", post(wait))
         .route("/api/tasks", post(tasks))
+        .route("/api/quit", post(quit))
         .with_state(core)
         .into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app).await
@@ -814,6 +823,21 @@ async fn tailnet_ingress(
     upgrade.max_message_size(MAX_WS_BYTES).on_upgrade(move |socket| {
         run_connection(core, Peer::Ws(Box::new(socket)), label, false, None, Some(epoch_rx))
     })
+}
+
+/// Asks this Core to stop unless a session or Worker runs (409): the desktop app restarts its bundled Core after an update.
+async fn quit(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if !core.authorized(&headers) {
+        warn!(%peer, "quit refused: missing or wrong token");
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !core.sessions.close_if_idle() {
+        info!(%peer, "quit refused: a session or Worker is running");
+        return StatusCode::CONFLICT.into_response();
+    }
+    info!(%peer, "quit requested");
+    core.quit.notify_one();
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn ask(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<AskRequest>) -> Response {

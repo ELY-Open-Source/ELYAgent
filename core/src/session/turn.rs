@@ -76,6 +76,9 @@ impl Sessions {
     /// Runs one turn with the messages after `delay`, taking the ids `take` off the queue in the same save; user messages restart Goal's counts, a retry's messages are already in the thread. A running session or a busy directory refuses it.
     pub(super) fn start(self: &Arc<Self>, live: &mut HashMap<String, Live>, id: &str, messages: Vec<Message>, delay: Duration, origin: Origin, take: &[String]) -> Result<(), SessionError> {
         let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(SessionError::Closing);
+        }
         if session.turn.is_some() || session.rewinding {
             return Err(SessionError::Running(id.to_owned()));
         }

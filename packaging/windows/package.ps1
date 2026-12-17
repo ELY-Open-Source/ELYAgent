@@ -15,6 +15,7 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $Root "dist"
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
 
 function Resolve-Makensis {
     if ($env:MAKENSIS -and (Test-Path $env:MAKENSIS)) { return $env:MAKENSIS }
@@ -70,20 +71,36 @@ if (-not (Test-Path (Join-Path $AppOut "Ely.exe"))) {
 }
 
 # 4. Stage Ely.exe + nsh/ and keep Core + tailnet in core/ so case-insensitive NTFS never overwrites Ely.exe.
-$Stage = Join-Path $Root ".tmp\stage-windows"
-if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
+$StageRoot = Join-Path $Root ".tmp\stage-windows"
+$Stage = Join-Path $StageRoot "Ely"
+if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "core") | Out-Null
 Copy-Item -Recurse -Force (Join-Path $AppOut "*") $Stage
 Copy-Item -Force $CoreExe (Join-Path $Stage "core\ely.exe")
 Copy-Item -Force $TailnetExe (Join-Path $Stage "core\ely-tailnet.exe")
 Set-Content -Path (Join-Path $Stage ".ely-installed") -Value $Version -Encoding ASCII
 
-# 5. Build graphical single-file NSIS setup installer
+# 5. Prebuild Uninstall.exe into the stage: in-app updates replace the install directory with the update archive, which must carry it.
+$Nsi = Join-Path $PSScriptRoot "installer.nsi"
+$Uninstaller = Join-Path $Stage "Uninstall.exe"
+$Writer = Join-Path $StageRoot "write-uninstaller.exe"
+& $Makensis /V2 /INPUTCHARSET UTF8 /DINNER "/DVERSION=$Version" "/DSTAGE=$Stage" "/DOUTFILE=$Writer" "/DUNINSTALLER=$Uninstaller" $Nsi
+if ($LASTEXITCODE -ne 0) { throw "makensis (uninstaller writer) failed ($LASTEXITCODE)" }
+$Run = Start-Process -FilePath $Writer -Wait -PassThru
+if ($Run.ExitCode -ne 0 -or -not (Test-Path $Uninstaller)) { throw "writing Uninstall.exe failed (exit $($Run.ExitCode))" }
+Remove-Item -Force $Writer
+
+# 6. Update archive for nsh/updater: one Ely/ directory with everything the installer puts in the install directory.
+$Archive = Join-Path $OutDir "Ely-$Version-windows-x86_64.zip"
+if (Test-Path $Archive) { Remove-Item -Force $Archive }
+& "$env:SystemRoot\System32\tar.exe" -a -c -f $Archive -C $StageRoot Ely
+if ($LASTEXITCODE -ne 0) { throw "tar (update archive) failed ($LASTEXITCODE)" }
+
+# 7. Build graphical single-file NSIS setup installer
 $Installer = Join-Path $OutDir "Ely-$Version-windows-x64-setup.exe"
 if (Test-Path $Installer) { Remove-Item -Force $Installer }
-$Nsi = Join-Path $PSScriptRoot "installer.nsi"
 & $Makensis /V2 /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DSTAGE=$Stage" "/DOUTFILE=$Installer" $Nsi
 if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
 
-Write-Host "Created installer: $Installer"
-Get-Item $Installer | Select-Object Name, Length, FullName
+Write-Host "Created installer: $Installer and update archive: $Archive"
+Get-Item $Installer, $Archive | Select-Object Name, Length, FullName

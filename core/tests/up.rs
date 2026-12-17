@@ -78,7 +78,7 @@ fn stderr(out: &Output) -> String {
 }
 
 #[test]
-fn up_listens_on_loopback_with_token_logs_and_autostart() {
+fn up_listens_on_loopback_with_token_logs_autostart_and_stops_on_quit() {
     let home = fresh_home("up");
     // Windows has no per-home Run key; a killed test process leaves the test path until the next real `ely up`.
     let _run_key = RunKeyGuard::save();
@@ -90,6 +90,8 @@ fn up_listens_on_loopback_with_token_logs_and_autostart() {
     let token = info["token"].as_str().unwrap();
     assert_eq!(token.len(), 64);
     assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(fs::canonicalize(info["exe"].as_str().unwrap()).unwrap(), fs::canonicalize(ELY).unwrap());
 
     let mut http = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("loopback connect");
     write!(http, "GET /api/machines HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").unwrap();
@@ -111,16 +113,41 @@ fn up_listens_on_loopback_with_token_logs_and_autostart() {
     }
     check_autostart(&home);
 
+    let refused = post(port, "/api/quit", "wrong");
+    assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(core.0.try_wait().unwrap().is_none(), "a refused quit stopped Core");
+    post(port, "/api/quit", token);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = core.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "Core still running 10 s after /api/quit");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
     drop(core);
     let mut log = String::new();
     for entry in fs::read_dir(dir.join("logs")).unwrap() {
         fs::File::open(entry.unwrap().path()).unwrap().read_to_string(&mut log).unwrap();
     }
     assert!(log.contains("listening"), "{log}");
+    assert!(log.contains("stopping on /api/quit"), "{log}");
     assert!(log.contains("login autostart registered"), "{log}");
     assert!(log.contains("agent not installed agent=claude"), "{log}");
     assert!(!log.contains('\x1b'), "ANSI escape in log");
     remove_home("up");
+}
+
+fn post(port: u16, path: &str, token: &str) -> String {
+    let mut http = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("loopback connect");
+    write!(http, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    let mut response = String::new();
+    if let Err(e) = http.read_to_string(&mut response) {
+        eprintln!("read {path} response: {e}");
+    }
+    response
 }
 
 #[cfg(target_os = "linux")]

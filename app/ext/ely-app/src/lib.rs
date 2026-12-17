@@ -64,6 +64,17 @@ impl DesktopCore {
     pub fn ensure_started() -> Result<bool, String> {
         core_launcher::ensure_started()
     }
+
+    /// Replaces a Core an in-app update left running with the bundled one: `current`, `busy` (a session or Worker runs) or `restarted`.
+    pub async fn realign() -> Result<String, String> {
+        let done = blocking(core_launcher::realign).await.map_err(|e| e.to_string())??;
+        Ok(match done {
+            core_launcher::Realign::Current => "current",
+            core_launcher::Realign::Busy => "busy",
+            core_launcher::Realign::Restarted => "restarted",
+        }
+        .to_owned())
+    }
 }
 
 #[native_module("ely/app")]

@@ -14,9 +14,11 @@ pub fn data_dir(home: &Path) -> PathBuf {
     home.join(".config").join("ely")
 }
 
+/// Writes `core.json`: the port and token, and this Core's version and executable, which the desktop app compares with its own bundled Core.
 pub fn write_core_file(dir: &Path, port: u16, token: &str) -> anyhow::Result<PathBuf> {
     let path = dir.join("core.json");
-    let body = serde_json::json!({ "port": port, "token": token }).to_string();
+    let exe = std::env::current_exe().inspect_err(|e| tracing::warn!(error = %e, "core.json written without the executable path"));
+    let body = serde_json::json!({ "port": port, "token": token, "version": env!("CARGO_PKG_VERSION"), "exe": exe.ok() }).to_string();
     write_file(&path, body.as_bytes()).with_context(|| text::ERR_TOKEN.replace("{path}", &path.display().to_string()))?;
     Ok(path)
 }

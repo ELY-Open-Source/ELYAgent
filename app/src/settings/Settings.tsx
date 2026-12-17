@@ -25,7 +25,7 @@ import { t } from "nsh/i18n";
 import { Picker } from "../composer/Picker";
 import type { CommandId, Shortcuts } from "../commands/shortcuts";
 import type { Notify } from "../net/notify";
-import type { UpdateCheck } from "../net/update";
+import type { Updates } from "../net/update";
 import type { Machine } from "../protocol/Machine";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
@@ -492,8 +492,8 @@ export type SettingsPaneProps = {
   shortcuts?: { table: Shortcuts; label: (id: CommandId) => string };
   /** The desktop-notification switch, shown on the appearance page on desktop. */
   notify?: Notify;
-  /** The update check against GitHub Releases, shown on the appearance page on desktop. */
-  update?: UpdateCheck;
+  /** The version card on the appearance page; absent on iOS. */
+  update?: Updates;
 };
 
 /** Main-column Settings content for the page selected in SettingsSidebar. */

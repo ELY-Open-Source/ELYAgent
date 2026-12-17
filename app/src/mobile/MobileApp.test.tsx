@@ -88,6 +88,11 @@ test("phone App first launch chooses Cloudflare, pairs into Storage, transitions
   await app.waitFor("text:语言");
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
+  await app.press("id:settings-tab-appearance");
+  await app.waitFor("id:settings-appearance");
+  expect(app.count("id:settings-update")).toBe(0);
+  await app.press("id:settings-page-back");
+  await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
   await app.press("id:settings-close");
   await app.waitUntil(() => !app.shows("id:mobile-settings-dir"));
   await app.waitFor("text:新会话");
@@ -120,6 +125,10 @@ test("phone App skips onboarding when Cloudflare credentials exist, surfaces rev
   await app.waitFor("id:connection-url");
   expect(app.value("id:connection-url")).toBe("https://hub.revoked");
   expect(app.shows("text:NOT CONNECTED")).toBe(true);
+  await app.press("id:settings-page-back");
+  await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
+  await app.press("id:settings-tab-appearance");
+  await app.waitFor("id:settings-update");
 });
 
 test("phone App skips onboarding when Tailscale link is already saved in Storage", async () => {

@@ -41,9 +41,7 @@ async fn get(port: u16, path: &str, token: Option<&str>) -> (u16, String) {
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).await.unwrap();
-    let status = response[9..12].parse().unwrap();
-    let body = response.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default();
-    (status, body)
+    (response[9..12].parse().unwrap(), response.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default())
 }
 
 async fn open(port: u16, machine: &str, token: Option<&str>) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, WsError> {
@@ -105,10 +103,7 @@ impl Client {
     async fn call(&mut self, method: &str, params: Option<Value>) -> Value {
         self.next += 1;
         let id = self.next;
-        let mut request = json!({"id": id, "method": method});
-        if let Some(p) = params {
-            request["params"] = p;
-        }
+        let request = params.map_or_else(|| json!({"id": id, "method": method}), |p| json!({"id": id, "method": method, "params": p}));
         self.send(request.to_string()).await;
         self.answer(id).await
     }
@@ -452,8 +447,7 @@ async fn post(port: u16, path: &str, token: Option<&str>, body: &Value) -> (u16,
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).await.unwrap();
-    let status = response[9..12].parse().unwrap();
-    (status, response.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default())
+    (response[9..12].parse().unwrap(), response.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default())
 }
 
 /// Runs `ely <args>` with `home` as home directory in `dir`; blocks a runtime thread, so callers use the multi-thread runtime.
@@ -574,8 +568,7 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     let mut roles: Vec<(&str, &str)> = five.iter().map(|(r, a)| (r.as_str(), *a)).collect();
     roles.insert(0, ("main", "main"));
     client.ok("workflows.save", json!({"workflow": workflow("five", &roles, false)})).await;
-    let busy = client.ok("session.create", start("five", "`ask w1: SLOW first`")).await;
-    let busy = busy["id"].as_str().unwrap().to_owned();
+    let busy = client.ok("session.create", start("five", "`ask w1: SLOW first`")).await["id"].as_str().unwrap().to_owned();
     let asked = std::time::Instant::now();
     while !thread(&mut client, &busy, "w1").await.iter().any(|e| e["type"] == "user" && e["text"] == "SLOW first") {
         assert!(asked.elapsed() < WAIT, "the main turn never asked w1");
@@ -593,6 +586,7 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
         asks.push((message, tokio::spawn(read(ticket))));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert_eq!(post(port, "/api/quit", Some(TOKEN), &json!({})).await.0, 409, "/api/quit accepted while Workers run");
     let bad_ticket = ely::text::ERR_BAD_TICKET.replace("{ticket}", &format!("{:032x}", 0));
     assert_eq!(submit("w2", "again", format!("{:032x}", 0)).await, json!({"error": bad_ticket}));
     assert!(submit("w2", "again", "../x".to_owned()).await["error"].is_string());

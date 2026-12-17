@@ -1,4 +1,4 @@
-; Graphical per-user installer for Ely on Windows (bundles Ely GUI, core\ely.exe, and core\ely-tailnet.exe).
+; Graphical per-user installer for Ely on Windows (bundles Ely GUI, core\ely.exe, core\ely-tailnet.exe and a prebuilt Uninstall.exe).
 Unicode true
 ManifestDPIAware true
 ManifestDPIAwareness PerMonitorV2
@@ -12,6 +12,17 @@ ManifestDPIAwareness PerMonitorV2
 !endif
 !ifndef STAGE
   !error "pass -DSTAGE=<staged Ely directory>"
+!endif
+; -DINNER builds a program that only writes the uninstaller to ${UNINSTALLER}: the stage then ships it, so in-app updates keep it.
+!ifdef INNER
+  !ifndef UNINSTALLER
+    !error "pass -DUNINSTALLER=<path> with -DINNER"
+  !endif
+  Function .onInit
+    WriteUninstaller "${UNINSTALLER}"
+    SetErrorLevel 0
+    Quit
+  FunctionEnd
 !endif
 !ifndef OUTFILE
   !error "pass -DOUTFILE=<installer exe path>"
@@ -100,13 +111,10 @@ Function VerifySafeDirPage
   ${EndIf}
 FunctionEnd
 
-; Stop only Ely / Core / tailnet processes running inside $INSTDIR so other installations or dev Cores are untouched.
-!macro StopInstalled dir
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "& { param($$p) $$d = [System.IO.Path]::GetFullPath($$p).TrimEnd([char]92) + [char]92; Get-Process Ely,ely,ely-tailnet -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force }" "${dir}"'
-  Pop $0
-  Pop $1
-  Sleep 400
-!macroend
+!define STOP_FAILED "Ely is still running. Please close Ely and try again."
+!include "${__FILEDIR__}\stop.nsh"
+!insertmacro StopInstalledFn ""
+!insertmacro StopInstalledFn "un."
 
 Section "Ely" SecMain
   SectionIn RO
@@ -117,7 +125,7 @@ Section "Ely" SecMain
     Abort "Target directory is not empty and is not an existing Ely installation."
   ${EndIf}
 
-  !insertmacro StopInstalled "$INSTDIR"
+  Call StopInstalled
 
   SetOutPath "$INSTDIR"
   ${If} ${FileExists} "$INSTDIR\${MARKER}"
@@ -126,9 +134,9 @@ Section "Ely" SecMain
     Delete "$INSTDIR\core\ely-tailnet.exe"
     RMDir "$INSTDIR\core"
   ${EndIf}
-  File /r "${STAGE}\*.*"
-
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  !ifndef INNER
+    File /r "${STAGE}\*.*"
+  !endif
 
   CreateShortCut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\Ely.exe" "" "$INSTDIR\nsh\icon.ico" 0
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\Ely.exe" "" "$INSTDIR\nsh\icon.ico" 0
@@ -149,7 +157,7 @@ Section "Ely" SecMain
 SectionEnd
 
 Section "Uninstall"
-  !insertmacro StopInstalled "$INSTDIR"
+  Call un.StopInstalled
 
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$DESKTOP\${APP_NAME}.lnk"

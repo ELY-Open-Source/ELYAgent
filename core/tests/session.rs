@@ -169,11 +169,14 @@ async fn one_running_session_per_directory_and_stop_waits() {
     let busy = sessions.create(new(&project.join("."), "stub", "second")).err();
     let queued = sessions.send(&slow.id, "more".into(), Vec::new());
     tokio::time::sleep(Duration::from_millis(500)).await;
+    let refused_running = !sessions.close_if_idle();
     let started = Instant::now();
     sessions.stop(&slow.id).await.unwrap();
     let stopped = (status(&sessions, &slow.id), started.elapsed());
     let quick = sessions.create(new(&project, "stub", "second")).unwrap();
     wait_for(&sessions, &quick.id, Status::Waiting).await;
+    let closed_idle = sessions.close_if_idle();
+    let after_close = sessions.send(&quick.id, "third".into(), Vec::new()).err();
     let slow_events = kinds(&sessions, &slow.id);
     for id in [&slow.id, &quick.id] {
         sessions.delete(id).await.unwrap();
@@ -183,6 +186,8 @@ async fn one_running_session_per_directory_and_stop_waits() {
     assert!(matches!(not_dir, Some(SessionError::NotDir(_))), "{not_dir:?}");
     assert!(matches!(&busy, Some(SessionError::DirBusy { session, .. }) if *session == slow.id), "{busy:?}");
     queued.unwrap();
+    assert!(refused_running && closed_idle, "close refused while running {refused_running}, closed after both ended {closed_idle}");
+    assert!(matches!(after_close, Some(SessionError::Closing)), "a turn started after close: {after_close:?}");
     assert_eq!(slow_events.iter().filter(|k| matches!(k, Kind::User { .. })).count(), 1, "the queued message did not start after stop: {slow_events:?}");
     assert_eq!(stopped.0, Status::Waiting);
     assert!(stopped.1 < Duration::from_secs(5), "stop took {:?}", stopped.1);

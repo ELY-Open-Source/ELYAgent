@@ -82,6 +82,10 @@ async fn serve(home: &Path, dir: &Path, path: OsString) -> anyhow::Result<()> {
             info!("stopping on ctrl-c");
             Ok(r?)
         }
+        () = core.quitting() => {
+            info!("stopping on /api/quit");
+            Ok(())
+        }
     };
     core.stop_link();
     result

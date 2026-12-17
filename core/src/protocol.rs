@@ -689,6 +689,7 @@ impl From<SessionError> for Failure {
             SessionError::UnknownAgent(_) => ErrorKind::UnknownAgent,
             SessionError::DirBusy { .. } => ErrorKind::DirBusy,
             SessionError::Running(_) => ErrorKind::Running,
+            SessionError::Closing => ErrorKind::Unavailable,
             SessionError::Invalid(_) => ErrorKind::BadRequest,
             SessionError::Files(f) => ErrorKind::from(f),
             SessionError::Agent(a) => ErrorKind::of(a).unwrap_or(ErrorKind::Store),

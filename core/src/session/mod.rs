@@ -193,6 +193,8 @@ pub enum SessionError {
     /// Another session is running in the same directory.
     DirBusy { dir: PathBuf, session: String },
     Running(String),
+    /// Core agreed to stop (`/api/quit`) and starts no more turns.
+    Closing,
     Invalid(String),
     Files(FilesError),
     /// Starting the agent, forking or prompting failed.
@@ -209,6 +211,7 @@ impl fmt::Display for SessionError {
             Self::UnknownAgent(id) => write!(f, "agent {id} is not declared"),
             Self::DirBusy { dir, session } => write!(f, "session {session} is already running in {}", dir.display()),
             Self::Running(id) => write!(f, "session {id} is running"),
+            Self::Closing => f.write_str("Core is stopping"),
             Self::Invalid(msg) => f.write_str(msg),
             Self::Files(e) => write!(f, "{e}"),
             Self::Agent(e) | Self::Store(e) => write!(f, "{e:#}"),
@@ -488,6 +491,8 @@ pub struct Sessions {
     caches: Mutex<Option<AgentCaches>>,
     /// Monotonic revision counter shared with every `Live` session for stale push/snapshot filtering.
     rev: Arc<AtomicU64>,
+    /// Set once Core agreed to stop; no turn starts after it.
+    closing: AtomicBool,
 }
 
 /// Ids of permission requests in the thread with no recorded end, in order.
@@ -625,7 +630,7 @@ impl Sessions {
             live.insert(name, session);
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
-        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev }))
+        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false) }))
     }
 
     pub(crate) fn set_caches(&self, path: OsString, scan: Arc<ScanCache>, catalog: Arc<CatalogCache>) {
@@ -640,6 +645,16 @@ impl Sessions {
     /// Every session change and new event from now on; a receiver that falls behind gets `Lagged`.
     pub fn subscribe(&self) -> broadcast::Receiver<Note> {
         self.notes.subscribe()
+    }
+
+    /// Stops new turns and returns true unless a session runs a turn, waits to retry one, or has a running or queued Worker; checked and set under one live lock.
+    pub fn close_if_idle(&self) -> bool {
+        let live = self.lock();
+        if live.values().any(|s| s.turn.is_some() || s.meta.status == Status::Running || s.seats.values().any(swarm::Seat::busy)) {
+            return false;
+        }
+        self.closing.store(true, Ordering::SeqCst);
+        true
     }
 
     /// Sessions by most recent activity first.

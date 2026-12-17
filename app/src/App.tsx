@@ -14,7 +14,7 @@ import { MobileShell } from "./mobile/MobileShell";
 import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
 import { createNotify } from "./net/notify";
-import { createUpdateCheck } from "./net/update";
+import { createUpdates, nshSource } from "./net/update";
 import type { ThreadView } from "./net/core";
 import { useDesktopCoreLauncher } from "./net/desktopCore";
 import { createLinkStatus } from "./net/linkStatus";
@@ -440,14 +440,11 @@ function App(props: { prefs: PrefsStore }) {
 
   const rpc = createMachineRpc(coreFor, catalogs);
 
-  const machineOnline = (id: string | null) => {
-    if (!id) return false;
-    return machines().some((m) => m.machine.id === id && m.machine.online);
-  };
+  const machineOnline = (id: string | null) => !!id && machines().some((m) => m.machine.id === id && m.machine.online);
 
   const { localOnline, tailscaleExpired, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
   const connOnline = () => (desktop ? localOnline() : true);
-  const update = desktopConn ? createUpdateCheck(localOnline, () => desktopConn.local.call("update.check")) : undefined;
+  const update = platform.os === "ios" ? undefined : createUpdates(desktopConn && platform.os === "linux" ? { kind: "core", online: localOnline, call: () => desktopConn.local.call("update.check") } : nshSource(), () => (desktopConn ? !desktopConn.local.listed() || desktopConn.local.sessions().some((s) => s.status === "running") : false));
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
   const setLink = (choice: LinkChoice) => (desktopConn ? desktopConn.local.call("link.set", choice) : mobileConn!.setLink(choice));
 
@@ -893,6 +890,7 @@ function App(props: { prefs: PrefsStore }) {
                       connection={renderConnection}
                       agents={renderAgents}
                       workflows={renderWorkflows}
+                      update={update}
                     />
                   )}
                 />

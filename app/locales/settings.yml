@@ -83,6 +83,36 @@ settings.update.failed:
 settings.update.offline:
   en: "Core offline; cannot check for updates"
   zh-CN: "本机 Core 离线，无法检查更新"
+settings.update.fetch:
+  en: "Download update"
+  zh-CN: "下载更新"
+settings.update.downloading:
+  en: "Downloading %{percent}%"
+  zh-CN: "正在下载 %{percent}%"
+settings.update.downloading_plain:
+  en: "Downloading"
+  zh-CN: "正在下载"
+settings.update.ready:
+  en: "Version %{version} ready to install"
+  zh-CN: "版本 %{version} 已就绪"
+settings.update.busy:
+  en: "Version %{version} downloaded; session running"
+  zh-CN: "版本 %{version} 已下载，当前有会话在运行"
+settings.update.restart:
+  en: "Restart to update"
+  zh-CN: "重启并更新"
+settings.update.on_quit:
+  en: "Install on quit"
+  zh-CN: "退出时安装"
+settings.update.scheduled:
+  en: "Version %{version} will install on quit"
+  zh-CN: "版本 %{version} 将在退出时安装"
+settings.update.installing:
+  en: "Installing %{version}"
+  zh-CN: "正在安装 %{version}"
+settings.update.install_failed:
+  en: "Update failed: %{reason}"
+  zh-CN: "更新失败：%{reason}"
 settings.notify:
   en: "Desktop notifications"
   zh-CN: "桌面通知"

@@ -46,7 +46,7 @@ jobs:
           ver="${RELEASE_TAG#v}"
           bash packaging/macos/package.sh "$ver"
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
-          gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-macos-*.dmg --clobber
+          gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-macos-*.dmg dist/Ely-"$ver"-macos-*.tar.gz --clobber
 
   windows:
     runs-on: [self-hosted, windows-build]
@@ -68,7 +68,7 @@ jobs:
           ver="${RELEASE_TAG#v}"
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1 -Version "$ver"
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
-          gh release upload "$RELEASE_TAG" "dist/Ely-$ver-windows-x64-setup.exe" --clobber
+          gh release upload "$RELEASE_TAG" "dist/Ely-$ver-windows-x64-setup.exe" "dist/Ely-$ver-windows-x86_64.zip" --clobber
 
   linux:
     runs-on: [self-hosted, omarchy-amd64]
@@ -91,3 +91,45 @@ jobs:
           bash packaging/linux/package.sh "$ver"
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
           gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-linux-*.AppImage dist/ely_"$ver"_amd64.deb --clobber
+
+  manifest:
+    # Signs latest.json once the desktop jobs are done; the Android link is added only when the APK is on the release (rerun this job after uploading it).
+    needs: [macos, windows, linux]
+    runs-on: [self-hosted, omarchy-amd64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Write, sign, and upload the update manifest
+        shell: bash -l {0}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          nsh_bin="$(bash packaging/nsh.sh)"
+          export PATH="$nsh_bin:$PATH"
+          ver="${RELEASE_TAG#v}"
+          out=".tmp/manifest"
+          rm -rf "$out"
+          mkdir -p "$out/archives"
+          key="$out/update.secret"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$NSH_UPDATE_KEY" > "$key")
+          gh release download "$RELEASE_TAG" -p "Ely-$ver-windows-x86_64.zip" -p "Ely-$ver-macos-*.tar.gz" -D "$out/archives"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          apk="Ely-$ver-android.apk"
+          assets="$(gh release view "$RELEASE_TAG" --json assets -q '.assets[].name')"
+          links=()
+          if grep -qxF "$apk" <<<"$assets"; then
+            links=(--link "android=$base/$apk")
+          else
+            echo "::warning::$apk is not on $RELEASE_TAG yet; latest.json has no Android entry until this job is rerun after uploading it"
+          fi
+          nsh update-manifest "$out"/archives/* --entry app --key "$key" \
+            --notes packaging/notes/en.md --notes zh-CN=packaging/notes/zh-CN.md \
+            "${links[@]}" --base-url "$base" -o "$out"
+          gh release upload "$RELEASE_TAG" "$out/latest.json" "$out/latest.json.sig" "$out"/notes.*.md --clobber
