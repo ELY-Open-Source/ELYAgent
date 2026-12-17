@@ -48,6 +48,35 @@ jobs:
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
           gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-macos-*.dmg dist/Ely-"$ver"-macos-*.tar.gz --clobber
 
+  ios:
+    # Same signing Mac: App Store signed .ipa uploaded to TestFlight with the asc keychain profile shared with TheGreatest; not a release asset.
+    runs-on: [self-hosted, macos-signing]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build the iOS app and upload it to TestFlight
+        shell: bash
+        env:
+          PATH: /Users/zacharyzhang/.local/bin:/Users/zacharyzhang/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+          ASC_PROFILE: ${{ vars.ELY_ASC_PROFILE || 'TheGreatest' }}
+          IOS_DIST_KEY: ${{ secrets.ELY_IOS_DIST_KEY }}
+          IOS_DIST_CER: ${{ secrets.ELY_IOS_DIST_CER }}
+          IOS_PROFILE: ${{ secrets.ELY_IOS_PROFILE }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          export ELY_IOS_SIGNING="$RUNNER_TEMP/ios-signing"
+          trap 'rm -rf "$ELY_IOS_SIGNING"' EXIT
+          (umask 077 && mkdir -p "$ELY_IOS_SIGNING" \
+            && printf '%s' "$IOS_DIST_KEY" > "$ELY_IOS_SIGNING/dist.key" \
+            && printf '%s' "$IOS_DIST_CER" | base64 -D > "$ELY_IOS_SIGNING/dist.cer" \
+            && printf '%s' "$IOS_PROFILE" | base64 -D > "$ELY_IOS_SIGNING/ely-appstore.mobileprovision")
+          nsh_bin="$(bash packaging/nsh.sh)"
+          export PATH="$nsh_bin:$PATH"
+          bash packaging/ios/package.sh "${RELEASE_TAG#v}"
+
   windows:
     runs-on: [self-hosted, windows-build]
     timeout-minutes: 120

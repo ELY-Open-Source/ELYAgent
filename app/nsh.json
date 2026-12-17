@@ -15,6 +15,9 @@
     }
   },
   "singleInstance": true,
+  "ios": {
+    "infoPlist": { "ITSAppUsesNonExemptEncryption": false }
+  },
   "updater": {
     "github": "ELY-Open-Source/ELYAgent",
     "publicKey": "Uiz+0tb6fkzPcbI9voctnGPJ2hmtxirnG8YBHAyMSm0="
