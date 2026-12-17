@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use std::process::Command;
 
 use super::git::git;
-use super::tree::{skippable_walk_error, skipped_paths, under_skipped};
+use super::tree::{listing, skippable_walk_error, skipped_paths, under_skipped};
+use crate::protocol::FileEntry;
 use super::*;
 use crate::server::PAGE_BYTES;
 
@@ -43,7 +44,7 @@ fn tree_lists_changed_files_first_and_skips_ignored_ones() {
     let entries = tree(&dir, base.as_deref(), None).unwrap();
     let src = tree(&dir, base.as_deref(), Some("src")).unwrap();
     let out = tree(&dir, base.as_deref(), Some("out/")).unwrap();
-    let found = find(&dir, base.as_deref()).unwrap();
+    let found = files_of(&dir, base.as_deref()).unwrap();
     let refused = [Some("../x"), Some("src/../.."), Some("edited.txt"), Some("missing"), Some("src\\kept.txt"), Some("/"), Some("src//x"), Some("src/./x")].map(|sub| tree(&dir, base.as_deref(), sub).err());
     let diff = diff(&dir, base.as_deref()).unwrap();
     let plain = tree(&dir, None, None).unwrap();
@@ -71,21 +72,32 @@ fn tree_lists_changed_files_first_and_skips_ignored_ones() {
     assert!(plain.iter().all(|e| !e.changed) && plain.len() == 3, "{plain:?}");
 }
 
+/// The files `find` considers, folders left out.
+pub(super) fn files_of(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+    Ok(listing(dir, base, FIND_SCAN)?.0.into_iter().filter(|e| !e.dir).collect())
+}
+
 #[test]
-fn find_stops_at_its_file_limit_even_with_more_changed_files() {
+fn find_says_when_its_walk_stopped_and_an_empty_query_lists_changed_files() {
     let dir = repo("files-find-cap");
     let base = base(&dir).unwrap();
     fs::create_dir(dir.join("many")).unwrap();
-    for i in 0..FIND_FILES + 10 {
+    for i in 0..60 {
         fs::write(dir.join("many").join(format!("{i}.txt")), "").unwrap();
     }
-    let found = find(&dir, base.as_deref());
+    let short = listing(&dir, base.as_deref(), 10);
+    let whole = listing(&dir, base.as_deref(), FIND_SCAN);
+    let empty = find(&dir, base.as_deref(), "");
     let level = tree(&dir, None, Some("many"));
     fs::remove_dir_all(&dir).unwrap();
-    let found = found.unwrap();
-    assert_eq!(found.len(), FIND_FILES);
-    assert!(found.iter().all(|e| e.changed), "changed files come first");
-    assert_eq!(level.unwrap().len(), FIND_FILES + 10, "a folder lists all its entries");
+    let (short, whole, empty) = (short.unwrap(), whole.unwrap(), empty.unwrap());
+    let changed = short.0.iter().filter(|e| e.changed && e.path.starts_with("many/")).count();
+    assert!(short.1 && changed == 60, "a stopped walk says so and still lists the changed files: {changed}");
+    assert!(!whole.1, "a walk that reaches the end is not truncated");
+    assert_eq!(empty.entries.len(), 50);
+    assert!(empty.entries.iter().all(|e| e.changed && !e.dir), "{empty:?}");
+    assert_eq!(empty.entries[..3].iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), [".gitignore", "edited.txt", "many/0.txt"], "same length, then path order");
+    assert_eq!(level.unwrap().len(), 60, "a folder lists all its entries");
 }
 
 #[test]
@@ -109,7 +121,7 @@ fn changed_paths_behind_links_or_swapped_between_file_and_folder_are_not_backfil
     fs::remove_dir_all(dir.join("nest")).unwrap();
     fs::write(dir.join("nest"), "now a file\n").unwrap();
     let root = tree(&dir, base.as_deref(), None);
-    let found = find(&dir, base.as_deref());
+    let found = files_of(&dir, base.as_deref());
     fs::remove_dir(dir.join("src")).or_else(|_| fs::remove_file(dir.join("src"))).unwrap();
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&outside).unwrap();
@@ -143,7 +155,7 @@ fn ignore_rules_follow_core_ignorecase() {
     for on in ["true", "false"] {
         git_ok(&dir, &["config", "core.ignorecase", on]);
         let listed = tree(&dir, None, None).unwrap().iter().any(|e| e.path == "build");
-        let found = find(&dir, None).unwrap().iter().any(|e| e.path == "build/x.txt");
+        let found = files_of(&dir, None).unwrap().iter().any(|e| e.path == "build/x.txt");
         let by_git = git(&dir, ["ls-files", "--others", "--exclude-standard"]).unwrap();
         seen.push((on, listed, found, String::from_utf8_lossy(&by_git.stdout).contains("build/x.txt")));
     }
@@ -400,7 +412,7 @@ fn unreadable_subdirectory_and_its_changed_files_are_omitted_from_tree() {
     }
     let targets = vec![locked.clone(), locked_case.clone(), deep.clone()];
     let deep_hidden = |base: Option<&str>| {
-        let listed: Vec<String> = [tree(&dir, base, None), tree(&dir, base, Some("nest")), find(&dir, base)].into_iter().flat_map(Result::unwrap).map(|e| e.path).collect();
+        let listed: Vec<String> = [tree(&dir, base, None), tree(&dir, base, Some("nest")), files_of(&dir, base)].into_iter().flat_map(Result::unwrap).map(|e| e.path).collect();
         assert!(!listed.iter().any(|p| p.starts_with("nest/locked")), "a changed file below an unreadable folder at any depth is left out: {listed:?}");
         assert!(matches!(tree(&dir, base, Some("nest/locked")), Err(FilesError::Io(_))), "an unreadable folder itself is an error, not an empty listing");
     };
@@ -457,4 +469,130 @@ fn unreadable_subdirectory_and_its_changed_files_are_omitted_from_tree() {
     }
     drop(_unlock);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// T108: in a git repository of 20,000 files (2,000 changed), one find walks, ranks and answers in under 2 s on a debug build.
+#[test]
+fn find_answers_within_two_seconds_in_a_repository_of_20000_files() {
+    let dir = repo("files-find-20k");
+    for d in 0..200 {
+        let folder = dir.join(format!("pkg{d:03}"));
+        fs::create_dir(&folder).unwrap();
+        for f in 0..100 {
+            fs::write(folder.join(format!("mod{f:02}.rs")), "").unwrap();
+        }
+    }
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "commit.gpgSign=false", "commit", "-qm", "base"]);
+    let base = base(&dir).unwrap();
+    for d in 0..20 {
+        for f in 0..100 {
+            fs::write(dir.join(format!("pkg{d:03}/mod{f:02}.rs")), "x").unwrap();
+        }
+    }
+    let start = std::time::Instant::now();
+    let found = find(&dir, base.as_deref(), "mod07");
+    let took = start.elapsed();
+    fs::remove_dir_all(&dir).unwrap();
+    let found = found.unwrap();
+    println!("find over 20,000 files took {took:?}");
+    assert!(!found.truncated && found.entries.len() == 50, "{found:?}");
+    assert!(found.entries.iter().take(20).all(|e| e.changed && e.path.ends_with("/mod07.rs")), "changed name matches first: {:?}", &found.entries[..20]);
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+/// T108: a folder past the walk limit is not opened, so a broken ignore file in it does not fail a walk that already stopped.
+#[test]
+fn a_folder_past_the_limit_is_not_opened() {
+    let dir = tmp("files-find-past");
+    fs::create_dir_all(dir.join("a/b")).unwrap();
+    fs::write(dir.join("a/b/.gitignore"), "[z-a]\n").unwrap();
+    let stopped = listing(&dir, None, 1);
+    let whole = listing(&dir, None, FIND_SCAN);
+    fs::remove_dir_all(&dir).unwrap();
+    let stopped = stopped.unwrap();
+    assert!(stopped.1 && stopped.0.iter().map(|e| e.path.as_str()).collect::<Vec<_>>() == ["a"], "{stopped:?}");
+    assert!(matches!(whole, Err(FilesError::Io(_))), "a broken ignore file fails a walk that reaches it: {whole:?}");
+}
+
+/// T108: an ignore file that is a FIFO without a writer, past the walk limit, does not block the walk.
+#[cfg(unix)]
+#[test]
+fn a_fifo_ignore_file_past_the_limit_does_not_block() {
+    let dir = tmp("files-find-fifo");
+    fs::create_dir_all(dir.join("a/b")).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(dir.join("a/b/.gitignore")).output().unwrap();
+    assert!(made.status.success(), "mkfifo: {}", String::from_utf8_lossy(&made.stderr));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let walked = dir.clone();
+    std::thread::spawn(move || tx.send(listing(&walked, None, 1)).unwrap());
+    let stopped = rx.recv_timeout(std::time::Duration::from_secs(20));
+    if stopped.is_ok() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    let stopped = stopped.expect("the walk blocked on a FIFO past its limit").unwrap();
+    assert!(stopped.1 && stopped.0.iter().map(|e| e.path.as_str()).collect::<Vec<_>>() == ["a"], "{stopped:?}");
+}
+
+/// T108: an unreadable folder takes one place in the walk and its error takes none, so at every limit it is left out with its changed files and the walk is truncated exactly when something passed was not walked.
+#[test]
+fn an_unreadable_folder_at_the_limit_is_left_out_and_not_counted_twice() {
+    let dir = repo("files-find-locked");
+    let locked = dir.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("exact.txt"), "v1\n").unwrap();
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    fs::write(locked.join("exact.txt"), "v2\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o111)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let out = Command::new("icacls").arg(&locked).args(["/deny", "*S-1-1-0:(R)"]).output().unwrap();
+        assert!(out.status.success(), "icacls deny failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let unreadable = fs::read_dir(&locked).is_err();
+    let walked = listing(&dir, None, FIND_SCAN).unwrap().0.len() + 1;
+    let results: Vec<_> = (0..=walked + 1).map(|cap| (cap, listing(&dir, base.as_deref(), cap))).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    Command::new("icacls").arg(&locked).arg("/reset").output().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    if !unreadable {
+        // Running as root bypasses POSIX directory read permission bits.
+        return;
+    }
+    for (cap, result) in results {
+        let (entries, truncated) = result.unwrap();
+        assert!(!entries.iter().any(|e| e.path == "locked" || e.path.starts_with("locked/")), "limit {cap}: {entries:?}");
+        assert_eq!(truncated, cap < walked, "limit {cap} of {walked}: {entries:?}");
+    }
+}
+
+/// T108: find walks exactly 100,000 entries: a folder holding that many is not truncated, one more entry is, and either way it answers 50.
+#[test]
+fn find_walks_100000_entries_and_says_when_there_are_more() {
+    let dir = tmp("files-find-100k");
+    for d in 0..1000 {
+        let folder = dir.join(format!("d{d:03}"));
+        fs::create_dir(&folder).unwrap();
+        for f in 0..99 {
+            fs::write(folder.join(format!("f{f:02}")), "").unwrap();
+        }
+    }
+    let full = find(&dir, None, "f");
+    fs::write(dir.join("extra"), "").unwrap();
+    let over = find(&dir, None, "f");
+    fs::remove_dir_all(&dir).unwrap();
+    let (full, over) = (full.unwrap(), over.unwrap());
+    assert!(!full.truncated && full.entries.len() == 50, "{} {}", full.truncated, full.entries.len());
+    assert!(over.truncated && over.entries.len() == 50, "{} {}", over.truncated, over.entries.len());
 }

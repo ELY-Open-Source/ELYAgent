@@ -50,9 +50,9 @@ pub enum Call {
     FollowupAsk(Followup),
     #[serde(rename = "files.tree")]
     FilesTree(TreeAt),
-    /// Up to 5000 files anywhere in the session directory, changed files first, for the `@` menu.
+    /// Up to 50 files and folders of the session directory best matching the query, for the `@` menu.
     #[serde(rename = "files.find")]
-    FilesFind(Target),
+    FilesFind(FilesQuery),
     #[serde(rename = "files.read")]
     FilesRead(FilePath),
     #[serde(rename = "files.diff")]
@@ -315,6 +315,13 @@ pub enum Attach {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Target {
     pub session: String,
+}
+
+/// Files and folders of the session folder matching `query`; an empty query asks for the changed files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FilesQuery {
+    pub session: String,
+    pub query: String,
 }
 
 /// Up to 200 events: after `after`, before `before`, the latest ones when neither is given, or `unwatch: true` to clear the watch.

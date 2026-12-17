@@ -625,7 +625,13 @@
     6. I43 只列 git/gh 例外；冷会话的 `followup.ask` 在 agent 卡在 initialize 或 session/fork 时无时限（config.rs:517、followup.rs:86–100），超过 300 s 仍无回复。
     7. I29 写「读写出错即失败」，`agents_cache/tests.rs:482–485` 在 Windows 跳过 PermissionDenied，判据不符。
     8. 文档行号仍错：I08（disk.rs canonical 在 115；server/call.rs git 锁与检查在 57–59）、I10/V03（标题在 session/mod.rs:561、610、779）、I03（server/call.rs:237–238）。
-- [ ] T108 找文件：`files.find` 按 PRD 核心「文件」与 A74：排序、含文件夹、扫描上限与 `truncated`；20,000 文件仓库的性能测试。
+- [!] T108 找文件：`files.find` 按 PRD 核心「文件」与 A74：排序、含文件夹、扫描上限与 `truncated`；20,000 文件仓库的性能测试。
+  - 假设（PRD 未写）：匹配不分大小写（两边 `to_lowercase`）；「路径短」按字符数；「同档」先比档，再改动在前、路径短、字典序（Rust 字符串的字节序）；空查询只回改动文件（A74），最多 50；扫描上限按 PRD「最多扫 100,000 个条目」理解为：最多放行 100,000 个未被忽略、非 .git、名字是 UTF-8 的条目（不含根），之后不再读新的忽略文件、不再交出条目（walkdir 交出目录前已 `read_dir` 打开它，过滤器在其后才调用，所以超限目录仍被打开一次），已打开文件夹里剩下的条目只枚举名字（ignore crate 的过滤器拿不到中断遍历的控制权）；不可读文件夹占一个名额、它的错误不占；补列的改动文件不占名额；20,000 文件的时限取 debug 构建 2 s。
+  - 做法：`files.find {session, query}` 回 `FileMatches {entries, truncated}`；`listing` 遍历到 `FIND_SCAN` = 100,000 为止，`rank` 取前 `FIND_ROWS` = 50；`files.tree` 不设上限。前端 `@` 菜单每个查询问一次 Core、按 Core 的顺序显示（仍只列文件，文件夹、去抖与高亮在 T125），新结果到达前保留上次结果，过期回复丢弃。
+  - 测试：`rank` 对照按 PRD 定义另写的模型（256 例，含 ß 与大小写；把「改动在前」反过来、把按序包含改成无序包含都失败）；遍历上限与空查询；20,000 文件（2,000 改动）的仓库一次 find 547 ms（Windows debug）；`no_git.rs` 改用查询；app 每个查询到达 Core、菜单跟随最新回复。
+  - 审查第 1 轮（不通过，5 项）已修：新查询在途时 Enter/Tab 不选旧结果（Suggest 记下结果属于哪个查询）；扫描上限在读下一项之前判断，超限的条目不再读（其中坏 .gitignore 不让 find 失败）；新增 10 万条目文件夹的边界测试（恰好 10 万不截断、多 1 条截断，都回 50 条）与超限条目不读测试，数量期望写成字面值；`FilesFind` 注释改为 50 个文件与文件夹；I22 属性测试改为核对 find 的返回（含文件夹）与扫描全集，I22/I23/V32/V33/V103 行号更新。
+  - 审查第 2 轮（不通过，4 项）；顾问 (b) 判断根因：上限在迭代器消费端判断，要限制的 I/O 在生产端（ignore 交出目录前已读它的 .gitignore，walkdir 的错误也是事件、占名额、边界上被丢）。已修：计数移进 `filter_entry`（排在其他过滤条件之后），超限目录走 `add_child_with_entries(&[])` 不读忽略文件，循环不再 break；测试：超限处坏 .gitignore、Unix 超限处无写端 FIFO 不卡（20 s 超时）、不可读文件夹在每个上限下都不列出且 `truncated` 恰为「上限 < 放行数」（把比较改成 cap-1 两个测试都失败）；I22 改白名单并加 `lo`、`deep` 等查询（让遍历跟随链接即失败）；上限以内的 FIFO 忽略文件记 V104 交 T117（ignore crate 无打开钩子，预先 lstat 有竞态且改 tree 行为）。
+  - 第 3 轮审查未过，未解决问题（T139a 复审）：① walkdir 2.5.1 在交出目录前已 `fs::read_dir` 打开它（src/lib.rs:893、948 先 push 并打开，919 才交出），ignore 0.4.35 之后才调 `filter_entry`，所以超限目录仍各被打开一次；同层大量超限目录或慢挂载仍会逐个打开、可能阻塞；现有测试只证明未读超限目录的 .gitignore。② `an_unreadable_folder_at_the_limit_is_left_out_and_not_counted_twice` 在 Windows 上 `icacls /reset` 不查退出码；`/deny` 成功但目录仍可读时走给 Unix root 的提前返回，边界断言全部跳过，测试空跑通过。
 - [ ] T109 MCP 配置：按 PRD 核心「MCP」与 A72：`mcp.json` 读写与校验、`${名}` 展开与缺变量标注、按 `mcpCapabilities` 过滤、主会话的 `session/new`/`load` 传入（Worker 与追问不带，实验 10）；掩码按 A85；计划档回退按 PRD「权限」（现有缺陷，实验 10：codex 没有计划模式，只读规则回退下 MCP 调用不经审批执行，`read-only` 模式下先请求权限）：没有计划模式的 agent 切到它的 Worker 会话模式，测试桩加一个无计划模式、有 Worker 模式的场景；计划档拒绝 switch_mode 请求，随后以 Cancelled 结束的一轮记为计划就绪（实验 10：claude 请求 Approve Plan 被拒后以 Cancelled 结束，现记为等你输入），测试桩加这一场景；`mcp.list`/`mcp.save`/`mcp.check`（stdio、http、sse 三种握手与 `tools/list`，按 A72）；测试桩记录收到的 `mcpServers`。
 - [ ] T110 技能：发现两处目录、YAML 头、同名优先、停用名单；`skills.list`/`skills.update`；`Attach::Skill` 展开为文本块（包装文字 writer）；线程只记名字。
 - [ ] T111 自动化 Core（一）规则与存储：`automations.json`（0600）读写与校验、三种规则与下次时刻（`jiff`，属性测试含夏令时空档与重叠）、`automations.list/save/delete/run` 与 `automations` 推送；PRD 协议同步。
@@ -634,7 +640,7 @@
 - [ ] T114 Goal 额度等待与重试说明：按 PRD 工作流 Goal 一段与 A75 识别额度限制并等待；`Run.retry_at` 落盘、重启续等（修 T22③）；重试消息前附说明（writer）；`Meta.retrying` 带预计时刻，前端显示。
 - [ ] T115 花费：`UsageUpdate.cost` 记入 `Meta.context`，上下文用量环提示里显示（writer）。
 - [ ] T116 [!] 复审批次 1（Core）：T01 T05 T06 T10 T11 T12 T13 T15。
-- [ ] T117 [!] 复审批次 2（Core）：T04 T17 T18 T20 T26 T55 T59 T60a。
+- [ ] T117 [!] 复审批次 2（Core）：T04 T17 T18 T20 T26 T55 T59 T60a；另含 V104（FIFO 忽略文件卡住列目录）。
 - [ ] T118 [!] 复审批次 3（Core）：T16 T67 T68 T69 T70 T71 T72 T87。
 
 ### 9.4 工作流

@@ -218,7 +218,9 @@ async fn sessions_threads_and_agents_over_the_socket() {
     fs::write(project.join("made.txt"), "made\n").unwrap();
     let tree = client.ok("files.tree", json!({"session": id})).await;
     assert_eq!(tree, json!([{"path": "made.txt", "dir": false, "changed": true}, {"path": "kept.txt", "dir": false, "changed": false}]));
-    assert_eq!((client.ok("files.find", json!({"session": id})).await, client.fails("files.tree", Some(json!({"session": id, "path": "../data"}))).await), (tree.clone(), "outside_dir".to_owned()));
+    let found = (client.ok("files.find", json!({"session": id, "query": "txt"})).await, client.ok("files.find", json!({"session": id, "query": ""})).await);
+    assert_eq!(found, (json!({"entries": tree, "truncated": false}), json!({"entries": [tree[0]], "truncated": false})));
+    assert_eq!((client.fails("files.find", Some(json!({"session": id}))).await, client.fails("files.tree", Some(json!({"session": id, "path": "../data"}))).await), ("bad_request".to_owned(), "outside_dir".to_owned()));
     assert_eq!(client.ok("files.read", json!({"session": id, "path": "kept.txt"})).await, json!({"text": "kept\n"}));
     assert_eq!(client.fails("files.read", Some(json!({"session": id, "path": "../data/agents.json"}))).await, "outside_dir");
     assert_eq!(client.fails("files.read", Some(json!({"session": id, "path": "gone.txt"}))).await, "file_not_found");

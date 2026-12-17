@@ -5,6 +5,9 @@ use proptest::prelude::*;
 use proptest::sample::select;
 
 use super::*;
+use super::tests::files_of;
+use super::tree::listing;
+use crate::protocol::FileEntry;
 
 fn config(cases: u32) -> ProptestConfig {
     ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() }
@@ -57,7 +60,7 @@ proptest! {
         let (base, dir) = fixture("prop-files-outside");
         let out = base.join("out").to_string_lossy().replace('\\', "/");
         let real = fs::canonicalize(&dir).unwrap();
-        let found = find(&dir, None);
+        let found = ["", "s", "secret", "s.txt", "ou", "lo", "deep", "li", "in"].iter().map(|q| find(&dir, None, q).map(|m| m.entries)).chain([listing(&dir, None, FIND_SCAN).map(|l| l.0)]).collect::<Result<Vec<_>, _>>().map(|v| v.concat());
         let mut results = Vec::new();
         for p in paths.iter().map(|p| p.replace("OUT", &out)) {
             let read = read(&dir, &p);
@@ -67,7 +70,7 @@ proptest! {
         }
         fs::remove_dir_all(&base).unwrap();
         let found = found.unwrap();
-        prop_assert!(found.iter().all(|e| !e.path.contains("secret") && !e.path.contains("s.txt")), "{:?}", found);
+        prop_assert!(found.iter().all(|e| ["a", "a/in.txt", "b", "lo", "li", "lf"].contains(&e.path.as_str())), "{:?}", found);
         for (p, read, listed, located) in results {
             if let Ok(text) = &read {
                 prop_assert_eq!(text.as_str(), "inside", "read {}", p);
@@ -127,14 +130,14 @@ proptest! {
         fs::write(dir.join(".gitignore"), root.join("\n")).unwrap();
         fs::write(dir.join("d1").join(".gitignore"), sub.join("\n")).unwrap();
         let want = git_files(&dir);
-        let found: std::collections::BTreeSet<String> = find(&dir, None).unwrap().into_iter().map(|e| e.path).collect();
+        let found: std::collections::BTreeSet<String> = files_of(&dir, None).unwrap().into_iter().map(|e| e.path).collect();
         let d1 = dir.join("d1");
         let d1_ignored = match git::git(&dir, ["check-ignore", "-q", "d1"]).unwrap().status.code() {
             Some(0) => true,
             Some(1) => false,
             code => panic!("git check-ignore d1 exited with {code:?}"),
         };
-        let (want_d1, found_d1): (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) = (git_files(&d1), find(&d1, None).unwrap().into_iter().map(|e| e.path).collect());
+        let (want_d1, found_d1): (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) = (git_files(&d1), files_of(&d1, None).unwrap().into_iter().map(|e| e.path).collect());
         let mut folders = vec![String::new()];
         let mut listed = Vec::new();
         while let Some(folder) = folders.pop() {
@@ -206,5 +209,43 @@ proptest! {
         let shown: std::collections::BTreeSet<String> = got.lines().filter_map(|l| l.strip_prefix("+++ b/")).map(str::to_owned).collect();
         prop_assert_eq!(shown, want, "{}", got);
         prop_assert!(!got.contains("+inner\n") && !got.contains("inner.txt") && !got.contains("/inner"), "{}", got);
+    }
+}
+
+/// Where `query` sits in lower-cased `path` by PRD order, from the definitions rather than the code under test.
+fn model_tier(path: &str, query: &str) -> Option<u8> {
+    let name = &path[path.rfind('/').map_or(0, |i| i + 1)..];
+    let in_order = |hay: &str| {
+        let mut at = 0;
+        query.chars().all(|q| match hay[at..].find(q) {
+            Some(i) => {
+                at += i + q.len_utf8();
+                true
+            }
+            None => false,
+        })
+    };
+    [name.find(query) == Some(0), name.contains(query), path.contains(query), in_order(path)].iter().position(|hit| *hit).map(|t| t as u8)
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// T108: find returns the first 50 matches by tier (name prefix, name, path, characters in order; any case), then changed, then shorter path, then path order; an empty query keeps the changed files; nothing left out ranks above the last returned.
+    #[test]
+    fn t108_find_ranks_by_tier_changed_length_and_path(
+        entries in prop::collection::btree_map("[aAbß/.]{1,8}", (any::<bool>(), any::<bool>()), 0..140),
+        query in "[aAbß.]{0,3}",
+    ) {
+        let entries: Vec<FileEntry> = entries.into_iter().map(|(path, (dir, changed))| FileEntry { path, dir, changed }).collect();
+        let got = super::tree::rank(entries.clone(), &query);
+        let q = query.to_lowercase();
+        let mut want: Vec<(u8, bool, usize, String)> = entries
+            .iter()
+            .filter_map(|e| if q.is_empty() { e.changed.then_some(0) } else { model_tier(&e.path.to_lowercase(), &q) }.map(|t| (t, !e.changed, e.path.chars().count(), e.path.clone())))
+            .collect();
+        want.sort();
+        let want: Vec<String> = want.into_iter().take(50).map(|w| w.3).collect();
+        prop_assert_eq!(got.iter().map(|e| e.path.clone()).collect::<Vec<_>>(), want);
     }
 }

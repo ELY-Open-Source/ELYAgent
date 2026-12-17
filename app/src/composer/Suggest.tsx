@@ -2,6 +2,7 @@ import { cleanup, computed, createAnimatedValue, effect, keymap, reduceMotion, S
 import { t } from "nsh/i18n";
 import type { Command } from "../protocol/Command";
 import type { FileEntry } from "../protocol/FileEntry";
+import type { FileMatches } from "../protocol/FileMatches";
 import { hairline, rowFocus, rowHover } from "../settings/controls";
 import { Spinner } from "../ui/kit";
 import { duration, fade, nudge, slide } from "../ui/motion";
@@ -34,8 +35,9 @@ export function matchCommands(list: readonly Command[], query: string): Command[
     .map((m) => m.c);
 }
 
-export function matchFiles(list: readonly FileEntry[], query: string, taken: ReadonlySet<string>): string[] {
-  return list.filter((f) => !f.dir && !taken.has(f.path) && rank(f.path, query) >= 0).slice(0, ROWS).map((f) => f.path);
+/** Core's matches in its order, files only, without those already attached. */
+export function matchFiles(list: readonly FileEntry[], taken: ReadonlySet<string>): string[] {
+  return list.filter((f) => !f.dir && !taken.has(f.path)).slice(0, ROWS).map((f) => f.path);
 }
 
 type Row = { value: string; label: string; detail?: string };
@@ -44,8 +46,8 @@ type Row = { value: string; label: string; detail?: string };
 export function Suggest(props: {
   trigger: () => Trigger;
   commands: () => readonly Command[];
-  /** Lists the session folder; called once each time the "@" menu opens. */
-  files: () => Promise<readonly FileEntry[]>;
+  /** Asks Core for the session folder's best matches; called for each query the "@" menu shows. */
+  files: (query: string) => Promise<FileMatches>;
   /** Paths already attached, left out of the "@" menu. */
   taken: () => ReadonlySet<string>;
   onPick: (kind: Trigger["kind"], value: string) => void;
@@ -56,27 +58,36 @@ export function Suggest(props: {
   room: () => number;
 }) {
   const kind = untracked(() => props.trigger().kind);
-  const listed = signal<readonly FileEntry[] | "loading" | "failed">(kind === "file" ? "loading" : []);
+  const listed = signal<{ query: string; entries: readonly FileEntry[] } | "loading" | "failed">(kind === "file" ? "loading" : { query: "", entries: [] });
+  let asked = 0;
   if (kind === "file") {
-    props.files().then(
-      (list) => listed.set(list),
-      (e) => {
-        console.error(`composer: listing files for @ failed: ${e}`);
-        listed.set("failed");
-      },
-    );
+    effect(() => {
+      const query = props.trigger().query;
+      const ask = ++asked;
+      untracked(() => props.files(query)).then(
+        (found) => {
+          if (ask === asked) listed.set({ query, entries: found.entries });
+        },
+        (e) => {
+          console.error(`composer: finding files for @${query} failed: ${e}`);
+          if (ask === asked) listed.set("failed");
+        },
+      );
+    });
   }
   const rows = computed<Row[]>(() => {
     const q = props.trigger().query;
     if (kind === "command") return matchCommands(props.commands(), q).map((c) => ({ value: c.name, label: `/${c.name}`, detail: c.description }));
     const l = listed();
-    return typeof l === "string" ? [] : matchFiles(l, q, props.taken()).map((p) => ({ value: p, label: p }));
+    return typeof l === "string" ? [] : matchFiles(l.entries, props.taken()).map((p) => ({ value: p, label: p }));
   });
   const at = signal(0);
   const current = () => Math.min(at(), Math.max(0, rows().length - 1));
   const pick = (i: number) => {
     const r = rows()[i];
-    if (r) props.onPick(kind, r.value);
+    const l = listed();
+    const stale = kind === "file" && (typeof l === "string" || l.query !== props.trigger().query);
+    if (r && !stale) props.onPick(kind, r.value);
   };
   let list: ScrollRef | undefined;
   const view = { top: 0, height: 0 };

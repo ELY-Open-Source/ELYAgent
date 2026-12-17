@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { Attach } from "../protocol/Attach";
 import type { Command } from "../protocol/Command";
-import type { FileEntry } from "../protocol/FileEntry";
+import type { FileMatches } from "../protocol/FileMatches";
 import type { Window } from "../protocol/Window";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Choice } from "../protocol/Choice";
@@ -243,7 +243,7 @@ export type ComposerProps = {
   /** The agent's slash commands, offered when the text starts with "/". */
   commands?: () => readonly Command[];
   /** Lists the session folder for "@"; not offered on a draft, which has no session yet. */
-  files?: () => Promise<readonly FileEntry[]>;
+  files?: (query: string) => Promise<FileMatches>;
   /** The context window the agent last reported. */
   context?: () => Window | null;
   onStop?: () => Promise<unknown>;

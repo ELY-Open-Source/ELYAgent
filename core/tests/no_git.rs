@@ -18,12 +18,10 @@ fn without_git_installed_the_folder_still_lists() {
     let names = |entries: Vec<ely::protocol::FileEntry>| entries.into_iter().map(|e| e.path).collect::<Vec<_>>();
     assert_eq!(names(ely::files::tree(&dir, None, None).unwrap()), ["b.txt", "src"]);
     assert_eq!(names(ely::files::tree(&dir, None, Some("src")).unwrap()), ["src/a.txt"]);
-    let mut found = names(ely::files::find(&dir, None).unwrap());
-    found.sort();
-    assert_eq!(found, ["b.txt", "src/a.txt"]);
+    assert_eq!(names(ely::files::find(&dir, None, "s").unwrap().entries), ["src", "src/a.txt"], "a folder's name before a path holding it");
     let base = Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
     assert_eq!(names(ely::files::tree(&dir, base, None).unwrap()), ["b.txt", "src"], "a session created with git lists its files once git is gone");
-    assert_eq!(ely::files::find(&dir, base).unwrap().len(), 2);
+    assert_eq!(names(ely::files::find(&dir, base, "txt").unwrap().entries), ["b.txt", "src/a.txt"]);
     assert!(matches!(ely::files::diff(&dir, base), Err(ely::files::FilesError::NoGit)));
     let spot = ely::checkpoint::Spot { dir: &dir, home: &dir, session: "s", exclude: None };
     assert!(matches!(spot.diff(1, 2), Err(ely::files::FilesError::NoGit)), "a turn diff");

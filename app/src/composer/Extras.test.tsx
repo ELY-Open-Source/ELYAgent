@@ -200,6 +200,33 @@ test("an @ word lists the session's files, a pick attaches the file in its place
   await app.waitFor("text:look at please|file:src/lib.rs");
 });
 
+test("each @ query goes to Core and the menu shows Core's answer for the latest one", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@");
+  await app.waitFor("id:suggest:src/lib.rs");
+  await app.type("id:composer-input", "mai");
+  await app.waitFor("text:asked:mai");
+  await app.waitFor("id:suggest:src/main.rs");
+  expect(app.shows("id:suggest:src/lib.rs")).toBe(false);
+});
+
+test("while a newer @ query is out, Return and Tab do not pick from the older answer", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "slow" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@lib");
+  await app.waitFor("id:suggest:src/lib.rs");
+  for (const _ of "lib") await app.keyboard.press("backspace");
+  await app.type("id:composer-input", "main");
+  await app.keyboard.press("enter");
+  await app.keyboard.press("tab");
+  expect(app.shows("id:attachment:src/lib.rs")).toBe(false);
+  expect(app.value("id:composer-input")).toBe("@main");
+  await app.waitFor("id:suggest:src/main.rs");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:attachment:src/main.rs");
+});
+
 test("a failed folder listing shows in the @ menu", async () => {
   const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "nofiles" } });
   await app.waitFor("id:composer-input");

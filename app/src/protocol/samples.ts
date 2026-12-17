@@ -357,7 +357,8 @@ export const requests: Request[] = [
     "id": 36,
     "method": "files.find",
     "params": {
-      "session": "s"
+      "session": "s",
+      "query": "f"
     }
   },
   {
@@ -1702,13 +1703,16 @@ export const frames: Frame[] = [
     "id": 19,
     "reply": {
       "method": "files.find",
-      "result": [
-        {
-          "path": "p/f",
-          "dir": false,
-          "changed": true
-        }
-      ]
+      "result": {
+        "entries": [
+          {
+            "path": "p/f",
+            "dir": false,
+            "changed": true
+          }
+        ],
+        "truncated": false
+      }
     }
   },
   {

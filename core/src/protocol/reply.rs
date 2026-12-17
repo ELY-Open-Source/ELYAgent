@@ -49,7 +49,7 @@ pub enum Reply {
     #[serde(rename = "files.tree")]
     FilesTree(Vec<FileEntry>),
     #[serde(rename = "files.find")]
-    FilesFind(Vec<FileEntry>),
+    FilesFind(FileMatches),
     #[serde(rename = "files.read")]
     FilesRead(FileText),
     #[serde(rename = "files.diff")]
@@ -125,6 +125,13 @@ pub struct FileEntry {
     pub path: String,
     pub dir: bool,
     pub changed: bool,
+}
+
+/// The best matches, best first, and whether the walk stopped at its entry limit before the end.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FileMatches {
+    pub entries: Vec<FileEntry>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

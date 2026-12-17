@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ignore::WalkBuilder;
 use tracing::{debug, info, warn};
@@ -9,7 +11,7 @@ use tracing::{debug, info, warn};
 use super::git::{paths, run, untracked, work_tree};
 use super::read::resolve;
 use super::{FilesError, io, pinned};
-use crate::protocol::FileEntry;
+use crate::protocol::{FileEntry, FileMatches};
 
 /// The protocol form of `rel`, `/`-separated; None when a part is not UTF-8, as `files.read` could not take it back.
 fn slash(rel: &Path) -> Option<String> {
@@ -79,17 +81,57 @@ pub(super) fn under_skipped(path: &str, skipped: &HashSet<String>) -> bool {
 pub fn tree(dir: &Path, base: Option<&str>, sub: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
     pinned(dir, || {
         let folder = folder(dir, sub)?;
-        walk(dir, base, Some(&folder))
+        Ok(walk(dir, base, Some(&folder), usize::MAX)?.0)
     })
 }
 
-/// Up to FIND_FILES files anywhere under `dir` that .gitignore does not exclude, for the composer's `@` menu; changed files first.
-pub fn find(dir: &Path, base: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
-    pinned(dir, || Ok(walk(dir, base, None)?.into_iter().filter(|e| !e.dir).take(FIND_FILES).collect()))
+/// Up to FIND_ROWS files and folders under `dir` matching `query`, best first, for the composer's `@` menu.
+pub fn find(dir: &Path, base: Option<&str>, query: &str) -> Result<FileMatches, FilesError> {
+    pinned(dir, || {
+        let (entries, truncated) = listing(dir, base, FIND_SCAN)?;
+        Ok(FileMatches { entries: rank(entries, query), truncated })
+    })
 }
 
-/// Most files `find` walks to and returns.
-pub const FIND_FILES: usize = 5000;
+/// Most entries `find` returns.
+pub const FIND_ROWS: usize = 50;
+/// Most entries `find` walks; past it the reply says it stopped.
+pub const FIND_SCAN: usize = 100_000;
+
+/// Every entry under `dir` that .gitignore does not exclude, with the changed files, up to `cap` walked; true when the walk stopped there.
+pub(super) fn listing(dir: &Path, base: Option<&str>, cap: usize) -> Result<(Vec<FileEntry>, bool), FilesError> {
+    walk(dir, base, None, cap)
+}
+
+/// The best FIND_ROWS of `entries` for `query`, by tier (name starts with, name contains, path contains, path holds its characters in order; case-insensitive), then changed first, then shorter path, then path order; an empty query keeps the changed files.
+pub(super) fn rank(entries: Vec<FileEntry>, query: &str) -> Vec<FileEntry> {
+    let query = query.to_lowercase();
+    let mut hits: Vec<(u8, usize, FileEntry)> = entries
+        .into_iter()
+        .filter_map(|e| {
+            let tier = if query.is_empty() { e.changed.then_some(0) } else { tier(&e.path.to_lowercase(), &query) }?;
+            Some((tier, e.path.chars().count(), e))
+        })
+        .collect();
+    hits.sort_by(|(ta, la, a), (tb, lb, b)| ta.cmp(tb).then(b.changed.cmp(&a.changed)).then(la.cmp(lb)).then_with(|| a.path.cmp(&b.path)));
+    hits.into_iter().take(FIND_ROWS).map(|(_, _, e)| e).collect()
+}
+
+/// The match tier of lower-cased `path` for lower-cased `query`, None when it does not match.
+fn tier(path: &str, query: &str) -> Option<u8> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if name.starts_with(query) {
+        return Some(0);
+    }
+    if name.contains(query) {
+        return Some(1);
+    }
+    if path.contains(query) {
+        return Some(2);
+    }
+    let mut rest = path.chars();
+    query.chars().all(|q| rest.any(|c| c == q)).then_some(3)
+}
 
 /// The checked folder `sub` of `dir`, `/`-separated without a trailing `/`; `""` for the root.
 fn folder(dir: &Path, sub: Option<&str>) -> Result<String, FilesError> {
@@ -112,8 +154,8 @@ fn folder(dir: &Path, sub: Option<&str>) -> Result<String, FilesError> {
     })
 }
 
-/// Entries directly in `folder`, the root also with every changed file; with no folder, every entry down to FIND_FILES files.
-fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<FileEntry>, FilesError> {
+/// Entries directly in `folder`, the root also with every changed file; with no folder, every entry, up to `cap` walked; true when the walk stopped there.
+fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>, cap: usize) -> Result<(Vec<FileEntry>, bool), FilesError> {
     let depth = folder.map(|f| if f.is_empty() { 1 } else { f.split('/').count() + 1 });
 
     let in_repo = work_tree(dir)?;
@@ -128,6 +170,8 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<File
     let names: HashSet<String> = changed.iter().filter_map(|p| slash(Path::new(p))).collect();
     let ignorecase = in_repo && String::from_utf8_lossy(&run(dir, ["config", "--type=bool", "--get", "core.ignorecase"], &[0, 1])?).trim() == "true";
     let (root, want) = (dir.to_path_buf(), folder.map(str::to_owned));
+    let over = Arc::new(AtomicBool::new(false));
+    let (stop, passed) = (over.clone(), AtomicUsize::new(0));
     let walk = WalkBuilder::new(dir)
         .max_depth(depth)
         .ignore_case_insensitive(ignorecase)
@@ -142,12 +186,20 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<File
             if !utf8 {
                 warn!(path = %e.path().display(), "name is not UTF-8; left out of the file tree");
             }
-            utf8 && e.file_name() != ".git" && e.path().strip_prefix(&root).ok().and_then(slash).is_some_and(|p| p.is_empty() || want.as_deref().is_none_or(|w| on_way(w, &p)))
+            let wanted = utf8 && e.file_name() != ".git" && e.path().strip_prefix(&root).ok().and_then(slash).is_some_and(|p| p.is_empty() || want.as_deref().is_none_or(|w| on_way(w, &p)));
+            if !wanted {
+                return false;
+            }
+            if passed.load(Ordering::Relaxed) == cap {
+                stop.store(true, Ordering::Relaxed);
+                return false;
+            }
+            passed.fetch_add(1, Ordering::Relaxed);
+            true
         })
         .build();
     let mut entries = Vec::new();
     let mut skipped = HashSet::new();
-    let mut files = 0;
     for entry in walk {
         let entry = match entry {
             Ok(entry) => entry,
@@ -165,6 +217,7 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<File
         if rel.as_os_str().is_empty() {
             continue;
         }
+
         let Some(path) = slash(rel) else { continue };
         if folder.is_some_and(|f| parent_of(&path) != f) {
             continue;
@@ -183,13 +236,10 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<File
             }
         }
         entries.push(FileEntry { changed: !is_dir && names.contains(&path), path, dir: is_dir });
-        if folder.is_none() && !is_dir {
-            files += 1;
-            if files == FIND_FILES {
-                info!(dir = %dir.display(), limit = FIND_FILES, "file list stopped at its limit");
-                break;
-            }
-        }
+    }
+    let truncated = over.load(Ordering::Relaxed);
+    if truncated {
+        info!(dir = %dir.display(), limit = cap, "file walk stopped at its limit; no further folder was opened");
     }
     if !skipped.is_empty() {
         entries.retain(|e| !under_skipped(&e.path, &skipped));
@@ -261,8 +311,8 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>) -> Result<Vec<File
         entries.push(FileEntry { path, dir: false, changed: true });
     }
     entries.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
-    info!(dir = %dir.display(), folder = folder.unwrap_or("*"), entries = entries.len(), changed = names.len(), "file tree listed");
-    Ok(entries)
+    info!(dir = %dir.display(), folder = folder.unwrap_or("*"), entries = entries.len(), changed = names.len(), truncated, "file tree listed");
+    Ok((entries, truncated))
 }
 
 /// Whether every folder above changed entry `path` is a real folder that can be listed; an unreadable one joins `skipped`, as the walk would have left it out.

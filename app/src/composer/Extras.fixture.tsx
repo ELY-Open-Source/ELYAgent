@@ -35,6 +35,7 @@ function App() {
   const scenario = signal("");
   const sent = signal("-");
   const lists = signal(0);
+  const asked = signal("");
   const state = createComposerState();
   Storage.getItem("scenario").then((v) => scenario.set(v ?? ""));
   const show = (text: string, attach: Attach[]) =>
@@ -48,6 +49,7 @@ function App() {
         <View testID="grow" role="button" onPress={() => state.setDraft("m:s", "x".repeat(1_800_000))} style={{ height: space(6) }} />
         <Text testID="sent">{sent().slice(0, 200)}</Text>
         <Text testID="lists">{String(lists())}</Text>
+        <Text testID="asked">{`asked:${asked()}`}</Text>
       </View>
       <Composer
         sessionKey={() => "m:s"}
@@ -72,9 +74,14 @@ function App() {
         onGoal={() => {}}
         commands={() => COMMANDS}
         context={() => (scenario() === "full" ? { used: 190_000, size: 200_000 } : { used: 84_000, size: 200_000 })}
-        files={() => {
+        files={(query) => {
           lists.set(lists() + 1);
-          return scenario() === "nofiles" ? Promise.reject(new Error("files.tree failed")) : Promise.resolve(scenario() === "tight" || scenario() === "short" ? MANY : FILES);
+          asked.set(query);
+          if (scenario() === "nofiles") return Promise.reject(new Error("files.find failed"));
+          const all = scenario() === "tight" || scenario() === "short" ? MANY : FILES;
+          const hits = all.filter((f) => f.path.toLowerCase().includes(query.toLowerCase()));
+          const found = { entries: [...hits.filter((f) => f.changed), ...hits.filter((f) => !f.changed)], truncated: false };
+          return new Promise((done) => setTimeout(() => done(found), scenario() === "slow" && (query === "main" || query === "") ? 3000 : 0));
         }}
       />
     </View>

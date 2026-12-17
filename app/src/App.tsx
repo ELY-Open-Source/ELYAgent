@@ -694,9 +694,9 @@ function App(props: { prefs: PrefsStore }) {
       onSend={sendMessage}
       commands={() => (selected() ? (session()?.commands ?? []) : [])}
       context={() => (selected() ? (session()?.context ?? null) : null)}
-      files={() => {
+      files={(query) => {
         const cur = selected();
-        return cur ? rpc.findFiles({ machine: cur.machine, session: cur.session }) : Promise.reject(new Error("no session selected"));
+        return cur ? rpc.findFiles({ machine: cur.machine, session: cur.session }, query) : Promise.reject(new Error("no session selected"));
       }}
       onStop={stopTurn}
       onGoal={actions.switchGoal}
