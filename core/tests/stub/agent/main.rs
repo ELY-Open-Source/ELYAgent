@@ -131,6 +131,12 @@ struct Script {
     /// Accepted for built-in Worker compatibility (e.g. `agy --sandbox`).
     #[arg(long)]
     sandbox: bool,
+    /// Append `start <reply>` to this file when a prompt arrives and `end <reply>` just before it is answered.
+    #[arg(long)]
+    log: Option<PathBuf>,
+    /// Seconds to stay alive after stdin closes.
+    #[arg(long, default_value_t = 0)]
+    linger: u64,
 }
 
 #[derive(Default)]
@@ -177,6 +183,13 @@ impl State {
     }
 }
 
+/// Appends `line` to the `--log` file when set.
+fn log(script: &Script, line: &str) -> Result<(), Error> {
+    let Some(path) = &script.log else { return Ok(()) };
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| Error::internal_error().data(format!("open {}: {e}", path.display())))?;
+    std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).map_err(|e| Error::internal_error().data(format!("write {}: {e}", path.display())))
+}
+
 /// Reads a file that may not exist yet, returning an empty string only on `NotFound` and failing on any other I/O error.
 fn read_optional_file(path: &Path) -> Result<String, Error> {
     match std::fs::read_to_string(path) {
@@ -194,6 +207,7 @@ async fn main() -> Result<(), Error> {
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
     let script = Script::parse();
     info!(?script, "stub agent started");
+    let linger = Duration::from_secs(script.linger);
     let state = Arc::new(State::default());
     let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state, mode_state) =
         (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
@@ -207,7 +221,7 @@ async fn main() -> Result<(), Error> {
     let ask_on_config = script.ask_on_config;
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
-    Agent
+    let ended = Agent
         .v1()
         .name("ely-stub")
         .on_receive_request(
@@ -429,9 +443,13 @@ async fn main() -> Result<(), Error> {
                     std::process::exit(CRASH);
                 }
                 let signal = prompt_state.cancel_signal(&prompt.session_id.to_string());
+                let text = prompt::reply(&prompt);
+                log(&script, &format!("start {text}"))?;
                 let (script, state, connection) = (script.clone(), prompt_state.clone(), cx.clone());
                 cx.spawn(async move {
-                    responder.respond_with_result(answer(script, state, prompt, n, signal, connection).await)
+                    let answered = answer(script.clone(), state, prompt, n, signal, connection).await;
+                    log(&script, &format!("end {text}"))?;
+                    responder.respond_with_result(answered)
                 })
             },
             agent_client_protocol::on_receive_request!(),
@@ -444,5 +462,7 @@ async fn main() -> Result<(), Error> {
             agent_client_protocol::on_receive_notification!(),
         )
         .connect_to(Stdio::new())
-        .await
+        .await;
+    tokio::time::sleep(linger).await;
+    ended
 }

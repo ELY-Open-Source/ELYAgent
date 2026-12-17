@@ -4,17 +4,18 @@ use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Semaphore, broadcast, oneshot, watch};
 use tokio::task::AbortHandle;
 use tracing::{debug, error, info, warn};
 use ts_rs::TS;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::acp::{self, Connection};
 use crate::agents::{Decl, Found, Settings};
@@ -29,6 +30,8 @@ mod disk;
 mod followup;
 mod goal;
 mod life;
+#[cfg(test)]
+mod props;
 mod queue;
 mod rewind;
 mod swarm;
@@ -50,6 +53,8 @@ pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
 pub const MAIN_THREAD: &str = "main";
 const NOTES: usize = 4096;
 const TITLE_CHARS: usize = 30;
+/// Longest title in characters, from the first message or `session.update`.
+const TITLE_MAX: usize = 200;
 /// How long stop or delete waits for a cancelled turn before aborting it.
 const CANCEL_WAIT: Duration = Duration::from_secs(10);
 
@@ -324,6 +329,10 @@ struct Live {
     registered: u64,
     /// `session.rewind` is restoring files; no turn starts and no other session runs in the directory meanwhile.
     rewinding: bool,
+    /// Turn number whose checkpoint work last ended; a turn ending before its own takes it at its end.
+    checkpointed: u64,
+    /// Delete removed session.json and has not written it back; nothing else writes it meanwhile.
+    erased: bool,
     /// Held while checkpoint git work on this session runs, so delete removes its refs only after.
     checkpoints: Arc<tokio::sync::Mutex<()>>,
     /// Held while `session.git` runs, so its pull request is recorded in the order the reads ran.
@@ -354,6 +363,8 @@ impl Live {
             carried_swarm: None,
             registered: 0,
             rewinding: false,
+            checkpointed: 0,
+            erased: false,
             checkpoints: Arc::default(),
             git: Arc::default(),
             agent: None,
@@ -387,8 +398,11 @@ impl Live {
         self.notes.send(Note::Session { id: self.meta.id.clone(), meta: Some(Box::new(self.meta.clone())) }).ok();
     }
 
-    // All mid-turn metadata writers (goal/config/defaults/register/keep/keep_worker/halt) persist through here; raw `save` is only for init_home, open, start/rollback, wakeup under !stopping, and end.
+    // All mid-turn metadata writers (goal/config/defaults/register/keep/keep_worker/halt) persist through here; raw `save` is only for init_home, open, start/rollback, wakeup under !stopping, end, rewind, and delete's write-back.
     pub(super) fn save_meta(&self, root: &Path, meta: &Meta, stopping_now: bool) -> anyhow::Result<()> {
+        if self.erased {
+            bail!("session {} is being deleted; session.json is not written", self.meta.id);
+        }
         if self.stopping || stopping_now {
             let mut disk = meta.clone();
             disk.status = Status::Waiting;
@@ -458,7 +472,17 @@ impl Live {
     }
 }
 
-/// Clears `deleting` unless the deletion got past removing session.json.
+/// Counts one delete or `session.git` call as under way until dropped; Core does not close while any is.
+#[derive(Debug)]
+pub struct Working(Arc<AtomicUsize>);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Clears `deleting` when a delete ends before it takes the session out of memory.
 struct Deleting<'a> {
     sessions: &'a Arc<Sessions>,
     id: &'a str,
@@ -493,6 +517,8 @@ pub struct Sessions {
     rev: Arc<AtomicU64>,
     /// Set once Core agreed to stop; no turn starts after it.
     closing: AtomicBool,
+    /// Deletes and `session.git` calls under way, also after their session left `live`.
+    working: Arc<AtomicUsize>,
 }
 
 /// Ids of permission requests in the thread with no recorded end, in order.
@@ -510,9 +536,11 @@ fn unanswered(events: &[store::Event]) -> Vec<String> {
     open
 }
 
-/// The first message with whitespace runs collapsed, cut to TITLE_CHARS characters; applied on create and on load.
+/// The first message with whitespace runs collapsed, cut to TITLE_CHARS graphemes and then TITLE_MAX characters without a trailing space; applied on create and on load.
 fn title(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect()
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let first: String = collapsed.graphemes(true).take(TITLE_CHARS).collect();
+    first.chars().take(TITLE_MAX).collect::<String>().trim_end().to_owned()
 }
 
 impl Sessions {
@@ -630,7 +658,7 @@ impl Sessions {
             live.insert(name, session);
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
-        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false) }))
+        Ok(Arc::new(Self { root: root.to_owned(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
     }
 
     pub(crate) fn set_caches(&self, path: OsString, scan: Arc<ScanCache>, catalog: Arc<CatalogCache>) {
@@ -647,14 +675,21 @@ impl Sessions {
         self.notes.subscribe()
     }
 
-    /// Stops new turns and returns true unless a session runs a turn, waits to retry one, or has a running or queued Worker; checked and set under one live lock.
+    /// Stops new turns, rewinds, deletes and `session.git` calls and returns true unless a session runs a turn, waits to retry one, rewinds, or has a running or queued Worker, or a delete or `session.git` call is under way; checked and set under one live lock.
     pub fn close_if_idle(&self) -> bool {
         let live = self.lock();
-        if live.values().any(|s| s.turn.is_some() || s.meta.status == Status::Running || s.seats.values().any(swarm::Seat::busy)) {
+        let busy = |s: &Live| s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || s.seats.values().any(swarm::Seat::busy);
+        if self.working.load(Ordering::SeqCst) > 0 || live.values().any(busy) {
             return false;
         }
         self.closing.store(true, Ordering::SeqCst);
         true
+    }
+
+    /// Counts a delete or `session.git` call as under way; called under the live lock after the closing check, so close_if_idle sees it.
+    fn work(&self) -> Working {
+        self.working.fetch_add(1, Ordering::SeqCst);
+        Working(self.working.clone())
     }
 
     /// Sessions by most recent activity first.
@@ -696,7 +731,7 @@ impl Sessions {
         let id = new_id().map_err(SessionError::Store)?;
         let at = now().map_err(SessionError::Store)?;
         let mut live = self.lock();
-        busy(&live, &dir, &id)?;
+        busy(&live, &dir, &id, false)?;
         let meta = Meta {
             id: id.clone(),
             dir,
@@ -760,26 +795,61 @@ impl Sessions {
         Ok(live[&id].meta.clone())
     }
 
-    /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins.
+    /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins, and once the agent is stopped it runs to the end even if the caller goes away.
     pub async fn delete(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
-        {
+        let working = {
             let mut live = self.lock();
             let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if session.rewinding {
                 return Err(SessionError::Running(id.to_owned()));
             }
+            if self.closing.load(Ordering::SeqCst) {
+                return Err(SessionError::Closing);
+            }
             session.deleting = true;
             session.cancel_connect.send_modify(|v| *v += 1);
-        }
+            self.work()
+        };
         let mut guard = Deleting { sessions: self, id, armed: true };
         self.halt(id, None).await?;
         let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        let _held = link.lock().await;
-        self.remove_checkpoints(id).await?;
+        let held = link.lock_owned().await;
+        guard.armed = false;
+        let (sessions, owned) = (self.clone(), id.to_owned());
+        tokio::spawn(async move {
+            let (_held, _working) = (held, working);
+            sessions.erase(&owned).await
+        })
+        .await
+        .map_err(|e| SessionError::Store(anyhow::anyhow!("delete task failed: {e}")))?
+    }
+
+    /// Removes session.json, the commit point, then the checkpoint refs, writing session.json back when they stay, then the session; when that write-back fails too, the session leaves memory and its home stays until a restart removes it.
+    async fn erase(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
+        let mut guard = Deleting { sessions: self, id, armed: true };
         let dir = self.root.join(id);
-        let (mut session, workers) = {
+        {
             let mut live = self.lock();
             fs::remove_file(dir.join(META)).with_context(|| format!("remove {}", dir.join(META).display())).map_err(SessionError::Store)?;
+            live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.erased = true;
+        }
+        let mut left = None;
+        if let Err(e) = self.remove_checkpoints(id).await {
+            let mut live = self.lock();
+            let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            match save(&self.root, &s.meta) {
+                Ok(()) => {
+                    s.erased = false;
+                    return Err(e);
+                }
+                Err(r) => {
+                    error!(session = %id, error = %format!("{r:#}"), "cannot write session.json back after its checkpoint refs stayed; the session leaves memory, its home stays until a restart removes it");
+                    left = Some(e);
+                }
+            }
+        }
+        let (mut session, workers) = {
+            let mut live = self.lock();
             let mut session = live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if let Some(agent) = &session.agent {
                 agent.conn.stop();
@@ -801,19 +871,23 @@ impl Sessions {
         }
         drop(session.thread);
         drop(session.seats);
+        if let Some(e) = left {
+            return Err(e);
+        }
         fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display())).map_err(SessionError::Store)?;
         info!(session = %id, "session deleted");
         Ok(())
     }
-
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str) -> Result<(), SessionError> {
-    match live.values().find(|s| s.meta.id != id && (s.meta.status == Status::Running || s.rewinding) && s.meta.dir == dir) {
+/// Refuses while another session runs a turn or rewinds in `dir`, and with `nested` also in a folder containing it or inside it.
+fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str, nested: bool) -> Result<(), SessionError> {
+    let near = |d: &Path| d == dir || nested && (d.starts_with(dir) || dir.starts_with(d));
+    match live.values().find(|s| s.meta.id != id && (s.meta.status == Status::Running || s.rewinding) && near(&s.meta.dir)) {
         Some(other) => Err(SessionError::DirBusy { dir: other.meta.dir.clone(), session: other.meta.id.clone() }),
         None => Ok(()),
     }

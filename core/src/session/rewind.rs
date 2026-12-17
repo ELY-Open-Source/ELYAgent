@@ -1,20 +1,18 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 
 use super::disk::{canonical, plain, save};
-use super::{Live, SessionError, Sessions, busy};
+use super::{Live, SessionError, Sessions, Working, busy};
 use crate::checkpoint::{self, Spot};
 use crate::files::FilesError;
 use crate::store::Status;
 
 const REWOUND: &str = include_str!("../rewound.md");
 const REWOUND_UNDO: &str = include_str!("../rewound_undo.md");
-/// The private index checkpoints are taken through, in the session's home.
-const INDEX: &str = "checkpoint.index";
 
 /// A file rewind the agent is told about in its next prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +36,7 @@ impl Rewound {
 /// What checkpoint work on one session needs, taken under the session lock.
 struct Tracked {
     dir: PathBuf,
-    index: PathBuf,
+    home: PathBuf,
     session: String,
     exclude: Option<String>,
     turns: u64,
@@ -51,7 +49,7 @@ impl Tracked {
         let held = self.lock.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _held = held;
-            work(&Spot { dir: &self.dir, index: &self.index, session: &self.session, exclude: self.exclude.clone() })
+            work(&Spot { dir: &self.dir, home: &self.home, session: &self.session, exclude: self.exclude.clone() })
         })
         .await
         .map_err(|e| SessionError::Store(anyhow::anyhow!("{what} task failed: {e}")))?
@@ -85,27 +83,29 @@ impl Sessions {
         Ok((s.meta.dir.clone(), inside(&s.meta.dir, &data).map_err(SessionError::Files)?, s.git.clone()))
     }
 
-    /// Refuses `session.git` on a deleted session, and a write while this session's turn, rewind or Workers, or another session in its directory, run.
-    pub fn git_check(&self, id: &str, write: bool) -> Result<(), SessionError> {
+    /// Refuses `session.git` on a deleted session or once Core closes, and a write while this session's turn, rewind or Workers, or another session in its directory or one containing it or inside it, run; called with the session's git lock held, the call holds the returned guard until it ends.
+    pub fn git_check(&self, id: &str, write: bool) -> Result<Working, SessionError> {
         let live = self.lock();
         let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        if !write {
-            return Ok(());
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(SessionError::Closing);
         }
-        if s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || s.seats.values().any(|seat| seat.running) {
-            return Err(SessionError::Running(id.to_owned()));
+        if write {
+            if s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || s.seats.values().any(|seat| seat.running) {
+                return Err(SessionError::Running(id.to_owned()));
+            }
+            busy(&live, &s.meta.dir, id, true)?;
         }
-        busy(&live, &s.meta.dir, id)
+        Ok(self.work())
     }
 
-    fn tracked_in(&self, id: &str, live: &HashMap<String, Live>) -> Result<Tracked, SessionError> {
-        let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+    fn tracked(&self, id: &str, s: &Live) -> Result<Tracked, SessionError> {
         s.meta.base.as_ref().ok_or(SessionError::Files(FilesError::NoGit))?;
         let data = self.root.parent().unwrap_or(&self.root);
         let data = canonical(data).map_err(|e| SessionError::Files(FilesError::Io(format!("resolve {}: {e}", data.display()))))?;
         Ok(Tracked {
             dir: s.meta.dir.clone(),
-            index: plain(self.root.join(id).join(INDEX)),
+            home: plain(self.root.join(id)),
             session: id.to_owned(),
             exclude: inside(&s.meta.dir, &data).map_err(SessionError::Files)?,
             turns: s.meta.run.turns,
@@ -125,26 +125,47 @@ impl Sessions {
         Ok(())
     }
 
-    /// Takes the checkpoint before turn `turn` when the session has a git base; a failure is logged and leaves that turn without one.
+    /// Takes the checkpoint before turn `turn` once when the session has a git base, also while it is deleted; once the checkpoint lock is held the git work is queued and runs to its end even if this call is cancelled, logging there a failure that leaves the turn without one, and a call cancelled while waiting for the lock leaves the turn to the next call.
     pub(super) async fn checkpoint(self: &Arc<Self>, id: &str, turn: u64) {
-        let tracked = match self.tracked_in(id, &self.lock()) {
+        let tracked = {
+            let mut live = self.lock();
+            let Some(s) = live.get_mut(id) else { return error!(session = %id, turn, "session gone; no checkpoint for this turn") };
+            let tracked = self.tracked(id, s);
+            if tracked.is_err() {
+                s.checkpointed = turn;
+            }
+            tracked
+        };
+        let tracked = match tracked {
             Ok(tracked) => tracked,
             Err(SessionError::Files(FilesError::NoGit)) => return,
             Err(e) => return error!(session = %id, turn, error = %e, "no checkpoint for this turn"),
         };
         let (sessions, owned) = (self.clone(), id.to_owned());
         let taken = tracked.run("checkpoint", move |spot| {
-            sessions.remember_git(&owned, spot)?;
-            spot.take(&turn.to_string())
+            if sessions.lock().get(&owned).is_none_or(|s| s.checkpointed >= turn) {
+                return Ok(());
+            }
+            let taken = sessions.remember_git(&owned, spot).and_then(|()| spot.take(&turn.to_string()).map(drop));
+            if let Err(e) = &taken {
+                error!(session = %owned, turn, error = %e, "checkpoint failed; this turn has no changes view or rewind point");
+            }
+            if let Some(s) = sessions.lock().get_mut(&owned) {
+                s.checkpointed = turn;
+            }
+            Ok(())
         });
         if let Err(e) = taken.await {
-            error!(session = %id, turn, error = %e, "checkpoint failed; this turn has no changes view or rewind point");
+            error!(session = %id, turn, error = %e, "checkpoint task failed; this turn has no changes view or rewind point");
         }
     }
 
     /// The file changes of turn `turn`: to the next turn's checkpoint, or to the files now for the latest turn.
     pub async fn turn_diff(&self, id: &str, turn: u64) -> Result<String, SessionError> {
-        let tracked = self.tracked_in(id, &self.lock())?;
+        let tracked = {
+            let live = self.lock();
+            self.tracked(id, live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?)?
+        };
         let turns = tracked.turns;
         tracked.run("turn diff", move |spot| spot.diff(turn, turns)).await
     }
@@ -153,12 +174,15 @@ impl Sessions {
     pub async fn rewind(self: &Arc<Self>, id: &str, turn: Option<u64>) -> Result<(), SessionError> {
         let tracked = {
             let mut live = self.lock();
-            let tracked = self.tracked_in(id, &live)?;
-            let s = live.get(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            let tracked = self.tracked(id, s)?;
             if s.turn.is_some() || s.rewinding || s.seats.values().any(|seat| seat.running) {
                 return Err(SessionError::Running(id.to_owned()));
             }
-            busy(&live, &s.meta.dir, id)?;
+            if self.closing.load(Ordering::SeqCst) {
+                return Err(SessionError::Closing);
+            }
+            busy(&live, &s.meta.dir, id, true)?;
             live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.rewinding = true;
             tracked
         };

@@ -1,0 +1,489 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use proptest::prelude::*;
+use proptest::sample::{Index, select};
+use serde_json::json;
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::attach::{self, MAX_IMAGE, Message};
+use super::disk::{MAIN, META, canonical};
+use super::life::Attention;
+use super::{Sessions, title};
+use crate::agents::Settings;
+use crate::protocol::Attach;
+use crate::store::{self, Kind, Status, Thread};
+
+fn config(cases: u32) -> ProptestConfig {
+    ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() }
+}
+
+/// A fresh directory per generated case under the repo's `.tmp`.
+fn case_dir(name: &str) -> PathBuf {
+    static CASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::repo_tmp(&format!("{name}-{n}"))
+}
+
+fn message() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![
+        "[a-z]{1,6}",
+        Just(" ".to_owned()),
+        Just("\t\n ".to_owned()),
+        Just("\u{3000}".to_owned()),
+        Just("\u{a0}".to_owned()),
+        Just("e\u{301}".to_owned()),
+        Just("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}".to_owned()),
+        Just("\u{1f1e8}\u{1f1f3}".to_owned()),
+        Just("中文".to_owned()),
+        Just("\u{200b}".to_owned()),
+        Just("\u{301}".repeat(120)),
+        "\\PC{0,3}",
+    ];
+    prop::collection::vec(piece, 0..40).prop_map(|p| p.concat())
+}
+
+proptest! {
+    #![proptest_config(config(512))]
+
+    /// I10: a title is the collapsed message cut after its 30th grapheme, then after its 200th character, with the trailing space dropped; at most 30 graphemes and 200 characters, non-empty iff the message has a word, and title() is idempotent.
+    #[test]
+    fn i10_title_is_an_idempotent_grapheme_prefix(text in message()) {
+        let t = title(&text);
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut = collapsed.grapheme_indices(true).nth(29).map_or(collapsed.len(), |(i, g)| i + g.len());
+        let cut = collapsed[..cut].char_indices().nth(200).map_or(cut, |(i, _)| i);
+        prop_assert_eq!(&t, collapsed[..cut].trim_end());
+        prop_assert_eq!(title(&t), t.clone(), "title() changed its own output");
+        prop_assert!(t.graphemes(true).count() <= 30 && t.chars().count() <= 200);
+        prop_assert_eq!(t.trim(), t.as_str());
+        prop_assert!(!t.contains("  ") && !t.chars().any(|c| c.is_whitespace() && c != ' '));
+        prop_assert_eq!(t.is_empty(), text.split_whitespace().next().is_none());
+    }
+}
+
+/// I10 (V03): the cut lands after a space, inside a grapheme, or inside one grapheme of 4 MiB; restart must not change the title.
+#[test]
+fn i10_title_examples_keep_whole_graphemes_and_no_trailing_space() {
+    let spaced = format!("{} bc", "a".repeat(29));
+    let accent = format!("{}e\u{301}x", "a".repeat(29));
+    assert_eq!(title(&spaced), "a".repeat(29));
+    assert_eq!(title(&accent), format!("{}e\u{301}", "a".repeat(29)));
+    assert_eq!(title(&title(&spaced)), title(&spaced));
+    let marks = format!("a{}", "\u{301}".repeat(2_097_152));
+    assert_eq!(title(&marks), format!("a{}", "\u{301}".repeat(199)), "one grapheme of 4 MiB is cut to 200 characters");
+}
+
+/// A path and the path its URI must parse back to, or None when it has no URI: a `.` or `..` segment, which a URL parser folds.
+#[cfg(unix)]
+fn path() -> impl Strategy<Value = (PathBuf, Option<PathBuf>)> {
+    use std::os::unix::ffi::OsStringExt;
+    let name = prop::collection::vec(1u8..=255, 1..6).prop_filter("one name", |p| !p.contains(&b'/') && p != b"." && p != b"..");
+    let part = prop_oneof![9 => name, 1 => select(vec![b".".to_vec(), b"..".to_vec()])];
+    prop::collection::vec(part, 0..4).prop_map(|parts| {
+        let dots = parts.iter().any(|p| p == b"." || p == b"..");
+        let mut bytes = Vec::new();
+        for p in parts {
+            bytes.push(b'/');
+            bytes.extend(p);
+        }
+        if bytes.is_empty() {
+            bytes.push(b'/');
+        }
+        let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+        (path.clone(), (!dots).then_some(path))
+    })
+}
+
+/// A path and the path its URI must parse back to, or None when it has no URI: a `.` or `..` segment, which a URL parser folds, or a share whose host a URL parser rewrites (localhost, numbers, hexadecimal, a numeric last label).
+#[cfg(windows)]
+fn path() -> impl Strategy<Value = (PathBuf, Option<PathBuf>)> {
+    let name = "[a-zA-Z0-9 #%?&=+,;@!$'()~._é中😀-]{1,6}".prop_filter("one name", |p| p != "." && p != "..");
+    let part = prop_oneof![9 => name.prop_map(String::from), 1 => select(vec![".".to_owned(), "..".to_owned()])];
+    let dots = |parts: &[String]| parts.iter().any(|p| p == "." || p == "..");
+    let drive = (select(('A'..='Z').collect::<Vec<_>>()), prop::collection::vec(part.clone(), 0..4)).prop_map(move |(d, parts)| {
+        let path = PathBuf::from(format!("{d}:\\{}", parts.join("\\")));
+        (path.clone(), (!dots(&parts)).then_some(path))
+    });
+    let kept = prop_oneof![
+        "[a-z][a-z0-9-]{0,7}(\\.[a-z][a-z0-9-]{0,5})?".prop_filter("not an IDNA label", |h| !h.split('.').any(|l| l.starts_with("xn--"))),
+        "[A-Z][A-Za-z0-9]{0,7}",
+        "[a-z]{1,4}_[a-z]{1,4}",
+        any::<[u8; 4]>().prop_map(|[a, b, c, d]| format!("{a}.{b}.{c}.{d}")),
+        Just("localhost1".to_owned()),
+    ];
+    let rewritten = prop_oneof![
+        "[1-9][0-9]{0,3}",
+        "0x[0-9a-f]{1,6}",
+        "[a-z]{1,5}\\.[0-9]{1,3}",
+        select(vec!["localhost".to_owned(), "LocalHost".to_owned(), "01.2.3.4".to_owned()]),
+    ];
+    let host = prop_oneof![4 => kept.prop_map(|h| (h, true)), 1 => rewritten.prop_map(|h| (h, false))];
+    let unc = (host, "[a-z0-9]{1,8}", prop::collection::vec(part, 0..3)).prop_map(move |((host, kept), share, parts)| {
+        let rest = parts.iter().map(|p| format!("\\{p}")).collect::<String>();
+        let named = (kept && !dots(&parts)).then(|| PathBuf::from(format!(r"\\{}\{share}{rest}", host.to_ascii_lowercase())));
+        (PathBuf::from(format!(r"\\?\UNC\{host}\{share}{rest}")), named)
+    });
+    prop_oneof![drive, unc]
+}
+
+proptest! {
+    #![proptest_config(config(512))]
+
+    /// I19 (V30, V95): uri(p) is a file URI that a URL parser turns back into the same path, bytes included, or is refused when the parser would read another host or path from it.
+    #[test]
+    fn i19_uri_names_the_path((path, named) in path()) {
+        match (attach::uri(&path), named) {
+            (Ok(uri), Some(named)) => prop_assert_eq!(url::Url::parse(&uri).unwrap().to_file_path(), Ok(named), "{}", uri),
+            (Err(_), None) => {}
+            (got, named) => prop_assert!(false, "{:?} for {:?}, expected {:?}", got, path, named),
+        }
+    }
+}
+
+/// I19 (V30, V95): verbatim forms other than drives and UNC shares, shares whose host a URL parser rewrites or that have no host, dot segments, and paths that are not Unicode have no file URI.
+#[cfg(windows)]
+#[test]
+fn i19_paths_without_a_file_uri_are_refused() {
+    use std::os::windows::ffi::OsStringExt;
+    for p in [r"\\?\Volume{1}\a", r"\\?\GLOBALROOT\Device\x", r"\\.\pipe\x", r"\\server\share\x", r"\\?\UNC\localhost\share\a", r"\\?\UNC\0x7f000001\share\a", r"\\?\UNC\server.123\share\a", r"\\?\UNC\\share\a", r"\\?\UNC\server\share\..\a", r"C:\a\.\b"] {
+        assert!(attach::uri(Path::new(p)).is_err(), "{p} got a URI");
+    }
+    let lone = PathBuf::from(std::ffi::OsString::from_wide(&[u16::from(b'C'), u16::from(b':'), u16::from(b'\\'), 0xD800]));
+    assert!(attach::uri(&lone).is_err(), "a lone surrogate got a URI");
+}
+
+/// I19 (V30): a link to a file whose name is not UTF-8 is linked by its real bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn i19_link_to_a_non_utf8_name_names_the_real_file() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = crate::repo_tmp("prop-attach-bytes");
+    let real = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
+    fs::write(&real, "x").unwrap();
+    std::os::unix::fs::symlink(&real, dir.join("l.txt")).unwrap();
+    let ready = attach::check(&dir, vec![Attach::File { path: "l.txt".to_owned() }]).unwrap();
+    let Some(attach::Ready::File(a)) = ready.into_iter().next() else { panic!("no file") };
+    let parts = attach::parts(&dir, &dir, &[a], false).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    let Some(crate::acp::Part::Link { uri, .. }) = parts.into_iter().next() else { panic!("no link") };
+    assert_eq!(url::Url::parse(&uri).unwrap().to_file_path(), Ok(real), "{uri}");
+}
+
+/// The PRD's image rule, written apart from attach.rs: an allowed type, its signature, at most MAX_IMAGE bytes.
+fn image_ok(mime: &str, bytes: &[u8]) -> bool {
+    let signed = match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP",
+        _ => false,
+    };
+    signed && bytes.len() as u64 <= MAX_IMAGE
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// I19: an image is accepted iff its type is allowed, its bytes carry that type's signature and it decodes from base64.
+    #[test]
+    fn i19_images_are_accepted_iff_allowed_and_signed(
+        mime in select(vec!["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "text/plain"]),
+        magic in select(vec![&b"\x89PNG\r\n\x1a\n"[..], &[0xFF, 0xD8, 0xFF][..], b"GIF89a", b"GIF87a", b"RIFF\0\0\0\0WEBP", b"BM", b""]),
+        tail in prop::collection::vec(any::<u8>(), 0..48),
+        base64 in prop::bool::weighted(0.9),
+    ) {
+        let bytes = [magic, &tail].concat();
+        let data = if base64 { STANDARD.encode(&bytes) } else { "not base64!".to_owned() };
+        let dir = Path::new(".");
+        let accepted = attach::check(dir, vec![Attach::Image { mime: mime.to_owned(), data, name: None }]).is_ok();
+        prop_assert_eq!(accepted, base64 && image_ok(mime, &bytes));
+    }
+}
+
+/// I19: the size limit holds at its boundary.
+#[test]
+fn i19_images_stop_at_the_size_limit() {
+    let png = |len: u64| [&b"\x89PNG\r\n\x1a\n"[..], &vec![0; len as usize - 8]].concat();
+    let check = |len| attach::check(Path::new("."), vec![Attach::Image { mime: "image/png".to_owned(), data: STANDARD.encode(png(len)), name: None }]).is_ok();
+    assert!(check(MAX_IMAGE));
+    assert!(!check(MAX_IMAGE + 1));
+}
+
+/// I19, exhaustive over paths of up to three parts from a fixed set: a file reference is accepted only if it resolves to a regular file inside the folder.
+#[test]
+fn i19_file_references_resolve_inside_the_folder() {
+    let root = crate::repo_tmp("prop-attach-files");
+    fs::create_dir_all(root.join("s").join("sub").join("c")).unwrap();
+    let dir = canonical(&root.join("s")).unwrap();
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    fs::write(dir.join("sub").join("b.txt"), "b").unwrap();
+    fs::write(root.join("secret.txt"), "s").unwrap();
+    #[cfg(unix)]
+    let links = [std::os::unix::fs::symlink(dir.join("a.txt"), dir.join("in")), std::os::unix::fs::symlink(root.join("secret.txt"), dir.join("out"))];
+    #[cfg(windows)]
+    let links = [std::os::windows::fs::symlink_file(dir.join("a.txt"), dir.join("in")), std::os::windows::fs::symlink_file(root.join("secret.txt"), dir.join("out"))];
+    links.into_iter().for_each(|l| l.expect("file symlink needs Developer Mode on Windows"));
+    let parts = ["a.txt", "sub", "b.txt", "c", "..", ".", "in", "out", "missing"];
+    let mut paths: Vec<String> = Vec::new();
+    for a in parts {
+        paths.push(a.to_owned());
+        for b in parts {
+            paths.push(format!("{a}/{b}"));
+            for c in parts {
+                paths.push(format!("{a}/{b}/{c}"));
+            }
+        }
+    }
+    paths.push(root.join("secret.txt").to_string_lossy().into_owned());
+    let mut wrong = Vec::new();
+    for rel in &paths {
+        let accepted = attach::check(&dir, vec![Attach::File { path: rel.clone() }]).is_ok();
+        let target = canonical(&dir.join(rel)).ok().filter(|t| t.is_file() && t.starts_with(&dir));
+        if accepted && target.is_none() {
+            wrong.push(rel.clone());
+        }
+    }
+    let simple = ["a.txt", "./a.txt", "sub/b.txt", "in"].map(|rel| attach::check(&dir, vec![Attach::File { path: rel.to_owned() }]).is_ok());
+    fs::remove_dir_all(&root).unwrap();
+    assert!(wrong.is_empty(), "accepted outside the folder or not a file: {wrong:?}");
+    assert_eq!(simple, [true; 4]);
+}
+
+/// One session directory as a crash can leave it: session.json maybe written, the thread maybe holding the pending messages, a turn's start and end, and a cut line.
+#[derive(Debug, Clone)]
+struct Disk {
+    meta: bool,
+    status: Status,
+    goal: bool,
+    retrying: bool,
+    before: Vec<u8>,
+    pending: usize,
+    written: Index,
+    with_seq: bool,
+    started: bool,
+    end: Option<Status>,
+    cut: bool,
+    orphans: usize,
+    seen: Option<Index>,
+}
+
+fn disk() -> impl Strategy<Value = Disk> {
+    let statuses = vec![Status::Running, Status::Waiting, Status::Stuck, Status::Done];
+    (
+        (prop::bool::weighted(0.85), select(statuses.clone()), any::<bool>(), any::<bool>(), prop::collection::vec(0u8..4, 0..5)),
+        (0usize..3, any::<Index>(), any::<bool>(), any::<bool>(), proptest::option::of(select(vec![Status::Waiting, Status::Stuck, Status::Done]))),
+        (any::<bool>(), 0usize..3, proptest::option::of(any::<Index>())),
+    )
+        .prop_map(|((meta, status, goal, retrying, before), (pending, written, with_seq, started, end), (cut, orphans, seen))| Disk {
+            meta,
+            status,
+            goal,
+            retrying,
+            before,
+            pending,
+            written,
+            with_seq,
+            started,
+            end,
+            cut,
+            orphans,
+            seen,
+        })
+}
+
+fn before_kind(k: u8) -> Kind {
+    match k {
+        0 => Kind::User { text: "old".into(), files: Vec::new(), turn: None },
+        1 => Kind::Text { text: "reply".into() },
+        2 => Kind::Status { status: Status::Running, turn: None },
+        _ => Kind::Status { status: Status::Waiting, turn: None },
+    }
+}
+
+/// Writes `disk` as session `id` under `root`; returns the thread length, where the pending messages start, and the seen written.
+fn lay(root: &Path, id: &str, disk: &Disk) -> (u64, u64, Option<u64>) {
+    let home = root.join(id);
+    fs::create_dir(&home).unwrap();
+    let mut thread = Thread::open(&home.join(MAIN)).unwrap();
+    let mut kinds: Vec<Kind> = disk.before.iter().map(|&k| before_kind(k)).collect();
+    let pending_seq = kinds.len() as u64 + 1;
+    let written = disk.written.index(disk.pending + 1);
+    kinds.extend((0..written).map(|i| Kind::User { text: format!("p{i}"), files: Vec::new(), turn: None }));
+    if written == disk.pending && disk.started {
+        kinds.push(Kind::Status { status: Status::Running, turn: None });
+        kinds.extend(disk.end.map(|status| Kind::Status { status, turn: None }));
+    }
+    thread.append_all(kinds.clone()).unwrap();
+    drop(thread);
+    if disk.cut {
+        let mut file = fs::OpenOptions::new().append(true).open(home.join(MAIN)).unwrap();
+        std::io::Write::write_all(&mut file, br#"{"seq":99,"at":1,"type":"te"#).unwrap();
+    }
+    for i in 0..disk.orphans {
+        fs::write(home.join(format!("prompt.{:032x}.md", i + 1)), "orphan").unwrap();
+    }
+    let seen = disk.seen.map(|s| s.index(kinds.len() + 1) as u64);
+    if disk.meta {
+        let pending: Vec<Message> = (0..disk.pending).map(|i| Message::from(format!("p{i}"))).collect();
+        let body = json!({
+            "id": id, "dir": root, "agent": "stub", "title": "t", "status": disk.status, "created": 1, "active": 1,
+            "goal": disk.goal, "retrying": disk.retrying, "pending": pending,
+            "pending_seq": disk.with_seq.then_some(pending_seq), "turns": 1, "seen": seen,
+        });
+        fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+    }
+    (kinds.len() as u64, pending_seq, seen)
+}
+
+/// Every file under `root` with its bytes, and each session as listed without its revision.
+fn snapshot(root: &Path, sessions: &Sessions) -> (BTreeMap<PathBuf, Vec<u8>>, Vec<serde_json::Value>) {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                files.insert(p.strip_prefix(root).unwrap().to_path_buf(), fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut metas: Vec<serde_json::Value> = sessions.list().into_iter().map(|mut m| {
+        m.rev = 0;
+        serde_json::to_value(&m).unwrap()
+    }).collect();
+    metas.sort_by_key(|m| m["id"].as_str().map(str::to_owned));
+    (files, metas)
+}
+
+proptest! {
+    #![proptest_config(config(128))]
+
+    /// I04: reopening keeps exactly the sessions with session.json and an event, holds each committed pending message once and in order, ends a running turn by its own end in the thread or as waiting, takes ended from the last turn end, keeps seen (an old session without it opens read), removes orphan prompts, and a second open changes nothing.
+    #[test]
+    fn i04_reopen_after_any_crash_state(disks in prop::collection::vec(disk(), 1..4)) {
+        let root = case_dir("prop-disk");
+        let mut expect = Vec::new();
+        for (i, disk) in disks.iter().enumerate() {
+            let id = format!("{:032x}", i + 1);
+            let (len, pending_seq, seen) = lay(&root, &id, disk);
+            let written = disk.written.index(disk.pending + 1);
+            let reconciled = disk.status == Status::Running && disk.with_seq && disk.pending > 0;
+            let added = if reconciled { disk.pending - written } else { 0 };
+            let texts: Vec<String> = (0..if reconciled { disk.pending } else { written }).map(|i| format!("p{i}")).collect();
+            let ends_here = disk.with_seq && disk.written.index(disk.pending + 1) == disk.pending && disk.started;
+            let after = match (disk.status, disk.end) {
+                (Status::Running, Some(end)) if ends_here => (end, Some(if end == Status::Stuck { Attention::Failed } else { Attention::Done }), false),
+                (Status::Running, _) => (Status::Waiting, (!disk.goal).then_some(Attention::Input), disk.goal),
+                (status, _) => (status, None, false),
+            };
+            expect.push((id, disk.meta && len + added as u64 > 0, pending_seq, texts, seen, after));
+        }
+        let sessions = Sessions::open(&root, Settings::default()).unwrap();
+        let first = snapshot(&root, &sessions);
+        let listed: Vec<_> = sessions.list();
+        for (id, kept, pending_seq, texts, seen, (status, attention, resume)) in &expect {
+            let home = root.join(id);
+            prop_assert_eq!(home.exists(), *kept, "session {} kept", id);
+            let Some(meta) = listed.iter().find(|m| &m.id == id) else {
+                prop_assert!(!kept);
+                continue;
+            };
+            let events = store::read(&home.join(MAIN), 0, usize::MAX).unwrap();
+            let users: Vec<String> = events.iter().filter(|e| e.seq >= *pending_seq).filter_map(|e| match &e.kind { Kind::User { text, .. } => Some(text.clone()), _ => None }).collect();
+            prop_assert_eq!(&users, texts, "pending messages in the thread of {}", id);
+            prop_assert_eq!((meta.status, meta.attention, meta.run.resume), (*status, *attention, *resume), "session {} after the restart", id);
+            let last_status = events.iter().rev().find_map(|e| match e.kind { Kind::Status { status, .. } => Some(status), _ => None });
+            prop_assert!(last_status.is_none_or(|s| s == meta.status), "thread ends in {:?}, session.json holds {:?}", last_status, meta.status);
+            let last_end = events.iter().rev().find_map(|e| matches!(e.kind, Kind::Status { status, .. } if status != Status::Running).then_some(e.seq));
+            prop_assert_eq!(meta.ended, last_end);
+            prop_assert_eq!(meta.seen, seen.or(last_end).or(Some(0)), "seen of {}", id);
+            prop_assert!(fs::read_dir(&home).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("prompt.")));
+        }
+        drop(listed);
+        drop(sessions);
+        let again = Sessions::open(&root, Settings::default()).unwrap();
+        let second = snapshot(&root, &again);
+        drop(again);
+        fs::remove_dir_all(&root).unwrap();
+        prop_assert_eq!(first, second, "a second open changed the sessions");
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// I05 (V12), over whether the write-back works: while delete removes the refs no metadata save recreates session.json; a failed ref removal writes it back, and when that fails too the session leaves memory, its home stays, and a restart removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn i05_only_the_write_back_recreates_session_json_and_a_failed_one_ends_the_session() {
+    for write_back in [true, false] {
+        let root = case_dir("prop-erase");
+        let project = root.join("repo");
+        fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        fs::write(project.join("a.txt"), "a").unwrap();
+        git(&project, &["add", "-A"]);
+        git(&project, &["commit", "-q", "-m", "a"]);
+        let head = git(&project, &["rev-parse", "HEAD"]);
+        let git_dir = PathBuf::from(git(&project, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+        let data = root.join("data").join("sessions");
+        let id = format!("{:032x}", 1);
+        let home = data.join(&id);
+        fs::create_dir_all(&home).unwrap();
+        Thread::open(&home.join(MAIN)).unwrap().append(Kind::Status { status: Status::Waiting, turn: None }).unwrap();
+        let body = json!({"id": id, "dir": canonical(&project).unwrap(), "agent": "stub", "title": "t", "status": Status::Waiting, "created": 1, "active": 1, "base": head, "git_dir": git_dir, "turns": 1});
+        fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+        git(&project, &["update-ref", &format!("refs/ely/{id}/1"), &head]);
+        let lock = git_dir.join("refs").join("ely").join(&id).join("1.lock");
+        fs::write(&lock, "").unwrap();
+        let sessions = Sessions::open(&data, Settings::default()).unwrap();
+        let checkpoints = sessions.lock()[&id].checkpoints.clone();
+        let held = checkpoints.lock_owned().await;
+        let (s, owned) = (sessions.clone(), id.clone());
+        let deleting = tokio::spawn(async move { s.delete(&owned).await });
+        let start = std::time::Instant::now();
+        while home.join(META).exists() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "delete never removed session.json");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let saved = {
+            let live = sessions.lock();
+            live[&id].save_meta(&sessions.root, &live[&id].meta, false)
+        };
+        assert!(saved.is_err() && !home.join(META).exists(), "a metadata save during the delete wrote session.json: {saved:?}");
+        if !write_back {
+            fs::create_dir(home.join(META)).unwrap();
+        }
+        drop(held);
+        let failed = deleting.await.unwrap();
+        fs::remove_file(&lock).unwrap();
+        let listed = sessions.list().iter().any(|m| m.id == id);
+        let refs = git(&project, &["for-each-ref", "--format=%(refname)", &format!("refs/ely/{id}/")]);
+        assert!(failed.is_err() && !refs.is_empty(), "{failed:?} {refs}");
+        if write_back {
+            assert!(listed && home.join(META).is_file(), "the failed delete did not keep the session");
+            let saved = {
+                let live = sessions.lock();
+                live[&id].save_meta(&sessions.root, &live[&id].meta, false)
+            };
+            assert!(saved.is_ok(), "{saved:?}");
+            sessions.delete(&id).await.unwrap();
+            assert!(!home.exists(), "home left after the delete");
+        } else {
+            assert!(!listed && home.join(MAIN).is_file(), "listed {listed}, or the home is gone");
+            drop(sessions);
+            fs::remove_dir(home.join(META)).unwrap();
+            let again = Sessions::open(&data, Settings::default()).unwrap();
+            assert!(again.list().is_empty() && !home.exists(), "a restart kept the session the delete ended");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

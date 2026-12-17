@@ -18,3 +18,12 @@ pub fn workdir(name: &str) -> PathBuf {
     dir
 }
 
+/// Waits until no task Core spawned (a title, follow-up or turn) still holds `sessions`, so dropping them closes every thread.
+#[allow(dead_code)]
+pub async fn idle(sessions: &std::sync::Arc<ely::session::Sessions>) {
+    let start = std::time::Instant::now();
+    while std::sync::Arc::strong_count(sessions) > 1 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30), "Core tasks still hold the sessions");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}

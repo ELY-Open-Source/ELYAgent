@@ -346,6 +346,9 @@ fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{ToolCallStatus, ToolKind};

@@ -1,0 +1,768 @@
+//! Property tests over live sessions with the stub agent: random operation sequences against models of status, queue, revisions, folders, checkpoints, deletes and follow-ups.
+mod common;
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use ely::agents::{Decl, Found, Params, Settings};
+use ely::protocol::QueueAction;
+use ely::session::{Meta, New, Note, Permission, SessionError, Sessions};
+use ely::store::{self, Kind, Status};
+use proptest::prelude::*;
+use proptest::sample::Index;
+use common::{STUB, idle, workdir};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+fn config(cases: u32) -> ProptestConfig {
+    ProptestConfig { cases, failure_persistence: None, max_shrink_iters: 8, ..ProptestConfig::default() }
+}
+
+/// A fresh work directory per generated case.
+fn case(name: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    workdir(&format!("{name}-{}", N.fetch_add(1, Ordering::Relaxed)))
+}
+
+fn run<F: Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap().block_on(f)
+}
+
+fn open(sessions: &Path, agents: &[(&str, &[&str])]) -> Arc<Sessions> {
+    let mut settings = Settings::default();
+    for (id, args) in agents {
+        let command = std::iter::once(STUB).chain(args.iter().copied()).map(str::to_owned).collect();
+        let decl = Decl { id: (*id).to_owned(), name: (*id).to_owned(), detect: STUB.to_owned(), command, main: Params::default(), worker: Params::default() };
+        let found = Found { id: decl.id.clone(), path: STUB.into(), version: Ok("stub".to_owned()) };
+        settings.add_custom(decl).unwrap();
+        settings.set_agent(&found.id, true, std::slice::from_ref(&found)).unwrap();
+    }
+    Sessions::open(sessions, settings).unwrap()
+}
+
+fn new(dir: &Path, agent: &str, text: &str, permission: Permission) -> New {
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission }
+}
+
+fn meta(sessions: &Sessions, id: &str) -> Meta {
+    sessions.list().into_iter().find(|m| m.id == id).expect("session listed")
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < WAIT, "timed out waiting until {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn settled(sessions: &Sessions, id: &str) -> Meta {
+    until("the session settles", || meta(sessions, id).status != Status::Running).await;
+    meta(sessions, id)
+}
+
+fn kinds(sessions: &Sessions, id: &str) -> Vec<Kind> {
+    store::read(&sessions.thread_path(id, "main").unwrap(), 0, usize::MAX).unwrap().into_iter().map(|e| e.kind).collect()
+}
+
+fn users(kinds: &[Kind]) -> Vec<String> {
+    kinds.iter().filter_map(|k| if let Kind::User { text, .. } = k { Some(text.clone()) } else { None }).collect()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A repository whose one commit holds `keep.txt`.
+fn repo(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q"]);
+    fs::write(dir.join("keep.txt"), "keep").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+}
+
+/// A repository whose `big.slow` takes 2 s for every `git add` through a clean filter.
+fn slow(dir: &Path) {
+    repo(dir);
+    fs::write(dir.join(".gitattributes"), "*.slow filter=slow\n").unwrap();
+    git(dir, &["config", "filter.slow.clean", "sleep 2; cat"]);
+    fs::write(dir.join("big.slow"), "x").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "slow"]);
+}
+
+/// Whether the agent logged the start of the prompt that asks to touch `name`.
+fn reached(log: &Path, name: &str) -> bool {
+    fs::read_to_string(log).unwrap().lines().any(|l| l.starts_with("start ") && l.contains(&format!("`touch {name}`")))
+}
+
+/// The names of session `id`'s checkpoint refs.
+fn refs(dir: &Path, id: &str) -> Vec<String> {
+    git(dir, &["for-each-ref", "--format=%(refname:lstrip=3)", &format!("refs/ely/{id}/")]).lines().map(str::to_owned).collect()
+}
+
+/// Every file under `dir` outside `.git`, with its bytes.
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for entry in fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            match path.is_dir() {
+                true => stack.push(path),
+                false => drop(out.insert(path.strip_prefix(dir).unwrap().to_owned(), fs::read(&path).unwrap())),
+            }
+        }
+    }
+    out
+}
+
+/// The Meta notes of session `id` from now on (None for its deletion), and whether any were lost.
+type Published = Arc<Mutex<(Vec<Option<Meta>>, bool)>>;
+
+fn notes(sessions: &Sessions, id: &str) -> Published {
+    let mut rx = sessions.subscribe();
+    let out: Published = Arc::default();
+    let (seen, id) = (out.clone(), id.to_owned());
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(Note::Session { id: s, meta }) if s == id => seen.lock().unwrap().0.push(meta.map(|m| *m)),
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => seen.lock().unwrap().1 = true,
+                Err(_) => return,
+            }
+        }
+    });
+    out
+}
+
+/// I09: no note was lost, each published Meta has a higher rev than the one before, and only the last note may be a deletion.
+fn check_revs(published: &Published) {
+    let (notes, lagged) = &*published.lock().unwrap();
+    assert!(!lagged, "notes lagged");
+    let revs: Vec<u64> = notes.iter().flatten().map(|m| m.rev).collect();
+    assert!(revs.windows(2).all(|w| w[0] < w[1]), "revs do not grow: {revs:?}");
+    assert!(notes.iter().rev().skip(1).all(Option::is_some), "a note after the deletion");
+}
+
+/// I09: once the notes catch up, the last published Meta is the one listed, as a client sees it.
+async fn caught_up(sessions: &Sessions, id: &str, published: &Published) {
+    let listed = meta(sessions, id);
+    until("the notes catch up", || published.lock().unwrap().0.last().cloned().flatten().is_some_and(|m| m.rev >= listed.rev)).await;
+    let last = published.lock().unwrap().0.last().cloned().flatten().unwrap();
+    assert_eq!(serde_json::to_value(&last).unwrap(), serde_json::to_value(&listed).unwrap(), "the listed Meta was never published");
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Send(bool),
+    Stop,
+    Edit(Index),
+    Move(Index, Index),
+    Cancel(Index),
+    Now(Index),
+    Pause(u64),
+}
+
+fn ops() -> impl Strategy<Value = Vec<Op>> {
+    let op = prop_oneof![
+        3 => any::<bool>().prop_map(Op::Send),
+        2 => Just(Op::Stop),
+        1 => any::<Index>().prop_map(Op::Edit),
+        1 => (any::<Index>(), any::<Index>()).prop_map(|(i, to)| Op::Move(i, to)),
+        1 => any::<Index>().prop_map(Op::Cancel),
+        1 => any::<Index>().prop_map(Op::Now),
+        2 => (0u64..400).prop_map(Op::Pause),
+    ];
+    prop::collection::vec(op, 1..9)
+}
+
+/// The queued message at `at`, if the queue holds any.
+fn pick(sessions: &Sessions, id: &str, at: &Index) -> Option<(String, String, usize)> {
+    let queue = meta(sessions, id).queue;
+    (!queue.is_empty()).then(|| {
+        let q = &queue[at.index(queue.len())];
+        (q.id.clone(), q.text.clone(), queue.len())
+    })
+}
+
+fn queued(meta: &Meta, item: &str) -> bool {
+    meta.queue.iter().any(|q| q.id == item)
+}
+
+proptest! {
+    #![proptest_config(config(8))]
+
+    /// I06, I09, I11: under random sends, stops and queue actions a stop leaves the session not running with no message it held lost, session.json never says running after a stop, a cancelled or edited-away message never runs, every other message runs once or still waits, revs only grow, and the listed Meta is the last published.
+    #[test]
+    fn i06_i09_i11_sends_stops_and_queue_actions_keep_the_model(ops in ops()) {
+        run(async move {
+            let root = case("props-ops");
+            let project = root.join("project");
+            fs::create_dir(&project).unwrap();
+            let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--slow", "1"])]);
+            let id = sessions.create(new(&project, "stub", "SLOW m0", Permission::Auto)).unwrap().id;
+            let published = notes(&sessions, &id);
+            let (mut sent, mut dropped) = (vec!["SLOW m0".to_owned()], HashSet::new());
+            for (i, op) in ops.into_iter().enumerate() {
+                match op {
+                    Op::Send(slow) => {
+                        let text = if slow { format!("SLOW m{}", i + 1) } else { format!("m{}", i + 1) };
+                        sessions.send(&id, text.clone(), Vec::new()).unwrap();
+                        sent.push(text);
+                    }
+                    Op::Stop => {
+                        let held = meta(&sessions, &id).queue;
+                        sessions.stop(&id).await.unwrap();
+                        let after = meta(&sessions, &id);
+                        assert_ne!(after.status, Status::Running, "running after stop");
+                        let ran = users(&kinds(&sessions, &id));
+                        assert!(held.iter().all(|q| queued(&after, &q.id) || ran.contains(&q.text)), "stop lost a queued message: {held:?} -> {:?}", after.queue);
+                        let disk: serde_json::Value = serde_json::from_slice(&fs::read(root.join("data").join("sessions").join(&id).join("session.json")).unwrap()).unwrap();
+                        assert!(disk["status"] != "running" && disk.get("pending").is_none(), "session.json after stop: {disk}");
+                    }
+                    Op::Edit(at) => if let Some((item, old, _)) = pick(&sessions, &id, &at) {
+                        let text = format!("e{}", i + 1);
+                        match sessions.queue(&id, &item, QueueAction::Edit { text: text.clone() }).await {
+                            Ok(m) => {
+                                assert!(m.queue.iter().any(|q| q.id == item && q.text == text), "edit not applied");
+                                dropped.insert(old);
+                                sent.push(text);
+                            }
+                            Err(e) => assert!(!queued(&meta(&sessions, &id), &item), "edit of a waiting message failed: {e}"),
+                        }
+                    }
+                    Op::Move(at, to) => if let Some((item, _, len)) = pick(&sessions, &id, &at) {
+                        let to = to.index(len);
+                        match sessions.queue(&id, &item, QueueAction::Move { to: to as u32 }).await {
+                            Ok(m) => assert_eq!(m.queue.iter().position(|q| q.id == item), Some(to), "move not applied"),
+                            Err(e) => assert!(!queued(&meta(&sessions, &id), &item), "move of a waiting message failed: {e}"),
+                        }
+                    }
+                    Op::Cancel(at) => if let Some((item, text, _)) = pick(&sessions, &id, &at) {
+                        match sessions.queue(&id, &item, QueueAction::Cancel).await {
+                            Ok(m) => {
+                                assert!(!queued(&m, &item), "cancel not applied");
+                                dropped.insert(text);
+                            }
+                            Err(e) => assert!(!queued(&meta(&sessions, &id), &item), "cancel of a waiting message failed: {e}"),
+                        }
+                    }
+                    Op::Now(at) => if let Some((item, text, _)) = pick(&sessions, &id, &at) {
+                        let result = sessions.queue(&id, &item, QueueAction::Send).await;
+                        assert!(!queued(&meta(&sessions, &id), &item), "send now left the message queued: {result:?}");
+                        assert!(users(&kinds(&sessions, &id)).contains(&text), "send now did not start the message: {result:?}");
+                    }
+                    Op::Pause(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                }
+            }
+            let last = settled(&sessions, &id).await;
+            caught_up(&sessions, &id, &published).await;
+            let ran = users(&kinds(&sessions, &id));
+            assert_eq!(ran.iter().collect::<HashSet<_>>().len(), ran.len(), "a message ran twice: {ran:?}");
+            for text in &sent {
+                let (did, waits) = (ran.contains(text), last.queue.iter().any(|q| &q.text == text));
+                match dropped.contains(text) {
+                    true => assert!(!did && !waits, "{text} was cancelled or edited away but ran {did} or waits {waits}"),
+                    false => assert!(did ^ waits, "{text} ran {did}, waits {waits}"),
+                }
+            }
+            sessions.delete(&id).await.unwrap();
+            until("the deletion note", || published.lock().unwrap().0.last().is_some_and(Option::is_none)).await;
+            check_revs(&published);
+            drop(sessions);
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Cp {
+    Touch,
+    Stopped,
+    Lock,
+    Edit,
+    Rewind(Index),
+    Undo,
+}
+
+fn cps() -> impl Strategy<Value = Vec<Cp>> {
+    let cp = prop_oneof![
+        3 => Just(Cp::Touch),
+        2 => Just(Cp::Stopped),
+        1 => Just(Cp::Lock),
+        1 => Just(Cp::Edit),
+        3 => any::<Index>().prop_map(Cp::Rewind),
+        2 => Just(Cp::Undo),
+    ];
+    prop::collection::vec(cp, 1..7)
+}
+
+proptest! {
+    #![proptest_config(config(6))]
+
+    /// I21 (V04, V10): every started turn k has ref k, also when stopped at once or after killed gits left private indexes and locks, and its diff opens; no private index stays after the work; rewind(k) brings back the files from before turn k, undo the files from before the rewind, and undoable is set only between a rewind and the next undo or prompt the agent received, by the agent's own log.
+    #[test]
+    fn i21_every_turn_has_a_checkpoint_and_rewinds_restore_it(cps in cps()) {
+        run(async move {
+            let root = case("props-checkpoints");
+            let project = root.join("repo");
+            repo(&project);
+            let log = root.join("agent.log");
+            let logged = log.to_string_lossy().into_owned();
+            let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--touch", "--log", &logged])]);
+            let mut before = vec![files(&project)];
+            let id = sessions.create(new(&project, "stub", "`touch f0`", Permission::Auto)).unwrap().id;
+            settled(&sessions, &id).await;
+            let mut undo = None;
+            for (i, cp) in cps.into_iter().enumerate() {
+                let m = meta(&sessions, &id);
+                let was = m.undoable;
+                match cp.clone() {
+                    Cp::Touch | Cp::Lock | Cp::Stopped => {
+                        if matches!(cp, Cp::Lock) {
+                            for left in ["checkpoint.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
+                                fs::write(root.join("data").join("sessions").join(&id).join(left), "").unwrap();
+                            }
+                        }
+                        before.push(files(&project));
+                        sessions.send(&id, format!("`touch f{}`", i + 1), Vec::new()).unwrap();
+                        if matches!(cp, Cp::Stopped) {
+                            sessions.stop(&id).await.unwrap();
+                        }
+                    }
+                    Cp::Edit => fs::write(project.join(format!("u{i}.txt")), format!("user {i}")).unwrap(),
+                    Cp::Rewind(at) => {
+                        let k = 1 + at.index(m.run.turns as usize);
+                        let pre = files(&project);
+                        sessions.rewind(&id, Some(k as u64)).await.unwrap();
+                        assert_eq!(files(&project), before[k - 1], "rewind to turn {k}");
+                        assert_eq!(meta(&sessions, &id).undoable, Some(k as u64));
+                        undo = Some(pre);
+                    }
+                    Cp::Undo => if let Some(pre) = undo.take() {
+                        assert!(m.undoable.is_some());
+                        sessions.rewind(&id, None).await.unwrap();
+                        assert_eq!(files(&project), pre, "undo");
+                        assert_eq!(meta(&sessions, &id).undoable, None);
+                    }
+                }
+                let m = settled(&sessions, &id).await;
+                assert_eq!(m.run.turns as usize, before.len());
+                if matches!(cp, Cp::Touch | Cp::Lock | Cp::Stopped) {
+                    let got = reached(&log, &format!("f{}", i + 1));
+                    assert!(got || matches!(cp, Cp::Stopped), "the agent never got the prompt of {cp:?}");
+                    assert_eq!(m.undoable, if got { None } else { was }, "undoable after {cp:?}, prompt received {got}");
+                    if got {
+                        undo = None;
+                    }
+                }
+                let names = refs(&project, &id);
+                for k in 1..=m.run.turns {
+                    assert!(names.contains(&k.to_string()), "turn {k} has no checkpoint: {names:?}");
+                    sessions.turn_diff(&id, k).await.unwrap();
+                }
+                let home = fs::read_dir(root.join("data").join("sessions").join(&id)).unwrap();
+                let left: Vec<String> = home.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.")).collect();
+                assert!(left.is_empty(), "private indexes left after {cp:?}: {left:?}");
+            }
+            sessions.delete(&id).await.unwrap();
+            assert!(refs(&project, &id).is_empty(), "refs left after delete");
+            drop(sessions);
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+}
+
+/// I21 (V04, V10), over stop and a delete that then fails: a turn of a cold session ended while its checkpoint waits behind a slow diff still takes it before the stop or delete returns, private indexes killed gits left are gone, and the rewind before it stays undoable, as its prompt never reached the agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
+    let mut wrong = Vec::new();
+    for delete in [false, true] {
+        let root = case("props-waiting-checkpoint");
+        let project = root.join("repo");
+        slow(&project);
+        let data = root.join("data").join("sessions");
+        let sessions = open(&data, &[("stub", &[])]);
+        let id = sessions.create(new(&project, "stub", "hi", Permission::Auto)).unwrap().id;
+        settled(&sessions, &id).await;
+        idle(&sessions).await;
+        drop(sessions);
+        fs::write(project.join("u.txt"), "user").unwrap();
+        let sessions = open(&data, &[("stub", &[])]);
+        sessions.rewind(&id, Some(1)).await.unwrap();
+        assert!(!project.join("u.txt").exists(), "the rewind kept u.txt");
+        for left in ["checkpoint.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
+            fs::write(data.join(&id).join(left), "").unwrap();
+        }
+        let (s, owned) = (sessions.clone(), id.clone());
+        let diff = tokio::spawn(async move { s.turn_diff(&owned, 1).await.map(drop) });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        sessions.send(&id, "next".into(), Vec::new()).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let ended = match delete {
+            false => sessions.stop(&id).await,
+            true => {
+                let release = inject(Fault::Refs, &data.join(&id), &project, &id);
+                let failed = sessions.delete(&id).await;
+                release();
+                match failed {
+                    Ok(()) => Err(SessionError::Invalid("the delete did not fail".to_owned())),
+                    Err(_) => Ok(()),
+                }
+            }
+        };
+        let names = refs(&project, &id);
+        let first = sessions.turn_diff(&id, 1).await.map(drop);
+        let left: Vec<String> = fs::read_dir(data.join(&id)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.")).collect();
+        let undoable = meta(&sessions, &id).undoable;
+        let undone = sessions.rewind(&id, None).await.map(|()| project.join("u.txt").exists());
+        if ended.is_err() || !names.contains(&"2".to_owned()) || first.is_err() || !left.is_empty() || undoable != Some(1) || !matches!(undone, Ok(true)) {
+            wrong.push(format!("delete {delete}: ended {ended:?}, refs {names:?}, turn 1 diff {first:?}, private indexes {left:?}, undoable {undoable:?}, undo brought u.txt back {undone:?}"));
+        }
+        diff.await.unwrap().unwrap();
+        sessions.delete(&id).await.unwrap();
+        drop(sessions);
+        fs::remove_dir_all(&root).unwrap();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// I21 (V04): a cold session stopped while its checkpoint's git work runs and then fails (ref 2 locked) returns, leaves turn 2 without a ref and does not hold later turns back.
+#[tokio::test(flavor = "multi_thread")]
+async fn i21_a_checkpoint_failing_while_its_turn_stops_leaves_only_that_turn_without_a_ref() {
+    let root = workdir("props-failed-checkpoint");
+    let project = root.join("repo");
+    slow(&project);
+    let data = root.join("data").join("sessions");
+    let sessions = open(&data, &[("stub", &[])]);
+    let id = sessions.create(new(&project, "stub", "hi", Permission::Auto)).unwrap().id;
+    settled(&sessions, &id).await;
+    idle(&sessions).await;
+    drop(sessions);
+    let lock = project.join(".git").join("refs").join("ely").join(&id).join("2.lock");
+    fs::write(&lock, "").unwrap();
+    let sessions = open(&data, &[("stub", &[])]);
+    sessions.send(&id, "next".into(), Vec::new()).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = Instant::now();
+    sessions.stop(&id).await.unwrap();
+    let stopped = started.elapsed();
+    let names = refs(&project, &id);
+    let diffs = [sessions.turn_diff(&id, 1).await.map(drop), sessions.turn_diff(&id, 2).await.map(drop)];
+    fs::remove_file(&lock).unwrap();
+    sessions.send(&id, "again".into(), Vec::new()).unwrap();
+    let m = settled(&sessions, &id).await;
+    let later = (refs(&project, &id), sessions.turn_diff(&id, 3).await.map(drop));
+    sessions.delete(&id).await.unwrap();
+    drop(sessions);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(stopped < Duration::from_secs(10), "stop took {stopped:?}");
+    assert_eq!(names, ["1"], "refs after the failed checkpoint");
+    assert!(diffs.iter().all(|d| matches!(d, Err(SessionError::Files(ely::files::FilesError::NoCheckpoint(_))))), "{diffs:?}");
+    assert_eq!(m.run.turns, 3);
+    assert!(later.0.contains(&"3".to_owned()) && later.1.is_ok(), "turn 3: refs {:?}, diff {:?}", later.0, later.1);
+}
+
+/// I08 (V16), exhaustive over folder relations while A runs a turn: B's turn is refused only in A's folder, B's rewind and git write also in a folder containing A's or inside it, never in a sibling whose name A's extends, and each one not refused succeeds.
+#[tokio::test(flavor = "multi_thread")]
+async fn i08_nested_folders_refuse_rewinds_and_git_writes() {
+    let root = workdir("props-nested");
+    let top = root.join("repo");
+    repo(&top);
+    let a_dir = top.join("s");
+    let dirs = [("same", a_dir.clone()), ("parent", top.clone()), ("child", a_dir.join("t")), ("prefix", top.join("s2")), ("sibling", top.join("x"))];
+    for (_, d) in &dirs {
+        fs::create_dir_all(d).unwrap();
+    }
+    let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--slow", "30"])]);
+    let mut bs = Vec::new();
+    for (name, d) in &dirs {
+        let id = sessions.create(new(d, "stub", "hi", Permission::Auto)).unwrap().id;
+        settled(&sessions, &id).await;
+        bs.push((*name, id));
+    }
+    let a = sessions.create(new(&a_dir, "stub", "SLOW a", Permission::Auto)).unwrap().id;
+    let mut wrong = Vec::new();
+    for (name, b) in &bs {
+        let near = matches!(*name, "same" | "parent" | "child");
+        let rewind = sessions.rewind(b, Some(1)).await;
+        let write = sessions.git_check(b, true).map(drop);
+        let turn = sessions.send(b, "again".into(), Vec::new());
+        if turn.is_ok() {
+            settled(&sessions, b).await;
+        }
+        for (what, result, refused) in [("rewind", &rewind, near), ("git write", &write, near), ("turn", &turn, *name == "same")] {
+            let right = match result {
+                Ok(()) => !refused,
+                Err(SessionError::DirBusy { session, .. }) => refused && *session == a,
+                Err(_) => false,
+            };
+            if !right {
+                wrong.push(format!("{name} {what}: {result:?}"));
+            }
+        }
+    }
+    sessions.stop(&a).await.unwrap();
+    for id in bs.iter().map(|(_, id)| id).chain([&a]) {
+        sessions.delete(id).await.unwrap();
+    }
+    drop(sessions);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// I07 (V13, V94): Core does not close while a rewind, a delete (also once its session left memory) or a `session.git` call (also once its session is deleted) runs, closes once all is idle, and then starts no turn, rewind, delete or `session.git` work; calls that pass their other checks fail with Closing, a session inside the data directory fails its rewind and `session.git` earlier, and the files of both folders and the metadata of both sessions stay as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn i07_close_waits_for_rewinds_deletes_and_git_calls_and_then_refuses_them() {
+    let root = workdir("props-close");
+    let project = root.join("repo");
+    slow(&project);
+    let inside = root.join("data").join("inside");
+    fs::create_dir_all(&inside).unwrap();
+    let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--touch"]), ("linger", &["--linger", "5"])]);
+    let id = sessions.create(new(&project, "stub", "`touch a`", Permission::Auto)).unwrap().id;
+    settled(&sessions, &id).await;
+    let mut more = Vec::new();
+    for (agent, dir) in [("stub", &project), ("linger", &project), ("linger", &project), ("stub", &inside)] {
+        let made = sessions.create(new(dir, agent, "hi", Permission::Auto)).unwrap().id;
+        settled(&sessions, &made).await;
+        more.push(made);
+    }
+    let [other, gone, lingering, kept] = <[String; 4]>::try_from(more).unwrap();
+    let task = |f: fn(Arc<Sessions>, String) -> tokio::task::JoinHandle<Result<(), SessionError>>| f(sessions.clone(), id.clone());
+    let rewinding = task(|s, id| tokio::spawn(async move { s.rewind(&id, Some(1)).await }));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let during_rewind = sessions.close_if_idle();
+    rewinding.await.unwrap().unwrap();
+    let diff = task(|s, id| tokio::spawn(async move { s.turn_diff(&id, 1).await.map(drop) }));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let deleting = task(|s, id| tokio::spawn(async move { s.delete(&id).await }));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let during_delete = sessions.close_if_idle();
+    diff.await.unwrap().unwrap();
+    deleting.await.unwrap().unwrap();
+    let held = sessions.git_check(&other, false).unwrap();
+    let during_git = sessions.close_if_idle();
+    drop(held);
+    let in_flight = sessions.git_check(&gone, false).unwrap();
+    sessions.delete(&gone).await.unwrap();
+    let git_after_delete = sessions.close_if_idle();
+    drop(in_flight);
+    let published = notes(&sessions, &lingering);
+    let (s, l) = (sessions.clone(), lingering.clone());
+    let erasing = tokio::spawn(async move { s.delete(&l).await });
+    until("the deletion note", || published.lock().unwrap().0.last().is_some_and(Option::is_none)).await;
+    let during_erase = sessions.close_if_idle();
+    erasing.await.unwrap().unwrap();
+    idle(&sessions).await;
+    let closed = sessions.close_if_idle();
+    let snapshot = || (files(&project), files(&inside), sessions.list().len(), [meta(&sessions, &other), meta(&sessions, &kept)]);
+    let before = snapshot();
+    let refused = [sessions.send(&other, "x".into(), Vec::new()), sessions.rewind(&other, Some(1)).await, sessions.delete(&other).await, sessions.git_check(&other, false).map(drop)];
+    let inside_refused = [sessions.send(&kept, "x".into(), Vec::new()), sessions.rewind(&kept, Some(1)).await, sessions.delete(&kept).await, sessions.git_spot(&kept).map(drop)];
+    let unchanged = snapshot() == before;
+    drop(sessions);
+    let reopened = open(&root.join("data").join("sessions"), &[("stub", &[])]);
+    reopened.delete(&other).await.unwrap();
+    reopened.delete(&kept).await.unwrap();
+    drop(reopened);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        !during_rewind && !during_delete && !during_git && !git_after_delete && !during_erase && closed,
+        "closed during rewind {during_rewind}, delete {during_delete}, git {during_git}, git after its delete {git_after_delete}, delete out of memory {during_erase}; closed idle {closed}"
+    );
+    assert!(refused.iter().all(|r| matches!(r, Err(SessionError::Closing))), "{refused:?}");
+    let [send, rewind, delete, spot] = &inside_refused;
+    assert!(
+        matches!((send, delete), (Err(SessionError::Closing), Err(SessionError::Closing))) && rewind.is_err() && spot.is_err(),
+        "a session inside the data directory after closing: {inside_refused:?}"
+    );
+    assert!(unchanged, "a call after closing started work");
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    None,
+    Meta,
+    Refs,
+}
+
+/// Makes the delete of session `id` fail where `fault` says; the returned call removes the fault.
+fn inject(fault: Fault, home: &Path, project: &Path, id: &str) -> Box<dyn FnOnce()> {
+    match fault {
+        Fault::None => Box::new(|| {}),
+        Fault::Meta => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                let held = fs::OpenOptions::new().read(true).share_mode(1).open(home.join("session.json")).unwrap();
+                Box::new(move || drop(held))
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(home, fs::Permissions::from_mode(0o555)).unwrap();
+                let home = home.to_owned();
+                Box::new(move || fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap())
+            }
+        }
+        Fault::Refs => {
+            let lock = project.join(".git").join("refs").join("ely").join(id).join("1.lock");
+            fs::write(&lock, "").unwrap();
+            Box::new(move || fs::remove_file(&lock).unwrap())
+        }
+    }
+}
+
+/// I05: a delete of an idle session dropped after its first poll has spawned the removal, which still removes the session and its refs.
+#[tokio::test(flavor = "multi_thread")]
+async fn i05_a_delete_dropped_after_its_removal_started_still_ends() {
+    let root = workdir("props-dropped-delete");
+    let project = root.join("repo");
+    repo(&project);
+    let data = root.join("data").join("sessions");
+    let sessions = open(&data, &[("stub", &[])]);
+    let id = sessions.create(new(&project, "stub", "hi", Permission::Auto)).unwrap().id;
+    settled(&sessions, &id).await;
+    idle(&sessions).await;
+    let pending = {
+        let mut delete = std::pin::pin!(sessions.delete(&id));
+        std::future::poll_fn(|cx| Poll::Ready(delete.as_mut().poll(cx).is_pending())).await
+    };
+    until("the dropped delete removes the session", || !data.join(&id).exists()).await;
+    let listed = sessions.list().iter().any(|m| m.id == id);
+    let left = refs(&project, &id);
+    drop(sessions);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(pending, "the delete finished in its first poll");
+    assert!(!listed && left.is_empty(), "listed {listed}, refs {left:?}");
+}
+
+/// I05 (V12), exhaustive over where a delete fails: a failed delete keeps the session listed with session.json and its checkpoints, a new message runs and stops, and a delete after the fault is gone removes the home and every ref.
+#[tokio::test(flavor = "multi_thread")]
+async fn i05_a_failed_delete_keeps_the_whole_session() {
+    let mut wrong = Vec::new();
+    for fault in [Fault::None, Fault::Meta, Fault::Refs] {
+        let root = case("props-delete");
+        let project = root.join("repo");
+        repo(&project);
+        let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--touch", "--slow", "30"])]);
+        let id = sessions.create(new(&project, "stub", "`touch a`", Permission::Auto)).unwrap().id;
+        settled(&sessions, &id).await;
+        let home = root.join("data").join("sessions").join(&id);
+        let release = inject(fault, &home, &project, &id);
+        let failed = sessions.delete(&id).await;
+        release();
+        if !matches!(fault, Fault::None) {
+            let kept = (failed.is_err(), home.join("session.json").is_file(), refs(&project, &id), sessions.turn_diff(&id, 1).await.map(drop));
+            if !(kept.0 && kept.1 && kept.2 == ["1"] && kept.3.is_ok()) {
+                wrong.push(format!("{fault:?}: {kept:?}"));
+            }
+            sessions.send(&id, "SLOW b".into(), Vec::new()).unwrap();
+            until("the new turn runs", || meta(&sessions, &id).status == Status::Running).await;
+            sessions.stop(&id).await.unwrap();
+            sessions.delete(&id).await.unwrap();
+        }
+        if home.exists() || !refs(&project, &id).is_empty() {
+            wrong.push(format!("{fault:?}: home or refs left after delete"));
+        }
+        drop(sessions);
+        fs::remove_dir_all(&root).unwrap();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// I09 (V14), exhaustive over how a pending permission request closes: allow, reject or stop publishes a Meta without it while the turn still runs, revs grow, and the listed Meta is the last published.
+#[tokio::test(flavor = "multi_thread")]
+async fn i09_a_closed_permission_request_is_published_at_once() {
+    let mut wrong = Vec::new();
+    for answer in ["allow", "reject", "stop"] {
+        let root = case("props-permit");
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--touch"])]);
+        let id = sessions.create(new(&project, "stub", "`touch f`", Permission::Ask)).unwrap().id;
+        let published = notes(&sessions, &id);
+        until("the request waits", || !meta(&sessions, &id).permits.is_empty()).await;
+        let ask = meta(&sessions, &id).permits[0].clone();
+        let mark = published.lock().unwrap().0.len();
+        match answer {
+            "stop" => sessions.stop(&id).await.unwrap(),
+            option => drop(sessions.permit(&id, &ask, option).unwrap()),
+        }
+        settled(&sessions, &id).await;
+        caught_up(&sessions, &id, &published).await;
+        let first = published.lock().unwrap().0[mark..].iter().flatten().find(|m| m.permits.is_empty()).cloned();
+        if first.as_ref().is_none_or(|m| m.status != Status::Running) {
+            wrong.push(format!("{answer}: first Meta without the request {:?}", first.map(|m| (m.status, m.rev))));
+        }
+        sessions.delete(&id).await.unwrap();
+        until("the deletion note", || published.lock().unwrap().0.last().is_some_and(Option::is_none)).await;
+        check_revs(&published);
+        drop(sessions);
+        fs::remove_dir_all(&root).unwrap();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+proptest! {
+    #![proptest_config(config(4))]
+
+    /// I20: follow-ups asked at random moments around main turns and stops never write the main thread, reach the agent one at a time in the order asked (its log shows each answered before the next starts), and all end in bounded time.
+    #[test]
+    fn i20_followups_stay_out_of_the_main_thread_and_answer_in_order(first in 0u64..300, steps in prop::collection::vec((0u8..3, 0u64..300), 0..5), at in any::<Index>()) {
+        let mut steps = steps;
+        steps.insert(at.index(steps.len() + 1), (0, first));
+        run(async move {
+            let root = case("props-followup");
+            let project = root.join("project");
+            fs::create_dir(&project).unwrap();
+            let log = root.join("agent.log");
+            let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--fork", "--slow-fork", "--delay", "1", "--slow", "2", "--log", log.to_str().unwrap()])]);
+            let id = sessions.create(new(&project, "stub", "hi", Permission::Auto)).unwrap().id;
+            settled(&sessions, &id).await;
+            let mut asked = Vec::new();
+            for (i, (kind, pause)) in steps.into_iter().enumerate() {
+                match kind {
+                    0 => {
+                        let (s, id) = (sessions.clone(), id.clone());
+                        let mut ask = Box::pin(async move { s.followup(&id, format!("qq{i}x"), Vec::new()).await });
+                        let early = std::future::poll_fn(|cx| Poll::Ready(ask.as_mut().poll(cx).is_ready())).await;
+                        assert!(!early, "follow-up qq{i}x ended before it was queued");
+                        asked.push((i, tokio::spawn(ask)));
+                    }
+                    1 => sessions.send(&id, format!("SLOW m{i}"), Vec::new()).unwrap(),
+                    _ => sessions.stop(&id).await.unwrap(),
+                }
+                tokio::time::sleep(Duration::from_millis(pause)).await;
+            }
+            for (i, task) in asked.iter_mut() {
+                let answer = tokio::time::timeout(WAIT, task).await.expect("follow-up never ended").unwrap().unwrap();
+                assert!(answer.text.contains(&format!("qq{i}x")), "answer to qq{i}x: {}", answer.text);
+            }
+            settled(&sessions, &id).await;
+            let seen: Vec<String> = fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("qq")).map(str::to_owned).collect();
+            let order: Vec<String> = asked.iter().flat_map(|(i, _)| [format!("start stub: qq{i}x"), format!("end stub: qq{i}x")]).collect();
+            assert_eq!(seen, order, "the agent did not get the follow-ups one at a time in ask order");
+            let main = format!("{:?}", kinds(&sessions, &id));
+            assert!(!main.contains("qq"), "a follow-up reached the main thread: {main}");
+            sessions.delete(&id).await.unwrap();
+            drop(sessions);
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+}

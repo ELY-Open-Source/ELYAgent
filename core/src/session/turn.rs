@@ -82,7 +82,7 @@ impl Sessions {
         if session.turn.is_some() || session.rewinding {
             return Err(SessionError::Running(id.to_owned()));
         }
-        busy(live, &session.meta.dir, id)?;
+        busy(live, &session.meta.dir, id, false)?;
         let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let before = session.meta.clone();
         let retrying = !delay.is_zero();
@@ -190,6 +190,9 @@ impl Sessions {
                 if first && let Err(e) = session.save_meta(&self.root, &session.meta, true) {
                     error!(session = %id, error = %format!("{e:#}"), "cannot save stopping state before turn ends");
                 }
+                if first {
+                    session.publish_meta();
+                }
             }
             let Some((n, abort)) = &session.turn else { return Ok(()) };
             if session.agent.is_none() || session.prompting != *n {
@@ -237,6 +240,11 @@ impl Sessions {
             Err(e) if e.is_cancelled() => (Status::Waiting, None, true, true, false),
             Err(e) => (Status::Stuck, Some((format!("turn task failed: {e}"), None)), true, false, false),
         };
+        let missing = self.lock().get(&id).filter(|s| s.checkpointed < s.meta.run.turns).map(|s| s.meta.run.turns);
+        if let Some(turn) = missing {
+            info!(session = %id, turn, "turn ended before its checkpoint; taking it now");
+            self.checkpoint(&id, turn).await;
+        }
         let link = self.lock().get(&id).map(|s| s.link.clone()).filter(|_| close_agent);
         let _held = match &link {
             Some(link) => Some(link.lock().await),

@@ -4,13 +4,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use ts_rs::TS;
 
-use super::{Meta, SessionError, Sessions};
+use super::{Meta, SessionError, Sessions, TITLE_MAX};
 use crate::acp::AcpError;
 use crate::protocol::{Pr, Update};
 use crate::store::Status;
-
-/// Longest title `session.update` accepts, in characters.
-const TITLE_MAX: usize = 200;
 
 /// What the read-only fork is asked after the first turn.
 const TITLE_PROMPT: &str = "Write a title for this conversation in at most 8 words, in the language the user wrote in. Reply with the title only, on one line, without quotes or a final period.";

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{STUB, workdir};
+use common::{STUB, idle, workdir};
 use ely::agents::{Decl, Found, Settings};
 use ely::check::{ITEMS, Outcome};
 use ely::protocol::{Call, Request, Role, SwarmSwitch};
@@ -456,6 +456,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
     }
     sessions.set_swarm(&m_persist.id, None).await.unwrap();
     assert!(sessions.close_if_idle(), "Core stayed open with every session idle");
+    idle(&sessions).await;
     drop(sessions);
 
     let reopened = Sessions::open(&s1, settings).unwrap();
@@ -533,6 +534,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         sessions.set_swarm(&m_b.id, None).await.unwrap();
         let leftover = s1.join(&m_b.id).join("prompt.md");
         fs::write(&leftover, "STALE-AFTER-DISABLE\n").unwrap();
+        idle(&sessions).await;
         drop(sessions);
 
         let reopened = Sessions::open(&s1, settings.clone()).unwrap();

@@ -11,7 +11,7 @@ use ely::protocol::{ErrorKind, FollowupTurn};
 use ely::session::{Meta, New, Progress, Run, SessionError, Sessions};
 use ely::text;
 use ely::store::{self, Kind, Status, Thread};
-use common::{STUB, workdir};
+use common::{STUB, idle, workdir};
 
 fn stub(id: &str, args: &[&str]) -> Decl {
     Decl {
@@ -178,10 +178,15 @@ async fn one_running_session_per_directory_and_stop_waits() {
     let closed_idle = sessions.close_if_idle();
     let after_close = sessions.send(&quick.id, "third".into(), Vec::new()).err();
     let slow_events = kinds(&sessions, &slow.id);
+    let delete_after_close = sessions.delete(&quick.id).await.err();
+    idle(&sessions).await;
+    drop(sessions);
+    let reopened = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
     for id in [&slow.id, &quick.id] {
-        sessions.delete(id).await.unwrap();
+        reopened.delete(id).await.unwrap();
     }
     fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(delete_after_close, Some(SessionError::Closing)), "a delete started after close: {delete_after_close:?}");
     assert!(matches!(unknown, Some(SessionError::UnknownAgent(_))), "{unknown:?}");
     assert!(matches!(not_dir, Some(SessionError::NotDir(_))), "{not_dir:?}");
     assert!(matches!(&busy, Some(SessionError::DirBusy { session, .. }) if *session == slow.id), "{busy:?}");

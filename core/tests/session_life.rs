@@ -8,7 +8,7 @@ use ely::agents::{Decl, Found, Params, Settings};
 use ely::protocol::Update;
 use ely::session::{Attention, Meta, New, Permission, SessionError, Sessions};
 use ely::store::Status;
-use common::{STUB, workdir};
+use common::{STUB, idle, workdir};
 
 fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
     let mut settings = Settings::default();
@@ -72,6 +72,7 @@ async fn sessions_can_be_renamed_pinned_archived_and_read_and_turns_leave_attent
     let bare = sessions.create(new(&c, "SLOW first")).unwrap();
     sessions.stop(&bare.id).await.unwrap();
     let bare = settled(&sessions, &bare.id).await;
+    idle(&sessions).await;
     drop(sessions);
     let sessions = open(&root, &["--slow", "30"]);
     let reopened = sessions.list().into_iter().find(|m| m.id == done.id).unwrap();
@@ -242,6 +243,7 @@ async fn a_pull_request_read_by_session_git_is_kept_and_survives_a_restart() {
     let pr = ely::protocol::Pr { number: 12, state: ely::protocol::PrState::Open, url: "https://github.com/ely/app/pull/12".to_owned() };
     sessions.set_pr(&id, Some(pr.clone())).unwrap();
     let kept = sessions.list().into_iter().find(|m| m.id == id).unwrap().pr;
+    idle(&sessions).await;
     drop(sessions);
     let sessions = open(&root, &[]);
     let reopened = sessions.list().into_iter().find(|m| m.id == id).unwrap().pr;

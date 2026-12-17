@@ -8,7 +8,7 @@ use ely::agents::{Decl, Found, Params, Settings};
 use ely::protocol::QueueAction;
 use ely::session::{Meta, New, Permission, SessionError, Sessions};
 use ely::store::{self, Kind, Status};
-use common::{STUB, workdir};
+use common::{STUB, idle, workdir};
 
 fn open(root: &Path) -> Arc<Sessions> {
     let mut settings = Settings::default();
@@ -72,6 +72,7 @@ async fn queued_messages_can_be_edited_moved_cancelled_sent_now_and_outlive_stop
     let unknown = sessions.queue(&s.id, "nope", QueueAction::Cancel).await;
     sessions.stop(&s.id).await.unwrap();
     let stopped = meta(&sessions, &s.id);
+    idle(&sessions).await;
     drop(sessions);
 
     let sessions = open(&root);

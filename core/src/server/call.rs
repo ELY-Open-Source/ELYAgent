@@ -50,7 +50,7 @@ impl Core {
             Call::SessionGit(g) => {
                 let (dir, exclude, lock) = self.sessions.git_spot(&g.session)?;
                 let _held = lock.lock_owned().await;
-                self.sessions.git_check(&g.session, !matches!(g.action, GitAction::Status))?;
+                let _working = self.sessions.git_check(&g.session, !matches!(g.action, GitAction::Status))?;
                 let state = blocking("session.git", move || git::run(&dir, exclude.as_deref(), g.action).map_err(Failure::from)).await?;
                 if let Some(st) = state.as_ref().filter(|st| st.pr_error.is_none())
                     && let Err(e) = self.sessions.set_pr(&g.session, st.pr.clone())

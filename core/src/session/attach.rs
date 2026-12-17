@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use anyhow::Context;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -173,28 +174,40 @@ pub(super) fn discard(home: &Path, messages: &[Message]) {
     }
 }
 
-/// A `file://` URI with every byte outside the unreserved set and `/` `:` percent-encoded; `\\` separates and `\\?\UNC\` starts a share only on Windows.
-fn uri(path: &Path) -> anyhow::Result<String> {
-    let text = path.to_string_lossy();
+/// A `file://` URI with every byte outside the unreserved set and `/` `:` percent-encoded; on Windows `\\` separates and `\\?\UNC\` starts a share; none for a non-Unicode Windows path or when a WHATWG URL parser reads another host or path from it.
+pub(super) fn uri(path: &Path) -> anyhow::Result<String> {
+    #[cfg(unix)]
+    let text = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
     #[cfg(windows)]
-    let text = text.replace('\\', "/");
-    let (text, prefix) = match text.strip_prefix("//?/UNC/") {
-        Some(share) if cfg!(windows) => (share, "file://"),
-        _ => (&*text, ""),
+    let text = path.to_str().ok_or_else(|| anyhow::anyhow!("cannot link {} by a file URI", path.display()))?.replace('\\', "/").into_bytes();
+    let (host, rest) = match text.strip_prefix(b"//?/UNC/") {
+        Some(share) if cfg!(windows) => {
+            let at = share.iter().position(|&b| b == b'/').unwrap_or(share.len());
+            (Some(encode(&share[..at])), encode(&share[at..]))
+        }
+        _ if cfg!(windows) && text.starts_with(b"//") => anyhow::bail!("cannot link {} by a file URI", path.display()),
+        _ if text.starts_with(b"/") => (None, encode(&text)),
+        _ => (None, format!("/{}", encode(&text))),
     };
-    let mut out = String::from(match () {
-        _ if !prefix.is_empty() => prefix,
-        _ if cfg!(windows) && text.starts_with("//") => anyhow::bail!("cannot link {} by a file URI", path.display()),
-        _ if text.starts_with('/') => "file://",
-        _ => "file:///",
-    });
-    for b in text.bytes() {
+    let uri = format!("file://{}{rest}", host.as_deref().unwrap_or_default());
+    let read = url::Url::parse(&uri).with_context(|| format!("cannot link {} by the file URI {uri}", path.display()))?;
+    anyhow::ensure!(
+        read.host_str().map(str::to_owned) == host.map(|h| h.to_ascii_lowercase()) && read.path() == rest,
+        "cannot link {} by a file URI: a URL parser reads {uri} as {read}",
+        path.display()
+    );
+    Ok(uri)
+}
+
+fn encode(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in bytes {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
