@@ -303,11 +303,7 @@ fn prepend_path(dir: &Path) -> OsString {
 }
 
 #[cfg(unix)]
-fn write_exec(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use common::write_exec;
 
 /// Writes cross-platform shims for `claude`, `codex`, `agy`, and `npx` backed by `ely-stub` so unmodified built-in `ely` workflow runs deterministically.
 fn write_builtin_shims(bin: &Path, root: &Path, state: &Path, with_commit: bool) {

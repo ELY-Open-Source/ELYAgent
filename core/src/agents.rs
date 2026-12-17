@@ -295,7 +295,7 @@ fn check_decl(decl: &Decl) -> Result<(), AgentError> {
 }
 
 impl Settings {
-    /// Reads `agents.json` and applies the same checks as the editing calls.
+    /// Reads `agents.json` and applies the same checks as the editing calls, after dropping what a release that adds or removes built-in agents left behind.
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         let path = dir.join(SETTINGS);
         let raw: Self = match std::fs::read(&path) {
@@ -303,7 +303,35 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e).with_context(|| path.display().to_string()),
         };
-        raw.checked().with_context(|| path.display().to_string())
+        raw.upgraded().checked().with_context(|| path.display().to_string())
+    }
+
+    /// Drops an added agent whose id a built-in agent now has (the built-in takes over its enabled state) and the enabled state and self-check results of ids nothing declares, logging each.
+    fn upgraded(mut self) -> Self {
+        let builtin = builtin();
+        self.custom.retain(|d| {
+            let taken = builtin.iter().any(|b| b.id == d.id);
+            if taken {
+                warn!(agent = %d.id, "added agent dropped: a built-in agent now has its id");
+            }
+            !taken
+        });
+        let custom = &self.custom;
+        self.agents.retain(|id, _| {
+            let declared = builtin.iter().chain(custom).any(|d| d.id == *id);
+            if !declared {
+                warn!(agent = %id, "enabled state dropped: no agent has this id");
+            }
+            declared
+        });
+        self.checks.retain(|id, _| {
+            let added = custom.iter().any(|d| d.id == *id);
+            if !added {
+                warn!(agent = %id, "self-check results dropped: no added agent has this id");
+            }
+            added
+        });
+        self
     }
 
     /// The rules `load` and `save` share, so a saved file always loads again.
@@ -463,6 +491,9 @@ impl Settings {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -597,23 +628,24 @@ mod tests {
         assert_eq!(Settings::load(&dir).unwrap(), s);
         let invalid = [
             "{".to_owned(),
-            json!({"custom": [custom("claude")]}).to_string(),
             json!({"custom": [custom("mine"), custom("mine")]}).to_string(),
-            json!({"agents": {"ghost": {"on": true}}}).to_string(),
             json!({"agents": {"claude": {"on": true, "models": ["two words"]}}}).to_string(),
         ];
-        let errors: Vec<String> = invalid
-            .iter()
-            .map(|body| {
-                std::fs::write(dir.join(SETTINGS), body).unwrap();
-                Settings::load(&dir).map_or_else(|e| format!("{e:#}"), |s| format!("loaded {s:?}"))
-            })
-            .collect();
+        let load = |body: &str| {
+            std::fs::write(dir.join(SETTINGS), body).unwrap();
+            Settings::load(&dir).map_err(|e| format!("{e:#}"))
+        };
+        let errors: Vec<String> = invalid.iter().map(|body| load(body).map_or_else(|e| e, |s| format!("loaded {s:?}"))).collect();
+        let taken = load(&json!({"custom": [custom("claude")], "agents": {"claude": {"on": true}}, "checks": {"claude": {}}}).to_string());
+        let gone = load(&json!({"agents": {"ghost": {"on": true}}, "checks": {"ghost": {}}}).to_string());
         std::fs::remove_dir_all(&dir).unwrap();
         for e in &errors {
             assert!(e.contains(SETTINGS) && !e.starts_with("loaded"), "{e}");
         }
-        assert!(errors[1].contains("already declared") && errors[3].contains("ghost") && errors[4].contains("model"), "{errors:?}");
+        assert!(errors[1].contains("already declared") && errors[2].contains("model"), "{errors:?}");
+        let on = Enabled { on: true, ..Enabled::default() };
+        assert_eq!(taken, Ok(Settings { agents: BTreeMap::from([("claude".to_owned(), on)]), ..Settings::default() }), "the built-in takes over its id");
+        assert_eq!(gone, Ok(Settings::default()), "entries of an id nothing declares are dropped");
         assert!(refused.as_ref().is_err_and(|e| e.contains(SETTINGS) && e.contains("model")), "{refused:?}");
     }
 
@@ -636,20 +668,6 @@ mod tests {
         assert_eq!(read(&[]), Catalog::default());
     }
 
-    #[cfg(windows)]
-    fn write_script(path: &Path, body: &str) {
-        std::fs::write(path, body).unwrap();
-    }
-
-    /// Writes through `sh`: a write handle in this test process leaks into concurrent forks, and exec then fails with ETXTBSY.
-    #[cfg(unix)]
-    fn write_script(path: &Path, body: &str) {
-        use std::io::Write;
-        let mut sh = std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
-        sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
-        assert!(sh.wait().unwrap().success(), "cannot write {}", path.display());
-    }
-
     /// Runs a probe whose shim and its child both write a marker after 4 s; `cancel` drops the probe future instead of timing out.
     async fn probe_leaves_no_process(name: &str, cancel: bool) -> Result<String, String> {
         let dir = crate::repo_tmp(name);
@@ -658,7 +676,7 @@ mod tests {
         let (agent, body) = (dir.join("slow.cmd"), "@start /b cmd /c \"ping -n 5 127.0.0.1 >nul & echo late > \"%~dp0marker\"\"\r\n@ping -n 6 127.0.0.1 >nul\r\n@echo late > \"%~dp0marker\"\r\n");
         #[cfg(unix)]
         let (agent, body) = (dir.join("slow"), "#!/bin/sh\n(sleep 4; touch \"$(dirname \"$0\")/marker\") &\nsleep 4\ntouch \"$(dirname \"$0\")/marker\"\n");
-        write_script(&agent, body);
+        crate::write_script(&agent, body);
         let started = std::time::Instant::now();
         let r = if cancel {
             let cancelled = tokio::time::timeout(Duration::from_secs(1), version(&agent, Duration::from_secs(30))).await;

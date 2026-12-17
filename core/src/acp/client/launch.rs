@@ -13,16 +13,11 @@ fn ely_bin_dir() -> Option<PathBuf> {
     dir.join(bin).is_file().then_some(dir)
 }
 
-/// Prepends `dir` to `existing` PATH unless already present; returns None when unchanged or unrepresentable as UTF-8.
+/// Prepends `dir` to `existing` PATH unless an entry already names it (as `resolve` counts entries); returns None when unchanged or unrepresentable as UTF-8.
 pub(super) fn prepend_path(dir: &Path, existing: Option<&OsStr>) -> Option<String> {
     let mut paths: Vec<PathBuf> = existing.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
-    let already = paths.iter().any(|p| {
-        if cfg!(windows) {
-            p.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy())
-        } else {
-            p == dir
-        }
-    });
+    let key = crate::env_path::dedup_key(dir);
+    let already = paths.iter().any(|p| crate::env_path::dedup_key(p) == key);
     if already {
         return None;
     }
@@ -57,7 +52,7 @@ fn path_env_key() -> String {
     }
 }
 
-fn is_npx(program: &str) -> bool {
+pub(super) fn is_npx(program: &str) -> bool {
     let stem = std::path::Path::new(program).file_stem().and_then(|s| s.to_str()).unwrap_or(program);
     stem.eq_ignore_ascii_case("npx")
 }

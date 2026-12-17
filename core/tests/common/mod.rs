@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub mod tree;
+
 #[allow(dead_code)]
 pub const STUB: &str = env!("CARGO_BIN_EXE_ely-stub");
 
@@ -26,4 +28,27 @@ pub async fn idle(sessions: &std::sync::Arc<ely::session::Sessions>) {
         assert!(start.elapsed() < std::time::Duration::from_secs(30), "Core tasks still hold the sessions");
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+}
+
+/// Writes an executable script; on Unix through `sh`, since a write handle in this test process leaks into concurrent forks and exec then fails with ETXTBSY.
+#[allow(dead_code)]
+pub fn write_exec(path: &Path, body: &str) {
+    #[cfg(windows)]
+    fs::write(path, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let mut sh = std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        assert!(sh.wait().unwrap().success(), "cannot write {}", path.display());
+    }
+}
+
+/// Copies an executable; on Unix through `cp`, for the reason `write_exec` gives.
+#[allow(dead_code)]
+pub fn copy_exec(from: &Path, to: &Path) {
+    #[cfg(windows)]
+    fs::copy(from, to).unwrap();
+    #[cfg(unix)]
+    assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success(), "cannot copy {} to {}", from.display(), to.display());
 }

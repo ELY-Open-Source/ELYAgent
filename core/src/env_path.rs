@@ -86,14 +86,35 @@ fn path_env_key() -> OsString {
     }
 }
 
-fn dedup_key(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    let trimmed = s.trim_end_matches(['/', '\\']);
-    if cfg!(any(windows, target_os = "macos")) {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_owned()
+/// One PATH entry's identity: trailing separators dropped except a root's (`/`, `\`, `C:\` is not `C:`), ASCII case ignored on Windows and macOS, `/` read as `\` on Windows; bytes that are not UTF-8 stay distinct.
+pub(crate) fn dedup_key(path: &Path) -> String {
+    let s = lossless(path);
+    let (s, sep) = if cfg!(windows) { (s.replace('/', "\\"), '\\') } else { (s, '/') };
+    let trimmed = s.trim_end_matches(sep);
+    let root = trimmed.len() < s.len() && (trimmed.is_empty() || (cfg!(windows) && trimmed.ends_with(':')));
+    let key = if root { format!("{trimmed}{sep}") } else { trimmed.to_owned() };
+    if cfg!(any(windows, target_os = "macos")) { key.to_ascii_lowercase() } else { key }
+}
+
+/// Path text with `%` and each byte or UTF-16 unit that is not UTF-8 written as a `%` escape, so distinct paths keep distinct text.
+fn lossless(path: &Path) -> String {
+    let mut out = String::new();
+    #[cfg(unix)]
+    for chunk in std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).utf8_chunks() {
+        out.push_str(&chunk.valid().replace('%', "%25"));
+        for b in chunk.invalid() {
+            out.push_str(&format!("%{b:02X}"));
+        }
     }
+    #[cfg(windows)]
+    for c in char::decode_utf16(std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str())) {
+        match c {
+            Ok('%') => out.push_str("%25"),
+            Ok(c) => out.push(c),
+            Err(e) => out.push_str(&format!("%u{:04X}", e.unpaired_surrogate())),
+        }
+    }
+    out
 }
 
 #[cfg(unix)]
@@ -332,23 +353,31 @@ fn lookup_env_ci(name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// I32: entries that differ only in bytes that are not UTF-8 keep distinct keys, and trailing separators still fold.
+    #[test]
+    fn entries_differing_outside_utf8_stay_distinct() {
+        #[cfg(unix)]
+        let (a, b) = {
+            use std::os::unix::ffi::OsStrExt;
+            (PathBuf::from(OsStr::from_bytes(b"/opt/x\xfe")), PathBuf::from(OsStr::from_bytes(b"/opt/x\xff")))
+        };
+        #[cfg(windows)]
+        let (a, b) = {
+            use std::os::windows::ffi::OsStringExt;
+            let wide = |unit: u16| PathBuf::from(OsString::from_wide(&[0x43, 0x3a, 0x5c, 0x78, unit]));
+            (wide(0xd800), wide(0xd801))
+        };
+        assert_ne!(dedup_key(&a), dedup_key(&b));
+        assert_eq!(dedup_key(&a), dedup_key(&a.join("")));
+        let escaped = if cfg!(windows) { r"C:\x%uD800" } else { "/opt/x%FE" };
+        assert_ne!(dedup_key(Path::new(escaped)), dedup_key(&a), "an escape spelled out is another entry");
+        assert_ne!(dedup_key(Path::new("/opt/x%25")), dedup_key(Path::new("/opt/x%")));
+        assert_eq!(dedup_key(Path::new("/opt/x%")), dedup_key(Path::new("/opt/x%/")));
+    }
+
     #[test]
     fn expand_windows_vars_preserves_unknown_placeholders() {
         let expanded = expand_windows_vars("%__ELY_UNKNOWN_VAR_XYZ__%\\bin");
         assert_eq!(expanded, "%__ELY_UNKNOWN_VAR_XYZ__%\\bin");
-    }
-
-    #[test]
-    fn resolve_includes_existing_home_local_bin_without_duplicates() {
-        let dir = crate::repo_tmp("env-path");
-        let local_bin = dir.join(".local").join("bin");
-        let data_dir = dir.join("data");
-        std::fs::create_dir_all(&local_bin).unwrap();
-        let resolved = resolve(&dir, &data_dir);
-        let paths: Vec<PathBuf> = std::env::split_paths(&resolved.path).collect();
-        assert!(paths.iter().any(|p| dedup_key(p) == dedup_key(&local_bin)));
-        let keys: HashSet<String> = paths.iter().map(|p| dedup_key(p)).collect();
-        assert_eq!(keys.len(), paths.len(), "resolved PATH must not contain duplicates");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

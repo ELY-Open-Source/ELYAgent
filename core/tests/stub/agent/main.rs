@@ -71,6 +71,9 @@ struct Script {
     /// On a prompt naming `` `touch <file>` ``, ask permission to run it and create the file in the session directory if allowed.
     #[arg(long)]
     touch: bool,
+    /// With `--touch`, exit with code 3 this many milliseconds after asking permission, without waiting for the answer.
+    #[arg(long)]
+    exit_on_ask: Option<u64>,
     /// Seconds a prompt starting with `SLOW` waits on top of `--delay`.
     #[arg(long, default_value_t = 0)]
     slow: u64,
@@ -137,10 +140,18 @@ struct Script {
     /// Seconds to stay alive after stdin closes.
     #[arg(long, default_value_t = 0)]
     linger: u64,
+    /// The process id session ids carry, as a later process that got this one's id back would.
+    #[arg(long)]
+    pid: Option<u32>,
+    /// Directory: `authenticate` writes `asked` there and answers once `release` exists.
+    #[arg(long)]
+    auth_gate: Option<PathBuf>,
 }
 
 #[derive(Default)]
 struct State {
+    /// The process id in session ids.
+    pid: u32,
     sessions: AtomicU64,
     prompts: AtomicU32,
     cancels: Mutex<HashMap<String, Arc<Notify>>>,
@@ -157,9 +168,10 @@ struct State {
 }
 
 impl State {
-    /// Unique across stub processes, as real agents' session ids are.
+    /// Unique across stub processes, as real agents' session ids are: a later process can get this one's pid back, never its start time.
     fn session(&self) -> String {
-        format!("stub-{}-{}", std::process::id(), self.sessions.fetch_add(1, Ordering::Relaxed) + 1)
+        static STARTED: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock after 1970").as_nanos());
+        format!("stub-{}-{}-{}", self.pid, *STARTED, self.sessions.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
     /// The cancel signal for a session; `notify_one` keeps a permit, so a cancel before the wait still counts.
@@ -202,13 +214,49 @@ fn read_optional_file(path: &Path) -> Result<String, Error> {
     }
 }
 
+/// Run as a copy named `git`: appends the arguments as one JSON line to `$ELY_STUB_GIT_LOG`.
+fn record_git() -> Result<(), Error> {
+    use std::io::Write;
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let log = std::env::var_os("ELY_STUB_GIT_LOG").ok_or_else(|| Error::internal_error().data("ELY_STUB_GIT_LOG is not set"))?;
+    let line = serde_json::to_string(&args).map_err(|e| Error::internal_error().data(e.to_string()))?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| Error::internal_error().data(format!("open {}: {e}", PathBuf::from(&log).display())))?;
+    writeln!(file, "{line}").map_err(|e| Error::internal_error().data(e.to_string()))
+}
+
+/// `--version` with `$ELY_STUB_VERSION_LOG` set: logs `start <mtime>`, waits until `$ELY_STUB_GATE/<mtime>` exists, logs `end <mtime>` and prints `ely-stub <mtime>`.
+fn gated_version(log: &std::ffi::OsStr) -> Result<(), Error> {
+    use std::io::Write;
+    let fail = |e: std::io::Error| Error::internal_error().data(e.to_string());
+    let modified = std::env::current_exe().and_then(std::fs::metadata).and_then(|m| m.modified()).map_err(fail)?;
+    let stamp = modified.duration_since(std::time::UNIX_EPOCH).map_err(|e| Error::internal_error().data(e.to_string()))?.as_nanos();
+    let note = |what: &str| std::fs::OpenOptions::new().create(true).append(true).open(log).and_then(|mut f| f.write_all(format!("{what} {stamp}\n").as_bytes())).map_err(fail);
+    note("start")?;
+    if let Some(gate) = std::env::var_os("ELY_STUB_GATE") {
+        while !Path::new(&gate).join(stamp.to_string()).exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    note("end")?;
+    println!("ely-stub {stamp}");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    if std::env::current_exe().is_ok_and(|exe| exe.file_stem().is_some_and(|s| s == "git")) {
+        return record_git();
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--version")
+        && let Some(log) = std::env::var_os("ELY_STUB_VERSION_LOG")
+    {
+        return gated_version(&log);
+    }
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).init();
     let script = Script::parse();
     info!(?script, "stub agent started");
     let linger = Duration::from_secs(script.linger);
-    let state = Arc::new(State::default());
+    let state = Arc::new(State { pid: script.pid.unwrap_or_else(std::process::id), ..State::default() });
     let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state, mode_state) =
         (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
     let (fork, login, load, can_load, hang_init, hang_once) =
@@ -217,7 +265,7 @@ async fn main() -> Result<(), Error> {
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
     let rich = script.rich;
-    let (login_file, auth_file) = (script.login_file.clone(), script.login_file.clone());
+    let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
     let ask_on_config = script.ask_on_config;
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
@@ -288,6 +336,14 @@ async fn main() -> Result<(), Error> {
                 if request.method_id.to_string() != "ely-login" {
                     warn!(method = %request.method_id, "authenticate with an unknown method");
                     return responder.respond_with_error(Error::invalid_params());
+                }
+                if let Some(gate) = &auth_gate {
+                    if let Err(e) = std::fs::write(gate.join("asked"), b"1") {
+                        return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                    }
+                    while !gate.join("release").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
                 }
                 if let Some(f) = &auth_file
                     && let Err(e) = std::fs::write(f, b"1")

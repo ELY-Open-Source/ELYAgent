@@ -136,12 +136,7 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
         assert_eq!(SavedLink::load(&dir).unwrap(), Some(saved_cf.clone()));
     }
     let bad_bin = dir.join(if cfg!(windows) { "bad-helper.cmd" } else { "bad-helper.sh" });
-    fs::write(&bad_bin, if cfg!(windows) { "@exit /b 1\r\n" } else { "#!/bin/sh\nexit 1\n" }).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&bad_bin, fs::Permissions::from_mode(0o700));
-    }
+    common::write_exec(&bad_bin, if cfg!(windows) { "@exit /b 1\r\n" } else { "#!/bin/sh\nexit 1\n" });
     {
         let _failing = EnvGuard::set(&bad_bin);
         let res = call_ws(&mut ws, 10, Call::LinkSet(LinkChoice::Tailscale)).await;

@@ -126,13 +126,11 @@ fn write_stub_wrapper(bin: &Path, name: &str, version: &str, models_spec: &str) 
     };
     #[cfg(unix)]
     let path = {
-        use std::os::unix::fs::PermissionsExt;
         let p = bin.join(name);
         let body = format!(
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo {version}\n  exit 0\nfi\nexec \"{STUB}\" --config-models \"{models_spec}\" --report-config \"$@\"\n"
         );
-        fs::write(&p, body).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        common::write_exec(&p, &body);
         p
     };
     path

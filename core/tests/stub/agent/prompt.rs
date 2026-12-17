@@ -31,7 +31,7 @@ pub(super) fn reply(prompt: &PromptRequest) -> String {
 }
 
 /// Asks permission for `touch <name>` as an execute tool call and creates the file when the client allows it.
-async fn touch(state: &State, prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(), Error> {
+async fn touch(state: &State, prompt: &PromptRequest, cx: &ConnectionTo<Client>, exit: Option<u64>) -> Result<(), Error> {
     let text = reply(prompt);
     let Some(name) = text.split("`touch ").nth(1).and_then(|rest| rest.split('`').next()) else { return Ok(()) };
     let session = prompt.session_id.to_string();
@@ -44,7 +44,15 @@ async fn touch(state: &State, prompt: &PromptRequest, cx: &ConnectionTo<Client>)
         PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
     ];
     let request = RequestPermissionRequest::new(prompt.session_id.clone(), ToolCallUpdate::new("touch", fields), options);
-    let response = cx.send_request(request).block_task().await?;
+    let asked = cx.send_request(request);
+    if let Some(ms) = exit {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            warn!(ms, code = super::CRASH, "scripted exit after asking permission");
+            std::process::exit(super::CRASH);
+        });
+    }
+    let response = asked.block_task().await?;
     let allowed = matches!(&response.outcome, RequestPermissionOutcome::Selected(s) if s.option_id.to_string() == "allow");
     info!(%session, name, allowed, "touch permission answered");
     let cwd = state.cwds.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned();
@@ -101,7 +109,7 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
         return Ok(PromptResponse::new(StopReason::MaxTurnRequests));
     }
     if script.touch {
-        touch(&state, &prompt, &cx).await?;
+        touch(&state, &prompt, &cx, script.exit_on_ask).await?;
     }
     if script.rich {
         rich(&prompt, &cx)?;

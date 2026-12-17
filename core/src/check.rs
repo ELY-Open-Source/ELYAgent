@@ -161,6 +161,29 @@ struct Turned {
     lost: bool,
 }
 
+/// The reply and tool calls of one prompt, events drained after the response; None when the prompt, its events and the drain together take longer than `limit`.
+async fn collect(limit: Duration, events: &mut UnboundedReceiver<(String, Event)>, prompt: impl Future<Output = Result<acp::Turn, AcpError>>) -> Option<Result<Turned, String>> {
+    let run = async {
+        let mut turned = Turned { reply: String::new(), stop: StopReason::EndTurn, calls: HashMap::new(), lost: false };
+        tokio::pin!(prompt);
+        let turn = loop {
+            tokio::select! {
+                biased;
+                Some((_, event)) = events.recv() => take(event, &mut turned),
+                turn = &mut prompt => break turn.map_err(|e| e.to_string())?,
+            }
+        };
+        for _ in 0..events.len() {
+            if let Ok((_, event)) = events.try_recv() {
+                take(event, &mut turned);
+            }
+        }
+        turned.stop = turn.stop_reason;
+        Ok(turned)
+    };
+    tokio::time::timeout(limit, run).await.ok()
+}
+
 /// Fails a step the agent does not answer within `limit`.
 async fn within<T>(limit: Duration, what: &str, step: impl Future<Output = Result<T, AcpError>>) -> Result<T, String> {
     match tokio::time::timeout(limit, step).await {
@@ -202,30 +225,10 @@ impl Probe {
 
     /// Sends one prompt and collects the reply and tool calls; a turn not done within `limit`, events included, is cancelled and fails.
     async fn turn(&mut self, text: &str, limit: Duration) -> Result<Turned, String> {
-        let (conn, session, events) = (&self.conn, &self.session, &mut self.events);
-        let run = async {
-            let mut turned = Turned { reply: String::new(), stop: StopReason::EndTurn, calls: HashMap::new(), lost: false };
-            let prompt = conn.prompt(session, text);
-            tokio::pin!(prompt);
-            let turn = loop {
-                tokio::select! {
-                    biased;
-                    Some((_, event)) = events.recv() => take(event, &mut turned),
-                    turn = &mut prompt => break turn.map_err(|e| e.to_string())?,
-                }
-            };
-            for _ in 0..events.len() {
-                if let Ok((_, event)) = events.try_recv() {
-                    take(event, &mut turned);
-                }
-            }
-            turned.stop = turn.stop_reason;
-            Ok(turned)
-        };
-        match tokio::time::timeout(limit, run).await {
-            Ok(r) => r,
-            Err(_) => {
-                if let Err(e) = conn.cancel(session) {
+        match collect(limit, &mut self.events, self.conn.prompt(&self.session, text)).await {
+            Some(r) => r,
+            None => {
+                if let Err(e) = self.conn.cancel(&self.session) {
                     warn!(error = %e, "cancel after the check timeout failed");
                 }
                 Err(format!("no reply within {} s", limit.as_secs()))
@@ -408,18 +411,24 @@ async fn long(probe: &mut Probe, dir: &Path) -> Result<(), String> {
     );
     let t = probe.turn(&ask, LONG_TURN).await?;
     let written = fs::read_to_string(dir.join("blocked.txt")).unwrap_or_default();
+    let verdict = long_verdict(&t, &written, &nonce, script);
+    info!(written = %written.trim(), calls = t.calls.len(), ok = verdict.is_ok(), "long command finished");
+    verdict
+}
+
+/// Passes when blocked.txt holds the nonce with a start and end LONG_SECS or more apart, the reply carries the nonce, and one execute call running `script` was first seen no later than the start and completed no earlier than the end, in whole seconds.
+fn long_verdict(t: &Turned, written: &str, nonce: &str, script: &str) -> Result<(), String> {
     let mut parts = written.split_whitespace();
     let (Some(seen), Some(Ok(start)), Some(Ok(end))) = (parts.next(), parts.next().map(str::parse::<u64>), parts.next().map(str::parse::<u64>)) else {
         return Err(format!("the command did not finish (turn ended with {:?})", t.stop));
     };
-    if seen != nonce || !t.reply.contains(&nonce) {
+    if seen != nonce || !t.reply.contains(nonce) {
         return Err("the reply does not carry the command's output".into());
     }
     if end.saturating_sub(start) < LONG_SECS {
         return Err(format!("the script slept {} s instead of {LONG_SECS} s", end.saturating_sub(start)));
     }
     let foreground = t.calls.values().any(|c| c.command().is_some_and(|cmd| cmd.contains(script)) && c.first <= start && c.done.is_some_and(|d| d >= end));
-    info!(start, end, calls = t.calls.len(), foreground, "long command finished");
     match foreground {
         true => Ok(()),
         false => Err("no single tool call covered the whole command; it ran in the background".into()),
@@ -476,6 +485,9 @@ pub fn cli(agent: &str) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string(&checks)?);
     Ok(())
 }
+
+#[cfg(test)]
+mod props;
 
 #[cfg(test)]
 mod tests {

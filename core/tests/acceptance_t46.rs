@@ -74,11 +74,7 @@ fn git_local_env_vars() -> Vec<String> {
 }
 
 #[cfg(unix)]
-fn write_exec(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use common::write_exec;
 
 #[cfg(windows)]
 fn git_only_path() -> OsString {

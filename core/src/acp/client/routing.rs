@@ -1,9 +1,9 @@
-use agent_client_protocol::v1::schema::{RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SessionNotification, SessionUpdate};
-use tokio::sync::mpsc::UnboundedSender;
+use agent_client_protocol::v1::schema::{RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
-use super::{Asks, Pending, Policy, Routes, Sinks, Stage, Via, lock};
+use super::{Asks, Pending, Policy, Routes, Sink, Sinks, Stage, Via, lock};
 use crate::acp::event::{self, AcpError, Ask, Event, Permit};
 use crate::acp::permission;
 
@@ -20,6 +20,37 @@ pub(super) fn route(routes: &Routes, n: &SessionNotification) -> bool {
             false
         }
     }
+}
+
+/// Sends a live update's events to its session's receiver, or to the shared channel until `adopt` sets one.
+pub(super) fn notify(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(String, Event)>, n: SessionNotification) {
+    if !route(routes, &n) {
+        return;
+    }
+    let sid = n.session_id.to_string();
+    let lost = drift(routes, &n).map(Event::ModeLost);
+    let sinks = lock(sinks);
+    let sink = sinks.get(&sid);
+    for e in event::map(n.update).into_iter().chain(lost) {
+        match sink {
+            Some(sink) => sink.send(&sid, e),
+            None if shared.send((sid.clone(), e)).is_err() => warn!(session = %sid, "event receiver dropped"),
+            None => {}
+        }
+    }
+}
+
+/// Moves the session's events already on the shared channel to `sink`, then routes its later events there; the sinks lock keeps the agent's order.
+pub(super) fn adopt(sinks: &Sinks, session: &str, sink: Sink, shared: &mut UnboundedReceiver<(String, Event)>) {
+    let mut sinks = lock(sinks);
+    while let Ok((sid, event)) = shared.try_recv() {
+        if sid == session {
+            sink.send(&sid, event);
+        } else {
+            debug!(acp = %sid, ?event, "event of no open session dropped");
+        }
+    }
+    sinks.insert(session.to_owned(), sink);
 }
 
 /// Marks a Ready Worker session ModeLost when the agent reports a mode other than its Worker mode.
@@ -71,6 +102,24 @@ pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(Stri
         None => {}
     }
     Reply::Later(rx)
+}
+
+/// Answers a forwarded permission request of `session` with one of the agent's options, running `record` while it is held so a closing connection cannot clear it in between; sends nothing if `record` fails.
+pub(super) fn permit<E>(asks: &Asks, session: &str, id: &str, option: &str, record: impl FnOnce() -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
+    let mut asks = lock(asks);
+    if !asks.get(id).is_some_and(|p| p.session == session && !p.reply.is_closed() && p.options.iter().any(|o| o == option)) {
+        return Err(AcpError::NoPermit(format!("{id} with option {option}")));
+    }
+    if let Err(e) = record() {
+        return Ok(Err(e));
+    }
+    let pending = asks.remove(id).ok_or_else(|| AcpError::NoPermit(id.to_owned()))?;
+    info!(%session, %id, %option, "permission answered by the user");
+    let response = RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())));
+    if pending.reply.send(response).is_err() {
+        error!(%session, %id, "recorded answer not delivered: the agent stopped waiting");
+    }
+    Ok(Ok(()))
 }
 
 pub(super) fn cancelled() -> RequestPermissionResponse {

@@ -310,6 +310,9 @@ impl fmt::Display for AcpError {
 impl std::error::Error for AcpError {}
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{

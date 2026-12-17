@@ -95,6 +95,7 @@ impl Core {
                     self.start_check(decl);
                 }
                 drop(settings);
+                self.catalog_cache.forget_probe(&l.agent);
                 self.agents(Some(l.agent), true).await.map(Reply::AgentsLogin)
             }
             Call::FilesTree(t) => {

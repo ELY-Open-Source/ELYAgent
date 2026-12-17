@@ -23,6 +23,23 @@ pub mod up;
 pub mod update;
 pub mod workflow;
 
+#[cfg(test)]
+mod props;
+
+/// Writes an executable script; on Unix through `sh`, since a write handle in this test process leaks into concurrent forks and exec then fails with ETXTBSY.
+#[cfg(test)]
+pub(crate) fn write_script(path: &std::path::Path, body: &str) {
+    #[cfg(windows)]
+    std::fs::write(path, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        let mut sh = std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+        assert!(sh.wait().unwrap().success(), "cannot write {}", path.display());
+    }
+}
+
 /// A fresh `<repo>/.tmp/<name>-<pid>` directory; links are removed, never followed, so tests stay inside the repo.
 #[cfg(test)]
 pub(crate) fn repo_tmp(name: &str) -> std::path::PathBuf {

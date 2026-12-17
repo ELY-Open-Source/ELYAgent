@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::HashSet;
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -98,4 +99,57 @@ async fn stub_forks_when_declared() {
     assert_ne!(fork.id, main.id);
     assert_eq!(turn.stop_reason, StopReason::EndTurn);
     assert_eq!(texts(&mut rx), [(fork.id.clone(), "stub: side".to_owned())]);
+}
+
+/// I72 (B039): stub processes sharing a `--load` directory, side by side or one after another as process ids come back, never hand out the same session id.
+#[tokio::test(flavor = "multi_thread")]
+async fn stub_session_ids_never_repeat_across_processes() {
+    let dir = workdir("stub-ids");
+    let load = dir.join("load");
+    fs::create_dir(&load).unwrap();
+    let load = load.to_string_lossy().into_owned();
+    let mut ids = Vec::new();
+    for _ in 0..16 {
+        let mut round = tokio::task::JoinSet::new();
+        for _ in 0..4 {
+            let (dir, load) = (dir.clone(), load.clone());
+            round.spawn(async move {
+                let (agent, _rx) = start(&["--load", &load]).await;
+                let mut made = Vec::new();
+                for _ in 0..2 {
+                    made.push(agent.new_session(&dir, Policy::Approve, None).await.unwrap().id);
+                }
+                agent.close().await.unwrap();
+                made
+            });
+        }
+        while let Some(made) = round.join_next().await {
+            ids.extend(made.unwrap());
+        }
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    let unique: HashSet<&String> = ids.iter().collect();
+    let repeated: Vec<&String> = ids.iter().filter(|id| ids.iter().filter(|x| x == id).count() > 1).collect();
+    assert_eq!(unique.len(), ids.len(), "repeated session ids: {repeated:?}");
+}
+
+/// I72 (B039): stub processes one after another that all get the same process id, as on a host reusing ids, still hand out distinct session ids into a shared `--load` directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn stub_session_ids_stay_distinct_when_a_process_id_comes_back() {
+    let dir = workdir("stub-pid");
+    let load = dir.join("load");
+    fs::create_dir(&load).unwrap();
+    let load = load.to_string_lossy().into_owned();
+    let mut ids = Vec::new();
+    for _ in 0..8 {
+        let (agent, _rx) = start(&["--load", &load, "--pid", "4242"]).await;
+        for _ in 0..2 {
+            ids.push(agent.new_session(&dir, Policy::Approve, None).await.unwrap().id);
+        }
+        agent.close().await.unwrap();
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(ids.iter().all(|id| id.starts_with("stub-4242-")), "{ids:?}");
+    let unique: HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "repeated session ids: {ids:?}");
 }

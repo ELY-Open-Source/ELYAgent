@@ -84,7 +84,6 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
     };
     #[cfg(unix)]
     let wrapper = {
-        use std::os::unix::fs::PermissionsExt;
         let p = bin.join("fast");
         let body = format!(
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo x >> \"{}\"\n  echo 1.2.3\n  exit 0\nfi\necho x >> \"{}\"\nexec \"{}\" --config-models alpha,beta --rich --fork --load \"{}\" \"$@\"\n",
@@ -93,8 +92,7 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
             STUB,
             load.display(),
         );
-        fs::write(&p, body).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::common::write_exec(&p, &body);
         p
     };
     let hits = |p: &Path| fs::read_to_string(p).map(|s| s.lines().count()).unwrap_or(0);

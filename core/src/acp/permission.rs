@@ -66,7 +66,7 @@ pub fn command(input: &Value) -> Option<String> {
     match raw_command(input)? {
         Value::String(s) => Some(unwrap_shell(s).to_owned()),
         Value::Array(parts) => match strings(parts)?.as_slice() {
-            [shell, flag, script] if is_wrapper(shell, flag) => Some((*script).to_owned()),
+            [shell, flag, script] if is_wrapper(shell, flag) => Some(unwrap_shell(script).to_owned()),
             parts => Some(parts.join(" ")),
         },
         _ => None,
@@ -101,6 +101,7 @@ fn split(command: &str) -> Option<Vec<String>> {
     Some(command.split_whitespace().map(str::to_owned).collect())
 }
 
+/// The script of a plain shell wrapper when one pair of quotes holds all of it; an unquoted script of several words stays whole, since shells differ in what they run of it.
 fn unwrap_shell(command: &str) -> &str {
     let command = command.trim();
     let split = match command.strip_prefix('"') {
@@ -113,12 +114,18 @@ fn unwrap_shell(command: &str) -> &str {
         return command;
     }
     let script = script.trim();
-    ['\'', '"'].iter().find_map(|q| script.strip_prefix(*q)?.strip_suffix(*q)).unwrap_or(script)
+    match ['\'', '"'].iter().find_map(|q| script.strip_prefix(*q)?.strip_suffix(*q)) {
+        Some(quoted) => quoted,
+        None if script.contains(char::is_whitespace) => command,
+        None => script,
+    }
 }
 
+/// A shell given by a plain path, so no shell running the whole text expands anything in it.
 fn is_wrapper(program: &str, flag: &str) -> bool {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
-    SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name)) && SCRIPT_FLAGS.contains(&flag)
+    let plain = program.chars().all(|c| c.is_ascii_alphanumeric() || "._-/\\: ".contains(c));
+    plain && SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name)) && SCRIPT_FLAGS.contains(&flag)
 }
 
 fn read_only_git<S: AsRef<str>>(words: &[S]) -> bool {
@@ -139,7 +146,7 @@ fn read_only_git<S: AsRef<str>>(words: &[S]) -> bool {
         "status" => (&[&STATUS_OPTS], &[]),
         _ => return false,
     };
-    let known = |w: &str| sets.iter().any(|set| set.contains(&w)) || (*sub == "log" && is_count(w)) || is_revision(w);
+    let known = |w: &str| sets.iter().any(|set| set.contains(&w)) || (*sub == "log" && is_count(w)) || is_path(w);
     required.iter().all(|r| opts.contains(r)) && opts.iter().all(|w| known(w)) && paths.iter().all(|w| is_path(w))
 }
 
@@ -147,12 +154,15 @@ fn is_count(word: &str) -> bool {
     word.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn is_revision(word: &str) -> bool {
-    !word.starts_with('-') && is_path(word)
-}
-
+/// A revision or path no shell but cmd rewrites, and still one after cmd drops `^`: it starts with a letter, digit, `.`, `:` or `_` (not an option, home path, Git Bash path or PowerShell splat), a leading run of `_~^@` (which Git Bash skips) ends at a letter or digit, and only its first character may precede `:/` or `:.` (Git Bash path lists).
 fn is_path(word: &str) -> bool {
-    !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "._/~^@{}:-".contains(c))
+    let head = word.trim_start_matches('^');
+    let rest = head.trim_start_matches(['_', '~', '^', '@']);
+    let bare: String = word.chars().filter(|c| *c != '^').collect();
+    word.chars().all(|c| c.is_ascii_alphanumeric() || "._/~^@:-".contains(c))
+        && head.starts_with(|c: char| c.is_ascii_alphanumeric() || "._:".contains(c))
+        && (rest.len() == head.len() || rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        && !bare.get(1..).is_some_and(|t| t.contains(":/") || t.contains(":."))
 }
 
 #[cfg(test)]
@@ -191,6 +201,7 @@ mod tests {
             "git --no-optional-locks diff --no-ext-diff --no-textconv --cached HEAD~1 -- src/a.rs",
             "git --no-optional-locks show --no-textconv --no-ext-diff --stat abc123",
             "git --no-optional-locks blame --no-textconv -w core/src/acp.rs",
+            "git --no-optional-locks show --no-ext-diff --no-textconv origin/main:src/a.rs HEAD^ :/fix -- .github/x __init__.py",
         ] {
             assert!(git(c), "{c}");
         }
@@ -228,6 +239,18 @@ mod tests {
             "git --no-optional-locks show $(touch x)",
             "git --no-optional-locks status\ntouch x",
             "git --no-optional-locks",
+            "git --no-optional-locks diff --no-ext-diff --no-textconv {-..-}-output README.md",
+            "git --no-optional-locks diff --no-ext-diff --no-textconv ^-^-output README.md",
+            "git --no-optional-locks log --no-ext-diff --no-textconv HEAD@{1}",
+            "git --no-optional-locks show --no-ext-diff --no-textconv @HOME",
+            "git --no-optional-locks show --no-ext-diff --no-textconv _/x",
+            "git --no-optional-locks show --no-ext-diff --no-textconv a/b:/c",
+            "git --no-optional-locks show --no-ext-diff --no-textconv a:^.",
+            "git --no-optional-locks diff --no-ext-diff --no-textconv -- -a/x",
+            "git --no-optional-locks diff --no-ext-diff --no-textconv -- ~/x",
+            "git --no-optional-locks status -- _",
+            "git --no-optional-locks status -- _~",
+            "git --no-optional-locks status -- ^_@",
         ] {
             assert!(!git(c), "{c}");
         }
@@ -254,6 +277,13 @@ mod tests {
             json!({"command": "git --no-optional-locks status -- a;b"}),
             json!({"command": "ely ask reviewer"}),
             json!({"CommandLine": "touch probe.txt", "BypassSandbox": true}),
+            json!({"command": r#""$(touch pwned)/bash" -c 'git --no-optional-locks status'"#}),
+            json!({"command": ["$(touch pwned)/bash", "-c", "git --no-optional-locks status"]}),
+            json!({"command": "bash -c git --no-optional-locks status"}),
+            json!({"command": "pwsh -Command git --no-optional-locks status"}),
+            json!({"command": "bash -c 'git' --no-optional-locks status"}),
+            json!({"command": "bash -c 'git --no-optional-locks' status"}),
+            json!({"command": ["bash", "-c", "bash -c git --no-optional-locks status"]}),
         ] {
             assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, input.clone()))), "reject", "{input}");
         }
@@ -285,9 +315,10 @@ mod tests {
         assert_eq!(chosen(worker_permission(&request(ToolKind::Search, json!({"pattern": "x"})))), "allow");
         for input in [
             json!({"command": ["git", "--no-optional-locks", "status"]}),
-            json!({"command": ["git", "--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--", "src/a.rs", "-x.md"]}),
+            json!({"command": ["git", "--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--", "src/a.rs", "./-x.md"]}),
             json!({"CommandLine": "git --no-optional-locks status --short"}),
             json!({"command": ["bash", "-lc", "git --no-optional-locks status"]}),
+            json!({"command": ["bash", "-c", "bash -c 'git --no-optional-locks status'"]}),
             json!({"command": r#""C:\Users\zhang\AppData\Local\Microsoft\WindowsApps\pwsh.exe" -Command 'git --no-optional-locks status'"#}),
         ] {
             assert_eq!(chosen(worker_permission(&request(ToolKind::Execute, input.clone()))), "allow", "{input}");
@@ -311,5 +342,6 @@ mod tests {
     fn command_text_keeps_cmd_wrapper() {
         assert_eq!(command(&json!({"command": "cmd /c dir"})).as_deref(), Some("cmd /c dir"));
         assert_eq!(command(&json!({"command": ["bash", "-lc", "touch probe.txt"]})).as_deref(), Some("touch probe.txt"));
+        assert_eq!(command(&json!({"command": "bash -c touch probe.txt"})).as_deref(), Some("bash -c touch probe.txt"));
     }
 }

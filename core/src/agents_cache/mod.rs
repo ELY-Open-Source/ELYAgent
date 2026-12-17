@@ -5,6 +5,8 @@ use std::sync::{Mutex, MutexGuard};
 mod catalog;
 mod scan;
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod tests;
 
 pub use catalog::{CachedCatalog, CatalogCache, Opening};

@@ -269,7 +269,7 @@ impl Core {
         }
         lock(&self.checking).remove(&decl.id);
         match (found, seen) {
-            (Ok(found), Some((caps, opening))) => self.catalog_cache.store_caps(&decl, &found, caps, opening, seq),
+            (Ok(found), Some((caps, opening))) => self.catalog_cache.store_caps(&decl, &found, caps, opening, seq, seq),
             (Err(e), _) => warn!(agent = %decl.id, error = %e.message, "agent not found for its self-check; capabilities not recorded"),
             (Ok(_), None) => info!(agent = %decl.id, "self-check had no handshake; capabilities not recorded"),
         }

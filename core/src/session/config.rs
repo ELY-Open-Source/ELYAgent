@@ -384,7 +384,7 @@ impl Sessions {
                 catalog.merge_options(decl.clone(), found.clone(), &options, spawn_seq, write_seq);
             }
             if let Some((caps, opening)) = caps {
-                catalog.store_caps(&decl, &found, caps, opening, spawn_seq);
+                catalog.store_caps(&decl, &found, caps, opening, spawn_seq, write_seq);
             }
         });
     }

@@ -35,28 +35,26 @@ struct ScanEntry {
 
 struct InflightScan {
     seq: u64,
+    path: PathBuf,
     stamp: Option<FileStamp>,
     rx: watch::Receiver<Option<Result<String, String>>>,
 }
 
 struct ScanState {
     entries: HashMap<PathBuf, ScanEntry>,
-    inflight: HashMap<PathBuf, InflightScan>,
+    /// Running probes, at most one per path and file stamp.
+    inflight: Vec<InflightScan>,
 }
 
-/// Removes an in-flight scan entry on drop unless a newer probe replaced it.
+/// Removes its probe from the running ones on drop.
 struct ScanGuard {
     cache: Arc<ScanCache>,
-    path: PathBuf,
     seq: u64,
 }
 
 impl Drop for ScanGuard {
     fn drop(&mut self) {
-        let mut s = lock(&self.cache.state);
-        if s.inflight.get(&self.path).is_some_and(|e| e.seq == self.seq) {
-            s.inflight.remove(&self.path);
-        }
+        lock(&self.cache.state).inflight.retain(|e| e.seq != self.seq);
     }
 }
 
@@ -74,7 +72,7 @@ impl Default for ScanCache {
 
 impl ScanCache {
     pub fn new() -> Self {
-        Self { state: Mutex::new(ScanState { entries: HashMap::new(), inflight: HashMap::new() }), next_seq: AtomicU64::new(1) }
+        Self { state: Mutex::new(ScanState { entries: HashMap::new(), inflight: Vec::new() }), next_seq: AtomicU64::new(1) }
     }
 
     /// Resolves every declaration on `path_env` and probes `--version` only on cache miss, file change, or `refresh`.
@@ -155,14 +153,13 @@ impl ScanCache {
                 }
                 // Single-flight joins any in-flight probe with the same live file stamp (even on refresh), never an older file version.
                 if wanted.is_some()
-                    && let Some(existing) = s.inflight.get(path)
-                    && existing.stamp == wanted
+                    && let Some(existing) = s.inflight.iter().find(|e| e.path == path && e.stamp == wanted)
                 {
                     Err(existing.rx.clone())
                 } else {
                     let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
                     let (tx, rx) = watch::channel(None);
-                    s.inflight.insert(path.to_path_buf(), InflightScan { seq, stamp: wanted.clone(), rx });
+                    s.inflight.push(InflightScan { seq, path: path.to_path_buf(), stamp: wanted.clone(), rx });
                     Ok((seq, tx))
                 }
             };
@@ -177,7 +174,7 @@ impl ScanCache {
                     wanted = file_stamp(path);
                 }
                 Ok((seq, tx)) => {
-                    let _guard = ScanGuard { cache: self.clone(), path: path.to_path_buf(), seq };
+                    let _guard = ScanGuard { cache: self.clone(), seq };
                     let before = wanted.clone().or_else(|| file_stamp(path));
                     let version = agents::probe_version(path).await;
                     let after = file_stamp(path);

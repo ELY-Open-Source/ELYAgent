@@ -1,12 +1,14 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{STUB, workdir};
+use ely::acp::Caps;
 use ely::agents::{Decl, Found, Params, Settings};
+use ely::agents_cache::{CatalogCache, Opening};
 use ely::check::{Checks, ITEMS, Outcome};
 use ely::server::{self, Core};
 use futures_util::{SinkExt, StreamExt};
@@ -53,7 +55,89 @@ fn seed(data: &Path, marker: &Path) {
 }
 
 fn agent<'a>(agents: &'a Value, id: &str) -> &'a Value {
-    agents["reply"]["result"]["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == json!(id)).unwrap()
+    listed(agents, id).unwrap()
+}
+
+fn listed<'a>(agents: &'a Value, id: &str) -> Option<&'a Value> {
+    agents["reply"]["result"]["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == json!(id))
+}
+
+fn models(agent: &Value) -> Vec<String> {
+    agent["catalog"]["models"].as_array().map(|m| m.iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()).unwrap_or_default()
+}
+
+/// A stub declaration with `args`; `checked` stores passing self-check results so Core does not check it, and `on` enables it.
+fn stub(settings: &mut Settings, id: &str, args: &[&str], checked: bool, on: bool) {
+    let args = args.iter().map(|a| (*a).to_owned()).collect();
+    let decl = Decl { id: id.into(), name: id.into(), command: vec![STUB.to_owned()], detect: STUB.to_owned(), main: Params { args, mode: None }, worker: Params::default() };
+    settings.add_custom(decl.clone()).unwrap();
+    if checked {
+        settings.set_checks(&decl, ITEMS.into_iter().map(|i| (i, Outcome::Pass)).collect());
+    }
+    if on {
+        settings.set_agent(id, true, &[Found { id: id.into(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+    }
+}
+
+/// A Core with its own data folder, serving WebSocket clients on a random port.
+struct Bench {
+    root: PathBuf,
+    data: PathBuf,
+    core: Arc<Core>,
+    port: u16,
+    handle: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Bench {
+    async fn open(name: &str, seed: impl FnOnce(&mut Settings, &Path)) -> Self {
+        let root = workdir(name);
+        let (data, bin, config) = (root.join("data"), root.join("bin"), ely::home::data_dir(&root));
+        for dir in [&data, &bin, &config] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let mut settings = Settings::load(&data).unwrap();
+        seed(&mut settings, &root);
+        settings.save(&data).unwrap();
+        let core = Core::open(&root, &data, TOKEN.to_owned(), bin.into_os_string()).unwrap();
+        let listener = core.listen(&config).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(server::serve(listener, core.clone()));
+        Self { root, data, core, port, handle }
+    }
+
+    async fn client(&self) -> Ws {
+        let mut req = format!("ws://127.0.0.1:{}/api/m/local", self.port).into_client_request().unwrap();
+        req.headers_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    }
+
+    /// Polls agents.list until `done` holds for agent `id`, or 30 s pass; returns the last listing.
+    async fn until(&self, ws: &mut Ws, id: &str, done: impl Fn(Option<&Value>) -> bool) -> Value {
+        let start = Instant::now();
+        let mut n = 10_000;
+        loop {
+            n += 1;
+            let list = call(ws, n, "agents.list", json!({})).await;
+            if done(listed(&list, id)) || start.elapsed() > Duration::from_secs(30) {
+                return list;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn close(self, clients: Vec<Ws>) {
+        for mut ws in clients {
+            ws.close(None).await.unwrap();
+        }
+        let weak = Arc::downgrade(&self.core);
+        drop(self.core);
+        self.handle.abort();
+        let _ = self.handle.await;
+        while weak.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        fs::remove_dir_all(&self.root).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -134,4 +218,139 @@ async fn login_runs_authenticate_and_reads_the_catalog_again() {
     assert_eq!(fresh["fit"], json!("unusable"), "{fresh}");
     assert_eq!(fresh["login"], json!(true), "a self-check that needs a login records it with the methods: {fresh}");
     assert_eq!(fresh["caps"]["auth"][0]["id"], json!("ely-login"), "{fresh}");
+}
+
+/// I28 (B038): while agents.json cannot be written, adding an agent fails without starting its self-check, removing one fails keeping its model catalog and running self-check, and a self-check that ends then keeps its results in memory; once saves work again the removal goes through.
+#[tokio::test]
+async fn i28_failed_saves_leave_agents_checks_and_catalogs_as_they_were() {
+    let bench = Bench::open("agents-save", |s, _| stub(s, "kept", &["--config-models", "m1,m2"], true, true)).await;
+    let mut ws = bench.client().await;
+    let log = bench.root.join("fresh.log");
+    let probed = call(&mut ws, 1, "agents.list", json!({"catalog": "kept", "refresh": true})).await;
+    let slow = json!({"id": "slow", "name": "Slow", "detect": STUB, "command": [STUB, "--delay", "1"]});
+    let added_slow = call(&mut ws, 2, "agents.update", json!({"op": "add", "decl": slow})).await;
+    let file = bench.data.join("agents.json");
+    let saved = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let fresh = json!({"id": "fresh", "name": "Fresh", "detect": STUB, "command": [STUB, "--log", log]});
+    let added = call(&mut ws, 3, "agents.update", json!({"op": "add", "decl": fresh})).await;
+    let removed = call(&mut ws, 4, "agents.update", json!({"op": "remove", "id": "kept"})).await;
+    let removed_slow = call(&mut ws, 5, "agents.update", json!({"op": "remove", "id": "slow"})).await;
+    let during = call(&mut ws, 6, "agents.list", json!({})).await;
+    let checked = bench.until(&mut ws, "slow", |a| a.is_some_and(|a| a["checking"] == json!(false))).await;
+    let fresh_ran = log.exists();
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, saved).unwrap();
+    let removed_later = call(&mut ws, 7, "agents.update", json!({"op": "remove", "id": "kept"})).await;
+    let after = call(&mut ws, 8, "agents.list", json!({})).await;
+    bench.close(vec![ws]).await;
+
+    assert_eq!(models(&agent(&probed, "kept").clone()), ["m1", "m2"], "{probed}");
+    assert_eq!(added_slow["type"], json!("reply"), "{added_slow}");
+    for failed in [&added, &removed, &removed_slow] {
+        assert!(failed["error"]["kind"].is_string(), "a change that cannot be saved fails: {failed}");
+    }
+    assert!(listed(&during, "fresh").is_none(), "{during}");
+    assert_eq!(models(agent(&during, "kept")), ["m1", "m2"], "a failed removal keeps the catalog: {during}");
+    assert_eq!(agent(&during, "slow")["checking"], json!(true), "a failed removal keeps the running self-check: {during}");
+    let slow = agent(&checked, "slow");
+    assert_eq!(slow["checking"], json!(false), "{checked}");
+    assert!(slow["checks"].is_object(), "a self-check whose save failed keeps its results in memory: {checked}");
+    assert!(!fresh_ran, "an add that was not saved never starts a self-check");
+    assert_eq!(removed_later["type"], json!("reply"), "{removed_later}");
+    assert!(listed(&after, "kept").is_none(), "{after}");
+}
+
+/// I28 (B200): a login whose agent was removed, or removed and added again with another command, while it ran is answered unknown_agent.
+#[tokio::test]
+async fn i28_a_login_whose_agent_changed_meanwhile_is_unknown_agent() {
+    let gates: Vec<PathBuf> = ["gate-a", "gate-b"].iter().map(|g| workdir(&format!("agents-auth-{g}"))).collect();
+    let (a, b) = (gates[0].to_string_lossy().into_owned(), gates[1].to_string_lossy().into_owned());
+    let bench = Bench::open("agents-auth", |s, _| {
+        stub(s, "replaced", &["--rich", "--auth-gate", &a], true, false);
+        stub(s, "gone", &["--rich", "--auth-gate", &b], true, false);
+    })
+    .await;
+    let mut ws = bench.client().await;
+    let mut replies = Vec::new();
+    for (n, (id, gate)) in ["replaced", "gone"].into_iter().zip(&gates).enumerate() {
+        let mut login = bench.client().await;
+        let id = id.to_owned();
+        let pending = tokio::spawn(async move {
+            let reply = call(&mut login, 1, "agents.login", json!({"agent": id, "method": "ely-login"})).await;
+            login.close(None).await.unwrap();
+            reply
+        });
+        let start = Instant::now();
+        while !gate.join("asked").exists() {
+            assert!(start.elapsed() < Duration::from_secs(30), "authenticate never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let id = ["replaced", "gone"][n];
+        let removed = call(&mut ws, 10 * n as u64 + 1, "agents.update", json!({"op": "remove", "id": id})).await;
+        assert_eq!(removed["type"], json!("reply"), "{removed}");
+        if n == 0 {
+            let decl = json!({"id": id, "name": id, "detect": STUB, "command": [STUB, "--rich", "--login"]});
+            let added = call(&mut ws, 2, "agents.update", json!({"op": "add", "decl": decl})).await;
+            assert_eq!(added["type"], json!("reply"), "{added}");
+        }
+        fs::write(gate.join("release"), "").unwrap();
+        replies.push(pending.await.unwrap());
+    }
+    bench.until(&mut ws, "replaced", |a| a.is_some_and(|a| a["checking"] == json!(false))).await;
+    bench.close(vec![ws]).await;
+    for gate in &gates {
+        fs::remove_dir_all(gate).unwrap();
+    }
+    for reply in &replies {
+        assert_eq!(reply["error"]["kind"], json!("unknown_agent"), "{reply}");
+    }
+}
+
+/// I29 (B199): the background warm-up of an enabled agent marked needs-login probes it again rather than serving its cached catalog, so a login done outside Ely clears the mark.
+#[tokio::test]
+async fn i29_a_warm_up_probes_a_needs_login_agent_again() {
+    let bench = Bench::open("agents-warm", |s, root| {
+        let marker = root.join("logged-in");
+        fs::write(&marker, "1").unwrap();
+        stub(s, "warm", &["--rich", "--config-models", "m1,m2", "--login-file", marker.to_str().unwrap()], true, true);
+    })
+    .await;
+    let mut ws = bench.client().await;
+    let marker = bench.root.join("logged-in");
+    let first = call(&mut ws, 1, "agents.list", json!({"catalog": "warm", "refresh": true})).await;
+    fs::remove_file(&marker).unwrap();
+    let refused = call(&mut ws, 2, "agents.list", json!({"catalog": "warm", "refresh": true})).await;
+    let marked = call(&mut ws, 3, "agents.list", json!({})).await;
+    fs::write(&marker, "1").unwrap();
+    bench.core.clone().scan().await;
+    let warmed = bench.until(&mut ws, "warm", |a| a.is_some_and(|a| a["login"] == json!(false))).await;
+    bench.close(vec![ws]).await;
+
+    assert_eq!(models(agent(&first, "warm")), ["m1", "m2"], "{first}");
+    assert_eq!(refused["error"]["kind"], json!("needs_login"), "{refused}");
+    assert_eq!(agent(&marked, "warm")["login"], json!(true), "{marked}");
+    assert_eq!(models(agent(&marked, "warm")), ["m1", "m2"], "the cached catalog stays: {marked}");
+    assert_eq!(agent(&warmed, "warm")["login"], json!(false), "the warm-up probed again: {warmed}");
+}
+
+/// I29 (V43): a warm-up whose call generation predates a needs-login probe but that starts after the login records its own result and clears the mark.
+#[tokio::test]
+async fn i29_a_warm_up_started_after_a_login_clears_the_mark() {
+    let root = workdir("agents-warm-login");
+    let cache = CatalogCache::load(&root);
+    let args = ["--rich", "--config-models", "m1,m2"].into_iter().map(str::to_owned).collect();
+    let decl = Decl { id: "warm".into(), name: "warm".into(), command: vec![STUB.to_owned()], detect: STUB.to_owned(), main: Params { args, mode: None }, worker: Params::default() };
+    let found = Found { id: "warm".into(), path: STUB.into(), version: Ok("1.0.0".into()) };
+    let (warm, probe) = (cache.next_generation(), cache.next_generation());
+    cache.store_caps(&decl, &found, Caps::default(), Opening::NeedsLogin, probe, probe);
+    assert!(cache.login(&decl, &found));
+    cache.forget_probe("warm");
+    let first = cache.load_or_probe(&decl, &found, &root, false, warm).await.map(|c| c.models.len()).map_err(|e| e.to_string());
+    let (login, caps) = (cache.login(&decl, &found), cache.caps(&decl, &found));
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(first, Ok(2), "the warm-up reads the catalog");
+    assert!(!login, "the warm-up that opened a session clears the login mark");
+    assert!(caps.is_some_and(|c| c.image), "the warm-up's capabilities are recorded");
 }

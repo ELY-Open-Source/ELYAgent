@@ -5,24 +5,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock, ImageContent, InitializeRequest, InitializeResponse, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SelectedPermissionOutcome, SessionConfigOption, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
+    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock, ImageContent, InitializeRequest, InitializeResponse, PromptRequest, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SessionConfigOption, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
 };
 use agent_client_protocol::{Agent, Client, JsonRpcRequest};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
-use super::event::{self, AcpError, Auth, Caps, Choice, Event, Part, Terminal};
+use super::event::{AcpError, Auth, Caps, Choice, Event, Part, Terminal};
 
 mod launch;
 mod routing;
 mod session;
 #[cfg(test)]
+mod props;
+#[cfg(test)]
 mod tests;
 
 pub use launch::spawn;
-use routing::{Reply, ask, cancelled, drift, route, usable};
+use routing::{Reply, ask, cancelled, notify, usable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
@@ -221,19 +223,7 @@ impl Connection {
                 .on_receive_notification(
                     async move |n: SessionNotification, _cx| {
                         log_update(&n);
-                        if route(&notify_routes, &n) {
-                            let sid = n.session_id.to_string();
-                            let lost = drift(&notify_routes, &n).map(Event::ModeLost);
-                            let sinks = notify_sinks.lock().unwrap_or_else(PoisonError::into_inner);
-                            let sink = sinks.get(&sid);
-                            for e in event::map(n.update).into_iter().chain(lost) {
-                                match sink {
-                                    Some(sink) => sink.send(&sid, e),
-                                    None if events.send((sid.clone(), e)).is_err() => warn!(session = %sid, "event receiver dropped"),
-                                    None => {}
-                                }
-                            }
-                        }
+                        notify(&notify_routes, &notify_sinks, &events, n);
                         Ok(())
                     },
                     agent_client_protocol::on_receive_notification!(),
@@ -293,16 +283,7 @@ impl Connection {
 
     /// Moves the session's events already on the shared channel to `to` (commands and usage to `meta` if set), then routes its later events the same way; the sinks lock keeps the agent's order.
     pub fn adopt(&self, session: &str, to: UnboundedSender<Event>, meta: Option<UnboundedSender<Event>>, shared: &mut UnboundedReceiver<(String, Event)>) {
-        let sink = Sink { events: to, meta };
-        let mut sinks = self.sinks.lock().unwrap_or_else(PoisonError::into_inner);
-        while let Ok((sid, event)) = shared.try_recv() {
-            if sid == session {
-                sink.send(&sid, event);
-            } else {
-                debug!(acp = %sid, ?event, "event of no open session dropped");
-            }
-        }
-        sinks.insert(session.to_owned(), sink);
+        routing::adopt(&self.sinks, session, Sink { events: to, meta }, shared);
     }
 
     /// Stops delivering the session's events to its own receiver.
@@ -411,20 +392,7 @@ impl Connection {
 
     /// Answers a forwarded permission request of `session` with one of the agent's options, running `record` while it is held so a closing connection cannot clear it in between; sends nothing if `record` fails.
     pub fn permit<E>(&self, session: &str, id: &str, option: &str, record: impl FnOnce() -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
-        let mut asks = lock(&self.asks);
-        if !asks.get(id).is_some_and(|p| p.session == session && !p.reply.is_closed() && p.options.iter().any(|o| o == option)) {
-            return Err(AcpError::NoPermit(format!("{id} with option {option}")));
-        }
-        if let Err(e) = record() {
-            return Ok(Err(e));
-        }
-        let pending = asks.remove(id).ok_or_else(|| AcpError::NoPermit(id.to_owned()))?;
-        info!(%session, %id, %option, "permission answered by the user");
-        let response = RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())));
-        if pending.reply.send(response).is_err() {
-            error!(%session, %id, "recorded answer not delivered: the agent stopped waiting");
-        }
-        Ok(Ok(()))
+        routing::permit(&self.asks, session, id, option, record)
     }
 
     /// Changes how the session's later permission requests are answered.

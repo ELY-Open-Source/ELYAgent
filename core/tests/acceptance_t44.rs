@@ -93,11 +93,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[cfg(unix)]
-fn write_exec(path: &Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use common::write_exec;
 
 fn git_only_path(bin: &Path) -> OsString {
     let git_exe = which::which("git").expect("find git on PATH");

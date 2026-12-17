@@ -80,7 +80,7 @@ pub(crate) fn level_key(model: Option<&str>) -> &str {
 }
 
 struct InflightCatalog {
-    seq: u64,
+    write: u64,
     decl: Decl,
     found: Found,
     rx: watch::Receiver<Option<Result<Catalog, AcpError>>>,
@@ -88,7 +88,8 @@ struct InflightCatalog {
 
 struct CatalogState {
     entries: BTreeMap<String, CachedCatalog>,
-    inflight: HashMap<String, InflightCatalog>,
+    /// Running probes, at most one per declaration and CLI.
+    inflight: Vec<InflightCatalog>,
     /// Generation of the latest `remove(id)`; blocks older probes/merges from resurrecting a deleted agent.
     removed_seqs: HashMap<String, u64>,
     /// Generation of the latest `models`/`current` write per agent.
@@ -106,19 +107,15 @@ pub enum Opening {
     Failed,
 }
 
-/// Removes an in-flight catalog probe on drop unless a newer probe replaced it.
+/// Removes its probe, by the probe's own `write` seq, from the running ones on drop.
 struct CatalogGuard {
     cache: Arc<CatalogCache>,
-    id: String,
-    seq: u64,
+    write: u64,
 }
 
 impl Drop for CatalogGuard {
     fn drop(&mut self) {
-        let mut s = lock(&self.cache.state);
-        if s.inflight.get(&self.id).is_some_and(|e| e.seq == self.seq) {
-            s.inflight.remove(&self.id);
-        }
+        lock(&self.cache.state).inflight.retain(|e| e.write != self.write);
     }
 }
 
@@ -152,7 +149,7 @@ impl CatalogCache {
             path,
             state: Mutex::new(CatalogState {
                 entries: saved.entries,
-                inflight: HashMap::new(),
+                inflight: Vec::new(),
                 removed_seqs: HashMap::new(),
                 models_seqs: HashMap::new(),
                 level_seqs: HashMap::new(),
@@ -245,31 +242,27 @@ impl CatalogCache {
             .and_then(|e| e.levels_by_model.get(model).cloned())
     }
 
-    /// Returns the cached catalog or probes the agent once (single-flight deduping even concurrent `refresh: true`), then saves through the single writer.
+    /// Returns the cached catalog or probes the agent once (single-flight deduping even concurrent `refresh: true`), then saves through the single writer; `seq` guards against removal, and a probe takes its own write seq when it starts.
     pub async fn load_or_probe(self: &Arc<Self>, decl: &Decl, found: &Found, cwd: &Path, refresh: bool, seq: u64) -> Result<Catalog, AcpError> {
-        let mut force = refresh;
         loop {
             let role = {
                 let mut s = lock(&self.state);
                 if s.removed_seqs.get(&decl.id).is_some_and(|&removed| seq <= removed) {
                     return Err(AcpError::Agent(format!("agent {} was removed before catalog probe", decl.id)));
                 }
-                if !force
+                if !refresh
                     && let Some(hit) = s.entries.get(&decl.id).filter(|e| e.decl == *decl && e.found == *found)
                     && s.caps.get(&decl.id).is_some_and(|c| c.decl == *decl && c.found == *found)
                 {
                     return Ok(hit.to_catalog());
                 }
-                if let Some(existing) = s.inflight.get(&decl.id)
-                    && existing.decl == *decl
-                    && existing.found == *found
-                    && !(refresh && existing.seq < seq)
-                {
+                if let Some(existing) = s.inflight.iter().find(|e| e.decl == *decl && e.found == *found) {
                     Err(existing.rx.clone())
                 } else {
                     let (tx, rx) = watch::channel(None);
-                    s.inflight.insert(decl.id.clone(), InflightCatalog { seq, decl: decl.clone(), found: found.clone(), rx });
-                    Ok(tx)
+                    let write = self.next_generation();
+                    s.inflight.push(InflightCatalog { write, decl: decl.clone(), found: found.clone(), rx });
+                    Ok((tx, write))
                 }
             };
             match role {
@@ -279,21 +272,31 @@ impl CatalogCache {
                     {
                         return res;
                     }
-                    force = false;
+                    debug!(agent = %decl.id, seq, "catalog probe ended without a result; probing again");
                 }
-                Ok(tx) => {
-                    let _guard = CatalogGuard { cache: self.clone(), id: decl.id.clone(), seq };
+                Ok((tx, write)) => {
+                    let _guard = CatalogGuard { cache: self.clone(), write };
                     let (caps, res) = agents::catalog(decl, cwd).await;
                     if let Ok(catalog) = &res {
-                        self.store_catalog(decl.clone(), found.clone(), catalog, seq);
+                        self.store_catalog(decl.clone(), found.clone(), catalog, seq, write);
                     }
                     if let Some(caps) = caps {
-                        self.store_caps(decl, found, caps, Opening::of(&res), seq);
+                        self.store_caps(decl, found, caps, Opening::of(&res), seq, write);
                     }
                     tx.send_replace(Some(res.clone()));
                     return res;
                 }
             }
+        }
+    }
+
+    /// Lets no later call join a probe of `id` already running, as after a login, whose result may predate it.
+    pub fn forget_probe(&self, id: &str) {
+        let mut s = lock(&self.state);
+        let running = s.inflight.len();
+        s.inflight.retain(|e| e.decl.id != id);
+        if s.inflight.len() < running {
+            info!(agent = %id, probes = running - s.inflight.len(), "running catalog probes left to finish alone");
         }
     }
 
@@ -310,7 +313,7 @@ impl CatalogCache {
     pub fn remove(&self, id: &str) {
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
         let mut s = lock(&self.state);
-        s.inflight.remove(id);
+        s.inflight.retain(|e| e.decl.id != id);
         s.removed_seqs.insert(id.to_owned(), seq);
         s.models_seqs.remove(id);
         s.level_seqs.retain(|(agent, _), _| agent != id);
@@ -320,19 +323,19 @@ impl CatalogCache {
         }
     }
 
-    pub(super) fn store_catalog(&self, decl: Decl, found: Found, catalog: &Catalog, seq: u64) {
-        self.apply_catalog(decl, found, catalog, seq, seq, false);
+    pub(super) fn store_catalog(&self, decl: Decl, found: Found, catalog: &Catalog, spawn_seq: u64, write_seq: u64) {
+        self.apply_catalog(decl, found, catalog, spawn_seq, write_seq, false);
     }
 
-    /// Single write path for capabilities and login state: the newest `seq` wins per declaration and CLI; when no session opened, known session modes are kept, and so is the login state unless the agent asked for one.
-    pub fn store_caps(&self, decl: &Decl, found: &Found, mut caps: Caps, opening: Opening, seq: u64) {
+    /// Single write path for capabilities and login state: `spawn_seq` guards against removal and the newest `write_seq` wins; when no session opened, known session modes are kept, and so is the login state unless the agent asked for one.
+    pub fn store_caps(&self, decl: &Decl, found: &Found, mut caps: Caps, opening: Opening, spawn_seq: u64, write_seq: u64) {
         let mut s = lock(&self.state);
-        if s.removed_seqs.get(&decl.id).is_some_and(|&r| r > seq) {
-            return;
+        if s.removed_seqs.get(&decl.id).is_some_and(|&r| r > spawn_seq) {
+            return debug!(agent = %decl.id, spawn_seq, "capabilities of a removed agent dropped");
         }
         let latest = s.caps.get(&decl.id);
-        if latest.is_some_and(|p| p.seq > seq) {
-            return debug!(agent = %decl.id, seq, "late capabilities dropped");
+        if latest.is_some_and(|p| p.seq > write_seq) {
+            return debug!(agent = %decl.id, write_seq, "late capabilities dropped");
         }
         let prev = latest.filter(|c| c.decl == *decl && c.found == *found);
         if opening != Opening::Opened && let Some(p) = prev {
@@ -347,7 +350,7 @@ impl CatalogCache {
         if prev.is_none_or(|p| p.login != login) {
             info!(agent = %decl.id, login, "agent login state recorded");
         }
-        s.caps.insert(decl.id.clone(), CachedCaps { decl: decl.clone(), found: found.clone(), caps, login, seq });
+        s.caps.insert(decl.id.clone(), CachedCaps { decl: decl.clone(), found: found.clone(), caps, login, seq: write_seq });
         if changed {
             self.save_locked(&s);
         }
