@@ -537,3 +537,98 @@
   - 测试（2026-12-17）：Mac 上在 `origin/main` 的干净 worktree 里，按 `ios` 任务的 run 段原样执行（签名材料经环境变量 base64 往返写入，`ELY_IOS_UPLOAD=0`）：先从源码编出 iOS libtailscale，构建号由 `asc` 取得 4，以 Apple Distribution 签出 `Ely-0.1.2-ios.ipa`；Info.plist 为 0.1.2 / 4 / `ITSAppUsesNonExemptEncryption=false`；签名材料目录与临时 keychain 都已清除，搜索列表复原。上传一段与手动上传 build 3 的命令相同，流水线里尚未实跑，下次打 tag 时核对。`nsh check` 通过。
   - 审查第 1 轮修复（2026-12-17）：读原搜索列表改为先整段取出再解析（`security`/`sed` 失败即退出，且在建临时目录与改 keychain 之前），空列表报错；清理时三步都执行，失败各记日志，原本成功的任务因清理失败返回 1。桩测试：正常 0、搜索列表含空格路径原样恢复；读取失败（退出 17）时不改搜索列表、不留临时目录；恢复与删除都失败时其余清理照做并返回 1。Mac 上实读搜索列表与改前一致（4 项）。
   - 审查第 2 轮修复（2026-12-17）：`uuidgen` 移到 `mktemp` 之前，它失败时不再留下空的临时目录（建目录与注册清理之间不再有会失败的命令）。
+
+## 9 六家核心对比、自动化、MCP、技能、输入区、属性测试与 [!] 复审，发布 0.1.3（2026-12-17 用户目标）
+
+用户原话摘要：分析 noop、Cindy、Lody、Mira、Orca、T3 的 Agent 核心，重点找我们的缺陷；必须加入让主 Agent 或者人直接创建定时任务的功能，侧栏顶部新会话下面要有自动化；修复 `@`、`/` 等内置功能的缺陷；内置 MCP 配置、Skill 管理（读取 `.agents/skills`）；把修过的每个 bug 变成属性测试；找出全部隐式不变量，证明或找反例；全部修完发布 0.1.3。追加：「对于所有！的再多审查3轮，尽量全部修复。」「还有设置里要加上ctrl+enter还是enter发送的设置。」
+
+假设（本节，查不到即取 recommended option）：
+
+- A67 技能文件在 `~/.claude/skills/<名>/SKILL.md`（同 A1）；拆任务前读了 hai-razor、senior-architect。
+- A68 [!] 复审：按日常维护规则每批 ≤ 8 条一起修、一起审，每批最多再审 3 轮；三轮后仍未过的条目保持 [!] 并写明未解决问题。分诊（201 个问题：未修 111、已修未审 38、后来已修 32、作废 11、环境阻塞 9）存 `.tmp/research/bang-triage.md`（不入库）。环境阻塞项（T02、T08、T09①、T07①、T46①）没有新条件时只复核说明。T20⑥ opencode 计划模式没有写工具：取 recommended option，按「探针文件没有生成」判通过，support.json 注明原因。「再多审查 3 轮」按「每个 [!] 条目再给 3 轮修复与复审」执行：每轮修完送审，评审按问题（T##①…）逐个判定，过了的关闭（通过后再审没有可修的内容），只有没过的进下一轮；第 3 轮仍不过的保持 [!] 并写明未解决问题。全部 74 个 [!] 条目都进批次：分诊里无事可审的 11 个（T02、T08、T15、T16、T19、T24、T30、T34、T50d、T51、T54）也送审，确认已修、作废或环境说明后改 [x]。T04 移入批次 2（T04② 与 T20① 同一处修）；T22③ 由 T114 修；T28① 改为选择器打开时重新取 agent 与工作流，不加推送（PRD 推送仍是 3 个）。
+- A69 Omarchy 端口 6689（用户在目标里给出）已设为 Windows 用户环境变量 `ELY_REMOTE_PORT_OMARCHY`。
+- A70 取舍见 `docs/research.md`：缓做 worktree、`auto` 拦截破坏性命令、手机推送、插话、`ely until`、用量报表、内容搜索等、中途换 agent、表单征询；运行中动画与 Worker 回复不插入主会话属设计如此。
+- A71 自动化实现（规则以 PRD 核心「自动化」与假设 12、13 为准）：`Meta.automation` 记自动化 id；星期几 1=周一…7=周日；本地时区用 `jiff`，夏令时消歧用 `Disambiguation::Compatible`；调度是 `ely up` 内一个任务，按最近到期时刻或 60 秒醒一次，存盘或会话结束时重算；agent 建的经 `POST /api/automations`（本机令牌，带 `ELY_SESSION`）。
+- A72 MCP 实现（规则以 PRD 核心「MCP」与假设 15 为准）：`mcp.json` 0600，形状 `{"mcpServers": {名: {...}}}`，单个服务器多一个可选 `disabled`；变量只认 `${名}`；http 看 agent 的 `mcpCapabilities.http`、sse 看 `.sse`；检查超时 60 秒（首次 npx 下载慢）；MCP 协议手写 JSON-RPC（stdio 按行分隔；http 一次 POST，回复是 JSON 或 SSE 的 `data:` 行；sse 按旧版传输先 GET 取 `endpoint` 事件，再向它 POST，回复从事件流读），不加 MCP SDK 依赖。
+- A73 技能（PRD 核心「技能」、假设 14）：YAML 头只取 `name` 与 `description`（单行值），没有 `name` 用文件夹名；附件 `Attach::Skill {name}`，Core 发 `<skill name="…" path="…">正文</skill>` 文本块。
+- A74 `files.find` 实现（排序与上限以 PRD 核心「文件」为准）：请求 `{query}`；空查询返回改动文件；同档、同为改动或未改动、路径同长时按字典序；扫不完时回复 `truncated: true`。
+- A75 额度限制识别（等待规则以 PRD 工作流 Goal 一段为准）：ACP 错误原文（不分大小写）含 `usage limit`、`rate limit`、`limit reached`、`hit your limit`、`quota exceeded`、`exceeded your current quota`、`resource_exhausted`、`too many requests` 之一（不认裸 `429` 与 `quota`，免得把普通失败判成额度限制）；重置时刻按 `resets <时刻>`、`try again in <时长>`、`try again at <时刻>`、`|<Unix 秒>` 解析；`Run.retry_at` 落盘（顺带修 T22③）。
+- A76 属性测试实现（结论口径以 PRD 验收 56 与假设 17 为准）：Rust 用 `proptest`（dev 依赖）；TS 用带种子的随机生成器（不加依赖），固定种子可复现；属性测试放模块旁的 `props.rs`（`#[cfg(test)] #[path]` 引入），不撑大接近 1000 行的文件。仍未修的 [!] 问题的测试随所在批次写，不进属性测试任务；本节修的 bug（反例、[!] 问题、新功能里发现的）在同一提交加属性测试并登记到 `docs/invariants.md`。
+- A77 发送键（PRD 前端「输入区」）：存本机 `settings.sendKey`（`enter` 默认，`mod-enter`）；Enter 模式用 NSH 多行输入的 `submitBehavior="submit"`（Shift/Alt+Return 换行），Ctrl/⌘+Enter 模式用 `submitBehavior="newline"` 加聚焦时 `keymap.bind`；只在桌面端显示与生效。
+- A78 草稿：NSH `Storage` 键 `draft:<机器>:<会话 id 或 new>`，400 ms 去抖，只存文字，发送成功后删。
+- A79 发给 agent、用户看不到的提示文字（重试说明、技能块包装、MCP 工具说明）也走 writer，英文。
+- A80 顾问时刻 (a)（2026-12-17）全部采纳：拆文件提到核心与前端各节最前；属性测试按模块拆细，批次 6 提到 `@` 之前；自动化加 4 条防护（PRD 自动化一段、验收 57）；MCP 掩码与 `${变量}` 来源写进 PRD；实验 10 加测 4 项；「震撼」写成 PRD 验收 58 与假设 16；拆 T105、T110、T119、T122、T123（旧编号）。
+- A81 不变量清单在 `.tmp/research/bug-catalog.md`（不入库）：351 个修过的 bug（100 个没有回归测试）、不变量 I01–I72、19 处疑似违反。疑似违反按模块分进 T105–T107、T119、T122、T137：先写测试复现，复现了再修根因；复现不了的写进 `docs/invariants.md` 并说明。
+- A82 嵌套文件夹（I08，疑似违反 19）：判定规则见 PRD `session.rewind` 与 `session.git`；轮次照旧只限同一文件夹。
+- A83 `sessions.list` 帧大小（I42，疑似违反 3）：claude 会话的 `Meta.commands` 约 70 KB，约 60 个会话就超 4 MiB；分页规则见 PRD 协议「会话」一条，字段名 `after` 与 `more`。
+- A84 自动化防护实现（规则以 PRD 自动化一段为准）：结束 agent 进程即 `Live.agent` 置空，再发消息走续接；超出保留数的运行会话走删除会话的流程（含检查点 ref）；`POST /api/automations` 创建时按 `ELY_SESSION` 查到运行会话则拒绝；文件夹忙提示由前端从会话列表找同文件夹运行中的会话及其自动化，不改协议。
+- A85 MCP 掩码实现（规则以 PRD MCP 一段为准）：掩码是 `••••••`；`mcp.save` 收到掩码时保留同名服务器同一键的原值，原值不存在则报 invalid。
+- A86 设计终审：判定以 PRD 验收 58 与假设 16 为准；T136 另在 Android 模拟器实拍。
+
+任务（自上而下）：
+
+### 9.1 范围与架构
+
+- [!] T101 调研与 PRD：`docs/research.md`（六家核心对比，做/缓做/设计如此）；PRD 范围加 10–12、核心加找文件/MCP/Ely 的 MCP 服务器/技能/自动化、协议 38 个请求 3 个推送、Goal 额度等待与重试说明、前端加自动化行与自动化页/输入区四条/设置 MCP 与技能页/发送键、验收 44–60、假设 12–17、来源。顾问时刻 (a) 后补自动化 4 条防护、MCP 掩码与变量来源、实验 10 加测 4 项。审查只看 PRD 是否覆盖用户目标、条目是否可判定。
+  - [!] 三轮复审未通过（报告 y9ltcynoh0c5eu7twh4nkqku 14 项、第 2 轮 5 项已改；顾问时刻 (b) 结论 jzao6zkw5g1fcie3v2a4yrd8 已采纳）。第 3 轮剩 2 项：① T141 允许 T140 标 [!] 时发布；② PRD 假设 17 对「有代码结构证明且只随机测了部分」的不变量结论不唯一。两项已按原文改（T141 要求 T140 为 [x]；假设 17 写明有代码结构证明即已证明，测试只作佐证），未经复审。
+
+### 9.2 先验证
+
+- [ ] T102 实验 10：`scripts/exp10/echo_mcp.py`（最小 stdio MCP 服务器，一个 `echo` 工具，调用记到文件）与 `core/examples/mcp_probe.rs`，经 `mcpServers` 交给 claude、codex、agy：新建会话后让 agent 调用、杀进程续接后再调用、分叉副本列出工具；另发一个 SKILL.md 正文文本块，看 agent 是否照做；记下各 agent `initialize` 的 `mcpCapabilities`；另测 4 项：`ask` 与 `plan` 模式下 MCP 工具调用是否经权限请求、只读 Worker 里是否经权限请求、Windows 上命令路径含空格能否启动、三个主力是否自己读 `.agents/skills`。结果写 `docs/experiments.md` 与 PRD 先验证结果表第 10 行；不过则先改 PRD。
+- [ ] T103 Bug 目录与不变量：按 A81 的清单，`docs/invariants.md` 列出全部修过的 bug（任务、模块、现象）→ 不变量（I##，精确表述）→ 检查方法（属性测试、有界穷举、模型对照、集成、代码论证）→ 测试位置；另列没有 bug 触及但代码依赖的隐式不变量；加 `proptest` dev 依赖、TS 随机生成助手与 `scripts/invariants.py`（按 A76 核对）。
+
+### 9.3 核心
+
+- [ ] T104 拆文件（Core，不改行为）：`files.rs`、`protocol.rs`、`server/mod.rs`、`acp/client.rs`、`agents_cache.rs`，测试侧 `tests/stub/agent.rs`、`tests/protocol.rs`，按职责拆成目录模块，给本节新增代码留出余量；全部测试通过，生成的 TS 类型不变。
+- [ ] T105 Core 属性测试（一）存储与会话（I01–I11、I19–I21）：store 序号、分页、续写，session 队列、生命周期、检查点、回退、附件，disk 对账；疑似违反 4、6、7、8、13、14、19（按 A82）先复现再修根因。
+- [ ] T106 Core 属性测试（二）agent 一侧（I28–I33、I37–I40）：agents 声明校验与读写往返、agents_cache 新鲜度与序号、check 判定、env_path、job、acp permission（只读命令语法有界穷举，含 shell 展开）、event 映射、client 路由，以及测试本身（I72：临时目录隔离、进程树回收、不碰真实 HKCU）；疑似违反 1、2（权限绕过）、9、15、17 后半（`initialize` 无超时）。
+- [ ] T107 Core 属性测试（三）协议、服务与文件（I22–I25、I34–I36、I41–I44）：protocol 往返与帧大小、server/conn 顺序与单次回复、files 不出会话目录、git 解析、update 版本全序、dirs、cli；疑似违反 3（按 A83）、10、16、17 前半。
+- [ ] T108 找文件：`files.find` 按 PRD 核心「文件」与 A74：排序、含文件夹、扫描上限与 `truncated`；20,000 文件仓库的性能测试。
+- [ ] T109 MCP 配置：按 PRD 核心「MCP」与 A72：`mcp.json` 读写与校验、`${名}` 展开与缺变量标注、按 `mcpCapabilities` 过滤、`session/new`/`load`/`fork` 传入（主会话；Worker 与追问按实验 10 的权限结果决定带不带）；掩码按 A85；`mcp.list`/`mcp.save`/`mcp.check`（stdio、http、sse 三种握手与 `tools/list`，按 A72）；测试桩记录收到的 `mcpServers`。
+- [ ] T110 技能：发现两处目录、YAML 头、同名优先、停用名单；`skills.list`/`skills.update`；`Attach::Skill` 展开为文本块（包装文字 writer）；线程只记名字。
+- [ ] T111 自动化 Core（一）规则与存储：`automations.json`（0600）读写与校验、三种规则与下次时刻（`jiff`，属性测试含夏令时空档与重叠）、`automations.list/save/delete/run` 与 `automations` 推送；PRD 协议同步。
+- [ ] T112 自动化 Core（二）运行：调度任务（最近到期或 60 秒醒一次，存盘与会话结束时重算）、开会话（`Meta.automation`）、等文件夹空闲与合并错过、一次性在会话建成后关闭、开会话失败记原因不重试、A84 防护（进程回收、保留 20 次、运行会话不能建自动化）、`POST /api/automations`。
+- [ ] T113 `ely mcp`：stdio MCP 服务器（`initialize`、`tools/list`、`tools/call`、`ping`），工具 `automation_create`/`automation_list`/`automation_delete`/`use_skill`（说明文字 writer）；Core 在主会话新建与续接时传入（`ELY_SESSION`）；直接驱动 `ely mcp` 进程的集成测试，加测试桩收到该服务器的测试；`ely` 子命令 7 个。
+- [ ] T114 Goal 额度等待与重试说明：按 PRD 工作流 Goal 一段与 A75 识别额度限制并等待；`Run.retry_at` 落盘、重启续等（修 T22③）；重试消息前附说明（writer）；`Meta.retrying` 带预计时刻，前端显示。
+- [ ] T115 花费：`UsageUpdate.cost` 记入 `Meta.context`，上下文用量环提示里显示（writer）。
+- [ ] T116 [!] 复审批次 1（Core）：T01 T05 T06 T10 T11 T12 T13 T15。
+- [ ] T117 [!] 复审批次 2（Core）：T04 T17 T18 T20 T26 T55 T59 T60a。
+- [ ] T118 [!] 复审批次 3（Core）：T16 T67 T68 T69 T70 T71 T72 T87。
+
+### 9.4 工作流
+
+- [ ] T119 工作流属性测试（I12–I18、I26、I27）：Goal 决策（进度、卡住、重试、上限、额度等待）用模型对照随机轮次序列；Swarm 同角色排队与 ≤ 3 并发；工作流文件解析∘写出往返；疑似违反 11、12 先复现再修。
+- [ ] T120 [!] 复审批次 4（工作流）：T19 T21 T22 T54 T60c T74 T76（T22③ 由 T114 修，只复核）。
+
+### 9.5 前端
+
+- [ ] T121 拆文件（前端，不改行为）：`App.tsx`、`composer/Composer.tsx`、`settings/Settings.tsx`，测试侧 `net/core.test.tsx`、`composer/Composer.test.tsx`，按职责拆；`nsh test .` 全过。
+- [ ] T122 前端属性测试（一）连接与会话模型（I52–I57、I62、I63）：net/core 收敛（修订号、补齐、乱序）、catalog、mobile、desktopCore、update、session/model、composer/model；疑似违反 5 先复现再修。
+- [ ] T123 前端属性测试（二）界面模型（I58–I61、I64–I68）：notify、flow 分块、panel/files `mergeFolder`、tree/model 行状态、settings 校验与 Core 一致、commands 无键冲突、onboarding、层的关闭顺序。
+- [ ] T124 [!] 复审批次 6（前端，先于 `@`）：T33 T35 T50d T63a T77 T58 T83 T84，并一次修 T40①（与 T58②、T83①、T84② 同根）。
+- [ ] T125 `@`：光标处触发、去抖查询 `files.find`、保留上次结果不闪、命中字符高亮、文件夹（选中只写文字）、原位写入 `@路径`、发送时把菜单写入且仍在文字里的文件路径转成文件引用。
+- [ ] T126 `/`：消息开头触发；新会话没有命令时取同 agent 同文件夹最近会话的命令，没有再取该 agent 最近一个会话的；Core 重启后已有会话仍列出命令（验收 51，不成立则修根因）；技能（`skills.list`）、参数提示、技能选中成为附件并清掉 `/` 文字。
+- [ ] T127 发送键：快捷键页首行发送键（writer），输入区、追问、排队编辑三处按 A77。
+- [ ] T128 草稿：按 A78 落盘、恢复、发送成功后删；切换会话与重启后都在。
+- [ ] T129 自动化页（一）：侧栏自动化行（新会话下，未读圆点，有运行时呼吸点）、主栏列表、原位编辑、立即运行、删除、agent 与错误标记、文件夹忙提示（A84）、命令面板「自动化」；运行会话不进文件夹分组；文案 writer。
+- [ ] T130 自动化页（二）：24 小时时间轴（现在线、计划刻度、悬停）、运行列表、路径式标题「自动化 / 会话标题」、手机二级页；动效按 A54；文案 writer。
+- [ ] T131 设置 MCP 页：列表、开关、检查结果、名称+JSON 编辑（整段 `mcpServers` 粘贴全部加入）、删除；文案 writer。
+- [ ] T132 设置技能页：按来源分组、名称、说明、开关；文案 writer。
+- [ ] T133 [!] 复审批次 5（前端）：T23 T25 T27 T28 T29 T30 T31 T32（T28① 按 A68 不加推送）。
+- [ ] T134 [!] 复审批次 7（前端）：T24 T78 T79 T80 T81 T82 T85 T86。
+- [ ] T135 [!] 复审批次 8（前端）：T34 T51 T88 T89 T90 T92 T96 T97。
+- [ ] T136 设计终审（A86）：按 PRD 验收 58 给新界面写 fixture 测试（I69、I70），在无头与 Windows、macOS、Linux 真窗口跑，Android 模拟器实拍；问题当场修。
+
+### 9.6 连接
+
+- [ ] T137 连接属性测试（I45–I51）：coalesce（每线程 ≤ 4 帧/秒、合并上限、顺序不变）、hub wire 编解码 Rust 与 TS 往返一致、配对码与令牌哈希、remote relay 顺序与 5 秒排空、Tailscale 连失 3 次离线；疑似违反 18 先复现再修。
+- [ ] T138 [!] 复审批次 9（连接）：T09 T36 T38 T39 T40 T41。
+
+### 9.7 验收
+
+- [ ] T139 [!] 复审批次 10（验收与环境）：T02 T07 T08 T46 T64。
+- [ ] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。
+
+### 9.8 发布
+
+- [ ] T141 发布 0.1.3：前提是 T101–T139 每条为 [x] 或 [!]，T140 为 [x]（最后一次代码修改之后的全量复跑全部通过，没有未修的回归或反例）。步骤：writer 写更新说明（`packaging/notes/en.md`、`zh-CN.md`）→ 版本号 → `git tag -a v0.1.3` 并 `git push origin v0.1.3` 触发流水线（macOS、Windows、Linux、iOS TestFlight）→ Android 本地构建并上传到发布页 → 重跑 manifest → 按 PRD 验收 60 核对。
