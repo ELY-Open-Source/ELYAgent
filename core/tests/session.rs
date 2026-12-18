@@ -468,10 +468,18 @@ fn users(events: &[Kind]) -> Vec<&str> {
 #[tokio::test]
 async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_register_meanwhile() {
     let root = workdir("session-queue");
-    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "2"])])).unwrap();
-    let meta = sessions.create(new(&root, "slow", "first")).unwrap();
+    let queue = root.join("queue");
+    fs::create_dir(&queue).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "2"]), stub("acked", &["--ack", "--slow", "3"])])).unwrap();
+    let meta = sessions.create(new(&queue, "slow", "first")).unwrap();
     sessions.send(&meta.id, "second".into(), Vec::new()).unwrap();
     sessions.send(&meta.id, "third".into(), Vec::new()).unwrap();
+    let held = sessions.create(goal(&root, "acked", "SLOW goal")).unwrap();
+    let start = Instant::now();
+    while !kinds(&sessions, &held.id).contains(&Kind::Text { text: "stub: started".into() }) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the Goal prompt never went out");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     fs::write(root.join("list.md"), "- [ ] a\n  * [x] b\n+ [X] c\n- [!] d\n-[ ] no\n- [ x] no\n").unwrap();
     let missing = sessions.register(&root, Path::new("gone.md")).err().map(|e| e.to_string());
     let dir = sessions.register(&root, Path::new(".")).err().map(|e| e.to_string());
@@ -480,10 +488,11 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
+    sessions.delete(&held.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert_eq!(missing, Some(format!("Path {} does not exist or is not a regular file", root.join("gone.md").display())));
     assert_eq!(dir, Some(format!("Path {} does not exist or is not a regular file", root.join(".").display())));
-    assert_eq!((file, progress), (meta.dir.join("list.md"), Progress { open: 1, done: 2, failed: 1 }));
+    assert_eq!((file, progress), (held.dir.join("list.md"), Progress { open: 1, done: 2, failed: 1 }));
     assert!(outside.is_some_and(|e| e.starts_with("No Ely session found in")));
     let running = |turn| Kind::Status { status: Status::Running, turn: Some(turn) };
     assert_eq!(
@@ -604,22 +613,6 @@ async fn a_retry_resends_the_failed_message_unrecorded_and_goal_off_ends_the_wai
     assert!(["brief", "failures", "pending", "pending_seq", "run", "idle", "head", "resume"].iter().all(|k| shown.get(k).is_none()), "{shown}");
     assert!(ended < Duration::from_secs(2), "Goal off took {ended:?}");
     assert_eq!(events.last(), Some(&Kind::Status { status: Status::Waiting, turn: None }), "{events:?}");
-}
-
-#[tokio::test]
-async fn goal_turned_on_during_a_turn_sends_the_brief_with_the_next_prompt() {
-    let root = workdir("session-goal-late");
-    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "1"])])).unwrap();
-    let meta = sessions.create(new(&root, "slow", "plain")).unwrap();
-    sessions.set_goal(&meta.id, true, false, None).unwrap();
-    wait_for(&sessions, &meta.id, Status::Stuck).await;
-    let events = kinds(&sessions, &meta.id);
-    sessions.delete(&meta.id).await.unwrap();
-    fs::remove_dir_all(&root).unwrap();
-    let texts: Vec<&str> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(texts[0], "stub: plain");
-    assert!(texts[1].starts_with("stub: Continue\n\nGoal mode is enabled."), "{texts:?}");
-    assert_eq!(texts[2], "stub: Continue", "the brief went out twice: {texts:?}");
 }
 
 #[tokio::test]

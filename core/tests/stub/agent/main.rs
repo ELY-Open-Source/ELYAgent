@@ -96,6 +96,9 @@ struct Script {
     /// Comma-separated model specs (`id` or `id:default|opt2|...`) advertised via ACP `model` and `thought_level` config options.
     #[arg(long, value_delimiter = ',')]
     config_models: Vec<String>,
+    /// Model specs that replace `--config-models` in every `session/set_config_option` reply, as an agent whose catalog changes mid-session.
+    #[arg(long, value_delimiter = ',')]
+    models_after_set: Vec<String>,
     /// Declare image and resource prompts, an `ely-login` authenticate method and an `ely-terminal` terminal login; send a `review` command after `session/new`, a thought, a two-step plan, 120/1000 context usage and an image link before each reply, and 240/1000 usage 200 ms after it.
     #[arg(long)]
     rich: bool,
@@ -292,7 +295,8 @@ async fn main() -> Result<(), Error> {
         (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
     let (fork, login, load, can_load, hang_init, hang_once) =
         (script.fork, script.login, script.load.clone(), script.load.is_some(), script.hang_init, script.hang_once.clone());
-    let (new_models, load_models, cfg_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
+    let (new_models, load_models) = (script.config_models.clone(), script.config_models.clone());
+    let cfg_models = if script.models_after_set.is_empty() { script.config_models.clone() } else { script.models_after_set.clone() };
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
     let (rich, mcp_caps) = (script.rich, script.mcp_caps);

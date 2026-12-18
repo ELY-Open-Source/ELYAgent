@@ -769,3 +769,148 @@ proptest! {
         });
     }
 }
+
+proptest! {
+    #![proptest_config(config(4))]
+
+    /// I15: after one slow consult per role, consults of one role start in the order they were asked, at most 3 Worker turns of a session run at once, and every accepted ticket gets exactly one reply.
+    #[test]
+    fn i15_workers_take_consults_in_order_three_at_a_time(asks in prop::collection::vec((0usize..4, any::<bool>()), 0..8)) {
+        let asks: Vec<(usize, bool)> = (0..4).map(|r| (r, true)).chain(asks).collect();
+        run(async move {
+            use ely::protocol::Role;
+            use ely::session::{Asked, Swarm};
+            let root = case("props-swarm");
+            let project = root.join("project");
+            fs::create_dir(&project).unwrap();
+            let log = root.join("workers.log");
+            let log_arg = log.to_string_lossy().into_owned();
+            let mut settings = Settings::default();
+            for (id, args) in [("main", vec!["--delay", "60"]), ("w", vec!["--slow", "1", "--log", &log_arg])] {
+                let command = std::iter::once(STUB).chain(args).map(str::to_owned).collect();
+                let decl = Decl { id: id.to_owned(), name: id.to_owned(), detect: STUB.to_owned(), command, main: Params::default(), worker: Params::default() };
+                let found = Found { id: id.to_owned(), path: STUB.into(), version: Ok("stub".to_owned()) };
+                settings.add_custom(decl.clone()).unwrap();
+                settings.set_checks(&decl, ely::check::ITEMS.into_iter().map(|i| (i, ely::check::Outcome::Pass)).collect());
+                settings.set_agent(id, true, std::slice::from_ref(&found)).unwrap();
+            }
+            let sessions = Sessions::open(&root.join("sessions"), settings).unwrap();
+            let roles = ["r0", "r1", "r2", "r3"];
+            let workers = roles.iter().map(|r| Role { name: (*r).to_owned(), agent: "w".to_owned(), model: None, level: None }).collect();
+            let created = sessions.create(New { swarm: Some(Swarm { workflow: "wf".into(), workers, prompt: "P\n".into() }), ..new(&project, "main", "go", Permission::Auto) }).unwrap();
+            let mut tickets = Vec::new();
+            for (i, (role, slow)) in asks.iter().enumerate() {
+                let ticket = format!("{i:032x}");
+                let message = format!("{}q{i}r{role}", if *slow { "SLOW " } else { "" });
+                sessions.ask(&project, roles[*role], &ticket, message).unwrap();
+                tickets.push(ticket);
+            }
+            for (i, ticket) in tickets.iter().enumerate() {
+                match sessions.wait(ticket, Duration::from_secs(60)).await {
+                    Ok(Asked::Reply(r)) => assert!(r.contains(&format!("q{i}r")), "ticket {i} got {r:?}"),
+                    Ok(Asked::Pending(_)) => panic!("ticket {i} still pending"),
+                    Err(e) => panic!("ticket {i}: {e:?}"),
+                }
+            }
+            sessions.stop(&created.id).await.unwrap();
+            let lines = fs::read_to_string(&log).unwrap();
+            let (mut running, mut most, mut started) = (0i32, 0i32, Vec::new());
+            for line in lines.lines() {
+                let Some(q) = line.split_whitespace().find_map(|w| w.strip_prefix('q')) else { continue };
+                let (n, role) = q.split_once('r').map(|(n, r)| (n.parse::<usize>().unwrap(), r.parse::<usize>().unwrap())).unwrap();
+                match line.split_whitespace().next() {
+                    Some("start") => (running, started) = (running + 1, [started, vec![(role, n)]].concat()),
+                    Some("end") => running -= 1,
+                    other => panic!("log line {other:?}"),
+                }
+                most = most.max(running);
+            }
+            assert!(most <= 3, "{most} Worker turns at once:\n{lines}");
+            assert_eq!(started.len(), asks.len(), "each consult starts once:\n{lines}");
+            for role in 0..4 {
+                let order: Vec<usize> = started.iter().filter(|(r, _)| *r == role).map(|(_, n)| *n).collect();
+                let asked: Vec<usize> = asks.iter().enumerate().filter(|(_, (r, _))| *r == role).map(|(i, _)| i).collect();
+                assert_eq!(order, asked, "role r{role} took its consults out of order:\n{lines}");
+            }
+            idle(&sessions).await;
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+}
+
+/// A Goal switch: on, off, or replace.
+#[derive(Debug, Clone, Copy)]
+enum Toggle {
+    On,
+    Off,
+    Replace,
+}
+
+fn toggle() -> impl Strategy<Value = Toggle> {
+    prop_oneof![Just(Toggle::On), Just(Toggle::Off), Just(Toggle::Replace)]
+}
+
+/// Applies `t` during a turn: replace is refused, the others bump the generation when they change the state.
+fn switch(sessions: &Sessions, id: &str, t: Toggle, on: &mut bool, generation: &mut u32) -> Result<(), String> {
+    let got = sessions.set_goal(id, !matches!(t, Toggle::Off), matches!(t, Toggle::Replace), None);
+    match (t, got) {
+        (Toggle::Replace, Err(SessionError::Running(_))) => Ok(()),
+        (Toggle::On | Toggle::Off, Ok(_)) => {
+            let want = matches!(t, Toggle::On);
+            if *on != want {
+                (*on, *generation) = (want, *generation + 1);
+            }
+            Ok(())
+        }
+        (t, got) => Err(format!("{t:?} during a turn gave {got:?}")),
+    }
+}
+
+proptest! {
+    #![proptest_config(config(8))]
+
+    /// I13: around a turn, the prompt carries the Goal brief iff Goal is on when it goes out; ely tasks registers only for a Goal session whose running turn carried the current brief; the next prompt carries a brief only if the running turn did not carry the current one; replace is refused while the turn runs.
+    #[test]
+    fn i13_goal_switches_around_a_turn_reach_the_agent_as_the_model_says(start in any::<bool>(), connecting in prop::collection::vec(toggle(), 0..4), running in prop::collection::vec(toggle(), 0..4)) {
+        run(async move {
+            let root = case("props-goal-switches");
+            let (project, gate) = (root.join("project"), root.join("gate"));
+            fs::create_dir_all(&project).unwrap();
+            fs::create_dir_all(&gate).unwrap();
+            fs::write(project.join("T.md"), "- [ ] one\n").unwrap();
+            let g = gate.to_string_lossy().into_owned();
+            let sessions = open(&root.join("sessions"), &[("gated", &["--new-gate", &g, "--ack", "--slow", "1"])]);
+            let id = sessions.create(New { goal: start, ..new(&project, "gated", "SLOW first", Permission::Auto) }).unwrap().id;
+            until("the agent opens its session", || gate.join("new").exists()).await;
+            let (mut on, mut generation, mut wrong) = (start, 0u32, Vec::new());
+            for t in &connecting {
+                wrong.extend(switch(&sessions, &id, *t, &mut on, &mut generation).err());
+                wrong.extend(sessions.register(&project, Path::new("T.md")).ok().map(|_| "ely tasks registered before the prompt went out".to_owned()));
+            }
+            let (sent_on, sent) = (on, generation);
+            fs::write(gate.join("release"), "").unwrap();
+            until("the prompt goes out", || kinds(&sessions, &id).contains(&Kind::Text { text: "stub: started".into() })).await;
+            for t in &running {
+                wrong.extend(switch(&sessions, &id, *t, &mut on, &mut generation).err());
+            }
+            let registered = sessions.register(&project, Path::new("T.md")).is_ok();
+            let want = if on { Status::Stuck } else { Status::Waiting };
+            until("the session settles", || meta(&sessions, &id).status == want && !kinds(&sessions, &id).is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let texts: Vec<String> = kinds(&sessions, &id).into_iter().filter_map(|k| if let Kind::Text { text } = k { Some(text) } else { None }).filter(|t| t != "stub: started").collect();
+            let briefed: Vec<bool> = texts.iter().map(|t| t.contains("Goal mode is enabled.")).collect();
+            let pending = on && !(sent == generation && sent_on);
+            if registered != (on && sent_on && sent == generation) {
+                wrong.push(format!("ely tasks during the turn registered: {registered}"));
+            }
+            if meta(&sessions, &id).status != want || briefed.first() != Some(&sent_on) || (on && briefed.get(1) != Some(&pending)) || (!on && texts.len() != 1) || briefed.iter().skip(2).any(|b| *b) {
+                wrong.push(format!("status {:?}, texts {texts:?}, want first brief {sent_on}, second {pending}", meta(&sessions, &id).status));
+            }
+            sessions.delete(&id).await.unwrap();
+            idle(&sessions).await;
+            drop(sessions);
+            fs::remove_dir_all(&root).unwrap();
+            assert!(wrong.is_empty(), "start {start}, connecting {connecting:?}, running {running:?}: {wrong:#?}");
+        });
+    }
+}

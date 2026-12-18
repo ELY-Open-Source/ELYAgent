@@ -350,6 +350,39 @@ async fn mid_session_swarm_enable_switch_and_disable_preserve_main_and_deliver_e
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// V25 (B442): a Swarm switch while idle keeps the replies of finished consults readable; only turning Swarm off drops them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swarm_switch_keeps_ready_replies_and_off_drops_them() {
+    let dir = workdir("swarm-switch-tickets");
+    let (root, work) = (dir.join("sessions"), dir.join("w"));
+    fs::create_dir_all(&work).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    for decl in [stub_decl("slow-main", vec!["--delay".into(), "60".into()]), stub_decl("fast", vec!["--slow".into(), "1".into()])] {
+        settings.add_custom(decl.clone()).unwrap();
+        settings.set_checks(&decl, pass_checks());
+        settings.set_agent(&decl.id, true, &[Found { id: decl.id.clone(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+    }
+    let sessions = Sessions::open(&root, settings).unwrap();
+    let swarm = |prompt: &str| Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "fast".into(), model: None, level: None }], prompt: prompt.into() };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm("A\n")), goal: false, permission: Default::default(), automation: None };
+    let id = sessions.create(new).unwrap().id;
+    let ticket = "abcdefabcdefabcdefabcdefabcdef01";
+    sessions.ask(&work, "helper", ticket, "SLOW hello".into()).unwrap();
+    sessions.stop(&id).await.unwrap();
+    assert!(matches!(sessions.wait(ticket, WAIT).await, Ok(ely::session::Asked::Reply(_))));
+    let start = Instant::now();
+    while let Err(e) = sessions.set_swarm(&id, Some(swarm("B\n"))).await {
+        assert!(matches!(e, ely::session::SessionError::Running(_)) && start.elapsed() < WAIT, "{e:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(matches!(sessions.wait(ticket, Duration::from_secs(1)).await, Ok(ely::session::Asked::Reply(_))), "a switch dropped a ready reply");
+    sessions.set_swarm(&id, None).await.unwrap();
+    assert!(matches!(sessions.wait(ticket, Duration::from_secs(1)).await, Err(ely::session::AskError::NoTicket(_))), "Swarm off kept the ticket");
+    idle(&sessions).await;
+    drop(sessions);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running_worker_and_survives_restart() {
     let dir = workdir("swarm-admission");
@@ -698,4 +731,91 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
     }
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A Swarm setting: workflow name, roles and prompt, or off.
+type Setting = Option<(&'static str, Vec<&'static str>, &'static str)>;
+
+fn setting() -> impl proptest::strategy::Strategy<Value = Setting> {
+    use proptest::prelude::*;
+    let roles = prop::sample::subsequence(vec!["r1", "r2"], 1..=2);
+    prop::option::weighted(0.75, (prop::sample::select(vec!["wa", "wb"]), roles, prop::sample::select(vec!["PA", "PB"])))
+}
+
+fn swarm_of(s: &Setting) -> Option<Swarm> {
+    s.as_ref().map(|(w, roles, prompt)| Swarm { workflow: (*w).into(), workers: roles.iter().map(|r| Role { name: (*r).into(), agent: "fast".into(), model: None, level: None }).collect(), prompt: format!("{prompt}\n") })
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 8, failure_persistence: None, max_shrink_iters: 8, ..Default::default() })]
+
+    /// I16: across random idle Swarm switches each followed by a turn, the next prompt carries the workflow prompt at creation, the changed notice with the new roles and prompt after a change, the off notice after turning off a Swarm the agent was told about, and nothing after a no-op.
+    #[test]
+    fn i16_swarm_switches_reach_the_next_prompt_as_the_model_says(first in setting(), steps in proptest::collection::vec(setting(), 1..6)) {
+        tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap().block_on(async move {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let dir = workdir(&format!("props-swarm-switch-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            let work = dir.join("w");
+            fs::create_dir_all(&work).unwrap();
+            let mut settings = Settings::load(&dir).unwrap();
+            for decl in [stub_decl("main", Vec::new()), stub_decl("fast", Vec::new())] {
+                settings.add_custom(decl.clone()).unwrap();
+                settings.set_checks(&decl, pass_checks());
+                settings.set_agent(&decl.id, true, &[Found { id: decl.id.clone(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+            }
+            let sessions = Sessions::open(&dir.join("sessions"), settings).unwrap();
+            let new = New { attach: Vec::new(), dir: work.clone(), agent: "main".into(), model: None, level: None, text: "m0".into(), swarm: swarm_of(&first), goal: false, permission: Default::default(), automation: None };
+            let id = sessions.create(new).unwrap().id;
+            let reply = |n: usize| {
+                let sessions = sessions.clone();
+                let id = id.clone();
+                async move {
+                    let start = Instant::now();
+                    loop {
+                        let events = ely::store::read(&sessions.thread_path(&id, "main").unwrap(), 0, 10_000).unwrap();
+                        let done = sessions.list().into_iter().any(|m| m.id == id && m.status == Status::Waiting);
+                        let text = events.iter().rev().find_map(|e| if let Kind::Text { text } = &e.kind { Some(text.clone()) } else { None });
+                        if let Some(t) = text.filter(|t| done && t.ends_with(&format!("m{n}"))) {
+                            return t;
+                        }
+                        assert!(start.elapsed() < WAIT, "turn m{n} never ended");
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+            };
+            let mut wrong = Vec::new();
+            let got = reply(0).await;
+            if let Some((_, _, prompt)) = &first && (!got.contains(prompt) || got.contains("has changed")) {
+                wrong.push(format!("creation: {got}"));
+            }
+            let (mut cur, mut told) = (first.clone(), first.is_some());
+            for (i, step) in steps.iter().enumerate() {
+                let n = i + 1;
+                sessions.set_swarm(&id, swarm_of(step)).await.unwrap();
+                sessions.send(&id, format!("m{n}"), Vec::new()).unwrap();
+                let got = reply(n).await;
+                let fine = match (&cur, step) {
+                    (a, b) if a == b => got == format!("stub: m{n}"),
+                    (_, None) => {
+                        let fine = if told { got.contains("Swarm mode is disabled") } else { got == format!("stub: m{n}") };
+                        told = false;
+                        fine
+                    }
+                    (_, Some((_, roles, prompt))) => {
+                        told = true;
+                        got.contains(&format!("Available Worker roles are now: {}.", roles.join(", "))) && got.contains(prompt)
+                    }
+                };
+                if !fine {
+                    wrong.push(format!("step {n} {cur:?} -> {step:?}: {got}"));
+                }
+                cur = step.clone();
+            }
+            sessions.delete(&id).await.unwrap();
+            idle(&sessions).await;
+            drop(sessions);
+            fs::remove_dir_all(&dir).unwrap();
+            assert!(wrong.is_empty(), "first {first:?}, steps {steps:?}: {wrong:#?}");
+        });
+    }
 }

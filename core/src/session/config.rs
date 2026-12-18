@@ -64,7 +64,7 @@ impl Agent {
             Some(want) => acp::event::option(&options, SessionConfigOptionCategory::Model)
                 .and_then(|opt| resolve_model(opt, want))
                 .is_some_and(|resolved| cur_model.as_deref() == Some(resolved.as_str())),
-            None => cur_model.is_none() || cur_model == applied.default_model,
+            None => cur_model.is_none() || applied.default_model.is_none() || cur_model == applied.default_model,
         };
         let level_ok = match applied.level.as_deref() {
             Some(want) => cur_level.as_deref() == Some(want),
@@ -144,14 +144,14 @@ async fn apply_one(
     }
 }
 
-/// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring saved defaults on cold clears) and returning the latest config options seen.
+/// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring the saved default model and levels on cold clears) and returning the latest config options seen.
 pub(super) async fn open_session(
     conn: &Connection,
     (dir, acp): (&Path, Option<&str>),
     policy: Policy,
     modes: [Option<&str>; 2],
-    [model, level]: [&Option<String>; 2],
-    persisted_defaults: &BTreeMap<String, Option<String>>,
+    [wanted, level]: [&Option<String>; 2],
+    (persisted_model, persisted_defaults): (Option<&str>, &BTreeMap<String, Option<String>>),
     servers: Vec<McpServer>,
 ) -> (Result<Opened, AcpError>, Option<Vec<SessionConfigOption>>) {
     let session = match acp {
@@ -162,7 +162,10 @@ pub(super) async fn open_session(
         Ok(s) => s,
         Err(e) => return (Err(e), None),
     };
-    let default_model = current_of(&session.config, SessionConfigOptionCategory::Model);
+    let default_model = match acp {
+        Some(_) => persisted_model.map(str::to_owned),
+        None => current_of(&session.config, SessionConfigOptionCategory::Model),
+    };
     let init_level = current_of(&session.config, SessionConfigOptionCategory::ThoughtLevel);
     let mut default_levels = persisted_defaults.clone();
     // Only a brand-new ACP session exposes un-overridden initial defaults; `session/load` may restore a prior turn's override.
@@ -171,6 +174,10 @@ pub(super) async fn open_session(
     }
 
     let mut config = session.config;
+    let model = match wanted.as_deref() {
+        None if acp.is_some() => default_model.clone(),
+        m => m.map(str::to_owned),
+    };
     if let Some(m) = model.as_deref() {
         let prev_model = current_of(&config, SessionConfigOptionCategory::Model);
         // Before resuming cold onto a different model, restore the loaded model's saved default, so the switch shows the new model's own default rather than a carried override.
@@ -186,6 +193,15 @@ pub(super) async fn open_session(
                 return (Err(e), Some(config));
             }
         }
+        // The offered check sits on the same option list as the apply, so a recorded id never resolves to another model.
+        if wanted.is_none() && !has_choice(&config, SessionConfigOptionCategory::Model, m) {
+            warn!(session = %session.id, model = %m, "the recorded default model is no longer offered");
+            let current = current_of(&config, SessionConfigOptionCategory::Model);
+            return (Err(AcpError::ConfigRejected { id: option_id_or(&config, SessionConfigOptionCategory::Model, "model"), value: m.to_owned(), current }), Some(config));
+        }
+    }
+    if let Some(m) = model.as_deref().filter(|m| wanted.is_some() || current_of(&config, SessionConfigOptionCategory::Model).as_deref() != Some(*m)) {
+        let prev_model = current_of(&config, SessionConfigOptionCategory::Model);
         let level_before = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
         let at_default = default_levels.get(level_key(prev_model.as_deref())).is_some_and(|d| *d == level_before);
         let (res, next) = apply_one(conn, &session.id, config, SessionConfigOptionCategory::Model, m).await;
@@ -236,7 +252,7 @@ pub(super) async fn open_session(
     }
 
     let applied = AppliedConfig {
-        model: model.clone(),
+        model: wanted.clone(),
         level: level.clone(),
         default_model,
         default_levels,
@@ -281,6 +297,7 @@ async fn reconfigure(
                     Some(def) if has_choice(&config, SessionConfigOptionCategory::Model, def) => {
                         (applied.dirty || cur != def).then(|| def.to_owned())
                     }
+                    None if applied.model.is_none() => None,
                     _ => {
                         return (
                             Err(AcpError::ConfigRejected {
@@ -296,6 +313,7 @@ async fn reconfigure(
         };
         if let Some(m) = target_model.as_deref() {
             let level_before_switch = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
+            let prev_default = default_levels.get(level_key(prev_model.as_deref())).cloned();
             let (res, next) = apply_one(conn, session_id, config, SessionConfigOptionCategory::Model, m).await;
             config = next;
             if let Err(e) = res {
@@ -303,7 +321,7 @@ async fn reconfigure(
             }
             let resolved_m = current_of(&config, SessionConfigOptionCategory::Model);
             let obs_level = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
-            let carried_override = applied.level.is_some() && obs_level == level_before_switch && obs_level == applied.level;
+            let carried_override = applied.level.is_some() && obs_level == level_before_switch && obs_level == applied.level && prev_default != Some(level_before_switch);
             if !carried_override {
                 default_levels.entry(level_key(resolved_m.as_deref()).to_owned()).or_insert(obs_level);
             }
@@ -406,11 +424,18 @@ impl Sessions {
         if s.meta.model == model && s.meta.level == level && s.meta.permission == permission {
             return Ok(s.meta.clone());
         }
-        let switches = model.is_some() && model != s.meta.model;
-        let known = match model.as_deref().or(s.meta.model.as_deref()) {
+        let effective = |m: &Option<String>| m.clone().or_else(|| s.meta.run.default_model.clone());
+        let target = effective(&model);
+        let switches = target != effective(&s.meta.model);
+        let known = match target.as_deref() {
             Some(m) => s.meta.run.default_levels.contains_key(level_key(Some(m))),
             None => s.meta.run.default_levels.len() == 1,
         };
+        if s.meta.acp.is_some() && s.meta.model.is_some() && model.is_none() && s.meta.run.default_model.is_none() {
+            warn!(session = %id, model = ?s.meta.model, "model reset refused: the agent's default model is not recorded for this session");
+            let current = s.meta.model.clone();
+            return Err(SessionError::Agent(AcpError::ConfigRejected { id: "model".to_owned(), value: "default".to_owned(), current }.into()));
+        }
         if s.agent.is_none() && s.meta.acp.is_some() && s.meta.level.is_some() && level.is_none() && !switches && !known {
             warn!(session = %id, ?model, level = ?s.meta.level, "cold level reset refused: no default level is recorded for the session's model");
             let current = s.meta.level.clone();
@@ -535,7 +560,7 @@ impl Sessions {
             let modes = [decl.main.mode.as_deref(), decl.worker.mode.as_deref()];
             let (http, sse) = conn.mcp();
             let servers = crate::mcp::for_session(&self.data, id, http, sse).map_err(|e| anyhow!("{e}"))?;
-            let (res, options) = open_session(&conn, (&meta.dir, meta.acp.as_deref()), Policy::Plan, modes, [&meta.model, &meta.level], &meta.run.default_levels, servers).await;
+            let (res, options) = open_session(&conn, (&meta.dir, meta.acp.as_deref()), Policy::Plan, modes, [&meta.model, &meta.level], (meta.run.default_model.as_deref(), &meta.run.default_levels), servers).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
             let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), Opening::of(&res));
             if let Some(write) = self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps))
@@ -593,10 +618,14 @@ impl Sessions {
         let stale = !s.meta.commands.is_empty() || s.meta.context.is_some() || !s.meta.permits.is_empty();
         s.close_asks(Resolution::Cancelled).context("close the previous agent's permission requests")?;
         agent.conn.set_policy(&agent.session, s.meta.permission.policy());
-        let defaults = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).default_levels.clone();
-        if stale || s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults {
+        let (default_model, defaults) = {
+            let applied = agent.applied.lock().unwrap_or_else(|e| e.into_inner());
+            (applied.default_model.clone(), applied.default_levels.clone())
+        };
+        if stale || s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults || s.meta.run.default_model != default_model {
             let mut meta = Meta { acp: Some(agent.session.clone()), commands: Vec::new(), context: None, ..s.meta.clone() };
             meta.run.default_levels = defaults;
+            meta.run.default_model = default_model;
             s.save_meta(&self.root, &meta, false)?;
             s.meta = meta;
             if stale {
@@ -635,5 +664,27 @@ mod tests {
         assert_eq!(resolve_model(&opt, "missing"), None);
         let empty = SessionConfigOption::select("model", "Model", "default", Vec::<SessionConfigSelectOption>::new()).category(SessionConfigOptionCategory::Model);
         assert_eq!(resolve_model(&empty, "custom-v1").as_deref(), Some("custom-v1"));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 512, failure_persistence: None, ..Default::default() })]
+
+        /// I17: resolve gives the exact id, else the id of the one choice whose id or name holds the request without ASCII case, else nothing; an empty catalog passes the request through.
+        #[test]
+        fn i17_a_request_resolves_to_the_exact_or_only_matching_model(
+            catalog in proptest::collection::vec(("[a-cA-C-]{1,5}", "[a-cA-C ]{0,5}"), 0..6),
+            request in "[a-cA-C-]{1,3}",
+        ) {
+            let choices: Vec<SessionConfigSelectOption> = catalog.iter().map(|(id, name)| SessionConfigSelectOption::new(id.clone(), name.clone())).collect();
+            let opt = SessionConfigOption::select("model", "Model", "x", choices).category(SessionConfigOptionCategory::Model);
+            let low = request.to_ascii_lowercase();
+            let hits: Vec<&String> = catalog.iter().filter(|(id, name)| id.to_ascii_lowercase().contains(&low) || name.to_ascii_lowercase().contains(&low)).map(|(id, _)| id).collect();
+            let want = match () {
+                _ if catalog.is_empty() || catalog.iter().any(|(id, _)| *id == request) => Some(request.clone()),
+                _ if hits.len() == 1 => Some(hits[0].clone()),
+                _ => None,
+            };
+            proptest::prop_assert_eq!(resolve_model(&opt, &request), want, "{:?}", catalog);
+        }
     }
 }

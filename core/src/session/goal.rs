@@ -217,6 +217,9 @@ pub struct Run {
     /// A file rewind the agent has not been told about yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewound: Option<Rewound>,
+    /// The model the agent picked in this session's first ACP session, before any override; clearing the model goes back to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
     /// Agent-advertised default `thought_level` per model key ("" for model-less agents), persisted so cold resets restore defaults cleanly.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub default_levels: BTreeMap<String, Option<String>>,
@@ -545,7 +548,7 @@ impl Sessions {
         Ok(updated)
     }
 
-    /// Registers the checklist at `path` (relative to `cwd`) for the session running in `cwd`, with its counts and HEAD as the baseline.
+    /// Registers the checklist at `path` (relative to `cwd`) for the Goal session running in `cwd`, with its counts and HEAD as the baseline.
     pub fn register(&self, cwd: &Path, path: &Path) -> Result<(PathBuf, Progress), TasksError> {
         let id = self.owner(cwd).map_err(|e| match e {
             AskError::NoSession(p) => TasksError::NoSession(p),
@@ -555,7 +558,7 @@ impl Sessions {
             let live = self.lock();
             let s = live
                 .get(&id)
-                .filter(|s| !s.deleting && !s.delayed && (s.meta.run.brief.is_none() || s.carried_brief == Some(s.brief_gen)))
+                .filter(|s| !s.deleting && !s.delayed && s.meta.goal && (s.meta.run.brief.is_none() || s.carried_brief == Some(s.brief_gen)))
                 .ok_or_else(|| TasksError::NoSession(cwd.to_owned()))?;
             (s.meta.dir.clone(), s.turn.as_ref().map(|(n, _)| *n), s.registered)
         };
@@ -568,6 +571,7 @@ impl Sessions {
             .get_mut(&id)
             .filter(|s| {
                 !s.deleting
+                    && s.meta.goal
                     && s.meta.status == Status::Running
                     && !s.delayed
                     && s.turn.as_ref().map(|(n, _)| *n) == turn_n

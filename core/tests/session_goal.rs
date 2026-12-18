@@ -155,8 +155,18 @@ impl Client {
         self.ok("thread.read", json!({"session": sid, "thread": "main"})).await.as_array().unwrap().clone()
     }
 
+    /// The answers, without `--ack`'s `stub: started`.
     async fn texts(&mut self, sid: &str) -> Vec<String> {
-        self.events(sid).await.into_iter().filter(|e| e["type"] == "text").map(|e| e["text"].as_str().unwrap().to_owned()).collect()
+        self.events(sid).await.into_iter().filter(|e| e["type"] == "text").map(|e| e["text"].as_str().unwrap().to_owned()).filter(|t| t != "stub: started").collect()
+    }
+
+    /// Waits until the agent has the turn's prompt (`--ack` answers `stub: started` first).
+    async fn prompted(&mut self, sid: &str) {
+        let start = std::time::Instant::now();
+        while !self.events(sid).await.iter().any(|e| e["text"] == "stub: started") {
+            assert!(start.elapsed() < Duration::from_secs(30), "the agent never got the prompt");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
@@ -310,13 +320,14 @@ async fn toggle_goal_off_then_on_mid_turn_does_not_wipe_new_brief() {
     let dir = workdir("goal-brief-gen");
     let (data, work) = (dir.join("data"), dir.join("work"));
     fs::create_dir_all(&work).unwrap();
-    seed_agent(&data, stub_decl("slow", vec!["--delay".into(), "2".into()]));
+    seed_agent(&data, stub_decl("slow", vec!["--ack".into(), "--slow".into(), "2".into()]));
     let (port, handle, weak) = start_core(&dir).await;
     let mut client = Client::connect(port).await;
 
-    // Turn 1 carries brief gen 0; toggling Goal OFF (gen 1) then ON (gen 2) mid-turn must NOT let Turn 1 wipe gen 2's brief.
-    let created = client.ok("session.create", json!({"dir": work, "agent": "slow", "text": "first", "goal": true})).await;
+    // Turn 1's prompt carries brief gen 0; toggling Goal OFF (gen 1) then ON (gen 2) after it went out must NOT let Turn 1 wipe gen 2's brief.
+    let created = client.ok("session.create", json!({"dir": work, "agent": "slow", "text": "SLOW first", "goal": true})).await;
     let sid = created["id"].as_str().unwrap().to_owned();
+    client.prompted(&sid).await;
     client.ok("session.goal", json!({"session": &sid, "on": false})).await;
     client.ok("session.goal", json!({"session": &sid, "on": true})).await;
     client.wait_status(&sid, "stuck").await;
@@ -335,13 +346,14 @@ async fn old_turn_ely_tasks_after_mid_turn_goal_reenable_cannot_complete_new_goa
     let (data, work) = (dir.join("data"), dir.join("work"));
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("OLD.md"), "- [x] already finished\n").unwrap();
-    seed_agent(&data, stub_decl("slow", vec!["--delay".into(), "2".into()]));
+    seed_agent(&data, stub_decl("slow", vec!["--ack".into(), "--slow".into(), "2".into()]));
     let (port, handle, weak) = start_core(&dir).await;
     let mut client = Client::connect(port).await;
 
-    // Turn 1 starts with Goal ON; mid-turn Goal OFF -> ON invalidates Turn 1's brief generation so Turn 1's `ely tasks OLD.md` must fail and cannot mark the new Goal Done.
-    let created = client.ok("session.create", json!({"dir": &work, "agent": "slow", "text": "first", "goal": true})).await;
+    // Turn 1's prompt carries Goal ON; mid-turn Goal OFF -> ON invalidates Turn 1's brief generation so Turn 1's `ely tasks OLD.md` must fail and cannot mark the new Goal Done.
+    let created = client.ok("session.create", json!({"dir": &work, "agent": "slow", "text": "SLOW first", "goal": true})).await;
     let sid = created["id"].as_str().unwrap().to_owned();
+    client.prompted(&sid).await;
     client.ok("session.goal", json!({"session": &sid, "on": false})).await;
     client.ok("session.goal", json!({"session": &sid, "on": true})).await;
     let out = Command::new(ELY)
@@ -358,6 +370,56 @@ async fn old_turn_ely_tasks_after_mid_turn_goal_reenable_cannot_complete_new_goa
 
     stop_core(client, handle, weak).await;
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Goal turned on after the prompt went out sends the brief with the next prompt, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn goal_turned_on_during_a_turn_sends_the_brief_with_the_next_prompt() {
+    let dir = workdir("goal-late");
+    let (data, work) = (dir.join("data"), dir.join("work"));
+    fs::create_dir_all(&work).unwrap();
+    seed_agent(&data, stub_decl("slow", vec!["--ack".into(), "--slow".into(), "1".into()]));
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    let sid = client.ok("session.create", json!({"dir": &work, "agent": "slow", "text": "SLOW plain"})).await["id"].as_str().unwrap().to_owned();
+    client.prompted(&sid).await;
+    client.ok("session.goal", json!({"session": &sid, "on": true})).await;
+    client.wait_status(&sid, "stuck").await;
+    let texts = client.texts(&sid).await;
+    stop_core(client, handle, weak).await;
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(texts[0], "stub: SLOW plain");
+    assert!(texts[1].starts_with("stub: Continue\n\nGoal mode is enabled."), "{texts:?}");
+    assert_eq!(texts[2], "stub: Continue", "the brief went out twice: {texts:?}");
+}
+
+/// V20 (B441): Goal turned off while the agent connects takes the brief out of the prompt, and ely tasks then registers nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn goal_off_before_the_prompt_goes_out_drops_the_brief_and_refuses_tasks() {
+    let dir = workdir("goal-off-connecting");
+    let (data, work, gate) = (dir.join("data"), dir.join("work"), dir.join("gate"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&gate).unwrap();
+    fs::write(work.join("T.md"), "- [ ] one\n").unwrap();
+    seed_agent(&data, stub_decl("gated", vec!["--new-gate".into(), gate.to_string_lossy().into_owned()]));
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    let created = client.ok("session.create", json!({"dir": &work, "agent": "gated", "text": "first", "goal": true})).await;
+    let sid = created["id"].as_str().unwrap().to_owned();
+    let start = Instant::now();
+    while !gate.join("new").exists() {
+        assert!(start.elapsed() < WAIT, "the agent never opened its session");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    client.ok("session.goal", json!({"session": &sid, "on": false})).await;
+    let out = Command::new(ELY).args(["tasks", "T.md"]).current_dir(&work).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+    fs::write(gate.join("release"), "").unwrap();
+    client.wait_status(&sid, "waiting").await;
+    let texts = client.texts(&sid).await;
+    stop_core(client, handle, weak).await;
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(!out.status.success(), "a Goal-off session registered a checklist: {out:?}");
+    assert_eq!(texts, ["stub: first"], "the brief of the Goal turned off went out");
 }
 
 #[tokio::test]

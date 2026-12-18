@@ -525,4 +525,41 @@ mod tests {
         assert!(matches!(set_default(&dir, "missing"), Err(WorkflowError::NotFound(_))));
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
+
+    fn field() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop_oneof!["[a-z0-9.\\[\\]/:_-]{1,12}", "\\PC{1,4}", Just("-".to_owned()), Just("a b".to_owned()), Just("a\u{3000}b".to_owned())]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 512, failure_persistence: None, ..Default::default() })]
+
+        /// I26: a workflow passes check iff its name and role names follow the word rule, roles are unique, fields are single words and Workers are at most 8; every one that passes parses back from render(w), and parse∘render is the identity on parsed text.
+        #[test]
+        fn i26_valid_workflows_round_trip_through_their_file(
+            name in proptest::prop_oneof!["[a-z0-9-]{1,10}", "[a-zA-Z0-9_ -]{0,10}", proptest::strategy::Just("a".repeat(65))],
+            roles in proptest::prop_oneof![
+                proptest::collection::vec(("[a-z0-9-]{1,4}|main|[A-Z]{1,2}|", field(), proptest::option::of(field()), proptest::option::of(field())), 0..11),
+                proptest::strategy::Strategy::prop_map((7usize..=10, proptest::prelude::any::<bool>()), |(n, main)| (0..n).map(|i| (if main && i == 0 { "main".to_owned() } else { format!("w{i}") }, "codex".to_owned(), None, None)).collect()),
+            ],
+            prompt in "\\PC{0,40}(\n\\PC{0,20}){0,3}",
+        ) {
+            let roles: Vec<Role> = roles.iter().map(|(n, a, m, l)| role(n, a, m.as_deref(), l.as_deref())).collect();
+            let w = Workflow { name: name.clone(), roles: roles.clone(), prompt, default: false, builtin: false };
+            let rule = |t: &str| !t.is_empty() && t.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'));
+            let single = |f: &str| !f.is_empty() && f != "-" && !f.chars().any(char::is_whitespace);
+            let fits = rule(&name) && name.len() <= 64
+                && roles.iter().enumerate().all(|(i, r)| rule(&r.name) && !roles[..i].iter().any(|o| o.name == r.name))
+                && roles.iter().all(|r| [Some(&r.agent), r.model.as_ref(), r.level.as_ref()].into_iter().flatten().all(|f| single(f)))
+                && roles.iter().filter(|r| r.name != "main").count() <= 8;
+            proptest::prop_assert_eq!(check(&w).is_ok(), fits, "{:?}", w);
+            proptest::prop_assert_eq!(named(&name).is_ok(), rule(&name) && name.len() <= 64);
+            if fits {
+                let text = render(&w);
+                let back = parse(&name, &text);
+                proptest::prop_assert_eq!(back.as_ref().ok(), Some(&w), "{:?}", text);
+                proptest::prop_assert_eq!(render(&back.unwrap()), text);
+            }
+        }
+    }
 }

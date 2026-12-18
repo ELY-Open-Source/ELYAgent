@@ -495,6 +495,47 @@ async fn cold_switch_to_a_model_with_the_same_default_level_records_it() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// V28 (B443, B444): clearing the model after a restart goes back to the agent's own default model, a legacy session without it is refused, and a hot switch away from an explicit level equal to the old model's default learns the new model's default.
+#[tokio::test]
+async fn model_clears_after_restart_and_same_level_switches_land_on_defaults() {
+    let dir = workdir("cfg-v28");
+    let (data, work, same, load_dir) = (dir.join("data"), dir.join("work"), dir.join("same"), dir.join("load"));
+    for d in [&work, &same, &load_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let args = vec!["--load".into(), load_dir.to_string_lossy().into_owned(), "--config-models".into(), "m1:medium|high,m4:medium|high".into(), "--report-config".into()];
+    seed_agent(&data, stub_decl("pair", args), &["m1", "m4"]);
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    let sid = client.ok("session.create", json!({"dir": work, "agent": "pair", "model": "m4", "level": null, "text": "a1"})).await["id"].as_str().unwrap().to_owned();
+    let pid = client.ok("session.create", json!({"dir": same, "agent": "pair", "model": "m1", "level": "medium", "text": "b1"})).await["id"].as_str().unwrap().to_owned();
+    client.wait_status(&sid, "waiting").await;
+    client.wait_status(&pid, "waiting").await;
+    client.ok("session.config", json!({"session": &pid, "model": "m4", "level": null})).await;
+    client.send_and_wait(&pid, "b2", "waiting").await;
+    assert!(client.texts(&pid).await.last().unwrap().ends_with("[cfg: m4/medium]"));
+    stop_core(client, handle, weak).await;
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    client.ok("session.config", json!({"session": &sid, "model": null, "level": null})).await;
+    client.send_and_wait(&sid, "a2", "waiting").await;
+    let a2 = client.texts(&sid).await.pop().unwrap();
+    assert!(a2.ends_with("[cfg: m1/medium]"), "a cold model clear keeps the loaded model: {a2}");
+    stop_core(client, handle, weak).await;
+    let meta_path = data.join("sessions").join(&sid).join("session.json");
+    let mut stored: Value = serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+    assert_eq!(stored["default_model"], json!("m1"));
+    stored.as_object_mut().unwrap().remove("default_model");
+    stored["model"] = json!("m4");
+    fs::write(&meta_path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    let refused = client.fail("session.config", json!({"session": &sid, "model": null, "level": null})).await;
+    assert_eq!(refused["kind"], json!("config_rejected"), "{refused}");
+    stop_core(client, handle, weak).await;
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn live_config_drift_notification_forces_reapply_on_next_turn() {
     let dir = workdir("cfg-drift");

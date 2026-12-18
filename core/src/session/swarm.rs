@@ -437,7 +437,7 @@ impl Sessions {
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
             let mode = decl.worker.mode.as_deref();
-            let (res, options) = open_session(&conn, (&meta.dir, worker.acp.as_deref()), Policy::ReadOnly, [mode, None], [&worker.role.model, &worker.role.level], &BTreeMap::new(), Vec::new()).await;
+            let (res, options) = open_session(&conn, (&meta.dir, worker.acp.as_deref()), Policy::ReadOnly, [mode, None], [&worker.role.model, &worker.role.level], (None, &BTreeMap::new()), Vec::new()).await;
             self.record_catalog(decl.clone(), cat_ctx, options, false, None);
             match res {
                 Ok(opened) => Ok((conn, raw, opened, decl.worker.mode)),
@@ -621,7 +621,6 @@ impl Sessions {
                     s.seats = next_seats;
                     s.meta = meta;
                     s.swarm_gen += 1;
-                    self.drop_tickets(id, false);
                     s.publish_meta();
                     info!(session = %id, workflow = ?s.meta.workflow, workers = s.meta.workers.len(), notice = ?s.meta.run.swarm_notice, "Swarm updated");
                     let obsolete = old_file.filter(|f| f != &next_file);

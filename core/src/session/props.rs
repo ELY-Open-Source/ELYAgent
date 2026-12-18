@@ -663,3 +663,147 @@ proptest! {
         prop_assert_eq!(reset(&wrapped, now, None), Some(moment), "{}", wrapped);
     }
 }
+
+/// One turn's outcome in the Goal model.
+#[derive(Debug, Clone, Copy)]
+enum Turn {
+    Failed,
+    /// A usage-limit failure whose error names a reset 5 minutes on, or none.
+    Limited(bool),
+    Stopped,
+    Plan,
+    /// Ended normally after ticking `tick` items, or every item when `all`.
+    Ended { tick: u32, all: bool },
+}
+
+fn turn() -> impl Strategy<Value = Turn> {
+    prop_oneof![
+        2 => Just(Turn::Failed),
+        1 => any::<bool>().prop_map(Turn::Limited),
+        1 => Just(Turn::Stopped),
+        1 => Just(Turn::Plan),
+        4 => (prop_oneof![3 => Just(0u32), 1 => 1u32..3], prop::bool::weighted(0.05)).prop_map(|(tick, all)| Turn::Ended { tick, all }),
+    ]
+}
+
+fn checklist(path: &Path, open: u32, done: u32) {
+    let body: String = (0..done).map(|i| format!("- [x] d{i}\n")).chain((0..open).map(|i| format!("- [ ] o{i}\n"))).collect();
+    fs::write(path, body).unwrap();
+}
+
+proptest! {
+    #![proptest_config(config(64))]
+
+    /// I12: after each turn Goal retries a failed turn after 60, 300 then 900 s and is stuck on the 4th failure, waits out usage limits without counting failures, leaves a stopped or plan-ready turn waiting, is done with no open item, stuck after 3 turns without progress, and stuck past its turn limit; a model of these rules agrees on every random turn sequence.
+    #[test]
+    fn i12_goal_decisions_follow_the_model(turns in prop::collection::vec(turn(), 1..14), limit in prop::option::of(1u32..12), open in 1u32..6) {
+        use super::goal::{Origin, see};
+        use crate::protocol::GoalLimit;
+        use std::time::Duration;
+        let dir = case_dir("i12-goal");
+        fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("TASKS.md");
+        checklist(&list, open, 0);
+        let meta: super::Meta = serde_json::from_value(json!({
+            "id": "g", "dir": dir, "agent": "stub", "title": "t", "status": "running", "goal": true, "tasks": list,
+            "created": 1, "active": 1, "rev": 1,
+        })).unwrap();
+        let meta = super::Meta { limit: limit.map(|turns| GoalLimit { turns: Some(turns), tokens: None }), ..meta };
+        let (notes, _) = tokio::sync::broadcast::channel(16);
+        let thread = Thread::open(&dir.join(MAIN)).unwrap();
+        let mut live = super::Live::new(meta, thread, Default::default(), notes, Default::default());
+        let (mut open, mut done, mut failures, mut idle) = (open, 0u32, 0usize, 0u32);
+        let retries = [60, 300, 900];
+        for (i, t) in turns.iter().enumerate() {
+            live.meta.run.goal_turns += 1;
+            live.meta.run.pending = vec![Message::from(format!("m{i}").as_str())];
+            let mut status = Status::Waiting;
+            let (mut ended, mut hit) = ([true, false], None);
+            match *t {
+                Turn::Failed => (status, ended) = (Status::Stuck, [false, false]),
+                Turn::Limited(reset) => {
+                    let error = if reset { "You've hit your usage limit. Try again in 0 hours 5 minutes and 0 seconds." } else { "You've hit your usage limit" };
+                    (status, ended, hit) = (Status::Stuck, [false, false], Some((error, jiff::Timestamp::now())));
+                }
+                Turn::Stopped => live.stopping = true,
+                Turn::Plan => ended = [true, true],
+                Turn::Ended { tick, all } => {
+                    let tick = if all { open } else { tick.min(open) };
+                    (open, done) = (open - tick, done + tick);
+                    checklist(&list, open, done);
+                }
+            }
+            let seen = (status == Status::Waiting && !live.stopping).then(|| see(&live.meta, live.registered));
+            let next = live.next(status, seen, ended, hit);
+            let got = (next.status, next.start.as_ref().map(|(m, wait, o)| (m.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), *wait, *o)));
+            let (sent, resend) = (format!("m{i}"), [crate::text::CONTINUE]);
+            let continued = Some((resend.to_vec(), Duration::ZERO, Origin::Goal));
+            let over = limit.is_some_and(|l| live.meta.run.goal_turns + 1 > l);
+            let mut want = match *t {
+                Turn::Failed => {
+                    failures += 1;
+                    match retries.get(failures - 1) {
+                        Some(s) => (Status::Stuck, Some((vec![sent.as_str()], Duration::from_secs(*s), Origin::Retry))),
+                        None => { failures = 0; (Status::Stuck, None) }
+                    }
+                }
+                Turn::Limited(reset) => {
+                    let wait = next.start.as_ref().map(|(_, w, _)| *w).unwrap_or_default();
+                    let fits = if reset { wait > Duration::from_secs(295) && wait <= Duration::from_secs(300) } else { wait == Duration::from_secs(1800) };
+                    prop_assert!(over || fits, "turn {}: usage-limit wait {:?}", i, wait);
+                    (Status::Stuck, Some((vec![sent.as_str()], wait, Origin::Retry)))
+                }
+                Turn::Stopped | Turn::Plan => (Status::Waiting, None),
+                Turn::Ended { tick, all } => {
+                    failures = 0;
+                    if open == 0 {
+                        (Status::Done, None)
+                    } else {
+                        idle = if tick > 0 || all { 0 } else { idle + 1 };
+                        if idle >= 3 { idle = 0; (Status::Stuck, None) } else { (Status::Waiting, continued) }
+                    }
+                }
+            };
+            if want.1.is_some() && over {
+                (want, failures) = ((Status::Stuck, None), 0);
+            }
+            prop_assert_eq!(&got, &want, "turn {} {:?} of {:?}", i, t, turns);
+            prop_assert_eq!(live.meta.run.failures as usize, failures, "turn {}", i);
+            prop_assert_eq!(live.meta.run.idle, idle, "turn {}", i);
+            if want.1.is_none() {
+                break;
+            }
+        }
+        drop(live);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+proptest! {
+    #![proptest_config(config(512))]
+
+    /// I14: a checklist counts `- `, `* ` or `+ ` items after any indent whose text starts `[ ]`, `[x]`/`[X]` or `[!]`, and nothing else.
+    #[test]
+    fn i14_checklist_counts_match_a_line_oracle(lines in prop::collection::vec((select(vec!["", " ", "\t", "   "]), select(vec!["-", "*", "+", "1.", "", "--"]), select(vec![" ", "\t", "", "  "]), select(vec!["[ ]", "[x]", "[X]", "[!]", "[]", "[ x]", "[y]", "x", "(x)"]), "[a-z ]{0,6}"), 0..30)) {
+        let dir = case_dir("i14-count");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("TASKS.md");
+        let body: String = lines.iter().map(|(indent, bullet, gap, mark, text)| format!("{indent}{bullet}{gap}{mark}{text}\n")).collect();
+        fs::write(&path, &body).unwrap();
+        let got = super::goal::count(&path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let mut want = super::goal::Progress::default();
+        for (_, bullet, gap, mark, _) in &lines {
+            if !["-", "*", "+"].contains(bullet) || gap.is_empty() {
+                continue;
+            }
+            match *mark {
+                "[ ]" => want.open += 1,
+                "[x]" | "[X]" => want.done += 1,
+                "[!]" => want.failed += 1,
+                _ => {}
+            }
+        }
+        prop_assert_eq!(got, want, "{:?}", body);
+    }
+}

@@ -12,7 +12,7 @@ use tracing::{debug, error, info, warn};
 use super::attach::{self, Message};
 use super::config::SyncOutcome;
 use super::disk::{now, prompt_file, save};
-use super::goal::{self, Brief, Origin, SwarmNotice};
+use super::goal::{self, Origin, SwarmNotice};
 use super::life::{self, Attention};
 use super::swarm::Worker;
 use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, Rewound, SessionError, Sessions, Window, busy, close};
@@ -20,10 +20,8 @@ use crate::acp::{self, AcpError};
 use crate::protocol;
 use crate::store::{Attached, Kind, Resolution, Status};
 
-/// Snapshot of Goal brief and Swarm notice carried by a single started turn.
+/// Snapshot of the Swarm notice and prompt details carried by a single started turn; the Goal brief is read when the prompt goes out.
 struct TurnPrompt {
-    brief: Brief,
-    brief_gen: u64,
     swarm_notice: SwarmNotice,
     swarm_gen: u64,
     prompt_file: Option<String>,
@@ -118,8 +116,6 @@ impl Sessions {
         let raw_text = messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
         let files: Vec<Attached> = messages.iter().flat_map(|m| m.files.iter().cloned()).collect();
         let turn_prompt = TurnPrompt {
-            brief: before.run.brief,
-            brief_gen: session.brief_gen,
             swarm_notice: before.run.swarm_notice,
             swarm_gen: session.swarm_gen,
             prompt_file: prompt_file(&before).map(str::to_owned),
@@ -463,7 +459,8 @@ impl Sessions {
                 s.meta = meta;
             }
             agent.conn.set_policy(&agent.session, s.meta.permission.policy());
-            let notes: Vec<String> = prompt_meta.brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
+            let (brief, brief_gen) = (s.meta.run.brief, s.brief_gen);
+            let notes: Vec<String> = brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
             let text = match prompt_meta.retry {
                 true => format!("{}\n\n{text}", goal::RETRY.trim_end()),
                 false => text.clone(),
@@ -490,7 +487,7 @@ impl Sessions {
                 saved?;
             }
             s.prompting = n;
-            s.carried_brief = (!prompt_meta.brief.is_none()).then_some(prompt_meta.brief_gen);
+            s.carried_brief = (!brief.is_none()).then_some(brief_gen);
             s.carried_swarm = (!prompt_meta.swarm_notice.is_none()).then_some(prompt_meta.swarm_gen);
             break rx;
         };
