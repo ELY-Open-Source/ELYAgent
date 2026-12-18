@@ -28,6 +28,8 @@ export type Draft = {
   permission: Permission;
   /** Why the last send failed, until the next send or a change of machine, folder, agent or workflow. */
   error: string | null;
+  /** The last send failed because another session runs in its folder (A84). */
+  dirBusy: boolean;
   rev: number;
 };
 
@@ -47,6 +49,7 @@ const fresh = (rev: number): Draft => ({
   workflow: null,
   permission: "auto",
   error: null,
+  dirBusy: false,
   rev,
 });
 
@@ -76,6 +79,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
         levelModel: null,
         workflow: null,
         error: null,
+        dirBusy: false,
       });
     });
 
@@ -133,7 +137,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     });
     if (!req) throw new Error("incomplete create request");
     creating.set(d.rev);
-    state.set({ ...d, error: null });
+    state.set({ ...d, error: null, dirBusy: false });
     const sent = moves;
     const waiting = () => moves === sent && state().rev === d.rev && creating() === d.rev;
     try {
@@ -146,7 +150,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
       if (waiting()) {
         const failure = e instanceof Failed ? e.failure : null;
         const said = classifyCreateError(failure?.kind ?? null, failure?.message ?? null);
-        state.set({ ...state(), error: "raw" in said ? said.raw : t(said.key) });
+        state.set({ ...state(), error: "raw" in said ? said.raw : t(said.key), dirBusy: failure?.kind === "dir_busy" });
       }
       throw e;
     } finally {
@@ -185,6 +189,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
         ...change,
         ...(resetLevel || cleared ? { level: null, levelAgent: null, levelModel: null } : null),
         error: null,
+        dirBusy: false,
       });
     },
     goal: (on: boolean) => state.set({ ...state(), goal: on }),

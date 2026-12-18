@@ -13,6 +13,7 @@ import { Approval, asksFrom, type Ask } from "./Approval";
 import { Composer } from "./Composer";
 import type { ComposerState } from "./state";
 import { agentChoices, cachedLevelsFor, pickAgent, recentCommands } from "./model";
+import { busyRun } from "../automations/model";
 
 export type SessionComposerDeps = {
   desktop: boolean;
@@ -40,6 +41,7 @@ export type SessionComposerDeps = {
   onStop: () => Promise<unknown>;
   onWorkerBack: () => void;
   sendKey: () => SendKey | null;
+  onOpen: (selection: ThreadSelection) => void;
 };
 
 /** The input card for the selected session or the new-session draft, with its pending permission requests. */
@@ -173,6 +175,14 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
         ) : null
       }
       error={() => (deps.isDraft() ? draft.current().error : actions.error())}
+      busy={() => {
+        const d = draft.current();
+        const sel = selected();
+        const at = deps.isDraft() ? (d.dirBusy && d.owner ? { machine: d.owner, dir: d.dir, except: null } : null) : actions.dirBusy() && sel && session() ? { machine: sel.machine, dir: session()!.dir, except: sel.session } : null;
+        const core = at && deps.coreFor(at.machine);
+        const run = at && core ? busyRun(core.sessions(), core.automations(), at.dir, at.except) : null;
+        return run && at ? { name: run.automation.name, open: () => deps.onOpen({ machine: at.machine, session: run.session.id, thread: "main" }) } : null;
+      }}
       inputRef={deps.inputRef}
     />
   );

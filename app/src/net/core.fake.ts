@@ -1,5 +1,6 @@
 import { expect } from "nsh/test";
 import type { Link } from "./core";
+import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Session } from "../protocol/Session";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -21,6 +22,9 @@ export class FakeCore {
   configs: { link: FakeLink; id: number; params: unknown }[] = [];
   goals: { link: FakeLink; id: number; params: unknown }[] = [];
   swarms: { link: FakeLink; id: number; params: unknown }[] = [];
+  /** `automations.list` requests; answered with `automationList` unless it is null. */
+  automationLists: { link: FakeLink; id: number }[] = [];
+  automationList: AutomationEntry[] | null = [];
   /** Answers for the next thread.reads in order: null answers normally; a function gives the frame to send instead, undefined to send nothing, or null to answer normally. */
   faults: (((id: number, params: ReadParams) => unknown) | null)[] = [];
   /** The thread.read requests in order. */
@@ -86,6 +90,11 @@ export class FakeLink implements Link {
     if (request.method === "sessions.list") {
       if (this.core.holdList) this.core.listed.push({ link: this, id: request.id, params: request.params });
       else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: { sessions: [], more: false } } });
+      return;
+    }
+    if (request.method === "automations.list") {
+      this.core.automationLists.push({ link: this, id: request.id });
+      if (this.core.automationList) this.push({ type: "reply", id: request.id, reply: { method: "automations.list", result: this.core.automationList } });
       return;
     }
     if (request.method === "session.create") {

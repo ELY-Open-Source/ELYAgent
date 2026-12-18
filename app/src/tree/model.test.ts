@@ -300,3 +300,17 @@ test("readUpTo marks a turn end read only while the pushed main thread is on scr
   expect(readUpTo({ ...on, shown: true, online: true })).toBe(9);
   expect(readUpTo({ ...on, session: makeSession({ ended: 9, seen: 9 }) })).toBeNull();
 });
+
+test("runs of automations stay out of folder groups but still need you and archive as before (T129)", () => {
+  const sessions = [
+    makeSession({ id: "plain", dir: "/w" }),
+    makeSession({ id: "run", dir: "/w", automation: "a1" }),
+    makeSession({ id: "only", dir: "/runs", automation: "a1" }),
+    makeSession({ id: "asks", dir: "/w", automation: "a1", status: "stuck" }),
+    makeSession({ id: "old", dir: "/w", automation: "a1", archived: true }),
+  ];
+  const isRun = (_m: string, s: Session) => s.automation === "a1";
+  const keys = sidebarRows([{ machine: mac, sessions }], null, none, "", 32, isRun).rows.map((r) => r.key);
+  expect(keys).toEqual([SECTION_KEY.inbox, "session:mac:asks", folderKey("mac", "/w"), "session:mac:plain", SECTION_KEY.archived, "session:mac:old"]);
+  expect(sidebarRows([{ machine: mac, sessions }], null, none).rows.map((r) => r.key)).toContain("session:mac:run");
+});

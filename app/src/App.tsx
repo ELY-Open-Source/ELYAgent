@@ -1,6 +1,7 @@
 import { batch, cleanup, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, Storage, untracked, View, type ViewRef } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
+import { createAutomations } from "./automations/view";
 import { DesktopLayout } from "./chrome/DesktopLayout";
 import { WINDOW_BAR_H } from "./chrome/WindowBar";
 import type { Attach } from "./protocol/Attach";
@@ -43,7 +44,7 @@ import { bindCommands, CommandPalette } from "./commands/Palette";
 import { createShortcuts } from "./commands/shortcuts";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { showTray } from "./tray/icon";
-import { canCreate, fallbackSelection, isSelected, readUpTo, selectionExists, type ThreadSelection } from "./tree/model";
+import { canCreate, fallbackSelection, isSelected, readUpTo, selectionExists, unread, type ThreadSelection } from "./tree/model";
 import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
 import { SessionTree, type TreeControls } from "./tree/SessionTree";
 
@@ -131,10 +132,14 @@ function App(props: { prefs: PrefsStore }) {
     }
   };
 
-  const draft = newDraft(machines, () => selected() === null);
+  const draft = newDraft(machines, () => selected() === null && !automations.open());
   const activeMachineId = computed(() => selected()?.machine ?? draft.machine()?.id ?? null);
   const catalogs = machineCatalogs(coreFor, activeMachineId);
   const input = caret();
+  const automations = createAutomations({ machines, coreFor, draft: draft.current, listedAgents: (m) => catalogs.listedAgents(m), agentsFailed: (m) => catalogs.agentsFailed(m), fetchAgents: (m) => catalogs.fetchAgents(m) });
+  const runs = (pick: (s: Session) => boolean) => computed(() => machines().some((m) => m.sessions.some((s) => automations.isRun(m.machine.id, s) && pick(s))));
+  const runUnread = runs(unread);
+  const runRunning = runs((s) => s.status === "running");
 
   effect(() => {
     for (const entry of machines()) {
@@ -276,6 +281,7 @@ function App(props: { prefs: PrefsStore }) {
   const pickFromTree = (next: ThreadSelection) => {
     batch(() => {
       closeSettings(false);
+      automations.show(false);
       pick(next);
       if (!desktop) detailOpen.set(true);
     });
@@ -285,6 +291,7 @@ function App(props: { prefs: PrefsStore }) {
     if (!canCreate(machines())) return;
     batch(() => {
       closeSettings(false);
+      automations.show(false);
       const open = selected();
       const dir = session()?.dir;
       const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
@@ -294,6 +301,19 @@ function App(props: { prefs: PrefsStore }) {
     });
     input.focus();
   };
+
+  /** A new automation goes where the new session would: the open session's machine and folder, else the draft as it is. */
+  const openAutomations = () =>
+    batch(() => {
+      closeSettings(false);
+      const open = selected();
+      const dir = session()?.dir;
+      if (open) {
+        leave();
+        if (dir) draft.seed(open.machine, dir);
+      }
+      automations.show(true);
+    });
 
   const session = (): Session | null => {
     const current = selected();
@@ -615,6 +635,7 @@ function App(props: { prefs: PrefsStore }) {
     onStop: stopTurn,
     onWorkerBack: handleWorkerBack,
     sendKey,
+    onOpen: pickFromTree,
   });
 
   const renderConnection = () => (
@@ -682,12 +703,14 @@ function App(props: { prefs: PrefsStore }) {
       notice={notice}
       emptyState={desktop ? undefined : mobileEmpty}
       controls={(c) => (tree = c)}
+      automations={desktop ? { open: automations.open, onOpen: openAutomations, unread: runUnread, running: runRunning } : undefined}
+      run={desktop ? automations.isRun : undefined}
     />
   );
 
   const paletteOpen = signal(false);
   let tree: TreeControls | undefined;
-  const commands = appCommands({ selected, session, online, canContinue, dockOpen, dockMode, setDock, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen });
+  const commands = appCommands({ selected, session, online, canContinue, dockOpen, dockMode, setDock, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, openAutomations, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen });
   if (shortcuts) bindCommands(commands, shortcuts);
 
   if (!desktop) {
@@ -802,10 +825,10 @@ function App(props: { prefs: PrefsStore }) {
           shortcuts={{ table: shortcuts!, label: (id) => commands[id].label() }}
         />
       )}
-      header={renderHeader}
-      flow={mainFlow}
+      header={() => (automations.open() ? automations.header() : renderHeader())}
+      flow={() => (automations.open() ? automations.page() : mainFlow())}
       panel={() =>
-        isDraft() || !dockOpen() ? null : (
+        automations.open() || isDraft() || !dockOpen() ? null : (
           <DockPanel
             mode={dockMode}
             onMode={(mode) => setDock(true, mode)}
@@ -817,7 +840,7 @@ function App(props: { prefs: PrefsStore }) {
           />
         )
       }
-      composer={(height) => renderComposer(undefined, height)}
+      composer={(height) => (automations.open() ? null : renderComposer(undefined, height))}
       dialog={() => (
         <>
           <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />

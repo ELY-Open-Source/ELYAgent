@@ -96,6 +96,7 @@ export function sidebarRows(
   collapsed: ReadonlySet<string>,
   query = "",
   rowHeight: number = ROW,
+  run: (machine: string, session: Session) => boolean = () => false,
 ) {
   const q = fold(query);
   const rows: SidebarRow[] = [];
@@ -128,7 +129,7 @@ export function sidebarRows(
     for (const { machine, session } of inbox) pushSession(machine, session);
   }
   for (const { machine, sessions } of kept) {
-    const rest = sessions.filter((s) => !s.archived && !needsYou(s));
+    const rest = sessions.filter((s) => !s.archived && !needsYou(s) && !run(machine.id, s));
     if (q && !rest.length) continue;
     if (groups.length > 1) push({ kind: "machine", key: `machine:${machine.id}`, machine, ...at(rows.length ? MACHINE_GAP : 0) });
     const dirs = groups.find((g) => g.machine.id === machine.id)!.sessions.map((s) => s.dir);

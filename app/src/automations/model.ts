@@ -1,0 +1,150 @@
+import { t } from "nsh/i18n";
+import type { Automation } from "../protocol/Automation";
+import type { AutomationEntry } from "../protocol/AutomationEntry";
+import type { Permission } from "../protocol/Permission";
+import type { Rule } from "../protocol/Rule";
+import type { Session } from "../protocol/Session";
+import { ago } from "../tree/model";
+
+export type RuleKind = Rule["kind"];
+
+/** The editor's fields as typed; `fromForm` checks them. */
+export type Form = {
+  name: string;
+  prompt: string;
+  dir: string;
+  agent: string | null;
+  model: string | null;
+  permission: Permission;
+  goal: boolean;
+  kind: RuleKind;
+  date: string;
+  time: string;
+  minutes: string;
+  days: readonly number[];
+};
+
+const MINUTES = { min: 5, max: 525_600 } as const;
+/** The years Core's rules take (automations/rule.rs). */
+const YEARS = { min: 1971, max: 9997 } as const;
+/** Rust's `str::trim`, which Core checks names and prompts with: Unicode White_Space at both ends. */
+const trim = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+const WEEKDAYS = [1, 2, 3, 4, 5];
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+const pad = (n: number) => String(n).padStart(2, "0");
+/** Weekday names; day `d` (1 Monday to 7 Sunday) is at `d - 1`. */
+export const DAY_KEY = ["automations.day.1", "automations.day.2", "automations.day.3", "automations.day.4", "automations.day.5", "automations.day.6", "automations.day.7"] as const;
+const dayList = (days: readonly number[]) => days.map((d) => t(DAY_KEY[d - 1])).join(t("automations.days.separator"));
+
+/** The rule as the list shows it (PRD: 工作日 09:00). */
+export function ruleText(rule: Rule): string {
+  switch (rule.kind) {
+    case "once": {
+      const [date, time] = rule.at.split("T");
+      return t("automations.rule.once", { date, time });
+    }
+    case "every":
+      return t("automations.rule.every", { n: rule.minutes });
+    case "daily": {
+      const days = rule.days ?? [];
+      if (days.length === 0 || days.length === 7) return t("automations.rule.daily", { time: rule.at });
+      if (days.length === 5 && days.every((d, i) => d === WEEKDAYS[i])) return t("automations.rule.weekdays", { time: rule.at });
+      return t("automations.rule.days", { days: dayList(days), time: rule.at });
+    }
+  }
+}
+
+/** The next run relative to `now`: none, due (its time has come and it waits), or in so long. */
+export function nextText(next: number | null, now: number): string {
+  if (next === null) return t("automations.next.none");
+  if (next <= now) return t("automations.next.due");
+  const left = ago(now, next);
+  return t("automations.next.in", { time: left.key === "time.ago.now" ? t("time.ago.minutes", { n: 1 }) : t(left.key, { n: left.n }) });
+}
+
+/** The editor's fields for `a`, or for a new automation from `fresh`. */
+export function toForm(a: Automation | null, fresh: Pick<Form, "dir" | "agent" | "model" | "permission">, now: Date): Form {
+  const later = new Date(now.getTime() + 60 * 60_000);
+  const base: Form = {
+    name: "",
+    prompt: "",
+    ...fresh,
+    goal: false,
+    kind: "daily",
+    date: `${later.getFullYear()}-${pad(later.getMonth() + 1)}-${pad(later.getDate())}`,
+    time: `${pad(later.getHours())}:00`,
+    minutes: "60",
+    days: [],
+  };
+  if (!a) return base;
+  const form: Form = { ...base, name: a.name, prompt: a.prompt, dir: a.dir, agent: a.agent, model: a.model ?? null, permission: a.permission ?? "auto", goal: a.goal, kind: a.rule.kind };
+  if (a.rule.kind === "once") {
+    const [date, time] = a.rule.at.split("T");
+    return { ...form, date, time };
+  }
+  if (a.rule.kind === "every") return { ...form, minutes: String(a.rule.minutes) };
+  return { ...form, time: a.rule.at, days: a.rule.days ?? [] };
+}
+
+/** The automation to save from `form` over `base` (its id, switch, creator, and level while agent and model stay), or the key of the first field that is wrong; a one-time run already past is Core's to refuse, in its machine's time zone. */
+export function fromForm(form: Form, base: Automation): { automation: Automation } | { invalid: string } {
+  const name = trim(form.name);
+  if (!name) return { invalid: "automations.invalid.name" };
+  if (!trim(form.prompt)) return { invalid: "automations.invalid.prompt" };
+  if (!form.dir) return { invalid: "automations.invalid.folder" };
+  if (!form.agent) return { invalid: "automations.invalid.agent" };
+  let rule: Rule;
+  if (form.kind === "every") {
+    const n = /^\d+$/.test(form.minutes.trim()) ? Number(form.minutes.trim()) : NaN;
+    if (!(n >= MINUTES.min && n <= MINUTES.max)) return { invalid: "automations.invalid.minutes" };
+    rule = { kind: "every", minutes: n };
+  } else {
+    const time = form.time.trim();
+    const hm = TIME.exec(time);
+    if (form.kind === "once") {
+      const date = form.date.trim();
+      const ymd = DATE.exec(date);
+      const [y, m, d] = ymd ? [Number(ymd[1]), Number(ymd[2]), Number(ymd[3])] : [0, 0, 0];
+      const day = new Date(Date.UTC(y, m - 1, d));
+      if (y < YEARS.min || y > YEARS.max || day.getUTCMonth() !== m - 1 || day.getUTCDate() !== d) return { invalid: "automations.invalid.date" };
+      if (!hm) return { invalid: "automations.invalid.time" };
+      rule = { kind: "once", at: `${date}T${time}` };
+    } else {
+      if (!hm) return { invalid: "automations.invalid.time" };
+      const days = [...new Set(form.days)].sort((a, b) => a - b);
+      rule = days.length ? { kind: "daily", at: time, days } : { kind: "daily", at: time };
+    }
+  }
+  const same = form.agent === base.agent && form.model === (base.model ?? null);
+  return {
+    automation: {
+      id: base.id,
+      name,
+      prompt: form.prompt,
+      dir: form.dir,
+      agent: form.agent,
+      ...(form.model ? { model: form.model } : null),
+      ...(same && base.level ? { level: base.level } : null),
+      permission: form.permission,
+      goal: form.goal,
+      rule,
+      enabled: base.enabled,
+      creator: base.creator,
+    },
+  };
+}
+
+/** Whether `s` is a run of an automation that still exists. */
+export const isRun = (s: Session, entries: readonly AutomationEntry[]) => s.automation !== undefined && entries.some((e) => e.automation.id === s.automation);
+
+/** The running run, other than `except`, that holds `dir` (A84), with its automation. */
+export function busyRun(sessions: readonly Session[], entries: readonly AutomationEntry[], dir: string, except: string | null) {
+  for (const s of sessions) {
+    if (s.id === except || s.dir !== dir || s.status !== "running" || !s.automation) continue;
+    const entry = entries.find((e) => e.automation.id === s.automation);
+    if (entry) return { session: s, automation: entry.automation };
+  }
+  return null;
+}

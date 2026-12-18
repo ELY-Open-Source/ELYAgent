@@ -1,0 +1,266 @@
+import { expect, open, test } from "nsh/test";
+
+const VIEW = { width: 1200, height: 760, platform: "windows" } as const;
+const log = (app: Awaited<ReturnType<typeof open>>) => app.texts().find((s) => s.startsWith("log:"))!.slice(4).split("|").filter(Boolean);
+
+test("the automations row sits under New session, marks unread and running runs, and runs stay out of the folder groups (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.waitFor("id:automations");
+  const top = app.layout("id:new-session")!;
+  expect(app.layout("id:automations")!.y).toBe(top.y + top.height);
+  expect(app.accessibility("id:automations")!.label).toBe("Automations");
+  expect(app.shows("id:session:local:p")).toBe(true);
+  expect(app.count("id:session:local:r1")).toBe(0);
+  expect(app.shows("id:automations-unread")).toBe(false);
+  await app.host.send("run-status", "running");
+  await app.waitFor("id:automations-breath");
+  expect(app.accessibility("id:automations")!.label).toBe("Automations, Automation running");
+  await app.host.send("run-status", "waiting");
+  await app.host.send("run-ended");
+  await app.waitFor("id:automations-unread");
+  expect(app.shows("id:automations-breath")).toBe(false);
+  expect(app.accessibility("id:automations")!.label).toBe("Automations, unread runs");
+  await app.press("id:automations");
+  await app.waitFor("id:automations-page");
+  expect(app.accessibility("id:automations")!.selected).toBe(true);
+});
+
+test("each automation is one row: agent and error marks, rule, folder, next run and its switch, which saves enabled (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.waitFor("id:automation:a1");
+  expect(app.shows("id:automation:a1 >> text:Nightly tests")).toBe(true);
+  expect(app.shows("id:automation:a1 >> text:Weekdays 09:00 · pay")).toBe(true);
+  expect(app.shows("text:In 1h")).toBe(true);
+  expect(app.count("id:automation-agent-mark:a1")).toBe(0);
+  expect(app.accessibility("id:automation-agent-mark:a2")!.label).toBe("Created by agent");
+  expect(app.accessibility("id:automation-error-mark:a2")!.label).toBe("Last run failed: agent exited");
+  expect(app.shows("text:Not scheduled")).toBe(true);
+  await app.press("id:automation-toggle:a2");
+  await app.waitUntil(() => log(app).some((l) => l.startsWith("save:a2:Triage:true:")));
+  await app.host.send("fail");
+  await app.press("id:automation-toggle:a1");
+  await app.waitFor("id:automation-switch-error:a1");
+  expect(app.shows("text:Failed to save: a name is 1 to 100 characters")).toBe(true);
+});
+
+test("a row opens its editor in place: wrong fields are named before saving, Run now reports it started, Delete asks once more (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-editor");
+  expect(log(app)).toContain("agents:local");
+  await app.clear("id:automation-name");
+  await app.press("id:automation-save");
+  expect(app.shows("text:Enter a name")).toBe(true);
+  await app.type("id:automation-name", "Morning tests");
+  expect(app.count("id:automation-error")).toBe(0);
+  await app.host.send("push");
+  await app.waitFor("text:In 2h");
+  await app.press("id:automation-kind:every");
+  await app.clear("id:automation-minutes");
+  await app.type("id:automation-minutes", "3");
+  await app.press("id:automation-save");
+  expect(app.shows("text:Enter 5 to 525600 minutes")).toBe(true);
+  await app.clear("id:automation-minutes");
+  await app.type("id:automation-minutes", "45");
+  await app.press("id:automation-run");
+  await app.waitFor("id:automation-started");
+  expect(log(app)).toContain("run:a1");
+  await app.press("id:automation-delete");
+  expect(app.accessibility("id:automation-delete")!.label).toBe("Confirm delete");
+  expect(log(app).some((l) => l.startsWith("delete"))).toBe(false);
+  await app.press("id:automation-save");
+  await app.waitUntil(() => app.count("id:automation-editor") === 0);
+  expect(log(app)).toContain('save:a1:Morning tests:true:{"kind":"every","minutes":45}:claude/-:auto:false');
+});
+
+test("Delete twice removes the automation; a new one from the title's New key saves daily on the days picked (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.press("id:automation-row:a2");
+  await app.press("id:automation-delete");
+  await app.press("id:automation-delete");
+  await app.waitUntil(() => app.count("id:automation:a2") === 0);
+  expect(log(app)).toContain("delete:a2");
+  await app.press("id:automations-new");
+  await app.waitFor("id:automation-new");
+  await app.type("id:automation-name", "Standup notes");
+  await app.type("id:automation-prompt", "summarize yesterday");
+  await app.host.send("draft");
+  await app.host.send("run-status", "running");
+  await app.host.send("push");
+  await app.press("id:automation-day:3");
+  await app.press("id:automation-day:1");
+  await app.press("id:automation-goal");
+  await app.press("id:automation-permission:plan");
+  await app.press("id:automation-save");
+  await app.waitFor("id:automation:a3");
+  const saved = log(app).find((l) => l.startsWith("save:new:"))!;
+  expect(saved).toMatch(/^save:new:Standup notes:true:\{"kind":"daily","at":"\d\d:00","days":\[1,3\]\}:claude\/-:plan:true$/);
+  expect(app.count("id:automation-new")).toBe(0);
+});
+
+test("a folder held by an automation's run names it in the input card with a link that opens the run (A84, T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.waitFor("id:composer");
+  expect(app.count("id:composer-busy")).toBe(0);
+  await app.host.send("busy");
+  await app.waitFor("id:composer-busy");
+  expect(app.count("id:composer-error")).toBe(0);
+  expect(app.shows('text:Folder is busy with automation "Nightly tests"')).toBe(true);
+  await app.press("id:composer-busy-open");
+  expect(log(app)).toContain("open:r1");
+});
+
+test("as App makes it: the title's New key opens an editor seeded from the draft, its save reaches the machine's Core, and a machine gone fails the save with its reason, keeping the editor (T129)", async () => {
+  const app = await open("./view.fixture.tsx", VIEW);
+  await app.waitFor("id:automations-new");
+  expect(app.shows("text:Automations")).toBe(true);
+  expect(app.shows("id:automations-empty")).toBe(true);
+  expect(log(app)).toContain("agents:m");
+  await app.press("id:automations-new");
+  await app.waitFor("id:automation-new");
+  await app.type("id:automation-name", "Nightly");
+  await app.type("id:automation-prompt", "test");
+  await app.press("id:automation-save");
+  await app.waitFor("id:automation:a1");
+  const saved = log(app).find((l) => l.startsWith("automations.save:"))!;
+  expect(saved).toContain('"dir":"/work/pay"');
+  expect(saved).toContain('"agent":"claude"');
+  expect(saved).toContain('"id":""');
+  await app.press("id:automations-new");
+  await app.type("id:automation-name", "Later");
+  await app.type("id:automation-prompt", "test");
+  await app.host.send("drop");
+  await app.press("id:automation-save");
+  await app.waitFor("text:Failed to save: machine m offline");
+  expect(app.shows("id:automation-new")).toBe(true);
+});
+
+test("while a row's save is in flight the other rows, its rule and permission keys and its switch stay still; the outcome lands in that editor (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-editor");
+  expect(app.accessibility("id:automation-toggle:a1")!.disabled).toBe(true);
+  await app.host.send("hold");
+  await app.host.send("fail");
+  await app.press("id:automation-save");
+  await app.waitUntil(() => app.accessibility("id:automation-row:a2")!.disabled === true);
+  expect(app.accessibility("id:automation-row:a1")!.disabled).toBe(true);
+  expect(app.accessibility("id:automation-kind:every")!.disabled).toBe(true);
+  expect(app.accessibility("id:automation-permission:ask")!.disabled).toBe(true);
+  await app.host.send("release");
+  await app.waitFor("text:Failed to save: a name is 1 to 100 characters");
+  expect(app.shows("id:automation-editor")).toBe(true);
+  expect(app.accessibility("id:automation-row:a2")!.disabled).toBe(false);
+});
+
+test("a switch in flight keeps its row from opening and switching again; a run that fails after one that started shows only the failure (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.host.send("hold");
+  await app.press("id:automation-toggle:a2");
+  await app.waitUntil(() => app.accessibility("id:automation-toggle:a2")!.disabled === true);
+  expect(app.accessibility("id:automation-row:a2")!.disabled).toBe(true);
+  await app.host.send("release");
+  await app.waitUntil(() => app.accessibility("id:automation-toggle:a2")!.disabled === false);
+  await app.press("id:automation-row:a1");
+  await app.press("id:automation-run");
+  await app.waitFor("id:automation-started");
+  await app.host.send("run-fail");
+  await app.press("id:automation-run");
+  await app.waitFor("text:Failed to run: folder busy");
+  expect(app.count("id:automation-started")).toBe(0);
+});
+
+test("with no agents listed the editor still shows the saved agent, and pressing the empty menu asks for agents again (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.host.send("no-agents");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-editor");
+  expect(app.shows("id:automation-agent >> text:claude")).toBe(true);
+  const before = log(app).filter((l) => l === "agents:local").length;
+  await app.press("id:automation-agent");
+  await app.waitUntil(() => log(app).filter((l) => l === "agents:local").length > before);
+});
+
+test("a new automation's editor stays on the machine New was pressed for: it outlives that machine going away and another coming, and saves there once back (T129)", async () => {
+  const app = await open("./view.fixture.tsx", VIEW);
+  await app.host.send("second");
+  await app.press("id:automations-new");
+  await app.type("id:automation-name", "Keep");
+  await app.type("id:automation-prompt", "test");
+  await app.host.send("offline");
+  await app.waitUntil(() => app.accessibility("id:automation-save")!.disabled === true);
+  expect(app.shows("id:automation-new")).toBe(true);
+  await app.host.send("online");
+  await app.waitUntil(() => app.accessibility("id:automation-save")!.disabled === false);
+  await app.press("id:automation-save");
+  await app.waitFor("id:automation:a1");
+  expect(log(app).find((l) => l.startsWith("automations.save:"))).toContain('"name":"Keep"');
+});
+
+test("a save that ends after its editor left the screen does not close the new editor opened since (T129)", async () => {
+  const app = await open("./view.fixture.tsx", VIEW);
+  await app.press("id:automations-new");
+  await app.type("id:automation-name", "First");
+  await app.type("id:automation-prompt", "test");
+  await app.host.send("hold");
+  await app.press("id:automation-save");
+  await app.waitUntil(() => log(app).some((l) => l.startsWith("automations.save:")));
+  await app.host.send("leave");
+  await app.host.send("enter");
+  await app.press("id:automations-new");
+  await app.type("id:automation-name", "Second");
+  await app.host.send("release");
+  await app.waitFor("id:automation:a1");
+  expect(app.shows("id:automation-new")).toBe(true);
+});
+
+test("when the machine's last agents.list failed, the editor offers no cached agents and shows the saved id (T129)", async () => {
+  const app = await open("./view.fixture.tsx", VIEW);
+  await app.press("id:automations-new");
+  await app.waitFor("id:automation-agent >> text:Claude Code");
+  await app.press("id:automation-cancel");
+  await app.host.send("agents-fail");
+  await app.press("id:automations-new");
+  await app.waitFor("id:automation-agent >> text:claude");
+  expect(app.shows("id:automation-agent >> text:Claude Code")).toBe(false);
+});
+
+test("a switch's failure clears once the row saves from its editor (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.host.send("fail");
+  await app.press("id:automation-toggle:a2");
+  await app.waitFor("id:automation-switch-error:a2");
+  await app.host.send("ok");
+  await app.press("id:automation-row:a2");
+  await app.press("id:automation-save");
+  await app.waitUntil(() => !app.shows("id:automation-editor"));
+  expect(app.count("id:automation-switch-error:a2")).toBe(0);
+});
+
+test("a saved Plan is sent as auto for an agent known without a plan mode, and kept while the agent is unknown (T129)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.host.send("plan-saved");
+  await app.host.send("no-plan");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-editor");
+  expect(app.count("id:automation-permission:plan")).toBe(0);
+  await app.press("id:automation-save");
+  await app.waitUntil(() => log(app).some((l) => l.startsWith("save:a1:")));
+  expect(log(app).find((l) => l.startsWith("save:a1:"))).toContain("claude/-:auto:");
+  await app.host.send("no-agents");
+  await app.host.send("plan-saved");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-editor");
+  expect(app.accessibility("id:automation-permission:plan")!.selected).toBe(true);
+  await app.press("id:automation-save");
+  await app.waitUntil(() => log(app).filter((l) => l.startsWith("save:a1:")).length === 2);
+  expect(log(app).filter((l) => l.startsWith("save:a1:"))[1]).toContain("claude/-:plan:");
+});

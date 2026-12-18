@@ -21,6 +21,7 @@ export type AppCommandDeps = {
   toggleSettings: () => void;
   canCreate: () => boolean;
   startNewSession: (at: null) => void;
+  openAutomations: () => void;
   stopTurn: () => Promise<unknown>;
   resume: () => void;
   deleteTarget: Signal<DeleteTarget | null>;
@@ -47,6 +48,7 @@ export function appCommands(d: AppCommandDeps): Commands {
   return {
     palette: { label: () => t("palette.title"), can: () => true, run: () => d.palette.set(!d.palette()) },
     new: { label: () => t("session.new"), can: d.canCreate, run: () => d.startNewSession(null) },
+    automations: { label: () => t("automations.title"), can: () => true, run: d.openAutomations },
     search: { label: () => t("tree.search"), can: () => !d.settings.wanted(), run: () => d.tree()?.search() },
     settings: { label: () => t("settings.title"), can: () => true, run: d.toggleSettings },
     panel: { label: () => t(d.dockOpen() ? "panel.close" : "panel.open"), can: hasSession, run: () => d.setDock(!d.dockOpen(), d.dockMode()) },

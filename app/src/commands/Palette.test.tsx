@@ -45,7 +45,7 @@ test("the chosen command stays chosen when a push changes the rows, Return then 
   expect(app.accessibility("id:palette:new")!.selected).toBe(true);
   expect(app.shows("id:palette:new")).toBe(true);
   await app.clear("id:palette-field");
-  for (let i = 0; i < 8; i++) await app.keyboard.press("down");
+  for (let i = 0; i < 9; i++) await app.keyboard.press("down");
   expect(app.accessibility("id:palette:stop")!.selected).toBe(true);
   await app.host.send("push-running");
   await app.waitUntil(() => app.count("id:palette:stop") === 0);

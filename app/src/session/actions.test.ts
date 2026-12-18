@@ -230,3 +230,23 @@ test("a refused session.send shows Core's reason on that session, carries the at
   sel.set({ machine: "local", session: "s1", thread: "main" });
   expect(actions.error()).toBe("Failed to send: image signature does not match image/png");
 });
+
+test("a send refused because the folder is busy is marked dirBusy on its session only, until that session's next action (T129)", async () => {
+  const sel = signal<ThreadSelection | null>({ machine: "local", session: "s1", thread: "main" });
+  let refuse: Error | null = new Failed({ kind: "dir_busy", message: "busy" });
+  const fakeCore = { call: () => (refuse ? Promise.reject(refuse) : Promise.resolve()) } as unknown as Core;
+  const actions = createSessionActions({ selected: sel, coreFor: () => fakeCore, onDraftGoal: () => {} });
+  await actions.send("go", []).catch(() => {});
+  expect(actions.dirBusy()).toBe(true);
+  sel.set({ machine: "local", session: "s2", thread: "main" });
+  expect(actions.dirBusy()).toBe(false);
+  sel.set({ machine: "local", session: "s1", thread: "main" });
+  expect(actions.dirBusy()).toBe(true);
+  refuse = new Failed({ kind: "io", message: "disk" });
+  await actions.send("go", []).catch(() => {});
+  expect(actions.dirBusy()).toBe(false);
+  expect(actions.error()).toBe("Failed to send: disk");
+  refuse = null;
+  await actions.send("go", []);
+  expect(actions.error()).toBeNull();
+});

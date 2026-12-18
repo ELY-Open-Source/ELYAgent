@@ -56,6 +56,10 @@ export type SessionTreeProps = {
   emptyState?: () => JSX.Element | null;
   /** Hands the caller the search and rename the command palette runs. */
   controls?: (c: TreeControls) => void;
+  /** The automations row under New session (PRD 自动化页). */
+  automations?: { open: () => boolean; onOpen: () => void; unread: () => boolean; running: () => boolean };
+  /** Runs of automations stay out of folder groups. */
+  run?: (machine: string, session: Session) => boolean;
 };
 
 type Kind<K extends SidebarRow["kind"]> = Extract<SidebarRow, { kind: K }>;
@@ -478,7 +482,7 @@ export function SessionTree(props: SessionTreeProps) {
   const folded = signal<ReadonlySet<string>>(new Set());
   const shut = () => (query() ? folded : collapsed);
 
-  const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H));
+  const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H, props.run));
   const spot = computed<Spot | null>(
     () => {
       const { rows: all, target } = model();
@@ -629,6 +633,35 @@ export function SessionTree(props: SessionTreeProps) {
             {t("session.new")}
           </Text>
         </View>
+        {props.automations ? (
+          <View
+            testID="automations"
+            role="button"
+            accessibilityLabel={[props.automations.unread() ? t("automations.unread", { title: t("automations.title") }) : t("automations.title"), ...(props.automations.running() ? [t("automations.running")] : [])].join(", ")}
+            accessibilityState={{ selected: props.automations.open() }}
+            accessibilityElementsHidden={searching()}
+            importantForAccessibility={searching() ? "no-hide-descendants" : "auto"}
+            disabled={searching()}
+            focusable={!searching()}
+            onPress={props.automations.onOpen}
+            hoverStyle={props.automations.open() ? undefined : { backgroundColor: wash() }}
+            activeStyle={{ backgroundColor: lit() }}
+            focusVisibleStyle={{ backgroundColor: lit() }}
+            style={{
+              ...line(CTRL_H),
+              ...(searching() ? { position: "absolute", top: 0, left: 0, right: 0, pointerEvents: "none" } : null),
+              ...(props.automations.open() ? { backgroundColor: lit() } : null),
+              opacity: newShown,
+              ...tactile("background-color"),
+            }}
+          >
+            <View style={box}>{props.automations.running() ? <Breath testID="automations-breath" /> : <Icon glyph="loop" size="small" />}</View>
+            <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
+              {t("automations.title")}
+            </Text>
+            {props.automations.unread() ? <View testID="automations-unread" class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0 }} /> : null}
+          </View>
+        ) : null}
         <View
           ref={(r) => (searchRow = r)}
           testID="search"

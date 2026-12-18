@@ -5,6 +5,7 @@ import { failureText } from "../panel/files";
 export const COMMANDS = [
   "palette",
   "new",
+  "automations",
   "search",
   "settings",
   "panel",
@@ -30,6 +31,7 @@ export type CommandId = (typeof COMMANDS)[number];
 export const DEFAULT_KEYS: Readonly<Record<CommandId, string | null>> = {
   palette: "mod+k",
   new: "mod+n",
+  automations: null,
   search: "mod+f",
   settings: "mod+,",
   panel: "mod+j",

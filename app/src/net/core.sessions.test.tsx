@@ -431,3 +431,64 @@ test("an automations push replaces the list and keeps the connection", async () 
   core.close();
   expect(kept).toBe(true);
 });
+
+test("each connection lists automations once after sessions; a failed list is shown until the next connection answers (T129)", async () => {
+  const fake = new FakeCore();
+  const entry = { automation: { id: "a", name: "n", prompt: "p", dir: "/d", agent: "x", goal: false, rule: { kind: "every" as const, minutes: 5 }, enabled: true, creator: { kind: "person" as const } }, next: 1 };
+  fake.automationList = null;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => fake.automationLists.length === 1);
+  const first = fake.automationLists[0];
+  first.link.push({ type: "fail", id: first.id, error: { kind: "io", message: "disk" } });
+  await until(() => core.automationsError() === "disk");
+  expect(core.automations()).toEqual([]);
+  fake.automationList = [entry];
+  first.link.end();
+  await until(() => core.automations().length === 1);
+  const second = fake.automationLists.length;
+  core.close();
+  expect(core.automationsError()).toBeNull();
+  expect(second).toBe(2);
+});
+
+test("an automations.list reply that crossed a push does not undo it (T129)", async () => {
+  const fake = new FakeCore();
+  const entry = (id: string) => ({ automation: { id, name: id, prompt: "p", dir: "/d", agent: "x", goal: false, rule: { kind: "every" as const, minutes: 5 }, enabled: true, creator: { kind: "person" as const } }, next: 1 });
+  fake.automationList = null;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => fake.automationLists.length === 1);
+  const { link, id } = fake.automationLists[0];
+  link.push({ type: "automations", automations: [entry("new")] });
+  link.push({ type: "reply", id, reply: { method: "automations.list", result: [entry("old")] } });
+  await until(() => core.automationsError() === null && core.automations()[0]?.automation.id === "new");
+  link.push({ type: "session", id: "s", session: null });
+  await new Promise((done) => setTimeout(done, 20));
+  core.close();
+  expect(core.automations().map((e) => e.automation.id)).toEqual(["new"]);
+});
+
+test("an automations push clears a failed list, and a list failure that crossed a push is not shown (T129)", async () => {
+  const fake = new FakeCore();
+  const entry = { automation: { id: "a", name: "n", prompt: "p", dir: "/d", agent: "x", goal: false, rule: { kind: "every" as const, minutes: 5 }, enabled: true, creator: { kind: "person" as const } }, next: 1 };
+  fake.automationList = null;
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => fake.automationLists.length === 1);
+  const first = fake.automationLists[0];
+  first.link.push({ type: "fail", id: first.id, error: { kind: "io", message: "disk" } });
+  await until(() => core.automationsError() === "disk");
+  first.link.push({ type: "automations", automations: [entry] });
+  await until(() => core.automationsError() === null);
+  first.link.end();
+  await until(() => fake.automationLists.length === 2);
+  const second = fake.automationLists[1];
+  second.link.push({ type: "automations", automations: [] });
+  second.link.push({ type: "fail", id: second.id, error: { kind: "io", message: "late" } });
+  second.link.push({ type: "session", id: "s", session: null });
+  await new Promise((done) => setTimeout(done, 20));
+  core.close();
+  expect(core.automationsError()).toBeNull();
+  expect(core.automations()).toEqual([]);
+});

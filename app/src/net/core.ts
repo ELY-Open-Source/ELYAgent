@@ -128,8 +128,12 @@ export class Core {
   readonly sessions = signal<Session[]>([]);
   /** True once this connection's `sessions.list` came back; until then `sessions` may be an earlier Core's. */
   readonly listed = signal(false);
-  /** The automation list as Core last pushed it. */
+  /** The automation list as Core last pushed or listed it. */
   readonly automations = signal<AutomationEntry[]>([]);
+  /** Why this connection's `automations.list` failed; null once it answered. */
+  readonly automationsError = signal<string | null>(null);
+  /** Pushes seen: a list reply that crossed a push is older than it. */
+  private automationPushes = 0;
   private link: Link | null = null;
   private next = 1;
   private waiting = new Map<number, Waiter>();
@@ -419,7 +423,9 @@ export class Core {
         return;
       }
       case "automations":
+        this.automationPushes++;
         this.automations.set(frame.automations);
+        this.automationsError.set(null);
         return;
       default:
         throw new Error(`unknown frame type ${(frame as { type?: unknown }).type}`);
@@ -446,8 +452,23 @@ export class Core {
       return;
     }
     if (this.link === link) this.listed.set(true);
+    if (this.link === link) void this.listAutomations(link);
     if (this.current && !(await this.fill(this.current))) return;
     if (this.link === link) this.attempt = 0;
+  }
+
+  /** Core pushes automation changes but no first list, so each connection reads it once. */
+  private async listAutomations(link: Link): Promise<void> {
+    const pushes = this.automationPushes;
+    try {
+      const all = await this.call("automations.list");
+      if (this.link !== link) return;
+      if (this.automationPushes === pushes) this.automations.set(all);
+      this.automationsError.set(null);
+    } catch (e) {
+      console.error(`core: automations.list after connect failed: ${e}`);
+      if (this.link === link && this.automationPushes === pushes) this.automationsError.set(e instanceof Failed ? e.failure.message : String(e));
+    }
   }
 
   /** Accepts a session snapshot if not deleted and strictly newer than any revision already confirmed on this connection. */

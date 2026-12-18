@@ -28,12 +28,12 @@ export type SessionActionsDeps = {
 
 /** Encapsulates mid-session config/Goal/Swarm mutations and their per-session inline composer errors, each kept on its session until that session's next action. */
 export function createSessionActions(deps: SessionActionsDeps) {
-  const errors = signal<ReadonlyMap<string, string>>(new Map());
+  const errors = signal<ReadonlyMap<string, { text: string; dirBusy: boolean }>>(new Map());
 
-  const setError = (key: string, message: string) => {
+  const setError = (key: string, message: string, dirBusy = false) => {
     untracked(() => {
       const next = new Map(errors());
-      next.set(key, message);
+      next.set(key, { text: message, dirBusy });
       errors.set(next);
     });
   };
@@ -59,7 +59,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
       await target.call("session.send", attach.length ? { session: current.session, text, attach } : { session: current.session, text });
     } catch (e) {
       console.error(`app: session.send failed for ${key}: ${e}`);
-      setError(key, t("composer.error.send_failed", { reason: e instanceof Failed ? e.failure.message : String(e) }));
+      setError(key, t("composer.error.send_failed", { reason: e instanceof Failed ? e.failure.message : String(e) }), e instanceof Failed && e.failure.kind === "dir_busy");
       throw e;
     }
   };
@@ -147,7 +147,12 @@ export function createSessionActions(deps: SessionActionsDeps) {
   return {
     error: () => {
       const key = sessionErrorKey(deps.selected());
-      return key ? (errors().get(key) ?? null) : null;
+      return key ? (errors().get(key)?.text ?? null) : null;
+    },
+    /** Whether the selected session's last send failed because another session runs in its folder (A84). */
+    dirBusy: () => {
+      const key = sessionErrorKey(deps.selected());
+      return key ? errors().get(key)?.dirBusy === true : false;
     },
     clearError,
     send,

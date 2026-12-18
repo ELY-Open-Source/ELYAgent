@@ -103,6 +103,8 @@ export type ComposerProps = {
   lead?: () => JSX.Element | null;
   /** Why the draft could not be sent, over the card. */
   error?: () => string | null;
+  /** The folder is held by an automation's run (A84): its name and how to open the run, shown in place of the error. */
+  busy?: () => { name: string; open: () => void } | null;
   /** Receives the input while it is mounted and `undefined` after, so the caller can put the caret in it. */
   inputRef?: (ref: InputRef | undefined) => void;
   /** The desktop's send key (null or absent: return types a line break). */
@@ -760,9 +762,22 @@ export function Composer(props: ComposerProps) {
     <View testID="composer" style={{ paddingHorizontal: padX(), paddingBottom: padBottom(), alignItems: "center" }}>
       <View style={{ width: "100%", maxWidth: content, gap: gapY() }}>
         {props.error?.() && (!compact() || slot() === "notes") ? (
-          <Text testID="composer-error" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
-            {props.error!()!}
-          </Text>
+          props.busy?.() ? (
+            <View testID="composer-busy" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(2) }}>
+              <Text class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+                {t("busy.automation", { name: props.busy()!.name })}
+              </Text>
+              <View testID="composer-busy-open" role="link" accessibilityLabel={t("busy.open")} onPress={() => props.busy?.()?.open()} hoverStyle={{ opacity: 0.78 }} style={tactile("opacity")}>
+                <Text class="text-accent" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+                  {t("busy.open")}
+                </Text>
+              </View>
+            </View>
+          ) : (
+            <Text testID="composer-error" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+              {props.error!()!}
+            </Text>
+          )
         ) : null}
         {queueCard() ? (
           <Queue

@@ -1,0 +1,169 @@
+_version: 2
+automations.title:
+  en: "Automations"
+  zh-CN: "自动化"
+automations.unread:
+  en: "%{title}, unread runs"
+  zh-CN: "%{title}，有未读运行"
+automations.running:
+  en: "Automation running"
+  zh-CN: "有自动化正在运行"
+automations.new:
+  en: "New automation"
+  zh-CN: "新建自动化"
+automations.empty:
+  en: "No automations yet. Create one here or ask an agent in a session to schedule a recurring task."
+  zh-CN: "暂无自动化。可在此新建，或在会话中让 agent 创建定时任务。"
+automations.rule.once:
+  en: "Once %{date} %{time}"
+  zh-CN: "单次 %{date} %{time}"
+automations.rule.every:
+  en: "Every %{n} min"
+  zh-CN: "每 %{n} 分钟"
+automations.rule.daily:
+  en: "Daily %{time}"
+  zh-CN: "每天 %{time}"
+automations.rule.weekdays:
+  en: "Weekdays %{time}"
+  zh-CN: "工作日 %{time}"
+automations.rule.days:
+  en: "%{days} %{time}"
+  zh-CN: "%{days} %{time}"
+automations.day.1:
+  en: "Mon"
+  zh-CN: "周一"
+automations.day.2:
+  en: "Tue"
+  zh-CN: "周二"
+automations.day.3:
+  en: "Wed"
+  zh-CN: "周三"
+automations.day.4:
+  en: "Thu"
+  zh-CN: "周四"
+automations.day.5:
+  en: "Fri"
+  zh-CN: "周五"
+automations.day.6:
+  en: "Sat"
+  zh-CN: "周六"
+automations.day.7:
+  en: "Sun"
+  zh-CN: "周日"
+automations.days.separator:
+  en: ", "
+  zh-CN: "、"
+automations.next.in:
+  en: "In %{time}"
+  zh-CN: "%{time}后"
+automations.next.due:
+  en: "Due now"
+  zh-CN: "待运行"
+automations.next.none:
+  en: "Not scheduled"
+  zh-CN: "不再运行"
+automations.enabled:
+  en: "Enable %{name}"
+  zh-CN: "启用 %{name}"
+automations.by_agent:
+  en: "Created by agent"
+  zh-CN: "由 agent 创建"
+automations.error:
+  en: "Last run failed: %{reason}"
+  zh-CN: "上次运行失败：%{reason}"
+automations.field.name:
+  en: "Name"
+  zh-CN: "名称"
+automations.field.prompt:
+  en: "Prompt"
+  zh-CN: "提示词"
+automations.field.folder:
+  en: "Folder"
+  zh-CN: "文件夹"
+automations.field.agent:
+  en: "Agent & model"
+  zh-CN: "Agent 与模型"
+automations.field.rule:
+  en: "Schedule"
+  zh-CN: "规则"
+automations.kind.once:
+  en: "Once"
+  zh-CN: "一次"
+automations.kind.every:
+  en: "Every"
+  zh-CN: "每隔"
+automations.kind.daily:
+  en: "Daily"
+  zh-CN: "每天"
+automations.at.date:
+  en: "YYYY-MM-DD"
+  zh-CN: "YYYY-MM-DD"
+automations.at.time:
+  en: "HH:MM"
+  zh-CN: "HH:MM"
+automations.every.unit:
+  en: "minutes"
+  zh-CN: "分钟"
+automations.days.hint:
+  en: "Leave unselected to run every day"
+  zh-CN: "不选则每天运行"
+automations.model.default:
+  en: "Agent default"
+  zh-CN: "默认模型"
+automations.save:
+  en: "Save"
+  zh-CN: "保存"
+automations.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+automations.run:
+  en: "Run now"
+  zh-CN: "立即运行"
+automations.run.started:
+  en: "Run started"
+  zh-CN: "已开始运行"
+automations.delete:
+  en: "Delete"
+  zh-CN: "删除"
+automations.delete.confirm:
+  en: "Confirm delete"
+  zh-CN: "确认删除"
+automations.invalid.name:
+  en: "Enter a name"
+  zh-CN: "请输入名称"
+automations.invalid.prompt:
+  en: "Enter a prompt"
+  zh-CN: "请输入提示词"
+automations.invalid.folder:
+  en: "Choose a folder"
+  zh-CN: "请选择文件夹"
+automations.invalid.agent:
+  en: "Select an agent"
+  zh-CN: "请选择 agent"
+automations.invalid.date:
+  en: "Use YYYY-MM-DD format"
+  zh-CN: "日期格式应为 YYYY-MM-DD"
+automations.invalid.time:
+  en: "Use HH:MM format"
+  zh-CN: "时刻格式应为 HH:MM"
+automations.invalid.minutes:
+  en: "Enter 5 to 525600 minutes"
+  zh-CN: "请输入 5 至 525600 分钟"
+automations.save.failed:
+  en: "Failed to save: %{reason}"
+  zh-CN: "保存失败：%{reason}"
+automations.run.failed:
+  en: "Failed to run: %{reason}"
+  zh-CN: "运行失败：%{reason}"
+automations.delete.failed:
+  en: "Failed to delete: %{reason}"
+  zh-CN: "删除失败：%{reason}"
+automations.list.failed:
+  en: "Failed to load automations: %{reason}"
+  zh-CN: "加载自动化失败：%{reason}"
+busy.automation:
+  en: "Folder is busy with automation \"%{name}\""
+  zh-CN: "文件夹正被自动化「%{name}」占用"
+busy.open:
+  en: "Open run"
+  zh-CN: "查看运行"

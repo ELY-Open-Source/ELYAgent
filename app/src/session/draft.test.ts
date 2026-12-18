@@ -3,6 +3,7 @@ import { expect, test } from "nsh/test";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Create } from "../protocol/Create";
 import type { Session } from "../protocol/Session";
+import { Failed } from "../net/core";
 import { newDraft } from "./draft";
 
 const agent = (id: string, modes: string[] | null): AgentInfo => ({
@@ -39,4 +40,27 @@ test("create sends the mode the picker shows: Plan to a main agent with a plan m
     await draft.create("go", [], catalog, send);
     expect(sent[sent.length - 1].permission).toBe(want);
   }
+});
+
+test("a create refused because the folder is busy marks the draft dirBusy until its next send or edit; other failures do not (T129)", async () => {
+  const machines = signal([{ machine: { id: "m", name: "m", online: true }, sessions: [] }]);
+  const draft = newDraft(machines as never, () => true);
+  const catalog = { machine: "m", agents: [agent("plain", ["default"])], workflows: [] };
+  let refuse: Failed | Error = new Failed({ kind: "dir_busy", message: "busy" });
+  const send = async () => {
+    throw refuse;
+  };
+  draft.choose("m");
+  draft.edit({ dir: "/r", agent: "plain" });
+  await draft.create("go", [], catalog, send).catch(() => {});
+  expect(draft.current().dirBusy).toBe(true);
+  expect(draft.current().error).not.toBeNull();
+  draft.edit({ dir: "/s" });
+  expect(draft.current().dirBusy).toBe(false);
+  await draft.create("go", [], catalog, send).catch(() => {});
+  expect(draft.current().dirBusy).toBe(true);
+  refuse = new Failed({ kind: "io", message: "disk" });
+  await draft.create("go", [], catalog, send).catch(() => {});
+  expect(draft.current().dirBusy).toBe(false);
+  expect(draft.current().error).not.toBeNull();
 });
