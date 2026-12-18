@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ErrorKind, GitState, McpServer, Workflow};
+use super::{Automation, ErrorKind, GitState, McpServer, Workflow};
 use crate::acp::Caps;
 use crate::agents::{Catalog, Decl, Enabled, Found};
 use crate::check::{Checks, Fit};
@@ -76,6 +76,12 @@ pub enum Reply {
     SkillsList(SkillPage),
     #[serde(rename = "skills.update")]
     SkillsUpdate,
+    #[serde(rename = "automations.list")]
+    AutomationsList(Vec<AutomationEntry>),
+    #[serde(rename = "automations.save")]
+    AutomationsSave(AutomationEntry),
+    #[serde(rename = "automations.delete")]
+    AutomationsDelete,
     #[serde(rename = "update.check")]
     UpdateCheck(Release),
     #[serde(rename = "link.get")]
@@ -224,6 +230,16 @@ pub struct SkillEntry {
 pub struct SkillPage {
     pub skills: Vec<SkillEntry>,
     pub more: bool,
+}
+
+/// An automation with its next run in Unix milliseconds (none once it will not run again) and the last run's error.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct AutomationEntry {
+    pub automation: Automation,
+    pub next: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
 }
 
 /// The tool names a server listed after the MCP handshake.

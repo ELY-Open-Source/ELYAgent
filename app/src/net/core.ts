@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { connect } from "websocket";
+import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Create } from "../protocol/Create";
 import type { Failure } from "../protocol/Failure";
 import type { Frame } from "../protocol/Frame";
@@ -115,6 +116,8 @@ export class Core {
   readonly sessions = signal<Session[]>([]);
   /** True once this connection's `sessions.list` came back; until then `sessions` may be an earlier Core's. */
   readonly listed = signal(false);
+  /** The automation list as Core last pushed it. */
+  readonly automations = signal<AutomationEntry[]>([]);
   private link: Link | null = null;
   private next = 1;
   private waiting = new Map<number, Waiter>();
@@ -403,6 +406,9 @@ export class Core {
         if (view?.session === frame.session && view.thread === frame.thread && !view.pushMany(frame.events)) this.fill(view);
         return;
       }
+      case "automations":
+        this.automations.set(frame.automations);
+        return;
       default:
         throw new Error(`unknown frame type ${(frame as { type?: unknown }).type}`);
     }

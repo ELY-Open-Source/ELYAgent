@@ -3,6 +3,7 @@ use ts_rs::TS;
 
 use crate::acp::AcpError;
 use crate::agents::AgentError;
+use crate::automations::AutomationError;
 use crate::files::FilesError;
 use crate::mcp::McpError;
 use crate::session::SessionError;
@@ -36,6 +37,7 @@ pub enum ErrorKind {
     /// An MCP server did not start or answer the handshake; `message` is its own error.
     McpCheck,
     SkillNotFound,
+    AutomationNotFound,
     /// A Worker role names an agent that has not passed the self-check for Worker use.
     NotWorker,
     Builtin,
@@ -117,6 +119,17 @@ impl From<McpError> for Failure {
             McpError::NotFound(_) => ErrorKind::McpNotFound,
             McpError::Check(_) => ErrorKind::McpCheck,
             McpError::Io(_) => ErrorKind::Io,
+        };
+        Self { kind, message: e.to_string() }
+    }
+}
+
+impl From<AutomationError> for Failure {
+    fn from(e: AutomationError) -> Self {
+        let kind = match &e {
+            AutomationError::Invalid(_) => ErrorKind::Invalid,
+            AutomationError::NotFound(_) => ErrorKind::AutomationNotFound,
+            AutomationError::Io(_) => ErrorKind::Io,
         };
         Self { kind, message: e.to_string() }
     }

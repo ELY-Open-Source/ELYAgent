@@ -41,8 +41,8 @@ use attach::Message;
 use config::{AppliedConfig, open_session};
 
 pub use disk::meta_bytes;
-pub(crate) use disk::{canonical, new_id};
-use disk::{MAIN, META, PROMPT, Stored, discard, init_home, now, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_id, valid_prompt_file};
+pub(crate) use disk::{canonical, new_id, now, valid_id};
+use disk::{MAIN, META, PROMPT, Stored, discard, init_home, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_prompt_file};
 pub use goal::{Brief, Progress, Run, SwarmNotice, TasksError};
 pub use life::Attention;
 pub use queue::Queued;
@@ -241,6 +241,7 @@ pub enum Note {
     /// The session's metadata, or None once it is deleted.
     Session { id: String, meta: Option<Box<Meta>> },
     Event { session: String, thread: String, event: Box<store::Event> },
+    Automations(Vec<protocol::AutomationEntry>),
 }
 
 /// One agent process hosting one session's ACP session and the follow-up forks of it.
@@ -715,6 +716,11 @@ impl Sessions {
     /// Every session change and new event from now on; a receiver that falls behind gets `Lagged`.
     pub fn subscribe(&self) -> broadcast::Receiver<Note> {
         self.notes.subscribe()
+    }
+
+    /// Pushes `note` to every connected frontend.
+    pub(crate) fn announce(&self, note: Note) {
+        self.notes.send(note).ok();
     }
 
     /// Stops new turns, rewinds, deletes and `session.git` calls and returns true unless a session runs a turn, waits to retry one, rewinds, or has a running or queued Worker, or a delete or `session.git` call is under way; checked and set under one live lock.

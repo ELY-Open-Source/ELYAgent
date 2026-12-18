@@ -630,6 +630,85 @@ export const requests: Request[] = [
       "name": "n",
       "enabled": false
     }
+  },
+  {
+    "id": 64,
+    "method": "automations.list"
+  },
+  {
+    "id": 65,
+    "method": "automations.save",
+    "params": {
+      "id": "",
+      "name": "n",
+      "prompt": "p",
+      "dir": "/d",
+      "agent": "a",
+      "goal": false,
+      "rule": {
+        "kind": "once",
+        "at": "2026-12-18T09:00"
+      },
+      "enabled": true,
+      "creator": {
+        "kind": "person"
+      }
+    }
+  },
+  {
+    "id": 66,
+    "method": "automations.save",
+    "params": {
+      "id": "i",
+      "name": "n",
+      "prompt": "p",
+      "dir": "/d",
+      "agent": "a",
+      "model": "m",
+      "level": "l",
+      "permission": "ask",
+      "goal": true,
+      "rule": {
+        "kind": "daily",
+        "at": "09:00",
+        "days": [
+          1,
+          5
+        ]
+      },
+      "enabled": false,
+      "creator": {
+        "kind": "session",
+        "id": "s"
+      }
+    }
+  },
+  {
+    "id": 67,
+    "method": "automations.save",
+    "params": {
+      "id": "",
+      "name": "n",
+      "prompt": "p",
+      "dir": "/d",
+      "agent": "a",
+      "goal": false,
+      "rule": {
+        "kind": "every",
+        "minutes": 5
+      },
+      "enabled": true,
+      "creator": {
+        "kind": "person"
+      }
+    }
+  },
+  {
+    "id": 68,
+    "method": "automations.delete",
+    "params": {
+      "id": "i"
+    }
   }
 ];
 
@@ -1313,6 +1392,30 @@ export const frames: Frame[] = [
             "size": 582021536691981112
           }
         ]
+      }
+    ]
+  },
+  {
+    "type": "automations",
+    "automations": [
+      {
+        "automation": {
+          "id": "i",
+          "name": "n",
+          "prompt": "p",
+          "dir": "/d",
+          "agent": "a",
+          "goal": false,
+          "rule": {
+            "kind": "every",
+            "minutes": 5
+          },
+          "enabled": true,
+          "creator": {
+            "kind": "person"
+          }
+        },
+        "next": 1
       }
     ]
   },
@@ -2249,6 +2352,68 @@ export const frames: Frame[] = [
     "id": 38,
     "reply": {
       "method": "skills.update"
+    }
+  },
+  {
+    "type": "reply",
+    "id": 39,
+    "reply": {
+      "method": "automations.list",
+      "result": [
+        {
+          "automation": {
+            "id": "i",
+            "name": "n",
+            "prompt": "p",
+            "dir": "/d",
+            "agent": "a",
+            "goal": false,
+            "rule": {
+              "kind": "every",
+              "minutes": 5
+            },
+            "enabled": true,
+            "creator": {
+              "kind": "person"
+            }
+          },
+          "next": 1
+        }
+      ]
+    }
+  },
+  {
+    "type": "reply",
+    "id": 40,
+    "reply": {
+      "method": "automations.save",
+      "result": {
+        "automation": {
+          "id": "i",
+          "name": "n",
+          "prompt": "p",
+          "dir": "/d",
+          "agent": "a",
+          "goal": false,
+          "rule": {
+            "kind": "every",
+            "minutes": 5
+          },
+          "enabled": true,
+          "creator": {
+            "kind": "person"
+          }
+        },
+        "next": null,
+        "error": "e"
+      }
+    }
+  },
+  {
+    "type": "reply",
+    "id": 41,
+    "reply": {
+      "method": "automations.delete"
     }
   }
 ];

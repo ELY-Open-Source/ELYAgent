@@ -289,3 +289,27 @@ async fn the_desktop_app_connects_with_no_setup() {
     drop(client);
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[tokio::test]
+async fn t111_automations_save_list_and_delete_push_the_list_to_every_frontend() {
+    let root = workdir("protocol-automations");
+    let port = start(&root).await;
+    let (mut a, mut b) = (Client::connect(port).await, Client::connect(port).await);
+    let dir = root.to_str().unwrap();
+    let new = json!({"name": "nightly", "prompt": "run the tests", "dir": dir, "agent": "stub", "rule": {"kind": "every", "minutes": 30}, "enabled": true, "creator": {"kind": "session", "id": "forged"}});
+    let saved = a.ok("automations.save", new).await;
+    let id = saved["automation"]["id"].as_str().unwrap().to_owned();
+    let pushed = b.push(|f| f["type"] == "automations").await;
+    let listed = b.ok("automations.list", Value::Null).await;
+    assert_eq!(saved["automation"]["creator"], json!({"kind": "person"}), "a frontend save is a person's");
+    assert!(saved["next"].as_u64().is_some(), "{saved}");
+    assert_eq!(pushed["automations"], json!([saved]));
+    assert_eq!(listed, json!([saved]));
+    assert_eq!(a.fails("automations.save", Some(json!({"name": "x", "prompt": "p", "dir": dir, "agent": "stub", "rule": {"kind": "every", "minutes": 4}, "enabled": true}))).await, "invalid");
+    assert_eq!(a.fails("automations.delete", Some(json!({"id": "nope"}))).await, "automation_not_found");
+    a.ok("automations.delete", json!({"id": id})).await;
+    assert_eq!(b.push(|f| f["type"] == "automations" && f["automations"] == json!([])).await["automations"], json!([]));
+    assert_eq!(b.ok("automations.list", Value::Null).await, json!([]));
+    assert!(root.join("data").join("automations.json").exists(), "the list lives in the data directory");
+    fs::remove_dir_all(&root).unwrap();
+}

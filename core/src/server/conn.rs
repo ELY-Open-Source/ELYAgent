@@ -96,7 +96,7 @@ pub(super) async fn connection(core: Arc<Core>, socket: WebSocket, peer: SocketA
 /// Only session metadata changes and events for the active or previous watched thread need to be buffered during an in-flight `thread.read`.
 fn relevant_while_reading(note: &Note, watch: &Watch, previous: &Watch) -> bool {
     match note {
-        Note::Session { .. } => true,
+        Note::Session { .. } | Note::Automations(_) => true,
         Note::Event { session, thread, .. } => {
             watch.as_ref().is_some_and(|(s, t)| s == session && t == thread)
                 || previous.as_ref().is_some_and(|(s, t)| s == session && t == thread)

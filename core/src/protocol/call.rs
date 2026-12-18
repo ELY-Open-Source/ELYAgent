@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::agents::Decl;
 use crate::session::Permission;
 
-/// The 34 requests.
+/// The 37 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -84,6 +84,15 @@ pub enum Call {
     SkillsList(SkillsQuery),
     #[serde(rename = "skills.update")]
     SkillsUpdate(SkillSwitch),
+    /// Every automation with its next run and last error.
+    #[serde(rename = "automations.list")]
+    AutomationsList,
+    /// Creates an automation when `id` is empty, else replaces the one with that id.
+    #[serde(rename = "automations.save")]
+    AutomationsSave(Automation),
+    /// Deletes an automation; the sessions it ran stay.
+    #[serde(rename = "automations.delete")]
+    AutomationsDelete(AutomationId),
     /// Asks GitHub for the latest release of ELY.
     #[serde(rename = "update.check")]
     UpdateCheck,
@@ -129,6 +138,9 @@ impl Call {
             Self::McpCheck(_) => "mcp.check",
             Self::SkillsList(_) => "skills.list",
             Self::SkillsUpdate(_) => "skills.update",
+            Self::AutomationsList => "automations.list",
+            Self::AutomationsSave(_) => "automations.save",
+            Self::AutomationsDelete(_) => "automations.delete",
             Self::UpdateCheck => "update.check",
             Self::LinkGet => "link.get",
             Self::LinkSet(_) => "link.set",
@@ -461,6 +473,71 @@ pub struct SkillsQuery {
 pub struct SkillSwitch {
     pub name: String,
     pub enabled: bool,
+}
+
+/// A prompt Core sends in a new session in `dir` each time `rule` comes due.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Automation {
+    /// Empty asks `automations.save` for a new automation.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub dir: PathBuf,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub level: Option<String>,
+    #[serde(default, skip_serializing_if = "Permission::is_auto")]
+    pub permission: Permission,
+    #[serde(default)]
+    pub goal: bool,
+    pub rule: Rule,
+    pub enabled: bool,
+    /// Set by Core: a person for `automations.save`, kept when an automation is edited.
+    #[serde(default)]
+    pub creator: Creator,
+}
+
+/// When an automation comes due, in this machine's local time zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
+pub enum Rule {
+    /// Once at a local `YYYY-MM-DDTHH:MM`.
+    Once { at: String },
+    /// Every `minutes` (at least 5) from when the rule was saved.
+    Every { minutes: u32 },
+    /// Each day at a local `HH:MM`, only on `days` (1 Monday to 7 Sunday) when any are given.
+    Daily {
+        at: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        days: Vec<u32>,
+    },
+}
+
+/// Who made an automation: a person, or the main agent of a session through `ely mcp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
+pub enum Creator {
+    Person {},
+    Session { id: String },
+}
+
+impl Default for Creator {
+    fn default() -> Self {
+        Self::Person {}
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct AutomationId {
+    pub id: String,
 }
 
 /// `mcp.json`: servers by name, the shape of Claude Code's `mcpServers`.

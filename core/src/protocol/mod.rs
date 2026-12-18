@@ -58,6 +58,8 @@ pub enum Frame {
     Event { session: String, thread: String, event: Event },
     /// Push: coalesced batch of new events of the watched thread (used over Cloudflare uplink at <= 4 frames/s).
     Events { session: String, thread: String, events: Vec<Event> },
+    /// Push: the automation list changed, by a person or an agent.
+    Automations { automations: Vec<AutomationEntry> },
 }
 
 /// Encodes a frame; any reply larger than `page_bytes` becomes `too_large` so the WebSocket stays open.

@@ -2,6 +2,7 @@ pub mod acp;
 pub mod agents;
 pub mod agents_cache;
 pub mod ask;
+pub mod automations;
 pub mod autostart;
 pub mod checkpoint;
 pub mod check;

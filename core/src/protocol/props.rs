@@ -85,6 +85,11 @@ fn corpus() -> Vec<Value> {
         ("skills.list", json!({})),
         ("skills.list", json!({"folder": "f", "after": "p"})),
         ("skills.update", json!({"name": "n", "enabled": false})),
+        ("automations.list", Value::Null),
+        ("automations.save", json!({"name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "once", "at": "2026-12-18T09:00"}, "enabled": true})),
+        ("automations.save", json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "model": "m", "level": "l", "permission": "ask", "goal": true, "rule": {"kind": "daily", "at": "09:00", "days": [1, 5]}, "enabled": false, "creator": {"kind": "session", "id": "s"}})),
+        ("automations.save", json!({"name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true, "creator": {"kind": "person"}})),
+        ("automations.delete", json!({"id": "i"})),
     ];
     calls.into_iter().map(|(method, params)| if params.is_null() { json!({"method": method}) } else { json!({"method": method, "params": params}) }).collect()
 }
@@ -118,7 +123,7 @@ fn i41_the_corpus_parses_and_names_every_method_of_the_ts_call_type() {
         named.insert(parsed.call.method().to_owned());
     }
     assert_eq!(named, ts_methods());
-    assert_eq!(named.len(), 34);
+    assert_eq!(named.len(), 37);
 }
 
 proptest! {
@@ -223,12 +228,14 @@ fn i41_generated_types_accept_core_json() {
     };
     let bare = AgentInfo { decl: de(json!({"id": "b", "name": "B", "detect": "b", "command": ["b"]})), builtin: false, found: Some(de(json!({"id": "b", "path": "/b", "version": {"Err": "e"}}))), enabled: de(json!({"on": false})), checks: None, fit: de(json!("unusable")), checking: false, caps: None, login: false, catalog: None };
     let workflow: Workflow = de(json!({"name": "w", "roles": [{"name": "r", "agent": "a", "model": "m", "level": "l"}], "prompt": "p", "default": true, "builtin": false}));
+    let automation = AutomationEntry { automation: de(json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true})), next: Some(1), error: None };
     let mut frames = vec![
         Frame::Hello { version: VERSION },
         Frame::Fail { id: 0, error: Failure { kind: ErrorKind::BadRequest, message: "m".into() } },
         Frame::Session { id: "s".into(), session: Some(Box::new(full.clone())) },
         Frame::Session { id: "s".into(), session: None },
         Frame::Events { session: "s".into(), thread: "main".into(), events: events.clone() },
+        Frame::Automations { automations: vec![automation.clone()] },
     ];
     frames.extend(events[..2].iter().map(|e| Frame::Event { session: "s".into(), thread: "main".into(), event: e.clone() }));
     let replies = [
@@ -277,6 +284,9 @@ fn i41_generated_types_accept_core_json() {
             more: true,
         }),
         Reply::SkillsUpdate,
+        Reply::AutomationsList(vec![automation.clone()]),
+        Reply::AutomationsSave(AutomationEntry { next: None, error: Some("e".into()), ..automation.clone() }),
+        Reply::AutomationsDelete,
     ];
     let methods: BTreeSet<String> = replies.iter().map(|r| serde_json::to_value(r).unwrap()["method"].as_str().unwrap().to_owned()).collect();
     assert_eq!(methods.len(), Reply::decl(&ts_rs::Config::from_env()).matches("\"method\": \"").count(), "{methods:?}");

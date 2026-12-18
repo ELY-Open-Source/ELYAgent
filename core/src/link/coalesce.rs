@@ -121,6 +121,10 @@ impl EventCoalescer {
                 out.push(Frame::Session { id, session: meta });
                 Ok(())
             }
+            Note::Automations(automations) => {
+                out.push(Frame::Automations { automations });
+                Ok(())
+            }
             Note::Event { session, thread, event } => {
                 if !matches!(watch, Some((s, t)) if *s == session && *t == thread) {
                     return Ok(());

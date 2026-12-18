@@ -415,3 +415,19 @@ test("sessions.list is read page by page from the last id until Core says no mor
   expect(core.sessions().map((s) => s.id).sort()).toEqual(["a", "b", "c"]);
   core.close();
 });
+
+test("an automations push replaces the list and keeps the connection", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+  const link = [...fake.links][0];
+  const entry = { automation: { id: "a", name: "n", prompt: "p", dir: "/d", agent: "x", goal: false, rule: { kind: "every" as const, minutes: 5 }, enabled: true, creator: { kind: "person" as const } }, next: 1 };
+  link.push({ type: "automations", automations: [entry] });
+  await until(() => core.automations().length === 1);
+  link.push({ type: "automations", automations: [] });
+  await until(() => core.automations().length === 0);
+  const kept = !link.closed && fake.links.size === 1;
+  core.close();
+  expect(kept).toBe(true);
+});

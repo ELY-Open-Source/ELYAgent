@@ -5,6 +5,7 @@ use tracing::{error, info, warn};
 
 use super::{Core, ENVELOPE, PAGE, PAGE_BYTES, Reading, Watch, blocking, failure};
 use crate::agents::AgentError;
+use crate::automations;
 use crate::check::Outcome;
 use crate::dirs;
 use crate::files;
@@ -12,8 +13,8 @@ use crate::git;
 use crate::mcp;
 use crate::skills;
 use crate::update;
-use crate::protocol::{Call, Create, ErrorKind, Failure, FileText, GitAction, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
-use crate::session::{New, Swarm};
+use crate::protocol::{Call, Create, Creator, ErrorKind, Failure, FileText, GitAction, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
+use crate::session::{New, Note, Swarm};
 use crate::workflow;
 use crate::store;
 
@@ -150,6 +151,25 @@ impl Core {
             Call::SkillsUpdate(s) => {
                 let dir = self.dir.clone();
                 blocking("skills.update", move || skills::set(&dir, &s.name, s.enabled).map_err(Failure::from)).await.map(|()| Reply::SkillsUpdate)
+            }
+            Call::AutomationsList => {
+                let dir = self.dir.clone();
+                blocking("automations.list", move || Ok(automations::list(&dir, &automations::zone()?)?)).await.map(Reply::AutomationsList)
+            }
+            Call::AutomationsSave(a) => {
+                let _settings = self.settings.lock().await;
+                let now = crate::session::now().map_err(|e| failure(ErrorKind::Io, e.to_string()))?;
+                let dir = self.dir.clone();
+                let (saved, all) = blocking("automations.save", move || Ok(automations::save(&dir, &automations::zone()?, now, a, Creator::Person {})?)).await?;
+                self.sessions.announce(Note::Automations(all));
+                Ok(Reply::AutomationsSave(saved))
+            }
+            Call::AutomationsDelete(t) => {
+                let _settings = self.settings.lock().await;
+                let dir = self.dir.clone();
+                let all = blocking("automations.delete", move || Ok(automations::delete(&dir, &automations::zone()?, &t.id)?)).await?;
+                self.sessions.announce(Note::Automations(all));
+                Ok(Reply::AutomationsDelete)
             }
             Call::WorkflowsList => {
                 let _settings = self.settings.lock().await;
