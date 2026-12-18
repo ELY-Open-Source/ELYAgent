@@ -751,7 +751,11 @@
   - 第 1 轮：I52 测试路径、acceptance 267 路径、invariants 多处行号、两个未用 import，已修。
   - 第 2 轮（第 2 次打回，按顾问根因判断修）：文档定位分现状与历史记录两类；现状类（I 表、V 表、acceptance 267）跟着改，历史类（实测记录、B 表、research.md、experiments.md、TASKS.md）不改；acceptance 283 恢复原文；续写行号补改。
   - 未解决：`docs/research.md` 文首新加的 `@c23355f` 与表内 3 处 Core 定位不一致（`acp/client/session.rs`、`files/tree.rs`、`protocol/error.rs` 是 T104 拆分后改入的路径，c23355f 时为 `acp/client.rs:571,584,596`、`files.rs:276-282`、`protocol.rs:776-794`）。
-- [ ] T122 前端属性测试（一）连接与会话模型（I52–I57、I62、I63）：net/core 收敛（修订号、补齐、乱序）、catalog、mobile、desktopCore、update、session/model、composer/model；加 TS 随机生成助手（第一个用到它的任务）；疑似违反按 A81。
+- [!] T122 前端属性测试（一）连接与会话模型（I52–I57、I62、I63）：net/core 收敛（修订号、补齐、乱序）、catalog、mobile、desktopCore、update、session/model、composer/model；加 TS 随机生成助手（第一个用到它的任务）；疑似违反按 A81。
+  - 实现：`app/src/prop.ts`（种子随机 `Rng`、`forAll`）；属性测试 `net/core.props.test.tsx`、`net/catalog.props.test.ts`、`net/mobile.props.test.ts`、`net/desktopCore.props.test.tsx`、`net/update.props.test.ts`、`session/draft.props.test.ts`、`composer/state.props.test.ts`；修 V69、V73、V107–V111（B459–B465）。`nsh check .` 过，`nsh test .` 479/479。
+  - 第 1 轮 11 项：V73 输入区、prepend 整页连续、drop 清活动目录、未答调用、拨号结果、mobile 令牌（发现 V110）、update 当前版本、draft 目录与目标机器、state 模型自带 begin 编号、删 shuffle、文档定位，已修。
+  - 第 2 轮（第 2 次打回，按顾问根因判断修）：读回页整页连续只写在 prepend；整页检查放到 page 的读回部分（不改 add，推送照旧收连续前缀），发现 V111；共用坏页生成器；拨号固定 15 次并核对最后一次；补「hello 前不发请求」的测试；I55、I56、I62、V73 文档对齐断言；删只写不读的测试字段。
+  - 未解决（第 3 轮）：(1) I52 单元属性的坏前页只断言返回值与连续性，未断言视图不变（prepend 只收一部分再返回 false 测不出），结论却写两个方向都核对视图不变；(2) I56 表述写旧协议 Core「立即被替换」，实际只立即尝试，本地轮次运行时 /api/quit 回 409、realign 回 busy、30 s 后再试（`app/ext/ely-app/src/core_launcher.rs:196-198, 262`，`app/src/net/desktopCore.ts:47-60`）；(3) V108、V111 写坏页必然断线重连，但前页返回前已换 watch 时只记 warn（`core.ts:296-304`），读 after=10 期间推来 11 再回坏页 [11,13] 时 last 已推进，fill 从 11 续读不断线（`core.ts:494-500`），坏页都不入视图。
 - [ ] T123 前端属性测试（二）界面模型（I58–I61、I64–I68）：notify、flow 分块、panel/files `mergeFolder`、tree/model 行状态、settings 校验与 Core 一致、commands 无键冲突、onboarding、层的关闭顺序。
 - [ ] T124 [!] 复审批次 6（前端，先于 `@`）：T33 T35 T50d T63a T77 T58 T83 T84，并一次修 T40①（与 T58②、T83①、T84② 同根）。
 - [ ] T125 `@`：光标处触发、去抖查询 `files.find`、保留上次结果不闪、命中字符高亮、文件夹（选中只写文字）、原位写入 `@路径`、发送时把菜单写入且仍在文字里的文件路径转成文件引用。

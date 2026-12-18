@@ -323,7 +323,9 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       nextSigs.delete(id);
       latestAgentSigs.set(nextSigs);
     }
-    for (const cache of [agentSeqs, agentInFlight, agentLatest, agentFailed, workflowSeqs, workflowInFlight, workflowLatest, workflowFailed]) cache.delete(id);
+    for (const seqs of [agentSeqs, workflowSeqs]) seqs.set(id, (seqs.get(id) ?? 0) + 1);
+    for (const cache of [agentInFlight, agentLatest, agentFailed, workflowInFlight, workflowLatest, workflowFailed]) cache.delete(id);
+    if (catalog()?.machine === id) catalog.set(null);
     bumpStatus();
     if (agentCatalogs().has(id)) {
       const next = new Map(agentCatalogs());

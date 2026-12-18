@@ -1,4 +1,4 @@
-import { cleanup, effect, lifecycle, platform, signal, Storage, untracked } from "nsh";
+import { batch, cleanup, effect, lifecycle, platform, signal, Storage, untracked } from "nsh";
 import { connect } from "websocket";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
@@ -712,33 +712,36 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
           loginRes.online &&
           Boolean(activeTailscaleLogin) &&
           loginRes.login === activeTailscaleLogin;
-        credGen += 1;
-        dirSeq += 1;
-        inFlightGen = -1;
-        clearPoll();
-        clearDropTimer();
-        if (!sameAccount) {
-          dropAllPeers();
-          directory.set([]);
-          hubOnline.set(false);
-          everConnected.set(false);
-          activeTailscaleLogin = "";
-        }
-        revoked.set(false);
-        expired.set(false);
-        if (loginRes.login) {
-          tailscaleLogin.set(loginRes.login);
-          if (loginRes.online) activeTailscaleLogin = loginRes.login;
-        }
-        if (loginRes.online && loginRes.port > 0 && loginRes.token) {
-          const baseUrl = `http://127.0.0.1:${loginRes.port}`;
-          const changed = !activeTransport || activeTransport.baseUrl !== baseUrl || activeTransport.token !== loginRes.token;
-          activeTransport = { baseUrl, token: loginRes.token };
-          if (changed && peers.size > 0) {
-            for (const peer of peers.values()) peer.reconnect();
+        // One batch: the poll effect must not see the cleared revoked flag with the old link.
+        batch(() => {
+          credGen += 1;
+          dirSeq += 1;
+          inFlightGen = -1;
+          clearPoll();
+          clearDropTimer();
+          if (!sameAccount) {
+            dropAllPeers();
+            directory.set([]);
+            hubOnline.set(false);
+            everConnected.set(false);
+            activeTailscaleLogin = "";
           }
-        }
-        saved.set(next);
+          revoked.set(false);
+          expired.set(false);
+          if (loginRes.login) {
+            tailscaleLogin.set(loginRes.login);
+            if (loginRes.online) activeTailscaleLogin = loginRes.login;
+          }
+          if (loginRes.online && loginRes.port > 0 && loginRes.token) {
+            const baseUrl = `http://127.0.0.1:${loginRes.port}`;
+            const changed = !activeTransport || activeTransport.baseUrl !== baseUrl || activeTransport.token !== loginRes.token;
+            activeTransport = { baseUrl, token: loginRes.token };
+            if (changed && peers.size > 0) {
+              for (const peer of peers.values()) peer.reconnect();
+            }
+          }
+          saved.set(next);
+        });
         return { login: loginRes.online ? null : loginRes.authUrl || null };
       }
 
@@ -749,21 +752,24 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
         throw new Failed({ kind: "io", message: `save mobile link failed: ${e}` });
       }
       if (disposed) return { login: null, id: next.id };
-      tailscalePersisted = false;
-      credGen += 1;
-      dirSeq += 1;
-      inFlightGen = -1;
-      clearPoll();
-      clearDropTimer();
-      dropAllPeers();
-      directory.set([]);
-      hubOnline.set(false);
-      everConnected.set(false);
-      revoked.set(false);
-      expired.set(false);
-      tailscaleLogin.set("");
-      activeTailscaleLogin = "";
-      saved.set(next);
+      // One batch: the poll effect must not see the cleared revoked flag with the old link.
+      batch(() => {
+        tailscalePersisted = false;
+        credGen += 1;
+        dirSeq += 1;
+        inFlightGen = -1;
+        clearPoll();
+        clearDropTimer();
+        dropAllPeers();
+        directory.set([]);
+        hubOnline.set(false);
+        everConnected.set(false);
+        revoked.set(false);
+        expired.set(false);
+        tailscaleLogin.set("");
+        activeTailscaleLogin = "";
+        saved.set(next);
+      });
       void stopTailnet("cloudflare switch");
       return { login: null, id: next.id };
     } finally {

@@ -4,6 +4,7 @@ import type { Session } from "../protocol/Session";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
 export const SESSION = "s1";
+type ReadParams = { thread: string; after?: number | null; before?: number | null; unwatch?: boolean | null };
 export const OUTAGE = 60_000;
 
 /** A Core stand-in: threads whose events keep growing, each link pushed the thread it read last, as the real Core does. */
@@ -20,8 +21,8 @@ export class FakeCore {
   configs: { link: FakeLink; id: number; params: unknown }[] = [];
   goals: { link: FakeLink; id: number; params: unknown }[] = [];
   swarms: { link: FakeLink; id: number; params: unknown }[] = [];
-  /** Answers for the next thread.reads in order: null answers normally, a function gives the frame to send instead, or undefined to send nothing. */
-  faults: (((id: number) => unknown) | null)[] = [];
+  /** Answers for the next thread.reads in order: null answers normally; a function gives the frame to send instead, undefined to send nothing, or null to answer normally. */
+  faults: (((id: number, params: ReadParams) => unknown) | null)[] = [];
   /** The thread.read requests in order. */
   reads: { after: number | null; before: number | null }[] = [];
   /** Most events in one page, as Core caps pages by bytes too. */
@@ -81,11 +82,7 @@ export class FakeLink implements Link {
   }
 
   async write(data: string): Promise<void> {
-    const request = JSON.parse(data) as {
-      id: number;
-      method: string;
-      params?: { thread: string; after?: number | null; before?: number | null; unwatch?: boolean | null };
-    };
+    const request = JSON.parse(data) as { id: number; method: string; params?: ReadParams };
     if (request.method === "sessions.list") {
       if (this.core.holdList) this.core.listed.push({ link: this, id: request.id, params: request.params });
       else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: { sessions: [], more: false } } });
@@ -115,8 +112,8 @@ export class FakeLink implements Link {
     const { thread, after, before } = request.params!;
     this.core.reads.push({ after: after ?? null, before: before ?? null });
     const fault = this.core.faults.shift();
-    if (fault) {
-      const frame = fault(request.id);
+    const frame = fault ? fault(request.id, request.params!) : null;
+    if (frame !== null) {
       if (frame !== undefined) this.push(frame);
       return;
     }

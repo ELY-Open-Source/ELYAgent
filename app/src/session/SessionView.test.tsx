@@ -214,6 +214,8 @@ test("a create on the way when its machine drops out lands on neither the draft 
   await app.waitUntil(() => folder(app) === "pay");
   await app.press("id:btn-resolve");
   await app.waitUntil(() => app.texts().some((text) => text.startsWith(`created:{"machine":"m2"`)));
+  await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
+  expect(app.shows("text:Keep this prompt")).toBe(true);
   expect(app.accessibility("id:thread-title")!.label).toBe("New session");
   expect(app.shows("id:new-machine >> text:Workstation")).toBe(true);
   expect(folder(app)).toBe("pay");

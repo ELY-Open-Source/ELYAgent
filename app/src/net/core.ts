@@ -36,6 +36,9 @@ export class Failed extends Error {
   }
 }
 
+/** A page read from Core holds consecutive sequence numbers. */
+const contiguous = (events: readonly ThreadEvent[]) => events.every((e, i) => i === 0 || e.seq === events[i - 1].seq + 1);
+
 /** The events of one thread in sequence order, each once. */
 export class ThreadView {
   readonly events = signal<ThreadEvent[]>([]);
@@ -63,18 +66,19 @@ export class ThreadView {
     return this.add(events);
   }
 
-  /** Adds a page read from Core, then any pushes held before the first read. */
+  /** Adds a page read from Core, then any pushes held before the first read; false, taking nothing, when the page itself has a gap. */
   page(events: ThreadEvent[]): boolean {
     const held = this.held ?? [];
     this.held = null;
-    if (this.last() === null && (!events.length || events[0].seq === 1)) this.complete.set(true);
+    if (!contiguous(events)) return false;
+    if (this.last() === null && !events.length && !held.length) this.complete.set(true);
     return this.add([...events, ...held]);
   }
 
-  /** Puts a page read before the first event in front; false when it does not end right before it. */
+  /** Puts a page read before the first event in front; false when it leaves a gap or does not end right before it. */
   prepend(events: ThreadEvent[]): boolean {
     const first = this.first();
-    if (first === null || !events.length || events[events.length - 1].seq !== first - 1) return false;
+    if (first === null || !events.length || events[events.length - 1].seq !== first - 1 || !contiguous(events)) return false;
     if (events[0].seq === 1) this.complete.set(true);
     this.events.set([...events, ...this.events()]);
     return true;
@@ -93,18 +97,26 @@ export class ThreadView {
   /** Appends the events that continue the sequence; false when one leaves a gap. */
   add(events: ThreadEvent[]): boolean {
     let last = this.last();
+    const empty = last === null;
     const fresh: ThreadEvent[] = [];
     for (const event of events) {
       if (last !== null && event.seq <= last) continue;
       if (last !== null && event.seq !== last + 1) {
-        this.events.set([...this.events(), ...fresh]);
+        this.append(empty, fresh);
         return false;
       }
       fresh.push(event);
       last = event.seq;
     }
-    if (fresh.length) this.events.set([...this.events(), ...fresh]);
+    this.append(empty, fresh);
     return true;
+  }
+
+  /** The first events of an empty view decide whether it holds the thread's start. */
+  private append(empty: boolean, fresh: ThreadEvent[]): void {
+    if (!fresh.length) return;
+    if (empty) this.complete.set(fresh[0].seq === 1);
+    this.events.set([...this.events(), ...fresh]);
   }
 }
 
@@ -281,7 +293,7 @@ export class Core {
         // Open the lock before the page lands, so the read it asks for is not dropped.
         if (this.reading.get(key) === first) this.reading.delete(key);
       }
-      if (!view.prepend(page)) throw new Error(`a page before ${first} did not end right before it`);
+      if (!view.prepend(page)) throw new Error(`a page before ${first} left a gap or did not end right before it`);
     } catch (e) {
       if (this.opened !== opened) {
         console.warn(`core: reading before ${first} in ${key} failed after it was left: ${e}`);

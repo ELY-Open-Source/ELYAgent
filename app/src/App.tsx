@@ -412,7 +412,7 @@ function App(props: { prefs: PrefsStore }) {
       catalogs.agentCatalog,
     );
     if (created.current && created.live) pick({ machine: created.machine, session: created.session.id, thread: "main" });
-    return created.session;
+    return !created.moved;
   };
 
   const deleteSession = async (target: DeleteTarget) => {

@@ -57,9 +57,12 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
   const machine = () => pickMachine(machines(), state().machine);
   const owner = () => machine()?.id ?? state().owner;
   const reset = () => state.set(fresh(state().rev + 1));
+  /** Counts machine moves: a create sent before one belongs to the old machine, though the draft keeps its rev and text. */
+  let moves = 0;
   /** Points the draft at machine `id`: its folder, agent and workflow replace these, and a create on the way for the old machine no longer lands here. */
   const move = (id: string) =>
     batch(() => {
+      moves += 1;
       creating.set(null);
       state.set({
         ...state(),
@@ -131,12 +134,13 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     if (!req) throw new Error("incomplete create request");
     creating.set(d.rev);
     state.set({ ...d, error: null });
-    const waiting = () => state().rev === d.rev && creating() === d.rev;
+    const sent = moves;
+    const waiting = () => moves === sent && state().rev === d.rev && creating() === d.rev;
     try {
       const created = await send(target.id, req);
       const current = drafting() && waiting();
       if (current) reset();
-      return { ...created, machine: target.id, current };
+      return { ...created, machine: target.id, current, moved: moves !== sent };
     } catch (e) {
       console.error(`app: session.create failed on ${target.id}: ${e}`);
       if (waiting()) {
@@ -146,7 +150,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
       }
       throw e;
     } finally {
-      if (creating() === d.rev) creating.set(null);
+      if (moves === sent && creating() === d.rev) creating.set(null);
     }
   };
 

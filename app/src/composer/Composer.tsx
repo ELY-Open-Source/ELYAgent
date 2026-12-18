@@ -54,6 +54,7 @@ export type ComposerProps = {
   online: () => boolean;
   /** False when the caller cannot submit yet (e.g. draft before directory selection in T29); defaults to true. */
   canSubmit?: () => boolean;
+  /** Resolving false keeps the input: the text went to a draft the user has since moved away from. */
   onSend: (text: string, attach: Attach[]) => Promise<unknown>;
   /** The agent's slash commands, offered when the text starts with "/". */
   commands?: () => readonly Command[];
@@ -343,7 +344,7 @@ export function Composer(props: ComposerProps) {
     const sent = chips();
     const tok = state.beginSending(key);
     try {
-      await props.onSend(raw, sent.map((c) => c.attach));
+      if ((await props.onSend(raw, sent.map((c) => c.attach))) === false) return;
       state.clearDraftIf(key, raw);
       if (state.chips(key) === sent) state.setChips(key, []);
       state.setChipErrors(key, []);

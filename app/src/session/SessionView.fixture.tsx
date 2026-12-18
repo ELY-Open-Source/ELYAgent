@@ -270,6 +270,7 @@ function Fixture() {
       lookupAgentCatalog,
     );
     if (created.current) pick({ machine: created.machine, session: created.session.id, thread: "main" });
+    return !created.moved;
   };
 
   return (
@@ -384,9 +385,7 @@ function Fixture() {
             workflows={() => WORKFLOWS}
             online={online}
             canSubmit={() => selected() !== null || (online() && draft.ready(catalog()))}
-            onSend={async (text) => {
-              if (selected() === null) await createSession(text);
-            }}
+            onSend={(text) => (selected() === null ? createSession(text) : Promise.resolve())}
             onGoal={(on) => {
               if (selected() === null) draft.goal(on);
             }}
