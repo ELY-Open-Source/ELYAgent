@@ -1,7 +1,8 @@
 import { expect, test } from "nsh/test";
 import { forAll } from "../prop";
-import type { Chip } from "./Attachments";
+import { fileChip, type Chip } from "./Attachments";
 import { createComposerState } from "./state";
+import { mention, trigger } from "./Suggest";
 
 const KEYS = ["m1:s1", "m1:s2", "m2:s1", "new:0"];
 const FLAGS = ["Sending", "Stopping", "PendingConfig", "PendingQueue"] as const;
@@ -12,6 +13,19 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
     const state = createComposerState();
     const call = state as unknown as Record<string, (...args: unknown[]) => unknown>;
     const drafts = new Map<string, string>();
+    const versions = new Map<string, number>();
+    const gens: { key: string; gen: number; version: number }[] = [];
+    let version = 0;
+    const write = (k: string, v: string) => {
+      if ((drafts.get(k) ?? "") !== v) versions.set(k, ++version);
+      if (v) drafts.set(k, v);
+      else drafts.delete(k);
+      if (v !== "@a.txt" && chips.has(k)) {
+        const left = chips.get(k)!.filter((c) => c.attach.kind !== "file");
+        if (left.length) chips.set(k, left);
+        else chips.delete(k);
+      }
+    };
     type Begin = { id: number; tok: number };
     const flags = new Map<string, Map<string, Begin>>(FLAGS.map((f) => [f, new Map()]));
     const bools = new Map<string, Map<string, { value: boolean } & Begin>>(BOOLS.map((f) => [f, new Map()]));
@@ -29,16 +43,20 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
       const k = rng.pick(KEYS);
       const op = rng.int(0, 8);
       if (op === 0) {
-        const v = rng.bool() ? "" : `t${rng.int(0, 3)}`;
+        const v = rng.pick(["", "t0", "t1", "t2", "@a.txt"]);
         state.setDraft(k, v);
-        if (v) drafts.set(k, v);
-        else drafts.delete(k);
+        write(k, v);
         log.push(`draft ${k}=${v}`);
       } else if (op === 1) {
-        const expected = rng.bool() ? (drafts.get(k) ?? "") : `t${rng.int(0, 3)}`;
-        state.clearDraftIf(k, expected);
-        if (drafts.get(k) === expected) drafts.delete(k);
-        log.push(`clearIf ${k}=${expected}`);
+        if (rng.bool() || !gens.length) {
+          gens.push({ key: k, gen: state.draftGen(k), version: versions.get(k) ?? 0 });
+          log.push(`gen ${k}`);
+          continue;
+        }
+        const g = rng.pick(gens);
+        state.clearDraftIf(g.key, g.gen);
+        if ((versions.get(g.key) ?? 0) === g.version) write(g.key, "");
+        log.push(`clearIf ${g.key} at ${g.version}`);
       } else if (op === 2) {
         const prefix = rng.pick(["m1:", "m2:", "new:"]);
         const keep = rng.bool() ? new Set(KEYS.filter(() => rng.bool())) : undefined;
@@ -73,7 +91,7 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
         else errors.delete(k);
         log.push(`queueError ${k}=${message}`);
       } else if (op === 7) {
-        const next = Array.from({ length: rng.int(0, 2) }, (_, i) => ({ id: `${k}#${step}.${i}`, kind: "file", path: "a.txt", name: "a.txt" }) as unknown as Chip);
+        const next = Array.from({ length: rng.int(0, 2) }, (_, i): Chip => ({ id: `${k}#${step}.${i}`, attach: rng.bool() ? { kind: "file", path: "a.txt" } : ({ kind: "image" } as Chip["attach"]), name: "a.txt" }));
         state.setChips(k, next);
         if (next.length) chips.set(k, next);
         else chips.delete(k);
@@ -97,6 +115,65 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
         expect(state.chips(key)).toEqual(chips.get(key) ?? []);
       }
       for (const p of picks) expect(p.handle.live()).toBe(p.live);
+    }
+  });
+});
+
+const FILES = ["a", "ab", "a.b", "b"];
+
+test("I79 reference property: through typing, picks, deletions, pastes, replaced drafts and sends in flight, the references are exactly the files picked and written in the text ever since", async () => {
+  await forAll(400, (rng, log) => {
+    const state = createComposerState();
+    const k = "m:s";
+    let picked = new Set<string>();
+    let version = 0;
+    const sends: { gen: number; version: number; ids: string[] }[] = [];
+    const named = (text: string) => new Set(text.split(/\s+/).flatMap((w) => (w.startsWith("@") && FILES.includes(w.slice(1)) ? [w.slice(1)] : [])));
+    const write = (text: string) => {
+      if (text !== state.draft(k)) version++;
+      state.setDraft(k, text);
+      const n = named(text);
+      picked = new Set([...picked].filter((p) => n.has(p)));
+    };
+    const paths = () => state.chips(k).flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : []));
+    for (let step = 0; step < 30; step++) {
+      const text = state.draft(k);
+      const op = rng.int(0, 5);
+      if (op === 0) {
+        const p = rng.pick(FILES);
+        const base = `${text}${text && !/\s$/.test(text) ? " " : ""}@`;
+        if (!paths().includes(p)) state.setChips(k, [...state.chips(k), fileChip(p)]);
+        picked.add(p);
+        write(mention(base, trigger(base, base.length, paths())!, p).text);
+        log.push(`pick ${p}`);
+      } else if (op === 1) {
+        const typed = Array.from({ length: rng.int(1, 6) }, () => rng.pick(["a", "b", ".", " ", "@", "@a", "@ab "])).join("");
+        write(text + typed);
+        log.push(`type ${JSON.stringify(typed)}`);
+      } else if (op === 2) {
+        const a = rng.int(0, text.length);
+        const b = rng.int(a, text.length);
+        write(text.slice(0, a) + text.slice(b));
+        log.push(`delete ${a}-${b}`);
+      } else if (op === 3) {
+        const next = Array.from({ length: rng.int(0, 4) }, () => rng.pick(["x", "@a", "@b", "@a.b", "@ab"])).join(" ");
+        write(next);
+        log.push(`replace ${JSON.stringify(next)}`);
+      } else if (op === 4 || !sends.length) {
+        sends.push({ gen: state.draftGen(k), version, ids: state.chips(k).map((c) => c.id) });
+        log.push("send");
+      } else {
+        const s = sends.splice(rng.int(0, sends.length - 1), 1)[0];
+        state.clearDraftIf(k, s.gen);
+        if (s.version === version) {
+          version++;
+          picked = new Set();
+        }
+        state.setChips(k, state.chips(k).filter((c) => !s.ids.includes(c.id) || c.attach.kind === "file"));
+        log.push(`sent ${s.version}`);
+      }
+      expect(new Set(paths())).toEqual(picked);
+      expect(paths().length).toBe(picked.size);
     }
   });
 });

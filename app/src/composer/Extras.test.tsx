@@ -140,7 +140,7 @@ test("arrowing past the rows in view scrolls the menu so the picked row is the o
   const seventh = app.layout("id:suggest:src/m7.rs")!;
   expect(seventh.y >= rows.y - 1 && seventh.y + seventh.height <= rows.y + rows.height + 1).toBe(true);
   await app.keyboard.press("enter");
-  await app.waitFor("id:attachment:src/m7.rs");
+  await app.waitUntil(() => app.value("id:composer-input") === "@src/m7.rs ");
 });
 
 test("an image that would push the message past 8 MB is refused, and text that grows past it turns Send off", async () => {
@@ -186,24 +186,59 @@ test("each image refused in one pick is listed, and the list clears once a messa
   await app.waitUntil(() => !app.shows("id:attach-error"));
 });
 
-test("an @ word lists the session's files, a pick attaches the file in its place, and it goes with the message", async () => {
+test("an @ word lists the session's files, a pick writes @path in its place, and the file goes with the message while the text still names it (T125)", async () => {
   const app = await open("./Extras.fixture.tsx", VIEW);
   await app.waitFor("id:composer-input");
   await app.type("id:composer-input", "look at @rs");
   await app.waitFor("id:suggest:src/main.rs");
-  expect(app.shows("id:suggest:src")).toBe(false);
-  expect(app.shows("id:suggest:README.md")).toBe(false);
+  expect([app.shows("id:suggest:src/"), app.shows("id:suggest:README.md")]).toEqual([false, false]);
   await app.press("id:suggest:src/lib.rs");
-  await app.waitFor("id:attachment:src/lib.rs");
-  expect(app.value("id:composer-input")).toBe("look at ");
-  await app.type("id:composer-input", "@");
-  await app.waitFor("id:suggest:src/main.rs");
-  expect(app.shows("id:suggest:src/lib.rs")).toBe(false);
-  await app.keyboard.press("escape");
-  await app.clear("id:composer-input");
-  await app.type("id:composer-input", "look at please");
+  await app.waitUntil(() => app.value("id:composer-input") === "look at @src/lib.rs ");
+  expect([app.shows("id:composer-suggest:file"), app.shows("id:attachment:src/lib.rs"), app.shows("id:composer-attachments-count")]).toEqual([false, false, false]);
+  await app.type("id:composer-input", "please");
   await app.press("id:composer-send");
-  await app.waitFor("text:look at please|file:src/lib.rs");
+  await app.waitFor("text:look at @src/lib.rs please|file:src/lib.rs");
+});
+
+test("a file the menu wrote and the text no longer names stays out of the message (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@lib");
+  await app.waitFor("id:suggest:src/lib.rs");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "@src/lib.rs ");
+  await app.clear("id:composer-input");
+  await app.type("id:composer-input", "@src/lib.rsx and src/lib.rs");
+  await app.keyboard.press("escape");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@src/lib.rsx and src/lib.rs|");
+});
+
+test("a folder is offered too, and picking it writes @folder/ as text only and keeps the menu open on its contents (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@sr");
+  await app.waitFor("id:suggest:src/");
+  await app.press("id:suggest:src/");
+  await app.waitUntil(() => app.value("id:composer-input") === "@src/");
+  await app.waitFor("text:asked:src/");
+  await app.waitFor("id:suggest:src/main.rs");
+  await app.keyboard.press("escape");
+  await app.type("id:composer-input", " tour");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@src/ tour|");
+});
+
+test("while the next @ query is out the menu keeps the earlier rows that still match, without a loading flash, and Return picks from them (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "slow" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@ma");
+  await app.waitFor("id:suggest:src/main.rs");
+  await app.type("id:composer-input", "in");
+  await app.waitFor("text:asked:main");
+  expect([app.shows("id:suggest:src/main.rs"), app.shows("id:composer-suggest-note")]).toEqual([true, false]);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "@src/main.rs ");
 });
 
 test("each @ query goes to Core and the menu shows Core's answer for the latest one", async () => {
@@ -217,20 +252,165 @@ test("each @ query goes to Core and the menu shows Core's answer for the latest 
   expect(app.shows("id:suggest:src/lib.rs")).toBe(false);
 });
 
-test("while a newer @ query is out, Return and Tab do not pick from the older answer", async () => {
+test("while a newer @ query is out, Return and Tab do not pick an older row it rules out", async () => {
   const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "slow" } });
   await app.waitFor("id:composer-input");
   await app.type("id:composer-input", "@lib");
   await app.waitFor("id:suggest:src/lib.rs");
   for (const _ of "lib") await app.keyboard.press("backspace");
   await app.type("id:composer-input", "main");
+  expect(app.shows("id:suggest:src/lib.rs")).toBe(false);
   await app.keyboard.press("enter");
   await app.keyboard.press("tab");
-  expect(app.shows("id:attachment:src/lib.rs")).toBe(false);
   expect(app.value("id:composer-input")).toBe("@main");
   await app.waitFor("id:suggest:src/main.rs");
   await app.keyboard.press("enter");
-  await app.waitFor("id:attachment:src/main.rs");
+  await app.waitUntil(() => app.value("id:composer-input") === "@src/main.rs ");
+});
+
+test("only the first @ query skips the pause: keys typed while it is out wait and go as one query (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, clock: {}, storage: { scenario: "slow" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@");
+  await app.clock!.runFor(10);
+  for (const key of "abc") {
+    await app.type("id:composer-input", key);
+    await app.clock!.runFor(30);
+  }
+  await app.clock!.runFor(200);
+  expect([app.shows("text:lists:2"), app.shows("text:asked:abc")]).toEqual([true, true]);
+});
+
+test("a menu open in two sessions on the same @ word shows each session's own rows after a switch (T125, B496)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "two" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@m");
+  await app.waitFor("id:suggest:src/main.rs");
+  await app.host.send("switch");
+  await app.type("id:composer-input", "@m");
+  await app.waitFor("id:suggest:t/m.rs");
+  await app.host.send("switch");
+  await app.wait(200);
+  expect([app.shows("id:suggest:t/m.rs"), app.shows("id:suggest:src/main.rs")]).toEqual([false, false]);
+  await app.host.send("answer");
+  await app.waitFor("id:suggest:src/main.rs");
+});
+
+test("an @ word replaced at once by a / command turns the menu into the command menu without asking Core for files (T125, B496)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@m");
+  await app.waitFor("id:suggest:src/main.rs");
+  const lists = app.texts().find((x) => x.startsWith("lists:"));
+  await app.host.send("replace", "/review");
+  await app.waitFor("id:composer-suggest:command");
+  await app.wait(300);
+  expect([app.shows("id:composer-suggest:file"), app.texts().find((x) => x.startsWith("lists:")), app.shows("text:/review")]).toEqual([false, lists, true]);
+});
+
+test("a file deleted from the text stays out of the message, also when a folder picked later starts with its path (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@note");
+  await app.waitFor("id:suggest:notes");
+  await app.press("id:suggest:notes");
+  await app.waitUntil(() => app.value("id:composer-input") === "@notes ");
+  await app.clear("id:composer-input");
+  await app.type("id:composer-input", "@old");
+  await app.waitFor("id:suggest:notes old/");
+  await app.press("id:suggest:notes old/");
+  await app.waitUntil(() => app.value("id:composer-input") === "@notes old/");
+  await app.waitFor("text:asked:notes old/");
+  await app.keyboard.press("escape");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@notes old/|");
+});
+
+test("a file deleted from the text and typed again by hand is not a reference any more (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@note");
+  await app.waitFor("id:suggest:notes");
+  await app.press("id:suggest:notes");
+  await app.waitUntil(() => app.value("id:composer-input") === "@notes ");
+  await app.clear("id:composer-input");
+  await app.type("id:composer-input", "@notes");
+  await app.keyboard.press("escape");
+  await app.type("id:composer-input", " x");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@notes x|");
+});
+
+test("a file the draft still names after a send it went with stays a reference for the next send (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "hold" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@lib");
+  await app.waitFor("id:suggest:src/lib.rs");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "@src/lib.rs ");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@src/lib.rs |file:src/lib.rs");
+  await app.type("id:composer-input", "again");
+  await app.host.send("release");
+  await app.waitUntil(() => app.enabled("id:composer-send"));
+  expect(app.value("id:composer-input")).toBe("@src/lib.rs again");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@src/lib.rs again|file:src/lib.rs");
+});
+
+test("a file replaced in place by a longer folder is no reference once the folder's slash is deleted (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@note");
+  await app.waitFor("id:suggest:notes");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "@notes ");
+  await app.keyboard.press("backspace");
+  await app.waitFor("id:suggest:notes old/");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "@notes old/");
+  await app.keyboard.press("backspace");
+  await app.waitUntil(() => app.value("id:composer-input") === "@notes old");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@notes old|");
+});
+
+test("a draft put in from elsewhere drops the references it does not name, and typing the path again does not bring one back (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "@note");
+  await app.waitFor("id:suggest:notes");
+  await app.press("id:suggest:notes");
+  await app.waitUntil(() => app.value("id:composer-input") === "@notes ");
+  await app.host.send("replace", "x");
+  await app.waitUntil(() => app.value("id:composer-input") === "x");
+  await app.type("id:composer-input", " @notes");
+  await app.keyboard.press("escape");
+  await app.press("id:composer-send");
+  await app.waitFor("text:x @notes|");
+});
+
+test("a file picked again while the first send is out stays with the new draft once that send succeeds (T125)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "hold" } });
+  await app.waitFor("id:composer-input");
+  for (const round of [0, 1]) {
+    if (round) await app.clear("id:composer-input");
+    await app.type("id:composer-input", "@lib");
+    await app.waitFor("id:suggest:src/lib.rs");
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => app.value("id:composer-input") === "@src/lib.rs ");
+    if (!round) {
+      await app.press("id:composer-send");
+      await app.waitFor("text:@src/lib.rs |file:src/lib.rs");
+    }
+  }
+  await app.host.send("release");
+  await app.waitUntil(() => app.enabled("id:composer-send"));
+  expect(app.value("id:composer-input")).toBe("@src/lib.rs ");
+  await app.type("id:composer-input", "more");
+  await app.press("id:composer-send");
+  await app.waitFor("text:@src/lib.rs more|file:src/lib.rs");
 });
 
 test("a failed folder listing shows in the @ menu", async () => {
@@ -246,7 +426,7 @@ test("a draft has no session folder to list, so @ opens nothing", async () => {
   await app.type("id:composer-input", "@src");
   await app.wait(200);
   expect(app.shows("id:composer-suggest:file")).toBe(false);
-  expect(app.shows("text:0")).toBe(true);
+  expect(app.shows("text:lists:0")).toBe(true);
 });
 
 test("the context ring shows the share of the window in use and names it for screen readers", async () => {

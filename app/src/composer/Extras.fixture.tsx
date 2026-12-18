@@ -1,4 +1,4 @@
-import { mount, signal, Storage, Text, View } from "nsh";
+import { host, mount, signal, Storage, Text, View } from "nsh";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Attach } from "../protocol/Attach";
 import type { FileEntry } from "../protocol/FileEntry";
@@ -24,6 +24,8 @@ const FILES: FileEntry[] = [
   { path: "src/main.rs", dir: false, changed: true },
   { path: "src/lib.rs", dir: false, changed: false },
   { path: "README.md", dir: false, changed: false },
+  { path: "notes", dir: false, changed: false },
+  { path: "notes old", dir: true, changed: false },
 ];
 const MANY: FileEntry[] = Array.from({ length: 30 }, (_, i) => ({ path: `src/m${i}.rs`, dir: false, changed: false }));
 const COMMANDS = [
@@ -31,13 +33,20 @@ const COMMANDS = [
   { name: "compact", description: "Summarize the conversation" },
 ];
 
-/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses. */
+/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`. */
 function App() {
   const scenario = signal("");
   const sent = signal("-");
   const lists = signal(0);
   const asked = signal("");
   const state = createComposerState();
+  const key = signal("m:s");
+  host.on("switch", () => key.set(key() === "m:s" ? "m:t" : "m:s"));
+  host.on("replace", (text) => state.setDraft(key(), String(text)));
+  let release = () => {};
+  host.on("release", () => release());
+  let answer = () => {};
+  host.on("answer", () => answer());
   Storage.getItem("scenario").then((v) => scenario.set(v ?? ""));
   const show = (text: string, attach: Attach[]) =>
     `${text}|${attach.map((a) => (a.kind === "image" ? `image:${a.mime}:${a.name}:${a.data.length}` : a.kind === "file" ? `file:${a.path}` : `skill:${a.name}`)).join(",")}`;
@@ -49,11 +58,11 @@ function App() {
         <View testID="blind" role="button" onPress={() => scenario.set("blind")} style={{ height: space(6) }} />
         <View testID="grow" role="button" onPress={() => state.setDraft("m:s", "x".repeat(1_800_000))} style={{ height: space(6) }} />
         <Text testID="sent">{sent().slice(0, 200)}</Text>
-        <Text testID="lists">{String(lists())}</Text>
+        <Text testID="lists">{`lists:${lists()}`}</Text>
         <Text testID="asked">{`asked:${asked()}`}</Text>
       </View>
       <Composer
-        sessionKey={() => "m:s"}
+        sessionKey={key}
         compact={() => scenario() === "tight"}
         height={() => (scenario() === "tight" ? 640 - 24 - 312 - 56 - 2 * space(2) : scenario() === "short" ? 260 : 640)}
         state={state}
@@ -70,7 +79,7 @@ function App() {
         onSend={(text, attach) => {
           if (scenario() === "refuse") return Promise.reject(new Error("image signature does not match image/png"));
           sent.set(show(text, attach));
-          return Promise.resolve();
+          return scenario() === "hold" ? new Promise<void>((done) => (release = done)) : Promise.resolve();
         }}
         onGoal={() => {}}
         commands={() => COMMANDS}
@@ -79,6 +88,8 @@ function App() {
           lists.set(lists() + 1);
           asked.set(query);
           if (scenario() === "nofiles") return Promise.reject(new Error("files.find failed"));
+          if (key() === "m:t") return Promise.resolve({ entries: [{ path: "t/m.rs", dir: false, changed: false }], truncated: false });
+          if (scenario() === "two" && lists() > 1) return new Promise((done) => (answer = () => done({ entries: FILES, truncated: false })));
           const all = scenario() === "tight" || scenario() === "short" ? MANY : FILES;
           const hits = all.filter((f) => f.path.toLowerCase().includes(query.toLowerCase()));
           const found = { entries: [...hits.filter((f) => f.changed), ...hits.filter((f) => !f.changed)], truncated: false };

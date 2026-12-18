@@ -1,5 +1,4 @@
 import { host, mount, signal, Text, View } from "nsh";
-import { fileChip } from "../composer/Attachments";
 import { Composer } from "../composer/Composer";
 import { createComposerState } from "../composer/state";
 import { DockPanel } from "../panel/DockPanel";
@@ -21,7 +20,7 @@ function Fixture() {
   const real = signal(false);
   host.on("real-composer", () => real.set(true));
   const state = createComposerState();
-  host.on("chips", () => state.setChips("m:s", ["src/a.rs", "src/b.rs"].map(fileChip)));
+  host.on("chips", () => state.setChips("m:s", ["a.png", "b.png"].map((name) => ({ id: name, name, attach: { kind: "image", mime: "image/png", data: "iVBORw0KGgo=", name } }))));
   const queue = Array.from({ length: 10 }, (_, i) => ({ id: `q${i}`, text: `queued message ${i}` }));
   return (
     <DesktopLayout

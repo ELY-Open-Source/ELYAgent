@@ -1,10 +1,14 @@
 import { signal, untracked } from "nsh";
 import type { Chip } from "./Attachments";
+import { mentioned } from "./Suggest";
 
 export type ComposerState = {
   draft: (key: string) => string;
+  /** Sets the draft and drops each file or folder the "@" menu wrote that it no longer names, so a reference deleted from the text never comes back. */
   setDraft: (key: string, value: string) => void;
-  clearDraftIf: (key: string, expected: string) => void;
+  /** Changes with each new draft text; `clearDraftIf` clears the draft only while it is unchanged. */
+  draftGen: (key: string) => number;
+  clearDraftIf: (key: string, gen: number) => void;
   prunePrefix: (prefix: string, keep?: ReadonlySet<string>) => void;
   sending: () => ReadonlyMap<string, number>;
   beginSending: (key: string) => number;
@@ -43,6 +47,7 @@ export type ComposerState = {
 export function createComposerState(): ComposerState {
   let seq = 0;
   const drafts = signal<ReadonlyMap<string, string>>(new Map());
+  const gens = new Map<string, number>();
   const sending = signal<ReadonlyMap<string, number>>(new Map());
   const stopping = signal<ReadonlyMap<string, number>>(new Map());
   const pendingGoal = signal<ReadonlyMap<string, { value: boolean; token: number }>>(new Map());
@@ -62,21 +67,23 @@ export function createComposerState(): ComposerState {
       sig.set(next);
     });
 
-  const setDraft = (key: string, value: string) => {
-    const cur = drafts();
-    if ((cur.get(key) ?? "") === value) return;
-    const next = new Map(cur);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    drafts.set(next);
-  };
+  const setDraft = (key: string, value: string) =>
+    untracked(() => {
+      const list = chips().get(key) ?? [];
+      const paths = list.flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : []));
+      const named = new Set(paths.length ? mentioned(value, paths) : []);
+      if (paths.some((p) => !named.has(p))) setChips(key, list.filter((c) => c.attach.kind !== "file" || named.has(c.attach.path)));
+      const cur = drafts();
+      if ((cur.get(key) ?? "") === value) return;
+      gens.set(key, ++seq);
+      const next = new Map(cur);
+      if (value) next.set(key, value);
+      else next.delete(key);
+      drafts.set(next);
+    });
 
-  const clearDraftIf = (key: string, expected: string) => {
-    const cur = drafts();
-    if (cur.get(key) !== expected) return;
-    const next = new Map(cur);
-    next.delete(key);
-    drafts.set(next);
+  const clearDraftIf = (key: string, gen: number) => {
+    if ((gens.get(key) ?? 0) === gen) setDraft(key, "");
   };
 
   const setChips = (key: string, next: readonly Chip[]) =>
@@ -144,6 +151,7 @@ export function createComposerState(): ComposerState {
   return {
     draft: (key) => drafts().get(key) ?? "",
     setDraft,
+    draftGen: (key) => gens.get(key) ?? 0,
     clearDraftIf,
     prunePrefix,
     sending,

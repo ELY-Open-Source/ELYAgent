@@ -20,10 +20,10 @@ import { columnPadX, content, lines, radius, row, space, type } from "../ui/toke
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
-import { Chips, fileChip, FRAME, frameSize, IMAGES, imageCount, pickImages } from "./Attachments";
+import { Chips, fileChip, FRAME, frameSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
 import { ContextRing } from "./ContextRing";
 import { Queue } from "./Queue";
-import { Suggest, trigger } from "./Suggest";
+import { mention, menuWord, Suggest } from "./Suggest";
 import { createComposerState, type ComposerState } from "./state";
 import { SwarmControl } from "./SwarmControl";
 
@@ -193,6 +193,7 @@ export function Composer(props: ComposerProps) {
   const state = props.state ?? createComposerState();
   const text = () => state.draft(props.sessionKey());
   let swarmTrigger: ViewRef | undefined;
+  let input: InputRef | undefined;
 
   let activeKey = untracked(props.sessionKey);
   effect(() => {
@@ -273,8 +274,13 @@ export function Composer(props: ComposerProps) {
   };
 
   const chips = () => state.chips(props.sessionKey());
+  /** The chips shown over the input: a file or folder the "@" menu wrote (a folder's path ends in "/") stays a word in the text instead. */
+  const shown = () => chips().filter((c) => c.attach.kind !== "file");
+  const written = (list: readonly Chip[]) => list.flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : []));
+  /** What goes with the draft: the shown chips and the files the menu wrote, which the draft still names (`state.setDraft`). */
+  const outgoing = (list: readonly Chip[]) => list.filter((c) => c.attach.kind !== "file" || !c.attach.path.endsWith("/"));
   const noImage = () => chips().some((c) => c.attach.kind === "image") && mainCaps()?.image === false;
-  const overFrame = computed(() => frameSize(text(), chips()) > FRAME);
+  const overFrame = computed(() => frameSize(text(), outgoing(chips())) > FRAME);
   const attachErrors = () => [
     ...(noImage() ? [t("composer.attach.no_image")] : []),
     ...(overFrame() ? [t("composer.attach.frame")] : []),
@@ -286,7 +292,7 @@ export function Composer(props: ComposerProps) {
     const fail = (message: string) => state.setChipErrors(key, [...state.chipErrors(key), message]);
     state.setChipErrors(key, []);
     try {
-      await pickImages(text(), state.chips(key), pick.live, (chip) => state.setChips(key, [...state.chips(key), chip]), fail);
+      await pickImages(text(), outgoing(state.chips(key)), pick.live, (chip) => state.setChips(key, [...state.chips(key), chip]), fail);
     } catch (e) {
       console.error(`composer: image picker failed for ${key}: ${e}`);
       if (pick.live()) fail(String(e));
@@ -295,28 +301,40 @@ export function Composer(props: ComposerProps) {
     }
   };
   const focused = signal(false);
-  const dismissed = signal<{ key: string; text: string } | null>(null);
+  /** The selection, moved with each edit until the input reports it; null puts the caret at the end. */
+  const cursor = signal<{ start: number; end: number } | null>(null);
+  effect(() => {
+    props.sessionKey();
+    cursor.set(null);
+  });
+  /** The word whose menu Escape closed: it stays closed until the text, the session or the caret's word changes. */
+  const dismissed = signal<{ key: string; text: string; start: number } | null>(null);
   effect(() => {
     const d = dismissed();
-    if (d && (d.key !== props.sessionKey() || d.text !== text())) dismissed.set(null);
+    if (d && (d.key !== props.sessionKey() || d.text !== text() || menuWord(text(), cursor(), written(chips()), null)?.start !== d.start)) dismissed.set(null);
   });
-  const asked = computed(() => {
-    const at = trigger(text());
+  const at = () => {
     const d = dismissed();
-    if (!at || (d && d.key === props.sessionKey() && d.text === text()) || draftSending()) return null;
-    if (at.kind === "command" && !(props.commands?.() ?? []).length) return null;
-    if (at.kind === "file" && (!props.files || !props.locked())) return null;
-    return `${props.sessionKey()}:${at.kind}`;
+    return menuWord(text(), cursor(), written(chips()), d && d.key === props.sessionKey() ? d : null);
+  };
+  /** The open menu's session and kind: a menu shows only for the session and kind it opened for. */
+  const asked = computed(() => {
+    const word = at();
+    if (!word || draftSending()) return null;
+    if (word.kind === "command" && !(props.commands?.() ?? []).length) return null;
+    if (word.kind === "file" && (!props.files || !props.locked())) return null;
+    return `${props.sessionKey()}:${word.kind}`;
   });
   const choose = (kind: "command" | "file", value: string) => {
     const key = props.sessionKey();
-    const at = trigger(text());
-    if (!at) return;
-    if (kind === "command") state.setDraft(key, `/${value} `);
-    else {
-      state.setDraft(key, text().slice(0, at.start));
-      state.setChips(key, [...state.chips(key), fileChip(value)]);
-    }
+    const word = at();
+    if (!word) return;
+    if (kind === "command") return state.setDraft(key, `/${value} `);
+    const next = mention(text(), word, value);
+    if (!written(state.chips(key)).includes(value)) state.setChips(key, [...state.chips(key), fileChip(value)]);
+    state.setDraft(key, next.text);
+    cursor.set({ start: next.caret, end: next.caret });
+    input?.setSelection(next.caret);
   };
 
   const sendable = () =>
@@ -334,6 +352,11 @@ export function Composer(props: ComposerProps) {
     });
 
   const onInput = (e: { value: string }) => {
+    const c = cursor();
+    if (c !== null) {
+      const caret = Math.max(0, c.end + e.value.length - text().length);
+      cursor.set({ start: caret, end: caret });
+    }
     state.setDraft(props.sessionKey(), e.value);
   };
 
@@ -341,12 +364,14 @@ export function Composer(props: ComposerProps) {
     if (!sendable()) return;
     const key = props.sessionKey();
     const raw = text();
+    const gen = state.draftGen(key);
     const sent = chips();
     const tok = state.beginSending(key);
     try {
-      if ((await props.onSend(raw, sent.map((c) => c.attach))) === false) return;
-      state.clearDraftIf(key, raw);
-      if (state.chips(key) === sent) state.setChips(key, []);
+      if ((await props.onSend(raw, outgoing(sent).map((c) => c.attach))) === false) return;
+      state.clearDraftIf(key, gen);
+      const ids = new Set(sent.map((c) => c.id));
+      state.setChips(key, state.chips(key).filter((c) => !ids.has(c.id) || c.attach.kind === "file"));
       state.setChipErrors(key, []);
     } catch (e) {
       console.error(`composer: send failed for ${key}: ${e}`);
@@ -509,7 +534,7 @@ export function Composer(props: ComposerProps) {
   const controlsH = signal<number>(row.control);
   const notesH = signal(0);
   const errorH = signal(0);
-  const showChips = () => chips().length > 0;
+  const showChips = () => shown().length > 0;
   const hasNotes = () => Boolean(props.error?.()) || attachErrors().length > 0 || queueError() !== null;
   /** On a compact height the input row (with Send and the counts) always shows, and one more slot goes to the first of: the menu, the queued message being edited, the errors, the pickers. */
   const editing = computed(() => queueEditing() !== null);
@@ -577,7 +602,7 @@ export function Composer(props: ComposerProps) {
   const badges = () => (
     <>
       {queued() !== null && !queueCard() ? queueCount() : null}
-      {showChips() && (compact() || asking() !== null || !chipsShown()) ? badge("composer-attachments-count", "attach", chips().length, t("queue.files", { n: chips().length })) : null}
+      {showChips() && (compact() || asking() !== null || !chipsShown()) ? badge("composer-attachments-count", "attach", shown().length, t("queue.files", { n: shown().length })) : null}
     </>
   );
   const pickers = () => (
@@ -750,25 +775,27 @@ export function Composer(props: ComposerProps) {
             ...tactile("border-color"),
           }}
         >
-          {menuShown() ? (
+          {asked() !== null && menuShown() ? (
             <Suggest
-              trigger={() => trigger(text())!}
+              trigger={() => at()!}
               commands={() => props.commands?.() ?? []}
               files={props.files!}
-              taken={() => new Set(chips().flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : [])))}
               onPick={choose}
-              onClose={() => dismissed.set({ key: props.sessionKey(), text: text() })}
+              onClose={() => dismissed.set({ key: props.sessionKey(), text: text(), start: at()?.start ?? -1 })}
               keys={focused}
               room={() => rooms().menu}
               compact={compact}
             />
           ) : null}
           {chipsShown() ? (
-            <Chips items={chips} disabled={draftSending} room={() => rooms().chips} onRemove={(id) => state.setChips(props.sessionKey(), chips().filter((c) => c.id !== id))} />
+            <Chips items={shown} disabled={draftSending} room={() => rooms().chips} onRemove={(id) => state.setChips(props.sessionKey(), chips().filter((c) => c.id !== id))} />
           ) : null}
           <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
             <Input
-              ref={(r) => props.inputRef?.(r)}
+              ref={(r) => {
+                input = r;
+                props.inputRef?.(r);
+              }}
               testID="composer-input"
               multiline
               accessibilityLabel={t("composer.input")}
@@ -776,6 +803,7 @@ export function Composer(props: ComposerProps) {
               value={text()}
               disabled={!props.online() || draftSending()}
               onChange={onInput}
+              onSelectionChange={(e) => cursor.set({ start: e.start, end: e.end })}
               onLayout={(e) => inputH.set(e.bounds.size.height)}
               onFocus={() => focused.set(true)}
               onBlur={() => focused.set(false)}
