@@ -165,14 +165,7 @@ impl Core {
                 self.schedule.notify_one();
                 Ok(Reply::AutomationsSave(saved))
             }
-            Call::AutomationsDelete(t) => {
-                let _settings = self.settings.lock().await;
-                let dir = self.dir.clone();
-                let all = blocking("automations.delete", move || Ok(automations::delete(&dir, &automations::zone()?, &t.id)?)).await?;
-                self.sessions.announce(Note::Automations(all));
-                self.schedule.notify_one();
-                Ok(Reply::AutomationsDelete)
-            }
+            Call::AutomationsDelete(t) => self.delete_automation(&t.id, None).await.map(|()| Reply::AutomationsDelete),
             Call::AutomationsRun(t) => Ok(Reply::AutomationsRun(Box::new(self.run_now(&t.id).await?))),
             Call::WorkflowsList => {
                 let _settings = self.settings.lock().await;

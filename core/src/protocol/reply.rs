@@ -216,7 +216,7 @@ pub struct McpEntry {
 }
 
 /// One skill: `path` is its folder, `folder` the session folder it comes from (none for the user's own), `problem` why it cannot be used.
-#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SkillEntry {
     pub name: String,
     pub description: String,

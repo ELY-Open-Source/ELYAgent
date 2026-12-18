@@ -15,7 +15,7 @@ use tracing::{info, warn};
 
 use super::conn::{Peer, connection, run_connection};
 use super::{Core, lock};
-use crate::ask::{AskReply, AskRequest, AutomationReply, AutomationRequest, TasksReply, TasksRequest, WaitRequest};
+use crate::ask::{AskReply, AskRequest, AutomationReply, AutomationRequest, SkillReply, SkillRequest, TasksReply, TasksRequest, WaitRequest};
 use crate::protocol::LOCAL;
 use crate::remote::{MAX_WS_BYTES, RemoteError, relay, sanitize_peers, valid_machine_id};
 
@@ -29,6 +29,7 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()
         .route("/api/wait", post(wait))
         .route("/api/tasks", post(tasks))
         .route("/api/automations", post(automations))
+        .route("/api/skills", post(skills))
         .route("/api/quit", post(quit))
         .with_state(core)
         .into_make_service_with_connect_info::<SocketAddr>();
@@ -222,12 +223,45 @@ async fn automations(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectIn
         Ok(r) => r,
         Err(e) => return e,
     };
-    info!(%peer, session = %r.session, name = %r.name, "automation from a session");
+    let (op, session) = match &r {
+        AutomationRequest::Create { session, .. } => ("create", session),
+        AutomationRequest::List { session } => ("list", session),
+        AutomationRequest::Delete { session, .. } => ("delete", session),
+    };
+    info!(%peer, op, %session, "automations from a session");
     match core.automation_for(r).await {
-        Ok(saved) => Json(AutomationReply::Saved(Box::new(saved))).into_response(),
+        Ok(reply) => Json(reply).into_response(),
         Err(f) => {
             warn!(%peer, error = %f.message, kind = ?f.kind, "automation from a session refused");
             Json(AutomationReply::Error(f.message)).into_response()
         }
     }
+}
+
+/// `POST /api/skills`: the enabled skills a main session can use, its folder's before the user's, or with `name` that skill's folder and instructions.
+async fn skills(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let r: SkillRequest = match body(&core, peer, "skills", req).await {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    info!(%peer, session = %r.session, name = ?r.name, "skills from a session");
+    let folder = match core.sessions.meta(&r.session) {
+        Ok(meta) => meta.dir,
+        Err(e) => return Json(SkillReply::Error(e.to_string())).into_response(),
+    };
+    let (data, home) = (core.dir.clone(), core.home.clone());
+    let reply = tokio::task::spawn_blocking(move || match r.name {
+        None => crate::skills::list(&data, Some(&home), &[folder.display().to_string()], true).map(|all| SkillReply::Listed(all.into_iter().filter(|s| s.enabled && s.problem.is_none()).collect())),
+        Some(name) => crate::skills::find(&data, Some(&home), &folder, &name).map(|f| SkillReply::Skill { name: f.entry.name.clone(), dir: f.entry.path.clone(), body: f.body().to_owned() }),
+    })
+    .await;
+    let reply = match reply {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(e)) => SkillReply::Error(e.to_string()),
+        Err(e) => SkillReply::Error(format!("skills task failed: {e}")),
+    };
+    if let SkillReply::Error(e) = &reply {
+        warn!(%peer, error = %e, "skills from a session refused");
+    }
+    Json(reply).into_response()
 }

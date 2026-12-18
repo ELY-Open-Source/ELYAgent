@@ -55,7 +55,7 @@ async fn logged(path: &Path, count: usize) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn t109_main_sessions_get_the_enabled_servers_the_agent_takes_and_workers_and_forks_get_none() {
+async fn t109_t113_main_sessions_get_ely_mcp_and_the_enabled_servers_the_agent_takes_and_workers_and_forks_get_none() {
     let root = workdir("session-mcp");
     let (a, b, state) = (root.join("a"), root.join("b"), root.join("state"));
     for d in [&a, &b, &state] {
@@ -100,10 +100,11 @@ async fn t109_main_sessions_get_the_enabled_servers_the_agent_takes_and_workers_
     let stdio = json!({"name": "files", "command": "tool", "args": ["-v"], "env": [{"name": "K", "value": "xely"}]});
     let http = json!({"type": "http", "name": "web", "url": "https://example.com/mcp", "headers": [{"name": "A", "value": "b"}]});
     let sse = json!({"type": "sse", "name": "events", "url": "https://example.com/sse", "headers": []});
-    let every = json!([sse, stdio, http]);
+    let own = |id: &str| json!({"name": "ely", "command": std::env::current_exe().unwrap(), "args": ["mcp"], "env": [{"name": "ELY_SESSION", "value": id}]});
+    let every = json!([own(&main.id), sse, stdio, http]);
     let fork = json!({"method": "fork", "servers": []});
     assert_eq!(mains, [json!({"method": "new", "servers": every}), fork.clone(), fork, json!({"method": "load", "servers": every})], "the title and the follow-up fork without servers");
-    assert_eq!(plains, [json!({"method": "new", "servers": [stdio]})], "an agent without mcpCapabilities gets stdio servers only");
+    assert_eq!(plains, [json!({"method": "new", "servers": [own(&plain.id), stdio]})], "an agent without mcpCapabilities gets stdio servers only, Ely's own first");
     assert_eq!(workers, [json!({"method": "new", "servers": []})], "a Worker gets no MCP servers");
 }
 

@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{AutomationEntry, Rule};
+use crate::protocol::{AutomationEntry, Rule, SkillEntry};
 use crate::session::{AskError, Asked, BLOCK, new_id};
 use crate::{home, text};
 
@@ -47,22 +47,50 @@ pub enum TasksReply {
     Error(String),
 }
 
-/// An automation a main session creates; its folder, agent, model, level and permission mode are the session's.
+/// What a main session asks of the automations in its folder; one it creates takes the session's folder, agent, model, level and permission mode.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutomationRequest {
-    pub session: String,
-    pub name: String,
-    pub prompt: String,
-    pub rule: Rule,
-    #[serde(default)]
-    pub goal: bool,
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AutomationRequest {
+    Create {
+        session: String,
+        name: String,
+        prompt: String,
+        rule: Rule,
+        #[serde(default)]
+        goal: bool,
+    },
+    List {
+        session: String,
+    },
+    Delete {
+        session: String,
+        id: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutomationReply {
     Saved(Box<AutomationEntry>),
+    Listed(Vec<AutomationEntry>),
+    Deleted(String),
+    Error(String),
+}
+
+/// The enabled skills a main session can use, or with `name` that one skill.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillRequest {
+    pub session: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillReply {
+    Listed(Vec<SkillEntry>),
+    Skill { name: String, dir: String, body: String },
     Error(String),
 }
 
@@ -187,6 +215,15 @@ fn stdin(deadline: Instant) -> anyhow::Result<String> {
     match rx.recv_timeout(left(deadline).unwrap_or_default()) {
         Ok(read) => read.context("read stdin"),
         Err(_) => bail!(text::ERR_STDIN_OPEN.replace("{secs}", &BLOCK.as_secs().to_string())),
+    }
+}
+
+/// One request to Core for `ely mcp`, answered within BLOCK.
+pub(crate) fn request<T: DeserializeOwned>(path: &str, body: &impl Serialize) -> anyhow::Result<T> {
+    let body = serde_json::to_string(body)?;
+    match post(&core()?, path, &body, Instant::now() + BLOCK)? {
+        Sent::Answer(answer) => Ok(answer),
+        Sent::Unanswered { error, .. } => Err(error),
     }
 }
 

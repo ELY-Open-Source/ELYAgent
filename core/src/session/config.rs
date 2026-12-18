@@ -518,7 +518,7 @@ impl Sessions {
             let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
             let modes = [decl.main.mode.as_deref(), decl.worker.mode.as_deref()];
             let (http, sse) = conn.mcp();
-            let servers = crate::mcp::for_session(&self.data, http, sse).map_err(|e| anyhow!("{e}"))?;
+            let servers = crate::mcp::for_session(&self.data, id, http, sse).map_err(|e| anyhow!("{e}"))?;
             let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Plan, modes, [&meta.model, &meta.level], &meta.run.default_levels, servers).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
             let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), Opening::of(&res));

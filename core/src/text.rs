@@ -7,6 +7,7 @@ pub const CLI_CHECK: &str = "Run a self-check on an agent";
 pub const CLI_ASK: &str = "Ask a Worker synchronously with a message from stdin";
 pub const CLI_WAIT: &str = "Wait for a pending reply by ticket";
 pub const CLI_TASKS: &str = "Register a task list file for a Goal";
+pub const CLI_MCP: &str = "Run stdio MCP server for automations and skills";
 pub const ARG_URL: &str = "Hub URL";
 pub const ARG_CODE: &str = "Pairing code";
 pub const ARG_AGENT: &str = "Agent name";

@@ -39,6 +39,8 @@ enum Command {
         #[arg(help = text::ARG_PATH)]
         path: PathBuf,
     },
+    #[command(about = text::CLI_MCP)]
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -63,5 +65,9 @@ fn main() -> anyhow::Result<()> {
         Command::Ask { role } => ely::ask::ask(&role),
         Command::Wait { ticket } => ely::ask::wait(&ticket),
         Command::Tasks { path } => ely::ask::tasks(&path),
+        Command::Mcp => {
+            tracing_subscriber::fmt().with_ansi(false).with_writer(std::io::stderr).init();
+            ely::mcp::serve::serve()
+        }
     }
 }

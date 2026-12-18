@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,7 +7,7 @@ use tracing::{error, info, warn};
 
 use super::{Core, blocking, failure};
 use crate::agents::Settings;
-use crate::ask::AutomationRequest;
+use crate::ask::{AutomationReply, AutomationRequest};
 use crate::automations::{self, AutomationError};
 use crate::protocol::{Automation, AutomationEntry, Creator, ErrorKind, Failure};
 use crate::session::{Meta, New, Note, now};
@@ -136,21 +137,55 @@ impl Core {
         Ok(meta)
     }
 
-    /// `POST /api/automations`: saves an automation for the asking main session with the session's folder, agent, model, level and permission mode; a run's session cannot create one.
-    pub(super) async fn automation_for(&self, r: AutomationRequest) -> Result<AutomationEntry, Failure> {
-        let meta = self.sessions.meta(&r.session)?;
-        if let Some(by) = &meta.automation {
-            return Err(failure(ErrorKind::Invalid, format!("session {} is a run of automation {by}; a run cannot create automations", meta.id)));
+    /// `POST /api/automations`: creates, lists or deletes the automations in the asking main session's folder; one it creates takes the session's folder, agent, model, level and permission mode, and a run's session cannot create one.
+    pub(super) async fn automation_for(&self, r: AutomationRequest) -> Result<AutomationReply, Failure> {
+        match r {
+            AutomationRequest::Create { session, name, prompt, rule, goal } => {
+                let meta = self.sessions.meta(&session)?;
+                if let Some(by) = &meta.automation {
+                    return Err(failure(ErrorKind::Invalid, format!("session {} is a run of automation {by}; a run cannot create automations", meta.id)));
+                }
+                let creator = Creator::Session { id: meta.id.clone() };
+                let a = Automation { id: String::new(), name, prompt, dir: meta.dir, agent: meta.agent, model: meta.model, level: meta.level, permission: meta.permission, goal, rule, enabled: true, creator: creator.clone() };
+                let _settings = self.settings.lock().await;
+                let at = now().map_err(|e| failure(ErrorKind::Io, e.to_string()))?;
+                let dir = self.dir.clone();
+                let (saved, all) = blocking("automations.save", move || Ok(automations::save(&dir, &automations::zone()?, at, a, creator)?)).await?;
+                info!(automation = %saved.automation.id, session = %meta.id, "automation created by a session");
+                self.sessions.announce(Note::Automations(all));
+                self.schedule.notify_one();
+                Ok(AutomationReply::Saved(Box::new(saved)))
+            }
+            AutomationRequest::List { session } => {
+                let meta = self.sessions.meta(&session)?;
+                let mine = self.entries().await?.into_iter().filter(|e| same(&e.automation.dir, &meta.dir)).collect();
+                Ok(AutomationReply::Listed(mine))
+            }
+            AutomationRequest::Delete { session, id } => {
+                let meta = self.sessions.meta(&session)?;
+                self.delete_automation(&id, Some(&meta.dir)).await?;
+                info!(automation = %id, session = %meta.id, "automation deleted by a session");
+                Ok(AutomationReply::Deleted(id))
+            }
         }
-        let creator = Creator::Session { id: meta.id.clone() };
-        let a = Automation { id: String::new(), name: r.name, prompt: r.prompt, dir: meta.dir, agent: meta.agent, model: meta.model, level: meta.level, permission: meta.permission, goal: r.goal, rule: r.rule, enabled: true, creator: creator.clone() };
+    }
+
+    /// Deletes automation `id`, only when it is in `dir` if given, and pushes the list left.
+    pub(super) async fn delete_automation(&self, id: &str, dir: Option<&Path>) -> Result<(), Failure> {
         let _settings = self.settings.lock().await;
-        let at = now().map_err(|e| failure(ErrorKind::Io, e.to_string()))?;
-        let dir = self.dir.clone();
-        let (saved, all) = blocking("automations.save", move || Ok(automations::save(&dir, &automations::zone()?, at, a, creator)?)).await?;
-        info!(automation = %saved.automation.id, session = %meta.id, "automation created by a session");
+        let missing = || Failure::from(AutomationError::NotFound(id.to_owned()));
+        if let Some(dir) = dir {
+            self.entries().await?.iter().find(|e| e.automation.id == id && same(&e.automation.dir, dir)).ok_or_else(missing)?;
+        }
+        let (data, owned) = (self.dir.clone(), id.to_owned());
+        let all = blocking("automations.delete", move || Ok(automations::delete(&data, &automations::zone()?, &owned)?)).await?;
         self.sessions.announce(Note::Automations(all));
         self.schedule.notify_one();
-        Ok(saved)
+        Ok(())
     }
+}
+
+/// Whether an automation's folder, resolved as a session's is on create, is the session folder `session`; a folder that cannot be resolved is no session's.
+fn same(folder: &Path, session: &Path) -> bool {
+    crate::session::canonical(folder).is_ok_and(|f| f == session)
 }

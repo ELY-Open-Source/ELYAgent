@@ -13,12 +13,15 @@ use crate::home;
 use crate::protocol::{McpEntry, McpKind, McpServer, McpServers};
 
 mod check;
+pub mod serve;
 #[cfg(test)]
 mod tests;
 
 pub use check::{TIMEOUT, check};
 
 pub const FILE: &str = "mcp.json";
+/// The name of Ely's own server, `ely mcp`, that every main session gets first.
+pub const OWN: &str = "ely";
 /// What `mcp.list` shows in place of a literal `env` or `headers` value.
 pub const MASK: &str = "••••••";
 /// `mcp.json` stays small enough that its masked list always fits a reply frame.
@@ -226,12 +229,17 @@ pub fn resolve(server: &McpServer, var: &dyn Fn(&str) -> Option<String>) -> Resu
     Ok(McpServer { kind: server.kind, command, args, env, url, headers, disabled: server.disabled })
 }
 
-/// The enabled servers an agent can take, resolved for ACP; the rest are logged with the reason.
-pub fn for_session(dir: &Path, http: bool, sse: bool) -> Result<Vec<AcpServer>, McpError> {
+/// Ely's own `ely mcp` for main session `session`, then the enabled servers the agent can take, resolved for ACP; the rest are logged with the reason.
+pub fn for_session(dir: &Path, session: &str, http: bool, sse: bool) -> Result<Vec<AcpServer>, McpError> {
     let servers = load(dir).inspect_err(|e| error!(error = %e, "mcp.json unreadable; the session does not start"))?;
-    let mut out = Vec::new();
+    let exe = std::env::current_exe().map_err(|e| McpError::Io(format!("cannot find Core's own executable for ely mcp: {e}")))?;
+    let mut out = vec![AcpServer::Stdio(McpServerStdio::new(OWN, exe).args(vec!["mcp".to_owned()]).env(vec![EnvVariable::new("ELY_SESSION", session)]))];
     for (name, server) in &servers.servers {
         if server.disabled {
+            continue;
+        }
+        if name == OWN {
+            warn!(server = %name, "MCP server not handed over: the name is Ely's own server");
             continue;
         }
         let supported = match kind(server) {

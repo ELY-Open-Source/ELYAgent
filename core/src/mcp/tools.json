@@ -1,0 +1,49 @@
+{
+  "tools": [
+    {
+      "name": "automation_create",
+      "description": "Create a scheduled automation for this session's folder. Each run opens a new session using this session's agent, model, level, and permission mode and sends the prompt as its first message. Not allowed from a session started by an automation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Display name for the automation (1 to 100 characters)." },
+          "prompt": { "type": "string", "description": "First message sent to the new session on each run. Must be self-contained." },
+          "rule": { "type": "object", "description": "Schedule rule, one of: {\"kind\":\"once\",\"at\":\"YYYY-MM-DDTHH:MM\"} (local time, future), {\"kind\":\"every\",\"minutes\":N} (N from 5 to 525600), or {\"kind\":\"daily\",\"at\":\"HH:MM\",\"days\":[...]} (1=Mon to 7=Sun, ascending; [] for every day)." },
+          "goal": { "type": "boolean", "description": "When true, each run starts in Goal mode and continues until its task checklist is complete. Defaults to false." }
+        },
+        "required": ["name", "prompt", "rule"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "automation_list",
+      "description": "List automations for this session's folder, including id, name, schedule rule, enabled state, next run time, and last error.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "automation_delete",
+      "description": "Delete an automation for this session's folder by id. Sessions already created by it are kept.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "32-character hexadecimal automation id from automation_list." }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "use_skill",
+      "description": "Load the full instructions and directory path for a skill by name. Call this first when a task matches one of the enabled skills below:",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Exact name of one of the enabled skills listed in the tool description." }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "no_skills": "No skills are currently enabled."
+}

@@ -20,7 +20,7 @@ fn record(id: &str, dir: &std::path::Path, prompt: &str, rule: Value, since: u64
 }
 
 /// Polls the session list until `want` holds for it.
-async fn sessions_until(client: &mut Client, want: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+pub(crate) async fn sessions_until(client: &mut Client, want: impl Fn(&[Value]) -> bool) -> Vec<Value> {
     let start = Instant::now();
     loop {
         let list = client.ok("sessions.list", json!({})).await["sessions"].as_array().unwrap().clone();
@@ -74,14 +74,14 @@ async fn t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failure
     let after = sessions_until(&mut client, |l| runs(l, A).len() == 2 && runs(l, A).iter().all(|m| m["status"] != "running")).await;
     let kept = client.ok("automations.list", Value::Null).await;
     let person = client.ok("session.create", json!({"dir": other, "agent": "runner", "model": "m1", "level": "high", "permission": "ask", "text": "hi"})).await;
-    let mine = json!({"session": person["id"], "name": "daily", "prompt": "check", "rule": {"kind": "daily", "at": "09:00", "days": [1]}});
+    let mine = json!({"op": "create", "session": person["id"], "name": "daily", "prompt": "check", "rule": {"kind": "daily", "at": "09:00", "days": [1]}});
     let (made_status, made) = post(port, "/api/automations", Some(TOKEN), &mine).await;
     let pushed = client.push(|f| f["type"] == "automations" && f["automations"].as_array().unwrap().iter().any(|e| e["automation"]["name"] == "daily")).await;
-    let (_, from_run) = post(port, "/api/automations", Some(TOKEN), &json!({"session": a["id"], "name": "copy", "prompt": "p", "rule": {"kind": "every", "minutes": 5}})).await;
-    let (_, unknown) = post(port, "/api/automations", Some(TOKEN), &json!({"session": "nope", "name": "x", "prompt": "p", "rule": {"kind": "every", "minutes": 5}})).await;
+    let (_, from_run) = post(port, "/api/automations", Some(TOKEN), &json!({"op": "create", "session": a["id"], "name": "copy", "prompt": "p", "rule": {"kind": "every", "minutes": 5}})).await;
+    let (_, unknown) = post(port, "/api/automations", Some(TOKEN), &json!({"op": "create", "session": "nope", "name": "x", "prompt": "p", "rule": {"kind": "every", "minutes": 5}})).await;
     client.ok("automations.delete", json!({"id": A})).await;
     let kept_runs = client.ok("sessions.list", json!({})).await["sessions"].as_array().unwrap().clone();
-    let (_, orphan) = post(port, "/api/automations", Some(TOKEN), &json!({"session": a["id"], "name": "copy", "prompt": "p", "rule": {"kind": "every", "minutes": 5}})).await;
+    let (_, orphan) = post(port, "/api/automations", Some(TOKEN), &json!({"op": "create", "session": a["id"], "name": "copy", "prompt": "p", "rule": {"kind": "every", "minutes": 5}})).await;
     drop(client);
     fs::remove_dir_all(&root).unwrap();
 

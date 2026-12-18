@@ -280,6 +280,11 @@ impl Found {
         out
     }
 
+    /// Its instructions, the text after the YAML header.
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
     /// The bytes of its `SKILL.md`, header included.
     pub fn size(&self) -> u64 {
         self.size

@@ -6,6 +6,8 @@ use proptest::prelude::*;
 
 use super::*;
 
+const ID: &str = "0123456789abcdef0123456789abcdef";
+
 const UNSET: &str = "ELY_TEST_SURELY_UNSET_9F3";
 
 fn dir(name: &str) -> PathBuf {
@@ -111,22 +113,27 @@ fn a_session_gets_the_enabled_resolved_servers_its_agent_supports() {
         r#"{{"mcpServers": {{"s": {{"command": "c${{PATH}}", "args": ["--k", "${{PATH}}"], "env": {{"K": "v"}}}}, "off": {{"command": "c", "disabled": true}}, "gap": {{"command": "c", "args": ["${{{UNSET}}}"]}}, "h": {{"type": "http", "url": "http://h", "headers": {{"A": "b"}}}}, "e": {{"type": "sse", "url": "http://e"}}}}}}"#
     );
     fs::write(path(&d), json).unwrap();
-    let none = for_session(&d, false, false).unwrap();
-    let http = for_session(&d, true, false).unwrap();
-    let both = for_session(&d, true, true).unwrap();
+    let none = for_session(&d, ID, false, false).unwrap();
+    let http = for_session(&d, ID, true, false).unwrap();
+    let both = for_session(&d, ID, true, true).unwrap();
+    fs::write(path(&d), r#"{"mcpServers": {"ely": {"command": "mine"}}}"#).unwrap();
+    let shadow = for_session(&d, ID, false, false).unwrap();
     fs::write(path(&d), "[").unwrap();
-    let broken = for_session(&d, true, true);
+    let broken = for_session(&d, ID, true, true);
     fs::remove_dir_all(&d).unwrap();
     let names = |v: &[AcpServer]| v.iter().map(|s| serde_json::to_value(s).unwrap()["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    assert_eq!(names(&none), ["s"]);
-    assert_eq!(names(&http), ["h", "s"]);
-    assert_eq!(names(&both), ["e", "h", "s"]);
+    assert_eq!(names(&none), ["ely", "s"]);
+    assert_eq!(names(&http), ["ely", "h", "s"]);
+    assert_eq!(names(&both), ["ely", "e", "h", "s"]);
+    assert_eq!(names(&shadow), ["ely"], "a configured server named ely is not handed over");
+    let own = serde_json::to_value(&none[0]).unwrap();
+    assert_eq!((&own["command"], &own["args"], &own["env"]), (&serde_json::json!(std::env::current_exe().unwrap()), &serde_json::json!(["mcp"]), &serde_json::json!([{"name": "ELY_SESSION", "value": ID}])));
     let path_var = std::env::var("PATH").unwrap();
-    let stdio = serde_json::to_value(&none[0]).unwrap();
+    let stdio = serde_json::to_value(&none[1]).unwrap();
     assert_eq!(stdio["command"], format!("c{path_var}"));
     assert_eq!(stdio["args"], serde_json::json!(["--k", path_var]));
     assert_eq!(stdio["env"], serde_json::json!([{"name": "K", "value": "v"}]));
-    let h = serde_json::to_value(&http[0]).unwrap();
+    let h = serde_json::to_value(&http[1]).unwrap();
     assert_eq!((h["type"].as_str(), h["url"].as_str(), &h["headers"]), (Some("http"), Some("http://h"), &serde_json::json!([{"name": "A", "value": "b"}])));
     assert!(matches!(broken, Err(McpError::Invalid(_))), "{broken:?}");
 }

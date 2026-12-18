@@ -141,7 +141,7 @@ fn t111_a_one_time_rule_runs_once_and_turning_back_on_does_not_replay_the_past()
 fn t111_the_file_never_grows_past_what_it_reads_back() {
     let d = dir("auto-limit");
     let once = || Rule::Once { at: "2027-01-01T09:00".into() };
-    let big = |i: usize| Automation { prompt: "\\".repeat(4096), ..auto(&format!("a{i}"), if i % 2 == 0 { every(5) } else { once() }) };
+    let big = |i: usize| Automation { prompt: "\\".repeat(4096), ..auto(&format!("a{i}"), if i.is_multiple_of(2) { every(5) } else { once() }) };
     let mut refused = None;
     for i in 0..400 {
         if let Err(e) = save(&d, &utc(), NOW, big(i), Creator::Person {}) {
