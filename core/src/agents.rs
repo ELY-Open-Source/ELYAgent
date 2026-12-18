@@ -125,29 +125,81 @@ async fn version(path: &Path, limit: Duration) -> Result<String, String> {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED).kill_on_drop(true);
     }
-    let child = cmd.spawn().map_err(|e| format!("--version: {e}"))?;
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut child = cmd.spawn().map_err(|e| format!("--version: {e}"))?;
     let pid = child.id().ok_or("--version exited before it was tracked")?;
     #[cfg(windows)]
     let _tree = crate::job::adopt(child.raw_handle().ok_or("--version has no process handle")?, pid)?;
+    #[cfg(windows)]
+    let out = tokio::time::timeout(limit, child.wait_with_output()).await;
     #[cfg(unix)]
     let mut group = Group(Some(pid));
-    let out = match tokio::time::timeout(limit, child.wait_with_output()).await {
+    #[cfg(unix)]
+    let out = tokio::time::timeout(limit, exited(&mut child, pid)).await;
+    let out = match out {
         Ok(out) => out.map_err(|e| format!("--version: {e}"))?,
         Err(_) => return Err(format!("--version did not exit within {} s; its process tree was killed", limit.as_secs())),
     };
-    #[cfg(unix)]
-    group.0.take();
     let stream = if out.stdout.trim_ascii().is_empty() { &out.stderr } else { &out.stdout };
     let text = String::from_utf8_lossy(stream);
     let line = text.lines().map(str::trim).find(|l| !l.is_empty());
-    match (out.status.success(), line) {
+    let result = match (out.status.success(), line) {
         (true, Some(l)) => Ok(l.to_owned()),
         (true, None) => Err("--version printed nothing".to_owned()),
         (false, l) => Err(format!("--version exited with {}: {}", out.status, l.unwrap_or_default())),
+    };
+    #[cfg(unix)]
+    {
+        if result.is_ok() {
+            group.0.take();
+        }
+        drop(group);
+        child.wait().await.map_err(|e| format!("--version: {e}"))?;
     }
+    result
 }
 
-/// Kills the probe's process group unless the probe returned normally: timeout, error, or a cancelled future.
+/// Reads the probe's output and waits for it to exit without reaping it, so its group id stays reserved until the group is killed.
+#[cfg(unix)]
+async fn exited(child: &mut tokio::process::Child, pid: u32) -> std::io::Result<std::process::Output> {
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::AsyncReadExt;
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
+    let read = async {
+        if let Some(o) = out.as_mut() {
+            o.read_to_end(&mut stdout).await?;
+        }
+        std::io::Result::Ok(())
+    };
+    let read_err = async {
+        if let Some(e) = err.as_mut() {
+            e.read_to_end(&mut stderr).await?;
+        }
+        std::io::Result::Ok(())
+    };
+    let wait = tokio::task::spawn_blocking(move || loop {
+        // SAFETY: zeroed siginfo_t is a valid out-parameter; WNOWAIT leaves the child for `Child::wait` to reap.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) } == 0 {
+            // SAFETY: waitid filled `info` for an exited child.
+            let (code, status) = unsafe { (info.si_code, info.si_status()) };
+            let raw = if code == libc::CLD_EXITED { (status & 0xff) << 8 } else { status & 0x7f };
+            return Ok(std::process::ExitStatus::from_raw(raw));
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    });
+    let (read, read_err, status) = tokio::join!(read, read_err, wait);
+    read?;
+    read_err?;
+    let status = status.map_err(std::io::Error::other)??;
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
+/// Kills the probe's process group unless the probe gave a version: timeout, error, failure exit, no output, or a cancelled future.
 #[cfg(unix)]
 pub(crate) struct Group(pub(crate) Option<u32>);
 
@@ -161,8 +213,11 @@ impl Drop for Group {
             return info!(pid, "--version process group killed");
         }
         let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            warn!(pid, %error, "cannot kill --version process group");
+        match error.raw_os_error() {
+            Some(libc::ESRCH) => {}
+            // macOS answers EPERM when the group holds only exited, unreaped members.
+            Some(libc::EPERM) if cfg!(target_os = "macos") => info!(pid, "--version process group holds only exited processes"),
+            _ => warn!(pid, %error, "cannot kill --version process group"),
         }
     }
 }
@@ -714,6 +769,24 @@ mod tests {
         assert!(caps.is_none(), "{caps:?}");
         assert!(r.as_ref().is_err_and(|e| e.to_string().contains("no answer to initialize within 300 s")), "{r:?}");
         assert!(waited >= crate::acp::OPEN && took < Duration::from_secs(5), "{waited:?} {took:?}");
+    }
+
+    /// I33 (V47): a probe that fails, by its exit code or by printing nothing, after starting a child with closed pipes leaves no process.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_version_probe_kills_its_detached_children() {
+        let child = "(sleep 3; touch \"$(dirname \"$0\")/marker\") >/dev/null 2>&1 </dev/null &\n";
+        for (name, tail, want) in [("agents-failed", "echo broken >&2\nexit 3\n", "--version exited with exit status: 3: broken"), ("agents-silent", "exit 0\n", "--version printed nothing")] {
+            let dir = crate::repo_tmp(name);
+            let agent = dir.join("failing");
+            crate::write_script(&agent, &format!("#!/bin/sh\n{child}{tail}"));
+            let r = version(&agent, Duration::from_secs(30)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let late = dir.join("marker").exists();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(r, Err(want.to_owned()), "{name}");
+            assert!(!late, "{name}: a child of the failed probe kept running");
+        }
     }
 
     #[tokio::test]

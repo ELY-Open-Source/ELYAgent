@@ -27,7 +27,7 @@ mod mcp;
 mod prompt;
 mod swarm;
 
-use config::{first_model_id, levels_only_spec, load_cfg, model_levels, save_cfg, stub_config, stub_modes};
+use config::{first_model_id, levels_only_spec, load_cfg, mode_option, model_levels, save_cfg, stub_config, stub_modes};
 use prompt::answer;
 
 /// Exit code of a scripted crash.
@@ -162,6 +162,9 @@ struct Script {
     /// Comma-separated session modes offered on `session/new` and `session/load`, the first current; overrides the modes `--config-models` offers.
     #[arg(long, value_delimiter = ',')]
     modes: Vec<String>,
+    /// With `--config-models`, also offer a Mode-category `mode` option holding the session's mode in new and load replies; answering a set of another option moves it to this value, `-` drops it, `~<mode>` keeps it at `<mode>` outside the Mode category.
+    #[arg(long)]
+    mode_option: Option<String>,
     /// Declare `mcpCapabilities.http` and `.sse` in `initialize`.
     #[arg(long)]
     mcp_caps: bool,
@@ -298,6 +301,7 @@ async fn main() -> Result<(), Error> {
     let (new_log, load_log, fork_log) = (script.mcp_log.clone(), script.mcp_log.clone(), script.mcp_log.clone());
     let (new_modes, load_modes) = (script.modes.clone(), script.modes.clone());
     let ask_on_config = script.ask_on_config;
+    let (new_mode_option, load_mode_option, cfg_mode_option) = (script.mode_option.is_some(), script.mode_option.is_some(), script.mode_option.clone());
     let (slow_config, config_gate, new_init_level, load_init_level) =
         (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
     let ended = Agent
@@ -364,7 +368,9 @@ async fn main() -> Result<(), Error> {
                     if let Err(e) = save_cfg(new_load.as_ref(), &id, &first, &lvl) {
                         return responder.respond_with_error(e);
                     }
-                    resp = resp.modes(stub_modes()).config_options(stub_config(&new_models, new_levels_only.as_deref(), &first, &lvl));
+                    let mut options = stub_config(&new_models, new_levels_only.as_deref(), &first, &lvl);
+                    options.extend(new_mode_option.then(|| mode_option(new_modes.first().map_or("default", String::as_str))));
+                    resp = resp.modes(stub_modes()).config_options(options);
                 }
                 if let Some(modes) = mcp::modes(&new_modes) {
                     new_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), modes.current_mode_id.to_string());
@@ -440,7 +446,13 @@ async fn main() -> Result<(), Error> {
                         .entry(id.clone())
                         .or_insert_with(|| persisted.unwrap_or((first.clone(), lvl.clone())))
                         .clone();
-                    resp = resp.modes(stub_modes()).config_options(stub_config(&load_models, load_levels_only.as_deref(), &m, &l));
+                    let mut options = stub_config(&load_models, load_levels_only.as_deref(), &m, &l);
+                    if load_mode_option {
+                        let mut modes = load_state.modes.lock().unwrap_or_else(|e| e.into_inner());
+                        let mode = modes.entry(id.clone()).or_insert_with(|| load_modes.first().cloned().unwrap_or_else(|| "default".to_owned()));
+                        options.extend((mode != "-").then(|| mode_option(mode)));
+                    }
+                    resp = resp.modes(stub_modes()).config_options(options);
                 }
                 if let Some(modes) = mcp::modes(&load_modes) {
                     load_state.modes.lock().unwrap_or_else(|e| e.into_inner()).entry(request.session_id.to_string()).or_insert_with(|| modes.current_mode_id.to_string());
@@ -470,6 +482,7 @@ async fn main() -> Result<(), Error> {
                 let cfg_models = cfg_models.clone();
                 let cfg_levels_only = cfg_levels_only.clone();
                 let cfg_load = cfg_load.clone();
+                let cfg_mode_option = cfg_mode_option.clone();
                 let config_gate = config_gate.clone();
                 let ask_cx = cx.clone();
                 cx.spawn(async move {
@@ -519,12 +532,24 @@ async fn main() -> Result<(), Error> {
                                 }
                                 entry.1 = val;
                             }
+                            "mode" if cfg_mode_option.is_some() => {
+                                cfg_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), val.clone());
+                            }
                             other => {
                                 warn!(config = %other, "unknown config option");
                                 return responder.respond_with_error(Error::invalid_params().data(format!("unknown config option: {other}")));
                             }
                         }
-                        (stub_config(&cfg_models, cfg_levels_only.as_deref(), &entry.0, &entry.1), entry.0.clone(), entry.1.clone())
+                        let mut opts = stub_config(&cfg_models, cfg_levels_only.as_deref(), &entry.0, &entry.1);
+                        if let Some(moved) = &cfg_mode_option {
+                            let mut modes = cfg_state.modes.lock().unwrap_or_else(|e| e.into_inner());
+                            if request.config_id.to_string() != "mode" {
+                                modes.insert(sid.clone(), moved.clone());
+                            }
+                            let mode = modes.get(&sid).map_or("default", String::as_str);
+                            opts.extend((mode != "-").then(|| mode_option(mode)));
+                        }
+                        (opts, entry.0.clone(), entry.1.clone())
                     };
                     if let Err(e) = save_cfg(cfg_load.as_ref(), &sid, &cur_m, &cur_l) {
                         return responder.respond_with_error(e);

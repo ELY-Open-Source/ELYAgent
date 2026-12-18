@@ -80,9 +80,10 @@ fn write(home: &Path, exe: &Path) -> anyhow::Result<String> {
 fn write(_home: &Path, exe: &Path) -> anyhow::Result<String> {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
-    let key = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    // Tests point ELY_RUN_KEY at a scratch key under HKCU so they never rewrite the user's Run value.
+    let key = std::env::var("ELY_RUN_KEY").ok().filter(|k| !k.is_empty()).unwrap_or_else(|| r"Software\Microsoft\Windows\CurrentVersion\Run".to_owned());
     let target = format!(r"HKCU\{key}\Ely");
-    let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(key).with_context(|| failed(&target))?;
+    let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(&key).with_context(|| failed(&target))?;
     let value = format!("conhost.exe --headless \"{}\" up", exe.display());
     run.set_value("Ely", &value).with_context(|| failed(&target))?;
     Ok(target)

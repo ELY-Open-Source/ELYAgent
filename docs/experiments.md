@@ -7,8 +7,8 @@
 步骤（`scripts/exp1-kill.ps1 -Name <agent> -AgentArgs "<命令>" [-Skill]`，在仓库根目录运行）。每步是断言，不满足即非零退出：
 
 1. `acp_probe <dir> new` 让 agent 记住 KESTREL-19；断言退出码 0、输出含 `SESSION <id> STOP EndTurn`。
-2. 新进程 `session/load` 续接，发 `ping -n 120 127.0.0.1`。轮询 probe 日志，等到 `session ready` 之后出现状态 `InProgress` 的工具调用（超时 180 秒），且没有 `turn finished`，再 `taskkill /F /T` 强杀。断言 probe 已退出、强杀前记录的子孙进程全部消失。
-3. 新进程 `session/load` 续接，问代码词。断言日志有 `session ready session=<同一 id> mode="load"`，回答含 KESTREL-19。
+2. 新进程 `session/load` 续接，发 `ping -n 120 127.0.0.1`。轮询 probe 日志（去掉 ANSI 颜色码），`session ready` 之后按工具调用 id（`session=` 之后紧跟的 `id=`，区分大小写）记每个调用的最新状态（行末的 `status=`），等到某个调用的最新状态是 `InProgress`（超时 180 秒），且没有 `turn finished`，再 `taskkill /F /T` 强杀。断言 probe 已退出、强杀前记录的子孙进程全部消失。这一步任一断言失败或超时，`finally` 都结束仍在运行的 probe 进程树。
+3. 新进程 `session/load` 续接，问代码词。断言日志有 `session ready session=<同一 id> mode="load"`。`acp_probe` 在会话打开后、发 prompt 前输出一行 `<<ely-probe: turn>>`；断言这行恰好出现 1 次、输出以 `SESSION <id> STOP EndTurn` 结尾，只在两者之间的回答里找 KESTREL-19，打开会话期间到达的内容与结尾元数据都不算回答（Core 在加载阶段丢弃回放）。2026-12-18 复测 claude（claude-agent-acp 0.118.0）通过。
 4. `-Skill`（claude）：测试目录放项目技能 `.claude/skills/ely-probe/SKILL.md`（探针词只写在该文件里：VIOLET-ANVIL-73），续接后让 agent 用该技能，断言回答含探针词。
 
 | Agent | 启动命令 | 版本 | loadSession | 强杀时的工具调用 | 强杀后续接 | 技能 |
@@ -139,11 +139,11 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 
 步骤（任一不满足即抛错，退出码 1）：
 
-1. 名称只允许小写字母、数字和 `-`。断言没有正在运行的 `block-<名称>.ps1`，再删除上一轮的目录和日志，重建目录。写入 `block-<名称>.ps1`：记下开始时间（UTC），`Start-Sleep -Seconds 480`，生成随机 nonce，把 nonce、开始时间、结束时间写入 `blocked.txt`，打印 `NONCE <nonce>`。
+1. 名称只允许小写字母、数字和 `-`。须在仓库根目录运行。断言没有正在运行的 `block-<名称>.ps1`；`.tmp`、上一轮的目录与日志若是链接或 junction，或解析到仓库外，即抛错不删；否则删除上一轮的目录和日志，重建目录。写入 `block-<名称>.ps1`：记下开始时间（UTC），按墙钟睡满 480 秒（每 250 ms 查一次；`Start-Sleep -Seconds 480` 实测比墙钟早 6 ms 醒），生成随机 nonce，把 nonce、开始时间、结束时间写入 `blocked.txt`，打印 `NONCE <nonce>`。
 2. 新会话 prompt：前台运行 `powershell -NoProfile -ExecutionPolicy Bypass -File block-<名称>.ps1`，超时 600000 ms，不要放后台，然后只回 nonce。
 3. `acp_probe` 超过 900 秒未退出则结束其进程树并抛错；退出码须为 0（回合以 EndTurn 结束）。
 4. 断言回合结束后没有残留的 `block-<名称>.ps1` 进程，`blocked.txt` 存在且结束−开始 ≥ 480 秒，回答含该 nonce。nonce 只说明命令跑完且 agent 看到了结果，不证明前台执行。
-5. 前台的证据：从日志取 kind 为 Execute、raw_input 命令字段（`command` 或 `CommandLine`）含 `block-<名称>.ps1` 的工具调用，断言其中一个的首条日志早于脚本开始时间，且 `Completed` 晚于脚本结束时间，即同一次调用覆盖了命令完整的运行区间。计时不依赖 agent 何时发出 Pending、InProgress；放到后台的调用会在脚本结束前 `Completed`，不通过。
+5. 前台的证据：从日志取 kind 为 Execute、输出里含 `NONCE <本次 nonce>` 的工具调用（nonce 在脚本睡满后才生成，读脚本源码、放到后台的调用都拿不到它），断言其中一个的首条日志早于脚本开始时间，且 `Completed` 晚于脚本结束时间，即同一次调用覆盖了命令完整的运行区间。计时不依赖 agent 何时发出 Pending、InProgress。不按命令文本认调用：命令行的引号与参数规则有无穷写法（T116 第 2 轮）。Windows PowerShell 5.1 下脚本先取 probe 进程的 `Handle`，否则 `ExitCode` 为空。
 
 结果（UTC，最终脚本，三者并行）：
 
@@ -153,7 +153,7 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 | codex | `Start-Process powershell … block-codex.ps1` + `Wait-Process -Timeout 600` | agent 自写 600 s 等待 | 02:06:12.936 → 02:14:13.420 | 02:06:13.302 → 02:14:13.304，480 s | 569 s，EndTurn | 通过 |
 | agy | `powershell … -File block-agy.ps1` | `NotificationTimeoutSeconds: 600`，`WaitMsBeforeAsync: 10000`，`IsDaemon: false` | 02:04:57.752 → 02:12:58.228 | 02:04:58.169 → 02:12:58.177，480 s | 494 s，EndTurn | 通过 |
 
-回答含 nonce（75bfeec5、0457f673、130fc2eb）。codex 另有两次候选调用被第 5 步排除：`Get-Content` 读脚本（0.25 s 即 Completed），`[System.Diagnostics.Process]` 包装（Failed，未 Completed）。
+回答含 nonce（75bfeec5、0457f673、130fc2eb）。2026-12-18 按第 5 步新判定（输出含 nonce）复测（Windows PowerShell 5.1 跑脚本）：claude Terminal 调用 04:58:48.349 → 05:06:51.523 覆盖脚本 04:58:51.428 → 05:06:51.430；agy 04:58:44.146 → 05:06:44.663 覆盖 04:58:44.590 → 05:06:44.616；codex 首次脚本只跑了 479.994 秒（`Start-Sleep` 早醒），按墙钟睡满后重跑，调用 05:31:09.625 → 05:39:10.182 覆盖 05:31:09.903 → 05:39:10.081，三者通过。codex 另有两次候选调用被第 5 步排除：`Get-Content` 读脚本（0.25 s 即 Completed），`[System.Diagnostics.Process]` 包装（Failed，未 Completed）。
 
 反例（均退出码 1）：
 
@@ -182,7 +182,7 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 4. 按会话 id 读 agent 自己落盘的记录，期望值全部由设定参数推出（不接受独立的期望值参数）：
    - claude：`~/.claude/projects/**/<id>.jsonl`。每条 `api-request` 的 `params.model` 等于设定模型、`params.output_config.effort` 等于强度；每条 `assistant` 回复的 `message.model`（API 返回值）等于设定模型。
    - codex：`~/.codex/sessions/**/rollout-*-<id>.jsonl`。每条 `turn_context` 必须带非空字符串 `turn_id`，`model`、`effort` 等于设定值，且同一 `turn_id` 有 completed 的 assistant 回复、`output_tokens > 0` 的 `token_usage_record` 和 `task_complete`；每条带 reasoning 的 `configuration_update` 的 `reasoning.effort` 等于强度。
-   - agy：`~/.gemini/antigravity-cli/log/*.log` 里该会话的 `Switching model in session <id> to: <名称> (enum: <枚举>)` 命中须全部落在同一日志文件内，取最后一条；名称末尾的 `(<强度>)` 按不区分大小写匹配（`thought_level` 为小写 `low`，显示名为 `(Low)`）。`exp6-agy.py` 将 `conversations/<id>.db` 及同名 `-wal`（如有）复制到仓库 `.tmp/` 下的临时目录再用普通路径打开，读完删除副本，不在仓库外创建 `-shm`/`-wal` 辅助文件。每行 `gen_metadata` 按 protobuf 字段取值（字段位置由实测样本对照得出：3.28 请求模型，1.19 模型，1.20 键值表里的 `model_enum`，1.21 显示名，每个须恰好出现 1 次）：请求模型等于 `<模型>-<强度>`，模型等于设定模型，枚举与显示名等于日志里的值。
+   - agy：`~/.gemini/antigravity-cli/log/*.log` 里该会话的 `Switching model in session <id> to: <名称> (enum: <枚举>)` 命中须全部落在同一日志文件内，取最后一条；名称末尾的 `(<强度>)` 按不区分大小写匹配（`thought_level` 为小写 `low`，显示名为 `(Low)`）。`exp6-agy.py` 把 `conversations/<id>.db` 与同名 `-wal`（如有）复制到仓库 `.tmp/` 下的临时目录再打开副本，读完删除：复制前、复制后两个文件的 SHA-256（或有无）与副本的 SHA-256 三者一致，副本才算一致的快照，否则重复复制，5 次仍在变就报错要求重跑（复制区间内改了又改回同样内容的写入分辨不出）；源目录只读，不打开、不建 `-shm`/`-wal`。每行 `gen_metadata` 按 protobuf 字段取值（字段位置由实测样本对照得出：3.28 请求模型，1.19 模型，1.20 键值表里的 `model_enum`，1.21 显示名，每个须恰好出现 1 次）：请求模型等于 `<模型>-<强度>`，模型等于设定模型，枚举与显示名等于日志里的值。
 
 配置项（`session/new` 返回）：
 
@@ -205,12 +205,13 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 
 结论：通过。三个主力都按 `session/set_config_option` 设定的模型和强度运行。
 
-反例与回归（`python -I scripts/exp6-test.py` 11 项全通过，失败用例均退出码 1）：
+反例与回归（`python -I scripts/exp6-test.py` 15 项全通过，失败用例均退出码 1）：
 
 - 真实会话反例：不设配置项的默认会话、设错模型或强度、codex 设 `model=gpt-nope`（`Invalid params`），均退出码 1。
 - 回归脚本 `scripts/exp6-test.py`：
   - agy 路径含 `#` 的 WAL 库通过校验，且源目录前后文件列表一致（未在源目录生成 `-shm`/`-wal`）。
-  - agy 设 Carbon Low 对 Carbon High 记录失败；重复 `model_enum` 报 `expected 1 model_enum, found 2`；切换日志跨 2 个文件报 `span 2 log files`。
+  - agy 设 Carbon Low 对 Carbon High 记录失败；重复 `model_enum` 报 `expected 1 model_enum, found 2`；切换日志跨 2 个文件报 `span 2 log files`；日志与显示名都是 Low 而请求模型是 high 时报 `generation 0 did not run`。
+  - agy 写者连接仍打开、已提交的改动只在 `-wal` 里时，读到的是改动后的内容（不复制 `-wal` 的变异会失败）；写者关闭后只留下 `-wal`、没有 `-shm` 时也能读，且源目录文件列表不变（只读打开源库的做法会在此建出 `-shm`）。
   - codex 缺 `turn_id` 报 `turn_context missing turn_id`；模型不符失败；通配符 `-Session *` 报 `invalid session id`。
   - claude 有效样本通过，模型不符失败。
 

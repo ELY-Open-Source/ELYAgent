@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -45,6 +46,34 @@ def one(b, field, what):
     return found[0]
 
 
+def digest(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).digest()
+    except FileNotFoundError:
+        return None
+
+
+def snapshot(src, dst):
+    """Copies the database and its WAL; the copy counts only when both files read the same before, during and after it."""
+    for attempt in range(1, 6):
+        before = digest(src), digest(src + "-wal")
+        try:
+            shutil.copyfile(src, dst)
+            if before[1] is None:
+                if os.path.exists(dst + "-wal"):
+                    os.remove(dst + "-wal")
+            else:
+                shutil.copyfile(src + "-wal", dst + "-wal")
+        except FileNotFoundError as e:
+            print(f"copy {attempt}: {e.filename} vanished; copying again", file=sys.stderr)
+            continue
+        if (digest(src), digest(src + "-wal")) == before == (digest(dst), digest(dst + "-wal")):
+            return
+        print(f"copy {attempt}: {src} changed while it was copied; copying again", file=sys.stderr)
+    sys.exit(f"{src} kept changing during 5 copies; run again")
+
+
 if len(sys.argv) != 2:
     sys.exit("usage: exp6-agy.py <source-db>")
 src = sys.argv[1]
@@ -54,10 +83,7 @@ repo_tmp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 os.makedirs(repo_tmp, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix="exp6-agy-", dir=repo_tmp) as work:
     dst = os.path.join(work, "conversation.db")
-    shutil.copyfile(src, dst)
-    wal = src + "-wal"
-    if os.path.isfile(wal):
-        shutil.copyfile(wal, dst + "-wal")
+    snapshot(src, dst)
     db = sqlite3.connect(dst)
     try:
         rows = db.execute("select idx, data from gen_metadata").fetchall()

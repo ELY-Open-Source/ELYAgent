@@ -8,7 +8,7 @@ use agent_client_protocol::v1::schema::{
 use serde_json::json;
 
 use super::launch::prepend_path;
-use super::routing::{advance, answer, drift, route, unlocked, usable};
+use super::routing::{advance, answer, drift, hold, listed, lose, route, unlocked, usable};
 use super::session::{home, offered, switchable};
 use super::*;
 
@@ -109,16 +109,16 @@ fn dropped_claims_leave_no_route() {
     assert!(route(&routes, &usage("load")));
     drop(retried);
     let claim = Claim::take(&routes, "kept", Policy::ReadOnly, Stage::Preparing).expect("claim");
-    claim.ready(None);
+    claim.ready(None).expect("ready");
     assert_eq!(lock(&routes).get("kept").map(|r| r.stage), Some(Stage::Ready));
 }
 
 #[test]
 fn worker_mode_option_is_locked_and_drift_stops_prompts() {
     let routes: Routes = Arc::default();
-    let config = Worker { mode: "plan".into(), via: Via::Config("mode".into()), option: Some("mode".into()) };
-    let session = Worker { mode: "default".into(), via: Via::SessionMode, option: None };
-    put(&routes, "opencode", Policy::ReadOnly, Stage::Ready, Some(config));
+    let config = Worker { mode: "plan".into(), option: Some("mode".into()), track: true };
+    let session = Worker { mode: "default".into(), option: None, track: false };
+    put(&routes, "opencode", Policy::ReadOnly, Stage::Ready, Some(config.clone()));
     put(&routes, "claude", Policy::ReadOnly, Stage::Ready, Some(session));
     assert!(matches!(unlocked(&routes, "opencode", "mode"), Err(AcpError::ModeLocked(_))));
     assert!(unlocked(&routes, "opencode", "model").is_ok());
@@ -128,9 +128,52 @@ fn worker_mode_option_is_locked_and_drift_stops_prompts() {
     assert_eq!(drift(&routes, &config_update("plan")), None);
     assert_eq!(drift(&routes, &config_update("build")), Some("build".into()));
     assert!(matches!(usable(&routes, "opencode", false), Err(AcpError::ModeLost(_))));
+    put(&routes, "codex", Policy::ReadOnly, Stage::Ready, Some(config.clone()));
+    assert_eq!(drift(&routes, &note("codex", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("plan")))), None);
+    assert_eq!(drift(&routes, &note("codex", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("build")))), Some("build".into()), "a mode set through the option is lost through session mode too");
     assert_eq!(drift(&routes, &note("claude", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("default")))), None);
     assert_eq!(drift(&routes, &note("claude", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("auto")))), Some("auto".into()));
     assert_eq!(lock(&routes).get("claude").map(|r| r.stage), Some(Stage::ModeLost));
+}
+
+#[test]
+fn worker_mode_lost_while_preparing_refuses_ready_and_option_lists_count_by_generation() {
+    let routes: Routes = Arc::default();
+    let claim = Claim::take(&routes, "claude", Policy::ReadOnly, Stage::Preparing).expect("claim");
+    let session = Worker { mode: "default".into(), option: None, track: false };
+    assert_eq!(drift(&routes, &note("claude", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("auto")))), None, "no Worker mode held yet");
+    hold(&routes, "claude", claim.epoch, session.clone());
+    assert_eq!(drift(&routes, &note("claude", SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("auto")))), Some("auto".into()));
+    assert!(matches!(claim.ready(Some(session)), Err(AcpError::ModeLost(s)) if s == "claude"));
+    assert!(lock(&routes).get("claude").is_none(), "a refused ready leaves no route");
+
+    let values = vec![SessionConfigSelectOption::new("default", "Default"), SessionConfigSelectOption::new("plan", "Plan")];
+    let mode = |current: &str| SessionConfigOption::select("mode", "Mode", current.to_owned(), values.clone()).category(SessionConfigOptionCategory::Mode);
+    let model = SessionConfigOption::select("model", "Model", "m2", vec![SessionConfigSelectOption::new("m2", "M2")]);
+    let disguised = SessionConfigOption::select("mode", "Mode", "plan", values.clone());
+    let mirrored = Worker { mode: "plan".into(), option: Some("mode".into()), track: true };
+    let separate = Worker { mode: "read".into(), option: Some("mode".into()), track: false };
+    let config = Worker { mode: "plan".into(), option: Some("mode".into()), track: true };
+    assert_eq!(listed(&mirrored, &[mode("plan"), model.clone()]), Some("plan".into()));
+    assert_eq!(listed(&mirrored, &[mode("default")]), Some("default".into()));
+    assert_eq!(listed(&mirrored, &[model.clone()]), Some(String::new()));
+    assert_eq!(listed(&separate, &[mode("default")]), None, "an option that never offered the Worker mode does not track it");
+    assert_eq!(listed(&config, &[disguised]), Some(String::new()), "the same id outside the Mode category is not the Worker option");
+
+    let first = Claim::take(&routes, "opencode", Policy::ReadOnly, Stage::Preparing).expect("claim");
+    let old = first.epoch;
+    drop(first);
+    let claim = Claim::take(&routes, "opencode", Policy::ReadOnly, Stage::Preparing).expect("claim");
+    hold(&routes, "opencode", old, config.clone());
+    assert!(lock(&routes).get("opencode").is_some_and(|r| r.worker.is_none()), "another generation's answer holds nothing");
+    hold(&routes, "opencode", claim.epoch, config.clone());
+    claim.ready(Some(config)).expect("ready");
+    assert_eq!(lose(&routes, "opencode", Some(old), |w| listed(w, &[model.clone()])), None, "a reply to an earlier generation changes nothing");
+    assert!(usable(&routes, "opencode", false).is_ok());
+    assert_eq!(lose(&routes, "opencode", None, |w| listed(w, &[mode("plan")])), None);
+    assert_eq!(lose(&routes, "opencode", None, |w| listed(w, &[model])), Some(String::new()));
+    assert!(matches!(usable(&routes, "opencode", false), Err(AcpError::ModeLost(_))));
+    assert_eq!(drift(&routes, &note("opencode", SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(Vec::new())))), None, "a lost route stays ModeLost");
 }
 
 #[test]

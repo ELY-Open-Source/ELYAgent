@@ -5,7 +5,7 @@ use agent_client_protocol::v1::schema::{
 };
 use tracing::{info, warn};
 
-use super::routing::{advance, unlocked, usable};
+use super::routing::{advance, hold, listed, lose, unlocked, usable};
 use super::{Claim, Connection, Home, PLAN, Policy, Session, Stage, Via, Worker};
 use crate::acp::event::{self, AcpError, Choice};
 
@@ -58,10 +58,15 @@ impl Connection {
     ) -> Result<Session, AcpError> {
         let id = claim.id.clone();
         let mut config = config.unwrap_or_default();
+        let held = policy == Policy::ReadOnly;
         let applied = match mode {
-            Some(mode) => self.apply_mode(&id, modes.as_ref(), &config, mode).await.map(Some),
+            Some(mode) => self.apply_mode(&id, held, modes.as_ref(), &config, mode).await.map(Some),
             None if policy == Policy::ReadOnly && switchable(modes.as_ref(), &config) => Err(AcpError::WorkerModeRequired),
             None => Ok(None),
+        };
+        let worker = match (policy, mode, &applied) {
+            (Policy::ReadOnly, Some(mode), Ok(Some(_))) => Some(worker(mode, &config)),
+            _ => None,
         };
         let via = match applied {
             Ok(Some((via, updated))) => {
@@ -75,24 +80,21 @@ impl Connection {
             }
         };
         let home = home(modes.as_ref(), &config, mode.filter(|_| via == Some(Via::SessionMode)), plan);
-        let worker = match (policy, mode, via) {
-            (Policy::ReadOnly, Some(mode), Some(via)) => {
-                let option = event::option(&config, SessionConfigOptionCategory::Mode).map(|o| o.id.to_string());
-                Some(Worker { mode: mode.to_owned(), via, option })
-            }
-            _ => None,
-        };
-        claim.ready(worker);
+        if let Err(e) = claim.ready(worker) {
+            warn!(session = %id, how, error = %e, "session not ready");
+            return Err(e);
+        }
         let available: Vec<String> = modes.iter().flat_map(|m| &m.available_modes).map(|m| m.id.to_string()).collect();
         info!(session = %id, mode = how, ?policy, current = ?modes.as_ref().map(|m| m.current_mode_id.to_string()), ?available, "session ready");
         let modes = offered(modes.as_ref(), &config);
         Ok(Session { id, config, modes, home })
     }
 
-    /// Applies a Worker mode as an ACP session mode, or else as the `mode` category config option.
+    /// Applies a Worker mode as an ACP session mode, or else as the `mode` category config option; with `held`, the route keeps it, as the opening `config` names it, from the agent's answer on.
     async fn apply_mode(
         &self,
         id: &str,
+        held: bool,
         modes: Option<&SessionModeState>,
         config: &[SessionConfigOption],
         mode: &str,
@@ -100,14 +102,16 @@ impl Connection {
         if modes.is_some_and(|m| m.available_modes.iter().any(|a| a.id.to_string() == mode)) {
             // session/set_mode answers with an empty result; success is the only confirmation ACP gives.
             let request = SetSessionModeRequest::new(id.to_owned(), mode.to_owned());
-            self.cx.send_request(request).block_task().await.map_err(AcpError::from_acp)?;
+            let kept = held.then(|| worker(mode, config)).zip(self.epoch(id));
+            let (routes, sid) = (self.routes.clone(), id.to_owned());
+            self.ordered(request, move |_| kept.map(|(w, epoch)| hold(&routes, &sid, epoch, w))).await?;
             info!(session = %id, %mode, via = "session mode", "mode set");
             return Ok((Via::SessionMode, None));
         }
         match event::option(config, SessionConfigOptionCategory::Mode) {
             Some(o) if event::values(o).iter().any(|v| v == mode) => {
                 let option = o.id.to_string();
-                let updated = self.send_config(id, &option, SessionConfigOptionValue::from(mode)).await?;
+                let updated = self.send_config(id, &option, SessionConfigOptionValue::from(mode), held.then(|| worker(mode, config))).await?;
                 info!(session = %id, %mode, via = "config option", "mode set");
                 Ok((Via::Config(option), Some(updated)))
             }
@@ -119,17 +123,31 @@ impl Connection {
     pub async fn set_config(&self, session: &str, id: &str, value: SessionConfigOptionValue) -> Result<Vec<SessionConfigOption>, AcpError> {
         usable(&self.routes, session, false)?;
         unlocked(&self.routes, session, id)?;
-        self.send_config(session, id, value).await
+        self.send_config(session, id, value, None).await
     }
 
-    async fn send_config(&self, session: &str, id: &str, value: SessionConfigOptionValue) -> Result<Vec<SessionConfigOption>, AcpError> {
+    /// Sets one config option; the returned full list must still hold a Worker session's mode, which `held` records first while Preparing; a reply to an earlier generation of the route changes nothing.
+    async fn send_config(&self, session: &str, id: &str, value: SessionConfigOptionValue, held: Option<Worker>) -> Result<Vec<SessionConfigOption>, AcpError> {
         let request = SetSessionConfigOptionRequest::new(session.to_owned(), id.to_owned(), value.clone());
-        let r = self.cx.send_request(request).block_task().await.map_err(AcpError::from_acp)?;
+        let (routes, sid, epoch) = (self.routes.clone(), session.to_owned(), self.epoch(session));
+        let (r, lost) = self
+            .ordered(request, move |r| {
+                let epoch = epoch?;
+                if let Some(w) = held {
+                    hold(&routes, &sid, epoch, w);
+                }
+                lose(&routes, &sid, Some(epoch), |w| listed(w, &r.config_options))
+            })
+            .await?;
         let option = r.config_options.iter().find(|o| o.id.to_string() == id);
         let applied = option.is_some_and(|o| event::applied(o, &value));
         let value = event::value_text(&value);
         if !applied {
             return Err(AcpError::ConfigRejected { id: id.to_owned(), value, current: option.and_then(event::current) });
+        }
+        if let Some(mode) = lost {
+            warn!(%session, %id, %value, mode = %mode, "config answer left the worker mode");
+            return Err(AcpError::ModeLost(session.to_owned()));
         }
         info!(%session, %id, %value, "config option set");
         Ok(r.config_options)
@@ -144,11 +162,18 @@ impl Connection {
                 self.cx.send_request(SetSessionModeRequest::new(session.to_owned(), mode.to_owned())).block_task().await.map_err(AcpError::from_acp)?;
                 None
             }
-            Via::Config(option) => Some(self.send_config(session, option, SessionConfigOptionValue::from(mode)).await?),
+            Via::Config(option) => Some(self.send_config(session, option, SessionConfigOptionValue::from(mode), None).await?),
         };
         info!(%session, %mode, via = ?home.via, "plan mode switched");
         Ok(updated)
     }
+}
+
+/// The Worker mode `mode` as the session's opening option list names it: its Mode-category option, if any, is locked, and tracked when it offers the mode.
+fn worker(mode: &str, config: &[SessionConfigOption]) -> Worker {
+    let option = event::option(config, SessionConfigOptionCategory::Mode);
+    let track = option.is_some_and(|o| event::values(o).iter().any(|v| v == mode));
+    Worker { mode: mode.to_owned(), option: option.map(|o| o.id.to_string()), track }
 }
 
 /// Session modes followed by `mode` category config values that no session mode already names.

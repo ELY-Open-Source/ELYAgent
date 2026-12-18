@@ -80,7 +80,7 @@ Ely Agent Desktop 由三部分组成：每台机器上常驻的 Rust 守护进�
 
 ## 核心（Rust）
 
-Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端无关：前端退出后会话照常运行。Core 启动的 agent 进程放进同一个进程组（Windows 用 Job Object），Core 退出时整组回收。它是一个二进制 `ely`，共 7 个子命令：`ely up`（守护进程）、`ely link`（选连接方式并登录）、`ely check`（agent 自检），以及给 agent 用的 `ely ask`、`ely wait`、`ely tasks`、`ely mcp`。Core 在操作系统层面只监听 127.0.0.1。日志文件不带 ANSI 颜色码。
+Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端无关：前端退出后会话照常运行。Core 启动的 agent 进程放进同一个进程组（Windows 用 Job Object），Core 退出时整组回收。例外：Windows 上由系统单独激活的 MSIX 应用（如 Microsoft Store 版 pwsh）不进 Job Object，Core 退出后它们跑到命令自行结束。它是一个二进制 `ely`，共 7 个子命令：`ely up`（守护进程）、`ely link`（选连接方式并登录）、`ely check`（agent 自检），以及给 agent 用的 `ely ask`、`ely wait`、`ely tasks`、`ely mcp`。Core 在操作系统层面只监听 127.0.0.1。日志文件不带 ANSI 颜色码。
 
 **Agent 接入。** 所有 agent 都通过 [ACP](https://agentclientprotocol.com/get-started/registry)（Agent Client Protocol）接入，Core 只实现一个 ACP 客户端。每个 agent 是一条声明：检测用的可执行文件名、ACP 启动命令、可选的主 agent 参数和 Worker 参数。参数有两种：会话模式和启动命令参数。会话模式先按 ACP 会话模式设置，agent 不提供该模式时改设 `mode` 类配置项。启动前按 PATH 解析可执行文件（Windows 上 `npx` 是 `npx.cmd`）。内置 10 条，用户可以再添加任何支持 ACP 的 agent。
 

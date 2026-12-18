@@ -7,6 +7,9 @@ use ely::acp::{Connection, Event, Policy};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
+/// Printed between the events that arrive while the session opens and the prompt's answer.
+const TURN: &str = "\n<<ely-probe: turn>>\n";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into()).from_env_lossy();
@@ -30,11 +33,14 @@ async fn main() -> anyhow::Result<()> {
         }
         anyhow::Ok(())
     });
+    let mark = tx.clone();
     let agent = Connection::start(&args[sep + 1..], &[], tx).await?;
     let session = match session.as_str() {
         "new" => agent.new_session(&cwd, Policy::Approve, [None, None], Vec::new()).await?,
         id => agent.load_session(id, &cwd, Policy::Approve, [None, None], Vec::new()).await?,
     };
+    mark.send((session.id.clone(), Event::Text(TURN.into())))?;
+    drop(mark);
     let turn = agent.prompt(&session.id, &prompt).await?;
     agent.close().await?;
     printer.await??;

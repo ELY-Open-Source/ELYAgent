@@ -633,7 +633,10 @@ impl Sessions {
                 agent.update_options(options);
                 return Ok(());
             }
-            acp::Event::ModeLost(mode) => Kind::Error { message: AcpError::ModeLost(mode).to_string(), kind: Some(protocol::ErrorKind::ModeLost) },
+            acp::Event::ModeLost(mode) => {
+                warn!(session = %id, acp = %agent.session, %mode, "session left its Worker mode");
+                Kind::Error { message: AcpError::ModeLost(agent.session.clone()).to_string(), kind: Some(protocol::ErrorKind::ModeLost) }
+            }
         };
         let mut live = self.lock();
         let session = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;

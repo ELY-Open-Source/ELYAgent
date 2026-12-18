@@ -1,9 +1,12 @@
-use agent_client_protocol::v1::schema::{RequestPermissionOutcome, ToolKind, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate};
+use agent_client_protocol::v1::schema::{
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory, SessionNotification,
+    SessionUpdate, ToolKind,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
-use super::{Asks, Pending, Policy, Routes, Sink, Sinks, Stage, Via, lock};
+use super::{Asks, Pending, Policy, Routes, Sink, Sinks, Stage, Worker, lock};
 use crate::acp::event::{self, AcpError, Ask, Event, Permit};
 use crate::acp::permission;
 
@@ -53,23 +56,45 @@ pub(super) fn adopt(sinks: &Sinks, session: &str, sink: Sink, shared: &mut Unbou
     sinks.insert(session.to_owned(), sink);
 }
 
-/// Marks a Ready Worker session ModeLost when the agent reports a mode other than its Worker mode.
+/// Marks a Worker session ModeLost when an update reports a mode other than its Worker mode, through either channel.
 pub(super) fn drift(routes: &Routes, n: &SessionNotification) -> Option<String> {
-    let sid = n.session_id.to_string();
+    lose(routes, &n.session_id.to_string(), None, |w| match &n.update {
+        SessionUpdate::CurrentModeUpdate(u) => Some(u.current_mode_id.to_string()),
+        SessionUpdate::ConfigOptionUpdate(u) => listed(w, &u.config_options),
+        _ => None,
+    })
+}
+
+/// The mode a full option list reports for a Worker: its Mode-category option's value, "" once that option is gone or no longer Mode-category; None when the opening list's option did not offer the Worker mode.
+pub(super) fn listed(w: &Worker, options: &[SessionConfigOption]) -> Option<String> {
+    if !w.track {
+        return None;
+    }
+    let id = w.option.as_deref()?;
+    let option = event::option(options, SessionConfigOptionCategory::Mode).filter(|o| o.id.to_string() == id);
+    Some(option.and_then(event::current).unwrap_or_default())
+}
+
+/// Marks a Preparing or Ready session holding a Worker mode ModeLost when `report` gives another mode; with `epoch`, only that generation of the route.
+pub(super) fn lose(routes: &Routes, sid: &str, epoch: Option<u64>, report: impl FnOnce(&Worker) -> Option<String>) -> Option<String> {
     let mut map = lock(routes);
-    let r = map.get_mut(&sid).filter(|r| r.stage == Stage::Ready)?;
+    let r = map.get_mut(sid).filter(|r| matches!(r.stage, Stage::Preparing | Stage::Ready) && epoch.is_none_or(|e| e == r.epoch))?;
     let w = r.worker.as_ref()?;
-    let now = match (&n.update, &w.via) {
-        (SessionUpdate::CurrentModeUpdate(u), Via::SessionMode) => u.current_mode_id.to_string(),
-        (SessionUpdate::ConfigOptionUpdate(u), Via::Config(id)) => u.config_options.iter().find(|o| o.id.to_string() == *id).and_then(event::current)?,
-        _ => return None,
-    };
+    let now = report(w)?;
     if now == w.mode {
         return None;
     }
-    warn!(session = %sid, expected = %w.mode, current = %now, "worker mode lost; prompts refused");
+    warn!(session = %sid, stage = ?r.stage, expected = %w.mode, current = %now, "worker mode lost; prompts refused");
     r.stage = Stage::ModeLost;
     Some(now)
+}
+
+/// Records the Worker mode a Preparing session must keep once the agent confirmed it, so drift before Ready counts.
+pub(super) fn hold(routes: &Routes, id: &str, epoch: u64, worker: Worker) {
+    match lock(routes).get_mut(id) {
+        Some(r) if r.epoch == epoch && r.stage == Stage::Preparing => r.worker = Some(worker),
+        _ => debug!(session = %id, epoch, "worker mode confirmed after its caller left"),
+    }
 }
 
 /// How a permission request is answered: by rules now, or by the user later.

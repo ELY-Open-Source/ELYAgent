@@ -12,6 +12,8 @@ const ELY: &str = env!("CARGO_BIN_EXE_ely");
 fn ely(home: &Path) -> Command {
     let mut cmd = Command::new(ELY);
     cmd.env("HOME", home).env("USERPROFILE", home).env("PATH", home).env("ELY_KEEP_PATH", "1");
+    #[cfg(windows)]
+    cmd.env("ELY_RUN_KEY", run_key_path());
     cmd
 }
 
@@ -80,8 +82,8 @@ fn stderr(out: &Output) -> String {
 #[test]
 fn up_listens_on_loopback_with_token_logs_autostart_and_stops_on_quit() {
     let home = fresh_home("up");
-    // Windows has no per-home Run key; a killed test process leaves the test path until the next real `ely up`.
-    let _run_key = RunKeyGuard::save();
+    #[cfg(windows)]
+    let _run_key = RunKey;
     let dir = home.join(".config/ely");
     plant_stale_files(&home);
     let mut core = Core(ely(&home).arg("up").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
@@ -200,59 +202,29 @@ fn up_refuses_autostart_file_that_is_a_link() {
     remove_home("masked");
 }
 
+/// A scratch key per test process under HKCU, so the user's own Run value stays untouched.
 #[cfg(windows)]
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
-#[cfg(windows)]
-fn run_key() -> winreg::RegKey {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
-    winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_ALL_ACCESS).unwrap()
+fn run_key_path() -> String {
+    format!(r"Software\ElyTest-up-{}", std::process::id())
 }
 
 #[cfg(windows)]
-struct RunKeyGuard(Option<winreg::RegValue>);
+struct RunKey;
 
 #[cfg(windows)]
-impl RunKeyGuard {
-    fn save() -> Self {
-        match run_key().get_raw_value("Ely") {
-            Ok(value) => Self(Some(value)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self(None),
-            Err(e) => panic!("read Run\\Ely: {e}"),
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for RunKeyGuard {
+impl Drop for RunKey {
     fn drop(&mut self) {
-        let key = run_key();
-        let restored = match &self.0 {
-            Some(value) => key.set_raw_value("Ely", value),
-            None => match key.delete_value("Ely") {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                other => other,
-            },
-        };
-        if let Err(e) = restored {
-            eprintln!("restore Run\\Ely failed: {e}");
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        if let Err(e) = hkcu.delete_subkey_all(run_key_path()) {
+            eprintln!("delete HKCU\\{} failed: {e}", run_key_path());
         }
-    }
-}
-
-#[cfg(unix)]
-struct RunKeyGuard;
-
-#[cfg(unix)]
-impl RunKeyGuard {
-    fn save() -> Self {
-        Self
     }
 }
 
 #[cfg(windows)]
 fn check_autostart(_home: &Path) {
-    let value: String = run_key().get_value("Ely").unwrap();
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let value: String = hkcu.open_subkey(run_key_path()).unwrap().get_value("Ely").unwrap();
     let exe = fs::canonicalize(ELY).unwrap();
     let exe = exe.to_str().unwrap().trim_start_matches(r"\\?\");
     assert_eq!(value, format!("conhost.exe --headless \"{exe}\" up"));

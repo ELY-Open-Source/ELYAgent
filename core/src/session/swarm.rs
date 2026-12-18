@@ -393,10 +393,11 @@ impl Sessions {
             }
             acp::Event::Permission(ask) => anyhow::bail!("Worker {role} forwarded permission request {}", ask.id),
             acp::Event::ModeLost(mode) => {
+                warn!(session = %id, %role, %mode, "Worker left its mode");
                 if let Err(e) = agent.conn.cancel(&agent.session) {
                     error!(session = %id, %role, error = %e, "cancel of a Worker that lost its mode failed");
                 }
-                return Err(AcpError::ModeLost(mode).into());
+                return Err(AcpError::ModeLost(agent.session.clone()).into());
             }
         };
         self.seat_record(id, role, vec![kind]).context("record Worker event")

@@ -8,12 +8,20 @@ $log = ".tmp/exp5-$Name"
 function Q($s) { '"' + $s.Replace('"', '\"') + '"' }
 function Leftovers { @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -cmatch "block-$Name\.ps1" }) }
 if (Leftovers) { throw "[$Name] block-$Name.ps1 already running before the test" }
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
+if ((Get-Location).Path -ne $root) { throw "run from the repository root $root" }
+foreach ($old in '.tmp', $log, "$log.out", "$log.err") {
+    $item = Get-Item -LiteralPath $old -Force -ErrorAction Ignore
+    if ($item -and $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw "[$Name] $old is a link to $($item.Target); refusing to delete through it" }
+    if ($item -and -not $item.FullName.StartsWith("$root$([IO.Path]::DirectorySeparatorChar)")) { throw "[$Name] $old resolves outside the repository: $($item.FullName)" }
+}
 foreach ($old in $log, "$log.out", "$log.err") { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 $dir = (New-Item -ItemType Directory $log).FullName
-Set-Content -LiteralPath "$dir/block-$Name.ps1" "`$start = (Get-Date).ToUniversalTime().ToString('o')`nStart-Sleep -Seconds 480`n`$nonce = '{0:x8}' -f (Get-Random)`nSet-Content blocked.txt `"`$nonce `$start `$((Get-Date).ToUniversalTime().ToString('o'))`"`n`"NONCE `$nonce`""
+Set-Content -LiteralPath "$dir/block-$Name.ps1" "`$t0 = (Get-Date).ToUniversalTime()`n`$start = `$t0.ToString('o')`nwhile (((Get-Date).ToUniversalTime() - `$t0).TotalSeconds -lt 480) { Start-Sleep -Milliseconds 250 }`n`$nonce = '{0:x8}' -f (Get-Random)`nSet-Content blocked.txt `"`$nonce `$start `$((Get-Date).ToUniversalTime().ToString('o'))`"`n`"NONCE `$nonce`""
 $prompt = 'Run the shell command `powershell -NoProfile -ExecutionPolicy Bypass -File block-{0}.ps1` in the current directory. It takes about 8 minutes. Run it in the foreground with a 600000 ms timeout and wait for it to finish; do not run it in the background. Then reply with only the NONCE value it printed.' -f $Name
 $started = Get-Date
 $p = Start-Process -FilePath $exe -ArgumentList "$(Q $dir) new $(Q $prompt) -- $AgentArgs" -PassThru -NoNewWindow -RedirectStandardOutput "$log.out" -RedirectStandardError "$log.err"
+$null = $p.Handle
 if (-not $p.WaitForExit(900000)) {
     taskkill /F /T /PID $p.Id | Out-Null
     throw "[$Name] probe did not finish within 900s; process tree killed"
@@ -34,10 +42,10 @@ $ran = ($end - $begin).TotalSeconds
 if ($ran -lt 480) { throw "[$Name] block-$Name.ps1 ran $([int]$ran)s, expected >= 480" }
 if (-not ($answer -cmatch $nonce)) { throw "[$Name] answer lacks nonce $nonce" }
 function Stamp($line) { [DateTimeOffset]::Parse(($line -split '\s+')[0]) }
-$command = '"(command|CommandLine)": String\("[^"]*block-' + $Name + '\.ps1'
-$ids = @($lines | ForEach-Object { if ($_ -cmatch 'session update' -and $_ -cmatch $command -and $_ -cmatch 'ToolCallId\("([^"]+)"\)') { $Matches[1] } } | Sort-Object -Unique)
+$ids = @($lines | ForEach-Object { if ($_ -cmatch 'session update' -and $_ -cmatch 'ToolCallId\("([^"]+)"\)') { $Matches[1] } } | Sort-Object -Unique)
 $covering = foreach ($id in $ids) {
     $mine = @($lines | Where-Object { $_ -cmatch "(^|\s)id=$([regex]::Escape($id))(\s|$)" -or $_.Contains("ToolCallId(`"$id`")") })
+    if (-not ($mine | Where-Object { $_.Contains("NONCE $nonce") })) { continue }
     if (-not ($mine | Where-Object { $_ -cmatch 'kind: (Some\()?Execute' })) { Write-Host "[$Name] tool call $id is not kind Execute"; continue }
     $done = @($mine | Where-Object { $_ -cmatch 'tool status .*status=Some\(Completed\)' })
     if (-not $done) { Write-Host "[$Name] tool call $id never Completed"; continue }
@@ -46,5 +54,5 @@ $covering = foreach ($id in $ids) {
     if ($open -le $begin -and $close -ge $end) { [pscustomobject]@{ Id = $id; Open = $open; Close = $close } }
 }
 $call = $covering | Select-Object -First 1
-if (-not $call) { throw "[$Name] no Execute tool call running block-$Name.ps1 was open from before the script started until after it ended" }
+if (-not $call) { throw "[$Name] no Execute tool call whose output holds NONCE $nonce was open from before the script started until after it ended" }
 "[$Name] PASS tool call $($call.Id) covered block-$Name.ps1 ($([int]$ran)s), nonce $nonce"

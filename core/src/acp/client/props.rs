@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::launch::{is_npx, prepend_path, spawn};
-use super::routing::{adopt, advance, notify, permit, unlocked, usable};
+use super::routing::{adopt, advance, hold, notify, permit, unlocked, usable};
 use super::{Asks, Claim, Pending, Policy, Routes, Sink, Sinks, Stage, Via, Worker, lock};
 use crate::acp::event::{self, AcpError, Event};
 
@@ -135,6 +135,8 @@ enum Op {
     Ready(usize, Option<bool>),
     /// Claim `k`'s caller leaves before ready.
     Leave(usize),
+    /// The agent confirms claim `k`'s Worker mode, by session mode (true) or config option (false), while it is Preparing.
+    Hold(usize, bool),
     Text(usize, u32),
     Usage(usize),
     /// The agent reports session `i`'s mode as a session mode (true) or a config option (false).
@@ -155,10 +157,11 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (i.clone(), policy()).prop_map(|(i, p)| Op::Open(i, p)),
         2 => k.clone().prop_map(Op::Answer),
         2 => (k.clone(), proptest::option::of(any::<bool>())).prop_map(|(k, w)| Op::Ready(k, w)),
-        1 => k.prop_map(Op::Leave),
+        1 => k.clone().prop_map(Op::Leave),
+        2 => (k.clone(), any::<bool>()).prop_map(|(k, w)| Op::Hold(k, w)),
         4 => (i.clone(), any::<u32>()).prop_map(|(i, n)| Op::Text(i, n)),
         1 => i.clone().prop_map(Op::Usage),
-        3 => (i.clone(), any::<bool>(), prop_oneof![Just("ro"), Just("code")]).prop_map(|(i, s, v)| Op::Mode(i, s, v)),
+        3 => (i.clone(), any::<bool>(), prop_oneof![Just("ro"), Just("code"), Just("")]).prop_map(|(i, s, v)| Op::Mode(i, s, v)),
         2 => (i, any::<bool>()).prop_map(|(i, m)| Op::Adopt(i, m)),
     ]
 }
@@ -193,26 +196,33 @@ fn mode(i: usize, session: bool, value: &str) -> SessionNotification {
     if session {
         return note(i, SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new(value.to_owned())));
     }
+    if value.is_empty() {
+        return note(i, SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(Vec::new())));
+    }
     let values = vec![SessionConfigSelectOption::new("ro", "Read only"), SessionConfigSelectOption::new("code", "Code")];
     let option = SessionConfigOption::select("mode", "Mode", value.to_owned(), values).category(SessionConfigOptionCategory::Mode);
     note(i, SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(vec![option])))
 }
 
 fn worker(session: bool) -> Worker {
-    if session { Worker { mode: "ro".into(), via: Via::SessionMode, option: None } } else { Worker { mode: "ro".into(), via: Via::Config("mode".into()), option: Some("mode".into()) } }
+    if session {
+        Worker { mode: "ro".into(), option: None, track: false }
+    } else {
+        Worker { mode: "ro".into(), option: Some("mode".into()), track: true }
+    }
 }
 
 fn drain(rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
     std::iter::from_fn(|| rx.try_recv().ok()).collect()
 }
 
-/// Allowed route moves: claims start Loading or Preparing, Loading moves to Preparing, Preparing to Ready, Ready to ModeLost, and a caller leaving removes an unready route.
+/// Allowed route moves: claims start Loading or Preparing, Loading moves to Preparing, Preparing to Ready or ModeLost, Ready to ModeLost, and a caller leaving or a refused ready removes an unready route.
 fn legal(from: Option<Stage>, to: Option<Stage>) -> bool {
     use Stage::*;
     from == to
         || matches!(
             (from, to),
-            (None, Some(Loading | Preparing)) | (Some(Loading), Some(Preparing) | None) | (Some(Preparing), Some(Ready) | None) | (Some(Ready), Some(ModeLost))
+            (None, Some(Loading | Preparing)) | (Some(Loading), Some(Preparing) | None) | (Some(Preparing), Some(Ready | ModeLost) | None) | (Some(Ready), Some(ModeLost)) | (Some(ModeLost), None)
         )
 }
 
@@ -260,10 +270,16 @@ proptest! {
                     let s = &mut slots[k];
                     if s.claim.is_some() && (!s.load || s.answered) {
                         let w = w.filter(|_| want[s.id].is_some_and(|x| x.policy == Policy::ReadOnly));
-                        s.claim.take().unwrap().ready(w.map(worker));
-                        let x = want[s.id].as_mut().unwrap();
-                        x.stage = Stage::Ready;
-                        x.worker = w;
+                        let done = s.claim.take().unwrap().ready(w.map(worker));
+                        let lost = want[s.id].is_some_and(|x| x.stage == Stage::ModeLost);
+                        prop_assert_eq!(done.is_err(), lost, "ready is refused exactly when the Worker mode was lost while Preparing");
+                        if lost {
+                            want[s.id] = None;
+                        } else {
+                            let x = want[s.id].as_mut().unwrap();
+                            x.stage = Stage::Ready;
+                            x.worker = w;
+                        }
                     }
                 }
                 Op::Leave(k) if !slots.is_empty() => {
@@ -272,8 +288,17 @@ proptest! {
                         want[slots[k].id] = None;
                     }
                 }
-                Op::Answer(_) | Op::Ready(..) | Op::Leave(_) => {}
-                Op::Mode(i, _, _) if want[i].is_some_and(|w| w.stage == Stage::Preparing) => {}
+                Op::Hold(k, w) if !slots.is_empty() => {
+                    let k = k % slots.len();
+                    let s = &slots[k];
+                    if s.claim.is_some() && (!s.load || s.answered) {
+                        hold(&routes, IDS[s.id], s.epoch, worker(w));
+                        if let Some(x) = want[s.id].as_mut().filter(|x| x.claim == k && x.stage == Stage::Preparing) {
+                            x.worker = Some(w);
+                        }
+                    }
+                }
+                Op::Answer(_) | Op::Ready(..) | Op::Leave(_) | Op::Hold(..) => {}
                 Op::Text(i, _) | Op::Usage(i) | Op::Mode(i, _, _) => {
                     let n = match op {
                         Op::Text(i, n) => text(i, n),
@@ -284,8 +309,8 @@ proptest! {
                     let live = want[i].filter(|w| w.stage != Stage::Loading);
                     let mut events: Vec<Event> = live.and_then(|_| event::map(n.update.clone())).into_iter().collect();
                     if let (Op::Mode(_, s, v), Some(w)) = (&op, want[i].as_mut())
-                        && w.stage == Stage::Ready
-                        && w.worker == Some(*s)
+                        && matches!(w.stage, Stage::Preparing | Stage::Ready)
+                        && w.worker.is_some_and(|k| *s || !k)
                         && *v != "ro"
                     {
                         w.stage = Stage::ModeLost;
@@ -324,7 +349,7 @@ proptest! {
                 }
             }
             for (i, id) in IDS.iter().enumerate() {
-                let got = lock(&routes).get(*id).map(|r| (r.epoch, r.policy, r.stage, r.worker.as_ref().map(|w| w.via == Via::SessionMode)));
+                let got = lock(&routes).get(*id).map(|r| (r.epoch, r.policy, r.stage, r.worker.as_ref().map(|w| w.option.is_none())));
                 let model = want[i].map(|w| (slots[w.claim].epoch, w.policy, w.stage, w.worker));
                 prop_assert_eq!(got, model, "route of {} after {:?}", id, op);
                 prop_assert!(legal(before[i], got.map(|g| g.2)), "{} moved {:?} -> {:?} on {:?}", id, before[i], got.map(|g| g.2), op);
@@ -359,7 +384,7 @@ fn i39_adopt_racing_live_updates_keeps_the_agents_order() {
     for case in 0..64u64 {
         let routes: Routes = Arc::default();
         for id in ["s0", "s1"] {
-            Claim::take(&routes, id, Policy::Approve, Stage::Preparing).expect("fresh id").ready(None);
+            Claim::take(&routes, id, Policy::Approve, Stage::Preparing).expect("fresh id").ready(None).expect("ready");
         }
         let sinks: Sinks = Arc::default();
         let (shared, mut raw) = unbounded_channel();

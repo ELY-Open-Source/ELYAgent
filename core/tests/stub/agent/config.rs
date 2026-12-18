@@ -19,6 +19,15 @@ pub(super) fn stub_modes() -> SessionModeState {
     )
 }
 
+/// The `mode` option of `--mode-option`: the stub's session modes and `build`, set to `current`; Mode-category unless `current` starts with `~`.
+pub(super) fn mode_option(current: &str) -> SessionConfigOption {
+    let values = ["default", "read-only", "plan", "agent", "build"].map(|m| SessionConfigSelectOption::new(m, m)).to_vec();
+    match current.strip_prefix('~') {
+        Some(plain) => SessionConfigOption::select("mode", "Mode", plain.to_owned(), values),
+        None => SessionConfigOption::select("mode", "Mode", current.to_owned(), values).category(SessionConfigOptionCategory::Mode),
+    }
+}
+
 fn parse_model_spec(spec: &str) -> (&str, String, Vec<String>) {
     match spec.split_once(':') {
         Some((id, rest)) => {

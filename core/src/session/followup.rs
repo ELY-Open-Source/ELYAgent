@@ -141,10 +141,11 @@ fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut
             return Err(SessionError::Agent(anyhow::anyhow!("follow-up fork {fork} forwarded permission request {}", ask.id)));
         }
         acp::Event::ModeLost(mode) => {
+            warn!(session = %id, %fork, %mode, "follow-up fork left its Worker mode");
             if let Err(e) = conn.cancel(fork) {
                 error!(session = %id, %fork, error = %e, "cancel of a follow-up that lost its Worker mode failed");
             }
-            return Err(SessionError::Agent(AcpError::ModeLost(mode).into()));
+            return Err(SessionError::Agent(AcpError::ModeLost(fork.to_owned()).into()));
         }
     }
     Ok(())

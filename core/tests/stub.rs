@@ -153,3 +153,49 @@ async fn stub_session_ids_stay_distinct_when_a_process_id_comes_back() {
     let unique: HashSet<&String> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len(), "repeated session ids: {ids:?}");
 }
+
+/// I39 (V51): a Worker session whose agent answers a config change with its Mode option moved off or dropped loses its mode and takes no prompt; one that keeps it stays usable.
+#[tokio::test]
+async fn worker_config_answers_that_leave_the_mode_stop_the_session() {
+    use agent_client_protocol::v1::schema::SessionConfigOptionValue;
+    let dir = workdir("stub-worker-mode");
+    let saved = dir.join("load");
+    fs::create_dir_all(&saved).unwrap();
+    let cases: [(&[&str], &str, bool); 6] = [
+        (&["--mode-option", "plan"], "plan", true),
+        (&["--mode-option", "build"], "plan", false),
+        (&["--mode-option", "~plan"], "plan", false),
+        (&["--modes", "solo", "--mode-option", "plan"], "plan", true),
+        (&["--modes", "solo", "--mode-option", "-"], "plan", false),
+        (&["--modes", "solo", "--mode-option", "build"], "solo", true),
+    ];
+    for (extra, mode, kept) in cases {
+        let args: Vec<&str> = ["--config-models", "m1,m2", "--load", saved.to_str().unwrap()].into_iter().chain(extra.iter().copied()).collect();
+        let (agent, _rx) = start(&args).await;
+        let worker = agent.new_session(&dir, Policy::ReadOnly, [Some(mode), None], Vec::new()).await.unwrap();
+        agent.close().await.unwrap();
+        for opened in ["new", "load"] {
+            let (agent, _rx) = start(&args).await;
+            let id = match opened {
+                "new" => agent.new_session(&dir, Policy::ReadOnly, [Some(mode), None], Vec::new()).await.unwrap().id,
+                _ => agent.load_session(&worker.id, &dir, Policy::ReadOnly, [Some(mode), None], Vec::new()).await.unwrap().id,
+            };
+            let changed = agent.set_config(&id, "model", SessionConfigOptionValue::from("m2")).await;
+            let prompt = agent.prompt(&id, "hello").await;
+            agent.close().await.unwrap();
+            if kept {
+                assert!(changed.is_ok() && prompt.is_ok(), "{opened} {args:?}: {changed:?} {prompt:?}");
+            } else {
+                assert!(matches!(&changed, Err(AcpError::ModeLost(s)) if *s == id), "{opened} {args:?}: {changed:?}");
+                assert!(matches!(prompt, Err(AcpError::ModeLost(_))), "{opened} {args:?}: {prompt:?}");
+            }
+        }
+    }
+    let (agent, _rx) = start(&["--config-models", "m1,m2", "--modes", "solo", "--mode-option", "plan"]).await;
+    let worker = agent.new_session(&dir, Policy::ReadOnly, [Some("plan"), None], Vec::new()).await.unwrap();
+    agent.prompt(&worker.id, "`leave to build`").await.unwrap();
+    let after = agent.prompt(&worker.id, "hello").await;
+    agent.close().await.unwrap();
+    assert!(matches!(after, Err(AcpError::ModeLost(_))), "a mode set through the option is lost when session mode reports another: {after:?}");
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -68,7 +68,7 @@ enum Stage {
     /// The agent answered; the Worker mode is not applied yet.
     Preparing,
     Ready,
-    /// The agent left the Worker mode after Ready.
+    /// The agent left the Worker mode after confirming it; a Preparing session never becomes Ready.
     ModeLost,
 }
 
@@ -78,12 +78,12 @@ enum Via {
     Config(String),
 }
 
-/// The Worker mode a read-only session must keep, and the Mode-category option callers may not change.
+/// The Worker mode a read-only session must keep, the Mode-category option of the session's opening list (callers may not change it), and whether that list offered the mode in it.
 #[derive(Debug, Clone)]
 struct Worker {
     mode: String,
-    via: Via,
     option: Option<String>,
+    track: bool,
 }
 
 static ROUTE_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -150,12 +150,23 @@ impl Claim {
         Some(Self { routes: routes.clone(), id: id.to_owned(), epoch, armed: true })
     }
 
-    fn ready(mut self, worker: Option<Worker>) {
-        if let Some(r) = lock(&self.routes).get_mut(&self.id).filter(|r| r.epoch == self.epoch) {
-            r.stage = Stage::Ready;
-            r.worker = worker;
+    /// Marks the route Ready, or refuses when the Worker mode was lost while Preparing; the refused route goes with the claim.
+    fn ready(mut self, worker: Option<Worker>) -> Result<(), AcpError> {
+        let mut map = lock(&self.routes);
+        match map.get_mut(&self.id).filter(|r| r.epoch == self.epoch) {
+            Some(r) if r.stage == Stage::ModeLost => {
+                drop(map);
+                return Err(AcpError::ModeLost(self.id.clone()));
+            }
+            Some(r) => {
+                r.stage = Stage::Ready;
+                r.worker = worker;
+            }
+            None => {}
         }
+        drop(map);
         self.armed = false;
+        Ok(())
     }
 }
 
@@ -319,6 +330,11 @@ impl Connection {
     pub fn mcp(&self) -> (bool, bool) {
         let mcp = &self.init.agent_capabilities.mcp_capabilities;
         (mcp.http, mcp.sse)
+    }
+
+    /// The generation of the session's current route.
+    fn epoch(&self, session: &str) -> Option<u64> {
+        lock(&self.routes).get(session).map(|r| r.epoch)
     }
 
     /// Sends a request whose response is handled inside the dispatch order, before later updates.

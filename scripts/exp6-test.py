@@ -78,6 +78,8 @@ def main():
             f.write("I1211 01:00:00.000000 1 config.go:1] Switching model in session agy-hi to: Gemini 4 Carbon (High) (enum: MODEL_PLACEHOLDER_M439)\n")
             f.write("I1211 01:00:00.000000 1 config.go:1] Switching model in session agy-dup to: Gemini 4 Carbon (Low) (enum: MODEL_PLACEHOLDER_M438)\n")
             f.write("I1211 01:00:00.000000 1 config.go:1] Switching model in session agy-two to: Gemini 4 Carbon (Low) (enum: MODEL_PLACEHOLDER_M438)\n")
+            f.write("I1211 01:00:00.000000 1 config.go:1] Switching model in session agy-req to: Gemini 4 Carbon (Low) (enum: MODEL_PLACEHOLDER_M438)\n")
+            f.write("I1211 01:00:00.000000 1 config.go:1] Switching model in session agy-live to: Gemini 4 Carbon (Low) (enum: MODEL_PLACEHOLDER_M438)\n")
         with open(os.path.join(agy_base, "log", "acp-2.log"), "w", encoding="utf-8") as f:
             f.write("I1211 01:01:00.000000 1 config.go:1] Switching model in session agy-two to: Gemini 4 Carbon (Low) (enum: MODEL_PLACEHOLDER_M438)\n")
 
@@ -86,6 +88,8 @@ def main():
         write_agy_db(os.path.join(conv, "agy-hi.db"), make_agy_blob("gemini-4-carbon-high", "gemini-4-carbon", "Gemini 4 Carbon (High)", ["MODEL_PLACEHOLDER_M439"]))
         write_agy_db(os.path.join(conv, "agy-dup.db"), make_agy_blob("gemini-4-carbon-low", "gemini-4-carbon", "Gemini 4 Carbon (Low)", ["MODEL_PLACEHOLDER_M999", "MODEL_PLACEHOLDER_M438"]))
         write_agy_db(os.path.join(conv, "agy-two.db"), make_agy_blob("gemini-4-carbon-low", "gemini-4-carbon", "Gemini 4 Carbon (Low)", ["MODEL_PLACEHOLDER_M438"]))
+        write_agy_db(os.path.join(conv, "agy-req.db"), make_agy_blob("gemini-4-carbon-high", "gemini-4-carbon", "Gemini 4 Carbon (Low)", ["MODEL_PLACEHOLDER_M438"]))
+        write_agy_db(os.path.join(conv, "agy-live.db"), make_agy_blob("gemini-4-carbon-high", "gemini-4-carbon", "Gemini 4 Carbon (High)", ["MODEL_PLACEHOLDER_M439"]))
 
         before = sorted(os.listdir(conv))
         expect(run_check(root, "-Agent", "agy", "-Model", "gemini-4-carbon", "-Effort", "low", "-Session", "agy-ok", "-Records", rec), True, "agy valid with # path")
@@ -97,6 +101,28 @@ def main():
         expect(run_check(root, "-Agent", "agy", "-Model", "gemini-4-carbon", "-Effort", "low", "-Session", "agy-hi", "-Records", rec), False, "agy low vs high mismatch")
         expect(run_check(root, "-Agent", "agy", "-Model", "gemini-4-carbon", "-Effort", "low", "-Session", "agy-dup", "-Records", rec), False, "agy duplicate model_enum", "expected 1 model_enum, found 2")
         expect(run_check(root, "-Agent", "agy", "-Model", "gemini-4-carbon", "-Effort", "low", "-Session", "agy-two", "-Records", rec), False, "agy switches in two log files", "span 2 log files")
+        expect(run_check(root, "-Agent", "agy", "-Model", "gemini-4-carbon", "-Effort", "low", "-Session", "agy-req", "-Records", rec), False, "agy label matches but request model differs", "generation 0 did not run")
+
+        live = sqlite3.connect(os.path.join(conv, "agy-live.db"))
+        try:
+            live.execute("pragma journal_mode=WAL")
+            live.execute("pragma wal_autocheckpoint=0")
+            live.execute("update gen_metadata set data = ? where idx = 0", (make_agy_blob("gemini-4-carbon-low", "gemini-4-carbon", "Gemini 4 Carbon (Low)", ["MODEL_PLACEHOLDER_M438"]),))
+            live.commit()
+            if not os.path.getsize(os.path.join(conv, "agy-live.db-wal")):
+                sys.exit("FAIL agy-live: the update is not in the WAL")
+            expect(run_check(root, "-Agent", "agy", "-Model", "gemini-4-carbon", "-Effort", "low", "-Session", "agy-live", "-Records", rec), True, "agy reads a committed row still only in the WAL of an open writer")
+            with open(os.path.join(conv, "agy-live.db-wal"), "rb") as f:
+                stale = f.read()
+        finally:
+            live.close()
+        with open(os.path.join(conv, "agy-live.db-wal"), "wb") as f:
+            f.write(stale)
+        before = sorted(os.listdir(conv))
+        expect(run_check(root, "-Agent", "agy", "-Model", "gemini-4-carbon", "-Effort", "low", "-Session", "agy-live", "-Records", rec), True, "agy reads a WAL left without its -shm")
+        if sorted(os.listdir(conv)) != before:
+            sys.exit(f"FAIL agy stale WAL: source dir changed {before} -> {sorted(os.listdir(conv))}")
+        print("OK agy stale WAL leaves the source dir as it was")
 
         codex_dir = os.path.join(rec, ".codex", "sessions", "2026")
         os.makedirs(codex_dir, exist_ok=True)

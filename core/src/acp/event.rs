@@ -285,6 +285,7 @@ pub enum AcpError {
     UnknownSession(String),
     SessionExists(String),
     ModeLocked(String),
+    /// The read-only session (its id) left its Worker mode.
     ModeLost(String),
     ProcessGroup(String),
     /// No pending permission request with this id and option in the session.
@@ -326,7 +327,7 @@ impl fmt::Display for AcpError {
             Self::UnknownSession(s) => write!(f, "session {s} is not open on this connection"),
             Self::SessionExists(s) => write!(f, "session {s} is already open on this connection"),
             Self::ModeLocked(id) => write!(f, "{id} holds the Worker mode of a read-only session"),
-            Self::ModeLost(m) => write!(f, "agent switched a read-only session to mode {m}"),
+            Self::ModeLost(s) => write!(f, "read-only session {s} left its Worker mode"),
             Self::ProcessGroup(m) => write!(f, "cannot contain agent processes: {m}"),
             Self::NoPermit(m) => write!(f, "no pending permission request {m}"),
             Self::Limited { message: m, .. } | Self::Agent(m) => write!(f, "acp: {m}"),

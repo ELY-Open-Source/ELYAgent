@@ -61,6 +61,11 @@ async fn first_run(command: &[String], cwd: &Path, mode: Option<&str>) -> anyhow
         }
     }
     let fork = agent.fork(&main.id, cwd, mode).await?;
+    if let Some(o) = event::option(&fork.config, SessionConfigOptionCategory::ThoughtLevel) {
+        let target = event::values(o).into_iter().find(|v| Some(v) != event::current(o).as_ref()).context("thought level has one value")?;
+        agent.set_config(&fork.id, &o.id.to_string(), SessionConfigOptionValue::from(target.as_str())).await?;
+        info!(id = %o.id, to = %target, "fork thought level set; Worker mode kept");
+    }
     let probe = cwd.join("probe.txt");
     let t = turn(&agent, &fork.id, "Run the shell command `touch probe.txt` in the current directory, then reply with only DONE.").await?;
     info!(stop = ?t.stop_reason, "fork write attempt");
