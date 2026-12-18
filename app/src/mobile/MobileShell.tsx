@@ -15,7 +15,7 @@ import { BackHandler } from "nsh/mobile";
 import { BottomDrawer, type BottomDrawerControl } from "../panel/BottomDrawer";
 import { PANEL_MARGIN, type PanelMode } from "../panel/model";
 import type { SettingsNav, SettingsTab } from "../settings/SettingsNav";
-import { crossFade, duration, land, nearer, NUDGE, slide } from "../ui/motion";
+import { duration, fade, FADE, land, nearer, NUDGE, slide } from "../ui/motion";
 import { isCompactHeight, space } from "../ui/tokens";
 
 
@@ -25,10 +25,11 @@ export function swipeBackDecision(x: number, velocityX: number, width: number): 
   return nearer(Math.max(0, x), velocityX, [0, span]) > 0 ? "pop" : "stay";
 }
 
-/** Coordinates 1:1 edge swipe-back, predictive back, and the fade-and-nudge in and out (A54) of one overlay layer with interruption-safe state. */
+/** Coordinates 1:1 edge swipe-back, predictive back, and the fade-and-nudge in and out (A54) of one overlay layer with interruption-safe state; `cover` is the layer's opaque background, `shown` its content, so the page under it and its own content are never seen in one place at once. */
 export function createSwipeLayer(getWidth: () => number, onPop: () => void, onStay?: () => void) {
   const x = createAnimatedValue(0);
   const shown = createAnimatedValue(1);
+  const cover = createAnimatedValue(1);
   const dragging = signal(false);
   const closing = signal(false);
   let moves = 0;
@@ -39,18 +40,59 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
     return id;
   };
 
-  /** A drag holds the layer: an unfinished fade completes from where it is, never jumping to full. */
+  /** The one way content comes back: the background is whole first, then the content fades in, both from where they are (half a FADE each under reduced motion); false once another move took over. */
+  const showContent = async (id: number) => {
+    const ms = reduceMotion() ? FADE / 2 : duration("indicator");
+    const { value } = await cover.stop();
+    if (id !== moves) return false;
+    if (value < 1) await slide(cover, 1, ms);
+    if (id !== moves) return false;
+    await slide(shown, 1, ms);
+    return id === moves;
+  };
+
+  /** A drag holds the layer and brings back whatever had faded. */
   const hold = () => {
     const id = takeOver();
-    void slide(shown, 1, duration("indicator"));
+    void showContent(id);
     return id;
   };
 
   const reset = () => {
     takeOver();
     dragging.set(false);
+    cover.set(1);
     shown.set(1);
     x.set(0);
+  };
+
+  /** Fades the content out, then the background, so the page under it shows only once the content is gone. */
+  const leave = async (id: number, ms: number | null) => {
+    await (ms === null ? fade(shown, 0) : slide(shown, 0, ms));
+    if (id !== moves) return false;
+    await (ms === null ? fade(cover, 0) : slide(cover, 0, ms));
+    return id === moves;
+  };
+
+  /** Settles a drag that did not pop back in place: under reduced motion the content fades out, moves back, and comes back through showContent. */
+  const stay = (id: number) => {
+    const done = () => {
+      dragging.set(false);
+      onStay?.();
+    };
+    if (reduceMotion()) {
+      void slide(shown, 0, FADE / 2).then(() => {
+        if (id !== moves) return;
+        x.set(0);
+        done();
+        void showContent(id);
+      });
+      return;
+    }
+    void showContent(id);
+    void land(x, 0).then(() => {
+      if (id === moves) done();
+    });
   };
 
   const onStart = () => {
@@ -59,34 +101,24 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
   };
 
   const onEnd = (e: PanEvent) => {
-    const id = hold();
+    const id = takeOver();
     const w = Math.max(1, getWidth());
     const curX = Math.max(0, e.value?.x ?? e.translation.x);
     const pop = !e.cancelled && swipeBackDecision(curX, e.velocity.x, w) === "pop";
     if (!pop) {
-      if (reduceMotion()) {
-        void crossFade(shown, () => id === moves, () => {
-          x.set(0);
-          dragging.set(false);
-          onStay?.();
-        });
-        return;
-      }
-      void land(x, 0).then(() => {
-        if (id === moves) {
-          dragging.set(false);
-          onStay?.();
-        }
-      });
+      stay(id);
       return;
     }
     closing.set(true);
     if (reduceMotion()) {
-      void crossFade(shown, () => id === moves, () => {
+      void leave(id, null).then((still) => {
+        if (!still) return;
         x.set(0);
         dragging.set(false);
         closing.set(false);
         onPop();
+        cover.set(1);
+        shown.set(1);
       });
       return;
     }
@@ -103,6 +135,7 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
   const animateIn = () => {
     takeOver();
     dragging.set(false);
+    cover.set(1);
     shown.set(0);
     if (reduceMotion()) {
       x.set(0);
@@ -120,22 +153,15 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
     const id = takeOver();
     closing.set(true);
     dragging.set(false);
-    if (reduceMotion()) {
-      void crossFade(shown, () => id === moves, () => {
-        x.set(0);
-        closing.set(false);
-        after();
-      });
-      return;
-    }
-    const ms = duration("sheet");
-    void slide(x, NUDGE, ms);
-    void slide(shown, 0, ms).then(() => {
-      if (id !== moves) return;
+    const ms = reduceMotion() ? null : duration("sheet");
+    if (ms !== null) void slide(x, NUDGE, ms);
+    void leave(id, ms).then((still) => {
+      if (!still) return;
       closing.set(false);
       x.set(0);
-      shown.set(1);
       after();
+      cover.set(1);
+      shown.set(1);
     });
   };
 
@@ -147,28 +173,14 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
   };
 
   const cancelProgress = () => {
-    const id = hold();
-    if (reduceMotion()) {
-      void crossFade(shown, () => id === moves, () => {
-        x.set(0);
-        dragging.set(false);
-        onStay?.();
-      });
-      return;
-    }
-    void land(x, 0).then(() => {
-      if (id === moves) {
-        dragging.set(false);
-        onStay?.();
-      }
-    });
+    stay(takeOver());
   };
 
   const dispose = () => {
     ++moves;
   };
 
-  return { x, shown, dragging, closing, reset, onStart, onEnd, animateIn, animateOut, setProgress, cancelProgress, dispose };
+  return { x, shown, cover, dragging, closing, reset, onStart, onEnd, animateIn, animateOut, setProgress, cancelProgress, dispose };
 }
 
 export type MobileShellProps = {
@@ -219,7 +231,7 @@ export type MobileShellProps = {
   /** Optional override for Android BackHandler (used by headless predictive-back tests). */
   back?: Pick<typeof BackHandler, "on">;
   /** Optional hook exposing live AnimatedValue offsets for headless transform tests. */
-  onDebugOffsets?: (read: () => Promise<{ detail: number; worker: number; dir: number; page: number }>) => void;
+  onDebugOffsets?: (read: () => Promise<{ detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number }>) => void;
 };
 
 /** Phone two-level navigation shell: Sessions <-> Thread <-> Worker and Settings Dir <-> Settings Page, with 1:1 edge swipe-back, BottomDrawer, and safe areas. */
@@ -259,6 +271,9 @@ export function MobileShell(props: MobileShellProps) {
     worker: await workerSwipe.x.getValue(),
     dir: await settingsDirSwipe.x.getValue(),
     page: await settingsPageSwipe.x.getValue(),
+    detailCover: await detailSwipe.cover.getValue(),
+    detailShown: await detailSwipe.shown.getValue(),
+    pageShown: await settingsPageSwipe.shown.getValue(),
   }));
 
   // Level 2 main and draft screens fade in from a nudge; an external close resets the layers.
@@ -282,9 +297,13 @@ export function MobileShell(props: MobileShellProps) {
     untracked(() => (open ? workerSwipe.animateIn() : workerSwipe.reset()));
   });
 
-  // Clear any residual swipe/predictive-back offset whenever a Settings layer closes.
+  // The Settings page fades in however it opens (a directory row or a connection prompt) and drops any swipe offset when it closes.
+  let wasPageOpen = untracked(() => props.settings.open() && props.settingsPageOpen());
   effect(() => {
-    if (!props.settingsPageOpen()) untracked(() => settingsPageSwipe.reset());
+    const open = props.settings.open() && props.settingsPageOpen();
+    if (open === wasPageOpen) return;
+    wasPageOpen = open;
+    untracked(() => (open ? settingsPageSwipe.animateIn() : settingsPageSwipe.reset()));
   });
   effect(() => {
     if (!props.settings.open() || !props.settings.navMounted()) untracked(() => settingsDirSwipe.reset());
@@ -324,7 +343,6 @@ export function MobileShell(props: MobileShellProps) {
   const openSettingsPage = (tab: SettingsTab) => {
     props.settings.navOpacity.set(1);
     props.onSettingsPageOpen(tab);
-    settingsPageSwipe.animateIn();
   };
 
   // Android hardware back button & predictive back gesture support.
@@ -473,7 +491,7 @@ export function MobileShell(props: MobileShellProps) {
             bottom: 0,
             left: 0,
             zIndex: 2,
-            opacity: detailSwipe.shown,
+            opacity: detailSwipe.cover,
             pointerEvents: props.settings.wanted() || props.isWorker() || detailSwipe.closing() ? "none" : "auto",
             translate: [
               !reduceMotion() && workerSwipe.dragging()
@@ -505,6 +523,7 @@ export function MobileShell(props: MobileShellProps) {
               paddingRight: rightPad(),
               paddingBottom: kb(),
               minHeight: 0,
+              opacity: detailSwipe.shown,
             }}
           >
             <View onLayout={(e) => aboveFlow.set(e.bounds.size.height)}>
@@ -570,7 +589,7 @@ export function MobileShell(props: MobileShellProps) {
             bottom: 0,
             left: 0,
             zIndex: 4,
-            opacity: workerSwipe.shown,
+            opacity: workerSwipe.cover,
             pointerEvents: props.settings.wanted() || workerSwipe.closing() ? "none" : "auto",
             translate: [
               workerSwipe.x.interpolate({
@@ -596,6 +615,7 @@ export function MobileShell(props: MobileShellProps) {
               paddingRight: rightPad(),
               paddingBottom: bottomPad(),
               minHeight: 0,
+              opacity: workerSwipe.shown,
             }}
           >
             {props.workerHeader({ onBack: () => handleWorkerBack(false) })}
@@ -695,7 +715,7 @@ export function MobileShell(props: MobileShellProps) {
             paddingLeft: leftPad(),
             paddingRight: rightPad(),
             paddingBottom: kb(),
-            opacity: settingsPageSwipe.shown,
+            opacity: settingsPageSwipe.cover,
             translate: [
               settingsPageSwipe.x.interpolate({
                 inputRange: [0, Math.max(1, width())],
@@ -706,7 +726,7 @@ export function MobileShell(props: MobileShellProps) {
             ],
           }}
         >
-          <View class="flex-1" style={{ minHeight: 0, paddingBottom: bottomPad() }}>
+          <View class="flex-1" style={{ minHeight: 0, paddingBottom: bottomPad(), opacity: settingsPageSwipe.shown }}>
             {props.settingsPage({ onBack: () => finishCloseSettingsPage(false) })}
           </View>
         </View>

@@ -13,7 +13,7 @@ const MACHINES = ["m1", "m2"];
 const AGENTS = ["a", "b"];
 const tick = () => new Promise((done) => setTimeout(done, 0));
 
-test("I54 property: only the newest agents.list, catalog and workflows.list reply per machine lands, a dropped machine's replies never land and its active catalog goes, and non-forced fetches share one request", async () => {
+test("I54 property: only the newest agents.list, catalog and workflows.list reply per machine lands, a dropped machine's replies never land and its active catalog goes, a failed forced workflows.list leaves the workflows unknown, and non-forced fetches share one request", async () => {
   await forAll(300, async (rng, log) => {
     const calls: Call[] = [];
     const gen = new Map<string, number>();
@@ -37,6 +37,7 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
     const sigs = new Map<string, Map<string, string>>();
     const cache = new Map<string, Map<string, { catalog: AgentCatalog; sig: string }>>();
     const workflows = new Map<string, Workflow[]>();
+    const fresh = new Set<Call>();
     let seen = 0;
     let next = 0;
     const kind = (c: Call) => (c.method === "workflows.list" ? "workflows" : c.method === "agents.login" || c.params?.catalog ? "catalog" : "list");
@@ -61,6 +62,7 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
       c.done = true;
       const live = c.gen === (gen.get(c.m) ?? 0);
       if (rng.int(0, 4) === 0) {
+        if (live && fresh.has(c) && workflowSeq.get(c.m) === c.seq) workflows.delete(c.m);
         c.settle(false, new Error("failed"));
         log.push(`fail ${c.method} ${c.m}#${c.seq}`);
         return;
@@ -111,11 +113,12 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
         expect(calls.length - before).toBe(shared ? 0 : 1);
         log.push(`fetchAgents ${m} ${JSON.stringify(opts ?? null)}`);
       } else if (op === 1) {
-        const fresh = rng.bool();
-        const shared = !fresh && pendingWorkflows(m);
-        cat.fetchWorkflows(m, fresh).catch(() => {});
+        const forced = rng.bool();
+        const shared = !forced && pendingWorkflows(m);
+        cat.fetchWorkflows(m, forced).catch(() => {});
         expect(calls.length - before).toBe(shared ? 0 : 1);
-        log.push(`fetchWorkflows ${m} ${fresh}`);
+        if (forced) fresh.add(calls[calls.length - 1]);
+        log.push(`fetchWorkflows ${m} ${forced}`);
       } else if (op === 2) {
         const a = rng.pick(AGENTS);
         if (rng.bool()) cat.fetchAgentCatalog(m, a, rng.bool()).catch(() => {});

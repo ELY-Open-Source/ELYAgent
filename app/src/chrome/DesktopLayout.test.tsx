@@ -28,3 +28,42 @@ test("two settings pages asked for while the sessions fade out open the second",
   await app.waitUntil(() => app.count("id:tree") === 0);
   expect(app.texts()).toContain("tab:language");
 });
+
+for (const height of [520, 420, 340]) {
+  test(`a 900x${height} window gives the queue and the attachments each a whole row or folds them to a count, and the conversation keeps 120 pt (T84 (1))`, async () => {
+    const app = await open("./DesktopLayout.fixture.tsx", { width: 900, height, platform: "windows" });
+    await app.host.send("real-composer");
+    await app.waitFor("id:composer-input");
+    await app.host.send("chips");
+    await app.type("id:composer-input", Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n"));
+    await app.wait(60);
+    const header = app.layout("id:header")!;
+    expect(app.layout("id:flow")!.height).toBeGreaterThanOrEqual(120);
+    const chips = app.layout("id:composer-attachments");
+    if (chips) expect([chips.height >= 32, chips.y + chips.height <= app.layout("id:composer-input")!.y]).toEqual([true, true]);
+    else expect(app.accessibility("id:composer-attachments-count")?.label).toBe("2 attached");
+    if (!app.shows("id:queue")) expect(app.accessibility("id:composer-queue-count")?.label).toBe("Queued (10)");
+    if (height === 420) expect([app.shows("id:queue"), app.shows("id:composer-attachments")]).toEqual([true, false]);
+    const ids = ["composer-send", "composer-stop", "composer-error", "composer-input", ...(chips ? [] : ["composer-attachments-count"]), ...(app.shows("id:queue") ? [] : ["composer-queue-count"])];
+    for (const id of ids) {
+      const box = app.layout(`id:${id}`)!;
+      expect([id, box.clipped, box.y >= header.y + header.height + 120, box.y + box.height <= height]).toEqual([id, false, true, true]);
+    }
+  });
+}
+
+test("on a 900x520 window ten queued messages, ten input lines and an error leave 120 pt of conversation under the header and Send and Stop in the window (T84 (1))", async () => {
+  const app = await open("./DesktopLayout.fixture.tsx", { width: 900, height: 520, platform: "windows" });
+  await app.host.send("real-composer");
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n"));
+  await app.wait(60);
+  const header = app.layout("id:header")!;
+  expect(app.layout("id:flow")!.height).toBeGreaterThanOrEqual(120);
+  expect(app.layout("id:queue")!.y).toBeGreaterThanOrEqual(header.y + header.height + 120);
+  for (const id of ["composer-send", "composer-stop", "composer-error"]) {
+    const box = app.layout(`id:${id}`)!;
+    expect([id, box.clipped]).toEqual([id, false]);
+    expect(box.y + box.height).toBeLessThanOrEqual(520);
+  }
+});

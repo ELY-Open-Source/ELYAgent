@@ -1,5 +1,6 @@
 import { batch, cleanup, host, keyboardFrame, mount, Scroll, signal, Text, View } from "nsh";
 import { BackHandler, type BackProgressEvent } from "nsh/mobile";
+import { Approval } from "../composer/Approval";
 import { Composer } from "../composer/Composer";
 import { createComposerState } from "../composer/state";
 import { cachedLevelsFor } from "../composer/model";
@@ -12,6 +13,8 @@ import { ThreadHeader } from "../session/ThreadHeader";
 import { PrefsStore } from "../settings/prefs";
 import { SettingsPane } from "../settings/Settings";
 import { createSettingsNav, SettingsSidebar, type SettingsTab } from "../settings/SettingsNav";
+import type { Permission } from "../protocol/Permission";
+import type { Queued } from "../protocol/Queued";
 import type { MachineSessions, ThreadSelection } from "../tree/model";
 import { SessionTree } from "../tree/SessionTree";
 import { MobileShell } from "./MobileShell";
@@ -141,24 +144,46 @@ function Fixture() {
   const kbOverride = signal<number | null>(null);
   const offsetsLine = signal("");
   const draftMode = signal(false);
+  const longDraft = signal(false);
+  const draftSwarm = signal(false);
   const draftDir = signal("/work/transactions");
   const draftLevel = signal<string | null>(null);
   const draftMachine = signal<string | null>("m1");
   const draftMachines = () =>
     draftMode()
       ? [
-          { machine: { id: "m1", name: "Workstation", online: true }, sessions: SESSIONS },
-          { machine: { id: "m2", name: "Mac-M4", online: true }, sessions: [] },
+          { machine: { id: "m1", name: longDraft() ? "Workstation-in-the-north-lab-rack" : "Workstation", online: true }, sessions: SESSIONS },
+          { machine: { id: "m2", name: longDraft() ? "Mac-M4-Max-in-the-design-studio" : "Mac-M4", online: true }, sessions: [] },
         ]
       : MACHINES;
 
   let holdSend = false;
   const pendingSends: (() => void)[] = [];
-  let readOffsets: (() => Promise<{ detail: number; worker: number; dir: number; page: number }>) | null = null;
+  let readOffsets: (() => Promise<{ detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number }>) | null = null;
   let offsetSeq = 0;
 
   cleanup(host.on("keyboard", (h) => kbOverride.set(typeof h === "number" ? h : null)));
   cleanup(host.on("draft-level-mode", (v) => draftMode.set(Boolean(v))));
+  const queued = signal<Queued[]>([]);
+  const failure = signal<string | null>(null);
+  const asking = signal(false);
+  const permission = signal<Permission>("auto");
+  cleanup(host.on("ask", (v) => asking.set(Boolean(v))));
+  cleanup(
+    host.on("long-draft", () => {
+      longDraft.set(true);
+      draftDir.set("/work/an-extremely-long-repository-folder-name-for-transactions");
+    }),
+  );
+  cleanup(host.on("queue", (n) => queued.set(Array.from({ length: Number(n) }, (_, i) => ({ id: `q${i}`, text: `queued message ${i}` })))));
+  cleanup(host.on("error", (v) => failure.set(typeof v === "string" ? v : null)));
+  cleanup(
+    host.on("open-connection", () => {
+      if (settings.wanted()) settings.select("connection");
+      else settings.show("connection");
+      settingsPageOpen.set(true);
+    }),
+  );
   cleanup(host.on("hold-send", (v) => (holdSend = Boolean(v))));
   cleanup(
     host.on("release-send", () => {
@@ -296,8 +321,12 @@ function Fixture() {
           </View>
         ) : null
       }
-      composer={({ compact }) => (
+      composer={({ compact, height }) => (
         <Composer
+          height={height}
+          queue={queued}
+          onQueue={async () => {}}
+          error={failure}
           sessionKey={() => {
             const cur = selected();
             return cur ? `${cur.machine}:${cur.session}` : `new:${mainSeq()}`;
@@ -307,14 +336,32 @@ function Fixture() {
           locked={() => selected() !== null}
           status={() => session()?.status ?? null}
           goal={() => session()?.goal ?? false}
-          swarm={() => session()?.workflow != null}
+          swarm={() => (selected() ? session()?.workflow != null : draftSwarm())}
+          onSwarm={(on) => draftSwarm.set(on)}
           agent={() => session()?.agent ?? "claude"}
           model={() => (selected() ? (session()?.model ?? null) : draftMode() ? "opus" : null)}
           level={() => (selected() ? null : draftLevel())}
           levels={(agent, model) => (!selected() && draftMode() && agent === "claude" ? cachedLevelsFor(DRAFT_CATALOG, model) : [])}
           workflow={() => session()?.workflow ?? null}
           agents={() => (draftMode() ? DRAFT_AGENTS : [])}
-          workflows={() => []}
+          workflows={() => (longDraft() ? [{ name: "migration-compatibility-review-pipeline", roles: [], prompt: "", default: true, builtin: false }] : [])}
+          permission={permission}
+          onPermission={(p) => permission.set(p)}
+          files={async (q) => ({ entries: Array.from({ length: 12 }, (_, i) => ({ path: `src/${q}${i}.rs`, dir: false, changed: false })), truncated: false })}
+          commands={() => [{ name: "review", description: "Review the changes" }]}
+          asking={asking}
+          approval={(room, compact, badges) => (
+            <Approval
+              asks={() => [{ id: "a", request: { tool: { id: "t", title: "Run a build", kind: "execute", input: { command: "cargo build" } }, options: [{ id: "y", name: "Allow", kind: "allow_once" }] } }]}
+              room={room}
+              compact={compact}
+              badges={badges}
+              online={() => true}
+              running={() => true}
+              onChoose={() => Promise.resolve()}
+              onStop={() => Promise.resolve()}
+            />
+          )}
           online={() => true}
           onSend={async () => {
             sends.set(sends() + 1);

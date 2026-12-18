@@ -1,4 +1,7 @@
 import { host, mount, signal, Text, View } from "nsh";
+import { fileChip } from "../composer/Attachments";
+import { Composer } from "../composer/Composer";
+import { createComposerState } from "../composer/state";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, dockMax, dockOver, dockWidth, type PanelMode } from "../panel/model";
 import { createSettingsNav, type SettingsTab } from "../settings/SettingsNav";
@@ -15,6 +18,11 @@ function Fixture() {
   const row = signal(0);
   const page = (tab: SettingsTab) => (settings.wanted() ? settings.select(tab) : settings.show(tab));
   host.on<SettingsTab[]>("pages", (tabs) => tabs.forEach(page));
+  const real = signal(false);
+  host.on("real-composer", () => real.set(true));
+  const state = createComposerState();
+  host.on("chips", () => state.setChips("m:s", ["src/a.rs", "src/b.rs"].map(fileChip)));
+  const queue = Array.from({ length: 10 }, (_, i) => ({ id: `q${i}`, text: `queued message ${i}` }));
   return (
     <DesktopLayout
       prefs={prefs}
@@ -45,7 +53,33 @@ function Fixture() {
           />
         ) : null
       }
-      composer={() => <View testID="composer" style={{ height: 80 }} />}
+      composer={(height) =>
+        real() ? (
+          <Composer
+            sessionKey={() => "m:s"}
+            height={height}
+            state={state}
+            locked={() => true}
+            status={() => "running"}
+            goal={() => false}
+            swarm={() => false}
+            agent={() => "claude"}
+            model={() => null}
+            workflow={() => null}
+            agents={() => []}
+            workflows={() => []}
+            online={() => true}
+            onSend={() => Promise.resolve()}
+            onStop={() => Promise.resolve()}
+            onGoal={() => {}}
+            queue={() => queue}
+            onQueue={() => Promise.resolve()}
+            error={() => "Could not send: the session is busy"}
+          />
+        ) : (
+          <View testID="composer" style={{ height: 80 }} />
+        )
+      }
       dialog={() => <View />}
     />
   );

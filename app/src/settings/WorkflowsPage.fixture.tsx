@@ -99,10 +99,15 @@ function Fixture() {
   const holdSave = signal(false);
   const holdNextLoad = signal(false);
   const holdNextAgents = signal(false);
+  let failNextAgents = false;
   let releaseSave: (() => void) | null = null;
   let releaseLoad: (() => void) | null = null;
   let releaseAgents: (() => void) | null = null;
   let workflowSeq = 0;
+  /** What App's catalog cache would hold once `fixture-mac-online` turns it on: each machine's last listed agents and workflows. */
+  let useCache = false;
+  const cachedAgents: Record<string, AgentInfo[]> = {};
+  const cachedWorkflows: Record<string, Workflow[]> = {};
 
   const listWorkflows = async (machineId: string): Promise<Workflow[]> => {
     const seq = machineId === "local" ? ++workflowSeq : 0;
@@ -114,6 +119,7 @@ function Fixture() {
       });
     }
     if (machineId === "local" && seq === workflowSeq) syncedLocal.set(snap);
+    cachedWorkflows[machineId] = cloneWorkflows(snap);
     return snap;
   };
 
@@ -124,6 +130,11 @@ function Fixture() {
         releaseAgents = resolve;
       });
     }
+    if (failNextAgents) {
+      failNextAgents = false;
+      throw new Error("agents list down");
+    }
+    cachedAgents[machineId] = cloneAgents(agentsByMachine[machineId] ?? []);
     return {
       agents: cloneAgents(agentsByMachine[machineId] ?? []),
       catalog: null,
@@ -321,6 +332,20 @@ function Fixture() {
         >
           <Text style={{ fontSize: type.small.size }}>release-agents</Text>
         </View>
+        <View testID="fixture-fail-agents" role="button" focusable onPress={() => (failNextAgents = true)}>
+          <Text style={{ fontSize: type.small.size }}>fail-agents</Text>
+        </View>
+        <View
+          testID="fixture-mac-online"
+          role="button"
+          focusable
+          onPress={() => {
+            useCache = true;
+            machines.set(machines().map((m) => ({ ...m, online: true })));
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>mac-online</Text>
+        </View>
         <View
           testID="fixture-only-main"
           role="button"
@@ -359,6 +384,8 @@ function Fixture() {
                 online={machineOnline}
                 onListWorkflows={listWorkflows}
                 onListAgents={listAgents}
+                initialAgents={(m) => (useCache ? (cachedAgents[m] ?? []) : [])}
+                initialWorkflows={(m) => (useCache ? (cachedWorkflows[m] ?? []) : [])}
                 onSave={async (id, req) => {
                   const res = await saveWorkflow(id, req);
                   qaPrompt.set(qaPromptSummary());

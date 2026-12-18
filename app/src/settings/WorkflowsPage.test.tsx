@@ -311,6 +311,67 @@ test("64-char workflow name truncates inside pill on 390 pt phone without clippi
   expect(separated).toBe(true);
 });
 
+test("a failed agents refresh offers no stale agents or models until a refresh succeeds (T35 (2))", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-editor");
+  await app.press("id:workflows-new");
+  await app.waitFor("id:workflow-editor");
+  await app.press("id:fixture-fail-agents");
+  await app.press("id:workflow-role-add");
+  await app.waitFor("text:No Worker agents");
+  await app.waitFor("id:workflows-page-error");
+
+  await app.press("id:workflow-role-agent-3");
+  await app.waitUntil(() => !app.shows("text:No Worker agents"));
+  await app.press("id:workflow-role-agent-3");
+  await app.waitFor("id:workflow-role-agent-3:menu");
+  expect(app.shows("id:workflow-role-agent-3:menu >> text:Codex")).toBe(true);
+});
+
+test("while the latest agents list failed Duplicate stays off, and once a refresh succeeds the copy keeps each role's agent (T35 (2))", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-editor");
+  expect(app.shows("id:workflow-role-agent-1 >> text:Codex")).toBe(true);
+  await app.press("id:fixture-fail-agents");
+  await app.press("id:workflow-role-add");
+  await app.waitFor("id:workflows-page-error");
+  expect(app.enabled("id:workflow-duplicate")).toBe(false);
+
+  await app.press("id:workflow-role-agent-3");
+  await app.waitUntil(() => app.enabled("id:workflow-duplicate"));
+  await app.press("id:workflow-role-remove-3");
+  await app.press("id:workflow-duplicate");
+  await app.waitFor("id:workflow-cancel");
+  expect(app.value("id:workflow-name")).toBe("ely-copy");
+  expect([app.shows("id:workflow-editor >> text:Codex"), app.shows("id:workflow-editor >> text:gpt-5.4")]).toEqual([true, true]);
+});
+
+test("a machine whose agents list failed stays unknown, cache included, across a switch away and back until its list succeeds (T35 (2))", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-editor");
+  await app.press("id:fixture-mac-online");
+  await app.press("id:fixture-fail-agents");
+  await app.press("id:workflow-role-add");
+  await app.waitFor("id:workflows-page-error");
+  expect(app.enabled("id:workflow-duplicate")).toBe(false);
+  await app.press("id:workflow-role-remove-3");
+
+  for (const machine of ["MacBook", "RaidenMei"]) {
+    if (machine === "RaidenMei") await app.press("id:fixture-hold-agents");
+    await app.press("id:settings-machine-select");
+    await app.waitFor("id:settings-machine-select:menu");
+    await app.press(`id:settings-machine-select:menu >> text:${machine}`);
+    await app.waitUntil(() => !app.shows("id:settings-machine-select:menu"));
+  }
+  await app.waitFor("id:workflow-editor");
+  await app.wait(60);
+  expect(app.shows("id:workflow-duplicate") && app.enabled("id:workflow-duplicate")).toBe(false);
+  // The stale cache does not count as loaded: nothing that reads the agents is offered.
+  expect(app.enabled("id:workflows-new")).toBe(false);
+  await app.press("id:fixture-release-agents");
+  await app.waitUntil(() => app.enabled("id:workflow-duplicate"));
+});
+
 test("clicking an empty Worker agent picker refreshes agents live", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
   await app.waitFor("id:workflow-editor");

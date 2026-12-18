@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, platform, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
+import { cleanup, computed, effect, platform, Scroll, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { Attach } from "../protocol/Attach";
@@ -80,7 +80,7 @@ export type ComposerProps = {
   /** True while the agent waits on the user; `approval` then takes the input card's place. */
   asking?: () => boolean;
   /** Gets the height, in points, the request may take before it scrolls. */
-  approval?: (room: () => number) => JSX.Element;
+  approval?: (room: () => number, compact: () => boolean, badges: () => JSX.Element | null) => JSX.Element;
   /** The height the composer's screen leaves above the keyboard; the window's when absent. */
   height?: () => number;
   /** Mid-session Swarm enable/switch/disable (`session.swarm`); undefined keeps existing Swarm controls read-only. */
@@ -501,41 +501,210 @@ export function Composer(props: ComposerProps) {
   const compact = () => Boolean(props.compact?.());
   const narrowPhone = () => !platform.desktop && windowSize().width > 0 && windowSize().width < 360;
   const padX = () => columnPadX(windowSize().width);
-  const padBottom = () => (compact() ? space(2) : narrowPhone() ? space(3) : PAD);
+  const padBottom = () => (compact() ? space(1) : narrowPhone() ? space(3) : PAD);
+  /** The gap between the composer's parts and inside its card: halved on a compact height. */
+  const gapY = () => (compact() ? space(1) : space(2));
   const inset = () => (narrowPhone() ? space(3) : INSET);
   const inputH = signal<number>(type.body.line * lines.min);
   const controlsH = signal<number>(row.control);
   const notesH = signal(0);
+  const errorH = signal(0);
   const showChips = () => chips().length > 0;
+  const hasNotes = () => Boolean(props.error?.()) || attachErrors().length > 0 || queueError() !== null;
+  /** On a compact height the input row (with Send and the counts) always shows, and one more slot goes to the first of: the menu, the queued message being edited, the errors, the pickers. */
+  const editing = computed(() => queueEditing() !== null);
+  const slot = computed((): "approval" | "menu" | "queue" | "notes" | "pickers" | null =>
+    !compact() ? null : asking() !== null ? "approval" : asked() !== null ? "menu" : editing() ? "queue" : hasNotes() ? "notes" : "pickers",
+  );
+  /** The pickers' row width: off a compact height they wrap within it, on one they scroll sideways in one row. */
+  const pickersW = signal(0);
   effect(() => {
     if (!attachErrors().length && queueError() === null) notesH.set(0);
   });
-  /** The heights the queue, the menu and the chips may scroll in: what the composer's height leaves after the input, its controls, the notes and each part's own frame, shared 2 : 2 : 1. */
-  const rooms = computed(() => {
-    const card = padBottom() + (compact() ? space(2) : inset()) + space(2) + 2 + inputH() + space(2) + controlsH();
-    const queue = queued() !== null && !(compact() && queueEditing() === null);
-    const menu = asked() !== null;
-    const listed = showChips() && !compact();
-    const frames =
-      (queue ? 2 * QUEUE_INSET + 2 + type.smallStrong.line + space(4) : queued() !== null ? 2 * QUEUE_INSET + 2 + type.smallStrong.line + space(2) : 0) +
-      (menu ? row.text - space(1) + 1 + space(2) : 0) +
-      (showChips() ? space(2) + (listed ? 0 : type.small.line) : 0) +
-      (notesH() ? notesH() + space(2) : 0);
-    const left = Math.max(0, visible() - card - frames);
-    const parts = (queue ? 2 : 0) + (menu ? 2 : 0) + (listed ? 1 : 0);
-    const share = (w: number) => (parts ? (left * w) / parts : 0);
-    return { queue: share(2), menu: share(2), chips: share(1) };
+  effect(() => {
+    if (!props.error?.()) errorH.set(0);
   });
+  /** What the composer's height leaves once the card's frame, its pickers row, the errors and the input's first line are set aside. */
+  const free = computed(() => {
+    const card = compact()
+      ? padBottom() + 2 * space(1) + 2 + (slot() === "pickers" ? space(1) + controlsH() : 0)
+      : padBottom() + inset() + space(2) + 2 + space(2) + controlsH();
+    const notes = !compact() || slot() === "notes" ? (notesH() ? notesH() + gapY() : 0) + (errorH() ? errorH() + gapY() : 0) : 0;
+    return visible() - card - notes - (compact() ? Math.max(type.body.line, KEY) : type.body.line);
+  });
+  /** Each part's frame plus one row: a part gets at least this or folds to a count, in the order menu, queue, attachments. */
+  const MENU_NEED = () => (compact() ? 0 : row.text - space(2)) + space(1) + 1 + gapY() + row.text;
+  const QUEUE_NEED = () => (compact() ? 2 * space(2) + 2 : 2 * QUEUE_INSET + 2 + type.smallStrong.line + space(2)) + gapY() + row.text;
+  const CHIPS_NEED = () => gapY() + row.control;
+  const fit = computed(() => {
+    let left = free();
+    const take = (want: boolean, need: number, must: boolean) => {
+      if (!want || (left < need && !must)) return false;
+      left -= need;
+      return true;
+    };
+    const menu = take(asked() !== null && (!compact() || slot() === "menu"), MENU_NEED(), true);
+    const queue = take(queued() !== null && (compact() ? slot() === "queue" : true), QUEUE_NEED(), editing());
+    const chips = take(showChips() && !compact(), CHIPS_NEED(), false);
+    return { menu, queue, chips, left: Math.max(0, left) };
+  });
+  /** The input grows to its line cap with what the parts leave, never below one line. */
+  const inputMax = () => Math.min(type.body.line * (compact() ? 2 : lines.max), type.body.line + fit().left);
+  /** The heights the queue, the menu and the chips may scroll in: a row each, plus what the input leaves, shared 2 : 2 : 1. */
+  const rooms = computed(() => {
+    const f = fit();
+    const weight = (f.menu ? 2 : 0) + (f.queue ? 2 : 0) + (f.chips ? 1 : 0);
+    const left = Math.max(0, f.left - Math.max(0, inputH() - type.body.line));
+    const share = (w: number) => (weight ? (left * w) / weight : 0);
+    return { menu: row.text + share(2), queue: row.text + share(2), chips: row.control + share(1) };
+  });
+  const queueCard = computed(() => fit().queue);
+  const menuShown = computed(() => fit().menu);
+  const chipsShown = computed(() => fit().chips);
+  /** A count with its glyph: the badge a folded part leaves in the input row (compact) or the pickers row. */
+  const badge = (testID: string, glyph: "chat" | "attach", n: number, label: string) => (
+    <View testID={testID} accessible accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: space(1), height: row.control }}>
+      <Icon glyph={glyph} size="small" variant="muted" label={null} />
+      <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontVariant: ["tabular-nums"] }}>
+        {String(n)}
+      </Text>
+    </View>
+  );
+  const queueCount = () => {
+    const n = (props.queue?.() ?? []).length;
+    return badge("composer-queue-count", "chat", n, t("queue.title", { n }));
+  };
+  const badges = () => (
+    <>
+      {queued() !== null && !queueCard() ? queueCount() : null}
+      {showChips() && (compact() || asking() !== null || !chipsShown()) ? badge("composer-attachments-count", "attach", chips().length, t("queue.files", { n: chips().length })) : null}
+    </>
+  );
+  const pickers = () => (
+    <>
+      {props.lead?.()}
+      <Picker
+        testID="composer-agent"
+        label={() => (props.locked() ? t("composer.model") : t("composer.agent"))}
+        display={agentDisplay}
+        empty={() => t("composer.agent.none")}
+        items={() => activeAgentChoices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
+        value={agentValue}
+        disabled={() => (props.locked() ? !canEditExistingConfig() || sameAgentChoices().length === 0 : draftSending() || !props.online())}
+        onSelect={selectAgent}
+        onOpen={props.onRefresh}
+        onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
+        canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
+        resetKey={props.sessionKey}
+        online={props.online}
+      />
+      {showLevel() ? (
+        <Picker
+          testID="composer-level"
+          label={() => t("composer.level")}
+          display={levelDisplay}
+          empty={() => t("composer.level")}
+          items={levelItems}
+          value={() => resolvedLevel() ?? DEFAULT_LEVEL}
+          disabled={() => (props.locked() ? !canEditExistingConfig() || availableLevels().length === 0 : draftSending() || !props.online())}
+          onSelect={selectLevel}
+          resetKey={props.sessionKey}
+          online={props.online}
+        />
+      ) : null}
+      <Picker
+        testID="composer-workflow"
+        label={() => t("composer.workflow")}
+        display={() => resolvedWorkflow() ?? ""}
+        empty={() => t("composer.workflow.none")}
+        items={existingWorkflowItems}
+        value={resolvedWorkflow}
+        disabled={() => (props.locked() ? !canEditExistingSwarm() : draftSending() || !props.online())}
+        onSelect={selectWorkflow}
+        onOpen={() => {
+          props.onRefresh?.();
+          if (props.canRecoverWorkflows?.()) props.onRefreshWorkflows?.();
+        }}
+        onEmptyPress={props.onRefreshWorkflows}
+        canRecover={props.canRecoverWorkflows}
+        resetKey={props.sessionKey}
+        online={props.online}
+        present={isSwarm}
+        onVanish={() => {
+          const ok = props.locked() ? canEditExistingSwarm() : !draftSending() && props.online();
+          if (!swarmTrigger || !ok) return;
+          swarmTrigger.focus();
+          setAccessibilityFocus(swarmTrigger);
+        }}
+      />
+      {props.onPermission ? (
+        <Picker
+          testID="composer-permission"
+          label={() => t("composer.permission")}
+          display={() => t(`composer.permission.${permission()}`)}
+          empty={() => t("composer.permission")}
+          items={permissionItems}
+          value={permission}
+          disabled={() => (props.locked() ? !canEditExistingConfig() : draftSending() || !props.online())}
+          onSelect={(v) => void selectPermission(v)}
+          resetKey={props.sessionKey}
+          online={props.online}
+        />
+      ) : null}
+      <GoalControl
+        sessionKey={props.sessionKey}
+        locked={props.locked}
+        checked={goalChecked}
+        running={() => props.status() === "running" && !props.retrying?.()}
+        disabled={() => !props.online() || goalPending() || configPending() || swarmPending() || draftSending()}
+        online={props.online}
+        onToggle={(next) => void toggleGoal(next)}
+        onReplace={() => void toggleGoal(true, true)}
+        limit={() => props.goalLimit?.() ?? null}
+        onLimit={(limit) => void toggleGoal(true, false, limit)}
+        style={PILL_MARGIN}
+      />
+      <SwarmControl
+        sessionKey={props.sessionKey}
+        locked={props.locked}
+        checked={swarmChecked}
+        disabled={() => draftSending() || !props.online()}
+        online={props.online}
+        canEditExisting={canEditExistingSwarm}
+        items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
+        canRecover={props.canRecoverWorkflows}
+        onRefresh={props.onRefresh}
+        onRefreshWorkflows={props.onRefreshWorkflows}
+        onDraftToggle={toggleDraftSwarm}
+        onSessionSwarm={(wf) => void updateSwarm(wf)}
+        triggerRef={(el) => (swarmTrigger = el)}
+        style={PILL_MARGIN}
+      />
+      {compact() ? null : badges()}
+    </>
+  );
+  const keys = () => (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: Math.max(row.control, KEY) }}>
+      {props.context?.() ? <ContextRing window={() => props.context!()!} /> : null}
+      {mainCaps()?.image ? (
+        <IconKey testID="composer-attach" glyph="attach" label={t("composer.attach")} disabled={!props.online() || draftSending() || imageCount(chips()) >= IMAGES} onPress={() => void attach()} />
+      ) : null}
+      {props.status() === "running" ? (
+        <ComposerKey testID="composer-stop" glyph="stop" label={() => t("composer.stop")} enabled={() => props.online() && !isStopping()} primary={false} onPress={() => void halt()} />
+      ) : null}
+      <ComposerKey testID="composer-send" glyph="send" label={() => t("composer.send")} enabled={sendable} primary={true} onPress={() => void submit()} />
+    </View>
+  );
 
   return (
     <View testID="composer" style={{ paddingHorizontal: padX(), paddingBottom: padBottom(), alignItems: "center" }}>
-      <View style={{ width: "100%", maxWidth: content, gap: space(2) }}>
-        {props.error?.() ? (
-          <Text testID="composer-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+      <View style={{ width: "100%", maxWidth: content, gap: gapY() }}>
+        {props.error?.() && (!compact() || slot() === "notes") ? (
+          <Text testID="composer-error" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
             {props.error!()!}
           </Text>
         ) : null}
-        {queued() !== null ? (
+        {queueCard() ? (
           <Queue
             items={() => props.queue?.() ?? []}
             running={() => props.status() === "running"}
@@ -545,10 +714,10 @@ export function Composer(props: ComposerProps) {
             editing={queueEditing}
             onEditing={(next) => state.setQueueEditing(props.sessionKey(), next)}
             room={() => (asking() !== null ? visible() * 0.15 : rooms().queue)}
-            compact={() => compact() && queueEditing() === null}
+            compact={compact}
           />
         ) : null}
-        {attachErrors().length || queueError() !== null ? (
+        {(attachErrors().length || queueError() !== null) && (!compact() || slot() === "notes") ? (
           <View onLayout={(e) => notesH.set(e.bounds.size.height)} style={{ gap: space(2) }}>
             {attachErrors().length ? (
               <Text testID="attach-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
@@ -562,7 +731,11 @@ export function Composer(props: ComposerProps) {
             ) : null}
           </View>
         ) : null}
-        {asking() !== null ? props.approval?.(() => visible() * (queued() !== null ? 0.25 : 0.45)) : <View
+        {asking() !== null ? props.approval?.(
+          () => (compact() ? visible() - padBottom() : visible() * (queued() !== null ? 0.25 : 0.45)),
+          compact,
+          badges,
+        ) : <View
           testID="composer-card"
           class="bg-card"
           focusWithinStyle={{ borderColor: token("ring") }}
@@ -570,14 +743,14 @@ export function Composer(props: ComposerProps) {
             borderWidth: 1,
             borderColor: hairline(),
             borderRadius: radius.panel,
-            paddingTop: compact() ? space(2) : inset(),
+            paddingTop: compact() ? space(1) : inset(),
             paddingHorizontal: inset(),
-            paddingBottom: space(2),
-            gap: space(2),
+            paddingBottom: compact() ? space(1) : space(2),
+            gap: gapY(),
             ...tactile("border-color"),
           }}
         >
-          {asked() !== null ? (
+          {menuShown() ? (
             <Suggest
               trigger={() => trigger(text())!}
               commands={() => props.commands?.() ?? []}
@@ -587,160 +760,65 @@ export function Composer(props: ComposerProps) {
               onClose={() => dismissed.set({ key: props.sessionKey(), text: text() })}
               keys={focused}
               room={() => rooms().menu}
+              compact={compact}
             />
           ) : null}
-          {showChips() ? (
-            compact() ? (
-              <Text testID="composer-attachments-count" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-                {t("queue.files", { n: chips().length })}
-              </Text>
-            ) : (
-              <Chips items={chips} disabled={draftSending} room={() => rooms().chips} onRemove={(id) => state.setChips(props.sessionKey(), chips().filter((c) => c.id !== id))} />
-            )
+          {chipsShown() ? (
+            <Chips items={chips} disabled={draftSending} room={() => rooms().chips} onRemove={(id) => state.setChips(props.sessionKey(), chips().filter((c) => c.id !== id))} />
           ) : null}
-          <Input
-            ref={(r) => props.inputRef?.(r)}
-            testID="composer-input"
-            multiline
-            accessibilityLabel={t("composer.input")}
-            placeholder={t("composer.placeholder")}
-            value={text()}
-            disabled={!props.online() || draftSending()}
-            onChange={onInput}
-            onLayout={(e) => inputH.set(e.bounds.size.height)}
-            onFocus={() => focused.set(true)}
-            onBlur={() => focused.set(false)}
-            class="text-card-foreground"
-            style={{
-              fontSize: type.body.size,
-              lineHeight: type.body.line,
-              minHeight: type.body.line * (compact() ? 1 : lines.min),
-              maxHeight: type.body.line * (compact() ? 2 : lines.max),
-              placeholderColor: token("muted-foreground"),
-              caretColor: token("ring"),
-            }}
-          />
-          <View testID="composer-controls" onLayout={(e) => controlsH.set(e.bounds.size.height)} style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
-            <View
+          <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
+            <Input
+              ref={(r) => props.inputRef?.(r)}
+              testID="composer-input"
+              multiline
+              accessibilityLabel={t("composer.input")}
+              placeholder={t("composer.placeholder")}
+              value={text()}
+              disabled={!props.online() || draftSending()}
+              onChange={onInput}
+              onLayout={(e) => inputH.set(e.bounds.size.height)}
+              onFocus={() => focused.set(true)}
+              onBlur={() => focused.set(false)}
+              class="text-card-foreground"
               style={{
                 flex: 1,
                 minWidth: 0,
-                flexDirection: "row",
-                flexWrap: "wrap",
-                alignItems: "center",
-                columnGap: platform.desktop ? space(4) : space(2),
-                minHeight: row.control,
+                fontSize: type.body.size,
+                lineHeight: type.body.line,
+                minHeight: Math.min(type.body.line * (compact() ? 1 : lines.min), inputMax()),
+                maxHeight: inputMax(),
+                placeholderColor: token("muted-foreground"),
+                caretColor: token("ring"),
               }}
-            >
-              {props.lead?.()}
-              <Picker
-                testID="composer-agent"
-                label={() => (props.locked() ? t("composer.model") : t("composer.agent"))}
-                display={agentDisplay}
-                empty={() => t("composer.agent.none")}
-                items={() => activeAgentChoices().map((c) => ({ value: c.value, label: c.label, group: c.group }))}
-                value={agentValue}
-                disabled={() => (props.locked() ? !canEditExistingConfig() || sameAgentChoices().length === 0 : draftSending() || !props.online())}
-                onSelect={selectAgent}
-                onOpen={props.onRefresh}
-                onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
-                canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
-                resetKey={props.sessionKey}
-                online={props.online}
-              />
-              {showLevel() ? (
-                <Picker
-                  testID="composer-level"
-                  label={() => t("composer.level")}
-                  display={levelDisplay}
-                  empty={() => t("composer.level")}
-                  items={levelItems}
-                  value={() => resolvedLevel() ?? DEFAULT_LEVEL}
-                  disabled={() => (props.locked() ? !canEditExistingConfig() || availableLevels().length === 0 : draftSending() || !props.online())}
-                  onSelect={selectLevel}
-                  resetKey={props.sessionKey}
-                  online={props.online}
-                />
-              ) : null}
-              <Picker
-                testID="composer-workflow"
-                label={() => t("composer.workflow")}
-                display={() => resolvedWorkflow() ?? ""}
-                empty={() => t("composer.workflow.none")}
-                items={existingWorkflowItems}
-                value={resolvedWorkflow}
-                disabled={() => (props.locked() ? !canEditExistingSwarm() : draftSending() || !props.online())}
-                onSelect={selectWorkflow}
-                onOpen={() => {
-                  props.onRefresh?.();
-                  if (props.canRecoverWorkflows?.()) props.onRefreshWorkflows?.();
+            />
+            {compact() ? badges() : null}
+            {compact() ? keys() : null}
+          </View>
+          <View testID="composer-controls" onLayout={(e) => controlsH.set(e.bounds.size.height)} style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2), display: compact() && slot() !== "pickers" ? "none" : "flex" }}>
+            {platform.desktop ? (
+              <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(4), minHeight: row.control }}>{pickers()}</View>
+            ) : (
+              <Scroll
+                testID="composer-pickers"
+                horizontal
+                scrollbar={false}
+                keyboardShouldPersistTaps="handled"
+                onLayout={(e) => pickersW.set(e.bounds.size.width)}
+                style={{ flex: 1, minWidth: 0, minHeight: row.control, marginLeft: -space(2) }}
+                contentStyle={{
+                  flexDirection: "row",
+                  flexWrap: compact() ? "nowrap" : "wrap",
+                  width: compact() ? undefined : pickersW(),
+                  alignItems: "center",
+                  columnGap: space(2),
+                  minHeight: row.control,
+                  paddingLeft: space(2),
                 }}
-                onEmptyPress={props.onRefreshWorkflows}
-                canRecover={props.canRecoverWorkflows}
-                resetKey={props.sessionKey}
-                online={props.online}
-                present={isSwarm}
-                onVanish={() => {
-                  const ok = props.locked() ? canEditExistingSwarm() : !draftSending() && props.online();
-                  if (!swarmTrigger || !ok) return;
-                  swarmTrigger.focus();
-                  setAccessibilityFocus(swarmTrigger);
-                }}
-              />
-              {props.onPermission ? (
-                <Picker
-                  testID="composer-permission"
-                  label={() => t("composer.permission")}
-                  display={() => t(`composer.permission.${permission()}`)}
-                  empty={() => t("composer.permission")}
-                  items={permissionItems}
-                  value={permission}
-                  disabled={() => (props.locked() ? !canEditExistingConfig() : draftSending() || !props.online())}
-                  onSelect={(v) => void selectPermission(v)}
-                  resetKey={props.sessionKey}
-                  online={props.online}
-                />
-              ) : null}
-              <GoalControl
-                sessionKey={props.sessionKey}
-                locked={props.locked}
-                checked={goalChecked}
-                running={() => props.status() === "running" && !props.retrying?.()}
-                disabled={() => !props.online() || goalPending() || configPending() || swarmPending() || draftSending()}
-                online={props.online}
-                onToggle={(next) => void toggleGoal(next)}
-                onReplace={() => void toggleGoal(true, true)}
-                limit={() => props.goalLimit?.() ?? null}
-                onLimit={(limit) => void toggleGoal(true, false, limit)}
-                style={PILL_MARGIN}
-              />
-              <SwarmControl
-                sessionKey={props.sessionKey}
-                locked={props.locked}
-                checked={swarmChecked}
-                disabled={() => draftSending() || !props.online()}
-                online={props.online}
-                canEditExisting={canEditExistingSwarm}
-                items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
-                canRecover={props.canRecoverWorkflows}
-                onRefresh={props.onRefresh}
-                onRefreshWorkflows={props.onRefreshWorkflows}
-                onDraftToggle={toggleDraftSwarm}
-                onSessionSwarm={(wf) => void updateSwarm(wf)}
-                triggerRef={(el) => (swarmTrigger = el)}
-                style={PILL_MARGIN}
-              />
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: Math.max(row.control, KEY) }}>
-              {props.context?.() ? <ContextRing window={() => props.context!()!} /> : null}
-              {mainCaps()?.image ? (
-                <IconKey testID="composer-attach" glyph="attach" label={t("composer.attach")} disabled={!props.online() || draftSending() || imageCount(chips()) >= IMAGES} onPress={() => void attach()} />
-              ) : null}
-              {props.status() === "running" ? (
-                <ComposerKey testID="composer-stop" glyph="stop" label={() => t("composer.stop")} enabled={() => props.online() && !isStopping()} primary={false} onPress={() => void halt()} />
-              ) : null}
-              <ComposerKey testID="composer-send" glyph="send" label={() => t("composer.send")} enabled={sendable} primary={true} onPress={() => void submit()} />
-            </View>
+              >
+                {pickers()}
+              </Scroll>
+            )}
+            {compact() ? null : keys()}
           </View>
         </View>}
       </View>

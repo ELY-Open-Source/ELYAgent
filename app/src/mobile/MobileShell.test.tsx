@@ -1,7 +1,7 @@
 import { expect, open, test, type App } from "nsh/test";
 import { swipeBackDecision } from "./MobileShell";
 
-type Offsets = { detail: number; worker: number; dir: number; page: number };
+type Offsets = { detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number };
 
 const HOST = {};
 
@@ -323,6 +323,33 @@ test("cancelling predictive back mid-animateOut restores interactivity and opaci
   }
 });
 
+for (const reducedMotion of [false, true]) {
+  for (const cancel of [false, true]) {
+    test(`predictive back${cancel ? " started and cancelled" : ""} once the content has left brings the background back before the content${reducedMotion ? " under reduced motion" : ""} (T77 (2))`, async () => {
+      const app = await open("./MobileShell.fixture.tsx", { ...ANDROID, clock: {}, reducedMotion });
+      await app.waitFor("id:session:m1:s1");
+      app.clock!.pause();
+      await app.press("id:session:m1:s1");
+      await app.clock!.runFor(600);
+      await app.press("id:mobile-detail >> id:thread-back");
+      let o = await readOffsets(app);
+      for (let i = 0; i < 60 && !(o.detailShown === 0 && o.detailCover < 1); i++) {
+        await app.clock!.runFor(8);
+        o = await readOffsets(app);
+      }
+      expect([o.detailShown, o.detailCover < 1]).toEqual([0, true]);
+      await app.host.send("back", { kind: "progress", event: { phase: "start", progress: 0.05 } });
+      if (cancel) await app.host.send("back", { kind: "progress", event: { phase: "cancel", progress: 0.05 } });
+      for (let i = 0; i < 80 && !(o.detailShown === 1 && o.detailCover === 1); i++) {
+        await app.clock!.runFor(8);
+        o = await readOffsets(app);
+        if (o.detailCover < 1) expect(o.detailShown).toBe(0);
+      }
+      expect([o.detailShown, o.detailCover]).toEqual([1, 1]);
+    });
+  }
+}
+
 test("left-edge swipe tracks real 1:1 AnimatedValue displacement, springs back on short slow drag, pops on far drag, and ignores mid-screen drags", async () => {
   const app = await open("./MobileShell.fixture.tsx", IPHONE);
   await app.waitFor("id:session:m1:s1");
@@ -352,23 +379,49 @@ test("left-edge swipe tracks real 1:1 AnimatedValue displacement, springs back o
   await app.waitFor("text:leaves:1 sends:0");
 });
 
+test("a connection prompt opens the Settings page with the same fade as a directory row (T77 (3))", async () => {
+  const app = await open("./MobileShell.fixture.tsx", { ...IPHONE, clock: {} });
+  await app.waitFor("id:new-session");
+  app.clock!.pause();
+  await app.host.send("open-connection", true);
+  for (let i = 0; i < 30 && !app.shows("id:mobile-settings-page"); i++) await app.clock!.runFor(16);
+  expect(app.shows("id:mobile-settings-page")).toBe(true);
+  expect((await readOffsets(app)).pageShown).toBeLessThan(1);
+  await app.clock!.runFor(400);
+  expect((await readOffsets(app)).pageShown).toBe(1);
+});
+
 test("folder + button opens draft Level 2 without BottomDrawer and reduced motion cross-fades cleanly", async () => {
   const app = await open("./MobileShell.fixture.tsx", { ...IPHONE, clock: {}, reducedMotion: true });
   await app.waitFor("id:folder:m1:/work/ely:new");
   app.clock!.pause();
 
+  // The page's background covers the list at once while its content fades in (T77 (2)).
   await app.press("id:folder:m1:/work/ely:new");
-  await app.clock!.runFor(200);
+  await app.clock!.runFor(30);
+  const entering = await readOffsets(app);
+  expect(entering.detailCover).toBe(1);
+  expect(entering.detailShown).toBeLessThan(1);
+  await app.clock!.runFor(170);
   expect(app.shows("id:mobile-detail")).toBe(true);
   expect(app.shows("id:panel-toggle")).toBe(false);
   expect(app.accessibility("id:thread-title")!.label).toBe("New session");
 
+  // Back fades the content out, then the page's background, so the list shows only once the draft is gone (T77 (2)).
   await app.press("id:mobile-detail >> id:thread-back");
-  await app.clock!.runFor(200);
+  await app.clock!.runFor(60);
+  const leaving = await readOffsets(app);
+  expect(leaving.detailCover).toBe(1);
+  expect(leaving.detailShown).toBeLessThan(1);
+  await app.clock!.runFor(130);
+  expect(app.shows("id:mobile-detail")).toBe(true);
+  const uncovering = await readOffsets(app);
+  expect([uncovering.detailShown, uncovering.detailCover < 1]).toEqual([0, true]);
+  await app.clock!.runFor(150);
   expect(app.shows("id:mobile-detail")).toBe(false);
 });
 
-test("MobileShell draft with real 312pt keyboard on 320x640 phone keeps Extra High, Goal, Swarm, and Send above keyboard", async () => {
+test("MobileShell draft with real 312pt keyboard on 320x640 phone keeps Extra High, Goal, Swarm, and Send reachable above keyboard", async () => {
   const NARROW = { width: 320, height: 640, platform: "ios" as const, safeArea: { top: 24, bottom: 16, left: 0, right: 0 }, host: HOST };
   const app = await open("./MobileShell.fixture.tsx", NARROW);
   await app.waitFor("id:new-session");
@@ -386,13 +439,165 @@ test("MobileShell draft with real 312pt keyboard on 320x640 phone keeps Extra Hi
   await app.host.send("keyboard", 312);
   await app.wait(60);
 
-  const limitY = NARROW.height - 312;
-  for (const id of ["composer-level", "composer-goal", "composer-swarm", "composer-send"]) {
-    const box = app.layout(`id:${id}`)!;
-    expect(box.clipped).toBe(false);
-    expect(box.y + box.height).toBeLessThanOrEqual(limitY);
-    expect(box.x + box.width).toBeLessThanOrEqual(NARROW.width);
+  await reachable(app, ["composer-level", "composer-goal", "composer-swarm", "composer-send"], { width: 320, height: 640, top: 24 }, 312);
+});
+
+type Screen = { width: number; height: number; top: number };
+const phone = (screen: Screen) => ({ width: screen.width, height: screen.height, platform: "ios" as const, safeArea: { top: screen.top, bottom: 0, left: 0, right: 0 }, host: HOST });
+const LANDSCAPE_KB = [{ width: 844, height: 390, top: 0 }, 220] as const;
+
+/** Asserts each control is whole, under the thread header, inside the screen and above the keyboard; a picker may first be scrolled into view. */
+async function reachable(app: App, ids: string[], screen: Screen, keyboard: number) {
+  const header = app.layout("id:thread-header")!;
+  for (const id of ids) {
+    let box = app.layout(`id:${id}`)!;
+    if (box.clipped && app.shows("id:composer-pickers")) {
+      const row = app.layout("id:composer-pickers")!;
+      await app.scroll("id:composer-pickers", box.x < row.x ? box.x - row.x : box.x + box.width - (row.x + row.width));
+      await app.wait(30);
+      box = app.layout(`id:${id}`)!;
+    }
+    expect([id, box.clipped]).toEqual([id, false]);
+    expect([id, box.y >= header.y + header.height]).toEqual([id, true]);
+    expect(box.y + box.height).toBeLessThanOrEqual(screen.height - keyboard);
+    expect(box.x + box.width).toBeLessThanOrEqual(screen.width);
   }
+}
+
+/** Asserts what `id` names shows at least a line inside the `scroll` holding it, under the header and above the keyboard. */
+function inView(app: App, id: string, scroll: string, screen: Screen, keyboard: number) {
+  const box = app.layout(`id:${id}`)!;
+  const view = app.layout(`id:${scroll}`)!;
+  const header = app.layout("id:thread-header")!;
+  const top = Math.max(box.y, view.y, header.y + header.height);
+  const bottom = Math.min(box.y + box.height, view.y + view.height, screen.height - keyboard);
+  expect([id, bottom - top >= 16]).toEqual([id, true]);
+}
+
+async function running(screen: Screen) {
+  const app = await open("./MobileShell.fixture.tsx", phone(screen));
+  await app.waitFor("id:session:m1:s3");
+  await app.press("id:session:m1:s3");
+  await app.waitFor("id:composer-input");
+  return app;
+}
+
+for (const [screen, keyboard] of [
+  [{ width: 320, height: 640, top: 24 }, 312],
+  [{ width: 320, height: 640, top: 24 }, 336],
+  [{ width: 320, height: 568, top: 20 }, 288],
+  LANDSCAPE_KB,
+] as const) {
+  test(`at ${screen.width}x${screen.height} with a ${keyboard} pt keyboard, ten input lines, ten queued messages and an error leave Send, Stop, the input and every picker reachable above the keyboard (V85)`, async () => {
+    const app = await running(screen);
+    await app.host.send("queue", 10);
+    await app.host.send("error", "Could not send: the session is busy");
+    await app.type("id:composer-input", Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n"));
+    await app.host.send("keyboard", keyboard);
+    await app.wait(60);
+    expect(app.layout("id:composer-input")!.height).toBeGreaterThanOrEqual(16);
+    // A compact composer gives its one extra slot to the error: the queue folds to a count in the input row and the pickers make way (V85).
+    expect([app.shows("id:queue"), app.accessibility("id:composer-queue-count")?.label, app.shows("id:composer-agent")]).toEqual([false, "Queued (10)", false]);
+    await reachable(app, ["composer-send", "composer-stop", "composer-input", "composer-error", "composer-queue-count"], screen, keyboard);
+    await app.host.send("error", null);
+    await app.waitFor("id:composer-agent");
+    await reachable(app, ["composer-send", "composer-stop", "composer-input", "composer-queue-count", "composer-agent", "composer-permission", "composer-goal", "composer-swarm"], screen, keyboard);
+  });
+}
+
+test("landscape with the keyboard up: an @ menu shows a row with the input and Send under the header (T84 (2))", async () => {
+  const [screen, keyboard] = LANDSCAPE_KB;
+  const app = await running(screen);
+  await app.host.send("keyboard", keyboard);
+  await app.wait(60);
+  await app.type("id:composer-input", "@m");
+  await app.waitFor("id:suggest:src/m0.rs");
+  inView(app, "suggest:src/m0.rs", "composer-suggest-rows", screen, keyboard);
+  await reachable(app, ["composer-input", "composer-send", "composer-stop"], screen, keyboard);
+});
+
+test("landscape: a queued message being edited when the keyboard comes up stays in view with the input and Send (T83 (1))", async () => {
+  const [screen, keyboard] = LANDSCAPE_KB;
+  const app = await running(screen);
+  await app.host.send("queue", 10);
+  await app.waitFor("id:queue-edit:q3");
+  await app.press("id:queue-edit:q3");
+  await app.waitFor("id:queue-input:q3");
+  await app.host.send("keyboard", keyboard);
+  await app.wait(60);
+  expect(app.shows("id:queue-item:q0")).toBe(false);
+  inView(app, "queue-input:q3", "queue-list", screen, keyboard);
+  await reachable(app, ["composer-input", "composer-send", "composer-stop"], screen, keyboard);
+});
+
+for (const [screen, keyboard] of [[{ width: 320, height: 568, top: 20 }, 288], LANDSCAPE_KB] as const) {
+  for (let bits = 0; bits < 32; bits++) {
+    const [queue, editing, error, menu, ask] = [0, 1, 2, 3, 4].map((i) => Boolean(bits & (1 << i)));
+    if (editing && !queue) continue;
+    const parts = Object.entries({ queue, editing, error, menu, ask }).filter(([, on]) => on).map(([k]) => k);
+    test(`one extra slot at ${screen.width}x${screen.height} with the keyboard up and ${parts.join(", ") || "nothing else"}: the input row keeps its keys and the slot goes to the first part by priority (V85)`, async () => {
+      const app = await running(screen);
+      if (queue) await app.host.send("queue", 10);
+      if (editing) {
+        await app.press("id:queue-edit:q3");
+        await app.waitFor("id:queue-input:q3");
+      }
+      if (error) await app.host.send("error", "Could not send: the session is busy");
+      await app.host.send("keyboard", keyboard);
+      await app.wait(60);
+      if (menu) {
+        await app.type("id:composer-input", "@m");
+        await app.waitFor("id:suggest:src/m0.rs");
+      }
+      if (ask) {
+        await app.host.send("ask", true);
+        await app.waitFor("id:approval");
+        await reachable(app, ["approval-option:y", "approval-stop", ...(queue ? ["composer-queue-count"] : [])], screen, keyboard);
+        expect([app.shows("id:composer-input"), app.shows("id:queue"), app.shows("id:composer-error")]).toEqual([false, false, false]);
+        return;
+      }
+      const owner = menu ? "menu" : editing ? "queue" : error ? "error" : "pickers";
+      await reachable(app, ["composer-input", "composer-send", "composer-stop", ...(queue && owner !== "queue" ? ["composer-queue-count"] : [])], screen, keyboard);
+      if (owner === "menu") inView(app, "suggest:src/m0.rs", "composer-suggest-rows", screen, keyboard);
+      if (owner === "queue") inView(app, "queue-input:q3", "queue-list", screen, keyboard);
+      if (owner === "error") await reachable(app, ["composer-error"], screen, keyboard);
+      if (owner === "pickers") await reachable(app, ["composer-agent", "composer-permission", "composer-goal", "composer-swarm"], screen, keyboard);
+      expect([app.shows("id:queue"), app.shows("id:composer-error"), app.shows("id:composer-agent")]).toEqual([owner === "queue", owner === "error", owner === "pickers"]);
+    });
+  }
+}
+
+test("landscape with the keyboard up: an approval keeps the queue's count in view (T83)", async () => {
+  const [screen, keyboard] = LANDSCAPE_KB;
+  const app = await running(screen);
+  await app.host.send("queue", 10);
+  await app.host.send("keyboard", keyboard);
+  await app.wait(60);
+  await app.host.send("ask", true);
+  await app.waitFor("id:approval");
+  await reachable(app, ["composer-queue-count", "approval-option:y", "approval-stop"], screen, keyboard);
+  expect(app.accessibility("id:composer-queue-count")!.label).toBe("Queued (10)");
+});
+
+test("on a 320x568 phone with a 288 pt keyboard a long Swarm draft keeps every picker reachable in one row and Send above the keyboard (T58 (2))", async () => {
+  const screen = { width: 320, height: 568, top: 20 };
+  const app = await open("./MobileShell.fixture.tsx", phone(screen));
+  await app.waitFor("id:new-session");
+  await app.host.send("draft-level-mode", true);
+  await app.host.send("long-draft");
+  await app.press("id:new-session");
+  await app.waitFor("id:composer-level");
+  await app.press("id:composer-level");
+  await app.waitFor("id:composer-level:menu");
+  await app.press("id:composer-level:item:2");
+  await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await app.press("id:composer-swarm");
+  await app.waitFor("id:composer-workflow");
+  await app.type("id:composer-input", "plan the migration");
+  await app.host.send("keyboard", 288);
+  await app.wait(60);
+  expect(app.layout("id:composer-pickers")!.height).toBeLessThanOrEqual(36);
+  await reachable(app, ["composer-send", "new-machine", "new-dir", "composer-agent", "composer-level", "composer-workflow", "composer-permission", "composer-goal", "composer-swarm"], screen, 288);
 });
 
 test("acceptance 23: landscape phone (812x375) with closed keyboard keeps WorkerStrip visible so any Worker is <= 2 taps away, and hides it only while keyboard is open", async () => {

@@ -810,7 +810,7 @@ function App(props: { prefs: PrefsStore }) {
           />
         )
       }
-      composer={() => renderComposer()}
+      composer={(height) => renderComposer(undefined, height)}
       dialog={() => (
         <>
           <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />

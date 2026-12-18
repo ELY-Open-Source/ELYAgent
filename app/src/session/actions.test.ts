@@ -4,7 +4,7 @@ import { Failed, type Core } from "../net/core";
 import type { ThreadSelection } from "../tree/model";
 import { createSessionActions } from "./actions";
 
-test("createSessionActions sends session.config, surfaces failure for active session only, and clears on retry or switch", async () => {
+test("createSessionActions sends session.config, keeps a failure on its own session across switches, and clears it on that session's next action", async () => {
   const sel = signal<ThreadSelection | null>({ machine: "local", session: "s1", thread: "main" });
   const calls: { method: string; params: unknown }[] = [];
   let failNext = false;
@@ -42,7 +42,7 @@ test("createSessionActions sends session.config, surfaces failure for active ses
   await expect(actions.updateConfig("opus", "high")).rejects.toThrow("rejected");
   await Promise.resolve();
   expect(actions.error()).toBe("Failed to update model or level");
-  // Same-session thread switch keeps the error; switching to a different session clears it.
+  // A thread switch keeps the error; another session shows none, and coming back shows it again.
   sel.set({ machine: "local", session: "s1", thread: "worker" });
   await Promise.resolve();
   expect(actions.error()).toBe("Failed to update model or level");
@@ -51,7 +51,7 @@ test("createSessionActions sends session.config, surfaces failure for active ses
   expect(actions.error()).toBeNull();
   sel.set({ machine: "local", session: "s1", thread: "main" });
   await Promise.resolve();
-  expect(actions.error()).toBeNull();
+  expect(actions.error()).toBe("Failed to update model or level");
 
   // Retrying successfully on the same session clears an inline error.
   failNext = true;
@@ -60,7 +60,7 @@ test("createSessionActions sends session.config, surfaces failure for active ses
   await actions.updateConfig("opus", "high");
   expect(actions.error()).toBeNull();
 
-  // Failure that settles after switching to another session must NOT leak onto the new session.
+  // A failure that settles after switching away lands on its own session, not the new one (T84 (3)).
   hold = () => {};
   const inflight = actions.updateConfig("sonnet", null);
   sel.set({ machine: "local", session: "s2", thread: "main" });
@@ -68,6 +68,9 @@ test("createSessionActions sends session.config, surfaces failure for active ses
   hold = null;
   await expect(inflight).rejects.toThrow("late failure");
   expect(actions.error()).toBeNull();
+  sel.set({ machine: "local", session: "s1", thread: "main" });
+  expect(actions.error()).toBe("Failed to update model or level");
+  sel.set({ machine: "local", session: "s2", thread: "main" });
 
   // Offline sets inline error cleanly.
   online = false;
@@ -128,7 +131,7 @@ test("createSessionActions sends session.goal with optional replace and scopes g
   await Promise.resolve();
   expect(actions.error()).toBe("Failed to update Goal");
 
-  // Switching session clears the error; late rejection from s1 does not bleed into s2.
+  // Another session shows none of s1's errors; a late rejection from s1 stays on s1.
   holdNext = true;
   const inflight = actions.switchGoal(false);
   sel.set({ machine: "local", session: "s2", thread: "main" });
@@ -137,6 +140,9 @@ test("createSessionActions sends session.goal with optional replace and scopes g
   rejectHeld!();
   await expect(inflight).rejects.toThrow("late goal failure");
   expect(actions.error()).toBeNull();
+  sel.set({ machine: "local", session: "s1", thread: "main" });
+  expect(actions.error()).toBe("Failed to update Goal");
+  sel.set({ machine: "local", session: "s2", thread: "main" });
 
   online = false;
   await expect(actions.switchGoal(true)).rejects.toThrow("machine offline");
@@ -214,4 +220,13 @@ test("a refused session.send shows Core's reason on that session, carries the at
   await actions.send("again", []);
   expect(calls[1]).toEqual({ session: "s1", text: "again" });
   expect(actions.error()).toBeNull();
+
+  // A send refused after the user moved to another session keeps its reason on its own session (T84 (3)).
+  refuse = true;
+  const late = actions.send("third", []).catch(() => {});
+  sel.set({ machine: "local", session: "s2", thread: "main" });
+  await late;
+  expect(actions.error()).toBeNull();
+  sel.set({ machine: "local", session: "s1", thread: "main" });
+  expect(actions.error()).toBe("Failed to send: image signature does not match image/png");
 });

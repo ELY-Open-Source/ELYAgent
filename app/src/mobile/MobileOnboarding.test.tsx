@@ -1,6 +1,6 @@
 import { expect, open, test, type App } from "nsh/test";
 
-type MotionSample = { detailX: number; detailShown: number; chooseOpacity: number; exitX: number };
+type MotionSample = { detailX: number; detailShown: number; chooseOpacity: number; exitX: number; exitShown: number; exitCover: number };
 
 const HOST = {};
 
@@ -100,6 +100,30 @@ test("MobileOnboarding opens Tailscale in-app WebView, stays until login finishe
   await app.waitUntil(() => !app.shows("id:mobile-onboarding"));
   await app.waitFor("text:revealing=true");
   expect(app.shows("text:done=true")).toBe(true);
+});
+
+test("finishing onboarding fades its content out before its background, so the workspace never shows through it (T77 (2))", async () => {
+  const app = await open("./MobileOnboarding.fixture.tsx", { ...PHONE, clock: {} });
+  await app.waitFor("id:onboarding-choose-tailscale");
+  await app.press("id:onboarding-choose-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("id:tailscale-auth-sheet");
+  await app.press("id:tailscale-auth-close");
+  await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"));
+  app.clock!.pause();
+  await app.press("id:ctl-ts-online");
+  let covered = false;
+  for (let i = 0; i < 80 && app.shows("id:mobile-onboarding"); i++) {
+    await app.clock!.runFor(16);
+    if (!app.shows("id:mobile-onboarding")) break;
+    const m = await readMotion(app);
+    if (m.exitCover < 1) {
+      covered = true;
+      expect(m.exitShown).toBe(0);
+    }
+  }
+  expect([covered, app.shows("id:mobile-onboarding")]).toEqual([true, false]);
 });
 
 test("MobileOnboarding completes immediately when Tailscale is already authenticated on sign-in", async () => {

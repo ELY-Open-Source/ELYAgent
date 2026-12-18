@@ -212,7 +212,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
     focusActiveTab();
   };
 
-  /** A closing drawer takes no input: a second close or a grab cannot reopen it half-faded. */
+  /** A closing drawer takes no input, and its layer keeps taps from reaching what is under it until it is gone. */
   const closeDrawer = () => {
     if (!openTarget()) return;
     settleTo("closed", false);
@@ -294,7 +294,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
       {mounted() ? (
         <View
           testID="drawer-layer"
-          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: openTarget() ? "auto" : "none" }}
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: openTarget() ? "auto" : "box-only" }}
         >
           <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: reduceMotion() ? 1 : scrim }}>
             <View

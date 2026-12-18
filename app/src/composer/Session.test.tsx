@@ -139,7 +139,7 @@ test("existing session unlocks same-agent model and level switching, clears leve
   expect(noModels.accessibility("id:composer-agent")!.disabled).toBe(true);
 });
 
-test("mid-session config blocks Send, Continue, and Goal while in flight, isolates pending state across machines on offline, and keeps actions error visible until switch", async () => {
+test("mid-session config blocks Send, Continue, and Goal while in flight, isolates pending state across machines on offline, and keeps the actions error on its session", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "existing-config-async" } });
   await app.waitFor("id:composer-agent");
   await app.waitFor("id:composer-level");
@@ -179,11 +179,12 @@ test("mid-session config blocks Send, Continue, and Goal while in flight, isolat
   expect(app.accessibility("id:continue")!.disabled).toBe(false);
   expect(app.shows("id:composer-agent >> text:Claude Code / opus")).toBe(true);
 
-  // Switching session clears the inline error; switching back stays clean.
+  // Another session shows none of s1's error; coming back shows it again until s1's next action (T84 (3)).
   await app.press("id:btn-s2");
   await app.waitUntil(() => !app.shows("id:composer-error"));
   await app.press("id:btn-s1");
-  expect(app.shows("id:composer-error")).toBe(false);
+  await app.waitFor("id:composer-error");
+  expect(app.shows("text:Failed to update model or level")).toBe(true);
 
   // Successful config commit unlocks Send, Continue, and follow-up Level edits cleanly.
   await app.press("id:btn-unhold-config");

@@ -52,7 +52,7 @@ function Fixture() {
 
   let resolveSlow: (() => void) | null = null;
   let webviewErrorCb: ((detail: string) => void) | null = null;
-  let readMotion: (() => Promise<{ detailX: number; detailShown: number; chooseOpacity: number; exitX: number }>) | null = null;
+  let readMotion: (() => Promise<{ detailX: number; detailShown: number; chooseOpacity: number; exitX: number; exitShown: number; exitCover: number }>) | null = null;
   const back = makeBackStub();
 
   cleanup(host.on("keyboard", (h) => kbOverride.set(typeof h === "number" ? h : null)));

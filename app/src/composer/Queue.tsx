@@ -20,7 +20,7 @@ export type QueueProps = {
   onEditing: (next: { id: string; text: string } | null) => void;
   /** The height the list may take before it scrolls, in points. */
   room: () => number;
-  /** With the keyboard up on a tight screen only the count shows. */
+  /** On a compact height only the message being edited shows, without the heading. */
   compact: () => boolean;
 };
 
@@ -44,18 +44,19 @@ export function Queue(props: QueueProps) {
         borderWidth: 1,
         borderColor: hairline(),
         borderRadius: radius.panel,
-        padding: INSET,
+        padding: props.compact() ? space(2) : INSET,
         gap: space(2),
         opacity: reveal,
         translate: reduceMotion() ? undefined : [0, nudge(reveal)],
       }}
     >
-      <Text class="text-muted-foreground" style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
-        {t("queue.title", { n: props.items().length })}
-      </Text>
       {props.compact() ? null : (
+        <Text class="text-muted-foreground" style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
+          {t("queue.title", { n: props.items().length })}
+        </Text>
+      )}
       <Scroll testID="queue-list" style={{ flexShrink: 1, maxHeight: Math.max(row.text, props.room()) }} contentStyle={{ gap: space(2) }}>
-      <Each of={props.items()} key={(q) => q.id}>
+      <Each of={props.compact() ? props.items().filter((q) => q.id === editing()?.id) : props.items()} key={(q) => q.id}>
         {(item, index) => {
           const id = item().id;
           const open = computed(() => editing()?.id === id);
@@ -122,7 +123,6 @@ export function Queue(props: QueueProps) {
         }}
       </Each>
       </Scroll>
-      )}
     </View>
   );
 }

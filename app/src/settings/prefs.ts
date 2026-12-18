@@ -277,13 +277,10 @@ export class PrefsStore {
     }
 
     if (this.omarchy) {
-      let stopped = false;
       try {
-        stopped = this.themeApi.follow(false);
+        if (!this.themeApi.follow(false)) console.warn("prefs: omarchy unfollow found no Omarchy state directory; the watch is stopped");
       } catch (e) {
         console.error(`prefs: omarchy unfollow failed: ${e}`);
-      }
-      if (!stopped) {
         if (this.themeRev === rev) this._themeError.set("settings.appearance.failed");
         return;
       }

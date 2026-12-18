@@ -8,6 +8,8 @@ import { nudge } from "../ui/motion";
 import { WindowBar } from "./WindowBar";
 
 const SIDEBAR = 280;
+/** The conversation height the composer always leaves above it. */
+const FLOW_MIN = space(30);
 
 type DesktopLayoutProps = {
   prefs: PrefsStore;
@@ -23,7 +25,8 @@ type DesktopLayoutProps = {
   header: () => JSX.Element;
   flow: () => JSX.Element;
   panel: () => JSX.Element | null;
-  composer: () => JSX.Element | null;
+  /** The composer, given the height the thread column leaves below its header and the conversation's minimum. */
+  composer: (height: () => number) => JSX.Element | null;
   dialog: () => JSX.Element;
 };
 
@@ -31,6 +34,7 @@ type DesktopLayoutProps = {
 export function DesktopLayout(props: DesktopLayoutProps) {
   const { prefs, settings } = props;
   const headerHeight = signal(0);
+  const columnHeight = signal(0);
   if (desktopAvailable) {
     const win = currentWindow();
     effect(() => {
@@ -102,14 +106,14 @@ export function DesktopLayout(props: DesktopLayoutProps) {
           }
         >
           <View testID="thread-row" class="flex-1 flex-row" style={{ position: "relative", minHeight: 0 }} onLayout={(e) => props.onRow(e.bounds.size.width)}>
-            <View class="flex-1" style={{ minWidth: 0, minHeight: 0 }}>
+            <View class="flex-1" style={{ minWidth: 0, minHeight: 0 }} onLayout={(e) => columnHeight.set(e.bounds.size.height)}>
               <View testID="thread-stage" class="flex-1" style={{ position: "relative", minHeight: 0 }}>
                 <View onLayout={(e) => headerHeight.set(e.bounds.size.height)}>{props.header()}</View>
                 <View class="flex-1" style={{ minHeight: 0 }}>
                   {props.flow()}
                 </View>
               </View>
-              {props.composer()}
+              {props.composer(() => Math.max(0, columnHeight() - headerHeight() - FLOW_MIN))}
             </View>
             <View class={props.panelOver() ? "bg-background" : undefined} style={props.panelOver() ? { flexDirection: "row", position: "absolute", top: headerHeight(), right: 0, bottom: 0, zIndex: 3 } : { flexDirection: "row", flexShrink: 0 }}>
               {props.panel()}

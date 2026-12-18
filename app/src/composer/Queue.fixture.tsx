@@ -70,10 +70,12 @@ function App() {
         queue={queue}
         onQueue={onQueue}
         asking={() => scenario() === "both"}
-        approval={(room) => (
+        approval={(room, compact, badges) => (
           <Approval
             asks={() => [{ id: "a", request: { tool: { id: "t", title: "Run a build", kind: "execute", input: { command: Array.from({ length: 30 }, (_, i) => `step ${i}`).join("\n") } }, options: [{ id: "y", name: "Allow", kind: "allow_once" }] } }]}
             room={room}
+            compact={compact}
+            badges={badges}
             online={() => true}
             running={() => true}
             onChoose={() => Promise.resolve()}

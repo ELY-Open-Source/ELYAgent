@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
+import { FADE } from "../ui/motion";
 
 const VIEW = { width: 1120, height: 720, platform: "windows" } as const;
 
@@ -695,7 +696,7 @@ test("a new thread's header changes in place (no title flies) and rapid switches
   expect(app.shows("id:composer")).toBe(true);
 });
 
-test("reduced motion switches thread titles with a 150 ms cross-fade without moving them", async () => {
+test("reduced motion switches thread titles with a FADE ms cross-fade, at its midpoint, without moving them", async () => {
   const app = await open("./SessionView.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true });
   await app.waitFor("id:session:m1:s1");
   app.clock!.pause();
@@ -706,12 +707,26 @@ test("reduced motion switches thread titles with a 150 ms cross-fade without mov
   expect(app.viewStyle("id:thread-header")!.opacity).toBe(1);
 
   await app.press("id:session:m1:s2");
-  await app.clock!.runFor(35);
+  await app.clock!.runFor(FADE / 2 - 8);
   expect(app.accessibility("id:thread-title")!.label).toBe("Refactor payment callback");
-  await app.clock!.runFor(140);
+  const out = await titleShown(app);
+  expect(out > 0 && out < 1).toBe(true);
+  await app.clock!.runFor(16);
   expect(app.accessibility("id:thread-title")!.label).toBe("Audit SQL migrations");
-  expect(app.viewStyle("id:thread-header")!.opacity).toBe(1);
+  expect(await titleShown(app)).toBeLessThan(1);
+  await app.clock!.runFor(FADE / 2 + 8);
+  expect(await titleShown(app)).toBe(1);
 });
+
+let titleSeq = 0;
+/** The title's live opacity, read through the fixture. */
+async function titleShown(app: App): Promise<number> {
+  const seq = ++titleSeq;
+  await app.host.send("read-title", seq);
+  await app.waitUntil(() => app.texts().some((s) => s.startsWith(`title-shown:${seq}:`)));
+  const line = app.texts().find((s) => s.startsWith(`title-shown:${seq}:`))!;
+  return Number(line.slice(line.lastIndexOf(":") + 1));
+}
 
 test("cached thinking level flows from draft picker into session.create and locks onto the created session", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
@@ -888,7 +903,7 @@ test("re-selecting the already-checked default model keeps High, while a catalog
   ).toBe(true);
 });
 
-test("320x304 narrow phone draft fits Extra High, Goal, Swarm, and Send with long folder and 3 lines in en and zh-CN", async () => {
+test("320x304 narrow phone draft keeps Extra High, Goal, Swarm, and Send reachable with long folder and 3 lines in en and zh-CN", async () => {
   for (const locale of ["en", "zh-CN"] as const) {
     const app = await open("./SessionView.fixture.tsx", { width: 320, height: 304, platform: "ios", locale });
     await app.waitFor("id:composer-agent");
@@ -917,8 +932,15 @@ test("320x304 narrow phone draft fits Extra High, Goal, Swarm, and Send with lon
     const card = app.layout("id:composer-card")!;
     expect(app.layout("id:thread-title")!.x).toBe(card.x);
     for (const id of ["composer-level", "composer-goal", "composer-swarm", "composer-send"]) {
-      const box = app.layout(`id:${id}`)!;
-      expect(box.clipped).toBe(false);
+      let box = app.layout(`id:${id}`)!;
+      // On a compact height the pickers are one row that scrolls sideways.
+      if (box.clipped && app.shows("id:composer-pickers")) {
+        const row = app.layout("id:composer-pickers")!;
+        await app.scroll("id:composer-pickers", box.x < row.x ? box.x - row.x : box.x + box.width - (row.x + row.width));
+        await app.wait(30);
+        box = app.layout(`id:${id}`)!;
+      }
+      expect([id, box.clipped]).toEqual([id, false]);
       expect(box.y + box.height).toBeLessThanOrEqual(304);
       expect(box.x + box.width).toBeLessThanOrEqual(320);
     }

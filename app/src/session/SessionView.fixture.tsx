@@ -160,6 +160,9 @@ function Fixture() {
   };
   /** A test steers the listings with host events while a panel is open, as a press outside would close it. */
   host.on("hold-dirs", () => (holdDirs = true));
+  let readTitle: (() => Promise<number>) | null = null;
+  const titleShown = signal("");
+  host.on("read-title", (seq) => void readTitle?.().then((v) => titleShown.set(`title-shown:${seq}:${v}`)));
   host.on<string>("only", only);
   host.on<string>("dir", (dir) => draft.edit({ dir }));
   host.on<string>("rename", (name) => machines.set(machines().map((m) => (m.machine.id === "m1" ? { ...m, machine: { ...m.machine, name } } : m))));
@@ -325,7 +328,9 @@ function Fixture() {
       </View>
       ) : null}
       <View testID="thread" class="flex-1">
+        <Text style={{ fontSize: 10 }}>{titleShown()}</Text>
         <ThreadHeader
+          onDebugShown={(read) => (readTitle = read)}
           transitionKey={() => {
             const cur = nav();
             return cur ? `${cur.selection.machine}:${cur.selection.session}:${cur.selection.thread}:${cur.seq}` : `new:${draft.current().rev}`;

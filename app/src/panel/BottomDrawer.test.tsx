@@ -102,6 +102,25 @@ test("focusing real follow-up Input lifts bottom drawer above the soft keyboard 
   expect(restoredBody.y + restoredBody.height).toBeGreaterThan(visibleBottom);
 });
 
+test("a closing drawer swallows taps until it is gone, so none reaches the screen under its fade (T77 (1))", async () => {
+  const app = await open("./BottomDrawer.fixture.tsx", { ...PHONE, clock: {} });
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.waitFor("text:drawer-open:true");
+  await app.waitUntil(() => app.shows("id:panel-body"));
+  app.clock!.pause();
+  await app.press("id:drawer-backdrop", { position: { x: 20, y: 20 } });
+  await app.clock!.runFor(30);
+  expect(app.shows("id:drawer-layer")).toBe(true);
+  await expect(app.press("id:bg-action")).rejects.toThrow("covered");
+  expect(app.shows("text:bg-clicks:0")).toBe(true);
+  await app.clock!.runFor(1000);
+  app.clock!.resume();
+  await app.waitUntil(() => !app.shows("id:drawer-layer"));
+  await app.press("id:bg-action");
+  await app.waitFor("text:bg-clicks:1");
+});
+
 test("landscape 844x390 with 220 pt keyboard keeps drawer top inside screen and input/close controls unclipped", async () => {
   const LANDSCAPE = { width: 844, height: 390, platform: "ios" as const, safeArea: { top: 0, bottom: 0, left: 0, right: 0 }, host: {} };
   const app = await open("./BottomDrawer.fixture.tsx", LANDSCAPE);

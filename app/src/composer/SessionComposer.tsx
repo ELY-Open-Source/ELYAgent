@@ -106,10 +106,12 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       }}
       asking={() => asks().length > 0}
       height={height}
-      approval={(room) => (
+      approval={(room, compact, badges) => (
         <Approval
           asks={asks}
           room={room}
+          compact={compact}
+          badges={badges}
           online={online}
           running={() => session()?.status === "running"}
           onChoose={(id, option) => {

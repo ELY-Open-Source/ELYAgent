@@ -55,7 +55,7 @@ function App() {
       <Composer
         sessionKey={() => "m:s"}
         compact={() => scenario() === "tight"}
-        height={() => (scenario() === "tight" ? 640 - 24 - 312 - 56 : scenario() === "short" ? 260 : 640)}
+        height={() => (scenario() === "tight" ? 640 - 24 - 312 - 56 - 2 * space(2) : scenario() === "short" ? 260 : 640)}
         state={state}
         locked={() => scenario() !== "draft"}
         status={() => "waiting"}

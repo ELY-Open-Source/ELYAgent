@@ -229,6 +229,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return promise;
   };
 
+  /** `fresh` follows a change to the list: it does not share a request in flight, and when it fails the machine's workflows are unknown rather than the stale ones. */
   const fetchWorkflowsList = (targetId: string, fresh = false): Promise<Workflow[]> => {
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
@@ -274,6 +275,12 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
           return superseded;
         }
         workflowFailed.set(targetId, { seq, error: err });
+        if (fresh) {
+          workflowLatest.delete(targetId);
+          const prev = catalog();
+          if (prev?.machine === targetId) catalog.set(agentLatest.has(targetId) ? { ...prev, workflows: [] } : null);
+          console.warn(`app: workflows of ${targetId} are unknown until a workflows.list succeeds`);
+        }
         bumpStatus();
         throw err;
       },

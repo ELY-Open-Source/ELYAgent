@@ -61,6 +61,7 @@ function fakeThemes(opts: {
   failFollowOn?: boolean;
   failFollowOnAfter?: number;
   failFollowOff?: boolean;
+  goneOnFollowOff?: boolean;
   failHook?: boolean;
 }) {
   const calls: string[] = [];
@@ -89,6 +90,11 @@ function fakeThemes(opts: {
       if (!on) {
         if (opts.failFollowOff && calls.filter((c) => c === "follow:false").length > 1) {
           throw new Error("unfollow failed");
+        }
+        // Match ely-base/src/follow.rs: follow(false) stops the watch, then answers false when the state directory is gone.
+        if (opts.goneOnFollowOff && calls.filter((c) => c === "follow:false").length > 1) {
+          watching = false;
+          return false;
         }
         watching = false;
         return true;
@@ -323,6 +329,17 @@ test("re-selecting active Omarchy is a no-op, and failed Omarchy rollback or unf
   expect(api2.calls).not.toContain("set:amber");
   expect(store2.theme()).toBe(OMARCHY_THEME);
   expect(store2.themeError()).toBe("settings.appearance.failed");
+
+  // follow(false) answering false has still stopped the watch, so the palette applies and Omarchy no longer shows (T33 (2)).
+  const api3 = fakeThemes({ omarchy: true, goneOnFollowOff: true });
+  const store3 = new PrefsStore({ storage: memStorage().storage, themes: api3.themes, currentLocale: () => "en", setLocale: () => {} });
+  await store3.restore();
+  expect(api3.watching()).toBe(true);
+  await store3.setTheme("amber");
+  expect(api3.watching()).toBe(false);
+  expect(api3.calls).toContain("set:amber");
+  expect(store3.theme()).toBe("amber");
+  expect(store3.themeError()).toBe(null);
 });
 
 test("storage load and save failures surface storageError without rolling back applied preferences", async () => {

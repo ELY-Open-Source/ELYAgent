@@ -99,10 +99,12 @@ function App() {
           return Promise.resolve();
         }}
         asking={() => asks().length > 0}
-        approval={(room) => (
+        approval={(room, compact, badges) => (
           <Approval
             asks={asks}
             room={room}
+            compact={compact}
+            badges={badges}
             online={() => true}
             running={() => status() === "running"}
             onChoose={choose}

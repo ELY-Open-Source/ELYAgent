@@ -106,7 +106,7 @@ test("with the focus in another input the open menu leaves Return to it", async 
   expect(app.value("id:composer-input")).toBe("see @");
 });
 
-test("on a small phone with its header and the keyboard up, the @ menu and attachments share the room and Send stays above the keyboard", async () => {
+test("on a small phone with its header and the keyboard up, the @ menu drops its heading and takes the one extra slot, the attachments fold to a count in the input row, and Send stays above the keyboard", async () => {
   const app = await open("./Extras.fixture.tsx", { width: 320, height: 640, platform: "android", storage: { scenario: "tight" } });
   app.onPick(() => [
     { name: "a.png", type: "image/png", data: PNG },
@@ -114,7 +114,8 @@ test("on a small phone with its header and the keyboard up, the @ menu and attac
   ]);
   await app.waitFor("id:composer-attach");
   await app.press("id:composer-attach");
-  await app.waitFor("text:2 attached");
+  await app.waitFor("id:composer-attachments-count");
+  expect(app.accessibility("id:composer-attachments-count")!.label).toBe("2 attached");
   await app.type("id:composer-input", "@m");
   await app.waitFor("id:suggest:src/m0.rs");
   const header = app.layout("id:header")!;
@@ -122,6 +123,10 @@ test("on a small phone with its header and the keyboard up, the @ menu and attac
   const send = app.layout("id:composer-send")!;
   expect(menu.y >= header.y + header.height).toBe(true);
   expect(send.y + send.height <= 640 - 312).toBe(true);
+  // The compact menu spends no row on its heading (T84 (2)).
+  expect(app.layout("id:suggest:src/m0.rs")!.y - menu.y).toBeLessThan(8);
+  const count = app.layout("id:composer-attachments-count")!;
+  expect([count.clipped, count.y + count.height <= 640 - 312, app.shows("id:composer-attachments")]).toEqual([false, true, false]);
 });
 
 test("arrowing past the rows in view scrolls the menu so the picked row is the one shown", async () => {

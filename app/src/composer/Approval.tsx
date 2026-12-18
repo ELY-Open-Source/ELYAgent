@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, platform, reduceMotion, Scroll, signal, Text, token, View } from "nsh";
+import { computed, createAnimatedValue, platform, reduceMotion, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { Panel } from "../flow/Flow";
 import { clip, shown, toolGlyph, toolTitle, type Clip } from "../flow/model";
@@ -34,8 +34,12 @@ export function askTitle(tool: Tool, fallback: string): string {
 
 export type ApprovalProps = {
   asks: () => readonly Ask[];
-  /** The height, in points, the request may take before it scrolls. */
+  /** The height, in points, the request may take before it scrolls; on a compact height, the whole card's. */
   room: () => number;
+  /** A compact height: the options sit in one fixed key row with the counts and Stop, and only the request scrolls. */
+  compact?: () => boolean;
+  /** The counts of what the approval covers (queued messages, attachments), shown in its key row. */
+  badges?: () => JSX.Element | null;
   online: () => boolean;
   running: () => boolean;
   onChoose: (id: string, option: string) => Promise<unknown>;
@@ -90,6 +94,27 @@ export function Approval(props: ApprovalProps) {
   const reveal = createAnimatedValue(0);
   void (reduceMotion() ? fade(reveal, 1) : slide(reveal, 1, duration("sheet")));
   const off = () => busy() || !props.online();
+  const compact = () => props.compact?.() ?? false;
+  const title = () => (
+    <Text class="text-accent" style={{ flex: 1, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
+      {t("approval.title")}
+    </Text>
+  );
+  const keys = () => (
+    <>
+      {props.badges?.()}
+      {props.asks().length > 1 ? (
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <IconKey testID="approval-prev" glyph="chevronUp" label={t("approval.prev")} onPress={() => step(-1)} />
+          <Text testID="approval-position" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontVariant: ["tabular-nums"] }}>
+            {t("approval.position", { index: at() + 1, total: props.asks().length })}
+          </Text>
+          <IconKey testID="approval-next" glyph="chevronDown" label={t("approval.next")} onPress={() => step(1)} />
+        </View>
+      ) : null}
+      {props.running() ? <ActionKey testID="approval-stop" label={t("approval.stop")} variant="danger" disabled={off()} onPress={stop} /> : null}
+    </>
+  );
   return (
     <View
       testID="approval"
@@ -101,54 +126,68 @@ export function Approval(props: ApprovalProps) {
         borderWidth: 1,
         borderColor: hairline(),
         borderRadius: radius.panel,
-        padding: INSET,
+        padding: compact() ? space(2) : INSET,
+        maxHeight: compact() ? props.room() : undefined,
         gap: space(2),
         opacity: reveal,
         translate: reduceMotion() ? undefined : [0, nudge(reveal)],
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-        <Text class="text-accent" style={{ flex: 1, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
-          {t("approval.title")}
-        </Text>
-        {props.asks().length > 1 ? (
-          <View style={{ flexDirection: "row", alignItems: "center" }}>
-            <IconKey testID="approval-prev" glyph="chevronUp" label={t("approval.prev")} onPress={() => step(-1)} />
-            <Text testID="approval-position" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontVariant: ["tabular-nums"] }}>
-              {t("approval.position", { index: at() + 1, total: props.asks().length })}
-            </Text>
-            <IconKey testID="approval-next" glyph="chevronDown" label={t("approval.next")} onPress={() => step(1)} />
-          </View>
-        ) : null}
-        {props.running() ? <ActionKey testID="approval-stop" label={t("approval.stop")} variant="danger" disabled={off()} onPress={stop} /> : null}
-      </View>
+      {compact() ? null : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+          {title()}
+          {keys()}
+        </View>
+      )}
       {(() => {
         const ask = current();
-        if (!ask) return null;
+        if (!ask) return compact() ? <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>{title()}{keys()}</View> : null;
         const request = ask.request;
         if (!request) {
-          return (
+          const loading = (
             <Text testID="approval-loading" class="text-muted-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line }}>
               {t("approval.loading")}
             </Text>
           );
+          return compact() ? (
+            <>
+              {loading}
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>{title()}{keys()}</View>
+            </>
+          ) : (
+            loading
+          );
         }
         const detail = request.tool ? askDetail(request.tool) : null;
+        const options = () => (
+          <Each of={request.options} key={(o) => o.id}>
+            {(option) => <Choice permit={option} off={off} onPress={() => void choose(ask.id, option().id)} />}
+          </Each>
+        );
         return (
-          <Scroll testID="approval-body" style={{ flexShrink: 1, maxHeight: Math.max(row.control * 2, props.room()) }} contentStyle={{ gap: space(2) }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-              <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-                <Icon glyph={toolGlyph(request.tool?.kind)} size="small" variant="muted" label={null} />
+          <>
+            <Scroll testID="approval-body" style={compact() ? { flexShrink: 1, minHeight: 0 } : { flexShrink: 1, maxHeight: Math.max(row.control * 2, props.room()) }} contentStyle={{ gap: space(2) }}>
+              {compact() ? title() : null}
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+                <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+                  <Icon glyph={toolGlyph(request.tool?.kind)} size="small" variant="muted" label={null} />
+                </View>
+                <Text testID="approval-tool" class="text-card-foreground" style={{ flex: 1, minWidth: 0, fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
+                  {request.tool ? askTitle(request.tool, t("approval.tool")) : t("approval.tool")}
+                </Text>
               </View>
-              <Text testID="approval-tool" class="text-card-foreground" style={{ flex: 1, minWidth: 0, fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
-                {request.tool ? askTitle(request.tool, t("approval.tool")) : t("approval.tool")}
-              </Text>
-            </View>
-            {detail ? <Panel testID="approval-detail" clip={detail} /> : null}
-            <Each of={request.options} key={(o) => o.id}>
-              {(option) => <Choice permit={option} off={off} onPress={() => void choose(ask.id, option().id)} />}
-            </Each>
-          </Scroll>
+              {detail ? <Panel testID="approval-detail" clip={detail} /> : null}
+              {compact() ? null : options()}
+            </Scroll>
+            {compact() ? (
+              <View testID="approval-keys" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+                <Scroll horizontal scrollbar={false} style={{ flex: 1, minWidth: 0 }} contentStyle={{ flexDirection: "row", gap: space(2) }}>
+                  {options()}
+                </Scroll>
+                {keys()}
+              </View>
+            ) : null}
+          </>
         );
       })()}
       {error() !== null ? (

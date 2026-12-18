@@ -4,7 +4,8 @@ import { platform, reduceMotion, type AnimatedValue } from "nsh";
 export const EASE: [number, number, number, number] = [0.2, 0, 0, 1];
 const PHONE = { screen: 280, sheet: 240, indicator: 200 } as const;
 const DESKTOP = { screen: 200, sheet: 160, indicator: 120 } as const;
-const FADE = 120;
+/** Reduced motion's fade, in milliseconds; a cross-fade spends half of it on each side. */
+export const FADE = 120;
 /** How far ahead a release velocity carries, in seconds, when picking the nearer end. */
 const PROJECT = 0.2;
 /** The farthest a state change moves its content, in points. */

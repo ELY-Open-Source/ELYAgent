@@ -21,6 +21,8 @@ export type ThreadHeaderProps = {
   onBack?: () => void;
   /** Controls after the title, outside its fade. */
   trailing?: () => JSX.Element | null;
+  /** Hands tests a reader of the title's live opacity. */
+  onDebugShown?: (read: () => Promise<number>) => void;
 };
 
 const BACK_MAX_WIDTH = 220;
@@ -34,6 +36,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
   const displayedFolder = signal(props.folder());
   const shown = createAnimatedValue(1);
   const offset = createAnimatedValue(0);
+  props.onDebugShown?.(() => shown.getValue());
 
   let titleRef: ViewRef | undefined;
   let moves = 0;

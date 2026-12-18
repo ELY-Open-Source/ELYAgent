@@ -65,6 +65,17 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   let agentRefreshInFlight: Promise<AgentInfo[]> | null = null;
   let workflowsReady = false;
   let agentsReady = false;
+  /** Machines whose latest agents list failed: their agents stay unknown, cache included, until one succeeds, as a copy would drop every role's agent and model. */
+  const agentsFailed = signal<ReadonlySet<string>>(new Set());
+  const agentSeqs = new Map<string, number>();
+  const markAgents = (id: string, seq: number, failed: boolean) => {
+    if (agentSeqs.get(id) !== seq || agentsFailed().has(id) === failed) return;
+    const next = new Set(agentsFailed());
+    if (failed) next.add(id);
+    else next.delete(id);
+    agentsFailed.set(next);
+  };
+  const agentsKnown = () => !agentsFailed().has(props.machineId() ?? "");
   let activeMachine: string | null = null;
   let wasOnline = false;
 
@@ -98,16 +109,25 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   const fetchAgents = (id: string, gen: number, force: boolean): Promise<AgentInfo[]> => {
     if (!force && agentRefreshInFlight) return agentRefreshInFlight;
     const seq = ++agentLoadSeq;
+    agentSeqs.set(id, seq);
     const req = props
       .onListAgents(id)
-      .then((res) => {
-        if (gen === machineGen && seq === agentLoadSeq) {
-          agents.set(res.agents);
-          agentsReady = true;
-          if (workflowsReady) loaded.set(true);
-        }
-        return res.agents;
-      })
+      .then(
+        (res) => {
+          markAgents(id, seq, false);
+          if (gen === machineGen && seq === agentLoadSeq) {
+            agents.set(res.agents);
+            agentsReady = true;
+            if (workflowsReady) loaded.set(true);
+          }
+          return res.agents;
+        },
+        (e) => {
+          markAgents(id, seq, true);
+          if (gen === machineGen && seq === agentLoadSeq) agents.set([]);
+          throw e;
+        },
+      )
       .finally(() => {
         if (agentRefreshInFlight === req) agentRefreshInFlight = null;
       });
@@ -189,7 +209,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
       }
       const cachedWf = untracked(() => props.initialWorkflows?.(id) ?? []);
       const cachedAg = untracked(() => props.initialAgents?.(id) ?? []);
-      if (cachedWf.length > 0 && cachedAg.length > 0) {
+      if (cachedWf.length > 0 && cachedAg.length > 0 && !untracked(agentsFailed).has(id)) {
         agents.set([...cachedAg]);
         agentsReady = true;
         workflowsReady = true;
@@ -239,7 +259,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
 
   const startDuplicate = () => {
     const saved = currentSaved();
-    if (busy() || !loaded() || !saved) return;
+    if (busy() || !loaded() || !agentsKnown() || !saved) return;
     setDraft(duplicateDraft(saved, workflows(), agents(), allocKey));
   };
 
@@ -584,7 +604,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                     label={t("workflows.duplicate")}
                     variant="subtle"
                     insideCard
-                    disabled={controlsDisabled() || !loaded()}
+                    disabled={controlsDisabled() || !loaded() || !agentsKnown()}
                     onPress={startDuplicate}
                   />
                 ) : null}

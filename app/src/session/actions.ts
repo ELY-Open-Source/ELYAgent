@@ -1,4 +1,4 @@
-import { effect, signal, untracked } from "nsh";
+import { signal, untracked } from "nsh";
 import { t } from "nsh/i18n";
 import type { machineCatalogs } from "../net/catalog";
 import { Failed, type Core } from "../net/core";
@@ -25,7 +25,7 @@ export type SessionActionsDeps = {
   onDraftGoal: (on: boolean) => void;
 };
 
-/** Encapsulates mid-session config/Goal/Swarm mutations and their per-session inline composer errors. */
+/** Encapsulates mid-session config/Goal/Swarm mutations and their per-session inline composer errors, each kept on its session until that session's next action. */
 export function createSessionActions(deps: SessionActionsDeps) {
   const errors = signal<ReadonlyMap<string, string>>(new Map());
 
@@ -47,21 +47,6 @@ export function createSessionActions(deps: SessionActionsDeps) {
     });
   };
 
-  const clearAllErrors = () => {
-    untracked(() => {
-      if (errors().size > 0) errors.set(new Map());
-    });
-  };
-
-  let lastKey = sessionErrorKey(untracked(deps.selected));
-  effect(() => {
-    const nextKey = sessionErrorKey(deps.selected());
-    if (nextKey !== lastKey) {
-      lastKey = nextKey;
-      clearAllErrors();
-    }
-  });
-
   const send = async (text: string, attach: Attach[]) => {
     const current = deps.selected();
     if (!current) throw new Error("no session selected");
@@ -73,7 +58,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
       await target.call("session.send", attach.length ? { session: current.session, text, attach } : { session: current.session, text });
     } catch (e) {
       console.error(`app: session.send failed for ${key}: ${e}`);
-      if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.send_failed", { reason: e instanceof Failed ? e.failure.message : String(e) }));
+      setError(key, t("composer.error.send_failed", { reason: e instanceof Failed ? e.failure.message : String(e) }));
       throw e;
     }
   };
@@ -92,7 +77,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
       await target.call("session.config", { session: current.session, model, level });
     } catch (e) {
       console.error(`app: session.config failed for ${key}: ${e}`);
-      if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.config_failed"));
+      setError(key, t("composer.error.config_failed"));
       throw e;
     }
   };
@@ -111,7 +96,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
       await target.call("session.config", { session: current.session, permission });
     } catch (e) {
       console.error(`app: session.config permission failed for ${key}: ${e}`);
-      if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.permission_failed"));
+      setError(key, t("composer.error.permission_failed"));
       throw e;
     }
   };
@@ -133,7 +118,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
       await target.call("session.goal", { session: current.session, on, ...(replace ? { replace: true } : {}), ...(limit ? { limit } : {}) });
     } catch (e) {
       console.error(`app: session.goal failed for ${key}: ${e}`);
-      if (sessionErrorKey(deps.selected()) === key) setError(key, t("composer.error.goal_failed"));
+      setError(key, t("composer.error.goal_failed"));
       throw e;
     }
   };
@@ -153,7 +138,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
     } catch (e) {
       console.error(`app: session.swarm failed for ${key}: ${e}`);
       const msgKey = e instanceof Failed && e.failure.kind === "running" ? "composer.error.swarm_busy" : "composer.error.swarm_failed";
-      if (sessionErrorKey(deps.selected()) === key) setError(key, t(msgKey));
+      setError(key, t(msgKey));
       throw e;
     }
   };
@@ -164,7 +149,6 @@ export function createSessionActions(deps: SessionActionsDeps) {
       return key ? (errors().get(key) ?? null) : null;
     },
     clearError,
-    clearAllErrors,
     send,
     updateConfig,
     updatePermission,

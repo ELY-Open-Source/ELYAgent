@@ -56,6 +56,8 @@ export function Suggest(props: {
   keys: () => boolean;
   /** The height, in points, the rows may take before they scroll. */
   room: () => number;
+  /** On a tight screen with the keyboard up the menu drops its heading. */
+  compact: () => boolean;
 }) {
   const kind = untracked(() => props.trigger().kind);
   const listed = signal<{ query: string; entries: readonly FileEntry[] } | "loading" | "failed">(kind === "file" ? "loading" : { query: "", entries: [] });
@@ -130,9 +132,11 @@ export function Suggest(props: {
       accessibilityLabel={t(kind === "command" ? "composer.commands" : "composer.mention")}
       style={{ paddingBottom: space(1), borderBottomWidth: 1, borderColor: hairline(), opacity: reveal, translate: reduceMotion() ? undefined : [0, nudge(reveal)] }}
     >
-      <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, height: row.text - space(2) }}>
-        {t(kind === "command" ? "composer.commands" : "composer.mention")}
-      </Text>
+      {props.compact() ? null : (
+        <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, height: row.text - space(2) }}>
+          {t(kind === "command" ? "composer.commands" : "composer.mention")}
+        </Text>
+      )}
       {note() !== null ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.text }}>
           {listed() === "loading" ? <Spinner size="small" label={t("composer.mention.loading")} /> : null}
