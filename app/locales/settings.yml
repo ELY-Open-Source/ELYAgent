@@ -500,3 +500,90 @@ connection.error.open_url:
 connection.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"
+settings.tab.mcp:
+  en: "MCP"
+  zh-CN: "MCP"
+mcp.loading:
+  en: "Loading"
+  zh-CN: "加载中"
+mcp.offline:
+  en: "Machine offline"
+  zh-CN: "机器已离线"
+mcp.empty:
+  en: "No MCP servers configured"
+  zh-CN: "尚未配置 MCP 服务器"
+mcp.new:
+  en: "Add server"
+  zh-CN: "添加服务器"
+mcp.name:
+  en: "Name"
+  zh-CN: "名称"
+mcp.name.placeholder:
+  en: "github"
+  zh-CN: "github"
+mcp.json:
+  en: "Configuration (JSON)"
+  zh-CN: "配置（JSON）"
+mcp.json.placeholder:
+  en: "{\"command\": \"npx\", \"args\": [\"-y\", \"...\"]}"
+  zh-CN: "{\"command\": \"npx\", \"args\": [\"-y\", \"...\"]}"
+mcp.json.hint:
+  en: "Paste one server object, or a full mcpServers object to add all"
+  zh-CN: "填入单个服务器对象，或粘贴完整的 mcpServers 对象批量添加"
+mcp.masked:
+  en: "Leave •••••• unchanged to keep the saved secret"
+  zh-CN: "保留 •••••• 将继续使用已保存的密钥"
+mcp.save:
+  en: "Save"
+  zh-CN: "保存"
+mcp.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+mcp.delete:
+  en: "Delete"
+  zh-CN: "删除"
+mcp.delete.confirm:
+  en: "Confirm delete"
+  zh-CN: "确认删除"
+mcp.enabled:
+  en: "Enable %{name}"
+  zh-CN: "启用 %{name}"
+mcp.check:
+  en: "Check"
+  zh-CN: "检查"
+mcp.checking:
+  en: "Checking"
+  zh-CN: "检查中"
+mcp.tools:
+  en: "%{count} tools"
+  zh-CN: "%{count} 个工具"
+mcp.missing:
+  en: "Missing variables: %{names}"
+  zh-CN: "缺少环境变量：%{names}"
+mcp.error.json:
+  en: "Invalid JSON"
+  zh-CN: "JSON 格式无效"
+mcp.error.shape:
+  en: "JSON must be a server object or an mcpServers object"
+  zh-CN: "JSON 须为单个服务器对象或 mcpServers 对象"
+mcp.error.name:
+  en: "Enter a name without leading or trailing spaces"
+  zh-CN: "请输入名称，首尾不能含空格"
+mcp.error.duplicate:
+  en: "A server named %{name} already exists"
+  zh-CN: "名为 %{name} 的服务器已存在"
+mcp.error.not_found:
+  en: "Server not found"
+  zh-CN: "服务器不存在"
+mcp.error.failed:
+  en: "Request failed"
+  zh-CN: "请求失败"
+mcp.unsupported:
+  en: "Not passed to unsupported agents: %{agents}"
+  zh-CN: "不支持此传输方式，未传给：%{agents}"
+mcp.reserved:
+  en: "\"ely\" is reserved for Ely's own server and is not passed to agents"
+  zh-CN: "名称 \"ely\" 为 Ely 内置服务器保留，不会传给 agent"
+mcp.error.changed:
+  en: "MCP config changed elsewhere; list reloaded, please try again"
+  zh-CN: "MCP 配置已被外部修改，已重新加载列表，请重试"

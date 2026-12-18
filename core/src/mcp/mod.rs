@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::hash::{DefaultHasher, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,7 @@ use agent_client_protocol::v1::schema::{EnvVariable, HttpHeader, McpServer as Ac
 use tracing::{error, info, warn};
 
 use crate::home;
-use crate::protocol::{McpEntry, McpKind, McpServer, McpServers};
+use crate::protocol::{McpEntry, McpKind, McpList, McpServer, McpServers};
 
 mod check;
 pub mod serve;
@@ -33,6 +34,8 @@ pub enum McpError {
     NotFound(String),
     /// The server did not start or answer the handshake; the text is its own error.
     Check(String),
+    /// The file is no longer the one a save was built on.
+    Changed,
     Io(String),
 }
 
@@ -42,6 +45,7 @@ impl fmt::Display for McpError {
             Self::Invalid(m) => write!(f, "mcp.json: {m}"),
             Self::NotFound(name) => write!(f, "no MCP server named {name}"),
             Self::Check(m) => f.write_str(m),
+            Self::Changed => f.write_str("mcp.json changed since it was read"),
             Self::Io(m) => write!(f, "mcp.json: {m}"),
         }
     }
@@ -53,10 +57,15 @@ pub fn path(dir: &Path) -> PathBuf {
 
 /// The saved servers; a missing file holds none.
 pub fn load(dir: &Path) -> Result<McpServers, McpError> {
+    read(dir).map(|(servers, _)| servers)
+}
+
+/// The saved servers and the revision of the file's bytes, the empty revision for a missing file.
+fn read(dir: &Path) -> Result<(McpServers, String), McpError> {
     let file = path(dir);
     let body = match fs::read(&file) {
         Ok(body) => body,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(McpServers::default()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((McpServers::default(), revision(b""))),
         Err(e) => return Err(McpError::Io(format!("read {}: {e}", file.display()))),
     };
     if body.len() > LIMIT {
@@ -64,12 +73,29 @@ pub fn load(dir: &Path) -> Result<McpServers, McpError> {
     }
     let servers: McpServers = serde_json::from_slice(&body).map_err(|e| McpError::Invalid(format!("{}: {e}", file.display())))?;
     validate(&servers)?;
-    Ok(servers)
+    Ok((servers, revision(&body)))
 }
 
-/// Validates `next`, puts back the saved value of each masked one and writes the file owner-only; returns what was written.
-pub fn save(dir: &Path, mut next: McpServers) -> Result<McpServers, McpError> {
-    let saved = load(dir)?;
+/// A hash of the file's bytes, which a hand edit changes too.
+fn revision(body: &[u8]) -> String {
+    let mut h = DefaultHasher::new();
+    h.write(body);
+    format!("{:016x}", h.finish())
+}
+
+/// What `mcp.list` replies: the masked servers and the file's revision.
+pub fn listed(dir: &Path) -> Result<McpList, McpError> {
+    let (servers, revision) = read(dir)?;
+    Ok(McpList { servers: entries(&servers), revision })
+}
+
+/// Validates `next`, puts back the saved value of each masked one and writes the file owner-only, only while the file is still at `base`; returns what was written and its revision.
+pub fn save(dir: &Path, base: &str, mut next: McpServers) -> Result<(McpServers, String), McpError> {
+    let (saved, now) = read(dir)?;
+    if now != base {
+        warn!(base, now, "mcp.save refused: mcp.json changed since the page read it");
+        return Err(McpError::Changed);
+    }
     for (name, server) in &mut next.servers {
         let old = saved.servers.get(name);
         unmask(name, "env", &mut server.env, old.map(|o| &o.env))?;
@@ -83,7 +109,7 @@ pub fn save(dir: &Path, mut next: McpServers) -> Result<McpServers, McpError> {
     let file = path(dir);
     home::write_file(&file, &body).map_err(|e| McpError::Io(format!("write {}: {e}", file.display())))?;
     info!(file = %file.display(), servers = next.servers.len(), "mcp.json saved");
-    Ok(next)
+    Ok((next, revision(&body)))
 }
 
 fn unmask(name: &str, field: &str, values: &mut BTreeMap<String, String>, old: Option<&BTreeMap<String, String>>) -> Result<(), McpError> {

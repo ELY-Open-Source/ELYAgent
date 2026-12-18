@@ -570,38 +570,44 @@ export const requests: Request[] = [
     "id": 58,
     "method": "mcp.save",
     "params": {
-      "mcpServers": {}
+      "revision": "",
+      "servers": {
+        "mcpServers": {}
+      }
     }
   },
   {
     "id": 59,
     "method": "mcp.save",
     "params": {
-      "mcpServers": {
-        "e": {
-          "type": "sse",
-          "url": "u"
-        },
-        "h": {
-          "type": "http",
-          "url": "u",
-          "headers": {
-            "H": "v"
-          }
-        },
-        "i": {
-          "type": "stdio",
-          "command": "c"
-        },
-        "s": {
-          "command": "c",
-          "args": [
-            "a"
-          ],
-          "env": {
-            "K": "v"
+      "revision": "0123456789abcdef",
+      "servers": {
+        "mcpServers": {
+          "e": {
+            "type": "sse",
+            "url": "u"
           },
-          "disabled": true
+          "h": {
+            "type": "http",
+            "url": "u",
+            "headers": {
+              "H": "v"
+            }
+          },
+          "i": {
+            "type": "stdio",
+            "command": "c"
+          },
+          "s": {
+            "command": "c",
+            "args": [
+              "a"
+            ],
+            "env": {
+              "K": "v"
+            },
+            "disabled": true
+          }
         }
       }
     }
@@ -610,7 +616,8 @@ export const requests: Request[] = [
     "id": 60,
     "method": "mcp.check",
     "params": {
-      "name": "s"
+      "name": "s",
+      "revision": "0"
     }
   },
   {
@@ -2303,18 +2310,21 @@ export const frames: Frame[] = [
     "id": 34,
     "reply": {
       "method": "mcp.list",
-      "result": [
-        {
-          "name": "n",
-          "server": {
-            "type": "http",
-            "url": "u"
-          },
-          "missing": [
-            "V"
-          ]
-        }
-      ]
+      "result": {
+        "servers": [
+          {
+            "name": "n",
+            "server": {
+              "type": "http",
+              "url": "u"
+            },
+            "missing": [
+              "V"
+            ]
+          }
+        ],
+        "revision": "r"
+      }
     }
   },
   {
@@ -2322,7 +2332,10 @@ export const frames: Frame[] = [
     "id": 35,
     "reply": {
       "method": "mcp.save",
-      "result": []
+      "result": {
+        "servers": [],
+        "revision": "r"
+      }
     }
   },
   {

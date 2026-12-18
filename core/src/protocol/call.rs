@@ -73,12 +73,12 @@ pub enum Call {
     /// The MCP servers in `mcp.json`, `env` and `headers` literals masked.
     #[serde(rename = "mcp.list")]
     McpList,
-    /// Replaces every server; a masked value keeps the saved one of that server and key.
+    /// Replaces every server while the file is still at `revision`; a masked value keeps the saved one of that server and key.
     #[serde(rename = "mcp.save")]
-    McpSave(McpServers),
-    /// Starts or reaches one saved server, does the MCP handshake and lists its tools.
+    McpSave(McpSave),
+    /// Starts or reaches one saved server, as of the list's revision, does the MCP handshake and lists its tools.
     #[serde(rename = "mcp.check")]
-    McpCheck(Named),
+    McpCheck(McpCheck),
     /// The user's skills and those of `folder`, a usable folder skill winning a shared name; without `folder`, those of every folder with a session. Pages in path order after `after`.
     #[serde(rename = "skills.list")]
     SkillsList(SkillsQuery),
@@ -550,6 +550,22 @@ pub struct AutomationId {
 pub struct McpServers {
     #[serde(rename = "mcpServers")]
     pub servers: std::collections::BTreeMap<String, McpServer>,
+}
+
+/// `mcp.check`: the server's name and the revision of the list that shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct McpCheck {
+    pub name: String,
+    pub revision: String,
+}
+
+/// `mcp.save`: the whole file and the revision of the list it was built from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct McpSave {
+    pub revision: String,
+    pub servers: McpServers,
 }
 
 /// One server: `command`, `args` and `env` for stdio; `type`, `url` and `headers` for http and sse; `${NAME}` takes Core's environment variable.

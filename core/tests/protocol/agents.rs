@@ -144,7 +144,7 @@ async fn agents_list_uses_scan_and_catalog_caches_and_honors_refresh() {
     assert_eq!(hits(&acp_hits), 1);
     let caps = |list: &Value| list["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == "fast").unwrap()["caps"].clone();
     let modes = json!([{"id": "default", "name": "Default"}, {"id": "read-only", "name": "Read-Only"}, {"id": "plan", "name": "Plan"}, {"id": "agent", "name": "Agent"}]);
-    let want = json!({"resume": true, "fork": true, "image": true, "resource": true, "modes": modes, "auth": auth()});
+    let want = json!({"resume": true, "fork": true, "image": true, "resource": true, "http": false, "sse": false, "modes": modes, "auth": auth()});
     assert_eq!(caps(&cat1), want);
 
     client.ok("agents.list", json!({"catalog": "fast"})).await;

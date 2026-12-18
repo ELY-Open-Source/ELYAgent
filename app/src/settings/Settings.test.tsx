@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
-const TABS = ["connection", "agents", "workflows", "appearance", "language", "shortcuts"] as const;
+const TABS = ["connection", "agents", "workflows", "mcp", "appearance", "language", "shortcuts"] as const;
 
 test("settings sidebar stacks back button, title, and 5 vertical pages with liquid highlight, switches themes and language live", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);

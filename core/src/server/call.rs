@@ -13,7 +13,7 @@ use crate::git;
 use crate::mcp;
 use crate::skills;
 use crate::update;
-use crate::protocol::{Call, Create, Creator, ErrorKind, Failure, FileText, Followup, GitAction, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
+use crate::protocol::{Call, Create, Creator, ErrorKind, Failure, FileText, Followup, GitAction, McpList, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
 use crate::session::{New, Note, Swarm};
 use crate::workflow;
 use crate::store;
@@ -141,14 +141,16 @@ impl Core {
             Call::McpList => {
                 let _settings = self.settings.lock().await;
                 let dir = self.dir.clone();
-                blocking("mcp.list", move || mcp::load(&dir).map(|s| mcp::entries(&s)).map_err(Failure::from)).await.map(Reply::McpList)
+                blocking("mcp.list", move || mcp::listed(&dir).map_err(Failure::from)).await.map(Reply::McpList)
             }
-            Call::McpSave(servers) => {
+            Call::McpSave(req) => {
                 let _settings = self.settings.lock().await;
                 let dir = self.dir.clone();
-                blocking("mcp.save", move || mcp::save(&dir, servers).map(|s| mcp::entries(&s)).map_err(Failure::from)).await.map(Reply::McpSave)
+                blocking("mcp.save", move || mcp::save(&dir, &req.revision, req.servers).map(|(s, revision)| McpList { servers: mcp::entries(&s), revision }).map_err(Failure::from))
+                    .await
+                    .map(Reply::McpSave)
             }
-            Call::McpCheck(n) => Ok(Reply::McpCheck(McpTools { tools: mcp::check(&self.dir, &n.name).await? })),
+            Call::McpCheck(n) => Ok(Reply::McpCheck(McpTools { tools: mcp::check(&self.dir, &n.name, &n.revision).await? })),
             Call::SkillsList(q) => {
                 let (dir, home) = (self.dir.clone(), self.home.clone());
                 let (folders, one) = match q.folder {

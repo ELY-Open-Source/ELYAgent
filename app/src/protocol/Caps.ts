@@ -3,6 +3,10 @@ import type { Auth } from "./Auth";
 import type { Choice } from "./Choice";
 
 /**
- * What an agent offers, read from `initialize` and a new session: resume, fork, image and resource prompts, session modes and `authenticate` methods.
+ * What an agent offers, read from `initialize` and a new session: resume, fork, image and resource prompts, MCP servers over http and sse, session modes and `authenticate` methods.
  */
-export type Caps = { resume: boolean, fork: boolean, image: boolean, resource: boolean, modes: Array<Choice>, auth: Array<Auth>, };
+export type Caps = { resume: boolean, fork: boolean, image: boolean, resource: boolean, 
+/**
+ * None when read before Core recorded MCP transports, which marks nothing.
+ */
+http?: boolean, sse?: boolean, modes: Array<Choice>, auth: Array<Auth>, };

@@ -223,13 +223,20 @@ pub fn value_text(value: &SessionConfigOptionValue) -> String {
     }
 }
 
-/// What an agent offers, read from `initialize` and a new session: resume, fork, image and resource prompts, session modes and `authenticate` methods.
+/// What an agent offers, read from `initialize` and a new session: resume, fork, image and resource prompts, MCP servers over http and sse, session modes and `authenticate` methods.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Caps {
     pub resume: bool,
     pub fork: bool,
     pub image: bool,
     pub resource: bool,
+    /// None when read before Core recorded MCP transports, which marks nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub http: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sse: Option<bool>,
     pub modes: Vec<Choice>,
     pub auth: Vec<Auth>,
 }
@@ -442,5 +449,14 @@ mod tests {
         assert_eq!(AcpError::from_acp(omp), AcpError::NeedsLogin("No model selected".into()));
         let omp_data = agent_client_protocol::Error::internal_error().data("No model selected. Configure an API key.");
         assert!(matches!(AcpError::from_acp(omp_data), AcpError::NeedsLogin(m) if m.contains("No model selected")));
+    }
+
+    #[test]
+    fn t131_capabilities_saved_before_mcp_transports_leave_them_unknown() {
+        let old: Caps = serde_json::from_value(json!({"resume": true, "fork": false, "image": false, "resource": false, "modes": [], "auth": []})).unwrap();
+        assert_eq!((old.http, old.sse), (None, None));
+        assert!(serde_json::to_value(&old).unwrap().get("http").is_none(), "unknown stays absent on the wire");
+        let known = Caps { http: Some(false), sse: Some(true), ..Caps::default() };
+        assert_eq!(serde_json::from_value::<Caps>(serde_json::to_value(&known).unwrap()).unwrap(), known);
     }
 }

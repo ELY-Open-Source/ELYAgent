@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout};
 use tracing::{debug, info, warn};
 
-use super::{MASK, McpError, kind, load, resolve};
+use super::{MASK, McpError, kind, read, resolve};
 use crate::protocol::{McpKind, McpServer};
 
 /// First runs of `npx` servers download packages, so a check gets a minute.
@@ -20,9 +20,13 @@ const PROTOCOL: &str = "2025-06-18";
 /// The tail of a stdio server's stderr kept for its error.
 const STDERR_TAIL: usize = 4096;
 
-/// Checks the saved server `name` and returns its tool names; the error is the server's own, its env and header values masked.
-pub async fn check(dir: &Path, name: &str) -> Result<Vec<String>, McpError> {
-    let servers = load(dir)?;
+/// Checks the saved server `name` while the file is still at `base`, and returns its tool names; the error is the server's own, its env and header values masked.
+pub async fn check(dir: &Path, name: &str, base: &str) -> Result<Vec<String>, McpError> {
+    let (servers, now) = read(dir)?;
+    if now != base {
+        warn!(server = %name, base, now, "mcp.check refused: mcp.json changed since the page read it");
+        return Err(McpError::Changed);
+    }
     let server = servers.servers.get(name).ok_or_else(|| McpError::NotFound(name.to_owned()))?;
     let server = resolve(server, &|n| std::env::var(n).ok()).map_err(McpError::Check)?;
     info!(server = %name, kind = ?kind(&server), "MCP check");

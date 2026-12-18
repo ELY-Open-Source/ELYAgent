@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use common::workdir;
-use ely::mcp::{McpError, TIMEOUT, check};
+use ely::mcp::{McpError, TIMEOUT, listed};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -25,6 +25,11 @@ async fn serve(app: Router) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}")
+}
+
+/// Checks `name` on the file's current revision.
+async fn check(dir: &Path, name: &str) -> Result<Vec<String>, McpError> {
+    ely::mcp::check(dir, name, &listed(dir).unwrap().revision).await
 }
 
 fn reply(id: &Value, result: Value) -> Value {
@@ -49,12 +54,14 @@ async fn a_stdio_server_lists_every_page_of_tools_with_its_variables_filled_in()
     let gap = check(&dir, "gap").await;
     let absent = check(&dir, "absent").await;
     let unknown = check(&dir, "nope").await;
+    let stale = ely::mcp::check(&dir, "ok", "0").await;
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(ok.unwrap(), ["echo", "time", "xely"], "a line that is not JSON is skipped and both pages are read");
     assert!(matches!(&fails, Err(McpError::Check(m)) if m.contains("boom: ••••••") && !m.contains("test-key")), "the server's stderr is in the error, env values masked: {fails:?}");
     assert!(matches!(&gap, Err(McpError::Check(m)) if m.contains("ELY_TEST_SURELY_UNSET_9F3")), "{gap:?}");
     assert!(matches!(&absent, Err(McpError::Check(m)) if m.contains("ely-no-such-command-9f3")), "{absent:?}");
     assert!(matches!(unknown, Err(McpError::NotFound(_))));
+    assert!(matches!(stale, Err(McpError::Changed)), "T131: a check on a revision the file has left starts nothing: {stale:?}");
     assert_eq!(TIMEOUT.as_secs(), 60);
 }
 

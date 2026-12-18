@@ -41,7 +41,7 @@ async fn a_stub_without_load_or_tool_calls_is_unusable_and_one_that_cannot_start
     let root = workdir("check-unusable");
     let dir = check::workdir(&root, "stub").unwrap();
     let (plain, seen) = check::run(&stub(&[]), &dir).await;
-    assert!(matches!(seen, Some((_, Opening::Opened))), "{seen:?}");
+    assert!(matches!(&seen, Some((caps, Opening::Opened)) if caps.http == Some(false) && caps.sse == Some(false)), "{seen:?}");
     assert_eq!(plain.get(&Item::Stream), Some(&Outcome::Pass));
     assert!(failed(plain.get(&Item::Resume)) && failed(plain.get(&Item::Auto)), "{plain:?}");
     assert_eq!(plain.get(&Item::ReadOnly), Some(&Outcome::Fail { detail: "the agent made no tool call to write probe.txt".into() }));
@@ -55,6 +55,16 @@ async fn a_stub_without_load_or_tool_calls_is_unusable_and_one_that_cannot_start
     let (locked, seen) = check::run(&stub(&["--rich", "--login"]), &dir).await;
     assert!(failed(locked.get(&Item::Stream)), "{locked:?}");
     assert!(matches!(&seen, Some((caps, Opening::NeedsLogin)) if caps.auth.iter().any(|a| a.id == "ely-login")), "{seen:?}");
+    check::remove(&dir);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn t131_the_handshake_records_whether_the_agent_takes_mcp_over_http_and_sse() {
+    let root = workdir("check-mcp-caps");
+    let dir = check::workdir(&root, "stub").unwrap();
+    let (_, seen) = check::run(&stub(&["--mcp-caps"]), &dir).await;
+    assert!(matches!(&seen, Some((caps, Opening::Opened)) if caps.http == Some(true) && caps.sse == Some(true)), "{seen:?}");
     check::remove(&dir);
     fs::remove_dir_all(&root).unwrap();
 }

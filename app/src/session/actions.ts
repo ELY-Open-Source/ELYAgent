@@ -12,6 +12,8 @@ import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
 import type { QueueAction } from "../protocol/QueueAction";
 import type { SkillEntry } from "../protocol/SkillEntry";
+import type { McpCheck } from "../protocol/McpCheck";
+import type { McpSave } from "../protocol/McpSave";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { Update } from "../protocol/Update";
 import type { ThreadSelection } from "../tree/model";
@@ -224,6 +226,9 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
         return { workflows: null, listError: e };
       }
     },
+    listMcp: (machineId: string) => requireCore(machineId).call("mcp.list"),
+    saveMcp: (machineId: string, req: McpSave) => requireCore(machineId).call("mcp.save", req),
+    checkMcp: (machineId: string, req: McpCheck) => requireCore(machineId).call("mcp.check", req),
     deleteWorkflow: async (machineId: string, name: string) => {
       await requireCore(machineId).call("workflows.delete", { name });
       try {

@@ -36,6 +36,8 @@ pub enum ErrorKind {
     McpNotFound,
     /// An MCP server did not start or answer the handshake; `message` is its own error.
     McpCheck,
+    /// `mcp.json` changed after the page read the revision its save carried.
+    McpChanged,
     SkillNotFound,
     AutomationNotFound,
     /// A Worker role names an agent that has not passed the self-check for Worker use.
@@ -118,6 +120,7 @@ impl From<McpError> for Failure {
             McpError::Invalid(_) => ErrorKind::Invalid,
             McpError::NotFound(_) => ErrorKind::McpNotFound,
             McpError::Check(_) => ErrorKind::McpCheck,
+            McpError::Changed => ErrorKind::McpChanged,
             McpError::Io(_) => ErrorKind::Io,
         };
         Self { kind, message: e.to_string() }

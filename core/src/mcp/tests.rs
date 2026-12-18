@@ -82,7 +82,7 @@ fn servers_are_validated_by_transport() {
 fn the_list_masks_literals_and_save_puts_them_back() {
     let d = dir("mcp-mask");
     let saved = parse(&format!(r#"{{"mcpServers": {{"s": {{"command": "c", "env": {{"TOKEN": "secret", "HOME_DIR": "${{PATH}}", "MIX": "a${{PATH}}"}}}}, "h": {{"type": "http", "url": "http://h/${{{UNSET}}}", "headers": {{"Authorization": "Bearer secret"}}}}}}}}"#));
-    save(&d, saved.clone()).unwrap();
+    save(&d, &read(&d).unwrap().1, saved.clone()).unwrap();
     let listed = entries(&load(&d).unwrap());
     let s = &listed.iter().find(|e| e.name == "s").unwrap();
     assert_eq!((s.server.env["TOKEN"].as_str(), s.server.env["HOME_DIR"].as_str(), s.server.env["MIX"].as_str()), (MASK, "${PATH}", MASK));
@@ -90,11 +90,11 @@ fn the_list_masks_literals_and_save_puts_them_back() {
     let h = &listed.iter().find(|e| e.name == "h").unwrap();
     assert_eq!((h.server.headers["Authorization"].as_str(), h.missing.as_slice()), (MASK, [UNSET.to_owned()].as_slice()));
     let back = McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect() };
-    let written = save(&d, back).unwrap();
+    let written = save(&d, &read(&d).unwrap().1, back).unwrap().0;
     let mut renamed = written.clone();
     let moved = renamed.servers.remove("s").unwrap();
     renamed.servers.insert("t".to_owned(), McpServer { env: BTreeMap::from([("TOKEN".to_owned(), MASK.to_owned())]), ..moved });
-    let orphan = save(&d, renamed);
+    let orphan = save(&d, &read(&d).unwrap().1, renamed);
     let on_disk = load(&d).unwrap();
     #[cfg(unix)]
     let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(path(&d)).unwrap().permissions()) & 0o777;
@@ -163,9 +163,9 @@ proptest! {
             (n, s)
         }).collect() };
         let d = dir("prop-mcp-mask");
-        let first = save(&d, saved.clone());
+        let first = save(&d, &read(&d).unwrap().1, saved.clone()).map(|(s, _)| s);
         let listed = entries(&saved);
-        let again = save(&d, McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect() });
+        let again = save(&d, &read(&d).unwrap().1, McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect() }).map(|(s, _)| s);
         fs::remove_dir_all(&d).unwrap();
         prop_assert_eq!(first.unwrap(), saved.clone());
         prop_assert_eq!(again.unwrap(), saved.clone());
@@ -207,7 +207,7 @@ fn t109_masking_covers_every_form_and_a_cut_tail() {
 fn t109_mcp_json_stays_under_the_limit() {
     let d = dir("mcp-limit");
     let big = McpServers { servers: BTreeMap::from([("s".into(), McpServer { command: Some("c".into()), args: vec!["x".repeat(LIMIT)], disabled: true, ..McpServer::default() })]) };
-    let saved = save(&d, big);
+    let saved = save(&d, &read(&d).unwrap().1, big);
     let written = path(&d).exists();
     fs::write(path(&d), format!(r#"{{"mcpServers": {{"s": {{"command": "{}"}}}}}}"#, "c".repeat(LIMIT))).unwrap();
     let loaded = load(&d);
@@ -215,4 +215,27 @@ fn t109_mcp_json_stays_under_the_limit() {
     assert!(matches!(&saved, Err(McpError::Invalid(m)) if m.contains("over")), "{saved:?}");
     assert!(!written, "a refused save writes nothing");
     assert!(matches!(&loaded, Err(McpError::Invalid(m)) if m.contains("over")), "{loaded:?}");
+}
+
+/// T131: a save carries the revision it was built on; a second save on that revision, or one after a hand edit, is refused and leaves the file.
+#[test]
+fn t131_a_save_on_a_revision_the_file_has_left_is_refused() {
+    let d = dir("mcp-revision");
+    let (_, empty) = read(&d).unwrap();
+    let one = parse(r#"{"mcpServers": {"a": {"command": "a"}}}"#);
+    let two = parse(r#"{"mcpServers": {"b": {"command": "b"}}}"#);
+    let (_, first) = save(&d, &empty, one.clone()).unwrap();
+    let stale = save(&d, &empty, two.clone());
+    let after = read(&d).unwrap();
+    fs::write(path(&d), r#"{"mcpServers": {"a": {"command": "hand"}}}"#).unwrap();
+    let (_, edited) = read(&d).unwrap();
+    let late = save(&d, &first, two.clone());
+    let (_, last) = save(&d, &edited, two.clone()).unwrap();
+    let on_disk = read(&d).unwrap();
+    fs::remove_dir_all(&d).unwrap();
+    assert!(matches!(stale, Err(McpError::Changed)), "{stale:?}");
+    assert_eq!(after, (one, first.clone()), "the refused save left the file, and a save's revision is the one a read then gives");
+    assert_ne!(edited, first, "a hand edit changes the revision");
+    assert!(matches!(late, Err(McpError::Changed)), "{late:?}");
+    assert_eq!(on_disk, (two, last));
 }

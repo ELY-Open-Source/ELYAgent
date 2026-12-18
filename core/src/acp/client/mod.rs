@@ -313,7 +313,8 @@ impl Connection {
     pub fn caps(&self, modes: Vec<Choice>) -> Caps {
         let prompt = &self.init.agent_capabilities.prompt_capabilities;
         let auth = self.init.auth_methods.iter().filter_map(auth).collect();
-        Caps { resume: self.can_load(), fork: self.can_fork(), image: prompt.image, resource: prompt.embedded_context, modes, auth }
+        let (http, sse) = self.mcp();
+        Caps { resume: self.can_load(), fork: self.can_fork(), image: prompt.image, resource: prompt.embedded_context, http: Some(http), sse: Some(sse), modes, auth }
     }
 
     /// Whether the agent takes MCP servers over http and over sse, from `initialize`.

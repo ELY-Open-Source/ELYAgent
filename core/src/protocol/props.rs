@@ -79,9 +79,9 @@ fn corpus() -> Vec<Value> {
         ("link.set", json!({"via": "cloudflare", "url": "u", "code": "c"})),
         ("link.set", json!({"via": "tailscale"})),
         ("mcp.list", Value::Null),
-        ("mcp.save", json!({"mcpServers": {}})),
-        ("mcp.save", json!({"mcpServers": {"s": {"command": "c", "args": ["a"], "env": {"K": "v"}, "disabled": true}, "i": {"type": "stdio", "command": "c"}, "h": {"type": "http", "url": "u", "headers": {"H": "v"}}, "e": {"type": "sse", "url": "u"}}})),
-        ("mcp.check", json!({"name": "s"})),
+        ("mcp.save", json!({"revision": "", "servers": {"mcpServers": {}}})),
+        ("mcp.save", json!({"revision": "0123456789abcdef", "servers": {"mcpServers": {"s": {"command": "c", "args": ["a"], "env": {"K": "v"}, "disabled": true}, "i": {"type": "stdio", "command": "c"}, "h": {"type": "http", "url": "u", "headers": {"H": "v"}}, "e": {"type": "sse", "url": "u"}}}})),
+        ("mcp.check", json!({"name": "s", "revision": "0"})),
         ("skills.list", json!({})),
         ("skills.list", json!({"folder": "f", "after": "p"})),
         ("skills.update", json!({"name": "n", "enabled": false})),
@@ -274,8 +274,8 @@ fn i41_generated_types_accept_core_json() {
         Reply::LinkGet(Link { via: None, online: false, revoked: false, expired: false }),
         Reply::LinkSet { login: None, id: Some("i".into()) },
         Reply::LinkSet { login: Some("l".into()), id: None },
-        Reply::McpList(vec![McpEntry { name: "n".into(), server: McpServer { kind: Some(McpKind::Http), url: Some("u".into()), ..McpServer::default() }, missing: vec!["V".into()] }]),
-        Reply::McpSave(Vec::new()),
+        Reply::McpList(McpList { servers: vec![McpEntry { name: "n".into(), server: McpServer { kind: Some(McpKind::Http), url: Some("u".into()), ..McpServer::default() }, missing: vec!["V".into()] }], revision: "r".into() }),
+        Reply::McpSave(McpList { servers: Vec::new(), revision: "r".into() }),
         Reply::McpCheck(McpTools { tools: vec!["t".into()] }),
         Reply::SkillsList(SkillPage {
             skills: vec![

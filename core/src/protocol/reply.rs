@@ -67,9 +67,9 @@ pub enum Reply {
     #[serde(rename = "workflows.delete")]
     WorkflowsDelete,
     #[serde(rename = "mcp.list")]
-    McpList(Vec<McpEntry>),
+    McpList(McpList),
     #[serde(rename = "mcp.save")]
-    McpSave(Vec<McpEntry>),
+    McpSave(McpList),
     #[serde(rename = "mcp.check")]
     McpCheck(McpTools),
     #[serde(rename = "skills.list")]
@@ -213,6 +213,13 @@ pub struct McpEntry {
     pub server: McpServer,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
+}
+
+/// The servers as the settings page shows them and the revision of the file they come from, which a save carries back.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct McpList {
+    pub servers: Vec<McpEntry>,
+    pub revision: String,
 }
 
 /// One skill: `path` is its folder, `folder` the session folder it comes from (none for the user's own), `problem` why it cannot be used.
