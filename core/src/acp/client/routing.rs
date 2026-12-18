@@ -3,10 +3,9 @@ use agent_client_protocol::v1::schema::{
     SessionUpdate, ToolKind,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
-use super::{Asks, Pending, Policy, Routes, Sink, Sinks, Stage, Worker, lock};
+use super::{Answer, Asks, Pending, Policy, Routes, Sink, Sinks, Stage, Worker, lock};
 use crate::acp::event::{self, AcpError, Ask, Event, Permit};
 use crate::acp::permission;
 
@@ -97,26 +96,19 @@ pub(super) fn hold(routes: &Routes, id: &str, epoch: u64, worker: Worker) {
     }
 }
 
-/// How a permission request is answered: by rules now, or by the user later.
-pub(super) enum Reply {
-    Now(RequestPermissionResponse),
-    Later(oneshot::Receiver<RequestPermissionResponse>),
-}
-
 /// Forwards the request of a Ready `Ask` session to its receiver, or to the shared channel until `adopt` sets one; other requests are answered by rules.
-pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(String, Event)>, asks: &Asks, request: &RequestPermissionRequest) -> Reply {
+pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(String, Event)>, asks: &Asks, request: &RequestPermissionRequest, reply: Answer) -> Result<(), agent_client_protocol::Error> {
     let sid = request.session_id.to_string();
     if lock(routes).get(&sid).map(|r| (r.policy, r.stage)) != Some((Policy::Ask, Stage::Ready)) {
-        return Reply::Now(answer(routes, request));
+        return reply(answer(routes, request));
     }
     let mut bytes = [0u8; 16];
     if let Err(e) = getrandom::fill(&mut bytes) {
         error!(session = %sid, error = %e, "no random id for a permission request; cancelled");
-        return Reply::Now(cancelled());
+        return reply(cancelled());
     }
     let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind }).collect();
-    let (reply, rx) = oneshot::channel();
     lock(asks).insert(id.clone(), Pending { session: sid.clone(), options: options.iter().map(|o| o.id.clone()).collect(), reply });
     info!(session = %sid, %id, tool = %request.tool_call.tool_call_id, options = options.len(), "permission forwarded");
     let event = Event::Permission(Ask { id, tool: event::tool_update(request.tool_call.clone()), options });
@@ -126,25 +118,23 @@ pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(Stri
         None if shared.send((sid.clone(), event)).is_err() => warn!(session = %sid, "event receiver dropped"),
         None => {}
     }
-    Reply::Later(rx)
+    Ok(())
 }
 
-/// Answers a forwarded permission request of `session` with one of the agent's options, running `record` while it is held so a closing connection cannot clear it in between; sends nothing if `record` fails.
+/// Sends one of the agent's options for a forwarded request of `session`, then runs `record`, both under the asks lock; an answer the connection cannot take is not recorded.
 pub(super) fn permit<E>(asks: &Asks, session: &str, id: &str, option: &str, record: impl FnOnce() -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
     let mut asks = lock(asks);
-    if !asks.get(id).is_some_and(|p| p.session == session && !p.reply.is_closed() && p.options.iter().any(|o| o == option)) {
+    if !asks.get(id).is_some_and(|p| p.session == session && p.options.iter().any(|o| o == option)) {
         return Err(AcpError::NoPermit(format!("{id} with option {option}")));
     }
-    if let Err(e) = record() {
-        return Ok(Err(e));
-    }
     let pending = asks.remove(id).ok_or_else(|| AcpError::NoPermit(id.to_owned()))?;
-    info!(%session, %id, %option, "permission answered by the user");
     let response = RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())));
-    if pending.reply.send(response).is_err() {
-        error!(%session, %id, "recorded answer not delivered: the agent stopped waiting");
+    if let Err(e) = (pending.reply)(response) {
+        error!(%session, %id, %option, error = %e, "permission answer not sent: the connection is closing");
+        return Err(AcpError::Agent(format!("permission answer not sent: {e}")));
     }
-    Ok(Ok(()))
+    info!(%session, %id, %option, "permission answered by the user");
+    Ok(record())
 }
 
 pub(super) fn cancelled() -> RequestPermissionResponse {

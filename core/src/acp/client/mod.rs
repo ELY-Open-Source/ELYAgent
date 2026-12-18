@@ -24,7 +24,7 @@ mod props;
 mod tests;
 
 pub use launch::spawn;
-use routing::{Reply, ask, cancelled, notify, usable};
+use routing::{ask, cancelled, notify, usable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
@@ -90,11 +90,14 @@ static ROUTE_EPOCH: AtomicU64 = AtomicU64::new(1);
 /// The session mode id the `plan` permission mode switches to.
 pub const PLAN: &str = "plan";
 
-/// A forwarded permission request: its session, the option ids the agent offered, and where its answer goes.
+/// Hands an answer to the connection; fails once the connection can no longer send.
+type Answer = Box<dyn FnOnce(RequestPermissionResponse) -> Result<(), agent_client_protocol::Error> + Send>;
+
+/// A forwarded permission request: its session, the option ids the agent offered, and how its answer is sent.
 struct Pending {
     session: String,
     options: Vec<String>,
-    reply: oneshot::Sender<RequestPermissionResponse>,
+    reply: Answer,
 }
 
 type Asks = Arc<Mutex<HashMap<String, Pending>>>;
@@ -246,20 +249,7 @@ impl Connection {
                 )
                 .on_receive_request(
                     async move |request: RequestPermissionRequest, responder, _cx| {
-                        let rx = match ask(&permit_routes, &permit_sinks, &permit_events, &permit_asks, &request) {
-                            Reply::Now(response) => return responder.respond(response),
-                            Reply::Later(rx) => rx,
-                        };
-                        tokio::spawn(async move {
-                            let response = rx.await.unwrap_or_else(|_| {
-                                debug!("permission request ended unanswered");
-                                cancelled()
-                            });
-                            if let Err(e) = responder.respond(response) {
-                                warn!(error = %e, "permission answer not sent");
-                            }
-                        });
-                        Ok(())
+                        ask(&permit_routes, &permit_sinks, &permit_events, &permit_asks, &request, Box::new(move |response| responder.respond(response)))
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
@@ -412,18 +402,18 @@ impl Connection {
         };
         for (id, pending) in waiting {
             info!(%session, %id, "waiting permission request cancelled");
-            if pending.reply.send(cancelled()).is_err() {
-                debug!(%session, %id, "cancelled permission request already ended");
+            if let Err(e) = (pending.reply)(cancelled()) {
+                debug!(%session, %id, error = %e, "cancelled permission request already ended");
             }
         }
     }
 
     /// True while the agent still waits on this forwarded request.
     pub fn waits(&self, session: &str, id: &str) -> bool {
-        lock(&self.asks).get(id).is_some_and(|p| p.session == session && !p.reply.is_closed())
+        lock(&self.asks).get(id).is_some_and(|p| p.session == session)
     }
 
-    /// Answers a forwarded permission request of `session` with one of the agent's options, running `record` while it is held so a closing connection cannot clear it in between; sends nothing if `record` fails.
+    /// Sends one of the agent's options for a forwarded request of `session`, then runs `record`, both while the request is held so a closing connection cannot clear it in between; an answer the connection cannot take is not recorded.
     pub fn permit<E>(&self, session: &str, id: &str, option: &str, record: impl FnOnce() -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
         routing::permit(&self.asks, session, id, option, record)
     }

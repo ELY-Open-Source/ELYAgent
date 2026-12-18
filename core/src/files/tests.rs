@@ -271,7 +271,7 @@ fn a_session_directory_turned_into_a_link_is_refused() {
         ("diff", diff(&link, base.as_deref()).map(|_| ())),
         ("diff without a base", diff(&link, None).map(|_| ())),
         ("git status", git(crate::protocol::GitAction::Status)),
-        ("git commit", git(crate::protocol::GitAction::Commit { message: "m".into() })),
+        ("git commit", git(crate::protocol::GitAction::Commit { message: "m".into(), branch: "main".into() })),
     ];
     fs::remove_file(&link).unwrap();
     fs::remove_dir_all(&dir).unwrap();

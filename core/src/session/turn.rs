@@ -49,6 +49,16 @@ struct TurnEnd {
     plan_ready: bool,
 }
 
+/// A start that failed after session.json took its messages and could not be put back; their attachments stay for the restart.
+#[derive(Debug)]
+struct Unrestored;
+
+impl std::fmt::Display for Unrestored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("session.json still lists the message; its attachments are kept")
+    }
+}
+
 impl Sessions {
     /// Runs one turn with `text` and its attachments; while a turn runs the message joins the session's queue and goes out when that turn ends.
     pub fn send(self: &Arc<Self>, id: &str, text: String, list: Vec<protocol::Attach>) -> Result<(), SessionError> {
@@ -68,8 +78,10 @@ impl Sessions {
             }
             self.start(&mut live, id, vec![message.clone()], Duration::ZERO, Origin::User, &[])
         })();
-        if result.is_err() {
-            attach::discard(&self.root.join(id), &[message]);
+        match &result {
+            Err(SessionError::Store(e)) if e.downcast_ref::<Unrestored>().is_some() => warn!(session = %id, "attachments of a failed start kept: session.json still lists them"),
+            Err(_) => attach::discard(&self.root.join(id), &[message]),
+            Ok(()) => {}
         }
         result
     }
@@ -80,7 +92,7 @@ impl Sessions {
         if self.closing.load(Ordering::SeqCst) {
             return Err(SessionError::Closing);
         }
-        if session.turn.is_some() || session.rewinding {
+        if session.turn.is_some() || session.rewinding || session.git_writing.load(Ordering::SeqCst) {
             return Err(SessionError::Running(id.to_owned()));
         }
         busy(live, &session.meta.dir, id, false)?;
@@ -127,6 +139,7 @@ impl Sessions {
             Err(e) => {
                 if let Err(r) = save(&self.root, &before) {
                     error!(session = %id, error = %format!("{r:#}"), "cannot restore session.json after a failed start");
+                    return Err(SessionError::Store(e.context(Unrestored)));
                 }
                 return Err(SessionError::Store(e));
             }
@@ -467,6 +480,7 @@ impl Sessions {
             if told || s.meta.undoable.is_some() {
                 let mut meta = s.meta.clone();
                 meta.undoable = None;
+                meta.partly = false;
                 if told {
                     meta.run.rewound = None;
                 }

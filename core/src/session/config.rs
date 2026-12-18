@@ -374,19 +374,19 @@ impl Sessions {
         }
     }
 
-    /// Merges a live session's options into the catalog cache, and a main session's capabilities with whether its session `opened`.
-    pub(super) fn record_catalog(&self, decl: Decl, ctx: Option<(Found, u64)>, options: Option<Vec<SessionConfigOption>>, fresh_write: bool, caps: Option<(acp::Caps, Opening)>) {
-        let Some((found, spawn_seq)) = ctx else { return };
-        let Some((_, _, catalog)) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    /// Merges a live session's options into the catalog cache, and a main session's capabilities with whether its session `opened`; the returned task does the write.
+    pub(super) fn record_catalog(&self, decl: Decl, ctx: Option<(Found, u64)>, options: Option<Vec<SessionConfigOption>>, fresh_write: bool, caps: Option<(acp::Caps, Opening)>) -> Option<tokio::task::JoinHandle<()>> {
+        let (found, spawn_seq) = ctx?;
+        let (_, _, catalog) = self.caches.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         let write_seq = if fresh_write { catalog.next_generation() } else { spawn_seq };
-        tokio::task::spawn_blocking(move || {
+        Some(tokio::task::spawn_blocking(move || {
             if let Some(options) = options {
                 catalog.merge_options(decl.clone(), found.clone(), &options, spawn_seq, write_seq);
             }
             if let Some((caps, opening)) = caps {
                 catalog.store_caps(&decl, &found, caps, opening, spawn_seq, write_seq);
             }
-        });
+        }))
     }
 
     /// Updates an existing session's model and thinking level within its current agent, and its permission mode when given (applied to a live agent at once); returns the authoritative updated `Meta` (with bumped `rev`).
@@ -427,21 +427,28 @@ impl Sessions {
         Ok(s.meta.clone())
     }
 
-    /// Records the user's choice for a waiting permission request, then answers the agent with it; the thread is the record a restart reconciles against.
+    /// Answers the agent with the user's choice for a waiting permission request, then records it in the thread; when that record fails, session.json keeps the choice for a restart to record.
     pub fn permit(&self, id: &str, ask: &str, option: &str) -> Result<Meta, SessionError> {
         let mut live = self.lock();
         let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let agent = s.agent.clone().filter(|_| !s.stopping && s.meta.permits.iter().any(|p| p == ask));
         let agent = agent.ok_or_else(|| SessionError::Agent(AcpError::NoPermit(format!("{ask} with option {option}")).into()))?;
         let chosen = Kind::Permission { id: ask.to_owned(), tool: None, options: Vec::new(), outcome: Some(Resolution::Chosen(option.to_owned())) };
-        agent.conn.permit(&agent.session, ask, option, || s.record(chosen)).map_err(|e| SessionError::Agent(e.into()))?.map_err(SessionError::Store)?;
+        let recorded = agent.conn.permit(&agent.session, ask, option, || s.record(chosen)).map_err(|e| SessionError::Agent(e.into()))?;
         let mut meta = s.meta.clone();
         meta.permits.retain(|p| p != ask);
+        if recorded.is_err() {
+            meta.run.chosen.insert(ask.to_owned(), option.to_owned());
+        }
         if let Err(e) = s.save_meta(&self.root, &meta, false) {
-            error!(session = %id, permission = %ask, error = %format!("{e:#}"), "cannot save the answered permission request; the thread holds the answer");
+            error!(session = %id, permission = %ask, error = %format!("{e:#}"), "cannot save the answered permission request");
         }
         s.meta = meta;
         s.publish_meta();
+        if let Err(e) = recorded {
+            error!(session = %id, permission = %ask, %option, error = %format!("{e:#}"), "the agent has the answer but the thread did not record it");
+            return Err(SessionError::Store(e));
+        }
         Ok(s.meta.clone())
     }
 
@@ -531,7 +538,11 @@ impl Sessions {
             let (res, options) = open_session(&conn, (&meta.dir, meta.acp.as_deref()), Policy::Plan, modes, [&meta.model, &meta.level], &meta.run.default_levels, servers).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
             let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), Opening::of(&res));
-            self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps));
+            if let Some(write) = self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps))
+                && let Err(e) = write.await
+            {
+                error!(session = %id, error = %e, "the session's capabilities were not recorded");
+            }
             match res {
                 Ok(opened) => Ok((conn, raw, opened, decl.worker.mode, identity)),
                 Err(e) => {

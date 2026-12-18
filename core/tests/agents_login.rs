@@ -416,3 +416,51 @@ async fn a_login_never_authenticated_fails_after_ten_minutes() {
     assert!(frame["error"]["message"].as_str().is_some_and(|m| m.contains("no answer to authenticate within 600 s")), "{frame}");
     assert!(waited + Duration::from_secs(1) >= Duration::from_secs(600) && took < Duration::from_secs(10), "{waited:?} {took:?}");
 }
+
+/// T71 (2): a first prompt that reports a needed login marks the agent even when it fails right after the session opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_needing_login_right_after_opening_marks_the_agent() {
+    for round in 0..5 {
+        let bench = Bench::open("agents-login-first-prompt", |settings, root| {
+            let gate = root.join("gate.txt");
+            fs::write(&gate, "Please log in").unwrap();
+            stub(settings, "gate", &["--limit-file", gate.to_str().unwrap()], true, true);
+        })
+        .await;
+        let project = bench.root.join("project");
+        fs::create_dir(&project).unwrap();
+        let mut ws = bench.client().await;
+        let made = call(&mut ws, 1, "session.create", json!({"dir": project, "agent": "gate", "text": "hi"})).await;
+        assert!(made["reply"]["result"]["id"].is_string(), "{made}");
+        let list = bench.until(&mut ws, "gate", |a| a.is_some_and(|a| a["login"] == json!(true))).await;
+        assert_eq!(agent(&list, "gate")["login"], json!(true), "round {round}: {list}");
+        let gone = call(&mut ws, 2, "session.delete", json!({"session": made["reply"]["result"]["id"]})).await;
+        assert!(gone["reply"]["error"].is_null(), "{gone}");
+        bench.close(vec![ws]).await;
+    }
+}
+
+/// T71 (3): a refresh of the whole list runs a failed self-check of an added agent again, so a login done in a terminal is seen; a plain listing and an already passing agent do not check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_runs_a_failed_self_check_again() {
+    let bench = Bench::open("agents-recheck", |settings, root| {
+        let marker = root.join("logged-in");
+        stub(settings, "term", &["--rich", "--login-file", marker.to_str().unwrap()], false, false);
+        let decl = settings.decls().into_iter().find(|d| d.id == "term").unwrap();
+        settings.set_checks(&decl, ITEMS.into_iter().map(|i| (i, Outcome::Fail { detail: "agent needs login".into() })).collect());
+        stub(settings, "fine", &["--rich"], true, false);
+    })
+    .await;
+    let mut ws = bench.client().await;
+    let plain = call(&mut ws, 1, "agents.list", json!({})).await;
+    fs::write(bench.root.join("logged-in"), "").unwrap();
+    let refreshed = call(&mut ws, 2, "agents.list", json!({"refresh": true})).await;
+    let done = bench.until(&mut ws, "term", |a| a.is_some_and(|a| a["checking"] == json!(false))).await;
+    bench.close(vec![ws]).await;
+    assert_eq!(agent(&plain, "term")["checking"], json!(false), "{plain}");
+    assert_eq!(agent(&refreshed, "term")["checking"], json!(true), "{refreshed}");
+    assert_eq!(agent(&refreshed, "fine")["checking"], json!(false), "{refreshed}");
+    let term = agent(&done, "term");
+    assert_eq!(term["checks"]["stream"]["result"], json!("pass"), "the check ran again with the login: {done}");
+    assert_eq!(term["login"], json!(false), "{done}");
+}

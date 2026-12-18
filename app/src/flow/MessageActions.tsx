@@ -24,6 +24,8 @@ export type MessageActionsProps = {
   onUndo?: () => Promise<void>;
   /** Core says the files are rewound to before this message's turn, undoable. */
   rewound: () => boolean;
+  /** That rewind failed part way. */
+  partly?: () => boolean;
 };
 
 const COPIED_MS = 1500;
@@ -126,7 +128,7 @@ export function MessageActions(props: MessageActionsProps) {
         <View testID={`rewound:${props.id}`} style={{ alignItems: "flex-end", gap: space(1) }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
             <Text class="text-muted-foreground" style={small}>
-              {t("flow.rewound")}
+              {t(props.partly?.() ? "flow.rewound.partial" : "flow.rewound")}
             </Text>
             <ActionKey testID={`undo:${props.id}`} label={t("flow.rewound.undo")} variant="subtle" disabled={busy() || !props.online() || props.running()} onPress={() => void undo()} />
           </View>

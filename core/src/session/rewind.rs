@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 
 use super::disk::{canonical, plain, save};
-use super::{Live, SessionError, Sessions, Working, busy};
-use crate::checkpoint::{self, Spot};
+use super::{GitCall, Live, SessionError, Sessions, busy};
+use crate::checkpoint::{self, Partly, Spot};
 use crate::files::FilesError;
 use crate::store::Status;
 
@@ -83,8 +83,8 @@ impl Sessions {
         Ok((s.meta.dir.clone(), inside(&s.meta.dir, &data).map_err(SessionError::Files)?, s.git.clone()))
     }
 
-    /// Refuses `session.git` on a deleted session or once Core closes, and a write while this session's turn, rewind or Workers, or another session in its directory or one containing it or inside it, run; called with the session's git lock held, the call holds the returned guard until it ends.
-    pub fn git_check(&self, id: &str, write: bool) -> Result<Working, SessionError> {
+    /// Refuses `session.git` on a deleted session or once Core closes, and a write while this session's turn, rewind or Workers, or another session in its directory or one containing it or inside it, run; called with the session's git lock held, the call holds the returned guard until it ends, and a write keeps turns and rewinds from starting there meanwhile.
+    pub fn git_check(&self, id: &str, write: bool) -> Result<GitCall, SessionError> {
         let live = self.lock();
         let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         if self.closing.load(Ordering::SeqCst) {
@@ -95,8 +95,9 @@ impl Sessions {
                 return Err(SessionError::Running(id.to_owned()));
             }
             busy(&live, &s.meta.dir, id, true)?;
+            s.git_writing.store(true, Ordering::SeqCst);
         }
-        Ok(self.work())
+        Ok(GitCall { _working: self.work(), writing: write.then(|| s.git_writing.clone()) })
     }
 
     fn tracked(&self, id: &str, s: &Live) -> Result<Tracked, SessionError> {
@@ -113,13 +114,17 @@ impl Sessions {
         })
     }
 
-    /// Records the repository's common git directory once, where delete finds the refs even after the session directory is gone.
+    /// Records the repository's common git directory, where delete finds the refs even after the session directory is gone, keeping earlier ones.
     fn remember_git(&self, id: &str, spot: &Spot) -> Result<(), FilesError> {
         let git = spot.common_dir()?;
         let mut live = self.lock();
         let Some(s) = live.get_mut(id).filter(|s| s.meta.run.git_dir.as_ref() != Some(&git)) else { return Ok(()) };
         let mut meta = s.meta.clone();
-        meta.run.git_dir = Some(git);
+        meta.run.old_git_dirs.retain(|d| *d != git);
+        if let Some(old) = meta.run.git_dir.replace(git.clone()) {
+            info!(session = %id, old = %old.display(), new = %git.display(), "checkpoints now in another repository; the old one is kept for delete");
+            meta.run.old_git_dirs.push(old);
+        }
         s.save_meta(&self.root, &meta, false).map_err(|e| FilesError::Io(format!("save the session's git directory: {e:#}")))?;
         s.meta = meta;
         Ok(())
@@ -176,7 +181,7 @@ impl Sessions {
             let mut live = self.lock();
             let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             let tracked = self.tracked(id, s)?;
-            if s.turn.is_some() || s.rewinding || s.seats.values().any(|seat| seat.running) {
+            if s.turn.is_some() || s.rewinding || s.git_writing.load(Ordering::SeqCst) || s.seats.values().any(|seat| seat.running) {
                 return Err(SessionError::Running(id.to_owned()));
             }
             if self.closing.load(Ordering::SeqCst) {
@@ -191,27 +196,21 @@ impl Sessions {
         let mut live = self.lock();
         let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         s.rewinding = false;
-        let after = match restored {
-            Ok(after) => after,
-            Err(e) if turn.is_some() && s.meta.undoable.is_some() => {
-                error!(session = %id, ?turn, error = %e, "rewind failed after the undo point may have moved; the earlier rewind is no longer offered for undo");
-                s.meta.undoable = None;
-                s.publish_meta();
-                if let Err(saved) = save(&self.root, &s.meta) {
-                    error!(session = %id, error = %format!("{saved:#}"), "cannot save the session after a failed rewind");
-                }
-                return Err(e);
-            }
-            Err(e) => return Err(e),
-        };
-        s.meta.run.rewound = Some(turn.map_or(Rewound::Undone, Rewound::Turn));
+        let after = restored?;
+        let partly = matches!(after, Some(Partly::Unrestored(_)));
+        s.meta.run.rewound = (!partly).then(|| turn.map_or(Rewound::Undone, Rewound::Turn));
         s.meta.undoable = turn;
+        s.meta.partly = partly;
         s.publish_meta();
         info!(session = %id, ?turn, "session files rewound");
         save(&self.root, &s.meta).map_err(SessionError::Store)?;
         match after {
-            Some(e) => {
+            Some(Partly::Unmarked(e)) => {
                 error!(session = %id, error = %e, "files restored but the undo point was not recorded");
+                Err(SessionError::Files(e))
+            }
+            Some(Partly::Unrestored(e)) => {
+                error!(session = %id, ?turn, error = %e, "rewind failed part way; its undo brings the files from before it back");
                 Err(SessionError::Files(e))
             }
             None => Ok(()),
@@ -222,10 +221,26 @@ impl Sessions {
     pub(super) async fn remove_checkpoints(&self, id: &str) -> Result<(), SessionError> {
         let lock = self.lock().get(id).map(|s| s.checkpoints.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let _held = lock.lock_owned().await;
-        let Some(git) = self.lock().get(id).and_then(|s| s.meta.run.git_dir.clone()) else { return Ok(()) };
+        let dirs: Vec<PathBuf> = self.lock().get(id).map(|s| s.meta.run.old_git_dirs.iter().chain(&s.meta.run.git_dir).cloned().collect()).unwrap_or_default();
         let session = id.to_owned();
-        tokio::task::spawn_blocking(move || checkpoint::remove(&git, &session))
-            .await
+        tokio::task::spawn_blocking(move || {
+            let mut done = Vec::new();
+            for git in &dirs {
+                match checkpoint::remove(git, &session) {
+                    Ok(refs) => done.push((git, refs)),
+                    Err(e) => {
+                        for (git, refs) in &done {
+                            if let Err(r) = checkpoint::put_back(git, refs) {
+                                error!(session = %session, git = %git.display(), error = %r, "cannot put deleted checkpoint refs back; they are lost");
+                            }
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
             .map_err(|e| SessionError::Store(anyhow::anyhow!("checkpoint removal task failed: {e}")))?
             .map_err(SessionError::Files)
     }

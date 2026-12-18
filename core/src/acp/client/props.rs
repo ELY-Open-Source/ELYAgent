@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::{
@@ -422,8 +423,8 @@ fn i39_adopt_racing_live_updates_keeps_the_agents_order() {
 enum Answer {
     /// The user picks "o<k>" (k = 2 is not offered) for the request's session or another one; recording it succeeds or fails.
     Pick { k: usize, own: bool, recorded: bool },
-    /// The agent stops waiting for the answer.
-    GiveUp,
+    /// The connection can no longer send answers.
+    Shut,
     /// The connection ends and clears its requests.
     Close,
 }
@@ -431,7 +432,7 @@ enum Answer {
 fn answer() -> impl Strategy<Value = Answer> {
     prop_oneof![
         6 => (0..3usize, prop::bool::weighted(0.8), prop::bool::weighted(0.7)).prop_map(|(k, own, recorded)| Answer::Pick { k, own, recorded }),
-        1 => Just(Answer::GiveUp),
+        1 => Just(Answer::Shut),
         1 => Just(Answer::Close),
     ]
 }
@@ -439,38 +440,52 @@ fn answer() -> impl Strategy<Value = Answer> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 1024, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// I40: a user's choice runs `record` only while the request is listed, the agent still waits and the option is offered, and reaches the agent only after `record` succeeded, at most once; a failed record sends nothing and keeps the request.
+    /// I40: a user's choice is sent only while the request is listed and the option offered, at most once, and `record` runs only after the connection took it; an answer it cannot take is never recorded.
     #[test]
-    fn i40_a_choice_reaches_the_agent_only_after_it_is_recorded(steps in vec(answer(), 1..8)) {
+    fn i40_a_choice_is_recorded_only_after_the_agent_has_it(steps in vec(answer(), 1..8)) {
         let asks: Asks = Arc::default();
-        let (reply, rx) = tokio::sync::oneshot::channel();
+        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+        let shut = Arc::new(AtomicBool::new(false));
+        let (to, open) = (sent.clone(), shut.clone());
+        let reply: super::Answer = Box::new(move |r| {
+            if open.load(Ordering::SeqCst) {
+                return Err(agent_client_protocol::Error::internal_error());
+            }
+            let option = match r.outcome {
+                agent_client_protocol::v1::schema::RequestPermissionOutcome::Selected(s) => s.option_id.to_string(),
+                other => format!("{other:?}"),
+            };
+            lock(&to).push(option);
+            Ok(())
+        });
         lock(&asks).insert("r".into(), Pending { session: "s".into(), options: vec!["o0".into(), "o1".into()], reply });
-        let mut rx = Some(rx);
-        let (mut listed, mut delivered) = (true, None);
+        let (mut listed, mut want) = (true, Vec::new());
         for step in steps {
             match step {
                 Answer::Pick { k, own, recorded } => {
                     let option = format!("o{k}");
                     let session = if own { "s" } else { "t" };
-                    let runs = listed && rx.is_some() && own && k < 2;
+                    let taken = listed && own && k < 2;
+                    let sends = taken && !shut.load(Ordering::SeqCst);
                     let mut ran = false;
                     let got = permit(&asks, session, "r", &option, || {
                         ran = true;
-                        let early = rx.as_mut().is_some_and(|r| r.try_recv().is_ok());
-                        if early { Err("delivered before recorded") } else if recorded { Ok(()) } else { Err("record failed") }
+                        if lock(&sent).last() != Some(&option) { Err("recorded before sent") } else if recorded { Ok(()) } else { Err("record failed") }
                     });
-                    prop_assert_eq!(ran, runs, "{:?}: record ran {} while listed {} and waiting {}", step, ran, listed, rx.is_some());
+                    prop_assert_eq!(ran, sends, "{:?}: record ran {} while listed {}", step, ran, listed);
                     match got {
-                        Ok(Ok(())) => {
-                            prop_assert!(runs && recorded, "{:?} accepted", step);
-                            (listed, delivered) = (false, Some(option));
-                        }
-                        Ok(Err(e)) => prop_assert!(runs && !recorded && e == "record failed", "{:?}: {}", step, e),
-                        Err(AcpError::NoPermit(_)) => prop_assert!(!runs, "{:?} refused", step),
+                        Ok(Ok(())) => prop_assert!(sends && recorded, "{:?} accepted", step),
+                        Ok(Err(e)) => prop_assert!(sends && !recorded && e == "record failed", "{:?}: {}", step, e),
+                        Err(AcpError::NoPermit(_)) => prop_assert!(!taken, "{:?} refused", step),
+                        Err(AcpError::Agent(_)) => prop_assert!(taken && !sends, "{:?} not sent", step),
                         Err(e) => prop_assert!(false, "{:?}: {}", step, e),
                     }
+                    if sends {
+                        want.push(option);
+                    }
+                    listed &= !taken;
                 }
-                Answer::GiveUp => drop(rx.take()),
+                Answer::Shut => shut.store(true, Ordering::SeqCst),
                 Answer::Close => {
                     lock(&asks).clear();
                     listed = false;
@@ -478,13 +493,8 @@ proptest! {
             }
             prop_assert_eq!(lock(&asks).contains_key("r"), listed);
         }
-        if let Some(mut rx) = rx {
-            let got = rx.try_recv().ok().map(|r| match r.outcome {
-                agent_client_protocol::v1::schema::RequestPermissionOutcome::Selected(s) => s.option_id.to_string(),
-                other => format!("{other:?}"),
-            });
-            prop_assert_eq!(got, delivered);
-        }
+        prop_assert!(want.len() <= 1);
+        prop_assert_eq!(lock(&sent).clone(), want);
     }
 }
 

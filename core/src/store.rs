@@ -200,6 +200,8 @@ pub struct Thread {
     next: u64,
     broken: bool,
     _claim: Claim,
+    #[cfg(test)]
+    refuse: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Thread {
@@ -222,7 +224,16 @@ impl Thread {
         }
         file.seek(SeekFrom::Start(len)).with_context(|| format!("seek {}", path.display()))?;
         info!(path = %path.display(), events = count, "thread opened");
-        Ok(Self { path: path.to_owned(), file, len, next: count + 1, broken: false, _claim: claim })
+        Ok(Self {
+            path: path.to_owned(),
+            file,
+            len,
+            next: count + 1,
+            broken: false,
+            _claim: claim,
+            #[cfg(test)]
+            refuse: None,
+        })
     }
 
     pub fn next_seq(&self) -> u64 {
@@ -237,6 +248,11 @@ impl Thread {
     /// Appends all events in one write; on failure none of them stays in the file.
     pub fn append_all(&mut self, kinds: Vec<Kind>) -> anyhow::Result<Vec<Event>> {
         ensure!(!self.broken, "thread {} must be reopened after a failed rollback", self.path.display());
+        #[cfg(test)]
+        if let Some(run) = self.refuse.take() {
+            run();
+            anyhow::bail!("append to {} refused by the test", self.path.display());
+        }
         let at = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
         let at = u64::try_from(at).context("timestamp overflow")?;
         let events: Vec<Event> = kinds.into_iter().zip(self.next..).map(|(kind, seq)| Event { seq, at, kind }).collect();
@@ -349,6 +365,14 @@ fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow
 
 #[cfg(test)]
 pub(crate) mod props;
+
+#[cfg(test)]
+impl Thread {
+    /// Fails the next append after running `run`.
+    pub(crate) fn refuse_next(&mut self, run: impl FnOnce() + Send + 'static) {
+        self.refuse = Some(Box::new(run));
+    }
+}
 
 #[cfg(test)]
 mod tests {

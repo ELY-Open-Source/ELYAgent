@@ -80,6 +80,10 @@ attention?: Attention | null,
  */
 undoable?: number, 
 /**
+ * The rewind to `undoable` failed part way: some files went back, the undo brings all back.
+ */
+partly?: boolean, 
+/**
  * The pull request of the folder's branch when `session.git` last read it.
  */
 pr?: Pr, 

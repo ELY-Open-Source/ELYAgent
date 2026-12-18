@@ -112,12 +112,14 @@ export function GitBar(props: GitBarProps) {
       if (action.kind === "commit") message.set("");
       if (action.kind === "pr") form.set(false);
     } catch (err) {
-      if (id === writes) writeError.set(failed(action.kind, target, err));
-      else console.error(`git: a dropped ${action.kind} failed for ${filesTargetKey(target)}: ${err}`);
+      if (id === writes) {
+        writeError.set(failed(action.kind, target, err));
+        unread = true;
+      } else console.error(`git: a dropped ${action.kind} failed for ${filesTargetKey(target)}: ${err}`);
     } finally {
       if (id === writes) {
+        if (unread) readFor = "";
         busy.set(null);
-        if (unread) void read(target);
       }
     }
   };
@@ -160,7 +162,8 @@ export function GitBar(props: GitBarProps) {
 
   const off = () => busy() !== null || !props.online() || props.running();
   const commit = () => {
-    if (message().trim().length > 0) void write({ kind: "commit", message: message() });
+    const branch = state()?.branch;
+    if (message().trim().length > 0 && branch) void write({ kind: "commit", message: message(), branch });
   };
   const st = () => state();
   const canPush = () => {
@@ -239,7 +242,7 @@ export function GitBar(props: GitBarProps) {
                   onSubmit={commit}
                 />
               </View>
-              <ActionKey testID="git-commit" variant="primary" label={t("git.commit")} disabled={off() || message().trim().length === 0} onPress={commit} />
+              <ActionKey testID="git-commit" variant="primary" label={t("git.commit")} disabled={off() || message().trim().length === 0 || !st()?.branch} onPress={commit} />
             </View>
           ) : null}
           {form() ? (
@@ -248,12 +251,12 @@ export function GitBar(props: GitBarProps) {
               <InlineInput testID="git-pr-body" multiline minHeight={space(12)} maxHeight={space(30)} value={prBody} placeholder={t("git.pr.body.field")} accessibilityLabel={t("git.pr.body.field")} disabled={off()} onChange={(v) => prBody.set(v)} />
               <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
                 <ActionKey testID="git-pr-cancel" label={t("git.cancel")} disabled={busy() !== null} onPress={() => form.set(false)} />
-                <ActionKey testID="git-pr-submit" variant="primary" label={t("git.pr.submit")} disabled={off() || !canPr() || prTitle().trim().length === 0} onPress={() => void write({ kind: "pr", title: prTitle(), body: prBody() })} />
+                <ActionKey testID="git-pr-submit" variant="primary" label={t("git.pr.submit")} disabled={off() || !canPr() || prTitle().trim().length === 0} onPress={() => void write({ kind: "pr", title: prTitle(), body: prBody(), branch: st()!.branch! })} />
               </View>
             </View>
           ) : canPush() || canPr() ? (
             <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
-              {canPush() ? <ActionKey testID="git-push" icon="upload" label={t("git.push")} disabled={off()} onPress={() => void write({ kind: "push" })} /> : null}
+              {canPush() ? <ActionKey testID="git-push" icon="upload" label={t("git.push")} disabled={off()} onPress={() => void write({ kind: "push", branch: st()!.branch! })} /> : null}
               {canPr() ? (
                 <ActionKey
                   testID="git-pr-create"

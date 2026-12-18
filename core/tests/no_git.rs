@@ -26,7 +26,7 @@ fn without_git_installed_the_folder_still_lists() {
     let spot = ely::checkpoint::Spot { dir: &dir, home: &dir, session: "s", exclude: None };
     assert!(matches!(spot.diff(1, 2), Err(ely::files::FilesError::NoGit)), "a turn diff");
     assert!(matches!(spot.take("1"), Err(ely::files::FilesError::NoGit)), "a checkpoint");
-    for action in [GitAction::Status, GitAction::Push, GitAction::Commit { message: "m".into() }] {
+    for action in [GitAction::Status, GitAction::Push { branch: "main".into() }, GitAction::Commit { message: "m".into(), branch: "main".into() }] {
         assert!(matches!(ely::git::run(&dir, None, action.clone()), Err(ely::files::FilesError::NoGit)), "{action:?}");
     }
     fs::create_dir_all(dir.join("child/.git/info")).unwrap();

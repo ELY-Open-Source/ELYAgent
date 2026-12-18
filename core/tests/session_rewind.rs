@@ -76,6 +76,44 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
+/// Keeps git from rewriting `file` until dropped: held open without write sharing on Windows, its folder read-only on Unix; None when this user writes into read-only folders anyway (root).
+struct Hold {
+    #[cfg(windows)]
+    _file: fs::File,
+    #[cfg(unix)]
+    dir: PathBuf,
+}
+
+fn hold(file: &Path) -> Option<Hold> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        Some(Hold { _file: fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap() })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = file.parent().unwrap().to_owned();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let held = Hold { dir };
+        let probe = held.dir.join(".probe");
+        if fs::write(&probe, "").is_ok() {
+            fs::remove_file(&probe).unwrap();
+            eprintln!("skipped: this user writes into read-only folders");
+            return None;
+        }
+        Some(held)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
@@ -208,4 +246,267 @@ async fn a_subdirectory_session_rewinds_from_empty_and_delete_clears_refs_after_
     assert_eq!(refs_after, "", "delete finds the refs through the recorded git directory");
     assert!(matches!(refused, Err(SessionError::Files(FilesError::NoCheckpoint(_)))), "no checkpoints in Core's own data directory: {refused:?}");
     assert_eq!(own_refs, "");
+}
+
+/// T72 ①: an undo keeps a file that the rewound .gitignore merely stopped ignoring, and deletes the files the rewind brought.
+#[tokio::test]
+async fn an_undo_keeps_files_the_rewind_stopped_ignoring() {
+    let root = workdir("rewind-ignore");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "one\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(project.join(".gitignore"), "build/\ndata/\n").unwrap();
+    fs::create_dir_all(project.join("build")).unwrap();
+    fs::write(project.join("build").join("out.bin"), "built\n").unwrap();
+    fs::remove_file(project.join("a.txt")).unwrap();
+    let before = files(&project);
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let rewound = files(&project);
+    sessions.rewind(&meta.id, None).await.unwrap();
+    let undone = files(&project);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(rewound.contains_key(Path::new("a.txt")) && !rewound.contains_key(Path::new(".gitignore")), "{rewound:?}");
+    assert_eq!(undone, before, "the undo brings back the files from before the rewind");
+}
+
+/// T72 ②: a rewind whose restore fails part way stays undoable, and its undo brings back the files from before it.
+#[tokio::test]
+async fn a_rewind_that_fails_part_way_can_be_undone() {
+    let root = workdir("rewind-partial");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::create_dir_all(project.join("sub")).unwrap();
+    let (a, b) = (project.join("a.txt"), project.join("sub").join("b.txt"));
+    let write = |v: &str| {
+        fs::write(&a, v).unwrap();
+        fs::write(&b, v).unwrap();
+    };
+    write("one\n");
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    write("two\n");
+    sessions.send(&meta.id, "two".into(), Vec::new()).unwrap();
+    settled(&sessions, &meta.id).await;
+    write("three\n");
+    sessions.rewind(&meta.id, Some(2)).await.unwrap();
+    let before = files(&project);
+    let Some(held) = hold(&b) else {
+        sessions.delete(&meta.id).await.unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    };
+    let failed = sessions.rewind(&meta.id, Some(1)).await;
+    drop(held);
+    let mixed = (fs::read_to_string(&a).unwrap(), fs::read_to_string(&b).unwrap());
+    let state = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let undone = sessions.rewind(&meta.id, None).await;
+    let after = files(&project);
+    let cleared = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().partly;
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(failed.is_err(), "the restore did not fail: {failed:?}");
+    assert_eq!(mixed, ("one\n".to_owned(), "two\n".to_owned()), "a.txt went back, b.txt stayed");
+    assert_eq!(state.run.rewound, None, "neither this rewind nor the earlier one is told to the agent");
+    assert_eq!((state.undoable, state.partly), (Some(1), true));
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!(after, before);
+    assert!(!cleared);
+}
+
+/// T72 ① (B437): an undo deletes the files its rewind brought back even after a prompt cleared the offer.
+#[tokio::test]
+async fn an_undo_after_a_prompt_still_deletes_files_the_rewind_brought_back() {
+    let root = workdir("rewind-late-undo");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "a\n").unwrap();
+    fs::write(project.join("b.txt"), "b\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::remove_file(project.join("a.txt")).unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let back = project.join("a.txt").exists();
+    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
+    let offered = settled(&sessions, &meta.id).await.undoable;
+    let undone = sessions.rewind(&meta.id, None).await;
+    let gone = !project.join("a.txt").exists();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(back && offered.is_none(), "back {back}, offered {offered:?}");
+    assert!(undone.is_ok(), "{undone:?}");
+    assert!(gone, "the undo left a.txt the rewind brought back");
+}
+
+/// T72 ① (B438): in an empty folder, an undo with nothing on either side of the restore keeps the new files.
+#[tokio::test]
+async fn an_undo_in_an_empty_folder_keeps_new_files() {
+    let root = workdir("rewind-empty-undo");
+    let (repo, sub) = (root.join("repo"), root.join("repo").join("sub"));
+    fs::create_dir_all(&sub).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(repo.join("top.txt"), "t\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&sub, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    fs::write(sub.join("keep.txt"), "k\n").unwrap();
+    let undone = sessions.rewind(&meta.id, None).await;
+    let kept = sub.join("keep.txt").exists();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(undone.is_ok(), "{undone:?}");
+    assert!(kept);
+}
+
+/// T72 ② (V06): a rewind that fails before it changes any file keeps the undo of the rewind before it.
+#[tokio::test]
+async fn a_rewind_that_changes_nothing_keeps_the_earlier_undo() {
+    let root = workdir("rewind-chain");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::create_dir_all(project.join("sub")).unwrap();
+    let b = project.join("sub").join("b.txt");
+    fs::write(&b, "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(&b, "v2\n").unwrap();
+    sessions.send(&meta.id, "two".into(), Vec::new()).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(&b, "v3\n").unwrap();
+    sessions.rewind(&meta.id, Some(2)).await.unwrap();
+    let Some(held) = hold(&b) else {
+        sessions.delete(&meta.id).await.unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    };
+    let failed = sessions.rewind(&meta.id, Some(1)).await;
+    drop(held);
+    let (still, undoable) = (fs::read_to_string(&b).unwrap(), sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable);
+    let undone = sessions.rewind(&meta.id, None).await;
+    let back = fs::read_to_string(&b).unwrap();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!((still.as_str(), undoable), ("v2\n", Some(2)));
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!(back, "v3\n", "the undo of the first rewind was lost");
+}
+
+/// T72 ③ ④: a session folder that later becomes its own repository keeps the parent's checkpoints for delete; a delete that cannot remove one ref removes none, and the next delete removes all from both.
+#[tokio::test]
+async fn delete_removes_checkpoints_from_every_repository_and_all_or_none() {
+    let root = workdir("rewind-repos");
+    let (repo, sub) = (root.join("repo"), root.join("repo").join("sub"));
+    fs::create_dir_all(&sub).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::write(sub.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&sub, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    git(&sub, &["init", "-q"]);
+    git(&sub, &["add", "-A"]);
+    git(&sub, &["commit", "-q", "-m", "own"]);
+    for text in ["two", "three"] {
+        sessions.send(&meta.id, text.into(), Vec::new()).unwrap();
+        settled(&sessions, &meta.id).await;
+    }
+    let names = |dir: &Path| git(dir, &["for-each-ref", "--format=%(refname)", &format!("refs/ely/{}/", meta.id)]);
+    let (outer, inner) = (names(&repo), names(&sub));
+    let lock = sub.join(".git").join("refs").join("ely").join(&meta.id).join("3.lock");
+    fs::write(&lock, "").unwrap();
+    let failed = sessions.delete(&meta.id).await;
+    let kept = (names(&repo), names(&sub));
+    fs::remove_file(&lock).unwrap();
+    sessions.delete(&meta.id).await.unwrap();
+    let left = (names(&repo), names(&sub));
+    fs::remove_dir_all(&root).unwrap();
+    assert!(outer.contains("/1\n") && inner.contains("/2\n") && inner.contains("/3\n"), "outer {outer:?}, inner {inner:?}");
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(kept, (outer, inner), "a failed delete removed some refs");
+    assert_eq!(left, (String::new(), String::new()));
+}
+
+/// T72 ④: a git directory whose existence cannot be checked is an error, not a directory that is gone.
+#[cfg(unix)]
+#[test]
+fn a_git_directory_that_cannot_be_checked_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = workdir("rewind-unreadable");
+    let git_dir = root.join("locked").join(".git");
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(root.join("locked")).is_ok() {
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        eprintln!("skipped: this user reads unreadable folders");
+        return;
+    }
+    let got = ely::checkpoint::remove(&git_dir, "0123456789abcdef0123456789abcdef");
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(got.is_err(), "{got:?}");
+}
+
+/// T87 (2): while a session.git write runs, no turn, rewind or delete starts in that session, and no turn in another one in the folder or a folder inside it; a read blocks nothing.
+#[tokio::test]
+async fn a_git_write_holds_off_turns_and_rewinds_until_it_ends() {
+    let root = workdir("rewind-git-write");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "a\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    let other = sessions.create(new(&project, "other")).unwrap();
+    settled(&sessions, &other.id).await;
+    fs::create_dir(project.join("sub")).unwrap();
+    let read = sessions.git_check(&meta.id, false).unwrap();
+    let during_read = sessions.send(&meta.id, "read".into(), Vec::new());
+    settled(&sessions, &meta.id).await;
+    drop(read);
+    let write = sessions.git_check(&meta.id, true).unwrap();
+    let sent = sessions.send(&meta.id, "during".into(), Vec::new());
+    let rewound = sessions.rewind(&meta.id, Some(1)).await;
+    let beside = sessions.send(&other.id, "beside".into(), Vec::new());
+    let inside = sessions.create(new(&project.join("sub"), "inside"));
+    let deleted = sessions.delete(&meta.id).await;
+    drop(write);
+    let after = sessions.send(&meta.id, "after".into(), Vec::new());
+    settled(&sessions, &meta.id).await;
+    for id in [&meta.id, &other.id] {
+        sessions.delete(id).await.unwrap();
+    }
+    fs::remove_dir_all(&root).unwrap();
+    assert!(during_read.is_ok(), "{during_read:?}");
+    assert!(matches!(sent, Err(SessionError::Running(_))), "{sent:?}");
+    assert!(matches!(rewound, Err(SessionError::Running(_))), "{rewound:?}");
+    assert!(matches!(beside, Err(SessionError::DirBusy { .. })), "{beside:?}");
+    assert!(matches!(inside, Err(SessionError::DirBusy { .. })), "{inside:?}");
+    assert!(matches!(deleted, Err(SessionError::Running(_))), "{deleted:?}");
+    assert!(after.is_ok(), "{after:?}");
 }

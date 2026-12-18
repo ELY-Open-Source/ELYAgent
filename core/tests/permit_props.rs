@@ -137,7 +137,7 @@ async fn case(sessions: &Arc<Sessions>, project: &Path, agent: &Path, acts: &[(A
     Ok(seen)
 }
 
-/// I40: for any race of user answers (offered or not), stop and the agent dying against one waiting request, it ends exactly once: the one accepted answer, recorded before the agent hears it, or Cancelled; the agent runs the tool only after a recorded allow, and always does when nothing killed it.
+/// I40: for any race of user answers (offered or not), stop and the agent dying against one waiting request, it ends exactly once: the one accepted answer, recorded after the connection took it, or Cancelled; the agent runs the tool only when the request ends as the chosen allow, the thread holds that choice before the tool's completion, and the tool always runs when nothing killed it.
 #[test]
 fn i40_a_permission_request_ends_once_whatever_races_it() {
     let root = workdir("permit-props");
@@ -162,8 +162,8 @@ fn i40_a_permission_request_ends_once_whatever_races_it() {
         prop_assert!(oks.len() <= 1 && !oks.contains(&"nope"), "{:?}: accepted {:?}", acts, oks);
         let want = oks.first().map_or(Resolution::Cancelled, |o| Resolution::Chosen((*o).to_owned()));
         prop_assert_eq!(&seen.ends, &vec![want.clone()], "{:?}: {:?}", acts, seen);
-        prop_assert!(!seen.ran || want == Resolution::Chosen("allow".into()), "{:?}: the agent ran the tool without a recorded allow: {:?}", acts, seen);
-        prop_assert!(seen.ordered, "{:?}: the tool finished before the choice was recorded: {:?}", acts, seen);
+        prop_assert!(!seen.ran || want == Resolution::Chosen("allow".into()), "{:?}: the agent ran the tool though the request did not end as allow: {:?}", acts, seen);
+        prop_assert!(seen.ordered, "{:?}: the thread holds the tool's completion before the choice: {:?}", acts, seen);
         if !acts.iter().any(|(a, _)| *a == Act::Kill) {
             prop_assert_eq!(seen.ran, want == Resolution::Chosen("allow".into()), "{:?}: {:?}", acts, seen);
             prop_assert_eq!(seen.completed, seen.ran, "{:?}: an allowed tool is reported done, after the recorded choice: {:?}", acts, seen);

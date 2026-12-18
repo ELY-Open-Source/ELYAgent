@@ -149,6 +149,9 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub undoable: Option<u64>,
+    /// The rewind to `undoable` failed part way: some files went back, the undo brings all back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partly: bool,
     /// The pull request of the folder's branch when `session.git` last read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -364,6 +367,8 @@ struct Live {
     checkpoints: Arc<tokio::sync::Mutex<()>>,
     /// Held while `session.git` runs, so its pull request is recorded in the order the reads ran.
     git: Arc<tokio::sync::Mutex<()>>,
+    /// A `session.git` write is under way; no turn or rewind starts here or in a folder that overlaps meanwhile.
+    git_writing: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -394,6 +399,7 @@ impl Live {
             erased: false,
             checkpoints: Arc::default(),
             git: Arc::default(),
+            git_writing: Arc::default(),
             agent: None,
             turn: None,
             started: 0,
@@ -509,22 +515,17 @@ impl Drop for Working {
     }
 }
 
-/// Clears `deleting` when a delete ends before it takes the session out of memory.
-struct Deleting<'a> {
-    sessions: &'a Arc<Sessions>,
-    id: &'a str,
-    armed: bool,
+/// A `session.git` call under way; a write also marks its session as writing until dropped.
+#[derive(Debug)]
+pub struct GitCall {
+    _working: Working,
+    writing: Option<Arc<AtomicBool>>,
 }
 
-impl Drop for Deleting<'_> {
+impl Drop for GitCall {
     fn drop(&mut self) {
-        if self.armed
-            && let Some(s) = self.sessions.lock().get_mut(self.id)
-        {
-            s.deleting = false;
-            info!(session = %self.id, "delete abandoned");
-            self.sessions.resume_runners(self.id, s);
-            self.sessions.resume_asks(self.id, s);
+        if let Some(writing) = &self.writing {
+            writing.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -656,11 +657,16 @@ impl Sessions {
             let seats = swarm::seats(&dir, &meta.workers)?;
             let mut session = Live::new(meta, thread, seats, notes.clone(), rev.clone());
             for id in unanswered(&events) {
-                info!(session = %name, permission = %id, "permission request of the last Core rejected");
-                session.record(Kind::Permission { id, tool: None, options: Vec::new(), outcome: Some(store::Resolution::Rejected) })?;
+                let outcome = match session.meta.run.chosen.get(&id) {
+                    Some(option) => store::Resolution::Chosen(option.clone()),
+                    None => store::Resolution::Rejected,
+                };
+                info!(session = %name, permission = %id, ?outcome, "permission request of the last Core closed");
+                session.record(Kind::Permission { id, tool: None, options: Vec::new(), outcome: Some(outcome) })?;
             }
-            if !session.meta.permits.is_empty() {
+            if !session.meta.permits.is_empty() || !session.meta.run.chosen.is_empty() {
                 session.meta.permits.clear();
+                session.meta.run.chosen.clear();
                 save(root, &session.meta)?;
             }
             let last_end = events.iter().rev().find_map(|e| match e.kind {
@@ -840,6 +846,7 @@ impl Sessions {
             ended: None,
             attention: None,
             undoable: None,
+            partly: false,
             pr: None,
             automation: new.automation,
             tasks: None,
@@ -879,108 +886,16 @@ impl Sessions {
         Ok(live[&id].meta.clone())
     }
 
-    /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins, and once the agent is stopped it runs to the end even if the caller goes away.
-    pub async fn delete(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
-        self.remove(id, |_| true).await.map(drop)
-    }
-
-    /// Deletes the session as `delete` does if `when` holds for it as deletion begins, checked under the same lock; false when it does not.
-    async fn remove(self: &Arc<Self>, id: &str, when: impl Fn(&Live) -> bool) -> Result<bool, SessionError> {
-        let working = {
-            let mut live = self.lock();
-            let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            if !when(session) {
-                return Ok(false);
-            }
-            if session.rewinding {
-                return Err(SessionError::Running(id.to_owned()));
-            }
-            if self.closing.load(Ordering::SeqCst) {
-                return Err(SessionError::Closing);
-            }
-            session.deleting = true;
-            session.cancel_connect.send_modify(|v| *v += 1);
-            self.work()
-        };
-        let mut guard = Deleting { sessions: self, id, armed: true };
-        self.halt(id, None).await?;
-        let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        let held = link.lock_owned().await;
-        guard.armed = false;
-        let (sessions, owned) = (self.clone(), id.to_owned());
-        tokio::spawn(async move {
-            let (_held, _working) = (held, working);
-            sessions.erase(&owned).await
-        })
-        .await
-        .map_err(|e| SessionError::Store(anyhow::anyhow!("delete task failed: {e}")))?
-        .map(|()| true)
-    }
-
-    /// Removes session.json, the commit point, then the checkpoint refs, writing session.json back when they stay, then the session; when that write-back fails too, the session leaves memory and its home stays until a restart removes it.
-    async fn erase(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
-        let mut guard = Deleting { sessions: self, id, armed: true };
-        let dir = self.root.join(id);
-        {
-            let mut live = self.lock();
-            fs::remove_file(dir.join(META)).with_context(|| format!("remove {}", dir.join(META).display())).map_err(SessionError::Store)?;
-            live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.erased = true;
-        }
-        let mut left = None;
-        if let Err(e) = self.remove_checkpoints(id).await {
-            let mut live = self.lock();
-            let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            match save(&self.root, &s.meta) {
-                Ok(()) => {
-                    s.erased = false;
-                    return Err(e);
-                }
-                Err(r) => {
-                    error!(session = %id, error = %format!("{r:#}"), "cannot write session.json back after its checkpoint refs stayed; the session leaves memory, its home stays until a restart removes it");
-                    left = Some(e);
-                }
-            }
-        }
-        let (mut session, workers) = {
-            let mut live = self.lock();
-            let mut session = live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            if let Some(agent) = &session.agent {
-                agent.conn.stop();
-            }
-            let workers = session.stop_seats();
-            session.closed.send_replace(true);
-            self.drop_tickets(id, false);
-            (session, workers)
-        };
-        guard.armed = false;
-        for (_, _, reply) in session.asks.drain(..) {
-            if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
-                debug!(session = %id, "queued follow-up left before delete");
-            }
-        }
-        self.notes.send(Note::Session { id: id.to_owned(), meta: None }).ok();
-        for agent in session.agent.iter().chain(&workers) {
-            close(agent).await;
-        }
-        drop(session.thread);
-        drop(session.seats);
-        if let Some(e) = left {
-            return Err(e);
-        }
-        fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display())).map_err(SessionError::Store)?;
-        info!(session = %id, "session deleted");
-        Ok(())
-    }
-
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Live>> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// Refuses while another session runs a turn or rewinds in `dir`, and with `nested` also in a folder containing it or inside it.
+/// Refuses while another session runs a turn or rewinds in `dir`, and with `nested` also in a folder containing it or inside it; a git write refuses in all of them.
 fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str, nested: bool) -> Result<(), SessionError> {
-    let near = |d: &Path| d == dir || nested && (d.starts_with(dir) || dir.starts_with(d));
-    match live.values().find(|s| s.meta.id != id && (s.meta.status == Status::Running || s.rewinding) && near(&s.meta.dir)) {
+    let overlaps = |d: &Path| d.starts_with(dir) || dir.starts_with(d);
+    let blocks = |s: &Live| s.git_writing.load(Ordering::SeqCst) && overlaps(&s.meta.dir) || (s.meta.status == Status::Running || s.rewinding) && (s.meta.dir == dir || nested && overlaps(&s.meta.dir));
+    match live.values().find(|s| s.meta.id != id && blocks(s)) {
         Some(other) => Err(SessionError::DirBusy { dir: other.meta.dir.clone(), session: other.meta.id.clone() }),
         None => Ok(()),
     }

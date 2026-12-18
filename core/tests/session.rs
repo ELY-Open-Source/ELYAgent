@@ -308,6 +308,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         ended: None,
         attention: None,
         undoable: None,
+        partly: false,
         pr: None,
         automation: None,
     };

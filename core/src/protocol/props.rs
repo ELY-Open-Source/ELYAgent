@@ -46,9 +46,9 @@ fn corpus() -> Vec<Value> {
         ("session.queue", json!({"session": "s", "id": "q", "action": {"kind": "cancel"}})),
         ("session.queue", json!({"session": "s", "id": "q", "action": {"kind": "send"}})),
         ("session.git", json!({"session": "s", "action": {"kind": "status"}})),
-        ("session.git", json!({"session": "s", "action": {"kind": "commit", "message": "m"}})),
-        ("session.git", json!({"session": "s", "action": {"kind": "push"}})),
-        ("session.git", json!({"session": "s", "action": {"kind": "pr", "title": "t", "body": "b"}})),
+        ("session.git", json!({"session": "s", "action": {"kind": "commit", "message": "m", "branch": "main"}})),
+        ("session.git", json!({"session": "s", "action": {"kind": "push", "branch": "main"}})),
+        ("session.git", json!({"session": "s", "action": {"kind": "pr", "title": "t", "body": "b", "branch": "main"}})),
         ("dirs.list", json!({})),
         ("dirs.list", json!({"path": "p"})),
         ("thread.read", json!({})),
@@ -212,7 +212,7 @@ fn i41_generated_types_accept_core_json() {
         m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(m).unwrap()
     };
-    let full = meta(json!({"model": "m", "level": "l", "acp": "x", "base": "b", "workflow": "w", "workers": [{"role": {"name": "r", "agent": "a", "model": "m", "level": "l"}, "acp": "y"}, {"role": {"name": "s", "agent": "a"}}], "goal": true, "tasks": "TASKS.md", "progress": {"open": 1, "done": 2, "failed": 0}, "limit": {"turns": 2}, "rev": 3, "commands": [{"name": "c", "description": "d", "hint": "h"}], "context": {"used": 1, "size": 2}, "retry_at": 4, "permission": "ask", "permits": ["p"], "queue": [{"id": "q", "text": "t", "files": [{"kind": "image", "name": "n", "mime": "image/png", "path": "p", "size": 1}]}], "pinned": true, "archived": true, "seen": 1, "ended": 2, "attention": "plan", "undoable": 3, "pr": {"number": 1, "state": "draft", "url": "u"}, "automation": "i"}));
+    let full = meta(json!({"model": "m", "level": "l", "acp": "x", "base": "b", "workflow": "w", "workers": [{"role": {"name": "r", "agent": "a", "model": "m", "level": "l"}, "acp": "y"}, {"role": {"name": "s", "agent": "a"}}], "goal": true, "tasks": "TASKS.md", "progress": {"open": 1, "done": 2, "failed": 0}, "limit": {"turns": 2}, "rev": 3, "commands": [{"name": "c", "description": "d", "hint": "h"}], "context": {"used": 1, "size": 2}, "retry_at": 4, "permission": "ask", "permits": ["p"], "queue": [{"id": "q", "text": "t", "files": [{"kind": "image", "name": "n", "mime": "image/png", "path": "p", "size": 1}]}], "pinned": true, "archived": true, "seen": 1, "ended": 2, "attention": "plan", "undoable": 3, "partly": true, "pr": {"number": 1, "state": "draft", "url": "u"}, "automation": "i"}));
     let one = Box::new(meta(json!({})));
     let catalog = crate::agents::Catalog { models: vec![de(json!({"id": "m", "name": "M"}))], current: Some("m".into()), levels: vec![de(json!({"id": "l", "name": "L"}))] };
     let info = AgentInfo {

@@ -41,8 +41,16 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    command(dir, args, env).stdin(Stdio::null()).output()
+}
+
+fn command<I, S>(dir: &Path, args: I, env: &[(&str, &OsStr)]) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).arg("--no-optional-locks").arg("--no-lazy-fetch").args(args).stdin(Stdio::null()).env("LC_ALL", "C").env("LANGUAGE", "C");
+    cmd.arg("-C").arg(dir).arg("--no-optional-locks").arg("--no-lazy-fetch").args(args).env("LC_ALL", "C").env("LANGUAGE", "C");
     for name in LOCAL_ENV {
         cmd.env_remove(name);
     }
@@ -51,7 +59,27 @@ where
     }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    cmd.output()
+    cmd
+}
+
+/// Runs git in `dir` with `input` on its stdin; an exit code other than 0 is an error carrying stderr.
+pub(crate) fn run_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, FilesError> {
+    use std::io::Write;
+    let line = args.join(" ");
+    let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
+    let mut child = command(dir, args, &[]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(fail)?;
+    let mut stdin = child.stdin.take().ok_or_else(|| FilesError::Git(format!("git {line} has no stdin")))?;
+    let (out, written) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input));
+        (child.wait_with_output(), writer.join().unwrap_or_else(|_| Err(io::Error::other("stdin writer panicked"))))
+    });
+    let out = out.map_err(fail)?;
+    if !out.status.success() {
+        return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    written.map_err(fail)?;
+    debug!(dir = %dir.display(), command = %line, "git ran with input");
+    Ok(out.stdout)
 }
 
 /// Runs git and returns its stdout; an exit code outside `ok` is an error carrying stderr.

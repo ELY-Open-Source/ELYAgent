@@ -38,6 +38,8 @@ export type FlowProps = {
   checkpoints?: () => boolean;
   /** The turn Core says the files are rewound to before, undoable. */
   rewound?: () => number | null;
+  /** The rewind to `rewound` failed part way; the turn can be rewound again. */
+  partly?: () => boolean;
   /** Undoes the last rewind. */
   onUndo?: () => Promise<void>;
   /** Unix milliseconds of Goal's next try while it waits out a retry delay or a usage limit; shown under the live retry divider. */
@@ -672,7 +674,7 @@ export function Flow(props: FlowProps) {
     const turn = props.rewound?.() ?? null;
     return turn === null ? null : (all().find((r) => r.type === "user" && r.turn === turn)?.key ?? null);
   });
-  const rewindable = (turn: number | null) => turn !== null && props.checkpoints?.() === true && !lacking().has(turn) && props.rewound?.() !== turn;
+  const rewindable = (turn: number | null) => turn !== null && props.checkpoints?.() === true && !lacking().has(turn) && (props.rewound?.() !== turn || props.partly?.() === true);
   const rewind = async (turn: number) => {
     try {
       await props.onRewind!(turn);
@@ -856,7 +858,7 @@ export function Flow(props: FlowProps) {
               void pull();
             }}
           >
-            {kind() === "user" ? <UserBlock block={block as () => Extract<Row, { type: "user" }>} actions={{ online: props.online, running, onEdit: props.onEdit, onRewind: props.onRewind && rewind, rewindable: () => rewindable((block() as Extract<Row, { type: "user" }>).turn), onUndo: props.onUndo, rewound: () => rewoundKey() === block().key }} /> : null}
+            {kind() === "user" ? <UserBlock block={block as () => Extract<Row, { type: "user" }>} actions={{ online: props.online, running, onEdit: props.onEdit, onRewind: props.onRewind && rewind, rewindable: () => rewindable((block() as Extract<Row, { type: "user" }>).turn), onUndo: props.onUndo, rewound: () => rewoundKey() === block().key, partly: () => props.partly?.() === true }} /> : null}
             {kind() === "text" ? (
               <TextView
                 testID={`text:${block().key}`}

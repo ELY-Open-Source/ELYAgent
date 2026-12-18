@@ -522,6 +522,59 @@ fn a_session_over_the_metadata_limit_is_refused_at_load() {
     assert!(opened.as_ref().is_err_and(|e| e.to_string().contains(META)), "{opened:?}");
 }
 
+/// T70 (V-T118): a start whose thread append fails after session.json took the message, and whose restore fails too, keeps the message's images for the restart.
+#[tokio::test]
+async fn a_failed_start_that_cannot_be_put_back_keeps_its_images() {
+    let root = case_dir("prop-unrestored");
+    let id = format!("{:032x}", 1);
+    let home = root.join(&id);
+    fs::create_dir(&home).unwrap();
+    Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Status { status: Status::Waiting, turn: None }]).unwrap();
+    let body = json!({"id": id, "dir": canonical(&root).unwrap(), "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1});
+    fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+    let sessions = Sessions::open(&root, Settings::default()).unwrap();
+    {
+        let mut live = sessions.lock();
+        let s = live.get_mut(&id).unwrap();
+        let meta = home.join(META);
+        s.thread.refuse_next(move || {
+            fs::rename(&meta, meta.with_extension("taken")).unwrap();
+            fs::create_dir_all(meta.join("blocked")).unwrap();
+        });
+    }
+    let png = STANDARD.encode(b"\x89PNG\r\n\x1a\n");
+    let got = sessions.send(&id, "look".into(), vec![Attach::Image { mime: "image/png".into(), data: png, name: Some("a.png".into()) }]);
+    let kept: Vec<_> = fs::read_dir(home.join("attachments")).map(|d| d.map(|e| e.unwrap().file_name()).collect()).unwrap_or_default();
+    let taken: serde_json::Value = serde_json::from_slice(&fs::read(home.join(META).with_extension("taken")).unwrap()).unwrap();
+    drop(sessions);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(got.as_ref().is_err_and(|e| e.to_string().contains("attachments are kept")), "{got:?}");
+    assert_eq!(kept.len(), 1, "the image session.json lists was removed");
+    assert_eq!(taken["pending"][0]["files"].as_array().map(Vec::len), Some(1), "{taken}");
+}
+
+/// T69 (V-T118): an answer the agent took but the thread failed to record is recorded as chosen by the restart, not rejected.
+#[test]
+fn a_restart_records_an_answer_the_thread_missed_as_chosen() {
+    let root = case_dir("prop-chosen");
+    let id = format!("{:032x}", 1);
+    let home = root.join(&id);
+    fs::create_dir(&home).unwrap();
+    let asked = |id: &str| Kind::Permission { id: id.into(), tool: None, options: Vec::new(), outcome: None };
+    Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Status { status: Status::Waiting, turn: None }, asked("p1"), asked("p2")]).unwrap();
+    let body = json!({"id": id, "dir": canonical(&root).unwrap(), "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1, "permits": ["p2"], "chosen": {"p1": "allow"}});
+    fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+    drop(Sessions::open(&root, Settings::default()).unwrap());
+    let outcomes: Vec<_> = store::read(&home.join(MAIN), 0, 100).unwrap().into_iter().filter_map(|e| match e.kind {
+        Kind::Permission { id, outcome: Some(o), .. } => Some((id, o)),
+        _ => None,
+    }).collect();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(home.join(META)).unwrap()).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(outcomes, [("p1".to_owned(), store::Resolution::Chosen("allow".into())), ("p2".to_owned(), store::Resolution::Rejected)]);
+    assert!(saved.get("chosen").is_none() && saved["permits"].as_array().is_none_or(Vec::is_empty), "{saved}");
+}
+
 proptest! {
     #![proptest_config(config(24))]
 

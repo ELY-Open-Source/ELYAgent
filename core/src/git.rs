@@ -32,7 +32,7 @@ fn act(dir: &Path, exclude: Option<&str>, action: GitAction) -> Result<Option<Gi
     if matches!(action, GitAction::Status) {
         return read(dir, &spec).map(Some);
     }
-    write(dir, &spec, action)?;
+    write(dir, &spec, exclude, action)?;
     match files::pinned(dir, || read(dir, &spec)) {
         Ok(st) => Ok(Some(st)),
         Err(e) => {
@@ -42,21 +42,43 @@ fn act(dir: &Path, exclude: Option<&str>, action: GitAction) -> Result<Option<Gi
     }
 }
 
-fn write(dir: &Path, spec: &[String], action: GitAction) -> Result<(), FilesError> {
+fn write(dir: &Path, spec: &[String], exclude: Option<&str>, action: GitAction) -> Result<(), FilesError> {
     let with = |args: &[&str]| -> Vec<String> { args.iter().map(|a| (*a).to_owned()).chain(std::iter::once("--".to_owned())).chain(spec.iter().cloned()).collect() };
+    let seen = match &action {
+        GitAction::Status => return Ok(()),
+        GitAction::Commit { branch, .. } | GitAction::Push { branch } | GitAction::Pr { branch, .. } => branch,
+    };
+    let branch = branch(dir)?;
+    if branch != *seen {
+        warn!(dir = %dir.display(), %branch, %seen, "write refused: another branch is checked out");
+        return Err(FilesError::Git(format!("{branch} is checked out now, not {seen}")));
+    }
     match action {
         GitAction::Status => {}
-        GitAction::Commit { message } => {
+        GitAction::Commit { message, .. } => {
             let message = message.trim();
             if message.is_empty() {
                 return Err(FilesError::Git("a commit message is required".to_owned()));
             }
-            git(dir, &with(&["add", "-A"]))?;
+            let ignored = match exclude {
+                Some(p) => !files::run_env(dir, ["check-ignore", "--no-index", "--", p], &[0, 1], &[])?.is_empty(),
+                None => false,
+            };
+            match exclude.filter(|_| ignored) {
+                Some(p) => {
+                    if !files::run_env(dir, ["ls-files", "--", &format!(":(literal){p}")], &[0], &[])?.is_empty() {
+                        warn!(dir = %dir.display(), data = p, "commit refused: Core's data directory is ignored but holds tracked files");
+                        return Err(FilesError::Git(format!("{p} holds Core's data and tracked files that .gitignore ignores; commit them with git yourself")));
+                    }
+                    info!(dir = %dir.display(), "Core's data directory is ignored here and holds no tracked file; git refuses to name it, so the add leaves it to .gitignore");
+                    git(dir, &["add", "-A", "--", "."])?;
+                }
+                None => git(dir, &with(&["add", "-A"]))?,
+            }
             git(dir, &with(&["commit", "-m", message]))?;
             info!(dir = %dir.display(), "committed");
         }
-        GitAction::Push => {
-            let branch = branch(dir)?;
+        GitAction::Push { .. } => {
             let source = format!("refs/heads/{branch}");
             match upstream(dir, &branch)? {
                 Some((remote, merge)) => git(dir, &["push", &remote, &format!("{source}:{merge}")])?,
@@ -64,18 +86,18 @@ fn write(dir: &Path, spec: &[String], action: GitAction) -> Result<(), FilesErro
             };
             info!(dir = %dir.display(), %branch, "pushed");
         }
-        GitAction::Pr { title, body } => {
+        GitAction::Pr { title, body, .. } => {
             let title = title.trim();
             if title.is_empty() {
                 return Err(FilesError::Git("a pull request title is required".to_owned()));
             }
-            let branch = branch(dir)?;
             let st = read_counts(dir, spec)?;
             if st.branch.as_deref() != Some(branch.as_str()) || st.upstream.is_none() || st.ahead > 0 {
                 return Err(FilesError::Git(format!("push {branch} before creating a pull request")));
             }
-            gh(dir, &["pr", "create", "--head", &branch, "--title", title, "--body", &body])?;
-            info!(dir = %dir.display(), %branch, "pull request created");
+            let head = head(dir, &branch)?;
+            gh(dir, &["pr", "create", "--head", &head, "--title", title, "--body", &body])?;
+            info!(dir = %dir.display(), %branch, %head, "pull request created");
         }
     }
     Ok(())
@@ -100,6 +122,14 @@ fn utf8(out: Vec<u8>, what: &str) -> Result<String, FilesError> {
     })
 }
 
+/// The name `branch` has on its remote, which a pull request names as its head: the remote branch it tracks, or its own name when it tracks none.
+fn head(dir: &Path, branch: &str) -> Result<String, FilesError> {
+    Ok(match upstream(dir, branch)? {
+        Some((_, merge)) => merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_owned(),
+        None => branch.to_owned(),
+    })
+}
+
 /// The remote and remote branch `branch` tracks, None when it tracks nothing or a local branch (remote `.`).
 fn upstream(dir: &Path, branch: &str) -> Result<Option<(String, String)>, FilesError> {
     let get = |key: String| -> Result<String, FilesError> { Ok(utf8(files::run_env(dir, ["config", "--get", key.as_str()], &[0, 1], &[])?, &key)?.trim_end_matches('\n').to_owned()) };
@@ -110,7 +140,7 @@ fn upstream(dir: &Path, branch: &str) -> Result<Option<(String, String)>, FilesE
 fn read(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
     let mut st = read_counts(dir, spec)?;
     if let Some(branch) = st.branch.clone() {
-        match pull_request(dir, &branch) {
+        match head(dir, &branch).and_then(|head| pull_request(dir, &head)) {
             Ok(pr) => st.pr = pr,
             Err(e) => {
                 warn!(dir = %dir.display(), error = %e, "pull request unknown");
@@ -169,21 +199,25 @@ struct View {
     url: String,
 }
 
-/// The pull request whose head is `branch`, None when gh finds none.
-fn pull_request(dir: &Path, branch: &str) -> Result<Option<Pr>, FilesError> {
-    let out = match gh(dir, &["pr", "view", branch, "--json", "number,state,isDraft,url"]) {
-        Err(FilesError::Git(m)) if m.contains("no pull requests found") => return Ok(None),
-        other => other?,
+/// The pull request whose head branch is named `head`, an open one before the newest other, None when gh finds none; `--head` never reads a numeric name as a PR number.
+fn pull_request(dir: &Path, head: &str) -> Result<Option<Pr>, FilesError> {
+    let list = |state: &str| -> Result<Vec<View>, FilesError> {
+        let out = gh(dir, &["pr", "list", "--head", head, "--state", state, "--limit", "1", "--json", "number,state,isDraft,url"])?;
+        serde_json::from_str(&out).map_err(|e| FilesError::Git(format!("gh pr list answered {out:?}: {e}")))
     };
-    let v: View = serde_json::from_str(&out).map_err(|e| FilesError::Git(format!("gh pr view answered {out:?}: {e}")))?;
+    let mut found = list("open")?;
+    if found.is_empty() {
+        found = list("all")?;
+    }
+    let Some(v) = found.first() else { return Ok(None) };
     let state = match (v.state.as_str(), v.is_draft) {
         ("OPEN", true) => PrState::Draft,
         ("OPEN", false) => PrState::Open,
         ("MERGED", _) => PrState::Merged,
         ("CLOSED", _) => PrState::Closed,
-        (other, _) => return Err(FilesError::Git(format!("gh pr view gave the unknown state {other}"))),
+        (other, _) => return Err(FilesError::Git(format!("gh pr list gave the unknown state {other}"))),
     };
-    Ok(Some(Pr { number: v.number, state, url: v.url }))
+    Ok(Some(Pr { number: v.number, state, url: v.url.clone() }))
 }
 
 /// Runs gh in `dir` without prompts and returns its stdout; a failed run is an error carrying stderr.
@@ -219,6 +253,39 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// B426 in commit: a data directory the folder's .gitignore ignores is left out without naming it to git add; one holding tracked files is refused, keeping what the user staged.
+    #[test]
+    fn a_commit_leaves_out_an_ignored_data_directory() {
+        let root = canonical(&crate::repo_tmp("git-ignored")).unwrap();
+        fs::create_dir_all(root.join("data")).unwrap();
+        sh(&root, &["init", "-q", "-b", "main"]);
+        for kv in [["user.name", "ely"], ["user.email", "ely@test"], ["commit.gpgSign", "false"], ["core.hooksPath", "no-hooks"], ["core.autocrlf", "false"]] {
+            sh(&root, &["config", kv[0], kv[1]]);
+        }
+        fs::write(root.join(".gitignore"), "data/\n").unwrap();
+        sh(&root, &["add", ".gitignore"]);
+        sh(&root, &["commit", "-q", "-m", "base"]);
+        let commit = || run(&root, Some("data"), GitAction::Commit { message: "add".to_owned(), branch: "main".into() });
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        fs::write(root.join("data/core.json"), "{}\n").unwrap();
+        let clean = commit();
+        let shown = sh(&root, &["show", "--name-only", "--format=%s", "HEAD"]);
+        fs::write(root.join("data/old.txt"), "v1\n").unwrap();
+        sh(&root, &["add", "-f", "data/old.txt"]);
+        sh(&root, &["commit", "-q", "-m", "track"]);
+        fs::write(root.join("data/old.txt"), "v2\n").unwrap();
+        sh(&root, &["add", "-f", "data/old.txt"]);
+        fs::write(root.join("data/old.txt"), "v3\n").unwrap();
+        fs::write(root.join("b.txt"), "b\n").unwrap();
+        let tracked = commit();
+        let staged = sh(&root, &["show", ":data/old.txt"]);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(clean.is_ok(), "{clean:?}");
+        assert_eq!(shown.trim(), "add\n\na.txt");
+        assert!(matches!(tracked, Err(FilesError::Git(ref m)) if m.contains("tracked files")), "{tracked:?}");
+        assert_eq!(staged, "v2\n", "the user's staged version stays");
+    }
+
     #[test]
     fn commit_and_push_stay_in_the_session_folder_and_its_branch() {
         let root = canonical(&crate::repo_tmp("git-act")).unwrap();
@@ -242,15 +309,15 @@ mod tests {
 
         let st = act(GitAction::Status).unwrap();
         assert_eq!((st.branch.as_deref(), st.upstream.as_deref(), st.ahead, st.changed), (Some("main"), None, 0, 1), "Core's data directory is not counted");
-        assert!(matches!(act(GitAction::Commit { message: " ".to_owned() }), Err(FilesError::Git(_))));
+        assert!(matches!(act(GitAction::Commit { message: " ".to_owned(), branch: "main".into() }), Err(FilesError::Git(_))));
 
-        let st = act(GitAction::Commit { message: "add a".to_owned() }).unwrap();
+        let st = act(GitAction::Commit { message: "add a".to_owned(), branch: "main".into() }).unwrap();
         assert_eq!(st.changed, 0);
         assert_eq!(sh(&repo, &["show", "--name-only", "--format=%s", "HEAD"]).trim(), "add a\n\napp/a.txt");
         assert_eq!(sh(&repo, &["status", "--porcelain", "--untracked-files=all"]).trim(), "M  top.txt\n?? app/data/core.json", "staged changes outside the folder and Core's data stay out");
 
         sh(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
-        let st = act(GitAction::Push).unwrap();
+        let st = act(GitAction::Push { branch: "main".into() }).unwrap();
         assert_eq!((st.upstream.as_deref(), st.ahead), (Some("origin/main"), 0));
         sh(&repo, &["push", "-q", "origin", "main:other"]);
         sh(&repo, &["branch", "-q", "other", "origin/other"]);
@@ -258,10 +325,10 @@ mod tests {
         sh(&repo, &["update-ref", "refs/heads/other", "HEAD"]);
         sh(&repo, &["reset", "-q", "--soft", "HEAD~1"]);
         fs::write(app.join("b.txt"), "b\n").unwrap();
-        let st = act(GitAction::Commit { message: "add b".to_owned() }).unwrap();
+        let st = act(GitAction::Commit { message: "add b".to_owned(), branch: "main".into() }).unwrap();
         assert_eq!((st.ahead, st.changed), (1, 0));
-        assert!(matches!(act(GitAction::Pr { title: "b".to_owned(), body: String::new() }), Err(FilesError::Git(m)) if m.contains("push main")), "no PR before the commit is pushed");
-        let st = act(GitAction::Push).unwrap();
+        assert!(matches!(act(GitAction::Pr { title: "b".to_owned(), body: String::new(), branch: "main".into() }), Err(FilesError::Git(m)) if m.contains("push main")), "no PR before the commit is pushed");
+        let st = act(GitAction::Push { branch: "main".into() }).unwrap();
         assert_eq!(st.ahead, 0);
         assert_eq!(sh(&remote, &["log", "-1", "--format=%s", "main"]).trim(), "add b");
         assert_eq!(sh(&remote, &["log", "-1", "--format=%s", "other"]).trim(), "add a", "push.default=matching does not push other branches");
@@ -270,22 +337,29 @@ mod tests {
         sh(&repo, &["fetch", "-q", "--prune", "origin"]);
         let st = act(GitAction::Status).unwrap();
         assert_eq!(st.upstream, None, "a deleted upstream counts as unpublished");
-        let st = act(GitAction::Push).unwrap();
+        let st = act(GitAction::Push { branch: "main".into() }).unwrap();
         assert_eq!((st.upstream.as_deref(), st.ahead), (Some("origin/main"), 0));
 
         sh(&repo, &["checkout", "-q", "-b", "feature", "--track", "main"]);
         sh(&repo, &["update-ref", "refs/tags/feature", "HEAD"]);
         fs::write(app.join("c.txt"), "c\n").unwrap();
-        let st = act(GitAction::Commit { message: "add c".to_owned() }).unwrap();
+        let st = act(GitAction::Commit { message: "add c".to_owned(), branch: "feature".into() }).unwrap();
         assert_eq!((st.branch.as_deref(), st.upstream.as_deref(), st.ahead), (Some("feature"), None, 0), "a branch tracking a local branch is unpublished");
-        assert!(matches!(act(GitAction::Pr { title: "c".to_owned(), body: String::new() }), Err(FilesError::Git(m)) if m.contains("push feature")));
+        assert!(matches!(act(GitAction::Pr { title: "c".to_owned(), body: String::new(), branch: "feature".into() }), Err(FilesError::Git(m)) if m.contains("push feature")));
         let main = sh(&repo, &["rev-parse", "main"]);
-        let st = act(GitAction::Push).unwrap();
+        let st = act(GitAction::Push { branch: "feature".into() }).unwrap();
         assert_eq!((st.upstream.as_deref(), st.ahead), (Some("origin/feature"), 0));
         assert_eq!(sh(&repo, &["rev-parse", "main"]), main, "the local main the branch tracked is not moved");
         assert_eq!(sh(&remote, &["log", "-1", "--format=%s", "feature"]).trim(), "add c");
+        fs::write(app.join("d.txt"), "d\n").unwrap();
+        assert!(matches!(act(GitAction::Commit { message: "add d".to_owned(), branch: "main".into() }), Err(FilesError::Git(m)) if m.contains("feature is checked out now")), "a write for the branch the user saw before is refused");
+        assert_eq!(head(&app, "feature").unwrap(), "feature");
+        sh(&repo, &["config", "branch.feature.merge", "refs/heads/1234"]);
+        assert_eq!(head(&app, "feature").unwrap(), "1234", "a pull request names the remote branch, not the local name");
         sh(&repo, &["checkout", "-q", "--detach"]);
-        assert!(matches!(act(GitAction::Push), Err(FilesError::Git(m)) if m.contains("detached")));
+        assert!(matches!(act(GitAction::Push { branch: "feature".into() }), Err(FilesError::Git(m)) if m.contains("detached")));
+        assert!(matches!(act(GitAction::Commit { message: "add d".to_owned(), branch: "feature".into() }), Err(FilesError::Git(m)) if m.contains("detached")), "no commit on a detached HEAD");
+        assert_eq!(sh(&repo, &["status", "--porcelain", "--", "app/d.txt"]).trim(), "?? app/d.txt");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -307,7 +381,7 @@ mod tests {
         let moved = root.join("moved");
         crate::write_script(&hooks.join("post-commit"), &format!("#!/bin/sh\nmv '{}' '{}' && ln -s '{}' '{}'\n", repo.display(), moved.display(), moved.display(), repo.display()));
         fs::write(repo.join("b.txt"), "b\n").unwrap();
-        let done = run(&repo, None, GitAction::Commit { message: "add b".to_owned() });
+        let done = run(&repo, None, GitAction::Commit { message: "add b".to_owned(), branch: "main".into() });
         assert!(matches!(done, Ok(None)), "{done:?}");
         assert_eq!(sh(&moved, &["log", "-1", "--format=%s"]).trim(), "add b");
         fs::remove_dir_all(&root).unwrap();
@@ -336,7 +410,7 @@ mod tests {
         let made = files::git_env(&repo, [OsStr::new("symbolic-ref"), OsStr::new("HEAD"), odd], &[]).unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let status = run(&repo, None, GitAction::Status).unwrap().unwrap();
-        let pushed = run(&repo, None, GitAction::Push);
+        let pushed = run(&repo, None, GitAction::Push { branch: "topic".into() });
         let remote_refs = sh(&remote, &["for-each-ref", "--format=%(refname)"]);
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(status.branch, None);

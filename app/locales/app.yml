@@ -338,6 +338,9 @@ flow.rewind.failed:
 flow.rewound:
   en: "Files rewound to before this message"
   zh-CN: "文件已回退到此消息之前"
+flow.rewound.partial:
+  en: "Files partially rewound; undo restores all files"
+  zh-CN: "仅部分文件已回退，撤销可恢复全部文件"
 flow.rewound.undo:
   en: "Undo"
   zh-CN: "撤销"

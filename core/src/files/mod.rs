@@ -19,7 +19,7 @@ mod tree;
 
 #[cfg(test)]
 pub(crate) use git::git_env;
-pub(crate) use git::{LOCAL_ENV, run_env, tree_diff};
+pub(crate) use git::{LOCAL_ENV, run_env, run_input, tree_diff};
 pub use git::{base, diff};
 pub(crate) use read::open;
 pub use read::{locate, read};

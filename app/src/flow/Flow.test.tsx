@@ -407,6 +407,24 @@ test("a rewind's note follows Core's published turn, on the turn's first message
   expect(lacking.shows("id:rewind:user:2")).toBe(false);
 });
 
+test("T118: a rewind that failed part way says so, keeps the undo, and the turn can be rewound again", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "actions-partly" } });
+  await app.waitFor("id:rewind:user:1");
+  await app.press("id:rewind:user:1");
+  await app.press("id:rewind-confirm:user:1");
+  await app.waitFor("text:b.txt is locked");
+  await app.press("id:rewind-cancel:user:1");
+  await app.waitFor("id:rewound:user:1");
+  expect(app.shows("text:Files partially rewound; undo restores all files")).toBe(true);
+  expect(app.shows("text:Files rewound to before this message")).toBe(false);
+  expect(app.shows("id:undo:user:1")).toBe(true);
+  expect(app.shows("id:rewind:user:1")).toBe(true);
+  await app.press("id:undo:user:1");
+  await app.waitFor("text:did:rewind 1,undo");
+  await app.wait(300);
+  expect(app.shows("id:rewound:user:1")).toBe(false);
+});
+
 test("lost replies settle from Core's published state: a rewind cannot be confirmed twice, an undone rewind loses its note, a failed undo keeps it", async () => {
   const lost = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "actions-rewind-lost" } });
   await lost.waitFor("id:rewind:user:1");

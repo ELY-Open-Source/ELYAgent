@@ -363,6 +363,7 @@ function App(props: { prefs: PrefsStore }) {
     onUndo: () => rpc.rewind(sel).then(() => undefined),
     checkpoints: () => session()?.base != null,
     rewound: () => session()?.undoable ?? null,
+    partly: () => session()?.partly === true,
   });
 
   const mainFlow = () => {

@@ -208,6 +208,12 @@ pub struct Run {
     /// The repository's common git directory, recorded at the first checkpoint so delete can remove its refs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_dir: Option<PathBuf>,
+    /// Common git directories of earlier checkpoints, when the session directory later fell in another repository.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old_git_dirs: Vec<PathBuf>,
+    /// Answers the agent took that the thread failed to record, by request id; a restart records them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chosen: BTreeMap<String, String>,
     /// A file rewind the agent has not been told about yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewound: Option<Rewound>,

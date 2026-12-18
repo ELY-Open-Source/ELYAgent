@@ -273,7 +273,7 @@ async fn git_writes_wait_for_the_turn_and_a_deleted_session_takes_none() {
     let running_read = sessions.git_check(&id, false);
     sessions.stop(&id).await.unwrap();
     settled(&sessions, &id).await;
-    let idle_write = sessions.git_check(&id, true);
+    let idle_write = sessions.git_check(&id, true).map(drop);
     sessions.delete(&id).await.unwrap();
     let deleted = sessions.git_check(&id, false);
     std::fs::remove_dir_all(&root).unwrap();
@@ -331,4 +331,42 @@ async fn t109_plan_mode_falls_back_to_the_worker_mode_and_a_refused_exit_is_plan
     assert_eq!((refused.0, refused.1), (Status::Waiting, Some(Attention::Plan)), "a refused exit from plan mode ends Cancelled with the plan ready: {}", refused.2);
     assert!(!refused.2.contains("stub: `exit plan`"), "{}", refused.2);
     assert_eq!((allowed.0, allowed.1), (Status::Waiting, Some(Attention::Done)), "auto approves the switch: {}", allowed.2);
+}
+
+/// T67: a new agent process clears the old one's commands and context and pushes that at once, while its first turn still runs.
+#[tokio::test]
+async fn a_new_agent_pushes_its_cleared_commands_while_the_turn_runs() {
+    let root = workdir("life-keep-push");
+    let project = root.join("project");
+    let load = root.join("load");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&load).unwrap();
+    let sessions = open(&root, &["--rich", "--crash-on", "2", "--load", load.to_str().unwrap()]);
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    let start = Instant::now();
+    while sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().commands.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the first agent's commands never arrived");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sessions.send(&meta.id, "crash".into(), Vec::new()).unwrap();
+    assert_eq!(settled(&sessions, &meta.id).await.status, Status::Stuck);
+    let mut notes = sessions.subscribe();
+    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
+    settled(&sessions, &meta.id).await;
+    let mut cleared = false;
+    loop {
+        let note = match notes.try_recv() {
+            Ok(note) => note,
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => panic!("lost {n} notes"),
+            Err(_) => break,
+        };
+        if let ely::session::Note::Session { id, meta: Some(m) } = note {
+            cleared |= id == meta.id && m.status == Status::Running && m.commands.is_empty() && m.context.is_none();
+        }
+    }
+    sessions.delete(&meta.id).await.unwrap();
+    idle(&sessions).await;
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(cleared, "no running session note showed the old agent's commands cleared");
 }

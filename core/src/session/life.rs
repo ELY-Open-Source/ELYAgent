@@ -1,10 +1,14 @@
+use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
-use super::{Live, Meta, SessionError, Sessions, TITLE_MAX, close};
+use super::disk::{META, save};
+use super::{Live, Meta, Note, SessionError, Sessions, TITLE_MAX, close};
 use crate::acp::AcpError;
 use crate::protocol::{Pr, Update};
 use crate::store::Status;
@@ -163,5 +167,120 @@ impl Sessions {
         s.meta = meta;
         s.publish_meta();
         Ok(())
+    }
+}
+
+impl Sessions {
+    /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins, and once the agent is stopped it runs to the end even if the caller goes away.
+    pub async fn delete(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
+        self.remove(id, |_| true).await.map(drop)
+    }
+
+    /// Deletes the session as `delete` does if `when` holds for it as deletion begins, checked under the same lock; false when it does not.
+    pub(super) async fn remove(self: &Arc<Self>, id: &str, when: impl Fn(&Live) -> bool) -> Result<bool, SessionError> {
+        let working = {
+            let mut live = self.lock();
+            let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if !when(session) {
+                return Ok(false);
+            }
+            if session.rewinding || session.git_writing.load(Ordering::SeqCst) {
+                return Err(SessionError::Running(id.to_owned()));
+            }
+            if self.closing.load(Ordering::SeqCst) {
+                return Err(SessionError::Closing);
+            }
+            session.deleting = true;
+            session.cancel_connect.send_modify(|v| *v += 1);
+            self.work()
+        };
+        let mut guard = Deleting { sessions: self, id, armed: true };
+        self.halt(id, None).await?;
+        let link = self.lock().get(id).map(|s| s.link.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        let held = link.lock_owned().await;
+        guard.armed = false;
+        let (sessions, owned) = (self.clone(), id.to_owned());
+        tokio::spawn(async move {
+            let (_held, _working) = (held, working);
+            sessions.erase(&owned).await
+        })
+        .await
+        .map_err(|e| SessionError::Store(anyhow::anyhow!("delete task failed: {e}")))?
+        .map(|()| true)
+    }
+
+    /// Removes session.json, the commit point, then the checkpoint refs, writing session.json back when they stay, then the session; when that write-back fails too, the session leaves memory and its home stays until a restart removes it.
+    async fn erase(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
+        let mut guard = Deleting { sessions: self, id, armed: true };
+        let dir = self.root.join(id);
+        {
+            let mut live = self.lock();
+            fs::remove_file(dir.join(META)).with_context(|| format!("remove {}", dir.join(META).display())).map_err(SessionError::Store)?;
+            live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.erased = true;
+        }
+        let mut left = None;
+        if let Err(e) = self.remove_checkpoints(id).await {
+            let mut live = self.lock();
+            let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            match save(&self.root, &s.meta) {
+                Ok(()) => {
+                    s.erased = false;
+                    return Err(e);
+                }
+                Err(r) => {
+                    error!(session = %id, error = %format!("{r:#}"), "cannot write session.json back after its checkpoint refs stayed; the session leaves memory, its home stays until a restart removes it");
+                    left = Some(e);
+                }
+            }
+        }
+        let (mut session, workers) = {
+            let mut live = self.lock();
+            let mut session = live.remove(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if let Some(agent) = &session.agent {
+                agent.conn.stop();
+            }
+            let workers = session.stop_seats();
+            session.closed.send_replace(true);
+            self.drop_tickets(id, false);
+            (session, workers)
+        };
+        guard.armed = false;
+        for (_, _, reply) in session.asks.drain(..) {
+            if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
+                debug!(session = %id, "queued follow-up left before delete");
+            }
+        }
+        self.notes.send(Note::Session { id: id.to_owned(), meta: None }).ok();
+        for agent in session.agent.iter().chain(&workers) {
+            close(agent).await;
+        }
+        drop(session.thread);
+        drop(session.seats);
+        if let Some(e) = left {
+            return Err(e);
+        }
+        fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display())).map_err(SessionError::Store)?;
+        info!(session = %id, "session deleted");
+        Ok(())
+    }
+}
+
+/// Clears `deleting` when a delete ends before it takes the session out of memory.
+struct Deleting<'a> {
+    sessions: &'a Arc<Sessions>,
+    id: &'a str,
+    armed: bool,
+}
+
+impl Drop for Deleting<'_> {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(s) = self.sessions.lock().get_mut(self.id)
+        {
+            s.deleting = false;
+            info!(session = %self.id, "delete abandoned");
+            self.sessions.resume_runners(self.id, s);
+            self.sessions.resume_asks(self.id, s);
+        }
     }
 }

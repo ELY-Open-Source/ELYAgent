@@ -5,9 +5,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
-use crate::files::{FilesError, pinned, run_env, tree_diff};
+use crate::files::{FilesError, pinned, run_env, run_input, tree_diff};
 use crate::session::new_id;
 
 /// The checkpoint taken before the last rewind, so it can be undone.
@@ -75,7 +75,7 @@ impl Spot<'_> {
         done
     }
 
-    /// Records the files under the directory now as a commit through the new private index `index` started from `from` (HEAD when None): its files are recorded even if ignored now, other ignored files are not; the user's index, HEAD and branches stay as they are.
+    /// Records the files under the directory now as a commit through the new private index `index` started from `from` (HEAD when None), with `from` as its parent: its files are recorded even if ignored now, other ignored files are not; the user's index, HEAD and branches stay as they are.
     fn commit(&self, index: &Path, from: Option<&str>) -> Result<String, FilesError> {
         let start = match from {
             Some(commit) => commit.to_owned(),
@@ -84,12 +84,26 @@ impl Spot<'_> {
         if !start.is_empty() {
             self.git(&["read-tree", &start], &[0], Some(index))?;
         }
-        let spec = self.pathspec();
+        let ignored = match &self.exclude {
+            Some(p) => !self.git(&["check-ignore", "--no-index", "--", p], &[0, 1], None)?.is_empty(),
+            None => false,
+        };
+        let spec = if ignored { vec![".".to_owned()] } else { self.pathspec() };
+        if ignored {
+            info!(dir = %self.dir.display(), "Core's data directory is ignored here; git refuses to name it, so it is dropped after the add");
+        }
         let mut add = vec!["-c", "core.autocrlf=false", "add", "-A", "--"];
         add.extend(spec.iter().map(String::as_str));
         self.git(&add, &[0], Some(index))?;
+        if let Some(p) = self.exclude.as_ref().filter(|_| ignored) {
+            self.git(&["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", &format!(":(literal){p}")], &[0], Some(index))?;
+        }
         let tree = text(self.git(&["write-tree"], &[0], Some(index))?)?;
-        text(self.git(&["commit-tree", "--no-gpg-sign", &tree, "-m", "ely checkpoint"], &[0], None)?)
+        let mut commit = vec!["commit-tree", "--no-gpg-sign", &tree, "-m", "ely checkpoint"];
+        if let Some(parent) = from {
+            commit.extend(["-p", parent]);
+        }
+        text(self.git(&commit, &[0], None)?)
     }
 
     fn find(&self, name: &str) -> Result<Option<String>, FilesError> {
@@ -99,6 +113,25 @@ impl Spot<'_> {
 
     fn need(&self, name: &str) -> Result<String, FilesError> {
         self.find(name)?.ok_or_else(|| FilesError::NoCheckpoint(name.to_owned()))
+    }
+
+    /// The restore has a path to work on: the index or `source` holds a file under the directory.
+    fn touches(&self, index: &Path, source: &str) -> Result<bool, FilesError> {
+        let mut listed = vec!["ls-files", "--"];
+        let spec = self.pathspec();
+        listed.extend(spec.iter().map(String::as_str));
+        if !self.git(&listed, &[0], Some(index))?.is_empty() {
+            return Ok(true);
+        }
+        let any = !self.git(&["ls-tree", "-r", "--name-only", source, "--", "."], &[0], None)?.is_empty();
+        if !any {
+            info!(dir = %self.dir.display(), session = %self.session, "neither side of the restore has a file here; nothing to restore");
+        }
+        Ok(any)
+    }
+
+    fn tree(&self, commit: &str) -> Result<String, FilesError> {
+        text(self.git(&["rev-parse", &format!("{commit}^{{tree}}")], &[0], None)?)
     }
 
     fn mark(&self, name: &str, commit: &str) -> Result<(), FilesError> {
@@ -136,43 +169,105 @@ impl Spot<'_> {
         Ok(PathBuf::from(text(self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"], &[0], None)?)?))
     }
 
-    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, started from the target so it holds every path the restore rewrites or deletes; an undo keeps the old `undo` until it succeeds. `Ok(Some(e))` means the files were restored and only recording `undo` failed.
-    pub fn rewind(&self, name: &str) -> Result<Option<FilesError>, FilesError> {
+    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, a child of the target so it holds every path the restore rewrites or deletes and names what was restored; an undo keeps the old `undo` until it succeeds and deletes only files of its parent (of itself for one without a parent), so files that rewind merely stopped ignoring stay. An error leaves the files and `undo` as they were.
+    pub fn rewind(&self, name: &str) -> Result<Option<Partly>, FilesError> {
         pinned(self.dir, || self.indexed(|index| {
             let target = self.need(name)?;
             let now = self.commit(index, Some(&target))?;
-            if name != UNDO {
+            let (wanted, held) = (self.tree(&target)?, self.tree(&now)?);
+            let old = if name == UNDO {
+                let parent = text(self.git(&["rev-parse", "--verify", "--quiet", &format!("{target}^1")], &[0, 1], None)?)?;
+                let tracked = if parent.is_empty() { target.clone() } else { parent };
+                self.git(&["read-tree", &tracked], &[0], Some(index))?;
+                None
+            } else {
+                let old = self.find(UNDO)?;
                 self.mark(UNDO, &now)?;
-            }
-            let tree = |c: &str| self.git(&["rev-parse", &format!("{c}^{{tree}}")], &[0], None).and_then(text);
-            if tree(&target)? != tree(&now)? {
+                Some(old)
+            };
+            if wanted != held && self.touches(index, &target)? {
                 let source = format!("--source={target}");
                 let mut restore = vec!["-c", "core.autocrlf=false", "restore", &source, "--worktree", "--no-overlay", "--"];
                 let spec = self.pathspec();
                 restore.extend(spec.iter().map(String::as_str));
-                self.git(&restore, &[0], Some(index))?;
-                std::fs::create_dir_all(self.dir).map_err(|e| FilesError::Io(format!("recreate {} after git removed it as empty: {e}", self.dir.display())))?;
+                let restored = self.git(&restore, &[0], Some(index)).and_then(|_| {
+                    fs::create_dir_all(self.dir).map_err(|e| FilesError::Io(format!("recreate {} after git removed it as empty: {e}", self.dir.display())))
+                });
+                if let Err(e) = restored {
+                    let Some(old) = old else { return Err(e) };
+                    return self.unwind(index, &target, &held, old, e);
+                }
             }
             info!(dir = %self.dir.display(), session = %self.session, checkpoint = name, commit = %target, undo = %now, "files rewound");
             Ok(match name == UNDO {
-                true => self.mark(UNDO, &now).err(),
+                true => self.mark(UNDO, &now).err().map(Partly::Unmarked),
                 false => None,
             })
         }))
     }
+
+    /// After a failed restore: puts the previous `undo` back and fails when the files still match `held`, else keeps the new `undo` so the files can come back.
+    fn unwind(&self, index: &Path, target: &str, held: &str, old: Option<String>, e: FilesError) -> Result<Option<Partly>, FilesError> {
+        let untouched = self.commit(index, Some(target)).and_then(|c| self.tree(&c));
+        match untouched {
+            Ok(t) if t == held => {
+                let back = match &old {
+                    Some(c) => self.mark(UNDO, c),
+                    None => self.git(&["update-ref", "-d", &self.reference(UNDO)], &[0], None).map(drop),
+                };
+                match back {
+                    Ok(()) => {
+                        warn!(dir = %self.dir.display(), session = %self.session, error = %e, "rewind changed no file; the previous undo point stays");
+                        Err(e)
+                    }
+                    Err(r) => {
+                        error!(dir = %self.dir.display(), session = %self.session, error = %r, "cannot put the previous undo point back; undo returns to the files now");
+                        Ok(Some(Partly::Unrestored(e)))
+                    }
+                }
+            }
+            Ok(_) => Ok(Some(Partly::Unrestored(e))),
+            Err(r) => {
+                error!(dir = %self.dir.display(), session = %self.session, error = %r, "cannot tell what the failed rewind changed; undo returns to the files before it");
+                Ok(Some(Partly::Unrestored(e)))
+            }
+        }
+    }
 }
 
-/// Deletes every checkpoint ref of `session` in the common git directory `git`; one already gone has none left.
-pub fn remove(git: &Path, session: &str) -> Result<(), FilesError> {
-    if !git.exists() {
+/// A rewind that changed something before it failed.
+#[derive(Debug)]
+pub enum Partly {
+    /// An undo restored the files; recording the files before it as `undo` failed.
+    Unmarked(FilesError),
+    /// `undo` holds the files from before the rewind; restoring them to the checkpoint then failed part way.
+    Unrestored(FilesError),
+}
+
+/// Deletes every checkpoint ref of `session` in the common git directory `git` in one transaction; returns the refs and commits deleted, none when the directory is gone.
+pub fn remove(git: &Path, session: &str) -> Result<Vec<(String, String)>, FilesError> {
+    if !git.try_exists().map_err(|e| FilesError::Io(format!("check {}: {e}", git.display())))? {
         info!(git = %git.display(), %session, "git directory gone; no checkpoint refs to remove");
-        return Ok(());
+        return Ok(Vec::new());
     }
     let dir = format!("--git-dir={}", git.display());
-    let out = text(run_env(git, [dir.as_str(), "for-each-ref", "--format=%(refname)", &format!("refs/ely/{session}/")], &[0], &[])?)?;
-    for name in out.lines() {
-        run_env(git, [dir.as_str(), "update-ref", "-d", name], &[0], &[])?;
+    let out = text(run_env(git, [dir.as_str(), "for-each-ref", "--format=%(refname) %(objectname)", &format!("refs/ely/{session}/")], &[0], &[])?)?;
+    let refs: Vec<(String, String)> = out.lines().filter_map(|l| l.split_once(' ')).map(|(r, c)| (r.to_owned(), c.to_owned())).collect();
+    let deletes: String = refs.iter().map(|(r, c)| format!("delete {r} {c}\n")).collect();
+    if !deletes.is_empty() {
+        run_input(git, &[dir.as_str(), "update-ref", "--stdin"], deletes.as_bytes())?;
     }
-    info!(git = %git.display(), %session, refs = out.lines().count(), "checkpoints removed");
+    info!(git = %git.display(), %session, refs = refs.len(), "checkpoints removed");
+    Ok(refs)
+}
+
+/// Creates again refs that `remove` deleted, in one transaction.
+pub fn put_back(git: &Path, refs: &[(String, String)]) -> Result<(), FilesError> {
+    let dir = format!("--git-dir={}", git.display());
+    let creates: String = refs.iter().map(|(r, c)| format!("create {r} {c}\n")).collect();
+    if !creates.is_empty() {
+        run_input(git, &[dir.as_str(), "update-ref", "--stdin"], creates.as_bytes())?;
+    }
+    info!(git = %git.display(), refs = refs.len(), "checkpoint refs put back");
     Ok(())
 }

@@ -314,7 +314,7 @@ fn cps() -> impl Strategy<Value = Vec<Cp>> {
 proptest! {
     #![proptest_config(config(6))]
 
-    /// I21 (V04, V10): every started turn k has ref k, also when stopped at once or after killed gits left private indexes and locks, and its diff opens; no private index stays after the work; rewind(k) brings back the files from before turn k, undo the files from before the rewind, and undoable is set only between a rewind and the next undo or prompt the agent received, by the agent's own log.
+    /// I21 (V04, V10): every started turn k has ref k, also when stopped at once or after killed gits left private indexes and locks, and its diff opens; no private index stays after the work; rewind(k) brings back the files from before turn k, undo the files from before the rewind and keeps new files the rewind did not bring, and undoable is set only between a rewind and the next undo or prompt the agent received, by the agent's own log.
     #[test]
     fn i21_every_turn_has_a_checkpoint_and_rewinds_restore_it(cps in cps()) {
         run(async move {
@@ -351,12 +351,15 @@ proptest! {
                         sessions.rewind(&id, Some(k as u64)).await.unwrap();
                         assert_eq!(files(&project), before[k - 1], "rewind to turn {k}");
                         assert_eq!(meta(&sessions, &id).undoable, Some(k as u64));
-                        undo = Some(pre);
+                        undo = Some((pre, k));
                     }
-                    Cp::Undo => if let Some(pre) = undo.take() {
+                    Cp::Undo => if let Some((pre, k)) = undo.take() {
                         assert!(m.undoable.is_some());
+                        let mut want = pre;
+                        let added: Vec<_> = files(&project).into_iter().filter(|(p, _)| !want.contains_key(p) && !before[k - 1].contains_key(p)).collect();
+                        want.extend(added);
                         sessions.rewind(&id, None).await.unwrap();
-                        assert_eq!(files(&project), pre, "undo");
+                        assert_eq!(files(&project), want, "undo keeps files the rewind did not bring");
                         assert_eq!(meta(&sessions, &id).undoable, None);
                     }
                 }

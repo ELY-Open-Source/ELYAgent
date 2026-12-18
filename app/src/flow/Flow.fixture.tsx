@@ -200,9 +200,10 @@ const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
 /** One finished turn of two messages for the message actions; the scenario's suffix picks how Core answers. */
 seq = 0;
 const ACTIONS: ThreadEvent[] = [at({ type: "user", text: "Ship it", turn: 1 }), at({ type: "user", text: "Also the docs", turn: 1 }), at({ type: "status", status: "running", turn: 1 }), at({ type: "text", text: "Shipped." }), at({ type: "status", status: "waiting" })];
-const actions = signal<"none" | "git" | "plain" | "refuse" | "lacking" | "lost" | "rewind-lost" | "undo-fails" | "race">("none");
+const actions = signal<"none" | "git" | "plain" | "refuse" | "lacking" | "lost" | "rewind-lost" | "undo-fails" | "race" | "partly">("none");
 /** Core's published rewind: set by a rewind, cleared by an undo or the next prompt. */
 const rewoundTurn = signal<number | null>(null);
+const partly = signal(false);
 const did = signal<string[]>([]);
 
 function Fixture() {
@@ -289,6 +290,8 @@ function Fixture() {
             if (actions() === "lacking") throw new Failed({ kind: "no_checkpoint", message: "no checkpoint for turn 1" });
             did.set([...did(), `rewind ${turn}`]);
             rewoundTurn.set(turn);
+            partly.set(actions() === "partly");
+            if (actions() === "partly") throw new Failed({ kind: "git", message: "b.txt is locked" });
             if (actions() === "race") {
               rewoundTurn.set(null);
               events.set([...events(), at({ type: "status", status: "running", turn: 2 })]);
@@ -299,9 +302,11 @@ function Fixture() {
             did.set([...did(), "undo"]);
             if (actions() === "undo-fails") throw new Failed({ kind: "git", message: "git restore failed" });
             rewoundTurn.set(null);
+            partly.set(false);
             if (actions() === "lost") throw new Error("socket closed");
           }}
           rewound={rewoundTurn}
+          partly={partly}
           checkpoints={() => actions() !== "none" && actions() !== "plain"}
         />
       </View>

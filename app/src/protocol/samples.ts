@@ -263,7 +263,8 @@ export const requests: Request[] = [
       "session": "s",
       "action": {
         "kind": "commit",
-        "message": "m"
+        "message": "m",
+        "branch": "main"
       }
     }
   },
@@ -273,7 +274,8 @@ export const requests: Request[] = [
     "params": {
       "session": "s",
       "action": {
-        "kind": "push"
+        "kind": "push",
+        "branch": "main"
       }
     }
   },
@@ -285,7 +287,8 @@ export const requests: Request[] = [
       "action": {
         "kind": "pr",
         "title": "t",
-        "body": "b"
+        "body": "b",
+        "branch": "main"
       }
     }
   },
@@ -813,6 +816,7 @@ export const frames: Frame[] = [
       "ended": 2,
       "attention": "plan",
       "undoable": 3,
+      "partly": true,
       "pr": {
         "number": 1,
         "state": "draft",
@@ -1545,6 +1549,7 @@ export const frames: Frame[] = [
             "ended": 2,
             "attention": "plan",
             "undoable": 3,
+            "partly": true,
             "pr": {
               "number": 1,
               "state": "draft",
@@ -1640,6 +1645,7 @@ export const frames: Frame[] = [
         "ended": 2,
         "attention": "plan",
         "undoable": 3,
+        "partly": true,
         "pr": {
           "number": 1,
           "state": "draft",

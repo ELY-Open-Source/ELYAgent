@@ -81,10 +81,17 @@ impl Core {
         result.map(|()| decl)
     }
 
-    /// Lists declarations with cached PATH probes (or fresh `--version` probes when `refresh` is set) and optional cached/live model catalog.
+    /// Lists declarations with cached PATH probes (or fresh `--version` probes when `refresh` is set) and optional cached/live model catalog; a refresh of the whole list also runs failed self-checks of added agents again.
     pub(super) async fn agents(self: &Arc<Self>, catalog: Option<String>, refresh: bool) -> Result<Agents, Failure> {
         let (settings, checking, cat_seq) = {
             let settings = self.settings.lock().await;
+            if refresh && catalog.is_none() {
+                let failed = settings.custom.iter().filter(|d| settings.checks(&d.id).is_some_and(|c| c.values().any(|o| *o != Outcome::Pass)));
+                for decl in failed.filter(|d| !lock(&self.checking).contains_key(&d.id)).cloned().collect::<Vec<_>>() {
+                    info!(agent = %decl.id, "self-check runs again on refresh");
+                    self.start_check(decl);
+                }
+            }
             (settings.clone(), lock(&self.checking).clone(), self.catalog_cache.next_generation())
         };
         let decls = settings.decls();

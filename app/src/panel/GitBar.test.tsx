@@ -33,7 +33,7 @@ test("the git bar reads the branch, commits with a message, pushes an unpublishe
   await app.press("id:git-pr");
   await app.waitFor("text:opened:https://github.com/ely/app/pull/12");
   expect(name(app, "calls")).toBe(
-    'calls:{"kind":"status"}|{"kind":"commit","message":"Add login form"}|{"kind":"push"}|{"kind":"pr","title":"Add login","body":"Adds the form."}',
+    'calls:{"kind":"status"}|{"kind":"commit","message":"Add login form","branch":"feature/login"}|{"kind":"push","branch":"feature/login"}|{"kind":"pr","title":"Add login","body":"Adds the form.","branch":"feature/login"}',
   );
 });
 
@@ -65,13 +65,13 @@ test("a status read while a push is in flight neither frees the buttons nor hide
   await app.waitUntil(() => app.accessibility("id:git-push")!.disabled);
   await app.press("id:bump");
   expect(app.accessibility("id:git-push")!.disabled).toBe(true);
-  expect(name(app, "calls")).toBe('calls:{"kind":"status"}|{"kind":"push"}');
+  expect(name(app, "calls")).toBe('calls:{"kind":"status"}|{"kind":"push","branch":"feature/login"}');
   await app.press("id:release");
   await app.waitFor("id:git-error");
   expect(name(app, "git-error")).toBe("Push failed: rejected: fetch first");
   expect(app.accessibility("id:git-push")!.disabled).toBe(false);
-  await app.waitUntil(() => name(app, "calls")!.endsWith('{"kind":"push"}|{"kind":"status"}'));
-  expect(name(app, "calls")).toBe('calls:{"kind":"status"}|{"kind":"push"}|{"kind":"status"}');
+  await app.waitUntil(() => name(app, "calls")!.endsWith('{"kind":"push","branch":"feature/login"}|{"kind":"status"}'));
+  expect(name(app, "calls")).toBe('calls:{"kind":"status"}|{"kind":"push","branch":"feature/login"}|{"kind":"status"}');
 });
 
 test("an open PR form cannot create the PR once a new commit waits to be pushed", async () => {
@@ -120,5 +120,16 @@ test("a write Core could not read back after is followed by a read, and a runnin
   await app.press("id:git-push");
   await app.waitUntil(() => name(app, "git-counts") === "2 changed");
   expect(app.count("id:git-error")).toBe(0);
-  expect(name(app, "calls")).toBe('calls:{"kind":"status"}|{"kind":"push"}|{"kind":"status"}');
+  expect(name(app, "calls")).toBe('calls:{"kind":"status"}|{"kind":"push","branch":"feature/login"}|{"kind":"status"}');
+});
+
+test("T87: a write names the branch on screen, and a refused one reads the state again", async () => {
+  const app = await open("./GitBar.fixture.tsx", VIEW);
+  await app.waitFor("id:git-push");
+  await app.press("id:fail-next");
+  await app.press("id:git-push");
+  await app.waitFor("id:git-error");
+  await app.waitUntil(() => name(app, "calls")!.endsWith('{"kind":"push","branch":"feature/login"}|{"kind":"status"}'));
+  expect(name(app, "calls")).toBe('calls:{"kind":"status"}|{"kind":"push","branch":"feature/login"}|{"kind":"status"}');
+  expect(name(app, "git-error")).toBe("Push failed: gh: not logged in to any GitHub hosts");
 });
