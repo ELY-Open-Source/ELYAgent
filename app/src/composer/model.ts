@@ -2,7 +2,9 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Caps } from "../protocol/Caps";
 import type { Choice } from "../protocol/Choice";
+import type { Command } from "../protocol/Command";
 import type { Permission } from "../protocol/Permission";
+import type { Session } from "../protocol/Session";
 import type { Workflow } from "../protocol/Workflow";
 
 /** One menu item in the agent/model selector; `model` is null when an enabled agent has no enabled models listed. */
@@ -86,6 +88,13 @@ export function workflowChoices(workflows: readonly Workflow[]): WorkflowChoice[
 /** The workflow marked default, or the first available workflow when none is flagged. */
 export function defaultWorkflow(workflows: readonly Workflow[]): string | null {
   return (workflows.find((w) => w.default) ?? workflows[0])?.name ?? null;
+}
+
+/** The commands a new session of `agent` in `dir` offers before its own: those of the agent's latest session with commands in `dir`, else in any folder. */
+export function recentCommands(sessions: readonly Session[], agent: string | null, dir: string): readonly Command[] {
+  const latest = (list: readonly Session[]) => list.reduce<Session | null>((best, s) => (!best || s.active > best.active ? s : best), null);
+  const offered = sessions.filter((s) => s.agent === agent && s.commands?.length);
+  return (latest(offered.filter((s) => s.dir === dir)) ?? latest(offered))?.commands ?? [];
 }
 
 /** Resolves the active draft agent/model against currently enabled choices. */

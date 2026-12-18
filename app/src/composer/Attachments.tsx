@@ -26,6 +26,9 @@ export const imageCount = (chips: readonly Chip[]) => chips.filter((c) => c.atta
 /** A file in the session folder, attached by its relative path. */
 export const fileChip = (path: string): Chip => ({ id: `f${++seq}`, attach: { kind: "file", path }, name: path });
 
+/** An enabled skill, attached by name. */
+export const skillChip = (name: string): Chip => ({ id: `k${++seq}`, attach: { kind: "skill", name }, name });
+
 /** Shows the photo picker for the images `have` leaves room for and reads each; one too large, past the frame with `text`, or unreadable is reported by name. `live` says whether the session is still there once the picker returns. */
 export async function pickImages(text: string, have: readonly Chip[], live: () => boolean, add: (chip: Chip) => void, fail: (message: string) => void) {
   const picked = await Picker.pickImages({ multiple: true, limit: IMAGES - imageCount(have), maxDimension: 2048 });

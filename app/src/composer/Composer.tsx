@@ -20,10 +20,10 @@ import { columnPadX, content, lines, radius, row, space, type } from "../ui/toke
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
-import { Chips, fileChip, FRAME, frameSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
+import { Chips, fileChip, skillChip, FRAME, frameSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
 import { ContextRing } from "./ContextRing";
 import { Queue } from "./Queue";
-import { mention, menuWord, Suggest } from "./Suggest";
+import { mention, menuWord, slashOpen, Suggest, type Skills, type SkillsState } from "./Suggest";
 import { createComposerState, type ComposerState } from "./state";
 import { SwarmControl } from "./SwarmControl";
 
@@ -58,6 +58,8 @@ export type ComposerProps = {
   onSend: (text: string, attach: Attach[]) => Promise<unknown>;
   /** The agent's slash commands, offered when the text starts with "/". */
   commands?: () => readonly Command[];
+  /** The enabled skills the "/" menu lists after the commands, for the machine and folder `source` names. */
+  skills?: Skills;
   /** Lists the session folder for "@"; not offered on a draft, which has no session yet. */
   files?: (query: string) => Promise<FileMatches>;
   /** The context window the agent last reported. */
@@ -317,19 +319,44 @@ export function Composer(props: ComposerProps) {
     const d = dismissed();
     return menuWord(text(), cursor(), written(chips()), d && d.key === props.sessionKey() ? d : null);
   };
+  /** The skills of the machine and folder `props.skills` names, asked when the text starts with "/" and again when that source changes. */
+  const skillState = signal<SkillsState>("loading");
+  const skillSource = computed(() => (props.skills && text().startsWith("/") ? props.skills.source() : null));
+  let skillAsk = 0;
+  effect(() => {
+    const at = skillSource();
+    const from = untracked(() => props.skills);
+    const ask = ++skillAsk;
+    if (at === null || !from) return;
+    skillState.set("loading");
+    untracked(from.list).then(
+      (list) => {
+        if (ask === skillAsk) skillState.set(list);
+      },
+      (e) => {
+        console.error(`composer: listing skills for ${JSON.stringify(at)} failed: ${e}`);
+        if (ask === skillAsk) skillState.set("failed");
+      },
+    );
+  });
+  const skills = () => (props.skills ? skillState() : null);
   /** The open menu's session and kind: a menu shows only for the session and kind it opened for. */
   const asked = computed(() => {
     const word = at();
     if (!word || draftSending()) return null;
-    if (word.kind === "command" && !(props.commands?.() ?? []).length) return null;
+    if (word.kind === "command" && !slashOpen(word.query, props.commands?.() ?? [], skills())) return null;
     if (word.kind === "file" && (!props.files || !props.locked())) return null;
     return `${props.sessionKey()}:${word.kind}`;
   });
-  const choose = (kind: "command" | "file", value: string) => {
+  const choose = (kind: "command" | "file" | "skill", value: string) => {
     const key = props.sessionKey();
     const word = at();
     if (!word) return;
     if (kind === "command") return state.setDraft(key, `/${value} `);
+    if (kind === "skill") {
+      state.setChips(key, [...state.chips(key).filter((c) => !(c.attach.kind === "skill" && c.attach.name === value)), skillChip(value)]);
+      return state.setDraft(key, "");
+    }
     const next = mention(text(), word, value);
     if (!written(state.chips(key)).includes(value)) state.setChips(key, [...state.chips(key), fileChip(value)]);
     state.setDraft(key, next.text);
@@ -779,6 +806,7 @@ export function Composer(props: ComposerProps) {
             <Suggest
               trigger={() => at()!}
               commands={() => props.commands?.() ?? []}
+              skills={skills}
               files={props.files!}
               onPick={choose}
               onClose={() => dismissed.set({ key: props.sessionKey(), text: text(), start: at()?.start ?? -1 })}

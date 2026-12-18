@@ -94,6 +94,114 @@ test("a slash at the start lists the agent's commands; the arrows and Return pic
   await app.waitFor("id:composer-suggest:command");
 });
 
+test("the / menu shows each command's argument hint, then the enabled skills under Skills; a picked skill becomes an attachment and the / text goes (T126)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/");
+  await app.waitFor("id:suggest-skill:tidy");
+  expect([app.shows("text:Commands"), app.shows("text:Skills"), app.shows("text:Tidy the code")]).toEqual([true, true, true]);
+  expect([app.shows("id:suggest-hint:review"), app.shows("text:<path>")]).toEqual([true, true]);
+  await app.type("id:composer-input", "ti");
+  await app.waitUntil(() => !app.shows("id:suggest:review"));
+  expect([app.shows("text:Commands"), app.shows("text:No matching commands"), app.shows("text:Skills")]).toEqual([false, false, true]);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+  await app.waitFor("id:attachment:tidy");
+  expect(app.shows("id:composer-suggest:command")).toBe(false);
+  await app.type("id:composer-input", "go");
+  await app.press("id:composer-send");
+  await app.waitFor("text:go|skill:tidy");
+});
+
+test("the arrows run from the last command on to the skills (T126)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/");
+  await app.waitFor("id:suggest-skill:tidy");
+  for (const _ of [0, 1]) await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:attachment:tidy");
+  expect(app.value("id:composer-input")).toBe("");
+});
+
+test("while the skills load or after their list failed, Skills says so and the commands still pick (T126)", async () => {
+  const slow = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "skills-slow" } });
+  await slow.waitFor("id:composer-input");
+  await slow.type("id:composer-input", "/");
+  await slow.waitFor("text:Loading skills");
+  expect(slow.shows("id:suggest:review")).toBe(true);
+  await slow.host.send("answer");
+  await slow.waitFor("id:suggest-skill:tidy");
+  expect(slow.shows("text:Loading skills")).toBe(false);
+  const failed = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "skills-fail" } });
+  await failed.waitFor("id:composer-input");
+  await failed.type("id:composer-input", "/");
+  await failed.waitFor("text:Failed to load skills");
+  await failed.keyboard.press("enter");
+  await failed.waitUntil(() => failed.value("id:composer-input") === "/review ");
+});
+
+test("the skills follow the folder the menu is open for: a late list of the folder left behind is dropped (T126)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "skills-slow" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/");
+  await app.waitFor("text:Loading skills");
+  await app.host.send("folder");
+  await app.waitFor("id:suggest-skill:lint");
+  await app.host.send("answer");
+  await app.wait(100);
+  expect([app.shows("id:suggest-skill:lint"), app.shows("id:suggest-skill:tidy")]).toEqual([true, false]);
+});
+
+test("a skill picked again while the message it went with is out stays with the next message (T126)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "hold" } });
+  await app.waitFor("id:composer-input");
+  for (const round of [0, 1]) {
+    await app.type("id:composer-input", "/ti");
+    await app.waitFor("id:suggest-skill:tidy");
+    await app.keyboard.press("enter");
+    await app.waitFor("id:attachment:tidy");
+    await app.type("id:composer-input", round ? "next" : "go");
+    if (!round) {
+      await app.press("id:composer-send");
+      await app.waitFor("text:go|skill:tidy");
+      await app.clear("id:composer-input");
+    }
+  }
+  await app.host.send("release");
+  await app.waitUntil(() => app.enabled("id:composer-send"));
+  expect([app.value("id:composer-input"), app.shows("id:attachment:tidy")]).toEqual(["next", true]);
+  await app.press("id:composer-send");
+  await app.waitFor("text:next|skill:tidy");
+});
+
+test("a skill whose name has a space is picked by typing it; a listed command followed by a space takes arguments with the menu shut (T126)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/fix b");
+  await app.waitFor("id:suggest-skill:fix bug");
+  expect(app.shows("id:suggest:review")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitFor("id:attachment:fix bug");
+  expect(app.value("id:composer-input")).toBe("");
+  await app.type("id:composer-input", "/review a");
+  await app.wait(100);
+  expect([app.shows("id:composer-suggest:command"), app.value("id:composer-input")]).toEqual([false, "/review a"]);
+  await app.press("id:composer-send");
+  await app.waitFor("text:/review a|skill:fix bug");
+});
+
+test("with only skills matching, Skills takes the heading above the rows, as Commands does (T126)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "short" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/ti");
+  await app.waitFor("id:suggest-skill:tidy");
+  const heading = app.layout("text:Skills")!;
+  const rows = app.layout("id:composer-suggest-rows")!;
+  const tidy = app.layout("id:suggest-skill:tidy")!;
+  expect([heading.y + heading.height <= rows.y + 1, tidy.y >= rows.y - 1, tidy.y + tidy.height <= rows.y + rows.height + 1, app.shows("text:Commands")]).toEqual([true, true, true, false]);
+});
+
 test("with the focus in another input the open menu leaves Return to it", async () => {
   const app = await open("./Extras.fixture.tsx", VIEW);
   await app.waitFor("id:composer-input");

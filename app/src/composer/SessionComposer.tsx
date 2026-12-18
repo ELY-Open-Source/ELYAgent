@@ -11,7 +11,7 @@ import type { MachineSessions, ThreadSelection } from "../tree/model";
 import { Approval, asksFrom, type Ask } from "./Approval";
 import { Composer } from "./Composer";
 import type { ComposerState } from "./state";
-import { cachedLevelsFor } from "./model";
+import { agentChoices, cachedLevelsFor, pickAgent, recentCommands } from "./model";
 
 export type SessionComposerDeps = {
   desktop: boolean;
@@ -88,7 +88,25 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       online={online}
       canSubmit={() => selected() !== null || draft.ready(catalogs.catalog())}
       onSend={deps.onSend}
-      commands={() => (selected() ? (session()?.commands ?? []) : [])}
+      commands={() => {
+        if (selected()) return session()?.commands ?? [];
+        const machine = draft.machine()?.id;
+        const cur = draft.current();
+        const agent = pickAgent(agentChoices(catalogs.agents()), cur.agent, cur.model)?.agent ?? null;
+        return recentCommands(deps.machines().find((m) => m.machine.id === machine)?.sessions ?? [], agent, cur.dir);
+      }}
+      skills={{
+        source: () => {
+          const cur = selected();
+          return cur ? `${cur.machine}\n${session()?.dir ?? ""}` : `${draft.machine()?.id ?? ""}\n${draft.current().dir}`;
+        },
+        list: () => {
+          const cur = selected();
+          const machine = cur?.machine ?? draft.machine()?.id;
+          if (!machine) return Promise.reject(new Error("no machine for the skills list"));
+          return rpc.listSkills(machine, cur ? (session()?.dir ?? null) : draft.current().dir || null);
+        },
+      }}
       context={() => (selected() ? (session()?.context ?? null) : null)}
       files={(query) => {
         const cur = selected();

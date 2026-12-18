@@ -11,6 +11,7 @@ import type { GitAction } from "../protocol/GitAction";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
 import type { QueueAction } from "../protocol/QueueAction";
+import type { SkillEntry } from "../protocol/SkillEntry";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { Update } from "../protocol/Update";
 import type { ThreadSelection } from "../tree/model";
@@ -183,6 +184,19 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
       Promise.resolve().then(() => requireCore(target.machine).call("session.update", { session: target.session, ...change })),
     git: (target: FilesTarget, action: GitAction) => Promise.resolve().then(() => requireCore(target.machine).call("session.git", { session: target.session, action })),
     turnDiff: (target: FilesTarget, turn: number) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session, turn })),
+    /** The enabled, usable skills for `folder` (the user's only when none), a folder's before the user's of the same name. */
+    listSkills: async (machineId: string, folder: string | null): Promise<SkillEntry[]> => {
+      const all: SkillEntry[] = [];
+      let after: string | undefined;
+      for (;;) {
+        const page = await requireCore(machineId).call("skills.list", { ...(folder ? { folder } : {}), ...(after ? { after } : {}) });
+        all.push(...page.skills);
+        if (!page.more || !page.skills.length) break;
+        after = page.skills[page.skills.length - 1].path;
+      }
+      const seen = new Set<string>();
+      return all.filter((s) => s.enabled && !s.problem && (folder ? true : !s.folder) && !seen.has(s.name) && seen.add(s.name));
+    },
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),
     loginAgent: (machineId: string, agentId: string, method: string) => catalogs.fetchAgentCatalog(machineId, agentId, true, method),

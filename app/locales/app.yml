@@ -641,6 +641,15 @@ composer.commands:
 composer.commands.empty:
   en: "No matching commands"
   zh-CN: "无匹配命令"
+composer.skills:
+  en: "Skills"
+  zh-CN: "技能"
+composer.skills.loading:
+  en: "Loading skills"
+  zh-CN: "正在加载技能"
+composer.skills.failed:
+  en: "Failed to load skills"
+  zh-CN: "加载技能失败"
 composer.context:
   en: "Context %{percent}% (%{used} / %{size})"
   zh-CN: "上下文 %{percent}%（%{used} / %{size}）"

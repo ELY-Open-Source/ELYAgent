@@ -145,6 +145,24 @@ async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_an
     assert!(resaved.get("commands").is_none() && resaved.get("context").is_none(), "{resaved}");
 }
 
+/// Acceptance 51: after a Core restart a session lists the commands its agent offered before, until a new agent connects.
+#[tokio::test]
+async fn commands_outlive_a_core_restart() {
+    let root = workdir("session-commands-restart");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &["--rich"])])).unwrap();
+    let meta = sessions.create(new(&project, "stub", "hi")).unwrap();
+    meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting && !m.commands.is_empty()).await;
+    idle(&sessions).await;
+    drop(sessions);
+    let reopened = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &["--rich"])])).unwrap();
+    let after = reopened.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    reopened.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(after.commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["review"]);
+}
+
 #[tokio::test]
 async fn the_title_is_the_first_30_characters_after_whitespace_collapses() {
     let root = workdir("session-title");

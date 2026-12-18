@@ -29,11 +29,11 @@ const FILES: FileEntry[] = [
 ];
 const MANY: FileEntry[] = Array.from({ length: 30 }, (_, i) => ({ path: `src/m${i}.rs`, dir: false, changed: false }));
 const COMMANDS = [
-  { name: "review", description: "Review the current changes" },
+  { name: "review", description: "Review the current changes", hint: "<path>" },
   { name: "compact", description: "Summarize the conversation" },
 ];
 
-/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`. */
+/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`). */
 function App() {
   const scenario = signal("");
   const sent = signal("-");
@@ -46,6 +46,8 @@ function App() {
   let release = () => {};
   host.on("release", () => release());
   let answer = () => {};
+  const folder = signal("A");
+  host.on("folder", () => folder.set("B"));
   host.on("answer", () => answer());
   Storage.getItem("scenario").then((v) => scenario.set(v ?? ""));
   const show = (text: string, attach: Attach[]) =>
@@ -83,6 +85,14 @@ function App() {
         }}
         onGoal={() => {}}
         commands={() => COMMANDS}
+        skills={{
+          source: folder,
+          list: () => {
+            if (scenario() === "skills-fail") return Promise.reject(new Error("skills.list failed"));
+            const list = folder() === "A" ? [{ name: "tidy", description: "Tidy the code", path: "/A/tidy", enabled: true }, { name: "fix bug", description: "Fix one bug", path: "/A/fix", enabled: true }] : [{ name: "lint", description: "Lint the code", path: "/B/lint", enabled: true }];
+            return scenario() === "skills-slow" && folder() === "A" ? new Promise((done) => (answer = () => done(list))) : Promise.resolve(list);
+          },
+        }}
         context={() => (scenario() === "full" ? { used: 190_000, size: 200_000 } : scenario() === "priced" ? { used: 84_000, size: 200_000, cost: { amount: 1.25, unit: "USD" } } : { used: 84_000, size: 200_000 })}
         files={(query) => {
           lists.set(lists() + 1);

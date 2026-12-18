@@ -1,7 +1,9 @@
 import { expect, test } from "nsh/test";
 import { forAll, type Rng } from "../prop";
 import type { FileEntry } from "../protocol/FileEntry";
-import { marks, matchFiles, mention, mentioned, menuWord, trigger } from "./Suggest";
+import type { Session } from "../protocol/Session";
+import { recentCommands } from "./model";
+import { marks, matchCommands, matchFiles, mention, mentioned, menuWord, slashOpen, trigger } from "./Suggest";
 
 const TEXT = ["a", "b", " ", "\n", "@", "/", ".", "é", "İ"];
 const PATH = ["a", "B", "c", "/", ".", "+", "(", "[", "$", "^", "\\", "@", "é", "İ", "ß", "Σ"];
@@ -18,12 +20,12 @@ function scan(text: string, caret: number) {
   return { kind: "file", query: text.slice(start + 1, caret), start, end };
 }
 
-test("I79 trigger property: an @ word triggers at any caret that ends it, from the text's start or after a space, and the word runs on to the next space", async () => {
+test("I79 trigger property: an @ word triggers at any caret that ends it, from the text's start or after a space, and the word runs on to the next space; else a text that starts with / is the command menu's query", async () => {
   await forAll(2000, (rng, log) => {
     const text = draw(rng, TEXT, 14);
     const caret = rng.int(0, text.length);
     log.push(JSON.stringify(text), String(caret));
-    const want = /^\/\S*$/.test(text) ? { kind: "command", query: text.slice(1), start: 0, end: text.length } : scan(text, caret);
+    const want = scan(text, caret) ?? (text.startsWith("/") ? { kind: "command", query: text.slice(1), start: 0, end: text.length } : null);
     expect(trigger(text, caret)).toEqual(want);
   });
 });
@@ -53,7 +55,7 @@ test("I79 pick property: a pick writes @path in the word's place and leaves the 
       expect(trigger(typed, out.caret + more.length, [value])?.query).toBe(value + more);
     } else {
       expect(isSpace(out.text[out.caret - 1])).toBe(true);
-      expect(trigger(out.text, out.caret)).toBe(null);
+      expect(trigger(out.text, out.caret)?.kind).not.toBe("file");
       expect(mentioned(out.text, [value])).toEqual([value]);
     }
   });
@@ -155,4 +157,49 @@ test("I79 list property: the @ menu lists Core's entries in Core's order, at mos
     const want = entries.filter((e) => !query || coreMatches(e.path, query)).map((e) => (e.dir ? `${e.path}/` : e.path)).slice(0, 8);
     expect(matchFiles(entries, query)).toEqual(want);
   });
+});
+
+test("I80 recent property: a new session offers the commands of the agent's latest session with commands in its folder, else in any folder, else none", async () => {
+  await forAll(1000, (rng, log) => {
+    const sessions = Array.from({ length: rng.int(0, 6) }, (_, i) => ({ id: `s${i}`, agent: rng.pick(["a", "b"]), dir: rng.pick(["/p", "/q"]), active: rng.int(0, 4), commands: rng.bool() ? [{ name: `c${i}`, description: "" }] : rng.bool() ? [] : undefined }) as unknown as Session);
+    const agent = rng.pick(["a", "b", null]);
+    const dir = rng.pick(["/p", "/q", ""]);
+    log.push(JSON.stringify(sessions.map((s) => [s.agent, s.dir, s.active, s.commands?.length ?? null])), String(agent), dir);
+    const offered = sessions.filter((s) => s.agent === agent && (s.commands?.length ?? 0) > 0);
+    const latest = (list: Session[]) => [...list].sort((x, y) => y.active - x.active)[0];
+    const want = latest(offered.filter((s) => s.dir === dir)) ?? latest(offered);
+    expect(recentCommands(sessions, agent, dir)).toEqual(want?.commands ?? []);
+  });
+});
+
+test("I80 match property: for names as Core allows them, the / menu lists those whose lower-cased name holds the lower-cased query, the one spelled exactly first, then those it starts, in their order, and typing any name puts it first", async () => {
+  await forAll(1000, (rng, log) => {
+    const names = new Set(Array.from({ length: rng.int(0, 12) }, () => draw(rng, ["a", "A", "b", " ", "İ", "i", "ß", "1"], 5).trim() || "a"));
+    const list = [...names].map((name) => ({ name, description: "" }));
+    const query = rng.bool() && list.length ? rng.pick(list).name : draw(rng, ["a", "A", "b", " ", "i", "İ"], 3);
+    log.push(JSON.stringify(list.map((c) => c.name)), JSON.stringify(query));
+    const q = query.toLowerCase();
+    const holds = list.filter((c) => c.name.toLowerCase().includes(q));
+    const tier = (n: string) => (n === query ? 0 : n.toLowerCase().startsWith(q) ? 1 : 2);
+    expect(matchCommands(list, query)).toEqual([0, 1, 2].flatMap((k) => holds.filter((c) => tier(c.name) === k)));
+    for (const c of list) expect(matchCommands(list, c.name)[0].name).toBe(c.name);
+  });
+  expect(matchCommands([{ name: "İ" }, { name: "i" }], "i")[0].name).toBe("i");
+  expect(matchCommands([...["ABCD", "ABCd", "ABcD", "AbCD", "aBCD", "ABcd", "AbCd", "aBCd"].map((name) => ({ name })), { name: "abcd" }], "abcd")[0].name).toBe("abcd");
+});
+
+test("I80 open property: the / menu opens on a word while there are commands or skills to ask; with a space it is a listed command's arguments and stays shut, else it opens on the skills the query names", async () => {
+  await forAll(1000, (rng, log) => {
+    const commands = Array.from({ length: rng.int(0, 2) }, () => ({ name: rng.pick(["fix", "review"]), description: "" }));
+    const skills = rng.pick([null, "loading", "failed", [{ name: "fix bug", description: "", path: "/s/a", enabled: true }, { name: "tidy", description: "", path: "/s/b", enabled: true }]] as const);
+    const query = rng.pick(["", "fix", "fix bug", "fix ", "review x", "tidy", "t", "x y", "fix  bug", "bug"]);
+    log.push(JSON.stringify(commands), JSON.stringify(skills), JSON.stringify(query));
+    const words = query.split(/\s/);
+    const want = !/\s/.test(query)
+      ? commands.length > 0 || skills !== null
+      : !commands.some((c) => c.name === words[0]) && Array.isArray(skills) && skills.some((k) => k.name.toLowerCase().includes(query.toLowerCase()));
+    expect(slashOpen(query, commands, skills)).toBe(want);
+  });
+  const fixBug = [{ name: "fix bug", description: "", path: "/s/a", enabled: true }];
+  expect([slashOpen("fix bug", [{ name: "fix", description: "" }], fixBug), slashOpen("fix bug", [], fixBug), slashOpen("fix bug", [], "loading")]).toEqual([false, true, false]);
 });
