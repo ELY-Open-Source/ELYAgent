@@ -575,3 +575,53 @@ test("with Return as the send key, Return in an open / menu picks the row and se
   await app.waitUntil(() => !app.shows("text:-"));
   expect(app.value("id:composer-input")).toBe("");
 });
+
+test("drafts (A78): a session's draft reaches storage 400 ms after the last key, stays with its session when another opens, leaves storage once sent, and comes back after a restart (T128)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, clock: {} });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "hello");
+  await app.clock!.runFor(399);
+  expect(app.storage()["draft:m:s"]).toBe(undefined);
+  await app.clock!.runFor(1);
+  await app.waitUntil(() => app.storage()["draft:m:s"] === "hello");
+  await app.host.send("switch");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+  await app.type("id:composer-input", "other");
+  await app.clock!.runFor(400);
+  await app.host.send("switch");
+  await app.waitUntil(() => app.value("id:composer-input") === "hello");
+  await app.press("id:composer-send");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+  expect([app.storage()["draft:m:s"], app.storage()["draft:m:t"]]).toEqual([undefined, "other"]);
+
+  const again = await open("./Extras.fixture.tsx", { ...VIEW, storage: { "draft:m:s": "kept", "draft:m:t": "too" } });
+  await again.waitUntil(() => again.value("id:composer-input") === "kept");
+  await again.host.send("switch");
+  await again.waitUntil(() => again.value("id:composer-input") === "too");
+});
+
+test("new-session drafts (A78): a new session's draft stays when another new session opens; a send that creates the session, or whose draft moved to another machine, removes the draft of the machine it was typed for at once (T128)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, clock: {}, storage: { scenario: "create", "draft:n:new": "on n" } });
+  await app.waitFor("id:composer-input");
+  await app.host.send("new");
+  await app.type("id:composer-input", "plan");
+  await app.clock!.runFor(400);
+  await app.waitUntil(() => app.storage()["draft:m:new"] === "plan");
+  await app.host.send("new");
+  await app.waitUntil(() => app.value("id:composer-input") === "plan");
+  await app.clock!.runFor(1000);
+  expect(app.storage()["draft:m:new"]).toBe("plan");
+  await app.press("id:composer-send");
+  await app.waitUntil(() => app.value("id:composer-input") === "on n");
+  expect([app.texts().includes("plan|"), app.storage()["draft:m:new"], app.storage()["draft:n:new"]]).toEqual([true, undefined, "on n"]);
+
+  const moved = await open("./Extras.fixture.tsx", { ...VIEW, clock: {}, storage: { scenario: "moved" } });
+  await moved.waitFor("id:composer-input");
+  await moved.host.send("new");
+  await moved.type("id:composer-input", "plan");
+  await moved.clock!.runFor(400);
+  await moved.waitUntil(() => moved.storage()["draft:m:new"] === "plan");
+  await moved.press("id:composer-send");
+  await moved.waitUntil(() => moved.texts().includes("plan|"));
+  expect([moved.value("id:composer-input"), moved.storage()["draft:m:new"]]).toEqual(["plan", undefined]);
+});

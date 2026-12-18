@@ -34,14 +34,17 @@ const COMMANDS = [
   { name: "compact", description: "Summarize the conversation" },
 ];
 
-/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`). */
+/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`), `create` a send from a new session that opens the next new session on machine `n`, `moved` one whose draft moved to machine `n` before the reply (it resolves false); host `new` opens the next new session. */
 function App() {
   const scenario = signal("");
   const sent = signal("-");
   const lists = signal(0);
   const asked = signal("");
-  const state = createComposerState();
+  const machine = signal("m");
+  const state = createComposerState({ store: Storage, machine });
   const key = signal("m:s");
+  let fresh = 0;
+  host.on("new", () => key.set(`new:${++fresh}`));
   host.on("switch", () => key.set(key() === "m:s" ? "m:t" : "m:s"));
   host.on("replace", (text) => state.setDraft(key(), String(text)));
   let release = () => {};
@@ -84,6 +87,8 @@ function App() {
         onSend={(text, attach) => {
           if (scenario() === "refuse") return Promise.reject(new Error("image signature does not match image/png"));
           sent.set(show(text, attach));
+          if (scenario() === "create" && key().startsWith("new:")) (key.set(`new:${++fresh}`), machine.set("n"));
+          if (scenario() === "moved" && key().startsWith("new:")) return (machine.set("n"), Promise.resolve(false));
           return scenario() === "hold" ? new Promise<void>((done) => (release = done)) : Promise.resolve();
         }}
         onGoal={() => {}}

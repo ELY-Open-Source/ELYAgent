@@ -1,7 +1,8 @@
+import { effect, signal } from "nsh";
 import { expect, test } from "nsh/test";
 import { forAll } from "../prop";
 import { fileChip, type Chip } from "./Attachments";
-import { createComposerState } from "./state";
+import { createComposerState, DRAFT_SAVE_MS, type ComposerState } from "./state";
 import { mention, trigger } from "./Suggest";
 
 const KEYS = ["m1:s1", "m1:s2", "m2:s1", "new:0"];
@@ -177,3 +178,229 @@ test("I79 reference property: through typing, picks, deletions, pastes, replaced
     }
   });
 });
+
+/** Timers that run only when the test moves the time. */
+function fakeTime() {
+  let now = 0;
+  let id = 0;
+  const due = new Map<number, { at: number; run: () => void }>();
+  const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  globalThis.setTimeout = ((run: () => void, ms = 0) => (due.set(++id, { at: now + ms, run }), id)) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((t: number) => void due.delete(t)) as unknown as typeof clearTimeout;
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [t, d] of [...due].sort((a, b) => a[1].at - b[1].at)) {
+      if (d.at > now || !due.has(t)) continue;
+      due.delete(t);
+      d.run();
+    }
+  };
+  return { advance, drop: () => due.clear(), restore: () => ((globalThis.setTimeout = real.set), (globalThis.clearTimeout = real.clear)) };
+}
+
+const settle = async () => {
+  for (let i = 0; i < 50; i++) await Promise.resolve();
+};
+
+test("I82 draft property: memory, the stored drafts and what reaches storage follow the model through typing, sends that create a session, move away or fail, the new-session draft set aside and the machine changed, quits, crashes, unreadable keys and full session lists", async () => {
+  const time = fakeTime();
+  try {
+    await forAll(400, async (rng, log) => {
+      const disk = new Map<string, string>([["other", "x"]]);
+      for (const k of ["m:a", "m:b", "m:new", "n:new"]) if (rng.bool()) disk.set(`draft:${k}`, `old ${k}`);
+      let broken: string | null = null;
+      const reads = new Map<string, number>();
+      const store = {
+        getItem: async (k: string) => {
+          reads.set(k, (reads.get(k) ?? 0) + 1);
+          if (k === broken) throw new Error("unreadable");
+          return disk.get(k) ?? null;
+        },
+        setItem: async (k: string, v: string) => void disk.set(k, v),
+        removeItem: async (k: string) => void disk.delete(k),
+        keys: async () => [...disk.keys()],
+      };
+      let machine: string | null = rng.pick(["m", "n", null]);
+      let rev = 0;
+      let clock = 0;
+      let moves = 0;
+      const view = signal(0);
+      const moved = () => view.set(++moves);
+      const memory = new Map<string, string>();
+      const want = new Map<string, string>();
+      const stored = new Map<string, string>();
+      const changed = new Map<string, number>();
+      const writes = new Map<string, number>();
+      const known = new Set<string>();
+      const fresh = () => `new:${rev}`;
+      const keys = () => ["m:a", "m:b", fresh()];
+      const home = (key: string) => (key.startsWith("new:") ? (machine ? `draft:${machine}:new` : null) : `draft:${key}`);
+      const due = (all = false) => {
+        for (const [sk, at] of changed) {
+          if (!all && clock - at < DRAFT_SAVE_MS) continue;
+          changed.delete(sk);
+          if (want.has(sk)) stored.set(sk, want.get(sk)!);
+          else stored.delete(sk);
+        }
+      };
+      const type = (key: string, text: string) => {
+        const was = memory.get(key) ?? "";
+        state.setDraft(key, text);
+        if (text) memory.set(key, text);
+        else memory.delete(key);
+        const sk = home(key);
+        if (sk && was !== text) {
+          writes.set(sk, (writes.get(sk) ?? 0) + 1);
+          if (text) want.set(sk, text);
+          else want.delete(sk);
+          changed.set(sk, clock);
+        }
+      };
+      const restored = () => {
+        for (const key of keys()) {
+          const sk = home(key);
+          if (sk && !memory.has(key) && want.has(sk)) memory.set(key, want.get(sk)!);
+        }
+      };
+      let current: unknown = null;
+      const open = () => {
+        const st = createComposerState({ store, machine: () => (view(), machine) });
+        current = st;
+        effect(() => {
+          view();
+          if (st === current) for (const k of keys()) st.restore(k);
+        });
+        return st;
+      };
+      let state!: ComposerState;
+      const start = async () => {
+        broken = rng.int(0, 3) === 0 ? rng.pick([...disk.keys()]) : null;
+        const listed = [...disk.keys()].filter((k) => k.startsWith("draft:"));
+        for (const k of listed) known.add(k);
+        reads.clear();
+        state = open();
+        moved();
+        memory.clear();
+        for (const [k, v] of disk) if (k.startsWith("draft:") && k !== broken) want.set(k, v);
+        if (broken) want.delete(broken);
+        if (rng.bool()) {
+          const key = rng.pick(keys());
+          log.push(`early ${key}`);
+          type(key, "early");
+        }
+        await settle();
+        expect([...reads].sort()).toEqual(listed.map((k) => [k, 1]).sort());
+        restored();
+      };
+      log.push(`start ${machine}`);
+      await start();
+      for (const [k, v] of disk) if (k.startsWith("draft:")) stored.set(k, v);
+      for (let step = 0; step < 18; step++) {
+        const op = rng.int(0, 8);
+        if (op <= 1) {
+          const key = rng.pick(keys());
+          const text = rng.pick(["", "a", "b c", "日本"]);
+          log.push(`type ${key} ${JSON.stringify(text)}`);
+          type(key, text);
+        } else if (op === 2) {
+          const key = rng.pick(keys());
+          const outcome = rng.pick(key.startsWith("new:") ? ["ok", "moved", "fails"] : ["ok", "fails"]);
+          const ok = outcome === "ok";
+          log.push(`send ${key} ${outcome}`);
+          const held = home(key);
+          const text = memory.get(key) ?? "";
+          const n = held ? (writes.get(held) ?? 0) : 0;
+          const gen = state.draftGen(key);
+          const tok = state.beginSending(key);
+          const aside = () => {
+            state.forget(key);
+            memory.delete(key);
+            moved();
+          };
+          const created = ok && key.startsWith("new:");
+          const late = rng.bool();
+          if (key.startsWith("new:") && rng.bool()) {
+            log.push("set aside while sending");
+            rev++;
+            aside();
+            if (rng.bool()) {
+              const later = rng.pick(["later", text || "later"]);
+              log.push(`type ${fresh()} ${JSON.stringify(later)}`);
+              type(fresh(), later);
+            }
+          }
+          if (created) {
+            rev++;
+            machine = rng.pick(["m", "n", null]);
+            log.push(`created; machine ${machine}${late ? ", cleared first" : ""}`);
+            if (!late) aside();
+          }
+          if (outcome === "moved") {
+            machine = rng.pick(["m", "n", null]);
+            log.push(`moved to ${machine}`);
+            moved();
+          }
+          if (outcome !== "fails") {
+            state.dropSent(key);
+            if (held && (writes.get(held) ?? 0) === n) (want.delete(held), changed.delete(held), stored.delete(held));
+          }
+          if (ok) {
+            state.clearDraftIf(key, gen);
+            memory.delete(key);
+          }
+          if (created && late) aside();
+          state.endSending(key, tok);
+        } else if (op === 3) {
+          machine = rng.pick(["m", "n", null]);
+          log.push(`machine ${machine}`);
+          moved();
+        } else if (op === 4) {
+          log.push("set aside");
+          const old = fresh();
+          rev++;
+          state.forget(old);
+          memory.delete(old);
+          state.prunePrefix("new:");
+          moved();
+        } else if (op === 5) {
+          const ms = rng.pick([100, 399, 400, 1000]);
+          log.push(`wait ${ms}`);
+          clock += ms;
+          time.advance(ms);
+          await settle();
+          due();
+        } else if (op === 6) {
+          const live = new Set(["m:a", "m:b"].filter(() => rng.bool()));
+          log.push(`listed ${[...live]}`);
+          state.prunePrefix("m:", live);
+          await settle();
+          for (const k of ["m:a", "m:b"]) {
+            if (live.has(k)) continue;
+            const sk = `draft:${k}`;
+            if (want.has(sk) || changed.has(sk) || known.has(sk)) (want.delete(sk), changed.delete(sk), stored.delete(sk));
+            memory.delete(k);
+          }
+        } else {
+          const quit = op === 7;
+          log.push(quit ? "quit" : "crash");
+          if (quit) {
+            await state.flushAll();
+            due(true);
+          } else changed.clear();
+          time.drop();
+          want.clear();
+          for (const [k, v] of stored) want.set(k, v);
+          await start();
+          log.push(`broken ${broken}`);
+        }
+        await settle();
+        restored();
+        for (const k of keys()) expect([k, state.draft(k)]).toEqual([k, memory.get(k) ?? ""]);
+        expect([...disk].filter(([k]) => k.startsWith("draft:")).sort()).toEqual([...stored].sort());
+        expect(disk.get("other")).toBe("x");
+      }
+    });
+  } finally {
+    time.restore();
+  }
+}, 120_000);

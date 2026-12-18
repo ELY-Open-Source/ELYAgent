@@ -204,9 +204,10 @@ export function Composer(props: ComposerProps) {
   effect(() => {
     const next = props.sessionKey();
     if (next === activeKey) return;
-    if (activeKey.startsWith("new:") && next.startsWith("new:")) state.setDraft(activeKey, "");
+    if (activeKey.startsWith("new:") && next.startsWith("new:")) state.forget(activeKey);
     activeKey = next;
   });
+  effect(() => state.restore(props.sessionKey()));
   cleanup(() => props.inputRef?.(undefined));
 
   const choices = () => agentChoices(props.agents());
@@ -398,7 +399,9 @@ export function Composer(props: ComposerProps) {
     const sent = chips();
     const tok = state.beginSending(key);
     try {
-      if ((await props.onSend(raw, outgoing(sent).map((c) => c.attach))) === false) return;
+      const kept = (await props.onSend(raw, outgoing(sent).map((c) => c.attach))) === false;
+      state.dropSent(key);
+      if (kept) return;
       state.clearDraftIf(key, gen);
       const ids = new Set(sent.map((c) => c.id));
       state.setChips(key, state.chips(key).filter((c) => !ids.has(c.id) || c.attach.kind === "file"));

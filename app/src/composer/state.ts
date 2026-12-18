@@ -1,14 +1,26 @@
-import { signal, untracked } from "nsh";
+import { signal, untracked, type StorageModule } from "nsh";
 import type { Chip } from "./Attachments";
 import { mentioned } from "./Suggest";
 
+/** Where drafts outlive the app (A78): `draft:<machine>:<session>`, a new session's as `draft:<machine>:new`. */
+export type DraftStore = Pick<StorageModule, "getItem" | "setItem" | "removeItem" | "keys">;
+export const DRAFT_SAVE_MS = 400;
+
 export type ComposerState = {
   draft: (key: string) => string;
+  /** Puts the stored draft of `key` back when `key` has none in memory and no send holds it. */
+  restore: (key: string) => void;
+  /** Drops the text of `key` from memory only; its stored draft stays. */
+  forget: (key: string) => void;
+  /** Writes every draft change still waiting for its 400 ms. */
+  flushAll: () => Promise<void>;
   /** Sets the draft and drops each file or folder the "@" menu wrote that it no longer names, so a reference deleted from the text never comes back. */
   setDraft: (key: string, value: string) => void;
-  /** Changes with each new draft text; `clearDraftIf` clears the draft only while it is unchanged. */
+  /** Changes with each new draft text; `clearDraftIf` clears the draft in memory only while it is unchanged. */
   draftGen: (key: string) => number;
   clearDraftIf: (key: string, gen: number) => void;
+  /** After a send went out: removes the stored draft it began with unless that was written since. */
+  dropSent: (key: string) => void;
   prunePrefix: (prefix: string, keep?: ReadonlySet<string>) => void;
   sending: () => ReadonlyMap<string, number>;
   beginSending: (key: string) => number;
@@ -44,7 +56,7 @@ export type ComposerState = {
 };
 
 /** Per-session reactive state shared across Composer mounts; per-key monotonic tokens isolate machines and stop stale `finally` clears. */
-export function createComposerState(): ComposerState {
+export function createComposerState(persist?: { store: DraftStore; machine: () => string | null }): ComposerState {
   let seq = 0;
   const drafts = signal<ReadonlyMap<string, string>>(new Map());
   const gens = new Map<string, number>();
@@ -59,6 +71,57 @@ export function createComposerState(): ComposerState {
   const chips = signal<ReadonlyMap<string, readonly Chip[]>>(new Map());
   const chipErrors = signal<ReadonlyMap<string, readonly string[]>>(new Map());
   const picks = new Map<string, Set<{ dead: boolean }>>();
+  const saved = new Map<string, string>();
+  const savedRev = signal(0);
+  /** Writes per stored draft since start. */
+  const touched = new Map<string, number>();
+  const known = new Set<string>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const lists = new Map<string, ReadonlySet<string>>();
+  /** The stored draft and its write count each send in flight began with, by key. */
+  const held = new Map<string, { sk: string; n: number }>();
+  let loaded = false;
+  const home = (key: string) => {
+    if (!key.startsWith("new:")) return `draft:${key}`;
+    const m = persist?.machine();
+    return m ? `draft:${m}:new` : null;
+  };
+  const flush = (sk: string) => {
+    clearTimeout(timers.get(sk));
+    timers.delete(sk);
+    const v = saved.get(sk);
+    return (v ? persist!.store.setItem(sk, v) : persist!.store.removeItem(sk)).catch((e: unknown) => console.error(`composer: saving draft ${sk} failed: ${e}`));
+  };
+  const keep = (sk: string, value: string, now: boolean) => {
+    touched.set(sk, (touched.get(sk) ?? 0) + 1);
+    if (value) saved.set(sk, value);
+    else (saved.delete(sk), known.delete(sk));
+    if (now) return void flush(sk);
+    clearTimeout(timers.get(sk));
+    timers.set(sk, setTimeout(() => flush(sk), DRAFT_SAVE_MS));
+  };
+  const sweep = (prefix: string, live: ReadonlySet<string>) => {
+    for (const sk of new Set([...saved.keys(), ...timers.keys(), ...known])) {
+      const key = sk.slice("draft:".length);
+      if (key.startsWith(prefix) && key !== `${prefix}new` && !live.has(key)) keep(sk, "", true);
+    }
+  };
+  if (persist) {
+    void (async () => {
+      for (const sk of await persist.store.keys()) {
+        if (!sk.startsWith("draft:")) continue;
+        if (!touched.has(sk)) known.add(sk);
+        const v = await persist.store.getItem(sk).catch((e: unknown) => console.error(`composer: reading draft ${sk} failed: ${e}`));
+        if (v && !touched.has(sk)) saved.set(sk, v);
+      }
+    })()
+      .catch((e: unknown) => console.error(`composer: listing drafts failed: ${e}`))
+      .finally(() => {
+        loaded = true;
+        for (const [prefix, live] of lists) sweep(prefix, live);
+        savedRev.set(savedRev() + 1);
+      });
+  }
   const put = <T,>(sig: { (): ReadonlyMap<string, T>; set: (v: ReadonlyMap<string, T>) => void }, key: string, value: T | null) =>
     untracked(() => {
       const next = new Map(sig());
@@ -67,7 +130,7 @@ export function createComposerState(): ComposerState {
       sig.set(next);
     });
 
-  const setDraft = (key: string, value: string) =>
+  const write = (key: string, value: string, store: boolean) =>
     untracked(() => {
       const list = chips().get(key) ?? [];
       const paths = list.flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : []));
@@ -80,10 +143,31 @@ export function createComposerState(): ComposerState {
       if (value) next.set(key, value);
       else next.delete(key);
       drafts.set(next);
+      const sk = store && persist ? home(key) : null;
+      if (sk) keep(sk, value, false);
     });
+  const setDraft = (key: string, value: string) => write(key, value, true);
 
   const clearDraftIf = (key: string, gen: number) => {
-    if ((gens.get(key) ?? 0) === gen) setDraft(key, "");
+    if ((gens.get(key) ?? 0) === gen) write(key, "", false);
+  };
+
+  const dropSent = (key: string) => {
+    const h = held.get(key);
+    if (h && (touched.get(h.sk) ?? 0) === h.n) keep(h.sk, "", true);
+  };
+
+  const restore = (key: string) => {
+    if (!persist) return;
+    savedRev();
+    const sk = home(key);
+    if (!sk || untracked(drafts).has(key) || [...held.values()].some((h) => h.sk === sk)) return;
+    const v = saved.get(sk);
+    if (!v) return;
+    untracked(() => {
+      gens.set(key, ++seq);
+      drafts.set(new Map(drafts()).set(key, v));
+    });
   };
 
   const setChips = (key: string, next: readonly Chip[]) =>
@@ -94,6 +178,10 @@ export function createComposerState(): ComposerState {
     });
 
   const prunePrefix = (prefix: string, keep?: ReadonlySet<string>) => {
+    if (persist && keep) {
+      lists.set(prefix, keep);
+      if (loaded) sweep(prefix, keep);
+    }
     const drop = (key: string) => key.startsWith(prefix) && (!keep || !keep.has(key));
     for (const key of untracked(chips).keys()) if (drop(key)) setChips(key, []);
     for (const key of untracked(chipErrors).keys()) if (drop(key)) put(chipErrors, key, null);
@@ -150,13 +238,31 @@ export function createComposerState(): ComposerState {
 
   return {
     draft: (key) => drafts().get(key) ?? "",
+    restore,
+    forget: (key) =>
+      untracked(() => {
+        if (!drafts().has(key)) return;
+        const next = new Map(drafts());
+        next.delete(key);
+        drafts.set(next);
+      }),
+    flushAll: () => Promise.all([...timers.keys()].map(flush)).then(() => {}),
     setDraft,
     draftGen: (key) => gens.get(key) ?? 0,
     clearDraftIf,
+    dropSent,
     prunePrefix,
     sending,
-    beginSending: (key) => beginFlag(sending, key),
-    endSending: (key, tok) => endFlag(sending, key, tok),
+    beginSending: (key) => {
+      const sk = persist ? untracked(() => home(key)) : null;
+      if (sk) held.set(key, { sk, n: touched.get(sk) ?? 0 });
+      return beginFlag(sending, key);
+    },
+    endSending: (key, tok) => {
+      if (untracked(sending).get(key) !== tok) return;
+      endFlag(sending, key, tok);
+      if (held.delete(key)) savedRev.set(untracked(savedRev) + 1);
+    },
     stopping,
     beginStopping: (key) => beginFlag(stopping, key),
     endStopping: (key, tok) => endFlag(stopping, key, tok),

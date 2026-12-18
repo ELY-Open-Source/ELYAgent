@@ -1,4 +1,4 @@
-import { batch, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, Storage, untracked, View, type ViewRef } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { DesktopLayout } from "./chrome/DesktopLayout";
@@ -61,7 +61,11 @@ const show = () => window?.focus();
 function App(props: { prefs: PrefsStore }) {
   const desktop = platform.desktop;
   const followups = new FollowupStore();
-  const composerState = createComposerState();
+  const composerState = createComposerState({ store: Storage, machine: () => draft.machine()?.id ?? null });
+  if (desktopAvailable) cleanup(Application.on("quit", () => composerState.flushAll()));
+  effect(() => {
+    if (lifecycle() !== "active") void composerState.flushAll();
+  });
   const prefs = props.prefs;
   let settingsBtnRef: ViewRef | undefined;
   const settings = createSettingsNav({ onEscape: () => closeSettings(true) });
