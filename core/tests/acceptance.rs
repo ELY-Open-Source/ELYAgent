@@ -496,6 +496,7 @@ async fn acceptance_4_swarm_default_workflow_and_switching_default() {
         "builtin": false
     });
     client.ok("workflows.save", json!({"workflow": custom})).await;
+    client.ok("workflows.save", json!({"workflow": custom, "default_only": true})).await;
     let flows2 = client.ok("workflows.list", Value::Null).await;
     let def2 = flows2.as_array().unwrap().iter().find(|w| w["default"] == true).unwrap()["name"].as_str().unwrap().to_owned();
     assert_eq!(def2, "qa-flow");

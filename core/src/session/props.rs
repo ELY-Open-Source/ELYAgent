@@ -273,6 +273,7 @@ struct Disk {
     cut: bool,
     orphans: usize,
     seen: Option<Index>,
+    numbered: bool,
 }
 
 fn disk() -> impl Strategy<Value = Disk> {
@@ -280,9 +281,9 @@ fn disk() -> impl Strategy<Value = Disk> {
     (
         (prop::bool::weighted(0.85), select(statuses.clone()), any::<bool>(), any::<bool>(), prop::collection::vec(0u8..4, 0..5)),
         (0usize..3, any::<Index>(), any::<bool>(), any::<bool>(), proptest::option::of(select(vec![Status::Waiting, Status::Stuck, Status::Done]))),
-        (any::<bool>(), 0usize..3, proptest::option::of(any::<Index>())),
+        (any::<bool>(), 0usize..3, proptest::option::of(any::<Index>()), any::<bool>()),
     )
-        .prop_map(|((meta, status, goal, retry_at, before), (pending, written, with_seq, started, end), (cut, orphans, seen))| Disk {
+        .prop_map(|((meta, status, goal, retry_at, before), (pending, written, with_seq, started, end), (cut, orphans, seen, numbered))| Disk {
             meta,
             status,
             goal,
@@ -296,6 +297,7 @@ fn disk() -> impl Strategy<Value = Disk> {
             cut,
             orphans,
             seen,
+            numbered,
         })
 }
 
@@ -318,7 +320,7 @@ fn lay(root: &Path, id: &str, disk: &Disk) -> (u64, u64, Option<u64>) {
     let written = disk.written.index(disk.pending + 1);
     kinds.extend((0..written).map(|i| Kind::User { text: format!("p{i}"), files: Vec::new(), turn: None }));
     if written == disk.pending && disk.started {
-        kinds.push(Kind::Status { status: Status::Running, turn: None });
+        kinds.push(Kind::Status { status: Status::Running, turn: disk.numbered.then_some(1) });
         kinds.extend(disk.end.map(|status| Kind::Status { status, turn: None }));
     }
     thread.append_all(kinds.clone()).unwrap();
@@ -368,7 +370,7 @@ fn snapshot(root: &Path, sessions: &Sessions) -> (BTreeMap<PathBuf, Vec<u8>>, Ve
 proptest! {
     #![proptest_config(config(128))]
 
-    /// I04: reopening keeps exactly the sessions with session.json and an event, holds each committed pending message once and in order, ends a running turn by its own end in the thread or as waiting, takes ended from the last turn end, keeps seen (an old session without it opens read), removes orphan prompts, keeps a running Goal session's retry moment for its resume, and a second open changes nothing.
+    /// I04: reopening keeps exactly the sessions with session.json and an event, holds each committed pending message once and in order, ends a running turn by its own end in the thread or as waiting (recording its numbered start once when the thread lacks it), takes ended from the first status after the last start, keeps seen (an old session without it opens read), removes orphan prompts, keeps a running Goal session's retry moment for its resume, and a second open changes nothing.
     #[test]
     fn i04_reopen_after_any_crash_state(disks in prop::collection::vec(disk(), 1..4)) {
         let root = case_dir("prop-disk");
@@ -380,19 +382,20 @@ proptest! {
             let reconciled = disk.status == Status::Running && disk.with_seq && disk.pending > 0;
             let added = if reconciled { disk.pending - written } else { 0 };
             let texts: Vec<String> = (0..if reconciled { disk.pending } else { written }).map(|i| format!("p{i}")).collect();
-            let ends_here = disk.with_seq && disk.written.index(disk.pending + 1) == disk.pending && disk.started;
+            let ends_here = (disk.with_seq || disk.numbered) && disk.written.index(disk.pending + 1) == disk.pending && disk.started;
             let after = match (disk.status, disk.end) {
                 (Status::Running, Some(end)) if ends_here => (end, Some(if end == Status::Stuck { Attention::Failed } else { Attention::Done }), false),
                 (Status::Running, _) => (Status::Waiting, (!disk.goal).then_some(Attention::Input), disk.goal),
                 (status, _) => (status, None, false),
             };
             let waits = (disk.retry_at && disk.goal && disk.status == Status::Running && !(disk.end.is_some() && ends_here)).then_some(RETRY_AT);
-            expect.push((id, disk.meta && len + added as u64 > 0, pending_seq, texts, seen, after, waits));
+            let marked = disk.status == Status::Running && !(disk.end.is_some() && ends_here);
+            expect.push((id, disk.meta && len + added as u64 > 0, pending_seq, texts, seen, after, waits, marked));
         }
         let sessions = Sessions::open(&root, Settings::default()).unwrap();
         let first = snapshot(&root, &sessions);
         let listed: Vec<_> = sessions.list();
-        for (id, kept, pending_seq, texts, seen, (status, attention, resume), waits) in &expect {
+        for (id, kept, pending_seq, texts, seen, (status, attention, resume), waits, marked) in &expect {
             let home = root.join(id);
             prop_assert_eq!(home.exists(), *kept, "session {} kept", id);
             let Some(meta) = listed.iter().find(|m| &m.id == id) else {
@@ -406,8 +409,16 @@ proptest! {
             prop_assert_eq!((meta.retry_at, meta.run.resume_at), (None, *waits), "a Goal retry wait moves to the resume of {}", id);
             let last_status = events.iter().rev().find_map(|e| match e.kind { Kind::Status { status, .. } => Some(status), _ => None });
             prop_assert!(last_status.is_none_or(|s| s == meta.status), "thread ends in {:?}, session.json holds {:?}", last_status, meta.status);
-            let last_end = events.iter().rev().find_map(|e| matches!(e.kind, Kind::Status { status, .. } if status != Status::Running).then_some(e.seq));
+            let statuses: Vec<(u64, Status)> = events.iter().filter_map(|e| if let Kind::Status { status, .. } = e.kind { Some((e.seq, status)) } else { None }).collect();
+            let last_end = match statuses.iter().rposition(|(_, s)| *s == Status::Running) {
+                Some(start) => statuses.get(start + 1).map(|(seq, _)| *seq),
+                None => statuses.last().map(|(seq, _)| *seq),
+            };
             prop_assert_eq!(meta.ended, last_end);
+            let numbered = events.iter().filter(|e| matches!(e.kind, Kind::Status { status: Status::Running, turn: Some(1) })).count();
+            if *marked {
+                prop_assert_eq!(numbered, 1, "the turn the last Core ran has one numbered start in {}", id);
+            }
             prop_assert_eq!(meta.seen, seen.or(last_end).or(Some(0)), "seen of {}", id);
             prop_assert!(fs::read_dir(&home).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("prompt.")));
         }

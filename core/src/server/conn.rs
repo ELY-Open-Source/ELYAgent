@@ -178,6 +178,15 @@ pub(super) async fn run_connection(
                 PeerMsg::Text(text) => match parse(&text) {
                     Err((id, error)) => out.push(fail(id, error)),
                     Ok(Request { id, call: Call::ThreadRead(r) }) => reads.push_back((id, r)),
+                    Ok(Request { id, call: Call::SessionUpdate(u) }) => out.push(answer(id, "session.update", core.update_session(u))),
+                    Ok(Request { id, call: Call::FollowupAsk(f) }) => {
+                        let (answered, tx) = (core.followup(f), tx.clone());
+                        tokio::spawn(async move {
+                            if tx.send(answer(id, "followup.ask", answered.await)).is_err() {
+                                debug!(id, "follow-up reply dropped: connection closed");
+                            }
+                        });
+                    }
                     Ok(Request { id, call }) => {
                         let (core, tx) = (core.clone(), tx.clone());
                         tokio::spawn(async move {

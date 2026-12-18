@@ -446,7 +446,7 @@ pub struct Workflow {
     pub builtin: bool,
 }
 
-/// Saves `workflow`; `previous` is its old name when it is renamed, and `default_only` moves only the `.default` marker without touching the file.
+/// Saves `workflow`; `previous` is its old name when it is renamed, and the default follows that rename; `workflow.default` sets nothing, `default_only` moves only the `.default` marker without touching the file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct WorkflowSave {
     #[serde(default, skip_serializing_if = "Option::is_none")]

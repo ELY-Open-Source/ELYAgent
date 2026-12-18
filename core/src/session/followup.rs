@@ -27,6 +27,16 @@ impl Drop for Delivery<'_> {
 impl Sessions {
     /// Answers `question` in a read-only fork of the main session's current state, after every follow-up asked before it; the main thread gets no event.
     pub async fn followup(self: &Arc<Self>, id: &str, question: String, earlier: Vec<protocol::FollowupTurn>) -> Result<protocol::Answer, SessionError> {
+        self.queue_followup(id, question, earlier)?.await
+    }
+
+    /// Queues `question` behind every follow-up asked before it at once; the returned future gives its answer.
+    pub fn queue_followup(
+        self: &Arc<Self>,
+        id: &str,
+        question: String,
+        earlier: Vec<protocol::FollowupTurn>,
+    ) -> Result<impl Future<Output = Result<protocol::Answer, SessionError>> + use<>, SessionError> {
         let (tx, rx) = oneshot::channel();
         {
             let mut live = self.lock();
@@ -37,7 +47,7 @@ impl Sessions {
                 tokio::spawn(self.clone().asker(id.to_owned()));
             }
         }
-        rx.await.map_err(|_| SessionError::Agent(anyhow!("follow-up task ended without an answer")))?
+        Ok(async move { rx.await.map_err(|_| SessionError::Agent(anyhow!("follow-up task ended without an answer")))? })
     }
 
     /// Restarts the follow-up queue when a pending stop or abandoned delete ends while questions are waiting.

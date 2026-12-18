@@ -383,6 +383,160 @@ async fn a_swarm_switch_keeps_ready_replies_and_off_drops_them() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// T21 (B450): a Worker that finishes starting while a delete is pending keeps its consult, so the reply stays readable when the delete is abandoned.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_consult_survives_a_delete_abandoned_while_its_worker_starts() {
+    let dir = workdir("swarm-abandon-start");
+    let (root, work, gate) = (dir.join("sessions"), dir.join("w"), dir.join("gate"));
+    for d in [&work, &gate] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let mut settings = Settings::load(&dir).unwrap();
+    for decl in [stub_decl("slow-main", vec!["--delay".into(), "60".into()]), stub_decl("gated", vec!["--new-gate".into(), gate.to_string_lossy().into_owned()])] {
+        settings.add_custom(decl.clone()).unwrap();
+        settings.set_checks(&decl, pass_checks());
+        settings.set_agent(&decl.id, true, &[Found { id: decl.id.clone(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+    }
+    let sessions = Sessions::open(&root, settings).unwrap();
+    let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "gated".into(), model: None, level: None }], prompt: "A\n".into() };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None };
+    let id = sessions.create(new).unwrap().id;
+    let ticket = "abcdefabcdefabcdefabcdefabcdef02";
+    sessions.ask(&work, "helper", ticket, "hello".into()).unwrap();
+    let start = Instant::now();
+    while !gate.join("new").exists() {
+        assert!(start.elapsed() < WAIT, "the Worker never opened its session");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let reply = {
+        let mut delete = std::pin::pin!(sessions.delete(&id));
+        let pending = std::future::poll_fn(|cx| std::task::Poll::Ready(delete.as_mut().poll(cx).is_pending())).await;
+        assert!(pending, "delete finished in its first poll");
+        fs::write(gate.join("release"), b"1").unwrap();
+        sessions.wait(ticket, WAIT).await
+    };
+    let kept = sessions.list().iter().any(|m| m.id == id);
+    sessions.delete(&id).await.unwrap();
+    idle(&sessions).await;
+    drop(sessions);
+    fs::remove_dir_all(&dir).unwrap();
+    let reply = match reply {
+        Ok(ely::session::Asked::Reply(r)) => r,
+        Ok(ely::session::Asked::Pending(t)) => panic!("still pending: {t}"),
+        Err(e) => panic!("consult lost: {e}"),
+    };
+    assert!(reply.contains("hello"), "{reply}");
+    assert!(kept, "the abandoned delete removed the session");
+}
+
+/// T120 (B450, B455): a consult whose Worker starts while a delete that fails runs still replies, and its ACP id is saved and pushed; the order against the removal of session.json is not forced (the unit test in swarm.rs takes the erased branch).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_consult_survives_a_delete_that_writes_session_json_back() {
+    let dir = workdir("swarm-written-back");
+    let (data, work, gate) = (dir.join("data"), dir.join("w"), dir.join("gate"));
+    let root = data.join("sessions");
+    fs::create_dir_all(&gate).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&work).status().unwrap().success(), "git {args:?}");
+    git(&["init", "-q"]);
+    fs::write(work.join("keep.txt"), "keep").unwrap();
+    git(&["add", "-A"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    fs::create_dir_all(&data).unwrap();
+    let mut settings = Settings::load(&data).unwrap();
+    for decl in [stub_decl("slow-main", vec!["--delay".into(), "60".into()]), stub_decl("gated", vec!["--new-gate".into(), gate.to_string_lossy().into_owned()])] {
+        settings.add_custom(decl.clone()).unwrap();
+        settings.set_checks(&decl, pass_checks());
+        settings.set_agent(&decl.id, true, &[Found { id: decl.id.clone(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+    }
+    let sessions = Sessions::open(&root, settings).unwrap();
+    let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "gated".into(), model: None, level: None }], prompt: "A\n".into() };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None };
+    let id = sessions.create(new).unwrap().id;
+    let refs = work.join(".git").join("refs").join("ely").join(&id);
+    let start = Instant::now();
+    while !refs.join("1").exists() {
+        assert!(start.elapsed() < WAIT, "the turn never made its checkpoint");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fs::write(refs.join("1.lock"), "").unwrap();
+    let ticket = "abcdefabcdefabcdefabcdefabcdef03";
+    sessions.ask(&work, "helper", ticket, "hello".into()).unwrap();
+    while !gate.join("new").exists() {
+        assert!(start.elapsed() < WAIT, "the Worker never opened its session");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let meta = root.join(&id).join("session.json");
+    let mut notes = sessions.subscribe();
+    let release = async {
+        let start = Instant::now();
+        while meta.exists() && start.elapsed() < WAIT {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        fs::write(gate.join("release"), b"1").unwrap();
+    };
+    let (deleted, ()) = tokio::join!(sessions.delete(&id), release);
+    let reply = sessions.wait(ticket, WAIT).await;
+    let kept = meta.exists() && sessions.list().iter().any(|m| m.id == id);
+    let saved: Value = serde_json::from_slice(&fs::read(&meta).unwrap()).unwrap();
+    let mut pushed = false;
+    loop {
+        match notes.try_recv() {
+            Ok(ely::session::Note::Session { id: n, meta: Some(m) }) => pushed |= n == id && m.workers[0].acp.is_some(),
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    fs::remove_file(refs.join("1.lock")).unwrap();
+    sessions.delete(&id).await.unwrap();
+    idle(&sessions).await;
+    drop(sessions);
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(deleted.is_err() && kept, "the failed delete keeps the session: {deleted:?}");
+    assert!(saved["workers"][0]["acp"].is_string() && pushed, "the Worker's ACP id is saved and pushed: {saved}");
+    match reply {
+        Ok(ely::session::Asked::Reply(r)) => assert!(r.contains("hello"), "{r}"),
+        Ok(ely::session::Asked::Pending(t)) => panic!("still pending: {t}"),
+        Err(e) => panic!("consult lost: {e}"),
+    }
+}
+
+/// T21 (B451, B458): a Worker role name read back from session.json is checked before it names a thread file; a 65-character one an older Core accepted still opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_role_in_session_json_must_be_a_role_name() {
+    let dir = workdir("swarm-role-name");
+    let (root, work) = (dir.join("sessions"), dir.join("w"));
+    fs::create_dir_all(&work).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    let decl = stub_decl("fast", Vec::new());
+    settings.add_custom(decl.clone()).unwrap();
+    settings.set_checks(&decl, pass_checks());
+    settings.set_agent("fast", true, &[Found { id: "fast".into(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+    let sessions = Sessions::open(&root, settings.clone()).unwrap();
+    let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "fast".into(), model: None, level: None }], prompt: "A\n".into() };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "fast".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None };
+    let id = sessions.create(new).unwrap().id;
+    let start = Instant::now();
+    while sessions.list().iter().any(|m| m.id == id && m.status == Status::Running) {
+        assert!(start.elapsed() < WAIT, "the first turn never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    idle(&sessions).await;
+    drop(sessions);
+    let meta = root.join(&id).join("session.json");
+    let text = fs::read_to_string(&meta).unwrap();
+    let long = "a".repeat(65);
+    fs::write(&meta, text.replace("\"helper\"", &format!("\"{long}\""))).unwrap();
+    let kept = Sessions::open(&root, settings.clone()).map(|s| s.list().iter().any(|m| m.id == id));
+    fs::write(&meta, text.replace("\"helper\"", "\"../escape\"")).unwrap();
+    let reopened = Sessions::open(&root, settings).map(drop);
+    let escaped = dir.join("sessions").join("escape.jsonl").exists();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(kept, Ok(true)), "a 65-character role an older Core accepted still opens: {kept:?}");
+    assert!(reopened.is_err_and(|e| format!("{e:#}").contains("not a role name")));
+    assert!(!escaped, "a thread file was made outside the session home");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running_worker_and_survives_restart() {
     let dir = workdir("swarm-admission");

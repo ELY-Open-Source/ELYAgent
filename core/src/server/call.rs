@@ -13,12 +13,23 @@ use crate::git;
 use crate::mcp;
 use crate::skills;
 use crate::update;
-use crate::protocol::{Call, Create, Creator, ErrorKind, Failure, FileText, GitAction, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
+use crate::protocol::{Call, Create, Creator, ErrorKind, Failure, FileText, Followup, GitAction, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
 use crate::session::{New, Note, Swarm};
 use crate::workflow;
 use crate::store;
 
 impl Core {
+    /// Queues a follow-up at once, so the follow-ups of one connection keep their order; the future answers it.
+    pub(super) fn followup(&self, f: Followup) -> impl Future<Output = Result<Reply, Failure>> + use<> {
+        let queued = self.sessions.queue_followup(&f.session, f.question, f.earlier);
+        async move { Ok(Reply::FollowupAsk(queued?.await?)) }
+    }
+
+    /// Applies a session.update at once, so the updates of one connection apply in their order.
+    pub(super) fn update_session(&self, u: crate::protocol::Update) -> Result<Reply, Failure> {
+        Ok(Reply::SessionUpdate(Box::new(self.sessions.update(u)?)))
+    }
+
     pub(super) async fn call(self: &Arc<Self>, call: Call, loopback: bool) -> Result<Reply, Failure> {
         match call {
             Call::SessionsList(p) => match self.sessions.page(p.after.as_deref()) {
@@ -54,7 +65,7 @@ impl Core {
                 Ok(Reply::SessionConfig(Box::new(meta)))
             }
             Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option)?))),
-            Call::SessionUpdate(u) => Ok(Reply::SessionUpdate(Box::new(self.sessions.update(u)?))),
+            Call::SessionUpdate(u) => self.update_session(u),
             Call::SessionQueue(q) => Ok(Reply::SessionQueue(Box::new(self.sessions.queue(&q.session, &q.id, q.action).await?))),
             Call::SessionGit(g) => {
                 let (dir, exclude, lock) = self.sessions.git_spot(&g.session)?;
@@ -126,7 +137,7 @@ impl Core {
                 let (dir, base) = self.sessions.files(&t.session)?;
                 blocking("files.diff", move || files::diff(&dir, base.as_deref()).map_err(Failure::from)).await.map(|text| Reply::FilesDiff(FileText { text }))
             }
-            Call::FollowupAsk(f) => Ok(Reply::FollowupAsk(self.sessions.followup(&f.session, f.question, f.earlier).await?)),
+            Call::FollowupAsk(f) => self.followup(f).await,
             Call::McpList => {
                 let _settings = self.settings.lock().await;
                 let dir = self.dir.clone();

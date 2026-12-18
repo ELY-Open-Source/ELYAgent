@@ -161,9 +161,8 @@ function Fixture() {
     const merged = [...withoutOld, next].sort((a, b) =>
       a.builtin ? -1 : b.builtin ? 1 : a.name.localeCompare(b.name),
     );
-    workflowsByMachine[machineId] = next.default
-      ? merged.map((x) => ({ ...x, default: x.name === next.name }))
-      : merged;
+    const kept = list.some((x) => x.name === (req.previous ?? w.name) && x.default);
+    workflowsByMachine[machineId] = merged.map((x) => (x.name === next.name ? { ...x, default: kept } : x));
   };
 
   const saveWorkflow = async (machineId: string, req: WorkflowSave) => {

@@ -325,9 +325,11 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
         pageError.set(null);
         applyWorkflowsList(res.workflows, built.workflow.name);
       } else {
+        const old = cur.mode === "saved" ? cur.previous : built.workflow.name;
+        const kept = workflows().some((w) => w.name === old && w.default);
         const nextList = [
           ...workflows().filter((w) => w.name !== (cur.mode === "saved" ? cur.previous : null) && w.name !== built.workflow.name),
-          built.workflow,
+          { ...built.workflow, default: kept },
         ].sort((a, b) => (a.builtin ? -1 : b.builtin ? 1 : a.name.localeCompare(b.name)));
         applyWorkflowsList(nextList, built.workflow.name);
         if (res.listError) pageError.set(classifyWorkflowError(res.listError));

@@ -65,8 +65,9 @@ pub fn builtin() -> Workflow {
     }
 }
 
-fn word(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+/// 1 to 249 lowercase letters, digits and `-`: the rule for role names, so `<role>.jsonl` fits a 255-byte file name; workflow names also stay within 64.
+pub(crate) fn word(text: &str) -> bool {
+    (1..=249).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn invalid(name: &str, reason: impl Into<String>) -> WorkflowError {
@@ -230,10 +231,9 @@ pub fn list(dir: &Path) -> Result<Vec<Workflow>, WorkflowError> {
     for entry in entries.into_iter().flatten() {
         let entry = entry.map_err(|e| io(e, dir))?;
         let file = entry.path();
-        if file.extension().is_some_and(|e| e == EXT)
-            && let Some(name) = file.file_stem().and_then(|s| s.to_str())
-        {
-            names.push(name.to_owned());
+        if file.extension().is_some_and(|e| e == EXT) {
+            let stem = file.file_stem().unwrap_or_default();
+            names.push(stem.to_str().ok_or_else(|| invalid(&stem.to_string_lossy(), "names use lowercase letters, digits and -"))?.to_owned());
         }
     }
     names.sort();
@@ -275,7 +275,7 @@ fn undo(error: WorkflowError, step: &str, done: std::io::Result<()>) -> Workflow
     }
 }
 
-/// Writes `w`, renamed from `previous` when given, then moves the default mark; a failed step undoes the earlier ones. Built-in `ely` may be edited in place but never renamed or overwritten from another name. Agents are checked by the caller.
+/// Writes `w`, renamed from `previous` when given, then moves the default mark to `w` only when the default is renamed (`set_default` sets it; `w.default` is ignored); a failed step undoes the earlier ones. Built-in `ely` may be edited in place but never renamed or overwritten from another name. Agents are checked by the caller.
 pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), WorkflowError> {
     named(&w.name)?;
     if let Some(p) = previous {
@@ -284,11 +284,7 @@ pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), W
     let before = marker(dir)?;
     let was_default = default_name(dir)?;
     let old_name = previous.unwrap_or(&w.name);
-    let mark_to = match (w.default, was_default == old_name) {
-        (true, _) => Some(w.name.clone()),
-        (false, true) => Some(BUILTIN.to_owned()),
-        (false, false) => None,
-    };
+    let mark_to = (was_default == old_name && old_name != w.name).then(|| w.name.clone());
     if w.name == BUILTIN || previous == Some(BUILTIN) {
         if previous != Some(BUILTIN) || w.name != BUILTIN {
             return Err(WorkflowError::Builtin(BUILTIN.to_owned()));
@@ -301,26 +297,14 @@ pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), W
         };
         let fixed = builtin();
         if old_text.is_none() && w.roles == fixed.roles && w.prompt == fixed.prompt {
-            if let Some(name) = &mark_to {
-                mark(dir, name)?;
-            }
-            info!(workflow = BUILTIN, default = w.default, "built-in workflow default mark saved");
+            info!(workflow = BUILTIN, "built-in workflow saved unchanged; no file written");
             return Ok(());
         }
         w.builtin = true;
         check(&w)?;
         fs::create_dir_all(dir).map_err(|e| io(e, dir))?;
         home::write_file(&ely_path, render(&w).as_bytes()).map_err(|e| io(e, &ely_path))?;
-        if let Some(name) = &mark_to
-            && let Err(e) = mark(dir, name)
-        {
-            let (step, done) = match &old_text {
-                Some(text) => ("restore the built-in workflow file", home::write_file(&ely_path, text.as_bytes())),
-                None => ("remove the built-in workflow file", fs::remove_file(&ely_path)),
-            };
-            return Err(undo(e, step, done));
-        }
-        info!(workflow = BUILTIN, default = w.default, marker = ?before, "built-in workflow saved");
+        info!(workflow = BUILTIN, marker = ?before, "built-in workflow saved");
         return Ok(());
     }
     w.builtin = false;
@@ -353,7 +337,7 @@ pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), W
         let (step, done) = restore_new();
         return Err(undo(e, step, done));
     }
-    info!(workflow = %w.name, ?previous, default = w.default, marker = ?before, "workflow saved");
+    info!(workflow = %w.name, ?previous, moved = ?mark_to, marker = ?before, "workflow saved");
     Ok(())
 }
 
@@ -417,6 +401,24 @@ mod tests {
         assert_eq!(parse("crlf", "\u{feff}---\r\nmain: claude\r\n---\r\nx").unwrap().prompt, "x");
     }
 
+    /// T21 (B452): a `.md` file whose name is not UTF-8 fails the whole list instead of being skipped.
+    #[test]
+    #[cfg(not(target_os = "macos"))] // APFS refuses names that are not UTF-8.
+    fn a_workflow_name_that_is_not_utf8_fails_the_list() {
+        let dir = crate::repo_tmp("workflows-utf8").join("workflows");
+        fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        let stem: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'w', 0xff]);
+        #[cfg(windows)]
+        let stem: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[u16::from(b'w'), 0xd800]);
+        let mut name = stem;
+        name.push(".md");
+        fs::write(dir.join(name), "---\nmain: claude\n---\n").unwrap();
+        let listed = list(&dir);
+        fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        assert!(matches!(listed, Err(WorkflowError::Invalid { .. })), "{listed:?}");
+    }
+
     #[test]
     fn bad_files_are_refused() {
         let nine: String = (0..9).map(|i| format!("w{i}: codex\n")).collect();
@@ -453,16 +455,18 @@ mod tests {
         assert_eq!(get(&dir, "mine").unwrap().prompt, copy.prompt);
         assert!(matches!(save(&dir, None, copy.clone()), Err(WorkflowError::Exists(_))));
         save(&dir, None, flow("pair", &[("main", "claude"), ("tester", "codex")], true)).unwrap();
-        assert_eq!(names(&dir), [("ely".into(), false), ("mine".into(), false), ("pair".into(), true)]);
+        assert_eq!(names(&dir), [("ely".into(), true), ("mine".into(), false), ("pair".into(), false)], "a save never sets the default");
+        set_default(&dir, "pair").unwrap();
         assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, "pair");
-        save(&dir, Some("pair"), flow("duo", &[("main", "claude"), ("tester", "codex")], true)).unwrap();
-        assert_eq!(names(&dir), [("ely".into(), false), ("duo".into(), true), ("mine".into(), false)]);
+        save(&dir, Some("pair"), flow("duo", &[("main", "claude"), ("tester", "codex")], false)).unwrap();
+        assert_eq!(names(&dir), [("ely".into(), false), ("duo".into(), true), ("mine".into(), false)], "the default follows its rename");
         assert!(matches!(save(&dir, Some("duo"), flow("mine", &[("main", "claude")], true)), Err(WorkflowError::Exists(_))));
         assert!(matches!(save(&dir, Some("gone"), flow("new", &[("main", "claude")], false)), Err(WorkflowError::NotFound(_))));
         let mut ely = builtin();
         ely.default = true;
         save(&dir, Some(BUILTIN), ely.clone()).unwrap();
-        assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, BUILTIN);
+        assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, "duo", "a stale default true keeps the default");
+        set_default(&dir, BUILTIN).unwrap();
         // Editing built-in ely in place persists to ely.md while keeping builtin=true; renaming it is still refused.
         let mut edited_ely = ely.clone();
         edited_ely.roles[0].model = Some("sonnet".into());
@@ -475,10 +479,13 @@ mod tests {
         assert_eq!(reloaded_ely.prompt, "Custom default rules.\n");
         assert!(matches!(save(&dir, Some(BUILTIN), flow("renamed", &[("main", "claude")], false)), Err(WorkflowError::Builtin(_))));
         assert!(matches!(save(&dir, Some("mine"), edited_ely), Err(WorkflowError::Builtin(_))));
-        save(&dir, Some("mine"), Workflow { default: true, ..get(&dir, "mine").unwrap() }).unwrap();
+        set_default(&dir, "mine").unwrap();
         save(&dir, Some("mine"), Workflow { default: false, ..get(&dir, "mine").unwrap() }).unwrap();
-        assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, BUILTIN);
-        save(&dir, Some("duo"), Workflow { default: true, ..get(&dir, "duo").unwrap() }).unwrap();
+        assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, "mine", "a stale default false keeps the default");
+        save(&dir, Some("mine"), Workflow { name: "ours".into(), default: false, ..get(&dir, "mine").unwrap() }).unwrap();
+        assert_eq!(list(&dir).unwrap().into_iter().find(|w| w.default).unwrap().name, "ours", "the default follows its rename");
+        save(&dir, Some("ours"), Workflow { name: "mine".into(), ..get(&dir, "ours").unwrap() }).unwrap();
+        set_default(&dir, "duo").unwrap();
         delete(&dir, "duo").unwrap();
         assert_eq!(names(&dir), [("ely".into(), true), ("mine".into(), false)]);
         assert!(matches!(delete(&dir, "duo"), Err(WorkflowError::NotFound(_))));
@@ -537,16 +544,16 @@ mod tests {
         /// I26: a workflow passes check iff its name and role names follow the word rule, roles are unique, fields are single words and Workers are at most 8; every one that passes parses back from render(w), and parse∘render is the identity on parsed text.
         #[test]
         fn i26_valid_workflows_round_trip_through_their_file(
-            name in proptest::prop_oneof!["[a-z0-9-]{1,10}", "[a-zA-Z0-9_ -]{0,10}", proptest::strategy::Just("a".repeat(65))],
+            name in proptest::prop_oneof!["[a-z0-9-]{1,10}", "[a-zA-Z0-9_ -]{0,10}", "a{64,65}"],
             roles in proptest::prop_oneof![
-                proptest::collection::vec(("[a-z0-9-]{1,4}|main|[A-Z]{1,2}|", field(), proptest::option::of(field()), proptest::option::of(field())), 0..11),
+                proptest::collection::vec(("[a-z0-9-]{1,4}|main|[A-Z]{1,2}|a{249,250}|", field(), proptest::option::of(field()), proptest::option::of(field())), 0..11),
                 proptest::strategy::Strategy::prop_map((7usize..=10, proptest::prelude::any::<bool>()), |(n, main)| (0..n).map(|i| (if main && i == 0 { "main".to_owned() } else { format!("w{i}") }, "codex".to_owned(), None, None)).collect()),
             ],
             prompt in "\\PC{0,40}(\n\\PC{0,20}){0,3}",
         ) {
             let roles: Vec<Role> = roles.iter().map(|(n, a, m, l)| role(n, a, m.as_deref(), l.as_deref())).collect();
             let w = Workflow { name: name.clone(), roles: roles.clone(), prompt, default: false, builtin: false };
-            let rule = |t: &str| !t.is_empty() && t.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'));
+            let rule = |t: &str| !t.is_empty() && t.chars().count() <= 249 && t.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'));
             let single = |f: &str| !f.is_empty() && f != "-" && !f.chars().any(char::is_whitespace);
             let fits = rule(&name) && name.len() <= 64
                 && roles.iter().enumerate().all(|(i, r)| rule(&r.name) && !roles[..i].iter().any(|o| o.name == r.name))

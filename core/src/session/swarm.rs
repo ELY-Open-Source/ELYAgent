@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::StopReason;
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::{Semaphore, watch};
@@ -142,6 +142,7 @@ pub(super) fn open_seat(home: &Path, role: &str) -> anyhow::Result<Seat> {
 pub(super) fn seats(home: &Path, workers: &[Worker]) -> anyhow::Result<HashMap<String, Seat>> {
     let mut seats = HashMap::new();
     for w in workers {
+        ensure!(crate::workflow::word(&w.role.name), "Worker role {:?} in {} is not a role name", w.role.name, home.display());
         seats.insert(w.role.name.clone(), open_seat(home, &w.role.name)?);
     }
     Ok(seats)
@@ -459,7 +460,8 @@ impl Sessions {
         let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, None, None));
         let kept = {
             let mut live = self.lock();
-            match live.get_mut(id).filter(|s| !s.deleting) {
+            // A pending delete may still be abandoned, so the started agent stays for this consult until the session leaves memory.
+            match live.get_mut(id) {
                 None => Ok(false),
                 Some(s) => {
                     if let Some(seat) = s.seats.get_mut(role) {
@@ -490,6 +492,12 @@ impl Sessions {
             return Ok(());
         }
         w.acp = Some(acp.to_owned());
+        if s.erased {
+            super::disk::fits(&meta)?;
+            info!(session = %s.meta.id, %role, "Worker ACP session kept in memory while session.json is removed by a delete");
+            s.meta = meta;
+            return Ok(());
+        }
         s.save_meta(&self.root, &meta, false)?;
         s.meta = meta;
         s.publish_meta();
@@ -639,5 +647,47 @@ impl Sessions {
 
     fn tickets(&self) -> std::sync::MutexGuard<'_, HashMap<String, Ticket>> {
         self.tickets.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+
+    use super::super::disk::{MAIN, META};
+    use super::super::{META_BYTES, Sessions};
+    use crate::agents::Settings;
+    use crate::store::{Kind, Thread};
+
+    /// T120 (B455): while a delete has removed session.json, a started Worker's ACP id goes into memory only, and only within the size limit.
+    #[test]
+    fn a_worker_kept_during_a_delete_stays_in_memory_within_the_limit() {
+        let root = crate::repo_tmp("swarm-keep-erased").join("sessions");
+        let id = "0123456789abcdef0123456789abcdef";
+        let home = root.join(id);
+        fs::create_dir_all(&home).unwrap();
+        Thread::open(&home.join(MAIN)).unwrap().append(Kind::Text { text: "hi".into() }).unwrap();
+        let worker = json!({"role": {"name": "helper", "agent": "stub"}, "acp": null});
+        let body = json!({"id": id, "dir": root, "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1, "workflow": "wf", "workers": [worker], "turns": 1});
+        fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+        let sessions = Sessions::open(&root, Settings::default()).unwrap();
+        let (kept, refused, acp, rev) = {
+            let mut live = sessions.lock();
+            let s = live.get_mut(id).unwrap();
+            s.erased = true;
+            let rev = s.meta.rev;
+            let refused = sessions.keep_worker(s, "helper", &"x".repeat(META_BYTES)).is_err();
+            let kept = sessions.keep_worker(s, "helper", "acp-1").is_ok();
+            (kept, refused, s.meta.workers[0].acp.clone(), (rev, s.meta.rev))
+        };
+        let disk: serde_json::Value = serde_json::from_slice(&fs::read(home.join(META)).unwrap()).unwrap();
+        drop(sessions);
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+        assert!(refused, "an ACP id over the size limit is refused");
+        assert!(kept && acp.as_deref() == Some("acp-1"), "{kept} {acp:?}");
+        assert_eq!(rev.0, rev.1, "nothing is published while the delete runs");
+        assert_eq!(disk["workers"][0]["acp"], serde_json::Value::Null, "session.json is not written");
     }
 }

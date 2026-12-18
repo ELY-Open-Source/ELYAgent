@@ -225,6 +225,7 @@ impl Sessions {
             match save(&self.root, &s.meta) {
                 Ok(()) => {
                     s.erased = false;
+                    s.publish_meta();
                     return Err(e);
                 }
                 Err(r) => {

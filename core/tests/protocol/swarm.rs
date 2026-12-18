@@ -45,6 +45,7 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     assert_eq!(client.fails("workflows.delete", Some(json!({"name": "ely"}))).await, "builtin");
     let pair = workflow("pair", &[("main", "main"), ("tester", "quick")], true);
     client.ok("workflows.save", json!({"workflow": pair})).await;
+    client.ok("workflows.save", json!({"workflow": pair, "default_only": true})).await;
     assert_eq!(client.fails("workflows.save", Some(json!({"workflow": pair}))).await, "duplicate");
     let helper = workflow("bad", &[("main", "main"), ("helper", "pi")], false);
     assert_eq!(client.fails("workflows.save", Some(json!({"workflow": helper}))).await, "not_worker");
@@ -99,7 +100,7 @@ async fn swarm_sessions_consult_workers_with_ely_ask() {
     assert!(!ok && err.contains(ely::text::ERR_CORE_DOWN), "{err}");
     assert_eq!(post(port, "/api/ask", None, &json!({"ticket": "0".repeat(32), "cwd": project, "role": "tester", "message": "hi"})).await.0, 401);
 
-    client.ok("workflows.save", json!({"previous": "trio", "workflow": workflow("trio", &[("main", "main"), ("a", "quick"), ("b", "quick")], true)})).await;
+    client.ok("workflows.save", json!({"previous": "trio", "workflow": workflow("trio", &[("main", "main"), ("a", "quick"), ("b", "quick")], true), "default_only": true})).await;
     let list = client.ok("workflows.list", Value::Null).await;
     let default = list.as_array().unwrap().iter().find(|w| w["default"] == true).unwrap()["name"].as_str().unwrap().to_owned();
     assert_eq!(default, "trio");
@@ -212,6 +213,10 @@ async fn workflow_default_only_preserves_edits_and_save_checks_usable_under_lock
     let mut ely_default = ely.clone();
     ely_default["default"] = json!(true);
     client.ok("workflows.save", json!({"previous": "ely", "workflow": ely_default, "default_only": true})).await;
+    // T120 (B457): Client A's plain save of `mine` still carries its stale `default: true`; the default set after it stays.
+    client.ok("workflows.save", json!({"previous": "mine", "workflow": stale})).await;
+    let list = client.ok("workflows.list", Value::Null).await;
+    assert_eq!(list.as_array().unwrap().iter().find(|w| w["default"] == true).unwrap()["name"], "ely");
     assert_eq!(client.fails("workflows.save", Some(json!({"workflow": workflow("ghost", &[("main", "main")], true), "default_only": true}))).await, "workflow_not_found");
 
     // Disabling a manual model or an agent causes `workflows.save` to reject atomically under Core's settings lock.
@@ -231,4 +236,51 @@ async fn workflow_default_only_preserves_edits_and_save_checks_usable_under_lock
 
     drop(client);
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// Runs `ely ask critic` against a fake Core that answers /api/ask with `ask` and /api/wait with `wait`; gives the command's result and the paths asked.
+async fn fake_core(ask: &'static [u8], wait: &'static str) -> ((bool, String, String), Vec<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = workdir("protocol-ask-cut");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let data = root.join(".config").join("ely");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("core.json"), json!({"port": port, "token": TOKEN}).to_string()).unwrap();
+    let server = tokio::spawn(async move {
+        let mut paths = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !String::from_utf8_lossy(&request).contains("\"ticket\"") {
+                let n = stream.read(&mut chunk).await.unwrap();
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let path = String::from_utf8_lossy(&request).split_whitespace().nth(1).unwrap().to_owned();
+            let body = if path == "/api/ask" { ask } else { wait.as_bytes() };
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+            stream.shutdown().await.unwrap();
+            paths.push(path);
+        }
+        paths
+    });
+    let home = root.clone();
+    let out = tokio::task::spawn_blocking(move || ely(&home, &home, &["ask", "critic"], "hello")).await.unwrap();
+    let paths = tokio::time::timeout(Duration::from_secs(5), server).await;
+    fs::remove_dir_all(&root).unwrap();
+    (out, paths.expect("ely asked by ticket").unwrap())
+}
+
+/// T21 (B448): a confirmation cut off in its JSON or inside a UTF-8 character is checked by ticket instead of failing `ely ask`, and a pending answer for another ticket is no proof that Core holds this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn ely_ask_checks_its_ticket_when_the_confirmation_is_cut_off() {
+    for cut in [&b"{\"acc"[..], &b"{\"accepted\xc3"[..]] {
+        let (out, paths) = fake_core(cut, "{\"reply\":\"hi\"}").await;
+        assert!(out.0 && out.1 == "hi\n", "{out:?}");
+        assert_eq!(paths, ["/api/ask", "/api/wait"]);
+    }
+    let (out, _) = fake_core(b"{\"acc", "{\"pending\":\"0123456789abcdef0123456789abcdef\"}").await;
+    assert!(!out.0 && !out.1.contains("PENDING") && out.2.contains("instead of"), "{out:?}");
 }

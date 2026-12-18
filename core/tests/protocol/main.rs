@@ -129,6 +129,22 @@ impl Client {
         }
     }
 
+    /// The reply or fail frames for `ids`, in the order of `ids`, whatever order they arrive in.
+    async fn answers(&mut self, ids: std::ops::RangeInclusive<u64>) -> Vec<Value> {
+        let mut got = std::collections::BTreeMap::new();
+        while got.len() < ids.clone().count() {
+            let frame = self.frame().await;
+            match frame["type"].as_str() {
+                Some("reply" | "fail") => {
+                    let id = frame["id"].as_u64().unwrap();
+                    assert!(ids.contains(&id) && got.insert(id, frame.clone()).is_none(), "{frame}");
+                }
+                _ => self.pushes.push(frame),
+            }
+        }
+        got.into_values().collect()
+    }
+
     async fn ok(&mut self, method: &str, params: Value) -> Value {
         let frame = self.call(method, Some(params)).await;
         assert_eq!(frame["type"], "reply", "{method}: {frame}");

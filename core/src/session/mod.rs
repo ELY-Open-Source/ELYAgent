@@ -589,6 +589,14 @@ fn title(text: &str) -> String {
     first.chars().take(TITLE_MAX).collect::<String>().trim_end().to_owned()
 }
 
+/// The seq of the last turn end among a thread's `(seq, status)`: the first status after the last Running, as a later one (a Goal switch, a restart's alignment after that end) ends no turn; with no Running, the last status.
+fn turn_end(statuses: &[(u64, Status)]) -> Option<u64> {
+    match statuses.iter().rposition(|(_, s)| *s == Status::Running) {
+        Some(start) => statuses.get(start + 1).map(|(seq, _)| *seq),
+        None => statuses.last().map(|(seq, _)| *seq),
+    }
+}
+
 impl Sessions {
     /// Loads every session under `root`; running sessions of a previous Core become waiting.
     pub fn open(root: &Path, settings: Settings) -> anyhow::Result<Arc<Self>> {
@@ -669,12 +677,13 @@ impl Sessions {
                 session.meta.run.chosen.clear();
                 save(root, &session.meta)?;
             }
-            let last_end = events.iter().rev().find_map(|e| match e.kind {
-                Kind::Status { status, .. } if status != Status::Running => Some(e.seq),
+            let mut statuses: Vec<(u64, Status)> = events.iter().filter_map(|e| if let Kind::Status { status, .. } = e.kind { Some((e.seq, status)) } else { None }).collect();
+            let last_end = turn_end(&statuses);
+            let started = events.iter().rev().find_map(|e| match e.kind {
+                Kind::Status { status: Status::Running, turn: Some(t) } if t == session.meta.run.turns => Some(e.seq),
                 _ => None,
             });
-            let this_turn = session.meta.run.pending_seq.or(session.meta.ended.map(|e| e + 1));
-            let mark = session.thread.next_seq();
+            let this_turn = started.or(session.meta.run.pending_seq).or(session.meta.ended.map(|e| e + 1));
             match (session.meta.status, last) {
                 (Status::Running, Some(end)) if end != Status::Running && this_turn.is_some_and(|t| last_end >= Some(t)) => {
                     session.meta.status = end;
@@ -689,6 +698,12 @@ impl Sessions {
                     session.meta.run.pending_seq = None;
                     session.meta.run.resume = session.meta.goal;
                     session.meta.attention = (!session.meta.run.resume).then_some(Attention::Input);
+                    if started.is_none() && session.meta.run.turns > 0 {
+                        statuses.push((session.thread.next_seq(), Status::Running));
+                        session.record(Kind::Status { status: Status::Running, turn: Some(session.meta.run.turns) })?;
+                        info!(session = %name, turn = session.meta.run.turns, "start of the turn the last Core ran recorded");
+                    }
+                    statuses.push((session.thread.next_seq(), Status::Waiting));
                     session.set_status(root, Status::Waiting)?;
                     info!(session = %name, goal = session.meta.goal, resume = session.meta.run.resume, "running session from the last Core marked waiting");
                 }
@@ -698,15 +713,13 @@ impl Sessions {
                         save(root, &session.meta)?;
                     }
                     if last.is_some_and(|s| s != status) {
+                        statuses.push((session.thread.next_seq(), status));
                         session.record(Kind::Status { status, turn: None })?;
                         info!(session = %name, ?status, "thread status aligned with session.json");
                     }
                 }
             }
-            let ended = match session.thread.next_seq() > mark {
-                true => Some(session.thread.next_seq() - 1),
-                false => last_end,
-            };
+            let ended = turn_end(&statuses);
             if ended != session.meta.ended || session.meta.seen.is_none() {
                 session.meta.seen = session.meta.seen.or(ended).or(Some(0));
                 session.meta.ended = ended;

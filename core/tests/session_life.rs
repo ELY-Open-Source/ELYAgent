@@ -192,6 +192,89 @@ async fn a_restart_rebuilds_the_turn_end_from_the_thread() {
     assert_eq!(after_failed.last().unwrap()["seq"], stuck["seq"], "no waiting is added after the stuck end");
 }
 
+/// T74 (B449): a restart finds the end of a turn started without new messages by its number; a status a Goal switch or the restart itself adds after a turn end is not a turn end; a turn whose start never reached the thread gets one, also a Goal retry right after a failed turn; a second restart finds the same end.
+#[tokio::test]
+async fn a_restart_ends_a_retry_by_its_number_and_skips_goal_switch_statuses() {
+    let root = workdir("life-restart-retry");
+    let dirs: Vec<_> = ["a", "b", "c", "d", "e"].iter().map(|n| root.join(n)).collect();
+    for d in &dirs {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let crash = open(&root, &["--crash-on", "1"]);
+    let mut switched = Vec::new();
+    for d in &dirs[..2] {
+        let failed = crash.create(new(d, "hi")).unwrap();
+        let stuck = settled(&crash, &failed.id).await;
+        crash.update(Update { seen: stuck.ended, ..update(&failed.id) }).unwrap();
+        crash.set_goal(&failed.id, true, false, None).unwrap();
+        switched.push((failed.id, stuck.ended));
+    }
+    drop(crash);
+    let home = |id: &str| root.join("sessions").join(id);
+    let mut thread = lines(&home(&switched[1].0).join("main.jsonl"));
+    assert_eq!(thread.pop().unwrap()["status"], "waiting");
+    rewrite(&home(&switched[1].0).join("main.jsonl"), &thread);
+    let sessions = open(&root, &[]);
+    let retried = sessions.create(new(&dirs[2], "hi")).unwrap();
+    let retried_end = settled(&sessions, &retried.id).await.ended;
+    let unstarted = sessions.create(new(&dirs[3], "hi")).unwrap();
+    settled(&sessions, &unstarted.id).await;
+    let retry = sessions.create(new(&dirs[4], "hi")).unwrap();
+    settled(&sessions, &retry.id).await;
+    idle(&sessions).await;
+    drop(sessions);
+    edit_meta(&home(&retried.id), |m| {
+        m.insert("status".into(), "running".into());
+        m.insert("goal".into(), true.into());
+        m.insert("pending".into(), serde_json::json!(["hi"]));
+        m.remove("pending_seq");
+        m.remove("ended");
+    });
+    let next = lines(&home(&unstarted.id).join("main.jsonl")).len() as u64 + 1;
+    edit_meta(&home(&unstarted.id), |m| {
+        m.insert("status".into(), "running".into());
+        m.insert("pending".into(), serde_json::json!(["again"]));
+        m.insert("pending_seq".into(), next.into());
+        m.insert("turns".into(), 2.into());
+    });
+    let mut thread = lines(&home(&retry.id).join("main.jsonl"));
+    assert_eq!(thread.pop().unwrap()["status"], "waiting");
+    rewrite(&home(&retry.id).join("main.jsonl"), &thread);
+    edit_meta(&home(&retry.id), |m| {
+        m.insert("status".into(), "running".into());
+        m.insert("goal".into(), true.into());
+        m.insert("pending".into(), serde_json::json!(["hi"]));
+        m.insert("turns".into(), 2.into());
+        m.remove("pending_seq");
+    });
+    let first = open(&root, &[]).list();
+    let sessions = open(&root, &[]);
+    let second = sessions.list();
+    let restarted_thread = lines(&home(&unstarted.id).join("main.jsonl"));
+    let retry_thread = lines(&home(&retry.id).join("main.jsonl"));
+    for id in [&switched[0].0, &switched[1].0, &retried.id, &unstarted.id, &retry.id] {
+        sessions.delete(id).await.unwrap();
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let get = |list: &[Meta], id: &str| list.iter().find(|m| m.id == id).unwrap().clone();
+    for (id, ended) in &switched {
+        let meta = get(&first, id);
+        assert_eq!((meta.status, meta.ended, meta.seen), (Status::Waiting, *ended, *ended), "a Goal switch after the turn end keeps the session read");
+    }
+    let restarted = get(&first, &retried.id);
+    assert_eq!((restarted.status, restarted.ended, restarted.run.resume), (Status::Waiting, retried_end, false), "the turn the thread ended is not run again");
+    let tail: Vec<_> = restarted_thread[restarted_thread.len() - 3..].iter().map(|e| (e["type"].clone(), e["status"].clone(), e["turn"].clone())).collect();
+    assert_eq!(tail, [("user".into(), serde_json::Value::Null, 2.into()), ("status".into(), "running".into(), 2.into()), ("status".into(), "waiting".into(), serde_json::Value::Null)], "{restarted_thread:?}");
+    assert_eq!(get(&first, &unstarted.id).ended, restarted_thread.last().unwrap()["seq"].as_u64(), "the restart ends the turn it closes");
+    let tail: Vec<_> = retry_thread[retry_thread.len() - 3..].iter().map(|e| (e["status"].clone(), e["turn"].clone())).collect();
+    assert_eq!(tail, [(serde_json::Value::Null, serde_json::Value::Null), ("running".into(), 2.into()), ("waiting".into(), serde_json::Value::Null)], "a retry right after a failed turn keeps its start: {retry_thread:?}");
+    assert_eq!(get(&first, &retry.id).ended, retry_thread.last().unwrap()["seq"].as_u64());
+    for meta in &first {
+        assert_eq!(get(&second, &meta.id).ended, meta.ended, "a second restart finds the same turn end for {}", meta.id);
+    }
+}
+
 async fn titled(sessions: &Sessions, id: &str) -> Meta {
     let start = Instant::now();
     loop {

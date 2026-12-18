@@ -44,7 +44,7 @@ export type WorkflowErrorKey =
   | "workflows.error.failed";
 
 export function isValidWord(text: string): boolean {
-  return text.length > 0 && WORD_RE.test(text);
+  return text.length > 0 && text.length <= 249 && WORD_RE.test(text);
 }
 
 export function isValidWorkflowName(name: string): boolean {

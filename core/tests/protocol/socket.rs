@@ -13,7 +13,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::common::{STUB, workdir};
-use crate::{Client, TOKEN, checked, get, git, open, post, refused, session_push, start, types};
+use crate::{Client, TOKEN, checked, get, git, open, post, refused, session_push, start, types, waiting};
 
 #[tokio::test]
 async fn machine_directory_and_tunnel_need_the_local_token() {
@@ -312,4 +312,68 @@ async fn t111_automations_save_list_and_delete_push_the_list_to_every_frontend()
     assert_eq!(b.ok("automations.list", Value::Null).await, json!([]));
     assert!(root.join("data").join("automations.json").exists(), "the list lives in the data directory");
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// T19 (B447): follow-ups sent back to back on one connection are answered in the order they arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn followups_on_one_connection_keep_their_order() {
+    let root = workdir("protocol-followup-order");
+    let dir = root.join("work");
+    fs::create_dir(&dir).unwrap();
+    let (log, state) = (root.join("prompts.log"), root.join("state"));
+    fs::create_dir(&state).unwrap();
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+    let decl = json!({"id": "forker", "name": "Forker", "detect": STUB, "command": [STUB, "--load", state, "--touch", "--fork", "--log", log]});
+    client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    checked(&mut client, "forker").await;
+    client.ok("agents.update", json!({"op": "enable", "id": "forker", "on": true})).await;
+    let id = client.ok("session.create", json!({"dir": dir, "agent": "forker", "text": "hi"})).await["id"].as_str().unwrap().to_owned();
+    waiting(&mut client, &id, Duration::from_secs(30)).await;
+    let first = client.next + 1;
+    for i in 0..12 {
+        client.next += 1;
+        let request = json!({"id": client.next, "method": "followup.ask", "params": {"session": id, "question": format!("q{i}")}});
+        client.send(request.to_string()).await;
+    }
+    let answers: Vec<Value> = client.answers(first..=client.next).await.iter().map(|f| f["reply"]["result"]["text"].clone()).collect();
+    let asked: Vec<String> = fs::read_to_string(&log).unwrap().lines().filter_map(|l| l.strip_prefix("start stub: q")).map(|q| format!("q{q}")).collect();
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(answers, (0..12).map(|i| json!(format!("stub: q{i}"))).collect::<Vec<_>>());
+    assert_eq!(asked, (0..12).map(|i| format!("q{i}")).collect::<Vec<_>>());
+}
+
+/// T19 (V54): session.update requests sent back to back on one connection apply and are answered in the order they arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_on_one_connection_apply_in_order() {
+    let root = workdir("protocol-update-order");
+    let dir = root.join("work");
+    fs::create_dir(&dir).unwrap();
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+    let decl = json!({"id": "pinner", "name": "Pinner", "detect": STUB, "command": [STUB, "--load", state, "--touch"]});
+    client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    checked(&mut client, "pinner").await;
+    client.ok("agents.update", json!({"op": "enable", "id": "pinner", "on": true})).await;
+    let id = client.ok("session.create", json!({"dir": dir, "agent": "pinner", "text": "hi"})).await["id"].as_str().unwrap().to_owned();
+    waiting(&mut client, &id, Duration::from_secs(30)).await;
+    let first = client.next + 1;
+    for i in 0..400 {
+        client.next += 1;
+        let request = json!({"id": client.next, "method": "session.update", "params": {"session": id, "pinned": i % 2 == 0}});
+        client.send(request.to_string()).await;
+    }
+    let mut replies = Vec::new();
+    for n in first..=client.next {
+        replies.push(client.answer(n).await);
+    }
+    let listed = client.ok("sessions.list", json!({})).await;
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+    let pinned: Vec<bool> = replies.iter().map(|f| f["reply"]["result"]["pinned"].as_bool().unwrap_or(false)).collect();
+    assert_eq!(pinned, (0..400).map(|i| i % 2 == 0).collect::<Vec<_>>(), "each reply shows its own update applied last");
+    assert_eq!(listed["sessions"].as_array().unwrap().iter().find(|m| m["id"] == id.as_str()).unwrap()["pinned"].as_bool(), None, "the last update unpinned");
 }

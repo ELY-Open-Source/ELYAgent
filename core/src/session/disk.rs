@@ -101,13 +101,19 @@ pub fn meta_bytes(meta: &Meta) -> serde_json::Result<usize> {
     Ok(serde_json::to_vec(&sized)?.len())
 }
 
-pub(super) fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
-    let path = root.join(&meta.id).join(META);
+/// Refuses metadata over the size limit, the check every save makes.
+pub(super) fn fits(meta: &Meta) -> anyhow::Result<()> {
     let size = meta_bytes(meta).context("encode session")?;
     if size > META_BYTES {
         error!(session = %meta.id, size, limit = META_BYTES, "session metadata over the size limit not saved");
         anyhow::bail!("session {} metadata of {size} bytes is over {META_BYTES}", meta.id);
     }
+    Ok(())
+}
+
+pub(super) fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
+    let path = root.join(&meta.id).join(META);
+    fits(meta)?;
     let body = serde_json::to_vec_pretty(&Stored { meta, run: meta.run.clone() }).context("encode session")?;
     home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))
 }

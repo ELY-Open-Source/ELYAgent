@@ -143,6 +143,8 @@ describe("settings workflows model", () => {
     ).toEqual({ ok: false, error: "workflows.error.role_field" });
 
     expect(buildWorkflow({ ...base, roles: [{ key: 9, name: "main", agent: "claude", model: "", level: "" }] }, agents)).toEqual({ ok: false, error: "workflows.error.role_name" });
+    expect(buildWorkflow({ ...base, roles: [{ key: 9, name: "a".repeat(249), agent: "claude", model: "", level: "" }] }, agents).ok).toBe(true);
+    expect(buildWorkflow({ ...base, roles: [{ key: 9, name: "a".repeat(250), agent: "claude", model: "", level: "" }] }, agents)).toEqual({ ok: false, error: "workflows.error.role_name" });
     const nineWorkers = Array.from({ length: 9 }, (_, i) => ({ key: 20 + i, name: `w${i}`, agent: "claude", model: "", level: "" }));
     expect(buildWorkflow({ ...base, roles: nineWorkers }, agents)).toEqual({
       ok: false,

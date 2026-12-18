@@ -148,12 +148,13 @@ pub fn ask(role: &str) -> anyhow::Result<()> {
     let cwd = std::env::current_dir().context("current directory")?;
     let ticket = new_id()?;
     let body = serde_json::to_string(&AskRequest { ticket: ticket.clone(), cwd, role: role.to_owned(), message })?;
-    match post(&core, "/api/ask", &body, deadline)? {
+    match post(&core, "/api/ask", &body, deadline - MARGIN)? {
         Sent::Answer(AskReply::Accepted) => {}
         Sent::Answer(AskReply::Error(e) | AskReply::NoTicket(e)) => bail!(e),
         Sent::Answer(other) => bail!("unexpected answer from Core to ely ask: {other:?}"),
         Sent::Unanswered { error, .. } => match wait_until(&core, &ticket, deadline)? {
             Sent::Answer(AskReply::NoTicket(_)) => return Err(error.context("Core did not queue the request")),
+            Sent::Unanswered { error: unread, .. } => return Err(unread.context(format!("Core confirmed neither the request nor ticket {ticket}: {error:#}"))),
             sent => return show(sent, &ticket),
         },
     }
@@ -192,7 +193,9 @@ fn wait_until(core: &CoreFile, ticket: &str, deadline: Instant) -> anyhow::Resul
 fn show(sent: Sent, ticket: &str) -> anyhow::Result<()> {
     match sent {
         Sent::Answer(AskReply::Reply(text)) => println!("{text}"),
-        Sent::Answer(AskReply::Pending(_)) | Sent::Unanswered { timed_out: true, .. } => println!("PENDING {ticket}"),
+        Sent::Answer(AskReply::Pending(held)) if held == ticket => println!("PENDING {ticket}"),
+        Sent::Answer(AskReply::Pending(held)) => bail!("Core answered for ticket {held} instead of {ticket}"),
+        Sent::Unanswered { timed_out: true, .. } => println!("PENDING {ticket}"),
         Sent::Answer(AskReply::Error(e) | AskReply::NoTicket(e)) => bail!(e),
         Sent::Answer(AskReply::Accepted) => bail!("unexpected answer from Core to ely wait: accepted"),
         Sent::Unanswered { error, .. } => return Err(error),
@@ -273,7 +276,10 @@ fn post<T: DeserializeOwned>(core: &CoreFile, path: &str, body: &str, deadline: 
             Err(e) => return Ok(Sent::Unanswered { timed_out: false, error: anyhow::Error::new(e).context("read the answer from Core") }),
         }
     }
-    let response = String::from_utf8(response).context("answer from Core is not UTF-8")?;
+    let response = match String::from_utf8(response) {
+        Ok(response) => response,
+        Err(e) => return Ok(Sent::Unanswered { timed_out: false, error: anyhow::Error::new(e).context("answer from Core is not UTF-8") }),
+    };
     let Some((head, body)) = response.split_once("\r\n\r\n") else {
         return Ok(Sent::Unanswered { timed_out: false, error: anyhow::anyhow!("incomplete answer from Core: {response:?}") });
     };
@@ -281,5 +287,8 @@ fn post<T: DeserializeOwned>(core: &CoreFile, path: &str, body: &str, deadline: 
     if status.split_whitespace().nth(1) != Some("200") {
         bail!("Core answered {status}: {body}");
     }
-    serde_json::from_str(body).map(Sent::Answer).with_context(|| format!("parse the answer from Core: {body}"))
+    Ok(match serde_json::from_str(body) {
+        Ok(answer) => Sent::Answer(answer),
+        Err(e) => Sent::Unanswered { timed_out: false, error: anyhow::Error::new(e).context(format!("parse the answer from Core: {body}")) },
+    })
 }
