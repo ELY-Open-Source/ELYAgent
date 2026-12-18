@@ -242,3 +242,44 @@ async fn t110_a_skill_turned_off_while_the_turn_waits_for_its_config_is_not_sent
     assert!(events.iter().any(|k| matches!(k, Kind::Error { message, .. } if message.contains("turned off"))), "{events:?}");
     assert_ne!(ended.status, Status::Running);
 }
+
+#[tokio::test]
+async fn t114_a_local_refusal_naming_a_rate_limit_is_no_usage_limit() {
+    let root = workdir("attach-skill-limit");
+    let (project, gate) = (root.join("project"), root.join("gate"));
+    let d = project.join(".agents").join("skills").join("rate limit");
+    fs::create_dir_all(&d).unwrap();
+    fs::create_dir_all(&gate).unwrap();
+    fs::write(d.join("SKILL.md"), "---\nname: rate limit\ndescription: d\n---\nBODY").unwrap();
+    let sessions = open_models(&root, &["--config-models", "m1,m2", "--config-gate", gate.to_str().unwrap()], &["m1", "m2"]);
+    let meta = sessions.create(New { model: Some("m1".into()), ..new(&project, "first", Vec::new()) }).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(gate.join("hold-m2"), b"1").unwrap();
+    sessions.set_config(&meta.id, Some("m2".into()), None, None).unwrap();
+    sessions.send(&meta.id, "use it".into(), vec![Attach::Skill { name: "rate limit".into() }]).unwrap();
+    let start = Instant::now();
+    while !gate.join("entered-m2").exists() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the model switch never reached the gate");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sessions.set_goal(&meta.id, true, false, None).unwrap();
+    ely::skills::set(&root, "rate limit", false).unwrap();
+    fs::write(gate.join("release-m2"), b"1").unwrap();
+    let start = Instant::now();
+    let refused = loop {
+        let meta = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+        if meta.retry_at.is_some() || meta.status == Status::Stuck {
+            break meta;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "the refused Goal turn never settled: {meta:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let disk = fs::read_to_string(root.join("sessions").join(&meta.id).join("session.json")).unwrap();
+    let events = kinds(&sessions, &meta.id);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(events.iter().any(|k| matches!(k, Kind::Error { message, .. } if message.contains("skill rate limit is turned off"))), "{events:?}");
+    assert!(refused.retry_at.is_some_and(|at| at <= now + 61_000), "the refusal takes the 1-minute failure retry, not a limit wait: {refused:?}");
+    assert!(!disk.contains("\"limited\""), "{disk}");
+}

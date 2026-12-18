@@ -50,7 +50,11 @@ commands?: Array<Command>,
 /**
  * The context window as the agent last reported it; saved with other metadata changes, cleared when a new agent starts.
  */
-context?: Window | null, retrying?: boolean, permission?: Permission, 
+context?: Window | null, 
+/**
+ * Unix milliseconds when Goal's next try starts, while status is Running only to wait out a retry delay or a usage limit.
+ */
+retry_at?: number, permission?: Permission, 
 /**
  * Ids of forwarded permission requests waiting for `session.permit`.
  */

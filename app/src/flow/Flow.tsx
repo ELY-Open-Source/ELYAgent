@@ -40,6 +40,8 @@ export type FlowProps = {
   rewound?: () => number | null;
   /** Undoes the last rewind. */
   onUndo?: () => Promise<void>;
+  /** Unix milliseconds of Goal's next try while it waits out a retry delay or a usage limit; shown under the live retry divider. */
+  retryAt?: () => number | null;
   /** Optional handle to the underlying virtual list (used by Omarchy FPS benchmarks). */
   listRef?: (ref: ListRef | undefined) => void;
 };
@@ -342,6 +344,28 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
 }
 
 const said = (d: Took): string => (d.key === "time.seconds" ? t(d.key, d.values) : t(d.key, d.values));
+
+/** The local clock time `at` falls on, as HH:MM. */
+const clock = (at: number): string => {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
+/** The live line while Goal waits to try a turn again. */
+function RetryWait(props: { at: number }) {
+  return (
+    <View testID="retry-wait" style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT, paddingTop: PART_GAP }}>
+      <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+        <Icon glyph="loop" variant="muted" size="small" label={null} />
+      </View>
+      <Shimmer testID="retry-wait-line">
+        <Text class="text-muted-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+          {t("flow.retry.waiting", { time: clock(props.at) })}
+        </Text>
+      </Shimmer>
+    </View>
+  );
+}
 
 /** What a live turn does now: the title of the tool call with the latest event, thinking, or working. */
 function nowDoing(work: Work): string {
@@ -843,6 +867,7 @@ export function Flow(props: FlowProps) {
               />
             ) : null}
             {kind() === "retry" && index() > 0 ? <View testID={block().key} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: 1, backgroundColor: token("border") }} /> : null}
+            {kind() === "retry" && inLive(items(), index()) && props.retryAt?.() != null ? <RetryWait at={props.retryAt!()!} /> : null}
             {kind() === "plan" ? <PlanCard block={block as BlockOf<"plan">} live={() => inLive(items(), index())} /> : null}
             {kind() === "done" ? <NoteRow testID={block().key} glyph="check" title={t("flow.status.done")} detail={null} /> : null}
             {kind() === "error" ? (

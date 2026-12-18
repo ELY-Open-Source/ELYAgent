@@ -189,7 +189,7 @@ impl From<&AcpError> for ErrorKind {
             AcpError::ModeLocked(_) => Self::ModeLocked,
             AcpError::ModeLost(_) => Self::ModeLost,
             AcpError::ProcessGroup(_) => Self::ProcessGroup,
-            AcpError::Agent(_) => Self::Agent,
+            AcpError::Limited { .. } | AcpError::Agent(_) => Self::Agent,
             AcpError::NoPermit(_) => Self::Invalid,
         }
     }

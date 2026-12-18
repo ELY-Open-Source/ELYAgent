@@ -208,6 +208,7 @@ const did = signal<string[]>([]);
 function Fixture() {
   const events = signal<readonly ThreadEvent[]>([]);
   const status = signal<Status | null>(null);
+  const retryAt = signal<number | null>(null);
   const opened = signal("none");
   const continued = signal(0);
   const older = signal(0);
@@ -235,6 +236,10 @@ function Fixture() {
     } else if (v === "retry") {
       events.set(RETRY);
       status.set("waiting");
+    } else if (v === "retry-wait") {
+      events.set(RETRY.slice(0, 5));
+      status.set("running");
+      retryAt.set(new Date(2026, 11, 17, 14, 30).getTime());
     } else if (v === "retry-early" || v === "retry-slow") {
       early = true;
       slow = v === "retry-slow";
@@ -276,7 +281,7 @@ function Fixture() {
   return (
     <View class="flex-1 flex-row bg-background">
       <View class="flex-1">
-        <Flow events={events} status={status} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more}
+        <Flow events={events} status={status} retryAt={retryAt} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more}
           turnDiff={turnDiff}
           onEdit={(text) => did.set([...did(), `edit ${text}`])}
           onRewind={async (turn) => {

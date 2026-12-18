@@ -290,6 +290,9 @@ flow.plan.step.completed:
 flow.status.done:
   en: "Goal completed"
   zh-CN: "Goal 已完成"
+flow.retry.waiting:
+  en: "Waiting to retry at %{time}"
+  zh-CN: "等待重试，预计 %{time}"
 flow.error.failed:
   en: "Agent error"
   zh-CN: "agent 出错"

@@ -32,6 +32,8 @@ struct TurnPrompt {
     number: u64,
     /// Goal sent it on its own (a Continue or a retry), so its limit can hold it back.
     automatic: bool,
+    /// It sends a failed or interrupted turn's messages again, behind the retry note.
+    retry: bool,
     rewound: Option<Rewound>,
 }
 
@@ -84,9 +86,10 @@ impl Sessions {
         busy(live, &session.meta.dir, id, false)?;
         let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let before = session.meta.clone();
-        let retrying = !delay.is_zero();
-        let mut meta = Meta { status: Status::Running, retrying, active: now().map_err(SessionError::Store)?, ..before.clone() };
-        (meta.run.pending, meta.run.resume) = (messages.clone(), false);
+        let active = now().map_err(SessionError::Store)?;
+        let retry_at = (!delay.is_zero()).then(|| active + delay.as_millis() as u64);
+        let mut meta = Meta { status: Status::Running, retry_at, active, ..before.clone() };
+        (meta.run.pending, meta.run.resume, meta.run.resume_at) = (messages.clone(), false, None);
         meta.queue.retain(|q| !take.contains(&q.id));
         meta.attention = None;
         meta.run.stopped = false;
@@ -97,7 +100,7 @@ impl Sessions {
             _ => Some(session.thread.next_seq()),
         };
         if origin == Origin::User {
-            (meta.run.idle, meta.run.failures) = (0, 0);
+            (meta.run.idle, meta.run.failures, meta.run.limited) = (0, 0, None);
         }
         save(&self.root, &meta).map_err(SessionError::Store)?;
         let raw_text = messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
@@ -111,6 +114,7 @@ impl Sessions {
             workers: before.workers.clone(),
             number,
             automatic: origin != Origin::User,
+            retry: origin == Origin::Retry,
             rewound: before.run.rewound,
         };
         let mut kinds: Vec<Kind> = match origin {
@@ -137,8 +141,8 @@ impl Sessions {
         let n = session.started;
         let (sessions, owned) = (self.clone(), id.to_owned());
         let inner = tokio::spawn(async move {
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+            if let Some(at) = retry_at {
+                wait_until(&owned, at).await;
                 let mut live = sessions.lock();
                 if let Some(s) = live.get_mut(&owned)
                     && !s.stopping
@@ -146,8 +150,8 @@ impl Sessions {
                     && s.turn.as_ref().map(|(m, _)| *m) == Some(n)
                 {
                     s.delayed = false;
-                    if s.meta.retrying {
-                        s.meta.retrying = false;
+                    if s.meta.retry_at.is_some() {
+                        s.meta.retry_at = None;
                         if let Err(e) = save(&sessions.root, &s.meta) {
                             error!(session = %owned, error = %format!("{e:#}"), "cannot save retry wakeup");
                         }
@@ -231,7 +235,15 @@ impl Sessions {
     }
     /// The single place a turn ends: records any error, closes a failed, aborted, or config-interrupted agent, then marks the end.
     async fn supervise(self: Arc<Self>, id: String, n: u64, inner: JoinHandle<anyhow::Result<TurnEnd>>) {
-        let (status, failure, close_agent, aborted, ended) = match inner.await {
+        let joined = inner.await;
+        let limit = match &joined {
+            Ok(Err(e)) => match e.downcast_ref::<AcpError>() {
+                Some(AcpError::Limited { message, at }) => Some((message.clone(), *at)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (status, failure, close_agent, aborted, ended) = match joined {
             Ok(Ok(TurnEnd { refused: Some(e), .. })) => (Status::Stuck, Some((format!("{e:#}"), protocol::ErrorKind::of(&e))), false, false, [false; 2]),
             Ok(Ok(TurnEnd { held: true, .. })) => (Status::Stuck, None, false, false, [false; 2]),
             Ok(Ok(end)) => (Status::Waiting, None, end.close_agent, false, [end.completed, end.plan_ready]),
@@ -277,11 +289,11 @@ impl Sessions {
         if let Some(agent) = agent {
             close(&agent).await;
         }
-        self.finish(&id, n, status, ended).await;
+        self.finish(&id, n, status, ended, limit).await;
     }
 
-    /// Ends the turn and starts what follows it: queued messages, or Goal's next turn after reading its checklist off the lock.
-    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status, [completed, plan_ready]: [bool; 2]) {
+    /// Ends the turn and starts what follows it: queued messages, or Goal's next turn after reading its checklist off the lock; `limit` is the agent's usage-limit error and its arrival, if it failed with one.
+    async fn finish(self: &Arc<Self>, id: &str, n: u64, status: Status, [completed, plan_ready]: [bool; 2], limit: Option<(String, jiff::Timestamp)>) {
         let meta = self.lock().get(id).filter(|s| s.meta.goal && !s.stopping && status == Status::Waiting).map(|s| (s.meta.clone(), s.registered));
         let seen = match meta {
             Some((meta, registered)) => match tokio::task::spawn_blocking(move || goal::see(&meta, registered)).await {
@@ -310,7 +322,7 @@ impl Sessions {
         let stopped = session.stopping;
         let title = completed && session.meta.run.turns == 1 && !session.meta.run.renamed;
         let plan = plan_ready && session.planned;
-        let next = session.next(status, seen, [completed, plan]);
+        let next = session.next(status, seen, [completed, plan], limit.as_ref().map(|(m, at)| (m.as_str(), *at)));
         session.ended.send_replace(n);
         self.resume_asks(id, session);
         self.drop_tickets(id, true);
@@ -439,6 +451,10 @@ impl Sessions {
             }
             agent.conn.set_policy(&agent.session, s.meta.permission.policy());
             let notes: Vec<String> = prompt_meta.brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
+            let text = match prompt_meta.retry {
+                true => format!("{}\n\n{text}", goal::RETRY.trim_end()),
+                false => text.clone(),
+            };
             let body = compose_prompt(preface.as_deref(), &text, &notes);
             let rx = agent.conn.start_prompt(&agent.session, &body, parts)?;
             s.meta.run.goal_turns += 1;
@@ -633,4 +649,21 @@ fn compose_prompt(preface: Option<&str>, text: &str, notes: &[String]) -> String
         out.push_str(extra);
     }
     out
+}
+
+/// Sleeps until the wall clock reaches `at` (Unix ms), waking each minute so time the machine spent suspended counts.
+async fn wait_until(id: &str, at: u64) {
+    loop {
+        let left = match now() {
+            Ok(now) => at.saturating_sub(now),
+            Err(e) => {
+                error!(session = %id, error = %format!("{e:#}"), "cannot read the clock for a delayed turn; starting it now");
+                return;
+            }
+        };
+        if left == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(left).min(Duration::from_secs(60))).await;
+    }
 }

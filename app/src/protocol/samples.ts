@@ -787,7 +787,7 @@ export const frames: Frame[] = [
         "used": 1,
         "size": 2
       },
-      "retrying": true,
+      "retry_at": 4,
       "permission": "ask",
       "permits": [
         "p"
@@ -1519,7 +1519,7 @@ export const frames: Frame[] = [
               "used": 1,
               "size": 2
             },
-            "retrying": true,
+            "retry_at": 4,
             "permission": "ask",
             "permits": [
               "p"
@@ -1614,7 +1614,7 @@ export const frames: Frame[] = [
           "used": 1,
           "size": 2
         },
-        "retrying": true,
+        "retry_at": 4,
         "permission": "ask",
         "permits": [
           "p"

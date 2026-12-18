@@ -276,13 +276,13 @@ async fn replace_rejected_while_running_and_allowed_on_stuck_and_retry_wait() {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     let waiting_meta = client.wait_status(&sid_retry, "running").await;
-    assert_eq!(waiting_meta["retrying"], true, "retry wait must advertise retrying=true for UI: {waiting_meta}");
+    assert!(waiting_meta["retry_at"].is_u64(), "retry wait must advertise its moment for the UI: {waiting_meta}");
     let t0 = Instant::now();
     let rep_rt = client.ok("session.goal", json!({"session": &sid_retry, "on": true, "replace": true})).await;
     assert_eq!(rep_rt["goal"], true);
-    assert!(rep_rt.get("retrying").is_none(), "replace must clear retrying flag: {rep_rt}");
+    assert!(rep_rt.get("retry_at").is_none(), "replace must clear the retry moment: {rep_rt}");
     let done_rt = client.wait_status(&sid_retry, "waiting").await;
-    assert!(done_rt.get("retrying").is_none());
+    assert!(done_rt.get("retry_at").is_none());
     assert!(t0.elapsed() < Duration::from_secs(3), "replace did not cancel 60s retry wait promptly: {:?}", t0.elapsed());
     let saved_rt: Value = serde_json::from_str(&fs::read_to_string(data.join("sessions").join(&sid_retry).join("session.json")).unwrap()).unwrap();
     assert_eq!(saved_rt["brief"], "replace", "replace brief not persisted: {saved_rt}");
@@ -379,7 +379,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
     let start = Instant::now();
     loop {
         let m = sessions.list().into_iter().find(|m| m.id == created.id).unwrap();
-        if m.retrying {
+        if m.retry_at.is_some() {
             break;
         }
         assert!(start.elapsed() < WAIT, "session never entered retrying state");
@@ -388,7 +388,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
 
     // Replace Goal during retry wait and snapshot disk immediately WITHOUT yielding (before supervise/finish runs).
     let replaced = sessions.set_goal(&created.id, true, true, None).unwrap();
-    assert!(!replaced.retrying);
+    assert!(replaced.retry_at.is_none());
     let src = s1.join(&created.id);
     let dst = s2.join(&created.id);
     fs::create_dir_all(&dst).unwrap();
@@ -408,7 +408,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
     tokio::time::sleep(Duration::from_millis(250)).await;
     let m2 = reopened.list().into_iter().find(|m| m.id == created.id).unwrap();
     assert_eq!(m2.status, Status::Waiting, "restarted replaced session must wait for user input, not auto-Continue");
-    assert!(!m2.retrying);
+    assert!(m2.retry_at.is_none());
     let evs_before = ely::store::read(&reopened.thread_path(&created.id, "main").unwrap(), 0, usize::MAX).unwrap();
     assert!(evs_before.iter().all(|e| !matches!(&e.kind, Kind::User { text, .. } if text == "Continue")), "unexpected auto-Continue: {evs_before:?}");
 
@@ -460,7 +460,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     let c1 = sessions.create(New { attach: Vec::new(), dir: work1, agent: "login".into(), model: None, level: None, text: "old".into(), swarm: None, goal: true, permission: Default::default(), automation: None }).unwrap();
     let t0 = Instant::now();
     loop {
-        if sessions.list().into_iter().any(|m| m.id == c1.id && m.retrying) {
+        if sessions.list().into_iter().any(|m| m.id == c1.id && m.retry_at.is_some()) {
             break;
         }
         assert!(t0.elapsed() < WAIT, "c1 never entered retrying");
@@ -480,7 +480,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     assert_eq!(snap1["goal"], true);
     assert_eq!(snap1["brief"], "start");
     assert_eq!(snap1["model"], "m2");
-    assert!(snap1.get("pending").is_none() && snap1.get("retrying").is_none(), "{snap1}");
+    assert!(snap1.get("pending").is_none() && snap1.get("retry_at").is_none(), "{snap1}");
     snap1["agent"] = json!("fast");
     snap1["model"] = Value::Null;
     fs::write(dst1.join("session.json"), serde_json::to_vec_pretty(&snap1).unwrap()).unwrap();
@@ -623,4 +623,125 @@ async fn a_goal_turn_resumed_past_its_limit_is_held_back() {
     assert_eq!(events.iter().filter(|e| matches!(e.kind, Kind::Error { .. })).count(), 1, "only the limit, no no_progress and no failed prompt: {events:?}");
     assert_eq!(held.attention, Some(ely::session::Attention::Failed));
     assert_eq!(after.iter().filter(|e| matches!(e.kind, Kind::Text { .. })).count(), 2, "the held turn took no count, so the user turn and one Continue fit in 3: {after:?}");
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+/// Copies the session's files to `root` with `edit` applied to its session.json and opens them there as a restarted Core would.
+fn restart(from: &Path, root: &Path, id: &str, settings: &Settings, edit: impl FnOnce(&mut Value)) -> Arc<Sessions> {
+    fs::create_dir_all(root.join(id)).unwrap();
+    for name in ["session.json", "main.jsonl"] {
+        fs::copy(from.join(id).join(name), root.join(id).join(name)).unwrap();
+    }
+    let mut snap: Value = serde_json::from_str(&fs::read_to_string(root.join(id).join("session.json")).unwrap()).unwrap();
+    edit(&mut snap);
+    fs::write(root.join(id).join("session.json"), serde_json::to_vec_pretty(&snap).unwrap()).unwrap();
+    let sessions = Sessions::open(root, settings.clone()).unwrap();
+    sessions.resume();
+    sessions
+}
+
+async fn until(sessions: &Sessions, id: &str, what: &str, want: impl Fn(&ely::session::Meta) -> bool) -> ely::session::Meta {
+    let t0 = Instant::now();
+    loop {
+        let m = sessions.list().into_iter().find(|m| m.id == id).unwrap();
+        if want(&m) {
+            return m;
+        }
+        assert!(t0.elapsed() < WAIT, "{what}: {m:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// T114 (A75, acceptance 34, 54): a Goal turn that hits a usage limit (before a login message) waits for the reset its error names (30 minutes when none) without spending a failure retry, holds queued messages, keeps waiting across a restart and wakes at its moment, yields to Goal's own limit (noted, queue sent), turns stuck after 24 hours of limits, and the retry sends the turn again behind the retry note.
+#[tokio::test]
+async fn t114_goal_waits_out_a_usage_limit_across_a_restart_and_retries_behind_the_note() {
+    let dir = workdir("goal-usage-limit");
+    let (work, limit, state, log) = (dir.join("work"), dir.join("limit"), dir.join("state"), dir.join("log"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let reset = unix_ms() / 1000 + 3600;
+    fs::write(&limit, format!("You've hit your usage limit|{reset}")).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    let capped = stub_decl("capped", vec!["--limit-file".into(), limit.display().to_string(), "--load".into(), state.display().to_string(), "--log".into(), log.display().to_string()]);
+    settings.add_custom(capped.clone()).unwrap();
+    settings.set_checks(&capped, pass_checks());
+    settings.set_agent("capped", true, &[Found { id: "capped".into(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
+    let first = dir.join("s1");
+    let sessions = Sessions::open(&first, settings.clone()).unwrap();
+    let id = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "capped".into(), model: None, level: None, text: "build it".into(), swarm: None, goal: true, permission: Default::default(), automation: None }).unwrap().id;
+    let waiting = until(&sessions, &id, "never waited out the limit", |m| m.retry_at.is_some()).await;
+    sessions.send(&id, "later".into(), Vec::new()).unwrap();
+    let held = until(&sessions, &id, "the message never queued", |m| m.queue.len() == 1).await;
+    let disk: Value = serde_json::from_str(&fs::read_to_string(first.join(&id).join("session.json")).unwrap()).unwrap();
+
+    fs::remove_file(&limit).unwrap();
+    let restarted = restart(&first, &dir.join("s2"), &id, &settings, |_| {});
+    let resumed = until(&restarted, &id, "the restart never resumed the wait", |m| m.status == Status::Running).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let still = restarted.list().into_iter().find(|m| m.id == id).unwrap();
+    let early = fs::read_to_string(&log).unwrap_or_default();
+
+    fs::write(&limit, "Rate limit exceeded").unwrap();
+    let unknown = restart(&first, &dir.join("s3"), &id, &settings, |s| s["retry_at"] = json!(1));
+    let before = unix_ms();
+    let half_hour = until(&unknown, &id, "a limit without a reset never waited", |m| m.retry_at.is_some_and(|at| at > before + 60_000)).await;
+
+    fs::write(&limit, "Rate limit reached. Please log in for a higher limit. Try again in 2 hours\n").unwrap();
+    let mixed = restart(&first, &dir.join("s7"), &id, &settings, |s| s["retry_at"] = json!(1));
+    let before_mixed = unix_ms();
+    let two_hours = until(&mixed, &id, "a limit naming a login never waited", |m| m.retry_at.is_some_and(|at| at > before_mixed + 60_000)).await;
+
+    let fourth = restart(&first, &dir.join("s8"), &id, &settings, |s| {
+        s["retry_at"] = json!(1);
+        s["limit"] = json!({"turns": 4});
+        (s["goal_turns"], s["failures"], s["queue"]) = (json!(3), json!(3), json!([]));
+    });
+    let at_fourth = until(&fourth, &id, "the fourth turn's limit never settled", |m| m.status != Status::Running).await;
+    let fourth_events = ely::store::read(&fourth.thread_path(&id, "main").unwrap(), 0, usize::MAX).unwrap();
+
+    let capped_goal = restart(&first, &dir.join("s6"), &id, &settings, |s| {
+        s["retry_at"] = json!(1);
+        s["limit"] = json!({"turns": 1});
+        s["goal_turns"] = json!(0);
+    });
+    let at_cap = until(&capped_goal, &id, "Goal at its own limit kept the queued message", |m| m.queue.is_empty() && m.status != Status::Running).await;
+
+    let day = restart(&first, &dir.join("s4"), &id, &settings, |s| {
+        s["retry_at"] = json!(1);
+        s["limited"] = json!(unix_ms() - 25 * 3600 * 1000);
+    });
+    let stuck = until(&day, &id, "24 hours of limits never turned stuck", |m| m.status == Status::Stuck).await;
+
+    fs::remove_file(&limit).unwrap();
+    let wake = unix_ms() + 3000;
+    let retried = restart(&first, &dir.join("s5"), &id, &settings, |s| s["retry_at"] = json!(wake));
+    until(&retried, &id, "the restarted wait never woke", |m| m.retry_at.is_none()).await;
+    let woke = unix_ms();
+    until(&retried, &id, "the retry and the queued message never ran", |m| m.queue.is_empty() && m.status != Status::Running || m.status == Status::Stuck).await;
+    retried.set_goal(&id, false, false, None).unwrap();
+    let events = ely::store::read(&retried.thread_path(&id, "main").unwrap(), 0, usize::MAX).unwrap();
+    for s in [&sessions, &restarted, &unknown, &mixed, &fourth, &capped_goal, &day, &retried] {
+        s.delete(&id).await.unwrap();
+    }
+    fs::remove_dir_all(&dir).unwrap();
+
+    assert!(waiting.status == Status::Running && waiting.retry_at.is_some_and(|at| at.abs_diff(reset * 1000) < 1_000), "the wait ends at the reset the error names: {waiting:?}");
+    assert!(disk["limited"].is_u64() && disk.get("failures").is_none(), "a usage limit spends no failure retry: {disk}");
+    assert_eq!(held.retry_at, waiting.retry_at, "a message sent during the wait queues and does not end it");
+    assert!(resumed.retry_at.is_some_and(|at| at.abs_diff(reset * 1000) < 2_000) && still.status == Status::Running && still.queue.len() == 1, "the restart waits on: {still:?}");
+    assert!(still.retry_at == resumed.retry_at && !early.contains("start"), "nothing is sent before the reset, though the agent would answer: {early:?}");
+    assert!(woke >= wake - 100 && woke < wake + 5_000, "the restarted wait wakes at its moment: woke {woke}, due {wake}");
+    assert!(two_hours.retry_at.is_some_and(|at| at.abs_diff(before_mixed + 2 * 3_600_000) < 60_000), "a limit error that also asks to log in waits for its reset: {two_hours:?}");
+    let noted = fourth_events.iter().any(|e| matches!(&e.kind, Kind::Error { kind: Some(ely::protocol::ErrorKind::GoalLimit), .. }));
+    assert!(at_fourth.status == Status::Stuck && at_fourth.retry_at.is_none() && noted, "a limit on Goal's last allowed turn notes the Goal limit: {at_fourth:?}");
+    assert!(half_hour.retry_at.is_some_and(|at| at.abs_diff(before + 30 * 60_000) < 60_000), "{half_hour:?}");
+    assert_eq!((at_cap.status, at_cap.retry_at), (Status::Stuck, None), "Goal at its limit skips the usage-limit wait and sends the queue: {at_cap:?}");
+    assert_eq!((stuck.retry_at, stuck.attention), (None, Some(ely::session::Attention::Failed)));
+    let texts: Vec<&str> = events.iter().filter_map(|e| match &e.kind { Kind::Text { text } => Some(text.as_str()), _ => None }).collect();
+    let note = include_str!("../src/retry.md").trim_end();
+    assert!(texts.first().is_some_and(|t| t.starts_with(&format!("stub: {note}\n\nbuild it"))), "the retry sends the turn again behind the note: {texts:?}");
+    assert!(texts.get(1).is_some_and(|t| t.starts_with("stub: later")), "the queued message goes after the retry: {texts:?}");
 }

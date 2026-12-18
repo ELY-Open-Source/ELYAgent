@@ -283,7 +283,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         level: None,
         title: "t".into(),
         status,
-        retrying: false,
+        retry_at: None,
         commands: Vec::new(),
         context: None,
         acp: Some("stub-1".into()),
@@ -889,5 +889,6 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
 
     let queued_texts: Vec<&str> = queued_events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
     assert_eq!(users(&queued_events), ["A", "B", text::CONTINUE, text::CONTINUE], "{queued_events:?}");
-    assert_eq!(queued_texts, ["stub: A", "stub: B", "stub: Continue", "stub: Continue"], "must resume B with full 3 idle turns: {queued_texts:?}");
+    let resent = format!("stub: {}\n\nB", include_str!("../src/retry.md").trim_end());
+    assert_eq!(queued_texts, ["stub: A", resent.as_str(), "stub: Continue", "stub: Continue"], "must resume B behind the retry note with full 3 idle turns: {queued_texts:?}");
 }

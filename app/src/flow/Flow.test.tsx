@@ -314,6 +314,15 @@ test("a Goal retry starts its own turn under a rule: its own work, and its own c
   expect(app.shows("id:work:tool:3") && app.shows("id:work:tool:6")).toBe(true);
 });
 
+test("a Goal waiting to retry shows when it tries next under the live retry rule, and the line leaves once the turn settles", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "retry-wait" } });
+  await app.waitFor("id:retry-wait");
+  expect(app.texts().some((x) => x === "Waiting to retry at 14:30")).toBe(true);
+  await app.press("id:finish");
+  await app.waitFor("text:Shipped.");
+  expect(app.shows("id:retry-wait")).toBe(false);
+});
+
 test("a running turn reads no changes until it ends", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "timeline-running" } });
   await app.waitFor("id:plan:2");

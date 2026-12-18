@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use ts_rs::TS;
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
 use super::attach::{self, Message};
-use super::{AskError, Live, Meta, Rewound, Sessions, canonical};
+use super::{AskError, Live, Meta, Rewound, Sessions, canonical, limit};
 use crate::files;
 use crate::protocol::{ErrorKind, GoalLimit};
 use crate::store::{self, Kind, Status};
@@ -23,8 +26,16 @@ use crate::text;
 pub const BRIEF: &str = include_str!("../goal.md");
 /// Appended to the next message sent after Goal is replaced.
 pub const REPLACE_BRIEF: &str = include_str!("../goal_replace.md");
+/// Put before the messages of a retried turn.
+pub const RETRY: &str = include_str!("../retry.md");
 /// Waits before each retry after a failed turn; then the session is stuck.
 const RETRIES: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(300), Duration::from_secs(900)];
+/// How long Goal waits out usage limits in a row before the session is stuck.
+const LIMIT_SPAN: Duration = Duration::from_secs(24 * 3600);
+/// The wait after a usage limit whose reset time cannot be read.
+const LIMIT_RETRY: Duration = Duration::from_secs(30 * 60);
+/// The shortest wait after a usage limit, so a reset already past does not retry at once.
+const LIMIT_FLOOR: Duration = Duration::from_secs(60);
 /// Turns in a row without progress before the session is stuck.
 const IDLE_LIMIT: u32 = 3;
 
@@ -173,6 +184,12 @@ pub struct Run {
     /// Failed turns in a row, each followed by a retry.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
+    /// Unix milliseconds of the first usage-limit failure in a row; Goal waits out limits for 24 hours from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited: Option<u64>,
+    /// Unix milliseconds the retry wait of the last Core ends at; `resume` waits until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<u64>,
     /// HEAD at the last count, to tell new commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
@@ -251,21 +268,27 @@ pub(super) struct Next {
 }
 
 impl Live {
-    /// What follows a turn: `decide`, then a Goal continuation or retry past the turn or token limit settles as stuck instead.
-    pub(super) fn next(&mut self, status: Status, seen: Option<Seen>, ended: [bool; 2]) -> Next {
+    /// What follows a turn: `decide`, then a Goal continuation, retry or usage-limit wait past the turn or token limit settles as stuck instead and the queue goes out.
+    pub(super) fn next(&mut self, status: Status, seen: Option<Seen>, ended: [bool; 2], limit: Option<(&str, Timestamp)>) -> Next {
         let limited = self.limited.take();
         let held = limited.is_some();
-        let next = self.decide(status, seen, ended);
+        let next = self.decide(status, seen, ended, limit);
         let automatic = next.start.as_ref().is_some_and(|(_, _, origin)| *origin != Origin::User);
         match limited.or_else(|| self.over(1).filter(|_| automatic)) {
             Some(message) => {
                 info!(session = %self.meta.id, turns = self.meta.run.goal_turns, tokens = self.meta.run.goal_tokens, limit = ?self.meta.limit, held, "Goal stops at its limit");
                 self.note(message, Some(ErrorKind::GoalLimit));
                 self.meta.run.failures = 0;
-                match automatic || next.start.is_none() {
-                    true => Next { status: Status::Stuck, start: None },
-                    false => next,
+                if !automatic && next.start.is_some() {
+                    return next;
                 }
+                self.meta.run.limited = None;
+                let (queued, ids) = if automatic { self.dequeue(false) } else { Default::default() };
+                if queued.is_empty() {
+                    return Next { status: Status::Stuck, start: None };
+                }
+                self.due = ids;
+                Next { status: next.status, start: Some((queued, Duration::ZERO, Origin::User)) }
             }
             None => next,
         }
@@ -282,8 +305,8 @@ impl Live {
         }
     }
 
-    /// Decides what follows a turn that ended with `status` (`completed` only on ACP `EndTurn`, `plan` when a plan-mode turn left its plan ready): messages sent during it go first; a stop or a ready plan leaves the session waiting; otherwise Goal continues, retries or settles.
-    fn decide(&mut self, status: Status, seen: Option<Seen>, [completed, plan]: [bool; 2]) -> Next {
+    /// Decides what Goal wants after a turn that ended with `status` and the agent's usage-limit error with its arrival (`completed` only on ACP `EndTurn`, `plan` when a plan-mode turn left its plan ready): a failed Goal turn that hit a usage limit waits it out first; messages sent during it go next; a stop or a ready plan leaves the session waiting; otherwise Goal continues, retries or settles.
+    fn decide(&mut self, status: Status, seen: Option<Seen>, [completed, plan]: [bool; 2], limit: Option<(&str, Timestamp)>) -> Next {
         let id = self.meta.id.clone();
         let stopped = std::mem::take(&mut self.stopping);
         let status = if stopped { Status::Waiting } else { status };
@@ -303,6 +326,10 @@ impl Live {
                 self.meta.run.had_swarm = false;
             }
             self.meta.run.swarm_notice = SwarmNotice::None;
+        }
+        match limit.filter(|_| failed && !stopped && self.meta.goal) {
+            Some((error, arrived)) => return self.wait_limit(error, arrived, status),
+            None => self.meta.run.limited = None,
         }
         let (queued, ids) = self.dequeue(stopped);
         if !queued.is_empty() {
@@ -376,6 +403,31 @@ impl Live {
         Next { status, start: Some((vec![Message::from(text::CONTINUE)], Duration::ZERO, Origin::Goal)) }
     }
 
+    /// Retries after the reset the error names, read as of its arrival (else 30 minutes from now, and at least a minute from now), not counting against the failure retries; stuck once limits last 24 hours from the first wait.
+    fn wait_limit(&mut self, error: &str, arrived: Timestamp, status: Status) -> Next {
+        let id = self.meta.id.clone();
+        let now = Timestamp::now();
+        let now_ms = now.as_millisecond().max(0) as u64;
+        let since = *self.meta.run.limited.get_or_insert(now_ms);
+        let end = since + LIMIT_SPAN.as_millis() as u64;
+        if now_ms >= end {
+            warn!(session = %id, since, "Goal waited out usage limits for 24 hours; stuck");
+            self.meta.run.limited = None;
+            self.meta.run.failures = 0;
+            return Next { status, start: None };
+        }
+        let zone = TimeZone::try_system().inspect_err(|e| error!(session = %id, error = %e, "cannot read this machine's time zone for a usage limit's reset")).ok();
+        let reset = limit::reset(error, arrived, zone.as_ref());
+        let at = match reset {
+            Some(at) => (at.as_millisecond().max(0) as u64).max(now_ms + LIMIT_FLOOR.as_millis() as u64),
+            None => now_ms + LIMIT_RETRY.as_millis() as u64,
+        }
+        .min(end);
+        info!(session = %id, reset = ?reset, wait_s = (at - now_ms) / 1000, since, "Goal waits out a usage limit");
+        let (messages, origin) = self.again();
+        Next { status, start: Some((messages, Duration::from_millis(at - now_ms), origin)) }
+    }
+
     /// What a retry or a restart sends: the unfinished turn's messages again, or Continue when none are kept.
     fn again(&self) -> (Vec<Message>, Origin) {
         match self.meta.run.pending.is_empty() {
@@ -427,6 +479,7 @@ impl Sessions {
             },
             idle: 0,
             failures: 0,
+            limited: None,
             goal_turns: if on { 0 } else { s.meta.run.goal_turns },
             goal_tokens: if on { 0 } else { s.meta.run.goal_tokens },
             head: None,
@@ -447,7 +500,7 @@ impl Sessions {
             meta.progress = None;
         }
         if cancel_delay {
-            meta.retrying = false;
+            meta.retry_at = None;
         }
         let dropped = match cancel_delay && replace {
             true => std::mem::take(&mut meta.queue),
@@ -455,7 +508,7 @@ impl Sessions {
         };
         if reset_status {
             meta.status = Status::Waiting;
-            meta.retrying = false;
+            meta.retry_at = None;
             meta.active = super::now().map_err(super::SessionError::Store)?;
         }
         s.save_meta(&self.root, &meta, cancel_delay).map_err(super::SessionError::Store)?;
@@ -530,9 +583,10 @@ impl Sessions {
         let mut live = self.lock();
         let ids: Vec<String> = live.values().filter(|s| s.meta.run.resume && s.meta.goal && !s.deleting).map(|s| s.meta.id.clone()).collect();
         for id in ids {
-            let Some((messages, origin)) = live.get(&id).map(Live::again) else { continue };
-            match self.start(&mut live, &id, messages, Duration::ZERO, origin, &[]) {
-                Ok(()) => info!(session = %id, "Goal session resumed after a Core restart"),
+            let Some(((messages, origin), retry_at)) = live.get(&id).map(|s| (s.again(), s.meta.run.resume_at)) else { continue };
+            let delay = Duration::from_millis(retry_at.unwrap_or(0).saturating_sub(Timestamp::now().as_millisecond().max(0) as u64));
+            match self.start(&mut live, &id, messages, delay, origin, &[]) {
+                Ok(()) => info!(session = %id, wait_s = delay.as_secs(), "Goal session resumed after a Core restart"),
                 Err(e) => error!(session = %id, error = %e, "cannot resume the Goal session"),
             }
         }

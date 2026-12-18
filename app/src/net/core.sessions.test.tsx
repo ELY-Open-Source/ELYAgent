@@ -295,8 +295,8 @@ test("reconnect without pre-list push drops old Core high rev and accepts restar
   await until(() => core.listed());
   const link1 = [...fake.links][0];
 
-  // Old Core reaches rev=50 with Goal on and retrying=true.
-  link1.push({ type: "session", id: SESSION, session: { ...session(SESSION, "restarted", 50), goal: true, status: "running", retrying: true } });
+  // Old Core reaches rev=50 with Goal on and a retry wait.
+  link1.push({ type: "session", id: SESSION, session: { ...session(SESSION, "restarted", 50), goal: true, status: "running", retry_at: 5000 } });
   await until(() => core.sessions()[0]?.rev === 50);
 
   // Core restarts: reconnects with NO pre-list push, first sessions.list returns rev=1, Goal off.
@@ -310,7 +310,7 @@ test("reconnect without pre-list push drops old Core high rev and accepts restar
   await until(() => core.listed());
   expect(core.sessions()[0]?.rev).toBe(1);
   expect(core.sessions()[0]?.goal).toBe(false);
-  expect(core.sessions()[0]?.retrying).toBeUndefined();
+  expect(core.sessions()[0]?.retry_at).toBeUndefined();
 
   // Subsequent session.goal reply (rev=2) on the restarted Core is accepted and not blocked by old rev=50.
   const call = core.call("session.goal", { session: SESSION, on: true });

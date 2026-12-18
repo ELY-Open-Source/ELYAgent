@@ -254,13 +254,16 @@ fn i19_file_references_resolve_inside_the_folder() {
     assert_eq!(simple, [true; 4]);
 }
 
+/// The retry moment a crashed session.json may hold.
+const RETRY_AT: u64 = 5_000;
+
 /// One session directory as a crash can leave it: session.json maybe written, the thread maybe holding the pending messages, a turn's start and end, and a cut line.
 #[derive(Debug, Clone)]
 struct Disk {
     meta: bool,
     status: Status,
     goal: bool,
-    retrying: bool,
+    retry_at: bool,
     before: Vec<u8>,
     pending: usize,
     written: Index,
@@ -279,11 +282,11 @@ fn disk() -> impl Strategy<Value = Disk> {
         (0usize..3, any::<Index>(), any::<bool>(), any::<bool>(), proptest::option::of(select(vec![Status::Waiting, Status::Stuck, Status::Done]))),
         (any::<bool>(), 0usize..3, proptest::option::of(any::<Index>())),
     )
-        .prop_map(|((meta, status, goal, retrying, before), (pending, written, with_seq, started, end), (cut, orphans, seen))| Disk {
+        .prop_map(|((meta, status, goal, retry_at, before), (pending, written, with_seq, started, end), (cut, orphans, seen))| Disk {
             meta,
             status,
             goal,
-            retrying,
+            retry_at,
             before,
             pending,
             written,
@@ -332,7 +335,7 @@ fn lay(root: &Path, id: &str, disk: &Disk) -> (u64, u64, Option<u64>) {
         let pending: Vec<Message> = (0..disk.pending).map(|i| Message::from(format!("p{i}"))).collect();
         let body = json!({
             "id": id, "dir": root, "agent": "stub", "title": "t", "status": disk.status, "created": 1, "active": 1,
-            "goal": disk.goal, "retrying": disk.retrying, "pending": pending,
+            "goal": disk.goal, "retry_at": disk.retry_at.then_some(RETRY_AT), "pending": pending,
             "pending_seq": disk.with_seq.then_some(pending_seq), "turns": 1, "seen": seen,
         });
         fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
@@ -365,7 +368,7 @@ fn snapshot(root: &Path, sessions: &Sessions) -> (BTreeMap<PathBuf, Vec<u8>>, Ve
 proptest! {
     #![proptest_config(config(128))]
 
-    /// I04: reopening keeps exactly the sessions with session.json and an event, holds each committed pending message once and in order, ends a running turn by its own end in the thread or as waiting, takes ended from the last turn end, keeps seen (an old session without it opens read), removes orphan prompts, and a second open changes nothing.
+    /// I04: reopening keeps exactly the sessions with session.json and an event, holds each committed pending message once and in order, ends a running turn by its own end in the thread or as waiting, takes ended from the last turn end, keeps seen (an old session without it opens read), removes orphan prompts, keeps a running Goal session's retry moment for its resume, and a second open changes nothing.
     #[test]
     fn i04_reopen_after_any_crash_state(disks in prop::collection::vec(disk(), 1..4)) {
         let root = case_dir("prop-disk");
@@ -383,12 +386,13 @@ proptest! {
                 (Status::Running, _) => (Status::Waiting, (!disk.goal).then_some(Attention::Input), disk.goal),
                 (status, _) => (status, None, false),
             };
-            expect.push((id, disk.meta && len + added as u64 > 0, pending_seq, texts, seen, after));
+            let waits = (disk.retry_at && disk.goal && disk.status == Status::Running && !(disk.end.is_some() && ends_here)).then_some(RETRY_AT);
+            expect.push((id, disk.meta && len + added as u64 > 0, pending_seq, texts, seen, after, waits));
         }
         let sessions = Sessions::open(&root, Settings::default()).unwrap();
         let first = snapshot(&root, &sessions);
         let listed: Vec<_> = sessions.list();
-        for (id, kept, pending_seq, texts, seen, (status, attention, resume)) in &expect {
+        for (id, kept, pending_seq, texts, seen, (status, attention, resume), waits) in &expect {
             let home = root.join(id);
             prop_assert_eq!(home.exists(), *kept, "session {} kept", id);
             let Some(meta) = listed.iter().find(|m| &m.id == id) else {
@@ -399,6 +403,7 @@ proptest! {
             let users: Vec<String> = events.iter().filter(|e| e.seq >= *pending_seq).filter_map(|e| match &e.kind { Kind::User { text, .. } => Some(text.clone()), _ => None }).collect();
             prop_assert_eq!(&users, texts, "pending messages in the thread of {}", id);
             prop_assert_eq!((meta.status, meta.attention, meta.run.resume), (*status, *attention, *resume), "session {} after the restart", id);
+            prop_assert_eq!((meta.retry_at, meta.run.resume_at), (None, *waits), "a Goal retry wait moves to the resume of {}", id);
             let last_status = events.iter().rev().find_map(|e| match e.kind { Kind::Status { status, .. } => Some(status), _ => None });
             prop_assert!(last_status.is_none_or(|s| s == meta.status), "thread ends in {:?}, session.json holds {:?}", last_status, meta.status);
             let last_end = events.iter().rev().find_map(|e| matches!(e.kind, Kind::Status { status, .. } if status != Status::Running).then_some(e.seq));
@@ -560,4 +565,48 @@ proptest! {
 
 fn no_skill(name: &str) -> Result<crate::skills::Found, SessionError> {
     Err(SessionError::Invalid(format!("no skill {name} here")))
+}
+
+/// `text` with each ASCII letter's case picked by `upper`.
+fn cased(text: &str, upper: &[bool]) -> String {
+    text.chars().enumerate().map(|(i, c)| if upper.get(i).copied().unwrap_or(false) { c.to_ascii_uppercase() } else { c }).collect()
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// I78: a usage-limit error is told by its phrase in any case and never by a bare 429 or "quota"; its reset is read from `|<Unix seconds>`, `try again in <hours/minutes/seconds>`, `try again at <clock>` and an RFC 3339 moment inside JSON, escapes or a sentence exactly.
+    #[test]
+    fn i78_usage_limits_and_their_resets_are_read_exactly(
+        mark in select(vec!["usage limit", "rate limit", "limit reached", "hit your limit", "quota exceeded", "exceeded your current quota", "resource_exhausted", "too many requests"]),
+        upper in prop::collection::vec(any::<bool>(), 64),
+        noise in "[0-9 :.,]{0,20}",
+        secs in 1_000_000_000i64..4_000_000_000,
+        (h, m, s) in (0i64..48, 0i64..60, 0i64..60),
+        (hour, minute, pm) in (1i8..=12, 0i8..60, any::<bool>()),
+        tail in select(vec!["\"}", "\\n\"", ".", "\\\"}}\"", " (UTC)", ""]),
+    ) {
+        use jiff::{Timestamp, tz::TimeZone};
+        use super::limit::reset;
+        use crate::acp::event::limited as hit;
+        let now: Timestamp = "2026-12-17T10:20:30Z".parse().unwrap();
+        let utc = TimeZone::UTC;
+        let (marked, bare) = (format!("{noise}{}{noise}", cased(mark, &upper)), format!("HTTP 429 {noise} quota {noise}"));
+        prop_assert!(hit(&marked), "{}", marked);
+        prop_assert!(!hit(&bare), "{}", bare);
+        prop_assert_eq!(reset(&cased(&format!("Claude AI {mark}|{secs}"), &upper), now, None), Timestamp::from_second(secs).ok());
+        prop_assume!(h + m + s > 0);
+        let span = format!("{h} hours {m} minutes and {s} seconds.");
+        let expect = now.checked_add(jiff::SignedDuration::from_secs(h * 3600 + m * 60 + s)).ok();
+        prop_assert_eq!(reset(&cased(&format!("{mark}. Try again in {span}"), &upper), now, None), expect);
+        let clock = format!("{hour}:{minute:02} {}", if pm { "PM" } else { "AM" });
+        let at = reset(&format!("{mark}. Try again at {clock}."), now, Some(&utc)).unwrap();
+        let hour24 = hour % 12 + if pm { 12 } else { 0 };
+        let (read, want) = (at.to_string(), format!("{hour24:02}:{minute:02}"));
+        prop_assert!(at > now && at.duration_since(now) <= jiff::SignedDuration::from_hours(24), "{} read as {}", clock, read);
+        prop_assert_eq!(read.get(11..16), Some(want.as_str()), "{} read as {}", clock, read);
+        let moment = Timestamp::from_second(secs).unwrap();
+        let wrapped = format!("Internal error: {{\"detail\":\"{mark}; try again at {moment}{tail}\"}}");
+        prop_assert_eq!(reset(&wrapped, now, None), Some(moment), "{}", wrapped);
+    }
 }

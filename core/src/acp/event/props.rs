@@ -176,7 +176,7 @@ fn code() -> impl Strategy<Value = ErrorCode> {
 }
 
 fn words() -> impl Strategy<Value = String> {
-    prop_oneof![2 => text(), 1 => select(LOGIN_MESSAGES.to_vec()).prop_map(|m| format!("error: {m} first")), 1 => Just("Please log".to_owned())]
+    prop_oneof![2 => text(), 1 => select(LOGIN_MESSAGES.to_vec()).prop_map(|m| format!("error: {m} first")), 1 => Just("Please log".to_owned()), 1 => select(LIMIT_MESSAGES.to_vec()).prop_map(|m| m.to_uppercase()), 1 => Just("rate limited".to_owned())]
 }
 
 proptest! {
@@ -203,15 +203,21 @@ proptest! {
         }
     }
 
-    /// I37: an ACP error is a login error exactly when its code is AUTH_REQUIRED or its message or data names a login message, and the text keeps both.
+    /// I37: an ACP error is a login error exactly when its code is AUTH_REQUIRED, or its message or data names a login message and no usage limit; a limit phrase in any case otherwise makes it a usage limit stamped on arrival; the text keeps both.
     #[test]
     fn i37_login_errors_are_recognized_from_the_code_the_message_or_the_data(code in code(), message in words(), data in option::of(prop_oneof![words().prop_map(Value::from), words().prop_map(|w| json!({"error": {"detail": w}}))])) {
         let text = match &data {
             Some(d) => format!("{message}: {d}"),
             None => message.clone(),
         };
-        let login = code == ErrorCode::AUTH_REQUIRED || LOGIN_MESSAGES.iter().any(|m| message.contains(m) || data.as_ref().is_some_and(|d| d.to_string().contains(m)));
+        let auth = code == ErrorCode::AUTH_REQUIRED;
+        let limit = !auth && LIMIT_MESSAGES.iter().any(|m| text.to_lowercase().contains(m));
+        let login = auth || !limit && LOGIN_MESSAGES.iter().any(|m| message.contains(m) || data.as_ref().is_some_and(|d| d.to_string().contains(m)));
+        let before = jiff::Timestamp::now();
         let got = AcpError::from_acp(agent_client_protocol::Error::new(code, message.clone()).data(data.clone()));
-        prop_assert_eq!(got, if login { AcpError::NeedsLogin(text) } else { AcpError::Agent(text) });
+        match got {
+            AcpError::Limited { message: m, at } => prop_assert!(limit && m == text && at >= before && at <= jiff::Timestamp::now(), "{}", m),
+            got => prop_assert_eq!(got, if login { AcpError::NeedsLogin(text) } else { prop_assert!(!limit); AcpError::Agent(text) }),
+        }
     }
 }

@@ -105,7 +105,8 @@ async fn a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn() {
     let pick = |kind: &str| events.iter().filter(|e| e["type"] == kind).map(|e| e["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert_eq!(pick("user"), ["the task", "Continue", "Continue"], "{events:?}");
     let texts = pick("text");
-    assert!(texts[0].starts_with("stub: the task\n\nGoal mode is enabled."), "{texts:?}");
+    let note = include_str!("../../src/retry.md").trim_end();
+    assert!(texts[0].starts_with(&format!("stub: {note}\n\nthe task\n\nGoal mode is enabled.")), "the resumed turn goes behind the retry note: {texts:?}");
     assert_eq!(texts[1..], ["stub: Continue", "stub: Continue"]);
     assert_eq!(events[2]["status"], "waiting", "the restart ends the cut turn first: {events:?}");
     assert_eq!(plain_meta["status"], "waiting");

@@ -12,6 +12,15 @@ use ts_rs::TS;
 
 const LOGIN_MESSAGES: [&str; 2] = ["No model selected", "Please log in"];
 
+/// Phrases of a usage or rate limit; a bare 429 or "quota" is not enough.
+const LIMIT_MESSAGES: [&str; 8] = ["usage limit", "rate limit", "limit reached", "hit your limit", "quota exceeded", "exceeded your current quota", "resource_exhausted", "too many requests"];
+
+/// The agent's error text says it hit a usage or rate limit.
+pub fn limited(text: &str) -> bool {
+    let text = text.to_lowercase();
+    LIMIT_MESSAGES.iter().any(|m| text.contains(m))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Text(String),
@@ -270,16 +279,23 @@ pub enum AcpError {
     ProcessGroup(String),
     /// No pending permission request with this id and option in the session.
     NoPermit(String),
+    /// The agent's own error naming a usage or rate limit, with the moment it arrived.
+    Limited { message: String, at: jiff::Timestamp },
     Agent(String),
 }
 
 impl AcpError {
+    /// Classifies an agent's error: the AUTH_REQUIRED code first, then a usage limit, then a login message.
     pub fn from_acp(e: agent_client_protocol::Error) -> Self {
         let message = match &e.data {
             Some(data) => format!("{}: {data}", e.message),
             None => e.message.clone(),
         };
-        if e.code == ErrorCode::AUTH_REQUIRED || LOGIN_MESSAGES.iter().any(|m| message.contains(m)) {
+        if e.code == ErrorCode::AUTH_REQUIRED {
+            Self::NeedsLogin(message)
+        } else if limited(&message) {
+            Self::Limited { message, at: jiff::Timestamp::now() }
+        } else if LOGIN_MESSAGES.iter().any(|m| message.contains(m)) {
             Self::NeedsLogin(message)
         } else {
             Self::Agent(message)
@@ -303,7 +319,7 @@ impl fmt::Display for AcpError {
             Self::ModeLost(m) => write!(f, "agent switched a read-only session to mode {m}"),
             Self::ProcessGroup(m) => write!(f, "cannot contain agent processes: {m}"),
             Self::NoPermit(m) => write!(f, "no pending permission request {m}"),
-            Self::Agent(m) => write!(f, "acp: {m}"),
+            Self::Limited { message: m, .. } | Self::Agent(m) => write!(f, "acp: {m}"),
         }
     }
 }
@@ -384,6 +400,16 @@ mod tests {
         assert!(applied(&flag, &SessionConfigOptionValue::boolean(true)));
         assert!(!applied(&flag, &SessionConfigOptionValue::from("true")));
         assert!(!applied(&flag, &SessionConfigOptionValue::boolean(false)));
+    }
+
+    #[test]
+    fn only_limit_phrases_count_and_they_come_before_login_messages() {
+        assert!(limited("Error: 429 Too Many Requests") && limited("RESOURCE_EXHAUSTED") && limited("You exceeded your current quota"));
+        assert!(!limited("HTTP 429") && !limited("quota file missing") && !limited("internal error"));
+        let mixed = agent_client_protocol::Error::internal_error().data("Rate limit reached. Please log in for a higher limit. Try again in 2 hours");
+        assert!(matches!(AcpError::from_acp(mixed), AcpError::Limited { message, .. } if message.contains("Please log in")));
+        let auth = agent_client_protocol::Error::auth_required().data("rate limit");
+        assert!(matches!(AcpError::from_acp(auth), AcpError::NeedsLogin(_)), "the AUTH_REQUIRED code wins");
     }
 
     #[test]

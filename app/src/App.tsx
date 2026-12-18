@@ -373,6 +373,7 @@ function App(props: { prefs: PrefsStore }) {
       <Flow
         events={current.events}
         status={() => session()?.status ?? null}
+        retryAt={() => session()?.retry_at ?? null}
         onOpen={(role) => openConsult(sel, role)}
         turnDiff={(turn) => rpc.turnDiff(sel, turn).then((r) => r.text)}
         online={online}
@@ -678,7 +679,7 @@ function App(props: { prefs: PrefsStore }) {
       compact={compact}
       locked={() => selected() !== null}
       status={() => (selected() ? (session()?.status ?? null) : null)}
-      retrying={() => Boolean(selected() && session()?.retrying)}
+      retrying={() => Boolean(selected() && session()?.retry_at !== undefined)}
       goal={() => (selected() ? (session()?.goal ?? false) : draft.current().goal)}
       goalLimit={() => session()?.limit ?? null}
       swarm={() => (selected() ? session()?.workflow != null : draft.current().swarm)}

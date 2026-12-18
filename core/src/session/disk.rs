@@ -80,7 +80,7 @@ pub(super) fn discard(dir: &Path) -> anyhow::Result<()> {
 pub fn meta_bytes(meta: &Meta) -> serde_json::Result<usize> {
     let sized = Meta {
         status: Status::Waiting,
-        retrying: false,
+        retry_at: None,
         attention: None,
         ended: None,
         seen: None,
@@ -207,7 +207,7 @@ mod tests {
             level: None,
             title: "t".into(),
             status,
-            retrying: false,
+            retry_at: None,
             commands: Vec::new(),
             context: None,
             acp: None,

@@ -391,7 +391,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
         .create(New { attach: Vec::new(), dir: w2.clone(), agent: "login".into(), model: None, level: None, text: "retry".into(), swarm: None, goal: true, permission: Default::default(), automation: None })
         .unwrap();
     let t0 = Instant::now();
-    while !sessions.list().into_iter().any(|m| m.id == m_retry.id && m.retrying) {
+    while !sessions.list().into_iter().any(|m| m.id == m_retry.id && m.retry_at.is_some()) {
         assert!(t0.elapsed() < WAIT, "never entered retrying");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -681,7 +681,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         let mt_start = Instant::now();
         while !sessions.list().into_iter().any(|m| m.id == m_mt.id && m.status == Status::Stuck) {
             assert!(mt_start.elapsed() < Duration::from_secs(10), "MaxTurnRequests must continue without 60 s retry wait");
-            assert!(!sessions.list().into_iter().any(|m| m.id == m_mt.id && m.retrying), "MaxTurnRequests must not enter retry delay");
+            assert!(!sessions.list().into_iter().any(|m| m.id == m_mt.id && m.retry_at.is_some()), "MaxTurnRequests must not enter retry delay");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let mt_meta = sessions.list().into_iter().find(|m| m.id == m_mt.id).unwrap();

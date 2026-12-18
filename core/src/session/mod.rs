@@ -30,6 +30,7 @@ mod disk;
 mod followup;
 mod goal;
 mod life;
+mod limit;
 #[cfg(test)]
 mod props;
 mod queue;
@@ -117,9 +118,10 @@ pub struct Meta {
     /// The context window as the agent last reported it; saved with other metadata changes, cleared when a new agent starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Window>,
-    // True while status is Running only because Goal is waiting out a retry delay (no active turn yet).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub retrying: bool,
+    /// Unix milliseconds when Goal's next try starts, while status is Running only to wait out a retry delay or a usage limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Permission::is_auto")]
     pub permission: Permission,
     /// Ids of forwarded permission requests waiting for `session.permit`.
@@ -421,7 +423,7 @@ impl Live {
         if self.stopping || stopping_now {
             let mut disk = meta.clone();
             disk.status = Status::Waiting;
-            disk.retrying = false;
+            disk.retry_at = None;
             disk.run.pending.clear();
             disk.run.pending_seq = None;
             disk.run.resume = false;
@@ -446,8 +448,8 @@ impl Live {
 
     /// Saves the new status before recording it, so the metadata never claims less than the thread shows.
     fn set_status(&mut self, root: &Path, status: Status) -> anyhow::Result<()> {
-        let retrying = status == Status::Running && self.meta.retrying;
-        let meta = Meta { status, retrying, active: now()?, ..self.meta.clone() };
+        let retry_at = self.meta.retry_at.filter(|_| status == Status::Running);
+        let meta = Meta { status, retry_at, active: now()?, ..self.meta.clone() };
         save(root, &meta)?;
         self.meta = meta;
         self.publish_meta();
@@ -458,7 +460,7 @@ impl Live {
     fn end(&mut self, root: &Path, status: Status, attention: Option<Attention>) {
         let id = self.meta.id.clone();
         self.meta.status = status;
-        self.meta.retrying = false;
+        self.meta.retry_at = None;
         self.meta.attention = attention;
         let before = self.meta.ended;
         self.meta.ended = Some(self.thread.next_seq());
@@ -656,14 +658,14 @@ impl Sessions {
             match (session.meta.status, last) {
                 (Status::Running, Some(end)) if end != Status::Running && this_turn.is_some_and(|t| last_end >= Some(t)) => {
                     session.meta.status = end;
-                    session.meta.retrying = false;
+                    session.meta.retry_at = None;
                     session.meta.run.pending_seq = None;
                     session.meta.attention = life::after_restart(end, &session.meta);
                     save(root, &session.meta)?;
                     info!(session = %name, status = ?end, attention = ?session.meta.attention, "turn end the thread holds taken over by session.json");
                 }
                 (Status::Running, _) => {
-                    session.meta.retrying = false;
+                    session.meta.run.resume_at = session.meta.retry_at.take().filter(|_| session.meta.goal);
                     session.meta.run.pending_seq = None;
                     session.meta.run.resume = session.meta.goal;
                     session.meta.attention = (!session.meta.run.resume).then_some(Attention::Input);
@@ -671,8 +673,8 @@ impl Sessions {
                     info!(session = %name, goal = session.meta.goal, resume = session.meta.run.resume, "running session from the last Core marked waiting");
                 }
                 (status, last) => {
-                    if session.meta.retrying {
-                        session.meta.retrying = false;
+                    if session.meta.retry_at.is_some() {
+                        session.meta.retry_at = None;
                         save(root, &session.meta)?;
                     }
                     if last.is_some_and(|s| s != status) {
@@ -807,7 +809,7 @@ impl Sessions {
             level: new.level,
             title: title(&new.text),
             status: Status::Waiting,
-            retrying: false,
+            retry_at: None,
             commands: Vec::new(),
             context: None,
             acp: None,

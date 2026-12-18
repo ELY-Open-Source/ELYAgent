@@ -108,6 +108,9 @@ struct Script {
     /// Ask permission for an execute tool call before answering each `session/set_config_option`.
     #[arg(long)]
     ask_on_config: bool,
+    /// While this file exists, fail each prompt with an internal error whose data is the file's text, as an agent at its usage limit does.
+    #[arg(long)]
+    limit_file: Option<PathBuf>,
     /// Seconds to sleep before answering `session/set_config_option` (for mid-config stop tests).
     #[arg(long, default_value_t = 0)]
     slow_config: u64,
@@ -553,6 +556,11 @@ async fn main() -> Result<(), Error> {
                 if script.crash_on == Some(n) {
                     warn!(prompt = n, code = CRASH, "scripted crash");
                     std::process::exit(CRASH);
+                }
+                if let Some(limit) = script.limit_file.as_ref().filter(|f| f.exists()) {
+                    let why = std::fs::read_to_string(limit).map_err(|e| Error::internal_error().data(e.to_string()))?;
+                    warn!(prompt = n, %why, "scripted usage limit");
+                    return responder.respond_with_error(Error::internal_error().data(why));
                 }
                 let signal = prompt_state.cancel_signal(&prompt.session_id.to_string());
                 let text = prompt::reply(&prompt);
