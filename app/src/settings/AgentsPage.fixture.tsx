@@ -103,6 +103,10 @@ function Fixture() {
   const holdList = signal(false);
   const failNextPoll = signal(false);
   const failNextListAny = signal(false);
+  const failNextCatalog = signal(false);
+  const holdUpdate = signal(false);
+  const failNextUpdate = signal(false);
+  let releaseUpdate: (() => void) | null = null;
   const pollErrors = signal(0);
   const catalogCalls = signal(0);
   let piLoggedIn = false;
@@ -152,6 +156,10 @@ function Fixture() {
       catalogCalls.set(catalogCalls() + 1);
       if (holdCatalog()) {
         await new Promise<void>((r) => (releaseCatalog = r));
+      }
+      if (failNextCatalog()) {
+        failNextCatalog.set(false);
+        throw new Failed({ kind: "unavailable", message: "catalog of the old version failed" });
       }
     }
     if (!catalogId) {
@@ -205,6 +213,11 @@ function Fixture() {
   };
 
   const onUpdate = async (machineId: string, change: AgentChange): Promise<void> => {
+    if (change.op === "add_model" && holdUpdate()) await new Promise<void>((r) => (releaseUpdate = r));
+    if (failNextUpdate()) {
+      failNextUpdate.set(false);
+      throw new Failed({ kind: "unavailable", message: "update for the old version failed" });
+    }
     const list = storeByMachine[machineId] ?? [];
     switch (change.op) {
       case "enable": {
@@ -316,6 +329,9 @@ function Fixture() {
         <View testID="arm-fail-poll" role="button" focusable={false} onPress={() => failNextPoll.set(true)}>
           <Text style={{ fontSize: type.small.size }}>fail-poll</Text>
         </View>
+        <View testID="arm-fail-catalog" role="button" focusable={false} onPress={() => failNextCatalog.set(true)}>
+          <Text style={{ fontSize: type.small.size }}>fail-catalog</Text>
+        </View>
         <View testID="arm-fail-any" role="button" focusable={false} onPress={() => failNextListAny.set(true)}>
           <Text style={{ fontSize: type.small.size }}>fail-any</Text>
         </View>
@@ -327,6 +343,33 @@ function Fixture() {
         </View>
         <View testID="app-refresh" role="button" focusable={false} onPress={() => void fetchLocalShared()}>
           <Text style={{ fontSize: type.small.size }}>app-refresh</Text>
+        </View>
+        <View testID="hold-update" role="button" focusable={false} onPress={() => holdUpdate.set(true)}>
+          <Text style={{ fontSize: type.small.size }}>hold-update</Text>
+        </View>
+        <View
+          testID="fail-release-update"
+          role="button"
+          focusable={false}
+          onPress={() => {
+            failNextUpdate.set(true);
+            holdUpdate.set(false);
+            releaseUpdate?.();
+            releaseUpdate = null;
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>fail-release-update</Text>
+        </View>
+        <View
+          testID="bump-claude-live"
+          role="button"
+          focusable={false}
+          onPress={() => {
+            const claude = storeByMachine.local.find((a) => a.decl.id === "claude");
+            if (claude?.found) claude.found = { ...claude.found, version: { Ok: "3.0.0" } };
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>bump-claude-live</Text>
         </View>
         <View
           testID="upgrade-claude-v2"

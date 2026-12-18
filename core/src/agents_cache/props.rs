@@ -205,7 +205,6 @@ fn agree(cache: &CatalogCache, models: &[Model; 2], what: &str) -> Result<(), Te
                 let caps = m.caps.as_ref().filter(|(_, k, ..)| *k == (d, f));
                 prop_assert_eq!(cache.get(&decl, &found), m.get((d, f)), "{} get {} {} {}", what, id, d, f);
                 prop_assert_eq!(cache.get_with_stale(&decl, &found), m.stale((d, f)), "{} stale {} {} {}", what, id, d, f);
-                prop_assert_eq!(cache.models_with_stale(&decl, &found), m.stale((d, f)).map(|(c, _)| c.models), "{} stale models", what);
                 prop_assert_eq!(cache.caps(&decl, &found), caps.map(|(_, _, c, _)| c.clone()), "{} caps {} {} {}", what, id, d, f);
                 prop_assert_eq!(cache.login(&decl, &found), caps.is_some_and(|(.., l)| *l), "{} login {} {} {}", what, id, d, f);
                 for model in MODELS.into_iter().chain([""]) {

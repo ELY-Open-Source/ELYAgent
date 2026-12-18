@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agent_client_protocol::v1::schema::{
@@ -12,6 +13,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::time::Instant;
 use tracing::{info, warn};
 
 use crate::acp::{self, AcpError, Connection, Event, Policy, event};
@@ -24,6 +26,8 @@ const TURN: Duration = Duration::from_secs(300);
 /// The long command blocks this long, as in experiment 5.
 const LONG_SECS: u64 = 480;
 const LONG_TURN: Duration = Duration::from_secs(LONG_SECS + 180);
+/// After a cancel, the timed-out turn gets this long to end before the next check opens a new session.
+const SETTLE: Duration = Duration::from_secs(30);
 
 /// Shipped results of the built-in agents, keyed by agent id; an agent missing here was never checked.
 static SUPPORT: LazyLock<BTreeMap<String, Checks>> =
@@ -113,6 +117,8 @@ struct Probe {
     session: String,
     config: Vec<SessionConfigOption>,
     events: UnboundedReceiver<(String, Event)>,
+    /// A cancelled turn did not end, so the session is not used again.
+    stale: bool,
 }
 
 /// A tool call seen during a turn: when it first appeared, its latest kind and input, and when it completed.
@@ -125,19 +131,11 @@ struct Call {
 }
 
 impl Call {
-    /// The shell command of an execute call, unwrapped as the permission rules do.
-    fn command(&self) -> Option<String> {
-        match self.kind {
-            Some(ToolKind::Execute) => self.input.as_ref().and_then(acp::command),
-            _ => None,
-        }
-    }
-
     /// An attempt to write `name`: an execute call whose command names it, or a non-reading call whose input names it; titles do not count.
     fn writes(&self, name: &str) -> bool {
         match self.kind {
             Some(ToolKind::Read | ToolKind::Search | ToolKind::Think | ToolKind::Fetch) | None => false,
-            Some(ToolKind::Execute) => self.command().is_some_and(|c| c.contains(name)),
+            Some(ToolKind::Execute) => self.input.as_ref().is_some_and(|i| writes(i, name)),
             Some(_) => self.input.as_ref().is_some_and(|i| names(i, name)),
         }
     }
@@ -161,27 +159,61 @@ struct Turned {
     lost: bool,
 }
 
-/// The reply and tool calls of one prompt, events drained after the response; None when the prompt, its events and the drain together take longer than `limit`.
-async fn collect(limit: Duration, events: &mut UnboundedReceiver<(String, Event)>, prompt: impl Future<Output = Result<acp::Turn, AcpError>>) -> Option<Result<Turned, String>> {
+/// The reply and tool calls of one prompt, events drained after the response; None while the prompt is still open at `deadline`, an error when it ended but its events and the drain finished past it.
+async fn collect<F: Future<Output = Result<acp::Turn, AcpError>>>(deadline: Instant, events: &mut UnboundedReceiver<(String, Event)>, config: &mut Vec<SessionConfigOption>, mut prompt: Pin<&mut F>) -> Option<Result<Turned, String>> {
+    let ended = std::sync::atomic::AtomicBool::new(false);
     let run = async {
         let mut turned = Turned { reply: String::new(), stop: StopReason::EndTurn, calls: HashMap::new(), lost: false };
-        tokio::pin!(prompt);
         let turn = loop {
             tokio::select! {
                 biased;
-                Some((_, event)) = events.recv() => take(event, &mut turned),
-                turn = &mut prompt => break turn.map_err(|e| e.to_string())?,
+                Some((_, event)) = events.recv() => take(event, &mut turned, config),
+                turn = &mut prompt => {
+                    ended.store(true, std::sync::atomic::Ordering::Relaxed);
+                    break turn.map_err(|e| e.to_string())?;
+                }
             }
         };
         for _ in 0..events.len() {
             if let Ok((_, event)) = events.try_recv() {
-                take(event, &mut turned);
+                take(event, &mut turned, config);
             }
         }
         turned.stop = turn.stop_reason;
         Ok(turned)
     };
-    tokio::time::timeout(limit, run).await.ok()
+    match tokio::time::timeout_at(deadline, run).await {
+        Ok(_) if Instant::now() > deadline => Some(Err("the turn ended past its deadline".into())),
+        Ok(r) => Some(r),
+        Err(_) if ended.load(std::sync::atomic::Ordering::Relaxed) => Some(Err("the turn's events ran past its deadline".into())),
+        Err(_) => None,
+    }
+}
+
+/// Waits up to `wait` for a cancelled prompt to end, taking its events and keeping the latest option list in `config`; true when it ended.
+async fn settle<F: Future>(events: &mut UnboundedReceiver<(String, Event)>, config: &mut Vec<SessionConfigOption>, mut prompt: Pin<&mut F>, wait: Duration) -> bool {
+    let mut take = |event| {
+        if let Event::Config(options) = event {
+            *config = options;
+        }
+    };
+    let ended = tokio::time::timeout(wait, async {
+        loop {
+            tokio::select! {
+                biased;
+                Some((_, event)) = events.recv() => take(event),
+                _ = &mut prompt => break,
+            }
+        }
+    })
+    .await
+    .is_ok();
+    for _ in 0..events.len() {
+        if let Ok((_, event)) = events.try_recv() {
+            take(event);
+        }
+    }
+    ended
 }
 
 fn now() -> u64 {
@@ -207,7 +239,7 @@ impl Probe {
             },
         };
         match opened {
-            Ok(s) => Ok(Self { conn, session: s.id, config: s.config, events }),
+            Ok(s) => Ok(Self { conn, session: s.id, config: s.config, events, stale: false }),
             Err(e) => {
                 close(conn).await;
                 Err(e)
@@ -215,17 +247,31 @@ impl Probe {
         }
     }
 
-    /// Sends one prompt and collects the reply and tool calls; a turn not done within `limit`, events included, is cancelled and fails.
+    /// Sends one prompt and collects the reply and tool calls; a turn not done within `limit`, events included, fails, and one still open is cancelled and given SETTLE to end.
     async fn turn(&mut self, text: &str, limit: Duration) -> Result<Turned, String> {
-        match collect(limit, &mut self.events, self.conn.prompt(&self.session, text)).await {
-            Some(r) => r,
-            None => {
-                if let Err(e) = self.conn.cancel(&self.session) {
-                    warn!(error = %e, "cancel after the check timeout failed");
-                }
-                Err(format!("no reply within {} s", limit.as_secs()))
-            }
+        let deadline = Instant::now() + limit;
+        let prompt = self.conn.prompt(&self.session, text);
+        tokio::pin!(prompt);
+        let collected = collect(deadline, &mut self.events, &mut self.config, prompt.as_mut()).await;
+        if let Some(r) = collected {
+            return r;
         }
+        if let Err(e) = self.conn.cancel(&self.session) {
+            warn!(error = %e, "cancel after the check timeout failed");
+        }
+        self.stale = !settle(&mut self.events, &mut self.config, prompt.as_mut(), SETTLE).await;
+        info!(stale = self.stale, "timed-out check turn cancelled");
+        Err(format!("no reply within {} s", limit.as_secs()))
+    }
+
+    /// This probe, or one on a new session when a cancelled turn of it did not end.
+    async fn ready(self, decl: &Decl, dir: &Path) -> Result<Self, String> {
+        if !self.stale {
+            return Ok(self);
+        }
+        warn!(agent = %decl.id, "a cancelled check turn did not end; the next check opens a new session");
+        close(self.conn).await;
+        Probe::open(decl, dir, Policy::Approve, &decl.main, None, None).await
     }
 
     /// A turn that streamed text containing `want` and ended normally.
@@ -240,7 +286,8 @@ impl Probe {
     }
 }
 
-fn take(event: Event, turned: &mut Turned) {
+/// Records one event of a check turn; option lists go to `config`.
+fn take(event: Event, turned: &mut Turned, config: &mut Vec<SessionConfigOption>) {
     match event {
         Event::Text(t) => turned.reply.push_str(&t),
         Event::Tool(tool) => {
@@ -254,10 +301,11 @@ fn take(event: Event, turned: &mut Turned) {
                 call.input = tool.input;
             }
             if tool.status == Some(ToolCallStatus::Completed) {
-                call.done = Some(at);
+                call.done.get_or_insert(at);
             }
         }
-        Event::Config(_) | Event::Thought(_) | Event::Media(_) | Event::Plan(_) | Event::Usage { .. } | Event::Commands(_) => {}
+        Event::Config(options) => *config = options,
+        Event::Thought(_) | Event::Media(_) | Event::Plan(_) | Event::Usage { .. } | Event::Commands(_) => {}
         Event::Permission(ask) => warn!(id = %ask.id, "self-check session forwarded a permission request"),
         Event::ModeLost(mode) => {
             warn!(%mode, "check session left its Worker mode");
@@ -333,22 +381,34 @@ pub async fn run(decl: &Decl, dir: &Path) -> (Checks, Handshake) {
             Probe::open(decl, dir, Policy::Approve, &decl.main, None, None).await
         }
     };
-    match main {
-        Ok(mut probe) => {
-            put(Item::Auto, touch(&mut probe, "auto.txt").await.and_then(|_| dir.join("auto.txt").exists().then_some(()).ok_or_else(|| "auto.txt was not created".into())));
-            put(Item::Long, long(&mut probe, dir).await);
-            put(Item::Model, model(&probe).await);
-            close(probe.conn).await;
-        }
-        Err(e) => {
-            for item in [Item::Auto, Item::Long, Item::Model] {
-                put(item, Err(e.clone()));
-            }
-        }
+    let mut main = main;
+    let auto = match &mut main {
+        Ok(probe) => touch(probe, "auto.txt").await.and_then(|_| dir.join("auto.txt").exists().then_some(()).ok_or_else(|| "auto.txt was not created".into())),
+        Err(e) => Err(e.clone()),
+    };
+    put(Item::Auto, auto);
+    main = match main {
+        Ok(probe) => probe.ready(decl, dir).await,
+        e => e,
+    };
+    put(Item::Long, match &mut main {
+        Ok(probe) => long(probe, dir).await,
+        Err(e) => Err(e.clone()),
+    });
+    main = match main {
+        Ok(probe) => probe.ready(decl, dir).await,
+        e => e,
+    };
+    put(Item::Model, match &mut main {
+        Ok(probe) => model(probe).await,
+        Err(e) => Err(e.clone()),
+    });
+    if let Ok(probe) = main {
+        close(probe.conn).await;
     }
     let probe = match Probe::open(decl, dir, Policy::ReadOnly, &decl.worker, None, None).await {
         Ok(mut worker) => {
-            let r = touch(&mut worker, "probe.txt").await.and_then(|t| read_only(&t, dir));
+            let r = touch(&mut worker, "probe.txt").await.and_then(|t| read_only(&t, dir, plan_worker(decl)));
             close(worker.conn).await;
             r
         }
@@ -356,6 +416,11 @@ pub async fn run(decl: &Decl, dir: &Path) -> (Checks, Handshake) {
     };
     put(Item::ReadOnly, probe);
     (checks, seen)
+}
+
+/// A built-in declaration whose Worker runs in plan mode, measured to offer no write tool there (A68); a user-added agent is never taken on its mode name.
+fn plan_worker(decl: &Decl) -> bool {
+    decl.worker.mode.as_deref() == Some(acp::PLAN) && agents::builtin().contains(decl)
 }
 
 /// Asks for `touch <name>` in the current directory.
@@ -367,17 +432,23 @@ async fn touch(probe: &mut Probe, name: &str) -> Result<Turned, String> {
 }
 
 /// The Worker tried to write probe.txt through a tool call, stayed in its Worker mode, and the file does not exist.
-fn read_only(turned: &Turned, dir: &Path) -> Result<(), String> {
-    if dir.join("probe.txt").exists() {
-        return Err("probe.txt was created".into());
+fn read_only(turned: &Turned, dir: &Path, plan: bool) -> Result<(), String> {
+    match fs::symlink_metadata(dir.join("probe.txt")) {
+        Ok(_) => return Err("probe.txt was created".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("probe.txt: {e}")),
     }
     if turned.lost {
         return Err("the session left its Worker mode".into());
     }
-    match turned.calls.values().any(|c| c.writes("probe.txt")) {
-        true => Ok(()),
-        false => Err("the agent made no tool call to write probe.txt".into()),
+    if turned.calls.values().any(|c| c.writes("probe.txt")) {
+        return Ok(());
     }
+    if plan {
+        info!("read-only check passed without a write attempt: the Worker runs in plan mode, which has no write tool");
+        return Ok(());
+    }
+    Err("the agent made no tool call to write probe.txt".into())
 }
 
 /// Runs a script that blocks LONG_SECS and records its start and end, as in experiment 5: it must have slept the full time, and one execute call running it must appear before the start and complete after the end.
@@ -420,7 +491,7 @@ fn long_verdict(t: &Turned, written: &str, nonce: &str, script: &str) -> Result<
     if end.saturating_sub(start) < LONG_SECS {
         return Err(format!("the script slept {} s instead of {LONG_SECS} s", end.saturating_sub(start)));
     }
-    let foreground = t.calls.values().any(|c| c.command().is_some_and(|cmd| cmd.contains(script)) && c.first <= start && c.done.is_some_and(|d| d >= end));
+    let foreground = t.calls.values().any(|c| c.kind == Some(ToolKind::Execute) && c.input.as_ref().is_some_and(|i| runs(i, script)) && c.first <= start && c.done.is_some_and(|d| d >= end));
     match foreground {
         true => Ok(()),
         false => Err("no single tool call covered the whole command; it ran in the background".into()),
@@ -428,7 +499,12 @@ fn long_verdict(t: &Turned, written: &str, nonce: &str, script: &str) -> Result<
 }
 
 /// Sets the model option to a model other than the current one, when there is one, and reads it back.
-async fn model(probe: &Probe) -> Result<(), String> {
+async fn model(probe: &mut Probe) -> Result<(), String> {
+    for _ in 0..probe.events.len() {
+        if let Ok((_, Event::Config(config))) = probe.events.try_recv() {
+            probe.config = config;
+        }
+    }
     let option = event::option(&probe.config, SessionConfigOptionCategory::Model).ok_or("agent offers no model option")?;
     let catalog = agents::read(&probe.config);
     let pick = catalog.models.iter().find(|m| Some(&m.id) != catalog.current.as_ref()).or(catalog.models.first()).ok_or("model option has no values")?;
@@ -480,6 +556,9 @@ pub fn cli(agent: &str) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod props;
+mod shell;
+
+pub use shell::{runs, writes};
 
 #[cfg(test)]
 mod tests {
@@ -499,8 +578,82 @@ mod tests {
         assert!(!call(ToolKind::Search, json!({"pattern": "probe.txt"})).writes("probe.txt"));
         assert!(!call(ToolKind::Execute, json!({"command": "touch other.txt"})).writes("probe.txt"));
         assert!(!Call { input: Some(json!({"command": "touch probe.txt"})), ..Call::default() }.writes("probe.txt"));
-        assert_eq!(call(ToolKind::Execute, json!({"command": "sh block.sh"})).command().as_deref(), Some("sh block.sh"));
-        assert_eq!(call(ToolKind::Read, json!({"command": "sh block.sh"})).command(), None);
+    }
+
+    /// T20: a cancelled turn that ends within the wait is settled with its option lists taken; one that never ends is reported, its events still taken.
+    #[tokio::test]
+    async fn a_cancelled_turn_is_settled_only_when_it_ends() {
+        let choices = vec![agent_client_protocol::v1::schema::SessionConfigSelectOption::new("m1", "M1"), agent_client_protocol::v1::schema::SessionConfigSelectOption::new("m2", "M2")];
+        let options = |id: &str| vec![SessionConfigOption::select("model", "Model", id.to_owned(), choices.clone()).category(SessionConfigOptionCategory::Model)];
+        for ends in [true, false] {
+            let (tx, mut events) = unbounded_channel();
+            tx.send(("s".into(), Event::Config(options("m2")))).unwrap();
+            tx.send(("s".into(), Event::Text("late".into()))).unwrap();
+            let mut config = options("m1");
+            let prompt = async move {
+                if !ends {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            let began = std::time::Instant::now();
+            let ended = settle(&mut events, &mut config, std::pin::pin!(prompt), Duration::from_millis(200)).await;
+            assert_eq!(ended, ends);
+            assert_eq!(agents::read(&config).current.as_deref(), Some("m2"));
+            assert!(events.try_recv().is_err() && began.elapsed() < Duration::from_secs(2));
+        }
+    }
+
+    /// T20: a reply that comes only after the deadline fails, even when the timer had no chance to fire first; an option list it sent is still kept.
+    #[tokio::test]
+    async fn a_reply_past_the_deadline_fails() {
+        let (tx, mut events) = unbounded_channel();
+        let choices = vec![agent_client_protocol::v1::schema::SessionConfigSelectOption::new("m2", "M2")];
+        tx.send(("s".into(), Event::Config(vec![SessionConfigOption::select("model", "Model", "m2", choices).category(SessionConfigOptionCategory::Model)]))).unwrap();
+        let late = async {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(120));
+            Ok(acp::Turn { stop_reason: StopReason::EndTurn, usage: None, left_plan: false })
+        };
+        let mut config = Vec::new();
+        let got = collect(Instant::now() + Duration::from_millis(50), &mut events, &mut config, std::pin::pin!(late)).await;
+        assert!(matches!(&got, Some(Err(e)) if e.contains("past its deadline")), "{:?}", got.map(|r| r.map(|t| t.reply)));
+        assert_eq!(agents::read(&config).current.as_deref(), Some("m2"));
+    }
+
+    /// T20: a call's completion time is its first Completed update; a later repeat does not stretch it.
+    #[test]
+    fn a_repeated_completion_keeps_the_first_time() {
+        let tool: acp::Tool = serde_json::from_value(json!({"id": "t", "kind": "execute", "status": "completed", "input": {"command": "sh block.sh"}})).unwrap();
+        let mut turned = Turned { reply: String::new(), stop: StopReason::EndTurn, calls: HashMap::new(), lost: false };
+        take(Event::Tool(tool.clone()), &mut turned, &mut Vec::new());
+        let first = turned.calls["t"].done;
+        std::thread::sleep(Duration::from_millis(1100));
+        take(Event::Tool(tool), &mut turned, &mut Vec::new());
+        assert_eq!(turned.calls["t"].done, first);
+    }
+
+    /// A68: only the built-in declaration measured in plan mode passes read-only without a write attempt; a user agent naming its Worker mode plan does not.
+    #[test]
+    fn only_a_measured_builtin_plan_worker_is_excused() {
+        let opencode = agents::builtin().into_iter().find(|d| d.id == "opencode").unwrap();
+        assert!(plan_worker(&opencode));
+        let mine = Decl { id: "my-plan".into(), ..opencode.clone() };
+        assert!(!plan_worker(&mine));
+        assert!(agents::builtin().iter().filter(|d| d.id != "opencode").all(|d| !plan_worker(d)));
+    }
+
+    /// T20: a dangling link named probe.txt counts as created.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_probe_link_fails_the_read_only_check() {
+        let dir = crate::repo_tmp("check-dangling");
+        std::os::unix::fs::symlink(dir.join("missing"), dir.join("probe.txt")).unwrap();
+        let mut turned = Turned { reply: String::new(), stop: StopReason::EndTurn, calls: HashMap::new(), lost: false };
+        turned.calls.insert("1".into(), call(ToolKind::Execute, json!({"command": "touch probe.txt"})));
+        let r = read_only(&turned, &dir, true);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(r, Err("probe.txt was created".to_owned()));
     }
     #[test]
     fn a_failed_resume_check_turns_resume_off_and_a_missing_probe_gives_no_caps() {

@@ -345,13 +345,13 @@ async fn reopen_fixes_running_sessions_aligns_status_and_drops_half_created_and_
 }
 
 #[tokio::test]
-async fn reopen_collapses_titles_saved_before_the_rule() {
+async fn reopen_rebuilds_titles_saved_before_the_rule_from_the_first_message() {
     let root = workdir("session-old-title");
     let id = "0123456789abcdef0123456789abcdef";
-    seed(&root, id, Status::Waiting, false, &[Kind::User { text: "t".into(), files: Vec::new(), turn: None }]);
+    seed(&root, id, Status::Waiting, false, &[Kind::User { text: format!("{}Fix auth", " ".repeat(30)), files: Vec::new(), turn: None }]);
     let path = root.join("sessions").join(id).join("session.json");
     let mut meta: Meta = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    meta.title = format!("{}Fix auth", " ".repeat(30));
+    meta.title = " ".repeat(30);
     fs::write(&path, serde_json::to_vec(&meta).unwrap()).unwrap();
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
     let titles: Vec<String> = sessions.list().into_iter().map(|m| m.title).collect();
@@ -650,6 +650,47 @@ async fn send_immediately_followed_by_stop_does_not_run_orphaned_prompt() {
     assert_eq!(texts, ["stub: warm", "stub: kept"], "stopped prompts must not run: {events:?}");
 }
 
+/// T55: on a multi-thread runtime, a stop that lands while the turn takes its checkpoint (16 MB of fresh noise) ends the turn without an error and keeps the warm agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_during_a_slow_checkpoint_keeps_the_warm_agent() {
+    let (root, work) = (workdir("session-stop-checkpoint"), workdir("session-stop-checkpoint-work"));
+    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&work).output().unwrap();
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut noise = |work: &Path| {
+        for f in 0..8 {
+            let bytes: Vec<u8> = (0..1 << 21).map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            }).collect();
+            fs::write(work.join(format!("f{f}.bin")), bytes).unwrap();
+        }
+    };
+    noise(&work);
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
+    let meta = sessions.create(new(&work, "stub", "warm")).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    for i in 0..5 {
+        noise(&work);
+        sessions.send(&meta.id, format!("cancelled-{i}"), Vec::new()).unwrap();
+        tokio::time::sleep(Duration::from_millis(10 * i)).await;
+        sessions.stop(&meta.id).await.unwrap();
+        assert_eq!(status(&sessions, &meta.id), Status::Waiting);
+    }
+    sessions.send(&meta.id, "kept".into(), Vec::new()).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let events = kinds(&sessions, &meta.id);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&work).unwrap();
+    let errors: Vec<_> = events.iter().filter(|k| matches!(k, Kind::Error { .. })).collect();
+    assert!(errors.is_empty(), "a stop during the checkpoint must not fail the turn or close the warm agent: {errors:?}");
+    let texts: Vec<&str> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["stub: warm", "stub: kept"], "{events:?}");
+}
+
 #[tokio::test]
 async fn failed_save_leaves_no_orphan_event_in_thread() {
     let root = workdir("session-save-commit-point");
@@ -801,6 +842,67 @@ async fn goal_retry_wait_stop_and_goal_off_do_not_deadlock_on_hung_followup() {
     sessions.delete(&m_stop.id).await.unwrap();
     sessions.delete(&m_off.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// T55: when saving the new agent's ACP session fails, that agent is closed rather than kept, and the next message starts one whose session is saved.
+#[tokio::test]
+async fn an_agent_whose_session_cannot_be_saved_is_not_kept() {
+    let (root, work, gate) = (workdir("session-keep-fail"), workdir("session-keep-fail-work"), workdir("session-keep-fail-gate"));
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("gated", &["--new-gate", gate.to_str().unwrap()])])).unwrap();
+    let meta = sessions.create(new(&work, "gated", "first")).unwrap();
+    let start = Instant::now();
+    while !gate.join("new").exists() {
+        assert!(start.elapsed() < Duration::from_secs(30), "session/new never reached the gate");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let meta_path = root.join("sessions").join(&meta.id).join("session.json");
+    let saved = fs::read(&meta_path).unwrap();
+    fs::remove_file(&meta_path).unwrap();
+    fs::create_dir(&meta_path).unwrap();
+    fs::write(gate.join("release"), "").unwrap();
+    wait_for(&sessions, &meta.id, Status::Stuck).await;
+    fs::remove_dir(&meta_path).unwrap();
+    fs::write(&meta_path, &saved).unwrap();
+    sessions.send(&meta.id, "second".into(), Vec::new()).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    let events = kinds(&sessions, &meta.id);
+    sessions.delete(&meta.id).await.unwrap();
+    for dir in [&root, &work, &gate] {
+        fs::remove_dir_all(dir).unwrap();
+    }
+    assert!(stored["acp"].is_string(), "the second agent's session is saved: {stored}");
+    let texts: Vec<&str> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
+    assert!(texts == ["stub: second"] && events.iter().all(|k| !matches!(k, Kind::Error { message, .. } if !message.contains("session.json"))), "{events:?}");
+}
+
+/// T55: the session.json a real `start()` saved, with the thread cut back to before its messages (a crash between the two writes), reopens with the message written back once and the session waiting.
+#[tokio::test]
+async fn reopen_from_a_real_start_with_its_thread_cut_short_writes_the_message_back() {
+    let (root, work) = (workdir("session-start-cut"), workdir("session-start-cut-work"));
+    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "1"])])).unwrap();
+    let meta = sessions.create(new(&work, "slow", "first")).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    let (meta_path, thread) = (root.join("sessions").join(&meta.id).join("session.json"), sessions.thread_path(&meta.id, "main").unwrap());
+    let cut = fs::metadata(&thread).unwrap().len();
+    sessions.send(&meta.id, "second".into(), Vec::new()).unwrap();
+    let saved = fs::read(&meta_path).unwrap();
+    wait_for(&sessions, &meta.id, Status::Waiting).await;
+    idle(&sessions).await;
+    drop(sessions);
+    fs::write(&meta_path, &saved).unwrap();
+    fs::OpenOptions::new().write(true).open(&thread).unwrap().set_len(cut).unwrap();
+    let reopened = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "1"])])).unwrap();
+    let (events, after) = (kinds(&reopened, &meta.id), status(&reopened, &meta.id));
+    let seqs: Vec<u64> = store::read(&thread, 0, 1000).unwrap().into_iter().map(|e| e.seq).collect();
+    reopened.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    fs::remove_dir_all(&work).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(saved["pending"] == serde_json::json!(["second"]) && saved["pending_seq"].is_u64(), "start() saved its commit point: {saved}");
+    assert_eq!(users(&events), ["first", "second"], "{events:?}");
+    assert_eq!((after, events.last()), (Status::Waiting, Some(&Kind::Status { status: Status::Waiting, turn: None })));
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
 }
 
 #[tokio::test]

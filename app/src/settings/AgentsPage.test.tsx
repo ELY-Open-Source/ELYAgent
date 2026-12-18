@@ -361,6 +361,43 @@ test("in-place CLI upgrade preserves manual Refresh models catalog under both ar
   expect(app.shows("text:Claude 4.0.0")).toBe(true);
 });
 
+test("T59: a catalog error from a request started before an in-place CLI upgrade is not shown for the new version", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-row-claude");
+  await app.press("id:toggle-hold-list");
+  await app.press("id:toggle-hold-catalog");
+  await app.press("id:upgrade-claude-v2");
+  await app.waitFor("id:agent-models-btn-claude");
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("id:agent-load-models-claude");
+  await app.press("id:agent-load-models-claude");
+  await app.press("id:arm-fail-catalog");
+  await app.press("id:release-list");
+  await app.waitFor("text:3.0.0");
+  // The held request belongs to the old version: it no longer blocks loading the new one.
+  expect(app.accessibility("id:agent-load-models-claude")!.disabled).toBe(false);
+  await app.press("id:release-catalog");
+  await app.press("id:toggle-hold-catalog");
+  await app.waitFor("id:agent-load-models-claude");
+  expect(app.shows("id:agent-models-error-claude")).toBe(false);
+});
+
+test("T59: an add-model failure from before an in-place CLI upgrade is not shown for the new version", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-models-btn-claude");
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("id:agent-manual-model-claude");
+  await app.press("id:hold-update");
+  await app.type("id:agent-manual-model-claude", "claude-late");
+  await app.press("id:agent-add-model-claude");
+  await app.press("id:bump-claude-live");
+  await app.press("id:agents-refresh");
+  await app.waitFor("text:3.0.0");
+  await app.press("id:fail-release-update");
+  await app.waitUntil(() => app.enabled("id:agent-manual-model-claude"));
+  expect(app.shows("id:agent-models-error-claude")).toBe(false);
+});
+
 test("model drawer and custom form expand and collapse cleanly across normal and reduced motion", async () => {
   const app = await open("./AgentsPage.fixture.tsx", { ...VIEW, clock: {} });
   await app.waitFor("id:agent-models-btn-claude");

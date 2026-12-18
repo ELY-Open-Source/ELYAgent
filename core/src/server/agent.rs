@@ -144,36 +144,44 @@ impl Core {
         Ok(Agents { agents, catalog })
     }
 
-    /// Applies one change to a copy, running slow PATH/ACP probes off the settings lock, then saves and hands declarations to sessions.
+    /// Applies one change to a copy, running slow PATH/ACP probes off the settings lock, then saves and hands declarations to sessions; a change to an agent whose declaration is replaced meanwhile fails.
     pub(super) async fn update(self: &Arc<Self>, change: AgentChange) -> Result<(), Failure> {
+        let target = match &change {
+            AgentChange::Enable { id, .. } | AgentChange::Model { agent: id, .. } => self.settings.lock().await.decls().into_iter().find(|d| d.id == *id),
+            _ => None,
+        };
         loop {
-            let preflight = match &change {
-                AgentChange::Enable { id, on: true } => {
-                    let decl = self.settings.lock().await.decls().into_iter().find(|d| d.id == *id);
-                    match decl {
-                        Some(decl) => {
-                            let found = self.scan_cache.scan(std::slice::from_ref(&decl), &self.path, false).await?;
-                            Some((decl, found, Vec::new()))
-                        }
-                        None => None,
-                    }
+            let preflight = match (&change, &target) {
+                (AgentChange::Enable { on: true, .. }, Some(decl)) => {
+                    let found = self.scan_cache.scan(std::slice::from_ref(decl), &self.path, false).await?;
+                    Some((decl.clone(), found, Vec::new()))
                 }
-                AgentChange::Model { agent, model, on: true } => {
-                    let snap = {
-                        let settings = self.settings.lock().await;
-                        let enabled = settings.agents.get(agent).is_some_and(|e| e.on);
-                        let is_manual = settings.agents.get(agent).is_some_and(|e| e.manual.iter().any(|m| m == model));
-                        let cat_seq = self.catalog_cache.next_generation();
-                        settings.decls().into_iter().find(|d| enabled && !is_manual && d.id == *agent).map(|d| (d, cat_seq))
+                (AgentChange::Model { agent, model, on: true }, Some(decl)) => {
+                    let wanted = |settings: &agents::Settings| {
+                        let entry = settings.agents.get(agent);
+                        entry.is_some_and(|e| e.on && !e.manual.iter().any(|m| m == model)) && settings.decls().contains(decl)
                     };
-                    match snap {
-                        Some((decl, cat_seq)) => {
-                            let found = self.scan_cache.installed(&decl, &self.path, false).await?;
-                            let models = match self.catalog_cache.models_with_stale(&decl, &found) {
-                                Some(models) if models.iter().any(|c| c.id == *model) => models,
-                                _ => self.catalog_cache.load_or_probe(&decl, &found, &self.home, false, cat_seq).await?.models,
-                            };
-                            Some((decl, vec![found], models))
+                    let cat_seq = {
+                        let settings = self.settings.lock().await;
+                        wanted(&settings).then(|| self.catalog_cache.next_generation())
+                    };
+                    match cat_seq {
+                        Some(cat_seq) => {
+                            let found = self.scan_cache.installed(decl, &self.path, false).await?;
+                            if !wanted(&*self.settings.lock().await) {
+                                info!(agent = %agent, %model, "agent changed during its version probe; catalog not probed");
+                                None
+                            } else {
+                                let models = match self.catalog_cache.models(decl, &found) {
+                                    Some(models) if models.iter().any(|c| c.id == *model) => models,
+                                    _ => self.catalog_cache.load_or_probe(decl, &found, &self.home, false, cat_seq).await?.models,
+                                };
+                                if self.scan_cache.installed(decl, &self.path, false).await? != found {
+                                    info!(agent = %agent, %model, "agent changed on disk during its catalog probe; probing again");
+                                    continue;
+                                }
+                                Some((decl.clone(), vec![found], models))
+                            }
                         }
                         None => None,
                     }
@@ -182,6 +190,12 @@ impl Core {
             };
 
             let mut settings = self.settings.lock().await;
+            if let Some(decl) = &target
+                && settings.decls().iter().any(|d| d.id == decl.id && d != decl)
+            {
+                warn!(agent = %decl.id, "agent declaration replaced while the change ran; change refused");
+                return Err(AgentError::Unknown(decl.id.clone()).into());
+            }
             let mut next = settings.clone();
             let (mut added, mut removed) = (None, None);
             match &change {
@@ -197,7 +211,6 @@ impl Core {
                     let found = if *on {
                         match &preflight {
                             Some((decl, found, _)) if next.decls().contains(decl) => found.clone(),
-                            _ if next.decls().iter().any(|d| d.id == *id) => continue,
                             _ => Vec::new(),
                         }
                     } else {
@@ -211,7 +224,7 @@ impl Core {
                     let models = if *on && enabled && !is_manual {
                         match &preflight {
                             Some((decl, _, models)) if next.decls().contains(decl) => models.clone(),
-                            _ if next.decls().iter().any(|d| d.id == *agent) => continue,
+                            None if target.as_ref().is_some_and(|t| next.decls().contains(t)) => continue,
                             _ => Vec::new(),
                         }
                     } else {

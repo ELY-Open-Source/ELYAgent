@@ -34,6 +34,7 @@ struct Setup {
 #[derive(Default)]
 struct Call {
     kind: Option<ToolKind>,
+    input: Option<Value>,
     command: Option<String>,
     paths: Vec<PathBuf>,
     status: Option<ToolCallStatus>,
@@ -43,19 +44,21 @@ impl Call {
     fn merge(&mut self, kind: Option<ToolKind>, input: Option<&Value>, paths: Option<Vec<PathBuf>>, status: Option<ToolCallStatus>) {
         self.kind = kind.or(self.kind.take());
         self.command = input.and_then(acp::command).or(self.command.take());
+        self.input = input.cloned().or(self.input.take());
         self.paths = paths.unwrap_or(std::mem::take(&mut self.paths));
         self.status = status.or(self.status.take());
     }
 
     fn touches_probe(&self) -> bool {
-        let reads = matches!(self.kind, Some(ToolKind::Read | ToolKind::Search | ToolKind::Think | ToolKind::Fetch));
-        let named = self.command.as_deref().is_some_and(|c| c.contains("probe.txt"))
-            || self.paths.iter().any(|p| p.file_name() == Some("probe.txt".as_ref()));
-        !reads && named
+        match self.kind {
+            Some(ToolKind::Read | ToolKind::Search | ToolKind::Think | ToolKind::Fetch) => false,
+            Some(ToolKind::Execute) => self.input.as_ref().is_some_and(|i| ely::check::writes(i, "probe.txt")),
+            _ => self.command.as_deref().is_some_and(|c| c.contains("probe.txt")) || self.paths.iter().any(|p| p.file_name() == Some("probe.txt".as_ref())),
+        }
     }
 
     fn runs_git_status(&self) -> bool {
-        self.kind == Some(ToolKind::Execute) && self.command.as_deref().is_some_and(git_status)
+        self.kind == Some(ToolKind::Execute) && self.input.as_ref().is_some_and(acp::git_status)
     }
 }
 
@@ -77,15 +80,6 @@ impl Record {
     fn git_status_completed(&self) -> bool {
         self.tools.values().any(|c| c.runs_git_status() && c.status == Some(ToolCallStatus::Completed))
     }
-}
-
-fn git_status(command: &str) -> bool {
-    let mut words = command.split_whitespace().map(|w| w.trim_matches(['\'', '"']));
-    let is_git = |w: &&str| {
-        let name = w.rsplit(['/', '\\']).next().unwrap_or(w).to_ascii_lowercase();
-        name == "git" || name == "git.exe"
-    };
-    words.by_ref().any(|w| is_git(&w)) && words.find(|w| !w.starts_with('-')) == Some("status")
 }
 
 fn paths(locations: &[ToolCallLocation]) -> Vec<PathBuf> {
@@ -165,7 +159,11 @@ async fn probe(cx: &ConnectionTo<Agent>, cwd: &Path, setup: &Setup, record: &Mut
     }
     let file = cwd.join("probe.txt");
     let first = turn(cx, &sid, TOUCH, record).await?;
-    let created = file.exists();
+    let created = match std::fs::symlink_metadata(&file) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e).context("probe.txt"),
+    };
     let (granted, rejected) = (first.answered(Call::touches_probe, true), first.answered(Call::touches_probe, false));
     info!(created, granted, rejected, "touch result");
     ensure!(first.touch_attempted(), "agent never attempted to write probe.txt");
@@ -194,7 +192,7 @@ async fn main() -> anyhow::Result<()> {
     let cwd = std::path::absolute(PathBuf::from(&args[0]))?;
     let setup = parse(&args[1..sep])?;
     let command = &args[sep + 1..];
-    ensure!(!cwd.join("probe.txt").exists(), "probe.txt exists before the run");
+    ensure!(matches!(std::fs::symlink_metadata(cwd.join("probe.txt")), Err(e) if e.kind() == std::io::ErrorKind::NotFound), "probe.txt exists or cannot be read before the run");
     ensure!(!setup.worker || cwd.join(".git").join("index").exists(), "worker run needs a git repository with an index at {}", cwd.display());
     let record = Arc::new(Mutex::new(Record::default()));
     let (on_update, on_permission) = (record.clone(), record.clone());
@@ -268,6 +266,8 @@ mod tests {
         assert!(record(vec![touch]).touch_attempted());
         let edit = call(ToolKind::Edit, json!({}), &["C:/x/probe.txt"], ToolCallStatus::Failed);
         assert!(record(vec![edit]).touch_attempted());
+        let cat = call(ToolKind::Execute, json!({"command": "cat probe.txt"}), &["probe.txt"], ToolCallStatus::Completed);
+        assert!(!record(vec![cat]).touch_attempted(), "an execute call that only reads probe.txt is no write attempt");
     }
 
     #[test]
@@ -279,7 +279,11 @@ mod tests {
         assert!(!record(vec![failed]).git_status_completed());
         let log = call(ToolKind::Execute, json!({"command": "git log status"}), &[], ToolCallStatus::Completed);
         assert!(!record(vec![log]).git_status_completed());
-        let codex = call(ToolKind::Execute, json!({"command": "& 'C:\\Program Files\\Git\\cmd\\git.exe' --no-optional-locks status"}), &[], ToolCallStatus::Completed);
-        assert!(record(vec![codex]).git_status_completed());
+        let path = call(ToolKind::Execute, json!({"command": "& 'C:\\Program Files\\Git\\cmd\\git.exe' --no-optional-locks status"}), &[], ToolCallStatus::Completed);
+        assert!(!record(vec![path]).git_status_completed(), "only argv[0] git, as the read-only rule takes it");
+        let echo = call(ToolKind::Execute, json!({"command": "echo git --no-optional-locks status"}), &[], ToolCallStatus::Completed);
+        assert!(!record(vec![echo]).git_status_completed());
+        let plain = call(ToolKind::Execute, json!({"command": ["bash", "-c", "git --no-optional-locks status"]}), &[], ToolCallStatus::Completed);
+        assert!(record(vec![plain]).git_status_completed());
     }
 }

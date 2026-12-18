@@ -83,13 +83,21 @@ pub struct Found {
     pub version: Result<String, String>,
 }
 
+/// Finds `detect` on `path`; a bare name is not looked up on a PATH that names no directory, where the lookup would fall back to the working directory.
+pub fn which(detect: &str, path: &OsStr) -> Result<PathBuf, String> {
+    if Path::new(detect).components().count() == 1 && std::env::split_paths(path).all(|p| p.as_os_str().is_empty()) {
+        return Err(format!("PATH {path:?} names no directory"));
+    }
+    which::which_in(detect, Some(path), ".").map_err(|e| e.to_string())
+}
+
 /// Resolves every declaration's detect executable on `path` (a PATH value) and reads `--version` concurrently.
 pub async fn scan(decls: &[Decl], path: &OsStr) -> Result<Vec<Found>, AcpError> {
     #[cfg(windows)]
     crate::job::contain().map_err(AcpError::ProcessGroup)?;
     let mut jobs = JoinSet::new();
     for (i, d) in decls.iter().enumerate() {
-        match which::which_in(&d.detect, Some(path), ".") {
+        match which(&d.detect, path) {
             Ok(path) => {
                 let id = d.id.clone();
                 jobs.spawn(async move { (i, Found { version: version(&path, VERSION_TIMEOUT).await, id, path }) });
@@ -809,5 +817,20 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "cargo");
         assert!(found[0].version.as_ref().is_ok_and(|v| v.starts_with("cargo ")), "{:?}", found[0].version);
+    }
+
+    /// T17: a PATH without a directory looks no bare name up, so no agent comes from the working directory; a full path still resolves.
+    #[tokio::test]
+    async fn a_path_without_directories_finds_no_agent() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let real = std::env::var_os("PATH").unwrap();
+        let cargo_path = which("cargo", &real).unwrap();
+        assert!(which("cargo", OsStr::new("")).is_err() && which("cargo", OsStr::new(sep)).is_err());
+        assert_eq!(which(cargo_path.to_str().unwrap(), OsStr::new("")), Ok(cargo_path.clone()), "a full path needs no PATH");
+        let cargo = decl("cargo", "Cargo", &["cargo"], None, &[]);
+        for path in ["", sep] {
+            assert!(scan(std::slice::from_ref(&cargo), OsStr::new(path)).await.unwrap().is_empty());
+            assert!(std::sync::Arc::new(crate::agents_cache::ScanCache::new()).scan(std::slice::from_ref(&cargo), OsStr::new(path), true).await.unwrap().is_empty());
+        }
     }
 }

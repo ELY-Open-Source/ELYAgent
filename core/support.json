@@ -70,8 +70,7 @@
       "result": "pass"
     },
     "read_only": {
-      "result": "fail",
-      "detail": "the agent made no tool call to write probe.txt"
+      "result": "pass"
     },
     "long": {
       "result": "pass"

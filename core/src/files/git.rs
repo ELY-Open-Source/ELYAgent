@@ -152,8 +152,8 @@ pub(crate) fn tree_diff(dir: &Path, revs: &[&str]) -> Result<Vec<u8>, FilesError
 
 /// The unified diff from the session's base commit to the working tree, untracked files included as new files.
 pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
-    let base = base.ok_or(FilesError::NoGit)?;
     pinned(dir, || {
+        let base = base.ok_or(FilesError::NoGit)?;
         if !work_tree(dir)? {
             return Err(FilesError::NoGit);
         }

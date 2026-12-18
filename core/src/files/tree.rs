@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ignore::WalkBuilder;
@@ -154,11 +154,77 @@ fn folder(dir: &Path, sub: Option<&str>) -> Result<String, FilesError> {
     })
 }
 
+/// Fails when an ignore file the walker reads would block it, as a FIFO or device anywhere does, or when one that applies exists and is not a regular file we can read to the end; one in a folder we cannot search is passed over, as that folder is not walked.
+fn ignore_file(path: &Path, applies: bool) -> Result<(), FilesError> {
+    let meta = match fs::metadata(path) {
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => return Ok(()),
+        meta => meta.map_err(io(format!("stat {}", path.display())))?,
+    };
+    if meta.is_file() {
+        if !applies {
+            return Ok(());
+        }
+        let mut file = super::read::open(path).map_err(io(format!("open {}", path.display())))?;
+        std::io::Read::read_to_end(&mut file, &mut Vec::new()).map_err(io(format!("read {}", path.display())))?;
+        return Ok(());
+    }
+    if meta.is_dir() && !applies {
+        return Ok(());
+    }
+    warn!(path = %path.display(), applies, "ignore file is not a regular file; the file tree is refused");
+    Err(FilesError::Io(format!("{} is not a regular file", path.display())))
+}
+
+/// The exclude file of the repository `dir` is in, as git resolves it; without git, the one under `dir/.git` that the walker reads.
+fn exclude_file(dir: &Path) -> Result<std::path::PathBuf, FilesError> {
+    match run(dir, ["rev-parse", "--git-path", "info/exclude"], &[0]) {
+        Err(FilesError::NoGit) => Ok(dir.join(".git").join("info").join("exclude")),
+        out => Ok(dir.join(String::from_utf8_lossy(&out?).trim())),
+    }
+}
+
+/// Checks the ignore files the walker reads on opening `folder`: its .gitignore and, for a nested repository, its exclude file.
+fn folder_ignores(folder: &Path, nested: bool) -> Result<(), FilesError> {
+    ignore_file(&folder.join(".gitignore"), true)?;
+    match nested && fs::symlink_metadata(folder.join(".git")).is_ok() {
+        true => ignore_file(&exclude_file(folder)?, true),
+        false => Ok(()),
+    }
+}
+
+/// Checks the ignore files of `dir`'s ancestors, the repository's exclude file and the global excludes file, all of which the walker reads.
+fn ignore_files(dir: &Path, in_repo: bool) -> Result<(), FilesError> {
+    let mut applies = true;
+    for folder in dir.ancestors() {
+        ignore_file(&folder.join(".gitignore"), applies)?;
+        applies &= !(in_repo && fs::symlink_metadata(folder.join(".git")).is_ok());
+    }
+    if in_repo || fs::symlink_metadata(dir.join(".git")).is_ok() {
+        ignore_file(&exclude_file(dir)?, true)?;
+    }
+    let global = match run(dir, ["config", "--path", "--get", "core.excludesFile"], &[0, 1]) {
+        Err(FilesError::NoGit) => String::new(),
+        out => String::from_utf8_lossy(&out?).trim().to_owned(),
+    };
+    let global = match global.is_empty() {
+        false => Some(dir.join(&global)),
+        true => std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()).map(|x| Path::new(&x).join("git")).or_else(|| std::env::home_dir().map(|h| h.join(".config/git"))).map(|g| g.join("ignore")),
+    };
+    match global {
+        Some(global) => ignore_file(&global, true),
+        None => {
+            warn!("no home folder; the global excludes file is not checked");
+            Ok(())
+        }
+    }
+}
+
 /// Entries directly in `folder`, the root also with every changed file; with no folder, every entry, up to `cap` walked; true when the walk stopped there.
 fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>, cap: usize) -> Result<(Vec<FileEntry>, bool), FilesError> {
     let depth = folder.map(|f| if f.is_empty() { 1 } else { f.split('/').count() + 1 });
 
     let in_repo = work_tree(dir)?;
+    ignore_files(dir, in_repo)?;
     let changed: Vec<OsString> = match base.filter(|_| in_repo) {
         Some(base) => {
             let mut changed = paths(run(dir, ["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv", base, "--"], &[0])?)?;
@@ -172,6 +238,8 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>, cap: usize) -> Res
     let (root, want) = (dir.to_path_buf(), folder.map(str::to_owned));
     let over = Arc::new(AtomicBool::new(false));
     let (stop, passed) = (over.clone(), AtomicUsize::new(0));
+    let failed = Arc::new(Mutex::new(None));
+    let fail = failed.clone();
     let walk = WalkBuilder::new(dir)
         .max_depth(depth)
         .ignore_case_insensitive(ignorecase)
@@ -195,6 +263,12 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>, cap: usize) -> Res
                 return false;
             }
             passed.fetch_add(1, Ordering::Relaxed);
+            let opened = e.file_type().is_some_and(|t| t.is_dir()) && depth.is_none_or(|d| e.depth() < d);
+            if opened && let Err(err) = folder_ignores(e.path(), e.depth() > 0) {
+                warn!(path = %e.path().display(), error = %err, "unreadable ignore file; the file walk fails");
+                fail.lock().unwrap().get_or_insert(err);
+                return false;
+            }
             true
         })
         .build();
@@ -236,6 +310,9 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>, cap: usize) -> Res
             }
         }
         entries.push(FileEntry { changed: !is_dir && names.contains(&path), path, dir: is_dir });
+    }
+    if let Some(err) = failed.lock().unwrap().take() {
+        return Err(err);
     }
     let truncated = over.load(Ordering::Relaxed);
     if truncated {

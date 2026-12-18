@@ -402,8 +402,96 @@ async fn per_model_default_levels_and_unrestorable_default_rejection() {
     let arr = events.as_array().unwrap();
     assert!(!arr.iter().any(|e| e["type"] == "text" && e["text"].as_str().is_some_and(|t| t.contains("must-not-run-default"))));
     assert!(arr.iter().any(|e| e["type"] == "error" && e["kind"] == json!("config_rejected")));
-
     stop_core(client3, handle3, weak3).await;
+
+    // Part D (T60a): the same legacy session with its `high` override, cleared while cold, is refused instead of loading with `high` kept.
+    let mut stored: Value = serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+    stored.as_object_mut().unwrap().remove("default_levels");
+    stored["level"] = json!("high");
+    fs::write(&meta_path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+    let (port4, handle4, weak4) = start_core(&dir).await;
+    let mut client4 = Client::connect(port4).await;
+    let refused = client4.fail("session.config", json!({"session": &sid_b, "model": "m1", "level": null})).await;
+    assert_eq!(refused["kind"], json!("config_rejected"), "{refused}");
+    stop_core(client4, handle4, weak4).await;
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// T60a: a cold switch away from an explicit level, on a sticky and a resetting agent, records the new model's default, so a later clear restores it instead of keeping the override or being refused; picking another model with no level, as the composer does, lands on its default.
+#[tokio::test]
+async fn a_cold_switch_away_from_an_override_learns_the_new_models_default() {
+    for (name, sticky, models, want) in [("sticky", true, "m1:medium|high,m4:medium|high", "m4/medium"), ("plain", false, "m1:medium|high,m4:high|low", "m4/high")] {
+        let dir = workdir(&format!("cfg-leave-{name}"));
+        let (data, work, picked, load_dir) = (dir.join("data"), dir.join("work"), dir.join("picked"), dir.join("load"));
+        for d in [&work, &picked, &load_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let mut args: Vec<String> = vec!["--load".into(), load_dir.to_string_lossy().into_owned(), "--config-models".into(), models.into(), "--report-config".into()];
+        if sticky {
+            args.push("--sticky-level".into());
+        }
+        seed_agent(&data, stub_decl("leave", args), &["m1", "m4"]);
+        let (port, handle, weak) = start_core(&dir).await;
+        let mut client = Client::connect(port).await;
+        let created = client.ok("session.create", json!({"dir": work, "agent": "leave", "model": "m1", "level": "high", "text": "l1"})).await;
+        let sid = created["id"].as_str().unwrap().to_owned();
+        client.wait_status(&sid, "waiting").await;
+        let created = client.ok("session.create", json!({"dir": picked, "agent": "leave", "model": "m1", "level": "high", "text": "p1"})).await;
+        let pid = created["id"].as_str().unwrap().to_owned();
+        client.wait_status(&pid, "waiting").await;
+        stop_core(client, handle, weak).await;
+        let (port, handle, weak) = start_core(&dir).await;
+        let mut client = Client::connect(port).await;
+        client.ok("session.config", json!({"session": &pid, "model": "m4", "level": null})).await;
+        client.send_and_wait(&pid, "p2", "waiting").await;
+        let last = client.texts(&pid).await.pop().unwrap();
+        assert!(last.ends_with(&format!("[cfg: {want}]")), "{name} composer pick: {last}");
+        stop_core(client, handle, weak).await;
+        let other = if sticky { "high" } else { "low" };
+        for (step, level) in [("l2", Some(other)), ("l3", None)] {
+            let (port, handle, weak) = start_core(&dir).await;
+            let mut client = Client::connect(port).await;
+            client.ok("session.config", json!({"session": &sid, "model": "m4", "level": level})).await;
+            client.send_and_wait(&sid, step, "waiting").await;
+            let last = client.texts(&sid).await.pop().unwrap();
+            let expect = level.map_or(want.to_owned(), |l| format!("m4/{l}"));
+            assert!(last.ends_with(&format!("[cfg: {expect}]")), "{name} {step}: {last}");
+            stop_core(client, handle, weak).await;
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// T60a: a cold switch to a model whose default level equals the current one records that default, so clearing a later override restores it.
+#[tokio::test]
+async fn cold_switch_to_a_model_with_the_same_default_level_records_it() {
+    let dir = workdir("cfg-same-default");
+    let (data, work, load_dir) = (dir.join("data"), dir.join("work"), dir.join("load"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&load_dir).unwrap();
+    let args = vec!["--load".into(), load_dir.to_string_lossy().into_owned(), "--config-models".into(), "m1:medium|low|high,m4:medium|high".into(), "--report-config".into()];
+    seed_agent(&data, stub_decl("pair", args), &["m1", "m4"]);
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    let created = client.ok("session.create", json!({"dir": work, "agent": "pair", "model": "m1", "level": null, "text": "p1"})).await;
+    let sid = created["id"].as_str().unwrap().to_owned();
+    client.wait_status(&sid, "waiting").await;
+    assert_eq!(client.texts(&sid).await.last().unwrap(), "stub: p1 [cfg: m1/medium]");
+    stop_core(client, handle, weak).await;
+
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    client.ok("session.config", json!({"session": &sid, "model": "m4", "level": null})).await;
+    client.send_and_wait(&sid, "p2", "waiting").await;
+    assert!(client.texts(&sid).await.last().unwrap().ends_with("[cfg: m4/medium]"));
+    client.ok("session.config", json!({"session": &sid, "model": "m4", "level": "high"})).await;
+    client.send_and_wait(&sid, "p3", "waiting").await;
+    assert!(client.texts(&sid).await.last().unwrap().ends_with("[cfg: m4/high]"));
+    client.ok("session.config", json!({"session": &sid, "model": "m4", "level": null})).await;
+    client.send_and_wait(&sid, "p4", "waiting").await;
+    let p4 = client.texts(&sid).await.pop().unwrap();
+    assert!(p4.ends_with("[cfg: m4/medium]"), "the recorded m4 default comes back: {p4}");
+    stop_core(client, handle, weak).await;
     fs::remove_dir_all(&dir).unwrap();
 }
 

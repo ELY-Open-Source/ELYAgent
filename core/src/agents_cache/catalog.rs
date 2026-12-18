@@ -94,6 +94,8 @@ struct CatalogState {
     removed_seqs: HashMap<String, u64>,
     /// Generation of the latest `models`/`current` write per agent.
     models_seqs: HashMap<String, u64>,
+    /// Per agent, the newest spawn generation among the processes and probes that wrote the entry; only a newer one replaces it with another CLI.
+    entry_seqs: HashMap<String, u64>,
     /// Generation of the latest `levels` write per `(agent_id, model_key)`.
     level_seqs: HashMap<(String, String), u64>,
     caps: BTreeMap<String, CachedCaps>,
@@ -152,6 +154,7 @@ impl CatalogCache {
                 inflight: Vec::new(),
                 removed_seqs: HashMap::new(),
                 models_seqs: HashMap::new(),
+                entry_seqs: HashMap::new(),
                 level_seqs: HashMap::new(),
                 caps: saved.caps,
             }),
@@ -169,7 +172,7 @@ impl CatalogCache {
         lock(&self.state)
             .entries
             .get(&decl.id)
-            .filter(|e| e.decl == *decl && e.found == *found)
+            .filter(|e| e.decl == *decl && current(&e.found, found))
             .map(CachedCatalog::to_catalog)
     }
 
@@ -180,7 +183,7 @@ impl CatalogCache {
         if entry.decl != *decl {
             return None;
         }
-        if entry.found == *found {
+        if current(&entry.found, found) {
             Some((entry.to_catalog(), true))
         } else if entry.found.path == found.path {
             Some((entry.to_catalog(), false))
@@ -218,19 +221,8 @@ impl CatalogCache {
         lock(&self.state)
             .entries
             .get(&decl.id)
-            .filter(|e| e.decl == *decl && e.found == *found)
+            .filter(|e| e.decl == *decl && current(&e.found, found))
             .map(|e| e.models.clone())
-    }
-
-    /// Returns cached model choices including a same-path stale entry so toggling a displayed model works while background refresh runs.
-    pub fn models_with_stale(&self, decl: &Decl, found: &Found) -> Option<Vec<Choice>> {
-        let state = lock(&self.state);
-        let entry = state.entries.get(&decl.id)?;
-        if entry.decl == *decl && (entry.found == *found || entry.found.path == found.path) {
-            Some(entry.models.clone())
-        } else {
-            None
-        }
     }
 
     /// Returns cached thought levels recorded for a specific model id.
@@ -238,7 +230,7 @@ impl CatalogCache {
         lock(&self.state)
             .entries
             .get(&decl.id)
-            .filter(|e| e.decl == *decl && e.found == *found)
+            .filter(|e| e.decl == *decl && current(&e.found, found))
             .and_then(|e| e.levels_by_model.get(model).cloned())
     }
 
@@ -251,7 +243,7 @@ impl CatalogCache {
                     return Err(AcpError::Agent(format!("agent {} was removed before catalog probe", decl.id)));
                 }
                 if !refresh
-                    && let Some(hit) = s.entries.get(&decl.id).filter(|e| e.decl == *decl && e.found == *found)
+                    && let Some(hit) = s.entries.get(&decl.id).filter(|e| e.decl == *decl && current(&e.found, found))
                     && s.caps.get(&decl.id).is_some_and(|c| c.decl == *decl && c.found == *found)
                 {
                     return Ok(hit.to_catalog());
@@ -316,6 +308,7 @@ impl CatalogCache {
         s.inflight.retain(|e| e.decl.id != id);
         s.removed_seqs.insert(id.to_owned(), seq);
         s.models_seqs.remove(id);
+        s.entry_seqs.remove(id);
         s.level_seqs.retain(|(agent, _), _| agent != id);
         let had_caps = s.caps.remove(id).is_some();
         if s.entries.remove(id).is_some() || had_caps {
@@ -364,6 +357,8 @@ impl CatalogCache {
         let id = decl.id.clone();
         match s.entries.get(&id).cloned() {
             Some(prev) if prev.decl == decl && prev.found == found => {
+                let spawned = s.entry_seqs.entry(id.clone()).or_default();
+                *spawned = (*spawned).max(spawn_seq);
                 let mut merged = prev.clone();
                 if s.models_seqs.get(&id).is_none_or(|&m| m <= write_seq) {
                     if !preserve_empty_models || !catalog.models.is_empty() {
@@ -386,8 +381,8 @@ impl CatalogCache {
                 }
             }
             _ => {
-                if s.models_seqs.get(&id).is_some_and(|&m| m > spawn_seq) {
-                    return;
+                if s.entry_seqs.get(&id).is_some_and(|&e| e > spawn_seq) {
+                    return debug!(agent = %id, spawn_seq, "catalog of an older CLI process dropped");
                 }
                 let model_key = level_key(catalog.current.as_deref()).to_owned();
                 let mut levels_by_model = BTreeMap::new();
@@ -400,6 +395,7 @@ impl CatalogCache {
                     levels_by_model,
                 };
                 s.models_seqs.insert(id.clone(), spawn_seq);
+                s.entry_seqs.insert(id.clone(), spawn_seq);
                 s.level_seqs.retain(|(agent, _), _| agent != &id);
                 s.level_seqs.insert((id.clone(), model_key), spawn_seq);
                 s.entries.insert(id, entry);
@@ -419,4 +415,9 @@ impl CatalogCache {
             Err(e) => warn!(path = %self.path.display(), error = %e, "cannot serialize catalog cache"),
         }
     }
+}
+
+/// Whether a catalog recorded for `cached` still describes `found`; a CLI whose `--version` failed cannot show it did not change.
+fn current(cached: &Found, found: &Found) -> bool {
+    cached == found && found.version.is_ok()
 }

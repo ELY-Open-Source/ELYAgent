@@ -350,7 +350,9 @@ export function AgentsPage(props: AgentsPageProps) {
   const pageError = signal<AgentErrorDisplay | null>(null);
   const catalogs = signal<ReadonlyMap<string, { catalog: Catalog; signature: string }>>(new Map());
   const latestSigs = signal<ReadonlyMap<string, string>>(new Map());
-  const catalogLoading = signal<ReadonlySet<string>>(new Set());
+  // The signature each running catalog request started under; a request from another CLI version does not block a new one.
+  const catalogLoading = signal<ReadonlyMap<string, string | undefined>>(new Map());
+  const loadingNow = (id: string) => catalogLoading().has(id) && catalogLoading().get(id) === latestSigs().get(id);
   const catalogErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
   const loginErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
   const busyAgents = signal<ReadonlySet<string>>(new Set());
@@ -413,14 +415,9 @@ export function AgentsPage(props: AgentsPageProps) {
       next.delete(id);
       catalogs.set(next);
     }
-    for (const errors of [catalogErrors, loginErrors]) {
-      if (!errors().has(id)) continue;
-      const next = new Map(errors());
-      next.delete(id);
-      errors.set(next);
-    }
+    dropErrors(id);
     if (catalogLoading().has(id)) {
-      const next = new Set(catalogLoading());
+      const next = new Map(catalogLoading());
       next.delete(id);
       catalogLoading.set(next);
     }
@@ -428,11 +425,24 @@ export function AgentsPage(props: AgentsPageProps) {
 
   const catalogFor = (id: string): Catalog | undefined => catalogs().get(id)?.catalog;
 
+  // Errors belong to the CLI version they came from.
+  const dropErrors = (id: string) => {
+    for (const errors of [catalogErrors, loginErrors]) {
+      if (!errors().has(id)) continue;
+      const next = new Map(errors());
+      next.delete(id);
+      errors.set(next);
+    }
+  };
+
   const setAgentsList = (list: AgentInfo[]) => {
     listSeq += 1;
     const nextSigs = new Map<string, string>();
     for (const item of list) {
       nextSigs.set(item.decl.id, agentSignature(item));
+    }
+    for (const [id, sig] of latestSigs()) {
+      if (nextSigs.get(id) !== sig) dropErrors(id);
     }
     latestSigs.set(nextSigs);
 
@@ -520,7 +530,7 @@ export function AgentsPage(props: AgentsPageProps) {
       pageError.set(null);
       catalogs.set(new Map());
       latestSigs.set(new Map());
-      catalogLoading.set(new Set());
+      catalogLoading.set(new Map());
       catalogErrors.set(new Map());
       loginErrors.set(new Map());
       busyAgents.set(new Set());
@@ -613,14 +623,15 @@ export function AgentsPage(props: AgentsPageProps) {
 
   /** Reads an agent's catalog, or signs in by `login` first; a sign-in failure shows on the agent row, and a success clears the catalog error too. */
   const loadCatalog = async (machine: string, agentId: string, login?: string) => {
-    if (catalogLoading().has(agentId)) return;
+    if (loadingNow(agentId)) return;
     const gen = machineGen;
     const cseq = (catalogSeqs.get(agentId) ?? 0) + 1;
     catalogSeqs.set(agentId, cseq);
     const startListSeq = listSeq;
+    const startSig = latestSigs().get(agentId);
     const refresh = catalogFor(agentId) !== undefined;
-    const nextLoading = new Set(catalogLoading());
-    nextLoading.add(agentId);
+    const nextLoading = new Map(catalogLoading());
+    nextLoading.set(agentId, startSig);
     catalogLoading.set(nextLoading);
     const errors = login === undefined ? catalogErrors : loginErrors;
     const clearErr = (from: typeof errors) => {
@@ -648,6 +659,7 @@ export function AgentsPage(props: AgentsPageProps) {
     } catch (e) {
       console.error(`settings.agents: ${login === undefined ? "catalog load" : `login (${login})`} failed for ${machine}/${agentId}: ${e}`);
       if (gen !== machineGen || catalogSeqs.get(agentId) !== cseq || props.machineId() !== machine) return;
+      if (latestSigs().get(agentId) !== startSig) return console.warn(`settings.agents: ${machine}/${agentId} changed since the request; its error is dropped`);
       const nextErr = new Map(errors());
       const shown = classifyAgentError(e);
       nextErr.set(agentId, shown);
@@ -655,16 +667,26 @@ export function AgentsPage(props: AgentsPageProps) {
       if (shown.key === "agents.error.needs_login" && login === undefined) void fetchAgents(machine, false);
     } finally {
       if (gen === machineGen && catalogSeqs.get(agentId) === cseq) {
-        const done = new Set(catalogLoading());
+        const done = new Map(catalogLoading());
         done.delete(agentId);
         catalogLoading.set(done);
       }
     }
   };
 
+  /** Shows an update error on the agent row unless the agent's declaration or version changed since the request began. */
+  const showUpdateError = (machine: string, gen: number, agentId: string, startSig: string | undefined, e: unknown) => {
+    if (gen !== machineGen || props.machineId() !== machine) return;
+    if (latestSigs().get(agentId) !== startSig) return console.warn(`settings.agents: ${machine}/${agentId} changed since the request; its error is dropped`);
+    const nextErr = new Map(catalogErrors());
+    nextErr.set(agentId, classifyAgentError(e));
+    catalogErrors.set(nextErr);
+  };
+
   const enableAllModels = async (machine: string, agentId: string, modelIds: string[]) => {
     if (modelIds.length === 0) return;
     const gen = machineGen;
+    const startSig = latestSigs().get(agentId);
     pageError.set(null);
     await withAgentBusy(agentId, gen, async () => {
       let lastUpdated: Agents | void = undefined;
@@ -674,11 +696,8 @@ export function AgentsPage(props: AgentsPageProps) {
           lastUpdated = await props.onUpdate(machine, { op: "model", agent: agentId, model, on: true });
         } catch (e) {
           console.error(`settings.agents: enable_all(${model}) failed for ${machine}/${agentId}: ${e}`);
-          if (gen === machineGen && props.machineId() === machine) {
-            const nextErr = new Map(catalogErrors());
-            nextErr.set(agentId, classifyAgentError(e));
-            catalogErrors.set(nextErr);
-          }
+          showUpdateError(machine, gen, agentId, startSig, e);
+          lastUpdated = undefined;
           break;
         }
       }
@@ -690,6 +709,7 @@ export function AgentsPage(props: AgentsPageProps) {
 
   const addManualModel = async (machine: string, agentId: string, model: string): Promise<boolean> => {
     const gen = machineGen;
+    const startSig = latestSigs().get(agentId);
     let ok = false;
     const clearedErr = new Map(catalogErrors());
     clearedErr.delete(agentId);
@@ -701,11 +721,7 @@ export function AgentsPage(props: AgentsPageProps) {
         updated = await props.onUpdate(machine, { op: "add_model", agent: agentId, model });
       } catch (e) {
         console.error(`settings.agents: add_model(${model}) failed for ${machine}/${agentId}: ${e}`);
-        if (gen === machineGen && props.machineId() === machine) {
-          const nextErr = new Map(catalogErrors());
-          nextErr.set(agentId, classifyAgentError(e));
-          catalogErrors.set(nextErr);
-        }
+        showUpdateError(machine, gen, agentId, startSig, e);
         return;
       }
       ok = true;
@@ -872,7 +888,7 @@ export function AgentsPage(props: AgentsPageProps) {
                       narrow={narrow}
                       info={() => agents().find((a) => a.decl.id === id)}
                       catalog={() => catalogFor(id)}
-                      loadingCatalog={() => catalogLoading().has(id)}
+                      loadingCatalog={() => loadingNow(id)}
                       catalogError={() => catalogErrors().get(id) ?? null}
                       loginError={() => loginErrors().get(id) ?? null}
                       busy={() => busyAgents().has(id)}

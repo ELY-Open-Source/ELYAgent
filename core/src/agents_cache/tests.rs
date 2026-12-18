@@ -198,9 +198,14 @@ fn catalog_cache_merges_concurrent_models_blocks_stale_resurrection_and_recovers
     let (stale_cat, fresh) = reloaded.get_with_stale(&decl, &upgraded).expect("same-path patch bump must serve stale-while-revalidate");
     assert!(!fresh);
     assert_eq!(stale_cat.models.len(), 2);
-    assert_eq!(reloaded.models_with_stale(&decl, &upgraded).unwrap().len(), 2);
     let moved = Found { path: PathBuf::from("/opt/bin/claude"), ..upgraded.clone() };
     assert!(reloaded.get_with_stale(&decl, &moved).is_none(), "moved executable path must not reuse stale catalog");
+    let silent = Found { version: Err("--version printed nothing".to_owned()), ..found.clone() };
+    let silent_gen = reloaded.next_generation();
+    reloaded.merge_options(decl.clone(), silent.clone(), &opts_a, silent_gen, silent_gen);
+    assert!(reloaded.get(&decl, &silent).is_none(), "T17: a CLI without a version may have changed under the same failure");
+    assert!(reloaded.models(&decl, &silent).is_none() && reloaded.levels_for(&decl, &silent, "alpha").is_none());
+    assert!(reloaded.get_with_stale(&decl, &silent).is_some_and(|(_, fresh)| !fresh), "shown, but refreshed");
 
     let stale_gen = reloaded.next_generation();
     reloaded.remove("claude");
@@ -234,6 +239,13 @@ fn merge_options_separates_spawn_identity_guard_from_same_cli_write_order() {
     let got = cache.get(&decl, &found_v1).unwrap();
     assert_eq!(got.current.as_deref(), Some("m2"));
     assert_eq!(got.levels.len(), 1);
+
+    // 1b. T60a: a v2 probe that started before the v1 process's latest write still replaces the v1 entry.
+    let probe_v2 = cache.next_generation();
+    let hot_v1 = cache.next_generation();
+    cache.merge_options(decl.clone(), found_v1.clone(), &opts_m1, spawn_v1, hot_v1);
+    cache.store_catalog(decl.clone(), found_v2.clone(), &agents::read(&opts_v2), probe_v2, probe_v2);
+    assert_eq!(cache.get(&decl, &found_v2).map(|c| c.models.len()), Some(3), "an old process's fresh write seq does not outrank a newer CLI");
 
     // 2. Upgraded CLI v2 written at newer seq blocks old v1 process even when v1 allocates a newer write_seq.
     let refresh_v2 = cache.next_generation();

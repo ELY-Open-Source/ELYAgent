@@ -29,5 +29,10 @@ fn without_git_installed_the_folder_still_lists() {
     for action in [GitAction::Status, GitAction::Push, GitAction::Commit { message: "m".into() }] {
         assert!(matches!(ely::git::run(&dir, None, action.clone()), Err(ely::files::FilesError::NoGit)), "{action:?}");
     }
+    fs::create_dir_all(dir.join("child/.git/info")).unwrap();
+    fs::write(dir.join("child/.git/info/exclude"), "").unwrap();
+    fs::write(dir.join("child/c.txt"), "c\n").unwrap();
+    assert_eq!(names(ely::files::tree(&dir, None, Some("child")).unwrap()), ["child/c.txt"], "a cloned folder inside lists without git");
+    assert!(names(ely::files::find(&dir, None, "c.txt").unwrap().entries).contains(&"child/c.txt".to_owned()));
     fs::remove_dir_all(&dir).unwrap();
 }

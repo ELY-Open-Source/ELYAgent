@@ -581,7 +581,7 @@ pub(super) fn cap_commands(id: &str, mut commands: Vec<acp::Command>) -> Vec<acp
     commands
 }
 
-/// The first message with whitespace runs collapsed, cut to TITLE_CHARS graphemes and then TITLE_MAX characters without a trailing space; applied on create and on load.
+/// The first message with whitespace runs collapsed, cut to TITLE_CHARS graphemes and then TITLE_MAX characters without a trailing space; applied on create and, from the thread's first message, on load.
 fn title(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let first: String = collapsed.graphemes(true).take(TITLE_CHARS).collect();
@@ -630,14 +630,18 @@ impl Sessions {
                     meta.run.swarm_notice = SwarmNotice::Workflow;
                 }
             }
-            if !meta.run.renamed && !meta.run.titled {
-                meta.title = title(&meta.title);
-            }
             meta.rev = rev.fetch_add(1, Ordering::Relaxed);
             ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
             let mut thread = Thread::open(&dir.join(MAIN))?;
             let mut events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
             reconcile_pending(&mut thread, &meta, &mut events)?;
+            if !meta.run.renamed && !meta.run.titled {
+                let first = events.iter().find_map(|e| match &e.kind {
+                    Kind::User { text, .. } => Some(text.as_str()),
+                    _ => None,
+                });
+                meta.title = title(first.unwrap_or(&meta.title));
+            }
             if events.is_empty() {
                 drop(thread);
                 discard(&dir)?;

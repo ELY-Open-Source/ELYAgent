@@ -61,16 +61,35 @@ fn raw_command(input: &Value) -> Option<&Value> {
     input.get("command").or_else(|| input.get("CommandLine"))
 }
 
-/// Command text for logs and probes; shell wrappers other than `cmd` are unwrapped.
-pub fn command(input: &Value) -> Option<String> {
+/// A tool call's command: shell text, or an argv no shell reads.
+pub enum Cmd {
+    Shell(String),
+    Argv(Vec<String>),
+}
+
+/// The command of a tool call's input; shell wrappers other than `cmd` are unwrapped.
+pub fn parse(input: &Value) -> Option<Cmd> {
     match raw_command(input)? {
-        Value::String(s) => Some(unwrap_shell(s).to_owned()),
+        Value::String(s) => Some(Cmd::Shell(unwrap_shell(s).to_owned())),
         Value::Array(parts) => match strings(parts)?.as_slice() {
-            [shell, flag, script] if is_wrapper(shell, flag) => Some(unwrap_shell(script).to_owned()),
-            parts => Some(parts.join(" ")),
+            [shell, flag, script] if is_wrapper(shell, flag) => Some(Cmd::Shell(unwrap_shell(script).to_owned())),
+            parts => Some(Cmd::Argv(parts.iter().map(|p| (*p).to_owned()).collect())),
         },
         _ => None,
     }
+}
+
+/// Command text for logs and probes.
+pub fn command(input: &Value) -> Option<String> {
+    parse(input).map(|c| match c {
+        Cmd::Shell(text) => text,
+        Cmd::Argv(words) => words.join(" "),
+    })
+}
+
+/// True when `input` runs `git --no-optional-locks status` as the read-only Worker rule reads it.
+pub fn git_status(input: &Value) -> bool {
+    words(input).is_some_and(|w| read_only_git(&w) && w[2] == "status")
 }
 
 /// Raw text is checked before any trim or unwrap, so control and non-ASCII characters never reach the split.

@@ -311,6 +311,7 @@ pub fn read_before(path: &Path, before: Option<u64>, limit: usize) -> anyhow::Re
             events.push(event);
         }
     }
+    ensure!(!buf.is_empty() || newer == Some(1), "{}: the first event has seq {newer:?}, not 1", path.display());
     events.reverse();
     Ok(events)
 }
@@ -434,11 +435,16 @@ mod tests {
         let gap = dir.join("gap.jsonl");
         fs::write(&gap, format!("{old_line}\n{new_line}\n")).unwrap();
         let broken = read_before(&gap, None, 200).err().map(|e| format!("{e:#}"));
+        let headless = dir.join("headless.jsonl");
+        fs::write(&headless, format!("{new_line}\n")).unwrap();
+        let headless = (read_before(&headless, None, 200).err().map(|e| format!("{e:#}")), read_before(&headless, Some(3), 200).is_err());
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((newest, page, older, none), (vec![4, 5], vec![2, 3], vec![1, 2], vec![]));
         assert_eq!(all, forward);
         assert_eq!(all[1].kind, Kind::Text { text: long });
         assert!(broken.as_ref().is_some_and(|e| e.contains("seq 1 at byte 0 breaks the sequence")), "{broken:?}");
+        assert!(headless.0.as_ref().is_some_and(|e| e.contains("the first event has seq Some(3), not 1")), "{headless:?}");
+        assert!(headless.1, "a page that reads down to byte 0 checks the start too");
     }
 
     #[test]

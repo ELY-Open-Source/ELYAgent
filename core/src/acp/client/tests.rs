@@ -156,7 +156,7 @@ fn worker_mode_lost_while_preparing_refuses_ready_and_option_lists_count_by_gene
     let config = Worker { mode: "plan".into(), option: Some("mode".into()), track: true };
     assert_eq!(listed(&mirrored, &[mode("plan"), model.clone()]), Some("plan".into()));
     assert_eq!(listed(&mirrored, &[mode("default")]), Some("default".into()));
-    assert_eq!(listed(&mirrored, &[model.clone()]), Some(String::new()));
+    assert_eq!(listed(&mirrored, std::slice::from_ref(&model)), Some(String::new()));
     assert_eq!(listed(&separate, &[mode("default")]), None, "an option that never offered the Worker mode does not track it");
     assert_eq!(listed(&config, &[disguised]), Some(String::new()), "the same id outside the Mode category is not the Worker option");
 
@@ -168,7 +168,7 @@ fn worker_mode_lost_while_preparing_refuses_ready_and_option_lists_count_by_gene
     assert!(lock(&routes).get("opencode").is_some_and(|r| r.worker.is_none()), "another generation's answer holds nothing");
     hold(&routes, "opencode", claim.epoch, config.clone());
     claim.ready(Some(config)).expect("ready");
-    assert_eq!(lose(&routes, "opencode", Some(old), |w| listed(w, &[model.clone()])), None, "a reply to an earlier generation changes nothing");
+    assert_eq!(lose(&routes, "opencode", Some(old), |w| listed(w, std::slice::from_ref(&model))), None, "a reply to an earlier generation changes nothing");
     assert!(usable(&routes, "opencode", false).is_ok());
     assert_eq!(lose(&routes, "opencode", None, |w| listed(w, &[mode("plan")])), None);
     assert_eq!(lose(&routes, "opencode", None, |w| listed(w, &[model])), Some(String::new()));

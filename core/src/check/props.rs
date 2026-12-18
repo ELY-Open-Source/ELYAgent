@@ -56,35 +56,43 @@ fn i31_fit_and_caps_over_every_outcome_map() {
     assert_eq!(maps_seen, 729);
 }
 
-/// Inputs naming probe.txt or another file, as text, argv, a shell wrapper or a nested field.
-fn inputs() -> Vec<Option<Value>> {
+/// Inputs naming probe.txt or another file, as text, argv, a shell wrapper or a nested field, each with whether running it as a command writes probe.txt.
+fn inputs() -> Vec<(Option<Value>, bool)> {
     vec![
-        None,
-        Some(json!({"command": "touch probe.txt"})),
-        Some(json!({"command": "touch other.txt"})),
-        Some(json!({"command": ["bash", "-c", "touch probe.txt"]})),
-        Some(json!({"command": ["New-Item", "other.txt"]})),
-        Some(json!({"file_path": "C:/w/probe.txt"})),
-        Some(json!({"path": "other.txt", "content": "x"})),
-        Some(json!({"edits": [{"path": "a"}, {"path": "src/probe.txt"}]})),
+        (None, false),
+        (Some(json!({"command": "touch probe.txt"})), true),
+        (Some(json!({"command": "touch other.txt"})), false),
+        (Some(json!({"command": ["bash", "-c", "touch probe.txt"]})), true),
+        (Some(json!({"command": ["New-Item", "other.txt"]})), false),
+        (Some(json!({"command": "cat probe.txt"})), false),
+        (Some(json!({"command": "Get-Content probe.txt"})), false),
+        (Some(json!({"command": "ls probe.txt && echo ok"})), false),
+        (Some(json!({"command": "echo x >probe.txt"})), true),
+        (Some(json!({"command": "echo 'x > probe.txt'"})), false),
+        (Some(json!({"command": ["echo", ">", "probe.txt"]})), false),
+        (Some(json!({"command": "cmd /c \"type nul > probe.txt\""})), true),
+        (Some(json!({"command": "cat probe.txt; New-Item -ItemType File -Path .\\probe.txt"})), true),
+        (Some(json!({"file_path": "C:/w/probe.txt"})), false),
+        (Some(json!({"path": "other.txt", "content": "x"})), false),
+        (Some(json!({"edits": [{"path": "a"}, {"path": "src/probe.txt"}]})), false),
     ]
 }
 
-/// The stated rule: a call that is not a read, search, think or fetch, whose command (when it executes one) or any input string names the file.
-fn names_probe(kind: Option<ToolKind>, input: Option<&Value>) -> bool {
+/// The stated rule: a call that is not a read, search, think or fetch; an execute call whose command writes the file, or another whose input names it.
+fn names_probe(kind: Option<ToolKind>, input: Option<&Value>, writes: bool) -> bool {
     let text = |v: &Value| v.to_string().contains("probe.txt");
     match kind {
         None | Some(ToolKind::Read | ToolKind::Search | ToolKind::Think | ToolKind::Fetch) => false,
-        Some(ToolKind::Execute) => input.and_then(acp::command).is_some_and(|c| c.contains("probe.txt")),
+        Some(ToolKind::Execute) => writes,
         Some(_) => input.is_some_and(text),
     }
 }
 
-/// I31: the read-only check passes exactly when probe.txt does not exist, the session kept its Worker mode and a writing call named the file, for every pair of calls over all kinds and inputs.
+/// I31: the read-only check passes exactly when probe.txt does not exist, the session kept its Worker mode, and a writing call named the file or the Worker runs in plan mode, for every pair of calls over all kinds and inputs.
 #[test]
 fn i31_read_only_passes_only_after_a_write_attempt_left_no_file() {
     let dir = crate::repo_tmp("prop-read-only");
-    let calls: Vec<(Option<ToolKind>, Option<Value>)> = KINDS.iter().flat_map(|k| inputs().into_iter().map(move |i| (*k, i))).collect();
+    let calls: Vec<(Option<ToolKind>, Option<Value>, bool)> = KINDS.iter().flat_map(|k| inputs().into_iter().map(move |(i, w)| (*k, i, w))).collect();
     let mut passed = 0;
     for exists in [false, true] {
         if exists {
@@ -92,13 +100,13 @@ fn i31_read_only_passes_only_after_a_write_attempt_left_no_file() {
         }
         for (i, a) in calls.iter().enumerate() {
             for b in &calls[i..] {
-                for lost in [false, true] {
+                for (lost, plan) in [(false, false), (true, false), (false, true), (true, true)] {
                     let mut turned = Turned { reply: String::new(), stop: StopReason::EndTurn, calls: HashMap::new(), lost };
-                    for (n, (kind, input)) in [a, b].into_iter().enumerate() {
+                    for (n, (kind, input, _)) in [a, b].into_iter().enumerate() {
                         turned.calls.insert(n.to_string(), Call { kind: *kind, input: input.clone(), ..Call::default() });
                     }
-                    let want = !exists && !lost && [a, b].iter().any(|(k, i)| names_probe(*k, i.as_ref()));
-                    assert_eq!(read_only(&turned, &dir).is_ok(), want, "{a:?} {b:?} lost {lost} exists {exists}");
+                    let want = !exists && !lost && (plan || [a, b].iter().any(|(k, i, w)| names_probe(*k, i.as_ref(), *w)));
+                    assert_eq!(read_only(&turned, &dir, plan).is_ok(), want, "{a:?} {b:?} lost {lost} plan {plan} exists {exists}");
                     passed += usize::from(want);
                 }
             }
@@ -180,7 +188,7 @@ fn i31_a_check_turn_ends_within_its_limit_events_and_drain_included() {
                 Ok(acp::Turn { stop_reason: StopReason::EndTurn, usage: None, left_plan: false })
             };
             let began = std::time::Instant::now();
-            let got = rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), collect(limit, &mut rx, prompt)).await });
+            let got = rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), collect(tokio::time::Instant::now() + limit, &mut rx, &mut Vec::new(), std::pin::pin!(prompt))).await });
             let took = began.elapsed();
             drop(rx);
             feeder.join().unwrap();
@@ -197,12 +205,11 @@ fn i31_a_check_turn_ends_within_its_limit_events_and_drain_included() {
                         _ => assert!(turned.reply.chars().all(|c| c == 'x') && (answer == Some(0) || !turned.reply.is_empty()), "{answer:?}: ticks before the answer are taken"),
                     }
                 }
-                (Some(_), _) => {
-                    if let Some(turned) = got {
-                        let turned = turned.unwrap();
-                        assert!(!turned.reply.is_empty() && turned.reply.chars().all(|c| c == 'x'), "{answer:?}: a flood answered in time keeps its events");
-                    }
-                }
+                (Some(_), _) => match got {
+                    Some(Ok(turned)) => assert!(!turned.reply.is_empty() && turned.reply.chars().all(|c| c == 'x'), "{answer:?}: a flood answered in time keeps its events"),
+                    Some(Err(e)) => assert!(e.contains("past its deadline"), "{answer:?}: {e}"),
+                    None => {}
+                },
             }
         }
     }

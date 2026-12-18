@@ -147,8 +147,7 @@ async fn apply_one(
 /// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring saved defaults on cold clears) and returning the latest config options seen.
 pub(super) async fn open_session(
     conn: &Connection,
-    dir: &Path,
-    acp: Option<&str>,
+    (dir, acp): (&Path, Option<&str>),
     policy: Policy,
     modes: [Option<&str>; 2],
     [model, level]: [&Option<String>; 2],
@@ -174,9 +173,8 @@ pub(super) async fn open_session(
     let mut config = session.config;
     if let Some(m) = model.as_deref() {
         let prev_model = current_of(&config, SessionConfigOptionCategory::Model);
-        // When resuming cold with `level: None` onto a different model, restore the loaded model's saved default first so sticky agents don't carry an override across models.
+        // Before resuming cold onto a different model, restore the loaded model's saved default, so the switch shows the new model's own default rather than a carried override.
         if acp.is_some()
-            && level.is_none()
             && prev_model.as_deref() != Some(m)
             && let Some(prev_def) = default_levels.get(level_key(prev_model.as_deref())).and_then(|d| d.as_deref())
             && has_choice(&config, SessionConfigOptionCategory::ThoughtLevel, prev_def)
@@ -189,6 +187,7 @@ pub(super) async fn open_session(
             }
         }
         let level_before = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
+        let at_default = default_levels.get(level_key(prev_model.as_deref())).is_some_and(|d| *d == level_before);
         let (res, next) = apply_one(conn, &session.id, config, SessionConfigOptionCategory::Model, m).await;
         config = next;
         if let Err(e) = res {
@@ -196,7 +195,7 @@ pub(super) async fn open_session(
         }
         let resolved_m = current_of(&config, SessionConfigOptionCategory::Model);
         let obs_level = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
-        if acp.is_none() || obs_level != level_before {
+        if acp.is_none() || obs_level != level_before || at_default {
             default_levels.entry(level_key(resolved_m.as_deref()).to_owned()).or_insert(obs_level);
         }
     }
@@ -261,9 +260,9 @@ async fn reconfigure(
 
     if model_changed {
         let prev_model = current_of(&config, SessionConfigOptionCategory::Model);
-        // If leaving an explicit level override toward a new model with default level, restore the prior model's default first so sticky agents do not carry the override.
-        if level.is_none()
-            && applied.level.is_some()
+        // Leaving an explicit level for another model restores the prior model's default first, so the switch shows the new model's own default rather than a carried override.
+        if applied.level.is_some()
+            && model.as_deref().is_none_or(|m| prev_model.as_deref() != Some(m))
             && let Some(prev_def) = default_levels.get(level_key(prev_model.as_deref())).and_then(|d| d.as_deref())
             && has_choice(&config, SessionConfigOptionCategory::ThoughtLevel, prev_def)
             && current_of(&config, SessionConfigOptionCategory::ThoughtLevel).as_deref() != Some(prev_def)
@@ -407,6 +406,16 @@ impl Sessions {
         if s.meta.model == model && s.meta.level == level && s.meta.permission == permission {
             return Ok(s.meta.clone());
         }
+        let switches = model.is_some() && model != s.meta.model;
+        let known = match model.as_deref().or(s.meta.model.as_deref()) {
+            Some(m) => s.meta.run.default_levels.contains_key(level_key(Some(m))),
+            None => s.meta.run.default_levels.len() == 1,
+        };
+        if s.agent.is_none() && s.meta.acp.is_some() && s.meta.level.is_some() && level.is_none() && !switches && !known {
+            warn!(session = %id, ?model, level = ?s.meta.level, "cold level reset refused: no default level is recorded for the session's model");
+            let current = s.meta.level.clone();
+            return Err(SessionError::Agent(AcpError::ConfigRejected { id: "thought_level".to_owned(), value: "default".to_owned(), current }.into()));
+        }
         let meta = Meta { model, level, permission, ..s.meta.clone() };
         s.save_meta(&self.root, &meta, false).map_err(SessionError::Store)?;
         s.meta = meta;
@@ -519,7 +528,7 @@ impl Sessions {
             let modes = [decl.main.mode.as_deref(), decl.worker.mode.as_deref()];
             let (http, sse) = conn.mcp();
             let servers = crate::mcp::for_session(&self.data, id, http, sse).map_err(|e| anyhow!("{e}"))?;
-            let (res, options) = open_session(&conn, &meta.dir, meta.acp.as_deref(), Policy::Plan, modes, [&meta.model, &meta.level], &meta.run.default_levels, servers).await;
+            let (res, options) = open_session(&conn, (&meta.dir, meta.acp.as_deref()), Policy::Plan, modes, [&meta.model, &meta.level], &meta.run.default_levels, servers).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
             let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), Opening::of(&res));
             self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps));
@@ -544,15 +553,20 @@ impl Sessions {
         conn.adopt(&opened.id, to_main, Some(to_meta), &mut raw);
         tokio::spawn(unrouted(raw));
         let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, identity, opened.home));
-        match self.keep(id, epoch, &agent)? {
-            true => {
+        match self.keep(id, epoch, &agent) {
+            Ok(true) => {
                 info!(session = %id, acp = %agent.session, "agent connected");
                 tokio::spawn(Sessions::metadata(Arc::downgrade(self), Arc::downgrade(&agent), id.to_owned(), from_meta));
                 Ok(agent)
             }
-            false => {
+            Ok(false) => {
                 close(&agent).await;
                 Err(AcpError::UnknownSession(id.to_owned()).into())
+            }
+            Err(e) => {
+                error!(session = %id, error = %format!("{e:#}"), "agent not kept; it closes");
+                close(&agent).await;
+                Err(e)
             }
         }
     }
@@ -561,14 +575,13 @@ impl Sessions {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&meta.agent, meta.model.as_deref())
     }
 
-    /// Stores the agent and its ACP session id and clears the previous agent's commands and context; false when the session is gone or startup was cancelled. The turn's error path closes the agent if saving fails.
+    /// Stores the agent and its ACP session id and clears the previous agent's commands and context; false when the session is gone or startup was cancelled. The agent is installed only after the save succeeds.
     fn keep(&self, id: &str, epoch: u64, agent: &Arc<Agent>) -> anyhow::Result<bool> {
         let mut live = self.lock();
         let Some(s) = live.get_mut(id).filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch) else { return Ok(false) };
         let stale = !s.meta.commands.is_empty() || s.meta.context.is_some() || !s.meta.permits.is_empty();
         s.close_asks(Resolution::Cancelled).context("close the previous agent's permission requests")?;
         agent.conn.set_policy(&agent.session, s.meta.permission.policy());
-        s.agent = Some(agent.clone());
         let defaults = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).default_levels.clone();
         if stale || s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults {
             let mut meta = Meta { acp: Some(agent.session.clone()), commands: Vec::new(), context: None, ..s.meta.clone() };
@@ -579,6 +592,7 @@ impl Sessions {
                 s.publish_meta();
             }
         }
+        s.agent = Some(agent.clone());
         Ok(true)
     }
 }

@@ -82,7 +82,7 @@ impl ScanCache {
         let resolved = tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
             for (i, id, detect) in pairs {
-                match which::which_in(&detect, Some(&path_owned), ".") {
+                match crate::agents::which(&detect, &path_owned) {
                     Ok(path) => {
                         let stamp = file_stamp(&path);
                         out.push((i, id, path, stamp));

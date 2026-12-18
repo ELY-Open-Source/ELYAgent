@@ -682,7 +682,33 @@
   - T15：遗留项已在 T16 修复，无改动。
   - 已测：三机全量 35 组通过（2026-12-18）；第 2 次打回后问 advisor 根因（Via 同时决定盯哪条通道、配置项身份取自回复；脚本断言文本长相），按其判断修。
   - 未解决（第 3 轮审查，3 轮未过，留给 T139a）：① T12：`listed` 先取列表里第一个 Mode 类配置项再比 id（`routing.rs:74`、`event.rs:198–199`），切模型后列表在前面新增另一个 Mode 类项、原 `mode` 仍为 Mode/plan 时误判消失，后续 prompt 被拒；应按 id 找、再核对类别。② T05：`exp5-block.ps1` 把任意位置出现 `id=x` 的行都归给 x、从整行找 nonce，后一个调用标题含 `id=x NONCE …` 时选中没输出 nonce 的 x；应只看该调用自己的输出字段。③ T05：`Sort-Object -Unique` 忽略大小写，`x` 与 `X` 两个调用只留一个，之后区分大小写筛行，真正的调用被漏掉。
-- [ ] T117 [!] 复审批次 2（Core）：T04 T17 T18 T20 T26 T55 T59 T60a；另含 V104（FIFO 忽略文件卡住列目录）。
+- [!] T117 复审批次 2（Core）：T04 T17 T18 T20 T26 T55 T59 T60a；另含 V104（FIFO 忽略文件卡住列目录）。
+  - T04：`worker_probe` 的执行类调用只在命令写 probe.txt 时算写入尝试（与 `ely check` 共用 `check::writes`）；git status 只认 `acp::git_status`：经只读规则切词后 argv 为 `git --no-optional-locks status`，带路径的 `& '...git.exe'` 不再算（与只读放行规则一致）。
+  - T17：③ 版本探测失败的条目不算新鲜（`catalog::current`），这类 agent 每次重探模型目录，能力与登录状态不受影响（假设）；④ `read_before` 读到第 0 字节时要求首条序号为 1；⑤ PATH 不含任何目录时不按名字查找 agent（`agents::which`，绝对路径照常解析）。
+  - T18：③ 列目录前自行读一遍会话目录及其上级、以及走到并会展开的文件夹里的 `.gitignore`，存在但不是可读普通文件即失败（ignore crate 会吞掉该错误）；④ `files.diff` 先核对目录再答 no_git。V104：上述检查以不阻塞方式打开，FIFO 即报「不是普通文件」，walker 不会再打开它；检查与 walker 打开之间换成 FIFO 的竞态仍在（ignore crate 无打开钩子）。
+  - T20：① 执行类调用按命令切段判定写入（写入程序带该文件参数，或输出重定向到它），probe.txt 用 `symlink_metadata` 判存在；② 长命令只认真正运行脚本的调用（脚本本身为程序，或 shell 的首个参数、`-File` 的值），完成时刻取第一次 Completed；③ 期限在发 prompt 前定，期限后才到的回复记失败；④ 超时后取消并最多再等 30 秒，仍未结束则下一项检查换新会话；⑤ 轮内与轮间的配置项更新写回 `Probe.config`，模型检查读最新列表。⑥ 见审查第 1、2 轮后的处理。剩余：长命令按整秒比较，调用晚到不足 1 秒仍判覆盖（V45 附注），留 T139a。
+  - T26：① 未改名、未生成标题的会话读入时按线程首条用户消息重算标题（旧数据开头 30 个空格时不再是空标题）；② 已在 T27 修。
+  - T55：① `keep` 保存成功后才装上 agent，保存失败时 `connect` 关闭该 agent 并报错；② 多线程运行时下在 16 MB 检查点期间停止，去掉 `turn_cancelled` 守卫即失败；③ 由真实 `start()` 保存的 `session.json` 加截短的线程重开，去掉对账即失败。①的竞态窗口无确定性复现，测试覆盖保存失败后不复用。
+  - T59：① 启用模型的探测前后在设置锁内按所点声明复核；② 同 id 被替换成别的声明时回 `unknown_agent`（假设）；③ 预检用精确 Found 的目录；④ 前端：签名变了的 agent 丢掉旧的目录错误，加载态按发起时的签名判定，旧签名的请求不挡新签名加载。
+  - T60a：① 冷清除强度在无默认记录时回 `config_rejected`；② 冷切到默认强度相同的模型也记默认；④ 目录条目替换按条目最新 spawn 代际（同键合并取较大者），旧热进程以新 write_seq 写入不再挡住新 CLI 的探测。
+  - 已测（Windows）：clippy 0 告警；lib、agents_update、session、session_config、worker_probe 例子与 `nsh test .` 通过；每个修复的变异都使对应测试失败。顺带把 `open_session` 的目录与 ACP 会话合成一个参数（clippy 参数上限）。
+  - 审查第 1 轮（不通过，11 项）后已修：
+    - T20/T04 写入与运行：新增 `check/shell.rs`，按引号与 `; | & && >` 切词，argv 字面不再当 shell 解析（`acp::parse` 区分 shell 文本与 argv），`-c`/`-Command`/`cmd /c` 的脚本递归判定；只认命令自身程序或 shell 的脚本参数运行脚本（`nohup sh block.sh &` 不再算）。`worker_probe` 用原始输入判定，probe.txt 存在与否用 `symlink_metadata`，非 NotFound 的错误即失败。
+    - T20：settle 与 model 的收尾只取已排队的事件；collect 期间的配置项直接写回探测，超时与失败的一轮也不丢。
+    - T20⑥/V92：内置 OpenCode 声明（Worker 为 `plan` 模式，A68 实测无写工具）未丢模式且没建 probe.txt 即通过，记 info 日志；`Outcome::Pass` 没有说明字段，理由记在此处与日志，不进 `support.json`（偏离：不加字段）。opencode 重跑 `check_probe` 更新 `support.json`。
+    - T18③/V104：忽略文件规则见第 2 轮后。全局文件取 `git config --path --get core.excludesFile`，未设时取 `$XDG_CONFIG_HOME/git/ignore` 或 `~/.config/git/ignore`（假设：与 git 相同的取法）。
+    - T59③：模型变更在目录探测后复核安装，`Found` 变了就整轮重来；测试原地升级（改 mtime）后目录探测两次，去掉复核即失败。
+    - T60a②：冷切换离开显式强度时先恢复旧模型默认，再记新模型默认（不只限 `level: None`）；测试非粘性与粘性 agent 各一，去掉该改动即失败。①见第 2 轮后。
+    - V42 记为部分修复：同版本新条目的序号问题转 T139a。
+  - 审查第 2 轮（不通过，11 项）；顾问 (b) 判断根因：shell 判定是启发式，永远可构造反例；忽略文件、冷切模型、plan 例外与前端是规则定错，先写规则再实现。规则与处理：
+    - 忽略文件规则：walker 会打开的忽略文件（各级上级与走到并展开的文件夹的 `.gitignore`、仓库与走到的子仓库的 `info/exclude`（`git rev-parse --git-path`）、全局 excludes）要么不存在，要么是能读完的普通文件，否则拒绝；000 权限即拒绝（B400）；所在文件夹不可搜索（stat 报无权限）时跳过，该文件夹本身不会被走到；仓库上级的 `.gitignore` 只在是 FIFO 或设备时拒绝（walker 会读它但不用它的规则）。检查排在所有会读忽略文件的 git 调用（`diff --name-only`、`ls-files --others`）之前。未采纳顾问「上级也一律全查」：第 1 轮已把仓库上级的同名文件夹判为误拒。
+    - 冷切模型规则：冷态下只拒绝「模型不变（或不给模型）且清掉显式强度」而会话模型无默认记录的情况；查的是会话当前模型的键，不给模型且会话也无模型时，只有一条记录才算已知。换模型且强度为空即用新模型默认，不拒绝。
+    - plan 例外只给实测过的内置声明（与 `agents::builtin()` 中的声明完全相同），自定义 agent 的同名模式不享受；`Outcome::Pass` 无说明字段，理由记在 invariants（V92）与日志，不进 `support.json`。
+    - 前端：「全部启用」与手动添加模型失败时，同样按发起时的签名核对，签名变了丢掉错误。
+    - shell：`-c`/`-Command`/`/c` 只认第一个非选项词之前的选项。
+    - 已知限制（不再加规则）：⑦ 写入判定认写入程序的文件参数、输出重定向与 shell 的 `-c` 内文；`Set-Content -Value probe.txt`、`touch foo=probe.txt`、注释里的重定向会被误判为写入尝试，方向是只读检查在没有真实尝试时通过。`sh -n block.sh` 会被误判为运行脚本。⑥ `Found` 不含文件戳：原地升级且新旧版本探测都失败、又落在目录探测窗口内时检测不到升级（不用「版本失败即视为变了」，否则不支持 `--version` 的自定义 agent 永远启用不了模型）。手动模型短名与 agent 回报的长 id 不同时，冷态清强度会被拒（不加别名映射）。`info/exclude` 为 FIFO 时，`files.diff`、`session.git` 与检查点里的 git 调用本身会阻塞（git 的行为，不在本条范围）。
+  - 审查第 3 轮（不通过，7 项，report zik5nytm5h0935nkq279awrq）。提交前修了本轮引入的两处回归（未经复审）：③ 无 git 时子文件夹的 `.git` 让列目录失败（`exclude_file` 无 git 时取 `.git/info/exclude`，会话根有 `.git` 也检查；`tests/no_git.rs` 加子仓库）；⑥ 「全部启用」中途失败后仍用失败前的列表覆盖（失败后改为重读列表）。⑦ I23 记录已改。
+  - 未解决（转 T139a）：① 带 base 时子文件夹的 FIFO `.gitignore` 会先被 `git ls-files --others --exclude-standard` 读到而阻塞（检查只覆盖会话根与上级）；② 外层仓库的 `info/exclude` 为 FIFO 时，ignore crate 为每级上级加载 exclude，仍会阻塞；④ 全局 excludes 只取 `git config --get` 报出的值，仓库本地配置覆盖时，ignore crate 独立读到的全局文件未检查；⑤ 粘性强度的 agent 冷切换时，恢复旧默认后的强度被当成新模型的默认（新模型真实默认不同则记错），旧会话无默认记录时换模型沿用覆盖值；以及第 2 轮已写明的限制（写入判定启发式、`sh -n`、Found 不含文件戳、短名、git 自身读 FIFO exclude）。
 - [ ] T118 [!] 复审批次 3（Core）：T16 T67 T68 T69 T70 T71 T72 T87。
 
 ### 9.4 工作流

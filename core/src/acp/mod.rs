@@ -4,7 +4,7 @@ mod permission;
 
 pub use client::{Connection, Home, PLAN, Policy, Session, Turn, spawn};
 pub use event::{AcpError, Ask, Auth, Caps, Choice, Command, Event, Media, Part, Permit, Step, Tool};
-pub use permission::{approve, command, worker_permission};
+pub use permission::{Cmd, approve, command, git_status, parse, worker_permission};
 
 use std::time::Duration;
 

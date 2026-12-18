@@ -269,6 +269,7 @@ fn a_session_directory_turned_into_a_link_is_refused() {
         ("read", read(&link, "edited.txt").map(|_| ())),
         ("tree", tree(&link, base.as_deref(), None).map(|_| ())),
         ("diff", diff(&link, base.as_deref()).map(|_| ())),
+        ("diff without a base", diff(&link, None).map(|_| ())),
         ("git status", git(crate::protocol::GitAction::Status)),
         ("git commit", git(crate::protocol::GitAction::Commit { message: "m".into() })),
     ];
@@ -513,6 +514,123 @@ fn a_folder_past_the_limit_is_not_opened() {
     let stopped = stopped.unwrap();
     assert!(stopped.1 && stopped.0.iter().map(|e| e.path.as_str()).collect::<Vec<_>>() == ["a"], "{stopped:?}");
     assert!(matches!(whole, Err(FilesError::Io(_))), "a broken ignore file fails a walk that reaches it: {whole:?}");
+}
+
+/// T18: an ignore file the walker cannot read, here a folder named `.gitignore`, fails the listing instead of being passed over.
+#[test]
+fn an_unreadable_ignore_file_fails_the_listing() {
+    let dir = tmp("files-ignore-dir");
+    fs::create_dir_all(dir.join("sub/.gitignore")).unwrap();
+    let (root, sub) = (tree(&dir, None, None), tree(&dir, None, Some("sub")));
+    let whole = listing(&dir, None, FIND_SCAN);
+    fs::create_dir(dir.join(".gitignore")).unwrap();
+    let top = tree(&dir, None, None);
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(root.is_ok_and(|r| r.len() == 1), "the root does not open sub");
+    for (name, r) in [("sub", sub.map(|_| ())), ("whole", whole.map(|_| ())), ("top", top.map(|_| ()))] {
+        assert!(matches!(&r, Err(FilesError::Io(e)) if e.contains(".gitignore")), "{name}: {r:?}");
+    }
+}
+
+/// V104: an exclude file that is not a regular file fails the listing; a folder named .gitignore above the repository, which git does not read, does not.
+#[test]
+fn only_ignore_files_git_reads_are_held_to_being_files() {
+    let outer = tmp("files-ignore-outer");
+    fs::create_dir_all(outer.join(".gitignore")).unwrap();
+    let dir = outer.join("repo");
+    fs::create_dir(&dir).unwrap();
+    git_ok(&dir, &["init", "-q"]);
+    fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let above = tree(&dir, None, None);
+    let info = dir.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    let _ = fs::remove_file(info.join("exclude"));
+    fs::create_dir(info.join("exclude")).unwrap();
+    let exclude = tree(&dir, None, None);
+    fs::remove_dir_all(&outer).unwrap();
+    assert!(above.is_ok_and(|r| r.iter().any(|e| e.path == "a.txt")), "a folder above the repository is not read");
+    assert!(matches!(&exclude, Err(FilesError::Io(e)) if e.contains("exclude") && e.contains("not a regular file")), "{exclude:?}");
+}
+
+/// V104: a nested repository's exclude file is held to the same rule when the walk opens that repository.
+#[test]
+fn a_nested_repositorys_exclude_file_is_checked() {
+    let dir = repo("files-nested-exclude");
+    let child = dir.join("child");
+    fs::create_dir(&child).unwrap();
+    git_ok(&child, &["init", "-q"]);
+    fs::write(child.join("c.txt"), "c\n").unwrap();
+    let before = listing(&dir, None, FIND_SCAN);
+    let info = child.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    let _ = fs::remove_file(info.join("exclude"));
+    fs::create_dir(info.join("exclude")).unwrap();
+    let (whole, root) = (listing(&dir, None, FIND_SCAN), tree(&dir, None, None));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(before.is_ok_and(|(r, _)| r.iter().any(|e| e.path == "child/c.txt")), "the nested repository is walked");
+    assert!(matches!(&whole, Err(FilesError::Io(e)) if e.contains("exclude")), "{whole:?}");
+    assert!(root.is_ok(), "listing the root does not open child");
+}
+
+/// V104: with a base, a FIFO exclude file fails the listing before git's untracked scan could block on it.
+#[cfg(unix)]
+#[test]
+fn a_fifo_exclude_file_fails_before_git_reads_it() {
+    let dir = repo("files-fifo-exclude");
+    let base = base(&dir).unwrap();
+    let info = dir.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    let _ = fs::remove_file(info.join("exclude"));
+    let made = std::process::Command::new("mkfifo").arg(info.join("exclude")).output().unwrap();
+    assert!(made.status.success(), "mkfifo: {}", String::from_utf8_lossy(&made.stderr));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let walked = dir.clone();
+    std::thread::spawn(move || tx.send(tree(&walked, base.as_deref(), None).map(|_| ())).unwrap());
+    let done = rx.recv_timeout(std::time::Duration::from_secs(20));
+    if done.is_ok() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    let r = done.expect("git blocked on a FIFO exclude file");
+    assert!(matches!(&r, Err(FilesError::Io(e)) if e.contains("not a regular file")), "{r:?}");
+}
+
+/// T18: a .gitignore we cannot read fails the listing, so files it would hide are never listed.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_gitignore_file_fails_the_listing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = repo("files-ignore-000");
+    let ignore = dir.join("src/.gitignore");
+    fs::write(&ignore, "kept.txt\n").unwrap();
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read(&ignore).is_ok();
+    let r = tree(&dir, None, Some("src"));
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    if readable {
+        return eprintln!("running as root; a mode 000 file stays readable");
+    }
+    assert!(matches!(&r, Err(FilesError::Io(e)) if e.contains(".gitignore")), "{r:?}");
+}
+
+/// V104: an ignore file that is a FIFO without a writer, inside the walk limit, fails the walk instead of blocking it.
+#[cfg(unix)]
+#[test]
+fn a_fifo_ignore_file_inside_the_limit_fails_without_blocking() {
+    let dir = tmp("files-fifo-inside");
+    fs::create_dir_all(dir.join("a/b")).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(dir.join("a/b/.gitignore")).output().unwrap();
+    assert!(made.status.success(), "mkfifo: {}", String::from_utf8_lossy(&made.stderr));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let walked = dir.clone();
+    std::thread::spawn(move || tx.send((listing(&walked, None, FIND_SCAN).map(|_| ()), tree(&walked, None, Some("a/b")).map(|_| ()))).unwrap());
+    let done = rx.recv_timeout(std::time::Duration::from_secs(20));
+    if done.is_ok() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    let (whole, folder) = done.expect("the walk blocked on a FIFO ignore file");
+    assert!(matches!(&whole, Err(FilesError::Io(e)) if e.contains("not a regular file")), "{whole:?}");
+    assert!(matches!(&folder, Err(FilesError::Io(e)) if e.contains("not a regular file")), "{folder:?}");
 }
 
 /// T108: an ignore file that is a FIFO without a writer, past the walk limit, does not block the walk.
