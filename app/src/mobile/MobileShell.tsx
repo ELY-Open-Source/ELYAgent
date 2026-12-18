@@ -5,6 +5,7 @@ import {
   keyboardFrame,
   reduceMotion,
   safeAreaInsets,
+  Scroll,
   signal,
   untracked,
   View,
@@ -691,7 +692,9 @@ export function MobileShell(props: MobileShellProps) {
               pointerEvents: "none",
             }}
           />
-          {props.settingsDir({ onOpenPage: openSettingsPage })}
+          <Scroll testID="mobile-settings-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ flexGrow: 1 }}>
+            {props.settingsDir({ onOpenPage: openSettingsPage })}
+          </Scroll>
         </View>
       ) : null}
 

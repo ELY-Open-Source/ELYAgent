@@ -74,6 +74,7 @@ export function appCommands(d: AppCommandDeps): Commands {
     "page:agents": page("agents"),
     "page:workflows": page("workflows"),
     "page:mcp": page("mcp"),
+    "page:skills": page("skills"),
     "page:appearance": page("appearance"),
     "page:language": page("language"),
     "page:shortcuts": page("shortcuts"),

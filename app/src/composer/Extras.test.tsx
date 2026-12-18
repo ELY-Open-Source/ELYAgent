@@ -153,6 +153,17 @@ test("the skills follow the folder the menu is open for: a late list of the fold
   expect([app.shows("id:suggest-skill:lint"), app.shows("id:suggest-skill:tidy")]).toEqual([true, false]);
 });
 
+test("while the skills source is null the menu offers none of the skills listed before, and the commands still show (T132)", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/");
+  await app.waitFor("id:suggest-skill:tidy");
+  await app.host.send("unlisted");
+  await app.waitUntil(() => !app.shows("id:suggest-skill:tidy"));
+  expect(app.shows("text:Loading skills")).toBe(true);
+  expect(app.shows("id:suggest:review")).toBe(true);
+});
+
 test("a skill picked again while the message it went with is out stays with the next message (T126)", async () => {
   const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "hold" } });
   await app.waitFor("id:composer-input");

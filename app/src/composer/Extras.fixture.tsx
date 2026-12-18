@@ -34,7 +34,7 @@ const COMMANDS = [
   { name: "compact", description: "Summarize the conversation" },
 ];
 
-/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`), `create` a send from a new session that opens the next new session on machine `n`, `moved` one whose draft moved to machine `n` before the reply (it resolves false); host `new` opens the next new session. */
+/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`; `unlisted` makes the skills source null, as while a machine is offline), `create` a send from a new session that opens the next new session on machine `n`, `moved` one whose draft moved to machine `n` before the reply (it resolves false); host `new` opens the next new session. */
 function App() {
   const scenario = signal("");
   const sent = signal("-");
@@ -50,8 +50,9 @@ function App() {
   let release = () => {};
   host.on("release", () => release());
   let answer = () => {};
-  const folder = signal("A");
+  const folder = signal<string | null>("A");
   host.on("folder", () => folder.set("B"));
+  host.on("unlisted", () => folder.set(null));
   host.on("answer", () => answer());
   Storage.getItem("scenario").then((v) => scenario.set(v ?? ""));
   const sendKey = signal<SendKey | null>(null);

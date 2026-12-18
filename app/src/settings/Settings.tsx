@@ -180,6 +180,7 @@ export type SettingsPaneProps = {
   agents?: (machineId: () => string | null) => JSX.Element | null;
   workflows?: (machineId: () => string | null) => JSX.Element | null;
   mcp?: (machineId: () => string | null) => JSX.Element | null;
+  skills?: (machineId: () => string | null) => JSX.Element | null;
   /** The shortcut table and each command's name, for the shortcuts page. */
   shortcuts?: { table: Shortcuts; label: (id: CommandId) => string };
   /** The desktop-notification switch, shown on the appearance page on desktop. */
@@ -250,7 +251,7 @@ export function SettingsPane(props: SettingsPaneProps) {
   });
 
   const machineItems = computed(() => props.machines().map((m) => ({ value: m.id, label: m.name })));
-  const needsMachine = computed(() => shownTab() === "agents" || shownTab() === "workflows" || shownTab() === "mcp");
+  const needsMachine = computed(() => shownTab() === "agents" || shownTab() === "workflows" || shownTab() === "mcp" || shownTab() === "skills");
   const showMachine = computed(() => needsMachine() && props.machines().length > 1);
   const stackMachine = computed(() => !platform.desktop || headerWidth() < 420);
   const inlineMachineMax = computed(() => Math.min(240, Math.max(120, Math.floor(headerWidth() * 0.42))));
@@ -354,6 +355,7 @@ export function SettingsPane(props: SettingsPaneProps) {
             {shownTab() === "agents" ? (props.agents ? props.agents(targetMachineId) : null) : null}
             {shownTab() === "workflows" ? (props.workflows ? props.workflows(targetMachineId) : null) : null}
             {shownTab() === "mcp" ? (props.mcp ? props.mcp(targetMachineId) : null) : null}
+            {shownTab() === "skills" ? (props.skills ? props.skills(targetMachineId) : null) : null}
 
             {shownTab() === "appearance" ? (
               <View testID="settings-appearance" style={{ gap: SECTION_GAP }}>

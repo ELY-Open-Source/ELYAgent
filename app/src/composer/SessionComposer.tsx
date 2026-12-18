@@ -103,7 +103,9 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       skills={{
         source: () => {
           const cur = selected();
-          return cur ? `${cur.machine}\n${session()?.dir ?? ""}` : `${draft.machine()?.id ?? ""}\n${draft.current().dir}`;
+          const machine = cur?.machine ?? draft.machine()?.id ?? "";
+          if (machine && (!deps.machines().some((m) => m.machine.id === machine && m.machine.online) || rpc.skillsSwitching(machine))) return null;
+          return `${machine}\n${cur ? (session()?.dir ?? "") : draft.current().dir}`;
         },
         list: () => {
           const cur = selected();

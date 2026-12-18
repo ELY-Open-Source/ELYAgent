@@ -325,7 +325,7 @@ export function Composer(props: ComposerProps) {
     const d = dismissed();
     return menuWord(text(), cursor(), written(chips()), d && d.key === props.sessionKey() ? d : null);
   };
-  /** The skills of the machine and folder `props.skills` names, asked when the text starts with "/" and again when that source changes. */
+  /** The skills of the machine and folder `props.skills` names, asked when the text starts with "/" and again when that source changes; none while the source is null. */
   const skillState = signal<SkillsState>("loading");
   const skillSource = computed(() => (props.skills && text().startsWith("/") ? props.skills.source() : null));
   let skillAsk = 0;
@@ -333,8 +333,8 @@ export function Composer(props: ComposerProps) {
     const at = skillSource();
     const from = untracked(() => props.skills);
     const ask = ++skillAsk;
-    if (at === null || !from) return;
     skillState.set("loading");
+    if (at === null || !from) return;
     untracked(from.list).then(
       (list) => {
         if (ask === skillAsk) skillState.set(list);

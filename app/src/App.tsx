@@ -43,6 +43,7 @@ import { appCommands } from "./commands/app";
 import { bindCommands, CommandPalette } from "./commands/Palette";
 import { createShortcuts } from "./commands/shortcuts";
 import { McpPage } from "./settings/McpPage";
+import { SkillsPage } from "./settings/SkillsPage";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { showTray } from "./tray/icon";
 import { canCreate, fallbackSelection, isSelected, readUpTo, selectionExists, unread, type ThreadSelection } from "./tree/model";
@@ -703,6 +704,8 @@ function App(props: { prefs: PrefsStore }) {
     <McpPage machineId={machineId} online={machineOnline} onList={rpc.listMcp} onSave={rpc.saveMcp} onCheck={rpc.checkMcp} onListAgents={(id) => rpc.listAgents(id)} />
   );
 
+  const renderSkills = (machineId: () => string | null) => <SkillsPage machineId={machineId} online={machineOnline} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} />;
+
   const renderWorkerBar = () => (
     <WorkerStrip
       machine={() => selected()?.machine ?? null}
@@ -803,6 +806,7 @@ function App(props: { prefs: PrefsStore }) {
                       agents={renderAgents}
                       workflows={renderWorkflows}
                       mcp={renderMcp}
+                      skills={renderSkills}
                       update={update}
                     />
                   )}
@@ -853,6 +857,7 @@ function App(props: { prefs: PrefsStore }) {
           agents={renderAgents}
           workflows={renderWorkflows}
           mcp={renderMcp}
+          skills={renderSkills}
           notify={notify ?? undefined}
           update={update}
           shortcuts={{ table: shortcuts!, label: (id) => commands[id].label() }}

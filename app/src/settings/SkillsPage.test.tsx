@@ -1,0 +1,201 @@
+import { expect, open, test } from "nsh/test";
+
+const VIEW = { width: 1024, height: 820, platform: "windows" } as const;
+type App = Awaited<ReturnType<typeof open>>;
+const log = (app: App) => app.texts().find((s) => s.startsWith("log:"))!;
+/** Whether the view `id` shows the text `text`. */
+const says = (app: App, id: string, text: string) => {
+  if (app.count(`id:${id} >> text:${text}`) > 0) return true;
+  const at = app.layout(`id:${id}`);
+  return at !== null && JSON.stringify(at) === JSON.stringify(app.layout(`text:${text}`));
+};
+const USER_REVIEW = "/home/me/.agents/skills/review";
+const APP_REVIEW = "/work/app/.agents/skills/review";
+const on = (app: App, path: string) => app.accessibility(`id:skill-toggle:${path}`)!.checked;
+const ready = async () => {
+  const app = await open("./SkillsPage.fixture.tsx", VIEW);
+  await app.waitFor(`id:skill:${USER_REVIEW}`);
+  return app;
+};
+
+test("skills group by source, the user's first and then each folder, with name, description, problem and switch (T132)", async () => {
+  const app = await ready();
+  const top = (id: string) => app.layout(`id:${id}`)!.y;
+  expect(top("skills-group:user")).toBeLessThan(top("skills-group:/work/api"));
+  expect(top("skills-group:/work/api")).toBeLessThan(top("skills-group:/work/app"));
+  expect(app.count("id:skills-group:user >> text:User skills")).toBe(1);
+  const shown = app.texts();
+  expect(shown.indexOf("User skills")).toBeLessThan(shown.indexOf("/work/api"));
+  expect(shown.indexOf("/work/api")).toBeLessThan(shown.indexOf("/work/app"));
+  expect(says(app, `skill-description:${APP_REVIEW}`, "Review with the app's rules")).toBe(true);
+  expect(says(app, "skill-problem:/home/me/.agents/skills/broken", "Unusable: SKILL.md has no name")).toBe(true);
+  expect(app.shows("id:skill-description:/home/me/.agents/skills/broken")).toBe(false);
+  expect(app.shows("id:skill-toggle:/home/me/.agents/skills/broken")).toBe(false);
+  expect(on(app, "/work/app/.agents/skills/deploy")).toBe("false");
+  expect(app.accessibility(`id:skill-toggle:${APP_REVIEW}`)!.label).toBe("Enable review");
+});
+
+test("a switch reads the list again once Core answers; until then the row stays and every switch waits (T132)", async () => {
+  const app = await ready();
+  await app.host.send("hold");
+  await app.press(`id:skill-toggle:${APP_REVIEW}`);
+  await app.wait(100);
+  expect(on(app, APP_REVIEW)).toBe("true");
+  expect(app.enabled("id:skill-toggle:/work/api/.agents/skills/lint")).toBe(false);
+  await app.host.send("release");
+  await app.waitUntil(() => on(app, USER_REVIEW) === "false");
+  expect(on(app, APP_REVIEW)).toBe("false");
+  expect(on(app, "/work/api/.agents/skills/lint")).toBe("true");
+  expect(log(app)).toBe("log:list:local|switch:local:review:false|list:local");
+  await app.press(`id:skill-toggle:${USER_REVIEW}`);
+  await app.waitUntil(() => on(app, APP_REVIEW) === "true");
+});
+
+test("a failed switch says why on its row, through the list read after it, until that row switches again (T132)", async () => {
+  const app = await ready();
+  const LINT = "/work/api/.agents/skills/lint";
+  await app.host.send("fail");
+  await app.press(`id:skill-toggle:${LINT}`);
+  await app.waitFor(`id:skill-error:${LINT}`);
+  await app.waitUntil(() => log(app) === "log:list:local|switch:local:lint:false|list:local");
+  await app.waitUntil(() => app.enabled(`id:skill-toggle:${LINT}`));
+  expect(app.count(`id:skill-error:${LINT} >> text:write skills.json: disk full`)).toBe(1);
+  expect(app.count(`id:skill-error:${LINT} >> text:Request failed`)).toBe(1);
+  expect(on(app, LINT)).toBe("true");
+  await app.press(`id:skill-toggle:${LINT}`);
+  await app.waitUntil(() => on(app, LINT) === "false");
+  expect(app.shows(`id:skill-error:${LINT}`)).toBe(false);
+});
+
+test("a failed list says why and leaves the switches off (T132)", async () => {
+  const app = await ready();
+  await app.host.send("fail-list");
+  await app.host.send("offline");
+  expect(says(app, "skills-offline", "Machine offline")).toBe(true);
+  expect(app.enabled(`id:skill-toggle:${APP_REVIEW}`)).toBe(false);
+  await app.host.send("online");
+  await app.waitFor("id:skills-error");
+  expect(app.count("id:skills-error >> text:read skills.json: denied")).toBe(1);
+  expect(app.enabled(`id:skill-toggle:${APP_REVIEW}`)).toBe(false);
+});
+
+test("coming back online reads the list again (T132)", async () => {
+  const app = await ready();
+  await app.host.send("offline");
+  await app.host.send("added");
+  await app.host.send("online");
+  await app.waitFor("id:skill:/work/app/.agents/skills/new");
+  expect(log(app)).toBe("log:list:local|list:local");
+});
+
+test("a machine with no skills says where to add one (T132)", async () => {
+  const app = await ready();
+  await app.host.send("none");
+  await app.host.send("offline");
+  await app.host.send("online");
+  await app.waitFor("id:skills-empty");
+  expect(says(app, "skills-empty", "No skills found. Add a SKILL.md under ~/.agents/skills/<name>/ or a folder's .agents/skills/<name>/.")).toBe(true);
+});
+
+test("a switch that lands after the page moved to another machine changes nothing there; back on the first machine, the row shows Core's value (T132)", async () => {
+  const app = await ready();
+  await app.host.send("hold");
+  await app.press(`id:skill-toggle:${APP_REVIEW}`);
+  await app.host.send("remote");
+  await app.host.send("release-one");
+  await app.waitFor("id:skill:/home/far/.agents/skills/review");
+  await app.host.send("release");
+  await app.waitUntil(() => log(app) === "log:list:local|list:remote|switch:local:review:false");
+  expect(on(app, "/home/far/.agents/skills/review")).toBe("true");
+  await app.host.send("local");
+  await app.waitFor(`id:skill:${APP_REVIEW}`);
+  await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+  expect(on(app, APP_REVIEW)).toBe("false");
+});
+
+test("leaving the page or the machine while a switch is in flight and coming back reads the list after it lands (T132)", async () => {
+  for (const [away, back] of [["remote", "local"], ["hide", "show"]]) {
+    const app = await ready();
+    await app.host.send("hold");
+    await app.press(`id:skill-toggle:${APP_REVIEW}`);
+    await app.host.send(away);
+    await app.host.send(back);
+    await app.host.send("release");
+    await app.waitUntil(() => log(app).endsWith("list:local") && log(app).indexOf("switch:local:review:false") < log(app).lastIndexOf("list:local"));
+    await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+    expect(on(app, APP_REVIEW)).toBe("false");
+  }
+});
+
+test("a switch cut off by a disconnect fails on its row, reads nothing on the dead link and reads once after the reconnect (T132)", async () => {
+  const app = await ready();
+  await app.host.send("hold");
+  await app.press(`id:skill-toggle:${APP_REVIEW}`);
+  await app.host.send("offline");
+  await app.waitFor(`id:skill-error:${APP_REVIEW}`);
+  await app.host.send("release");
+  await app.wait(100);
+  expect(log(app)).toBe("log:list:local|switch:local:review:false");
+  await app.host.send("online");
+  await app.waitUntil(() => log(app) === "log:list:local|switch:local:review:false|list:local");
+  await app.waitUntil(() => on(app, APP_REVIEW) === "false");
+  expect(app.count(`id:skill-error:${APP_REVIEW} >> text:Error: core: connection closed`)).toBe(1);
+});
+
+test("after a reconnect the switches wait for the new list (T132)", async () => {
+  const app = await ready();
+  await app.host.send("hold");
+  await app.host.send("offline");
+  await app.host.send("online");
+  await app.wait(100);
+  expect(app.enabled(`id:skill-toggle:${APP_REVIEW}`)).toBe(false);
+  await app.host.send("release");
+  await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+  expect(on(app, APP_REVIEW)).toBe("true");
+});
+
+test("of two lists read across reconnects, only the later one shows, whatever order they land in (T132)", async () => {
+  const app = await ready();
+  await app.host.send("hold");
+  await app.host.send("offline");
+  await app.host.send("online");
+  await app.host.send("added");
+  await app.host.send("offline");
+  await app.host.send("online");
+  await app.host.send("release-one");
+  await app.waitFor("id:skill:/work/app/.agents/skills/new");
+  await app.host.send("release");
+  await app.wait(100);
+  expect(app.shows("id:skill:/work/app/.agents/skills/new")).toBe(true);
+});
+
+test("of two lists of one machine on one link, only the later one shows, whatever order they land in (T132)", async () => {
+  const app = await ready();
+  await app.host.send("hold");
+  await app.host.send("remote");
+  await app.host.send("local");
+  await app.host.send("remote");
+  await app.host.send("added");
+  await app.host.send("local");
+  await app.host.send("release-one");
+  await app.waitFor("id:skill:/work/app/.agents/skills/new");
+  await app.host.send("release");
+  await app.waitUntil(() => log(app) === "log:list:local|list:local|list:remote|list:local|list:remote");
+  expect(app.shows("id:skill:/work/app/.agents/skills/new")).toBe(true);
+});
+
+test("a switch that fails after the page was left shows its reason on the row when the page or the machine comes back (T132)", async () => {
+  for (const [away, back] of [["hide", "show"], ["remote", "local"]]) {
+    const app = await ready();
+    await app.host.send("hold");
+    await app.host.send("fail");
+    await app.press(`id:skill-toggle:${APP_REVIEW}`);
+    await app.host.send(away);
+    await app.host.send(back);
+    await app.host.send("release");
+    await app.waitFor(`id:skill-error:${APP_REVIEW}`);
+    await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+    expect(app.count(`id:skill-error:${APP_REVIEW} >> text:write skills.json: disk full`)).toBe(1);
+    expect(on(app, APP_REVIEW)).toBe("true");
+  }
+});

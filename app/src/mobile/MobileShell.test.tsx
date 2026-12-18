@@ -622,3 +622,15 @@ test("acceptance 23: landscape phone (812x375) with closed keyboard keeps Worker
   await app.waitFor("id:mobile-worker");
   expect(app.accessibility("id:mobile-worker >> id:thread-title")!.label).toBe("reviewer");
 });
+
+test("a 568x320 landscape phone scrolls the Settings directory to its last page (T132)", async () => {
+  const app = await open("./MobileShell.fixture.tsx", { width: 568, height: 320, platform: "ios", safeArea: { top: 0, bottom: 21, left: 44, right: 44 }, host: HOST });
+  await app.waitFor("id:open-settings");
+  await app.press("id:open-settings");
+  await app.waitFor("id:mobile-settings-dir");
+  await app.wait(300);
+  for (let i = 0; i < 10 && app.layout("id:settings-tab-language")!.y + app.layout("id:settings-tab-language")!.height > 320 - 21; i++) await app.scroll("id:mobile-settings-scroll", 200);
+  expect(app.layout("id:settings-tab-language")!.y + app.layout("id:settings-tab-language")!.height).toBeLessThanOrEqual(320 - 21);
+  await app.press("id:settings-tab-language");
+  await app.waitFor("id:mobile-settings-page");
+});

@@ -12,6 +12,7 @@ import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
 import type { QueueAction } from "../protocol/QueueAction";
 import type { SkillEntry } from "../protocol/SkillEntry";
+import type { SkillSwitch } from "../protocol/SkillSwitch";
 import type { McpCheck } from "../protocol/McpCheck";
 import type { McpSave } from "../protocol/McpSave";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
@@ -172,6 +173,29 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     if (!core) throw new Error("machine offline");
     return core;
   };
+  /** Skills switches in flight per machine: lists wait for them, and read again when the last one settles. */
+  const skillsFlying = signal<ReadonlyMap<string, number>>(new Map());
+  const skillsMark = (machineId: string, by: number) => skillsFlying.set(new Map(skillsFlying()).set(machineId, (skillsFlying().get(machineId) ?? 0) + by));
+  /** Why the last switch of a skill name on a machine failed, by `machine\nname`; its next switch clears it. */
+  const skillsFailed = signal<ReadonlyMap<string, string>>(new Map());
+  const skillsFail = (key: string, why: string | null) => {
+    const next = new Map(skillsFailed());
+    if (why === null) next.delete(key);
+    else next.set(key, why);
+    skillsFailed.set(next);
+  };
+  /** Every page of `skills.list` for `folder` (every folder with a session when none). */
+  const everySkill = async (machineId: string, folder: string | null): Promise<SkillEntry[]> => {
+    const all: SkillEntry[] = [];
+    let after: string | undefined;
+    for (;;) {
+      if (after !== undefined && (skillsFlying().get(machineId) ?? 0) > 0) throw new Error("skills.list stopped: a skills switch is in flight");
+      const page = await requireCore(machineId).call("skills.list", { ...(folder ? { folder } : {}), ...(after ? { after } : {}) });
+      all.push(...page.skills);
+      if (!page.more || !page.skills.length) return all;
+      after = page.skills[page.skills.length - 1].path;
+    }
+  };
   return {
     askFollowup: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) =>
       Promise.resolve().then(() => requireCore(target.machine).call("followup.ask", { session: target.session, question, earlier })),
@@ -193,17 +217,27 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     turnDiff: (target: FilesTarget, turn: number) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session, turn })),
     /** The enabled, usable skills for `folder` (the user's only when none), a folder's before the user's of the same name. */
     listSkills: async (machineId: string, folder: string | null): Promise<SkillEntry[]> => {
-      const all: SkillEntry[] = [];
-      let after: string | undefined;
-      for (;;) {
-        const page = await requireCore(machineId).call("skills.list", { ...(folder ? { folder } : {}), ...(after ? { after } : {}) });
-        all.push(...page.skills);
-        if (!page.more || !page.skills.length) break;
-        after = page.skills[page.skills.length - 1].path;
-      }
+      const all = await everySkill(machineId, folder);
       const seen = new Set<string>();
       return all.filter((s) => s.enabled && !s.problem && (folder ? true : !s.folder) && !seen.has(s.name) && seen.add(s.name));
     },
+    /** Every skill the settings page shows: the user's and those of each folder with a session. */
+    listAllSkills: (machineId: string) => everySkill(machineId, null),
+    switchSkill: async (machineId: string, change: SkillSwitch) => {
+      const key = `${machineId}\n${change.name}`;
+      skillsMark(machineId, 1);
+      skillsFail(key, null);
+      try {
+        await requireCore(machineId).call("skills.update", change);
+      } catch (e) {
+        skillsFail(key, e instanceof Failed ? e.failure.message : String(e));
+        throw e;
+      } finally {
+        skillsMark(machineId, -1);
+      }
+    },
+    skillsSwitching: (machineId: string) => (skillsFlying().get(machineId) ?? 0) > 0,
+    skillsFailure: (machineId: string, name: string) => skillsFailed().get(`${machineId}\n${name}`) ?? null,
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),
     loginAgent: (machineId: string, agentId: string, method: string) => catalogs.fetchAgentCatalog(machineId, agentId, true, method),

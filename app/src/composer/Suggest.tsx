@@ -138,7 +138,8 @@ export function matchFiles(list: readonly FileEntry[], query: string): string[] 
     .slice(0, ROWS);
 }
 
-export type Skills = { source: () => string; list: () => Promise<readonly SkillEntry[]> };
+/** `source` names what the list is for and moves when it must be read again; null asks nothing (machine offline). */
+export type Skills = { source: () => string | null; list: () => Promise<readonly SkillEntry[]> };
 export type SkillsState = readonly SkillEntry[] | "loading" | "failed";
 
 type Row = { kind: "command" | "file" | "skill"; value: string; label: string; hint?: string; detail?: string };

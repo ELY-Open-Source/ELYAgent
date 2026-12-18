@@ -587,3 +587,27 @@ mcp.reserved:
 mcp.error.changed:
   en: "MCP config changed elsewhere; list reloaded, please try again"
   zh-CN: "MCP 配置已被外部修改，已重新加载列表，请重试"
+settings.tab.skills:
+  en: "Skills"
+  zh-CN: "技能"
+skills.loading:
+  en: "Loading"
+  zh-CN: "加载中"
+skills.offline:
+  en: "Machine offline"
+  zh-CN: "机器已离线"
+skills.empty:
+  en: "No skills found. Add a SKILL.md under ~/.agents/skills/<name>/ or a folder's .agents/skills/<name>/."
+  zh-CN: "未找到技能。可在 ~/.agents/skills/<名称>/ 或项目目录的 .agents/skills/<名称>/ 下添加 SKILL.md。"
+skills.group.user:
+  en: "User skills"
+  zh-CN: "用户技能"
+skills.enabled:
+  en: "Enable %{name}"
+  zh-CN: "启用 %{name}"
+skills.problem:
+  en: "Unusable: %{reason}"
+  zh-CN: "不可用：%{reason}"
+skills.error.failed:
+  en: "Request failed"
+  zh-CN: "请求失败"
