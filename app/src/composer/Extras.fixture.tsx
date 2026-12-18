@@ -4,6 +4,7 @@ import type { Attach } from "../protocol/Attach";
 import type { FileEntry } from "../protocol/FileEntry";
 import { Input } from "../ui/kit";
 import { space } from "../ui/tokens";
+import type { SendKey } from "../commands/shortcuts";
 import { Composer } from "./Composer";
 import { createComposerState } from "./state";
 
@@ -50,6 +51,8 @@ function App() {
   host.on("folder", () => folder.set("B"));
   host.on("answer", () => answer());
   Storage.getItem("scenario").then((v) => scenario.set(v ?? ""));
+  const sendKey = signal<SendKey | null>(null);
+  Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
   const show = (text: string, attach: Attach[]) =>
     `${text}|${attach.map((a) => (a.kind === "image" ? `image:${a.mime}:${a.name}:${a.data.length}` : a.kind === "file" ? `file:${a.path}` : `skill:${a.name}`)).join(",")}`;
   return (
@@ -84,6 +87,7 @@ function App() {
           return scenario() === "hold" ? new Promise<void>((done) => (release = done)) : Promise.resolve();
         }}
         onGoal={() => {}}
+        sendKey={sendKey}
         commands={() => COMMANDS}
         skills={{
           source: folder,

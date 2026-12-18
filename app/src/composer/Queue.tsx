@@ -1,5 +1,6 @@
-import { computed, createAnimatedValue, platform, reduceMotion, Scroll, Text, token, View } from "nsh";
+import { computed, createAnimatedValue, effect, platform, reduceMotion, Scroll, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
+import { sendKeys, type SendKey } from "../commands/shortcuts";
 import type { QueueAction } from "../protocol/QueueAction";
 import type { Queued } from "../protocol/Queued";
 import { ActionKey, hairline, IconKey } from "../settings/controls";
@@ -22,6 +23,8 @@ export type QueueProps = {
   room: () => number;
   /** On a compact height only the message being edited shows, without the heading. */
   compact: () => boolean;
+  /** The desktop's send key, which saves the edit (null: return types a line break). */
+  sendKey: () => SendKey | null;
 };
 
 const INSET = platform.desktop ? space(3) : space(4);
@@ -32,6 +35,10 @@ export function Queue(props: QueueProps) {
   const act = props.onAction;
   const busy = props.busy;
   const off = () => busy() || !props.online();
+  const save = () => {
+    const e = editing();
+    if (e && !off() && e.text.trim()) act(e.id, { kind: "edit", text: e.text });
+  };
   const reveal = createAnimatedValue(0);
   void (reduceMotion() ? fade(reveal, 1) : slide(reveal, 1, duration("sheet")));
   return (
@@ -60,6 +67,11 @@ export function Queue(props: QueueProps) {
         {(item, index) => {
           const id = item().id;
           const open = computed(() => editing()?.id === id);
+          const focused = signal(false);
+          effect(() => {
+            if (!open()) focused.set(false);
+          });
+          const returns = sendKeys(props.sendKey, focused, save);
           return (
             <View testID={`queue-item:${id}`} style={{ gap: space(1), paddingTop: index() ? space(2) : 0, borderTopWidth: index() ? 1 : 0, borderColor: hairline() }}>
               {open() ? (
@@ -70,6 +82,10 @@ export function Queue(props: QueueProps) {
                     accessibilityLabel={t("queue.edit")}
                     value={editing()?.text ?? ""}
                     disabled={off()}
+                    submitBehavior={returns()}
+                    onSubmit={save}
+                    onFocus={() => focused.set(true)}
+                    onBlur={() => focused.set(false)}
                     onChange={(e) => props.onEditing({ id, text: e.value })}
                     class="text-card-foreground"
                     style={{ fontSize: type.body.size, lineHeight: type.body.line, minHeight: type.body.line * lines.min, maxHeight: type.body.line * lines.max, caretColor: token("ring") }}
@@ -81,7 +97,7 @@ export function Queue(props: QueueProps) {
                       label={t("queue.save")}
                       variant="primary"
                       disabled={off() || !(editing()?.text.trim())}
-                      onPress={() => act(id, { kind: "edit", text: editing()!.text })}
+                      onPress={save}
                     />
                   </View>
                 </View>

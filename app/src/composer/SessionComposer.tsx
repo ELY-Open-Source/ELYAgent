@@ -1,4 +1,5 @@
 import { computed, effect, untracked, type InputRef, type JSX } from "nsh";
+import type { SendKey } from "../commands/shortcuts";
 import type { machineCatalogs } from "../net/catalog";
 import type { Core, ThreadView } from "../net/core";
 import type { Attach } from "../protocol/Attach";
@@ -38,6 +39,7 @@ export type SessionComposerDeps = {
   onSend: (text: string, attach: Attach[]) => Promise<unknown>;
   onStop: () => Promise<unknown>;
   onWorkerBack: () => void;
+  sendKey: () => SendKey | null;
 };
 
 /** The input card for the selected session or the new-session draft, with its pending permission requests. */
@@ -71,6 +73,7 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
         return cur ? `${cur.machine}:${cur.session}` : `new:${draft.current().rev}`;
       }}
       state={deps.state}
+      sendKey={deps.sendKey}
       compact={compact}
       locked={() => selected() !== null}
       status={() => (selected() ? (session()?.status ?? null) : null)}

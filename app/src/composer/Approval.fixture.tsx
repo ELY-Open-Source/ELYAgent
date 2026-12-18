@@ -1,4 +1,5 @@
-import { mount, signal, Storage, Text, View } from "nsh";
+import { host, mount, signal, Storage, Text, View } from "nsh";
+import type { SendKey } from "../commands/shortcuts";
 import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Permission } from "../protocol/Permission";
@@ -62,6 +63,9 @@ function App() {
     if (v === "asks" || v === "refuse") asks.set(ASKS);
     if (v === "planless") agents.set(AGENTS.map((a) => ({ ...a, caps: CAPS })));
   });
+  const sendKey = signal<SendKey | null>(null);
+  Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
+  host.on("ask", () => asks.set(ASKS));
   const locked = () => scenario() !== "draft";
   const choose = (id: string, option: string) => {
     if (scenario() === "refuse" && id === "a1") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "agent", message: "no pending permission request" })), 300));
@@ -87,7 +91,8 @@ function App() {
         agents={agents}
         workflows={() => []}
         online={() => true}
-        onSend={() => Promise.resolve()}
+        onSend={(text) => Promise.resolve(did.set(`sent:${text}`))}
+        sendKey={sendKey}
         onStop={() => Promise.resolve()}
         onGoal={() => {}}
         onConfig={() => Promise.resolve()}

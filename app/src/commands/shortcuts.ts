@@ -1,4 +1,4 @@
-import { keymap, platform, signal, Storage, type KeyEvent } from "nsh";
+import { cleanup, effect, keymap, platform, signal, Storage, type KeyEvent, type SubmitBehavior } from "nsh";
 import { failureText } from "../panel/files";
 
 /** Every command the palette lists, in its order; settings pages are `page:<tab>`. */
@@ -52,6 +52,11 @@ export const DEFAULT_KEYS: Readonly<Record<CommandId, string | null>> = {
 };
 
 const KEY = "settings.shortcuts";
+const SEND_KEY = "settings.sendKey";
+/** The keys that send a message: Return, or Control / Command with Return. */
+export type SendKey = "enter" | "mod-enter";
+export const SEND_KEYS: readonly SendKey[] = ["enter", "mod-enter"];
+export const sendLabel = (k: SendKey) => keymap.label(k === "enter" ? "enter" : "mod+enter");
 /** Two keystroke texts name the same keys here when this platform labels them alike (`F2` and `f2`, `shift+mod+k` and `mod+shift+k`). */
 const same = (a: string, b: string) => keymap.label(a) === keymap.label(b);
 
@@ -135,6 +140,10 @@ export function createShortcuts(store: ShortcutStore = Storage) {
   const recording = signal<CommandId | null>(null);
   /** The keystrokes the app could not bind, by command, with the reason. */
   const broken = signal<Partial<Record<CommandId, string>>>({});
+  const send = signal<SendKey>("enter");
+  /** Why the send key could not be read or saved; kept apart from the table's error. */
+  const sendError = signal<string | null>(null);
+  let sendSeq = 0;
   const fail = (what: string, e: unknown) => {
     console.error(`shortcuts: ${what} failed: ${e}`);
     error.set(failureText(e));
@@ -175,6 +184,26 @@ export function createShortcuts(store: ShortcutStore = Storage) {
     (e: unknown) => fail("reading the shortcuts", e),
   ).catch((e: unknown) => fail("reading the shortcuts", e));
 
+  const failSend = (what: string, seq: number, e: unknown) => {
+    console.error(`shortcuts: ${what} failed: ${e}`);
+    if (seq === sendSeq) sendError.set(failureText(e));
+  };
+  void store.getItem(SEND_KEY).then(
+    (raw) => {
+      if (raw === null || sendSeq > 0) return;
+      if (!(SEND_KEYS as readonly string[]).includes(raw)) throw new Error(`${SEND_KEY} is ${JSON.stringify(raw)}`);
+      send.set(raw as SendKey);
+    },
+    (e: unknown) => failSend("reading the send key", 0, e),
+  ).catch((e: unknown) => failSend("reading the send key", 0, e));
+
+  const setSend = (next: SendKey) => {
+    const seq = ++sendSeq;
+    send.set(next);
+    sendError.set(null);
+    store.setItem(SEND_KEY, next).catch((e: unknown) => failSend("saving the send key", seq, e));
+  };
+
   const keys = (id: CommandId): string | null => {
     const c = changes();
     return id in c ? c[id]! : DEFAULT_KEYS[id];
@@ -195,9 +224,20 @@ export function createShortcuts(store: ShortcutStore = Storage) {
     return from ?? null;
   };
 
-  const reset = () => save({});
+  const reset = () => {
+    save({});
+    setSend("enter");
+  };
 
-  return { keys, assign, reset, error, recording, broken };
+  return { keys, assign, reset, error, recording, broken, send, setSend, sendError };
 }
 
 export type Shortcuts = ReturnType<typeof createShortcuts>;
+
+/** What return does in a message input for `mode` (null: no hardware keyboard, it types a line break); binds Ctrl/Cmd+Return to `send` while `focused`. */
+export function sendKeys(mode: () => SendKey | null, focused: () => boolean, send: () => void): () => SubmitBehavior {
+  effect(() => {
+    if (focused() && mode() === "mod-enter") cleanup(keymap.bind("mod+enter", () => send(), { when: "always", overFocused: true }));
+  });
+  return () => (mode() === "enter" ? "submit" : "newline");
+}

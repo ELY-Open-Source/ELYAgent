@@ -561,3 +561,17 @@ test("the context ring's hint adds the session cost the agent reports", async ()
   const costs = [costText({ amount: 40, unit: "credits" }), costText({ amount: 0.125, unit: "credits" }), costText({ amount: 3, unit: "EUR" }), costText({ amount: 1e21, unit: "USD" }), costText({ amount: 12345.678, unit: "円" })];
   expect(costs).toEqual(["40 credits", "0.13 credits", "3.00 EUR", "1,000,000,000,000,000,000,000.00 USD", "12,345.68 円"]);
 });
+
+test("with Return as the send key, Return in an open / menu picks the row and sends nothing (T127)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { sendKey: "enter" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/");
+  await app.waitFor("id:composer-suggest:command");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "/compact ");
+  expect(app.shows("text:-")).toBe(true);
+  await app.submit("id:composer-input");
+  await app.waitUntil(() => !app.shows("text:-"));
+  expect(app.value("id:composer-input")).toBe("");
+});

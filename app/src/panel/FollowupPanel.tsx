@@ -1,5 +1,6 @@
-import { computed, reduceMotion, Text, token, View } from "nsh";
+import { computed, reduceMotion, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
+import { sendKeys, type SendKey } from "../commands/shortcuts";
 import { ComposerKey } from "../composer/Composer";
 import type { Answer } from "../protocol/Answer";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
@@ -16,6 +17,8 @@ export type FollowupPanelProps = {
   /** Whether the session's agent can fork, from its capabilities; null when they are unknown. */
   forkable: () => boolean | null;
   onAsk: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) => Promise<Answer>;
+  /** The desktop's send key (null: return types a line break). */
+  sendKey: () => SendKey | null;
 };
 
 const ANSWER_TEXT = {
@@ -113,6 +116,7 @@ export function FollowupPanel(props: FollowupPanelProps) {
   const disabled = () => !props.online() || props.target() === null || noFork();
   const canAsk = () => !disabled() && draft().trim().length > 0;
 
+  const focused = signal(false);
   const submit = () => {
     if (!canAsk()) return;
     const target = props.target();
@@ -122,6 +126,8 @@ export function FollowupPanel(props: FollowupPanelProps) {
       props.onAsk(target, q, earlier),
     );
   };
+
+  const returns = sendKeys(props.sendKey, focused, submit);
 
   return (
     <View testID="followup-panel" class="flex-1" style={{ minHeight: 0, gap: PANEL_GAP }}>
@@ -154,6 +160,10 @@ export function FollowupPanel(props: FollowupPanelProps) {
           placeholder={t("followup.placeholder")}
           value={draft()}
           disabled={disabled()}
+          submitBehavior={returns()}
+          onSubmit={submit}
+          onFocus={() => focused.set(true)}
+          onBlur={() => focused.set(false)}
           onChange={(e) => props.store.setDraft(key(), e.value)}
           class="text-card-foreground"
           style={{

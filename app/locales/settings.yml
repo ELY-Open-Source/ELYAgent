@@ -38,6 +38,9 @@ settings.shortcuts.recording:
 settings.shortcuts.none:
   en: "None"
   zh-CN: "未设置"
+settings.shortcuts.send:
+  en: "Send message"
+  zh-CN: "发送消息"
 settings.shortcuts.reset:
   en: "Reset defaults"
   zh-CN: "恢复默认"

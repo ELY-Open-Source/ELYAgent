@@ -152,3 +152,31 @@ test("an agent whose capabilities say it cannot fork shows the reason up front a
   await app.press("id:pick-s1");
   await app.waitUntil(() => !app.shows("id:followup-no-fork"));
 });
+
+test("the follow-up input follows the send key: Return asks with Return set; with Ctrl+Return set Return breaks the line and Ctrl+Return asks; without a send key both break the line (T127)", async () => {
+  const enter = await open("./FollowupPanel.fixture.tsx", { ...VIEW, storage: { sendKey: "enter" } });
+  await enter.waitFor("id:panel-toggle");
+  await enter.press("id:panel-toggle");
+  await enter.type("id:followup-input", "Why");
+  await enter.keyboard.press("shift+enter");
+  await enter.type("id:followup-input", "now");
+  await enter.submit("id:followup-input");
+  await enter.waitUntil(() => enter.accessibility("id:last-asked")!.label === JSON.stringify({ session: "s1", question: "Why\nnow" }));
+
+  const mod = await open("./FollowupPanel.fixture.tsx", { ...VIEW, storage: { sendKey: "mod-enter" } });
+  await mod.waitFor("id:panel-toggle");
+  await mod.press("id:panel-toggle");
+  await mod.type("id:followup-input", "Why");
+  await mod.submit("id:followup-input");
+  expect([mod.value("id:followup-input"), mod.accessibility("id:last-asked")?.label ?? ""]).toEqual(["Why\n", ""]);
+  await mod.keyboard.press("mod+enter");
+  await mod.waitUntil(() => mod.accessibility("id:last-asked")!.label === JSON.stringify({ session: "s1", question: "Why\n" }));
+
+  const none = await open("./FollowupPanel.fixture.tsx", VIEW);
+  await none.waitFor("id:panel-toggle");
+  await none.press("id:panel-toggle");
+  await none.type("id:followup-input", "Why");
+  await none.submit("id:followup-input");
+  await none.keyboard.press("mod+enter");
+  expect([none.value("id:followup-input"), none.accessibility("id:last-asked")?.label ?? ""]).toEqual(["Why\n", ""]);
+});

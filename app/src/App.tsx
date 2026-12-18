@@ -541,6 +541,8 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
+  const shortcuts = desktop ? createShortcuts() : null;
+  const sendKey = () => shortcuts?.send() ?? null;
   const renderPanel = createSessionPanel({
     desktop,
     selected,
@@ -556,6 +558,7 @@ function App(props: { prefs: PrefsStore }) {
     pick,
     onWorkerBack: handleWorkerBack,
     workerFlow,
+    sendKey,
   });
 
   /** Marks the main thread's last turn end read while it is on screen; Core's pushed `seen` ends it, a reconnect retries it. */
@@ -607,6 +610,7 @@ function App(props: { prefs: PrefsStore }) {
     onSend: sendMessage,
     onStop: stopTurn,
     onWorkerBack: handleWorkerBack,
+    sendKey,
   });
 
   const renderConnection = () => (
@@ -677,7 +681,6 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
-  const shortcuts = desktop ? createShortcuts() : null;
   const paletteOpen = signal(false);
   let tree: TreeControls | undefined;
   const commands = appCommands({ selected, session, online, canContinue, dockOpen, dockMode, setDock, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen });

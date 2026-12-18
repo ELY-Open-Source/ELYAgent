@@ -1,4 +1,5 @@
 import { computed, type JSX } from "nsh";
+import type { SendKey } from "../commands/shortcuts";
 import type { machineCatalogs } from "../net/catalog";
 import type { Core, ThreadView } from "../net/core";
 import type { Session } from "../protocol/Session";
@@ -27,6 +28,7 @@ export type SessionPanelDeps = {
   pick: (next: ThreadSelection) => void;
   onWorkerBack: () => void;
   workerFlow: () => JSX.Element | null;
+  sendKey: () => SendKey | null;
 };
 
 /** The dock body of the selected session for each panel tab: changes with git, files, Workers and follow-ups. */
@@ -53,6 +55,7 @@ export function createSessionPanel(deps: SessionPanelDeps): (mode: PanelMode) =>
         return caps ? caps.fork : null;
       }}
       onAsk={rpc.askFollowup}
+      sendKey={deps.sendKey}
     />
   );
 

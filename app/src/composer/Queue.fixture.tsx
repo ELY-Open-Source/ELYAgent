@@ -1,10 +1,11 @@
-import { mount, signal, Storage, Text, View } from "nsh";
+import { host, mount, signal, Storage, Text, View } from "nsh";
 import { Failed } from "../net/core";
 import type { QueueAction } from "../protocol/QueueAction";
 import type { Queued } from "../protocol/Queued";
 import type { Status } from "../protocol/Status";
 import { space } from "../ui/tokens";
 import { Approval } from "./Approval";
+import type { SendKey } from "../commands/shortcuts";
 import { Composer } from "./Composer";
 import { createComposerState } from "./state";
 
@@ -20,6 +21,10 @@ function App() {
   const status = signal<Status>("running");
   const did = signal("");
   const key = signal("m:s");
+  const sendKey = signal<SendKey | null>(null);
+  Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
+  host.on("drop", () => queue.set(queue().slice(1)));
+  host.on("close", () => state.setQueueEditing(key(), null));
   const state = createComposerState();
   Storage.getItem("scenario").then((v) => {
     scenario.set(v ?? "");
@@ -64,7 +69,8 @@ function App() {
         agents={() => []}
         workflows={() => []}
         online={() => true}
-        onSend={() => Promise.resolve()}
+        onSend={(text) => Promise.resolve(did.set(`sent:${text}`))}
+        sendKey={sendKey}
         onStop={() => Promise.resolve()}
         onGoal={() => {}}
         queue={queue}

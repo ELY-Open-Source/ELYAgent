@@ -1,9 +1,9 @@
 import { cleanup, effect, keymap, signal, Text, token, View, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
-import { COMMANDS, recordKey, type CommandId, type Shortcuts } from "../commands/shortcuts";
+import { COMMANDS, recordKey, SEND_KEYS, sendLabel, type CommandId, type Shortcuts } from "../commands/shortcuts";
 import { escapeLayer } from "../ui/escape";
 import { radius, row, space, type } from "../ui/tokens";
-import { ActionKey, hairline, rowHover, SettingsGroup, SettingsRow } from "./controls";
+import { ActionKey, hairline, rowHover, SegmentedPill, SettingsGroup, SettingsRow } from "./controls";
 
 /** The shortcuts page: each command with its keystroke; a press on the key box records the next key press. */
 export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: CommandId) => string }) {
@@ -43,12 +43,20 @@ export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: Command
       <Text class="text-muted-foreground" style={small}>
         {t("settings.shortcuts.hint")}
       </Text>
+      {s.sendError() !== null ? (
+        <Text testID="shortcuts-send-error" class="text-destructive" style={small}>
+          {t("settings.shortcuts.failed", { reason: s.sendError()! })}
+        </Text>
+      ) : null}
       {note() !== null || s.error() !== null ? (
         <Text testID="shortcuts-note" class={s.error() !== null || note()!.error ? "text-destructive" : "text-muted-foreground"} style={small}>
           {s.error() !== null ? t("settings.shortcuts.failed", { reason: s.error()! }) : note()!.text}
         </Text>
       ) : null}
       <SettingsGroup>
+        <SettingsRow testID="shortcut-row:send" label={t("settings.shortcuts.send")}>
+          <SegmentedPill indicatorTestID="shortcut-send-pill" items={SEND_KEYS.map((k) => ({ id: k, label: () => sendLabel(k), testID: `shortcut-send:${k}` }))} value={s.send} onChange={s.setSend} />
+        </SettingsRow>
         {COMMANDS.map((id) => {
           let ref: ViewRef | undefined;
           const live = () => s.recording() === id;

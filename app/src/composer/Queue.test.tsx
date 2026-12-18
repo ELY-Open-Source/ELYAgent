@@ -111,3 +111,74 @@ test("a refused change shows Core's message under the list and keeps the cards",
   expect(app.shows("text:q1,q2,q3")).toBe(true);
   expect(app.enabled("id:queue-remove:q2")).toBe(true);
 });
+
+test("the send key (A77): with Return set, Return sends and Shift+Return breaks the line; with Ctrl+Return set, Return breaks the line and Ctrl+Return sends; a queued edit saves the same way; without a send key both break the line (T127)", async () => {
+  const enter = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "running", sendKey: "enter" } });
+  await enter.waitFor("id:queue");
+  await enter.type("id:composer-input", "hi");
+  await enter.submit("id:composer-input");
+  await enter.waitFor("text:sent:hi");
+  expect(enter.value("id:composer-input")).toBe("");
+  await enter.type("id:composer-input", "a");
+  await enter.keyboard.press("shift+enter");
+  await enter.type("id:composer-input", "b");
+  expect(enter.value("id:composer-input")).toBe("a\nb");
+  await enter.press("id:queue-edit:q1");
+  await enter.clear("id:queue-input:q1");
+  await enter.type("id:queue-input:q1", "one");
+  await enter.keyboard.press("shift+enter");
+  await enter.type("id:queue-input:q1", "two");
+  await enter.submit("id:queue-input:q1");
+  await enter.waitFor("text:edit:q1");
+  expect([enter.shows("text:one\ntwo"), enter.value("id:composer-input")]).toEqual([true, "a\nb"]);
+
+  const mod = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "running", sendKey: "mod-enter" } });
+  await mod.waitFor("id:queue");
+  await mod.type("id:composer-input", "hi");
+  await mod.submit("id:composer-input");
+  expect([mod.value("id:composer-input"), mod.shows("text:-")]).toEqual(["hi\n", true]);
+  await mod.keyboard.press("mod+enter");
+  await mod.waitFor("text:sent:hi\n");
+  await mod.type("id:composer-input", "keep");
+  await mod.press("id:queue-edit:q1");
+  await mod.clear("id:queue-input:q1");
+  await mod.type("id:queue-input:q1", "one");
+  await mod.submit("id:queue-input:q1");
+  expect(mod.value("id:queue-input:q1")).toBe("one\n");
+  await mod.keyboard.press("mod+enter");
+  await mod.waitFor("text:edit:q1");
+  expect([mod.value("id:composer-input"), mod.shows("text:one\n")]).toEqual(["keep", true]);
+
+  const none = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "running" } });
+  await none.waitFor("id:queue");
+  await none.type("id:composer-input", "hi");
+  await none.submit("id:composer-input");
+  await none.keyboard.press("mod+enter");
+  expect([none.value("id:composer-input"), none.shows("text:-")]).toEqual(["hi\n", true]);
+  await none.press("id:queue-edit:q1");
+  await none.clear("id:queue-input:q1");
+  await none.type("id:queue-input:q1", "one");
+  await none.submit("id:queue-input:q1");
+  await none.keyboard.press("mod+enter");
+  expect([none.value("id:queue-input:q1"), none.shows("text:-")]).toEqual(["one\n", true]);
+});
+
+test("with Ctrl+Return set, a queued edit whose message leaves elsewhere, or whose edit closes elsewhere, while its input has the focus leaves no binding: the next edit, not focused, does not save on Ctrl+Return (T127)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "running", sendKey: "mod-enter" } });
+  await app.waitFor("id:queue");
+  await app.press("id:queue-edit:q1");
+  await app.type("id:queue-input:q1", " now");
+  await app.host.send("drop");
+  await app.waitUntil(() => !app.shows("id:queue-input:q1"));
+  await app.press("id:queue-edit:q2");
+  await app.waitFor("id:queue-input:q2");
+  await app.keyboard.press("mod+enter");
+  expect(app.shows("text:-")).toBe(true);
+  await app.type("id:queue-input:q2", " later");
+  await app.host.send("close");
+  await app.waitUntil(() => !app.shows("id:queue-input:q2"));
+  await app.press("id:queue-edit:q2");
+  await app.waitFor("id:queue-input:q2");
+  await app.keyboard.press("mod+enter");
+  expect(app.shows("text:-")).toBe(true);
+});

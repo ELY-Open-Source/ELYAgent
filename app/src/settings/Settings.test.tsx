@@ -513,3 +513,30 @@ test("on a real window the shortcuts page records a key press, moves a taken key
   await app.keyboard.press("escape");
   await app.waitUntil(() => app.accessibility("id:shortcut:new")!.value === "Ctrl+N");
 });
+
+test("the shortcuts page starts with the send key: Return by default, Ctrl+Return when chosen, kept in settings.sendKey across a restart, back to Return on Reset defaults; a stored value it cannot read shows its own error (T127)", async () => {
+  const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.press("id:settings-tab-shortcuts");
+  await app.waitFor("id:shortcut-row:send");
+  expect(app.layout("id:shortcut-row:send")!.y).toBeLessThan(app.layout("id:shortcut-row:palette")!.y);
+  expect(app.shows("text:Send message")).toBe(true);
+  expect([app.accessibility("id:shortcut-send:enter")!.label, app.accessibility("id:shortcut-send:mod-enter")!.label]).toEqual(["Enter", "Ctrl+Enter"]);
+  expect(app.accessibility("id:shortcut-send:enter")!.selected).toBe(true);
+  await app.press("id:shortcut-send:mod-enter");
+  await app.waitUntil(() => app.storage()["settings.sendKey"] === "mod-enter");
+  await app.press("id:shortcuts-reset");
+  await app.waitUntil(() => app.storage()["settings.sendKey"] === "enter");
+  expect(app.accessibility("id:shortcut-send:enter")!.selected).toBe(true);
+  await app.press("id:shortcut-send:mod-enter");
+  await app.waitUntil(() => app.storage()["settings.sendKey"] === "mod-enter");
+
+  const again = await open("./Settings.fixture.tsx", { ...VIEW, storage: { "settings.sendKey": "mod-enter" } });
+  await again.press("id:settings-tab-shortcuts");
+  await again.waitUntil(() => again.accessibility("id:shortcut-send:mod-enter")?.selected === true);
+
+  const bad = await open("./Settings.fixture.tsx", { ...VIEW, storage: { "settings.sendKey": "space" } });
+  await bad.press("id:settings-tab-shortcuts");
+  await bad.waitFor("id:shortcuts-send-error");
+  expect(bad.shows("id:shortcuts-note")).toBe(false);
+  expect(bad.accessibility("id:shortcut-send:enter")!.selected).toBe(true);
+});

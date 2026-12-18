@@ -1,4 +1,5 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount, signal, Storage, Text, View } from "nsh";
+import type { SendKey } from "../commands/shortcuts";
 import { Failed } from "../net/core";
 import type { Answer } from "../protocol/Answer";
 import type { ErrorKind } from "../protocol/ErrorKind";
@@ -34,6 +35,8 @@ function Fixture() {
   const lastAsked = signal("");
   const lastEarlier = signal("");
   const pending = signal(false);
+  const sendKey = signal<SendKey | null>(null);
+  Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
   const store = new FollowupStore();
   const cursors = new Map<string, number>();
   let releasePending: (() => void) | null = null;
@@ -95,6 +98,7 @@ function Fixture() {
                 online={online}
                 forkable={() => (current() === "s5" ? false : null)}
                 onAsk={onAsk}
+                sendKey={sendKey}
               />
             ) : m === "files" ? (
               <View testID="slot-files">

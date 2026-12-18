@@ -25,6 +25,7 @@ import { ContextRing } from "./ContextRing";
 import { Queue } from "./Queue";
 import { mention, menuWord, slashOpen, Suggest, type Skills, type SkillsState } from "./Suggest";
 import { createComposerState, type ComposerState } from "./state";
+import { sendKeys, type SendKey } from "../commands/shortcuts";
 import { SwarmControl } from "./SwarmControl";
 
 export type ComposerProps = {
@@ -104,6 +105,8 @@ export type ComposerProps = {
   error?: () => string | null;
   /** Receives the input while it is mounted and `undefined` after, so the caller can put the caret in it. */
   inputRef?: (ref: InputRef | undefined) => void;
+  /** The desktop's send key (null or absent: return types a line break). */
+  sendKey?: () => SendKey | null;
 };
 
 /** Space around the card, matching the conversation's. */
@@ -406,6 +409,8 @@ export function Composer(props: ComposerProps) {
       state.endSending(key, tok);
     }
   };
+
+  const returns = sendKeys(() => props.sendKey?.() ?? null, focused, () => void submit());
 
   const halt = async () => {
     if (!props.onStop || !props.online() || isStopping()) return;
@@ -767,6 +772,7 @@ export function Composer(props: ComposerProps) {
             onEditing={(next) => state.setQueueEditing(props.sessionKey(), next)}
             room={() => (asking() !== null ? visible() * 0.15 : rooms().queue)}
             compact={compact}
+            sendKey={() => props.sendKey?.() ?? null}
           />
         ) : null}
         {(attachErrors().length || queueError() !== null) && (!compact() || slot() === "notes") ? (
@@ -830,6 +836,8 @@ export function Composer(props: ComposerProps) {
               placeholder={t("composer.placeholder")}
               value={text()}
               disabled={!props.online() || draftSending()}
+              submitBehavior={returns()}
+              onSubmit={() => void submit()}
               onChange={onInput}
               onSelectionChange={(e) => cursor.set({ start: e.start, end: e.end })}
               onLayout={(e) => inputH.set(e.bounds.size.height)}

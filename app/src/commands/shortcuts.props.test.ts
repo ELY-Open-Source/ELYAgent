@@ -1,7 +1,7 @@
 import { keymap, platform, type KeyEvent } from "nsh";
 import { expect, test } from "nsh/test";
 import { forAll } from "../prop";
-import { COMMANDS, createShortcuts, DEFAULT_KEYS, recordKey, type CommandId } from "./shortcuts";
+import { COMMANDS, createShortcuts, DEFAULT_KEYS, recordKey, SEND_KEYS, type CommandId, type SendKey } from "./shortcuts";
 
 const tick = async () => {
   for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
@@ -100,3 +100,62 @@ test("I66 property: recording takes a keystroke only with a modifier or as F1-F2
     expect(mods.includes("mod")).toBe(apple ? modifiers.platform : modifiers.control);
   });
 });
+
+test("I81 send key property: reads and saves settle in any order; the shown key is the last chosen one, else the stored one, else enter; its error is the last choice's failed save, else the failed read; the table's saves never set or clear it, and its saves never set or clear the table's error", async () => {
+  await forAll(300, async (rng, log) => {
+    const pending: { label: string; settle: (ok: boolean) => void }[] = [];
+    const stored = rng.pick<string | null>([null, "enter", "mod-enter", "space"]);
+    let tableOk = true;
+    const store = {
+      getItem: (k: string) =>
+        k === "settings.sendKey"
+          ? new Promise<string | null>((done, fail) => pending.push({ label: "read", settle: (ok) => (ok ? done(stored) : fail(new Error("read failed"))) }))
+          : Promise.resolve(null),
+      setItem: (k: string, v: string) => {
+        if (k !== "settings.sendKey") return tableOk ? Promise.resolve() : Promise.reject(new Error("table save failed"));
+        return new Promise<void>((done, fail) => pending.push({ label: `save ${v}`, settle: (ok) => (ok ? done() : fail(new Error("save failed"))) }));
+      },
+    };
+    const s = createShortcuts(store);
+    let chosen: SendKey | null = null;
+    let chosenFailed = false;
+    let lastSave: { label: string; settle: (ok: boolean) => void } | null = null;
+    let readFailed = false;
+    let read: SendKey | null = null;
+    let tableFailed = false;
+    for (let step = 0; step < 14; step++) {
+      const op = rng.int(0, 4);
+      if (op === 0 || op === 1) {
+        const next = op === 1 ? "enter" : rng.pick(SEND_KEYS);
+        if (op === 1) {
+          tableOk = rng.bool();
+          s.reset();
+          tableFailed = !tableOk;
+        } else s.setSend(next);
+        log.push(op === 1 ? `reset (table ${tableOk ? "ok" : "fails"})` : `choose ${next}`);
+        chosen = next;
+        chosenFailed = false;
+        lastSave = pending[pending.length - 1];
+      } else if (op === 2) {
+        const id = rng.pick(COMMANDS);
+        tableOk = rng.bool();
+        log.push(`assign ${id} (${tableOk ? "ok" : "fails"})`);
+        s.assign(id, rng.pick([null, "mod+k", "f2"]));
+        tableFailed = !tableOk;
+      } else if (pending.length) {
+        const [p] = pending.splice(rng.int(0, pending.length - 1), 1);
+        const ok = rng.bool();
+        log.push(`${p.label} ${ok ? "ok" : "fails"}`);
+        p.settle(ok);
+        if (p.label === "read") {
+          if (!ok || stored === "space") readFailed = true;
+          else if (stored !== null) read = stored as SendKey;
+        } else if (p === lastSave && !ok) chosenFailed = true;
+      }
+      await tick();
+      expect(s.send()).toBe(chosen ?? read ?? "enter");
+      expect(s.sendError() !== null).toBe(chosen !== null ? chosenFailed : readFailed);
+      expect(s.error() !== null).toBe(tableFailed);
+    }
+  });
+}, 120_000);

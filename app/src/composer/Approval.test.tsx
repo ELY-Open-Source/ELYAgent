@@ -148,3 +148,13 @@ test("asksFrom keeps Core's order, takes each unanswered request event, and leav
     { id: "c", request: null },
   ]);
 });
+
+test("with Ctrl+Return set, a request that replaces the focused input card leaves no binding: Ctrl+Return sends nothing (T127)", async () => {
+  const app = await open("./Approval.fixture.tsx", { width: 960, height: 640, platform: "windows", storage: { sendKey: "mod-enter" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "hi");
+  await app.host.send("ask");
+  await app.waitUntil(() => !app.shows("id:composer-input"));
+  await app.keyboard.press("mod+enter");
+  expect(app.shows("text:-")).toBe(true);
+});

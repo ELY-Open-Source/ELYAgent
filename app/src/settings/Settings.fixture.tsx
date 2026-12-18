@@ -75,8 +75,7 @@ function Fixture() {
   };
 
   const prefs = signal(makePrefs(true));
-  const keyed = new Map<string, string>();
-  const shortcuts = createShortcuts({ getItem: async (k) => keyed.get(k) ?? null, setItem: async (k, v) => void keyed.set(k, v) });
+  const shortcuts = createShortcuts();
   const notified = new Map<string, string>();
   const notify = createNotify(
     { permission: async () => "default", requestPermission: async () => "denied", show: async () => true, on: () => () => {} },
