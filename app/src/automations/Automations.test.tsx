@@ -264,3 +264,91 @@ test("a saved Plan is sent as auto for an agent known without a plan mode, and k
   await app.waitUntil(() => log(app).filter((l) => l.startsWith("save:a1:")).length === 2);
   expect(log(app).filter((l) => l.startsWith("save:a1:"))[1]).toContain("claude/-:plan:");
 });
+
+test("the timeline names each planned run on its tick, follows a push, and says when nothing is planned (T130)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.waitFor("id:automations-timeline");
+  expect(app.shows("id:timeline-now")).toBe(true);
+  const tick = (slots: number[]) => slots.find((i) => app.shows(`id:timeline-tick:${i}`));
+  const first = tick([7, 8])!;
+  expect(app.accessibility(`id:timeline-tick:${first}`)!.label).toMatch(/^Nightly tests · \d\d:\d\d$/);
+  expect(app.count("id:automations-timeline-empty")).toBe(0);
+  await app.host.send("push");
+  await app.waitUntil(() => tick([11, 12]) !== undefined);
+  expect(app.count(`id:timeline-tick:${first}`)).toBe(0);
+  await app.press("id:automation-toggle:a1");
+  await app.waitFor("id:automations-timeline-empty");
+  expect(app.shows("text:No runs scheduled in the next 24 hours")).toBe(true);
+});
+
+test("an open automation lists its runs with title, state and unread dot; one opens its session (T130)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.press("id:automation-row:a2");
+  await app.waitFor("id:automation-runs-empty");
+  await app.press("id:automation-cancel");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-run:r1");
+  expect(app.accessibility("id:automation-run:r1")!.label).toContain("Nightly tests run");
+  expect(app.count("id:automation-run-unread:r1")).toBe(0);
+  await app.host.send("run-ended");
+  await app.waitFor("id:automation-run-unread:r1");
+  await app.host.send("run-status", "running");
+  await app.waitUntil(() => (app.accessibility("id:automation-run:r1")!.label ?? "").includes("Running"));
+  await app.press("id:automation-run:r1");
+  await app.waitUntil(() => log(app).includes("open:local:r1"));
+  expect(app.shows("id:automations-page")).toBe(false);
+});
+
+test("timeline ticks are no wider than their quarter hour, so hovering one does not read the next (T130)", async () => {
+  const app = await open("./Automations.fixture.tsx", { ...VIEW, width: 720 });
+  await app.press("id:automations");
+  await app.waitFor("id:automations-timeline");
+  const track = app.layout("id:automations-timeline")!;
+  const tick = [7, 8].map((i) => app.layout(`id:timeline-tick:${i}`)).find(Boolean)!;
+  expect(tick.width).toBeLessThanOrEqual(track.width / 96 + 1);
+  expect(tick.x).toBeGreaterThanOrEqual(track.x);
+});
+
+test("an offline machine's runs are listed greyed and do not open (T130)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-run:r1");
+  await app.host.send("offline");
+  await app.waitUntil(() => app.accessibility("id:automation-run:r1")!.disabled === true);
+  expect(app.accessibility("id:automation-run:r1")!.label).toContain("Offline");
+});
+
+test("a tick that holds more than five runs names every one of them (T130)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.host.send("crowd");
+  await app.waitFor("id:timeline-tick:0");
+  const lines = (app.accessibility("id:timeline-tick:0")!.label ?? "").split("\n");
+  expect(lines.length).toBe(6);
+  expect(lines.filter((l) => l.startsWith("Crowd 1 · ")).length).toBe(3);
+  expect(lines.filter((l) => l.startsWith("Crowd 2 · ")).length).toBe(3);
+});
+
+test("on a 320 pt screen a run five minutes away has a tick of its own beside the now line, and no empty note (T130)", async () => {
+  const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios" });
+  await app.waitFor("id:automations-timeline");
+  await app.host.send("soon");
+  await app.waitFor("id:timeline-tick:0");
+  const now = app.layout("id:timeline-now")!;
+  const tick = app.layout("id:timeline-tick:0")!;
+  expect(tick.x).toBeGreaterThanOrEqual(now.x + now.width);
+  expect(app.count("id:automations-timeline-empty")).toBe(0);
+});
+
+test("a run opened from the page stays selected in the sidebar but its row is not lit (T130)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.host.send("run-status", "stuck");
+  await app.waitFor("id:session:local:r1");
+  await app.host.send("pick-run");
+  await app.waitUntil(() => app.accessibility("id:session:local:r1")!.selected === false);
+  await app.host.send("lit");
+  await app.waitUntil(() => app.accessibility("id:session:local:r1")!.selected === true);
+});

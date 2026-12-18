@@ -59,6 +59,16 @@ export function rowState(session: Session): RowState | null {
   return null;
 }
 
+/** What needs the user, named ahead of the session's status. */
+export const STATE_KEY = { approval: "tree.state.approval", input: "tree.state.input", failed: "tree.state.failed", plan: "tree.state.plan" } as const;
+
+/** The state a session's row names: what needs the user, else running, done or its status. */
+export function stateKey(session: Session): (typeof STATE_KEY)[keyof typeof STATE_KEY] | (typeof STATUS_KEY)[Status] {
+  const s = rowState(session);
+  if (s !== null && s in STATE_KEY) return STATE_KEY[s as keyof typeof STATE_KEY];
+  return s === "running" ? STATUS_KEY.running : s === "done" ? STATUS_KEY.done : STATUS_KEY[session.status];
+}
+
 /** The states the Needs attention section holds. */
 const NEEDS: ReadonlySet<RowState | null> = new Set<RowState | null>(["approval", "input", "failed", "plan"]);
 export const needsYou = (session: Session) => !session.archived && NEEDS.has(rowState(session));

@@ -64,6 +64,40 @@ export function nextText(next: number | null, now: number): string {
   return t("automations.next.in", { time: left.key === "time.ago.now" ? t("time.ago.minutes", { n: 1 }) : t(left.key, { n: left.n }) });
 }
 
+const DAY = 86_400_000;
+
+/** Runs planned from `now` to a day on: an every-N rule repeats after its next run, a daily one adds the later runs its machine's Core listed; a due run sits at `now`. */
+export function planned(entries: readonly AutomationEntry[], now: number): { at: number; name: string }[] {
+  const end = now + DAY;
+  const out: { at: number; name: string }[] = [];
+  for (const { automation: a, next, later } of entries) {
+    if (!a.enabled || next === null || next > end) continue;
+    out.push({ at: Math.max(next, now), name: a.name });
+    if (a.rule.kind === "every") {
+      const step = a.rule.minutes * 60_000;
+      for (let at = next + Math.max(1, Math.floor((now - next) / step) + 1) * step; at <= end; at += step) out.push({ at, name: a.name });
+    }
+    for (const at of later ?? []) if (at > now && at <= end) out.push({ at, name: a.name });
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+
+/** A moment as this device's local `HH:MM`. */
+export function clock(ms: number): string {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** When a run started, as its row shows it: today's by time, others by month/day and time. */
+export function runTime(at: number, now: number): string {
+  const d = new Date(at);
+  if (d.toDateString() === new Date(now).toDateString()) return t("automations.runs.today", { time: clock(at) });
+  return t("automations.runs.at", { date: `${d.getMonth() + 1}/${d.getDate()}`, time: clock(at) });
+}
+
+/** An automation's runs, latest first. */
+export const runsOf = (sessions: readonly Session[], id: string) => sessions.filter((s) => s.automation === id).sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
+
 /** The editor's fields for `a`, or for a new automation from `fresh`. */
 export function toForm(a: Automation | null, fresh: Pick<Form, "dir" | "agent" | "model" | "permission">, now: Date): Form {
   const later = new Date(now.getTime() + 60 * 60_000);

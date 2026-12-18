@@ -80,3 +80,25 @@ pub fn next(rule: &Rule, since: u64, last: Option<u64>, tz: &TimeZone) -> Result
         }
     }
 }
+
+/// How far past its next run a daily rule's later runs are listed.
+pub const LATER: u64 = 48 * 3_600_000;
+
+/// A daily rule's runs after `first` and within `LATER` of it, each the next after the one before; empty for other rules, whose later runs need no zone.
+pub fn later(rule: &Rule, since: u64, first: u64, tz: &TimeZone) -> Result<Vec<u64>, String> {
+    let mut out = Vec::new();
+    if !matches!(rule, Rule::Daily { .. }) {
+        return Ok(out);
+    }
+    let mut last = first;
+    while last <= LATEST
+        && let Some(due) = next(rule, since, Some(last), tz)?
+    {
+        if due > first + LATER {
+            break;
+        }
+        out.push(due);
+        last = due;
+    }
+    Ok(out)
+}

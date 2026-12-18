@@ -167,3 +167,27 @@ busy.automation:
 busy.open:
   en: "Open run"
   zh-CN: "查看运行"
+automations.timeline:
+  en: "Next 24 hours"
+  zh-CN: "未来 24 小时"
+automations.timeline.now:
+  en: "Now"
+  zh-CN: "现在"
+automations.timeline.run:
+  en: "%{name} · %{time}"
+  zh-CN: "%{name} · %{time}"
+automations.timeline.empty:
+  en: "No runs scheduled in the next 24 hours"
+  zh-CN: "未来 24 小时无计划运行"
+automations.runs:
+  en: "Runs"
+  zh-CN: "运行记录"
+automations.runs.empty:
+  en: "No runs yet"
+  zh-CN: "暂无运行记录"
+automations.runs.at:
+  en: "%{date} %{time}"
+  zh-CN: "%{date} %{time}"
+automations.runs.today:
+  en: "Today %{time}"
+  zh-CN: "今天 %{time}"

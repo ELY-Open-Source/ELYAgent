@@ -5,14 +5,16 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Automation } from "../protocol/Automation";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Dirs } from "../protocol/Dirs";
+import type { Session } from "../protocol/Session";
 import { folderName, usedDirectories } from "../session/model";
 import { hairline, rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
-import type { MachineSessions } from "../tree/model";
+import { stateKey, unread, type MachineSessions } from "../tree/model";
 import { Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
-import { content, row, space, type } from "../ui/tokens";
+import { content, radius, row, space, type } from "../ui/tokens";
 import { Editor } from "./Editor";
-import { nextText, ruleText, type Form } from "./model";
+import { nextText, planned, ruleText, runsOf, runTime, type Form } from "./model";
+import { Timeline } from "./Timeline";
 
 export type AutomationsPageProps = {
   machines: () => readonly MachineSessions[];
@@ -29,6 +31,8 @@ export type AutomationsPageProps = {
   save: (machine: string, a: Automation) => Promise<unknown>;
   run: (machine: string, id: string) => Promise<unknown>;
   remove: (machine: string, id: string) => Promise<unknown>;
+  /** Opens a run's session in the main column. */
+  openRun: (machine: string, session: string) => void;
 };
 
 const MINUTE = 60_000;
@@ -136,6 +140,59 @@ export function AutomationsPage(props: AutomationsPageProps) {
             onBusy={(on) => busy.set(on ? key : null)}
           />
         ) : null}
+        {expanded() ? <Runs machine={p.machine} id={a().id} /> : null}
+      </View>
+    );
+  };
+
+  /** An open automation's runs, latest first (PRD 自动化页): time, title and state, unread ones dotted. */
+  const Runs = (p: { machine: string; id: string }) => {
+    const list = () => runsOf(props.machines().find((m) => m.machine.id === p.machine)?.sessions ?? [], p.id);
+    const has = computed(() => list().length > 0);
+    return (
+      <View testID="automation-runs" style={{ gap: space(1), paddingHorizontal: space(3), paddingBottom: space(3) }}>
+        <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
+          {t("automations.runs")}
+        </Text>
+        {has() ? (
+          <Each of={list()} key={(s) => s.id}>
+            {(s) => <RunRow machine={p.machine} session={s} />}
+          </Each>
+        ) : (
+          <Text testID="automation-runs-empty" class="text-muted-foreground" style={small}>
+            {t("automations.runs.empty")}
+          </Text>
+        )}
+      </View>
+    );
+  };
+
+  const RunRow = (p: { machine: string; session: () => Session }) => {
+    const id = () => p.session().id;
+    const fresh = () => unread(p.session());
+    const when = () => runTime(p.session().created, now());
+    const state = () => t(stateKey(p.session()));
+    const live = () => online(p.machine);
+    return (
+      <View
+        testID={`automation-run:${id()}`}
+        role="button"
+        accessibilityLabel={[when(), p.session().title, state(), ...(fresh() ? [t("tree.unread")] : []), ...(live() ? [] : [t("conn.offline")])].join(", ")}
+        disabled={busy() !== null || !live()}
+        onPress={() => props.openRun(p.machine, id())}
+        hoverStyle={{ backgroundColor: rowHover() }}
+        style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), marginHorizontal: -space(2), paddingHorizontal: space(2), borderRadius: radius.control, ...tactile("background-color") }}
+      >
+        <View style={{ width: 6, alignItems: "center" }}>{fresh() ? <View testID={`automation-run-unread:${id()}`} class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3 }} /> : null}</View>
+        <Text class="text-muted-foreground" style={{ ...small, numberOfLines: 1, flexShrink: 0 }}>
+          {when()}
+        </Text>
+        <Text class={live() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, flex: 1, minWidth: 0 }}>
+          {p.session().title}
+        </Text>
+        <Text class="text-muted-foreground" style={{ ...small, numberOfLines: 1, flexShrink: 0 }}>
+          {state()}
+        </Text>
       </View>
     );
   };
@@ -168,6 +225,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
   return (
     <Scroll testID="automations-page" keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0 }}>
       <View style={{ width: "100%", maxWidth: content, alignSelf: "center", paddingHorizontal: space(4), paddingVertical: space(4), gap: space(4) }}>
+        <Timeline runs={() => planned(shown().flatMap((m) => props.entries(m.machine.id)), now())} now={now} />
         {target() ? (
           <SettingsGroup testID="automation-new">
             <Editor

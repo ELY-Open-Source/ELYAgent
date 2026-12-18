@@ -18,6 +18,7 @@ export type AutomationsDeps = {
   listedAgents: (machine: string) => readonly AgentInfo[] | null;
   agentsFailed: (machine: string) => boolean;
   fetchAgents: (machine: string) => Promise<unknown>;
+  openRun: (machine: string, session: string) => void;
 };
 
 const NONE: readonly AutomationEntry[] = [];
@@ -35,13 +36,17 @@ export function createAutomations(deps: AutomationsDeps) {
     return found;
   };
 
-  const header = () => (
+  /** The page's title; on phones `onBack` returns to the sessions list. */
+  const header = (onBack?: () => void) => (
     <ThreadHeader
       transitionKey={() => "automations"}
       draft={() => false}
       title={() => t("automations.title")}
       folder={() => null}
       parentTitle={() => null}
+      showBack={() => onBack !== undefined}
+      focusOnMount={onBack !== undefined}
+      onBack={onBack}
       trailing={() => (home() ? <IconKey testID="automations-new" glyph="plus" label={t("automations.new")} onPress={() => creating.set(home())} /> : null)}
     />
   );
@@ -69,6 +74,7 @@ export function createAutomations(deps: AutomationsDeps) {
       save={async (machine, a) => core(machine).call("automations.save", a)}
       run={async (machine, id) => core(machine).call("automations.run", { id })}
       remove={async (machine, id) => core(machine).call("automations.delete", { id })}
+      openRun={deps.openRun}
     />
   );
 

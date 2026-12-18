@@ -142,3 +142,22 @@ test("phone App skips onboarding when Tailscale link is already saved in Storage
   await app.waitFor("id:new-session");
   expect(app.shows("id:mobile-onboarding")).toBe(false);
 });
+
+test("phone App lists Automations under New session; it opens as a second-level page without an input card, and back returns to the list (T130)", async () => {
+  const app = await open("../App.tsx", {
+    ...PHONE,
+    storage: {
+      [MOBILE_LINK_KEY]: JSON.stringify({ via: "tailscale" }),
+    },
+  });
+
+  await app.waitFor("id:automations");
+  expect(app.layout("id:automations")!.y).toBeGreaterThan(app.layout("id:new-session")!.y);
+  await app.press("id:automations");
+  await app.waitFor("id:automations-page");
+  await app.waitFor("id:automations-timeline");
+  expect(app.shows("id:composer-input")).toBe(false);
+  await app.press("id:thread-back");
+  await app.waitUntil(() => !app.shows("id:automations-page"));
+  await app.waitFor("id:new-session");
+});

@@ -229,7 +229,7 @@ fn i41_generated_types_accept_core_json() {
     };
     let bare = AgentInfo { decl: de(json!({"id": "b", "name": "B", "detect": "b", "command": ["b"]})), builtin: false, found: Some(de(json!({"id": "b", "path": "/b", "version": {"Err": "e"}}))), enabled: de(json!({"on": false})), checks: None, fit: de(json!("unusable")), checking: false, caps: None, login: false, catalog: None };
     let workflow: Workflow = de(json!({"name": "w", "roles": [{"name": "r", "agent": "a", "model": "m", "level": "l"}], "prompt": "p", "default": true, "builtin": false}));
-    let automation = AutomationEntry { automation: de(json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true})), next: Some(1), error: None };
+    let automation = AutomationEntry { automation: de(json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true})), next: Some(1), later: None, error: None };
     let mut frames = vec![
         Frame::Hello { version: VERSION },
         Frame::Fail { id: 0, error: Failure { kind: ErrorKind::BadRequest, message: "m".into() } },

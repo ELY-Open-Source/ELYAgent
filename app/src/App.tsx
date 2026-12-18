@@ -136,7 +136,15 @@ function App(props: { prefs: PrefsStore }) {
   const activeMachineId = computed(() => selected()?.machine ?? draft.machine()?.id ?? null);
   const catalogs = machineCatalogs(coreFor, activeMachineId);
   const input = caret();
-  const automations = createAutomations({ machines, coreFor, draft: draft.current, listedAgents: (m) => catalogs.listedAgents(m), agentsFailed: (m) => catalogs.agentsFailed(m), fetchAgents: (m) => catalogs.fetchAgents(m) });
+  const automations = createAutomations({
+    machines,
+    coreFor,
+    draft: draft.current,
+    listedAgents: (m) => catalogs.listedAgents(m),
+    agentsFailed: (m) => catalogs.agentsFailed(m),
+    fetchAgents: (m) => catalogs.fetchAgents(m),
+    openRun: (machine, session) => pickFromTree({ machine, session, thread: "main" }),
+  });
   const runs = (pick: (s: Session) => boolean) => computed(() => machines().some((m) => m.sessions.some((s) => automations.isRun(m.machine.id, s) && pick(s))));
   const runUnread = runs(unread);
   const runRunning = runs((s) => s.status === "running");
@@ -210,7 +218,10 @@ function App(props: { prefs: PrefsStore }) {
 
   effect(() => {
     if (!desktop && mobileConn && (mobileConn.revoked() || mobileConn.expired()) && detailOpen()) {
-      leave();
+      batch(() => {
+        automations.show(false);
+        leave();
+      });
       return;
     }
     const current = selected();
@@ -309,10 +320,11 @@ function App(props: { prefs: PrefsStore }) {
       const open = selected();
       const dir = session()?.dir;
       if (open) {
-        leave();
+        leave(!desktop);
         if (dir) draft.seed(open.machine, dir);
       }
       automations.show(true);
+      if (!desktop) detailOpen.set(true);
     });
 
   const session = (): Session | null => {
@@ -328,6 +340,13 @@ function App(props: { prefs: PrefsStore }) {
   };
 
   const isDraft = computed(() => selected() === null);
+  /** The open session is a run of an automation: its path is 自动化 / title, and the sidebar stays on the automations row. */
+  const runOpen = computed(() => {
+    const sel = selected();
+    const cur = session();
+    return sel !== null && cur !== null && automations.isRun(sel.machine, cur);
+  });
+  const folderTitle = () => (selected() && session() ? (runOpen() ? t("automations.title") : folderName(session()!.dir)) : null);
   const isWorker = computed(() => {
     const cur = selected();
     return cur !== null && cur.thread !== "main";
@@ -499,7 +518,13 @@ function App(props: { prefs: PrefsStore }) {
         })
       : null;
 
-  const handleDetailBack = () => leave();
+  const handleDetailBack = () => {
+    if (!automations.open()) return leave();
+    batch(() => {
+      automations.show(false);
+      detailOpen.set(false);
+    });
+  };
 
   const handleWorkerBack = () => {
     const cur = selected();
@@ -514,7 +539,7 @@ function App(props: { prefs: PrefsStore }) {
       }}
       draft={isDraft}
       title={() => (selected() ? (session()?.title ?? "") : t("session.new"))}
-      folder={() => (selected() && session() ? folderName(session()!.dir) : null)}
+      folder={folderTitle}
       parentTitle={() => null}
       showBack={() => true}
       focusOnMount
@@ -555,7 +580,7 @@ function App(props: { prefs: PrefsStore }) {
       }}
       draft={isDraft}
       title={() => (selected() ? (session()?.title ?? "") : t("session.new"))}
-      folder={() => (selected() && session() ? folderName(session()!.dir) : null)}
+      folder={folderTitle}
       parentTitle={() => null}
       trailing={() =>
         isDraft() ? null : (
@@ -690,6 +715,7 @@ function App(props: { prefs: PrefsStore }) {
     <SessionTree
       machines={machines}
       selected={selected}
+      lit={() => !runOpen()}
       onSelect={pickFromTree}
       onNew={startNewSession}
       onDelete={desktop ? (target) => deleteTarget.set(target) : undefined}
@@ -703,8 +729,8 @@ function App(props: { prefs: PrefsStore }) {
       notice={notice}
       emptyState={desktop ? undefined : mobileEmpty}
       controls={(c) => (tree = c)}
-      automations={desktop ? { open: automations.open, onOpen: openAutomations, unread: runUnread, running: runRunning } : undefined}
-      run={desktop ? automations.isRun : undefined}
+      automations={{ open: () => automations.open() || runOpen(), onOpen: openAutomations, unread: runUnread, running: runRunning }}
+      run={automations.isRun}
     />
   );
 
@@ -731,7 +757,7 @@ function App(props: { prefs: PrefsStore }) {
                   detailOpen={detailOpen}
                   isDraft={isDraft}
                   isWorker={isWorker}
-                  showComposer={() => true}
+                  showComposer={() => !automations.open()}
                   settings={settings}
                   settingsPageOpen={settingsPageOpen}
                   onDetailBack={handleDetailBack}
@@ -745,10 +771,10 @@ function App(props: { prefs: PrefsStore }) {
                   }}
                   onSettingsPageBack={() => settingsPageOpen.set(false)}
                   list={() => renderSessionTree()}
-                  header={({ onBack }) => renderMainHeader(onBack)}
+                  header={({ onBack }) => (automations.open() ? automations.header(onBack) : renderMainHeader(onBack))}
                   workerBar={renderWorkerBar}
-                  flow={mainFlow}
-                  composer={({ compact, height }) => renderComposer(compact, height)}
+                  flow={() => (automations.open() ? automations.page() : mainFlow())}
+                  composer={({ compact, height }) => (automations.open() ? null : renderComposer(compact, height))}
                   workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
                   workerFlow={workerFlow}
                   panel={renderPanel}

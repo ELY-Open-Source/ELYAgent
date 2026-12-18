@@ -235,11 +235,14 @@ pub struct SkillPage {
     pub more: bool,
 }
 
-/// An automation with its next run in Unix milliseconds (none once it will not run again) and the last run's error.
+/// An automation with its next run in Unix milliseconds (none once it will not run again), a daily rule's runs within 48 hours after that one, and the last run's error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct AutomationEntry {
     pub automation: Automation,
     pub next: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub later: Option<Vec<u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<String>,

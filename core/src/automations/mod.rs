@@ -18,7 +18,7 @@ mod props;
 #[cfg(test)]
 mod tests;
 
-pub use rule::{LATEST, LONGEST, MINUTES, next};
+pub use rule::{LATER, LATEST, LONGEST, MINUTES, later, next};
 
 pub const FILE: &str = "automations.json";
 /// `automations.json` stays small enough that its list always fits a reply frame.
@@ -142,14 +142,18 @@ fn valid(stored: &Stored) -> Result<(), String> {
     Ok(())
 }
 
-/// Each automation with its next run in `tz`, in saving order.
+/// Each automation with its next run in `tz`, and a daily one's runs within two days after it, in saving order.
 fn entries(stored: &Stored, tz: &TimeZone) -> Result<Vec<AutomationEntry>, AutomationError> {
     let entry = |s: &Saved| {
         let next = match s.automation.enabled {
             true => next(&s.automation.rule, s.since, s.last, tz).map_err(|why| AutomationError::Invalid(format!("{}: {why}", s.automation.id)))?,
             false => None,
         };
-        Ok(AutomationEntry { automation: s.automation.clone(), next, error: s.error.clone() })
+        let later = match next {
+            Some(first) => Some(later(&s.automation.rule, s.since, first, tz).map_err(|why| AutomationError::Invalid(format!("{}: {why}", s.automation.id)))?).filter(|runs| !runs.is_empty()),
+            None => None,
+        };
+        Ok(AutomationEntry { automation: s.automation.clone(), next, later, error: s.error.clone() })
     };
     stored.automations.iter().map(entry).collect()
 }

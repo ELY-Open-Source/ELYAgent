@@ -9,7 +9,7 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Session } from "../protocol/Session";
 import { IconKey } from "../settings/controls";
 import { SessionTree } from "../tree/SessionTree";
-import { unread, type MachineSessions } from "../tree/model";
+import { unread, type MachineSessions, type ThreadSelection } from "../tree/model";
 import { AutomationsPage } from "./AutomationsPage";
 import { isRun } from "./model";
 
@@ -39,14 +39,15 @@ const auto = (over: Partial<Automation> & { id: string; name: string }): Automat
 });
 const session = (over: Partial<Session> & { id: string }): Session => ({ dir: "/work/pay", agent: "claude", title: over.id, status: "waiting", goal: false, created: START - HOUR, active: START - HOUR, rev: 1, ...over });
 
-/** The sidebar, the automations page and an input card: host `run-status` sets the run's status, `run-ended` gives it an unread end, `fail` makes saves fail, `busy` shows the folder busy hint, `draft` moves the draft's folder, `push` sends a new list as a run would, `hold` keeps saves and runs pending until `release`, `run-fail` makes runs fail, `no-agents` empties the agent list as a failed agents.list leaves it, `ok` makes saves succeed again, `plan-saved` saves `a1` with Plan, `no-plan` lists the agent without a plan mode. */
+/** The sidebar, the automations page and an input card: host `run-status` sets the run's status, `run-ended` gives it an unread end, `fail` makes saves fail, `busy` shows the folder busy hint, `draft` moves the draft's folder, `push` sends a new list as a run would, `hold` keeps saves and runs pending until `release`, `run-fail` makes runs fail, `no-agents` empties the agent list as a failed agents.list leaves it, `ok` makes saves succeed again, `plan-saved` saves `a1` with Plan, `no-plan` lists the agent without a plan mode, `offline` takes the machine offline, `crowd` adds two automations every 5 minutes from the next one and two, `pick-run` selects the run as App does from this page and `lit` lights it. */
 function App() {
   const entries = signal<AutomationEntry[]>([
     { automation: auto({ id: "a1", name: "Nightly tests" }), next: START + 2 * HOUR },
     { automation: auto({ id: "a2", name: "Triage", rule: { kind: "every", minutes: 30 }, enabled: false, creator: { kind: "session", id: "p" } }), next: null, error: "agent exited" },
   ]);
   const run = signal<Session>(session({ id: "r1", title: "Nightly tests run", automation: "a1" }));
-  const machines = () => [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: [session({ id: "p", title: "Plain work" }), run()] }] as MachineSessions[];
+  const up = signal(true);
+  const machines = () => [{ machine: { id: "local", name: "RaidenMei", online: up() }, sessions: [session({ id: "p", title: "Plain work" }), run()] }] as MachineSessions[];
   const open = signal(false);
   const creating = signal<string | null>(null);
   const failing = signal(false);
@@ -60,6 +61,17 @@ function App() {
   host.on("run-ended", () => run.set({ ...run(), ended: 5, seen: 1 }));
   host.on("fail", () => failing.set(true));
   host.on("ok", () => failing.set(false));
+  host.on("offline", () => up.set(false));
+  host.on("crowd", () =>
+    entries.set([
+      ...entries(),
+      ...[1, 2].map((n) => ({ automation: auto({ id: `c${n}`, name: `Crowd ${n}`, rule: { kind: "every", minutes: 5 } }), next: Date.now() + n * 60_000 })),
+    ]),
+  );
+  const picked = signal<ThreadSelection | null>(null);
+  const lit = signal(true);
+  host.on("pick-run", () => (picked.set({ machine: "local", session: "r1", thread: "main" }), lit.set(false)));
+  host.on("lit", () => lit.set(true));
   host.on("plan-saved", () => entries.set(entries().map((e) => (e.automation.id === "a1" ? { ...e, automation: { ...e.automation, permission: "plan" } } : e))));
   const agent = signal(AGENT);
   host.on("no-plan", () => agent.set({ ...AGENT, caps: { ...PLAN, modes: [PLAN.modes[0]] } }));
@@ -89,7 +101,8 @@ function App() {
       <View style={{ width: 260 }}>
         <SessionTree
           machines={machines}
-          selected={() => null}
+          selected={picked}
+          lit={lit}
           onSelect={(sel) => (note(`select:${sel.session}`), open.set(false))}
           onNew={() => note("new")}
           automations={{ open, onOpen: () => open.set(true), unread: () => runs(unread), running: () => runs((s) => s.status === "running") }}
@@ -117,6 +130,7 @@ function App() {
               if (runFails()) throw new Failed({ kind: "dir_busy", message: "folder busy" });
             }}
             remove={async (_, id) => (note(`delete:${id}`), entries.set(entries().filter((e) => e.automation.id !== id)))}
+            openRun={(m, s) => (note(`open:${m}:${s}`), open.set(false))}
           />
         ) : null}
         <Composer

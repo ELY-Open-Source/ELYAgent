@@ -31,11 +31,13 @@ import { ContextMenu, Icon, Input, MenuItem, StatusDot } from "../ui/kit";
 import { Breath } from "../ui/running";
 import { duration, fade, press, slide, tactile } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
-import { ago, canCreate as canCreateOn, formatProgress, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATUS_KEY, statusVariant, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
+import { ago, canCreate as canCreateOn, formatProgress, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, statusVariant, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
 export type SessionTreeProps = {
   machines: () => readonly MachineSessions[];
   selected: () => ThreadSelection | null;
+  /** Whether the selected session's row is lit; not while it is an automation's run, which the automations row stands for. */
+  lit?: () => boolean;
   onSelect: (selection: ThreadSelection) => void;
   /** A new session: in the folder whose ＋ was pressed, else where the app starts drafts. */
   onNew: (at: { machine: string; dir: string } | null) => void;
@@ -188,10 +190,10 @@ function FolderRow(props: FolderProps) {
 
 type ThreadProps = {
   selected: () => ThreadSelection | null;
+  lit: () => boolean;
   onSelect: (selection: ThreadSelection) => void;
 };
 
-const STATE_KEY = { approval: "tree.state.approval", input: "tree.state.input", failed: "tree.state.failed", plan: "tree.state.plan" } as const;
 type Change = Omit<Update, "session">;
 /** What the command palette runs in the sidebar: open the search, rename a row in place, pin or archive with errors shown over the list. */
 export type TreeControls = {
@@ -218,17 +220,14 @@ function SessionRow(
   const id = () => `${machine().id}:${session().id}`;
   const key = () => props.row().key;
   const online = () => machine().online;
-  const chosen = computed(() => isSelected(props.selected(), machine().id, session().id, "main"));
+  const chosen = computed(() => props.lit() && isSelected(props.selected(), machine().id, session().id, "main"));
   const state = () => rowState(session());
   /** What needs the user, which the row ends with ahead of Goal progress and time. */
   const flag = () => {
     const s = state();
     return s !== null && s in STATE_KEY ? t(STATE_KEY[s as keyof typeof STATE_KEY]) : null;
   };
-  const stateText = () => {
-    const s = state();
-    return flag() ?? t(s === "running" ? STATUS_KEY.running : s === "done" ? STATUS_KEY.done : STATUS_KEY[session().status]);
-  };
+  const stateText = () => t(stateKey(session()));
   const when = () => formatProgress(session()) ?? since(session().active, props.now());
   const trail = () => flag() ?? when();
   const fresh = () => unread(session()) && !chosen();
@@ -434,7 +433,7 @@ function WorkerRow(props: ThreadProps & { row: () => Kind<"worker"> }) {
   const machine = () => props.row().machine;
   const session = () => props.row().session;
   const online = () => machine().online;
-  const chosen = computed(() => isSelected(props.selected(), machine().id, session().id, role()));
+  const chosen = computed(() => props.lit() && isSelected(props.selected(), machine().id, session().id, role()));
   const text = () => (
     <Text
       class={chosen() && online() ? "text-foreground" : "text-muted-foreground"}
@@ -486,6 +485,7 @@ export function SessionTree(props: SessionTreeProps) {
   const spot = computed<Spot | null>(
     () => {
       const { rows: all, target } = model();
+      if (props.lit?.() === false) return null;
       const found = all.find((r) => r.key === target);
       return found ? { key: found.key, y: found.y, h: ROW_H } : null;
     },
@@ -596,7 +596,7 @@ export function SessionTree(props: SessionTreeProps) {
     rename: (machine, session) => renaming.set(`session:${machine}:${session}`),
     update: (target, change) => update?.(target, change),
   });
-  const threadProps = { selected: props.selected, onSelect: pick };
+  const threadProps = { selected: props.selected, lit: () => props.lit?.() ?? true, onSelect: pick };
 
   return (
     <View testID="session-tree" style={{ flex: 1, minHeight: 0, gap: space(2) }}>
