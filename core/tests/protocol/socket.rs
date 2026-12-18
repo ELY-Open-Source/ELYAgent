@@ -44,30 +44,30 @@ async fn command_requests_check_the_token_before_the_body() {
     let root = workdir("protocol-auth-body");
     let port = start(&root).await;
     let bodies = [json!({}), json!("x"), json!(null), json!({"role": 1}), json!({"cwd": "/", "role": "r", "ticket": "t", "message": "m"})];
-    for path in ["/api/ask", "/api/wait", "/api/tasks", "/api/quit"] {
+    for path in ["/api/ask", "/api/wait", "/api/tasks", "/api/automations", "/api/quit"] {
         for body in &bodies {
             for token in [None, Some("wrong"), Some(&TOKEN[1..])] {
                 assert_eq!(post(port, path, token, body).await.0, 401, "{path} {body} {token:?}");
             }
         }
     }
-    for path in ["/api/ask", "/api/wait", "/api/tasks"] {
+    for path in ["/api/ask", "/api/wait", "/api/tasks", "/api/automations"] {
         for body in &bodies[..4] {
             let (status, _) = post(port, path, Some(TOKEN), body).await;
             assert!((400..500).contains(&status) && status != 401, "{path} {body} {status}");
         }
     }
     let json = prop_oneof![Just(Value::Null), any::<bool>().prop_map(Value::from), any::<i64>().prop_map(Value::from), "[ -~]{0,12}".prop_map(Value::from)];
-    let cases = ("[!-~]{0,40}", prop::collection::btree_map("[a-z]{1,8}", json, 0..5), 0usize..4);
+    let cases = ("[!-~]{0,40}", prop::collection::btree_map("[a-z]{1,8}", json, 0..5), 0usize..5);
     let mut runner = TestRunner::deterministic();
     for _ in 0..64 {
         let (token, fields, path) = cases.new_tree(&mut runner).unwrap().current();
-        let path = ["/api/ask", "/api/wait", "/api/tasks", "/api/quit"][path];
+        let path = ["/api/ask", "/api/wait", "/api/tasks", "/api/automations", "/api/quit"][path];
         let body = Value::Object(fields.into_iter().collect());
         let token = if token == TOKEN { format!("{token}x") } else { token };
         assert_eq!(post(port, path, Some(&token), &body).await.0, 401, "{path} {body} {token:?}");
     }
-    for path in ["/api/ask", "/api/wait", "/api/tasks"] {
+    for path in ["/api/ask", "/api/wait", "/api/tasks", "/api/automations"] {
         for token in [None, Some("wrong")] {
             assert_eq!(partial(port, path, token).await.as_deref(), Some("401"), "{path} {token:?}");
         }

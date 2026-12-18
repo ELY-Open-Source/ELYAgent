@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::agents::Decl;
 use crate::session::Permission;
 
-/// The 37 requests.
+/// The 38 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -93,6 +93,9 @@ pub enum Call {
     /// Deletes an automation; the sessions it ran stay.
     #[serde(rename = "automations.delete")]
     AutomationsDelete(AutomationId),
+    /// Runs an automation once now in a new session; its schedule stays as it is.
+    #[serde(rename = "automations.run")]
+    AutomationsRun(AutomationId),
     /// Asks GitHub for the latest release of ELY.
     #[serde(rename = "update.check")]
     UpdateCheck,
@@ -141,6 +144,7 @@ impl Call {
             Self::AutomationsList => "automations.list",
             Self::AutomationsSave(_) => "automations.save",
             Self::AutomationsDelete(_) => "automations.delete",
+            Self::AutomationsRun(_) => "automations.run",
             Self::UpdateCheck => "update.check",
             Self::LinkGet => "link.get",
             Self::LinkSet(_) => "link.set",

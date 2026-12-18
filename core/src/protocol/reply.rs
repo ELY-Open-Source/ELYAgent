@@ -82,6 +82,9 @@ pub enum Reply {
     AutomationsSave(AutomationEntry),
     #[serde(rename = "automations.delete")]
     AutomationsDelete,
+    /// The session the run opened.
+    #[serde(rename = "automations.run")]
+    AutomationsRun(Box<Meta>),
     #[serde(rename = "update.check")]
     UpdateCheck(Release),
     #[serde(rename = "link.get")]
@@ -233,7 +236,7 @@ pub struct SkillPage {
 }
 
 /// An automation with its next run in Unix milliseconds (none once it will not run again) and the last run's error.
-#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct AutomationEntry {
     pub automation: Automation,
     pub next: Option<u64>,

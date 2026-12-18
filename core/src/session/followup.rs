@@ -59,6 +59,9 @@ impl Sessions {
                     true => s.asks.pop_front().expect("queue checked non-empty under the lock"),
                     false => {
                         s.asking = false;
+                        if let Some(automation) = s.meta.automation.clone().filter(|_| s.turn.is_none() && !s.deleting) {
+                            tokio::spawn(self.clone().retire(id.clone(), automation));
+                        }
                         return;
                     }
                 }

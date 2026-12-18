@@ -25,6 +25,8 @@ pub const FILE: &str = "automations.json";
 pub const LIMIT: usize = 1024 * 1024;
 const NAME: usize = 100;
 const PROMPT: usize = 64 * 1024;
+/// Characters of a run's error kept on its automation; the log has all of it.
+pub const ERROR: usize = 1024;
 
 #[derive(Debug)]
 pub enum AutomationError {
@@ -98,13 +100,21 @@ fn load(dir: &Path) -> Result<Stored, AutomationError> {
     Ok(stored)
 }
 
+/// Writes the automations when they fit LIMIT even with the longest last run and error on every one, so recording a run never fails for size.
 fn write(dir: &Path, stored: &Stored) -> Result<(), AutomationError> {
     valid(stored).map_err(AutomationError::Invalid)?;
     let file = path(dir);
-    let body = serde_json::to_vec_pretty(stored).map_err(|e| AutomationError::Io(format!("encode: {e}")))?;
-    if body.len() > LIMIT {
-        return Err(AutomationError::Invalid(format!("the automations take {} bytes, over {LIMIT}", body.len())));
+    let encode = |s: &Stored| serde_json::to_vec_pretty(s).map_err(|e| AutomationError::Io(format!("encode: {e}")));
+    let mut full = Stored { automations: stored.automations.clone() };
+    for s in &mut full.automations {
+        (s.last, s.error) = (Some(LATEST), Some("\u{0}".repeat(ERROR)));
+        s.automation.enabled &= !matches!(s.automation.rule, Rule::Once { .. });
     }
+    let room = encode(&full)?.len();
+    if room > LIMIT {
+        return Err(AutomationError::Invalid(format!("the automations take up to {room} bytes with their last runs and errors, over {LIMIT}")));
+    }
+    let body = encode(stored)?;
     home::write_file(&file, &body).map_err(|e| AutomationError::Io(format!("write {}: {e}", file.display())))
 }
 
@@ -124,6 +134,9 @@ fn valid(stored: &Stored) -> Result<(), String> {
         }
         if s.since > LATEST || s.last.is_some_and(|l| l > LATEST) {
             return Err(format!("{id}: since {} or last {:?} is after 9998-01-01", s.since, s.last));
+        }
+        if s.error.as_ref().is_some_and(|e| e.chars().count() > ERROR) {
+            return Err(format!("{id}: the last error is over {ERROR} characters"));
         }
     }
     Ok(())
@@ -228,4 +241,25 @@ pub fn delete(dir: &Path, tz: &TimeZone, id: &str) -> Result<Vec<AutomationEntry
     write(dir, &stored)?;
     info!(id, "automation deleted");
     Ok(all)
+}
+
+/// Whether the automation `id` is saved.
+pub fn saved(dir: &Path, id: &str) -> Result<bool, AutomationError> {
+    Ok(load(dir)?.automations.iter().any(|s| s.automation.id == id))
+}
+
+/// Records a scheduled run of `id` at `at`, so runs due before it merge into this one, with why opening its session failed; a one-time automation turns off once its session is open. Needs no time zone, so only reading and writing the file can fail.
+pub fn ran(dir: &Path, id: &str, at: u64, error: Option<String>) -> Result<(), AutomationError> {
+    let _write = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut stored = load(dir)?;
+    let s = stored.automations.iter_mut().find(|s| s.automation.id == id).ok_or_else(|| AutomationError::NotFound(id.to_owned()))?;
+    s.last = Some(at);
+    if error.is_none() && matches!(s.automation.rule, Rule::Once { .. }) {
+        s.automation.enabled = false;
+    }
+    s.error = error.map(|e| e.chars().take(ERROR).collect());
+    let failed = s.error.is_some();
+    write(dir, &stored)?;
+    info!(id, at, failed, "automation run recorded");
+    Ok(())
 }

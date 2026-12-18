@@ -10,6 +10,7 @@ use anyhow::{Context, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::{AutomationEntry, Rule};
 use crate::session::{AskError, Asked, BLOCK, new_id};
 use crate::{home, text};
 
@@ -43,6 +44,25 @@ pub struct TasksRequest {
 #[serde(rename_all = "snake_case")]
 pub enum TasksReply {
     Registered { path: PathBuf, open: u32, done: u32, failed: u32 },
+    Error(String),
+}
+
+/// An automation a main session creates; its folder, agent, model, level and permission mode are the session's.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRequest {
+    pub session: String,
+    pub name: String,
+    pub prompt: String,
+    pub rule: Rule,
+    #[serde(default)]
+    pub goal: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationReply {
+    Saved(Box<AutomationEntry>),
     Error(String),
 }
 

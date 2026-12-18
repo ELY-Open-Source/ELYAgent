@@ -140,20 +140,29 @@ fn t111_a_one_time_rule_runs_once_and_turning_back_on_does_not_replay_the_past()
 #[test]
 fn t111_the_file_never_grows_past_what_it_reads_back() {
     let d = dir("auto-limit");
-    let big = |i: usize| Automation { prompt: "\\".repeat(PROMPT), ..auto(&format!("a{i}"), every(5)) };
+    let once = || Rule::Once { at: "2027-01-01T09:00".into() };
+    let big = |i: usize| Automation { prompt: "\\".repeat(4096), ..auto(&format!("a{i}"), if i % 2 == 0 { every(5) } else { once() }) };
     let mut refused = None;
-    for i in 0..40 {
+    for i in 0..400 {
         if let Err(e) = save(&d, &utc(), NOW, big(i), Creator::Person {}) {
             refused = Some((i, e.to_string()));
             break;
         }
     }
-    let readable = list(&d, &utc()).map(|l| l.len());
+    let ids: Vec<String> = list(&d, &utc()).unwrap().into_iter().map(|e| e.automation.id).collect();
+    let mut failed: Vec<_> = ids.iter().map(|id| ran(&d, id, LATEST, Some("\u{1}".repeat(ERROR * 600)))).collect();
+    let errors = list(&d, &utc()).map(|l| l.iter().all(|e| e.error.as_ref().is_some_and(|e| e.chars().count() == ERROR)));
+    failed.extend(ids.iter().skip(1).step_by(2).map(|id| ran(&d, id, LATEST, None)));
+    let readable = list(&d, &utc());
     let size = fs::metadata(path(&d)).unwrap().len();
     fs::remove_dir_all(&d).unwrap();
     let (at, why) = refused.expect("a save past the limit is refused");
     assert!(why.contains("over 1048576"), "{why}");
-    assert_eq!(readable.unwrap(), at, "every saved automation reads back");
+    assert!(failed.iter().all(Result::is_ok), "a saved automation always has room for its last run and error: {:?}", failed.iter().find(|r| r.is_err()));
+    let readable = readable.unwrap();
+    assert_eq!(readable.len(), at, "every saved automation reads back");
+    assert!(errors.unwrap(), "an error is kept to its first {ERROR} characters");
+    assert!(readable.iter().skip(1).step_by(2).all(|e| !e.automation.enabled), "opened one-time runs turn off");
     assert!(size <= LIMIT as u64);
 }
 
@@ -307,4 +316,29 @@ fn t111_every_record_is_checked_on_read_whatever_its_switch_or_rule_and_a_repeat
         assert!(e.is_err(), "floats, a BOM or trailing content are errors: {e:?}");
     }
     assert_eq!(fine.unwrap(), 1);
+}
+
+#[test]
+fn t112_a_recorded_run_merges_earlier_due_runs_turns_a_one_time_rule_off_and_keeps_its_failure() {
+    let d = dir("auto-ran");
+    let once = serde_json::json!({"kind": "once", "at": "2027-01-01T09:00"});
+    let every = serde_json::json!({"kind": "every", "minutes": 5});
+    let other = "fedcba9876543210fedcba9876543210";
+    put(&d, vec![record(ID, every, NOW - 16 * 60_000, None), record(other, once, NOW, None)]);
+    let due = list(&d, &utc()).unwrap()[0].next.unwrap();
+    ran(&d, ID, NOW, None).unwrap();
+    let merged = list(&d, &utc()).unwrap();
+    ran(&d, other, NOW, Some("why".into())).unwrap();
+    let failed = list(&d, &utc()).unwrap();
+    ran(&d, other, NOW, None).unwrap();
+    let opened = list(&d, &utc()).unwrap();
+    let missing = ran(&d, "0".repeat(32).as_str(), NOW, None).unwrap_err().to_string();
+    let (known, unknown) = (saved(&d, ID).unwrap(), saved(&d, &"0".repeat(32)).unwrap());
+    fs::remove_dir_all(&d).unwrap();
+    assert!(due <= NOW, "three runs were due");
+    assert_eq!(merged[0].next, Some(NOW - 16 * 60_000 + 4 * 5 * 60_000), "the due runs merge into the one recorded now");
+    assert_eq!((failed[1].error.as_deref(), failed[1].automation.enabled, failed[1].next), (Some("why"), true, None), "a failed run is kept and not retried");
+    assert_eq!((opened[1].error.as_deref(), opened[1].automation.enabled), (None, false), "a one-time automation turns off once its session opens");
+    assert!(missing.contains("no automation"), "{missing}");
+    assert_eq!((known, unknown), (true, false));
 }

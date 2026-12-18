@@ -15,7 +15,7 @@ use tracing::{info, warn};
 
 use super::conn::{Peer, connection, run_connection};
 use super::{Core, lock};
-use crate::ask::{AskReply, AskRequest, TasksReply, TasksRequest, WaitRequest};
+use crate::ask::{AskReply, AskRequest, AutomationReply, AutomationRequest, TasksReply, TasksRequest, WaitRequest};
 use crate::protocol::LOCAL;
 use crate::remote::{MAX_WS_BYTES, RemoteError, relay, sanitize_peers, valid_machine_id};
 
@@ -28,6 +28,7 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()
         .route("/api/ask", post(ask))
         .route("/api/wait", post(wait))
         .route("/api/tasks", post(tasks))
+        .route("/api/automations", post(automations))
         .route("/api/quit", post(quit))
         .with_state(core)
         .into_make_service_with_connect_info::<SocketAddr>();
@@ -214,4 +215,19 @@ async fn tasks(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<Soc
         Err(e) => TasksReply::Error(format!("ely tasks task failed: {e}")),
     };
     Json(reply).into_response()
+}
+
+async fn automations(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let r: AutomationRequest = match body(&core, peer, "automations", req).await {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    info!(%peer, session = %r.session, name = %r.name, "automation from a session");
+    match core.automation_for(r).await {
+        Ok(saved) => Json(AutomationReply::Saved(Box::new(saved))).into_response(),
+        Err(f) => {
+            warn!(%peer, error = %f.message, kind = ?f.kind, "automation from a session refused");
+            Json(AutomationReply::Error(f.message)).into_response()
+        }
+    }
 }

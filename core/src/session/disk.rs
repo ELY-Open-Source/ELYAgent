@@ -225,6 +225,7 @@ mod tests {
             attention: None,
             undoable: None,
             pr: None,
+            automation: None,
             tasks: None,
             progress: None,
             limit: None,

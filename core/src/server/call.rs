@@ -162,6 +162,7 @@ impl Core {
                 let dir = self.dir.clone();
                 let (saved, all) = blocking("automations.save", move || Ok(automations::save(&dir, &automations::zone()?, now, a, Creator::Person {})?)).await?;
                 self.sessions.announce(Note::Automations(all));
+                self.schedule.notify_one();
                 Ok(Reply::AutomationsSave(saved))
             }
             Call::AutomationsDelete(t) => {
@@ -169,8 +170,10 @@ impl Core {
                 let dir = self.dir.clone();
                 let all = blocking("automations.delete", move || Ok(automations::delete(&dir, &automations::zone()?, &t.id)?)).await?;
                 self.sessions.announce(Note::Automations(all));
+                self.schedule.notify_one();
                 Ok(Reply::AutomationsDelete)
             }
+            Call::AutomationsRun(t) => Ok(Reply::AutomationsRun(Box::new(self.run_now(&t.id).await?))),
             Call::WorkflowsList => {
                 let _settings = self.settings.lock().await;
                 let dir = self.workflows();
@@ -254,7 +257,7 @@ impl Core {
             (Some(agent), workflow) => {
                 settings.usable(&agent, c.model.as_deref())?;
                 let swarm = workflow.map(|name| self.swarm(&settings, &name)).transpose()?;
-                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, attach: c.attach, swarm, goal: c.goal, permission: c.permission })
+                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, attach: c.attach, swarm, goal: c.goal, permission: c.permission, automation: None })
             }
             (None, Some(name)) if c.model.is_none() && c.level.is_none() => {
                 let w = workflow::get(&self.workflows(), &name)?;
@@ -265,7 +268,7 @@ impl Core {
                 let (main, workers): (Vec<_>, Vec<_>) = w.roles.into_iter().partition(|r| r.name == workflow::MAIN);
                 let main = main.into_iter().next().ok_or_else(|| failure(ErrorKind::Invalid, format!("workflow {name} has no main role")))?;
                 let swarm = Swarm { workflow: w.name, workers, prompt: w.prompt };
-                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, attach: c.attach, swarm: Some(swarm), goal: c.goal, permission: c.permission })
+                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, attach: c.attach, swarm: Some(swarm), goal: c.goal, permission: c.permission, automation: None })
             }
             _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model, level and workflow, or a workflow alone".to_owned())),
         }

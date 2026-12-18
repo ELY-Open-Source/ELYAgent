@@ -78,4 +78,8 @@ undoable?: number,
 /**
  * The pull request of the folder's branch when `session.git` last read it.
  */
-pr?: Pr, };
+pr?: Pr, 
+/**
+ * The automation that opened this session as one of its runs.
+ */
+automation?: string, };

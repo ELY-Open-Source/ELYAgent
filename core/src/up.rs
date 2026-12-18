@@ -76,6 +76,7 @@ async fn serve(home: &Path, dir: &Path, path: OsString) -> anyhow::Result<()> {
     .with_context(|| dir.join("core.live.lock").display().to_string())?;
     core.start_link();
     tokio::spawn(core.clone().scan());
+    tokio::spawn(core.clone().schedule());
     let result = tokio::select! {
         r = server::serve(listener, core.clone()) => r.context(text::ERR_LISTEN),
         r = tokio::signal::ctrl_c() => {

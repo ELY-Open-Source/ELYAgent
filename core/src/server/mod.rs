@@ -27,6 +27,7 @@ mod agent;
 mod call;
 mod conn;
 mod routes;
+mod schedule;
 
 pub(crate) use conn::serve_tunnel;
 pub use routes::serve;
@@ -81,6 +82,8 @@ pub struct Core {
     link: LinkManager,
     /// Notified by `POST /api/quit`: `ely up` stops as on ctrl-c.
     quit: tokio::sync::Notify,
+    /// Wakes the automation scheduler after an automation is saved or deleted.
+    schedule: tokio::sync::Notify,
 }
 
 impl Core {
@@ -112,6 +115,7 @@ impl Core {
             listen_port: AtomicU16::new(0),
             link,
             quit: tokio::sync::Notify::new(),
+            schedule: tokio::sync::Notify::new(),
         }))
     }
 

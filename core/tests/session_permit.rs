@@ -43,7 +43,7 @@ fn open_with(root: &Path, extra: &[&str]) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, text: &str, permission: Permission) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission, automation: None }
 }
 
 fn kinds(sessions: &Sessions, id: &str) -> Vec<Kind> {

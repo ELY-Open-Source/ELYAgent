@@ -26,7 +26,7 @@ fn settings(agents: &[(&str, Vec<String>)]) -> Settings {
 }
 
 fn new(dir: &Path, agent: &str, swarm: Option<Swarm>) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: "hi".to_owned(), swarm, goal: false, permission: Default::default() }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: "hi".to_owned(), swarm, goal: false, permission: Default::default(), automation: None }
 }
 
 async fn waiting(sessions: &Sessions, id: &str) {

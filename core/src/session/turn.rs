@@ -308,9 +308,7 @@ impl Sessions {
             error!(session = %id, turn = n, error = %format!("{e:#}"), "cannot record unanswered permission requests");
         }
         let stopped = session.stopping;
-        if completed && session.meta.run.turns == 1 && !session.meta.run.renamed {
-            tokio::spawn(self.clone().retitle(id.to_owned()));
-        }
+        let title = completed && session.meta.run.turns == 1 && !session.meta.run.renamed;
         let plan = plan_ready && session.planned;
         let next = session.next(status, seen, [completed, plan]);
         session.ended.send_replace(n);
@@ -320,17 +318,31 @@ impl Sessions {
             let attention = life::after_turn(next.status, stopped, completed || plan, session.planned, &session.meta);
             session.meta.run.stopped = stopped;
             session.end(&self.root, next.status, attention);
-            return;
+            return self.settle(id, session.meta.automation.clone(), title);
         };
         let take = std::mem::take(&mut session.due);
-        if let Err(e) = self.start(&mut live, id, messages, delay, origin, &take) {
-            error!(session = %id, error = %e, "cannot start the next turn");
-            if let Some(s) = live.get_mut(id) {
-                if let Err(w) = s.record(Kind::Error { message: e.to_string(), kind: None }) {
-                    error!(session = %id, error = %format!("{w:#}"), "cannot record the failed next turn");
+        match self.start(&mut live, id, messages, delay, origin, &take) {
+            Ok(()) => self.settle(id, None, title),
+            Err(e) => {
+                error!(session = %id, error = %e, "cannot start the next turn");
+                if let Some(s) = live.get_mut(id) {
+                    if let Err(w) = s.record(Kind::Error { message: e.to_string(), kind: None }) {
+                        error!(session = %id, error = %format!("{w:#}"), "cannot record the failed next turn");
+                    }
+                    s.end(&self.root, Status::Stuck, Some(Attention::Failed));
+                    let automation = s.meta.automation.clone();
+                    self.settle(id, automation, title);
                 }
-                s.end(&self.root, Status::Stuck, Some(Attention::Failed));
             }
+        }
+    }
+
+    /// Names the session after its first turn, or else retires an automation run that nothing follows; a title's follow-up retires the run when it ends.
+    fn settle(self: &Arc<Self>, id: &str, automation: Option<String>, title: bool) {
+        match automation {
+            _ if title => drop(tokio::spawn(self.clone().retitle(id.to_owned()))),
+            Some(automation) => drop(tokio::spawn(self.clone().retire(id.to_owned(), automation))),
+            None => {}
         }
     }
 

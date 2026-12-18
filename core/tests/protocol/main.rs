@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod agents;
+mod automations;
 mod conn;
 mod goal;
 mod socket;
@@ -24,7 +25,7 @@ const ELY: &str = env!("CARGO_BIN_EXE_ely");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(30);
 
-/// Starts Core as `ely up` does, writing `<root>/.config/ely/core.json` for `ely` run with `root` as home. Core looks agents up on an empty directory, so agents.list runs no installed CLI; the stub is used by absolute path.
+/// Starts Core with its automation scheduler as `ely up` does, writing `<root>/.config/ely/core.json` for `ely` run with `root` as home. Core looks agents up on an empty directory, so agents.list runs no installed CLI; the stub is used by absolute path.
 async fn start(root: &Path) -> u16 {
     let (dir, bin, config) = (root.join("data"), root.join("bin"), ely::home::data_dir(root));
     fs::create_dir_all(&dir).unwrap();
@@ -34,6 +35,7 @@ async fn start(root: &Path) -> u16 {
     core.resume_checks().await;
     let listener = core.listen(&config).await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    tokio::spawn(core.clone().schedule());
     tokio::spawn(server::serve(listener, core));
     port
 }

@@ -90,6 +90,7 @@ fn corpus() -> Vec<Value> {
         ("automations.save", json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "model": "m", "level": "l", "permission": "ask", "goal": true, "rule": {"kind": "daily", "at": "09:00", "days": [1, 5]}, "enabled": false, "creator": {"kind": "session", "id": "s"}})),
         ("automations.save", json!({"name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true, "creator": {"kind": "person"}})),
         ("automations.delete", json!({"id": "i"})),
+        ("automations.run", json!({"id": "i"})),
     ];
     calls.into_iter().map(|(method, params)| if params.is_null() { json!({"method": method}) } else { json!({"method": method, "params": params}) }).collect()
 }
@@ -123,7 +124,7 @@ fn i41_the_corpus_parses_and_names_every_method_of_the_ts_call_type() {
         named.insert(parsed.call.method().to_owned());
     }
     assert_eq!(named, ts_methods());
-    assert_eq!(named.len(), 37);
+    assert_eq!(named.len(), 38);
 }
 
 proptest! {
@@ -211,7 +212,7 @@ fn i41_generated_types_accept_core_json() {
         m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(m).unwrap()
     };
-    let full = meta(json!({"model": "m", "level": "l", "acp": "x", "base": "b", "workflow": "w", "workers": [{"role": {"name": "r", "agent": "a", "model": "m", "level": "l"}, "acp": "y"}, {"role": {"name": "s", "agent": "a"}}], "goal": true, "tasks": "TASKS.md", "progress": {"open": 1, "done": 2, "failed": 0}, "limit": {"turns": 2}, "rev": 3, "commands": [{"name": "c", "description": "d", "hint": "h"}], "context": {"used": 1, "size": 2}, "retrying": true, "permission": "ask", "permits": ["p"], "queue": [{"id": "q", "text": "t", "files": [{"kind": "image", "name": "n", "mime": "image/png", "path": "p", "size": 1}]}], "pinned": true, "archived": true, "seen": 1, "ended": 2, "attention": "plan", "undoable": 3, "pr": {"number": 1, "state": "draft", "url": "u"}}));
+    let full = meta(json!({"model": "m", "level": "l", "acp": "x", "base": "b", "workflow": "w", "workers": [{"role": {"name": "r", "agent": "a", "model": "m", "level": "l"}, "acp": "y"}, {"role": {"name": "s", "agent": "a"}}], "goal": true, "tasks": "TASKS.md", "progress": {"open": 1, "done": 2, "failed": 0}, "limit": {"turns": 2}, "rev": 3, "commands": [{"name": "c", "description": "d", "hint": "h"}], "context": {"used": 1, "size": 2}, "retrying": true, "permission": "ask", "permits": ["p"], "queue": [{"id": "q", "text": "t", "files": [{"kind": "image", "name": "n", "mime": "image/png", "path": "p", "size": 1}]}], "pinned": true, "archived": true, "seen": 1, "ended": 2, "attention": "plan", "undoable": 3, "pr": {"number": 1, "state": "draft", "url": "u"}, "automation": "i"}));
     let one = Box::new(meta(json!({})));
     let catalog = crate::agents::Catalog { models: vec![de(json!({"id": "m", "name": "M"}))], current: Some("m".into()), levels: vec![de(json!({"id": "l", "name": "L"}))] };
     let info = AgentInfo {
@@ -287,6 +288,7 @@ fn i41_generated_types_accept_core_json() {
         Reply::AutomationsList(vec![automation.clone()]),
         Reply::AutomationsSave(AutomationEntry { next: None, error: Some("e".into()), ..automation.clone() }),
         Reply::AutomationsDelete,
+        Reply::AutomationsRun(Box::new(meta(json!({"automation": "i"})))),
     ];
     let methods: BTreeSet<String> = replies.iter().map(|r| serde_json::to_value(r).unwrap()["method"].as_str().unwrap().to_owned()).collect();
     assert_eq!(methods.len(), Reply::decl(&ts_rs::Config::from_env()).matches("\"method\": \"").count(), "{methods:?}");

@@ -32,7 +32,7 @@ fn open_as(root: &Path, args: &[&str], worker: Option<&str>) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, text: &str) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None }
 }
 
 fn update(session: &str) -> Update {

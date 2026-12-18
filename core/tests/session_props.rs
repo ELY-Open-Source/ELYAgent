@@ -47,7 +47,7 @@ fn open(sessions: &Path, agents: &[(&str, &[&str])]) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, agent: &str, text: &str, permission: Permission) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission, automation: None }
 }
 
 fn meta(sessions: &Sessions, id: &str) -> Meta {

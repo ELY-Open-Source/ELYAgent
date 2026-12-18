@@ -151,6 +151,10 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pr: Option<protocol::Pr>,
+    /// The automation that opened this session as one of its runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub automation: Option<String>,
 }
 
 /// How the main agent's permission requests are answered: approved, forwarded to the user, or by read-only rules in the agent's plan mode if it has one.
@@ -194,6 +198,7 @@ pub struct New {
     pub swarm: Option<Swarm>,
     pub goal: bool,
     pub permission: Permission,
+    pub automation: Option<String>,
 }
 
 #[derive(Debug)]
@@ -820,6 +825,7 @@ impl Sessions {
             attention: None,
             undoable: None,
             pr: None,
+            automation: new.automation,
             tasks: None,
             progress: None,
             limit: None,
@@ -859,9 +865,17 @@ impl Sessions {
 
     /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins, and once the agent is stopped it runs to the end even if the caller goes away.
     pub async fn delete(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
+        self.remove(id, |_| true).await.map(drop)
+    }
+
+    /// Deletes the session as `delete` does if `when` holds for it as deletion begins, checked under the same lock; false when it does not.
+    async fn remove(self: &Arc<Self>, id: &str, when: impl Fn(&Live) -> bool) -> Result<bool, SessionError> {
         let working = {
             let mut live = self.lock();
             let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if !when(session) {
+                return Ok(false);
+            }
             if session.rewinding {
                 return Err(SessionError::Running(id.to_owned()));
             }
@@ -884,6 +898,7 @@ impl Sessions {
         })
         .await
         .map_err(|e| SessionError::Store(anyhow::anyhow!("delete task failed: {e}")))?
+        .map(|()| true)
     }
 
     /// Removes session.json, the commit point, then the checkpoint refs, writing session.json back when they stay, then the session; when that write-back fails too, the session leaves memory and its home stays until a restart removes it.

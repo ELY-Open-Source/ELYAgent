@@ -39,7 +39,7 @@ fn open_models(root: &Path, args: &[&str], models: &[&str]) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, text: &str, attach: Vec<Attach>) -> New {
-    New { attach, dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto }
+    New { attach, dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None }
 }
 
 fn image() -> Attach {

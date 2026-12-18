@@ -4,11 +4,13 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 use ts_rs::TS;
 
-use super::{Meta, SessionError, Sessions, TITLE_MAX};
+use super::{Live, Meta, SessionError, Sessions, TITLE_MAX, close};
 use crate::acp::AcpError;
 use crate::protocol::{Pr, Update};
 use crate::store::Status;
 
+/// Runs of one automation kept; older ended, unpinned runs are deleted.
+const RUNS: usize = 20;
 /// What the read-only fork is asked after the first turn.
 const TITLE_PROMPT: &str = "Write a title for this conversation in at most 8 words, in the language the user wrote in. Reply with the title only, on one line, without quotes or a final period.";
 
@@ -44,6 +46,47 @@ pub(super) fn after_restart(status: Status, meta: &Meta) -> Option<Attention> {
 }
 
 impl Sessions {
+    /// The session's metadata.
+    pub fn meta(&self, id: &str) -> Result<Meta, SessionError> {
+        self.lock().get(id).filter(|s| !s.deleting).map(|s| s.meta.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))
+    }
+
+    /// Once a run of a still saved automation has neither a turn nor a follow-up: ends its agent process, then deletes the automation's idle, unpinned runs beyond the newest RUNS; a deleted automation's runs are left as plain sessions.
+    pub(super) async fn retire(self: Arc<Self>, id: String, automation: String) {
+        match crate::automations::saved(&self.data, &automation) {
+            Ok(true) => {}
+            Ok(false) => return info!(session = %id, %automation, "run of a deleted automation keeps its agent and runs"),
+            Err(e) => return error!(session = %id, %automation, error = %e, "cannot read the automations; the run keeps its agent and no run is deleted"),
+        }
+        let Some(link) = self.lock().get(&id).map(|s| s.link.clone()) else { return };
+        let held = link.lock().await;
+        let agent = self.lock().get_mut(&id).filter(|s| s.turn.is_none() && !s.deleting && !s.asking && s.asks.is_empty()).and_then(|s| s.agent.take());
+        if let Some(agent) = agent {
+            agent.conn.stop();
+            close(&agent).await;
+            info!(session = %id, %automation, "automation run's agent ended after its turn");
+        }
+        drop(held);
+        let old: Vec<String> = {
+            let live = self.lock();
+            let mut runs: Vec<&Meta> = live.values().map(|s| &s.meta).filter(|m| m.automation.as_deref() == Some(automation.as_str())).collect();
+            runs.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
+            runs.into_iter().skip(RUNS).map(|m| m.id.clone()).collect()
+        };
+        let ended = |s: &Live| {
+            s.meta.automation.as_deref() == Some(automation.as_str()) && s.meta.status != Status::Running && !s.meta.pinned && s.turn.is_none() && !s.rewinding && !s.stopping
+                && !s.asking && s.asks.is_empty() && s.meta.queue.is_empty() && !s.seats.values().any(super::swarm::Seat::busy) && s.git.try_lock().is_ok()
+        };
+        for old in old {
+            match self.remove(&old, ended).await {
+                Ok(true) => info!(session = %old, %automation, "automation run past the newest {RUNS} deleted"),
+                Ok(false) => info!(session = %old, %automation, "automation run past the newest {RUNS} kept: busy, pinned, queued or asked"),
+                Err(SessionError::NotFound(_)) => info!(session = %old, %automation, "automation run past the newest {RUNS} already deleted"),
+                Err(e) => error!(session = %old, %automation, error = %e, "cannot delete an automation run past the newest {RUNS}"),
+            }
+        }
+    }
+
     /// Names the session from its first turn in a read-only fork; the title stays on any failure and after a rename.
     pub(super) async fn retitle(self: Arc<Self>, id: String) {
         let answer = match self.followup(&id, TITLE_PROMPT.to_owned(), Vec::new()).await {

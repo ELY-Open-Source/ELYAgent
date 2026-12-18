@@ -709,6 +709,13 @@ export const requests: Request[] = [
     "params": {
       "id": "i"
     }
+  },
+  {
+    "id": 69,
+    "method": "automations.run",
+    "params": {
+      "id": "i"
+    }
   }
 ];
 
@@ -810,7 +817,8 @@ export const frames: Frame[] = [
         "number": 1,
         "state": "draft",
         "url": "u"
-      }
+      },
+      "automation": "i"
     }
   },
   {
@@ -1541,7 +1549,8 @@ export const frames: Frame[] = [
               "number": 1,
               "state": "draft",
               "url": "u"
-            }
+            },
+            "automation": "i"
           }
         ],
         "more": true
@@ -1635,7 +1644,8 @@ export const frames: Frame[] = [
           "number": 1,
           "state": "draft",
           "url": "u"
-        }
+        },
+        "automation": "i"
       }
     }
   },
@@ -2414,6 +2424,25 @@ export const frames: Frame[] = [
     "id": 41,
     "reply": {
       "method": "automations.delete"
+    }
+  },
+  {
+    "type": "reply",
+    "id": 42,
+    "reply": {
+      "method": "automations.run",
+      "result": {
+        "id": "s",
+        "dir": "d",
+        "agent": "a",
+        "title": "t",
+        "status": "waiting",
+        "goal": false,
+        "created": 1,
+        "active": 2,
+        "rev": 0,
+        "automation": "i"
+      }
     }
   }
 ];
