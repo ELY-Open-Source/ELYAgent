@@ -242,7 +242,7 @@ function unquoteGitPath(raw: string): string {
     for (const b of encoded) bytes.push(b);
     if (ch > 0xffff) i++;
   }
-  return new TextDecoder().decode(new Uint8Array(bytes));
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(bytes));
 }
 
 function stripDiffPrefix(raw: string, prefix: "a/" | "b/"): string {

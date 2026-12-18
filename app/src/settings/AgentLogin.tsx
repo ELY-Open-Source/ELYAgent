@@ -21,13 +21,14 @@ export function needsLogin(info: AgentInfo | undefined): boolean {
   return Boolean(asked) && (info?.caps?.auth.length ?? 0) > 0;
 }
 
-/** The sign-in methods of an agent that asked for a login: in-app methods as buttons, terminal methods as their command, then the last sign-in error. */
+/** The sign-in methods of an agent that asked for a login: in-app methods as buttons, terminal methods with a shell-safe command as that command, then the last sign-in error. */
 export function AgentLogin(props: AgentLoginProps) {
   return (
     <View testID={`agent-login-${props.id}`} style={{ marginLeft: space(6), marginRight: space(4), marginBottom: space(3), gap: space(2) }}>
       <Each of={props.info()?.caps?.auth ?? []} key={(a) => a.id}>
         {(method) =>
           method().terminal ? (
+            loginCommand(props.info()!.decl, method().terminal!) === null ? null : (
             <View testID={`agent-login-terminal-${props.id}-${untracked(method).id}`} selectable style={{ gap: space(1) }}>
               <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
                 {t("agents.login.terminal")}
@@ -36,6 +37,7 @@ export function AgentLogin(props: AgentLoginProps) {
                 {loginCommand(props.info()!.decl, method().terminal!)}
               </Text>
             </View>
+            )
           ) : (
             <View style={{ flexDirection: "row" }}>
               <ActionKey

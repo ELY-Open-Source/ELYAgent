@@ -51,8 +51,12 @@ export function isValidWorkflowName(name: string): boolean {
   return name.length > 0 && name.length <= 64 && isValidWord(name);
 }
 
+/** Trims Unicode White_Space as Rust's `str::trim` does, so the page reads a field as Core does. */
+export const trimSpace = (text: string) => text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+
+/** Core's single-word rule: not empty, not `-`, and no Unicode White_Space (Rust's `char::is_whitespace`, unlike JS `\s`). */
 export function isValidSingleWord(text: string): boolean {
-  return text.length > 0 && text !== "-" && !/\s/.test(text);
+  return text.length > 0 && text !== "-" && !/\p{White_Space}/u.test(text);
 }
 
 /** Agents selectable for a Worker role: enabled and passed the self-check for Worker use. */
@@ -150,17 +154,17 @@ export function duplicateDraft(
 /** Returns true when a draft differs from its saved workflow (or has not been saved yet). */
 export function isDraftDirty(draft: WorkflowDraft, saved: Workflow | undefined): boolean {
   if (draft.mode === "new" || !saved) return true;
-  if (draft.name.trim() !== saved.name) return true;
+  if (trimSpace(draft.name) !== saved.name) return true;
   if (draft.prompt !== saved.prompt) return true;
   const savedOrdered = workers(saved.roles);
   if (draft.roles.length !== savedOrdered.length) return true;
   for (let i = 0; i < draft.roles.length; i++) {
     const a = draft.roles[i];
     const b = savedOrdered[i];
-    if (a.name.trim() !== b.name) return true;
-    if (a.agent.trim() !== b.agent) return true;
-    if ((a.model.trim() || null) !== (b.model ?? null)) return true;
-    if ((a.level.trim() || null) !== (b.level ?? null)) return true;
+    if (trimSpace(a.name) !== b.name) return true;
+    if (trimSpace(a.agent) !== b.agent) return true;
+    if ((trimSpace(a.model) || null) !== (b.model ?? null)) return true;
+    if ((trimSpace(a.level) || null) !== (b.level ?? null)) return true;
   }
   return false;
 }
@@ -170,7 +174,7 @@ export function buildWorkflow(
   draft: WorkflowDraft,
   agents: readonly AgentInfo[],
 ): { ok: true; workflow: Workflow } | { ok: false; error: WorkflowErrorKey } {
-  const name = draft.name.trim();
+  const name = trimSpace(draft.name);
   if (!isValidWorkflowName(name)) return { ok: false, error: "workflows.error.name" };
   const editingBuiltin = draft.mode === "saved" && draft.builtin && draft.previous === BUILTIN_WORKFLOW;
   if (name === BUILTIN_WORKFLOW && !editingBuiltin) return { ok: false, error: "workflows.error.builtin" };
@@ -181,11 +185,11 @@ export function buildWorkflow(
   const roles: Role[] = [];
 
   for (const row of draft.roles) {
-    const rname = row.name.trim();
+    const rname = trimSpace(row.name);
     if (!isValidWord(rname) || seen.has(rname) || rname === MAIN_ROLE) return { ok: false, error: "workflows.error.role_name" };
     seen.add(rname);
 
-    const agent = row.agent.trim();
+    const agent = trimSpace(row.agent);
     if (!agent) return { ok: false, error: "workflows.error.role_agent" };
     if (!isValidSingleWord(agent)) return { ok: false, error: "workflows.error.role_field" };
     if (!workerIds.has(agent)) {
@@ -196,7 +200,7 @@ export function buildWorkflow(
       return { ok: false, error: "workflows.error.role_agent" };
     }
 
-    const model = row.model.trim();
+    const model = trimSpace(row.model);
     if (model) {
       if (!isValidSingleWord(model)) return { ok: false, error: "workflows.error.role_field" };
       if (!selectableModels(agents, agent).includes(model)) {
@@ -204,7 +208,7 @@ export function buildWorkflow(
       }
     }
 
-    const level = row.level.trim();
+    const level = trimSpace(row.level);
     if (level && !isValidSingleWord(level)) return { ok: false, error: "workflows.error.role_field" };
 
     roles.push({

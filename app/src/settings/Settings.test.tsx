@@ -59,14 +59,17 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   expect(app.shows("text:外观")).toBe(true);
   expect(app.shows("text:语言")).toBe(true);
 
-  // Re-enabling storage clears the error on next save.
+  // With storage back, the error stays until the theme that failed to save saves too.
   await app.press("id:toggle-fail-save");
   await app.press("id:lang-zh-CN");
-  await app.waitUntil(() => !app.shows("id:settings-storage-error"));
+  await app.wait(50);
+  expect(app.shows("id:settings-storage-error")).toBe(true);
 
   // Returning to Appearance shows Chinese palette names and Omarchy labels.
   await app.press("id:settings-tab-appearance");
   await app.waitFor("id:settings-appearance");
+  await app.press("id:theme-amber");
+  await app.waitUntil(() => !app.shows("id:settings-storage-error"));
   expect(app.shows("text:跟随系统主题")).toBe(true);
   expect(app.shows("text:钴蓝")).toBe(true);
   expect(app.shows("text:主题切换钩子")).toBe(true);

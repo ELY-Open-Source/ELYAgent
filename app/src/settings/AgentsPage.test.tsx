@@ -79,6 +79,8 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   // The terminal method shows its command; the in-app method signs in and loads the catalog.
   expect(app.shows("text:Run in terminal to sign in")).toBe(true);
   expect(app.shows("text:PI_MODE='x y' pi acp login")).toBe(true);
+  expect(app.shows("id:agent-login-terminal-pi-ely-terminal")).toBe(true);
+  expect(app.shows("id:agent-login-terminal-pi-ely-bad-env")).toBe(false);
   await app.press("id:agent-login-pi-ely-login");
   await app.waitFor("role:switch[Pi One]");
   expect(app.shows("text:Sign in to this agent first: Authentication required")).toBe(false);

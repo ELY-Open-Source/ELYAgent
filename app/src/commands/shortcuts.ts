@@ -52,6 +52,8 @@ export const DEFAULT_KEYS: Readonly<Record<CommandId, string | null>> = {
 };
 
 const KEY = "settings.shortcuts";
+/** Two keystroke texts name the same keys here when this platform labels them alike (`F2` and `f2`, `shift+mod+k` and `mod+shift+k`). */
+const same = (a: string, b: string) => keymap.label(a) === keymap.label(b);
 
 const NAMED: Record<string, string> = {
   Comma: ",",
@@ -153,6 +155,21 @@ export function createShortcuts(store: ShortcutStore = Storage) {
           fail(`reading the shortcut of ${id}`, e);
         }
       }
+      const owner = new Map<string, CommandId>();
+      for (const id of COMMANDS) {
+        const k = next[id];
+        if (k == null) continue;
+        const held = [...owner.keys()].find((o) => same(o, k));
+        if (held === undefined) owner.set(k, id);
+        else {
+          fail(`reading the shortcut of ${id}`, new Error(`${k} is ${owner.get(held)}'s`));
+          delete next[id];
+        }
+      }
+      for (const id of COMMANDS) {
+        const d = DEFAULT_KEYS[id];
+        if (!(id in next) && d !== null && [...owner.keys()].some((o) => same(o, d))) next[id] = null;
+      }
       changes.set(next);
     },
     (e: unknown) => fail("reading the shortcuts", e),
@@ -172,7 +189,7 @@ export function createShortcuts(store: ShortcutStore = Storage) {
   /** Binds `id` to `next` (null clears it); the command that had `next` loses it and is returned. */
   const assign = (id: CommandId, next: string | null): CommandId | null => {
     const updated = { ...changes(), [id]: next };
-    const from = next === null ? undefined : COMMANDS.find((other) => other !== id && keys(other) === next);
+    const from = next === null ? undefined : COMMANDS.find((other) => other !== id && keys(other) !== null && same(keys(other)!, next));
     if (from) updated[from] = null;
     save(updated);
     return from ?? null;

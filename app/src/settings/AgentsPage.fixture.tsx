@@ -67,7 +67,8 @@ function makeInitialTen(): AgentInfo[] {
             modes: [],
             auth: [
               { id: "ely-login", name: "Log in" },
-              { id: "ely-terminal", name: "Terminal", terminal: { args: ["login"], env: { PI_MODE: "x y" } } },
+              { id: "ely-terminal", name: "Terminal", terminal: { args: ["login"], env: { PI_MODE: "x y" } as Record<string, string> } },
+              { id: "ely-bad-env", name: "Bad env", terminal: { args: ["login"], env: { "PI-MODE": "x" } as Record<string, string> } },
             ],
           },
         }

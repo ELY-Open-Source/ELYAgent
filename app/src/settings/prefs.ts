@@ -130,6 +130,8 @@ export class PrefsStore {
   private backdropRev = 0;
   private opacityRev = 0;
   private themeTail: Promise<void> = Promise.resolve();
+  private readonly unsaved = new Set<string>();
+  private loadFailed = false;
 
   constructor(deps: PrefsDeps = {}) {
     this.storage = deps.storage ?? Storage;
@@ -184,7 +186,8 @@ export class PrefsStore {
       ]);
     } catch (e) {
       console.error(`prefs: restore failed: ${e}`);
-      this._storageError.set("settings.load.failed");
+      this.loadFailed = true;
+      this.showStorageError();
       this._restored.set(true);
       return;
     }
@@ -369,10 +372,17 @@ export class PrefsStore {
   private async save(key: string, value: string): Promise<void> {
     try {
       await this.storage.setItem(key, value);
-      this._storageError.set(null);
+      this.unsaved.delete(key);
+      this.loadFailed = false;
     } catch (e) {
       console.error(`prefs: save ${key} failed: ${e}`);
-      this._storageError.set("settings.save.failed");
+      this.unsaved.add(key);
     }
+    this.showStorageError();
+  }
+
+  /** The save error while any key's latest save failed, else the load error until a save succeeds. */
+  private showStorageError(): void {
+    this._storageError.set(this.unsaved.size > 0 ? "settings.save.failed" : this.loadFailed ? "settings.load.failed" : null);
   }
 }

@@ -133,5 +133,5 @@ test("version formatting, enable gating, fit keys, model validation, and error c
 test("loginCommand puts env first and single-quotes empty parts and parts with shell characters", () => {
   const decl = { id: "x", name: "X", detect: "x", command: ["npx", "-y", "my agent"] };
   expect(loginCommand(decl, { args: ["login", 'say "hi"'], env: { A: "1", B: "two words" } })).toBe(`A=1 B='two words' npx -y 'my agent' login 'say "hi"'`);
-  expect(loginCommand(decl, { args: ["", "it's", "a&b", "--url=https://x.io/a"], env: {} })).toBe(`npx -y 'my agent' '' 'it'\\''s' 'a&b' --url=https://x.io/a`);
+  expect(loginCommand(decl, { args: ["", "it's", "a&b", "--url=https://x.io/a"], env: {} })).toBe(`npx -y 'my agent' '' 'it'\\''s' 'a&b' '--url=https://x.io/a'`);
 });

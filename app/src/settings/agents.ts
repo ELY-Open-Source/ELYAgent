@@ -5,6 +5,7 @@ import type { Decl } from "../protocol/Decl";
 import type { Fit } from "../protocol/Fit";
 import type { Params } from "../protocol/Params";
 import type { Terminal } from "../protocol/Terminal";
+import { trimSpace } from "./workflows";
 
 export type AgentErrorKey =
   | "agents.error.duplicate"
@@ -53,6 +54,8 @@ export const EMPTY_CUSTOM_DRAFT: CustomAgentDraft = {
 
 const WORD = /^[\x21-\x7e]+$/;
 const ID_RE = /^[a-z0-9-]+$/;
+/** The reserved words of POSIX sh, bash and zsh. */
+const RESERVED = new Set(["case", "do", "done", "elif", "else", "esac", "fi", "for", "if", "in", "then", "until", "while", "function", "select", "time", "coproc", "repeat", "foreach", "end", "nocorrect", "noglob"]);
 
 /** Splits a command or args string into tokens, supporting single and double quotes; returns null on an unclosed quote. */
 export function splitArgs(raw: string): string[] | null {
@@ -94,7 +97,7 @@ export function splitArgs(raw: string): string[] | null {
 /** Validates and builds a custom ACP agent declaration matching Core's `check_decl` rules; returns null when invalid. */
 export function buildCustomDecl(draft: CustomAgentDraft): Decl | null {
   const id = draft.id.trim();
-  const name = draft.name.trim();
+  const name = trimSpace(draft.name);
   const detect = draft.detect.trim();
   if (!ID_RE.test(id) || !name || !WORD.test(detect)) return null;
 
@@ -124,9 +127,14 @@ function buildParams(rawMode: string, rawArgs: string): Params | undefined | nul
   return params;
 }
 
-/** The POSIX shell command a terminal login runs: its env, the agent command, then its args; any part with a shell character, or empty, is single-quoted. */
-export function loginCommand(decl: Decl, terminal: Terminal): string {
-  const quote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+/** The POSIX shell command a terminal login runs: its env, the agent command, then its args; null when an env key is not a shell variable name. A part that is empty, holds a shell character or `=`, or is a reserved word is single-quoted. */
+export function loginCommand(decl: Decl, terminal: Terminal): string | null {
+  const bad = Object.keys(terminal.env).filter((k) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k));
+  if (bad.length > 0) {
+    console.error(`terminal sign-in of ${decl.id} not shown: env keys ${JSON.stringify(bad)} are not shell variable names`);
+    return null;
+  }
+  const quote = (s: string) => (/^[A-Za-z0-9_@%+:,./-]+$/.test(s) && !RESERVED.has(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
   const env = Object.entries(terminal.env).map(([k, v]) => `${k}=${quote(v)}`);
   return [...env, ...[...decl.command, ...terminal.args].map(quote)].join(" ");
 }

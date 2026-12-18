@@ -756,7 +756,11 @@
   - 第 1 轮 11 项：V73 输入区、prepend 整页连续、drop 清活动目录、未答调用、拨号结果、mobile 令牌（发现 V110）、update 当前版本、draft 目录与目标机器、state 模型自带 begin 编号、删 shuffle、文档定位，已修。
   - 第 2 轮（第 2 次打回，按顾问根因判断修）：读回页整页连续只写在 prepend；整页检查放到 page 的读回部分（不改 add，推送照旧收连续前缀），发现 V111；共用坏页生成器；拨号固定 15 次并核对最后一次；补「hello 前不发请求」的测试；I55、I56、I62、V73 文档对齐断言；删只写不读的测试字段。
   - 未解决（第 3 轮）：(1) I52 单元属性的坏前页只断言返回值与连续性，未断言视图不变（prepend 只收一部分再返回 false 测不出），结论却写两个方向都核对视图不变；(2) I56 表述写旧协议 Core「立即被替换」，实际只立即尝试，本地轮次运行时 /api/quit 回 409、realign 回 busy、30 s 后再试（`app/ext/ely-app/src/core_launcher.rs:196-198, 262`，`app/src/net/desktopCore.ts:47-60`）；(3) V108、V111 写坏页必然断线重连，但前页返回前已换 watch 时只记 warn（`core.ts:296-304`），读 after=10 期间推来 11 再回坏页 [11,13] 时 last 已推进，fill 从 11 续读不断线（`core.ts:494-500`），坏页都不入视图。
-- [ ] T123 前端属性测试（二）界面模型（I58–I61、I64–I68）：notify、flow 分块、panel/files `mergeFolder`、tree/model 行状态、settings 校验与 Core 一致、commands 无键冲突、onboarding、层的关闭顺序。
+- [!] T123 前端属性测试（二）界面模型（I58–I61、I64–I68）：notify、flow 分块、panel/files `mergeFolder`、tree/model 行状态、settings 校验与 Core 一致、commands 无键冲突、onboarding、层的关闭顺序。
+  - 实现：属性测试 `net/notify.props.test.ts`、`flow/model.props.test.ts`、`panel/files.props.test.ts`、`panel/followup.props.test.ts`、`tree/model.props.test.ts`、`settings/agents.props.test.ts`、`settings/workflows.props.test.ts`、`settings/prefs.props.test.ts`、`commands/shortcuts.props.test.ts`、`session/Onboarding.props.test.ts`、`ui/escape.props.test.tsx`（夹具 `ui/escape.fixture.tsx`）；修 V76、V78、V112–V114 与 V79 的存错一项（B466–B472）。`nsh check .` 过，`nsh test .` 500/500。
+  - 第 1 轮 12 项：非法 env 键、保留字、U+FEFF、开关回退、BOM、改动键、替换内容、快捷键载入表、保留键录制、prefs 字面期望、Esc 异常、文档覆盖，已修。
+  - 第 2 轮（第 2 次打回，按顾问报告 mey8wpu2zvv27m2ecsdmib34 修）：根因是检查放在反例出现处、测试参照照抄代码；撤回 Core 过滤，改在页面拒给非法键的命令（缓存目录与旧 Core 也经此处）；含 `=` 的词一律加引号；开关保存串行、最后一笔落定回到存储所存；prefs 错误由两件事算出；改动行测试从整表出发；空白字符放在词头、中、尾。
+  - 第 3 轮 3 项已修、未复审（归 T139a）：(1) I58 开关在读失败且未曾存成时为开，不等于存储，例外写进 I58 与 B471，测试另建模读失败时磁盘有值；(2) 空白列表补全 U+2001–U+2004、U+2006–U+2009；(3) 测试按设的先后核对写入值，删 escape 测试未用的 `expect` 导入。
 - [ ] T124 [!] 复审批次 6（前端，先于 `@`）：T33 T35 T50d T63a T77 T58 T83 T84，并一次修 T40①（与 T58②、T83①、T84② 同根）。
 - [ ] T125 `@`：光标处触发、去抖查询 `files.find`、保留上次结果不闪、命中字符高亮、文件夹（选中只写文字）、原位写入 `@路径`、发送时把菜单写入且仍在文字里的文件路径转成文件引用。
 - [ ] T126 `/`：消息开头触发；新会话没有命令时取同 agent 同文件夹最近会话的命令，没有再取该 agent 最近一个会话的；Core 重启后已有会话仍列出命令（验收 51，不成立则修根因）；技能（`skills.list`）、参数提示、技能选中成为附件并清掉 `/` 文字。

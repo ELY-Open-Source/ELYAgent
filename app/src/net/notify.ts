@@ -67,6 +67,9 @@ export function createNotify(api: NotifyApi = Notifications, store: NotifyStore 
     }
   };
 
+  let stored = true;
+  let saving: Promise<void> = Promise.resolve();
+  let latest = 0;
   let grant: Promise<NotificationPermission | null> = (async () => {
     try {
       const saved = await store.getItem(KEY);
@@ -74,21 +77,28 @@ export function createNotify(api: NotifyApi = Notifications, store: NotifyStore 
     } catch (e) {
       fail("reading the notification setting", e);
     }
+    stored = wanted();
     const answer = await ask(wanted());
     settled.set(true);
     return answer;
   })();
 
-  const set = async (on: boolean) => {
+  /** Saves run one after another; when the last one settles, the switch shows the value storage last took. */
+  const set = (on: boolean) => {
     error.set(null);
     wanted.set(on);
     if (on) grant = ask(true);
-    try {
-      await store.setItem(KEY, on ? "on" : "off");
-    } catch (e) {
-      if (wanted() === on) wanted.set(!on);
-      fail(on ? "turning notifications on" : "turning notifications off", e);
-    }
+    const n = ++latest;
+    saving = saving.then(async () => {
+      try {
+        await store.setItem(KEY, on ? "on" : "off");
+        stored = on;
+      } catch (e) {
+        fail(on ? "turning notifications on" : "turning notifications off", e);
+      }
+      if (n === latest) wanted.set(stored);
+    });
+    return saving;
   };
 
   /** Shows a notification for each session that turned to need the user and still does once the system answers, unless the user is viewing it; a press opens the session once its machine lists it on the current connection, unless the user picks another first. */

@@ -355,11 +355,14 @@ test("storage load and save failures surface storageError without rolling back a
   expect(locales).toEqual(["zh-CN"]);
   expect(store2.storageError()).toBe("settings.save.failed");
 
-  // Next successful save clears storageError.
+  // The error stays until every failed key saves: language alone leaves the theme unsaved.
   saveFail.setFailSet(false);
   await store2.setLanguage("en");
-  expect(store2.storageError()).toBe(null);
+  expect(store2.storageError()).toBe("settings.save.failed");
   expect(saveFail.data.get("settings.language")).toBe("en");
+  await store2.setTheme("amber");
+  expect(store2.storageError()).toBe(null);
+  expect(saveFail.data.get("settings.theme")).toBe("amber");
 });
 
 test("backdrop and opacity helpers validate per-OS materials, clamp opacity, and map native window attributes", () => {
