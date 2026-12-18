@@ -26,7 +26,7 @@ fn corpus() -> Vec<Value> {
         ("session.create", json!({"dir": "d", "text": "t", "goal": false})),
         ("session.create", json!({"dir": "d", "agent": "a", "workflow": "w", "model": "m", "level": "l", "text": "t", "attach": [{"kind": "image", "mime": "image/png", "data": "AA==", "name": "n"}, {"kind": "image", "mime": "image/png", "data": "AA=="}, {"kind": "file", "path": "p"}], "goal": true, "permission": "ask"})),
         ("session.send", json!({"session": "s", "text": "t"})),
-        ("session.send", json!({"session": "s", "text": "t", "attach": [{"kind": "file", "path": "p"}]})),
+        ("session.send", json!({"session": "s", "text": "t", "attach": [{"kind": "file", "path": "p"}, {"kind": "skill", "name": "n"}]})),
         ("session.stop", json!({"session": "s"})),
         ("session.delete", json!({"session": "s"})),
         ("session.goal", json!({"session": "s", "on": true})),
@@ -82,6 +82,9 @@ fn corpus() -> Vec<Value> {
         ("mcp.save", json!({"mcpServers": {}})),
         ("mcp.save", json!({"mcpServers": {"s": {"command": "c", "args": ["a"], "env": {"K": "v"}, "disabled": true}, "i": {"type": "stdio", "command": "c"}, "h": {"type": "http", "url": "u", "headers": {"H": "v"}}, "e": {"type": "sse", "url": "u"}}})),
         ("mcp.check", json!({"name": "s"})),
+        ("skills.list", json!({})),
+        ("skills.list", json!({"folder": "f", "after": "p"})),
+        ("skills.update", json!({"name": "n", "enabled": false})),
     ];
     calls.into_iter().map(|(method, params)| if params.is_null() { json!({"method": method}) } else { json!({"method": method, "params": params}) }).collect()
 }
@@ -115,7 +118,7 @@ fn i41_the_corpus_parses_and_names_every_method_of_the_ts_call_type() {
         named.insert(parsed.call.method().to_owned());
     }
     assert_eq!(named, ts_methods());
-    assert_eq!(named.len(), 32);
+    assert_eq!(named.len(), 34);
 }
 
 proptest! {
@@ -266,6 +269,14 @@ fn i41_generated_types_accept_core_json() {
         Reply::McpList(vec![McpEntry { name: "n".into(), server: McpServer { kind: Some(McpKind::Http), url: Some("u".into()), ..McpServer::default() }, missing: vec!["V".into()] }]),
         Reply::McpSave(Vec::new()),
         Reply::McpCheck(McpTools { tools: vec!["t".into()] }),
+        Reply::SkillsList(SkillPage {
+            skills: vec![
+                SkillEntry { name: "n".into(), description: "d".into(), path: "p".into(), folder: Some("f".into()), enabled: false, problem: None },
+                SkillEntry { name: "b".into(), description: String::new(), path: "q".into(), folder: None, enabled: true, problem: Some("why".into()) },
+            ],
+            more: true,
+        }),
+        Reply::SkillsUpdate,
     ];
     let methods: BTreeSet<String> = replies.iter().map(|r| serde_json::to_value(r).unwrap()["method"].as_str().unwrap().to_owned()).collect();
     assert_eq!(methods.len(), Reply::decl(&ts_rs::Config::from_env()).matches("\"method\": \"").count(), "{methods:?}");

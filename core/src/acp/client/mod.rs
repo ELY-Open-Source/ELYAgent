@@ -351,6 +351,7 @@ impl Connection {
         blocks.extend(parts.into_iter().map(|p| match p {
             Part::Image { mime, data } => ContentBlock::Image(ImageContent::new(data, mime)),
             Part::Link { name, uri } => ContentBlock::ResourceLink(ResourceLink::new(name, uri)),
+            Part::Text(text) => ContentBlock::Text(TextContent::new(text)),
         }));
         let request = PromptRequest::new(session.to_owned(), blocks);
         let (tx, rx) = oneshot::channel();

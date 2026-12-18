@@ -209,6 +209,7 @@ pub enum SessionError {
     Closing,
     Invalid(String),
     Files(FilesError),
+    Skill(crate::skills::SkillError),
     /// Starting the agent, forking or prompting failed.
     Agent(anyhow::Error),
     Store(anyhow::Error),
@@ -226,6 +227,7 @@ impl fmt::Display for SessionError {
             Self::Closing => f.write_str("Core is stopping"),
             Self::Invalid(msg) => f.write_str(msg),
             Self::Files(e) => write!(f, "{e}"),
+            Self::Skill(e) => write!(f, "{e}"),
             Self::Agent(e) | Self::Store(e) => write!(f, "{e:#}"),
         }
     }
@@ -512,8 +514,10 @@ impl Drop for Deleting<'_> {
 /// All sessions of this machine; each lives in `<root>/<id>/` with `session.json` and the main thread `main.jsonl`.
 pub struct Sessions {
     root: PathBuf,
-    /// The data directory holding `root`, where `mcp.json` lives.
+    /// The data directory holding `root`, where `mcp.json` and `skills.json` live.
     data: PathBuf,
+    /// The user's home, whose `.agents/skills` Core reads; none until Core sets it, so tests read no user skills.
+    home: Mutex<Option<PathBuf>>,
     /// Checked each time an agent starts, so a turn never runs an agent or model the settings no longer allow.
     settings: Mutex<Settings>,
     live: Mutex<HashMap<String, Live>>,
@@ -685,7 +689,18 @@ impl Sessions {
         }
         info!(root = %root.display(), sessions = live.len(), "sessions loaded");
         let data = root.parent().with_context(|| format!("{} has no parent directory", root.display()))?.to_owned();
-        Ok(Arc::new(Self { root: root.to_owned(), data, settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
+        Ok(Arc::new(Self { root: root.to_owned(), data, home: Mutex::default(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
+    }
+
+    /// Sets the home whose `.agents/skills` holds the user's skills.
+    pub fn set_home(&self, home: &Path) {
+        *self.home.lock().unwrap_or_else(|e| e.into_inner()) = Some(home.to_owned());
+    }
+
+    /// The enabled skill `name` for a session in `folder`.
+    fn skill(&self, folder: &Path, name: &str) -> Result<crate::skills::Found, SessionError> {
+        let home = self.home.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        crate::skills::find(&self.data, home.as_deref(), folder, name).map_err(SessionError::Skill)
     }
 
     pub(crate) fn set_caches(&self, path: OsString, scan: Arc<ScanCache>, catalog: Arc<CatalogCache>) {
@@ -768,7 +783,7 @@ impl Sessions {
             return Err(SessionError::NotDir(dir));
         }
         let base = files::base(&dir).map_err(SessionError::Files)?;
-        let ready = attach::check(&dir, new.attach)?;
+        let ready = attach::check(&dir, new.attach, |name| self.skill(&dir, name))?;
         let id = new_id().map_err(SessionError::Store)?;
         let at = now().map_err(SessionError::Store)?;
         let mut live = self.lock();

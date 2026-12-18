@@ -13,6 +13,7 @@ use super::disk::{new_id, plain};
 use crate::acp::Part;
 use crate::{files, home};
 use crate::protocol::Attach;
+use crate::skills::Found;
 use crate::store::{Attached, AttachedKind};
 
 /// Largest decoded image a message may carry.
@@ -82,8 +83,8 @@ pub(super) enum Ready {
     File(Attached),
 }
 
-/// Decodes images and resolves files in `dir`; nothing is written yet.
-pub(super) fn check(dir: &Path, list: Vec<Attach>) -> Result<Vec<Ready>, SessionError> {
+/// Decodes images, resolves files in `dir` and finds skills with `skill`; nothing is written yet.
+pub(super) fn check(dir: &Path, list: Vec<Attach>, skill: impl Fn(&str) -> Result<Found, SessionError>) -> Result<Vec<Ready>, SessionError> {
     list.into_iter()
         .map(|a| match a {
             Attach::Image { mime, data, name } => {
@@ -105,6 +106,10 @@ pub(super) fn check(dir: &Path, list: Vec<Attach>) -> Result<Vec<Ready>, Session
                 let size = fs::metadata(&found).map_err(|e| SessionError::Store(anyhow::anyhow!("stat {path}: {e}")))?.len();
                 let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
                 Ok(Ready::File(Attached { kind: AttachedKind::File, name, mime: None, path, size }))
+            }
+            Attach::Skill { name } => {
+                let found = skill(&name)?;
+                Ok(Ready::File(Attached { kind: AttachedKind::Skill, name, mime: None, path: String::new(), size: found.size() }))
             }
         })
         .collect()
@@ -142,8 +147,8 @@ pub(super) fn store(home: &Path, ready: Vec<Ready>) -> Result<Vec<Attached>, Ses
     Ok(done)
 }
 
-/// The prompt blocks for `files`: images read back from `home`, files linked by `file://` URI inside `dir`.
-pub(super) fn parts(home: &Path, dir: &Path, files: &[Attached], images: bool) -> anyhow::Result<Vec<Part>> {
+/// The prompt blocks for `files`: images read back from `home`, files linked by `file://` URI inside `dir`, skills read again with `skill` as one text block each.
+pub(super) fn parts(home: &Path, dir: &Path, files: &[Attached], images: bool, skill: impl Fn(&str) -> Result<Found, SessionError>) -> anyhow::Result<Vec<Part>> {
     files
         .iter()
         .map(|a| match a.kind {
@@ -158,6 +163,11 @@ pub(super) fn parts(home: &Path, dir: &Path, files: &[Attached], images: bool) -
                 let path = plain(files::locate(dir, &a.path).map_err(|e| anyhow::anyhow!("{e}"))?);
                 debug!(path = %path.display(), "file attached by link");
                 Ok(Part::Link { name: a.name.clone(), uri: uri(&path)? })
+            }
+            AttachedKind::Skill => {
+                let found = skill(&a.name).map_err(|e| anyhow::anyhow!("{e}"))?;
+                info!(skill = %a.name, path = %found.entry.path, bytes = found.size(), "skill sent as a text block");
+                Ok(Part::Text(found.block()))
             }
         })
         .collect()

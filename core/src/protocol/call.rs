@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::agents::Decl;
 use crate::session::Permission;
 
-/// The 32 requests.
+/// The 34 requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]
@@ -79,6 +79,11 @@ pub enum Call {
     /// Starts or reaches one saved server, does the MCP handshake and lists its tools.
     #[serde(rename = "mcp.check")]
     McpCheck(Named),
+    /// The user's skills and those of `folder`, a usable folder skill winning a shared name; without `folder`, those of every folder with a session. Pages in path order after `after`.
+    #[serde(rename = "skills.list")]
+    SkillsList(SkillsQuery),
+    #[serde(rename = "skills.update")]
+    SkillsUpdate(SkillSwitch),
     /// Asks GitHub for the latest release of ELY.
     #[serde(rename = "update.check")]
     UpdateCheck,
@@ -122,6 +127,8 @@ impl Call {
             Self::McpList => "mcp.list",
             Self::McpSave(_) => "mcp.save",
             Self::McpCheck(_) => "mcp.check",
+            Self::SkillsList(_) => "skills.list",
+            Self::SkillsUpdate(_) => "skills.update",
             Self::UpdateCheck => "update.check",
             Self::LinkGet => "link.get",
             Self::LinkSet(_) => "link.set",
@@ -311,7 +318,7 @@ pub struct Send {
     pub attach: Vec<Attach>,
 }
 
-/// A file to attach: an image inline as base64 (at most 5 MiB decoded; png, jpeg, gif or webp), or a file in the session directory by relative path.
+/// A file to attach: an image inline as base64 (at most 5 MiB decoded; png, jpeg, gif or webp), a file in the session directory by relative path, or an enabled skill by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Attach {
@@ -322,6 +329,7 @@ pub enum Attach {
         name: Option<String>,
     },
     File { path: String },
+    Skill { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -435,6 +443,24 @@ pub struct WorkflowSave {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Named {
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SkillsQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder: Option<String>,
+    /// The `path` of the last skill of the previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after: Option<String>,
+}
+
+/// Turns a skill on or off by name, in every folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SkillSwitch {
+    pub name: String,
+    pub enabled: bool,
 }
 
 /// `mcp.json`: servers by name, the shape of Claude Code's `mcpServers`.

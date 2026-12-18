@@ -32,7 +32,7 @@ pub struct Attached {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
-    /// Relative to the session's home for an image, to the session directory for a file.
+    /// Relative to the session's home for an image, to the session directory for a file; empty for a skill, which the thread records by name only.
     pub path: String,
     pub size: u64,
 }
@@ -42,6 +42,7 @@ pub struct Attached {
 pub enum AttachedKind {
     Image,
     File,
+    Skill,
 }
 
 /// How a forwarded permission request ended: an option the user chose, cancelled by stop or turn end, or rejected because Core restarted.

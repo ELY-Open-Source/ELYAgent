@@ -10,8 +10,9 @@ use crate::dirs;
 use crate::files;
 use crate::git;
 use crate::mcp;
+use crate::skills;
 use crate::update;
-use crate::protocol::{Call, Create, ErrorKind, Failure, FileText, GitAction, McpTools, Reply, Sessions, ThreadRead, fit_page};
+use crate::protocol::{Call, Create, ErrorKind, Failure, FileText, GitAction, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
 use crate::session::{New, Swarm};
 use crate::workflow;
 use crate::store;
@@ -136,6 +137,20 @@ impl Core {
                 blocking("mcp.save", move || mcp::save(&dir, servers).map(|s| mcp::entries(&s)).map_err(Failure::from)).await.map(Reply::McpSave)
             }
             Call::McpCheck(n) => Ok(Reply::McpCheck(McpTools { tools: mcp::check(&self.dir, &n.name).await? })),
+            Call::SkillsList(q) => {
+                let (dir, home) = (self.dir.clone(), self.home.clone());
+                let (folders, one) = match q.folder {
+                    Some(folder) => (vec![folder], true),
+                    None => (self.sessions.list().into_iter().map(|m| m.dir.display().to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect(), false),
+                };
+                let after = q.after;
+                let (skills, more) = blocking("skills.list", move || skills::list(&dir, Some(&home), &folders, one).and_then(|all| skills::page(all, after.as_deref())).map_err(Failure::from)).await?;
+                Ok(Reply::SkillsList(SkillPage { skills, more }))
+            }
+            Call::SkillsUpdate(s) => {
+                let dir = self.dir.clone();
+                blocking("skills.update", move || skills::set(&dir, &s.name, s.enabled).map_err(Failure::from)).await.map(|()| Reply::SkillsUpdate)
+            }
             Call::WorkflowsList => {
                 let _settings = self.settings.lock().await;
                 let dir = self.workflows();

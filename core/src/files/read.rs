@@ -67,7 +67,7 @@ pub(super) fn resolve(dir: &Path, rel: &str) -> Result<PathBuf, FilesError> {
 }
 
 /// Opens without blocking on a FIFO swapped in after the check.
-fn open(path: &Path) -> io::Result<File> {
+pub(crate) fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

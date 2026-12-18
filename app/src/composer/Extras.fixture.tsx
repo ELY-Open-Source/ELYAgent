@@ -39,7 +39,7 @@ function App() {
   const state = createComposerState();
   Storage.getItem("scenario").then((v) => scenario.set(v ?? ""));
   const show = (text: string, attach: Attach[]) =>
-    `${text}|${attach.map((a) => (a.kind === "image" ? `image:${a.mime}:${a.name}:${a.data.length}` : `file:${a.path}`)).join(",")}`;
+    `${text}|${attach.map((a) => (a.kind === "image" ? `image:${a.mime}:${a.name}:${a.data.length}` : a.kind === "file" ? `file:${a.path}` : `skill:${a.name}`)).join(",")}`;
   return (
     <View style={{ flex: 1, gap: space(2), paddingTop: scenario() === "tight" ? 24 : 0, paddingBottom: scenario() === "tight" ? 312 : 0 }}>
       {scenario() === "tight" ? <View testID="header" style={{ height: 56 }} /> : null}

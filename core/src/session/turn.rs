@@ -54,7 +54,7 @@ impl Sessions {
             true => Message::from(text),
             false => {
                 let dir = self.lock().get(id).filter(|s| !s.deleting).map(|s| s.meta.dir.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-                let ready = attach::check(&dir, list)?;
+                let ready = attach::check(&dir, list, |name| self.skill(&dir, name))?;
                 Message { text, files: attach::store(&self.root.join(id), ready)? }
             }
         };
@@ -385,16 +385,6 @@ impl Sessions {
         while let Ok(event) = events.try_recv() {
             self.event(id, &agent, event)?;
         }
-        let parts = match files.is_empty() {
-            true => Vec::new(),
-            false => {
-                let dir = self.lock().get(id).map(|s| s.meta.dir.clone()).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
-                match attach::parts(&self.root.join(id), &dir, &files, agent.conn.images()) {
-                    Ok(parts) => parts,
-                    Err(e) => return Ok(TurnEnd { refused: Some(e), ..TurnEnd::default() }),
-                }
-            }
-        };
         let preface = self.swarm_preface(id, prompt_meta.swarm_notice, prompt_meta.prompt_file.as_deref(), &prompt_meta.workers)?;
         let rx = loop {
             match self.sync_config(id, n, &agent).await? {
@@ -406,6 +396,16 @@ impl Sessions {
                 SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, ..TurnEnd::default() }),
             }
             self.sync_mode(id, &agent).await?;
+            let parts = match files.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let dir = self.lock().get(id).map(|s| s.meta.dir.clone()).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
+                    match attach::parts(&self.root.join(id), &dir, &files, agent.conn.images(), |name| self.skill(&dir, name)) {
+                        Ok(parts) => parts,
+                        Err(e) => return Ok(TurnEnd { refused: Some(e), ..TurnEnd::default() }),
+                    }
+                }
+            };
             let mut live = self.lock();
             let Some(s) = live.get_mut(id).filter(|s| !s.stopping && !s.deleting && s.turn.as_ref().map(|(m, _)| *m) == Some(n)) else {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
@@ -428,7 +428,7 @@ impl Sessions {
             agent.conn.set_policy(&agent.session, s.meta.permission.policy());
             let notes: Vec<String> = prompt_meta.brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
             let body = compose_prompt(preface.as_deref(), &text, &notes);
-            let rx = agent.conn.start_prompt(&agent.session, &body, parts.clone())?;
+            let rx = agent.conn.start_prompt(&agent.session, &body, parts)?;
             s.meta.run.goal_turns += 1;
             let counted = s.meta.clone();
             if let Err(e) = s.save_meta(&self.root, &counted, false) {

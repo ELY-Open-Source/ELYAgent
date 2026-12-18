@@ -21,6 +21,7 @@ mod tree;
 pub(crate) use git::git_env;
 pub(crate) use git::{LOCAL_ENV, run_env, tree_diff};
 pub use git::{base, diff};
+pub(crate) use read::open;
 pub use read::{locate, read};
 pub use tree::{FIND_ROWS, FIND_SCAN, find, tree};
 

@@ -73,6 +73,10 @@ export const requests: Request[] = [
         {
           "kind": "file",
           "path": "p"
+        },
+        {
+          "kind": "skill",
+          "name": "n"
         }
       ]
     }
@@ -604,6 +608,27 @@ export const requests: Request[] = [
     "method": "mcp.check",
     "params": {
       "name": "s"
+    }
+  },
+  {
+    "id": 61,
+    "method": "skills.list",
+    "params": {}
+  },
+  {
+    "id": 62,
+    "method": "skills.list",
+    "params": {
+      "folder": "f",
+      "after": "p"
+    }
+  },
+  {
+    "id": 63,
+    "method": "skills.update",
+    "params": {
+      "name": "n",
+      "enabled": false
     }
   }
 ];
@@ -2191,6 +2216,39 @@ export const frames: Frame[] = [
           "t"
         ]
       }
+    }
+  },
+  {
+    "type": "reply",
+    "id": 37,
+    "reply": {
+      "method": "skills.list",
+      "result": {
+        "skills": [
+          {
+            "name": "n",
+            "description": "d",
+            "path": "p",
+            "folder": "f",
+            "enabled": false
+          },
+          {
+            "name": "b",
+            "description": "",
+            "path": "q",
+            "enabled": true,
+            "problem": "why"
+          }
+        ],
+        "more": true
+      }
+    }
+  },
+  {
+    "type": "reply",
+    "id": 38,
+    "reply": {
+      "method": "skills.update"
     }
   }
 ];

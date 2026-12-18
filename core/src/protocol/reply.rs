@@ -72,6 +72,10 @@ pub enum Reply {
     McpSave(Vec<McpEntry>),
     #[serde(rename = "mcp.check")]
     McpCheck(McpTools),
+    #[serde(rename = "skills.list")]
+    SkillsList(SkillPage),
+    #[serde(rename = "skills.update")]
+    SkillsUpdate,
     #[serde(rename = "update.check")]
     UpdateCheck(Release),
     #[serde(rename = "link.get")]
@@ -200,6 +204,26 @@ pub struct McpEntry {
     pub server: McpServer,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
+}
+
+/// One skill: `path` is its folder, `folder` the session folder it comes from (none for the user's own), `problem` why it cannot be used.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct SkillEntry {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// One page of `skills.list`, at most about 1 MiB; `more` when another page follows.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct SkillPage {
+    pub skills: Vec<SkillEntry>,
+    pub more: bool,
 }
 
 /// The tool names a server listed after the MCP handshake.

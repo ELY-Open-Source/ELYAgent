@@ -88,6 +88,7 @@ impl Core {
     pub fn open(home: &Path, dir: &Path, token: String, path: OsString) -> anyhow::Result<Arc<Self>> {
         let settings = Settings::load(dir)?;
         let sessions = Sessions::open(&dir.join("sessions"), settings.clone())?;
+        sessions.set_home(home);
         let scan_cache = Arc::new(ScanCache::new());
         let catalog_cache = CatalogCache::load(dir);
         sessions.set_caches(path.clone(), scan_cache.clone(), catalog_cache.clone());

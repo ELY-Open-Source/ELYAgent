@@ -13,7 +13,7 @@ use super::attach::{self, MAX_IMAGE, Message};
 use crate::acp;
 use super::disk::{MAIN, META, canonical};
 use super::life::Attention;
-use super::{Sessions, title};
+use super::{SessionError, Sessions, title};
 use crate::agents::Settings;
 use crate::protocol::Attach;
 use crate::store::{self, Kind, Status, Thread};
@@ -166,9 +166,9 @@ fn i19_link_to_a_non_utf8_name_names_the_real_file() {
     let real = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt"));
     fs::write(&real, "x").unwrap();
     std::os::unix::fs::symlink(&real, dir.join("l.txt")).unwrap();
-    let ready = attach::check(&dir, vec![Attach::File { path: "l.txt".to_owned() }]).unwrap();
+    let ready = attach::check(&dir, vec![Attach::File { path: "l.txt".to_owned() }], no_skill).unwrap();
     let Some(attach::Ready::File(a)) = ready.into_iter().next() else { panic!("no file") };
-    let parts = attach::parts(&dir, &dir, &[a], false).unwrap();
+    let parts = attach::parts(&dir, &dir, &[a], false, no_skill).unwrap();
     fs::remove_dir_all(&dir).unwrap();
     let Some(crate::acp::Part::Link { uri, .. }) = parts.into_iter().next() else { panic!("no link") };
     assert_eq!(url::Url::parse(&uri).unwrap().to_file_path(), Ok(real), "{uri}");
@@ -200,7 +200,7 @@ proptest! {
         let bytes = [magic, &tail].concat();
         let data = if base64 { STANDARD.encode(&bytes) } else { "not base64!".to_owned() };
         let dir = Path::new(".");
-        let accepted = attach::check(dir, vec![Attach::Image { mime: mime.to_owned(), data, name: None }]).is_ok();
+        let accepted = attach::check(dir, vec![Attach::Image { mime: mime.to_owned(), data, name: None }], no_skill).is_ok();
         prop_assert_eq!(accepted, base64 && image_ok(mime, &bytes));
     }
 }
@@ -209,7 +209,7 @@ proptest! {
 #[test]
 fn i19_images_stop_at_the_size_limit() {
     let png = |len: u64| [&b"\x89PNG\r\n\x1a\n"[..], &vec![0; len as usize - 8]].concat();
-    let check = |len| attach::check(Path::new("."), vec![Attach::Image { mime: "image/png".to_owned(), data: STANDARD.encode(png(len)), name: None }]).is_ok();
+    let check = |len| attach::check(Path::new("."), vec![Attach::Image { mime: "image/png".to_owned(), data: STANDARD.encode(png(len)), name: None }], no_skill).is_ok();
     assert!(check(MAX_IMAGE));
     assert!(!check(MAX_IMAGE + 1));
 }
@@ -242,13 +242,13 @@ fn i19_file_references_resolve_inside_the_folder() {
     paths.push(root.join("secret.txt").to_string_lossy().into_owned());
     let mut wrong = Vec::new();
     for rel in &paths {
-        let accepted = attach::check(&dir, vec![Attach::File { path: rel.clone() }]).is_ok();
+        let accepted = attach::check(&dir, vec![Attach::File { path: rel.clone() }], no_skill).is_ok();
         let target = canonical(&dir.join(rel)).ok().filter(|t| t.is_file() && t.starts_with(&dir));
         if accepted && target.is_none() {
             wrong.push(rel.clone());
         }
     }
-    let simple = ["a.txt", "./a.txt", "sub/b.txt", "in"].map(|rel| attach::check(&dir, vec![Attach::File { path: rel.to_owned() }]).is_ok());
+    let simple = ["a.txt", "./a.txt", "sub/b.txt", "in"].map(|rel| attach::check(&dir, vec![Attach::File { path: rel.to_owned() }], no_skill).is_ok());
     fs::remove_dir_all(&root).unwrap();
     assert!(wrong.is_empty(), "accepted outside the folder or not a file: {wrong:?}");
     assert_eq!(simple, [true; 4]);
@@ -556,4 +556,8 @@ proptest! {
         let total: usize = sizes.iter().map(|s| (s / 1000 * 1030).min(super::COMMANDS_BYTES)).sum();
         prop_assert!(pages >= total / super::LIST_PAGE_BYTES, "{} pages for about {} bytes", pages, total);
     }
+}
+
+fn no_skill(name: &str) -> Result<crate::skills::Found, SessionError> {
+    Err(SessionError::Invalid(format!("no skill {name} here")))
 }

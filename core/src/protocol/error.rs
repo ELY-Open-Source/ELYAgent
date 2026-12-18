@@ -6,6 +6,7 @@ use crate::agents::AgentError;
 use crate::files::FilesError;
 use crate::mcp::McpError;
 use crate::session::SessionError;
+use crate::skills::SkillError;
 use crate::workflow::WorkflowError;
 
 /// What a request failed on; the frontend picks the copy, `message` is the raw detail.
@@ -34,6 +35,7 @@ pub enum ErrorKind {
     McpNotFound,
     /// An MCP server did not start or answer the handshake; `message` is its own error.
     McpCheck,
+    SkillNotFound,
     /// A Worker role names an agent that has not passed the self-check for Worker use.
     NotWorker,
     Builtin,
@@ -86,6 +88,7 @@ impl From<SessionError> for Failure {
             SessionError::Closing => ErrorKind::Unavailable,
             SessionError::Invalid(_) => ErrorKind::BadRequest,
             SessionError::Files(f) => ErrorKind::from(f),
+            SessionError::Skill(s) => ErrorKind::from(s),
             SessionError::Agent(a) => ErrorKind::of(a).unwrap_or(ErrorKind::Store),
             SessionError::Store(_) => ErrorKind::Store,
         };
@@ -116,6 +119,22 @@ impl From<McpError> for Failure {
             McpError::Io(_) => ErrorKind::Io,
         };
         Self { kind, message: e.to_string() }
+    }
+}
+
+impl From<&SkillError> for ErrorKind {
+    fn from(e: &SkillError) -> Self {
+        match e {
+            SkillError::Invalid(_) => Self::Invalid,
+            SkillError::NotFound(_) => Self::SkillNotFound,
+            SkillError::Io(_) => Self::Io,
+        }
+    }
+}
+
+impl From<SkillError> for Failure {
+    fn from(e: SkillError) -> Self {
+        Self { kind: ErrorKind::from(&e), message: e.to_string() }
     }
 }
 

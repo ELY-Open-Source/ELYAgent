@@ -6,6 +6,6 @@ import type { AttachedKind } from "./AttachedKind";
  */
 export type Attached = { kind: AttachedKind, name: string, mime?: string | null, 
 /**
- * Relative to the session's home for an image, to the session directory for a file.
+ * Relative to the session's home for an image, to the session directory for a file; empty for a skill, which the thread records by name only.
  */
 path: string, size: number, };

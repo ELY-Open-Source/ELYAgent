@@ -15,6 +15,10 @@ use common::{STUB, workdir};
 const PNG: &str = "iVBORw0KGgo=";
 
 fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
+    open_models(root, args, &[])
+}
+
+fn open_models(root: &Path, args: &[&str], models: &[&str]) -> Arc<Sessions> {
     let mut settings = Settings::default();
     let decl = Decl {
         id: "stub".to_owned(),
@@ -27,6 +31,10 @@ fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
     let found = Found { id: decl.id.clone(), path: STUB.into(), version: Ok("stub".to_owned()) };
     settings.add_custom(decl).unwrap();
     settings.set_agent(&found.id, true, std::slice::from_ref(&found)).unwrap();
+    for m in models {
+        settings.add_model("stub", m).unwrap();
+        settings.set_model("stub", m, true, &[]).unwrap();
+    }
     Sessions::open(&root.join("sessions"), settings).unwrap()
 }
 
@@ -162,4 +170,75 @@ async fn images_that_will_never_be_sent_are_removed() {
     fs::remove_dir_all(&root).unwrap();
     assert!(matches!(refused, Err(SessionError::DirBusy { .. })), "{refused:?}");
     assert_eq!((queued, kept, left_idle, left_held), (1, 1, 0, 0), "stop keeps a queued image, cancel deletes it");
+}
+
+#[tokio::test]
+async fn t110_a_skill_reaches_the_agent_as_one_text_block_and_the_thread_keeps_its_name() {
+    let root = workdir("attach-skill");
+    let (project, home) = (root.join("project"), root.join("home"));
+    let skill = |base: &Path, name: &str, body: &str| {
+        let d = base.join(".agents").join("skills").join(name);
+        fs::create_dir_all(&d).unwrap();
+        let text = format!("---\nname: {name}\ndescription: d\n---\n{body}");
+        fs::write(d.join("SKILL.md"), &text).unwrap();
+        (d, text.len() as u64)
+    };
+    let (mine, size) = skill(&project, "demo", "FOLDER-BODY");
+    skill(&home, "demo", "USER-BODY");
+    skill(&home, "only", "ONLY-USER-BODY");
+    skill(&home, "off", "OFF-BODY");
+    let sessions = open(&root, &[]);
+    sessions.set_home(&home);
+    ely::skills::set(&root, "off", false).unwrap();
+    let meta = sessions.create(new(&project, "use it", vec![Attach::Skill { name: "demo".into() }])).unwrap();
+    settled(&sessions, &meta.id).await;
+    sessions.send(&meta.id, "again".into(), vec![Attach::Skill { name: "only".into() }]).unwrap();
+    settled(&sessions, &meta.id).await;
+    let off = sessions.send(&meta.id, "x".into(), vec![Attach::Skill { name: "off".into() }]).map_err(|e| e.to_string());
+    let missing = sessions.send(&meta.id, "x".into(), vec![Attach::Skill { name: "nope".into() }]);
+    let events = kinds(&sessions, &meta.id);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let users: Vec<String> = events.iter().filter(|k| matches!(k, Kind::User { .. })).map(|k| serde_json::to_string(k).unwrap()).collect();
+    let files: Vec<&Vec<Attached>> = events.iter().filter_map(|k| if let Kind::User { files, .. } = k { Some(files) } else { None }).collect();
+    let texts: Vec<&String> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text) } else { None }).collect();
+    assert_eq!(files.len(), 2, "refused attachments start no turn");
+    assert_eq!(files[0], &vec![Attached { kind: AttachedKind::Skill, name: "demo".into(), mime: None, path: String::new(), size }]);
+    assert!(users.iter().all(|u| !u.contains("BODY")), "the thread keeps the name only: {users:?}");
+    assert!(texts[0].contains("FOLDER-BODY") && texts[0].contains(mine.display().to_string().trim_start_matches(r"\\?\")) && !texts[0].contains("USER-BODY"), "the folder's skill wins: {}", texts[0]);
+    assert!(texts[0].contains("The user attached the skill `demo` to this message."), "{}", texts[0]);
+    assert!(texts[1].contains("ONLY-USER-BODY"), "{}", texts[1]);
+    assert!(off.unwrap_err().contains("turned off"));
+    assert!(matches!(missing, Err(SessionError::Skill(ely::skills::SkillError::NotFound(_)))), "{missing:?}");
+}
+
+#[tokio::test]
+async fn t110_a_skill_turned_off_while_the_turn_waits_for_its_config_is_not_sent() {
+    let root = workdir("attach-skill-gate");
+    let (project, gate) = (root.join("project"), root.join("gate"));
+    let d = project.join(".agents").join("skills").join("demo");
+    fs::create_dir_all(&d).unwrap();
+    fs::create_dir_all(&gate).unwrap();
+    fs::write(d.join("SKILL.md"), "---\nname: demo\ndescription: d\n---\nGATE-BODY").unwrap();
+    let sessions = open_models(&root, &["--config-models", "m1,m2", "--config-gate", gate.to_str().unwrap()], &["m1", "m2"]);
+    let meta = sessions.create(New { model: Some("m1".into()), ..new(&project, "first", Vec::new()) }).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(gate.join("hold-m2"), b"1").unwrap();
+    sessions.set_config(&meta.id, Some("m2".into()), None, None).unwrap();
+    sessions.send(&meta.id, "use it".into(), vec![Attach::Skill { name: "demo".into() }]).unwrap();
+    let start = Instant::now();
+    while !gate.join("entered-m2").exists() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the model switch never reached the gate");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    ely::skills::set(&root, "demo", false).unwrap();
+    fs::write(gate.join("release-m2"), b"1").unwrap();
+    let ended = settled(&sessions, &meta.id).await;
+    let events = kinds(&sessions, &meta.id);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let texts: Vec<&String> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text) } else { None }).collect();
+    assert!(texts.iter().all(|t| !t.contains("GATE-BODY")), "the skill is read again when the prompt goes out: {texts:?}");
+    assert!(events.iter().any(|k| matches!(k, Kind::Error { message, .. } if message.contains("turned off"))), "{events:?}");
+    assert_ne!(ended.status, Status::Running);
 }
