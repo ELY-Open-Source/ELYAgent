@@ -183,11 +183,21 @@ impl Permission {
     }
 }
 
-/// Context window tokens in use and its size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// Context window tokens in use and its size, with the session's cumulative cost once the agent reports one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Window {
     pub used: u64,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost: Option<Cost>,
+}
+
+/// An agent-reported cumulative cost: `amount` in `unit` (an ISO 4217 code such as USD, or another unit such as credits).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Cost {
+    pub amount: f64,
+    pub unit: String,
 }
 
 pub struct New {

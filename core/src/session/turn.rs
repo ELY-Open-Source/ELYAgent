@@ -535,7 +535,10 @@ impl Sessions {
                 return;
             };
             let applied = match event {
-                acp::Event::Usage { used, size } => this.update_meta(&id, &agent, false, |meta| meta.context = Some(Window { used, size })),
+                acp::Event::Usage { used, size, cost } => this.update_meta(&id, &agent, false, |meta| {
+                    let cost = cost.map(|(amount, unit)| super::Cost { amount, unit }).or_else(|| meta.context.take().and_then(|c| c.cost));
+                    meta.context = Some(Window { used, size, cost });
+                }),
                 acp::Event::Commands(commands) => {
                     info!(session = %id, count = commands.len(), "agent commands");
                     let commands = super::cap_commands(&id, commands);

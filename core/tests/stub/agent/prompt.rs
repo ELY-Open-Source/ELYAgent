@@ -4,7 +4,7 @@ use std::time::Duration;
 use agent_client_protocol::v1::schema::{
     ConfigOptionUpdate, ContentBlock, CurrentModeUpdate, ContentChunk, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink, SessionNotification,
-    SessionUpdate, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
+    Cost, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Client, Error};
@@ -89,7 +89,7 @@ fn rich(prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(), Error> 
         PlanEntry::new("reply", PlanEntryPriority::Medium, PlanEntryStatus::InProgress),
     ]);
     cx.send_notification(SessionNotification::new(sid.clone(), SessionUpdate::Plan(plan)))?;
-    cx.send_notification(SessionNotification::new(sid.clone(), SessionUpdate::UsageUpdate(UsageUpdate::new(120, 1000))))?;
+    cx.send_notification(SessionNotification::new(sid.clone(), SessionUpdate::UsageUpdate(UsageUpdate::new(120, 1000).cost(Cost::new(0.5, "USD")))))?;
     let link = ContentChunk::new(ContentBlock::ResourceLink(ResourceLink::new("shot.png", "file:///shot.png").mime_type("image/png")));
     cx.send_notification(SessionNotification::new(sid, SessionUpdate::AgentMessageChunk(link)))?;
     Ok(())

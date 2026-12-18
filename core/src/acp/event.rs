@@ -28,8 +28,8 @@ pub enum Event {
     Media(Media),
     Tool(Tool),
     Plan(Vec<Step>),
-    /// Context window tokens in use and its size.
-    Usage { used: u64, size: u64 },
+    /// Context tokens in use, the window's size, and the session's cumulative cost (amount, unit) when the agent reports a valid one.
+    Usage { used: u64, size: u64, cost: Option<(f64, String)> },
     Commands(Vec<Command>),
     Config(Vec<SessionConfigOption>),
     /// The agent left the Worker mode of a read-only session; the session takes no more prompts.
@@ -144,6 +144,16 @@ fn command(c: AvailableCommand) -> Command {
     Command { name: c.name, description: c.description, hint }
 }
 
+/// A cost with a finite, non-negative amount and a unit of 1 to 16 characters without control characters; others are logged and dropped.
+fn cost(c: agent_client_protocol::v1::schema::Cost) -> Option<(f64, String)> {
+    let unit = c.currency.chars().count();
+    if !c.amount.is_finite() || c.amount < 0.0 || !(1..=16).contains(&unit) || c.currency.chars().any(char::is_control) {
+        tracing::warn!(amount = c.amount, unit, "agent reported an invalid cost; ignored");
+        return None;
+    }
+    Some((c.amount, c.currency))
+}
+
 /// Maps one ACP update to an Ely stream event; updates Ely does not show return None.
 pub fn map(update: SessionUpdate) -> Option<Event> {
     match update {
@@ -156,7 +166,7 @@ pub fn map(update: SessionUpdate) -> Option<Event> {
             other => media(other).map(Event::Media),
         },
         SessionUpdate::Plan(p) => Some(Event::Plan(p.entries.into_iter().map(step).collect())),
-        SessionUpdate::UsageUpdate(u) => Some(Event::Usage { used: u.used, size: u.size }),
+        SessionUpdate::UsageUpdate(u) => Some(Event::Usage { used: u.used, size: u.size, cost: u.cost.and_then(cost) }),
         SessionUpdate::AvailableCommandsUpdate(u) => Some(Event::Commands(u.available_commands.into_iter().map(command).collect())),
         SessionUpdate::ToolCall(c) => Some(Event::Tool(Tool {
             id: c.tool_call_id.to_string(),
@@ -334,7 +344,7 @@ mod tests {
     use super::*;
     use agent_client_protocol::v1::schema::{
         AvailableCommandsUpdate, ConfigOptionUpdate, ContentChunk, ImageContent, Plan, TextContent, ToolCall, ToolCallUpdate,
-        ToolCallUpdateFields, UnstructuredCommandInput, UsageUpdate,
+        ToolCallUpdateFields, UnstructuredCommandInput, UsageUpdate, Cost,
     };
     use serde_json::json;
 
@@ -366,7 +376,15 @@ mod tests {
         assert_eq!(map(user), None);
         let thought = SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("t"))));
         assert_eq!(map(thought), Some(Event::Thought("t".into())));
-        assert_eq!(map(SessionUpdate::UsageUpdate(UsageUpdate::new(10, 100))), Some(Event::Usage { used: 10, size: 100 }));
+        assert_eq!(map(SessionUpdate::UsageUpdate(UsageUpdate::new(10, 100))), Some(Event::Usage { used: 10, size: 100, cost: None }));
+        let priced = |amount: f64, unit: &str| map(SessionUpdate::UsageUpdate(UsageUpdate::new(10, 100).cost(Cost::new(amount, unit))));
+        assert_eq!(priced(1.25, "USD"), Some(Event::Usage { used: 10, size: 100, cost: Some((1.25, "USD".into())) }));
+        let yen = "円".repeat(16);
+        assert_eq!(priced(2.0, &yen), Some(Event::Usage { used: 10, size: 100, cost: Some((2.0, yen.clone())) }), "16 characters of 3 bytes each");
+        assert_eq!(priced(2.0, "sixteen-letters!"), Some(Event::Usage { used: 10, size: 100, cost: Some((2.0, "sixteen-letters!".into())) }));
+        for (amount, unit) in [(-1.0, "USD"), (f64::INFINITY, "USD"), (f64::NAN, "USD"), (1.0, ""), (1.0, "a\nb"), (1.0, "seventeen-letters"), (1.0, &"円".repeat(17))] {
+            assert_eq!(priced(amount, unit), Some(Event::Usage { used: 10, size: 100, cost: None }), "{amount} {unit:?}");
+        }
         let plan = Plan::new(vec![PlanEntry::new("a", PlanEntryPriority::Low, PlanEntryStatus::Pending)]);
         assert_eq!(map(SessionUpdate::Plan(plan)), Some(Event::Plan(vec![Step { content: "a".into(), priority: PlanEntryPriority::Low, status: PlanEntryStatus::Pending }])));
         let review = AvailableCommand::new("review", "Review").input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("what to review")));

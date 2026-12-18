@@ -641,6 +641,9 @@ composer.commands.empty:
 composer.context:
   en: "Context %{percent}% (%{used} / %{size})"
   zh-CN: "上下文 %{percent}%（%{used} / %{size}）"
+composer.context.cost:
+  en: "Session cost %{cost}"
+  zh-CN: "累计花费 %{cost}"
 queue.title:
   en: "Queued (%{n})"
   zh-CN: "待发送 (%{n})"

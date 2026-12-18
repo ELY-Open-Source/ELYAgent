@@ -118,7 +118,7 @@ async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_an
     let meta = sessions.create(new(&project, "stub", "hi")).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
-    let idle = meta_once(&sessions, &meta.id, |m| m.context.map(|c| c.used) == Some(240)).await;
+    let idle = meta_once(&sessions, &meta.id, |m| m.context.as_ref().map(|c| c.used) == Some(240)).await;
     let session_json = root.join("sessions").join(&meta.id).join("session.json");
     let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_json).unwrap()).unwrap();
     sessions.set_settings(enabled(vec![stub("stub", &["--load", load])]));
@@ -138,7 +138,8 @@ async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_an
     assert_eq!(json[4], serde_json::json!({"type": "media", "kind": "resource_link", "mime": "image/png", "uri": "file:///shot.png", "name": "shot.png"}));
     assert_eq!(json[6], serde_json::json!({"type": "usage", "tokens": "stub: hi".len()}));
     assert_eq!(idle.commands.iter().map(|c| (c.name.as_str(), c.description.as_str())).collect::<Vec<_>>(), [("review", "Review changes")]);
-    assert_eq!(idle.context.map(|c| (c.used, c.size)), Some((240, 1000)));
+    assert_eq!(idle.context.as_ref().map(|c| (c.used, c.size)), Some((240, 1000)));
+    assert_eq!(idle.context.and_then(|c| c.cost).map(|c| (c.amount, c.unit)), Some((0.5, "USD".to_owned())), "a later update without a cost keeps the cumulative one");
     assert_eq!(saved["commands"][0]["name"], "review", "commands are saved with the session");
     assert_eq!((fresh.commands.len(), fresh.context), (0, None), "the new agent kept the old agent's commands or context");
     assert!(resaved.get("commands").is_none() && resaved.get("context").is_none(), "{resaved}");

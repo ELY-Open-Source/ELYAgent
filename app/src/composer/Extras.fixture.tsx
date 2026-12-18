@@ -73,7 +73,7 @@ function App() {
         }}
         onGoal={() => {}}
         commands={() => COMMANDS}
-        context={() => (scenario() === "full" ? { used: 190_000, size: 200_000 } : { used: 84_000, size: 200_000 })}
+        context={() => (scenario() === "full" ? { used: 190_000, size: 200_000 } : scenario() === "priced" ? { used: 84_000, size: 200_000, cost: { amount: 1.25, unit: "USD" } } : { used: 84_000, size: 200_000 })}
         files={(query) => {
           lists.set(lists() + 1);
           asked.set(query);

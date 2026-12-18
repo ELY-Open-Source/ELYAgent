@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { costText } from "./ContextRing";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -250,4 +251,20 @@ test("the context ring shows the share of the window in use and names it for scr
   expect(app.accessibility("id:composer-context")?.label).toBe("Context 42% (84,000 / 200,000)");
   const full = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "full" } });
   await full.waitFor("text:95%");
+});
+
+test("the context ring's hint adds the session cost the agent reports", async () => {
+  const plain = await open("./Extras.fixture.tsx", VIEW);
+  await plain.waitFor("id:composer-context");
+  await plain.hover("id:composer-context");
+  await plain.waitFor("id:composer-context-hint");
+  expect(plain.shows("text:Context 42% (84,000 / 200,000)")).toBe(true);
+  expect(plain.accessibility("id:composer-context")?.label).toBe("Context 42% (84,000 / 200,000)");
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "priced" } });
+  await app.waitFor("id:composer-context");
+  expect(app.accessibility("id:composer-context")?.label).toBe("Context 42% (84,000 / 200,000)\nSession cost 1.25 USD");
+  await app.hover("id:composer-context");
+  await app.waitFor("text:Session cost 1.25 USD");
+  const costs = [costText({ amount: 40, unit: "credits" }), costText({ amount: 0.125, unit: "credits" }), costText({ amount: 3, unit: "EUR" }), costText({ amount: 1e21, unit: "USD" }), costText({ amount: 12345.678, unit: "円" })];
+  expect(costs).toEqual(["40 credits", "0.13 credits", "3.00 EUR", "1,000,000,000,000,000,000,000.00 USD", "12,345.68 円"]);
 });

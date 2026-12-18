@@ -145,7 +145,15 @@ fn update() -> impl Strategy<Value = (Value, Want)> {
         let steps = entries.into_iter().map(|(content, p, s)| Step { content, priority: p.1, status: s.1 }).collect();
         (json!({"sessionUpdate": "plan", "entries": wire}), Want::Event(Event::Plan(steps)))
     });
-    let usage = (any::<u64>(), any::<u64>()).prop_map(|(used, size)| (json!({"sessionUpdate": "usage_update", "used": used, "size": size}), Want::Event(Event::Usage { used, size })));
+    let price = option::of((prop_oneof![0.0..1e6f64, 1e15..1e300f64, -1e3..-1e-3f64], select(vec!["USD", "credits", "", "sixteen-letters!", "seventeen-letters", "a\nb", "円", "円円円円円円円円円円円円円円円円", "円円円円円円円円円円円円円円円円円"])));
+    let usage = (any::<u64>(), any::<u64>(), price).prop_map(|(used, size, price)| {
+        let mut wire = json!({"sessionUpdate": "usage_update", "used": used, "size": size});
+        if let Some((amount, unit)) = price {
+            wire["cost"] = json!({"amount": amount, "currency": unit});
+        }
+        let cost = price.filter(|(amount, unit)| *amount >= 0.0 && (1..=16).contains(&unit.chars().count()) && !unit.contains('\n')).map(|(a, u)| (a, u.to_owned()));
+        (wire, Want::Event(Event::Usage { used, size, cost }))
+    });
     let commands = vec((text(), text(), option::of(text())), 0..4).prop_map(|cs| {
         let wire: Vec<Value> = cs
             .iter()
@@ -182,7 +190,7 @@ fn words() -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(config(2048))]
 
-    /// I37: every update ACP sends maps to the one event its kind names, with ids, text, media pointers, plan, usage, commands and options kept; replayed user text, mode updates and session info are the listed drops.
+    /// I37: every update ACP sends maps to the one event its kind names, with ids, text, media pointers, plan, usage (a cost only when its amount is finite and non-negative and its unit 1–16 characters without control characters), commands and options kept; replayed user text, mode updates and session info are the listed drops.
     #[test]
     fn i37_each_update_maps_to_its_event_or_a_listed_drop((wire, want) in update()) {
         let parsed: SessionUpdate = serde_json::from_value(wire.clone()).map_err(|e| TestCaseError::fail(format!("{wire}: {e}")))?;
