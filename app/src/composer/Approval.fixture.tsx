@@ -5,7 +5,8 @@ import type { Permission } from "../protocol/Permission";
 import type { Status } from "../protocol/Status";
 import { space } from "../ui/tokens";
 import { Approval, type Ask } from "./Approval";
-import { Composer, createComposerState } from "./Composer";
+import { Composer } from "./Composer";
+import { createComposerState } from "./state";
 
 const CAPS = { resume: false, fork: false, image: false, resource: false, modes: [{ id: "default", name: "Default" }], auth: [] };
 const AGENTS: AgentInfo[] = [

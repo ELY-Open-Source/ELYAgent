@@ -264,7 +264,7 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 
 ### 34. Goal 轮数与 token 上限（T76）— `[!]`
 
-- `core/tests/session_goal.rs` 8/8；`app/src/composer/Composer.test.tsx`「the Goal menu sets a turn limit and a token budget…」。
+- `core/tests/session_goal.rs` 8/8；`app/src/composer/Session.test.tsx`「the Goal menu sets a turn limit and a token budget…」。
 - 未解决：`TASKS.md` T76。
 
 ### 35. 动效：无飞行与形变，运行态动画（T77）— `[!]`

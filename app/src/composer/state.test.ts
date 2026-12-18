@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { createComposerState } from "./Composer";
+import { createComposerState } from "./state";
 
 test("a photo pick stops being live once its session is pruned, and other sessions' picks stay live", () => {
   const state = createComposerState();

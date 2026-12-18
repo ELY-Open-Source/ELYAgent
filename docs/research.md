@@ -1,6 +1,6 @@
 # 竞品核心对比与 Ely 缺陷（2026-12-17）
 
-对象：noop（huacnlee/noop @4f01099）、Cindy、Lody（LodyAI/Lody @d9a245e）、Mira（原 Mirasim，闭源，只看 mira.pro 公开文档）、Orca、T3 Code。证据路径相对各自仓库；Ely 路径相对本仓库。
+对象：noop（huacnlee/noop @4f01099）、Cindy、Lody（LodyAI/Lody @d9a245e）、Mira（原 Mirasim，闭源，只看 mira.pro 公开文档）、Orca、T3 Code。证据路径相对各自仓库；Ely 路径相对本仓库 @c23355f。
 
 判定：**做** = 进 0.1.3；**缓** = 记录不做，写明理由；**设计如此** = PRD 明文要求，不算缺陷。原则：删掉它会坏掉什么，坏不了就不做。
 

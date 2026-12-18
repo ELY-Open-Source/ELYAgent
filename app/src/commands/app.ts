@@ -4,7 +4,7 @@ import type { PanelMode } from "../panel/model";
 import { LABEL as PANEL_LABEL } from "../panel/Tabs";
 import type { Session } from "../protocol/Session";
 import type { DeleteTarget } from "../session/DeleteDialog";
-import { TAB_LABEL_KEY, type SettingsNav, type SettingsTab } from "../settings/Settings";
+import { TAB_LABEL_KEY, type SettingsNav, type SettingsTab } from "../settings/SettingsNav";
 import type { ThreadSelection } from "../tree/model";
 import type { TreeControls } from "../tree/SessionTree";
 import type { Command, Commands } from "./Palette";

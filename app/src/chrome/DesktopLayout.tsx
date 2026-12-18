@@ -2,7 +2,7 @@ import { colorScheme, platform, signal, token, View, effect, reduceMotion, type 
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
 import { hairline } from "../settings/controls";
 import { windowLook, withOpacity, type PrefsStore } from "../settings/prefs";
-import type { createSettingsNav } from "../settings/Settings";
+import type { createSettingsNav } from "../settings/SettingsNav";
 import { space } from "../ui/tokens";
 import { nudge } from "../ui/motion";
 import { WindowBar } from "./WindowBar";

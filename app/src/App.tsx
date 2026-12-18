@@ -1,12 +1,12 @@
-import { batch, cleanup, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
+import { batch, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { DesktopLayout } from "./chrome/DesktopLayout";
 import { WINDOW_BAR_H } from "./chrome/WindowBar";
-import { Approval, asksFrom, type Ask } from "./composer/Approval";
 import type { Attach } from "./protocol/Attach";
-import { caret, Composer, createComposerState } from "./composer/Composer";
-import { cachedLevelsFor } from "./composer/model";
+import { caret } from "./composer/Composer";
+import { createComposerState } from "./composer/state";
+import { createSessionComposer } from "./composer/SessionComposer";
 import { Flow } from "./flow/Flow";
 import { CONTINUE } from "./flow/model";
 import { MobileOnboarding } from "./mobile/MobileOnboarding";
@@ -20,14 +20,10 @@ import { useDesktopCoreLauncher } from "./net/desktopCore";
 import { createLinkStatus } from "./net/linkStatus";
 import { connectMachines } from "./net/machines";
 import { connectMobileMachines } from "./net/mobile";
-import { ChangesPanel, latestTurn } from "./panel/ChangesPanel";
-import { GitBar } from "./panel/GitBar";
 import { DockPanel } from "./panel/DockPanel";
-import { FilesPanel } from "./panel/FilesPanel";
+import { createSessionPanel } from "./panel/SessionPanel";
 import { FollowupStore } from "./panel/followup";
-import { FollowupPanel } from "./panel/FollowupPanel";
 import { DOCK, dockMax, dockOver, dockWidth, type PanelMode } from "./panel/model";
-import { WorkersPanel } from "./panel/WorkersPanel";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import { createMachineRpc, createSessionActions } from "./session/actions";
@@ -35,13 +31,13 @@ import { newDraft } from "./session/draft";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { folderName } from "./session/model";
 import { Onboarding } from "./session/Onboarding";
-import { NewSession } from "./session/NewSession";
 import { ThreadHeader } from "./session/ThreadHeader";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
 import { IconKey } from "./settings/controls";
 import { PrefsStore, windowLook } from "./settings/prefs";
-import { createSettingsNav, SettingsPane, SettingsSidebar, type SettingsTab } from "./settings/Settings";
+import { SettingsPane } from "./settings/Settings";
+import { createSettingsNav, SettingsSidebar, type SettingsTab } from "./settings/SettingsNav";
 import { appCommands } from "./commands/app";
 import { bindCommands, CommandPalette } from "./commands/Palette";
 import { createShortcuts } from "./commands/shortcuts";
@@ -545,84 +541,22 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
-  const renderFollowup = () => (
-    <FollowupPanel
-      target={() => {
-        const cur = selected();
-        return cur ? { machine: cur.machine, session: cur.session } : null;
-      }}
-      store={followups}
-      online={online}
-      forkable={() => {
-        const s = session();
-        const caps = s ? catalogs.agents().find((a) => a.decl.id === s.agent)?.caps : undefined;
-        return caps ? caps.fork : null;
-      }}
-      onAsk={rpc.askFollowup}
-    />
-  );
-
-  const renderFiles = () => (
-    <FilesPanel
-      target={() => {
-        const cur = selected();
-        return cur ? { machine: cur.machine, session: cur.session } : null;
-      }}
-      online={online}
-      onTree={rpc.listFiles}
-      onRead={rpc.readFile}
-      onDiff={rpc.diffFiles}
-    />
-  );
-
-  const mainTurn = computed(() => {
-    const sel = selected();
-    const main = mainView();
-    return sel && main && main.session === sel.session && mainNav()?.selection.machine === sel.machine ? latestTurn(main.events()) : null;
+  const renderPanel = createSessionPanel({
+    desktop,
+    selected,
+    session,
+    mainView,
+    mainMachine: () => mainNav()?.selection.machine ?? null,
+    isWorker,
+    online,
+    coreFor,
+    catalogs,
+    rpc,
+    followups,
+    pick,
+    onWorkerBack: handleWorkerBack,
+    workerFlow,
   });
-
-  const renderPanel = (mode: PanelMode) => {
-    const target = () => {
-      const cur = selected();
-      return cur ? { machine: cur.machine, session: cur.session } : null;
-    };
-    if (mode === "files") return renderFiles();
-    if (mode === "followup") return renderFollowup();
-    if (mode === "workers") {
-      return (
-        <WorkersPanel
-          workers={() => session()?.workers ?? []}
-          open={() => (desktop && isWorker() ? selected()!.thread : null)}
-          online={online}
-          onOpen={(role) => {
-            const cur = selected();
-            if (cur) pick({ ...cur, thread: role });
-          }}
-          onBack={handleWorkerBack}
-          flow={workerFlow}
-        />
-      );
-    }
-    return (
-      <ChangesPanel
-        target={target}
-        turn={mainTurn}
-        running={() => session()?.status === "running"}
-        online={online}
-        onDiff={rpc.turnDiff}
-        more={() => {
-          const main = mainView();
-          return main !== null && !main.complete();
-        }}
-        onOlder={() => {
-          const sel = selected();
-          const main = mainView();
-          if (sel && main) void coreFor(sel.machine)?.older(main);
-        }}
-        git={<GitBar target={target} online={online} running={() => session()?.status === "running"} stamp={() => `${session()?.ended ?? 0}:${session()?.status}:${mainTurn() ?? 0}`} title={() => session()?.title ?? ""} onGit={rpc.git} />}
-      />
-    );
-  };
 
   /** Marks the main thread's last turn end read while it is on screen; Core's pushed `seen` ends it, a reconnect retries it. */
   const marking = new Set<string>();
@@ -649,116 +583,31 @@ function App(props: { prefs: PrefsStore }) {
       .finally(() => marking.delete(mark));
   });
 
-  const asks = computed<Ask[]>(() => {
-    const ids = session()?.permits ?? [];
-    const sel = selected();
-    if (!ids.length || !sel) return [];
-    const main = mainView();
-    const same = main && mainNav()?.selection.machine === sel.machine && main.session === sel.session;
-    return asksFrom(ids, same ? main.events() : []);
+  const renderComposer = createSessionComposer({
+    desktop,
+    selected,
+    session,
+    mainView,
+    mainMachine: () => mainNav()?.selection.machine ?? null,
+    isDraft,
+    isWorker,
+    watched: () => watching() === nav(),
+    online,
+    activeMachineId,
+    machines,
+    coreFor,
+    catalogs,
+    rpc,
+    actions,
+    draft,
+    state: composerState,
+    inputRef: input.ref,
+    listDirs,
+    refreshMachines,
+    onSend: sendMessage,
+    onStop: stopTurn,
+    onWorkerBack: handleWorkerBack,
   });
-  effect(() => {
-    const sel = selected();
-    const main = mainView();
-    if (!sel || !main || main.complete() || !asks().some((a) => a.request === null)) return;
-    void coreFor(sel.machine)?.older(main);
-  });
-  if (desktop) {
-    // A request that came while a Worker is watched is not in the main thread yet: watch the main thread to load it.
-    effect(() => {
-      if (isWorker() && watching() === nav() && asks().some((a) => a.request === null)) untracked(handleWorkerBack);
-    });
-  }
-
-  const renderComposer = (compact?: () => boolean, height?: () => number) => (
-    <Composer
-      sessionKey={() => {
-        const cur = selected();
-        return cur ? `${cur.machine}:${cur.session}` : `new:${draft.current().rev}`;
-      }}
-      state={composerState}
-      compact={compact}
-      locked={() => selected() !== null}
-      status={() => (selected() ? (session()?.status ?? null) : null)}
-      retrying={() => Boolean(selected() && session()?.retry_at !== undefined)}
-      goal={() => (selected() ? (session()?.goal ?? false) : draft.current().goal)}
-      goalLimit={() => session()?.limit ?? null}
-      swarm={() => (selected() ? session()?.workflow != null : draft.current().swarm)}
-      agent={() => (selected() ? (session()?.agent ?? null) : draft.current().agent)}
-      model={() => (selected() ? (session()?.model ?? null) : draft.current().model)}
-      level={(agent, model) => (selected() ? (session()?.level ?? null) : draft.levelFor(agent ?? null, model ?? null))}
-      levels={(agent, model) => cachedLevelsFor(catalogs.agentCatalog(activeMachineId(), agent), model)}
-      workflow={() => (selected() ? (session()?.workflow ?? null) : draft.current().workflow)}
-      agents={catalogs.agents}
-      workflows={catalogs.workflows}
-      online={online}
-      canSubmit={() => selected() !== null || draft.ready(catalogs.catalog())}
-      onSend={sendMessage}
-      commands={() => (selected() ? (session()?.commands ?? []) : [])}
-      context={() => (selected() ? (session()?.context ?? null) : null)}
-      files={(query) => {
-        const cur = selected();
-        return cur ? rpc.findFiles({ machine: cur.machine, session: cur.session }, query) : Promise.reject(new Error("no session selected"));
-      }}
-      onStop={stopTurn}
-      onGoal={actions.switchGoal}
-      onConfig={actions.updateConfig}
-      permission={() => (selected() ? (session()?.permission ?? "auto") : draft.current().permission)}
-      onPermission={(permission) => (selected() ? actions.updatePermission(permission) : draft.edit({ permission }))}
-      queue={() => (selected() ? (session()?.queue ?? []) : [])}
-      onQueue={(id, action) => {
-        const sel = selected();
-        return sel ? rpc.queue(sel, id, action) : Promise.reject(new Error("no session selected"));
-      }}
-      asking={() => asks().length > 0}
-      height={height}
-      approval={(room) => (
-        <Approval
-          asks={asks}
-          room={room}
-          online={online}
-          running={() => session()?.status === "running"}
-          onChoose={(id, option) => {
-            const sel = selected();
-            return sel ? rpc.permit(sel, id, option) : Promise.reject(new Error("no session selected"));
-          }}
-          onStop={stopTurn}
-        />
-      )}
-      onSessionSwarm={actions.switchSwarm}
-      onSwarm={(swarm) => draft.edit({ swarm })}
-      onAgent={(agent, model) => draft.edit({ agent, model })}
-      onLevel={(level, levelAgent, levelModel) => draft.edit({ level, levelAgent, levelModel })}
-      onWorkflow={(workflow) => draft.edit({ workflow })}
-      onRefreshAgents={() => {
-        const id = activeMachineId();
-        if (id && catalogs.agentsFailed(id)) void catalogs.fetchAgents(id).catch((e) => console.error(`app: agents.list recovery failed for ${id}: ${e}`));
-      }}
-      canRecoverAgents={() => catalogs.agentsFailed(activeMachineId())}
-      onRefreshWorkflows={() => {
-        const id = activeMachineId();
-        if (id && catalogs.workflowsFailed(id)) void catalogs.fetchWorkflows(id).catch((e) => console.error(`app: workflows.list recovery failed for ${id}: ${e}`));
-      }}
-      canRecoverWorkflows={() => catalogs.workflowsFailed(activeMachineId())}
-      lead={() =>
-        isDraft() ? (
-          <NewSession
-            machines={machines}
-            machine={() => draft.current().machine}
-            dir={() => draft.current().dir}
-            online={online}
-            busy={draft.busy}
-            onMachine={draft.choose}
-            onDir={(dir) => draft.edit({ dir })}
-            list={listDirs}
-            onRefreshMachines={refreshMachines}
-          />
-        ) : null
-      }
-      error={() => (isDraft() ? draft.current().error : actions.error())}
-      inputRef={input.ref}
-    />
-  );
 
   const renderConnection = () => (
     <ConnectionPage

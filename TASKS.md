@@ -746,7 +746,11 @@
 
 ### 9.5 前端
 
-- [ ] T121 拆文件（前端，不改行为）：`App.tsx`、`composer/Composer.tsx`、`settings/Settings.tsx`，测试侧 `net/core.test.tsx`、`composer/Composer.test.tsx`，按职责拆；`nsh test .` 全过。
+- [!] T121 [!] 拆文件（前端，不改行为）：`App.tsx`、`composer/Composer.tsx`、`settings/Settings.tsx`，测试侧 `net/core.test.tsx`、`composer/Composer.test.tsx`，按职责拆；`nsh test .` 全过。
+  - 拆分：App.tsx 的面板与输入区接线移到 `panel/SessionPanel.tsx`、`composer/SessionComposer.tsx`；`composer/state.ts`（ComposerState）；`settings/SettingsNav.tsx`（标签、createSettingsNav、SettingsSidebar）；`net/pages.test.tsx`（分页测试）；`composer/Session.test.tsx`（既有会话测试）。`nsh check .` 过，`nsh test .` 466/466。
+  - 第 1 轮：I52 测试路径、acceptance 267 路径、invariants 多处行号、两个未用 import，已修。
+  - 第 2 轮（第 2 次打回，按顾问根因判断修）：文档定位分现状与历史记录两类；现状类（I 表、V 表、acceptance 267）跟着改，历史类（实测记录、B 表、research.md、experiments.md、TASKS.md）不改；acceptance 283 恢复原文；续写行号补改。
+  - 未解决：`docs/research.md` 文首新加的 `@c23355f` 与表内 3 处 Core 定位不一致（`acp/client/session.rs`、`files/tree.rs`、`protocol/error.rs` 是 T104 拆分后改入的路径，c23355f 时为 `acp/client.rs:571,584,596`、`files.rs:276-282`、`protocol.rs:776-794`）。
 - [ ] T122 前端属性测试（一）连接与会话模型（I52–I57、I62、I63）：net/core 收敛（修订号、补齐、乱序）、catalog、mobile、desktopCore、update、session/model、composer/model；加 TS 随机生成助手（第一个用到它的任务）；疑似违反按 A81。
 - [ ] T123 前端属性测试（二）界面模型（I58–I61、I64–I68）：notify、flow 分块、panel/files `mergeFolder`、tree/model 行状态、settings 校验与 Core 一致、commands 无键冲突、onboarding、层的关闭顺序。
 - [ ] T124 [!] 复审批次 6（前端，先于 `@`）：T33 T35 T50d T63a T77 T58 T83 T84，并一次修 T40①（与 T58②、T83①、T84② 同根）。

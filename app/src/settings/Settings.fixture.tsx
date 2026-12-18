@@ -12,7 +12,8 @@ import type { MachineSessions } from "../tree/model";
 import { space, type } from "../ui/tokens";
 import { hairline, IconKey } from "./controls";
 import { PrefsStore, type PrefsStorage, type PrefsThemes } from "./prefs";
-import { createSettingsNav, SettingsPane, SettingsSidebar } from "./Settings";
+import { SettingsPane } from "./Settings";
+import { createSettingsNav, SettingsSidebar } from "./SettingsNav";
 
 const MACHINES: Machine[] = [
   { id: "local", name: "RaidenMei", online: true },

@@ -4,7 +4,8 @@ import type { Attach } from "../protocol/Attach";
 import type { FileEntry } from "../protocol/FileEntry";
 import { Input } from "../ui/kit";
 import { space } from "../ui/tokens";
-import { Composer, createComposerState } from "./Composer";
+import { Composer } from "./Composer";
+import { createComposerState } from "./state";
 
 const caps = (image: boolean) => ({ resume: false, fork: false, image, resource: true, modes: [], auth: [] });
 const agent = (id: string, image: boolean): AgentInfo => ({

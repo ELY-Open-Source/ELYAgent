@@ -14,7 +14,7 @@ import {
 import { BackHandler } from "nsh/mobile";
 import { BottomDrawer, type BottomDrawerControl } from "../panel/BottomDrawer";
 import { PANEL_MARGIN, type PanelMode } from "../panel/model";
-import type { SettingsNav, SettingsTab } from "../settings/Settings";
+import type { SettingsNav, SettingsTab } from "../settings/SettingsNav";
 import { crossFade, duration, land, nearer, NUDGE, slide } from "../ui/motion";
 import { isCompactHeight, space } from "../ui/tokens";
 

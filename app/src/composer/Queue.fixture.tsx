@@ -5,7 +5,8 @@ import type { Queued } from "../protocol/Queued";
 import type { Status } from "../protocol/Status";
 import { space } from "../ui/tokens";
 import { Approval } from "./Approval";
-import { Composer, createComposerState } from "./Composer";
+import { Composer } from "./Composer";
+import { createComposerState } from "./state";
 
 const QUEUE: Queued[] = [
   { id: "q1", text: "Also update the README" },

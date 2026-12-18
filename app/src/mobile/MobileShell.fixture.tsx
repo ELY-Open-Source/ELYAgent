@@ -1,6 +1,7 @@
 import { batch, cleanup, host, keyboardFrame, mount, Scroll, signal, Text, View } from "nsh";
 import { BackHandler, type BackProgressEvent } from "nsh/mobile";
-import { Composer, createComposerState } from "../composer/Composer";
+import { Composer } from "../composer/Composer";
+import { createComposerState } from "../composer/state";
 import { cachedLevelsFor } from "../composer/model";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
@@ -9,7 +10,8 @@ import { folderName } from "../session/model";
 import { NewSession } from "../session/NewSession";
 import { ThreadHeader } from "../session/ThreadHeader";
 import { PrefsStore } from "../settings/prefs";
-import { createSettingsNav, SettingsPane, SettingsSidebar, type SettingsTab } from "../settings/Settings";
+import { SettingsPane } from "../settings/Settings";
+import { createSettingsNav, SettingsSidebar, type SettingsTab } from "../settings/SettingsNav";
 import type { MachineSessions, ThreadSelection } from "../tree/model";
 import { SessionTree } from "../tree/SessionTree";
 import { MobileShell } from "./MobileShell";

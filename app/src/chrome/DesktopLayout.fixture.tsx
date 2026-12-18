@@ -1,7 +1,7 @@
 import { host, mount, signal, Text, View } from "nsh";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, dockMax, dockOver, dockWidth, type PanelMode } from "../panel/model";
-import { createSettingsNav, type SettingsTab } from "../settings/Settings";
+import { createSettingsNav, type SettingsTab } from "../settings/SettingsNav";
 import { PrefsStore } from "../settings/prefs";
 import { IconKey } from "../settings/controls";
 import { space } from "../ui/tokens";

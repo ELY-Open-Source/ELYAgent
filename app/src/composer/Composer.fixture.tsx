@@ -12,7 +12,8 @@ import type { Workflow } from "../protocol/Workflow";
 import { createSessionActions } from "../session/actions";
 import type { ThreadSelection } from "../tree/model";
 import { space } from "../ui/tokens";
-import { Composer, createComposerState } from "./Composer";
+import { Composer } from "./Composer";
+import { createComposerState } from "./state";
 import { cachedLevelsFor } from "./model";
 
 const AGENTS: AgentInfo[] = [
