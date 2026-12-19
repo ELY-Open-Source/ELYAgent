@@ -261,33 +261,32 @@ export function BottomDrawer(props: BottomDrawerProps) {
   return (
     <View testID="bottom-drawer-host" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "box-none", zIndex: 20 }}>
       <View
-        ref={(r) => (fabRef = r)}
-        testID="panel-toggle"
-        role="button"
-        focusable={!openTarget()}
-        accessibilityElementsHidden={openTarget()}
-        accessibilityLabel={t("panel.open")}
-        accessibilityState={{ expanded: openTarget() }}
-        activeStyle={{ opacity: 0.75 }}
-        onPress={openDrawer}
-        class="bg-card"
         style={{
           position: "absolute",
           right: PANEL_MARGIN + Math.max(0, insets().right),
           bottom: fabBottomPos(),
           width: FAB_SIZE,
           height: FAB_SIZE,
-          borderRadius: FAB_RADIUS,
-          borderWidth: 1,
-          borderColor: hairline(),
-          alignItems: "center",
-          justifyContent: "center",
           opacity: fabShown,
           pointerEvents: openTarget() ? "none" : "auto",
         }}
       >
-        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-          <Icon glyph="chat" variant="accent" size="small" label={null} />
+        <View
+          ref={(r) => (fabRef = r)}
+          testID="panel-toggle"
+          role="button"
+          focusable={!openTarget()}
+          accessibilityElementsHidden={openTarget()}
+          accessibilityLabel={t("panel.open")}
+          accessibilityState={{ expanded: openTarget() }}
+          activeStyle={{ opacity: 0.75 }}
+          onPress={openDrawer}
+          class="bg-card"
+          style={{ flex: 1, borderRadius: FAB_RADIUS, borderWidth: 1, borderColor: hairline(), alignItems: "center", justifyContent: "center" }}
+        >
+          <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+            <Icon glyph="chat" variant="accent" size="small" label={null} />
+          </View>
         </View>
       </View>
 

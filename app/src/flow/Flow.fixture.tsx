@@ -1,9 +1,9 @@
-import { mount, signal, Storage, Text, View } from "nsh";
+import { host, mount, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Failed } from "../net/core";
 import type { Status } from "../protocol/Status";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import { space } from "../ui/tokens";
+import { space, type } from "../ui/tokens";
 import { Flow } from "./Flow";
 
 let seq = 0;
@@ -287,6 +287,9 @@ function Fixture() {
   /** How often Flow asked whether there is more, shown on press, so a runaway loop of reads shows as a count. */
   let asks = 0;
   const shownAsks = signal(0);
+  /** Host `probe` lays a text out alone in the retry line's style, out of the flow, for the width it takes uncut. */
+  const probe = signal<string | null>(null);
+  host.on<string>("probe", (text) => probe.set(text));
   const more = () => {
     asks += 1;
     return paged !== null && (events()[0]?.seq ?? 1) > 1;
@@ -330,6 +333,11 @@ function Fixture() {
           checkpoints={() => actions() !== "none" && actions() !== "plain"}
         />
       </View>
+      {probe() !== null ? (
+        <View style={{ position: "absolute", left: 0, top: 0, opacity: 0 }}>
+          <Text testID="line-probe" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>{probe()}</Text>
+        </View>
+      ) : null}
       <View style={{ width: 160, padding: space(4), gap: space(2) }}>
         <Text class="text-foreground">{`opened:${opened()}`}</Text>
         <Text class="text-foreground">{`continue:${continued()}`}</Text>

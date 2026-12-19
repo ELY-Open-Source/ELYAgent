@@ -361,7 +361,7 @@ function RetryWait(props: { at: number }) {
         <Icon glyph="loop" variant="muted" size="small" label={null} />
       </View>
       <Shimmer testID="retry-wait-line">
-        <Text class="text-muted-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+        <Text class="text-muted-foreground" style={{ flex: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
           {t("flow.retry.waiting", { time: clock(props.at) })}
         </Text>
       </Shimmer>

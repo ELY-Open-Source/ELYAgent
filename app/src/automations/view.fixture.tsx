@@ -5,6 +5,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
 import { newDraft } from "../session/draft";
 import type { MachineSessions } from "../tree/model";
+import { type } from "../ui/tokens";
 import { createAutomations } from "./view";
 
 const AGENT: AgentInfo = {
@@ -18,7 +19,7 @@ const AGENT: AgentInfo = {
   login: false,
 };
 
-/** The page as App makes it, over fake cores: `m` answers, host `drop` takes its core away, `offline` and `online` flip it, `second` adds an online machine `l` with no core, `hold` keeps calls pending until `release`, `leave` and `enter` close and open the page, `agents-fail` fails agents.list while the last list stays cached, `soon` lists one run five minutes away; the draft is on `m` in `/work/pay` with `claude`. */
+/** The page as App makes it, over fake cores: `m` answers, host `drop` takes its core away, `offline` and `online` flip it, `second` adds an online machine `l` with no core, `hold` keeps calls pending until `release`, `leave` and `enter` close and open the page, `agents-fail` fails agents.list while the last list stays cached, `soon` lists one run five minutes away, `probe` shows a text in the inputs' type; the draft is on `m` in `/work/pay` with `claude`. */
 function App() {
   const mac = signal(true);
   const second = signal(false);
@@ -53,9 +54,16 @@ function App() {
   view.show(true);
   host.on("leave", () => view.show(false));
   host.on("enter", () => view.show(true));
+  const probe = signal("");
+  host.on<string>("probe", (text) => probe.set(text));
   return (
     <View style={{ flex: 1 }}>
       <Text testID="log">{`log:${log().join("|")}`}</Text>
+      <View style={{ flexDirection: "row" }}>
+        <Text testID="body-probe" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight, flexShrink: 0 }}>
+          {probe()}
+        </Text>
+      </View>
       {view.header()}
       <View style={{ flex: 1 }}>{view.open() ? view.page() : null}</View>
     </View>

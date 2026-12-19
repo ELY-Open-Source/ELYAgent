@@ -117,6 +117,8 @@ export function Editor(props: EditorProps) {
     void act("delete", props.onDelete!);
   };
 
+  /** Wide enough for `chars` digits whole: the inline input's paddings, borders and caret, then 0.62 em a digit. */
+  const digits = (chars: number) => space(7) + Math.ceil(chars * type.body.size * 0.62);
   const input = (testID: string, key: "name" | "date" | "time" | "minutes", title: string, placeholder?: string) => (
     <InlineInput testID={testID} insideCard accessibilityLabel={title} placeholder={placeholder} value={() => form()[key]} disabled={off()} onChange={(v) => edit({ [key]: v })} onSubmit={save} />
   );
@@ -163,16 +165,16 @@ export function Editor(props: EditorProps) {
         <View style={{ gap: space(2) }}>
           <SegmentedPill items={KINDS.map((k) => ({ id: k, label: () => t(`automations.kind.${k}`), testID: `automation-kind:${k}`, disabled: off }))} value={() => form().kind} onChange={(kind) => edit({ kind })} />
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
-            {kind() === "once" ? <View style={{ width: space(28) }}>{input("automation-date", "date", t("automations.kind.once"), t("automations.at.date"))}</View> : null}
+            {kind() === "once" ? <View style={{ width: digits(10) }}>{input("automation-date", "date", t("automations.kind.once"), t("automations.at.date"))}</View> : null}
             {kind() === "every" ? (
               <>
-                <View style={{ width: space(20) }}>{input("automation-minutes", "minutes", t("automations.every.unit"))}</View>
+                <View style={{ width: digits(6) }}>{input("automation-minutes", "minutes", t("automations.every.unit"))}</View>
                 <Text class="text-muted-foreground" style={small}>
                   {t("automations.every.unit")}
                 </Text>
               </>
             ) : (
-              <View style={{ width: space(16) }}>{input("automation-time", "time", t("automations.field.rule"), t("automations.at.time"))}</View>
+              <View style={{ width: digits(5) }}>{input("automation-time", "time", t("automations.field.rule"), t("automations.at.time"))}</View>
             )}
             {kind() === "daily"
               ? DAY_KEY.map((key, i) => (

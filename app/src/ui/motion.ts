@@ -60,5 +60,8 @@ export function nearer(at: number, velocity: number, ends: readonly [number, num
 /** Sends a released drag to `end` on the curve, which never passes its end. */
 export const land = (value: AnimatedValue, end: number) => slide(value, end, duration("sheet"));
 
-/** The nudge that goes with a fade: `from` away while hidden, in place once shown, so what fades in also settles in. */
-export const nudge = (shown: AnimatedValue, from = NUDGE / 2) => shown.interpolate({ inputRange: [0, 1], outputRange: [from, 0] });
+/** The nudge that goes with a fade: `from` (at most NUDGE, else it throws) away while hidden, in place once shown, so what fades in also settles in. */
+export const nudge = (shown: AnimatedValue, from = NUDGE / 2) => {
+  if (!(Math.abs(from) <= NUDGE)) throw new Error(`nudge: ${from} is farther than NUDGE (${NUDGE})`);
+  return shown.interpolate({ inputRange: [0, 1], outputRange: [from, 0] });
+};

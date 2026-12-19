@@ -1,4 +1,4 @@
-import { host, mount, signal, Text, View } from "nsh";
+import { host, mount, Scroll, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import type { machineCatalogs } from "../net/catalog";
 import { Failed, type Core } from "../net/core";
@@ -16,7 +16,7 @@ const LOCAL = [
   skill("review", "/work/app/.agents/skills/review", "/work/app", "Review with the app's rules"),
 ];
 
-/** The skills page over the app's own machine calls and a fake Core that reads the list when asked and switches a name in every folder, as Core does: host `offline` drops the link (pending calls fail at once, as in `core.ts`, while Core still finishes what it took), `online` brings it back, `fail` fails the next switch, `fail-list` the next list, `hold` keeps Core's work until `release` (all) or `release-one` (the latest), `added` adds a skill on disk, `none` empties the machine, `remote`/`local` switch machines, `hide`/`show` leave and reopen the page. */
+/** The skills page, scrolling as settings holds it, over the app's own machine calls and a fake Core that reads the list when asked and switches a name in every folder, as Core does: host `offline` drops the link (pending calls fail at once, as in `core.ts`, while Core still finishes what it took), `online` brings it back, `fail` fails the next switch, `fail-list` the next list, `hold` keeps Core's work until `release` (all) or `release-one` (the latest), `added` adds a skill on disk, `none` empties the machine, `remote`/`local` switch machines, `hide`/`show` leave and reopen the page. */
 function App() {
   const local = signal<SkillEntry[]>(LOCAL);
   const remote = signal<SkillEntry[]>([skill("far", "/home/far/.agents/skills/far", null, "Far away"), skill("review", "/home/far/.agents/skills/review", null, "Far review")]);
@@ -86,7 +86,9 @@ function App() {
 
   return (
     <View class="bg-background" style={{ flex: 1, padding: 16, gap: 8 }}>
-      {shown() ? <SkillsPage machineId={machine} online={() => up()} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} /> : null}
+      <Scroll testID="settings-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0 }}>
+        {shown() ? <SkillsPage machineId={machine} online={() => up()} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} /> : null}
+      </Scroll>
       <Text testID="log">{`log:${log().join("|")}`}</Text>
     </View>
   );

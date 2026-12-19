@@ -271,7 +271,6 @@ export function Suggest(props: {
         gap: space(3),
         height: row.text,
         paddingHorizontal: space(2),
-        marginHorizontal: -space(2),
         backgroundColor: i() === current() ? rowFocus() : "transparent",
       }}
     >
@@ -297,15 +296,15 @@ export function Suggest(props: {
       testID={`composer-suggest:${kind}`}
       role="list"
       accessibilityLabel={t(kind === "command" ? "composer.commands" : "composer.mention")}
-      style={{ paddingBottom: space(1), borderBottomWidth: 1, borderColor: hairline(), opacity: reveal, translate: reduceMotion() ? undefined : [0, nudge(reveal)] }}
+      style={{ marginHorizontal: -space(2), paddingBottom: space(1), borderBottomWidth: 1, borderColor: hairline(), opacity: reveal, translate: reduceMotion() ? undefined : [0, nudge(reveal)] }}
     >
       {props.compact() ? null : (
-        <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, height: headH }}>
+        <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, height: headH, paddingHorizontal: space(2) }}>
           {t(kind === "file" ? "composer.mention" : !firstRows().length && skillPart() ? "composer.skills" : "composer.commands")}
         </Text>
       )}
       {note() !== null ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.text }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.text, paddingHorizontal: space(2) }}>
           {listed() === "loading" ? <Spinner size="small" label={t("composer.mention.loading")} /> : null}
           <Text testID="composer-suggest-note" class={listed() === "failed" ? "text-destructive" : "text-muted-foreground"} style={small}>
             {note()!}
@@ -314,6 +313,7 @@ export function Suggest(props: {
       ) : null}
       <Scroll
         testID="composer-suggest-rows"
+        keyboardShouldPersistTaps="handled"
         ref={(r) => (list = r)}
         onLayout={(e) => (view.height = e.bounds.size.height)}
         onScroll={(e) => {
@@ -328,12 +328,12 @@ export function Suggest(props: {
       {skillPart() ? (
         <View testID="composer-suggest-skills">
           {props.compact() || !firstRows().length ? null : (
-            <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, height: headH }}>
+            <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, height: headH, paddingHorizontal: space(2) }}>
               {t("composer.skills")}
             </Text>
           )}
           {skillNote() !== null ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.text }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: row.text, paddingHorizontal: space(2) }}>
               {skills() === "loading" ? <Spinner size="small" label={t("composer.skills.loading")} /> : null}
               <Text testID="composer-suggest-skills-note" class={skills() === "failed" ? "text-destructive" : "text-muted-foreground"} style={small}>
                 {skillNote()!}

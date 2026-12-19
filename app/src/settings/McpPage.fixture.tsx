@@ -1,4 +1,4 @@
-import { host, mount, signal, Text, View } from "nsh";
+import { host, mount, Scroll, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
@@ -27,7 +27,7 @@ const agent = (id: string, name: string, on: boolean, c?: ReturnType<typeof caps
 });
 const AGENTS = [agent("claude", "Claude Code", true, caps(true, true)), agent("codex", "Codex", true, caps(true, false)), agent("gem", "Gemini CLI", true, caps(false, false)), agent("off", "Off Agent", false, caps(false, false)), agent("new", "New Agent", true)];
 
-/** The MCP page over a fake Core that masks literals as Core does: host `offline`/`online` move the machine, `fail` makes saves fail, `hold` keeps checks, lists and saves pending until `release` (all) or `release-one` (the latest), `elsewhere` changes `github` and adds `extra` as another client would, `remote` and `local` switch machines, `env` gives Core `GH_HOST` as a restart would, the file unchanged; `stored` shows what the fake Core keeps. */
+/** The MCP page, scrolling as settings holds it, over a fake Core that masks literals as Core does: host `offline`/`online` move the machine, `fail` makes saves fail, `hold` keeps checks, lists and saves pending until `release` (all) or `release-one` (the latest), `elsewhere` changes `github` and adds `extra` as another client would, `remote` and `local` switch machines, `env` gives Core `GH_HOST` as a restart would, the file unchanged; `stored` shows what the fake Core keeps. */
 function App() {
   const local = signal<Record<string, McpServer>>({
     github: { command: "npx", args: ["-y", "gh-mcp"], env: { TOKEN: "secret", HOST: "${GH_HOST}" } },
@@ -125,14 +125,16 @@ function App() {
 
   return (
     <View class="bg-background" style={{ flex: 1, padding: 16, gap: 8 }}>
-      <McpPage
-        machineId={machine}
-        online={() => up()}
-        onList={(id) => new Promise((resolve) => later(() => resolve(list(id))))}
-        onSave={save}
-        onCheck={check}
-        onListAgents={async () => ({ agents: AGENTS, catalog: null })}
-      />
+      <Scroll testID="settings-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0 }}>
+        <McpPage
+          machineId={machine}
+          online={() => up()}
+          onList={(id) => new Promise((resolve) => later(() => resolve(list(id))))}
+          onSave={save}
+          onCheck={check}
+          onListAgents={async () => ({ agents: AGENTS, catalog: null })}
+        />
+      </Scroll>
       <Text testID="log">{`log:${log().join("|")}`}</Text>
       <Text testID="stored">{`stored:${JSON.stringify(store(machine())())}`}</Text>
     </View>

@@ -161,3 +161,15 @@ test("phone App lists Automations under New session; it opens as a second-level 
   await app.waitUntil(() => !app.shows("id:automations-page"));
   await app.waitFor("id:new-session");
 });
+
+test("B572: a phone still connecting, with no rows, draws no selection fill over its empty list (Android drew the fill unfaded in the zero-height column)", async () => {
+  const app = await open("../App.tsx", {
+    ...PHONE,
+    platform: "android",
+    storage: { [MOBILE_LINK_KEY]: JSON.stringify({ via: "cloudflare", url: "https://hub.slow", id: "dev", token: "tok" }) },
+    network: { "GET https://hub.slow/api/machines": { status: 200, body: "[]", delay: 60_000 } },
+  });
+  await app.waitFor("id:mobile-empty-state");
+  await app.wait(400);
+  expect([app.count("id:session-highlight-rail"), app.layout("id:session-highlight-rail")]).toEqual([0, null]);
+});

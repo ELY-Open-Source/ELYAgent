@@ -684,6 +684,7 @@ async function rowFitCheck(locale: string) {
     await app.waitUntil(() => app.layout("id:sidebar")!.width === side);
     await app.wait(50);
     for (const g of grid) {
+      await new Promise((next) => setTimeout(next, 0));
       const id = `local:${g.id}`;
       const row = app.layout(`id:session:${id}`)!;
       const at = `${side} ${g.id}`;

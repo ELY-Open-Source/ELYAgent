@@ -1,4 +1,4 @@
-import { createAnimatedValue, effect, reduceMotion, untracked, View, type AnimatedValue } from "nsh";
+import { createAnimatedValue, effect, reduceMotion, signal, untracked, View, type AnimatedValue } from "nsh";
 import { crossFade, duration, fade, slide } from "./motion";
 import { space } from "./tokens";
 
@@ -15,11 +15,12 @@ export function follow(top: AnimatedValue, bottom: AnimatedValue, to: Spot) {
   void slide(bottom, to.y + to.h, duration("indicator"));
 }
 
-/** The selection's fill under a column of rows (A54): it slides to the next row of its column without stretching and fades in and out with the selection. Two caps and a middle that only translate and scale keep its corners at any length. */
+/** The selection's fill under a column of rows (A54): it slides to the next row of its column without stretching and fades in and out with the selection. Two caps and a middle that only translate and scale keep its corners at any length; a column with no height draws none (B572). */
 export function Highlight(props: { target: () => Spot | null; testID?: string }) {
   const top = createAnimatedValue(0);
   const bottom = createAnimatedValue(0);
   const shown = createAnimatedValue(0);
+  const room = signal(0);
   let at: Spot | null = null;
   /** Counts the fill's fades, so a cross-fade a later fade overtook stays undone; a row moving under it does not. */
   let fades = 0;
@@ -54,14 +55,25 @@ export function Highlight(props: { target: () => Spot | null; testID?: string })
     });
   });
 
-  const part = { position: "absolute", left: 0, right: 0, top: 0 } as const;
   return (
     <View
       testID={props.testID}
       accessibilityElementsHidden={true}
       importantForAccessibility="no-hide-descendants"
+      onLayout={(e) => room.set(e.bounds.size.height)}
       style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, opacity: shown, pointerEvents: "none" }}
     >
+      {room() > 0 ? <Fill top={top} bottom={bottom} testID={props.testID} /> : null}
+    </View>
+  );
+}
+
+/** The fill's caps, middle and accent rail between `top` and `bottom`. */
+function Fill(props: { top: AnimatedValue; bottom: AnimatedValue; testID?: string }) {
+  const { top, bottom } = props;
+  const part = { position: "absolute", left: 0, right: 0, top: 0 } as const;
+  return (
+    <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}>
       <View class="bg-muted" style={{ ...part, height: 2 * R, borderRadius: R, translate: [0, top] }} />
       <View
         class="bg-muted"
