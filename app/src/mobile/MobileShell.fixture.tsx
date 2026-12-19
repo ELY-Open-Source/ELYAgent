@@ -159,7 +159,7 @@ function Fixture() {
 
   let holdSend = false;
   const pendingSends: (() => void)[] = [];
-  let readOffsets: (() => Promise<{ detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number }>) | null = null;
+  let readOffsets: (() => Promise<{ detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number; dirShown: number; dirCover: number }>) | null = null;
   let offsetSeq = 0;
 
   cleanup(host.on("keyboard", (h) => kbOverride.set(typeof h === "number" ? h : null)));

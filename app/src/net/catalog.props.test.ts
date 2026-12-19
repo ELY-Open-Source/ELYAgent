@@ -36,6 +36,7 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
     const catalogSeq = new Map<string, number>();
     const listVersion = new Map<string, number>();
     const latest = new Map<string, AgentInfo[]>();
+    const unknown = new Set<string>();
     const sigs = new Map<string, Map<string, string>>();
     const cache = new Map<string, Map<string, { catalog: AgentCatalog; sig: string }>>();
     const workflows = new Map<string, Workflow[]>();
@@ -66,6 +67,7 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
       const live = c.gen === (gen.get(c.m) ?? 0);
       if (rng.int(0, 4) === 0) {
         if (live && fresh.has(c) && workflowSeq.get(c.m) === c.seq) workflows.delete(c.m);
+        if (live && kind(c) === "list" && listSeq.get(c.m) === c.seq) unknown.add(c.m);
         c.settle(false, new Error("failed"));
         log.push(`fail ${c.method} ${c.m}#${c.seq}`);
         return;
@@ -84,6 +86,7 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
         });
         if (live && listSeq.get(c.m) === c.seq) {
           latest.set(c.m, agents);
+          unknown.delete(c.m);
           const next = new Map(agents.map((a) => [a.decl.id, agentSignature(a)]));
           sigs.set(c.m, next);
           listVersion.set(c.m, (listVersion.get(c.m) ?? 0) + 1);
@@ -135,6 +138,7 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
       } else if (op === 3) {
         gen.set(m, (gen.get(m) ?? 0) + 1);
         latest.delete(m);
+        unknown.delete(m);
         sigs.delete(m);
         cache.delete(m);
         workflows.delete(m);
@@ -156,7 +160,7 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
       expect(cat.catalog()).toEqual(shown);
       expect([cat.agents(), cat.workflows()]).toEqual([shown?.agents ?? [], shown?.workflows ?? []]);
       for (const mm of MACHINES) {
-        expect(cat.listedAgents(mm)).toEqual(latest.get(mm) ?? null);
+        expect(cat.listedAgents(mm)).toEqual(unknown.has(mm) ? null : (latest.get(mm) ?? null));
         expect(cat.cachedWorkflows(mm)).toEqual(workflows.get(mm) ?? []);
         for (const a of AGENTS) {
           const entry = cache.get(mm)?.get(a);

@@ -17,15 +17,17 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
     const versions = new Map<string, number>();
     const gens: { key: string; gen: number; version: number }[] = [];
     let version = 0;
+    const files = (list: readonly Chip[] | undefined) => (list ?? []).filter((c) => c.attach.kind === "file").length;
     const write = (k: string, v: string) => {
-      if ((drafts.get(k) ?? "") !== v) versions.set(k, ++version);
-      if (v) drafts.set(k, v);
-      else drafts.delete(k);
       if (v !== "@a.txt" && chips.has(k)) {
         const left = chips.get(k)!.filter((c) => c.attach.kind !== "file");
+        if (files(chips.get(k))) versions.set(k, ++version);
         if (left.length) chips.set(k, left);
         else chips.delete(k);
       }
+      if ((drafts.get(k) ?? "") !== v) versions.set(k, ++version);
+      if (v) drafts.set(k, v);
+      else drafts.delete(k);
     };
     type Begin = { id: number; tok: number };
     const flags = new Map<string, Map<string, Begin>>(FLAGS.map((f) => [f, new Map()]));
@@ -65,6 +67,7 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
         const dropped = (key: string) => key.startsWith(prefix) && !keep?.has(key);
         for (const key of [...drafts.keys()]) if (dropped(key)) drafts.delete(key);
         for (const key of [...chips.keys()]) if (dropped(key)) chips.delete(key);
+        for (const key of [...versions.keys()]) if (dropped(key)) versions.delete(key);
         for (const p of picks) if (dropped(p.key)) p.live = false;
         log.push(`prune ${prefix} keep ${keep ? [...keep].join(",") : "-"}`);
       } else if (op === 3) {
@@ -94,6 +97,7 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
       } else if (op === 7) {
         const next = Array.from({ length: rng.int(0, 2) }, (_, i): Chip => ({ id: `${k}#${step}.${i}`, attach: rng.bool() ? { kind: "file", path: "a.txt" } : ({ kind: "image" } as Chip["attach"]), name: "a.txt" }));
         state.setChips(k, next);
+        if (files(chips.get(k)) !== files(next)) versions.set(k, ++version);
         if (next.length) chips.set(k, next);
         else chips.delete(k);
         log.push(`chips ${k} ${next.length}`);
@@ -232,6 +236,7 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
       const changed = new Map<string, number>();
       const writes = new Map<string, number>();
       const known = new Set<string>();
+      const origin = new Map<string, string>();
       const fresh = () => `new:${rev}`;
       const keys = () => ["m:a", "m:b", fresh()];
       const home = (key: string) => (key.startsWith("new:") ? (machine ? `draft:${machine}:new` : null) : `draft:${key}`);
@@ -250,6 +255,13 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
         else memory.delete(key);
         const sk = home(key);
         if (sk && was !== text) {
+          const o = origin.get(key);
+          if (o && o !== sk && want.has(o) && want.get(o) === was) {
+            writes.set(o, (writes.get(o) ?? 0) + 1);
+            want.delete(o);
+            changed.set(o, clock);
+          }
+          origin.set(key, sk);
           writes.set(sk, (writes.get(sk) ?? 0) + 1);
           if (text) want.set(sk, text);
           else want.delete(sk);
@@ -259,7 +271,7 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
       const restored = () => {
         for (const key of keys()) {
           const sk = home(key);
-          if (sk && !memory.has(key) && want.has(sk)) memory.set(key, want.get(sk)!);
+          if (sk && !memory.has(key) && want.has(sk)) (memory.set(key, want.get(sk)!), origin.set(key, sk));
         }
       };
       let current: unknown = null;
@@ -281,6 +293,7 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
         state = open();
         moved();
         memory.clear();
+        origin.clear();
         for (const [k, v] of disk) if (k.startsWith("draft:") && k !== broken) want.set(k, v);
         if (broken) want.delete(broken);
         if (rng.bool()) {
@@ -307,7 +320,8 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
           const outcome = rng.pick(key.startsWith("new:") ? ["ok", "moved", "fails"] : ["ok", "fails"]);
           const ok = outcome === "ok";
           log.push(`send ${key} ${outcome}`);
-          const held = home(key);
+          const o = origin.get(key);
+          const held = o && want.get(o) === memory.get(key) ? o : null;
           const text = memory.get(key) ?? "";
           const n = held ? (writes.get(held) ?? 0) : 0;
           const gen = state.draftGen(key);
@@ -315,6 +329,7 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
           const aside = () => {
             state.forget(key);
             memory.delete(key);
+            origin.delete(key);
             moved();
           };
           const created = ok && key.startsWith("new:");
@@ -361,6 +376,7 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
           state.forget(old);
           memory.delete(old);
           state.prunePrefix("new:");
+          for (const k of [...origin.keys()]) if (k.startsWith("new:")) origin.delete(k);
           moved();
         } else if (op === 5) {
           const ms = rng.pick([100, 399, 400, 1000]);
@@ -379,6 +395,7 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
             const sk = `draft:${k}`;
             if (want.has(sk) || changed.has(sk) || known.has(sk)) (want.delete(sk), changed.delete(sk), stored.delete(sk));
             memory.delete(k);
+            origin.delete(k);
           }
         } else {
           const quit = op === 7;

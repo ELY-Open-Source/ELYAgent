@@ -16,7 +16,7 @@ export type AutomationsDeps = {
   coreFor: (machine: string | null | undefined) => Core | null;
   draft: () => Draft;
   listedAgents: (machine: string) => readonly AgentInfo[] | null;
-  agentsFailed: (machine: string) => boolean;
+  agentsMissing: (machine: string) => boolean;
   fetchAgents: (machine: string) => Promise<unknown>;
   openRun: (machine: string, session: string) => void;
 };
@@ -57,8 +57,8 @@ export function createAutomations(deps: AutomationsDeps) {
       entries={entries}
       failure={(machine) => deps.coreFor(machine)?.automationsError() ?? null}
       creating={creating}
-      agents={(machine) => (deps.agentsFailed(machine) ? [] : (deps.listedAgents(machine) ?? []))}
-      agentsFailed={deps.agentsFailed}
+      agents={(machine) => (deps.agentsMissing(machine) ? [] : (deps.listedAgents(machine) ?? []))}
+      agentsMissing={deps.agentsMissing}
       loadAgents={(machine) => void deps.fetchAgents(machine).catch((e: unknown) => console.error(`automations: agents.list on ${machine} failed: ${e}`))}
       fresh={(machine) => {
         const d = deps.draft();

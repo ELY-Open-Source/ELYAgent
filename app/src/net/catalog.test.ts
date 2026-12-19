@@ -576,3 +576,59 @@ test("T135 R3 handshake: a probe or sign-in sets login, caps and catalog of the 
     }
   }
 });
+
+test("T139a T124①: a failed agents.list hides the cached agents until a later list succeeds, in flight included", async () => {
+  let settle: ((ok: boolean) => void) | null = null;
+  const fakeCore = {
+    listed: () => true,
+    call: (method: string) => {
+      if (method === "agents.list") return new Promise((resolve, reject) => (settle = (ok) => (ok ? resolve({ agents: [{ decl: { id: "claude" } }], catalog: null }) : reject(new Error("boom")))));
+      if (method === "workflows.list") return Promise.resolve([]);
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
+  settle!(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.cachedAgents("local").map((a) => a.decl.id)).toEqual(["claude"]);
+  const failed = store.fetchAgents("local", true).catch(() => null);
+  settle!(false);
+  await failed;
+  expect(store.cachedAgents("local")).toEqual([]);
+  const retry = store.fetchAgents("local", true);
+  expect(store.cachedAgents("local")).toEqual([]);
+  settle!(true);
+  await retry;
+  expect(store.cachedAgents("local").map((a) => a.decl.id)).toEqual(["claude"]);
+});
+
+test("T139a T129①②: the listed agents stay unknown from a failed agents.list until one succeeds, the retry in flight included, and a machine dropped and back with the same id may be asked again", async () => {
+  let settle: ((ok: boolean) => void) | null = null;
+  const fakeCore = {
+    listed: () => true,
+    call: (method: string) => {
+      if (method === "agents.list") return new Promise((resolve, reject) => (settle = (ok) => (ok ? resolve({ agents: [{ decl: { id: "claude" } }], catalog: null }) : reject(new Error("boom")))));
+      if (method === "workflows.list") return Promise.resolve([]);
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "m" ? fakeCore : null), () => "local");
+  expect(store.agentsMissing("m")).toBe(true);
+  const first = store.fetchAgents("m");
+  expect(store.agentsMissing("m")).toBe(false);
+  settle!(true);
+  await first;
+  expect([store.listedAgents("m")?.map((a) => a.decl.id), store.agentsMissing("m")]).toEqual([["claude"], false]);
+  const failed = store.fetchAgents("m", true).catch(() => null);
+  settle!(false);
+  await failed;
+  expect([store.listedAgents("m"), store.agentsMissing("m")]).toEqual([null, true]);
+  const retry = store.fetchAgents("m", true);
+  expect([store.listedAgents("m"), store.agentsMissing("m")]).toEqual([null, false]);
+  settle!(true);
+  await retry;
+  expect(store.listedAgents("m")?.map((a) => a.decl.id)).toEqual(["claude"]);
+  store.drop("m");
+  expect([store.listedAgents("m"), store.agentsMissing("m")]).toEqual([null, true]);
+});

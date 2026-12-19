@@ -120,7 +120,7 @@ function App() {
             creating={creating}
             agents={() => (noAgents() ? [] : [agent()])}
             loadAgents={(m) => note(`agents:${m}`)}
-            agentsFailed={noAgents}
+            agentsMissing={noAgents}
             fresh={() => ({ dir: draftDir(), agent: "claude", model: null, permission: "auto" })}
             list={() => Promise.resolve({ path: "/work", parent: "/", dirs: [], unlisted: null })}
             save={save}

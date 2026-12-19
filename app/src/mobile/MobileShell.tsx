@@ -14,7 +14,7 @@ import {
 } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { BottomDrawer, type BottomDrawerControl } from "../panel/BottomDrawer";
-import { PANEL_MARGIN, type PanelMode } from "../panel/model";
+import { FAB_SIZE, PANEL_MARGIN, type PanelMode } from "../panel/model";
 import type { SettingsNav, SettingsTab } from "../settings/SettingsNav";
 import { duration, fade, FADE, land, nearer, NUDGE, slide } from "../ui/motion";
 import { isCompactHeight, space } from "../ui/tokens";
@@ -233,7 +233,7 @@ export type MobileShellProps = {
   /** Optional override for Android BackHandler (used by headless predictive-back tests). */
   back?: Pick<typeof BackHandler, "on">;
   /** Optional hook exposing live AnimatedValue offsets for headless transform tests. */
-  onDebugOffsets?: (read: () => Promise<{ detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number }>) => void;
+  onDebugOffsets?: (read: () => Promise<{ detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number; dirShown: number; dirCover: number }>) => void;
 };
 
 /** Phone two-level navigation shell: Sessions <-> Thread <-> Worker and Settings Dir <-> Settings Page, with 1:1 edge swipe-back, BottomDrawer, and safe areas. */
@@ -255,6 +255,7 @@ export function MobileShell(props: MobileShellProps) {
   const bottomPad = () => (kb() > 0 ? 0 : Math.max(0, insets().bottom));
   const availableHeight = () => (area().height || 844) - topPad() - (kb() > 0 ? kb() : bottomPad());
   const tightHeight = () => isCompactHeight(availableHeight());
+  const fabBottom = () => (props.showComposer() ? composerHeight() : bottomPad()) + kb() + PANEL_MARGIN;
   const aboveFlow = signal(0);
 
   const detailSwipe = createSwipeLayer(width, () => props.onDetailBack());
@@ -276,6 +277,8 @@ export function MobileShell(props: MobileShellProps) {
     detailCover: await detailSwipe.cover.getValue(),
     detailShown: await detailSwipe.shown.getValue(),
     pageShown: await settingsPageSwipe.shown.getValue(),
+    dirShown: await settingsDirSwipe.shown.getValue(),
+    dirCover: await settingsDirSwipe.cover.getValue(),
   }));
 
   // Level 2 main and draft screens fade in from a nudge; an external close resets the layers.
@@ -632,7 +635,8 @@ export function MobileShell(props: MobileShellProps) {
       {props.detailOpen() && !props.isDraft() && !props.isWorker() && !props.settings.wanted() ? (
         <BottomDrawer
           area={area}
-          fabBottom={() => (props.showComposer() ? composerHeight() : bottomPad()) + kb() + PANEL_MARGIN}
+          fabBottom={fabBottom}
+          fabFits={() => (area().height || 844) - fabBottom() - FAB_SIZE - PANEL_MARGIN >= topPad() + aboveFlow()}
           keyboardHeight={kb}
           onControl={(c) => (drawerCtrl = c)}
           onOpenChange={(open) => drawerOpen.set(open)}
@@ -661,7 +665,6 @@ export function MobileShell(props: MobileShellProps) {
             paddingLeft: leftPad() + space(3),
             paddingRight: rightPad() + space(3),
             paddingBottom: bottomPad() + space(2),
-            opacity: settingsDirSwipe.shown,
             pointerEvents: props.settings.wanted() && !dirCovered() ? "auto" : "none",
             translate: [
               !reduceMotion() && settingsPageSwipe.dragging()
@@ -680,6 +683,7 @@ export function MobileShell(props: MobileShellProps) {
           }}
         >
           <View
+            testID="mobile-settings-dir-cover"
             accessibilityElementsHidden={true}
             importantForAccessibility="no-hide-descendants"
             class="bg-background"
@@ -689,13 +693,15 @@ export function MobileShell(props: MobileShellProps) {
               right: 0,
               bottom: 0,
               left: 0,
-              opacity: settingsDirSwipe.dragging() || settingsPageSwipe.dragging() ? 1 : props.settings.navOpacity,
+              opacity: settingsDirSwipe.dragging() ? settingsDirSwipe.cover : settingsPageSwipe.dragging() ? 1 : props.settings.navOpacity,
               pointerEvents: "none",
             }}
           />
-          <Scroll testID="mobile-settings-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ flexGrow: 1 }}>
-            {props.settingsDir({ onOpenPage: openSettingsPage })}
-          </Scroll>
+          <View testID="mobile-settings-content" style={{ flex: 1, minHeight: 0, opacity: settingsDirSwipe.shown }}>
+            <Scroll testID="mobile-settings-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ flexGrow: 1 }}>
+              {props.settingsDir({ onOpenPage: openSettingsPage })}
+            </Scroll>
+          </View>
         </View>
       ) : null}
 

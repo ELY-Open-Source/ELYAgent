@@ -68,6 +68,24 @@ test("on a 900x520 window ten queued messages, ten input lines and an error leav
   }
 });
 
+test("T139a T124⑤: in a 720x480 window a queued message being edited, the @ menu and a two-line error together still leave 120 pt of conversation and Send in the window", async () => {
+  const app = await open("./DesktopLayout.fixture.tsx", { width: 720, height: 480, platform: "windows" });
+  await app.host.send("real-composer");
+  await app.host.send("two-line-error");
+  await app.waitFor("id:queue-edit:q0");
+  await app.press("id:queue-edit:q0");
+  await app.waitFor("id:queue-input:q0");
+  await app.type("id:composer-input", "@m");
+  await app.waitFor("id:suggest:src/m0.rs");
+  await app.wait(60);
+  const header = app.layout("id:header")!;
+  expect(app.layout("id:flow")!.height).toBeGreaterThanOrEqual(120);
+  for (const id of ["composer-send", "composer-stop", "composer-error", "composer-input", "queue-input:q0", "suggest:src/m0.rs"]) {
+    const box = app.layout(`id:${id}`)!;
+    expect([id, box.y >= header.y + header.height + 120, box.y + box.height <= 480]).toEqual([id, true, true]);
+  }
+});
+
 test("T135a resize: the sidebar starts 280 wide, a drag at its right edge or the arrow keys on its grip resize it within 220 to 420, and a double click puts it back", async () => {
   const app = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows" });
   await app.waitFor("id:tree");

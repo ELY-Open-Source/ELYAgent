@@ -50,7 +50,7 @@ function App() {
   const draft = newDraft(machines, () => true);
   draft.choose("m");
   draft.edit({ dir: "/work/pay", agent: "claude" });
-  const view = createAutomations({ machines, coreFor: (id) => (id === "m" && up() ? fake : null), draft: draft.current, listedAgents: () => [AGENT], agentsFailed: failed, fetchAgents: async (id) => log.set([...log(), `agents:${id}`]), openRun: (m, id) => log.set([...log(), `open:${m}:${id}`]) });
+  const view = createAutomations({ machines, coreFor: (id) => (id === "m" && up() ? fake : null), draft: draft.current, listedAgents: () => [AGENT], agentsMissing: failed, fetchAgents: async (id) => log.set([...log(), `agents:${id}`]), openRun: (m, id) => log.set([...log(), `open:${m}:${id}`]) });
   view.show(true);
   host.on("leave", () => view.show(false));
   host.on("enter", () => view.show(true));

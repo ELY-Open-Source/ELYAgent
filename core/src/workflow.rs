@@ -309,33 +309,25 @@ pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), W
     }
     w.builtin = false;
     check(&w)?;
-    let renamed = previous.filter(|p| *p != w.name);
     let old_text = previous.map(|p| read(dir, p)).transpose()?;
+    let renamed = previous.filter(|p| *p != w.name).zip(old_text);
     if previous.is_none_or(|p| p != w.name) && path(dir, &w.name).exists() {
         return Err(WorkflowError::Exists(w.name.clone()));
     }
     fs::create_dir_all(dir).map_err(|e| io(e, dir))?;
     let new = path(dir, &w.name);
     home::write_file(&new, render(&w).as_bytes()).map_err(|e| io(e, &new))?;
-    let restore_new = || match (renamed, &old_text) {
-        (None, Some(text)) => ("restore the workflow file", home::write_file(&new, text.as_bytes())),
-        _ => ("remove the new workflow file", fs::remove_file(&new)),
-    };
-    if let Some(old) = renamed
-        && let Err(e) = fs::remove_file(path(dir, old))
-    {
-        let (step, done) = restore_new();
-        return Err(undo(io(e, &path(dir, old)), step, done));
-    }
-    if let Some(name) = &mark_to
-        && let Err(e) = mark(dir, name)
-    {
-        let e = match (renamed, &old_text) {
-            (Some(old), Some(text)) => undo(e, "restore the renamed workflow file", home::write_file(&path(dir, old), text.as_bytes())),
-            _ => e,
-        };
-        let (step, done) = restore_new();
-        return Err(undo(e, step, done));
+    if let Some((old, text)) = &renamed {
+        let old_path = path(dir, old);
+        if let Err(e) = fs::remove_file(&old_path) {
+            return Err(undo(io(e, &old_path), "remove the new workflow file", fs::remove_file(&new)));
+        }
+        if let Some(name) = &mark_to
+            && let Err(e) = mark(dir, name)
+        {
+            let e = undo(e, "restore the renamed workflow file", home::write_file(&old_path, text.as_bytes()));
+            return Err(undo(e, "remove the new workflow file", fs::remove_file(&new)));
+        }
     }
     info!(workflow = %w.name, ?previous, moved = ?mark_to, marker = ?before, "workflow saved");
     Ok(())

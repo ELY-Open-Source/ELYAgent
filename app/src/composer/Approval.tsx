@@ -125,6 +125,13 @@ export function Approval(props: ApprovalProps) {
       {t("approval.title")}
     </Text>
   );
+  /** On a compact height the error scrolls with the request, so the keys row keeps its place. */
+  const failure = () =>
+    error() !== null ? (
+      <Text testID="approval-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+        {`${t("approval.failed")}\n${error()}`}
+      </Text>
+    ) : null;
   const keys = () => (
     <>
       {props.badges?.()}
@@ -203,6 +210,7 @@ export function Approval(props: ApprovalProps) {
               </View>
               {detail ? <Panel testID="approval-detail" clip={detail} /> : null}
               {compact() ? null : options()}
+              {compact() ? failure() : null}
             </Scroll>
             {compact() ? (
               <View testID="approval-keys" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
@@ -215,11 +223,7 @@ export function Approval(props: ApprovalProps) {
           </>
         );
       })()}
-      {error() !== null ? (
-        <Text testID="approval-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-          {`${t("approval.failed")}\n${error()}`}
-        </Text>
-      ) : null}
+      {compact() && current()?.request ? null : failure()}
     </View>
   );
 }

@@ -374,10 +374,14 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return entry.catalog;
   };
 
-  const cachedAgents = (machineId: string | null | undefined): readonly AgentInfo[] => {
-    if (!machineId) return [];
-    return agentLatest.get(machineId)?.value.agents ?? [];
+  /** The last listed agents, null before one or once a later `agents.list` failed, until one succeeds (a retry in flight included). */
+  const known = (machineId: string): readonly AgentInfo[] | null => {
+    const latest = agentLatest.get(machineId);
+    const failed = agentFailed.get(machineId);
+    return !latest || (failed && failed.seq > latest.seq) ? null : latest.value.agents;
   };
+
+  const cachedAgents = (machineId: string | null | undefined): readonly AgentInfo[] => (machineId ? (known(machineId) ?? []) : []);
 
   const cachedWorkflows = (machineId: string | null | undefined): readonly Workflow[] => {
     if (!machineId) return [];
@@ -393,6 +397,12 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return !latest || failed.seq > latest.seq;
   };
 
+  /** No `agents.list` runs and the machine's agents are unknown: none answered yet, or the last one failed. */
+  const agentsMissing = (machineId: string): boolean => {
+    statusTick();
+    return !agentInFlight.has(machineId) && known(machineId) === null;
+  };
+
   /** A picker opened (A68): reads the machine's agents and workflows again, joining reads already in flight. */
   const reread = (machineId: string): void => {
     void fetchAgentsList(machineId).catch((e) => console.error(`app: agents.list on opening a picker failed for ${machineId}: ${e}`));
@@ -405,10 +415,10 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return !!machineId && !agentInFlight.has(machineId) && (agentLatest.has(machineId) || agentFailed.has(machineId));
   };
 
-  /** The machine's agents from its last `agents.list` reply on this connection; null before one arrives. */
+  /** The machine's agents from its last `agents.list` reply on this connection; null before one arrives and after a later one failed. */
   const listedAgents = (machineId: string | null | undefined): readonly AgentInfo[] | null => {
     statusTick();
-    return (machineId && agentLatest.get(machineId)?.value.agents) || null;
+    return machineId ? known(machineId) : null;
   };
 
   /** A sign-in of the agent on the machine is on its way. */
@@ -436,6 +446,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentsIdle,
     reread,
     listedAgents,
+    agentsMissing,
     isSigningIn,
     workflowsFailed,
     agentCatalog,

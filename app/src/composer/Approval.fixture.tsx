@@ -60,7 +60,7 @@ function App() {
   const state = createComposerState();
   Storage.getItem("scenario").then((v) => {
     scenario.set(v ?? "");
-    if (v === "asks" || v === "refuse") asks.set(ASKS);
+    if (v === "asks" || v === "refuse" || v === "refuse-tight") asks.set(ASKS);
     if (v === "planless") agents.set(AGENTS.map((a) => ({ ...a, caps: CAPS })));
   });
   const sendKey = signal<SendKey | null>(null);
@@ -69,13 +69,13 @@ function App() {
   const locked = () => scenario() !== "draft";
   const answers = answerLog();
   const choose = (id: string, option: string) => {
-    if (scenario() === "refuse" && id === "a1") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "agent", message: "no pending permission request" })), 1500));
+    if ((scenario() === "refuse" || scenario() === "refuse-tight") && id === "a1") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "agent", message: "no pending permission request" })), 1500));
     did.set(`chose:${id}:${option}`);
     asks.set(asks().filter((a) => a.id !== id));
     return Promise.resolve();
   };
   return (
-    <View style={{ flex: 1, justifyContent: "flex-end", gap: space(2) }}>
+    <View style={{ flex: 1, justifyContent: "flex-end", gap: space(2), paddingBottom: scenario() === "refuse-tight" ? 220 : 0 }}>
       <Text testID="did">{did() || "-"}</Text>
       <View testID="other-session" role="button" onPress={() => key.set("m:t")} style={{ height: space(6) }} />
       <View testID="first-session" role="button" onPress={() => key.set("m:s")} style={{ height: space(6) }} />
@@ -83,6 +83,8 @@ function App() {
       <Composer
         sessionKey={key}
         state={state}
+        compact={() => scenario() === "refuse-tight"}
+        height={() => (scenario() === "refuse-tight" ? 110 : 640)}
         locked={locked}
         status={() => (locked() ? status() : null)}
         goal={() => false}

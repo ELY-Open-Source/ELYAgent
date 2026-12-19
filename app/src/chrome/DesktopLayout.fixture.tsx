@@ -19,6 +19,8 @@ function Fixture() {
   host.on<SettingsTab[]>("pages", (tabs) => tabs.forEach(page));
   const real = signal(false);
   host.on("real-composer", () => real.set(true));
+  const wrap = signal(false);
+  host.on("two-line-error", () => wrap.set(true));
   const state = createComposerState();
   host.on("chips", () => state.setChips("m:s", ["a.png", "b.png"].map((name) => ({ id: name, name, attach: { kind: "image", mime: "image/png", data: "iVBORw0KGgo=", name } }))));
   const queue = Array.from({ length: 10 }, (_, i) => ({ id: `q${i}`, text: `queued message ${i}` }));
@@ -73,7 +75,8 @@ function Fixture() {
             onGoal={() => {}}
             queue={() => queue}
             onQueue={() => Promise.resolve()}
-            error={() => "Could not send: the session is busy"}
+            error={() => (wrap() ? "Could not send: the session is busy\nCore said: dir_busy" : "Could not send: the session is busy")}
+            files={(q) => Promise.resolve({ entries: Array.from({ length: 30 }, (_, i) => ({ path: `src/m${i}.rs`, dir: false, changed: false })).filter((e) => e.path.includes(q)), truncated: false })}
           />
         ) : (
           <View testID="composer" style={{ height: 80 }} />

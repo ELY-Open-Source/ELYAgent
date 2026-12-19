@@ -3,7 +3,7 @@ import { forAll, type Rng } from "../prop";
 import type { FileEntry } from "../protocol/FileEntry";
 import type { Session } from "../protocol/Session";
 import { recentCommands } from "./model";
-import { marks, matchCommands, matchFiles, mention, mentioned, menuWord, slashOpen, trigger } from "./Suggest";
+import { marks, matchCommands, matchFiles, mention, mentioned, menuWord, slashOpen, spans, trigger } from "./Suggest";
 
 const TEXT = ["a", "b", " ", "\n", "@", "/", ".", "é", "İ"];
 const PATH = ["a", "B", "c", "/", ".", "+", "(", "[", "$", "^", "\\", "@", "é", "İ", "ß", "Σ"];
@@ -86,6 +86,28 @@ test("I79 named property: a path inside a longer picked path's word is not named
   expect(mentioned("@foo @foo bar.txt", ["foo", "foo bar.txt"])).toEqual(["foo", "foo bar.txt"]);
   expect(mentioned("@My Docs/a.txt x", ["My Docs/", "My Docs/a.txt"])).toEqual(["My Docs/a.txt"]);
   expect(mentioned("@a @b cd", ["b cd", "a @b"])).toEqual(["b cd"]);
+});
+
+test("T139a T125①: spans claims, longest path first, every whole @path word not already claimed, also where a skipped claim overlaps the next word", async () => {
+  expect(mentioned("@z @a @a @a", ["z @a", "a @a"])).toEqual(["z @a", "a @a"]);
+  expect(spans("@x @x @x", ["x @x", "x"]).map((s) => [s.path, s.start])).toEqual([["x @x", 0], ["x", 6]]);
+  await forAll(400, (rng, log) => {
+    const text = draw(rng, ["a", "b", " @", " ", "@", "/"], 12);
+    const paths = Array.from({ length: rng.int(1, 3) }, () => draw(rng, ["a", "b", " @", "/"], 3)).filter((p) => p.length > 0);
+    log.push(`text ${JSON.stringify(text)} paths ${JSON.stringify(paths)}`);
+    const taken = new Set<number>();
+    const want: { path: string; start: number; end: number }[] = [];
+    for (const p of [...new Set(paths)].sort((x, y) => y.length - x.length)) {
+      for (let a = 0; a + 1 + p.length <= text.length; a++) {
+        const b = a + 1 + p.length;
+        const whole = text.slice(a, b) === `@${p}` && (a === 0 || isSpace(text[a - 1])) && (p.endsWith("/") || b === text.length || isSpace(text[b]));
+        if (!whole || taken.has(a) || taken.has(b - 1)) continue;
+        for (let i = a; i < b; i++) taken.add(i);
+        want.push({ path: p, start: a, end: b });
+      }
+    }
+    expect(spans(text, paths)).toEqual(want);
+  });
 });
 
 test("I79 named property: 100,000 copies of one path are named and searched in linear time", () => {

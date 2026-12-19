@@ -61,7 +61,9 @@ test("I52 property: pushes, batches, pages and older pages keep a view a contigu
         if (first === null) continue;
         const page = thread.filter((e) => e.seq < first).slice(-size);
         const bad = rng.bool() ? spoil(rng, page, "last") : null;
+        const held = view.events();
         expect(view.prepend(bad ?? page)).toBe(page.length > 0 && !bad);
+        if (bad) expect(view.events()).toEqual(held);
         log.push(`older before ${first}${bad ? ` spoiled to ${bad.map((e) => e.seq).join(",")}` : ""}`);
       }
       checkView(view, thread);

@@ -145,7 +145,7 @@ function App(props: { prefs: PrefsStore }) {
     coreFor,
     draft: draft.current,
     listedAgents: (m) => catalogs.listedAgents(m),
-    agentsFailed: (m) => catalogs.agentsFailed(m),
+    agentsMissing: (m) => catalogs.agentsMissing(m),
     fetchAgents: (m) => catalogs.fetchAgents(m),
     openRun: (machine, session) => pickFromTree({ machine, session, thread: "main" }),
   });
@@ -399,12 +399,9 @@ function App(props: { prefs: PrefsStore }) {
     const current = selected();
     if (!current || !canContinue()) return;
     const key = `${current.machine}:${current.session}`;
-    const target = coreFor(current.machine);
-    if (!target) return;
     const tok = composerState.beginSending(key);
-    actions.clearError(key);
-    void target
-      .call("session.send", { session: current.session, text: CONTINUE })
+    void actions
+      .send(CONTINUE, [])
       .catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`))
       .finally(() => composerState.endSending(key, tok));
   };

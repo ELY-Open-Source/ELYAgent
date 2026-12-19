@@ -12,16 +12,15 @@ import { row, space, type } from "../ui/tokens";
 /** What the text asks a menu for: an "@" word that starts the text or follows a space and reaches the caret, else a text that starts with "/", all of it after the slash being the query; the word runs from `start` to `end`. */
 export type Trigger = { kind: "command" | "file"; query: string; start: number; end: number };
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Where the text writes `paths`: a file as a whole `@path` word, a folder (ending in "/") as the start of one; longer paths claim their text first. */
 export function spans(text: string, paths: readonly string[]): { path: string; start: number; end: number }[] {
   const taken = new Uint8Array(text.length);
   const out: { path: string; start: number; end: number }[] = [];
   for (const p of [...new Set(paths)].sort((x, y) => y.length - x.length)) {
-    for (const m of text.matchAll(new RegExp(`(^|\\s)@${escape(p)}${p.endsWith("/") ? "" : "(?=\\s|$)"}`, "g"))) {
-      const a = m.index! + m[1].length;
+    for (let a = text.indexOf(`@${p}`); a >= 0; a = text.indexOf(`@${p}`, a + 1)) {
       const b = a + 1 + p.length;
+      if ((a > 0 && !/\s/.test(text[a - 1])) || (!p.endsWith("/") && b < text.length && !/\s/.test(text[b]))) continue;
       if (taken[a] || taken[b - 1]) continue;
       taken.fill(1, a, b);
       out.push({ path: p, start: a, end: b });
@@ -174,7 +173,7 @@ export function Suggest(props: {
   keys: () => boolean;
   /** The height, in points, the rows may take before they scroll. */
   room: () => number;
-  /** On a tight screen with the keyboard up the menu drops its heading. */
+  /** On a tight screen, or a desktop window too short for the heading, the menu drops its heading. */
   compact: () => boolean;
 }) {
   const kind = untracked(() => props.trigger().kind);

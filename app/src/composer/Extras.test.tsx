@@ -636,3 +636,12 @@ test("new-session drafts (A78): a new session's draft stays when another new ses
   await moved.waitUntil(() => moved.texts().includes("plan|"));
   expect([moved.value("id:composer-input"), moved.storage()["draft:m:new"]]).toEqual(["plan", undefined]);
 });
+
+test("T139a T124③: on a landscape phone with the keyboard up, a long error scrolls and Send stays above the keyboard", async () => {
+  const app = await open("./Extras.fixture.tsx", { width: 844, height: 390, platform: "android", storage: { scenario: "landscape" } });
+  await app.waitFor("id:composer-error");
+  await app.wait(100);
+  const send = app.layout("id:composer-send")!;
+  const notes = app.layout("id:composer-notes")!;
+  expect([send.clipped, send.y + send.height <= 390 - 220, notes.y >= 0, notes.height < app.layout("id:composer-error")!.height]).toEqual([false, true, true, true]);
+});

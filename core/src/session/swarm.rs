@@ -123,8 +123,9 @@ pub(super) fn thread_file(role: &str) -> String {
     format!("{role}.jsonl")
 }
 
-/// Opens one Worker's thread in `home`; a thread left running by a previous Core is marked waiting.
+/// Opens one Worker's thread in `home` once `role` is a role name; a thread left running by a previous Core is marked waiting.
 pub(super) fn open_seat(home: &Path, role: &str) -> anyhow::Result<Seat> {
+    ensure!(crate::workflow::word(role), "Worker role {role:?} in {} is not a role name", home.display());
     let path = home.join(thread_file(role));
     let mut thread = Thread::open(&path)?;
     let last = store::read(&path, 0, usize::MAX)?.into_iter().rev().find_map(|e| match e.kind {
@@ -142,7 +143,6 @@ pub(super) fn open_seat(home: &Path, role: &str) -> anyhow::Result<Seat> {
 pub(super) fn seats(home: &Path, workers: &[Worker]) -> anyhow::Result<HashMap<String, Seat>> {
     let mut seats = HashMap::new();
     for w in workers {
-        ensure!(crate::workflow::word(&w.role.name), "Worker role {:?} in {} is not a role name", w.role.name, home.display());
         seats.insert(w.role.name.clone(), open_seat(home, &w.role.name)?);
     }
     Ok(seats)
@@ -571,6 +571,9 @@ impl Sessions {
                         && old_prompt.as_deref() == Some(next.prompt.as_bytes())
                     {
                         return Ok(s.meta.clone());
+                    }
+                    if let Some(r) = next.workers.iter().find(|r| !crate::workflow::word(&r.name)) {
+                        return Err(SessionError::Store(anyhow!("Worker role {:?} for {} is not a role name", r.name, home.display())));
                     }
                     let mut added_seats = HashMap::new();
                     for r in &next.workers {

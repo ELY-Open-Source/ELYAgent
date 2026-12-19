@@ -25,7 +25,7 @@ export type AutomationsPageProps = {
   creating: Signal<string | null>;
   agents: (machine: string) => readonly AgentInfo[];
   loadAgents: (machine: string) => void;
-  agentsFailed: (machine: string) => boolean;
+  agentsMissing: (machine: string) => boolean;
   fresh: (machine: string) => Pick<Form, "dir" | "agent" | "model" | "permission">;
   list: (machine: string, path: string | null) => Promise<Dirs>;
   save: (machine: string, a: Automation) => Promise<unknown>;
@@ -128,7 +128,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
             automation={a()}
             fresh={props.fresh(p.machine)}
             agents={() => props.agents(p.machine)}
-            agentsFailed={() => props.agentsFailed(p.machine)}
+            agentsMissing={() => props.agentsMissing(p.machine)}
             loadAgents={() => props.loadAgents(p.machine)}
             used={used(p.machine)}
             online={() => online(p.machine)}
@@ -234,7 +234,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
               automation={null}
               fresh={props.fresh(target()!)}
               agents={() => props.agents(target()!)}
-              agentsFailed={() => props.agentsFailed(target()!)}
+              agentsMissing={() => props.agentsMissing(target()!)}
               loadAgents={() => props.loadAgents(target()!)}
               used={used(target()!)}
               online={() => online(target()!)}

@@ -198,3 +198,15 @@ test("with Ctrl+Return set, a request that replaces the focused input card leave
   await app.keyboard.press("mod+enter");
   expect(app.shows("text:-")).toBe(true);
 });
+
+test("T139a T124④: on a landscape phone a refused answer's error scrolls with the request and the keys row keeps its place", async () => {
+  const app = await open("./Approval.fixture.tsx", { width: 844, height: 390, platform: "android", storage: { scenario: "refuse-tight" } });
+  await app.waitFor("id:approval-keys");
+  await app.press("id:approval-option:no");
+  await app.waitFor("id:approval-error");
+  await app.wait(100);
+  const body = app.layout("id:approval-body")!;
+  const keys = app.layout("id:approval-keys")!;
+  const card = app.layout("id:approval")!;
+  expect([body.height > 0, keys.clipped, keys.y + keys.height <= card.y + card.height, card.y + card.height <= 390 - 220]).toEqual([true, false, true, true]);
+});

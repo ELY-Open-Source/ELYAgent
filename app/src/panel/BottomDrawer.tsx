@@ -32,6 +32,8 @@ export type BottomDrawerProps = {
   area: () => { width: number; height: number };
   /** Distance from the bottom of the screen to place the collapsed FAB (above composer + safe area). */
   fabBottom?: () => number;
+  /** False while the room above the composer is too short for the toggle: it hides instead of covering the header or the card. */
+  fabFits?: () => boolean;
   /** Exposes open state and programmatic close for Android BackHandler / parent navigation. */
   onControl?: (ctrl: BottomDrawerControl | null) => void;
   /** Called whenever the sheet mounts or finishes closing so the parent can pause edge swipe-back. */
@@ -269,6 +271,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
           height: FAB_SIZE,
           opacity: fabShown,
           pointerEvents: openTarget() ? "none" : "auto",
+          ...(props.fabFits?.() === false ? { display: "none" } : {}),
         }}
       >
         <View

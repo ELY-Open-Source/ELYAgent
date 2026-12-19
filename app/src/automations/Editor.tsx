@@ -20,8 +20,8 @@ export type EditorProps = {
   automation: Automation | null;
   fresh: Pick<Form, "dir" | "agent" | "model" | "permission">;
   agents: () => readonly AgentInfo[];
-  /** The machine's last agents.list failed: opening the agent menu, or pressing it empty, asks again. */
-  agentsFailed: () => boolean;
+  /** No agents.list runs and none answered since the machine's last failure or its return: opening the agent menu, or pressing it empty, asks again. */
+  agentsMissing: () => boolean;
   loadAgents: () => void;
   used: () => readonly string[];
   online: () => boolean;
@@ -145,7 +145,7 @@ export function Editor(props: EditorProps) {
             disabled={off}
             onOpen={props.loadAgents}
             onEmptyPress={props.loadAgents}
-            canRecover={props.agentsFailed}
+            canRecover={props.agentsMissing}
             onSelect={(value) => {
               const c = choices().find((x) => x.value === value);
               if (c) edit({ agent: c.agent, model: c.model });

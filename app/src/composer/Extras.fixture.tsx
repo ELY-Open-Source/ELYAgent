@@ -60,7 +60,7 @@ function App() {
   const show = (text: string, attach: Attach[]) =>
     `${text}|${attach.map((a) => (a.kind === "image" ? `image:${a.mime}:${a.name}:${a.data.length}` : a.kind === "file" ? `file:${a.path}` : `skill:${a.name}`)).join(",")}`;
   return (
-    <View style={{ flex: 1, gap: space(2), paddingTop: scenario() === "tight" ? 24 : 0, paddingBottom: scenario() === "tight" ? 312 : 0 }}>
+    <View style={{ flex: 1, gap: space(2), paddingTop: scenario() === "tight" ? 24 : 0, paddingBottom: scenario() === "tight" ? 312 : scenario() === "landscape" ? 220 : 0 }}>
       {scenario() === "tight" ? <View testID="header" style={{ height: 56 }} /> : null}
       <View style={{ flex: 1, minHeight: 0, justifyContent: "flex-end", gap: space(2) }}>
         <Input testID="elsewhere-input" accessibilityLabel="elsewhere" value="" onChange={() => {}} style={{ height: space(6) }} />
@@ -72,8 +72,9 @@ function App() {
       </View>
       <Composer
         sessionKey={key}
-        compact={() => scenario() === "tight"}
-        height={() => (scenario() === "tight" ? 640 - 24 - 312 - 56 - 2 * space(2) : scenario() === "short" ? 260 : 640)}
+        compact={() => scenario() === "tight" || scenario() === "landscape"}
+        height={() => (scenario() === "tight" ? 640 - 24 - 312 - 56 - 2 * space(2) : scenario() === "landscape" ? 390 - 220 : scenario() === "short" ? 260 : 640)}
+        error={() => (scenario() === "landscape" ? ["one", "two", "three", "four", "five", "six"].join("\n") : null)}
         state={state}
         locked={() => scenario() !== "draft"}
         status={() => "waiting"}

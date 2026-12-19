@@ -586,15 +586,14 @@ export function Composer(props: ComposerProps) {
   effect(() => {
     if (!props.error?.()) errorH.set(0);
   });
-  /** What the composer's height leaves once the card's frame, its pickers row, the errors and the input's first line are set aside. */
+  /** What the composer's height leaves once the card's frame, its pickers row and the input's first line are set aside. */
   const free = computed(() => {
     const card = compact()
       ? padBottom() + 2 * space(1) + 2 + (slot() === "pickers" ? space(1) + controlsH() : 0)
       : padBottom() + inset() + space(2) + 2 + space(2) + controlsH();
-    const notes = !compact() || slot() === "notes" ? (notesH() ? notesH() + gapY() : 0) + (errorH() ? errorH() + gapY() : 0) : 0;
-    return visible() - card - notes - (compact() ? Math.max(type.body.line, KEY) : type.body.line);
+    return visible() - card - (compact() ? Math.max(type.body.line, KEY) : type.body.line);
   });
-  /** Each part's frame plus one row: a part gets at least this or folds to a count, in the order menu, queue, attachments. */
+  /** Each part's frame plus one row: the menu (without its heading when the rest would not fit) and a queued message being edited always take it, then the errors scroll in at least a line, then the queue and the attachments take it or fold to a count. */
   const MENU_NEED = () => (compact() ? 0 : row.text - space(2)) + space(1) + 1 + gapY() + row.text;
   const QUEUE_NEED = () => (compact() ? 2 * space(2) + 2 : 2 * QUEUE_INSET + 2 + type.smallStrong.line + space(2)) + gapY() + row.text;
   const CHIPS_NEED = () => gapY() + row.control;
@@ -605,10 +604,18 @@ export function Composer(props: ComposerProps) {
       left -= need;
       return true;
     };
-    const menu = take(asked() !== null && (!compact() || slot() === "menu"), MENU_NEED(), true);
-    const queue = take(queued() !== null && (compact() ? slot() === "queue" : true), QUEUE_NEED(), editing());
+    const wantMenu = asked() !== null && (!compact() || slot() === "menu");
+    const wantQueue = queued() !== null && (compact() ? slot() === "queue" : true);
+    const all = !compact() || slot() === "notes" ? (notesH() ? notesH() + gapY() : 0) + (errorH() ? errorH() + gapY() : 0) : 0;
+    const musts = (editing() && wantQueue ? QUEUE_NEED() : 0) + (all ? type.small.line + gapY() : 0);
+    const bare = !compact() && wantMenu && left - MENU_NEED() - musts < 0;
+    const menu = take(wantMenu, MENU_NEED() - (bare ? row.text - space(2) : 0), true);
+    const edited = editing() && take(wantQueue, QUEUE_NEED(), true);
+    const notes = all ? Math.min(all, Math.max(type.small.line + gapY(), left)) : 0;
+    left -= notes;
+    const queue = edited || (!editing() && take(wantQueue, QUEUE_NEED(), false));
     const chips = take(showChips() && !compact(), CHIPS_NEED(), false);
-    return { menu, queue, chips, left: Math.max(0, left) };
+    return { menu, bare, queue, chips, notes: Math.max(type.small.line, notes - gapY()), left: Math.max(0, left) };
   });
   /** The input grows to its line cap with what the parts leave, never below one line. */
   const inputMax = () => Math.min(type.body.line * (compact() ? 2 : lines.max), type.body.line + fit().left);
@@ -758,26 +765,48 @@ export function Composer(props: ComposerProps) {
     </View>
   );
 
+  const errorLine = () =>
+    props.error?.() ? (
+      props.busy?.() ? (
+        <View testID="composer-busy" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(2) }}>
+          <Text class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+            {t("busy.automation", { name: props.busy()!.name })}
+          </Text>
+          <View testID="composer-busy-open" role="link" accessibilityLabel={t("busy.open")} onPress={() => props.busy?.()?.open()} hoverStyle={{ opacity: 0.78 }} style={tactile("opacity")}>
+            <Text class="text-accent" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+              {t("busy.open")}
+            </Text>
+          </View>
+        </View>
+      ) : (
+        <Text testID="composer-error" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+          {props.error!()!}
+        </Text>
+      )
+    ) : null;
+  const notesBlock = () =>
+    attachErrors().length || queueError() !== null ? (
+      <View onLayout={(e) => notesH.set(e.bounds.size.height)} style={{ gap: space(2) }}>
+        {attachErrors().length ? (
+          <Text testID="attach-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+            {attachErrors().join("\n")}
+          </Text>
+        ) : null}
+        {queueError() !== null ? (
+          <Text testID="queue-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+            {`${t("queue.failed")}\n${queueError()}`}
+          </Text>
+        ) : null}
+      </View>
+    ) : null;
   return (
     <View testID="composer" style={{ paddingHorizontal: padX(), paddingBottom: padBottom(), alignItems: "center" }}>
       <View style={{ width: "100%", maxWidth: content, gap: gapY() }}>
-        {props.error?.() && (!compact() || slot() === "notes") ? (
-          props.busy?.() ? (
-            <View testID="composer-busy" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(2) }}>
-              <Text class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
-                {t("busy.automation", { name: props.busy()!.name })}
-              </Text>
-              <View testID="composer-busy-open" role="link" accessibilityLabel={t("busy.open")} onPress={() => props.busy?.()?.open()} hoverStyle={{ opacity: 0.78 }} style={tactile("opacity")}>
-                <Text class="text-accent" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
-                  {t("busy.open")}
-                </Text>
-              </View>
-            </View>
-          ) : (
-            <Text testID="composer-error" role="alert" onLayout={(e) => errorH.set(e.bounds.size.height)} class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
-              {props.error!()!}
-            </Text>
-          )
+        {hasNotes() && (!compact() || slot() === "notes") ? (
+          <Scroll testID="composer-notes" style={{ flexShrink: 1, maxHeight: fit().notes }} contentStyle={{ gap: gapY() }}>
+            {errorLine()}
+            {notesBlock()}
+          </Scroll>
         ) : null}
         {queueCard() ? (
           <Queue
@@ -792,20 +821,6 @@ export function Composer(props: ComposerProps) {
             compact={compact}
             sendKey={() => props.sendKey?.() ?? null}
           />
-        ) : null}
-        {(attachErrors().length || queueError() !== null) && (!compact() || slot() === "notes") ? (
-          <View onLayout={(e) => notesH.set(e.bounds.size.height)} style={{ gap: space(2) }}>
-            {attachErrors().length ? (
-              <Text testID="attach-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-                {attachErrors().join("\n")}
-              </Text>
-            ) : null}
-            {queueError() !== null ? (
-              <Text testID="queue-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-                {`${t("queue.failed")}\n${queueError()}`}
-              </Text>
-            ) : null}
-          </View>
         ) : null}
         {asking() !== null ? props.approval?.(
           () => (compact() ? visible() - padBottom() : visible() * (queued() !== null ? 0.25 : 0.45)),
@@ -836,7 +851,7 @@ export function Composer(props: ComposerProps) {
               onClose={() => dismissed.set({ key: props.sessionKey(), text: text(), start: at()?.start ?? -1 })}
               keys={focused}
               room={() => rooms().menu}
-              compact={compact}
+              compact={() => compact() || fit().bare}
             />
           ) : null}
           {chipsShown() ? (

@@ -16,7 +16,7 @@ export type ComposerState = {
   flushAll: () => Promise<void>;
   /** Sets the draft and drops each file or folder the "@" menu wrote that it no longer names, so a reference deleted from the text never comes back. */
   setDraft: (key: string, value: string) => void;
-  /** Changes with each new draft text; `clearDraftIf` clears the draft in memory only while it is unchanged. */
+  /** Changes with each new draft text or set of file references; `clearDraftIf` clears the draft in memory only while it is unchanged. */
   draftGen: (key: string) => number;
   clearDraftIf: (key: string, gen: number) => void;
   /** After a send went out: removes the stored draft it began with unless that was written since. */
@@ -80,6 +80,8 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
   const lists = new Map<string, ReadonlySet<string>>();
   /** The stored draft and its write count each send in flight began with, by key. */
   const held = new Map<string, { sk: string; n: number }>();
+  /** Where each draft in memory was last stored or read from: a new-session draft keeps its stored copy on the machine it was typed on until the next edit moves it. */
+  const origin = new Map<string, string>();
   let loaded = false;
   const home = (key: string) => {
     if (!key.startsWith("new:")) return `draft:${key}`;
@@ -144,7 +146,11 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
       else next.delete(key);
       drafts.set(next);
       const sk = store && persist ? home(key) : null;
-      if (sk) keep(sk, value, false);
+      if (!sk) return;
+      const was = origin.get(key);
+      if (was && was !== sk && saved.get(was) === (cur.get(key) ?? "")) keep(was, "", false);
+      keep(sk, value, false);
+      origin.set(key, sk);
     });
   const setDraft = (key: string, value: string) => write(key, value, true);
 
@@ -166,14 +172,18 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     if (!v) return;
     untracked(() => {
       gens.set(key, ++seq);
+      origin.set(key, sk);
       drafts.set(new Map(drafts()).set(key, v));
     });
   };
 
+  const files = (list: readonly Chip[]) => list.flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : [])).join("\n");
   const setChips = (key: string, next: readonly Chip[]) =>
     untracked(() => {
+      const prev = chips().get(key) ?? [];
       const kept = new Set(next.map((c) => c.id));
-      for (const c of chips().get(key) ?? []) if (c.url && !kept.has(c.id)) URL.revokeObjectURL(c.url);
+      for (const c of prev) if (c.url && !kept.has(c.id)) URL.revokeObjectURL(c.url);
+      if (files(prev) !== files(next)) gens.set(key, ++seq);
       put(chips, key, next.length ? next : null);
     });
 
@@ -186,6 +196,8 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     for (const key of untracked(chips).keys()) if (drop(key)) setChips(key, []);
     for (const key of untracked(chipErrors).keys()) if (drop(key)) put(chipErrors, key, null);
     for (const [key, list] of picks) if (drop(key)) for (const p of list) p.dead = true;
+    for (const key of [...gens.keys()]) if (drop(key)) gens.delete(key);
+    for (const key of [...origin.keys()]) if (drop(key)) origin.delete(key);
     const cur = drafts();
     let changed = false;
     const next = new Map(cur);
@@ -241,6 +253,7 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     restore,
     forget: (key) =>
       untracked(() => {
+        origin.delete(key);
         if (!drafts().has(key)) return;
         const next = new Map(drafts());
         next.delete(key);
@@ -254,8 +267,8 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     prunePrefix,
     sending,
     beginSending: (key) => {
-      const sk = persist ? untracked(() => home(key)) : null;
-      if (sk) held.set(key, { sk, n: touched.get(sk) ?? 0 });
+      const sk = origin.get(key);
+      if (sk && saved.get(sk) === untracked(drafts).get(key)) held.set(key, { sk, n: touched.get(sk) ?? 0 });
       return beginFlag(sending, key);
     },
     endSending: (key, tok) => {

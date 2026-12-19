@@ -521,6 +521,9 @@ async fn a_worker_role_in_session_json_must_be_a_role_name() {
         assert!(start.elapsed() < WAIT, "the first turn never ended");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let bad = Swarm { workflow: "wf".into(), workers: vec![Role { name: "fine".into(), agent: "fast".into(), model: None, level: None }, Role { name: "Bad_Name".into(), agent: "fast".into(), model: None, level: None }], prompt: "B\n".into() };
+    let refused = sessions.set_swarm(&id, Some(bad)).await.map(drop);
+    let made = ["Bad_Name.jsonl", "fine.jsonl"].iter().any(|f| root.join(&id).join(f).exists());
     idle(&sessions).await;
     drop(sessions);
     let meta = root.join(&id).join("session.json");
@@ -532,6 +535,8 @@ async fn a_worker_role_in_session_json_must_be_a_role_name() {
     let reopened = Sessions::open(&root, settings).map(drop);
     let escaped = dir.join("sessions").join("escape.jsonl").exists();
     fs::remove_dir_all(&dir).unwrap();
+    assert!(refused.is_err_and(|e| format!("{e:?}").contains("not a role name")) && !made, "set_swarm checks role names before making a thread");
+    assert!(text.contains("\"helper\"") && !text.contains("Bad_Name"), "the refused switch leaves session.json: {text}");
     assert!(matches!(kept, Ok(true)), "a 65-character role an older Core accepted still opens: {kept:?}");
     assert!(reopened.is_err_and(|e| format!("{e:#}").contains("not a role name")));
     assert!(!escaped, "a thread file was made outside the session home");

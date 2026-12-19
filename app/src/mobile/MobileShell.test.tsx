@@ -1,7 +1,7 @@
 import { expect, open, test, type App } from "nsh/test";
 import { swipeBackDecision } from "./MobileShell";
 
-type Offsets = { detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number };
+type Offsets = { detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number; dirShown: number; dirCover: number };
 
 const HOST = {};
 
@@ -636,4 +636,43 @@ test("a 568x320 landscape phone scrolls the Settings directory to its last page 
   expect(app.layout("id:settings-tab-language")!.y + app.layout("id:settings-tab-language")!.height).toBeLessThanOrEqual(320 - 21);
   await app.press("id:settings-tab-language");
   await app.waitFor("id:mobile-settings-page");
+});
+
+test("T139a T124⑥: landscape with the keyboard up and an approval filling the composer, the panel toggle hides rather than sit over the header or the card, and comes back after", async () => {
+  const [screen, keyboard] = LANDSCAPE_KB;
+  const app = await running(screen);
+  await app.host.send("keyboard", keyboard);
+  await app.host.send("ask", true);
+  await app.waitFor("id:approval");
+  await app.wait(60);
+  const header = app.layout("id:thread-header")!;
+  const card = app.layout("id:approval")!;
+  const fab = app.layout("id:panel-toggle");
+  if (fab && !fab.hidden) expect([fab.y >= header.y + header.height, fab.y + fab.height <= card.y]).toEqual([true, true]);
+  await app.host.send("ask", false);
+  await app.host.send("keyboard", null);
+  await app.waitFor("id:composer-input");
+  await app.wait(60);
+  const back = app.layout("id:panel-toggle")!;
+  expect([back.hidden, back.y >= app.layout("id:thread-header")!.y]).toEqual([false, true]);
+});
+
+test("T139a T124⑦: under reduced motion a predictive back on the Settings directory started and cancelled fades its content only; the background, which the layer's cover drives, stays whole", async () => {
+  const app = await open("./MobileShell.fixture.tsx", { ...ANDROID, clock: {}, reducedMotion: true });
+  await app.waitFor("id:open-settings");
+  await app.press("id:open-settings");
+  await app.waitFor("id:mobile-settings-dir");
+  await app.clock!.runFor(600);
+  app.clock!.pause();
+  await app.host.send("back", { kind: "progress", event: { phase: "start", progress: 0.1 } });
+  await app.host.send("back", { kind: "progress", event: { phase: "cancel", progress: 0.1 } });
+  let faded = false;
+  let o = await readOffsets(app);
+  for (let i = 0; i < 40 && !(faded && o.dirShown === 1); i++) {
+    await app.clock!.runFor(8);
+    o = await readOffsets(app);
+    if (o.dirShown < 1) faded = true;
+    expect([i, o.dirCover]).toEqual([i, 1]);
+  }
+  expect([faded, o.dirShown, o.dir]).toEqual([true, 1, 0]);
 });
