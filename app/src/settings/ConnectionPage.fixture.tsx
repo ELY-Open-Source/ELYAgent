@@ -32,6 +32,9 @@ function Fixture() {
   const tailscaleMissing = signal(false);
   const tailscaleStartFail = signal(false);
   const holdSet = signal(false);
+  const holdOpen = signal(false);
+  const openCount = signal(0);
+  let releaseOpen: (() => void) | null = null;
   const holdInApp = signal(false);
   const webviewMode = signal(!platform.desktop);
   let releaseHold: (() => void) | null = null;
@@ -97,6 +100,12 @@ function Fixture() {
 
   const onOpenUrl = async (url: string): Promise<{ opened: boolean }> => {
     openedUrl.set(url);
+    openCount.set(openCount() + 1);
+    if (holdOpen()) {
+      holdOpen.set(false);
+      await new Promise<void>((done) => (releaseOpen = done));
+      return { opened: false };
+    }
     return { opened: !failOpenUrl() };
   };
 
@@ -184,6 +193,15 @@ function Fixture() {
         <View testID="fixture-hold-set" role="button" onPress={() => holdSet.set(!holdSet())}>
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Hold Set</Text>
         </View>
+        <View testID="fixture-hold-open" role="button" onPress={() => holdOpen.set(true)}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Hold Open</Text>
+        </View>
+        <View testID="fixture-release-open" role="button" onPress={() => releaseOpen?.()}>
+          <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Release Open</Text>
+        </View>
+        <Text testID="fixture-open-count" accessibilityLabel={String(openCount())} style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+          {`opens:${openCount()}`}
+        </Text>
         <View testID="fixture-release-set" role="button" onPress={() => releaseHold?.()}>
           <Text style={{ fontSize: type.small.size, lineHeight: type.small.line }}>Release Set</Text>
         </View>

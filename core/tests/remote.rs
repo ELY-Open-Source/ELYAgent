@@ -622,3 +622,171 @@ async fn i45_relay_keeps_send_order_and_drains_after_the_client_leaves() {
     drop(got_tx);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// V58: a client that sends 120 frames of 400 KB, past the relay's 64-frame queue, to an upstream that is not reading, then leaves, is read to the end at once; the relay gives up 5 s after it left, so an upstream that starts reading 6.5 s later gets a strict prefix and no Close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v58_a_client_leaving_behind_a_full_queue_starts_the_drain() {
+    let root = common::workdir("remote-full-queue");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    let (start_tx, start_rx) = tokio::sync::oneshot::channel::<tokio::time::Instant>();
+    let start_rx = Arc::new(Mutex::new(Some(start_rx)));
+    let (got_tx, mut got_rx) = tokio::sync::mpsc::unbounded_channel::<(Vec<usize>, bool)>();
+    let app = Router::new().route(
+        "/api/m/{id}",
+        get(move |upgrade: WebSocketUpgrade| {
+            let (start_rx, got_tx) = (start_rx.clone(), got_tx.clone());
+            async move {
+                upgrade.on_upgrade(move |mut ws| async move {
+                    let start = start_rx.lock().unwrap().take().unwrap();
+                    tokio::time::sleep_until(start.await.unwrap()).await;
+                    let mut got = Vec::new();
+                    let closed = loop {
+                        match ws.next().await {
+                            Some(Ok(Message::Text(text))) => got.push(text[..4].parse().unwrap()),
+                            Some(Ok(Message::Close(_))) => break true,
+                            Some(Ok(_)) => {}
+                            Some(Err(_)) | None => break false,
+                        }
+                    };
+                    got_tx.send((got, closed)).unwrap();
+                })
+            }
+        }),
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let hub_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
+    const COUNT: usize = 120;
+    let mut ws = dial_ws(port, "peer-full", Some(LOCAL_TOKEN)).await.unwrap();
+    let client = tokio::spawn(async move {
+        let pad = "z".repeat(400 * 1024);
+        for i in 0..COUNT {
+            ws.send(WsMsg::Text(format!("{i:04}{pad}").into())).await.unwrap();
+        }
+        ws.send(WsMsg::Close(None)).await.unwrap();
+        ws
+    });
+    let ws = tokio::time::timeout(Duration::from_secs(10), client)
+        .await
+        .expect("the relay stopped reading the client behind its full queue (V58)")
+        .unwrap();
+    tokio::spawn(async move {
+        let mut ws = ws;
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+    start_tx.send(tokio::time::Instant::now() + Duration::from_millis(6500)).unwrap();
+    let (got, closed) = tokio::time::timeout(Duration::from_secs(20), got_rx.recv()).await.expect("upstream never ended").unwrap();
+    assert!(!got.is_empty() && got.len() < COUNT && !closed, "upstream got {} of {COUNT} frames, closed cleanly: {closed}", got.len());
+    assert!(got.iter().copied().eq(0..got.len()), "upstream got {got:?}, not a strict prefix");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// V58: a client that keeps sending 1 MiB frames to an upstream that never reads is cut off within 5 s once the relay holds 64 MiB past its 64-frame queue, instead of buffering without bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v58_a_client_flooding_a_stalled_upstream_is_cut_off() {
+    let root = common::workdir("remote-flood");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    let (hub_port, _got) = hub(false).await;
+    core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
+    let mut ws = dial_ws(port, "peer-flood", Some(LOCAL_TOKEN)).await.unwrap();
+    let pad = "f".repeat(1 << 20);
+    let began = std::time::Instant::now();
+    let sent = tokio::time::timeout(Duration::from_secs(20), async {
+        for i in 0..400usize {
+            if ws.send(WsMsg::Text(format!("{i:04}{pad}").into())).await.is_err() {
+                return i;
+            }
+        }
+        400
+    })
+    .await
+    .expect("the client was neither read nor cut off");
+    assert!(sent < 400, "the relay took all {sent} MiB");
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(WsMsg::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    let took = began.elapsed();
+    assert!(sent > 128 && sent < 160 && end.is_ok() && took < Duration::from_secs(5), "cut off after {sent} MiB in {took:?}; tunnel ended: {}", end.is_ok());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Serves a hub whose tunnel either never reads and never closes, so only the relay can end it, or reads every frame and reports the count when the tunnel ends.
+async fn hub(read: bool) -> (u16, tokio::sync::mpsc::UnboundedReceiver<usize>) {
+    let (got_tx, got_rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
+    let app = Router::new().route(
+        "/api/m/{id}",
+        get(move |upgrade: WebSocketUpgrade| {
+            let got_tx = got_tx.clone();
+            async move {
+                upgrade.on_upgrade(move |mut ws| async move {
+                    if !read {
+                        let _held = ws;
+                        return std::future::pending().await;
+                    }
+                    let mut got = 0;
+                    while let Some(Ok(msg)) = ws.next().await {
+                        if let Message::Text(_) | Message::Binary(_) = msg {
+                            got += 1;
+                        }
+                    }
+                    let _ = got_tx.send(got);
+                })
+            }
+        }),
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (port, got_rx)
+}
+
+/// V58: empty frames count toward the held cap by their queue slot, so a client flooding them at a stalled upstream is cut off instead of growing the queue without bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v58_empty_frames_flooding_a_stalled_upstream_are_cut_off() {
+    let root = common::workdir("remote-empty-flood");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    let (hub_port, _got) = hub(false).await;
+    core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
+    let mut ws = dial_ws(port, "peer-empty", Some(LOCAL_TOKEN)).await.unwrap();
+    let cut = tokio::time::timeout(Duration::from_secs(120), async {
+        for i in 0..8_000_000usize {
+            if ws.feed(WsMsg::Text("".into())).await.is_err() || (i % 4096 == 0 && ws.flush().await.is_err()) {
+                return Some(i);
+            }
+        }
+        ws.flush().await.err().map(|_| 8_000_000)
+    })
+    .await
+    .expect("the client was neither read nor cut off");
+    assert!(cut.is_some(), "the relay held 8,000,000 empty frames");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// V58: a client sending 256 MiB without pause to an upstream that reads everything is relayed whole and not cut off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v58_a_busy_client_does_not_starve_a_reading_upstream() {
+    let root = common::workdir("remote-busy");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    let (hub_port, mut got) = hub(true).await;
+    core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
+    let mut ws = dial_ws(port, "peer-busy", Some(LOCAL_TOKEN)).await.unwrap();
+    let pad = "b".repeat(1 << 20);
+    for i in 0..256usize {
+        ws.send(WsMsg::Text(format!("{i:04}{pad}").into())).await.unwrap_or_else(|e| panic!("cut off after {i} MiB: {e}"));
+    }
+    ws.send(WsMsg::Close(None)).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(60), got.recv()).await.expect("upstream never ended").unwrap();
+    assert_eq!(got, 256, "upstream read {got} of 256 frames");
+    std::fs::remove_dir_all(&root).unwrap();
+}

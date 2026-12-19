@@ -88,7 +88,7 @@ type nodeTracker struct {
 	login          string
 	persistedLogin string
 	authURL        string
-	staleAuthURL   string
+	seenAuthURLs   map[string]bool
 	authSeq        uint64
 	selfID         string
 	hadLogin       bool
@@ -98,7 +98,7 @@ type nodeTracker struct {
 }
 
 func newNodeTracker(dir string) (*nodeTracker, error) {
-	t := &nodeTracker{dir: dir, state: "Starting", notifyCh: make(chan struct{})}
+	t := &nodeTracker{dir: dir, state: "Starting", seenAuthURLs: map[string]bool{}, notifyCh: make(chan struct{})}
 	if dir != "" {
 		raw, err := os.ReadFile(filepath.Join(dir, loggedInFile))
 		if err != nil {
@@ -131,10 +131,10 @@ func (t *nodeTracker) authGeneration() uint64 {
 	return t.authSeq
 }
 
-func (t *nodeTracker) beginInteractiveLogin(prevURL string) {
+// beginInteractiveLogin drops the served auth URL, so the new round serves only one pushed after it or never seen before.
+func (t *nodeTracker) beginInteractiveLogin() {
 	t.mu.Lock()
 	t.authURL = ""
-	t.staleAuthURL = strings.TrimSpace(prevURL)
 	t.authSeq++
 	t.mu.Unlock()
 }
@@ -145,8 +145,8 @@ func (t *nodeTracker) noteAuthURL(u string) {
 		return
 	}
 	t.mu.Lock()
-	changed := t.authURL != u || t.staleAuthURL != ""
-	t.staleAuthURL = ""
+	t.seenAuthURLs[u] = true
+	changed := t.authURL != u
 	t.authURL = u
 	if changed {
 		t.authSeq++
@@ -168,20 +168,25 @@ func (t *nodeTracker) noteState(s ipn.State) {
 func (t *nodeTracker) applyStatus(st *ipnstate.Status, now time.Time, startSeq uint64) statusReply {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if st == nil || startSeq != t.authSeq {
+	if st == nil {
+		return t.snapshotLocked()
+	}
+	if startSeq != t.authSeq {
+		if u := strings.TrimSpace(st.AuthURL); u != "" {
+			t.seenAuthURLs[u] = true
+		}
 		return t.snapshotLocked()
 	}
 	if st.BackendState != "" {
 		t.state = st.BackendState
 	}
 	authChanged := false
-	if u := strings.TrimSpace(st.AuthURL); u != "" && u != t.staleAuthURL {
-		if t.authURL != u || t.staleAuthURL != "" {
-			t.authURL = u
-			t.staleAuthURL = ""
-			t.authSeq++
-			authChanged = true
-		}
+	// A poll may lag a push, so it adopts only a URL never seen; a push adopts any, since Tailscale pushes a still-valid URL again for a new round.
+	if u := strings.TrimSpace(st.AuthURL); u != "" && !t.seenAuthURLs[u] {
+		t.seenAuthURLs[u] = true
+		t.authURL = u
+		t.authSeq++
+		authChanged = true
 	}
 	login := selfLoginName(st)
 	if login != "" {
@@ -195,9 +200,8 @@ func (t *nodeTracker) applyStatus(st *ipnstate.Status, now time.Time, startSeq u
 	expired := detectExpired(st, t.hadLogin, now)
 	online := st.BackendState == "Running" && !expired && login != ""
 	if online {
-		if t.authURL != "" || t.staleAuthURL != "" {
+		if t.authURL != "" {
 			t.authURL = ""
-			t.staleAuthURL = ""
 			t.authSeq++
 			authChanged = true
 		}

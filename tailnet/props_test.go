@@ -2,18 +2,23 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math/rand"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"tailscale.com/ipn/ipnstate"
 )
 
-// TestI50StaleStatusNeverChangesTheAuthURL runs seeded interleavings of login starts, noted auth URLs, status reads begun and status snapshots landing; a snapshot read before the latest auth change leaves everything /status and /login serve as it was, a noted URL is the one served, and a fresh online snapshot clears it.
+// TestI50StaleStatusNeverChangesTheAuthURL runs seeded interleavings of login starts, noted auth URLs, status reads begun and status snapshots landing; a snapshot read before the latest auth change leaves everything /status and /login serve as it was, a noted URL is the one served, a polled URL seen before never becomes the served one, and a fresh online snapshot clears it.
 func TestI50StaleStatusNeverChangesTheAuthURL(t *testing.T) {
 	urls := []string{"https://login.tailscale.com/a/one", "https://login.tailscale.com/a/two", "https://login.tailscale.com/a/three"}
 	for seed := int64(1); seed <= 600; seed++ {
@@ -24,14 +29,16 @@ func TestI50StaleStatusNeverChangesTheAuthURL(t *testing.T) {
 		}
 		var reads []uint64
 		var steps []string
+		seen := map[string]bool{}
 		for step := 0; step < 30; step++ {
 			switch rng.Intn(4) {
 			case 0:
-				tracker.beginInteractiveLogin(tracker.snapshot().AuthURL)
+				tracker.beginInteractiveLogin()
 				steps = append(steps, "begin")
 			case 1:
 				u := urls[rng.Intn(len(urls))]
 				tracker.noteAuthURL(u)
+				seen[u] = true
 				steps = append(steps, "note "+u[len(u)-3:])
 				if got := tracker.snapshot().AuthURL; got != u {
 					t.Fatalf("seed %d after %v: noted %q, serves %q", seed, steps, u, got)
@@ -53,11 +60,18 @@ func TestI50StaleStatusNeverChangesTheAuthURL(t *testing.T) {
 					st.AuthURL = urls[rng.Intn(len(urls))]
 				}
 				before, seq := tracker.snapshot(), tracker.authGeneration()
+				known := seen[st.AuthURL]
+				if st.AuthURL != "" {
+					seen[st.AuthURL] = true
+				}
 				tracker.applyStatus(st, time.Now(), started)
 				steps = append(steps, fmt.Sprintf("land %s/%q/%q fresh=%v", state, login, st.AuthURL, started == seq))
 				got := tracker.snapshot()
 				if started != seq && got != before {
 					t.Fatalf("seed %d after %v: a stale snapshot changed %+v to %+v", seed, steps, before, got)
+				}
+				if started == seq && known && got.AuthURL != before.AuthURL && got.AuthURL != "" {
+					t.Fatalf("seed %d after %v: a polled URL seen before replaced %q with %q", seed, steps, before.AuthURL, got.AuthURL)
 				}
 				if started == seq && state == "Running" && login != "" && got.AuthURL != "" {
 					t.Fatalf("seed %d after %v: a fresh online snapshot left the auth URL %q", seed, steps, got.AuthURL)
@@ -121,5 +135,72 @@ func TestI50RedactionLeavesNoURLToken(t *testing.T) {
 				t.Fatalf("seed %d: %q is logged as %q, which loses %q", seed, line.String(), logged.String(), word)
 			}
 		}
+	}
+}
+
+// TestV65LoginNeverServesTheURLKnownBeforeIt: B is pushed before /login or during its first status read, which returns the older A, later reads alternate B and A; /login must wait for the URL its own round pushes.
+func TestV65LoginNeverServesTheURLKnownBeforeIt(t *testing.T) {
+	const (
+		a = "https://login.tailscale.com/a/older"
+		b = "https://login.tailscale.com/a/known"
+		c = "https://login.tailscale.com/a/fresh"
+	)
+	for _, pushDuringRead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("push during read %v", pushDuringRead), func(t *testing.T) {
+			tracker, err := newNodeTracker("")
+			if err != nil {
+				t.Fatalf("newNodeTracker: %v", err)
+			}
+			var mu sync.Mutex
+			reads := 0
+			fc := &fakeClient{onStatus: func(context.Context) (*ipnstate.Status, error) {
+				mu.Lock()
+				reads++
+				n := reads
+				mu.Unlock()
+				st := testStatus("", "NeedsLogin", false)
+				st.AuthURL = a
+				if n == 1 && pushDuringRead {
+					tracker.noteAuthURL(b)
+				}
+				if n%2 == 0 {
+					st.AuthURL = b
+				}
+				return st, nil
+			}}
+			fc.onLogin = func() {
+				go func() {
+					time.Sleep(700 * time.Millisecond)
+					tracker.noteAuthURL(c)
+				}()
+			}
+			if !pushDuringRead {
+				tracker.noteAuthURL(b)
+			}
+			tok := "0123456789abcdef0123456789abcdef"
+			h := &helper{rootCtx: context.Background(), cfg: config{HelperToken: tok, Port: defaultTailnetPort}, client: fc, tracker: tracker, now: time.Now}
+			srv := httptest.NewServer(h.loopbackHandler())
+			defer srv.Close()
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/login", nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil || res.StatusCode != http.StatusOK {
+				t.Fatalf("POST /login: %v %v", res, err)
+			}
+			defer res.Body.Close()
+			var lr loginReply
+			if err := json.NewDecoder(res.Body).Decode(&lr); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			got := "none"
+			if lr.Login != nil {
+				got = *lr.Login
+			}
+			if got != c {
+				t.Fatalf("push during read %v: /login served %q (online %v) after %d status reads, want the new round's %q", pushDuringRead, got, lr.Online, reads, c)
+			}
+		})
 	}
 }

@@ -202,6 +202,9 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
   const peerWasOpen = new Map<string, boolean>();
   let credGen = 0;
   let dirSeq = 0;
+  let dirLanded = 0;
+  const helpers = new Set<string>();
+  let newestHelper = "";
   let setting = false;
   let disposed = false;
   let tailnetStarted = false;
@@ -390,6 +393,24 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     });
   };
 
+  /** A directory or status answer lands only if no answer to a later request landed first, so newer triggers never starve a slow one. */
+  const lands = (seq: number) => {
+    if (seq <= dirLanded) return false;
+    dirLanded = seq;
+    return true;
+  };
+
+  /** Helper instances (port and token) appear in request order, so a snapshot from one never seen lands, one from a replaced instance never does, and the newest one's go by start number. */
+  const snapLands = (seq: number, snap: TailnetSnapshot) => {
+    if (!(snap.port > 0 && snap.token)) return lands(seq);
+    const helper = `${snap.port} ${snap.token}`;
+    if (helpers.has(helper)) return helper === newestHelper && lands(seq);
+    helpers.add(helper);
+    newestHelper = helper;
+    dirLanded = Math.max(dirLanded, seq);
+    return true;
+  };
+
   const refreshCloudflare = (creds: Extract<MobileSavedLink, { via: "cloudflare" }>, force: boolean) => {
     if (revoked()) return;
     const now = Date.now();
@@ -401,7 +422,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     void fetchHubMachines(creds.url, creds.token, fetchFn).then(
       (list) => {
         if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
-        if (disposed || gen !== credGen || seq !== dirSeq || revoked()) return;
+        if (disposed || gen !== credGen || revoked() || !lands(seq)) return;
         hubOnline.set(true);
         everConnected.set(true);
         directory.set(list);
@@ -420,7 +441,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
           dropAllPeers();
           return;
         }
-        if (seq !== dirSeq) return;
+        if (!lands(seq)) return;
         console.warn(`mobile: GET /api/machines failed: ${e}`);
         hubOnline.set(false);
       },
@@ -437,12 +458,12 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     void ensureTailnetSnapshot().then(
       (snap) => {
         if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
-        if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+        if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !snapLands(seq, snap)) return;
         void applyTailscaleSnapshot(snap).catch((e) => console.error(`mobile: persist tailscale link failed: ${e}`));
       },
       (e) => {
         if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
-        if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+        if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !lands(seq)) return;
         console.warn(`mobile: tailscale status failed: ${e}`);
         hubOnline.set(false);
       },
@@ -468,7 +489,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     }
     if (!tailnet.available()) return;
     const gen = credGen;
-    const seq = ++dirSeq;
+    const started = ++dirSeq;
     inFlightGen = gen;
     inFlightAt = Date.now();
     try {
@@ -487,12 +508,12 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
         }
         return tailnet.resume();
       });
-      if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
-      if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+      if (inFlightGen === gen && started === dirSeq) inFlightGen = -1;
+      if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !snapLands(started, snap)) return;
       void applyTailscaleSnapshot(snap, true).catch((e) => console.error(`mobile: persist tailscale link failed: ${e}`));
     } catch (e) {
-      if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
-      if (disposed || gen !== credGen || seq !== dirSeq || saved()?.via !== "tailscale") return;
+      if (inFlightGen === gen && started === dirSeq) inFlightGen = -1;
+      if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !lands(started)) return;
       console.warn(`mobile: tailscale resume failed: ${e}`);
       hubOnline.set(false);
     }
@@ -631,12 +652,12 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
       snap = await ensureTailnetSnapshot();
     } catch (e) {
       console.warn(`mobile: getLink tailscale status failed: ${e}`);
-      if (!disposed && gen === credGen && seq === dirSeq && saved()?.via === "tailscale") {
+      if (!disposed && gen === credGen && saved()?.via === "tailscale" && lands(seq)) {
         hubOnline.set(false);
       }
       return readLinkState();
     }
-    if (!disposed && gen === credGen && seq === dirSeq && saved()?.via === "tailscale") {
+    if (!disposed && gen === credGen && saved()?.via === "tailscale" && snapLands(seq, snap)) {
       await applyTailscaleSnapshot(snap);
     }
     return readLinkState();

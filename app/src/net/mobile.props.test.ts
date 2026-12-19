@@ -30,7 +30,7 @@ const never: MobileTailnet = {
   stop: async () => {},
 };
 
-test("I55 property: only the newest directory reply under the current link applies, a revocation answering any request sticks until the next setLink, and a failed save surfaces and keeps the saved link's token", async () => {
+test("I55 property: a directory reply under the current link applies unless a later request's reply landed first (V75), a revocation answering any request sticks until the next setLink, and a failed save surfaces and keeps the saved link's token", async () => {
   await forAll(200, async (rng, log) => {
     const store = new Store();
     store.data.set(MOBILE_LINK_KEY, JSON.stringify({ via: "cloudflare", url: "https://hub.test", id: "phone", token: "t0" }));
@@ -54,7 +54,7 @@ test("I55 property: only the newest directory reply under the current link appli
     });
     let gen = 0;
     let seq = 0;
-    let newest = 0;
+    let landed = 0;
     let revoked = false;
     let directory: string[] = [];
     let token = "t0";
@@ -63,7 +63,6 @@ test("I55 property: only the newest directory reply under the current link appli
       for (; seen < reqs.length; seen++) {
         reqs[seen].seq = ++seq;
         reqs[seen].gen = gen;
-        newest = seq;
       }
     };
     await conn.getLink();
@@ -92,11 +91,15 @@ test("I55 property: only the newest directory reply under the current link appli
           log.push(`401 #${r.seq}`);
         } else if (kind === 1) {
           r.settle(json(500, {}));
+          if (live && r.seq > landed) landed = r.seq;
           log.push(`500 #${r.seq}`);
         } else {
           const list: Machine[] = ["a", "b", "c"].filter(() => rng.bool()).map((id) => ({ id, name: id, online: rng.bool() }));
           r.settle(json(200, list));
-          if (live && r.seq === newest) directory = list.map((m) => m.id);
+          if (live && r.seq > landed) {
+            directory = list.map((m) => m.id);
+            landed = r.seq;
+          }
           log.push(`list #${r.seq} ${list.map((m) => m.id).join("")}`);
         }
       } else if (op === 3) {
@@ -127,6 +130,80 @@ test("I55 property: only the newest directory reply under the current link appli
       expect(conn.machines().map((m) => m.machine.id)).toEqual(directory);
       expect(JSON.parse(store.data.get(MOBILE_LINK_KEY)!).token).toBe(token);
       expect(wrong).toEqual([]);
+    }
+    conn.dispose();
+  });
+}, 120_000);
+
+test("I55 property: Tailscale status and resume answers land in any order; a snapshot from a helper instance never seen lands, one from a replaced instance never does, the newest instance's answers and failures go by start number (V75)", async () => {
+  await forAll(200, async (rng, log) => {
+    const store = new Store();
+    store.data.set(MOBILE_LINK_KEY, JSON.stringify({ via: "tailscale" }));
+    type Req = { kind: "status" | "resume"; seq: number; helper: number; settle: ((ok: boolean, ids: string[], expired: boolean) => void) | null; done: boolean };
+    const reqs: Req[] = [];
+    let native = 1;
+    const snap = (helper: number, ids: string[], expired: boolean): TailnetSnapshot =>
+      ({ state: "Running", online: !expired, expired, login: "me@x", authUrl: "", port: 42000 + helper, token: `k${helper}`, machines: ids.map((id) => ({ id, name: id, online: true })) }) as TailnetSnapshot;
+    const pending = (req: Req) =>
+      new Promise<TailnetSnapshot>((resolve, reject) => (req.settle = (ok, ids, expired) => (ok ? resolve(snap(req.helper, ids, expired)) : reject(new Error("status down")))));
+    let resuming: Req | null = null;
+    const tailnet: MobileTailnet = {
+      available: () => true,
+      start: async () => snap(1, ["a"], false),
+      login: () => Promise.reject(new Error("no login")),
+      status: () => {
+        const req = reqs[reqs.length - 1];
+        req.helper = native;
+        return pending(req);
+      },
+      resume: () => {
+        resuming!.helper = ++native;
+        return pending(resuming!);
+      },
+      stop: async () => {},
+    };
+    const conn = connectMobileMachines(() => {}, { storage: store, tailnet, pollMs: 3_600_000, watchLifecycle: false, dial: () => () => new Promise(() => {}) });
+    for (let i = 0; i < 8; i++) await tick();
+    let seq = 0;
+    let landed = 0;
+    let directory = ["a"];
+    const seen = new Set([1]);
+    let newest = 1;
+    expect(conn.machines().map((m) => m.machine.id)).toEqual(directory);
+    for (let step = 0; step < 25; step++) {
+      const op = rng.int(0, 3);
+      if (op === 0) {
+        reqs.push({ kind: "status", seq: ++seq, helper: 0, settle: null, done: false });
+        conn.refresh(true);
+        log.push(`status #${seq}`);
+      } else if (op === 1 && !resuming) {
+        resuming = { kind: "resume", seq: ++seq, helper: 0, settle: null, done: false };
+        reqs.push(resuming);
+        void conn.resume();
+        log.push(`resume #${seq}`);
+      } else {
+        const open = reqs.filter((r) => !r.done && r.settle);
+        if (!open.length) continue;
+        const r = rng.pick(open);
+        r.done = true;
+        const ok = rng.int(0, 4) > 0;
+        const expired = rng.int(0, 4) === 0;
+        const ids = ["a", "b", "c"].filter(() => rng.bool());
+        r.settle!(ok, ids, expired);
+        if (ok && !seen.has(r.helper)) {
+          seen.add(r.helper);
+          newest = r.helper;
+          landed = Math.max(landed, r.seq);
+          directory = expired ? [] : ids;
+        } else if ((!ok || r.helper === newest) && r.seq > landed) {
+          landed = r.seq;
+          if (ok) directory = expired ? [] : ids;
+        }
+        if (r.kind === "resume") resuming = null;
+        log.push(`${r.kind} #${r.seq} helper ${r.helper} ${ok ? (expired ? "expired" : ids.join("") || "-") : "failed"}`);
+      }
+      for (let i = 0; i < 6; i++) await tick();
+      expect(conn.machines().map((m) => m.machine.id)).toEqual(directory);
     }
     conn.dispose();
   });

@@ -396,13 +396,16 @@ test("folder + button opens draft Level 2 without BottomDrawer and reduced motio
   await app.waitFor("id:folder:m1:/work/ely:new");
   app.clock!.pause();
 
-  // The page's background covers the list at once while its content fades in (T77 (2)).
+  // The page's background fades over the list first, then its content fades in, so old and new content never show together (T77 (2), T138 T40).
   await app.press("id:folder:m1:/work/ely:new");
   await app.clock!.runFor(30);
   const entering = await readOffsets(app);
-  expect(entering.detailCover).toBe(1);
-  expect(entering.detailShown).toBeLessThan(1);
-  await app.clock!.runFor(170);
+  expect([entering.detailCover < 1, entering.detailShown]).toEqual([true, 0]);
+  await app.clock!.runFor(60);
+  const covered = await readOffsets(app);
+  expect([covered.detailCover, covered.detailShown < 1]).toEqual([1, true]);
+  await app.clock!.runFor(110);
+  expect((await readOffsets(app)).detailShown).toBe(1);
   expect(app.shows("id:mobile-detail")).toBe(true);
   expect(app.shows("id:panel-toggle")).toBe(false);
   expect(app.accessibility("id:thread-title")!.label).toBe("New session");

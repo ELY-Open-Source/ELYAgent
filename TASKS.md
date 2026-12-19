@@ -888,7 +888,38 @@
     2. I49 的「悬挂的一次在 1 s 请求超时后放弃」证据不足：把请求超时改为 2 s 时，600 ms 结果仍成功，超时后积压的 interval tick 立即开下一轮，约 2 s 仍满足「放行后 2.5 s 内到达」，测试只支撑 0.6–2.5 s 的上下界。
     3. （提交前已改，未复审）语料原本没有裸 pong，I46 的 pong 例外分支从未执行；现在语料先写 4 条裸 pong 写法，TS 测试要求语料里至少有一条 Rust 解成 pong 的。
     4. （提交前已改，未复审）I51 结论把前端属性测试写成 2000 例，实为 3000 例加两条固定用例。
-- [ ] T138 [!] 复审批次 9（连接）：T09 T36 T38 T39 T40 T41。
+- [!] T138 [!] 复审批次 9（连接）：T09 T36 T38 T39 T40 T41。
+  - 修复与测试（各修复的修前代码都被所列测试抓到）：
+    - T09：`scripts/exp9/drive.sh` 在 `nsh test` 未打出 `@@bg` 就结束时记一行原因并以 1 退出；恢复 `stay_on_while_plugged_in` 失败时记日志并以 1 退出（`.tmp` 下假 nsh 与 adb 跑两种情形核对，未入库）。
+    - T36/V58（B586）：`core/src/remote.rs` 客户端到上游一侧边读客户端边等队列空位，读到的帧暂存（上限 64 MiB，超过即记日志并断开），客户端离开即起 5 s 排空；测试 `core/tests/remote.rs::v58_a_client_leaving_behind_a_full_queue_starts_the_drain`、`v58_a_client_flooding_a_stalled_upstream_is_cut_off`（上限改 1 TiB 的变异被抓到）。
+    - T38/V55（B587）：`core/src/server/conn.rs` 读另一线程失败时去掉原关注；I43 模型改为失败的读去掉关注，`core/tests/protocol/conn.rs` 核对。`core/tests/link.rs` 原要求读不存在的会话失败后恢复原关注、`core/tests/protocol/socket.rs` 原在读失败后仍等原线程推送，两处写的是 V55 判为缺陷的旧行为，改为失败后不再推送、重新读该线程从最后见到的序号补齐。
+    - T38/V72（B588）：`app/src/net/core.ts` 没有打开的线程时 `leave()` 什么都不做；`core.fake.ts` 可让 unwatch 失败，测试 `core.test.tsx` 的 V72。
+    - T39/V65（B589）：`tailnet` 的 `beginInteractiveLogin` 自己取追踪器已知的最新地址作旧地址，`handleLogin` 不再取原始快照的地址；测试 `tailnet/props_test.go::TestV65LoginNeverServesTheURLKnownBeforeIt`。
+    - T39/V59（B590）：`core/src/link/mod.rs` 的 `stop()` 换掉在线与吊销标志并取走 Tailscale 运行时；测试 `a_supervisor_racing_stop_installs_nothing`。
+    - T39 设置页：迟到的 `opened=false` 已在 T41 按 `openSeq` 丢弃，本条补测试 `ConnectionPage.test.tsx` 的 T138 T39（去掉 `openSeq` 核对的变异被抓到）。
+    - T39/V88：对端登录变化测试读到自己的 3 s 超时即失败。
+    - T40 (4)（B591）：`createSwipeLayer.animateIn` 在减弱动效下先淡入背景、再淡入内容（各半个 FADE），设置子页、会话页与 Worker 页同用；`MobileShell.test.tsx` 的 Level 2 用例按暂停的时钟核对。
+    - T41/V75（B592、B593）：`app/src/net/mobile.ts` 目录与状态回复在没有更晚请求的回复先落地时生效（`lands`），resume 按返回时刻编号；I55 属性测试的模型同改，另加 `mobile.tailscale.test.ts` 的 T138 V75。
+    - T41 测试：同账号重登录用例改为 Starting 保持到 `login` 才转 Running；`ely_bridge_test.go` 改用进程内 testcontrol 与 DERP 起两个节点，拨号真正连上对端并经 `newConn` 交出套接字（Mac `go test -race` 通过，拨号成功后不建连接的变异被抓到），临时目录改在包目录下、用完删除。
+  - 复审第 1 轮打回 9 项，已改：
+    - V58（B595）：暂存按载荷加队列槽计费，空帧也计入；测试 `v58_empty_frames_flooding_a_stalled_upstream_are_cut_off`（只计载荷的变异被抓到）。外层 select 去掉 biased；饥饿在回环上复现不了，`v58_a_busy_client_does_not_starve_a_reading_upstream` 没抓到恢复 biased 的变异，未覆盖。
+    - V65：`beginInteractiveLogin` 把追踪器地址与登录前读取的原始地址都记为旧地址；测试改为其后交替报 B 与 A（只记其一的变异都被抓到）。
+    - V75（B594）：resume 失败按开始时刻编号；新属性测试 `I55 property: Tailscale status and resume`（失败按返回编号、状态只认最新、成功按开始编号的变异都被抓到）。
+    - 测试：120 帧例按帧号核对严格前缀；洪泛例核对 128–160 MiB、5 s 内断开（上限 128 MiB 的变异被抓到）；`link.rs` 补读循环加 30 s 期限；`ely_bridge_test.go` 从交出的 fd 读对端写的字节、核对各 Close 与 RemoveAll 的错误（交出已关 fd 的变异被抓到）。
+    - `docs/invariants.md` 的 I43/I45/I50/I55/I70 与 V55/V58/V65/V75/V88 定位与表述按代码更正。
+  - 复审第 2 轮打回 4 项，advisor (b) 判断根因：地址与端口各有两个来源、用会清空的临时集合或单一编号判新旧。已改：
+    - V65（B596）：追踪器记住见过的每个地址，轮询只采纳从未见过的，推送无条件采纳（tailscale v1.106.4 `StartLoginInteractive` 在旧地址有效时再推同一地址，已核对源码）；`beginInteractiveLogin` 不再带参数。属性测试加「见过的地址经轮询不成为对外地址」；回归测试 B 在 /login 前推送。
+    - V75（B597）：Tailscale 快照按助手实例（端口加令牌）出现顺序判定，没见过的落地、被替换的不落地、同一实例按开始编号；resume 成功改用开始编号。属性测试的假原生在 resume 开始时换实例，快照随机过期。
+    - 空帧与洪泛测试的停读桩不再自行断开，去掉中继切断的变异两例都失败。
+    - `ely_bridge_test.go` 的 fd 初值 -1，没交出即失败，读前设 10 s 接收超时（拨号成功不交 fd 的变异被抓到）。
+  - 复审第 3 轮打回 3 项，未通过：
+    - 第 3 轮后补，未复审：过期的状态读取也把地址记为见过（首读期间推 B、首读回 A 时 /login 曾交出 A）；V65 测试加「首读期间推送」用例，过期读取不记地址的变异被抓到。`docs/invariants.md` 的 I50、I55、V75 定位与 I55 结论按代码更正。
+    - 未解决：V75（B597）以第一次收到快照的顺序当实例创建顺序。setLink 登录得到的实例 A 不登记；A 上迟到的状态在 resume 到 B 之后到达，会被当成新实例覆盖 B，之后 B 的轮询全被拒；原生换到 B 后取快照失败、B 上的状态在下一次 resume 到 C 之后才首次返回，同理。属性测试也按首次到达顺序建模，没覆盖。根因：前端拿不到原生的实例创建顺序；需原生快照带递增实例号（ffi.rs）。
+  - 核对后不改：
+    - V66：对端停读时中继不读 Core，晚察觉 Core 关闭；对端看不到差别，恢复读取后先收完已转出的帧再收到关闭；要更早察觉须持续读 Core 并无界暂存或丢帧。
+    - T40 (1)：T124 修 V85 时已修，`MobileShell.test.tsx` 的 V85 用例（320×640、312 键盘、运行中、十行输入）核对。
+    - T40 (2)(3)：T77 已改（`restOf` 在淡出中点读当时的半高；减弱动效下拖动松手一律走淡出淡入）；无头测试读不到位移与动画中的透明度（`layout` 不含 transform，`viewStyle` 不随动画值变），写了测试后变异不被抓到，已删，未测。
+  - 未覆盖：T137 第 3 轮的第 2–4 项归 T139a。
 
 ### 9.7 验收
 

@@ -160,9 +160,16 @@ pub(super) async fn run_connection(
                 }
                 continue;
             }
+            let wanted = Some((r.session.clone(), r.thread.clone()));
             match core.begin(id, r, &mut watch) {
                 Ok(started) => reading = Some(started),
                 Err(error) => {
+                    if watch != wanted {
+                        debug!(peer = %label, ?wanted, "thread.read failed for another thread; dropping the watch");
+                        watch = None;
+                        coalescer.clear();
+                        event_in_flight = None;
+                    }
                     out.push(answer(id, "thread.read", Err(error)));
                     continue;
                 }
@@ -214,9 +221,11 @@ pub(super) async fn run_connection(
             }, if reading.is_some() => {
                 let Some(Reading { id, previous, .. }) = reading.take() else { continue };
                 let page = done.unwrap_or_else(|e| Err(failure(ErrorKind::Store, format!("thread read task failed: {e}"))));
-                if page.is_err() {
-                    watch = previous;
-                } else if previous != watch {
+                if page.is_err() && previous != watch {
+                    debug!(peer = %label, wanted = ?watch, "thread.read failed for another thread; dropping the watch");
+                    watch = None;
+                }
+                if previous != watch {
                     event_in_flight = None;
                 }
                 coalescer.retain_watch(watch.as_ref());

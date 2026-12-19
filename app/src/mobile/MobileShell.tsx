@@ -134,15 +134,16 @@ export function createSwipeLayer(getWidth: () => number, onPop: () => void, onSt
   };
 
   const animateIn = () => {
-    takeOver();
+    const id = takeOver();
     dragging.set(false);
-    cover.set(1);
     shown.set(0);
     if (reduceMotion()) {
       x.set(0);
-      void shown.timing(1, { duration: 150 });
+      cover.set(0);
+      void showContent(id);
       return;
     }
+    cover.set(1);
     const ms = duration("screen");
     x.set(NUDGE);
     void slide(x, 0, ms);

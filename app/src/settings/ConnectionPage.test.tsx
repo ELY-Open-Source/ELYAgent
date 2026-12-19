@@ -319,3 +319,20 @@ test("320 pt phone ConnectionPage fits segmented pill, status, Cloudflare inputs
   expect(signin.width).toBeGreaterThan(0);
   expect(signin.x + signin.width).toBeLessThanOrEqual(320);
 });
+
+test("T138 T39: a browser open from an earlier sign-in that reports opened=false late shows no error during the next sign-in", async () => {
+  const app = await open("./ConnectionPage.fixture.tsx", VIEW);
+  await app.waitFor("id:settings-connection");
+  await app.press("id:connection-method-tailscale");
+  await app.waitFor("id:connection-tailscale-signin");
+  await app.press("id:fixture-hold-open");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("id:connection-tailscale-url");
+  await app.waitFor("text:opens:1");
+  await app.press("id:connection-tailscale-signin");
+  await app.waitFor("text:opens:2");
+  await app.press("id:fixture-release-open");
+  await app.wait(300);
+  expect(app.shows("id:connection-tailscale-url")).toBe(true);
+  expect(app.shows("text:Could not open browser")).toBe(false);
+});

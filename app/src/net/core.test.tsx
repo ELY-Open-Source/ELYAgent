@@ -221,6 +221,22 @@ test("a failed thread.read drops the connection, the next one reads again, and t
   expect(view.events().map((e) => e.seq)).toEqual([1, 2, 3]);
 });
 
+test("V72: leaving twice keeps the first unwatch answerable, so its failure still drops the connection", async () => {
+  const fake = new FakeCore();
+  fake.append(3);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 3);
+  const link = [...fake.links][0];
+  fake.unwatchFails = "store";
+  core.leave();
+  core.leave();
+  await until(() => link.closed);
+  core.close();
+});
+
 test("a thread Core no longer has is left without dropping the connection", async () => {
   const fake = new FakeCore();
   fake.append(3);

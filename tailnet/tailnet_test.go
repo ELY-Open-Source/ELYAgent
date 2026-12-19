@@ -494,7 +494,8 @@ func TestInFlightStatusDoesNotOverwriteNewerAuthURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newNodeTracker: %v", err)
 	}
-	tracker.beginInteractiveLogin(oldURL)
+	tracker.noteAuthURL(oldURL)
+	tracker.beginInteractiveLogin()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	fc := &fakeClient{
@@ -526,7 +527,8 @@ func TestInFlightStatusDoesNotOverwriteNewerAuthURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newNodeTracker: %v", err)
 	}
-	tracker2.beginInteractiveLogin(oldURL)
+	tracker2.noteAuthURL(oldURL)
+	tracker2.beginInteractiveLogin()
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	var callMu sync.Mutex
@@ -622,6 +624,8 @@ func TestIncomingRelayClosesOnIdentityChangeAndPausedPeerExpiry(t *testing.T) {
 		defer rcancel()
 		if _, _, err := conn.Read(rctx); err == nil {
 			t.Fatal("expected peer connection to close after WhoIs login changed")
+		} else if rctx.Err() != nil {
+			t.Fatalf("peer connection still open 3s after WhoIs login changed: %v", err)
 		}
 		select {
 		case <-handlerDone:

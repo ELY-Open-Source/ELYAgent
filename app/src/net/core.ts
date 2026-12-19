@@ -308,11 +308,11 @@ export class Core {
 
   /** Closes the open thread: tells Core to clear the watch, dropping the link if unwatch fails while still left. */
   leave(): void {
-    const had = this.current !== null;
+    if (this.current === null) return;
     this.current = null;
     const opened = ++this.opened;
     const link = this.link;
-    if (had && link && this.state() === "open") {
+    if (link && this.state() === "open") {
       this.call("thread.read", { session: "", thread: "", after: null, before: null, unwatch: true }).catch((e) => {
         if (this.opened === opened && this.link === link) {
           console.error(`core: thread.read(unwatch) failed, dropping the connection: ${e}`);

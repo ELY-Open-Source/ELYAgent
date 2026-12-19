@@ -80,7 +80,7 @@ func (h *helper) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), loginWaitTimeout)
 	defer cancel()
 
-	st, snap, err := h.refreshStatus(ctx)
+	_, snap, err := h.refreshStatus(ctx)
 	if err != nil {
 		log.Printf("tailnet: pre-login status failed: %v", err)
 		writeError(w, http.StatusBadGateway, err)
@@ -90,11 +90,7 @@ func (h *helper) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, loginReply{Login: nil, User: snap.Login, Online: true})
 		return
 	}
-	prevURL := strings.TrimSpace(st.AuthURL)
-	if prevURL == "" {
-		prevURL = snap.AuthURL
-	}
-	h.tracker.beginInteractiveLogin(prevURL)
+	h.tracker.beginInteractiveLogin()
 	if err := h.client.StartLoginInteractive(ctx); err != nil {
 		log.Printf("tailnet: StartLoginInteractive failed: %v", err)
 		writeError(w, http.StatusBadGateway, err)

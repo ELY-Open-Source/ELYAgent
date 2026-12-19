@@ -351,6 +351,37 @@ test("Tailscale background resume preserves Core, watched ThreadView, drafts, an
   }
 });
 
+test("T138 V75: a resume that rebuilds the port lands even when a status read on the old port answers while it runs", async () => {
+  const storage = new MemoryStorage();
+  storage.data.set(MOBILE_LINK_KEY, JSON.stringify({ via: "tailscale" }));
+  const dialed: string[] = [];
+  let snap: TailnetSnapshot = { state: "Running", online: true, expired: false, login: "alice@example.com", authUrl: "", machines: [{ id: "ely-mac", name: "mac", online: true }], port: 42001, token: "tok-1" };
+  let release: () => void = () => {};
+  const fakeTailnet: MobileTailnet = {
+    available: () => true,
+    start: async () => ({ ...snap }),
+    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", port: snap.port, token: snap.token }),
+    status: async () => ({ ...snap }),
+    resume: () => new Promise((done) => (release = () => done((snap = { ...snap, port: 42002, token: "tok-2" })))),
+    stop: async () => {},
+  };
+  const hello = (link: FakeLink) => (queueMicrotask(() => link.push({ type: "hello", version: 3 })), link);
+  const dial = (url: string) => async () => (dialed.push(url), hello(new FakeLink()));
+  const mgr = connectMobileMachines(() => {}, { storage, dial, tailnet: fakeTailnet, pollMs: 60_000, watchLifecycle: false });
+  try {
+    await waitFor(() => mgr.machines()[0]?.machine.online === true && dialed.length === 1);
+    const resumed = mgr.resume();
+    await new Promise((next) => setTimeout(next, 450));
+    mgr.refresh(true);
+    await new Promise((next) => setTimeout(next, 50));
+    release();
+    await resumed;
+    await waitFor(() => dialed.includes("http://127.0.0.1:42002"));
+  } finally {
+    mgr.dispose();
+  }
+});
+
 test("known Tailscale machines stay greyed out with cached sessions when peer goes offline or phone briefly enters Starting", async () => {
   const storage = new MemoryStorage();
   storage.data.set(MOBILE_LINK_KEY, JSON.stringify({ via: "tailscale" }));
@@ -505,11 +536,15 @@ test("re-signing into the same Tailscale account while Starting preserves existi
     token,
   };
   let statusCalls = 0;
+  let realOnlineSnap: TailnetSnapshot | null = null;
 
   const fakeTailnet: MobileTailnet = {
     available: () => true,
     start: async () => ({ ...snap }),
-    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", port, token }),
+    login: async () => {
+      if (realOnlineSnap) snap = realOnlineSnap;
+      return { online: true, authUrl: "", login: "alice@example.com", port, token };
+    },
     status: async () => {
       statusCalls += 1;
       return { ...snap };
@@ -535,14 +570,14 @@ test("re-signing into the same Tailscale account while Starting preserves existi
     const macBefore = mgr.coreFor("ely-mac");
     const winBefore = mgr.coreFor("ely-win");
 
-    // Phone briefly enters Starting (empty machines list); user clicks Sign in and login returns online=true.
-    const realOnlineSnap = { ...snap };
+    // Phone briefly enters Starting (empty machines list) and stays there until Sign in's login turns it Running.
+    realOnlineSnap = { ...snap };
     snap = { ...snap, state: "Starting", online: false, machines: [] };
     mgr.refresh(true);
     await waitFor(() => mgr.connState() === "reconnecting");
 
     const statusBefore = statusCalls;
-    snap = realOnlineSnap;
+    expect(snap.state).toBe("Starting");
     const res = await mgr.setLink({ via: "tailscale" });
     expect(res).toEqual({ login: null });
     await waitFor(() => statusCalls > statusBefore && mgr.machines().length === 2 && mgr.machines().every((m) => m.machine.online));

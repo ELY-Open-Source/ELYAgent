@@ -576,48 +576,60 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     assert_eq!(seqs, expected, "coalesced events must preserve exact contiguous seq");
     assert!(event_frames <= ((elapsed_secs * 4.0).ceil() as usize).max(2), "got {event_frames} frames in {elapsed_secs:.2}s");
 
-    // Failed thread.read for a nonexistent session must restore watch and keep buffered events for s_watch intact.
+    // V55: a failed thread.read of another session leaves c_watch watching nothing; reading s_watch again from the last seen seq gives every event of the turn run meanwhile.
     let before_fail_seq = *seqs.last().unwrap();
-    let send_w2 = call_ws(&mut ws, 7, Call::SessionSend(SendMsg { attach: Vec::new(), session: s_watch.clone(), text: "survive failed read".into() })).await;
-    assert_eq!(send_w2["type"], "reply");
     let bad_read = serde_json::to_string(&Request {
         id: 11,
         call: Call::ThreadRead(ThreadRead { session: "missing-session".into(), thread: "main".into(), after: None, before: None, unwatch: None }),
     })
     .unwrap();
     hub.send_cmd(HubCmd::Text("c_watch".into(), bad_read));
-
-    let mut saw_bad_fail = false;
-    let mut seqs2 = Vec::new();
-    let mut done_waiting2 = false;
-    while !saw_bad_fail || !done_waiting2 {
+    loop {
         let HubFrame::Text { data, .. } = hub.next_uplink_frame().await else { continue };
         let v: Value = serde_json::from_str(&data).unwrap();
-        match v["type"].as_str() {
-            Some("fail") if v["id"] == 11 => {
-                assert_eq!(v["error"]["kind"], "session_not_found");
-                saw_bad_fail = true;
-            }
-            Some("event") => {
-                seqs2.push(v["event"]["seq"].as_u64().unwrap());
-                if v["event"]["status"] == "waiting" {
-                    done_waiting2 = true;
-                }
-            }
-            Some("events") => {
-                for ev in v["events"].as_array().unwrap() {
+        if v["type"] == "fail" && v["id"] == 11 {
+            assert_eq!(v["error"]["kind"], "session_not_found");
+            break;
+        }
+    }
+    let send_w2 = call_ws(&mut ws, 7, Call::SessionSend(SendMsg { attach: Vec::new(), session: s_watch.clone(), text: "after failed read".into() })).await;
+    assert_eq!(send_w2["type"], "reply");
+    sleep(Duration::from_secs(1)).await;
+    while let Ok(frame) = hub.uplink_frames.try_recv() {
+        if let HubFrame::Text { data, .. } = frame {
+            let v: Value = serde_json::from_str(&data).unwrap();
+            assert!(v["type"] != "event" && v["type"] != "events", "pushed after a failed read of another session: {v}");
+        }
+    }
+    let mut seqs2: Vec<u64> = Vec::new();
+    let mut read_id = 100;
+    let mut done_waiting2 = false;
+    let fill_by = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !done_waiting2 {
+        assert!(tokio::time::Instant::now() < fill_by, "reading again never reached the turn's end; got {seqs2:?}");
+        let after = seqs2.last().copied().unwrap_or(before_fail_seq);
+        let read = json!({"id": read_id, "method": "thread.read", "params": {"session": s_watch, "thread": "main", "after": after}});
+        hub.send_cmd(HubCmd::Text("c_watch".into(), read.to_string()));
+        loop {
+            let HubFrame::Text { data, .. } = hub.next_uplink_frame().await else { continue };
+            let v: Value = serde_json::from_str(&data).unwrap();
+            if v["type"] == "reply" && v["id"] == read_id {
+                for ev in v["reply"]["result"].as_array().unwrap() {
                     seqs2.push(ev["seq"].as_u64().unwrap());
-                    if ev["status"] == "waiting" {
-                        done_waiting2 = true;
-                    }
+                    done_waiting2 |= ev["status"] == "waiting";
                 }
+                break;
             }
-            Some("session") => {}
-            other => panic!("unexpected frame during failed read check {other:?}: {v}"),
+        }
+        read_id += 1;
+        if !done_waiting2 {
+            sleep(Duration::from_millis(200)).await;
         }
     }
     let expected2: Vec<u64> = ((before_fail_seq + 1)..=(before_fail_seq + seqs2.len() as u64)).collect();
-    assert_eq!(seqs2, expected2, "failed thread.read must not drop buffered events on previous watch");
+    assert_eq!(seqs2, expected2, "reading again after a failed read must give every event since the last seen seq");
+    sleep(Duration::from_millis(450)).await;
+    while hub.uplink_frames.try_recv().is_ok() {}
 
     // Two concurrent remote watchers on the same thread must stay <= 4 frames/s combined across the uplink.
     hub.send_cmd(HubCmd::Open("c_watch_2".into()));

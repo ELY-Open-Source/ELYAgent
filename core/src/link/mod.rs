@@ -197,10 +197,12 @@ impl LinkManager {
         let (stop, task) = {
             let mut s = lock(&self.state);
             s.online.store(false, Ordering::Relaxed);
-            if let Some(ts) = &s.ts {
+            if let Some(ts) = s.ts.take() {
                 *lock(&ts.helper_token) = None;
                 ts.helper_port.store(0, Ordering::Release);
             }
+            s.online = Arc::new(AtomicBool::new(false));
+            s.revoked = Arc::new(AtomicBool::new(false));
             s.ts_remote_port = None;
             core.set_remote(None);
             (s.stop.take(), s.task.take())
@@ -593,6 +595,32 @@ mod tests {
             core.set_remote(None);
             lock(&mgr.state).ts_remote_port = None;
         }
+        drop(mgr);
+        drop(core);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// V59: after stop, a supervisor still running for the old runtime neither reinstalls the remote nor gets its token accepted.
+    #[tokio::test]
+    async fn a_supervisor_racing_stop_installs_nothing() {
+        let dir = crate::repo_tmp("unit-link-stop-race");
+        let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
+        let mgr = LinkManager::open(&dir).unwrap();
+        let rt = TailscaleRuntime::new();
+        {
+            let mut s = lock(&mgr.state);
+            s.saved = Some(SavedLink::Tailscale);
+            s.online = rt.online.clone();
+            s.ts = Some(rt.clone());
+        }
+        mgr.stop(&core);
+        rt.helper_port.store(5000, Ordering::Release);
+        *lock(&rt.helper_token) = Some("restarted".to_owned());
+        let st = HelperStatus { online: true, expired: false, login: "a@example.com".into() };
+        mgr.update_tailscale_status(&core, &rt, st, 5000, "restarted");
+        assert!(!core.has_remote(), "a status from the stopped supervisor reinstalled the remote");
+        assert!(!mgr.get().online);
+        assert_eq!(mgr.authorize_tailnet(&core, "restarted", "a@example.com", None).err(), Some(axum::http::StatusCode::UNAUTHORIZED));
         drop(mgr);
         drop(core);
         fs::remove_dir_all(&dir).unwrap();

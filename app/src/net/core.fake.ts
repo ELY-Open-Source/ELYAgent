@@ -28,6 +28,8 @@ export class FakeCore {
   automationList: AutomationEntry[] | null = [];
   /** Answers for the next thread.reads in order: null answers normally; a function gives the frame to send instead, undefined to send nothing, or null to answer normally. */
   faults: (((id: number, params: ReadParams) => unknown) | null)[] = [];
+  /** Fails the next unwatch with this error kind. */
+  unwatchFails: string | null = null;
   /** The thread.read requests in order. */
   reads: { after: number | null; before: number | null }[] = [];
   /** Most events in one page, as Core caps pages by bytes too. */
@@ -119,6 +121,12 @@ export class FakeLink implements Link {
       return;
     }
     if (request.params?.unwatch) {
+      const kind = this.core.unwatchFails;
+      if (kind) {
+        this.core.unwatchFails = null;
+        this.push({ type: "fail", id: request.id, error: { kind, message: "unwatch failed" } });
+        return;
+      }
       this.watch = null;
       this.push({ type: "reply", id: request.id, reply: { method: "thread.read", result: [] } });
       return;

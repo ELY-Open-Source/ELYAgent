@@ -78,6 +78,8 @@ async fn case(port: u16, sessions: &[String; 2], ops: &[Op]) -> Result<(), TestC
                 };
                 if ok {
                     watch = (!*unwatch).then_some(name);
+                } else if !*unwatch && !(*main && watch.as_deref() == Some(name.as_str())) {
+                    watch = None;
                 }
                 client.send(json!({"id": id, "method": "thread.read", "params": params}).to_string()).await;
                 expect.insert(id, ok);
@@ -166,7 +168,7 @@ async fn case(port: u16, sessions: &[String; 2], ops: &[Op]) -> Result<(), TestC
     Ok(())
 }
 
-/// I43: on one socket every request id gets exactly one reply or fail (unreadable ones id 0), thread.read answers keep send order, and events are pushed only for the thread the last successful read watches.
+/// I43: on one socket every request id gets exactly one reply or fail (unreadable ones id 0), thread.read answers keep send order, and events are pushed only for the thread the last successful read watches, none after a failed read of another thread (V55).
 #[test]
 fn i43_one_answer_per_request_reads_in_order_and_pushes_follow_the_watch() {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();

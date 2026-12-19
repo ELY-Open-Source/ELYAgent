@@ -1,6 +1,6 @@
 //! Remote backend for Core: lists peer machines and dials WebSocket tunnels with the same HTTP/WS shape as the hub.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -12,7 +12,7 @@ use axum::http::header;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -27,6 +27,8 @@ use crate::protocol::{LOCAL, Machine};
 pub const MAX_WS_BYTES: usize = 8 << 20;
 /// Maximum HTTP response body for `GET /api/machines`.
 const MAX_DIR_BYTES: usize = 4 << 20;
+/// Bytes, slots included, of client frames the relay holds beyond its 64-frame queue while upstream stops reading; past this the tunnel closes.
+const MAX_HELD_BYTES: usize = 64 << 20;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -224,6 +226,11 @@ enum U2cStop {
     ClientWriteFailed,
 }
 
+/// A held frame costs its payload and its queue slot, so empty frames count toward the cap too.
+fn held_cost(msg: &WsMsg) -> usize {
+    msg.len() + std::mem::size_of::<WsMsg>()
+}
+
 /// Transparently relays protocol WebSocket frames between the local frontend and a remote machine's upstream tunnel.
 pub(crate) async fn relay(client: WebSocket, upstream: Upstream, machine: String, peer: SocketAddr, mut epoch_rx: watch::Receiver<u64>) {
     info!(%peer, %machine, "remote tunnel connected");
@@ -234,30 +241,44 @@ pub(crate) async fn relay(client: WebSocket, upstream: Upstream, machine: String
 
     let drain_timed_out = {
         let m = machine.as_str();
+        let (left_tx, mut left_rx) = oneshot::channel::<()>();
         let c2u = async {
             let tx = c_out_tx;
-            while let Some(item) = c_rx.next().await {
-                match item {
-                    Ok(Message::Text(text)) => {
-                        if tx.send(WsMsg::Text(text.as_str().into())).await.is_err() {
-                            break;
+            let (mut held, mut held_bytes, mut left) = (VecDeque::new(), 0usize, Some(left_tx));
+            loop {
+                tokio::select! {
+                    biased;
+                    permit = tx.reserve(), if !held.is_empty() => {
+                        let Ok(permit) = permit else { return Ok::<(), ()>(()) };
+                        let msg: WsMsg = held.pop_front().expect("held is not empty");
+                        held_bytes -= held_cost(&msg);
+                        permit.send(msg);
+                    }
+                    item = c_rx.next(), if left.is_some() => {
+                        let msg = match item {
+                            Some(Ok(Message::Text(text))) => WsMsg::Text(text.as_str().into()),
+                            Some(Ok(Message::Binary(bin))) => WsMsg::Binary(bin),
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                            Some(Ok(Message::Close(_))) | None => {
+                                let _ = left.take().map(|l| l.send(()));
+                                continue;
+                            }
+                            Some(Err(e)) => {
+                                debug!(%peer, machine = m, error = %e, "tunnel client recv failed");
+                                let _ = left.take().map(|l| l.send(()));
+                                continue;
+                            }
+                        };
+                        held_bytes += held_cost(&msg);
+                        held.push_back(msg);
+                        if held_bytes > MAX_HELD_BYTES {
+                            warn!(%peer, machine = m, held_bytes, "tunnel upstream stopped reading while the client kept sending; closing");
+                            return Err(());
                         }
                     }
-                    Ok(Message::Binary(bin)) => {
-                        if tx.send(WsMsg::Binary(bin)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(Message::Ping(_) | Message::Pong(_)) => {}
-                    Ok(Message::Close(_)) => break,
-                    Err(e) => {
-                        debug!(%peer, machine = m, error = %e, "tunnel client recv failed");
-                        break;
-                    }
+                    else => return Ok(()),
                 }
             }
-            drop(tx);
-            Ok::<(), ()>(())
         };
 
         let u_writer = async {
@@ -320,7 +341,8 @@ pub(crate) async fn relay(client: WebSocket, upstream: Upstream, machine: String
             tokio::pin!(u2c);
 
             tokio::select! {
-                _ = &mut c2u => (true, false),
+                done = &mut c2u => (done.is_ok(), false),
+                Ok(()) = &mut left_rx => (true, true),
                 _ = &mut u_writer => (false, false),
                 stop = &mut u2c => match stop {
                     U2cStop::ClientWriteFailed => (true, true),
