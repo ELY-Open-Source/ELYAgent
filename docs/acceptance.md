@@ -215,103 +215,104 @@
 ## 本轮改进（25–43）
 
 日期：2026-12-16。基线提交：`c5d1ff7`（T65–T92）。状态与各条 `TASKS.md` 标记一致：`[!]` 表示 reviewer 第 3 轮未过，未解决问题写在 `TASKS.md` 对应条目下，这里只列证据与编号。
+2026-12-19（T139b）：25–43 下列出的未解决问题都已修并经 reviewer 复审，各条由 `[!]` 改 `[x]`；逐条去向见第 59 条的再审表。
 全量测试（2026-12-16，Windows）：core `cargo test --no-fail-fast` 201 通过、0 失败、10 忽略（PATH 前置 `.tmp/nsh09/bin`，本机 PATH 上的 nsh 已是 0.10.0，与 `nsh.json` 的 `>=0.9, <0.10` 不符）；app `nsh test` 逐文件（`app/src` 下除 `.e2e/` 外 50 个测试文件，逐个记退出码与「N test(s):」计数）427 通过、0 失败、50 个退出码均为 0，`nsh check` 通过；`app/ext/ely-app` `cargo test` 4 通过，`app/ext/ely-tailscale` `cargo test` 13 通过；tailnet `go test ./...` 通过；hub `npm run check` 通过、`npm test` 5/5。
 
 Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测试打开各组件的测试夹具后截图，截图存 `.tmp/t93/shots/`，不入库）：工作组收起与展开（标题「Worked for 8s · Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed」、失败标记、回答在组外、运行中的 `cargo test` 行）、审批卡替换输入卡（1/4、Allow/Always allow/Reject、Stop）、排队卡片（3 条，上下移、编辑、删除、停止并发送）、侧栏「需要处理」区（Approval、Plan ready、未读点、`PR #12`、归档区）、停靠面板四标签与本轮 diff、命令面板（快捷键标签）、首次启动引导（Ready/Needs sign-in/Disabled/Unusable）、版本卡片（新版本与下载）。截图是静态夹具画面，不验证动效。实拍发现：未读会话行加粗的中文标题在 Windows 上逐字粗细不一（部分字形回退到常规字重），已改为未读只用圆点、标题不加粗（见第 32 条）；引导卡「Needs sign-in」的方点颜色很暗。真窗口逐帧（2026-12-16，`--target windows`，`clock.pause()` 后每 `runFor` 一步截图，存 `.tmp/t93/frames/`，不入库）：停靠面板打开（`DesktopLayout.fixture.tsx`），0 ms 不可见，16 ms 起淡入（下划线红通道 54→255，160 ms 到满），下划线左缘从 868.0 pt 单向移到 861.3 pt（6.7 pt），96 ms 停住，无过冲、无飞行；设置换页（`Settings.fixture.tsx` 的真实 `Settings`，外观页按到语言页），新页 0 ms 不可见，16 ms 起淡入（页面区亮度均值 17→41.6，112 ms 到满），页顶从 131.3 pt 单向移到 123.3 pt（8 pt），128 ms 停住；运行中工具行的文字亮度 0–1000 ms 往返（列均值 45→74→68），图标与位置不动。手机两级导航与抽屉不能在 `--target windows` 上以手机平台运行，没有逐帧记录，只有无头测试。
 
-### 25. 思考、计划、用量、斜杠命令、非文本内容进入线程与会话信息（T67）— `[!]`
+### 25. 思考、计划、用量、斜杠命令、非文本内容进入线程与会话信息（T67）— `[x]`
 
 - `core/tests/session.rs` `thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_and_reset_with_a_new_agent`（`--rich` 测试桩：思考、两步计划、上下文用量、图片链接、`review` 命令）；`app/src/flow/Flow.test.tsx`「a turn shows its latest plan…」。
-- 未解决：`TASKS.md` T67（换 agent 清空命令与用量后的推送，审后已修未复审）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T67（换 agent 清空命令与用量后的推送，审后已修未复审）。
 
-### 26. 能力表门控控件（T68）— `[!]`
+### 26. 能力表门控控件（T68）— `[x]`
 
 - `core/src/agents_cache/tests.rs` 单测 `caps_keep_the_newest_handshake_apart_from_the_model_catalog`、`core/tests/check.rs` 2/2；`app/src/composer/Extras.test.tsx`「an agent without images offers no attach key…」、`app/src/composer/Approval.test.tsx`「an agent whose caps list no plan mode is not offered Plan」。
-- 未解决：`TASKS.md` T68。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T68。
 
-### 27. 权限模式与审批卡（T69、T82）— `[!]`
+### 27. 权限模式与审批卡（T69、T82）— `[x]`
 
 - `core/tests/session_permit.rs` 5/5（批准、拒绝、停止取消、重启记拒绝；直接调 `Sessions`，未模拟前端断线）；`app/src/composer/Approval.test.tsx` 9/9。
-- 未解决：`TASKS.md` T69（ACP 回复失败未回传会话层）、T82。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T69（ACP 回复失败未回传会话层）、T82。
 
-### 28. 图片与文件附件、`@` 文件、`/` 命令、上下文用量环（T70、T84）— `[!]`
+### 28. 图片与文件附件、`@` 文件、`/` 命令、上下文用量环（T70、T84）— `[x]`
 
 - `core/tests/session_attach.rs` 4/4；`app/src/composer/Extras.test.tsx` 15/15。
-- 未解决：`TASKS.md` T70、T84（小窗口与横屏键盘下的可用高度）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T70、T84（小窗口与横屏键盘下的可用高度）。
 
-### 29. 应用内登录（T71）— `[!]`
+### 29. 应用内登录（T71）— `[x]`
 
 - `core/tests/agents_login.rs`；`app/src/settings/AgentsPage.test.tsx`。
-- 未解决：`TASKS.md` T71。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T71。
 
-### 30. 每轮检查点、本轮改动、从这里回退（T72、T80、T81）— `[!]`
+### 30. 每轮检查点、本轮改动、从这里回退（T72、T80、T81）— `[x]`
 
 - `core/tests/session_rewind.rs` 2/2；`app/src/flow/Flow.test.tsx`（本轮改动卡、回退与撤销、无检查点时不提供回退）。
-- 未解决：`TASKS.md` T72、T80、T81。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T72、T80、T81。
 
-### 31. 可见消息队列（T73、T83）— `[!]`
+### 31. 可见消息队列（T73、T83）— `[x]`
 
 - `core/tests/session_queue.rs` 4/4；`app/src/composer/Queue.test.tsx` 8/8。
-- T73 `[x]`；未解决：`TASKS.md` T83（手机横屏键盘下按钮被遮）。
+- T73 `[x]`；原未解决（T139b 复审通过，已修）：`TASKS.md` T83（手机横屏键盘下按钮被遮）。
 
-### 32. 生命周期与「需要处理」区（T74、T86）— `[!]`
+### 32. 生命周期与「需要处理」区（T74、T86）— `[x]`
 
 - `core/tests/session_life.rs` 6/6；`app/src/tree/SessionTree.test.tsx`、`app/src/tree/model.test.ts`。
-- 未解决：`TASKS.md` T74、T86。实拍发现未读行加粗的中文标题在 Windows 上逐字粗细不一（字形回退）；T93 改为未读只用圆点，标题只在选中时加粗。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T74、T86。实拍发现未读行加粗的中文标题在 Windows 上逐字粗细不一（字形回退）；T93 改为未读只用圆点，标题只在选中时加粗。
 
 ### 33. 标题生成（T75）— `[x]`
 
 - `core/tests/session_life.rs` `the_first_turn_names_the_session_unless_renamed_or_unforkable`。
 
-### 34. Goal 轮数与 token 上限（T76）— `[!]`
+### 34. Goal 轮数与 token 上限（T76）— `[x]`
 
 - `core/tests/session_goal.rs` 8/8；`app/src/composer/Session.test.tsx`「the Goal menu sets a turn limit and a token budget…」。
-- 未解决：`TASKS.md` T76。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T76。
 
-### 35. 动效：无飞行与形变，运行态动画（T77）— `[!]`
+### 35. 动效：无飞行与形变，运行态动画（T77）— `[x]`
 
 - `app/src/ui/motion.ts` token；`app/src/mobile/MobileShell.test.tsx`、`app/src/panel/BottomDrawer.test.tsx`、`app/src/flow/Flow.test.tsx`（运行中微光）；停靠面板、设置换页与运行态的真窗口逐帧结果见上文；手机两级导航与抽屉没有逐帧记录。
-- 未解决：`TASKS.md` T77（抽屉淡出期间点按穿透、手机两级导航叠影、`SessionView.test.tsx` 按旧时长断言；同条所列 `FloatPanel.test.tsx` 已随 T85 删除）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T77（抽屉淡出期间点按穿透、手机两级导航叠影、`SessionView.test.tsx` 按旧时长断言；同条所列 `FloatPanel.test.tsx` 已随 T85 删除）。
 
-### 36. 工作组折叠与按类型渲染（T78、T79）— `[!]`
+### 36. 工作组折叠与按类型渲染（T78、T79）— `[x]`
 
 - `app/src/flow/Flow.test.tsx` 31/31（工作组、命令输出与退出码、真 diff、搜索结果）；`app/src/flow/model.test.ts` 17/17。
 - 大文件实测（2026-12-16，无头）：新建 1 万行文件的 diff 展开用 0.7 s，10 万行用 3.8 s；T93 加 `DIFF_LINES = 5000`，两侧合计超过 5000 行时改显截断的纯文本（`model.test.ts` 覆盖 5001 行与 5000 行，加断言后单独重跑 17/17 通过；427 条全量结果早于这两条断言）。
-- 未解决：`TASKS.md` T78、T79（T79③ 由上条处理，未经复审）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T78、T79（T79③ 由上条处理，未经复审）。
 
-### 37. 停靠标签面板（T85）— `[!]`
+### 37. 停靠标签面板（T85）— `[x]`
 
 - `app/src/panel/Dock.test.tsx` 7/7、`app/src/panel/BottomDrawer.test.tsx` 6/6、`app/src/net/core.test.tsx` 35/35。
-- 未解决：`TASKS.md` T85（第 3 轮 2 项审后已修未复审）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T85（第 3 轮 2 项审后已修未复审）。
 
-### 38. 提交与 PR（T87）— `[!]`
+### 38. 提交与 PR（T87）— `[x]`
 
 - `app/src/panel/GitBar.test.tsx` 6/6；`core/src/git.rs` 单测 `commit_and_push_stay_in_the_session_folder_and_its_branch`；`core/tests/session_life.rs` 的 PR 记录、写操作与轮次互斥两测。
-- 未解决：`TASKS.md` T87（5 项）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T87（5 项）。
 
-### 39. 桌面通知（T88）— `[!]`
+### 39. 桌面通知（T88）— `[x]`
 
 - `app/src/net/notify.test.ts` 11/11；`app/src/settings/Settings.test.tsx`（开关）。
-- 未解决：`TASKS.md` T88（审后已修未复审）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T88（审后已修未复审）。
 
-### 40. 命令面板与快捷键（T89）— `[!]`
+### 40. 命令面板与快捷键（T89）— `[x]`
 
 - `app/src/commands/Palette.test.tsx` 4/4、`app/src/commands/shortcuts.test.ts` 3/3、`app/src/App.test.tsx`。
-- 未解决：`TASKS.md` T89（丢弃坏条目后默认键与保留条目同键）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T89（丢弃坏条目后默认键与保留条目同键）。
 
-### 41. 桌面首次启动引导（T90）— `[!]`
+### 41. 桌面首次启动引导（T90）— `[x]`
 
 - `app/src/session/Onboarding.test.tsx` 2/2、`app/src/net/catalog.test.ts` 8/8。
-- 未解决：`TASKS.md` T90（终端登录后不重新探测、唯一机器断线后缓存未清、登录与列表无共同序号）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T90（终端登录后不重新探测、唯一机器断线后缓存未清、登录与列表无共同序号）。
 
 ### 42. 应用图标（T91）— `[x]`
 
 - `app/scripts/gen-icon.py` 生成桌面、iOS（RGB 无透明 1024）、Android 前景与单色层；`nsh check` 接受按平台的 `icon`；托盘三态模板 SVG，`app/src/tray/icon.test.ts` 2/2。打包产物中的图标在 T94 发布时核对。
 
-### 43. 更新检查（T92）— `[!]`
+### 43. 更新检查（T92）— `[x]`
 
 - `core/src/update.rs` 单测 3/3；`app/src/settings/UpdateCard.test.tsx` 4/4；2026-12-16 实测 GitHub 接口返回 `v0.1.0` 与发布页地址。
-- 未解决：`TASKS.md` T92（第 3 轮测试缺口审后已补，未复审）。
+- 原未解决（T139b 复审通过，已修）：`TASKS.md` T92（第 3 轮测试缺口审后已补，未复审）。
 
 ### 发布前核对（T93）
 
@@ -319,3 +320,160 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - 构建机：`release.yml` 只有 macOS、Windows、Linux 三个任务，跑在组织级自托管 runner（`mac-signing`、`elysia-windows`、`omarchy-amd64`，2026-12-16 均在线）；`elysia-windows` 不是本机。`v0.1.0` 的 Android `.apk` 不来自流水线。
 - 未做：Mac 与 Omarchy 上的测试和 runner 上的 nsh 版本核对（本会话没有 `ELY_REMOTE_*` 环境变量，连不上）；打包应用的真实 agent 冒烟。
 - 不在本轮：客户端文件读写与终端能力、建会话时传 MCP 服务器（A50）；限额识别与到点恢复；真正的中途插话与对话回退（A51 只做停止并发送、只回退文件）；`ely check` 命令行输出没有改成能力表（能力表经 `agents.list` 的 `caps` 下发）；首次启动引导只显示登录状态，登录在设置的 agent 页。
+
+## 0.1.3（44–60）
+
+日期：2026-12-19。状态：`[x]` 在所述测试场景下通过，`[!]` 不等于通过，`[ ]` 未做。各条的端到端流程跑在 `ely-stub` 测试桩上，真实 agent 只用于目录与自检。
+复跑（T140，最后一次代码修改之后）：
+- Windows 本机：Core 41 组 453 通过、0 失败（11 忽略）；clippy `-D warnings` 通过；app `nsh check` 通过，`nsh test .` 756/756；`nsh package --target windows`（含更新 zip）与 `--target android` 成功。
+- Mac：Core 42 组 479 通过、0 失败（12 忽略）；clippy 通过；`nsh test .` 756/756；ely-app 与 tailnet 测试通过；`nsh package --target macos`（含更新 tar.gz）与 `--target ios` 成功（未签名，签名在发布流水线）。
+- Omarchy：Core 42 组 484 通过、0 失败；clippy 通过；`nsh test .` 756/756；ely-app 8/8、tailnet 通过；`nsh package --target linux` 成功。
+- `python -B scripts/invariants.py`：653 个 bug、89 条不变量，0 错误。
+- I71：`core/tests/packaging.rs` Windows 5/5、Mac 6/6、Omarchy 7/7（按平台启用）；变异（stop.nsh 去掉目录前缀的分隔符、package.sh 改 `trap … ERR`、忽略钥匙串还原失败）各被抓到。
+
+### 44. 一次性自动化到点开会话，前端关闭时同样运行 — `[x]`
+
+- `core/tests/protocol/automations.rs` `t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failures`（Core 内调度，无前端连接时到期即开会话，`Meta.automation` 记自动化 id，一次性开成即关）；`app/src/automations/Automations.test.tsx`「the automations row sits under New session, marks unread and running runs, and runs stay out of the folder groups」「an open automation lists its runs with title, state and unread dot; one opens its session (T130)」。
+
+### 45. 主 agent 建每天 09:00 的自动化，能列出与删除 — `[x]`
+
+- `core/tests/protocol/mcp.rs` `t113_ely_mcp_manages_the_folder_automations_and_loads_skills`（`ely mcp` 的 `automation_create`/`automation_list`/`automation_delete` 经 `/api/automations`，沿用会话的文件夹、agent、模型与权限）；`core/tests/session_mcp.rs` `t109_t113_main_sessions_get_ely_mcp_and_the_enabled_servers_the_agent_takes_and_workers_and_forks_get_none`；`Automations.test.tsx`「each automation is one row: agent and error marks, …」。主 agent 为测试桩，真实 agent 调工具未测。
+
+### 46. 文件夹忙时等待；错过 3 次只补 1 次；占用时写明自动化并给链接 — `[x]`
+
+- `t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failures`；`core/src/automations` `t112_a_recorded_run_merges_earlier_due_runs_turns_a_one_time_rule_off_and_keeps_its_failure`；`core/src/automations/props.rs` `t111_every_runs_on_its_grid_once_after_the_last_run`；`Automations.test.tsx`「a folder held by an automation's run names it in the input card with a link that opens the run (A84, T129)」。
+
+### 47. 规则的下次运行时刻（属性测试）— `[x]`
+
+- `core/src/automations/props.rs`：`t111_daily_runs_at_its_local_time_on_its_days_and_nothing_in_between`、`t111_every_runs_on_its_grid_once_after_the_last_run`、`t111_once_is_due_at_its_local_time_until_it_runs`、`t111_a_skipped_time_runs_an_hour_later_and_a_repeated_time_runs_once`（夏令时跳过的 02:30 记为 03:30，重复的只取第一次）、`t130_a_daily_rules_later_runs_are_each_next_after_the_one_before_within_two_days`。
+
+### 48. MCP 页 stdio 服务器、工具数、停用、缺变量 — `[x]`
+
+- `core/tests/mcp.rs` `a_stdio_server_lists_every_page_of_tools_with_its_variables_filled_in`（另有 http、sse 两条）；`core/src/mcp/tests.rs` `variables_expand_and_missing_ones_are_named_once_in_order`；`core/tests/session_mcp.rs`（启用的服务器交给主会话、停用的不交）；`app/src/settings/McpPage.test.tsx`「rows show the name, the command or address, missing variables and the switch (T131)」。agent 调用工具用测试桩记录收到的 `mcpServers`，真实 agent 调用未测。
+
+### 49. 技能出现在技能页与 `/` 菜单，停用后不再列出 — `[x]`
+
+- `core/src/skills.rs` `t110_listing_reads_both_places_and_a_usable_folder_skill_wins_a_shared_name` 等；`core/tests/session_attach.rs` `t110_a_skill_reaches_the_agent_as_one_text_block_and_the_thread_keeps_its_name`；`app/src/settings/SkillsPage.test.tsx`「skills group by source, …」；`app/src/composer/Extras.test.tsx`「the / menu shows each command's argument hint, then the enabled skills under Skills; …」。
+
+### 50. 20,000 个文件里 `@` 找得到；句中触发；文件夹只写文字 — `[x]`
+
+- `core/src/files/tests.rs` `find_answers_within_two_seconds_in_a_repository_of_20000_files`；`app/src/composer/Extras.test.tsx`「an @ word lists the session's files, …」「a folder is offered too, and picking it writes @folder/ as text only …」；`app/src/composer/state.props.test.ts`「I79 reference property: …」；`app/src/ui/design.props.test.tsx`「T136: on a real window the @ menu opens for the word the caret sits in mid-sentence, …」（Linux 真窗口见 58）。
+
+### 51. 新会话 `/` 列出最近会话的命令与技能；Core 重启后仍在 — `[x]`
+
+- `app/src/composer/suggest.props.test.ts`「I80 recent property: …」；`core/tests/session.rs` `commands_outlive_a_core_restart`；`Extras.test.tsx`「the / menu shows each command's argument hint, …」。
+
+### 52. 发送键 — `[x]`
+
+- `app/src/composer/Queue.test.tsx`「the send key (A77): with Return set, Return sends and Shift+Return breaks the line; with Ctrl+Return set, …」及同文件 Ctrl+Return 排队编辑两条；设置存 `settings.sendKey`。
+
+### 53. 草稿 — `[x]`
+
+- `Queue.test.tsx`「drafts (A78): …」「new-session drafts (A78): …」；`app/src/composer/state.props.test.ts`「I82 draft property: …」。
+
+### 54. 额度限制等待 — `[x]`
+
+- `core/tests/session_goal.rs` `t114_goal_waits_out_a_usage_limit_across_a_restart_and_retries_behind_the_note`（不计入重试，按重置时刻等待，`Meta.retry_at`，重启后接着等，排队消息不发出）；`core/src/acp/event` 的 `i78_usage_limits_and_their_resets_are_read_exactly`。
+
+### 55. 累计花费 — `[x]`
+
+- `app/src/composer/Extras.test.tsx`「the context ring's hint adds the session cost the agent reports」。
+
+### 56. 不变量与属性测试 — `[x]`
+
+- `python -B scripts/invariants.py`：653 个修过的 bug、89 条不变量，0 错误；每条 bug 归到一条不变量，每条不变量都有测试。结论：反例已修 23、已证明 3、未证明 63（未证明的写明原因）。I71 由 T140 补 `core/tests/packaging.rs`。
+
+### 57. 自动化保留最近 20 次运行 — `[x]`
+
+- `core/tests/session_automation.rs` `t112_a_run_ends_its_agent_after_its_turn_and_only_the_newest_20_runs_stay`（第 21 次结束后删第 1 次连同检查点，置顶的保留；运行一轮结束结束其 agent 进程）。
+
+### 58. 新界面的 fixture 测试：无头与三平台真窗口 — `[!]`
+
+- `app/src/ui/design.props.test.tsx`。无头 10/10；`--target windows` 10/10；`--target macos` 10/10；`--target android`（模拟器 emulator-5554）10/10；`--target ios`（模拟器，验收不要求）8/10，自动化编辑器三个框在 30 秒内没输完、句中 `@` 失败。
+- 未通过：`--target linux` 2/10。Omarchy（Hyprland，`hyprctl eval` 加全部浮动规则）上改尺寸不生效，窗口停在 1000×700，7 个尺寸场景在第一次改尺寸即失败；句中 `@` 在 Linux 失败。原因未能归到产品或驱动（I70，T136「信息不足」）。
+- T140 修的测试问题：真窗口按墙钟跑，一轮核对超过 1 分钟时「In 2m」等文字中途变化，Windows 上报假重叠与「两轮时钟都变」。改为测试给应用手动时钟（`open` 的 `clock: {}`），只随测试的等待走；中途变了的时钟文字不判重叠、整轮重跑，至多 3 轮。
+
+### 59. 0.1.2 的 74 个 [!] 条目再审表 — `[x]`
+
+- 结论：已修 64、作废 3、仍未解决 7（均为环境或实拍）。依据：TASKS.md T139a、T139b 各批结论。
+
+| 条目 | 结论 | 去向或原因 |
+| --- | --- | --- |
+| T01 | 已修 | T116、T117 |
+| T02 | 仍未解决 | 环境：pi、omp、devin、grok、droid、kimi 在三台机器都没有账号或 API key |
+| T04 | 已修 | T116、T117 |
+| T05 | 已修 | T116、T117 |
+| T06 | 已修 | T116、T117 |
+| T07 | 仍未解决 | 环境：测试机没有 ≥ 120 Hz 的实体屏；脚本问题已在 T139 修 |
+| T08 | 仍未解决 | 环境：要已登录 Workers Free 账号的浏览器点一次部署按钮 |
+| T09 | 仍未解决 | 环境：没有 Tailscale 账号，官方控制面未测（Headscale 下已过） |
+| T10 | 已修 | T16、T55、T116、T117 |
+| T11 | 已修 | T16、T55、T116、T117 |
+| T12 | 已修 | T16、T55、T116、T117 |
+| T13 | 已修 | T16、T55、T116、T117 |
+| T15 | 已修 | T16、T55、T116、T117 |
+| T16 | 已修 | T16、T55、T116、T117 |
+| T17 | 已修 | T117；Found 不含文件戳为已记限制 |
+| T18 | 已修 | T16、T55、T116、T117 |
+| T19 | 已修 | T55、T114、T119、T120、T139a |
+| T20 | 已修 | T117、T139b（B649）；长命令起点按整秒比较为已记限制（V45） |
+| T21 | 已修 | T55、T114、T119、T120、T139a |
+| T22 | 已修 | T55、T114、T119、T120、T139a |
+| T23 | 已修 | T133 |
+| T24 | 作废 | 演示页 `app/src/demo/Motion.tsx` 随 T77 删除 |
+| T25 | 已修 | T133 |
+| T26 | 已修 | T117、T27 |
+| T27 | 已修 | T133、T139b（B650） |
+| T28 | 已修 | T133、T139a |
+| T29 | 已修 | T133、T139a |
+| T30 | 作废 | `FloatPanel` 随 T85 删除 |
+| T31 | 已修 | T133、T139a |
+| T32 | 已修 | T133、T139a |
+| T33 | 已修 | T124、T139a |
+| T34 | 已修 | T135 |
+| T35 | 已修 | T120、T124 |
+| T36 | 已修 | T138 |
+| T38 | 已修 | T138 |
+| T39 | 仍未解决 | 环境：没有 Tailscale 账号，官方控制面与应用内交互登录未测；代码遗留已在 T138 修 |
+| T40 | 已修 | T124、T138 |
+| T41 | 已修 | T138、T139a |
+| T46 | 仍未解决 | 环境：Omarchy 虚拟机最高 74.99 Hz，没有 ≥ 120 Hz 实体屏；测试假阳性已在 T139 修 |
+| T50d | 作废 | 浮层被停靠面板取代，输入区预算由 V85（T124）给出 |
+| T51 | 已修 | T56 |
+| T54 | 已修 | T55、T117 |
+| T55 | 已修 | T55、T117 |
+| T58 | 已修 | T46、T124 |
+| T59 | 已修 | T117 |
+| T60a | 已修 | T117 |
+| T60c | 已修 | T120 |
+| T63a | 已修 | T124 |
+| T64 | 仍未解决 | 未做：手机与 macOS/Linux 真窗口实拍；真实 agent 中途换模型只测了 codex |
+| T67 | 已修 | T118 |
+| T68 | 已修 | T118 |
+| T69 | 已修 | T118 |
+| T70 | 已修 | T118 |
+| T71 | 已修 | T118 |
+| T72 | 已修 | T118、T139b（B651–B653） |
+| T74 | 已修 | T120 |
+| T76 | 已修 | T120 |
+| T77 | 已修 | T124 |
+| T78 | 已修 | T134 |
+| T79 | 已修 | T134 |
+| T80 | 已修 | T134 |
+| T81 | 已修 | T134 |
+| T82 | 已修 | T134 |
+| T83 | 已修 | T124 |
+| T84 | 已修 | T124 |
+| T85 | 已修 | T134 |
+| T86 | 已修 | T134 |
+| T87 | 已修 | T118（gh 部分无测试，测试机不装 gh） |
+| T88 | 已修 | T135 |
+| T89 | 已修 | T123、T135 |
+| T90 | 已修 | T135 |
+| T92 | 已修 | T135 |
+| T96 | 已修 | T135 |
+| T97 | 已修 | T135 |
+
+### 60. 发布 0.1.3 — `[ ]`
+
+- 未做：按用户 2026-12-18 指示，T139b 与 T140 完成后停在发布前，等用户确认再执行 T141。

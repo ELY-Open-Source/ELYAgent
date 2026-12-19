@@ -955,7 +955,10 @@
   - 批 9 结论（第 1 轮）：T84 的遗留已在 T124 修，T85、T86 在 T134 修，T87 在 T118 修（gh 部分无测试，测试机不装 gh），T88–T90、T92 在 T135（T89② 在 T123）修，复审通过，八条改 [x]。
   - 批 10 结论（第 1 轮）：T96、T97 的第 3 轮修复由 T135 复审，T135 在 T139a 批 4 通过；复审通过，两条改 [x]。
   - 本条结论：74 条中 67 条改 [x]，7 条仍是环境阻塞保留 [!]：T02（其余 CLI 无账号或 API key）、T07（120 Hz 屏）、T08（部署按钮要已登录 Cloudflare 的浏览器）、T09 与 T39（无 Tailscale 账号）、T46（120 Hz 屏）、T64（手机与 macOS/Linux 真窗口实拍、真实 agent 中途换模型只测 codex）。代码改动：批 1 `check.rs` 的 blocked.txt 读错（B649），批 4 Flow 打开读页（B650），批 7 回退与检查点（B651–B653）。
-- [ ] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。
+- [x] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。
+  - 实现：`core/tests/packaging.rs`（I71，8 个测试，按平台启用：release.yml 每个任务先跑 `packaging/nsh.sh` 再用 nsh、nsh.sh 的版本与 nsh.json 一致；nsh.sh 只解开校验和相符的下载（桩 curl/uname，对、错、资产下载失败、校验和下载失败）；manifest 任务只在发布有 APK 时写 Android 链接（Linux）；iOS 打包 10 个失败点 × 2 种原钥匙串列表都还原列表（Unix）；stop.nsh 只结束安装目录里的进程（Windows，复制 ely-stub 为目录内外的同名与异名程序）；iOS 图标无 alpha、声明无非豁免加密；应用声明代码用到的能力；文本文件为 LF、remote.py 固定主机密钥）。I71 测试格与结论（未证明）已改，invariants.py 0 错误。`docs/acceptance.md`：25–43 的 17 条由 [!] 改 [x]（T139b 复审通过），新增「0.1.3（44–60）」。agents.md 补 packaging.rs 一句。
+  - 复跑中修的测试问题：clippy 报 `packaging.rs` 的 `filter().last()`，改 `rfind`。`design.props.test.tsx` 真窗口按墙钟跑，Windows 一轮核对超过 1 分钟时「In 2m」变「In 1m」，报假重叠与「两轮时钟都变」；改为 `open` 给 `clock: {}` 手动时钟（Windows、macOS、iOS 模拟器实测接受），时钟文字中途变了不判重叠、整轮重跑至多 3 轮。T140 的 full.sh 用了 `hyprctl keyword`，新解析器拒绝，改 `hyprctl eval` 后重跑 Linux。
+  - 结果：见 `docs/acceptance.md`「0.1.3（44–60）」的复跑行与 58。Linux 真窗口 2/10 仍为 I70 已记的限制（Hyprland 上改尺寸不生效，句中 `@` 失败），58 保持 [!]；iOS 模拟器设计测试 8/10（验收不要求）。60（发布）待用户确认。
 
 ### 9.8 发布
 

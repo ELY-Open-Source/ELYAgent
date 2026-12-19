@@ -7,10 +7,10 @@ import { NUDGE, nudge } from "./motion";
 type App = Awaited<ReturnType<typeof open>>;
 type Box = { x: number; y: number; width: number; height: number };
 
-/** A new screen: its fixture, how to bring it up, the view that holds it, the views that tell its repeats apart (`parts`), the view it scrolls in, the fixed or computed texts it must show uncut (`must`; headless each against `probe.fixture.tsx`), one of them checked against the fixture's own `line-probe` on real windows too (`line`), selectors whose text follows the wall clock (`ticks`), and whether only desktops have it. */
+/** A new screen: its fixture, how to bring it up, the view that holds it, the views that tell its repeats apart (`parts`), the view it scrolls in, the fixed or computed texts it must show uncut (`must`; headless each against `probe.fixture.tsx`), one of them checked against the fixture's own `line-probe` on real windows too (`line`), selectors whose text follows the clock (`ticks`; the test moves the app's manual clock by its waits), and whether only desktops have it. */
 type Scene = { name: string; fixture: string; storage?: Record<string, string>; scope: string; parts?: string[]; scroll?: string; must: string[]; line?: string; ticks?: RegExp; desktop?: boolean; show: (app: App) => Promise<void> };
 
-/** The timeline's hour marks and the "In 5m" of the next run move with the minute a real window runs in. */
+/** The timeline's hour marks and the "In 5m" of the next run move with the minute of the app's clock. */
 const CLOCK = /^text:(\d\d:\d\d|In .+)$|\bIn \d+[mh]\b/;
 
 const SCENES: Scene[] = [
@@ -164,6 +164,9 @@ const cut = (app: App, scene: Scene, box: Box & { clipped: boolean }, scrolls: b
 const holds = (app: App, scene: Scene, a: Item & { box: Box }, b: Item & { box: Box }) =>
   app.count(`${a.key} >> ${b.sel}`) > 0 && (b.view === scene.scope || inside(b.box, a.box));
 
+/** A clock text the clock has moved since it was read: the pass that read it runs again. */
+const gone = (app: App, scene: Scene, key: string) => !!scene.ticks?.test(key.slice(key.indexOf(" >> ") + 4)) && app.count(key) === 0;
+
 /** At this scroll: every text and control shown whole lies inside the scene and the window and covers no other but one it holds or that holds it (a control's label, a row's switch); `line` is as wide as its probe or wraps; adds the keys met to `met` (with where each was last) and those shown whole to `whole`; gives where each lies and how many that scroll lie below the scroll view. */
 async function position(app: App, scene: Scene, at: string, window: Box | null, met: Map<string, string>, whole: Set<string>) {
   const scope = app.layout(`id:${scene.scope}`);
@@ -188,6 +191,7 @@ async function position(app: App, scene: Scene, at: string, window: Box | null, 
       expect([`${where} cut: ${lines} line(s) of ${Math.round(box.width)} for ${Math.round(alone.width)}`, lines * box.width >= alone.width - 0.5]).toEqual([`${where} cut: ${lines} line(s) of ${Math.round(box.width)} for ${Math.round(alone.width)}`, true]);
     }
     for (const other of shown) {
+      if ([item, other].some((x) => gone(app, scene, x.key))) continue;
       const nested = area(box, other.box) > 1 && (holds(app, scene, { ...item, box }, other) || holds(app, scene, other, { ...item, box }));
       expect([`${where} over ${other.key} at ${name(other.box)}`, nested || area(box, other.box) <= 1]).toEqual([`${where} over ${other.key} at ${name(other.box)}`, true]);
     }
@@ -215,8 +219,8 @@ const scrolled = (app: App, scroll: string, step: number) =>
     },
   );
 
-/** Scrolls `scene` through to its end (a scroll that stays with content below fails): each text and control it shows is whole at some scroll, and so are its `must` texts and those of `base` but for those whose text the clock moved since; a pass the clock changed a text in runs again; gives the keys shown whole. */
-async function check(app: App, scene: Scene, width: number | null, height: number | null, base?: Set<string>, again = false): Promise<Set<string>> {
+/** Scrolls `scene` through to its end (a scroll that stays with content below fails): each text and control it shows is whole at some scroll, and so are its `must` texts and those of `base` but for those whose text the clock moved since; a pass the clock changed a text in runs again, up to 3 passes; gives the keys shown whole. */
+async function check(app: App, scene: Scene, width: number | null, height: number | null, base?: Set<string>, pass = 1): Promise<Set<string>> {
   const ticking = () => JSON.stringify(app.texts().filter((t) => scene.ticks?.test(literal(t))));
   const clock = ticking();
   const actual = target === "headless" || width === null ? null : app.window(app.windowIds()[0]).state()!.contentBounds.size;
@@ -241,8 +245,8 @@ async function check(app: App, scene: Scene, width: number | null, height: numbe
   }
   if (scroll && moved) await app.scroll(scroll, -moved);
   if (ticking() !== clock) {
-    if (again) throw new Error(`${at}: the clock moved in two passes running`);
-    return check(app, scene, width, height, base, true);
+    if (pass === 3) throw new Error(`${at}: the clock moved in 3 passes running`);
+    return check(app, scene, width, height, base, pass + 1);
   }
   const steady = (k: string) => !scene.ticks?.test(k.slice(k.indexOf(" >> ") + 4));
   const lost = [...met].filter(([k]) => !whole.has(k)).map(([k, box]) => `${k} at ${box}`);
@@ -293,7 +297,7 @@ async function sweep(scene: Scene, phone: boolean, cases: number, onTarget: bool
   const platform = onTarget ? {} : { platform: phone ? ("android" as const) : ("windows" as const) };
   const opened = phone ? { width: 375, height: 667 } : { width: 1000, height: 700 };
   measure = onTarget ? null : await prober();
-  const app = await open(scene.fixture, { ...opened, ...platform, storage: scene.storage ?? {} });
+  const app = await open(scene.fixture, { ...opened, ...platform, storage: scene.storage ?? {}, clock: {} });
   await scene.show(app);
   await probe(app, scene);
   const [w, h] = phone ? [430, 932] : [1600, 1000];
