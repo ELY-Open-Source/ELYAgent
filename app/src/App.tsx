@@ -33,6 +33,7 @@ import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { folderName } from "./session/model";
 import { Onboarding } from "./session/Onboarding";
 import { ThreadHeader } from "./session/ThreadHeader";
+import { needsLogin } from "./settings/AgentLogin";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
 import { IconKey } from "./settings/controls";
@@ -197,8 +198,21 @@ function App(props: { prefs: PrefsStore }) {
     openPage("agents");
   };
   const reloadAgents = () => void catalogs.fetchAgents(activeMachineId()!).catch((e: unknown) => console.error(`app: agents.list for the first-run card failed: ${e}`));
+  /** Reads the first-run card's agents as settings close; only a handshake sees a sign-in made in a terminal, so of the agents the card counts as needing one and not signing in now, one that asked for a login is probed, and a failed streaming self-check runs again. */
+  const recheckAgents = () => {
+    const machine = activeMachineId()!;
+    void catalogs
+      .fetchAgents(machine)
+      .then((res) => {
+        const stale = res.agents.filter((a) => (a.login || needsLogin(a)) && !catalogs.isSigningIn(machine, a.decl.id));
+        const checks = stale.some((a) => a.builtin === false && a.checks?.stream?.result === "fail") ? [catalogs.fetchAgents(machine, true).then(() => undefined)] : [];
+        const probes = stale.filter((a) => a.login).map((a) => catalogs.fetchAgentCatalog(machine, a.decl.id, true).then(() => undefined));
+        return Promise.all([...checks, ...probes].map((p) => p.catch((e: unknown) => console.error(`app: sign-in recheck for the first-run card failed on ${machine}: ${e}`))));
+      })
+      .catch((e: unknown) => console.error(`app: agents.list for the first-run card failed: ${e}`));
+  };
   const firstRun = () => desktop && canCreate(machines()) && machines().every((m) => m.sessions.length === 0);
-  effect(() => void (!settings.wanted() && untracked(() => firstRun() && activeMachineId() && reloadAgents())));
+  effect(() => void (!settings.wanted() && untracked(() => firstRun() && activeMachineId() && recheckAgents())));
 
   const toggleSettings = () => {
     if (settings.wanted()) return closeSettings(true);

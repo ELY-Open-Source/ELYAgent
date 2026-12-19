@@ -30,6 +30,8 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
     const cat = machineCatalogs((id) => (id ? (cores.get(id) ?? null) : null), () => "m1");
 
     const listSeq = new Map<string, number>();
+    const listCall = new Map<string, number>();
+    const signed = new Map<string, { after: number; info: AgentInfo }>();
     const workflowSeq = new Map<string, number>();
     const catalogSeq = new Map<string, number>();
     const listVersion = new Map<string, number>();
@@ -50,12 +52,13 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
         const key = k === "catalog" ? `${c.m}/${agentOf(c)}` : c.m;
         c.seq = ++next;
         counters.set(key, c.seq);
+        if (k === "list") listCall.set(key, c.seq);
         c.start = listVersion.get(c.m) ?? 0;
       }
     };
-    const pendingList = (m: string) => calls.some((c) => !c.done && c.m === m && kind(c) === "list" && c.gen === (gen.get(m) ?? 0) && c.seq === listSeq.get(m));
+    const pendingList = (m: string) => calls.some((c) => !c.done && c.m === m && kind(c) === "list" && c.gen === (gen.get(m) ?? 0) && c.seq === listCall.get(m));
     const pendingWorkflows = (m: string) => calls.some((c) => !c.done && c.m === m && kind(c) === "workflows" && c.gen === (gen.get(m) ?? 0) && c.seq === workflowSeq.get(m));
-    const info = (id: string): AgentInfo => ({ decl: { id }, found: { path: "/x", version: rng.pick(["1", "2"]) }, caps: { fork: rng.bool() } }) as unknown as AgentInfo;
+    const info = (id: string): AgentInfo => ({ decl: { id }, found: { path: "/x", version: rng.pick(["1", "2"]) }, caps: { fork: rng.bool() }, enabled: { on: rng.bool() } }) as unknown as AgentInfo;
     const agentsReply = (): AgentInfo[] => AGENTS.filter(() => rng.bool()).map(info);
 
     const settle = (c: Call) => {
@@ -73,8 +76,12 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
         c.settle(true, list);
         if (live && workflowSeq.get(c.m) === c.seq) workflows.set(c.m, list);
       } else if (k === "list") {
-        const agents = agentsReply();
-        c.settle(true, { agents, catalog: null } satisfies Agents);
+        const sent = agentsReply();
+        c.settle(true, { agents: sent, catalog: null } satisfies Agents);
+        const agents = sent.map((a) => {
+          const s = signed.get(`${c.m}/${a.decl.id}`);
+          return s && c.seq <= s.after && agentSignature(a) === agentSignature(s.info) ? { ...a, login: s.info.login, caps: s.info.caps, catalog: s.info.catalog } : a;
+        });
         if (live && listSeq.get(c.m) === c.seq) {
           latest.set(c.m, agents);
           const next = new Map(agents.map((a) => [a.decl.id, agentSignature(a)]));
@@ -95,7 +102,8 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
         if (!cache.has(c.m)) cache.set(c.m, new Map());
         cache.get(c.m)!.set(id, { catalog, sig });
         const listed = latest.get(c.m);
-        if (listed) latest.set(c.m, listed.map((a) => (a.decl.id === id && agentSignature(a) === sig ? mine : a)));
+        if (listed) latest.set(c.m, listed.map((a) => (a.decl.id === id && agentSignature(a) === sig ? { ...a, login: mine.login, caps: mine.caps, catalog: mine.catalog } : a)));
+        signed.set(`${c.m}/${id}`, { after: listCall.get(c.m) ?? 0, info: mine });
       }
       log.push(`answer ${c.method} ${c.m}#${c.seq}`);
     };
@@ -132,6 +140,8 @@ test("I54 property: only the newest agents.list, catalog and workflows.list repl
         workflows.delete(m);
         listVersion.delete(m);
         listSeq.delete(m);
+        listCall.delete(m);
+        for (const k of [...signed.keys()]) if (k.startsWith(`${m}/`)) signed.delete(k);
         workflowSeq.delete(m);
         cat.drop(m);
         log.push(`drop ${m}`);

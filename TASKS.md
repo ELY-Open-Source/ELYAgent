@@ -839,7 +839,15 @@
   - 第 3 轮实现（第 2 轮被拒 6 项，advisor (b) 判断根因：撤销点 ref 与 session.json 两份状态，删 ref 兼作「撤销已完成」标记；采纳其方案）：撤销改为恢复文件 → 保存 meta → 删 ref（`Spot::unmark`，期间仍算回退中），ref 只作清理；重试沿用已有 undo 时把私有索引读成它的树，只删它有的文件，undo 不在时按新回退建 undo；`Partly` 只剩中途失败一种；ref 被外部删掉时撤销清掉 undoable、`Run.rewound` 不动；审批测试等拒绝落在另一会话时再看；文档行号与 I21/B550/V09 表述改正。B560–B561。
   - 假设（T134）：恢复文件之后、保存 session.json 之前 Core 被杀，session.json 落后一步，下一轮提示词可能仍告诉 agent 已回退；要消除需先写意图再动文件，超出本条。
   - 第 3 轮复审未过，未解决（交 T139a）：① `Spot::unmark` 在恢复之外另起，按会话路径重新调 `git update-ref -d`，不核对目录、不绑定刚恢复的仓库；其间会话目录被换成指向另一仓库副本的链接时，删掉的是副本的同名 ref，原仓库的留下，调用仍返回成功；② I21 把两个窗口混写：保存之后、删 ref 之前停机只留下 ref（undoable 已为 None，再撤销回 Invalid），可重做的是恢复文件后、保存前的窗口；③ `an_undo_cut_before_its_save_is_done_again` 手工写回 session.json 并重建 ref，把删 ref 挪回保存前也能通过，抓不到 B561 的顺序回归，须在保存失败或停在保存前时直接检查 ref。
-- [ ] T135 [!] 复审批次 8（前端）：T34 T51 T88 T89 T90 T92 T96 T97。
+- [x] T135 [!] 复审批次 8（前端）：T34 T51 T88 T89 T90 T92 T96 T97。
+  - 第 1 轮核对与实现：T34① 已修（`catalog.ts` `fetchAgentsList` 的过期回复经 `resolveSuperseded` 交出更新的结果，设置页与输入区拿到同一份）；T34② 已修（`actions.ts` `updateAgent` 自己带 `fresh` 重读列表，设置页关了也同步输入区）；T51 的 Esc 焦点问题在 T56 修复并过审；T89② 在 T123 修复（B469，读入时与保留条目同键的默认键清空）；T88、T89①③、T90①⑤、T92、T96、T97 是第 3 轮审后已修未复审，随本条复审；T90③ 当前机器变空时按上次就绪的机器清缓存（B562）；T90④ 登录回复应用后抬高列表序号，此前发出的列表回复让给它（B563）；T90② 首次启动卡片重读列表后对仍需登录的 agent 带 refresh 探目录（B564）。假设：当前机器换到别台后原机器断线重连，切回前它的列表缓存仍是上一条连接的，新回复到达前沿用，不在本条范围。
+  - 第 2 轮实现（第 1 轮被拒 6 项）：T90② 关设置时 `recheckAgents` 按卡片的 `needsLogin` 规则挑出需登录且不在登录中（`isSigningIn`）的 agent，login 为真的带 refresh 探目录，自检失败的经整表 refresh 重跑自检；轮询与重试仍只读列表（`reloadAgents`），不重跑自检；T90④/T34② 不再抬高整机列表序号，改为记下登录回复的 agent 与此前最后发出的列表请求（`signedIn`），此前发出的列表回复里该 agent（同签名）取登录记录、其余照常落地；T97 文件夹失败只在它与所有上级都展开时显示，收起文件夹清掉其下的报错（`shown`）；B562 表述限定到 listedAgents；文档行号按 HEAD diff 重排并补 listedAgents、登录段与 drop 的定位。B565–B566。
+  - 第 3 轮实现（第 2 轮被拒 4 项，advisor (b) 判断根因：一条 AgentInfo 混了设置、握手、自检三种来源的字段，两处按整条替换；采纳其方案）：`handshake` 只合并握手字段（login、caps、catalog），探测回复落到列表（`syncAgentCaps`）与列表落到此前的探测（`kept`）共用它；保护扩到所有被接受的探测与登录回复（`shook`）；recheck 的自检重跑只看流式自检失败，与 login 无关，两件可以都做，卡片在 checking 期间自己轮询；收起文件夹时其下失败的子文件夹一并收起，失败在上级收起期间到达时该文件夹收起，再展开时重新列出；文档定位与 B564 表述改正。B567–B568。
+  - 假设（T135）：握手字段没有 Core 给的序号，前端按探测回复落地的先后排序；探测握手之后、回复落地之前若一次会话 prompt 把 login 翻回 true 并由更新的列表带到，晚到的探测回复会把它盖成 false，直到下一次列表。
+  - 第 3 轮未过（报告 n2te4kv2zptcughm4rr6nthi），留 T139a：
+    1. 应用内登录在关设置后完成时，`handshake` 丢掉登录回复的 `checking=true`。Core 登录成功后会启动自检，但 Agent 页已卸载，卡片只在看到 checking 时轮询，所以旧的 stream=fail 留下。
+    2. Agent 页的整表 refresh 正在检查、流式步骤已因未登录失败时，在终端登录并关设置，第二次 refresh 跳过检查中的 agent。旧检查结束后 stream=fail 留下，没有一次在登录之后开始的自检。
+    3. R3 测试与 I54 属性用例没有给 `AgentInfo.catalog` 赋值，`catalog: probe.catalog` 换成 `listed.catalog` 的变异抓不到。
 - [ ] T135a 桌面侧栏改版与可调宽度（用户 2026-12-18 指示，参照用户给的 Quire 侧栏图，按紧凑桌面尺寸）：新会话为实心主键带快捷键提示；自动化行带计数；分区标题用等宽大写小字；当前文件夹展开带树线，行尾右对齐等宽相对时间；底部机器卡（机器、Cloudflare/Tailscale、Core 状态、更新），替代图中模型卡与资料行（模型按会话在输入卡片选，设置行已在）；侧栏右缘拖动或方向键调宽，默认 280、范围 220–420，双击复位，存本机，只在桌面端；文案 writer。
 - [ ] T136 设计终审（A86）：按 PRD 验收 58 给新界面写 fixture 测试（I69、I70），在无头与 Windows、macOS、Linux 真窗口跑，Android 模拟器实拍；问题当场修。
 

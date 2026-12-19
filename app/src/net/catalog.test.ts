@@ -436,3 +436,143 @@ test("a sign-in reply updates the listed agent's login, and the machine's listed
   await Promise.resolve();
   expect(store.listedAgents("local")?.[0]?.login).toBe(false);
 });
+
+test("T135 T90③: the machine's listed agents are forgotten when it drops while it is the active one and the active machine becomes none", async () => {
+  const listed = signal(true);
+  const active = signal<string | null>("local");
+  let login = true;
+  const agent = { decl: { id: "claude", name: "Claude", detect: "claude", command: ["claude"] }, found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } } };
+  let answer: (() => void) | null = null;
+  const fakeCore = {
+    listed: () => listed(),
+    call: (method: string) => {
+      if (method === "agents.list") {
+        const value = { agents: [{ ...agent, login }], catalog: null };
+        return answer === null ? Promise.resolve(value) : new Promise((done) => (answer = () => done(value)));
+      }
+      if (method === "workflows.list") return Promise.resolve([]);
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => active());
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.listedAgents("local")?.[0]?.login).toBe(true);
+  active.set(null);
+  listed.set(false);
+  login = false;
+  answer = () => {};
+  listed.set(true);
+  active.set("local");
+  expect(store.listedAgents("local")).toBe(null);
+  answer!();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.listedAgents("local")?.[0]?.login).toBe(false);
+});
+
+test("T135 T90④: a list reply sent before a sign-in answered does not put the login back", async () => {
+  const agent = { decl: { id: "claude", name: "Claude", detect: "claude", command: ["claude"] }, found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } } };
+  let calls = 0;
+  let late!: () => void;
+  const fakeCore = {
+    listed: () => true,
+    call: (method: string) => {
+      if (method === "agents.list") {
+        calls += 1;
+        const value = { agents: [{ ...agent, login: true }], catalog: null };
+        return calls === 1 ? Promise.resolve(value) : new Promise((done) => (late = () => done(value)));
+      }
+      if (method === "agents.login") return Promise.resolve({ agents: [{ ...agent, login: false }], catalog: { models: [], current: null, levels: [] } });
+      if (method === "workflows.list") return Promise.resolve([]);
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
+  await Promise.resolve();
+  await Promise.resolve();
+  const old = store.fetchAgents("local", { fresh: true });
+  await store.fetchAgentCatalog("local", "claude", true, "web");
+  expect(store.listedAgents("local")?.[0]?.login).toBe(false);
+  late();
+  const got = await old;
+  expect(got.agents[0]?.login).toBe(false);
+  expect(store.listedAgents("local")?.[0]?.login).toBe(false);
+});
+
+test("T135 R2 sign-in: a list reply sent before a sign-in answered keeps the signed-in agent and takes the rest, so another agent's change still lands; a sign-in on its way is told", async () => {
+  const one = { decl: { id: "a", name: "A", detect: "a", command: ["a"] }, found: { id: "a", path: "/bin/a", version: { Ok: "1.0" } }, enabled: { on: true } };
+  const two = { decl: { id: "b", name: "B", detect: "b", command: ["b"] }, found: { id: "b", path: "/bin/b", version: { Ok: "1.0" } }, enabled: { on: true } };
+  let calls = 0;
+  let late!: () => void;
+  let signed!: () => void;
+  const fakeCore = {
+    listed: () => true,
+    call: (method: string) => {
+      if (method === "agents.list") {
+        calls += 1;
+        if (calls === 1) return Promise.resolve({ agents: [{ ...one, login: true }, { ...two, login: false }], catalog: null });
+        const value = { agents: [{ ...one, login: true }, { ...two, login: false, enabled: { on: false } }], catalog: null };
+        return new Promise((done) => (late = () => done(value)));
+      }
+      if (method === "agents.login") return new Promise((done) => (signed = () => done({ agents: [{ ...one, login: false }], catalog: { models: [], current: null, levels: [] } })));
+      if (method === "workflows.list") return Promise.resolve([]);
+      return Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
+  await Promise.resolve();
+  await Promise.resolve();
+  const login = store.fetchAgentCatalog("local", "a", true, "web");
+  expect(store.isSigningIn("local", "a")).toBe(true);
+  const fresh = store.fetchAgents("local", { fresh: true });
+  signed();
+  await login;
+  expect(store.isSigningIn("local", "a")).toBe(false);
+  late();
+  await fresh;
+  const listed = store.listedAgents("local")!;
+  expect(listed.find((x) => x.decl.id === "a")?.login).toBe(false);
+  expect(listed.find((x) => x.decl.id === "b")?.enabled.on).toBe(false);
+});
+
+test("T135 R3 handshake: a probe or sign-in sets login, caps and catalog of the same agent while a list sent before keeps its switch, in either landing order", async () => {
+  const one = { decl: { id: "a", name: "A", detect: "a", command: ["a"] }, found: { id: "a", path: "/bin/a", version: { Ok: "1.0" } } };
+  for (const signIn of [true, false]) {
+    for (const probeFirst of [true, false]) {
+      let calls = 0;
+      let list!: () => void;
+      let probe!: () => void;
+      const fakeCore = {
+        listed: () => true,
+        call: (method: string) => {
+          if (method === "workflows.list") return Promise.resolve([]);
+          const shook = { agents: [{ ...one, login: false, enabled: { on: true }, caps: { auth: [], fork: true } }], catalog: { models: [], current: null, levels: [] } };
+          if (method === "agents.login") return new Promise((done) => (probe = () => done(shook)));
+          if (method === "agents.list" && calls++ === 0) return Promise.resolve({ agents: [{ ...one, login: true, enabled: { on: true } }], catalog: null });
+          if (method === "agents.list" && calls === 2 && !signIn) return new Promise((done) => (probe = () => done(shook)));
+          return new Promise((done) => (list = () => done({ agents: [{ ...one, login: true, enabled: { on: false } }], catalog: null })));
+        },
+      } as unknown as Core;
+      const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
+      await Promise.resolve();
+      await Promise.resolve();
+      const shaking = store.fetchAgentCatalog("local", "a", true, signIn ? "web" : undefined);
+      const fresh = store.fetchAgents("local", { fresh: true });
+      if (probeFirst) {
+        probe();
+        await shaking;
+        list();
+        await fresh;
+      } else {
+        list();
+        await fresh;
+        probe();
+        await shaking;
+      }
+      const a = store.listedAgents("local")!.find((x) => x.decl.id === "a")!;
+      const label = `${signIn ? "sign-in" : "probe"} ${probeFirst ? "first" : "last"}`;
+      if (a.enabled.on !== false || a.login !== false || a.caps?.fork !== true) throw new Error(`${label}: ${JSON.stringify(a)}`);
+    }
+  }
+});

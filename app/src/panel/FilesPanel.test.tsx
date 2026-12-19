@@ -226,3 +226,38 @@ test("a folder that failed to list is not listed again when another folder loads
   expect(app.shows("id:files-folder-error")).toBe(false);
   expect(calls()).toBe("locked,src,locked,src");
 });
+
+test("T135 T97: a subfolder's failure counts only while every folder above it is expanded; collapsing a folder clears a failure shown below it and folds its failed subfolders, which list again when expanded", async () => {
+  const app = await open("./FilesPanel.fixture.tsx", VIEW);
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:panel-tab-files");
+  await app.press("id:panel-tab-files");
+  await app.waitFor("id:files-row-t:src");
+  const calls = () => app.accessibility("id:folder-calls")!.label;
+  await app.press("id:files-row-t:src");
+  await app.waitFor("id:files-row-t:src/deep");
+  await app.press("id:files-row-t:src/deep");
+  await app.waitFor("id:files-folder-error");
+  await app.press("id:files-row-t:src");
+  expect(app.shows("id:files-folder-error")).toBe(false);
+
+  await app.press("id:files-row-t:src");
+  await app.waitFor("id:files-row-t:src/deep");
+  expect(calls()).toBe("src,src/deep");
+  await app.press("id:toggle-hold-locked");
+  await app.press("id:files-row-t:src/deep");
+  await app.waitUntil(() => calls() === "src,src/deep,src/deep");
+  await app.press("id:toggle-hold-locked");
+  await app.press("id:files-row-t:src");
+  await app.press("id:files-row-t:locked");
+  await app.waitFor("id:files-folder-error");
+  await app.press("id:release-tree");
+  await app.wait(50);
+  expect(app.shows("text:list locked: Access is denied. (os error 5)")).toBe(true);
+  expect(app.shows("text:list src/deep: Access is denied. (os error 5)")).toBe(false);
+  await app.press("id:files-row-t:src");
+  await app.waitFor("id:files-row-t:src/deep");
+  await app.press("id:files-row-t:src/deep");
+  await app.waitUntil(() => calls() === "src,src/deep,src/deep,locked,src/deep");
+});

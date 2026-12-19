@@ -14,6 +14,9 @@ export type Catalog = {
 
 const catalogKey = (machineId: string, agentId: string) => `${machineId}\u001f${agentId}`;
 
+/** A listed agent with the fields a handshake sets (login, caps, catalog) taken from a probe that applied later; switches, models and checks stay the list's. */
+export const handshake = (listed: AgentInfo, probe: AgentInfo): AgentInfo => ({ ...listed, login: probe.login, caps: probe.caps, catalog: probe.catalog });
+
 /** Fingerprint of an agent's declaration and installed CLI so recreated or upgraded agents invalidate cached catalogs. */
 export function agentSignature(info: AgentInfo): string {
   return JSON.stringify([info.decl, info.found?.path ?? null, info.found?.version ?? null]);
@@ -53,6 +56,9 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
   const workflowInFlight = new Map<string, { seq: number; promise: Promise<Workflow[]> }>();
   const workflowLatest = new Map<string, { seq: number; list: Workflow[] }>();
   const workflowFailed = new Map<string, { seq: number; error: unknown }>();
+  /** Probe and sign-in replies that applied, per machine and agent, with the last list request issued before; such list replies take their handshake fields. */
+  const shook = new Map<string, Map<string, { after: number; info: AgentInfo }>>();
+  const signingIn = new Map<string, number>();
   const statusTick = signal(0);
   const bumpStatus = () => untracked(() => statusTick.set(statusTick() + 1));
 
@@ -137,9 +143,9 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentCatalogs.set(next);
   };
 
-  /** Puts a probe's reply for one agent, at the same signature, in place of that agent in the machine's listed agents. */
+  /** Puts a probe's handshake fields for one agent, at the same signature, on that agent in the machine's listed agents. */
   const syncAgentCaps = (targetId: string, info: AgentInfo, signature: string) => {
-    const withCaps = (agents: readonly AgentInfo[]) => agents.map((a) => (a.decl.id === info.decl.id && agentSignature(a) === signature ? info : a));
+    const withCaps = (agents: readonly AgentInfo[]) => agents.map((a) => (a.decl.id === info.decl.id && agentSignature(a) === signature ? handshake(a, info) : a));
     const latest = agentLatest.get(targetId);
     if (latest) agentLatest.set(targetId, { seq: latest.seq, value: { ...latest.value, agents: withCaps(latest.value.agents) } });
     bumpStatus();
@@ -156,9 +162,17 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentCatalogSeqs.set(key, seq);
     const startListSeq = latestListSeq.get(targetId) ?? 0;
     const dropGen = dropGens.get(targetId) ?? 0;
+    if (login !== undefined) {
+      signingIn.set(key, (signingIn.get(key) ?? 0) + 1);
+      bumpStatus();
+    }
     const call =
       login !== undefined
-        ? target.call("agents.login", { agent: agentId, method: login })
+        ? target.call("agents.login", { agent: agentId, method: login }).finally(() => {
+            signingIn.set(key, signingIn.get(key)! - 1);
+            if (signingIn.get(key) === 0) signingIn.delete(key);
+            bumpStatus();
+          })
         : target.call("agents.list", refresh ? { catalog: agentId, refresh: true } : { catalog: agentId });
     return call.then((res) => {
       if ((dropGens.get(targetId) ?? 0) !== dropGen || agentCatalogSeqs.get(key) !== seq) return res;
@@ -168,6 +182,8 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       if (!signature) return res;
       setAgentCatalog(targetId, agentId, { catalog: res.catalog, signature });
       syncAgentCaps(targetId, info!, signature);
+      if (!shook.has(targetId)) shook.set(targetId, new Map());
+      shook.get(targetId)!.set(agentId, { after: agentSeqs.get(targetId) ?? 0, info: info! });
       return res;
     });
   };
@@ -196,13 +212,19 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       return Promise.reject(new Error("machine offline"));
     };
     const promise = target.call("agents.list", refresh ? { refresh: true } : {}).then(
-      (res) => {
+      (reply) => {
         if (agentInFlight.get(targetId)?.seq === seq) agentInFlight.delete(targetId);
         const superseded = resolveSuperseded();
         if (superseded) {
           bumpStatus();
           return superseded;
         }
+        const probed = shook.get(targetId);
+        const kept = (a: AgentInfo) => {
+          const s = probed?.get(a.decl.id);
+          return s && seq <= s.after && agentSignature(a) === agentSignature(s.info) ? handshake(a, s.info) : a;
+        };
+        const res = probed ? { ...reply, agents: reply.agents.map(kept) } : reply;
         agentLatest.set(targetId, { seq, value: res });
         bumpStatus();
         syncAgentSnapshots(targetId, res.agents);
@@ -304,14 +326,16 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     const target = coreFor(targetId);
     const ready = Boolean(targetId && target && target.listed());
     if (!ready || !targetId || !target) {
+      const gone = targetId ?? lastReady?.id;
       lastReady = null;
-      if (targetId) {
-        agentSeqs.set(targetId, (agentSeqs.get(targetId) ?? 0) + 1);
-        agentInFlight.delete(targetId);
-        agentLatest.delete(targetId);
-        agentFailed.delete(targetId);
-        workflowSeqs.set(targetId, (workflowSeqs.get(targetId) ?? 0) + 1);
-        workflowInFlight.delete(targetId);
+      if (gone) {
+        agentSeqs.set(gone, (agentSeqs.get(gone) ?? 0) + 1);
+        agentInFlight.delete(gone);
+        agentLatest.delete(gone);
+        agentFailed.delete(gone);
+        shook.delete(gone);
+        workflowSeqs.set(gone, (workflowSeqs.get(gone) ?? 0) + 1);
+        workflowInFlight.delete(gone);
         bumpStatus();
       }
       return;
@@ -331,7 +355,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       latestAgentSigs.set(nextSigs);
     }
     for (const seqs of [agentSeqs, workflowSeqs]) seqs.set(id, (seqs.get(id) ?? 0) + 1);
-    for (const cache of [agentInFlight, agentLatest, agentFailed, workflowInFlight, workflowLatest, workflowFailed]) cache.delete(id);
+    for (const cache of [agentInFlight, agentLatest, agentFailed, workflowInFlight, workflowLatest, workflowFailed, shook]) cache.delete(id);
     if (catalog()?.machine === id) catalog.set(null);
     bumpStatus();
     if (agentCatalogs().has(id)) {
@@ -387,6 +411,12 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return (machineId && agentLatest.get(machineId)?.value.agents) || null;
   };
 
+  /** A sign-in of the agent on the machine is on its way. */
+  const isSigningIn = (machineId: string, agentId: string): boolean => {
+    statusTick();
+    return signingIn.has(catalogKey(machineId, agentId));
+  };
+
   const workflowsFailed = (machineId: string | null | undefined): boolean => {
     statusTick();
     if (!machineId || workflowInFlight.has(machineId)) return false;
@@ -406,6 +436,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     agentsIdle,
     reread,
     listedAgents,
+    isSigningIn,
     workflowsFailed,
     agentCatalog,
     fetchAgents: fetchAgentsList,

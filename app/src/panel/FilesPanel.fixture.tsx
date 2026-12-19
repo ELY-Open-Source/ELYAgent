@@ -14,6 +14,7 @@ const TREES: Record<string, FileEntry[]> = {
     { path: "Cargo.toml", dir: false, changed: false },
     { path: "src", dir: true, changed: false },
     { path: "src/main.rs", dir: false, changed: false },
+    { path: "src/deep", dir: true, changed: false },
     { path: "escape.link", dir: false, changed: false },
     { path: "locked", dir: true, changed: false },
   ],
@@ -72,14 +73,14 @@ function Fixture() {
   const onTree = async (target: FilesTarget, folder: string | null): Promise<FileEntry[]> => {
     if (folder === null) treeCalls.set(treeCalls() + 1);
     else folderCalls.set([...folderCalls(), folder]);
-    if ((holdTree() && folder === null) || (holdLocked() && folder === "locked")) {
+    if ((holdTree() && folder === null) || (holdLocked() && (folder === "locked" || folder === "src/deep"))) {
       await new Promise<void>((r) => (releaseTree = r));
     }
     if (target.session === "s5") {
       throw new Failed({ kind: "too_large", message: "reply is 11500056 bytes; the limit is 4194304" });
     }
-    if (folder === "locked") {
-      throw new Failed({ kind: "io", message: "list locked: Access is denied. (os error 5)" });
+    if (folder === "locked" || folder === "src/deep") {
+      throw new Failed({ kind: "io", message: `list ${folder}: Access is denied. (os error 5)` });
     }
     if (srcGone() && folder === "src") {
       throw new Failed({ kind: "file_not_found", message: "src" });

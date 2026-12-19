@@ -267,6 +267,12 @@ export function FilesPanel(props: FilesPanelProps) {
     if (dropped.size > 0) expanded.set(kept);
   };
 
+  /** The folder's row is on screen: it and every folder above it are expanded. */
+  const shown = (folder: string) => {
+    const parts = folder.split("/");
+    return parts.every((_, i) => expanded().has(parts.slice(0, i + 1).join("/")));
+  };
+
   const loadFolder = async (target: FilesTarget, folder: string) => {
     const key = filesTargetKey(target);
     const req = treeReq;
@@ -283,7 +289,12 @@ export function FilesPanel(props: FilesPanelProps) {
       console.error(`files: listing ${folder} failed for ${key}: ${err}`);
       if (req !== treeReq || activeKey !== key) return;
       failedDirs.add(folder);
-      if (expanded().has(folder)) folderError.set({ folder, error: toFilesError(err, "tree") });
+      if (shown(folder)) folderError.set({ folder, error: toFilesError(err, "tree") });
+      else if (expanded().has(folder)) {
+        const next = new Set(expanded());
+        next.delete(folder);
+        expanded.set(next);
+      }
     } finally {
       if (req === treeReq && activeKey === key) setLoading(folder, false);
     }
@@ -368,7 +379,9 @@ export function FilesPanel(props: FilesPanelProps) {
     const next = new Set(expanded());
     if (next.has(path)) {
       next.delete(path);
-      if (folderError()?.folder === path) folderError.set(null);
+      for (const dir of failedDirs) if (dir.startsWith(`${path}/`)) next.delete(dir);
+      const failed = folderError()?.folder;
+      if (failed === path || failed?.startsWith(`${path}/`)) folderError.set(null);
     } else {
       next.add(path);
       failedDirs.delete(path);
