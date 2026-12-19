@@ -327,6 +327,50 @@ async fn a_rewind_that_fails_part_way_can_be_undone() {
     assert!(!cleared);
 }
 
+/// T118 ②: an undo that fails part way stays on offer as part way, tells the agent nothing, and a second undo brings back the files from before the rewind.
+#[tokio::test]
+async fn an_undo_that_fails_part_way_can_be_tried_again() {
+    let root = workdir("undo-partial");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::create_dir_all(project.join("sub")).unwrap();
+    let (a, b) = (project.join("a.txt"), project.join("sub").join("b.txt"));
+    let write = |v: &str| {
+        fs::write(&a, v).unwrap();
+        fs::write(&b, v).unwrap();
+    };
+    write("one\n");
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    write("two\n");
+    let before = files(&project);
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let Some(held) = hold(&b) else {
+        sessions.delete(&meta.id).await.unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    };
+    let failed = sessions.rewind(&meta.id, None).await;
+    drop(held);
+    let mixed = (fs::read_to_string(&a).unwrap(), fs::read_to_string(&b).unwrap());
+    let state = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let undone = sessions.rewind(&meta.id, None).await;
+    let after = files(&project);
+    let end = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(failed.is_err(), "the undo did not fail: {failed:?}");
+    assert_eq!(mixed, ("two\n".to_owned(), "one\n".to_owned()), "a.txt came back, b.txt stayed");
+    assert_eq!((state.undoable, state.partly, state.run.rewound), (Some(1), true, None));
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!(after, before);
+    assert_eq!((end.undoable, end.partly), (None, false));
+}
+
 /// T72 ① (B437): an undo deletes the files its rewind brought back; once a prompt ends the rewind, an undo is refused and moves no file (T134 T81②).
 #[tokio::test]
 async fn an_undo_deletes_files_the_rewind_brought_back_and_a_prompt_ends_it() {

@@ -59,6 +59,10 @@ impl Spot<'_> {
         if let Some(index) = index {
             env.push(("GIT_INDEX_FILE", index.as_os_str()));
         }
+        #[cfg(test)]
+        if tests::FAIL.with(|f| f.get()).is_some_and(|c| args.first() == Some(&c)) {
+            return Err(FilesError::Git(format!("git {} refused by the test", args[0])));
+        }
         run_env(self.dir, args, ok, &env)
     }
 
@@ -81,7 +85,7 @@ impl Spot<'_> {
         done
     }
 
-    /// Records the files under the directory now as a commit through the new private index `index` started from `from` (HEAD when None), with `from` as its parent: its files are recorded even if ignored now, other ignored files are not; the user's index, HEAD and branches stay as they are.
+    /// Records the files under the directory now as a commit through the new private index `index` started from `from` (HEAD when None), with `from` as its parent: its files are recorded even if ignored now, other ignored files are not, and Core's data directory never is; the user's index, HEAD and branches stay as they are.
     fn commit(&self, index: &Path, from: Option<&str>) -> Result<String, FilesError> {
         let start = match from {
             Some(commit) => commit.to_owned(),
@@ -101,7 +105,7 @@ impl Spot<'_> {
         let mut add = vec!["-c", "core.autocrlf=false", "add", "-A", "--"];
         add.extend(spec.iter().map(String::as_str));
         self.git(&add, &[0], Some(index))?;
-        if let Some(p) = self.exclude.as_ref().filter(|_| ignored) {
+        if let Some(p) = &self.exclude {
             self.git(&["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", &format!(":(literal){p}")], &[0], Some(index))?;
         }
         let tree = text(self.git(&["write-tree"], &[0], Some(index))?)?;
@@ -175,7 +179,7 @@ impl Spot<'_> {
         Ok(PathBuf::from(text(self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"], &[0], None)?)?))
     }
 
-    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, a child of the target so it holds every path the restore rewrites or deletes and names what was restored; an undo keeps `undo` (the caller removes it with `unmark` once the session no longer offers it, bound by `undo` to the repository and commit restored from) and deletes only files of its parent (of itself for one without a parent), so files that rewind merely stopped ignoring stay. A `retry` of a rewind that failed part way keeps an existing `undo`, which holds the files from before the first try, and deletes only files it holds. An error leaves the files and `undo` as they were.
+    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, a child of the target so it holds every path the restore rewrites or deletes and names what was restored; an undo keeps `undo` (the caller removes it with `unmark` once the session no longer offers it, bound by `undo` to the repository and commit restored from) and deletes only files of its parent (of itself for one without a parent), so files that rewind merely stopped ignoring stay. A `retry` of a rewind that failed part way keeps an existing `undo`, which holds the files from before the first try, and deletes only files it holds. An error leaves the files and `undo` as they were; a restore that fails after changing files is `Partly`, and `undo` then holds the files from before the rewind.
     pub fn rewind(&self, name: &str, retry: bool) -> Result<Option<Partly>, FilesError> {
         pinned(self.dir, || self.indexed(|index| {
             let target = self.need(name)?;
@@ -192,13 +196,14 @@ impl Spot<'_> {
                         self.git(&["read-tree", &undo], &[0], Some(index))?;
                         None
                     }
-                    (_, old) => {
-                        self.mark(UNDO, &now)?;
-                        Some(old)
-                    }
+                    (_, old) => Some(old),
                 }
             };
-            if wanted != held && self.touches(index, &target)? {
+            let restore = wanted != held && self.touches(index, &target)?;
+            if old.is_some() {
+                self.mark(UNDO, &now)?;
+            }
+            if restore {
                 let source = format!("--source={target}");
                 let mut restore = vec!["-c", "core.autocrlf=false", "restore", &source, "--worktree", "--no-overlay", "--"];
                 let spec = self.pathspec();
@@ -210,7 +215,14 @@ impl Spot<'_> {
                     return match old {
                         Some(old) => self.unwind(index, &target, &held, old, e),
                         None if name != UNDO => Ok(Some(Partly(e))),
-                        None => Err(e),
+                        None => match self.changed(index, &target, &held) {
+                            Ok(false) => Err(e),
+                            Ok(true) => Ok(Some(Partly(e))),
+                            Err(r) => {
+                                error!(dir = %self.dir.display(), session = %self.session, error = %r, "cannot tell what the failed undo changed; it counts as part way and can be tried again");
+                                Ok(Some(Partly(e)))
+                            }
+                        },
                     };
                 }
             }
@@ -232,11 +244,15 @@ impl Spot<'_> {
         pinned(self.dir, || self.git(&[&undone.git_dir, "update-ref", "-d", &self.reference(UNDO), &undone.commit], &[0], None).map(drop))
     }
 
+    /// The files no longer match `held`, the tree they had before a restore that failed.
+    fn changed(&self, index: &Path, target: &str, held: &str) -> Result<bool, FilesError> {
+        Ok(self.tree(&self.commit(index, Some(target))?)? != held)
+    }
+
     /// After a failed restore: puts the previous `undo` back and fails when the files still match `held`, else keeps the new `undo` so the files can come back.
     fn unwind(&self, index: &Path, target: &str, held: &str, old: Option<String>, e: FilesError) -> Result<Option<Partly>, FilesError> {
-        let untouched = self.commit(index, Some(target)).and_then(|c| self.tree(&c));
-        match untouched {
-            Ok(t) if t == held => {
+        match self.changed(index, target, held) {
+            Ok(false) => {
                 let back = match &old {
                     Some(c) => self.mark(UNDO, c),
                     None => self.git(&["update-ref", "-d", &self.reference(UNDO)], &[0], None).map(drop),
@@ -252,7 +268,7 @@ impl Spot<'_> {
                     }
                 }
             }
-            Ok(_) => Ok(Some(Partly(e))),
+            Ok(true) => Ok(Some(Partly(e))),
             Err(r) => {
                 error!(dir = %self.dir.display(), session = %self.session, error = %r, "cannot tell what the failed rewind changed; undo returns to the files before it");
                 Ok(Some(Partly(e)))
@@ -291,4 +307,74 @@ pub fn put_back(git: &Path, refs: &[(String, String)]) -> Result<(), FilesError>
     }
     info!(git = %git.display(), refs = refs.len(), "checkpoint refs put back");
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::cell::Cell;
+    use std::process::Command;
+
+    use super::*;
+
+    thread_local! {
+        /// The git subcommand `Spot::git` refuses on this thread.
+        pub(crate) static FAIL: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// A repository `work` with `a.txt` committed, and a session home beside it.
+    fn repo(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = crate::session::canonical(&crate::repo_tmp(name)).unwrap();
+        let (dir, home) = (root.join("work"), root.join("home"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        git(&dir, &["init", "-q"]);
+        fs::write(dir.join("a.txt"), "1").unwrap();
+        (root, dir, home)
+    }
+
+    /// T118 ① (V06): a rewind that fails before restoring anything, here on the check of what it would touch, keeps the undo point of the rewind before it.
+    #[test]
+    fn a_rewind_failing_before_its_restore_keeps_the_earlier_undo() {
+        let (root, dir, home) = repo("checkpoint-touch-fails");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        let spot = Spot { dir: &dir, home: &home, session: "s", exclude: None };
+        spot.take("1").unwrap();
+        fs::write(dir.join("a.txt"), "2").unwrap();
+        assert!(spot.rewind("1", false).unwrap().is_none());
+        let earlier = spot.need(UNDO).unwrap();
+        fs::write(dir.join("a.txt"), "3").unwrap();
+        FAIL.with(|f| f.set(Some("ls-files")));
+        let failed = spot.rewind("1", false);
+        FAIL.with(|f| f.set(None));
+        let (undo, a) = (spot.need(UNDO).unwrap(), fs::read_to_string(dir.join("a.txt")).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!((undo, a.as_str()), (earlier, "3"));
+    }
+
+    /// T118 ③: Core's data directory with files tracked at HEAD stays out of every checkpoint, ignored or not, so a .gitignore change between turns shows no change there.
+    #[test]
+    fn a_tracked_data_directory_is_left_out_whether_ignored_or_not() {
+        let (root, dir, home) = repo("checkpoint-tracked-data");
+        fs::create_dir_all(dir.join("data")).unwrap();
+        fs::write(dir.join("data").join("x.txt"), "x").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        let spot = Spot { dir: &dir, home: &home, session: "s", exclude: Some("data".to_owned()) };
+        let plain = spot.take("1").unwrap();
+        fs::write(dir.join(".gitignore"), "data/\n").unwrap();
+        let ignored = spot.take("2").unwrap();
+        let diff = spot.diff(1, 2).unwrap();
+        let listed: Vec<String> = [&plain, &ignored].iter().map(|c| git(&dir, &["ls-tree", "-r", "--name-only", c])).collect();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(listed, ["a.txt", ".gitignore\na.txt"]);
+        assert!(!diff.contains("data/x.txt"), "{diff}");
+    }
 }

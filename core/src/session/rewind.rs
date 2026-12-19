@@ -219,13 +219,13 @@ impl Sessions {
             let (after, undone) = restored?;
             let partly = after.is_some();
             s.meta.run.rewound = (!partly).then(|| turn.map_or(Rewound::Undone, Rewound::Turn));
-            s.meta.undoable = turn;
+            s.meta.undoable = turn.or(s.meta.undoable.filter(|_| partly));
             s.meta.partly = partly;
             s.publish_meta();
             info!(session = %id, ?turn, "session files rewound");
             save(&self.root, &s.meta).map_err(SessionError::Store)?;
             if let Some(Partly(e)) = after {
-                error!(session = %id, ?turn, error = %e, "rewind failed part way; its undo brings the files from before it back");
+                error!(session = %id, ?turn, error = %e, "rewind or undo failed part way; the undo point stays, so an undo brings the files from before the rewind back");
                 return Err(SessionError::Files(e));
             }
             let Some(undone) = undone else { return Ok(()) };
