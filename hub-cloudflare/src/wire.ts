@@ -1,5 +1,5 @@
 const ENCODER = new TextEncoder();
-const DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+const DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const CONN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const BIN_TAG = 0x42; // 'B'
 

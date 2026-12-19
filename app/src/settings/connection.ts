@@ -36,9 +36,9 @@ export function normalizeHubUrl(raw: string): string | null {
   return trimmed.replace(/\/+$/, "");
 }
 
-/** Normalizes an 8-character pairing code (case-insensitive, ignoring spaces and dashes). */
+/** Normalizes an 8-character pairing code as Core and the hub do: drops Unicode White_Space and dashes, uppercases ASCII only. */
 export function normalizePairingCode(raw: string): string | null {
-  const cleaned = raw.replace(/[\s-]+/g, "").toUpperCase();
+  const cleaned = raw.replace(/[\p{White_Space}-]+/gu, "").replace(/[a-z]/g, (c) => c.toUpperCase());
   return CODE_RE.test(cleaned) ? cleaned : null;
 }
 

@@ -75,8 +75,9 @@ export function randomCode(): string {
   return out;
 }
 
+/** Matches core/src/link/cloudflare.rs `normalize_code`: drops Unicode White_Space and dashes, uppercases ASCII only. */
 export function normalizeCode(raw: string): string | null {
-  const clean = raw.replace(/[\s-]+/g, "").toUpperCase();
+  const clean = raw.replace(/[\p{White_Space}-]+/gu, "").replace(/[a-z]/g, (c) => c.toUpperCase());
   if (clean.length !== CODE_LENGTH) return null;
   for (let i = 0; i < clean.length; i++) {
     if (!CODE_ALPHABET.includes(clean[i])) return null;

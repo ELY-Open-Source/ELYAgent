@@ -47,6 +47,11 @@ func (h *helper) tailnetHandler() http.Handler {
 	return mux
 }
 
+// writeError sends err to Core with its URLs redacted, as Core may show or log it.
+func writeError(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]string{"error": redactURLs(err.Error())})
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -65,7 +70,7 @@ func (h *helper) handleStatus(w http.ResponseWriter, r *http.Request) {
 	_, snap, err := h.refreshStatus(ctx)
 	if err != nil {
 		log.Printf("tailnet: status failed: %v", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeError(w, http.StatusBadGateway, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
@@ -78,7 +83,7 @@ func (h *helper) handleLogin(w http.ResponseWriter, r *http.Request) {
 	st, snap, err := h.refreshStatus(ctx)
 	if err != nil {
 		log.Printf("tailnet: pre-login status failed: %v", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeError(w, http.StatusBadGateway, err)
 		return
 	}
 	if snap.Online {
@@ -92,7 +97,7 @@ func (h *helper) handleLogin(w http.ResponseWriter, r *http.Request) {
 	h.tracker.beginInteractiveLogin(prevURL)
 	if err := h.client.StartLoginInteractive(ctx); err != nil {
 		log.Printf("tailnet: StartLoginInteractive failed: %v", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeError(w, http.StatusBadGateway, err)
 		return
 	}
 

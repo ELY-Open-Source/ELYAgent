@@ -3,6 +3,7 @@ use std::io::{BufRead, Read};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, State};
@@ -40,6 +41,12 @@ struct MockState {
     #[serde(default)]
     status_error: bool,
     #[serde(default)]
+    status_hang: bool,
+    #[serde(default)]
+    gate: bool,
+    #[serde(default)]
+    status_delay_ms: u64,
+    #[serde(default)]
     fail_login: bool,
 }
 
@@ -54,6 +61,7 @@ struct Started {
 struct AppState {
     dir: PathBuf,
     token: String,
+    polls: AtomicUsize,
 }
 
 impl AppState {
@@ -77,7 +85,17 @@ async fn status(State(s): State<Arc<AppState>>, headers: HeaderMap) -> Response 
     if !s.auth(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if s.read().gate {
+        let n = s.polls.fetch_add(1, Ordering::SeqCst);
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let mut log = fs::OpenOptions::new().create(true).append(true).open(s.dir.join("status_log")).unwrap();
+        std::io::Write::write_all(&mut log, format!("{n} {at}\n").as_bytes()).unwrap();
+        while !s.dir.join(format!("go{n}")).exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
     let st = s.read();
+    tokio::time::sleep(std::time::Duration::from_millis(if st.status_hang { 30_000 } else { st.status_delay_ms })).await;
     if st.status_error {
         return StatusCode::BAD_GATEWAY.into_response();
     }
@@ -176,7 +194,7 @@ async fn main() {
     let started = Started { pid: std::process::id(), port, core_port: cfg.core_port, helper_token: cfg.helper_token.clone() };
     fs::write(cfg.dir.join("mock_started.json"), serde_json::to_vec(&started).unwrap()).unwrap();
 
-    let state = Arc::new(AppState { dir: cfg.dir, token: cfg.helper_token });
+    let state = Arc::new(AppState { dir: cfg.dir, token: cfg.helper_token, polls: AtomicUsize::new(0) });
     let app = Router::new()
         .route("/status", get(status))
         .route("/login", post(login))

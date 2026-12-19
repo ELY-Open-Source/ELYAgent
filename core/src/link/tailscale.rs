@@ -209,7 +209,7 @@ pub(crate) async fn spawn_helper(bin: &Path, state_dir: &Path, hostname: &str, c
 fn redact_urls(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
-    while let Some(idx) = match (rest.find("https://"), rest.find("http://")) {
+    while let Some(idx) = match (rest.to_ascii_lowercase().find("https://"), rest.to_ascii_lowercase().find("http://")) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     } {
@@ -278,7 +278,7 @@ pub(crate) struct Supervisor {
 /// Supervises the `ely-tailnet` helper process, syncing its online/expired/login state into Core and restarting on crash.
 pub(crate) async fn run_tailnet(mut sup: Supervisor) {
     let state_dir = sup.dir.join("tailnet");
-    let http = match build_http(STATUS_TIMEOUT) {
+    let http = match build_http(STATUS_POLL_INTERVAL) {
         Ok(c) => c,
         Err(e) => {
             warn!(error = %e, "cannot build HTTP client for ely-tailnet");
@@ -326,6 +326,7 @@ pub(crate) async fn run_tailnet(mut sup: Supervisor) {
         let mut status_failures = 0u32;
         let stopped = loop {
             tokio::select! {
+                biased;
                 _ = sup.stop_rx.changed() => break true,
                 status = helper.child.wait() => {
                     warn!(?status, "ely-tailnet exited unexpectedly; restarting");
@@ -458,5 +459,25 @@ mod tests {
         let line = "tsnet: go to https://login.tailscale.com/a/secret123 or http://127.0.0.1:8080/register?k=1 done";
         let got = redact_urls(line);
         assert_eq!(got, "tsnet: go to <redacted-url> or <redacted-url> done");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 512, failure_persistence: None, ..Default::default() })]
+
+        /// I50 (B585): a helper log line of words and http or https URLs in any letter case comes out with no scheme and no token, and every other word kept.
+        #[test]
+        fn i50_redaction_leaves_no_url_token(parts in proptest::collection::vec((proptest::bool::ANY, "[hH][tT][tT][pP][sS]?://", "[A-Za-z0-9]{12}", "w[0-9]{1,3}\u{e9}", "[ \t]{1,2}"), 1..8)) {
+            let line: String = parts.iter().map(|(url, scheme, token, word, sep)| if *url { format!("{scheme}login.example.com/a/{token}{sep}") } else { format!("{word}{sep}") }).collect();
+            let out = redact_urls(&line);
+            let lower = out.to_ascii_lowercase();
+            proptest::prop_assert!(!lower.contains("http://") && !lower.contains("https://"), "{:?} -> {:?}", line, out);
+            for (url, _, token, word, _) in &parts {
+                if *url {
+                    proptest::prop_assert!(!out.contains(token.as_str()), "{:?} keeps {}", out, token);
+                } else {
+                    proptest::prop_assert!(out.contains(word.as_str()), "{:?} loses {}", out, word);
+                }
+            }
+        }
     }
 }

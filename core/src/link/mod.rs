@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::protocol::{ErrorKind, Failure, Link, LinkChoice, LinkVia};
 use crate::remote::{HttpRemote, MAX_WS_BYTES, normalize_base, valid_machine_id};
@@ -55,16 +55,16 @@ impl SavedLink {
             Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         };
         let saved: Self = serde_json::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
-        match &saved {
+        match saved {
             Self::Cloudflare { url, id, token } => {
-                normalize_base(url).map_err(|e| anyhow::anyhow!("invalid url in {}: {e}", path.display()))?;
-                if !valid_machine_id(id) || token.trim().is_empty() {
+                let url = normalize_base(&url).map_err(|e| anyhow::anyhow!("invalid url in {}: {e}", path.display()))?;
+                if !valid_machine_id(&id) || token.trim().is_empty() {
                     bail!("invalid credentials in {}", path.display());
                 }
+                Ok(Some(Self::Cloudflare { url, id, token }))
             }
-            Self::Tailscale => {}
+            Self::Tailscale => Ok(Some(Self::Tailscale)),
         }
-        Ok(Some(saved))
     }
 
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
@@ -315,6 +315,10 @@ impl LinkManager {
         if !Arc::ptr_eq(&s.online, &rt.online) {
             return;
         }
+        if rt.helper_port.load(Ordering::Acquire) != port || lock(&rt.helper_token).as_deref() != Some(token) {
+            warn!(port, "dropping a Tailscale status read from a helper since restarted");
+            return;
+        }
         let login_changed = if !st.login.is_empty() {
             let mut login = lock(&rt.login);
             let changed = *login != st.login;
@@ -531,6 +535,9 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsString;
@@ -562,6 +569,30 @@ mod tests {
         assert!(!mgr.get().online);
 
         mgr.stop(&core);
+        drop(mgr);
+        drop(core);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// V64: a status read against a helper's port and token installs the Tailscale remote only while both are still the helper's; one taken before a same-port restart (new token) is dropped.
+    #[tokio::test]
+    async fn a_status_for_a_replaced_helper_token_is_dropped() {
+        let dir = crate::repo_tmp("unit-link-stale-token");
+        let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
+        let mgr = LinkManager::open(&dir).unwrap();
+        for (port, token) in [(5000, "old"), (5001, "new"), (5000, "new")] {
+            let rt = TailscaleRuntime::new();
+            lock(&mgr.state).online = rt.online.clone();
+            rt.helper_port.store(5000, Ordering::Release);
+            *lock(&rt.helper_token) = Some("new".to_owned());
+            let st = HelperStatus { online: true, expired: false, login: "a@example.com".into() };
+            mgr.update_tailscale_status(&core, &rt, st, port, token);
+            let current = port == 5000 && token == "new";
+            assert_eq!(core.has_remote(), current, "status read at {port} with token {token}");
+            assert_eq!(rt.online.load(Ordering::Relaxed), current, "status read at {port} with token {token}");
+            core.set_remote(None);
+            lock(&mgr.state).ts_remote_port = None;
+        }
         drop(mgr);
         drop(core);
         fs::remove_dir_all(&dir).unwrap();

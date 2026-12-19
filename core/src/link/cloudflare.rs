@@ -29,6 +29,8 @@ const PAIR_MAX_BYTES: usize = 64 * 1024;
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(15);
+/// An uplink up this long resets the reconnect backoff; one closed sooner keeps backing off (another Core replacing it).
+const UPLINK_STABLE: Duration = Duration::from_secs(30);
 const MACHINE_NAME_HEADER: &str = "x-ely-machine-name";
 
 /// Normalizes a user-typed 8-character pairing code (case-insensitive, ignores spaces and dashes).
@@ -38,6 +40,18 @@ pub fn normalize_code(raw: &str) -> Option<String> {
         return None;
     }
     Some(cleaned)
+}
+
+/// The host name as the hub takes it: trimmed as JavaScript trims, cut to 64 UTF-16 units; None when blank.
+pub(crate) fn hub_name(name: &str) -> Option<String> {
+    let space = |c: char| c == '\u{feff}' || c.is_whitespace() && c != '\u{85}';
+    let mut units = 0;
+    let cut: String = name.trim_matches(space).chars().take_while(|c| {
+        units += c.len_utf16();
+        units <= 64
+    }).collect();
+    let cut = cut.trim_matches(space);
+    (!cut.is_empty()).then(|| cut.to_owned())
 }
 
 pub fn valid_conn_id(id: &str) -> bool {
@@ -137,6 +151,7 @@ struct PairResponse {
 pub async fn pair_cloudflare(raw_url: &str, raw_code: &str, machine_name: &str) -> Result<SavedLink, LinkError> {
     let base = normalize_base(raw_url).map_err(|_| LinkError::BadUrl(raw_url.trim().to_owned()))?;
     let code = normalize_code(raw_code).ok_or(LinkError::BadCode)?;
+    let name = hub_name(machine_name).ok_or_else(|| LinkError::Upstream(format!("host name {machine_name:?} is blank")))?;
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(PAIR_TIMEOUT)
@@ -146,7 +161,7 @@ pub async fn pair_cloudflare(raw_url: &str, raw_code: &str, machine_name: &str) 
     let endpoint = format!("{base}/api/pair");
     let mut res = http
         .post(&endpoint)
-        .json(&serde_json::json!({ "code": code, "kind": "machine", "name": machine_name }))
+        .json(&serde_json::json!({ "code": code, "kind": "machine", "name": name }))
         .send()
         .await
         .map_err(|e| LinkError::Upstream(e.to_string()))?;
@@ -237,11 +252,12 @@ pub(crate) async fn run_uplink(
             return;
         };
         req.headers_mut().insert(AUTHORIZATION, auth);
-        match HeaderValue::from_str(core.machine_name()) {
-            Ok(name_val) => {
+        match hub_name(core.machine_name()).map(|name| HeaderValue::from_str(&name)) {
+            Some(Ok(name_val)) => {
                 req.headers_mut().insert(HeaderName::from_static(MACHINE_NAME_HEADER), name_val);
             }
-            Err(e) => warn!(machine = %machine_id, name = %core.machine_name(), error = %e, "machine name is not a valid HTTP header; omitting header"),
+            Some(Err(e)) => warn!(machine = %machine_id, name = %core.machine_name(), error = %e, "machine name is not a valid HTTP header; omitting header"),
+            None => warn!(machine = %machine_id, name = %core.machine_name(), "machine name is blank; omitting header"),
         }
         let mut cfg = WebSocketConfig::default();
         cfg.max_message_size = Some(MAX_UPLINK_WS_BYTES);
@@ -253,11 +269,10 @@ pub(crate) async fn run_uplink(
         };
         let stream = match dialed {
             Ok(Ok((stream, _))) => {
-                attempt = 0;
                 info!(machine = %machine_id, url = %base_url, "cloudflare uplink connected");
                 stream
             }
-            Ok(Err(WsError::Http(resp))) if matches!(resp.status().as_u16(), 401 | 403) => {
+            Ok(Err(WsError::Http(resp))) if resp.status() == StatusCode::UNAUTHORIZED => {
                 warn!(machine = %machine_id, status = %resp.status(), "cloudflare uplink rejected; stopping reconnect");
                 core.mark_link_revoked(&revoked_flag);
                 return;
@@ -279,6 +294,7 @@ pub(crate) async fn run_uplink(
         };
 
         online.store(true, Ordering::Relaxed);
+        let up = Instant::now();
         let revoked = drive_uplink(&core, stream, &machine_id, &mut stop_rx).await;
         online.store(false, Ordering::Relaxed);
         if revoked {
@@ -287,6 +303,11 @@ pub(crate) async fn run_uplink(
         if revoked || *stop_rx.borrow() {
             info!(machine = %machine_id, revoked, "cloudflare uplink stopped");
             return;
+        }
+        if up.elapsed() >= UPLINK_STABLE {
+            attempt = 0;
+        } else {
+            warn!(machine = %machine_id, lasted = ?up.elapsed(), attempt, "cloudflare uplink closed soon after connecting; backing off");
         }
         if !wait_backoff(&mut attempt, &mut stop_rx).await {
             return;

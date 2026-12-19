@@ -498,6 +498,91 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
     retry_srv.abort();
     drop(retry_core);
 
+    // 8. I49: the stub holds each /status poll until the test releases it with the next scripted outcome, so as poll k+1 arrives Core has applied outcomes 0..k, the last one included; it is online exactly when the last success reported online, unexpired, with a login known then or before, and fewer than 3 failures (errors or hangs) followed it; a poll comes within 2.5 s of the release before it, so a hung one is given up in time (V63), while one answered after 600 ms counts as a success; a test that holds a poll near the timeout fails.
+    let poll_dir = common::workdir("tailscale-polls");
+    SavedLink::Tailscale.save(&poll_dir).unwrap();
+    let gate = poll_dir.join("tailnet");
+    let state = |tag: &str| match tag {
+        "on" => json!({ "online": true, "login": "poll@example.com" }),
+        "slow" => json!({ "online": true, "login": "poll@example.com", "status_delay_ms": 600 }),
+        "anon" => json!({ "online": true, "login": "" }),
+        "off" => json!({ "online": false, "login": "poll@example.com" }),
+        "exp" => json!({ "online": true, "expired": true, "login": "poll@example.com" }),
+        "fail" => json!({ "online": true, "login": "poll@example.com", "status_error": true }),
+        _ => json!({ "online": true, "login": "poll@example.com", "status_hang": true }),
+    };
+    let put = |tag: &str| {
+        let mut v = state(tag);
+        v["gate"] = json!(true);
+        write_state(&poll_dir, v);
+    };
+    let starts = || match fs::read_to_string(gate.join("status_log")) {
+        Ok(text) => text.lines().map(|l| l.split_once(' ').map(|(n, at)| (n.parse::<usize>().unwrap(), at.parse::<u128>().unwrap())).unwrap()).collect::<Vec<_>>(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("read status_log: {e}"),
+    };
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let mut tags = vec!["anon", "on", "fail", "fail", "fail", "slow", "hang", "fail", "on", "anon", "fail", "fail", "on", "exp", "off", "hang", "hang", "hang", "slow"];
+    for seed in 1..=2u64 {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        tags.extend((0..12).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ["on", "slow", "anon", "off", "exp", "fail", "hang"][(x % 7) as usize]
+        }));
+    }
+    put("on");
+    let poll_core = Core::open(&poll_dir, &poll_dir, "ptok".into(), OsString::new()).unwrap();
+    let poll_ln = poll_core.listen(&poll_dir).await.unwrap();
+    let poll_port = poll_ln.local_addr().unwrap().port();
+    let poll_srv = tokio::spawn(server::serve(poll_ln, poll_core.clone()));
+    let mut pws = connect_ws(&format!("ws://127.0.0.1:{poll_port}/api/m/local"), &[("authorization", "Bearer ptok")]).await.unwrap();
+    let _ = pws.next().await.unwrap().unwrap();
+    poll_core.start_link();
+    let (mut online, mut failures, mut known) = (false, 0, false);
+    let mut last: Option<(u128, u128)> = None;
+    for k in 0..=tags.len() {
+        let at = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(&(n, at)) = starts().get(k) {
+                    assert_eq!(n, k);
+                    return at;
+                }
+                sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no poll {k}"));
+        if let Some((arrived, released)) = last {
+            assert!(released < arrived + 300, "the test held poll {} for {} ms; with a 600 ms answer that nears Core's 1 s request timeout", k - 1, released - arrived);
+            assert!(at >= released, "poll {k} came before poll {} was released", k - 1);
+            assert!(at - released <= 2500, "poll {k} came {} ms after the release before it", at - released);
+        }
+        let got = call_ws(&mut pws, k as u64 + 1, Call::LinkGet).await["reply"]["result"]["online"].clone();
+        assert_eq!(got, json!(online), "at poll {k}, after {:?}", &tags[k.saturating_sub(5)..k]);
+        let Some(tag) = tags.get(k).copied() else { break };
+        put(tag);
+        last = Some((at, now()));
+        File::create(gate.join(format!("go{k}"))).unwrap();
+        match tag {
+            "fail" | "hang" => {
+                failures += 1;
+                online &= failures < 3;
+            }
+            t => {
+                failures = 0;
+                known |= t != "anon";
+                online = matches!(t, "on" | "slow" | "anon") && known;
+            }
+        }
+    }
+    drop(pws);
+    poll_core.stop_link();
+    poll_srv.abort();
+    drop(poll_core);
+    fs::remove_dir_all(&poll_dir).unwrap();
+
     fs::remove_dir_all(&retry_dir).unwrap();
     fs::remove_dir_all(&off_dir).unwrap();
     fs::remove_dir_all(&root).unwrap();

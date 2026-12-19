@@ -168,14 +168,14 @@ func (t *nodeTracker) noteState(s ipn.State) {
 func (t *nodeTracker) applyStatus(st *ipnstate.Status, now time.Time, startSeq uint64) statusReply {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if st == nil {
+	if st == nil || startSeq != t.authSeq {
 		return t.snapshotLocked()
 	}
 	if st.BackendState != "" {
 		t.state = st.BackendState
 	}
 	authChanged := false
-	if u := strings.TrimSpace(st.AuthURL); u != "" && startSeq == t.authSeq && u != t.staleAuthURL {
+	if u := strings.TrimSpace(st.AuthURL); u != "" && u != t.staleAuthURL {
 		if t.authURL != u || t.staleAuthURL != "" {
 			t.authURL = u
 			t.staleAuthURL = ""
@@ -488,18 +488,21 @@ func watchIPN(ctx context.Context, lc *local.Client, tracker *nodeTracker) {
 	}
 }
 
+// redactingWriter is the helper log's one exit: every line it passes on has its URLs redacted.
+type redactingWriter struct{ w io.Writer }
+
+func (r redactingWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(r.w, redactURLs(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 func redactURLs(msg string) string {
 	var out strings.Builder
 	rest := msg
 	for {
-		i := strings.Index(rest, "https://")
-		j := strings.Index(rest, "http://")
-		idx := -1
-		if i >= 0 && (j < 0 || i < j) {
-			idx = i
-		} else if j >= 0 {
-			idx = j
-		}
+		idx := urlStart(rest)
 		if idx < 0 {
 			out.WriteString(rest)
 			return out.String()
@@ -514,8 +517,30 @@ func redactURLs(msg string) string {
 	}
 }
 
+// urlStart is the byte offset of the first http:// or https:// in s, the scheme in any ASCII letter case, or -1.
+func urlStart(s string) int {
+	for i := 0; i < len(s); i++ {
+		for _, scheme := range []string{"https://", "http://"} {
+			if len(s)-i >= len(scheme) && asciiFold(s[i:i+len(scheme)]) == scheme {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func asciiFold(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
 func main() {
-	log.SetOutput(os.Stderr)
+	log.SetOutput(redactingWriter{os.Stderr})
 	cfg, err := readConfig(os.Stdin)
 	if err != nil {
 		log.Fatalf("tailnet: %v", err)
@@ -538,7 +563,7 @@ func main() {
 		ControlURL: cfg.ControlURL,
 		AuthKey:    cfg.AuthKey,
 		Logf:       func(string, ...any) {},
-		UserLogf:   func(f string, a ...any) { log.Printf("tsnet: %s", redactURLs(fmt.Sprintf(f, a...))) },
+		UserLogf:   func(f string, a ...any) { log.Printf("tsnet: %s", fmt.Sprintf(f, a...)) },
 	}
 	if err := srv.Start(); err != nil {
 		log.Fatalf("tailnet: start tsnet: %v", err)

@@ -532,3 +532,93 @@ async fn relay_times_out_drain_when_upstream_stops_reading_after_client_close() 
     assert!(got < COUNT, "expected relay 5s drain timeout to abort stalled upstream, but all {got}/{COUNT} frames arrived");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// I45: for seeded runs of text and binary frames of random sizes and a client that leaves by Close or by dropping its socket, an upstream that starts reading within 4.3 s of the client leaving gets every frame in send order and kind; one that starts 5.8 s after it, behind 20 MiB, gets a strict prefix and no Close, as the relay gives up 5 s after the client left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn i45_relay_keeps_send_order_and_drains_after_the_client_leaves() {
+    let root = common::workdir("remote-order");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    let delays = Arc::new(Mutex::new(std::collections::VecDeque::<tokio::sync::oneshot::Receiver<tokio::time::Instant>>::new()));
+    let (got_tx, mut got_rx) = tokio::sync::mpsc::unbounded_channel::<(Vec<(bool, Vec<u8>)>, String)>();
+    let (d, tx) = (delays.clone(), got_tx.clone());
+    let app = Router::new().route(
+        "/api/m/{id}",
+        get(move |upgrade: WebSocketUpgrade| {
+            let (delays, tx) = (d.clone(), tx.clone());
+            async move {
+                upgrade.on_upgrade(move |mut ws| async move {
+                    let start = delays.lock().unwrap().pop_front().unwrap();
+                    tokio::time::sleep_until(start.await.unwrap()).await;
+                    let mut got = Vec::new();
+                    let end = loop {
+                        match ws.next().await {
+                            Some(Ok(Message::Text(t))) => got.push((false, t.as_str().as_bytes().to_vec())),
+                            Some(Ok(Message::Binary(b))) => got.push((true, b.to_vec())),
+                            Some(Ok(Message::Close(_))) => break "close".to_owned(),
+                            Some(Ok(_)) => {}
+                            Some(Err(e)) => break format!("error: {e}"),
+                            None => break "eof".to_owned(),
+                        }
+                    };
+                    tx.send((got, end)).unwrap();
+                })
+            }
+        }),
+    );
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let hub_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
+    for seed in 1..=10u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut pick = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let wait = Duration::from_millis(match seed {
+            9 => 4300,
+            10 => 5800,
+            _ => [0, 50, 400, 1500, 3000][pick(5) as usize],
+        });
+        let big = wait.as_millis() > 4000;
+        let count = if big { 40 } else { 1 + pick(60) as usize };
+        let close = pick(2) == 0;
+        let (start_tx, start_rx) = tokio::sync::oneshot::channel();
+        delays.lock().unwrap().push_back(start_rx);
+        let mut ws = dial_ws(port, "peer-order", Some(LOCAL_TOKEN)).await.unwrap();
+        let mut sent = Vec::new();
+        for i in 0..count {
+            let size = if big { 512 * 1024 } else if pick(8) == 0 { 200_000 + pick(300_000) as usize } else { 4 + pick(2000) as usize };
+            let binary = pick(3) == 0;
+            let fill = if binary { [0xff, 0x00, 0xc3][i % 3] } else { b'a' + (i % 26) as u8 };
+            let body: Vec<u8> = format!("{seed:02}{i:04}").bytes().chain(std::iter::repeat_n(fill, size)).collect();
+            let msg = if binary { WsMsg::Binary(body.clone().into()) } else { WsMsg::Text(String::from_utf8(body.clone()).unwrap().into()) };
+            ws.send(msg).await.unwrap();
+            sent.push((binary, body));
+        }
+        if close {
+            ws.send(WsMsg::Close(None)).await.unwrap();
+            tokio::spawn(async move { while let Some(Ok(_)) = ws.next().await {} });
+        } else {
+            ws.flush().await.unwrap();
+            drop(ws);
+        }
+        start_tx.send(tokio::time::Instant::now() + wait).unwrap();
+        let (got, end) = tokio::time::timeout(Duration::from_secs(15), got_rx.recv()).await.unwrap_or_else(|_| panic!("seed {seed}: upstream never ended")).unwrap();
+        let heads = |frames: &[(bool, Vec<u8>)]| frames.iter().map(|(b, f)| format!("{}{}", if *b { "b" } else { "t" }, String::from_utf8_lossy(&f[..6]))).collect::<Vec<_>>();
+        let how = format!("seed {seed}: {count} frames, upstream waited {wait:?}, client {}", if close { "sent Close" } else { "dropped" });
+        if wait.as_millis() > 5000 {
+            assert!(!got.is_empty() && got.len() < sent.len() && heads(&got) == heads(&sent[..got.len()]), "{how}: got {:?}", heads(&got));
+            assert_ne!(end, "close", "{how}: the relay closed cleanly after giving up");
+        } else {
+            assert_eq!(heads(&got), heads(&sent), "{how}, upstream ended by {end}");
+        }
+        assert!(got.iter().zip(&sent).all(|(a, b)| a == b), "{how}: a frame changed on the way");
+    }
+    drop(got_tx);
+    std::fs::remove_dir_all(&root).unwrap();
+}

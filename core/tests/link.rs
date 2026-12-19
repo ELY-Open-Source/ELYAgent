@@ -38,9 +38,13 @@ struct HubState {
     reject_tokens: Mutex<HashSet<String>>,
     pair_delay: Mutex<Duration>,
     pair_hits: Mutex<usize>,
+    pair_names: Mutex<Vec<String>>,
     machines_hits: Mutex<usize>,
     peers: Mutex<Vec<Machine>>,
     uplink_count: Mutex<usize>,
+    replace_uplinks: Mutex<bool>,
+    replaced: Mutex<usize>,
+    forbid_uplinks: Mutex<bool>,
     /// Sends incoming hub-side uplink control commands: (open/send/close/revoke).
     uplink_tx: Mutex<Option<mpsc::UnboundedSender<HubCmd>>>,
     /// Receives frames emitted by the machine's `/api/uplink` connection.
@@ -77,9 +81,13 @@ impl MockHub {
             reject_tokens: Mutex::default(),
             pair_delay: Mutex::new(Duration::ZERO),
             pair_hits: Mutex::default(),
+            pair_names: Mutex::default(),
             machines_hits: Mutex::default(),
             peers: Mutex::default(),
             uplink_count: Mutex::default(),
+            replace_uplinks: Mutex::default(),
+            replaced: Mutex::default(),
+            forbid_uplinks: Mutex::default(),
             uplink_tx: Mutex::default(),
             uplink_rx_tx,
             connected_tx: Mutex::default(),
@@ -127,6 +135,12 @@ async fn hub_pair(State(state): State<Arc<HubState>>, Json(body): Json<Value>) -
     if !delay.is_zero() {
         sleep(delay).await;
     }
+    let name = body["name"].as_str().unwrap_or("machine").to_owned();
+    state.pair_names.lock().unwrap().push(name.clone());
+    let kept = name.trim_matches(js_space);
+    if kept.is_empty() || kept.encode_utf16().count() > 64 {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "bad_request" }))).into_response();
+    }
     let code = body["code"].as_str().unwrap_or("");
     if state.rate_limit_code.lock().unwrap().as_deref() == Some(code) {
         return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "rate_limited" }))).into_response();
@@ -135,7 +149,6 @@ async fn hub_pair(State(state): State<Arc<HubState>>, Json(body): Json<Value>) -
     let Some((id, token)) = entry else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_code" }))).into_response();
     };
-    let name = body["name"].as_str().unwrap_or("machine");
     Json(json!({ "id": id, "kind": "machine", "name": name, "token": token })).into_response()
 }
 
@@ -159,6 +172,15 @@ async fn hub_uplink(State(state): State<Arc<HubState>>, headers: HeaderMap, upgr
     *state.uplink_count.lock().unwrap() += 1;
     if state.reject_tokens.lock().unwrap().contains(&token) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if *state.forbid_uplinks.lock().unwrap() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if *state.replace_uplinks.lock().unwrap() {
+        return upgrade.on_upgrade(move |mut socket| async move {
+            socket.send(Message::Close(Some(CloseFrame { code: 1000, reason: "replaced".into() }))).await.expect("send the replacing Close");
+            *state.replaced.lock().unwrap() += 1;
+        });
     }
     upgrade.on_upgrade(move |socket| drive_mock_uplink(state, token, socket))
 }
@@ -816,4 +838,90 @@ fn wire_roundtrips_and_saved_link_persists_with_0600_on_unix() {
         assert_eq!(mode, 0o600);
     }
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// V60: an uplink the hub closes at once (another Core with the same link.json replaced it) backs off as a failed dial does, instead of redialling twice a second.
+#[tokio::test]
+async fn an_uplink_closed_at_once_backs_off() {
+    let dir = common::workdir("link-replaced");
+    let hub = MockHub::start().await;
+    *hub.state.replace_uplinks.lock().unwrap() = true;
+    SavedLink::Cloudflare { url: hub.base_url.clone(), id: "m_twin0001".into(), token: "tok_twin".into() }.save(&dir).unwrap();
+    let core = Core::open(&dir, &dir, "local_tok".into(), OsString::new()).unwrap();
+    core.start_link();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let dials = *hub.state.uplink_count.lock().unwrap();
+    let replaced = *hub.state.replaced.lock().unwrap();
+    core.stop_link();
+    assert!((2..=4).contains(&dials), "{dials} dials in 4 s (backoff 0.5, 1, 2 s allows 4)");
+    assert!(replaced + 1 >= dials, "the hub closed {replaced} of {dials} uplinks with a Close frame");
+    drop(core);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// V62: a 403 on dial (a proxy or firewall in front of the hub) is a failed dial that backs off and retries, not a revocation; only the hub's 401 revokes.
+#[tokio::test]
+async fn a_forbidden_dial_retries_and_does_not_revoke() {
+    let dir = common::workdir("link-forbidden");
+    let hub = MockHub::start().await;
+    *hub.state.forbid_uplinks.lock().unwrap() = true;
+    SavedLink::Cloudflare { url: hub.base_url.clone(), id: "m_waf00001".into(), token: "tok_waf".into() }.save(&dir).unwrap();
+    let core = Core::open(&dir, &dir, "local_tok".into(), OsString::new()).unwrap();
+    let listener = core.listen(&dir).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server_task = tokio::spawn(server::serve(listener, core.clone()));
+    core.start_link();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut ws = connect_local_ws(port, "local_tok").await;
+    let status = call_ws(&mut ws, 1, Call::LinkGet).await;
+    assert_eq!(status["reply"]["result"]["revoked"], false, "{status}");
+    assert!(*hub.state.uplink_count.lock().unwrap() >= 2, "a forbidden dial was not retried");
+    *hub.state.forbid_uplinks.lock().unwrap() = false;
+    let connected = hub.arm_connected();
+    assert_eq!(timeout(Duration::from_secs(10), connected).await.unwrap().unwrap(), "tok_waf");
+    core.stop_link();
+    server_task.abort();
+    drop(core);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What JavaScript's `trim` drops: White_Space but U+0085, and U+FEFF.
+fn js_space(c: char) -> bool {
+    c == '\u{feff}' || c.is_whitespace() && c != '\u{85}'
+}
+
+/// V67: for seeded host names (padding, wide and astral characters, up to 90 symbols), pairing succeeds against a hub that refuses names over 64 UTF-16 units and sends the name trimmed as JavaScript trims, cut to 64 units without splitting a pair; a blank name fails before the hub is asked.
+#[tokio::test]
+async fn v67_pairing_sends_a_name_the_hub_takes() {
+    let hub = MockHub::start().await;
+    let parts = [" ", "\u{3000}", "\u{feff}", "\u{85}", "a", "Z", "-", "\u{e9}", "\u{4e2d}", "\u{1f600}"];
+    let alphabet: Vec<char> = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ".chars().collect();
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut pick = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    for case in 0..160 {
+        let len = [0, 2, 40, 63, 64, 65, 90][pick(7)];
+        let name: String = (0..len).map(|_| parts[pick(parts.len())]).collect();
+        let mut units = 0;
+        let cut: String = name.trim_matches(js_space).chars().take_while(|c| {
+            units += c.len_utf16();
+            units <= 64
+        }).collect();
+        let want = cut.trim_matches(js_space);
+        let code: String = (0..8).map(|_| alphabet[pick(32)]).collect();
+        hub.allow_code(&code, "m_1", "tok");
+        let asked = hub.state.pair_names.lock().unwrap().len();
+        let got = ely::link::pair_cloudflare(&hub.base_url, &code, &name).await;
+        let names = hub.state.pair_names.lock().unwrap().clone();
+        if want.is_empty() {
+            assert!(got.is_err() && names.len() == asked, "case {case}: blank {name:?} went to the hub");
+        } else {
+            assert!(got.is_ok(), "case {case}: {name:?} failed: {got:?}");
+            assert_eq!(names.last().map(String::as_str), Some(want), "case {case}: sent for {name:?}");
+        }
+    }
 }
