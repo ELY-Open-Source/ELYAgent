@@ -1,11 +1,11 @@
-import { cleanup, effect, signal } from "nsh";
+import { cleanup, effect, signal, untracked } from "nsh";
 import type { Machine } from "../protocol/Machine";
 import type { MachineSessions } from "../tree/model";
-import { Core, local, localDial, localMachines } from "./core";
+import { Core, local, localDial, localMachines, type Dial } from "./core";
 
 /** This machine's Core and one Core per peer in the machine directory; a peer stays connected while listed, online or not, so its cached sessions and open thread survive offline periods. `onDrop` gets each peer that leaves the directory. */
-export function connectMachines(onDrop: (id: string) => void) {
-  const localCore = new Core(local);
+export function connectMachines(onDrop: (id: string) => void, net: { local: Dial; dial: (id: string) => Dial; list: () => Promise<Machine[]> } = { local, dial: localDial, list: localMachines }) {
+  const localCore = new Core(net.local);
   localCore.run();
   const peers = new Map<string, Core>();
   const peersVersion = signal(0);
@@ -43,12 +43,13 @@ export function connectMachines(onDrop: (id: string) => void) {
         peer.close();
         peers.delete(id);
         onDrop(id);
+        listed.delete(id);
         changed = true;
       }
     }
     for (const id of keep) {
       if (!peers.has(id)) {
-        const peer = new Core(localDial(id));
+        const peer = new Core(net.dial(id));
         peer.run();
         peers.set(id, peer);
         changed = true;
@@ -60,7 +61,7 @@ export function connectMachines(onDrop: (id: string) => void) {
   const refresh = () => {
     if (!localCore.listed()) return;
     const at = ++seq;
-    localMachines().then(
+    net.list().then(
       (list) => {
         if (at !== seq) return;
         directory.set(list);
@@ -78,6 +79,19 @@ export function connectMachines(onDrop: (id: string) => void) {
     }
     refresh();
     pollTimer = setInterval(refresh, DIR_POLL_MS);
+  });
+
+  /** Whether each peer had listed its sessions when last seen, so one that comes back reads the directory again instead of waiting for the poll. */
+  const listed = new Map<string, boolean>();
+  effect(() => {
+    peersVersion();
+    let back = false;
+    for (const [id, peer] of peers) {
+      const now = peer.listed();
+      if (now && !listed.get(id)) back = true;
+      listed.set(id, now);
+    }
+    if (back) untracked(refresh);
   });
 
   /** Every machine with its sessions; a peer counts as online only while this machine's Core and the peer's own link are both up. */

@@ -983,6 +983,9 @@ files.error.diff_too_large:
 files.error.tree_too_large:
   en: "File list exceeds 4 MB limit"
   zh-CN: "文件列表超过 4 MB 上限"
+files.error.control_chars:
+  en: "File has too many control characters to display"
+  zh-CN: "文件包含过多控制字符，无法显示"
 files.error.not_text:
   en: "File is not UTF-8 text"
   zh-CN: "文件不是 UTF-8 文本"

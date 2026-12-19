@@ -330,6 +330,7 @@ test("fetchAgents and fetchWorkflows dedup in-flight calls and derive failed sta
   expect(wfCalls).toBe(1);
   expect(store.agentsFailed("local")).toBe(false);
   expect(store.workflowsFailed("local")).toBe(false);
+  expect(store.agentsIdle("local")).toBe(false);
 
   // Concurrent non-refresh calls dedup onto the same in-flight promise.
   const aDup = store.fetchAgents("local").catch(() => null);
@@ -343,6 +344,7 @@ test("fetchAgents and fetchWorkflows dedup in-flight calls and derive failed sta
   await Promise.all([aDup, wDup]);
   expect(store.agentsFailed("local")).toBe(true);
   expect(store.workflowsFailed("local")).toBe(true);
+  expect(store.agentsIdle("local")).toBe(true);
 
   // Starting a recovery fetch clears failed immediately while in-flight, and a duplicate click reuses it.
   const aRetry = store.fetchAgents("local");
@@ -353,10 +355,13 @@ test("fetchAgents and fetchWorkflows dedup in-flight calls and derive failed sta
   expect(store.agentsFailed("local")).toBe(false);
   expect(store.workflowsFailed("local")).toBe(false);
 
-  // Resolving with empty lists (e.g. 0 enabled agents) keeps failed === false.
+  expect(store.agentsIdle("local")).toBe(false);
+
+  // Resolving with empty lists (e.g. 0 enabled agents) keeps failed === false; the empty agent picker may still ask again (T133 T28①).
   settleAgents!(true);
   settleWfs!(true);
   await Promise.all([aRetry, aRetryDup, wRetry]);
+  expect(store.agentsIdle("local")).toBe(true);
   expect(store.agentsFailed("local")).toBe(false);
   expect(store.workflowsFailed("local")).toBe(false);
 
@@ -368,6 +373,18 @@ test("fetchAgents and fetchWorkflows dedup in-flight calls and derive failed sta
   firstSettle(true);
   settleAgents!(true);
   await Promise.all([p1, p2]);
+
+  // T133 T28① (A68): opening a picker reads both lists again, joining reads already in flight.
+  store.reread("local");
+  store.reread("local");
+  expect([agentCalls, wfCalls]).toEqual([5, 3]);
+  settleAgents!(true);
+  settleWfs!(true);
+  await new Promise((done) => setTimeout(done, 0));
+  store.reread("local");
+  expect([agentCalls, wfCalls]).toEqual([6, 4]);
+  settleAgents!(true);
+  settleWfs!(true);
 });
 
 test("a catalog probe's caps reach the listed agent with the same signature", async () => {

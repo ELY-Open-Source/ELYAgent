@@ -313,3 +313,90 @@ fn i02_aliases_hard_links_and_renamed_files_get_no_second_writer() {
         assert!(error.is_none(), "{} did not open after the writer closed: {error:?}", alias.display());
     }
 }
+
+fn huge() -> impl Strategy<Value = Kind> {
+    let unit = select(vec!["a", "\u{1}", "\"", "é", "😀", "\n"]);
+    let long = (unit, 1_100_000usize..2_000_000).prop_map(|(u, n)| u.repeat(n));
+    let many = 120_000usize..300_000;
+    prop_oneof![
+        long.clone().prop_map(|text| Kind::Text { text }),
+        long.clone().prop_map(|text| Kind::Thought { text }),
+        long.clone().prop_map(|uri| Kind::Media(Media { kind: "image".into(), mime: Some("image/png".into()), uri: Some(uri), name: None })),
+        (long.clone(), long.clone()).prop_map(|(a, b)| Kind::Tool(Tool { id: "t".into(), title: Some(a), kind: None, status: None, input: Some(json!({"cmd": b})), output: None, content: None })),
+        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(json!(vec!["\u{1}x"; n])), content: None })),
+        many.clone().prop_map(|n| {
+            let block: agent_client_protocol::v1::schema::ToolCallContent = serde_json::from_value(json!({"type": "content", "content": {"type": "text", "text": "\u{1}\u{1}line"}})).unwrap();
+            Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: None, content: Some(vec![block; n]) })
+        }),
+        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), content: None })),
+        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: Some(ToolKind::Read), status: Some(ToolCallStatus::Completed), input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!([0]))).collect())), content: None })),
+        many.clone().prop_map(|n| {
+            let options = vec![Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce }, Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce }];
+            Kind::Permission { id: "p".into(), tool: Some(Box::new(Tool { id: "t".into(), title: Some("run".into()), kind: Some(ToolKind::Execute), status: Some(ToolCallStatus::Pending), input: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), output: None, content: None })), options, outcome: None }
+        }),
+        long.clone().prop_map(|text| {
+            let diff: agent_client_protocol::v1::schema::ToolCallContent = serde_json::from_value(json!({"type": "diff", "path": "/a.txt", "oldText": "a", "newText": text})).unwrap();
+            Kind::Tool(Tool { id: "t".into(), title: Some("edit".into()), kind: Some(ToolKind::Edit), status: None, input: None, output: None, content: Some(vec![diff]) })
+        }),
+        long.clone().prop_map(|message| Kind::Error { message, kind: None }),
+        many.prop_map(|n| Kind::Plan { steps: vec![Step { content: "\u{1}step".into(), priority: PlanEntryPriority::High, status: PlanEntryStatus::Pending }; n] }),
+    ]
+}
+
+/// The event without its display fields: what a cut must leave as it was.
+fn bones(kind: &Kind) -> Value {
+    let mut value = serde_json::to_value(kind).unwrap();
+    for at in ["/text", "/files", "/uri", "/name", "/title", "/input", "/output", "/content", "/steps", "/role", "/message", "/tool/title", "/tool/input", "/tool/output", "/tool/content"] {
+        if let Some(field) = value.pointer_mut(at) {
+            *field = Value::Null;
+        }
+    }
+    value
+}
+
+proptest! {
+    #![proptest_config(config(24))]
+
+    /// I87 (T133 T23④/T32①): every appended event's line fits EVENT_BYTES, so a one-event page is never too_large; events that fit stay as they are.
+    #[test]
+    fn i87_an_appended_event_always_fits_a_page(big in huge(), small in kind()) {
+        let dir = case_dir("i87");
+        let path = dir.join("t.jsonl");
+        let mut thread = Thread::open(&path).unwrap();
+        let started = std::time::Instant::now();
+        let written = thread.append_all(vec![big.clone(), small.clone()]).unwrap();
+        prop_assert!(started.elapsed() < std::time::Duration::from_secs(20), "append took {:?}", started.elapsed());
+        prop_assert_eq!(&written[1].kind, &small);
+        prop_assert!(written[0].kind != big);
+        prop_assert_eq!(bones(&written[0].kind), bones(&big));
+        let text = fs::read_to_string(&path).unwrap();
+        for line in text.lines() {
+            prop_assert!(line.len() < EVENT_BYTES, "line of {} bytes", line.len());
+        }
+        let back = read(&path, 0, 200).unwrap();
+        prop_assert_eq!(&back, &written);
+        drop(thread);
+        // A line written before the limit existed is cut as it is read for a page.
+        let old = dir.join("old.jsonl");
+        fs::write(&old, lines(1, &[big, small])).unwrap();
+        for page in [fit_page(read(&old, 0, 200).unwrap(), true, crate::server::PAGE_BYTES, 64).unwrap(), fit_page(read_before(&old, None, 200).unwrap(), false, crate::server::PAGE_BYTES, 64).unwrap()] {
+            prop_assert_eq!(page.len(), 2);
+            let sent = encode_frame(&Frame::Reply { id: 1, reply: Reply::ThreadRead(page) }, crate::server::PAGE_BYTES).unwrap();
+            prop_assert_eq!(&serde_json::from_str::<Value>(&sent).unwrap()["type"], &json!("reply"));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// I87: a line of exactly EVENT_BYTES, newline included, is kept as it is; one byte more is cut to fit.
+#[test]
+fn i87_a_line_at_the_limit_stays_and_one_byte_over_is_cut() {
+    let event = |n: usize| Event { seq: 1, at: 1_797_635_467_185, kind: Kind::Text { text: "a".repeat(n) } };
+    let empty = serde_json::to_vec(&event(0)).unwrap().len() + 1;
+    let at = event(EVENT_BYTES - empty);
+    assert_eq!(fit(at.clone()).unwrap(), at);
+    let over = fit(event(EVENT_BYTES - empty + 1)).unwrap();
+    assert!(serde_json::to_vec(&over).unwrap().len() < EVENT_BYTES);
+    let Kind::Text { text } = over.kind else { panic!("{over:?}") };
+    assert!(text.ends_with(" bytes]"), "{}", &text[text.len() - 40..]);
+}

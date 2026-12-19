@@ -95,6 +95,12 @@ const MIXED: ThreadEvent[] = Array.from(
   (_, i) => ({ seq: i + 1, at: 0, ...(i === 0 || i === 200 ? { type: "user", text: `question ${i + 1}` } : { type: "text", text: `paragraph ${i + 1}\n\n` }) }) as ThreadEvent,
 );
 
+/** The page before the newest brings 180 questions, taller than the window, and then the start of the reply that joins the newest page's row. */
+const CROWD: ThreadEvent[] = Array.from(
+  { length: 600 },
+  (_, i) => ({ seq: i + 1, at: 0, ...(i < 380 ? { type: "user", text: `question ${i + 1}` } : { type: "text", text: `paragraph ${i + 1}\n\n` }) }) as ThreadEvent,
+);
+
 const step = (content: string, status: string) => ({ content, priority: "medium", status });
 
 /** Four numbered turns: a plan, a reply, an agent error and Goal done in the first, then turns whose changes read empty, find no git, and fail. */
@@ -193,6 +199,7 @@ const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   merged: { all: MERGED, page: 200 },
   tall: { all: TALL, page: 200 },
   mixed: { all: MIXED, page: 200 },
+  crowd: { all: CROWD, page: 200 },
   work: { all: WORK, page: 8 },
   split: { all: SPLIT, page: 3 },
 };
@@ -214,7 +221,12 @@ function Fixture() {
   const continued = signal(0);
   const older = signal(0);
   let paged: { all: ThreadEvent[]; page: number } | null = null;
-  Storage.getItem("scenario").then((v) => {
+  /** With a `-held` scenario, each older page waits for the release button before it arrives. */
+  let held = false;
+  let release: (() => void) | null = null;
+  Storage.getItem("scenario").then((scenario) => {
+    held = !!scenario?.endsWith("-held");
+    const v = held ? scenario!.slice(0, -"-held".length) : scenario;
     if (v === "blocks") {
       events.set(BLOCKS);
       status.set("stuck");
@@ -272,10 +284,18 @@ function Fixture() {
       status.set("waiting");
     }
   });
-  const more = () => paged !== null && (events()[0]?.seq ?? 1) > 1;
-  const loadOlder = async () => {
+  /** How often Flow asked whether there is more, shown on press, so a runaway loop of reads shows as a count. */
+  let asks = 0;
+  const shownAsks = signal(0);
+  const more = () => {
+    asks += 1;
+    return paged !== null && (events()[0]?.seq ?? 1) > 1;
+  };
+  const loadOlder = async (ready: () => Promise<void>) => {
     older.set(older() + 1);
     if (!paged) return;
+    if (held) await new Promise<void>((done) => (release = done));
+    await ready();
     const start = paged.all.findIndex((e) => e.seq === events()[0]?.seq);
     events.set([...paged.all.slice(Math.max(0, start - paged.page), start), ...events()]);
   };
@@ -331,6 +351,12 @@ function Fixture() {
         </View>
         <View testID="disconnect" role="button" onPress={() => online.set(false)}>
           <Text class="text-foreground">disconnect</Text>
+        </View>
+        <View testID="count-asks" role="button" onPress={() => shownAsks.set(asks)}>
+          <Text class="text-foreground">{`asks:${shownAsks()}`}</Text>
+        </View>
+        <View testID="release-older" role="button" onPress={() => release?.()}>
+          <Text class="text-foreground">release</Text>
         </View>
         <View testID="reconnect" role="button" onPress={() => online.set(true)}>
           <Text class="text-foreground">reconnect</Text>

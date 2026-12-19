@@ -24,8 +24,8 @@ export type FlowProps = {
   /** Optional stricter gate for the stuck Continue button (e.g. disabled while `session.config` is in flight); defaults to `online`. */
   canContinue?: () => boolean;
   onContinue: () => void;
-  /** Reads the page before the first event; resolves when the read ends, whatever its result. */
-  onOlder: () => Promise<void>;
+  /** Reads the page before the first event, resolving when the read ends whatever its result; `ready` runs once it arrives, before it lands. */
+  onOlder: (ready: () => Promise<void>) => Promise<void>;
   /** The thread has events before the first one held. */
   more: () => boolean;
   /** Reads a numbered turn's file changes as a unified diff; absent where turns have no changes card. */
@@ -772,6 +772,8 @@ export function Flow(props: FlowProps) {
   };
   let list: ListRef | undefined;
   let reading = false;
+  /** The list reached its start while Core was away (a running read checks the reach itself; before the first row is laid out every row looks near the start). */
+  let missed = false;
   /** The first row has its real size; before that the list measures by estimates and every row looks near the top. */
   let laid = false;
   /** The viewport starts less than one viewport below the thread's top, the same reach as `onLoadMoreAtStart`. */
@@ -791,6 +793,7 @@ export function Flow(props: FlowProps) {
   const keep = async (head: Extract<Row, { type: "text" }>, offset: number, h0: number) => {
     const k = items().findIndex((b) => b.type === "text" && b.from < head.from && b.to >= head.from);
     if (k < 0) return;
+    list?.scrollToIndex({ index: k, viewOffset: -offset, animated: false });
     await list?.measureScrollPosition();
     const h1 = await height(items()[k].key);
     if (h1 === null) return console.warn(`flow: no cell for joined row ${items()[k].key}; position not kept`);
@@ -798,20 +801,32 @@ export function Flow(props: FlowProps) {
   };
   /** Reads a page when the list approaches its start, then more while the viewport stays in reach of the top or the first row is a turn's work without its user message; asked again when the first row is laid out and on reconnecting. */
   const pull = async (approached = false) => {
-    if (!laid || !props.online() || reading) return;
+    if (!laid || !props.online() || reading) {
+      missed ||= approached && laid && !props.online();
+      if (missed) console.info("flow: reached the start while Core is away; read once it is back");
+      return;
+    }
     reading = true;
     try {
-      for (let read = approached; props.online() && props.more() && (read || items()[0]?.type === "work" || (await near())); read = false) {
+      const asked = approached || missed;
+      missed = false;
+      for (let read = asked; props.online() && props.more() && (read || items()[0]?.type === "work" || (await near())); read = false) {
         const first = props.events()[0]?.seq;
-        const at = await list?.measureScrollPosition();
-        const head = items()[0];
-        const h0 = at?.index === 0 && head?.type === "text" ? await height(head.key) : null;
-        await props.onOlder();
+        let at: Awaited<ReturnType<ListRef["measureScrollPosition"]>> | undefined;
+        let head: Row | undefined;
+        let h0: number | null = null;
+        // Measured once the page arrives, so a scroll made while it was on the way is what stays in place.
+        await props.onOlder(async () => {
+          at = await list?.measureScrollPosition();
+          head = items()[0];
+          h0 = at?.index === 0 && head?.type === "text" ? await height(head.key) : null;
+        });
         if (props.events()[0]?.seq === first) return;
-        if (at && h0 !== null && head.type === "text") await keep(head, at.offset, h0);
+        if (at && h0 !== null && head?.type === "text") await keep(head, at.offset, h0);
       }
     } finally {
       reading = false;
+      if (missed && laid && props.online() && !gone) void pull();
     }
   };
   let was = props.online();

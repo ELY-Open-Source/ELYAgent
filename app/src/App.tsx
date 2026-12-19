@@ -421,7 +421,7 @@ function App(props: { prefs: PrefsStore }) {
         online={online}
         canContinue={canContinue}
         onContinue={resume}
-        onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
+        onOlder={(ready) => coreFor(sel.machine)?.older(current, ready) ?? Promise.resolve()}
         more={() => !current.complete()}
         {...messageActions(sel)}
       />
@@ -439,7 +439,7 @@ function App(props: { prefs: PrefsStore }) {
         onOpen={() => {}}
         online={online}
         onContinue={resume}
-        onOlder={() => coreFor(sel.machine)?.older(current) ?? Promise.resolve()}
+        onOlder={(ready) => coreFor(sel.machine)?.older(current, ready) ?? Promise.resolve()}
         more={() => !current.complete()}
       />
     );

@@ -21,6 +21,9 @@ test("acceptance 17: with no setup the app connects to this machine's Core, and 
   expect(session.workers ?? []).toEqual([]);
   await app.waitUntil(() => core.sessions().find((s) => s.id === session.id)?.status === "waiting", { timeout: 30000 });
   await app.waitUntil(() => icons.length === 3, { timeout: 15000 });
+  // The window shows the turn's end from its own list; a drop during the turn would have added a running icon after its reconnect.
+  await app.waitUntil(() => app.shows(`id:unread:local:${session.id}`) && !app.shows(`id:breath:local:${session.id}`), { timeout: 15000 });
+  await app.wait(1000);
   expect(icons).toEqual([IDLE, RUNNING, IDLE]);
   expect(app.shows("id:conn")).toBe(false);
   const events = await core.call("thread.read", { session: session.id, thread: "main" });

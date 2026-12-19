@@ -192,6 +192,8 @@ fn read_returns_text_and_refuses_paths_outside_the_directory() {
     fs::write(dir.join("secret.txt"), "secret\n").unwrap();
     fs::write(inner.join("big.txt"), vec![b'a'; MAX_READ as usize + 1]).unwrap();
     fs::write(inner.join("max.txt"), vec![b'a'; MAX_READ as usize]).unwrap();
+    fs::write(inner.join("controls.txt"), vec![1u8; 900 * 1024]).unwrap();
+    fs::write(inner.join("some-controls.txt"), [vec![1u8; 600 * 1024], vec![b'a'; 400 * 1024]].concat()).unwrap();
     fs::write(inner.join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
     let absolute = dir.join("secret.txt").to_string_lossy().into_owned();
     #[cfg(unix)]
@@ -209,6 +211,8 @@ fn read_returns_text_and_refuses_paths_outside_the_directory() {
     ];
     let big = read(&inner, "big.txt");
     let bin = read(&inner, "bin.dat");
+    let controls = read(&inner, "controls.txt");
+    let some_controls = read(&inner, "some-controls.txt");
     let missing = read(&inner, "missing.txt");
     let directory = read(&dir, "inner");
     #[cfg(unix)]
@@ -222,6 +226,10 @@ fn read_returns_text_and_refuses_paths_outside_the_directory() {
     }
     assert!(matches!(big, Err(FilesError::TooLarge { len, .. }) if len == MAX_READ + 1), "{big:?}");
     assert!(matches!(bin, Err(FilesError::NotText(_))), "{bin:?}");
+    assert!(matches!(controls, Err(FilesError::ControlChars { len, limit, .. }) if len == 6 * 900 * 1024 + 2 && limit < PAGE_BYTES as u64), "{controls:?}");
+    let shown = some_controls.unwrap();
+    let reply = crate::protocol::encode_frame(&crate::protocol::Frame::Reply { id: 1, reply: crate::protocol::Reply::FilesRead(crate::protocol::FileText { text: shown }) }, PAGE_BYTES).unwrap();
+    assert!(reply.starts_with("{\"type\":\"reply\""), "{}", &reply[..80]);
     assert!(matches!(missing, Err(FilesError::NotFound(_))), "{missing:?}");
     assert!(matches!(directory, Err(FilesError::NotFile(_))), "{directory:?}");
     #[cfg(unix)]

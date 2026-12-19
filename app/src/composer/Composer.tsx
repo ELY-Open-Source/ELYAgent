@@ -89,7 +89,7 @@ export type ComposerProps = {
   /** Mid-session Swarm enable/switch/disable (`session.swarm`); undefined keeps existing Swarm controls read-only. */
   onSessionSwarm?: (workflow: string | null) => Promise<unknown> | void;
   onWorkflow?: (workflow: string) => void;
-  /** Refreshes agent/workflow catalogs when a selector menu opens (legacy/test hook). */
+  /** Reads the agent and workflow catalogs again when a selector menu opens (A68). */
   onRefresh?: () => void;
   /** Recovers only the agent catalog when the agent picker is empty. */
   onRefreshAgents?: () => void;

@@ -369,6 +369,18 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     return !latest || failed.seq > latest.seq;
   };
 
+  /** A picker opened (A68): reads the machine's agents and workflows again, joining reads already in flight. */
+  const reread = (machineId: string): void => {
+    void fetchAgentsList(machineId).catch((e) => console.error(`app: agents.list on opening a picker failed for ${machineId}: ${e}`));
+    void fetchWorkflowsList(machineId).catch((e) => console.error(`app: workflows.list on opening a picker failed for ${machineId}: ${e}`));
+  };
+
+  /** No `agents.list` runs and one has answered or failed, so a press on an empty agent picker may ask again. */
+  const agentsIdle = (machineId: string | null | undefined): boolean => {
+    statusTick();
+    return !!machineId && !agentInFlight.has(machineId) && (agentLatest.has(machineId) || agentFailed.has(machineId));
+  };
+
   /** The machine's agents from its last `agents.list` reply on this connection; null before one arrives. */
   const listedAgents = (machineId: string | null | undefined): readonly AgentInfo[] | null => {
     statusTick();
@@ -391,6 +403,8 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     cachedAgents,
     cachedWorkflows,
     agentsFailed,
+    agentsIdle,
+    reread,
     listedAgents,
     workflowsFailed,
     agentCatalog,

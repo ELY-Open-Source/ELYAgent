@@ -36,6 +36,8 @@ pub enum FilesError {
     NotFile(String),
     TooLarge { path: String, len: u64, limit: u64 },
     NotText(String),
+    /// Text whose JSON escaping takes `len` bytes, over the `limit` of one reply.
+    ControlChars { path: String, len: u64, limit: u64 },
     /// No diff: the session has no base commit, or its directory is no longer in a git work tree, or git is not installed.
     NoGit,
     /// No checkpoint was taken for this point: a turn number, or `undo` for the state before the last rewind.
@@ -52,6 +54,7 @@ impl fmt::Display for FilesError {
             Self::NotFile(p) => write!(f, "{p} is not a regular file"),
             Self::TooLarge { path, len, limit } => write!(f, "{path} is {len} bytes; the limit is {limit}"),
             Self::NotText(p) => write!(f, "{p} is not UTF-8 text"),
+            Self::ControlChars { path, len, limit } => write!(f, "{path} escapes to {len} bytes of JSON; the limit is {limit}"),
             Self::NoGit => write!(f, "the session has no diff base, its directory is no longer in a git work tree, or git is not installed"),
             Self::NoCheckpoint(at) => write!(f, "no checkpoint {at} in this session"),
             Self::Git(m) => write!(f, "git: {m}"),

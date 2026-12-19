@@ -204,7 +204,17 @@ fn i41_generated_types_accept_core_json() {
     }).collect();
     let mut runner = TestRunner::deterministic();
     let kinds: Vec<Kind> = (0..64).map(|_| crate::store::props::kind().new_tree(&mut runner).unwrap().current()).collect();
-    let events: Vec<Event> = kinds.into_iter().enumerate().map(|(i, kind)| Event { seq: i as u64 + 1, at: 1, kind }).collect();
+    let tool = json!({"id": "t", "title": "T", "kind": "edit", "status": "failed", "input": {"a": 1}, "output": "o", "content": [{"type": "content", "content": {"type": "text", "text": "x"}}, {"type": "diff", "path": "/p", "oldText": "a", "newText": "b"}]});
+    let full: Vec<Kind> = [
+        json!({"type": "user", "text": "u", "files": [{"kind": "image", "name": "n", "mime": "image/png", "path": "p", "size": 1}], "turn": 1}),
+        json!({"type": "media", "kind": "image", "mime": "image/png", "uri": "u", "name": "n"}),
+        { let mut t = tool.clone(); t["type"] = json!("tool"); t },
+        json!({"type": "plan", "steps": [{"content": "c", "priority": "high", "status": "pending"}]}),
+        json!({"type": "permission", "id": "p", "tool": tool, "options": [{"id": "o", "name": "O", "kind": "allow_once"}], "outcome": {"chosen": "o"}}),
+        json!({"type": "status", "status": "running", "turn": 1}),
+        json!({"type": "error", "message": "m", "kind": "needs_login"}),
+    ].into_iter().map(de).collect();
+    let events: Vec<Event> = kinds.into_iter().chain(full).enumerate().map(|(i, kind)| Event { seq: i as u64 + 1, at: 1, kind }).collect();
     let types: BTreeSet<String> = events.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_owned()).collect();
     assert_eq!(types.len(), Event::decl(&ts_rs::Config::from_env()).matches("\"type\": \"").count(), "{types:?}");
     let meta = |extra: Value| -> crate::session::Meta {

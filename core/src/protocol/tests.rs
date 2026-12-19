@@ -23,14 +23,16 @@ fn requests_without_params_parse_with_or_without_the_key() {
 }
 
 #[test]
-fn fit_caps_a_page_by_bytes_and_keeps_one_oversized_event() {
-    let big = |seq, mib: usize| Event { seq, at: 0, kind: Kind::Text { text: "x".repeat(mib * 512 * 1024) } };
+fn fit_caps_a_page_by_bytes_and_cuts_each_event_to_a_line() {
+    let big = |seq, kib: usize| Event { seq, at: 0, kind: Kind::Text { text: "x".repeat(kib * 1024) } };
     let seqs = |events: Vec<Event>| events.iter().map(|e| e.seq).collect::<Vec<_>>();
-    let page = || (1..=4).map(|seq| big(seq, 3)).collect::<Vec<_>>();
+    let page = || (1..=6).map(|seq| big(seq, 1536)).collect::<Vec<_>>();
     let (cap, env) = (crate::server::PAGE_BYTES, crate::server::ENVELOPE);
-    assert_eq!(seqs(fit_page(page(), true, cap, env).unwrap()), [1, 2]);
-    assert_eq!(seqs(fit_page(page(), false, cap, env).unwrap()), [3, 4]);
-    assert_eq!(seqs(fit_page(vec![big(7, 20)], true, cap, env).unwrap()), [7]);
+    assert_eq!(seqs(fit_page(page(), true, cap, env).unwrap()), [1, 2, 3, 4]);
+    assert_eq!(seqs(fit_page(page(), false, cap, env).unwrap()), [3, 4, 5, 6]);
+    let one = fit_page(vec![big(7, 20 * 1024)], true, cap, env).unwrap();
+    assert_eq!(seqs(one.clone()), [7]);
+    assert!(serde_json::to_vec(&one[0]).unwrap().len() < crate::store::EVENT_BYTES);
     assert_eq!(seqs(fit_page((1..=200).map(|seq| big(seq, 0)).collect(), true, cap, env).unwrap()).len(), 200);
 }
 

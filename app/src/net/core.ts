@@ -23,7 +23,7 @@ type Params<M extends Method> = Extract<Request, { method: M }> extends { params
 type Result<M extends Method> = Extract<Reply, { method: M }> extends { result: infer R } ? R : undefined;
 type Waiter = { resolve: (reply: Reply) => void; reject: (error: Error) => void };
 
-const VERSION = 3;
+export const VERSION = 3;
 /** Dial errors that mean no Core runs; others (a refused token) keep the waiting state. */
 const NO_CORE = ["ENOENT", "ECONNREFUSED"];
 const BACKOFF = [500, 1000, 2000, 4000, 8000];
@@ -34,6 +34,46 @@ export class Failed extends Error {
   constructor(readonly failure: Failure) {
     super(failure.message);
   }
+}
+
+type Fields = Record<string, unknown>;
+type Check = (v: unknown) => boolean;
+const str: Check = (v) => typeof v === "string";
+const num: Check = (v) => typeof v === "number" && Number.isFinite(v);
+const any: Check = () => true;
+const opt = (c: Check): Check => (v) => v === undefined || c(v);
+const nil = (c: Check): Check => (v) => v === undefined || v === null || c(v);
+const list = (c: Check): Check => (v) => Array.isArray(v) && v.every(c);
+const obj = (fields: Record<string, Check>): Check => (v) =>
+  !!v && typeof v === "object" && !Array.isArray(v) && Object.entries(fields).every(([k, c]) => c((v as Fields)[k]));
+const block: Check = (v) => obj({ type: str })(v) && ((v as Fields).type !== "diff" || obj({ path: str, oldText: nil(str), newText: str })(v));
+const tool = { id: str, title: nil(str), kind: opt(str), status: opt(str), input: any, output: any, content: opt(list(block)) };
+const resolution: Check = (v) => v === "cancelled" || v === "rejected" || obj({ chosen: str })(v);
+/** Every field the flow and the approval card read, by event type, as the generated types declare them. */
+const SHAPES: Record<string, Check> = {
+  user: obj({ text: str, files: opt(list(obj({ kind: str, name: str, mime: nil(str), path: str, size: num }))), turn: opt(num) }),
+  text: obj({ text: str }),
+  thought: obj({ text: str }),
+  media: obj({ kind: str, mime: nil(str), uri: nil(str), name: nil(str) }),
+  tool: obj(tool),
+  plan: obj({ steps: list(obj({ content: str, priority: str, status: str })) }),
+  usage: obj({ tokens: num }),
+  consult: obj({ role: str, ms: num }),
+  permission: obj({ id: str, tool: opt(obj(tool)), options: opt(list(obj({ id: str, name: str, kind: str }))), outcome: opt(resolution) }),
+  status: obj({ status: str, turn: opt(num) }),
+  error: obj({ message: str, kind: opt(str) }),
+};
+
+/** The events of a frame or page as sent, refused unless each has a positive integer seq, a time, a known type and that type's fields. */
+export function checked(events: unknown): ThreadEvent[] {
+  if (!Array.isArray(events)) throw new Error("events are not an array");
+  for (const e of events as Array<Fields | null>) {
+    const shape = e && typeof e.type === "string" && Object.prototype.hasOwnProperty.call(SHAPES, e.type) ? SHAPES[e.type] : undefined;
+    if (!e || !Number.isSafeInteger(e.seq) || (e.seq as number) < 1 || !num(e.at) || !shape?.(e)) {
+      throw new Error(`malformed event ${JSON.stringify(e)?.slice(0, 200)}`);
+    }
+  }
+  return events as ThreadEvent[];
 }
 
 /** A page read from Core holds consecutive sequence numbers. */
@@ -156,6 +196,9 @@ export class Core {
   private attempt = 0;
   private dialGen = 0;
   private wakePause: (() => void) | null = null;
+  /** Links dropped, and the waker of each live pump, so a pump ends whether or not its close settles. */
+  private dropped = new WeakSet<Link>();
+  private wakes = new WeakMap<Link, () => void>();
 
   constructor(
     private readonly dial: Dial,
@@ -281,8 +324,8 @@ export class Core {
     }
   }
 
-  /** Reads the page before the open thread's first event, one page at a time, until the thread's start. */
-  async older(view: ThreadView): Promise<void> {
+  /** Reads the page before the open thread's first event, one page at a time, until the thread's start; `ready` runs after the page arrives and before it lands. */
+  async older(view: ThreadView, ready?: () => Promise<void>): Promise<void> {
     const first = view.first();
     const key = `${view.session}/${view.thread}`;
     if (this.current !== view || this.reading.get(key) === first || view.complete() || first === null || this.state() !== "open") return;
@@ -292,7 +335,8 @@ export class Core {
     try {
       let page: ThreadEvent[];
       try {
-        page = await this.call("thread.read", { session: view.session, thread: view.thread, before: first });
+        page = checked(await this.call("thread.read", { session: view.session, thread: view.thread, before: first }));
+        await ready?.();
       } finally {
         // Open the lock before the page lands, so the read it asks for is not dropped.
         if (this.reading.get(key) === first) this.reading.delete(key);
@@ -325,13 +369,20 @@ export class Core {
     const id = this.next++;
     const reply = new Promise<Reply>((resolve, reject) => this.waiting.set(id, { resolve, reject }));
     reply.catch(() => {});
+    let started: Promise<void>;
     try {
-      await link.write(JSON.stringify(params.length ? { id, method, params: params[0] } : { id, method }));
+      started = link.write(JSON.stringify(params.length ? { id, method, params: params[0] } : { id, method }));
     } catch (e) {
+      started = Promise.reject(e);
+    }
+    const sent = started.catch((e) => {
       this.waiting.delete(id);
       console.error(`core: sending ${method} failed: ${e}`);
       throw e;
-    }
+    });
+    sent.catch(() => {});
+    // A link that closes while the write hangs rejects the reply, which ends the call.
+    await Promise.race([sent, reply]);
     const settled = (await reply) as { result?: Result<M> };
     return settled.result as Result<M>;
   }
@@ -343,14 +394,21 @@ export class Core {
     for (;;) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const silent = new Promise<"silent">((done) => (timer = setTimeout(() => done("silent"), this.quiet)));
-      let data: string | Uint8Array | null | "silent";
+      // A fresh waker each frame, so no reaction piles up on one that never settles; a drop is checked again after the wait, as a frame may win the race.
+      const dead = new Promise<"dead">((done) => this.wakes.set(link, () => done("dead")));
+      let data: string | Uint8Array | null | "silent" | "dead";
       try {
-        data = await Promise.race([next, silent]);
+        data = this.dropped.has(link) ? "dead" : await Promise.race([dead, next, silent]);
       } catch (e) {
         console.warn(`core: read failed: ${e}`);
         return;
       } finally {
         clearTimeout(timer);
+      }
+      if (data === "dead" || this.dropped.has(link)) {
+        console.warn("core: connection dropped");
+        next.then(() => {}, (e) => console.warn(`core: read on the dropped connection failed: ${e}`));
+        return;
       }
       if (data === "silent") {
         if (probed || this.state() !== "open") {
@@ -413,13 +471,14 @@ export class Core {
       }
       case "event": {
         const view = this.current;
-        if (view?.session === frame.session && view.thread === frame.thread && !view.push(frame.event)) this.fill(view);
+        const [event] = checked([frame.event]);
+        if (view?.session === frame.session && view.thread === frame.thread && !view.push(event)) this.fill(view);
         return;
       }
       case "events": {
-        if (!Array.isArray(frame.events)) throw new Error("events frame missing array");
+        const events = checked(frame.events);
         const view = this.current;
-        if (view?.session === frame.session && view.thread === frame.thread && !view.pushMany(frame.events)) this.fill(view);
+        if (view?.session === frame.session && view.thread === frame.thread && !view.pushMany(events)) this.fill(view);
         return;
       }
       case "automations":
@@ -513,7 +572,7 @@ export class Core {
         const link = this.link;
         try {
           const last = view.last();
-          const page = await this.call("thread.read", { session: view.session, thread: view.thread, after: last });
+          const page = checked(await this.call("thread.read", { session: view.session, thread: view.thread, after: last }));
           if (this.opened !== opened) return true;
           const continuous = view.page(page);
           if (!page.length && continuous) return true;
@@ -539,6 +598,8 @@ export class Core {
 
   /** Closes a link; NSH's close rejects when the close handshake fails, and the read side ends the link either way. */
   private drop(link: Link): void {
+    this.dropped.add(link);
+    this.wakes.get(link)?.();
     Promise.resolve()
       .then(() => link.close())
       .catch((e) => console.warn(`core: closing the connection failed: ${e}`));

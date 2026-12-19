@@ -68,6 +68,8 @@ pub enum ErrorKind {
     NotFile,
     TooLarge,
     NotText,
+    /// A text file whose control characters, escaped as JSON, make it too long for one reply.
+    ControlChars,
     NoGit,
     NoCheckpoint,
     Git,
@@ -222,6 +224,7 @@ impl From<&FilesError> for ErrorKind {
             FilesError::NotFile(_) => Self::NotFile,
             FilesError::TooLarge { .. } => Self::TooLarge,
             FilesError::NotText(_) => Self::NotText,
+            FilesError::ControlChars { .. } => Self::ControlChars,
             FilesError::NoGit => Self::NoGit,
             FilesError::NoCheckpoint(_) => Self::NoCheckpoint,
             FilesError::Git(_) => Self::Git,

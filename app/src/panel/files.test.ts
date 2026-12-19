@@ -14,6 +14,7 @@ test("classifyFilesError maps every Core file error kind, distinguishes diff too
   expect(classifyFilesError("outside_dir", "../secret is outside")).toEqual({ key: "files.error.outside_dir", raw: null });
   expect(classifyFilesError("not_file", "src")).toEqual({ key: "files.error.not_file", raw: null });
   expect(classifyFilesError("too_large", "2000000", "read")).toEqual({ key: "files.error.too_large", raw: null });
+  expect(classifyFilesError("control_chars", "a.log escapes to 5529602 bytes of JSON; the limit is 4193280", "read")).toEqual({ key: "files.error.control_chars", raw: null });
   expect(classifyFilesError("too_large", "9000000", "diff")).toEqual({ key: "files.error.diff_too_large", raw: null });
   expect(classifyFilesError("too_large", "11000000", "tree")).toEqual({ key: "files.error.tree_too_large", raw: null });
   expect(classifyFilesError("not_text", "bin")).toEqual({ key: "files.error.not_text", raw: null });

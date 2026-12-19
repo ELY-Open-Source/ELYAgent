@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { forAll } from "../prop";
 import type { Answer } from "../protocol/Answer";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
-import { FollowupStore } from "./followup";
+import { FollowupStore, fitTurns } from "./followup";
 
 const tick = async () => {
   for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0));
@@ -85,3 +85,21 @@ test("I61 property: follow-ups run one at a time per session in order, each carr
     }
   });
 }, 120_000);
+
+test("T133 T31 property, a follow-up carries the newest earlier turns that fit one frame, in order, and drops only older ones", async () => {
+  const units = ["a", "\u0001", "\"", "é", "😀", "\n"];
+  await forAll(300, (rng, log) => {
+    const limit = rng.int(200, 4000);
+    const piece = () => units[rng.int(0, units.length - 1)].repeat(rng.int(0, 300));
+    const earlier: FollowupTurn[] = Array.from({ length: rng.int(0, 12) }, () => ({ question: piece(), answer: piece() }));
+    const question = piece();
+    log.push(`limit ${limit}, ${earlier.length} turns, question ${question.length}`);
+    const kept = fitTurns("s1", question, earlier, limit);
+    const request = (turns: FollowupTurn[]) => Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, method: "followup.ask", params: { session: "s1", question, earlier: turns } }));
+    expect(kept).toEqual(earlier.slice(earlier.length - kept.length));
+    if (kept.length) expect(request(kept) <= limit).toBe(true);
+    if (kept.length < earlier.length) expect(request(earlier.slice(earlier.length - kept.length - 1)) > limit).toBe(true);
+    const all = request(earlier);
+    expect(fitTurns("s1", question, earlier, all)).toEqual(earlier);
+  });
+});

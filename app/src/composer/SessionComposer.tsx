@@ -151,11 +151,15 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       onAgent={(agent, model) => draft.edit({ agent, model })}
       onLevel={(level, levelAgent, levelModel) => draft.edit({ level, levelAgent, levelModel })}
       onWorkflow={(workflow) => draft.edit({ workflow })}
+      onRefresh={() => {
+        const id = deps.activeMachineId();
+        if (id) catalogs.reread(id);
+      }}
       onRefreshAgents={() => {
         const id = deps.activeMachineId();
-        if (id && catalogs.agentsFailed(id)) void catalogs.fetchAgents(id).catch((e) => console.error(`app: agents.list recovery failed for ${id}: ${e}`));
+        if (id && catalogs.agentsIdle(id)) void catalogs.fetchAgents(id).catch((e) => console.error(`app: agents.list recovery failed for ${id}: ${e}`));
       }}
-      canRecoverAgents={() => catalogs.agentsFailed(deps.activeMachineId())}
+      canRecoverAgents={() => catalogs.agentsIdle(deps.activeMachineId())}
       onRefreshWorkflows={() => {
         const id = deps.activeMachineId();
         if (id && catalogs.workflowsFailed(id)) void catalogs.fetchWorkflows(id).catch((e) => console.error(`app: workflows.list recovery failed for ${id}: ${e}`));

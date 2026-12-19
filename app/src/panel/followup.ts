@@ -11,6 +11,19 @@ export type FollowupTarget = {
 
 export type FollowupRequest = (question: string, earlier: FollowupTurn[]) => Promise<Answer>;
 
+/** The newest `earlier` turns whose `followup.ask` request for `session` and `question` fits `limit` bytes; older turns are left out. */
+export function fitTurns(session: string, question: string, earlier: readonly FollowupTurn[], limit: number): FollowupTurn[] {
+  let used = Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, method: "followup.ask", params: { session, question, earlier: [] } }));
+  let start = earlier.length;
+  for (; start > 0; start--) {
+    const next = used + Buffer.byteLength(JSON.stringify(earlier[start - 1])) + (start < earlier.length ? 1 : 0);
+    if (next > limit) break;
+    used = next;
+  }
+  if (start > 0) console.warn(`followup: ${start} earlier turns left out so the question fits one frame`);
+  return earlier.slice(start);
+}
+
 export type FollowupErrorKey =
   | "followup.unavailable.no_fork"
   | "followup.unavailable.worker_mode"

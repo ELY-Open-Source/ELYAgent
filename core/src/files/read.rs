@@ -21,7 +21,10 @@ pub fn locate(dir: &Path, rel: &str) -> Result<PathBuf, FilesError> {
     Ok(path)
 }
 
-/// A UTF-8 text file of at most MAX_READ bytes found by `locate`.
+/// Most JSON-escaped bytes of a file's text, leaving room in a reply for its envelope.
+const SHOWN: usize = crate::server::PAGE_BYTES - 1024;
+
+/// A UTF-8 text file of at most MAX_READ bytes, whose JSON escaping fits SHOWN, found by `locate`.
 pub fn read(dir: &Path, rel: &str) -> Result<String, FilesError> {
     let path = locate(dir, rel)?;
     let file = open(&path).map_err(io(format!("open {rel}")))?;
@@ -47,6 +50,11 @@ pub fn read(dir: &Path, rel: &str) -> Result<String, FilesError> {
         return Err(FilesError::NotText(rel.to_owned()));
     }
     let text = String::from_utf8(bytes).map_err(|_| FilesError::NotText(rel.to_owned()))?;
+    let escaped = serde_json::to_string(&text).map_err(|e| FilesError::Io(format!("encode {rel}: {e}")))?.len();
+    if escaped > SHOWN {
+        warn!(dir = %dir.display(), path = rel, bytes = text.len(), escaped, "file escapes past one reply");
+        return Err(FilesError::ControlChars { path: rel.to_owned(), len: escaped as u64, limit: SHOWN as u64 });
+    }
     debug!(dir = %dir.display(), path = rel, bytes = text.len(), "file read");
     Ok(text)
 }

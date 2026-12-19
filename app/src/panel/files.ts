@@ -18,6 +18,7 @@ export type FilesErrorKey =
   | "files.error.too_large"
   | "files.error.diff_too_large"
   | "files.error.tree_too_large"
+  | "files.error.control_chars"
   | "files.error.not_text"
   | "files.error.no_git"
   | "files.error.failed";
@@ -85,6 +86,8 @@ export function classifyFilesError(kind: ErrorKind | null, message: string | nul
       };
     case "not_text":
       return { key: "files.error.not_text", raw: null };
+    case "control_chars":
+      return { key: "files.error.control_chars", raw: null };
     case "no_git":
       return { key: "files.error.no_git", raw: null };
     default:

@@ -255,7 +255,7 @@ impl Thread {
         }
         let at = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
         let at = u64::try_from(at).context("timestamp overflow")?;
-        let events: Vec<Event> = kinds.into_iter().zip(self.next..).map(|(kind, seq)| Event { seq, at, kind }).collect();
+        let events = kinds.into_iter().zip(self.next..).map(|(kind, seq)| fit(Event { seq, at, kind })).collect::<anyhow::Result<Vec<_>>>()?;
         let mut lines = Vec::new();
         for event in &events {
             serde_json::to_writer(&mut lines, event).context("encode event")?;
@@ -362,6 +362,10 @@ fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow
         }
     }
 }
+
+mod fit;
+pub use fit::EVENT_BYTES;
+pub(crate) use fit::fit;
 
 #[cfg(test)]
 pub(crate) mod props;

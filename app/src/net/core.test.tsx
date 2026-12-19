@@ -1,7 +1,8 @@
 import { effect } from "nsh";
 import { expect, test } from "nsh/test";
-import { Core, type Link } from "./core";
+import { checked, Core, type Link, VERSION } from "./core";
 import { FakeCore, FakeLink, OUTAGE, SESSION, until } from "./core.fake";
+import { frames } from "../protocol/samples";
 
 
 test("acceptance 21: after 60 s offline the client reconnects and the thread has every event once", async () => {
@@ -234,5 +235,184 @@ test("a thread Core no longer has is left without dropping the connection", asyn
   const link = [...fake.links][0];
   expect(fake.links.size).toBe(1);
   expect(link.closed).toBe(false);
+  core.close();
+});
+
+test("T133 T23①: a page or push with a malformed event drops the link and leaves the view untouched", async () => {
+  for (const bad of [{ seq: 2.5, at: 0, type: "text", text: "x" }, { seq: 2, at: 0, type: "nope" }, { seq: "2", at: 0, type: "text", text: "x" }, null, { seq: 2, at: 0, type: "plan" }, { seq: 2, at: 0, type: "user" }, { seq: 2, at: 0, type: "constructor" }, { seq: 2, at: 0, type: "consult", role: "r" }]) {
+    const fake = new FakeCore();
+    fake.append(1);
+    let dials = 0;
+    const core = new Core(async () => {
+      dials += 1;
+      return fake.dial();
+    }, async () => {});
+    core.run();
+    await until(() => core.state() === "open");
+    const view = core.watch(SESSION, "main");
+    await until(() => view.last() === 1);
+    fake.faults.push((id) => ({ type: "reply", id, reply: { method: "thread.read", result: [bad] } }));
+    const link = [...fake.links][0];
+    link.push({ type: "event", session: SESSION, thread: "main", event: { seq: 3, at: 0, type: "text", text: "gap" } });
+    await until(() => link.closed && dials === 2);
+    expect(view.events().map((e) => e.seq)).toEqual([1]);
+    const again = [...fake.links].find((l) => l !== link)!;
+    again.push({ type: "event", session: SESSION, thread: "main", event: bad });
+    await until(() => again.closed && dials === 3);
+    core.close();
+    expect(view.events().map((e) => e.seq)).toEqual([1]);
+  }
+});
+
+test("T133 T23① property: checked takes every event Core writes and refuses each field set to null, a wrong scalar or [null] where the generated types do not allow it", () => {
+  const events = frames.flatMap((f) => (f.type === "events" ? f.events : f.type === "reply" && f.reply.method === "thread.read" ? f.reply.result : []));
+  expect(new Set(events.map((e) => e.type)).size).toBe(11);
+  checked(events);
+  const free = (p: string[]) => {
+    const at = p[0] === "tool" ? p.slice(1) : p;
+    return at[0] === "input" || at[0] === "output" || (at[0] === "content" && at.length > 2 && !["type", "path", "oldText", "newText"].includes(at[2]));
+  };
+  const nullable = (type: string, p: string[]) => {
+    const k = p.join(".");
+    return (type === "media" && ["mime", "uri", "name"].includes(k)) || /^files\.\d+\.mime$/.test(k) || /^(tool\.)?title$/.test(k) || /^(tool\.)?content\.\d+\.oldText$/.test(k);
+  };
+  const paths = (v: unknown, at: string[] = []): string[][] =>
+    v && typeof v === "object" ? Object.entries(v).flatMap(([k, c]) => [[...at, k], ...paths(c, [...at, k])]) : [];
+  let refused = 0;
+  for (const e of events) {
+    for (const p of paths(e)) {
+      if (free(p)) continue;
+      const was = p.slice(0, -1).reduce((o: any, k) => o[k], e)[p[p.length - 1]];
+      for (const bad of [null, typeof was === "number" ? "7" : 7, [null]]) {
+        if (bad === null && nullable(e.type, p)) continue;
+        const copy = JSON.parse(JSON.stringify(e));
+        const parent = p.slice(0, -1).reduce((o, k) => o[k], copy);
+        parent[p[p.length - 1]] = bad;
+        let took = true;
+        try {
+          checked([copy]);
+        } catch {
+          took = false;
+        }
+        if (took) throw new Error(`checked took ${e.type} ${p.join(".")} = ${JSON.stringify(bad)}`);
+        refused += 1;
+      }
+    }
+  }
+  expect(refused).toBeGreaterThan(500);
+});
+
+test("T133 T23②: a dropped link whose close never ends its read still ends its pump and redials", async () => {
+  const fake = new FakeCore();
+  let dials = 0;
+  const core = new Core(async () => {
+    dials += 1;
+    const link = (await fake.dial()) as FakeLink;
+    if (dials === 1) {
+      link.close = () => {
+        link.closed = true;
+      };
+      link.write = async () => {
+        throw new Error("write broken");
+      };
+    }
+    return link;
+  }, async () => {});
+  core.run();
+  await until(() => dials === 2 && core.state() === "open");
+  core.close();
+});
+
+test("T133 T23③: a call whose write hangs ends when the link closes", async () => {
+  const fake = new FakeCore();
+  let dials = 0;
+  let hang = false;
+  const core = new Core(async () => {
+    dials += 1;
+    const link = (await fake.dial()) as FakeLink;
+    const write = link.write.bind(link);
+    link.write = (data) => (hang ? new Promise<void>(() => {}) : write(data));
+    return link;
+  }, async () => {});
+  core.run();
+  await until(() => core.state() === "open" && core.listed());
+  hang = true;
+  const late = new Promise<string>((done) => setTimeout(() => done("still waiting"), 2000));
+  const call = Promise.race([core.call("sessions.list", {}).then(() => "answered", (e) => `failed: ${e}`), late]);
+  [...fake.links][0].end();
+  expect(await call).toBe("failed: Error: core: connection closed");
+  core.close();
+});
+
+test("T133 T27③: older runs ready after the page arrives and before it lands, and holds the read through it", async () => {
+  const fake = new FakeCore();
+  fake.append(250);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 250);
+  const firsts: (number | null)[] = [];
+  let reads = 0;
+  await core.older(view, async () => {
+    firsts.push(view.first());
+    reads = fake.reads.length;
+    await core.older(view);
+    firsts.push(view.first());
+  });
+  expect(firsts).toEqual([51, 51]);
+  expect(fake.reads.length).toBe(reads);
+  expect(view.first()).toBe(1);
+  expect(core.state()).toBe("open");
+  core.close();
+});
+
+test("T133 T23②: a link dropped for its protocol version handles none of the frames already read", async () => {
+  let dials = 0;
+  const core = new Core(async () => {
+    dials += 1;
+    const queue: string[] = [JSON.stringify({ type: "hello", version: 2 }), ...Array.from({ length: 20 }, () => JSON.stringify({ type: "automations", automations: [{ id: "a" }] }))];
+    return { write: async () => {}, read: async () => queue.shift() ?? new Promise<null>(() => {}), close: () => {} };
+  }, async () => {});
+  core.run();
+  await until(() => dials >= 2);
+  core.close();
+  expect(core.automations()).toEqual([]);
+});
+
+test("T133 T23②: a frame that arrives in the same moment its link is dropped is not handled", async () => {
+  let release: ((frame: string) => void) | null = null;
+  const queue = [JSON.stringify({ type: "hello", version: VERSION })];
+  const core = new Core(async () => ({
+    write: async () => {},
+    read: () => (queue.length ? Promise.resolve(queue.shift()!) : new Promise<string>((done) => (release = done))),
+    close: () => {},
+  }), async () => {});
+  core.run();
+  await until(() => release !== null);
+  release!(JSON.stringify({ type: "automations", automations: [{ id: "a", next: 1 }] }));
+  core.close();
+  await new Promise((done) => setTimeout(done, 20));
+  expect(core.automations()).toEqual([]);
+});
+
+test("T133 T23③: a write that throws at once fails the call and leaves no reply waiting", async () => {
+  const fake = new FakeCore();
+  let broken = false;
+  const core = new Core(async () => {
+    const link = (await fake.dial()) as FakeLink;
+    const write = link.write.bind(link);
+    link.write = (data) => {
+      if (broken) throw new Error("closed");
+      return write(data);
+    };
+    return link;
+  }, async () => {});
+  core.run();
+  await until(() => core.state() === "open" && core.listed());
+  broken = true;
+  const failed = await core.call("sessions.list", {}).then(() => "answered", (e) => `failed: ${e}`);
+  expect(failed).toBe("failed: Error: closed");
+  expect((core as unknown as { waiting: Map<number, unknown> }).waiting.size).toBe(0);
   core.close();
 });

@@ -3,7 +3,8 @@ import { t } from "nsh/i18n";
 import type { machineCatalogs } from "../net/catalog";
 import { Failed, type Core } from "../net/core";
 import type { FilesTarget } from "../panel/files";
-import type { FollowupTarget } from "../panel/followup";
+import { fitTurns, type FollowupTarget } from "../panel/followup";
+import { FRAME } from "../composer/Attachments";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { Attach } from "../protocol/Attach";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
@@ -198,7 +199,7 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
   };
   return {
     askFollowup: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) =>
-      Promise.resolve().then(() => requireCore(target.machine).call("followup.ask", { session: target.session, question, earlier })),
+      Promise.resolve().then(() => requireCore(target.machine).call("followup.ask", { session: target.session, question, earlier: fitTurns(target.session, question, earlier, FRAME) })),
     listFiles: (target: FilesTarget, folder: string | null) =>
       Promise.resolve().then(() => requireCore(target.machine).call("files.tree", folder === null ? { session: target.session } : { session: target.session, path: folder })),
     findFiles: (target: FilesTarget, query: string) => Promise.resolve().then(() => requireCore(target.machine).call("files.find", { session: target.session, query })),

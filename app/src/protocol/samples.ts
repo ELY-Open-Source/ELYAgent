@@ -1411,6 +1411,126 @@ export const frames: Frame[] = [
             "size": 582021536691981112
           }
         ]
+      },
+      {
+        "seq": 65,
+        "at": 1,
+        "type": "user",
+        "text": "u",
+        "files": [
+          {
+            "kind": "image",
+            "name": "n",
+            "mime": "image/png",
+            "path": "p",
+            "size": 1
+          }
+        ],
+        "turn": 1
+      },
+      {
+        "seq": 66,
+        "at": 1,
+        "type": "media",
+        "kind": "image",
+        "mime": "image/png",
+        "uri": "u",
+        "name": "n"
+      },
+      {
+        "seq": 67,
+        "at": 1,
+        "type": "tool",
+        "id": "t",
+        "title": "T",
+        "kind": "edit",
+        "status": "failed",
+        "input": {
+          "a": 1
+        },
+        "output": "o",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "x"
+            }
+          },
+          {
+            "type": "diff",
+            "path": "/p",
+            "oldText": "a",
+            "newText": "b"
+          }
+        ]
+      },
+      {
+        "seq": 68,
+        "at": 1,
+        "type": "plan",
+        "steps": [
+          {
+            "content": "c",
+            "priority": "high",
+            "status": "pending"
+          }
+        ]
+      },
+      {
+        "seq": 69,
+        "at": 1,
+        "type": "permission",
+        "id": "p",
+        "tool": {
+          "id": "t",
+          "title": "T",
+          "kind": "edit",
+          "status": "failed",
+          "input": {
+            "a": 1
+          },
+          "output": "o",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "x"
+              }
+            },
+            {
+              "type": "diff",
+              "path": "/p",
+              "oldText": "a",
+              "newText": "b"
+            }
+          ]
+        },
+        "options": [
+          {
+            "id": "o",
+            "name": "O",
+            "kind": "allow_once"
+          }
+        ],
+        "outcome": {
+          "chosen": "o"
+        }
+      },
+      {
+        "seq": 70,
+        "at": 1,
+        "type": "status",
+        "status": "running",
+        "turn": 1
+      },
+      {
+        "seq": 71,
+        "at": 1,
+        "type": "error",
+        "message": "m",
+        "kind": "needs_login"
       }
     ]
   },

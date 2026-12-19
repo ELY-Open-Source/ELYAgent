@@ -129,7 +129,7 @@ test("a consult row is disabled while Core is not connected", async () => {
   expect(app.accessibility("id:consult:consult:7")!.disabled).toBe(true);
 });
 
-for (const [scenario, row] of [["tall", "the first row"], ["mixed", "a row after the page's own rows"]] as const) {
+for (const [scenario, row] of [["tall", "the first row"], ["mixed", "a row after the page's own rows"], ["crowd", "a row after page rows taller than the window"]] as const) {
   test(`text read from an older page into ${row} leaves the shown text in place and reads one page`, async () => {
     const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: `${scenario}-offline` } });
     await app.waitFor("text:paragraph 600");
@@ -144,6 +144,53 @@ for (const [scenario, row] of [["tall", "the first row"], ["mixed", "a row after
     expect(Math.abs(app.layout("text:paragraph 410")!.y - before)).toBeLessThan(24);
   });
 }
+
+test("T133 T27③: a scroll made while an older page is on the way stays in place when the page lands", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "tall-offline-held" } });
+  await app.waitFor("text:paragraph 600");
+  for (let i = 0; i < 40 && !app.shows("text:paragraph 402"); i++) await app.scroll("id:flow", -1000);
+  for (let i = 0; i < 40; i++) await app.scroll("id:flow", -1000).catch(() => undefined);
+  await app.scroll("id:flow", 300);
+  await app.press("id:reconnect");
+  await app.wait(300);
+  await app.scroll("id:flow", 200);
+  const mark = Array.from({ length: 40 }, (_, i) => `text:paragraph ${405 + i}`).find((m) => inView(app, m))!;
+  const before = app.layout(mark)!.y;
+  await app.press("id:release-older");
+  await app.waitFor("text:older:1");
+  await app.wait(1000);
+  expect(Math.abs(app.layout(mark)!.y - before)).toBeLessThan(24);
+});
+
+test("T133 T27①: reaching the top while Core is away reads a page once it is back, even after scrolling down", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "long-offline" } });
+  await app.waitFor("text:message 60");
+  for (let i = 0; i < 20 && !inView(app, "text:message 31"); i++) await app.scroll("id:flow", -1000);
+  await app.wait(300);
+  for (let i = 0; i < 3; i++) await app.scroll("id:flow", 1000);
+  expect(inView(app, "text:message 31")).toBe(false);
+  expect(app.shows("text:older:0")).toBe(true);
+  await app.press("id:reconnect");
+  await app.waitFor("text:older:1");
+});
+
+test("T133 T27①: a thread read to its start that reaches the top while Core is away reads nothing on reconnecting and stays live", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "long" } });
+  await app.waitFor("text:message 60");
+  for (let i = 0; i < 20 && !app.shows("text:message 1"); i++) await app.scroll("id:flow", -1000);
+  await app.press("id:disconnect");
+  await app.scroll("id:flow", 1000);
+  for (let i = 0; i < 2; i++) await app.scroll("id:flow", -1000).catch(() => undefined);
+  await app.press("id:count-asks");
+  const before = Number(app.texts().find((x) => x.startsWith("asks:"))!.slice(5));
+  await app.press("id:reconnect");
+  await app.wait(500);
+  await app.press("id:count-asks");
+  const after = Number(app.texts().find((x) => x.startsWith("asks:"))!.slice(5));
+  expect(after - before).toBeLessThan(50);
+  expect(app.shows("text:older:1")).toBe(true);
+  expect(app.shows("text:message 1")).toBe(true);
+});
 
 test("multi-line tool titles prefer input.description or the first non-empty line and show tool-kind icons", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "sanitized" } });
