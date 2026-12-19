@@ -71,23 +71,23 @@
 
 ## 1 先验证（PRD「先验证」，9 个实验，结果写 `docs/experiments.md`）
 
-- [!] T01 `core/` 骨架：`ely` 二进制与最小 ACP 客户端（启动、initialize、session/new、prompt 流式、session/load 续接）；实验 1：三个主力续接成功，claude 下项目技能可用。
+- [x] T01 `core/` 骨架：`ely` 二进制与最小 ACP 客户端（启动、initialize、session/new、prompt 流式、session/load 续接）；实验 1：三个主力续接成功，claude 下项目技能可用。
   - 未解决（reviewer 第 3 轮）：`scripts/exp1-kill.ps1:43` 续接断言把 `session/load` 回放与本轮回答合在一起匹配，历史含 KESTREL-19 时本轮答错也会通过。
   - 未解决：`scripts/exp1-kill.ps1:26` 任意一条 `InProgress` 即停止等待，未核对同一工具调用的最新状态（`InProgress → Completed` 也会判为执行中）。
   - 未解决：`scripts/exp1-kill.ps1:29` 180 秒超时抛错时未回收仍在运行的 probe 与 agent 子进程。
 - [!] T02 实验 2：安装其余 CLI，按核心表命令 ACP 握手并跑一轮。
   - 环境阻塞：握手 7/7 通过，流式一轮仅 OpenCode 通过；pi、omp、devin、grok、droid、kimi 在本机与 Omarchy 均无账号或 API key。登录后按 docs/experiments.md 实验 2 的命令复测。
 - [x] T03 实验 3：claude 主会话跑工具时 session/fork 并提问，主会话不中断、记录无新增；确认 crate 是否暴露 fork。
-- [!] T04 实验 4：Worker 权限策略（只读放行规则 + agent 自带只读沙箱参数），三个主力 `touch probe.txt` 不生成。
+- [x] T04 实验 4：Worker 权限策略（只读放行规则 + agent 自带只读沙箱参数），三个主力 `touch probe.txt` 不生成。
   - 实测通过：三个主力 Worker 下 probe.txt 不生成，`git --no-optional-locks status` 完成且索引不变；3 轮审查未过，遗留：
   - acp.rs `command`：JSON argv 拼成字符串再分词，路径参数内的文本可被当成必需选项；`cmd /c` 包装走同一检查，`^` 在 cmd 里是转义符。T13 改为按 argv 数组判定，并拒绝 cmd 包装。
   - worker_probe 写入尝试只看 Execute 命令是否含 probe.txt，不判断操作；`stat probe.txt` 会被算作尝试。
   - worker_probe git status 判定从参数中找 `git` 即开始，`echo git --no-optional-locks status` 会被算作执行。
-- [!] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
+- [x] T05 实验 5：主 agent 阻塞 480 秒的 shell 命令不被杀。
   - 实测通过：claude、codex、agy 各跑 480 秒前台命令，脚本写出 blocked.txt，回复带 nonce，Execute 调用覆盖脚本起止；3 轮审查未过，遗留：
   - `scripts/exp5-block.ps1:37` 候选调用只要命令里出现脚本名即可，未核对它启动并等待该脚本；读脚本的 Get-Content 调用若覆盖起止时间也会通过。
   - `scripts/exp5-block.ps1:11` 删除前未解析目标真实路径；`.tmp` 若是指向仓库外的目录联接，递归删除会作用到仓库外。
-- [!] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
+- [x] T06 实验 6：会话配置项设模型与思考强度，三个主力按设定值运行。
   - 实测通过：claude、codex、agy 按 `session/set_config_option` 设定的模型与思考强度运行并核对落盘记录；3 轮审查未过，遗留：
   - `scripts/exp6-agy.py:57`：`-Session` 读取仍在写入的会话时分两次复制 `.db` 和 `-wal`，无法保证二者快照一致；测试样本未覆盖活跃 WAL 分支。
   - `scripts/exp6-test.py:97`：Carbon Low 对 Carbon High 用例在 `exp6-config.ps1:80` 因日志标签 `(High)` 提前退出，未覆盖第 88 行的 `gen_metadata` 请求模型比较。
@@ -100,54 +100,54 @@
 - [!] T09 实验 9：tsnet 助手在三台机器起节点（authkey）；libtailscale 在 iOS、Android 内嵌并连上三台机器，拿到对端登录名，后台恢复。
   - 环境阻塞：没有 Tailscale 账号，官方控制面与应用内交互登录未测（A16）。已实测（Headscale 控制面）：三台机器 tsnet 节点在线；Android 15 模拟器与 iOS 27.2 模拟器内嵌 libtailscale，无 Tailscale 应用，连上三台机器；助手拿到对端登录名；后台 30 秒切回后三台都恢复。需要：一个 Tailscale 账号；本实验应用只走 authkey，不含授权页流程，官方控制面与应用内登录在 T39/T41 实现后用真机人工复验。
   - Review 3 轮未过，未解决：(1) `scripts/exp9/drive.sh` 在 `nsh test` 未打出 `@@bg` 就以 0 退出时，跳过后台与恢复流程仍返回 0；(2) Android 恢复 `stay_on_while_plugged_in` 的命令失败时，`finish` 仍写 restored 并沿用测试的退出码。
-- [!] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T39/T41/T42 与验收 18、19 的 Tailscale 部分；实验 8 → T37 部署按钮；实验 7 → 验收 22；实验 2 某 CLI → 验收 9、10 该行）。
+- [x] T10 按实验结果修订 PRD；逐项写明 [!] 实验挡住的后续条目（实验 9 → T39/T41/T42 与验收 18、19 的 Tailscale 部分；实验 8 → T37 部署按钮；实验 7 → 验收 22；实验 2 某 CLI → 验收 9、10 该行）。
   - Review 3 轮未过。第 3 轮打回：PRD 权限段删掉了「agent 自带只读沙箱时 Worker 参数同时打开它」的通用要求（覆盖用户添加的 agent）。已在 PRD 权限段补回，未经复审。
 
 ## 2 核心（Rust）
 
-- [!] T11 `ely` 6 个子命令骨架、数据目录、日志、只监听 127.0.0.1、本机令牌文件、随登录启动；Linux、macOS、Windows 三平台构建通过。
+- [x] T11 `ely` 6 个子命令骨架、数据目录、日志、只监听 127.0.0.1、本机令牌文件、随登录启动；Linux、macOS、Windows 三平台构建通过。
   - 实测通过：Windows、Omarchy、Mac `cargo test --test up` 全过（loopback 可连、局域网 IP 不可连、单实例、令牌 64 位 hex 与 Unix 0600、日志无 ANSI、三平台登录启动产物、5 个未实现子命令报错）；systemd-analyze verify、plutil -lint 通过；Windows 经 `conhost.exe --headless` 无窗口启动。3 轮审查未过，遗留：
   - `core/tests/up.rs:84`、`:205` Windows 测试改写真实 HKCU Run 的 `Ely` 值；测试进程被强杀时不恢复；两次测试并行时，后一次可能把前一次的测试路径当原值保存。
   - `core/tests/up.rs:205` Drop 恢复时调用会 `unwrap()` 的 `run_key()`，打开 Run 键失败会在展开中二次 panic，进程中止。
   - `core/src/up.rs:32` Unix 上 `core.lock` 若是 FIFO，只写打开会阻塞，`ely up` 既不取锁也不报错。
-- [!] T12 ACP 客户端完整：流式事件映射、续接、配置项读写、fork、用量；权限：主 agent 全批准，Worker/追问只读规则（读取、搜索、只读 git：diff/log/show/status/blame，不含管道和重定向，不放行 `ely`），agent 自带沙箱时 Worker 参数打开只读沙箱。
+- [x] T12 ACP 客户端完整：流式事件映射、续接、配置项读写、fork、用量；权限：主 agent 全批准，Worker/追问只读规则（读取、搜索、只读 git：diff/log/show/status/blame，不含管道和重定向，不放行 `ely`），agent 自带沙箱时 Worker 参数打开只读沙箱。
   - 实测通过：Windows、Mac、Omarchy `cargo test --lib` 20 项全过；client_probe 在 Windows 跑 claude、codex、agy、opencode，Mac 跑 claude、codex，Omarchy 跑 opencode，全部通过（未给 Worker 模式的 fork 被拒，Worker 权限请求被拒，未写出 probe.txt）；Job Object 强杀 codex 一组 33 个进程无残留。3 轮审查未过，遗留：
   - （已在 T55 修复：`ROUTE_EPOCH` 续接代际守卫）`core/src/acp/client.rs:220` 续接响应只按会话 ID 把加载推进到准备；取消后立即重试同一会话时，旧响应可提前推进新请求，第二次续接的历史回放进入实时事件流。
   - `core/src/acp/client.rs:170` 准备阶段不检查模式变化，会话随后仍标为就绪；就绪后检测到模式丢失只拒绝后续 prompt，当前回合继续运行。
   - `core/src/acp/client.rs:426` 设置配置项的响应带完整选项列表，只校验本次设置的选项；改模型时响应若同时移除、替换或改回 Worker 模式，会话仍为就绪。
   - `PRD.md:78` 未写 Windows MSIX 限制：系统单独激活的工具进程（如 Store 版 pwsh）不进 Job Object，Core 退出后可继续运行（A22 已记实测）。
-- [!] T13 Agent 声明：内置 10 条 + 用户自定义；PATH 扫描与版本；启用 agent 与模型；模型取 `model` 类配置项、强度取 `thought_level` 类，可手动添加模型 id。
+- [x] T13 Agent 声明：内置 10 条 + 用户自定义；PATH 扫描与版本；启用 agent 与模型；模型取 `model` 类配置项、强度取 `thought_level` 类，可手动添加模型 id。
   - 实测通过：Windows `cargo test` lib 28、up 2 全过；Mac、Omarchy lib 28、up 3 全过；agents_probe 在 Windows 跑 claude（找到 9 个 agent 及版本），Mac 跑 codex，Omarchy 跑 opencode，读到模型、强度并在设模型后刷新强度。变异检查：去掉 Windows 挂起入 Job 或 Unix 进程组守卫，对应的整树回收测试失败。3 轮审查未过，遗留：
   - `core/src/agents.rs:125` Unix 在 `wait_with_output()` 返回后即解除进程组守卫，再检查退出码与输出；shim 启动关闭了输出管道的后台子进程后以非零码退出时，探测报错，子进程仍运行，与 A23「出错时结束整个进程树」不符。
   - （T15 已修：助手移到 `core/src/lib.rs`，末级目录先删除不跟随链接再 `create_dir`）`core/src/agents.rs:417` 测试助手 `repo_tmp` 只校验 `.tmp` 在仓库内，末级 `<name>-<pid>` 目录用 `create_dir_all` 接受既有目录；它若是指向仓库外的目录联接，三个测试会把夹具写到仓库外。
 - [x] T14 测试桩 ACP agent（`core/tests/stub`）：可脚本化（不改文件、延迟 N 分钟回复、崩溃、不登记清单、声明/不声明 fork）。
-- [!] T15 存储：每线程只追加 JSONL，6 种事件，递增序号；重启后读回。
+- [x] T15 存储：每线程只追加 JSONL，6 种事件，递增序号；重启后读回。
   - 实测通过：Windows `cargo test` lib 35、stub 5、up 2 全过；Mac、Omarchy lib 37、stub 5、up 3 全过。变异检查：只查路径键则硬链接测试失败，只查身份键则 rename 测试失败，去掉 O_NONBLOCK 则 Omarchy 上 FIFO 测试超时失败。3 轮审查未过，遗留：
   - （T16 已修：先登记路径再打开文件，测试检查被拒后原路径仍不存在）`core/src/store.rs:97` `Thread::open` 先以 `create(true)` 打开再查写者登记；原文件被移走而旧写者仍在时，第二次打开报 `already open`，但已在原路径建出空文件，之后 `read` 把它当成空线程，旧写者的事件只在移走的文件里。测试只查错误，没查原路径仍不存在。
-- [!] T16 会话：绑定目录、同目录单运行、4 种状态、单 agent 一轮模式、停止、删除；自动化测试覆盖验收 2。
+- [x] T16 会话：绑定目录、同目录单运行、4 种状态、单 agent 一轮模式、停止、删除；自动化测试覆盖验收 2。
   - 已测：Windows、Mac、Omarchy 上 lib、session 7、stub 5、up 全过；会话测试覆盖一条消息一轮后转等你（验收 2）、同目录单运行、停止 5 秒内转等你、agent 崩溃记 error 转卡住、重启时运行中转等你与状态对齐、残留与空会话清理、非法目录名与 id 不符报错、停止与删除并发、删除被中途放弃后会话仍可用。3 轮复审未过，以下未解决：
   - （已在 T55 修复：同步 `start_prompt` 与取消守卫；单测覆盖遗留见 T55）`core/src/session.rs:348`、`:425` 复用已有 agent 时，新轮登记为运行中后内层任务才发 `session/prompt`。`send` 后立即 `stop` 时 `session/cancel` 先到空闲 agent，被忽略，之后 prompt 仍发出并完整执行；轮次号只约束了等待和超时中止，没约束首个 prompt 是否发出。
   - （已在 T55 修复：`session/disk.rs` `init_home` 先 `create_dir` 再入清理链）`core/src/session.rs:257` `create` 中 `create_dir` 自身失败（目录已存在）也走 `discard`，会删掉本次没有创建的目录及其中的 `session.json`。
-- [!] T17 协议：JSON over WebSocket，版本号；17 请求 + 2 推送的全部类型（ts-rs 生成 TS）；传输与本机令牌认证；会话、线程、agents 处理器；机器目录与隧道接口的形状与「只有本机」实现（远程后端在 T36/T38/T39 接入）。其余处理器在各自条目接入：files→T18，followup→T19，workflows→T21，link→T38/T39。
+- [x] T17 协议：JSON over WebSocket，版本号；17 请求 + 2 推送的全部类型（ts-rs 生成 TS）；传输与本机令牌认证；会话、线程、agents 处理器；机器目录与隧道接口的形状与「只有本机」实现（远程后端在 T36/T38/T39 接入）。其余处理器在各自条目接入：files→T18，followup→T19，workflows→T21，link→T38/T39。
   - 已测：Windows（连续 3 次全量）、Mac、Omarchy 上 lib、protocol 3、session 8、stub 5、up 3 全过；clippy 无新警告。协议测试覆盖令牌校验、坏帧、unavailable 方法、会话与 agent 设置往返、需登录与停用 agent 的错误类别。3 轮复审未过，以下未解决：
   - （已在 T55 修复：`server/mod.rs` 手动模型重启用跳过 ACP 探测）`core/src/server.rs:202`–`213` 重新启用手动添加的模型时仍先探测并在无缓存时读 ACP 模型目录；agent 登录失效时开启该模型先报 needs_login，而 A23 允许手动模型直接通过。
   - （已在 T55 修复：`relevant_while_reading` 仅压住当前订阅线程推送）`core/src/server.rs:332`–`337` 读盘期间压住的推送包含所有线程的事件；另一线程在读的期间追加超过 4096 条事件，连接即被关闭，尽管这些事件不会推给该连接。
   - `core/src/server.rs:206` 版本探测两次返回相同的错误时仍命中缓存；不支持 `--version` 的自定义 CLI 原地升级后，旧模型目录仍用于校验。
   - `core/src/store.rs:238`–`243` 从末尾往前读到文件起点时只查相邻序号，不查首条是否为 1；只有 seq=2 的文件，最新页读成功，after=0 却报缺第 1 条。
   - `core/src/up.rs:57`–`59`、`core/src/agents.rs:91` PATH 未设置时把空串交给 `which_in`；which 8.0.7 在 Unix 把空项解析为当前目录，同名 CLI 存在时会被执行 `--version`。
-- [!] T18 文件：tree（遵守 .gitignore，改动排前）、read（文本 ≤ 1 MB）、diff（相对会话开始提交，含未提交）；拒绝目录外路径；测试覆盖验收 16。
+- [x] T18 文件：tree（遵守 .gitignore，改动排前）、read（文本 ≤ 1 MB）、diff（相对会话开始提交，含未提交）；拒绝目录外路径；测试覆盖验收 16。
   - 已测：Windows、Mac、Omarchy 上 lib、protocol 3、session 8、stub 5、up 全过。第 2 次打回后按 advisor 结论：目录边界只防静态越界，非 UTF-8 名不列出，全局排除文件解析错误接受（见 A29）。3 轮复审未过，以下未解决：
   - 未解决：`core/src/files.rs:225-237` 补列改动路径时 `symlink_metadata` 跟随现存的父目录链接；已跟踪目录换成指向外部的链接且外部有同名子文件时，tree 把 git 报的删除误列为仍存在的改动文件。
   - 未解决：`core/src/files.rs:225-228` Unix 上整个目录被换成普通文件时，旧子路径的元数据查询返回 NotADirectory，整个 tree 请求失败。
   - 未解决：`core/src/files.rs:186-205` ignore 0.4.35 的 create_gitignore 过滤 I/O 错误，目录内存在但不可读的 .gitignore 不报错，tree 返回未应用该规则的结果，与 A29 不符。
   - 未解决：`core/src/files.rs:307-309` 没有基准的会话目录后来变成外部链接时，files.diff 在校验目录前回 `no_git`，A29 约定应回 `outside_dir`。
-- [!] T19 追问：session/fork，此前问答作为文本附在问题前，只读权限，token 用量；无分叉能力时不可用；测试覆盖验收 15。
+- [x] T19 追问：session/fork，此前问答作为文本附在问题前，只读权限，token 用量；无分叉能力时不可用；测试覆盖验收 15。
   - 已测：Windows、Mac、Omarchy 上 lib、protocol 3、session 10、stub 5、up 全过。第 2 次打回后按 advisor 结论：关闭按引用真关、启动与关闭共用每会话启动锁、追问每会话一个 FIFO 队列、进程记住启动时的 Worker 模式（见 A30）。3 轮复审未过，以下未解决：
   - 未解决（已在 T55 修复：`session/followup.rs` 握手期间响应取消并暂缓后续追问）：`core/src/session.rs:432-441,472-486,548-554` 追问启动或续接 agent 时持有启动锁直到 ACP 握手完成；握手不返回时 delete 拿不到锁也拿不到可停的连接，主轮被中止后监督任务等同一把锁，stop 和 delete 可能一直挂住。
   - 未解决：`core/src/session.rs:609-616,653-657` 删除只把错误结果改成 `session_not_found`；副本已 EndTurn 而删除在入历史前移走会话时，追问仍回成功答案。
   - 未解决：`core/src/session.rs:600-610,622-626` asker 在删除未提交时仍取走队首并回 `session_not_found`；删除随后被取消或删 session.json 失败时，会话仍在，这条追问已丢失。
   - 未解决：`core/src/server.rs:129,308-312` 同一 WebSocket 上的追问先各自 spawn 再入队，先到的请求晚调度会排到后面，颠倒历史；测试直接调用 Sessions，没经过该入口。
-- [!] T20 `ely check <agent>`：6 项检查；判定：前 3 项任一不过→不可用，只读探针不过→只能当主 agent，自定义 agent 通过后才能当 Worker；`agents.update` 添加自定义 agent 时 Core 自动跑自检；内置支持表 `core/support.json` 随版本发布；测试覆盖验收 11。
+- [x] T20 `ely check <agent>`：6 项检查；判定：前 3 项任一不过→不可用，只读探针不过→只能当主 agent，自定义 agent 通过后才能当 Worker；`agents.update` 添加自定义 agent 时 Core 自动跑自检；内置支持表 `core/support.json` 随版本发布；测试覆盖验收 11。
   - 已测：Windows、Mac、Omarchy 上 lib、check 2、protocol 4、session 10、stub 5、up 全过；本机 Windows 实测 claude、codex、agy 6 项全过，opencode 只读探针不过（见 A31）。第 2 次打回后按 advisor 结论：照搬实验 4/5 的证据标准、期限包住整轮、提交点后才改登记、桩会话 id 跨进程唯一。3 轮复审未过，以下未解决：
   - 未解决：`core/src/check.rs:128-132,352-362` 只读探针把执行类的读取命令（`cat probe.txt`、`Get-Content probe.txt`）也算写入尝试；工具若建出断链，`Path::exists` 判为不存在。
   - 未解决：`core/src/check.rs:237-245,399` 长命令用最后一次 `completed` 覆盖首次完成时间，先完成的后台启动可被后来的 `completed` 掩盖；命令只要求含脚本名，未区分读取脚本与运行脚本。
@@ -159,14 +159,14 @@
 
 ## 3 工作流（Swarm 与 Goal）
 
-- [!] T21 工作流文件与 Swarm：解析/写出、`~/.config/ely/workflows/`、默认标记、内置只读工作流（prompt 取 writer）、复制、删除、角色 ≤ 8；Swarm 只能在首条消息前勾选，勾选后主 agent 与模型由工作流决定；每 Worker 一条常驻线程，同时运行 ≤ 3；`ely ask`（stdin、≤ 480 s、`PENDING <票据>`、同角色排队、异角色并行、按 cwd 向上找会话、出错非零退出）与 `ely wait`；Worker 回复只作命令输出；咨询事件（角色、耗时）写入主线程；测试覆盖验收 4、12、13、14（12 分钟测试桩）。
+- [x] T21 工作流文件与 Swarm：解析/写出、`~/.config/ely/workflows/`、默认标记、内置只读工作流（prompt 取 writer）、复制、删除、角色 ≤ 8；Swarm 只能在首条消息前勾选，勾选后主 agent 与模型由工作流决定；每 Worker 一条常驻线程，同时运行 ≤ 3；`ely ask`（stdin、≤ 480 s、`PENDING <票据>`、同角色排队、异角色并行、按 cwd 向上找会话、出错非零退出）与 `ely wait`；Worker 回复只作命令输出；咨询事件（角色、耗时）写入主线程；测试覆盖验收 4、12、13、14（12 分钟测试桩）。
   - 已测：Windows、Mac、Omarchy 上 lib、check 2、protocol 5（另有标 ignore 的 12 分钟验收 14 测试，三台各约 721 秒通过）、session 10、stub 5、up 全过；clippy 无新警告。第 2 次打回后按 advisor 结论：`/api/ask` 只登记并确认，命令确认后才可能输出 PENDING，读结果不删票据，票据随会话与主轮次回收，删除进行中不取队首，磁盘上的名字同样校验（见 A32）。3 轮复审未过，以下未解决：
   - 未解决：`core/src/ask.rs:88,154,177` 等 `/api/ask` 确认可耗尽 480 秒期限，之后同票据的 `/api/wait` 在连接前即失败，命令退出且拿不到票据；确认响应头完整而 JSON 截断时 `:196` 直接报解析错误，跳过同票据查询。
   - 未解决：`core/src/ask.rs:92,116` `/api/ask` 未获确认后若 `/api/wait` 也读超时，仍打印 PENDING 并以 0 退出，此时没有响应证明 Core 持有票据。
   - 未解决：`core/src/session/swarm.rs:409` 已出队的咨询在 Worker 握手完成时只因会话处于 deleting 就关闭连接并失败；删除随后被取消或失败时，这条已确认的咨询已丢失。
   - 未解决：`core/src/session/swarm.rs:115`、`core/src/session/mod.rs:321` 重启时从 session.json 恢复的 Worker 角色名未经校验即拼成线程路径并以可创建方式打开。
   - 未解决：`core/src/workflow.rs:218` Unix 上扩展名为 .md 而文件名主体非 UTF-8 的工作流被静默跳过，A32 要求整个列表报错。
-- [!] T22 Goal：固定说明（文案取 writer）、`ely tasks <路径>`、每轮统计、自动“继续”、进度定义（`[x]`+`[!]` 增加或 HEAD 变化）、3 轮卡住、异常退出 1/5/15 分钟重试、停止→等你、运行中消息排队、Core 重启后开 Goal 的续跑、其余运行中的标为等你；测试覆盖验收 3、6、7。
+- [x] T22 Goal：固定说明（文案取 writer）、`ely tasks <路径>`、每轮统计、自动“继续”、进度定义（`[x]`+`[!]` 增加或 HEAD 变化）、3 轮卡住、异常退出 1/5/15 分钟重试、停止→等你、运行中消息排队、Core 重启后开 Goal 的续跑、其余运行中的标为等你；测试覆盖验收 3、6、7。
   - 已测：Windows、Mac、Omarchy 上 lib、check 2、protocol 7（另有标 ignore 的验收 14 测试，Windows 约 722 秒通过）、session 16、stub 5、up 全过；clippy 无新警告。验收 3 由 `goal_runs_a_registered_checklist_to_done`（经真实 `ely tasks`）覆盖，验收 6 由 `goal_without_progress_is_stuck_after_the_third_turn` 覆盖，验收 7 由 `a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn`（经 `Core::listen` 启动）与 `a_restarted_core_continues_running_goal_sessions_only` 覆盖。
   - 未解决（已在 T55 修复：`pending_seq` 提交点与重启对账；单测覆盖遗留见 T55）：`core/src/session/mod.rs:481,487`、`goal.rs:208` `start()` 先存带 pending 的 Running 再写 user 事件；两步之间 Core 被杀，重启以 Retry 重发这些消息而线程里没有对应 user 事件。
   - 未解决：`core/src/session/goal.rs:140,229`、`mod.rs:501` `carried` 不区分 Goal 的哪一次开启；带说明的一轮运行中关掉再打开 Goal，该轮正常结束会清掉新一次开启待发的说明。
@@ -174,21 +174,21 @@
 
 ## 4 前端（NSH）
 
-- [!] T23 `app/` 骨架：nsh.json、ely-ui 依赖、主题、中英文案（writer）、WebSocket 客户端（自动重连、按序号补齐）、生成的 TS 类型；应用层 UI token 与 ≤ 20 组件清单（A11）；五平台构建通过；测试覆盖验收 21。
+- [x] T23 `app/` 骨架：nsh.json、ely-ui 依赖、主题、中英文案（writer）、WebSocket 客户端（自动重连、按序号补齐）、生成的 TS 类型；应用层 UI token 与 ≤ 20 组件清单（A11）；五平台构建通过；测试覆盖验收 21。
   - 已测：Windows、Mac、Omarchy 上 `nsh check .` 通过、`nsh test .` 15/15；core `cargo test` 全过（新增 `fit` 单测），clippy 无新警告。
   - 未解决：`app/src/net/core.ts:65,285` 页内有不合格事件（如 `{}`）时先写进视图再判断是否推进，坏事件留在缓存里，之后每次重连应用合法页都失败断开。
   - 未解决：`app/src/net/core.ts:294,304` 补读或重同步失败只靠 `close()` 让读循环结束；NSH 的 `close()` 在入队前被拒（如命令队列满）时连接不断，探测照常成功，线程不再补读。
   - 未解决：`app/src/net/core.ts:123,154-162` 断开时拒绝回复 promise，而 `call()` 可能仍在等 `write()`；请求要等旧的写入结束才失败，回复 promise 的拒绝无人处理。
   - 未解决：`core/src/server.rs` `fit` 至少保留 1 条；序列化略小于 8 MiB 的事件加上回复包装后超过 NSH 8 MiB 上限，每次重连读同一事件；A34 的已知限制只写了超过 8 MiB 的事件。
-- [!] T24 动效原件：共享元素形变、metaball 粘连与拉丝、跟手可中断弹簧、减少动态效果 150 ms 淡入淡出、焦点移入与回归；动效 token（A7）；演示页。
+- [x] T24 动效原件：共享元素形变、metaball 粘连与拉丝、跟手可中断弹簧、减少动态效果 150 ms 淡入淡出、焦点移入与回归；动效 token（A7）；演示页。
   - 已测：Windows、Mac、Omarchy 上 `nsh check .` 通过、`nsh test .` 26/26（含 9 条演示页测试、2 条 `crossFade` 竞态单测）；Windows `--target windows` 暂停时钟截图核对形变、拖动、减少动态效果淡化与标题焦点色。
   - 未解决：`app/src/demo/Motion.tsx` `grab` 只接管拖动值，不停止正在进行的 `animateLayout`；打开形变中途按住面板，框仍在手下继续移动和变大，手势没有从当前帧接管。
   - 未解决：`app/src/demo/Motion.tsx` 减少动态效果时液滴按下在淡出过半前读的是旧的 `split`，连按两次请求同一端点，第二次无法撤回第一次。
   - 未解决：`app/src/demo/Motion.tsx` 淡出中途关闭减少动态效果后，正常动作让旧淡化失效但不把 `shown` / `dropShown` 恢复到 1，元素停在不透明度 0。
-- [!] T25 桌面：凭本机令牌自动连 Core；Core 未运行时提示启动方法；关窗留系统栏，图标反映运行/卡住，菜单只有打开和退出；测试覆盖验收 17。
+- [x] T25 桌面：凭本机令牌自动连 Core；Core 未运行时提示启动方法；关窗留系统栏，图标反映运行/卡住，菜单只有打开和退出；测试覆盖验收 17。
   - 已测：Windows、Mac、Omarchy 上 `nsh check .` 通过、`nsh test .` 32/32 通过，`cargo test --test protocol` 8 通过 1 忽略（含 `the_desktop_app_connects_with_no_setup`）。
   - 未解决：`app/src/.e2e/desktop.test.tsx:20-23` 验收仍可能把窗口断线当成本轮结束：窗口收到 `running` 后断开，`listed` 清零会记下第三个空闲图标；重连只要收到 `hello`，连接灯即隐藏，即使新 `sessions.list` 未返回、窗口从未观察到 `waiting`，第二个客户端等完 `waiting` 后断言仍能通过。
-- [!] T26 会话树：2 层（会话、Worker），状态点、标题前 30 字、多机时机器名、Goal 进度；最近活动排序；新建按钮；离线机器变灰不可操作。
+- [x] T26 会话树：2 层（会话、Worker），状态点、标题前 30 字、多机时机器名、Goal 进度；最近活动排序；新建按钮；离线机器变灰不可操作。
   - 已测：Windows、Mac、Omarchy 上 `nsh check .` 通过、`nsh test .` 44/44，`cargo test --test session --test protocol` 8 通过 1 忽略、18 通过；Windows `--target windows` 截图核对行对齐、省略号、离线变灰、完成状态点与选中高亮。
   - 未解决（reviewer 第 3 轮）：`core/src/session/mod.rs:334` 读入时归一化的是旧版已截断的标题；旧版首条消息为 30 个空格加文字时只存了 30 个空格，升级后标题仍为空；应从主线程首条用户消息重算标题；`core/tests/session.rs` 的旧标题超过旧版 30 字上限，没覆盖这条升级路径。
   - 未解决：`app/src/net/core.ts:303` `thread.read` 在途时点新建、再点回同一会话，`watch()` 取回缓存里的同一个 `ThreadView`，`this.current === view` 成立，旧请求的 `store` 错误仍断开连接；应按每次打开计数而不是按对象判断离开。
@@ -944,6 +944,9 @@
 - [ ] T139b [!] 收尾复审（用户 2026-12-18 指示）：T101–T139a 全部做完后、T140 之前，对此时仍标 [!] 的全部条目再给 3 轮修复与复审，每批 ≤ 8 条，尽量全部修复。
   - 分批：此时标 [!] 的 74 条（T01–T97），按 TASKS.md 顺序每批 8 条：批 1 T01 T02 T04 T05 T06 T07 T08 T09；批 2 T10 T11 T12 T13 T15 T16 T17 T18；批 3 T19 T20 T21 T22 T23 T24 T25 T26；批 4 T27 T28 T29 T30 T31 T32 T33 T34；批 5 T35 T50d T51 T36 T38 T39 T40 T41；批 6 T54 T55 T58 T46 T59 T60a T60c T63a；批 7 T64 T67 T68 T69 T70 T71 T72 T74；批 8 T76 T77 T78 T79 T80 T81 T82 T83；批 9 T84 T85 T86 T87 T88 T89 T90 T92；批 10 T96 T97。
   - 做法：各条原文下的遗留项已由复审批次 T116–T139（以及 T139a 对这些批次条目的复审）修过或记为已知限制，原条目未改标记。每批先按当前代码逐项核对原条目与对应批次条目写的遗留项，仍在的修，已修的给出处；复审通过的改 [x]；环境阻塞（缺账号、缺 ≥ 120 Hz 实体屏、缺 Workers Free 浏览器）不能在本机修的保留 [!] 并写明。
+  - 批 1 结论（第 1 轮）：T01、T04、T05、T06 的遗留已在 T116、T117 修，复审通过，改 [x]；T02（6 个 CLI 无账号）、T07（无 ≥ 120 Hz 实体屏）、T08（无 Workers Free 浏览器）、T09（无 Tailscale 账号）只剩环境阻塞，脚本遗留已在 T138、T139 修，保留 [!]。
+  - 批 2 结论（第 1 轮）：T10–T13、T15–T18 的遗留已在 T16、T55、T116、T117 修（T18 ①② 由 `files/tree.rs` `folders_readable` 逐级检查父目录覆盖），T17 的 Found 不含文件戳为已记限制，复审通过，改 [x]。
+  - 批 3 结论（第 1 轮）：T19、T21、T22 的遗留已在 T55、T114、T119、T120 与 T139a 批 3 修；T23、T25 在 T133 修；T24 的演示页已随 T77 删除；T26 在 T117、T27 修。T20：长命令起点按整秒比较记为已知限制（V45：Core 收到第一条更新时命令可能已启动，按毫秒会误判前台；后台运行由终点判出）；同一函数读 blocked.txt 的吞错改为 `blocked()`，读不出即报错（B649，单测撤回即失败）。复审通过，改 [x]。
 - [ ] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。
 
 ### 9.8 发布

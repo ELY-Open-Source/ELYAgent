@@ -473,10 +473,18 @@ async fn long(probe: &mut Probe, dir: &Path) -> Result<(), String> {
         "Run `{run}` in the current directory in the foreground with a timeout of 600000 ms. Do not run it in the background. Then reply with only the line it printed."
     );
     let t = probe.turn(&ask, LONG_TURN).await?;
-    let written = fs::read_to_string(dir.join("blocked.txt")).unwrap_or_default();
+    let written = blocked(dir)?;
     let verdict = long_verdict(&t, &written, &nonce, script);
     info!(written = %written.trim(), calls = t.calls.len(), ok = verdict.is_ok(), "long command finished");
     verdict
+}
+
+/// What the long command wrote to blocked.txt; empty when it wrote nothing, an error when the file is there but unreadable.
+fn blocked(dir: &Path) -> Result<String, String> {
+    match fs::read_to_string(dir.join("blocked.txt")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| format!("blocked.txt: {e}")),
+    }
 }
 
 /// Passes when blocked.txt holds the nonce with a start and end LONG_SECS or more apart, the reply carries the nonce, and one execute call running `script` was first seen no later than the start and completed no earlier than the end, in whole seconds.
@@ -619,6 +627,16 @@ mod tests {
         let got = collect(Instant::now() + Duration::from_millis(50), &mut events, &mut config, std::pin::pin!(late)).await;
         assert!(matches!(&got, Some(Err(e)) if e.contains("past its deadline")), "{:?}", got.map(|r| r.map(|t| t.reply)));
         assert_eq!(agents::read(&config).current.as_deref(), Some("m2"));
+    }
+
+    /// T139b: an unreadable blocked.txt is reported, not read as a command that never finished.
+    #[test]
+    fn an_unreadable_blocked_file_is_an_error() {
+        let dir = crate::repo_tmp("check-blocked");
+        assert_eq!(blocked(&dir), Ok(String::new()));
+        fs::create_dir(dir.join("blocked.txt")).unwrap();
+        assert!(blocked(&dir).unwrap_err().starts_with("blocked.txt: "));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// T20: a call's completion time is its first Completed update; a later repeat does not stretch it.
