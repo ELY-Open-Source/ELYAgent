@@ -42,7 +42,7 @@ function ListScene() {
       list!.scrollToOffset({ offset, animated: false });
       frames++;
       if (now - start < SCROLL_MS) requestAnimationFrame(step);
-      else scrolled.set(`SCROLL:${Math.round(offset)}:${frames}:${rows0}:${rows().length}`);
+      else scrolled.set(`SCROLL:${offset}:${frames}:${rows0}:${rows().length}`);
     };
     requestAnimationFrame(step);
   };

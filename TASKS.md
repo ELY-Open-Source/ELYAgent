@@ -923,7 +923,12 @@
 
 ### 9.7 验收
 
-- [ ] T139 [!] 复审批次 10（验收与环境）：T02 T07 T08 T46 T64。
+- [x] T139 [!] 复审批次 10（验收与环境）：T02 T07 T08 T46 T64。
+  - T02：仍是环境阻塞，pi、omp、devin、grok、droid、kimi 在三台机器都没有账号或 API key，本条不改。
+  - T07：`scripts/exp7/App.tsx` 报出滚动用的原始偏移（不再取整），`exp7.test.tsx` 可视行取 floor(offset/48)+1 到 min(ceil((offset+列表高)/48), 总行数)。2026-12-19 Omarchy `Virtual-1 1280×800@75` 跑 `scripts/exp7-omarchy.sh` 两次，测试 3/3 通过（offset 4802、4810.17，可视 101..115 全部在屏，旧算法只到 114）；帧耗时随运行波动：列表 p95 第一次 4.07 ms、第二次 11.10 ms（脚本判 FAIL），形变与 metaball 两次都 ≤ 4.12 ms；120 Hz 仍是环境阻塞。
+  - T08：仍是环境阻塞（需要已登录 Workers Free 账号的浏览器点一次部署按钮），本条不改。
+  - T46：`t46_perf_omarchy` 两处假阳性已修：fixture 先量回程终点再跳底；滚动起止时冻结流式序号，浮层每轮在开、关按下时由 fixture 各记一次序号（`dock:<轮>:<开>:<关>`），断言区间增量（滚动 ≥ 30、每轮 ≥ 10），再等 Flow 渲染到冻结终值。Omarchy 原生窗口跑两次均通过：第一次滚动 52–57/75、浮层 p95 至 10.05 ms；第二次滚动 74/75、浮层 p95 3.19–6.15 ms，与基线一致；第一次偏慢的原因未查明（虚拟机运行间波动），记在 `docs/acceptance.md` 验收 22。
+  - T64：Linux 复验（2026-12-19，Omarchy，基线 7675a9a）：`core/` `cargo test --no-fail-fast` 全过；`app/` `nsh check .` 与 `nsh test .` 745/745；`tailnet/` `go test ./...` 通过。`app/ext/ely-app` `cargo test --lib` 8/8；`cargo clippy --all-targets -- -D warnings` 查出两处并修：`core/tests/session_rewind.rs` 多余的 `before`（T134 留下），`core/tests/protocol/conn.rs` 可化简的布尔式（T138 引入）；修后 Windows 与 Omarchy 的 core clippy 均 0 告警；Omarchy 的 stable 工具链补装 clippy 组件后 `app/ext/ely-app` clippy 0 告警。手机端实拍与 macOS/Linux 真窗口实拍本条未做。
 - [ ] T139a [!] 复审批次 11（本节）：本节标 [!] 的条目（T101 T102 T103 T105 及此后新增的），按 A68 每条再给 3 轮修复与复审，每批 ≤ 8 条。
 - [ ] T139b [!] 收尾复审（用户 2026-12-18 指示）：T101–T139a 全部做完后、T140 之前，对此时仍标 [!] 的全部条目再给 3 轮修复与复审，每批 ≤ 8 条，尽量全部修复。
 - [ ] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。

@@ -25,12 +25,20 @@ function requireRenderedFlowToken(app: App): number {
   return n;
 }
 
-function parseScrollState(app: App): { start: number; mid: number; end: number } | null {
+function dockSpan(app: App): { cycle: number; opened: number; closed: number } {
+  for (const s of app.texts()) {
+    const m = /^dock:(\d+):(\d+):(\d+)$/.exec(s);
+    if (m) return { cycle: Number(m[1]), opened: Number(m[2]), closed: Number(m[3]) };
+  }
+  throw new Error("perf: dock:<cycle>:<opened>:<closed> not rendered");
+}
+
+function parseScrollState(app: App): { start: number; mid: number; end: number; s0: number; s1: number } | null {
   for (const s of app.texts()) {
     const err = /^scroll:err:(.+)$/.exec(s);
     if (err) throw new Error(`perf: scroll measurement failed: ${err[1]}`);
-    const ok = /^scroll:done:(\d+):(\d+):(\d+)$/.exec(s);
-    if (ok) return { start: Number(ok[1]), mid: Number(ok[2]), end: Number(ok[3]) };
+    const ok = /^scroll:done:(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(s);
+    if (ok) return { start: Number(ok[1]), mid: Number(ok[2]), end: Number(ok[3]), s0: Number(ok[4]), s1: Number(ok[5]) };
   }
   return null;
 }
@@ -46,7 +54,6 @@ test(
     // Start live 20 Hz streaming into the conversation flow and verify Flow itself renders live tokens.
     await app.press("id:perf-start");
     await app.waitUntil(() => (renderedFlowToken(app) ?? 0) >= 3, { timeout: 10000 });
-    const n0 = requireRenderedFlowToken(app);
 
     // Scenario 1: continuous 4.5s vsync-driven round-trip scroll while live streaming keeps appending to Flow.
     await app.press("id:perf-scroll");
@@ -58,16 +65,16 @@ test(
     expect(scrolled.start - scrolled.mid).toBeGreaterThanOrEqual(20);
     expect(scrolled.end - scrolled.mid).toBeGreaterThanOrEqual(20);
     expect(Math.abs(scrolled.end - scrolled.start)).toBeLessThanOrEqual(8);
-    await app.waitUntil(() => (renderedFlowToken(app) ?? 0) >= n0 + 30, { timeout: 10000 });
-    const n1 = requireRenderedFlowToken(app);
-    expect(n1 - n0).toBeGreaterThanOrEqual(30);
+    // Tokens appended inside the scroll window are counted at its edges; Flow then has to render the last one.
+    expect(scrolled.s1 - scrolled.s0).toBeGreaterThanOrEqual(30);
+    await app.waitUntil(() => (renderedFlowToken(app) ?? 0) >= scrolled.s1, { timeout: 10000 });
+    const n1 = scrolled.s1;
     // Let the trailing 1-second nsh::fps window flush cleanly before starting the next @@perf scenario.
     await app.wait(1100);
 
     // Scenario 2: docked panel open, resize, tab switch, and close cycles while Flow keeps rendering live tokens.
     console.log("@@perf stream_panel");
-    let prevToken = requireRenderedFlowToken(app);
-    for (let cycle = 0; cycle < 2; cycle++) {
+    for (let cycle = 1; cycle <= 2; cycle++) {
       await app.press("id:panel-toggle");
       await app.waitFor("id:dock-panel", { timeout: 5000 });
       const beforeW = app.layout("id:dock-panel")!.width;
@@ -79,8 +86,11 @@ test(
       await app.waitFor("id:perf-followup", { timeout: 5000 });
       await app.press("id:panel-toggle");
       await app.waitUntil(() => !app.shows("id:dock-panel"), { timeout: 5000 });
-      await app.waitUntil(() => (renderedFlowToken(app) ?? 0) >= prevToken + 10, { timeout: 10000 });
-      prevToken = requireRenderedFlowToken(app);
+      // The fixture counts tokens at the open and close presses, so the span holds only what streamed while the panel was up.
+      await app.waitUntil(() => dockSpan(app).cycle === cycle, { timeout: 5000 });
+      const { opened, closed } = dockSpan(app);
+      expect(closed - opened).toBeGreaterThanOrEqual(10);
+      await app.waitUntil(() => (renderedFlowToken(app) ?? 0) >= closed, { timeout: 10000 });
     }
     console.log("@@perf -");
     // Let the trailing 1-second nsh::fps window flush cleanly before stopping streaming.

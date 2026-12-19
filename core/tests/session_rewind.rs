@@ -146,7 +146,6 @@ async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone()
     sessions.send(&meta.id, "SLOW wait".into(), Vec::new()).unwrap();
     let running = sessions.rewind(&meta.id, Some(1)).await;
     settled(&sessions, &meta.id).await;
-    let before = files(&project);
     sessions.rewind(&meta.id, Some(1)).await.unwrap();
     let rewound = files(&project);
     let marked = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable;

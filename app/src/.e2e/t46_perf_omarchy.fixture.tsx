@@ -38,6 +38,15 @@ function PerfWorkspace() {
   const events = signal<ThreadEvent[]>(initial);
   const chunks = signal(0);
   const scrollState = signal("scroll:idle");
+  const dockSpan = signal("dock:0:0:0");
+  let dockCycles = 0;
+  let dockOpenedAt = 0;
+  const setDock = (open: boolean) => {
+    if (open === dock()) return;
+    if (open) dockOpenedAt = chunks();
+    else dockSpan.set(`dock:${++dockCycles}:${dockOpenedAt}:${chunks()}`);
+    dock.set(open);
+  };
   let nextSeq = initial.length + 1;
   let timer: ReturnType<typeof setInterval> | null = null;
   let listRef: ListRef | undefined;
@@ -83,6 +92,7 @@ function PerfWorkspace() {
       type MidResult = { ok: true; idx: number } | { ok: false; err: string };
       let midPromise: Promise<MidResult> | null = null;
       const t0 = performance.now();
+      const s0 = chunks();
       console.log("@@perf stream_scroll");
       const step = (now: number) => {
         const dt = now - t0;
@@ -106,7 +116,7 @@ function PerfWorkspace() {
         }
         rafId = null;
         console.log("@@perf -");
-        list.scrollToEnd({ animated: false });
+        const s1 = chunks();
         const midCheck = midPromise ?? Promise.resolve<MidResult>({ ok: false, err: "missing" });
         void Promise.all([midCheck, list.measureScrollPosition()]).then(([midRes, endPos]) => {
           if (!midRes.ok) {
@@ -117,7 +127,8 @@ function PerfWorkspace() {
             fail("end", "null");
             return;
           }
-          scrollState.set(`scroll:done:${startIdx}:${midRes.idx}:${endPos.index}`);
+          list.scrollToEnd({ animated: false });
+          scrollState.set(`scroll:done:${startIdx}:${midRes.idx}:${endPos.index}:${s0}:${s1}`);
         }, (err) => fail("end", err));
       };
       rafId = requestAnimationFrame(step);
@@ -138,8 +149,9 @@ function PerfWorkspace() {
         <View testID="perf-stop" role="button" focusable onPress={stopStreaming}>
           <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>stop</Text>
         </View>
-        <View testID="panel-toggle" role="button" focusable onPress={() => dock.set(!dock())}>
+        <View testID="panel-toggle" role="button" focusable onPress={() => setDock(!dock())}>
           <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>panel</Text>
+          <Text class="text-muted-foreground" style={{ fontSize: type.small.size }}>{dockSpan()}</Text>
         </View>
       </View>
       <View class="flex-1 flex-row" style={{ minHeight: 0 }}>
@@ -162,7 +174,7 @@ function PerfWorkspace() {
             width={() => dockWidth(want(), area().width)}
             max={() => dockMax(area().width)}
             onWidth={(w) => want.set(dockWidth(w, area().width))}
-            onClose={() => dock.set(false)}
+            onClose={() => setDock(false)}
             body={(m) =>
               m === "followup" ? (
                 <View testID="perf-followup" style={{ gap: space(2) }}>

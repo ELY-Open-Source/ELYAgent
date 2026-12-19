@@ -78,7 +78,7 @@ async fn case(port: u16, sessions: &[String; 2], ops: &[Op]) -> Result<(), TestC
                 };
                 if ok {
                     watch = (!*unwatch).then_some(name);
-                } else if !*unwatch && !(*main && watch.as_deref() == Some(name.as_str())) {
+                } else if !(*unwatch || (*main && watch.as_deref() == Some(name.as_str()))) {
                     watch = None;
                 }
                 client.send(json!({"id": id, "method": "thread.read", "params": params}).to_string()).await;

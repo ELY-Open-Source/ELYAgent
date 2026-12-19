@@ -34,7 +34,8 @@ test("list: 10000 rows auto-scroll while appending", async () => {
   const [offset, frames, rows0, rows1] = app.texts().find((t) => t.startsWith("SCROLL:"))!.slice(7).split(":").map(Number);
   const shown = app.texts().filter((t) => t.startsWith("Event #")).map((t) => Number(t.slice(7)));
   const top = Math.floor(offset / 48) + 1;
-  const visible = Array.from({ length: Math.floor(app.layout("id:virtual-list").height / 48) }, (_, i) => top + i);
+  const bottom = Math.min(Math.ceil((offset + app.layout("id:virtual-list").height) / 48), rows1);
+  const visible = Array.from({ length: bottom - top + 1 }, (_, i) => top + i);
   console.log(`@@list offset=${offset} frames=${frames} rows=${rows0}->${rows1} shown=${Math.min(...shown)}..${Math.max(...shown)} visible=${top}..${top + visible.length - 1}`);
   expect(offset).toBeGreaterThan(4500);
   expect(rows1 - rows0).toBeGreaterThanOrEqual(60);
