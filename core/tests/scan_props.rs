@@ -238,6 +238,9 @@ async fn run(bench: &Bench, steps: &[Step], base: u64, seen: &mut Seen) -> Resul
             _ => return Err(format!("bad log line {line:?}:\n{log}")),
         }
     }
+    if open.values().any(|n| *n > 0) {
+        return Err(format!("a probe started and never ended:\n{log}"));
+    }
     Ok(())
 }
 

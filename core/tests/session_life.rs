@@ -16,6 +16,11 @@ fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
 
 /// Sessions with one stub agent whose Worker mode is `worker`.
 fn open_as(root: &Path, args: &[&str], worker: Option<&str>) -> Arc<Sessions> {
+    open_with(root, args, worker, &[])
+}
+
+/// `open_as` with `models` of the stub enabled.
+fn open_with(root: &Path, args: &[&str], worker: Option<&str>, models: &[&str]) -> Arc<Sessions> {
     let mut settings = Settings::default();
     let decl = Decl {
         id: "stub".to_owned(),
@@ -28,6 +33,10 @@ fn open_as(root: &Path, args: &[&str], worker: Option<&str>) -> Arc<Sessions> {
     let found = Found { id: decl.id.clone(), path: STUB.into(), version: Ok("stub".to_owned()) };
     settings.add_custom(decl).unwrap();
     settings.set_agent(&found.id, true, std::slice::from_ref(&found)).unwrap();
+    for m in models {
+        settings.add_model("stub", m).unwrap();
+        settings.set_model("stub", m, true, &[]).unwrap();
+    }
     Sessions::open(&root.join("sessions"), settings).unwrap()
 }
 
@@ -414,6 +423,24 @@ async fn t109_plan_mode_falls_back_to_the_worker_mode_and_a_refused_exit_is_plan
     assert_eq!((refused.0, refused.1), (Status::Waiting, Some(Attention::Plan)), "a refused exit from plan mode ends Cancelled with the plan ready: {}", refused.2);
     assert!(!refused.2.contains("stub: `exit plan`"), "{}", refused.2);
     assert_eq!((allowed.0, allowed.1), (Status::Waiting, Some(Attention::Done)), "auto approves the switch: {}", allowed.2);
+}
+
+/// T109 review: an agent that resets its model whenever its mode option is set still gets a plan turn out, in plan mode with the chosen model, and a later plan turn too, after the agent left plan mode on its own.
+#[tokio::test]
+async fn a_plan_mode_option_that_resets_the_model_does_not_loop() {
+    let root = workdir("life-plan-resets");
+    let dir = root.join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sessions = open_with(&root, &["--config-models", "m1,m2", "--modes", "solo", "--mode-option", "solo", "--mode-resets-model", "--report-mode", "--report-config"], None, &["m2"]);
+    let made = sessions.create(New { permission: Permission::Plan, model: Some("m2".to_owned()), ..new(&dir, "hi `leave to build`") }).unwrap();
+    let first = settled(&sessions, &made.id).await;
+    sessions.send(&made.id, "again".into(), Vec::new()).unwrap();
+    let second = settled(&sessions, &made.id).await;
+    let thread = std::fs::read_to_string(sessions.thread_path(&made.id, "main").unwrap()).unwrap();
+    sessions.delete(&made.id).await.unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!((first.status, first.attention, second.status, second.attention), (Status::Waiting, Some(Attention::Plan), Status::Waiting, Some(Attention::Plan)), "{thread}");
+    assert!(thread.contains("stub: hi `leave to build` [cfg: m2/medium] [mode: plan]") && thread.contains("stub: again [cfg: m2/medium] [mode: plan]"), "{thread}");
 }
 
 /// T67: a new agent process clears the old one's commands and context and pushes that at once, while its first turn still runs.

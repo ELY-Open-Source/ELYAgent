@@ -159,6 +159,9 @@ struct Script {
     /// Directory: `session/new` writes `new` there and answers once `release` exists.
     #[arg(long)]
     new_gate: Option<PathBuf>,
+    /// Directory: `session/fork` writes `fork` there and answers once `release` exists.
+    #[arg(long)]
+    fork_gate: Option<PathBuf>,
     /// Append `{"method", "servers"}` to this file for each `session/new`, `session/load` and `session/fork`, with the `mcpServers` it carried.
     #[arg(long)]
     mcp_log: Option<PathBuf>,
@@ -168,6 +171,9 @@ struct Script {
     /// With `--config-models`, also offer a Mode-category `mode` option holding the session's mode in new and load replies; answering a set of another option moves it to this value, `-` drops it, `~<mode>` keeps it at `<mode>` outside the Mode category.
     #[arg(long)]
     mode_option: Option<String>,
+    /// With `--mode-option`, setting `mode` resets the model and level to the first model's defaults and setting another option leaves the mode.
+    #[arg(long)]
+    mode_resets_model: bool,
     /// Declare `mcpCapabilities.http` and `.sse` in `initialize`.
     #[arg(long)]
     mcp_caps: bool,
@@ -298,10 +304,10 @@ async fn main() -> Result<(), Error> {
     let (new_models, load_models) = (script.config_models.clone(), script.config_models.clone());
     let cfg_models = if script.models_after_set.is_empty() { script.config_models.clone() } else { script.models_after_set.clone() };
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
-    let (cfg_load, new_load, sticky_level) = (script.load.clone(), script.load.clone(), script.sticky_level);
+    let (cfg_load, new_load, sticky_level, mode_resets_model) = (script.load.clone(), script.load.clone(), script.sticky_level, script.mode_resets_model);
     let (rich, mcp_caps) = (script.rich, script.mcp_caps);
     let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
-    let new_gate = script.new_gate.clone();
+    let (new_gate, fork_gate) = (script.new_gate.clone(), script.fork_gate.clone());
     let (new_log, load_log, fork_log) = (script.mcp_log.clone(), script.mcp_log.clone(), script.mcp_log.clone());
     let (new_modes, load_modes) = (script.modes.clone(), script.modes.clone());
     let ask_on_config = script.ask_on_config;
@@ -516,7 +522,7 @@ async fn main() -> Result<(), Error> {
                         let mut map = cfg_state.configs.lock().unwrap_or_else(|e| e.into_inner());
                         let first = if cfg_levels_only.is_some() { String::new() } else { first_model_id(&cfg_models) };
                         let def = cfg_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&cfg_models, &first).0);
-                        let entry = map.entry(sid.clone()).or_insert_with(|| (first, def));
+                        let entry = map.entry(sid.clone()).or_insert_with(|| (first.clone(), def.clone()));
                         match request.config_id.to_string().as_str() {
                             "model" => {
                                 let (new_def, _) = model_levels(&cfg_models, &val);
@@ -538,6 +544,9 @@ async fn main() -> Result<(), Error> {
                             }
                             "mode" if cfg_mode_option.is_some() => {
                                 cfg_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), val.clone());
+                                if mode_resets_model {
+                                    *entry = (first.clone(), def.clone());
+                                }
                             }
                             other => {
                                 warn!(config = %other, "unknown config option");
@@ -547,7 +556,7 @@ async fn main() -> Result<(), Error> {
                         let mut opts = stub_config(&cfg_models, cfg_levels_only.as_deref(), &entry.0, &entry.1);
                         if let Some(moved) = &cfg_mode_option {
                             let mut modes = cfg_state.modes.lock().unwrap_or_else(|e| e.into_inner());
-                            if request.config_id.to_string() != "mode" {
+                            if request.config_id.to_string() != "mode" && !mode_resets_model {
                                 modes.insert(sid.clone(), moved.clone());
                             }
                             let mode = modes.get(&sid).map_or("default", String::as_str);
@@ -568,6 +577,14 @@ async fn main() -> Result<(), Error> {
                 if !fork {
                     warn!(session = %request.session_id, "fork requested but not declared");
                     return responder.respond_with_error(Error::method_not_found());
+                }
+                if let Some(gate) = &fork_gate {
+                    if let Err(e) = std::fs::write(gate.join("fork"), b"1") {
+                        return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                    }
+                    while !gate.join("release").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
                 }
                 if let Err(e) = mcp::record(fork_log.as_deref(), "fork", &request.mcp_servers) {
                     return responder.respond_with_error(e);

@@ -168,6 +168,9 @@ fn i31_a_check_turn_ends_within_its_limit_events_and_drain_included() {
         for producer in ["none", "late", "ticks", "flood"] {
             let (tx, mut rx) = unbounded_channel();
             let late = tx.clone();
+            if producer == "flood" {
+                tx.send(("s".to_owned(), Event::Text("x".to_owned()))).unwrap();
+            }
             let feeder = std::thread::spawn(move || {
                 let mut sent = 0u64;
                 while matches!(producer, "ticks" | "flood") && sent < 300_000 && tx.send(("s".to_owned(), Event::Text("x".to_owned()))).is_ok() {

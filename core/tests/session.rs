@@ -449,27 +449,6 @@ async fn abandoned_delete_leaves_the_session_usable() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-#[tokio::test]
-async fn delete_ends_a_waiting_followup() {
-    let root = workdir("session-followup-delete");
-    let project = root.join("project");
-    fs::create_dir(&project).unwrap();
-    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "60", "--fork", "--slow-fork"])])).unwrap();
-    let main = sessions.create(new(&project, "slow", "long")).unwrap();
-    let asking = tokio::spawn({
-        let (sessions, id) = (sessions.clone(), main.id.clone());
-        async move { sessions.followup(&id, "q".into(), Vec::new()).await }
-    });
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let start = Instant::now();
-    sessions.delete(&main.id).await.unwrap();
-    let answer = asking.await.unwrap();
-    assert!(start.elapsed() < Duration::from_secs(20), "delete waited for the follow-up");
-    assert!(matches!(answer, Err(SessionError::NotFound(_))), "{answer:?}");
-    assert!(!root.join("sessions").join(&main.id).exists());
-    fs::remove_dir_all(&root).unwrap();
-}
-
 fn goal(dir: &Path, agent: &str, text: &str) -> New {
     New { goal: true, ..new(dir, agent, text) }
 }

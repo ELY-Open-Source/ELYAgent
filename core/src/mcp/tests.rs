@@ -203,6 +203,71 @@ fn t109_masking_covers_every_form_and_a_cut_tail() {
     assert_eq!(check::masked("okk\ntok", 2, &forms), "k\n••••••", "a cut tail starts after the bytes kept for a secret cut in two");
 }
 
+/// T109 review: overlapping matches of a secret are all covered, and a command variable that fills in as blank is refused.
+#[test]
+fn t109_overlapping_secrets_are_masked_and_a_blank_command_is_refused() {
+    assert_eq!(check::masked("xababay", 0, &["aba".to_owned()]), "x••••••y");
+    let server = McpServer { command: Some("${E}".into()), ..McpServer::default() };
+    for value in ["", "  "] {
+        let resolved = resolve(&server, &|_| Some(value.to_owned()));
+        assert!(matches!(&resolved, Err(m) if m.contains("command is empty")), "{value:?}: {resolved:?}");
+    }
+}
+
+/// T139a review: a secret the server echoes back inside its SSE endpoint URL is masked once the URL has encoded it.
+#[test]
+fn t139a_a_secret_inside_a_url_is_masked() {
+    let server = McpServer { url: Some("http://h/sse".into()), headers: BTreeMap::from([("Authorization".into(), "Bearer abc123".into())]), ..McpServer::default() };
+    let secrets = check::secrets(&server);
+    let base = url::Url::parse("http://h/sse").unwrap();
+    for echoed in ["/messages?token=Bearer abc123", "/Bearer abc123/m", "/m#Bearer abc123", "//Bearer abc123@h/m"] {
+        let joined = base.join(echoed).unwrap();
+        let shown = check::masked(joined.as_str(), 0, &secrets);
+        assert!(!shown.contains("abc123"), "{echoed} became {joined}, shown as {shown}");
+    }
+}
+
+/// T139a review: once a check passes, its stderr reader stops, even while a process that left the server's tree before it answered holds stderr open.
+#[cfg(unix)]
+#[tokio::test]
+async fn t139a_a_passed_check_stops_reading_stderr() {
+    let d = dir("mcp-held");
+    let (script, out) = (d.join("held.sh"), d.join("out").display().to_string());
+    let reply = |id: u32, result: &str| format!("printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}'\n");
+    let body = format!(
+        "#!/bin/sh\nperl -MPOSIX -e 'POSIX::setsid(); open my $f, \">\", $ARGV[0]; close $f; sleep 5' {out} &\nwhile [ ! -e {out} ]; do sleep 0.01; done\nread a\n{}read b\nread c\n{}sleep 30\n",
+        reply(1, r#"{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"s","version":"1"}}"#),
+        reply(2, r#"{"tools":[{"name":"t"}]}"#)
+    );
+    crate::write_script(&script, &body);
+    let server = McpServer { command: Some(script.display().to_string()), ..McpServer::default() };
+    let metrics = tokio::runtime::Handle::current().metrics();
+    let before = metrics.num_alive_tasks();
+    let passed = check::stdio(&server, std::time::Duration::from_secs(10)).await;
+    let start = std::time::Instant::now();
+    while metrics.num_alive_tasks() > before && start.elapsed() < std::time::Duration::from_secs(2) {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let alive = metrics.num_alive_tasks();
+    fs::remove_dir_all(&d).unwrap();
+    assert_eq!(passed, Ok(vec!["t".to_owned()]));
+    assert_eq!(alive, before, "the stderr reader still runs");
+}
+
+/// T109 review: a failed check shows the last 4096 bytes of stderr, also when fewer than 4096 plus the longest secret came.
+#[cfg(unix)]
+#[tokio::test]
+async fn t109_a_failed_check_shows_only_the_last_4096_bytes_of_stderr() {
+    let d = dir("mcp-tail");
+    let script = d.join("loud.sh");
+    crate::write_script(&script, "#!/bin/sh\nhead -c 4100 /dev/zero | tr '\\0' x >&2\nprintf END >&2\nsleep 30\n");
+    let server = McpServer { command: Some(script.display().to_string()), env: BTreeMap::from([("K".into(), "0123456789".into())]), ..McpServer::default() };
+    let failed = check::stdio(&server, std::time::Duration::from_secs(2)).await;
+    fs::remove_dir_all(&d).unwrap();
+    let stderr = failed.as_ref().err().and_then(|m| m.split_once('\n')).map(|(_, tail)| tail.to_owned()).unwrap_or_default();
+    assert!(stderr.len() == 4096 && stderr.ends_with("END"), "{} bytes: {failed:?}", stderr.len());
+}
+
 #[test]
 fn t109_mcp_json_stays_under_the_limit() {
     let d = dir("mcp-limit");

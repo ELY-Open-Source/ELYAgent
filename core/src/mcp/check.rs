@@ -48,13 +48,29 @@ pub async fn check(dir: &Path, name: &str, base: &str) -> Result<Vec<String>, Mc
     }
 }
 
-/// Each env and header value as written, trimmed and JSON-escaped, longest first.
+/// Each env and header value as written, trimmed, JSON-escaped and as a URL's path, query, fragment or user name holds it, longest first.
 pub(super) fn secrets(server: &McpServer) -> Vec<String> {
     let escaped = |s: &str| {
         let quoted = Value::from(s).to_string();
         quoted[1..quoted.len() - 1].to_owned()
     };
-    let mut forms: Vec<String> = server.env.values().chain(server.headers.values()).flat_map(|v| [v.clone(), v.trim().to_owned(), escaped(v), escaped(v.trim())]).filter(|f| !f.is_empty()).collect();
+    let in_url = |s: &str| {
+        let mut u = url::Url::parse("http://h/").expect("a constant URL parses");
+        u.set_path(s);
+        let path = u.path().strip_prefix('/').unwrap_or(u.path()).to_owned();
+        u.set_query(Some(s));
+        u.set_fragment(Some(s));
+        let user = u.set_username(s).map_or_else(|()| String::new(), |()| u.username().to_owned());
+        [path, u.query().unwrap_or_default().to_owned(), u.fragment().unwrap_or_default().to_owned(), user]
+    };
+    let mut forms: Vec<String> = server
+        .env
+        .values()
+        .chain(server.headers.values())
+        .flat_map(|v| [v.as_str(), v.trim()])
+        .flat_map(|v| [vec![v.to_owned(), escaped(v)], in_url(v).to_vec()].concat())
+        .filter(|f| !f.is_empty())
+        .collect();
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
     forms.dedup();
     forms
@@ -63,9 +79,12 @@ pub(super) fn secrets(server: &McpServer) -> Vec<String> {
 /// `text` from byte `skip` on, every byte any of `secrets` covers shown as one mask per run.
 pub(super) fn masked(text: &str, skip: usize, secrets: &[String]) -> String {
     let mut covered = vec![false; text.len()];
-    for secret in secrets {
-        for (at, _) in text.match_indices(secret.as_str()) {
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+        let mut from = 0;
+        while let Some(found) = text[from..].find(secret.as_str()) {
+            let at = from + found;
             covered[at..at + secret.len()].fill(true);
+            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
         }
     }
     let mut out = String::new();
@@ -91,15 +110,15 @@ fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
-/// The handshake every transport runs.
-async fn handshake(link: &mut Link) -> Result<Vec<String>, String> {
+/// The handshake every transport runs; what it logs has `secrets` masked.
+async fn handshake(link: &mut Link, secrets: &[String]) -> Result<Vec<String>, String> {
     let init = json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "ely", "version": env!("CARGO_PKG_VERSION")}});
     let answer = link.rpc(request(1, "initialize", init)).await?.ok_or("initialize got no answer")?;
     let version = answer.get("protocolVersion").and_then(Value::as_str).ok_or_else(|| format!("initialize answered without a protocolVersion: {answer}"))?;
     if let Link::Http { agreed, .. } = link {
         *agreed = Some(version.to_owned());
     }
-    debug!(server = ?answer.get("serverInfo"), "MCP initialized");
+    debug!(server = %masked(&answer.get("serverInfo").map_or_else(String::new, |v| v.to_string()), 0, secrets), "MCP initialized");
     link.rpc(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await?;
     let (mut tools, mut cursor, mut id) = (Vec::new(), None::<Value>, 2);
     loop {
@@ -222,36 +241,39 @@ pub(super) async fn stdio(server: &McpServer, limit: Duration) -> Result<Vec<Str
     let secrets = secrets(server);
     let keep = STDERR_TAIL + secrets.first().map_or(0, String::len);
     let (input, output) = (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?);
-    let tail = Arc::new(Mutex::new((Vec::new(), false)));
+    let tail = Arc::new(Mutex::new(Vec::new()));
     let mut errors = child.stderr.take().ok_or("no stderr")?;
     let kept = tail.clone();
-    let drained = tokio::spawn(async move {
+    let mut drained = tokio::spawn(async move {
         let mut chunk = [0u8; 1024];
         while let Ok(n) = errors.read(&mut chunk).await.inspect_err(|e| debug!(error = %e, "MCP server stderr closed")) {
             if n == 0 {
                 break;
             }
             let mut t = kept.lock().unwrap_or_else(|e| e.into_inner());
-            t.0.extend_from_slice(&chunk[..n]);
-            let over = t.0.len().saturating_sub(keep);
-            t.0.drain(..over);
-            t.1 |= over > 0;
+            t.extend_from_slice(&chunk[..n]);
+            let over = t.len().saturating_sub(keep);
+            t.drain(..over);
         }
     });
     let mut link = Link::Stdio { input, lines: BufReader::new(output).lines() };
-    let e = match tokio::time::timeout(limit, handshake(&mut link)).await {
-        Ok(Ok(tools)) => return Ok(tools),
+    let e = match tokio::time::timeout(limit, handshake(&mut link, &secrets)).await {
+        Ok(Ok(tools)) => {
+            drained.abort();
+            return Ok(tools);
+        }
         Ok(Err(e)) => e,
         Err(_) => late(limit),
     };
     drop(link);
     drop(tree);
-    if tokio::time::timeout(Duration::from_secs(1), drained).await.is_err() {
-        debug!("MCP server stderr still open after its process tree was ended");
+    if tokio::time::timeout(Duration::from_secs(1), &mut drained).await.is_err() {
+        drained.abort();
+        debug!("MCP server stderr still open 1 s after its process tree was ended, held by a process outside it; reading stopped");
     }
-    let (bytes, cut) = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let bytes = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let text = String::from_utf8_lossy(&bytes);
-    let skip = if cut { (keep - STDERR_TAIL..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len()) } else { 0 };
+    let skip = (text.len().saturating_sub(STDERR_TAIL)..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
     let stderr = masked(&text, skip, &secrets).trim().to_owned();
     Err(if stderr.is_empty() { e } else { format!("{e}\n{stderr}") })
 }
@@ -276,7 +298,7 @@ async fn failed(response: reqwest::Response) -> String {
 /// Streamable HTTP: one POST per message, the answer as JSON or as SSE `data:` lines.
 async fn http(server: &McpServer) -> Result<Vec<String>, String> {
     let (client, headers) = client(server)?;
-    handshake(&mut Link::Http { client, headers, url: server.url.clone().unwrap_or_default(), session: None, agreed: None }).await
+    handshake(&mut Link::Http { client, headers, url: server.url.clone().unwrap_or_default(), session: None, agreed: None }, &secrets(server)).await
 }
 
 /// Legacy SSE: a GET stream whose `endpoint` event names where to POST; answers come back on the stream.
@@ -300,8 +322,9 @@ async fn sse(server: &McpServer) -> Result<Vec<String>, String> {
     if endpoint.origin() != base.origin() {
         return Err(format!("the endpoint {endpoint} is on another origin than {url}; its headers are not sent there"));
     }
-    debug!(%endpoint, "MCP sse endpoint");
-    handshake(&mut Link::Sse { client, headers, url, endpoint, events }).await
+    let secrets = secrets(server);
+    debug!(endpoint = %masked(endpoint.as_str(), 0, &secrets), "MCP sse endpoint");
+    handshake(&mut Link::Sse { client, headers, url, endpoint, events }, &secrets).await
 }
 
 /// Server-sent events read from a response: each event's name (`message` when unnamed) and its data lines joined.

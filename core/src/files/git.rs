@@ -62,12 +62,23 @@ where
     cmd
 }
 
+/// The error of a git that did not start: `NoGit` when it is not installed.
+fn not_run(dir: &Path, line: &str, e: io::Error) -> FilesError {
+    match e.kind() {
+        io::ErrorKind::NotFound => {
+            warn!(dir = %dir.display(), command = %line, "git is not installed");
+            FilesError::NoGit
+        }
+        _ => FilesError::Git(format!("run git {line}: {e}")),
+    }
+}
+
 /// Runs git in `dir` with `input` on its stdin; an exit code other than 0 is an error carrying stderr.
 pub(crate) fn run_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, FilesError> {
     use std::io::Write;
     let line = args.join(" ");
     let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
-    let mut child = command(dir, args, &[]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(fail)?;
+    let mut child = command(dir, args, &[]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, &line, e))?;
     let mut stdin = child.stdin.take().ok_or_else(|| FilesError::Git(format!("git {line} has no stdin")))?;
     let (out, written) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
@@ -98,13 +109,7 @@ where
     S: AsRef<OsStr>,
 {
     let line = args.clone().into_iter().map(|a| a.as_ref().to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
-    let out = git_env(dir, args, env).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => {
-            warn!(dir = %dir.display(), command = %line, "git is not installed");
-            FilesError::NoGit
-        }
-        _ => FilesError::Git(format!("run git {line}: {e}")),
-    })?;
+    let out = git_env(dir, args, env).map_err(|e| not_run(dir, &line, e))?;
     if !out.status.code().is_some_and(|c| ok.contains(&c)) {
         return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -112,12 +117,12 @@ where
     Ok(out.stdout)
 }
 
-/// Whether `dir` is in a git work tree; false outside one or when git is not installed.
-pub(super) fn work_tree(dir: &Path) -> Result<bool, FilesError> {
+/// Whether `dir` is in a git work tree; None when git is not installed.
+pub(super) fn work_tree(dir: &Path) -> Result<Option<bool>, FilesError> {
     let inside = match git(dir, ["rev-parse", "--is-inside-work-tree"]) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             info!(dir = %dir.display(), "git is not installed");
-            return Ok(false);
+            return Ok(None);
         }
         Err(e) => return Err(FilesError::Git(format!("run git rev-parse: {e}"))),
         Ok(out) => out,
@@ -128,14 +133,14 @@ pub(super) fn work_tree(dir: &Path) -> Result<bool, FilesError> {
     }
     if inside.stdout.trim_ascii() != b"true" {
         info!(dir = %dir.display(), stderr = %stderr.trim(), "not a git work tree");
-        return Ok(false);
+        return Ok(Some(false));
     }
-    Ok(true)
+    Ok(Some(true))
 }
 
 /// The commit a new session's diff is taken against: HEAD, the empty tree in a repository without commits, or None outside a work tree or without git.
 pub fn base(dir: &Path) -> Result<Option<String>, FilesError> {
-    if !work_tree(dir)? {
+    if work_tree(dir)? != Some(true) {
         info!(dir = %dir.display(), "the session has no diff base");
         return Ok(None);
     }
@@ -182,7 +187,7 @@ pub(crate) fn tree_diff(dir: &Path, revs: &[&str]) -> Result<Vec<u8>, FilesError
 pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
     pinned(dir, || {
         let base = base.ok_or(FilesError::NoGit)?;
-        if !work_tree(dir)? {
+        if work_tree(dir)? != Some(true) {
             return Err(FilesError::NoGit);
         }
         let mut out = tree_diff(dir, &[base])?;
@@ -196,7 +201,7 @@ pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, FilesError> {
                 .map(OsStr::new)
                 .to_vec();
             args.push(path);
-            let new_file = git(dir, &args).map_err(|e| FilesError::Git(format!("run git diff --no-index {}: {e}", path.to_string_lossy())))?;
+            let new_file = git(dir, &args).map_err(|e| not_run(dir, &format!("diff --no-index {}", path.to_string_lossy()), e))?;
             let stderr = String::from_utf8_lossy(&new_file.stderr);
             if new_file.status.code() != Some(1) || new_file.stdout.is_empty() {
                 return Err(FilesError::Git(format!("git diff --no-index {} exited with {}: {}", path.to_string_lossy(), new_file.status, stderr.trim())));

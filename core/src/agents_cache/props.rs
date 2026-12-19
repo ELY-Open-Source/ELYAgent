@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use agent_client_protocol::v1::schema::{
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
+};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
@@ -8,7 +11,7 @@ use proptest::sample::{Index, select};
 use super::catalog::CATALOG_CACHE_FILE;
 use super::*;
 use crate::acp::{Caps, Choice};
-use crate::agents::{Catalog, Decl, Found, Params};
+use crate::agents::{self, Catalog, Decl, Found, Params};
 
 const IDS: [&str; 2] = ["a", "b"];
 const MODELS: [&str; 3] = ["m1", "m2", "m3"];
@@ -17,7 +20,7 @@ fn config(cases: u32) -> ProptestConfig {
     ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() }
 }
 
-/// Agent `a` offers a model option; agent `b` offers only thought levels, as agents without a model option do.
+/// Agent `a` mostly offers a model option; agent `b` offers only thought levels, as agents without a model option do.
 fn decl(id: usize, d: usize) -> Decl {
     let name = IDS[id];
     Decl { id: name.into(), name: name.into(), detect: name.into(), command: vec![name.into(), format!("acp-{d}")], main: Params::default(), worker: Params::default() }
@@ -43,12 +46,28 @@ fn key() -> impl Strategy<Value = Key> {
 
 fn catalog(id: usize) -> BoxedStrategy<Catalog> {
     let levels = vec(select(vec!["low", "high", "max"]), 0..3).prop_map(|l| l.into_iter().map(choice).collect::<Vec<_>>());
+    let bare = levels.clone().prop_map(|levels| Catalog { models: Vec::new(), current: None, levels });
     if id == 1 {
-        return levels.prop_map(|levels| Catalog { models: Vec::new(), current: None, levels }).boxed();
+        return bare.boxed();
     }
-    (vec(select(MODELS.to_vec()), 1..3), select(MODELS.to_vec()), levels)
-        .prop_map(|(models, current, levels)| Catalog { models: models.into_iter().map(choice).collect(), current: Some(current.into()), levels })
-        .boxed()
+    let full = (vec(select(MODELS.to_vec()), 1..3), select(MODELS.to_vec()), levels)
+        .prop_map(|(models, current, levels)| Catalog { models: models.into_iter().map(choice).collect(), current: Some(current.into()), levels });
+    prop_oneof![4 => full, 1 => bare].boxed()
+}
+
+/// The config options a running session reports for `cat`: agent `b` has no model option.
+fn options(cat: &Catalog) -> Vec<SessionConfigOption> {
+    let select = |id: &str, category, current: &str, choices: &[Choice]| {
+        let choices = choices.iter().map(|c| SessionConfigSelectOption::new(c.id.clone(), c.name.clone())).collect();
+        let mut o = SessionConfigOption::new(id.to_owned(), id.to_owned(), SessionConfigKind::Select(SessionConfigSelect::new(current.to_owned(), SessionConfigSelectOptions::Ungrouped(choices))));
+        o.category = Some(category);
+        o
+    };
+    let level = select("thought_level", SessionConfigOptionCategory::ThoughtLevel, cat.levels.first().map_or("", |c| &c.id), &cat.levels);
+    match &cat.current {
+        Some(current) => vec![select("model", SessionConfigOptionCategory::Model, current, &cat.models), level],
+        None => vec![level],
+    }
 }
 
 fn caps() -> impl Strategy<Value = Caps> {
@@ -66,6 +85,8 @@ enum Write {
     Probe(usize, Key, Result<Catalog, Opening>, Caps),
     /// Capabilities alone, as a self-check or a live session stores them.
     Caps(usize, Key, Caps, Opening),
+    /// Options of a live session: written now by a CLI process started at an earlier generation.
+    Live(usize, Key, Catalog, Index),
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +107,7 @@ fn write() -> impl Strategy<Value = Write> {
         3 => probe(0),
         2 => probe(1),
         2 => (0..2usize, key(), caps(), opening()).prop_map(|(id, k, c, o)| Write::Caps(id, k, c, o)),
+        2 => (0..2usize, key(), any::<Index>()).prop_flat_map(|(id, k, at)| catalog(id).prop_map(move |c| Write::Live(id, k, c, at))),
     ]
 }
 
@@ -98,12 +120,15 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// Newest CLI generation, key, write generation, models and current model of a catalog entry.
+type Entry = (u64, Key, u64, Vec<Choice>, Option<String>);
+
 /// The cache of one agent as I29 states it.
 #[derive(Debug, Default)]
 struct Model {
     removed: u64,
-    /// The accepted catalog write with the largest generation: its generation, key, models and current model.
-    entry: Option<(u64, Key, Vec<Choice>, Option<String>)>,
+    /// Newest CLI generation seen for the entry's key, the key, and the models and current model of the accepted write with the largest write generation.
+    entry: Option<Entry>,
     /// Thought levels per model id for the entry's key, each from the newest write naming that model.
     levels: BTreeMap<String, (u64, Vec<Choice>)>,
     /// Generation, key, capabilities and login mark of the newest handshake.
@@ -111,24 +136,32 @@ struct Model {
 }
 
 impl Model {
-    fn catalog(&mut self, seq: u64, k: Key, cat: &Catalog) {
-        if seq < self.removed {
+    /// A probe's catalog, or with `live` a running session's options, which leave out nothing they lack and land nothing when empty.
+    fn catalog(&mut self, spawn: u64, write: u64, k: Key, cat: &Catalog, live: bool) {
+        if spawn < self.removed || (live && cat.models.is_empty() && cat.current.is_none() && cat.levels.is_empty()) {
             return;
         }
         match &mut self.entry {
-            Some((s, ek, models, current)) if *ek == k => {
-                if *s <= seq {
-                    (*s, *models, *current) = (seq, cat.models.clone(), cat.current.clone());
+            Some((s, ek, w, models, current)) if *ek == k => {
+                *s = (*s).max(spawn);
+                if *w <= write {
+                    *w = write;
+                    if !live || !cat.models.is_empty() {
+                        *models = cat.models.clone();
+                    }
+                    if !live || cat.current.is_some() {
+                        *current = cat.current.clone();
+                    }
                 }
                 let model = level_key(cat.current.as_deref().or(current.as_deref())).to_owned();
-                if self.levels.get(&model).is_none_or(|(l, _)| *l <= seq) {
-                    self.levels.insert(model, (seq, cat.levels.clone()));
+                if self.levels.get(&model).is_none_or(|(l, _)| *l <= write) {
+                    self.levels.insert(model, (write, cat.levels.clone()));
                 }
             }
-            Some((s, ..)) if *s > seq => {}
+            Some((s, ..)) if *s > spawn => {}
             _ => {
-                self.entry = Some((seq, k, cat.models.clone(), cat.current.clone()));
-                self.levels = BTreeMap::from([(level_key(cat.current.as_deref()).to_owned(), (seq, cat.levels.clone()))]);
+                self.entry = Some((spawn, k, write, cat.models.clone(), cat.current.clone()));
+                self.levels = BTreeMap::from([(level_key(cat.current.as_deref()).to_owned(), (write, cat.levels.clone()))]);
             }
         }
     }
@@ -159,7 +192,7 @@ impl Model {
     }
 
     fn get(&self, k: Key) -> Option<Catalog> {
-        let (_, _, models, current) = self.entry.as_ref().filter(|(_, ek, ..)| *ek == k)?;
+        let (_, _, _, models, current) = self.entry.as_ref().filter(|(_, ek, ..)| *ek == k)?;
         let levels = self.levels.get(level_key(current.as_deref())).map(|(_, l)| l.clone()).unwrap_or_default();
         Some(Catalog { models: models.clone(), current: current.clone(), levels })
     }
@@ -175,13 +208,19 @@ impl Model {
 }
 
 /// Lands one write in the cache and in the model of its agent.
-fn land(cache: &CatalogCache, models: &mut [Model; 2], seq: u64, w: Write) {
+fn land(cache: &CatalogCache, models: &mut [Model; 2], (spawn, seq): (u64, u64), w: Write) {
     match w {
+        Write::Live(id, (d, f), cat, _) => {
+            let options = options(&cat);
+            assert_eq!(agents::read(&options), cat, "the options carry the catalog");
+            cache.merge_options(decl(id, d), found(id, f), &options, spawn, seq);
+            models[id].catalog(spawn, seq, (d, f), &cat, true);
+        }
         Write::Probe(id, (d, f), outcome, caps) => {
             let opening = match &outcome {
                 Ok(cat) => {
                     cache.store_catalog(decl(id, d), found(id, f), cat, seq, seq);
-                    models[id].catalog(seq, (d, f), cat);
+                    models[id].catalog(seq, seq, (d, f), cat, false);
                     Opening::Opened
                 }
                 Err(o) => *o,
@@ -227,18 +266,19 @@ proptest! {
         let dir = crate::repo_tmp(&format!("prop-catalog-{}", CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let cache = CatalogCache::load(&dir);
         let mut models: [Model; 2] = Default::default();
-        let mut pending: Vec<(u64, Write)> = Vec::new();
+        let mut pending: Vec<((u64, u64), Write)> = Vec::new();
         let mut next = 1;
         for (i, s) in steps.into_iter().enumerate() {
             match s {
                 Step::Start(w) => {
                     prop_assert_eq!(cache.next_generation(), next);
-                    pending.push((next, w));
+                    let spawn = if let Write::Live(.., at) = &w { 1 + at.index(next as usize) as u64 } else { next };
+                    pending.push(((spawn, next), w));
                     next += 1;
                 }
                 Step::Land(i) if !pending.is_empty() => {
-                    let (seq, w) = pending.remove(i.index(pending.len()));
-                    land(&cache, &mut models, seq, w);
+                    let (seqs, w) = pending.remove(i.index(pending.len()));
+                    land(&cache, &mut models, seqs, w);
                 }
                 Step::Land(_) => {}
                 Step::Remove(id) => {
@@ -260,8 +300,8 @@ proptest! {
             if pending.is_empty() {
                 break;
             }
-            let (seq, w) = pending.remove(i.index(pending.len()));
-            land(&cache, &mut models, seq, w);
+            let (seqs, w) = pending.remove(i.index(pending.len()));
+            land(&cache, &mut models, seqs, w);
         }
         agree(&cache, &models, "landed")?;
         #[cfg(unix)]

@@ -160,7 +160,10 @@ fn read_counts(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
     for raw in out.split(|b| *b == b'\n') {
         if let Some(head) = raw.strip_prefix(b"# branch.head ") {
             st.branch = match std::str::from_utf8(head) {
-                Ok("(detached)") => None,
+                Ok("(detached)") => {
+                    let named = files::run_env(dir, ["symbolic-ref", "--quiet", "HEAD"], &[0, 1], &[])? == b"refs/heads/(detached)\n";
+                    named.then(|| "(detached)".to_owned())
+                }
                 Ok(head) => Some(head.to_owned()),
                 Err(_) => {
                     warn!(dir = %dir.display(), "the checked-out branch name is not UTF-8; shown as no branch");
@@ -202,7 +205,8 @@ struct View {
 /// The pull request whose head branch is named `head`, an open one before the newest other, None when gh finds none; `--head` never reads a numeric name as a PR number.
 fn pull_request(dir: &Path, head: &str) -> Result<Option<Pr>, FilesError> {
     let list = |state: &str| -> Result<Vec<View>, FilesError> {
-        let out = gh(dir, &["pr", "list", "--head", head, "--state", state, "--limit", "1", "--json", "number,state,isDraft,url"])?;
+        let args = ["pr", "list", "--head", head, "--state", state, "--limit", "1", "--json", "number,state,isDraft,url"];
+        let out = utf8(gh(dir, &args)?, &format!("the output of gh {}", args.join(" ")))?;
         serde_json::from_str(&out).map_err(|e| FilesError::Git(format!("gh pr list answered {out:?}: {e}")))
     };
     let mut found = list("open")?;
@@ -220,8 +224,8 @@ fn pull_request(dir: &Path, head: &str) -> Result<Option<Pr>, FilesError> {
     Ok(Some(Pr { number: v.number, state, url: v.url.clone() }))
 }
 
-/// Runs gh in `dir` without prompts and returns its stdout; a failed run is an error carrying stderr.
-fn gh(dir: &Path, args: &[&str]) -> Result<String, FilesError> {
+/// Runs gh in `dir` without prompts and returns its stdout as bytes; a failed run is an error carrying stderr.
+fn gh(dir: &Path, args: &[&str]) -> Result<Vec<u8>, FilesError> {
     let mut cmd = Command::new("gh");
     cmd.current_dir(dir).args(args).stdin(Stdio::null()).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env("NO_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0");
     for name in LOCAL_ENV {
@@ -237,7 +241,7 @@ fn gh(dir: &Path, args: &[&str]) -> Result<String, FilesError> {
     if !out.status.success() {
         return Err(FilesError::Git(format!("gh {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
     }
-    utf8(out.stdout, &format!("the output of gh {line}"))
+    Ok(out.stdout)
 }
 
 #[cfg(test)]
@@ -360,7 +364,46 @@ mod tests {
         assert!(matches!(act(GitAction::Push { branch: "feature".into() }), Err(FilesError::Git(m)) if m.contains("detached")));
         assert!(matches!(act(GitAction::Commit { message: "add d".to_owned(), branch: "feature".into() }), Err(FilesError::Git(m)) if m.contains("detached")), "no commit on a detached HEAD");
         assert_eq!(sh(&repo, &["status", "--porcelain", "--", "app/d.txt"]).trim(), "?? app/d.txt");
+        assert_eq!(act(GitAction::Status).unwrap().branch, None, "a detached HEAD has no branch");
+        sh(&repo, &["checkout", "-q", "-b", "(detached)"]);
+        let st = act(GitAction::Status).unwrap();
         fs::remove_dir_all(&root).unwrap();
+        assert_eq!(st.branch.as_deref(), Some("(detached)"), "a branch named (detached) is still a branch");
+    }
+
+    /// T107 review: a `gh pr create` that exits 0 created the pull request, whatever bytes it prints.
+    #[cfg(unix)]
+    #[test]
+    fn a_pull_request_gh_created_is_not_failed_by_its_output() {
+        let root = canonical(&crate::repo_tmp("git-pr")).unwrap();
+        let (remote, repo, bin) = (root.join("remote.git"), root.join("repo"), root.join("bin"));
+        for d in [&remote, &repo, &bin] {
+            fs::create_dir_all(d).unwrap();
+        }
+        sh(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        for kv in [["user.name", "ely"], ["user.email", "ely@test"], ["commit.gpgSign", "false"], ["core.hooksPath", "no-hooks"]] {
+            sh(&repo, &["config", kv[0], kv[1]]);
+        }
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+        crate::write_script(&bin.join("gh"), "#!/bin/sh\necho \"$@\" >> \"$0.log\"\ncase \"$2\" in create) printf '\\377\\n' ;; *) printf '[]' ;; esac\n");
+        let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+        let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", "git::tests::pr_child", "--ignored", "--nocapture"]).env("PATH", path).env("ELY_PR_REPO", &repo).output().unwrap();
+        let log = fs::read_to_string(bin.join("gh.log")).unwrap_or_default();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(log.contains("pr create --head main --title t"), "gh was asked to create the pull request: {log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by a_pull_request_gh_created_is_not_failed_by_its_output with a fake gh first on PATH"]
+    fn pr_child() {
+        let repo = std::path::PathBuf::from(std::env::var_os("ELY_PR_REPO").expect("ELY_PR_REPO"));
+        let st = run(&repo, None, GitAction::Pr { title: "t".to_owned(), body: String::new(), branch: "main".into() });
+        assert!(st.is_ok(), "{st:?}");
     }
 
     /// I25 (B255): a commit whose post-commit hook turns the session folder into a link still reports success, with no state.

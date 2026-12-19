@@ -621,6 +621,31 @@ fn an_unreadable_gitignore_file_fails_the_listing() {
     assert!(matches!(&r, Err(FilesError::Io(e)) if e.contains(".gitignore")), "{r:?}");
 }
 
+/// T139a review: a .git pointer file the walker opens for an ancestor of a repository, here a worktree's commondir, that Core cannot read fails the listing.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_git_pointer_file_fails_the_listing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("files-git-pointer-000");
+    let inner = dir.join("repo");
+    fs::create_dir(&inner).unwrap();
+    git_ok(&inner, &["init", "-q"]);
+    fs::write(inner.join("a.txt"), "a\n").unwrap();
+    fs::create_dir(dir.join("real")).unwrap();
+    fs::write(dir.join(".git"), format!("gitdir: {}\n", dir.join("real").display())).unwrap();
+    let pointer = dir.join("real/commondir");
+    fs::write(&pointer, "..\n").unwrap();
+    fs::set_permissions(&pointer, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::read(&pointer).is_ok();
+    let r = tree(&inner, None, None);
+    fs::set_permissions(&pointer, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    if readable {
+        return eprintln!("running as root; a mode 000 file stays readable");
+    }
+    assert!(matches!(&r, Err(FilesError::Io(e)) if e.contains("commondir")), "{r:?}");
+}
+
 /// V104: an ignore file that is a FIFO without a writer, inside the walk limit, fails the walk instead of blocking it.
 #[cfg(unix)]
 #[test]
@@ -690,8 +715,12 @@ fn an_unreadable_folder_at_the_limit_is_left_out_and_not_counted_twice() {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     }
     #[cfg(windows)]
-    Command::new("icacls").arg(&locked).arg("/reset").output().unwrap();
+    let reset = Command::new("icacls").arg(&locked).arg("/reset").output().unwrap();
     fs::remove_dir_all(&dir).unwrap();
+    #[cfg(windows)]
+    assert!(reset.status.success(), "icacls reset failed: {}", String::from_utf8_lossy(&reset.stderr));
+    #[cfg(windows)]
+    assert!(unreadable, "the deny rule left the folder readable");
     if !unreadable {
         // Running as root bypasses POSIX directory read permission bits.
         return;

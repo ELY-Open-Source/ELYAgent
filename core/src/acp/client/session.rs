@@ -3,7 +3,7 @@ use std::path::Path;
 use agent_client_protocol::v1::schema::{
     ForkSessionRequest, LoadSessionRequest, McpServer, NewSessionRequest, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionModeState, SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::routing::{advance, hold, listed, lose, unlocked, usable};
 use super::{Claim, Connection, Home, PLAN, Policy, Session, Stage, Via, Worker};
@@ -153,10 +153,16 @@ impl Connection {
         Ok(r.config_options)
     }
 
-    /// Switches the session into plan mode, or back to `home`, the way the agent offers plan; returns the new config options when set through one.
-    pub async fn plan(&self, session: &str, home: &Home, on: bool) -> Result<Option<Vec<SessionConfigOption>>, AcpError> {
+    /// Switches the session into plan mode, or back to `home`, the way the agent offers plan; returns the new config options when set through one, and sets no option whose value in `options` is already the mode.
+    pub async fn plan(&self, session: &str, home: &Home, on: bool, options: &[SessionConfigOption]) -> Result<Option<Vec<SessionConfigOption>>, AcpError> {
         usable(&self.routes, session, false)?;
         let mode = if on { home.plan.as_str() } else { home.mode.as_str() };
+        if let Via::Config(id) = &home.via
+            && options.iter().find(|o| o.id.to_string() == *id).and_then(event::current).as_deref() == Some(mode)
+        {
+            debug!(%session, %mode, "mode option already set");
+            return Ok(None);
+        }
         let updated = match &home.via {
             Via::SessionMode => {
                 self.cx.send_request(SetSessionModeRequest::new(session.to_owned(), mode.to_owned())).block_task().await.map_err(AcpError::from_acp)?;

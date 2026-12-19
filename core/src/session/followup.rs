@@ -96,8 +96,14 @@ impl Sessions {
             s.meta.clone()
         };
         self.usable(&meta).map_err(|e| SessionError::Agent(e.into()))?;
-        let agent = self.agent(id).await.map_err(SessionError::Agent)?;
-        let fork = agent.conn.fork(&agent.session, &meta.dir, agent.worker.as_deref()).await.map_err(|e| SessionError::Agent(e.into()))?;
+        let agent = match tokio::time::timeout(acp::OPEN, self.agent(id)).await {
+            Ok(agent) => agent.map_err(SessionError::Agent)?,
+            Err(_) => {
+                warn!(session = %id, "follow-up gave up waiting for the agent to start");
+                return Err(SessionError::Agent(anyhow!("the agent did not start within {} s", acp::OPEN.as_secs())));
+            }
+        };
+        let fork = acp::within(acp::OPEN, "session/fork", agent.conn.fork(&agent.session, &meta.dir, agent.worker.as_deref())).await.map_err(|e| SessionError::Agent(e.into()))?;
         let (tx, mut events) = unbounded_channel();
         agent.conn.deliver(&fork.id, tx);
         let _delivery = Delivery { conn: &agent.conn, fork: fork.id.clone() };

@@ -20,6 +20,9 @@ use crate::acp::{self, AcpError};
 use crate::protocol;
 use crate::store::{Attached, Kind, Resolution, Status};
 
+/// Rounds of setting the model, thought level and mode before a prompt; an agent that undoes them past this fails the turn.
+const SYNC_TRIES: u32 = 8;
+
 /// Snapshot of the Swarm notice and prompt details carried by a single started turn; the Goal brief is read when the prompt goes out.
 struct TurnPrompt {
     swarm_notice: SwarmNotice,
@@ -419,7 +422,12 @@ impl Sessions {
             self.event(id, &agent, event)?;
         }
         let preface = self.swarm_preface(id, prompt_meta.swarm_notice, prompt_meta.prompt_file.as_deref(), &prompt_meta.workers)?;
+        let mut synced = 0;
         let rx = loop {
+            synced += 1;
+            if synced > SYNC_TRIES {
+                bail!("the agent kept changing its model, thought level or mode while Ely set them; the prompt was not sent");
+            }
             match self.sync_config(id, n, &agent).await? {
                 SyncOutcome::Ready => {}
                 SyncOutcome::Cancelled => {
@@ -428,7 +436,7 @@ impl Sessions {
                 }
                 SyncOutcome::CloseAgent => return Ok(TurnEnd { close_agent: true, ..TurnEnd::default() }),
             }
-            self.sync_mode(id, &agent).await?;
+            self.sync_mode(id, &agent, synced == 1).await?;
             let parts = match files.is_empty() {
                 true => Vec::new(),
                 false => {
@@ -525,12 +533,16 @@ impl Sessions {
         }
     }
 
-    /// Sets the plan mode again at every `plan` turn, since the agent may leave it between turns, and returns to the home mode after; only the turn calls it.
-    async fn sync_mode(&self, id: &str, agent: &Agent) -> anyhow::Result<()> {
+    /// Sets the plan mode again at every `plan` turn, since the agent may leave it between turns, and returns to the home mode after; a later pass of the same turn skips a mode option its last answers already show; only the turn calls it.
+    async fn sync_mode(&self, id: &str, agent: &Agent, first: bool) -> anyhow::Result<()> {
         let Some(home) = &agent.home else { return Ok(()) };
         let want = self.lock().get(id).is_some_and(|s| s.meta.permission == Permission::Plan);
         if want || agent.plan.load(Ordering::SeqCst) {
-            if let Some(options) = agent.conn.plan(&agent.session, home, want).await? {
+            let options = match first {
+                true => Vec::new(),
+                false => agent.applied.lock().unwrap_or_else(|e| e.into_inner()).options.clone(),
+            };
+            if let Some(options) = agent.conn.plan(&agent.session, home, want, &options).await? {
                 agent.update_options(options);
             }
             agent.plan.store(want, Ordering::SeqCst);

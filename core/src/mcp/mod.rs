@@ -252,6 +252,9 @@ pub fn resolve(server: &McpServer, var: &dyn Fn(&str) -> Option<String>) -> Resu
     if kind(server) != McpKind::Stdio && !url.as_deref().is_some_and(web) {
         return Err("the url is not an http or https URL once its variables are filled in".to_owned());
     }
+    if kind(server) == McpKind::Stdio && command.as_deref().is_none_or(|c| c.trim().is_empty()) {
+        return Err("the command is empty once its variables are filled in".to_owned());
+    }
     Ok(McpServer { kind: server.kind, command, args, env, url, headers, disabled: server.disabled })
 }
 

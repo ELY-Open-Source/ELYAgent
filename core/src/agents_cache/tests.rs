@@ -487,7 +487,7 @@ fn concurrent_saves_leave_only_whole_files() {
     crate::home::write_file(&path, &bodies[0]).unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let (wrote, read) = std::thread::scope(|s| {
-        let writers: Vec<_> = bodies.iter().map(|body| s.spawn(|| (0..40).map(|_| crate::home::write_file(&path, body).unwrap()).count())).collect();
+        let writers: Vec<_> = bodies.iter().map(|body| s.spawn(|| (0..40).try_fold(0, |n, _| crate::home::write_file(&path, body).map(|()| n + 1)))).collect();
         let reader = s.spawn(|| {
             let mut seen = 0;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -500,10 +500,12 @@ fn concurrent_saves_leave_only_whole_files() {
             }
             seen
         });
-        let wrote: usize = writers.into_iter().map(|w| w.join().unwrap()).sum();
+        let wrote: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        (wrote, reader.join().unwrap())
+        (wrote, reader.join())
     });
+    let wrote: usize = wrote.into_iter().map(|w| w.expect("writer thread").expect("write")).sum();
+    let read = read.expect("reader thread");
     let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     fs::remove_dir_all(&dir).unwrap();
     assert!(wrote == 160 && read >= 10, "wrote {wrote}, read {read}");

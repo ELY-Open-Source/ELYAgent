@@ -394,10 +394,10 @@ impl CatalogCache {
                     current: catalog.current.clone(),
                     levels_by_model,
                 };
-                s.models_seqs.insert(id.clone(), spawn_seq);
+                s.models_seqs.insert(id.clone(), write_seq);
                 s.entry_seqs.insert(id.clone(), spawn_seq);
                 s.level_seqs.retain(|(agent, _), _| agent != &id);
-                s.level_seqs.insert((id.clone(), model_key), spawn_seq);
+                s.level_seqs.insert((id.clone(), model_key), write_seq);
                 s.entries.insert(id, entry);
                 self.save_locked(&s);
             }
