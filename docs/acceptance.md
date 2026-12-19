@@ -389,8 +389,10 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 
 ### 58. 新界面的 fixture 测试：无头与三平台真窗口 — `[!]`
 
-- `app/src/ui/design.props.test.tsx`。无头 10/10；`--target windows` 10/10；`--target macos` 10/10；`--target android`（模拟器 emulator-5554）10/10；`--target ios`（模拟器，验收不要求）8/10，自动化编辑器三个框在 30 秒内没输完、句中 `@` 失败。
-- 未通过：`--target linux` 2/10。Omarchy（Hyprland，`hyprctl eval` 加全部浮动规则）上改尺寸不生效，窗口停在 1000×700，7 个尺寸场景在第一次改尺寸即失败；句中 `@` 在 Linux 失败。原因未能归到产品或驱动（I70，T136「信息不足」）。
+- `app/src/ui/design.props.test.tsx`。无头 10/10；`--target windows` 10/10；`--target macos` 10/10；`--target android`（模拟器 emulator-5554）10/10；`--target ios`（模拟器）8/10，自动化编辑器三个框在 30 秒内没输完、句中 `@` 失败；验收 58 不列 iOS，但 T141 会把 iOS 构建传到 TestFlight，设计测试未全过。
+- 未通过：`--target linux` 2/10。Omarchy（Hyprland，`hyprctl eval` 加全部浮动规则）上改尺寸不生效，窗口停在 1000×700，7 个尺寸场景在第一次改尺寸即失败。原因未能归到产品或驱动（I69 结论，T136「信息不足」）。Linux 真窗口上的改尺寸、滚动与句中 `@` 未经验证。
+- T136 第 2 轮时 Linux 8/10 是假通过（窗口没改尺寸、滚动没动，测试没有回读）；第 3 轮起测试回读实际尺寸并明确失败，此后为 2/10，不是回归。
+- 句中 `@`（光标移到句中再打 `@`）只在 Windows、macOS 真窗口与 Android 模拟器上验证过；Linux 与 iOS 模拟器上失败，原因同样未归到产品或驱动。
 - T140 修的测试问题：真窗口按墙钟跑，一轮核对超过 1 分钟时「In 2m」等文字中途变化，Windows 上报假重叠与「两轮时钟都变」。改为测试给应用手动时钟（`open` 的 `clock: {}`），只随测试的等待走；中途变了的时钟文字不判重叠、整轮重跑，至多 3 轮。
 
 ### 59. 0.1.2 的 74 个 [!] 条目再审表 — `[x]`

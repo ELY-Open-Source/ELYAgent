@@ -958,7 +958,8 @@
 - [x] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。
   - 实现：`core/tests/packaging.rs`（I71，8 个测试，按平台启用：release.yml 每个任务先跑 `packaging/nsh.sh` 再用 nsh、nsh.sh 的版本与 nsh.json 一致；nsh.sh 只解开校验和相符的下载（桩 curl/uname，对、错、资产下载失败、校验和下载失败）；manifest 任务只在发布有 APK 时写 Android 链接（Linux）；iOS 打包 10 个失败点 × 2 种原钥匙串列表都还原列表（Unix）；stop.nsh 只结束安装目录里的进程（Windows，复制 ely-stub 为目录内外的同名与异名程序）；iOS 图标无 alpha、声明无非豁免加密；应用声明代码用到的能力；文本文件为 LF、remote.py 固定主机密钥）。I71 测试格与结论（未证明）已改，invariants.py 0 错误。`docs/acceptance.md`：25–43 的 17 条由 [!] 改 [x]（T139b 复审通过），新增「0.1.3（44–60）」。agents.md 补 packaging.rs 一句。
   - 复跑中修的测试问题：clippy 报 `packaging.rs` 的 `filter().last()`，改 `rfind`。`design.props.test.tsx` 真窗口按墙钟跑，Windows 一轮核对超过 1 分钟时「In 2m」变「In 1m」，报假重叠与「两轮时钟都变」；改为 `open` 给 `clock: {}` 手动时钟（Windows、macOS、iOS 模拟器实测接受），时钟文字中途变了不判重叠、整轮重跑至多 3 轮。T140 的 full.sh 用了 `hyprctl keyword`，新解析器拒绝，改 `hyprctl eval` 后重跑 Linux。
-  - 结果：见 `docs/acceptance.md`「0.1.3（44–60）」的复跑行与 58。Linux 真窗口 2/10 仍为 I70 已记的限制（Hyprland 上改尺寸不生效，句中 `@` 失败），58 保持 [!]；iOS 模拟器设计测试 8/10（验收不要求）。60（发布）待用户确认。
+  - 结果：见 `docs/acceptance.md`「0.1.3（44–60）」的复跑行与 58。Linux 真窗口 2/10 仍为 I69 结论已记的限制（Hyprland 上改尺寸不生效，句中 `@` 失败），58 保持 [!]；iOS 模拟器设计测试 8/10（验收 58 不列 iOS，iOS 构建会随 T141 上 TestFlight）。60（发布）待用户确认。
+  - 顾问终审（报告 ounuds64wwuabqf8oxsdvecx）：无回归、无未修反例；Linux 58 是未归因的已知限制，T141 前提「全量复跑全部通过」按字面不成立，须用户知情放行；表述 5 处已改（I70→I69、8/10→2/10 的原因、iOS 上 TestFlight、句中 `@` 合并说明、不变量结论如实写给用户）。未采纳「发版前在 Omarchy 手动核对」：本会话不能在 Omarchy 上手动操作真窗口，58 改写为「Linux 真窗口未经验证」。
 
 ### 9.8 发布
 
