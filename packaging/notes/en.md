@@ -1,1 +1,1 @@
-Adds signed in-app updates on Windows and macOS (APK link on Android, release page on Linux), fixes Windows upgrades while running, large-folder loading in Files, and message copying, and moves main agent selection out of workflows into the composer.
+Adds scheduled automations (with a 24-hour timeline and built-in agent tools), MCP server settings, and .agents/skills support, improves @ file search and / menus, adds send-key choice, saved drafts, quota wait-and-retry, session cost in the context ring, and a resizable sidebar, and fixes a mobile loading glitch.
