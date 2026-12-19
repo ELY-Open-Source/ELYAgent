@@ -104,6 +104,7 @@ test("connectMobileMachines supports Tailscale login, ely- discovery over loopba
     login: "",
     authUrl: "https://login.tailscale.com/a/mob-1",
     machines: [],
+    instance: port,
     port,
     token,
   };
@@ -111,6 +112,7 @@ test("connectMobileMachines supports Tailscale login, ely- discovery over loopba
     online: false,
     authUrl: "https://login.tailscale.com/a/mob-1",
     login: "",
+    instance: port,
     port,
     token,
   };
@@ -124,7 +126,7 @@ test("connectMobileMachines supports Tailscale login, ely- discovery over loopba
       resumeCalls += 1;
       port += 1;
       token = `loop-tok-${resumeCalls + 1}`;
-      snap = { ...snap, port, token };
+      snap = { ...snap, instance: port, port, token };
       return { ...snap };
     },
     stop: async () => {
@@ -175,6 +177,7 @@ test("connectMobileMachines supports Tailscale login, ely- discovery over loopba
         { id: "ely-mac", name: "mac", online: true },
         { id: "ely-win", name: "win", online: true },
       ],
+      instance: port,
       port,
       token,
     };
@@ -225,13 +228,13 @@ test("failing Tailscale setLink rolls back a newly started node without disrupti
     available: () => true,
     start: async () => {
       started += 1;
-      return { state: "NeedsLogin", online: false, expired: false, login: "", authUrl: "", machines: [], port: 41000, token: "t" };
+      return { state: "NeedsLogin", online: false, expired: false, login: "", authUrl: "", machines: [], instance: 41000, port: 41000, token: "t" };
     },
     login: async () => {
       throw new Error("timed out waiting for Tailscale login URL");
     },
-    status: async () => ({ state: "NeedsLogin", online: false, expired: false, login: "", authUrl: "", machines: [], port: 41000, token: "t" }),
-    resume: async () => ({ state: "NeedsLogin", online: false, expired: false, login: "", authUrl: "", machines: [], port: 41000, token: "t" }),
+    status: async () => ({ state: "NeedsLogin", online: false, expired: false, login: "", authUrl: "", machines: [], instance: 41000, port: 41000, token: "t" }),
+    resume: async () => ({ state: "NeedsLogin", online: false, expired: false, login: "", authUrl: "", machines: [], instance: 41000, port: 41000, token: "t" }),
     stop: async () => {
       stopped += 1;
     },
@@ -294,6 +297,7 @@ test("Tailscale background resume preserves Core, watched ThreadView, drafts, an
     login: "alice@example.com",
     authUrl: "",
     machines: [{ id: "ely-mac", name: "mac", online: true }],
+    instance: port,
     port,
     token,
   };
@@ -301,12 +305,12 @@ test("Tailscale background resume preserves Core, watched ThreadView, drafts, an
   const fakeTailnet: MobileTailnet = {
     available: () => true,
     start: async () => ({ ...snap }),
-    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", port, token }),
+    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", instance: port, port, token }),
     status: async () => ({ ...snap }),
     resume: async () => {
       port += 1;
       token = "tok-resume-2";
-      snap = { ...snap, port, token };
+      snap = { ...snap, instance: port, port, token };
       return { ...snap };
     },
     stop: async () => {},
@@ -355,14 +359,14 @@ test("T138 V75: a resume that rebuilds the port lands even when a status read on
   const storage = new MemoryStorage();
   storage.data.set(MOBILE_LINK_KEY, JSON.stringify({ via: "tailscale" }));
   const dialed: string[] = [];
-  let snap: TailnetSnapshot = { state: "Running", online: true, expired: false, login: "alice@example.com", authUrl: "", machines: [{ id: "ely-mac", name: "mac", online: true }], port: 42001, token: "tok-1" };
+  let snap: TailnetSnapshot = { state: "Running", online: true, expired: false, login: "alice@example.com", authUrl: "", machines: [{ id: "ely-mac", name: "mac", online: true }], instance: 42001, port: 42001, token: "tok-1" };
   let release: () => void = () => {};
   const fakeTailnet: MobileTailnet = {
     available: () => true,
     start: async () => ({ ...snap }),
-    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", port: snap.port, token: snap.token }),
+    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", instance: snap.port, port: snap.port, token: snap.token }),
     status: async () => ({ ...snap }),
-    resume: () => new Promise((done) => (release = () => done((snap = { ...snap, port: 42002, token: "tok-2" })))),
+    resume: () => new Promise((done) => (release = () => done((snap = { ...snap, instance: 42002, port: 42002, token: "tok-2" })))),
     stop: async () => {},
   };
   const hello = (link: FakeLink) => (queueMicrotask(() => link.push({ type: "hello", version: 3 })), link);
@@ -405,13 +409,14 @@ test("known Tailscale machines stay greyed out with cached sessions when peer go
     login: "alice@example.com",
     authUrl: "",
     machines: [{ id: "ely-mac", name: "mac", online: true }],
+    instance: 43001,
     port: 43001,
     token: "tok-1",
   };
   const fakeTailnet: MobileTailnet = {
     available: () => true,
     start: async () => ({ ...snap }),
-    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", port: 43001, token: "tok-1" }),
+    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", instance: 43001, port: 43001, token: "tok-1" }),
     status: async () => ({ ...snap }),
     resume: async () => ({ ...snap }),
     stop: async () => {},
@@ -468,9 +473,9 @@ test("late Tailscale start resolving after switching to Cloudflare or dispose st
         new Promise<TailnetSnapshot>((resolve) => {
           releaseStart = resolve;
         }),
-      login: async () => ({ online: false, authUrl: "", login: "", port: 0, token: "" }),
-      status: async () => ({ state: "Stopped", online: false, expired: false, login: "", authUrl: "", machines: [], port: 0, token: "" }),
-      resume: async () => ({ state: "Stopped", online: false, expired: false, login: "", authUrl: "", machines: [], port: 0, token: "" }),
+      login: async () => ({ online: false, authUrl: "", login: "", instance: 0, port: 0, token: "" }),
+      status: async () => ({ state: "Stopped", online: false, expired: false, login: "", authUrl: "", machines: [], instance: 0, port: 0, token: "" }),
+      resume: async () => ({ state: "Stopped", online: false, expired: false, login: "", authUrl: "", machines: [], instance: 0, port: 0, token: "" }),
       stop: async () => {
         stopCalls += 1;
       },
@@ -505,6 +510,7 @@ test("late Tailscale start resolving after switching to Cloudflare or dispose st
         login: "alice@example.com",
         authUrl: "",
         machines: [{ id: "ely-mac", name: "mac", online: true }],
+        instance: 44001,
         port: 44001,
         token: "tok-stale",
       });
@@ -532,6 +538,7 @@ test("re-signing into the same Tailscale account while Starting preserves existi
       { id: "ely-mac", name: "mac", online: true },
       { id: "ely-win", name: "win", online: true },
     ],
+    instance: port,
     port,
     token,
   };
@@ -543,7 +550,7 @@ test("re-signing into the same Tailscale account while Starting preserves existi
     start: async () => ({ ...snap }),
     login: async () => {
       if (realOnlineSnap) snap = realOnlineSnap;
-      return { online: true, authUrl: "", login: "alice@example.com", port, token };
+      return { online: true, authUrl: "", login: "alice@example.com", instance: port, port, token };
     },
     status: async () => {
       statusCalls += 1;
@@ -616,13 +623,14 @@ test("first Tailscale snapshot ignores never-seen offline ely- peers, keeps know
       { id: "ely-mac", name: "mac", online: true },
       { id: "ely-never-online", name: "never-online", online: false },
     ],
+    instance: 46001,
     port: 46001,
     token: "tok-known",
   };
   const fakeTailnet: MobileTailnet = {
     available: () => true,
     start: async () => ({ ...snap }),
-    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", port: 46001, token: "tok-known" }),
+    login: async () => ({ online: true, authUrl: "", login: "alice@example.com", instance: 46001, port: 46001, token: "tok-known" }),
     status: async () => ({ ...snap }),
     resume: async () => ({ ...snap }),
     stop: async () => {},
@@ -692,6 +700,7 @@ test("switching Tailscale -> Cloudflare -> Tailscale serializes a slow stop ahea
     login: "alice@example.com",
     authUrl: "",
     machines: [{ id: "ely-mac", name: "mac", online: true }],
+    instance: 47001,
     port: 47001,
     token: "tok-seq",
   };
@@ -706,7 +715,7 @@ test("switching Tailscale -> Cloudflare -> Tailscale serializes a slow stop ahea
     login: async () => {
       calls.push("login");
       if (!running) throw new Error("tailscale node is not started");
-      return { online: true, authUrl: "", login: "alice@example.com", port: 47001, token: "tok-seq" };
+      return { online: true, authUrl: "", login: "alice@example.com", instance: 47001, port: 47001, token: "tok-seq" };
     },
     status: async () => {
       if (!running) throw new Error("tailscale node is not started");
@@ -776,6 +785,7 @@ test("cold restart after killing app mid-Tailscale-auth stays unlinked instead o
     login: "",
     authUrl: "https://login.tailscale.com/a/pending",
     machines: [],
+    instance: 41099,
     port: 41099,
     token: "tok-pending",
   };
@@ -859,6 +869,7 @@ test("Tailscale getLink throws io error when first-time Storage persist fails an
     login: "",
     authUrl: "https://login.tailscale.com/a/diskfull",
     machines: [],
+    instance: 41101,
     port: 41101,
     token: "tok-diskfull",
   };
@@ -926,6 +937,7 @@ test("stale getLink online response arriving after newer refresh applied expired
     login: "",
     authUrl: "https://login.tailscale.com/a/race",
     machines: [],
+    instance: 41102,
     port: 41102,
     token: "tok-race",
   };
@@ -949,6 +961,7 @@ test("stale getLink online response arriving after newer refresh applied expired
           login: "alice@example.com",
           authUrl: "",
           machines: [],
+          instance: 41102,
           port: 41102,
           token: "tok-race",
         };
@@ -960,6 +973,7 @@ test("stale getLink online response arriving after newer refresh applied expired
         login: "alice@example.com",
         authUrl: "",
         machines: [],
+        instance: 41102,
         port: 41102,
         token: "tok-race",
       };

@@ -6,9 +6,6 @@ use super::Event;
 
 /// Most bytes one event line, its newline included, may take, so any event fits a page and a frame.
 pub const EVENT_BYTES: usize = 1 << 20;
-/// Room each cut field keeps for its marker or note.
-const MARK: usize = 128;
-
 /// How a display field is cut: text truncated, free-form JSON replaced whole, a list cut to its leading items, tool content noted.
 #[derive(Clone, Copy)]
 enum Cut {
@@ -39,34 +36,63 @@ pub(crate) fn fit(event: Event) -> anyhow::Result<Event> {
     if before <= EVENT_BYTES {
         return Ok(event);
     }
+    cut(&event, before)?.with_context(|| format!("event {} of {before} bytes keeps over {EVENT_BYTES} bytes of ids and options when every display field is cut", event.seq))
+}
+
+/// `fit` for a row read back: one written before the limit whose ids and options alone exceed a line comes whole while its line fits `room`.
+pub(crate) fn fit_read(event: Event, room: usize) -> anyhow::Result<Event> {
+    let before = size(&event)?;
+    if before <= EVENT_BYTES {
+        return Ok(event);
+    }
+    match cut(&event, before)? {
+        Some(cut) => Ok(cut),
+        None if before <= room => {
+            warn!(seq = event.seq, before, room, "event read whole: its ids and options alone exceed a line");
+            Ok(event)
+        }
+        None => bail!("event {} of {before} bytes keeps over {EVENT_BYTES} bytes of ids and options and exceeds the {room}-byte page", event.seq),
+    }
+}
+
+/// The event with its display fields cut to fit EVENT_BYTES; None when it does not fit with every one of them at its shortest cut.
+fn cut(event: &Event, before: usize) -> anyhow::Result<Option<Event>> {
     let seq = event.seq;
-    let mut value = serde_json::to_value(&event).context("encode event")?;
+    let mut value = serde_json::to_value(event).context("encode event")?;
     let kind = value["type"].as_str().unwrap_or_default().to_owned();
     let mut taken = Vec::new();
     for &(at, cut) in fields(&kind) {
         if let Some(slot) = value.pointer_mut(at) {
             let field = std::mem::replace(slot, Value::Null);
-            taken.push((encoded(&field)?, at, cut, field));
+            let (n, least) = (encoded(&field)?, encoded(&shrink(field.clone(), cut, 0)?)?);
+            taken.push((n, n.min(least), at, cut, field));
         }
     }
-    let fixed = size(&value)?;
-    let Some(mut left) = EVENT_BYTES.checked_sub(fixed + taken.len() * MARK) else {
-        bail!("event {seq} of {before} bytes keeps {fixed} bytes of ids and options, over the {EVENT_BYTES}-byte line");
+    let Some(mut left) = (EVENT_BYTES + 4 * taken.len()).checked_sub(size(&value)?) else {
+        return Ok(None);
     };
-    taken.sort_by_key(|(n, ..)| *n);
+    let mut rest: usize = taken.iter().map(|t| t.1).sum();
+    if rest > left {
+        return Ok(None);
+    }
+    taken.sort_by_key(|t| t.0);
     let count = taken.len();
-    for (i, (n, at, cut, field)) in taken.into_iter().enumerate() {
-        let budget = left / (count - i);
-        let kept = if n <= budget { field } else { shrink(field, cut, budget)? };
-        left -= n.min(budget);
+    for (i, (n, least, at, cut, field)) in taken.into_iter().enumerate() {
+        rest -= least;
+        let cap = left - rest;
+        let budget = cap.min((left / (count - i)).max(least));
+        let kept = if n <= budget { field } else { shrink(field, cut, 2 + budget - least)? };
+        let used = encoded(&kept)?;
+        anyhow::ensure!(used <= cap, "event {seq}: a cut field took {used} bytes over its {cap}-byte cap");
+        left -= used;
         *value.pointer_mut(at).context("lost a cut field")? = kept;
     }
     let cut: Event = serde_json::from_value(value).context("decode a cut event")?;
     warn!(seq, before, after = size(&cut)?, kind, "event cut to fit a line");
-    Ok(cut)
+    Ok(Some(cut))
 }
 
-/// The field cut to `budget` encoded bytes plus at most MARK.
+/// The field cut to `budget` encoded bytes plus its marker or note, whose length only shrinks as the budget grows.
 fn shrink(field: Value, cut: Cut, budget: usize) -> anyhow::Result<Value> {
     Ok(match (cut, field) {
         (Cut::Text, Value::String(s)) => {

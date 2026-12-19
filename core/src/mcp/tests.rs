@@ -282,7 +282,7 @@ fn t109_mcp_json_stays_under_the_limit() {
     assert!(matches!(&loaded, Err(McpError::Invalid(m)) if m.contains("over")), "{loaded:?}");
 }
 
-/// T131: a save carries the revision it was built on; a second save on that revision, or one after a hand edit, is refused and leaves the file.
+/// T131: a save carries the revision it was built on; a second save on that revision, one after a hand edit, or one on another Core build's revision is refused and leaves the file.
 #[test]
 fn t131_a_save_on_a_revision_the_file_has_left_is_refused() {
     let d = dir("mcp-revision");
@@ -303,4 +303,7 @@ fn t131_a_save_on_a_revision_the_file_has_left_is_refused() {
     assert_ne!(edited, first, "a hand edit changes the revision");
     assert!(matches!(late, Err(McpError::Changed)), "{late:?}");
     assert_eq!(on_disk, (two, last));
+    let mut bytes_only = std::hash::DefaultHasher::new();
+    std::hash::Hasher::write(&mut bytes_only, b"");
+    assert_ne!(empty, format!("{:016x}", std::hash::Hasher::finish(&bytes_only)), "the revision carries Core's version, so a save from a page another Core build listed is refused");
 }

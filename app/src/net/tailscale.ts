@@ -8,6 +8,8 @@ export type TailnetSnapshot = {
   login: string;
   authUrl: string;
   machines: Machine[];
+  /** The native loopback forwarder's number, larger for every one built later. */
+  instance: number;
   port: number;
   token: string;
 };
@@ -16,6 +18,7 @@ export type TailnetLoginResult = {
   online: boolean;
   authUrl: string;
   login: string;
+  instance: number;
   port: number;
   token: string;
 };
@@ -43,6 +46,7 @@ function parseSnapshot(raw: string): TailnetSnapshot {
     login: typeof data.login === "string" ? data.login : "",
     authUrl: typeof data.authUrl === "string" ? data.authUrl : "",
     machines,
+    instance: typeof data.instance === "number" ? data.instance : 0,
     port: typeof data.port === "number" ? data.port : 0,
     token: typeof data.token === "string" ? data.token : "",
   };
@@ -54,6 +58,7 @@ function parseLogin(raw: string): TailnetLoginResult {
     online: Boolean(data.online),
     authUrl: typeof data.authUrl === "string" ? data.authUrl : "",
     login: typeof data.login === "string" ? data.login : "",
+    instance: typeof data.instance === "number" ? data.instance : 0,
     port: typeof data.port === "number" ? data.port : 0,
     token: typeof data.token === "string" ? data.token : "",
   };

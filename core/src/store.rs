@@ -365,7 +365,7 @@ fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow
 
 mod fit;
 pub use fit::EVENT_BYTES;
-pub(crate) use fit::fit;
+pub(crate) use fit::{fit, fit_read};
 
 #[cfg(test)]
 pub(crate) mod props;

@@ -198,9 +198,14 @@ impl Sessions {
             live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.rewinding = true;
             (tracked, retry)
         };
-        let name = turn.map_or_else(|| checkpoint::UNDO.to_owned(), |n| n.to_string());
-        let restored = tracked.clone().run("rewind", move |spot| spot.rewind(&name, retry)).await;
-        {
+        let restored = tracked
+            .clone()
+            .run("rewind", move |spot| match turn {
+                Some(n) => spot.rewind(&n.to_string(), retry).map(|partly| (partly, None)),
+                None => spot.undo().map(|(partly, undone)| (partly, Some(undone))),
+            })
+            .await;
+        let undone = {
             let mut live = self.lock();
             let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             s.rewinding = false;
@@ -211,7 +216,7 @@ impl Sessions {
                 s.publish_meta();
                 save(&self.root, &s.meta).map_err(SessionError::Store)?;
             }
-            let after = restored?;
+            let (after, undone) = restored?;
             let partly = after.is_some();
             s.meta.run.rewound = (!partly).then(|| turn.map_or(Rewound::Undone, Rewound::Turn));
             s.meta.undoable = turn;
@@ -223,12 +228,11 @@ impl Sessions {
                 error!(session = %id, ?turn, error = %e, "rewind failed part way; its undo brings the files from before it back");
                 return Err(SessionError::Files(e));
             }
-            if turn.is_some() {
-                return Ok(());
-            }
+            let Some(undone) = undone else { return Ok(()) };
             s.rewinding = true;
-        }
-        let removed = tracked.run("unmark", |spot| spot.unmark()).await;
+            undone
+        };
+        let removed = tracked.run("unmark", move |spot| spot.unmark(&undone)).await;
         if let Some(s) = self.lock().get_mut(id) {
             s.rewinding = false;
         }

@@ -75,14 +75,21 @@ pub(crate) fn encode_frame(frame: &Frame, page_bytes: usize) -> Result<String, s
     Ok(text)
 }
 
-/// Cuts a page to `page_bytes` of serialized events (leaving `envelope` room) from its oldest or newest end, keeping at least one; each event is first cut to a line, as one written before that limit may be longer.
+/// Cuts a page to `page_bytes` of serialized events (leaving `envelope` room) from its oldest or newest end, keeping at least one; each event is first cut to a line, as one written before that limit may be longer, and the page ends before one that cannot be sent.
 pub(crate) fn fit_page(mut events: Vec<Event>, oldest: bool, page_bytes: usize, envelope: usize) -> anyhow::Result<Vec<Event>> {
     if !oldest {
         events.reverse();
     }
     let (mut total, mut kept) = (envelope, Vec::new());
     for event in events {
-        let event = crate::store::fit(event)?;
+        let event = match crate::store::fit_read(event, page_bytes.saturating_sub(envelope)) {
+            Ok(event) => event,
+            Err(e) if !kept.is_empty() => {
+                tracing::warn!(error = %format!("{e:#}"), kept = kept.len(), "page ends before an event it cannot send");
+                break;
+            }
+            Err(e) => return Err(e),
+        };
         total += serde_json::to_vec(&event)?.len() + 1;
         if !kept.is_empty() && total > page_bytes {
             break;

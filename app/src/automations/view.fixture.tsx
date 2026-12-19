@@ -47,6 +47,7 @@ function App() {
   const up = signal(true);
   host.on("drop", () => up.set(false));
   host.on("soon", () => list.set([{ automation: { id: "s", name: "Soon", prompt: "p", dir: "/work/pay", agent: "claude", goal: false, rule: { kind: "once", at: "2030-01-01T00:00" }, enabled: true, creator: { kind: "person" } }, next: Date.now() + 5 * 60_000 }]));
+  host.on("weekly", () => list.set([...list(), { automation: { id: "w", name: "Weekly report", prompt: "p", dir: "/work/reports", agent: "claude", goal: false, rule: { kind: "daily", at: "23:59", days: [1, 2, 3, 4, 5, 6] }, enabled: true, creator: { kind: "session", id: "p" } }, next: null, error: "agent exited" }]));
   const draft = newDraft(machines, () => true);
   draft.choose("m");
   draft.edit({ dir: "/work/pay", agent: "claude" });

@@ -203,8 +203,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
   let credGen = 0;
   let dirSeq = 0;
   let dirLanded = 0;
-  const helpers = new Set<string>();
-  let newestHelper = "";
+  let newestInstance = 0;
   let setting = false;
   let disposed = false;
   let tailnetStarted = false;
@@ -400,13 +399,11 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     return true;
   };
 
-  /** Helper instances (port and token) appear in request order, so a snapshot from one never seen lands, one from a replaced instance never does, and the newest one's go by start number. */
+  /** The native layer numbers each loopback forwarder it builds: a snapshot from a newer one than any landed lands, one from an older one never does, and the newest one's go by start number. */
   const snapLands = (seq: number, snap: TailnetSnapshot) => {
-    if (!(snap.port > 0 && snap.token)) return lands(seq);
-    const helper = `${snap.port} ${snap.token}`;
-    if (helpers.has(helper)) return helper === newestHelper && lands(seq);
-    helpers.add(helper);
-    newestHelper = helper;
+    if (snap.instance < newestInstance) return false;
+    if (snap.instance === newestInstance) return lands(seq);
+    newestInstance = snap.instance;
     dirLanded = Math.max(dirLanded, seq);
     return true;
   };

@@ -737,3 +737,83 @@ async fn an_undo_cut_before_its_save_is_done_again() {
     assert_eq!((state.undoable, state.run.rewound), (None, Some(Rewound::Undone)));
     assert_eq!(left.trim(), "");
 }
+
+/// T139a T134 ③: an undo whose save fails keeps its undo point, so the point goes only after session.json no longer offers the undo.
+#[tokio::test]
+async fn an_undo_whose_save_fails_keeps_its_undo_point() {
+    let root = workdir("rewind-undo-save");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let data = root.join("data").join("sessions");
+    let sessions = open(&data);
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(project.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let json = data.join(&meta.id).join("session.json");
+    let saved = fs::read(&json).unwrap();
+    fs::remove_file(&json).unwrap();
+    fs::create_dir(&json).unwrap();
+    let undo = format!("refs/ely/{}/undo", meta.id);
+    let failed = sessions.rewind(&meta.id, None).await;
+    let left = git(&project, &["for-each-ref", &undo]);
+    fs::remove_dir(&json).unwrap();
+    fs::write(&json, &saved).unwrap();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(failed.is_err(), "the save into a directory succeeded");
+    assert!(!left.trim().is_empty(), "the undo point went before the save that ends the offer");
+}
+
+/// T139a T134 ①: unmark removes the undo point only in the repository the undo restored from, only while the folder resolves to itself and the ref still names the commit restored.
+#[test]
+fn unmark_is_bound_to_the_repository_and_commit_the_undo_used() {
+    let root = PathBuf::from(workdir("rewind-unmark").to_str().unwrap().trim_start_matches(r"\\?\"));
+    let (sub, home) = (root.join("sub"), root.join("home"));
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    git(&root, &["init", "-q"]);
+    fs::write(sub.join("a.txt"), "v1\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let spot = ely::checkpoint::Spot { dir: &sub, home: &home, session: "s", exclude: None };
+    spot.take("1").unwrap();
+    fs::write(sub.join("a.txt"), "v2\n").unwrap();
+    spot.rewind("1", false).unwrap();
+    let point = git(&root, &["rev-parse", "refs/ely/s/undo"]);
+    let (_, undone) = spot.undo().unwrap();
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["update-ref", "refs/ely/s/undo", head.trim()]);
+    let moved = spot.unmark(&undone);
+    let kept = git(&root, &["rev-parse", "refs/ely/s/undo"]);
+    git(&root, &["update-ref", "refs/ely/s/undo", point.trim()]);
+    #[cfg(unix)]
+    let linked = {
+        let real = root.join("sub.real");
+        fs::rename(&sub, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &sub).unwrap();
+        let linked = spot.unmark(&undone);
+        fs::remove_file(&sub).unwrap();
+        fs::rename(&real, &sub).unwrap();
+        linked
+    };
+    git(&sub, &["init", "-q"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "inner"]);
+    let inner = git(&sub, &["rev-parse", "HEAD"]);
+    git(&sub, &["update-ref", "refs/ely/s/undo", inner.trim()]);
+    let removed = spot.unmark(&undone);
+    let outer_left = git(&root, &["for-each-ref", "refs/ely/s/undo"]);
+    let inner_left = git(&sub, &["rev-parse", "refs/ely/s/undo"]);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(moved.is_err(), "a ref moved since the undo was removed");
+    assert_eq!(kept, head, "the moved ref changed");
+    #[cfg(unix)]
+    assert!(linked.is_err(), "unmark ran through a folder that became a link");
+    assert!(removed.is_ok(), "{removed:?}");
+    assert_eq!(outer_left.trim(), "", "the undo point stayed in the repository restored from");
+    assert_eq!(inner_left, inner, "the same name in a repository made inside the folder was touched");
+}

@@ -400,3 +400,40 @@ fn i87_a_line_at_the_limit_stays_and_one_byte_over_is_cut() {
     let Kind::Text { text } = over.kind else { panic!("{over:?}") };
     assert!(text.ends_with(" bytes]"), "{}", &text[text.len() - 40..]);
 }
+
+/// A tool call whose id takes `id` bytes and whose input is over a line.
+fn heavy_id(id: usize) -> Event {
+    let tool = Tool { id: "i".repeat(id), title: None, kind: None, status: None, input: Some(json!("x".repeat(2_000_000))), output: None, content: None };
+    Event { seq: 1, at: 1, kind: Kind::Tool(tool) }
+}
+
+/// I87 (T139a T133 ③): an event is refused only when its ids and options with every display field at its shortest cut exceed a line; at exactly a line it is cut to exactly a line.
+#[test]
+fn i87_only_the_shortest_cut_bounds_what_fits() {
+    let note = serde_json::to_vec(&json!("[cut 2000002 bytes]")).unwrap().len();
+    let bare = serde_json::to_vec(&heavy_id(0)).unwrap().len() + 1 - serde_json::to_vec(&json!("x".repeat(2_000_000))).unwrap().len();
+    let id = EVENT_BYTES - bare - note;
+    let cut = fit(heavy_id(id)).unwrap();
+    assert_eq!(serde_json::to_vec(&cut).unwrap().len() + 1, EVENT_BYTES);
+    let Kind::Tool(tool) = &cut.kind else { panic!("{cut:?}") };
+    assert_eq!((tool.id.len(), tool.input.as_ref()), (id, Some(&json!("[cut 2000002 bytes]"))));
+    let over = fit(heavy_id(id + 1)).unwrap_err();
+    assert!(format!("{over:#}").contains("ids and options"), "{over:#}");
+}
+
+/// I87 (T139a T133 ②): a row written before the limit whose ids alone exceed a line is read whole while it fits the page; one over the page ends the page before it, and alone it fails.
+#[test]
+fn i87_an_old_row_with_long_ids_is_read_whole_and_an_unsendable_one_ends_the_page() {
+    let room = crate::server::PAGE_BYTES - 64;
+    let long = Event { seq: 2, ..heavy_id(2 * EVENT_BYTES) };
+    let input = serde_json::to_vec(&json!("x".repeat(2_000_000))).unwrap().len();
+    assert!(serde_json::to_vec(&long).unwrap().len() < room && fit(long.clone()).is_err());
+    let small = Event { seq: 1, at: 1, kind: Kind::Text { text: "a".into() } };
+    let page = fit_page(vec![small.clone(), long.clone()], true, crate::server::PAGE_BYTES, 64).unwrap();
+    assert_eq!(page, [small.clone(), long.clone()]);
+    let huge = Event { seq: 2, ..heavy_id(room - input + 1) };
+    assert!(fit_read(huge.clone(), room).is_err());
+    assert_eq!(fit_page(vec![small.clone(), huge.clone()], true, crate::server::PAGE_BYTES, 64).unwrap(), std::slice::from_ref(&small));
+    assert_eq!(fit_page(vec![huge.clone(), Event { seq: 3, ..small.clone() }], false, crate::server::PAGE_BYTES, 64).unwrap(), [Event { seq: 3, ..small }]);
+    assert!(fit_page(vec![huge], true, crate::server::PAGE_BYTES, 64).is_err());
+}

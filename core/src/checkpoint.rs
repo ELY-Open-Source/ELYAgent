@@ -15,6 +15,12 @@ pub const UNDO: &str = "undo";
 
 const IDENTITY: [(&str, &str); 4] = [("GIT_AUTHOR_NAME", "ely"), ("GIT_AUTHOR_EMAIL", "ely@localhost"), ("GIT_COMMITTER_NAME", "ely"), ("GIT_COMMITTER_EMAIL", "ely@localhost")];
 
+/// The repository (as a `--git-dir` option) and `undo` commit an undo restored from.
+pub struct Undone {
+    git_dir: String,
+    commit: String,
+}
+
 /// A session directory's checkpoints: the session home its private indexes live in and a path under the directory to leave out (Core's own data).
 pub struct Spot<'a> {
     pub dir: &'a Path,
@@ -169,7 +175,7 @@ impl Spot<'_> {
         Ok(PathBuf::from(text(self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"], &[0], None)?)?))
     }
 
-    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, a child of the target so it holds every path the restore rewrites or deletes and names what was restored; an undo keeps `undo` (the caller removes it with `unmark` once the session no longer offers it) and deletes only files of its parent (of itself for one without a parent), so files that rewind merely stopped ignoring stay. A `retry` of a rewind that failed part way keeps an existing `undo`, which holds the files from before the first try, and deletes only files it holds. An error leaves the files and `undo` as they were.
+    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, a child of the target so it holds every path the restore rewrites or deletes and names what was restored; an undo keeps `undo` (the caller removes it with `unmark` once the session no longer offers it, bound by `undo` to the repository and commit restored from) and deletes only files of its parent (of itself for one without a parent), so files that rewind merely stopped ignoring stay. A `retry` of a rewind that failed part way keeps an existing `undo`, which holds the files from before the first try, and deletes only files it holds. An error leaves the files and `undo` as they were.
     pub fn rewind(&self, name: &str, retry: bool) -> Result<Option<Partly>, FilesError> {
         pinned(self.dir, || self.indexed(|index| {
             let target = self.need(name)?;
@@ -213,9 +219,17 @@ impl Spot<'_> {
         }))
     }
 
-    /// Removes `undo` after an undo the session no longer offers; a missing one is fine.
-    pub fn unmark(&self) -> Result<(), FilesError> {
-        self.git(&["update-ref", "-d", &self.reference(UNDO)], &[0], None).map(drop)
+    /// Undoes the last rewind and names the repository and `undo` commit it restored from, for `unmark`.
+    pub fn undo(&self) -> Result<(Option<Partly>, Undone), FilesError> {
+        pinned(self.dir, || {
+            let undone = Undone { git_dir: format!("--git-dir={}", self.common_dir()?.display()), commit: self.need(UNDO)? };
+            self.rewind(UNDO, false).map(|partly| (partly, undone))
+        })
+    }
+
+    /// Removes the `undo` an undo restored from, in that repository, only while the directory still resolves to itself and the ref still names that commit.
+    pub fn unmark(&self, undone: &Undone) -> Result<(), FilesError> {
+        pinned(self.dir, || self.git(&[&undone.git_dir, "update-ref", "-d", &self.reference(UNDO), &undone.commit], &[0], None).map(drop))
     }
 
     /// After a failed restore: puts the previous `undo` back and fails when the files still match `held`, else keeps the new `undo` so the files can come back.

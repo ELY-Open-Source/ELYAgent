@@ -107,9 +107,14 @@ export function AutomationsPage(props: AutomationsPageProps) {
             <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
               {a().name}
             </Text>
-            <Text class="text-muted-foreground" style={{ ...small, numberOfLines: 1 }}>
-              {`${ruleText(a().rule)} · ${folderName(a().dir)}`}
-            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space(1) }}>
+              <Text class="text-muted-foreground" style={{ ...small, flexShrink: 1 }}>
+                {ruleText(a().rule)}
+              </Text>
+              <Text class="text-muted-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                {`· ${folderName(a().dir)}`}
+              </Text>
+            </View>
           </View>
           <Text testID={`automation-next:${a().id}`} class="text-muted-foreground" style={{ ...small, numberOfLines: 1 }}>
             {nextText(p.entry().next, now())}

@@ -30,7 +30,7 @@ test("each automation is one row: agent and error marks, rule, folder, next run 
   await app.press("id:automations");
   await app.waitFor("id:automation:a1");
   expect(app.shows("id:automation:a1 >> text:Nightly tests")).toBe(true);
-  expect(app.shows("id:automation:a1 >> text:Weekdays 09:00 · pay")).toBe(true);
+  expect([app.shows("id:automation:a1 >> text:Weekdays 09:00"), app.shows("id:automation:a1 >> text:· pay")]).toEqual([true, true]);
   expect(app.shows("text:In 1h")).toBe(true);
   expect(app.count("id:automation-agent-mark:a1")).toBe(0);
   expect(app.accessibility("id:automation-agent-mark:a2")!.label).toBe("Created by agent");

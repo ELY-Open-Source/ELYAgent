@@ -28,8 +28,8 @@ fn fit_caps_a_page_by_bytes_and_cuts_each_event_to_a_line() {
     let seqs = |events: Vec<Event>| events.iter().map(|e| e.seq).collect::<Vec<_>>();
     let page = || (1..=6).map(|seq| big(seq, 1536)).collect::<Vec<_>>();
     let (cap, env) = (crate::server::PAGE_BYTES, crate::server::ENVELOPE);
-    assert_eq!(seqs(fit_page(page(), true, cap, env).unwrap()), [1, 2, 3, 4]);
-    assert_eq!(seqs(fit_page(page(), false, cap, env).unwrap()), [3, 4, 5, 6]);
+    assert_eq!(seqs(fit_page(page(), true, cap, env).unwrap()), [1, 2, 3], "each is cut to a whole line, so three and the envelope fill the page");
+    assert_eq!(seqs(fit_page(page(), false, cap, env).unwrap()), [4, 5, 6]);
     let one = fit_page(vec![big(7, 20 * 1024)], true, cap, env).unwrap();
     assert_eq!(seqs(one.clone()), [7]);
     assert!(serde_json::to_vec(&one[0]).unwrap().len() < crate::store::EVENT_BYTES);

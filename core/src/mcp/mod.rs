@@ -76,9 +76,10 @@ fn read(dir: &Path) -> Result<(McpServers, String), McpError> {
     Ok((servers, revision(&body)))
 }
 
-/// A hash of the file's bytes, which a hand edit changes too.
+/// A hash of this Core's version and the file's bytes, which a hand edit or another Core build changes too.
 fn revision(body: &[u8]) -> String {
     let mut h = DefaultHasher::new();
+    h.write(env!("CARGO_PKG_VERSION").as_bytes());
     h.write(body);
     format!("{:016x}", h.finish())
 }

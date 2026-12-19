@@ -498,7 +498,7 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
     retry_srv.abort();
     drop(retry_core);
 
-    // 8. I49: the stub holds each /status poll until the test releases it with the next scripted outcome, so as poll k+1 arrives Core has applied outcomes 0..k, the last one included; it is online exactly when the last success reported online, unexpired, with a login known then or before, and fewer than 3 failures (errors or hangs) followed it; a poll comes within 2.5 s of the release before it, so a hung one is given up in time (V63), while one answered after 600 ms counts as a success; a test that holds a poll near the timeout fails.
+    // 8. I49: the stub holds each /status poll until the test releases it with the next scripted outcome, so as poll k+1 arrives Core has applied outcomes 0..k, the last one included; it is online exactly when the last success reported online, unexpired, with a login known then or before, and fewer than 3 failures (errors or hangs) followed it; a poll comes within 2.5 s of the release before it, and 0.9–1.7 s after a hung one arrived, so a hung one is given up at the 1 s request timeout (V63), while one answered after 600 ms counts as a success; a test that holds a poll near the timeout fails.
     let poll_dir = common::workdir("tailscale-polls");
     SavedLink::Tailscale.save(&poll_dir).unwrap();
     let gate = poll_dir.join("tailnet");
@@ -558,6 +558,9 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
             assert!(released < arrived + 300, "the test held poll {} for {} ms; with a 600 ms answer that nears Core's 1 s request timeout", k - 1, released - arrived);
             assert!(at >= released, "poll {k} came before poll {} was released", k - 1);
             assert!(at - released <= 2500, "poll {k} came {} ms after the release before it", at - released);
+            if tags[k - 1] == "hang" {
+                assert!((900..=1700).contains(&(at - arrived)), "poll {k} came {} ms after hung poll {} arrived; Core gives one up at its 1 s request timeout", at - arrived, k - 1);
+            }
         }
         let got = call_ws(&mut pws, k as u64 + 1, Call::LinkGet).await["reply"]["result"]["online"].clone();
         assert_eq!(got, json!(online), "at poll {k}, after {:?}", &tags[k.saturating_sub(5)..k]);

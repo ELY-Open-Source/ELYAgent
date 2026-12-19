@@ -3,14 +3,21 @@ import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { connect } from "websocket";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
+import type { AttachedKind } from "../protocol/AttachedKind";
 import type { Create } from "../protocol/Create";
+import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Failure } from "../protocol/Failure";
 import type { Frame } from "../protocol/Frame";
 import type { Machine } from "../protocol/Machine";
 import type { Reply } from "../protocol/Reply";
 import type { Request } from "../protocol/Request";
+import type { Media } from "../protocol/Media";
+import type { Permit } from "../protocol/Permit";
 import type { Session } from "../protocol/Session";
+import type { Status } from "../protocol/Status";
+import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
+import type { Tool } from "../protocol/Tool";
 
 /** One text connection to a Core; `read` gives null once it closes. */
 export type Link = { write(data: string): Promise<void>; read(): Promise<string | Uint8Array | null>; close(): unknown };
@@ -43,25 +50,37 @@ const num: Check = (v) => typeof v === "number" && Number.isFinite(v);
 const any: Check = () => true;
 const opt = (c: Check): Check => (v) => v === undefined || c(v);
 const nil = (c: Check): Check => (v) => v === undefined || v === null || c(v);
+/** One of the values a generated union lists; the record keeps the list equal to the type. */
+const one = <T extends string>(values: Record<T, 1>): Check => (v) => typeof v === "string" && Object.prototype.hasOwnProperty.call(values, v);
+const ERROR_KINDS = one<ErrorKind>({
+  bad_request: 1, unavailable: 1, forbidden: 1, invalid_code: 1, rate_limited: 1, upstream: 1, session_not_found: 1, thread_not_found: 1, not_dir: 1,
+  dir_busy: 1, running: 1, no_progress: 1, goal_limit: 1, unknown_agent: 1, workflow_not_found: 1, mcp_not_found: 1, mcp_check: 1, mcp_changed: 1,
+  skill_not_found: 1, automation_not_found: 1, not_worker: 1, builtin: 1, duplicate: 1, invalid: 1, not_installed: 1, agent_disabled: 1,
+  unknown_model: 1, model_disabled: 1, unusable: 1, needs_login: 1, missing_executable: 1, no_load: 1, no_fork: 1, mode_missing: 1,
+  worker_mode_required: 1, config_rejected: 1, acp_session: 1, mode_locked: 1, mode_lost: 1, process_group: 1, agent: 1, store: 1, file_not_found: 1,
+  outside_dir: 1, not_file: 1, too_large: 1, not_text: 1, control_chars: 1, no_git: 1, no_checkpoint: 1, git: 1, io: 1
+});
 const list = (c: Check): Check => (v) => Array.isArray(v) && v.every(c);
 const obj = (fields: Record<string, Check>): Check => (v) =>
   !!v && typeof v === "object" && !Array.isArray(v) && Object.entries(fields).every(([k, c]) => c((v as Fields)[k]));
 const block: Check = (v) => obj({ type: str })(v) && ((v as Fields).type !== "diff" || obj({ path: str, oldText: nil(str), newText: str })(v));
-const tool = { id: str, title: nil(str), kind: opt(str), status: opt(str), input: any, output: any, content: opt(list(block)) };
+const TOOL_KINDS = one<NonNullable<Tool["kind"]>>({ read: 1, edit: 1, delete: 1, move: 1, search: 1, execute: 1, think: 1, fetch: 1, switch_mode: 1, other: 1 });
+const TOOL_STATUSES = one<NonNullable<Tool["status"]>>({ pending: 1, in_progress: 1, completed: 1, failed: 1 });
+const tool = { id: str, title: nil(str), kind: opt(TOOL_KINDS), status: opt(TOOL_STATUSES), input: any, output: any, content: opt(list(block)) };
 const resolution: Check = (v) => v === "cancelled" || v === "rejected" || obj({ chosen: str })(v);
-/** Every field the flow and the approval card read, by event type, as the generated types declare them. */
+/** Every field the flow and the approval card read, by event type, as the generated types declare them, enums to their listed values. */
 const SHAPES: Record<string, Check> = {
-  user: obj({ text: str, files: opt(list(obj({ kind: str, name: str, mime: nil(str), path: str, size: num }))), turn: opt(num) }),
+  user: obj({ text: str, files: opt(list(obj({ kind: one<AttachedKind>({ image: 1, file: 1, skill: 1 }), name: str, mime: nil(str), path: str, size: num }))), turn: opt(num) }),
   text: obj({ text: str }),
   thought: obj({ text: str }),
-  media: obj({ kind: str, mime: nil(str), uri: nil(str), name: nil(str) }),
+  media: obj({ kind: one<Media["kind"]>({ image: 1, audio: 1, resource: 1, resource_link: 1 }), mime: nil(str), uri: nil(str), name: nil(str) }),
   tool: obj(tool),
-  plan: obj({ steps: list(obj({ content: str, priority: str, status: str })) }),
+  plan: obj({ steps: list(obj({ content: str, priority: one<Step["priority"]>({ high: 1, medium: 1, low: 1 }), status: one<Step["status"]>({ pending: 1, in_progress: 1, completed: 1 }) })) }),
   usage: obj({ tokens: num }),
   consult: obj({ role: str, ms: num }),
-  permission: obj({ id: str, tool: opt(obj(tool)), options: opt(list(obj({ id: str, name: str, kind: str }))), outcome: opt(resolution) }),
-  status: obj({ status: str, turn: opt(num) }),
-  error: obj({ message: str, kind: opt(str) }),
+  permission: obj({ id: str, tool: opt(obj(tool)), options: opt(list(obj({ id: str, name: str, kind: one<Permit["kind"]>({ allow_once: 1, allow_always: 1, reject_once: 1, reject_always: 1 }) }))), outcome: opt(resolution) }),
+  status: obj({ status: one<Status>({ running: 1, waiting: 1, stuck: 1, done: 1 }), turn: opt(num) }),
+  error: obj({ message: str, kind: opt(ERROR_KINDS) }),
 };
 
 /** The events of a frame or page as sent, refused unless each has a positive integer seq, a time, a known type and that type's fields. */

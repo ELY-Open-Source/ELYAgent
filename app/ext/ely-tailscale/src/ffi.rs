@@ -11,6 +11,7 @@ pub struct TailnetSnapshot {
     #[serde(rename = "authUrl")]
     pub auth_url: String,
     pub machines: Vec<DiscoveredMachine>,
+    pub instance: u64,
     pub port: u16,
     pub token: String,
 }
@@ -21,6 +22,7 @@ pub struct LoginSnapshot {
     #[serde(rename = "authUrl")]
     pub auth_url: String,
     pub login: String,
+    pub instance: u64,
     pub port: u16,
     pub token: String,
 }
@@ -236,6 +238,7 @@ mod imp {
             login: st.login,
             auth_url: st.auth_url,
             machines,
+            instance: forwarder.instance(),
             port: forwarder.port(),
             token: forwarder.token().to_owned(),
         })
@@ -348,6 +351,7 @@ mod imp {
             online: reply.online,
             auth_url: reply.auth_url,
             login: reply.login,
+            instance: forwarder.instance(),
             port: forwarder.port(),
             token: forwarder.token().to_owned(),
         })

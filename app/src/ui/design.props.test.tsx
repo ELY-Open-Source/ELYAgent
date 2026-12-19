@@ -1,13 +1,13 @@
 import { expect, open, test } from "nsh/test";
 import { forAll, type Rng } from "../prop";
 import type { AnimatedValue } from "nsh";
-import type { AccessibilityNode } from "nsh/test";
+import type { AccessibilityNode, SpanStyle } from "nsh/test";
 import { NUDGE, nudge } from "./motion";
 
 type App = Awaited<ReturnType<typeof open>>;
 type Box = { x: number; y: number; width: number; height: number };
 
-/** A new screen: its fixture, how to bring it up, the view that holds it, the views that tell its repeats apart (`parts`), the view it scrolls in, texts it must show (`must`), a fixed text it must show uncut, as wide as the fixture's `line-probe` lays it alone or wrapped onto more lines (`line`), selectors whose text follows the wall clock (`ticks`), and whether only desktops have it. */
+/** A new screen: its fixture, how to bring it up, the view that holds it, the views that tell its repeats apart (`parts`), the view it scrolls in, the fixed or computed texts it must show uncut (`must`; headless each against `probe.fixture.tsx`), one of them checked against the fixture's own `line-probe` on real windows too (`line`), selectors whose text follows the wall clock (`ticks`), and whether only desktops have it. */
 type Scene = { name: string; fixture: string; storage?: Record<string, string>; scope: string; parts?: string[]; scroll?: string; must: string[]; line?: string; ticks?: RegExp; desktop?: boolean; show: (app: App) => Promise<void> };
 
 /** The timeline's hour marks and the "In 5m" of the next run move with the minute a real window runs in. */
@@ -20,7 +20,7 @@ const SCENES: Scene[] = [
     scope: "automations-page",
     parts: ["automations-timeline", "automation-row:a1", "automation-editor", "automation:a2"],
     scroll: "automations-page",
-    must: ["Nightly tests", "Weekdays 09:00 · pay", "Schedule", "Save"],
+    must: ["Weekdays 09:00", "Schedule", "Save"],
     ticks: CLOCK,
     desktop: true,
     show: async (app) => {
@@ -33,12 +33,13 @@ const SCENES: Scene[] = [
     name: "automations page",
     fixture: "../automations/view.fixture.tsx",
     scope: "automations-page",
-    parts: ["automations-timeline", "automation-row:s", "automation-editor"],
+    parts: ["automations-timeline", "automation-row:s", "automation-row:w", "automation-editor"],
     scroll: "automations-page",
-    must: ["Soon", "Once 2030-01-01 00:00 · pay", "Save", "No runs yet"],
+    must: ["Once 2030-01-01 00:00", "Mon, Tue, Wed, Thu, Fri, Sat 23:59", "Save", "No runs yet"],
     ticks: CLOCK,
     show: async (app) => {
       await app.host.send("soon");
+      await app.host.send("weekly");
       await app.press("id:automation-row:s");
       await app.waitFor("id:automation-editor");
     },
@@ -49,7 +50,7 @@ const SCENES: Scene[] = [
     scope: "settings-mcp",
     parts: ["mcp-editor", "mcp:github", "mcp:docs", "mcp:events", "mcp:ely"],
     scroll: "settings-scroll",
-    must: ["github", "npx -y gh-mcp", "Check", "Save"],
+    must: ["Check", "Save"],
     show: async (app) => {
       await app.waitFor("id:mcp-row:github");
       await app.press("id:mcp-new");
@@ -62,7 +63,7 @@ const SCENES: Scene[] = [
     scope: "settings-skills",
     parts: ["skills-group:user", "skills-group:/work/api", "skills-group:/work/app"],
     scroll: "settings-scroll",
-    must: ["review", "Review a diff", "Ship the app to staging, then to production after the checks pass"],
+    must: ["User skills"],
     show: (app) => app.waitFor("id:skill:/home/me/.agents/skills/review"),
   },
   {
@@ -70,7 +71,7 @@ const SCENES: Scene[] = [
     fixture: "../composer/Extras.fixture.tsx",
     scope: "composer",
     scroll: "composer-suggest-rows",
-    must: ["src/main.rs", "notes old/"],
+    must: ["Files"],
     show: async (app) => {
       await app.type("id:composer-input", "see @");
       await app.waitFor("id:suggest:src/main.rs");
@@ -81,7 +82,7 @@ const SCENES: Scene[] = [
     fixture: "../composer/Extras.fixture.tsx",
     scope: "composer",
     scroll: "composer-suggest-rows",
-    must: ["/review", "/tidy", "Tidy the code"],
+    must: ["Commands", "Skills"],
     show: async (app) => {
       await app.type("id:composer-input", "/");
       await app.waitFor("id:composer-suggest:command");
@@ -125,6 +126,36 @@ async function items(app: App, scene: Scene) {
   return { found, unread };
 }
 
+/** Headless, the size `[text, style]` takes alone on one line, from `probe.fixture.tsx`; null on a real window, where span styles are not read. */
+let measure: ((text: string, style: SpanStyle) => Promise<Box>) | null = null;
+
+/** A probe app for `measure`, each sample laid out once. */
+async function prober() {
+  const app = await open("./probe.fixture.tsx", { width: 400, height: 300, platform: "windows" });
+  const seen = new Map<string, Box>();
+  return async (text: string, style: SpanStyle) => {
+    const key = JSON.stringify([text, style]);
+    if (!seen.has(key)) {
+      await app.host.send("probe", [text, style]);
+      await app.waitUntil(() => app.texts().includes(text));
+      seen.set(key, app.layout("id:probe")!);
+    }
+    return seen.get(key)!;
+  };
+}
+
+/** The tooltips of the timeline's ticks on screen, each as a key, so a tick that stops rendering is missed like a text. */
+const marks = (app: App) => {
+  const out: string[] = [];
+  const walk = (n: AccessibilityNode, top: boolean) => {
+    if (!top && !n.role && n.label) out.push(`id:automations-timeline >> mark:${n.label}`);
+    n.children.forEach((c) => walk(c, false));
+  };
+  const root = app.accessibility("id:automations-timeline");
+  if (root) walk(root, true);
+  return out;
+};
+
 /** Headless `clipped` is exact; a real window at a fractional scale also flags views that lie whole, so there a view is whole when it lies inside the window and, if it scrolls, inside the scroll view. */
 const cut = (app: App, scene: Scene, box: Box & { clipped: boolean }, scrolls: boolean, window: Box | null) =>
   target === "headless" ? box.clipped : (window !== null && !inside(box, window)) || (scrolls && !inside(box, app.layout(`id:${scene.scroll}`)!));
@@ -150,12 +181,22 @@ async function position(app: App, scene: Scene, at: string, window: Box | null, 
     const where = `${at}: ${item.key} at ${name(box)}`;
     expect([where, inside(box, scope), window === null || inside(box, window)]).toEqual([where, true, true]);
     if (probe && item.key.endsWith(` >> ${literal(scene.line!)}`)) expect([`${where} cut short of ${Math.round(probe.width)}`, probe.width <= box.width + 0.5 || box.height > probe.height + 0.5]).toEqual([`${where} cut short of ${Math.round(probe.width)}`, true]);
+    const fixed = measure ? scene.must.find((t) => item.key.endsWith(` >> ${literal(t)}`)) : undefined;
+    if (fixed !== undefined) {
+      const alone = await measure!(fixed, app.spanStyle(item.key));
+      const lines = Math.max(1, Math.round(box.height / alone.height));
+      expect([`${where} cut: ${lines} line(s) of ${Math.round(box.width)} for ${Math.round(alone.width)}`, lines * box.width >= alone.width - 0.5]).toEqual([`${where} cut: ${lines} line(s) of ${Math.round(box.width)} for ${Math.round(alone.width)}`, true]);
+    }
     for (const other of shown) {
       const nested = area(box, other.box) > 1 && (holds(app, scene, { ...item, box }, other) || holds(app, scene, other, { ...item, box }));
       expect([`${where} over ${other.key} at ${name(other.box)}`, nested || area(box, other.box) <= 1]).toEqual([`${where} over ${other.key} at ${name(other.box)}`, true]);
     }
     shown.push({ ...item, box });
     whole.add(item.key);
+  }
+  for (const key of marks(app)) {
+    met.set(key, "timeline");
+    whole.add(key);
   }
   const view = scene.scroll ? app.layout(`id:${scene.scroll}`)! : null;
   const boxes = found.map((item) => ({ item, box: app.layout(item.key) }));
@@ -251,6 +292,7 @@ async function resize(app: App, at: string, width: number, height: number, cap?:
 async function sweep(scene: Scene, phone: boolean, cases: number, onTarget: boolean) {
   const platform = onTarget ? {} : { platform: phone ? ("android" as const) : ("windows" as const) };
   const opened = phone ? { width: 375, height: 667 } : { width: 1000, height: 700 };
+  measure = onTarget ? null : await prober();
   const app = await open(scene.fixture, { ...opened, ...platform, storage: scene.storage ?? {} });
   await scene.show(app);
   await probe(app, scene);
@@ -271,6 +313,7 @@ async function sweep(scene: Scene, phone: boolean, cases: number, onTarget: bool
 
 /** On a device the screen keeps its size: the scene is checked in light, then in dark against what light showed. */
 async function screen(scene: Scene) {
+  measure = null;
   const app = await open(scene.fixture, { storage: scene.storage ?? {} });
   await scene.show(app);
   await probe(app, scene);

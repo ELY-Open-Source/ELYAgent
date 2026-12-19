@@ -87,6 +87,7 @@ struct ConnTable {
 }
 
 struct Inner {
+    instance: u64,
     port: u16,
     token: String,
     stopped: Arc<AtomicBool>,
@@ -120,7 +121,9 @@ impl LoopbackForwarder {
         let token = generate_token()?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
+        static INSTANCES: AtomicU64 = AtomicU64::new(1);
         let inner = Arc::new(Inner {
+            instance: INSTANCES.fetch_add(1, Ordering::Relaxed),
             port,
             token,
             stopped: Arc::new(AtomicBool::new(false)),
@@ -133,6 +136,11 @@ impl LoopbackForwarder {
             .name("ely-ts-forwarder".to_owned())
             .spawn(move || accept_loop(listener, loop_inner))?;
         Ok(Self { inner, accept_thread: Mutex::new(Some(handle)) })
+    }
+
+    /// This forwarder's number in the process, larger for every one started later.
+    pub fn instance(&self) -> u64 {
+        self.inner.instance
     }
 
     pub fn port(&self) -> u16 {
@@ -596,6 +604,16 @@ mod tests {
             req
         });
         (port, handle)
+    }
+
+    /// V75: every forwarder started later has a larger instance number, which the app orders snapshots by.
+    #[test]
+    fn each_later_forwarder_has_a_larger_instance() {
+        let start = || LoopbackForwarder::start(Arc::new(|_| Err(ForwardError::NotFound))).unwrap();
+        let (a, b) = (start(), start());
+        assert!(a.instance() >= 1 && b.instance() > a.instance(), "{} then {}", a.instance(), b.instance());
+        a.shutdown();
+        b.shutdown();
     }
 
     #[test]

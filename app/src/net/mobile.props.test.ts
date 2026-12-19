@@ -135,7 +135,7 @@ test("I55 property: a directory reply under the current link applies unless a la
   });
 }, 120_000);
 
-test("I55 property: Tailscale status and resume answers land in any order; a snapshot from a helper instance never seen lands, one from a replaced instance never does, the newest instance's answers and failures go by start number (V75)", async () => {
+test("I55 property: Tailscale status and resume answers land in any order; a snapshot from a newer forwarder than any landed lands, one from an older one never does, the newest one's answers and failures go by start number (V75)", async () => {
   await forAll(200, async (rng, log) => {
     const store = new Store();
     store.data.set(MOBILE_LINK_KEY, JSON.stringify({ via: "tailscale" }));
@@ -143,7 +143,7 @@ test("I55 property: Tailscale status and resume answers land in any order; a sna
     const reqs: Req[] = [];
     let native = 1;
     const snap = (helper: number, ids: string[], expired: boolean): TailnetSnapshot =>
-      ({ state: "Running", online: !expired, expired, login: "me@x", authUrl: "", port: 42000 + helper, token: `k${helper}`, machines: ids.map((id) => ({ id, name: id, online: true })) }) as TailnetSnapshot;
+      ({ state: "Running", online: !expired, expired, login: "me@x", authUrl: "", instance: helper, port: 42000 + helper, token: `k${helper}`, machines: ids.map((id) => ({ id, name: id, online: true })) }) as TailnetSnapshot;
     const pending = (req: Req) =>
       new Promise<TailnetSnapshot>((resolve, reject) => (req.settle = (ok, ids, expired) => (ok ? resolve(snap(req.helper, ids, expired)) : reject(new Error("status down")))));
     let resuming: Req | null = null;
@@ -167,7 +167,6 @@ test("I55 property: Tailscale status and resume answers land in any order; a sna
     let seq = 0;
     let landed = 0;
     let directory = ["a"];
-    const seen = new Set([1]);
     let newest = 1;
     expect(conn.machines().map((m) => m.machine.id)).toEqual(directory);
     for (let step = 0; step < 25; step++) {
@@ -190,8 +189,7 @@ test("I55 property: Tailscale status and resume answers land in any order; a sna
         const expired = rng.int(0, 4) === 0;
         const ids = ["a", "b", "c"].filter(() => rng.bool());
         r.settle!(ok, ids, expired);
-        if (ok && !seen.has(r.helper)) {
-          seen.add(r.helper);
+        if (ok && r.helper > newest) {
           newest = r.helper;
           landed = Math.max(landed, r.seq);
           directory = expired ? [] : ids;

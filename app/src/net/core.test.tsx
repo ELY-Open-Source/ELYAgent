@@ -280,7 +280,7 @@ test("T133 T23①: a page or push with a malformed event drops the link and leav
   }
 });
 
-test("T133 T23① property: checked takes every event Core writes and refuses each field set to null, a wrong scalar or [null] where the generated types do not allow it", () => {
+test("T133 T23① property: checked takes every event Core writes and refuses each field set to null, a wrong scalar, [null] or, for an enum, a name it does not list", () => {
   const events = frames.flatMap((f) => (f.type === "events" ? f.events : f.type === "reply" && f.reply.method === "thread.read" ? f.reply.result : []));
   expect(new Set(events.map((e) => e.type)).size).toBe(11);
   checked(events);
@@ -294,12 +294,16 @@ test("T133 T23① property: checked takes every event Core writes and refuses ea
   };
   const paths = (v: unknown, at: string[] = []): string[][] =>
     v && typeof v === "object" ? Object.entries(v).flatMap(([k, c]) => [[...at, k], ...paths(c, [...at, k])]) : [];
+  const named = (p: string[]) => p[0] !== "content" && p[1] !== "content" && ["type", "kind", "status", "priority"].includes(p[p.length - 1]);
   let refused = 0;
+  let unlisted = 0;
   for (const e of events) {
     for (const p of paths(e)) {
       if (free(p)) continue;
       const was = p.slice(0, -1).reduce((o: any, k) => o[k], e)[p[p.length - 1]];
-      for (const bad of [null, typeof was === "number" ? "7" : 7, [null]]) {
+      const names = named(p) && typeof was === "string" ? ["constructor", "__proto__", "toString", "bogus"] : [];
+      unlisted += names.length;
+      for (const bad of [null, typeof was === "number" ? "7" : 7, [null], ...names]) {
         if (bad === null && nullable(e.type, p)) continue;
         const copy = JSON.parse(JSON.stringify(e));
         const parent = p.slice(0, -1).reduce((o, k) => o[k], copy);
@@ -316,6 +320,7 @@ test("T133 T23① property: checked takes every event Core writes and refuses ea
     }
   }
   expect(refused).toBeGreaterThan(500);
+  expect(unlisted).toBeGreaterThan(40);
 });
 
 test("T133 T23②: a dropped link whose close never ends its read still ends its pump and redials", async () => {
