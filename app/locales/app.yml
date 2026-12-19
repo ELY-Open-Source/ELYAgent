@@ -1001,3 +1001,27 @@ files.error.no_git:
 files.error.failed:
   en: "Failed to load files"
   zh-CN: "加载文件失败"
+session.new.key:
+  en: "Shortcut %{key}"
+  zh-CN: "快捷键 %{key}"
+automations.count.one:
+  en: "%{n} automation"
+  zh-CN: "%{n} 个自动化"
+automations.count.other:
+  en: "%{n} automations"
+  zh-CN: "%{n} 个自动化"
+machine.link.none:
+  en: "Local only"
+  zh-CN: "仅本机"
+machine.core.ready:
+  en: "Core ready"
+  zh-CN: "Core 就绪"
+machine.update:
+  en: "Update %{version}"
+  zh-CN: "新版本 %{version}"
+machine.open:
+  en: "Open connection settings"
+  zh-CN: "打开连接设置"
+sidebar.resize:
+  en: "Resize sidebar"
+  zh-CN: "调整侧栏宽度"

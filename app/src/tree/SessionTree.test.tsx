@@ -89,13 +89,13 @@ test("Search turns into a field in place and takes the top; matches by title in 
   await app.waitFor("id:session:local:swarm");
   const head = app.layout("id:new-session")!.y;
   const rowsTop = app.layout("id:session-rows")!.y;
-  expect(app.layout("id:search")!.y).toBe(head + 32);
+  expect(app.layout("id:search")!.y).toBe(head + 36);
   expect(app.accessibility("id:search")!.role).toBe("button");
 
   await app.press("id:search");
   await app.waitFor("id:search-input");
   expect(app.layout("id:search")!.y).toBe(head);
-  expect(app.layout("id:session-rows")!.y).toBe(rowsTop - 32);
+  expect(app.layout("id:session-rows")!.y).toBe(rowsTop - 36);
   expect(app.accessibility("id:new-session")).toBeNull();
   expect(app.accessibility("id:search-input")!.label).toBe("Search");
 
@@ -111,7 +111,7 @@ test("Search turns into a field in place and takes the top; matches by title in 
 
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:search-input"));
-  expect(app.layout("id:search")!.y).toBe(head + 32);
+  expect(app.layout("id:search")!.y).toBe(head + 36);
   await app.waitFor("id:session:local:older");
   expect(app.layout("id:session:local:older")!.y - rowsTop).toBe(56);
   expect(app.accessibility("id:new-session")!.label).toBe("New session");
@@ -566,3 +566,142 @@ test("the palette's rename keeps the typed title over pushes, needs the row on t
   expect(app.value("id:search-input")).toBe("zzzy");
   expect(app.value("id:note")).toBe("n");
 });
+
+test("T135a chrome: New session is a solid key naming its shortcut, Automations counts, section heads are mono capitals, the selected folder's rows carry the tree line, and the machine card names link, Core and update and opens", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:new-session");
+  await app.host.send("chrome");
+  await app.waitFor("id:machine-card");
+  expect(app.accessibility("id:new-session")!.label).toBe("New session, Shortcut Ctrl+N");
+  expect(app.shows("text:Ctrl+N")).toBe(true);
+  expect(app.shows("text:3")).toBe(true);
+  expect(app.accessibility("id:automations")!.label).toBe("Automations, 3 automations");
+
+  expect(app.count("id:stem:session:local:older")).toBe(0);
+  await app.press("id:session:local:older");
+  await app.waitFor("id:stem:session:local:older");
+  const stems = ["id:stem:session:local:older", "id:stem:session:local:swarm"].filter((s) => app.count(s) === 1);
+  expect(stems.length).toBe(2);
+  const heights = stems.map((s) => app.layout(s)!.height).sort((a, b) => a - b);
+  expect(heights[0] * 2).toBe(heights[1]);
+  expect(app.count("id:stem:session:local:done-goal-off")).toBe(0);
+
+  expect(app.shows("text:Local only · Core ready")).toBe(true);
+  expect(app.count("id:machine-update")).toBe(0);
+  await app.host.send("card-link", "cloudflare");
+  await app.host.send("card-core", "reconnecting");
+  await app.host.send("card-update", "0.1.3");
+  await app.waitFor("text:Cloudflare · Reconnecting");
+  expect(app.shows("text:Update 0.1.3")).toBe(true);
+  expect(app.accessibility("id:machine-card")!.label).toBe("RaidenMei, Cloudflare · Reconnecting, Update 0.1.3");
+  await app.host.send("card-core", "open");
+  await app.host.send("card-listed", false);
+  await app.waitFor("text:Cloudflare · Connecting");
+  await app.host.send("card-listed", true);
+  await app.waitFor("text:Cloudflare · Core ready");
+  await app.host.send("card-link", null);
+  await app.host.send("card-core", "unreachable");
+  await app.waitFor("text:Offline");
+  await app.press("id:machine-card");
+  await app.waitFor("text:card:1");
+
+  await app.host.send("side", 220);
+  await app.host.send("new-key", "Ctrl+Alt+Shift+Backspace");
+  await app.waitFor("text:Ctrl+Alt+Shift+Backspace");
+  const key = app.layout("id:new-session")!;
+  const title = app.layout("text:New session")!;
+  const hint = app.layout("id:new-session-key")!;
+  expect(title.width).toBeGreaterThan(40);
+  expect(hint.x).toBeGreaterThanOrEqual(title.x + title.width);
+  expect(hint.x + hint.width).toBeLessThanOrEqual(key.x + key.width);
+});
+
+test("T135a heads: section heads are small mono capitals", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "inbox" } });
+  await app.waitFor("id:session:local:ask");
+  for (const head of ["text:NEEDS ATTENTION", "text:ARCHIVED"]) {
+    const style = app.spanStyle(head);
+    expect([Boolean(style.fontFamily), Math.round(style.letterSpacing * 10)]).toEqual([true, 6]);
+  }
+});
+
+/** Every mix of running dot, pin, PR number, trail and title, as sessions of one folder. */
+function rowGrid() {
+  const trails: Record<string, Record<string, unknown>> = {
+    time: {},
+    approval: { permits: ["p"] },
+    input: { attention: "input" },
+    failed: { attention: "failed" },
+    plan: { attention: "plan" },
+    small: { goal: true, progress: { open: 9, done: 3, failed: 0 } },
+    large: { goal: true, progress: { open: 268, done: 120, failed: 12 } },
+  };
+  const titles = ["Fix", "把登录超时的重试逻辑改成按指数退避并记录每一次失败", "Rewrite the authentication retry loop with exponential backoff"];
+  const now = Date.now();
+  const out: Record<string, unknown>[] = [];
+  for (const running of [false, true])
+    for (const pinned of [false, true])
+      for (const pr of [null, 1, 123456])
+        for (const [trail, extra] of Object.entries(trails))
+          titles.forEach((title, i) =>
+            out.push({
+              id: `g-${running ? "r" : "w"}-${pinned ? "p" : "u"}-${pr ?? 0}-${trail}-${i}`,
+              title,
+              dir: "/w/a",
+              agent: "claude",
+              status: running ? "running" : "waiting",
+              goal: false,
+              created: now - 36_000_000,
+              active: now - 36_000_000,
+              rev: 1,
+              pinned,
+              ...(pr === null ? {} : { pr: { number: pr, state: "open", url: `https://github.com/ely/app/pull/${pr}` } }),
+              ...extra,
+            }),
+          );
+  return out;
+}
+
+/** At 220, 221, 280 and 420 every row keeps its marks inside, its title at least 48, its PR number whole or gone, and its trail whole while a PR number or pin shows. */
+async function rowFitCheck(locale: string) {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, locale, storage: { scenario: "single" } });
+  await app.waitFor("id:new-session");
+  const grid = rowGrid();
+  await app.host.send("grid", grid);
+  await app.waitFor(`id:session:local:${grid[grid.length - 1].id}`);
+  const natural = new Map<string, number>();
+  const label = new Map<string, { width: number; height: number }>();
+  let before = 0;
+  for (const n of [1, 123456]) {
+    await app.host.send("probe", `PR #${n}`);
+    await app.waitUntil(() => app.layout("id:mono-probe")!.width > before);
+    const box = app.layout("id:mono-probe")!;
+    before = box.width;
+    label.set(`PR #${n}`, { width: box.width, height: box.height });
+  }
+  for (const side of [420, 280, 221, 220]) {
+    await app.host.send("side", side);
+    await app.waitUntil(() => app.layout("id:sidebar")!.width === side);
+    await app.wait(50);
+    for (const g of grid) {
+      const id = `local:${g.id}`;
+      const row = app.layout(`id:session:${id}`)!;
+      const at = `${side} ${g.id}`;
+      const parts = ["title", "pr", "pinned", "trail"].filter((p) => app.count(`id:${p}:${id}`) === 1).map((p) => [p, app.layout(`id:${p}:${id}`)!] as const);
+      for (const [p, box] of parts) if (box.x < row.x - 0.5 || box.x + box.width > row.x + row.width + 0.5) throw new Error(`${at}: ${p} outside the row`);
+      const title = app.layout(`id:title:${id}`)!;
+      if (title.width < 48 - 0.5) throw new Error(`${at}: title ${title.width}`);
+      const trail = app.layout(`id:trail:${id}`)!.width;
+      if (side === 420) natural.set(id, trail);
+      const marked = parts.some(([p]) => p === "pr" || p === "pinned");
+      if (marked && trail < natural.get(id)! - 0.5) throw new Error(`${at}: trail cut to ${trail} of ${natural.get(id)} while a mark shows`);
+      const pr = app.count(`id:pr:${id}`) === 1 ? app.layout(`id:pr:${id}`)! : null;
+      if (side === 420 && g.pr !== undefined && !pr) throw new Error(`${at}: PR number gone at the widest`);
+      const whole = g.pr === undefined ? undefined : label.get(`PR #${(g.pr as { number: number }).number}`);
+      if (pr && (Math.abs(pr.width - whole!.width) > 0.5 || Math.abs(pr.height - whole!.height) > 0.5)) throw new Error(`${at}: PR number ${pr.width}x${pr.height}, whole ${whole!.width}x${whole!.height}`);
+    }
+  }
+}
+
+test("T135a row fit en-US: at the sidebar's edge widths every mix of marks fits its row in English", () => rowFitCheck("en-US"));
+test("T135a row fit zh-CN: at the sidebar's edge widths every mix of marks fits its row in Chinese", () => rowFitCheck("zh-CN"));

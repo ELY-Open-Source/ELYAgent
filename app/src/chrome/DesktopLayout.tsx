@@ -1,13 +1,17 @@
-import { colorScheme, platform, signal, token, View, effect, reduceMotion, type JSX, type ViewStyle } from "nsh";
+import { cleanup, colorScheme, createAnimatedValue, keymap, platform, signal, token, View, effect, reduceMotion, type JSX, type PanEvent, type ViewStyle } from "nsh";
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
-import { hairline } from "../settings/controls";
-import { windowLook, withOpacity, type PrefsStore } from "../settings/prefs";
+import { t } from "nsh/i18n";
+import { hairline, rowFocus, rowHover } from "../settings/controls";
+import { SIDEBAR, windowLook, withOpacity, type PrefsStore } from "../settings/prefs";
 import type { createSettingsNav } from "../settings/SettingsNav";
 import { space } from "../ui/tokens";
-import { nudge } from "../ui/motion";
+import { DOCK } from "../panel/model";
+import { nudge, tactile } from "../ui/motion";
 import { WindowBar } from "./WindowBar";
 
-const SIDEBAR = 280;
+const GRIP = space(2);
+/** The thread's narrowest beside the sidebar: a wide sidebar gives way to it in a small window. */
+const THREAD = DOCK.thread;
 /** The conversation height the composer always leaves above it. */
 const FLOW_MIN = space(30);
 
@@ -50,15 +54,36 @@ export function DesktopLayout(props: DesktopLayoutProps) {
     settings.open()
       ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" as const }) }
       : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" };
+  const mainWidth = signal(0);
+  /** The widest the sidebar may be now: its range's top, less whatever the thread needs in this window. */
+  const most = () => (mainWidth() > 0 ? Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, mainWidth() - THREAD)) : SIDEBAR.max);
+  const width = () => Math.min(prefs.sidebar(), most());
+  const resize = (want: number) => void prefs.setSidebar(Math.min(want, most()));
+  const drag = createAnimatedValue(0);
+  const dragging = signal(false);
+  /** The guide follows the pointer only as far as the width may go. */
+  const guide = () => drag.interpolate({ inputRange: [SIDEBAR.min - width(), most() - width()], outputRange: [SIDEBAR.min - width(), most() - width()], extrapolate: "clamp" });
+  const onEnd = (e: PanEvent) => {
+    dragging.set(false);
+    drag.set(0);
+    if (!e.cancelled) resize(width() + e.translation.x);
+  };
+  const gripFocus = signal(false);
+  effect(() => {
+    if (!gripFocus()) return;
+    cleanup(keymap.bind({ left: () => resize(width() - SIDEBAR.step), right: () => resize(width() + SIDEBAR.step) }));
+  });
 
   return (
     <View class="flex-1" style={{ backgroundColor: rootBg() }}>
       <WindowBar onClose={props.onHide} translucent={translucent} />
-      <View testID="main" class="flex-1 flex-row" style={{ minHeight: 0 }}>
+      <View testID="main" class="flex-1 flex-row" style={{ minHeight: 0 }} onLayout={(e) => mainWidth.set(e.bounds.size.width)}>
       <View
         testID="sidebar"
         style={{
-          width: SIDEBAR,
+          width: width(),
+          position: "relative",
+          zIndex: 3,
           paddingHorizontal: space(2),
           paddingVertical: space(4),
           backgroundColor: sidebarWash(),
@@ -85,6 +110,31 @@ export function DesktopLayout(props: DesktopLayoutProps) {
               {props.settingsSidebar()}
             </View>
           ) : null}
+        </View>
+        <View
+          testID="sidebar-resize"
+          role="adjustable"
+          focusable
+          accessibilityLabel={t("sidebar.resize")}
+          accessibilityValue={{ min: SIDEBAR.min, max: most(), now: width() }}
+          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+          onAccessibilityAction={(e) => resize(width() + (e.actionName === "increment" ? SIDEBAR.step : -SIDEBAR.step))}
+          onFocus={() => gripFocus.set(true)}
+          onBlur={() => gripFocus.set(false)}
+          onPress={(e) => e.clickCount === 2 && resize(SIDEBAR.initial)}
+          pan={{ x: drag }}
+          panActivation={{ activeOffsetX: 2 }}
+          onPanStart={() => dragging.set(true)}
+          onPanEnd={onEnd}
+          hoverStyle={{ backgroundColor: rowHover() }}
+          focusVisibleStyle={{ backgroundColor: rowFocus() }}
+          style={{ position: "absolute", top: 0, bottom: 0, right: -GRIP / 2 - 1, width: GRIP, zIndex: 2, cursor: "col-resize", ...tactile("background-color") }}
+        >
+          <View
+            testID="sidebar-resize-guide"
+            class="bg-accent"
+            style={{ position: "absolute", top: 0, bottom: 0, left: GRIP / 2 - 1, width: 2, opacity: dragging() ? 1 : 0, translate: [guide(), 0] }}
+          />
         </View>
       </View>
       <View testID="thread" class="flex-1" style={{ position: "relative" }}>

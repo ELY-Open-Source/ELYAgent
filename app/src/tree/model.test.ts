@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { ago, fallbackSelection, folderKey, formatProgress, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, sidebarRows, statusVariant, unread } from "./model";
+import { ago, fallbackSelection, folderKey, formatProgress, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, sidebarRows, statusVariant, rowFit, treeLine, unread } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -315,4 +315,32 @@ test("runs of automations stay out of folder groups but still need you and archi
   const keys = sidebarRows([{ machine: mac, sessions }], null, none, "", 32, isRun).rows.map((r) => r.key);
   expect(keys).toEqual([SECTION_KEY.inbox, "session:mac:asks", folderKey("mac", "/w"), "session:mac:plain", SECTION_KEY.archived, "session:mac:old"]);
   expect(sidebarRows([{ machine: mac, sessions }], null, none).rows.map((r) => r.key)).toContain("session:mac:run");
+});
+
+test("T135a tree line: the tree line runs beside the sessions and Workers of the folder holding the selected thread and ends at the last; none for a collapsed folder or Needs attention", () => {
+  const sessions = [
+    makeSession({ id: "a1", dir: "/a", active: 30, workers: [{ role: { name: "rev" } }] as Session["workers"] }),
+    makeSession({ id: "a2", dir: "/a", active: 20 }),
+    makeSession({ id: "b1", dir: "/b", active: 10 }),
+    makeSession({ id: "ask", dir: "/a", active: 40, attention: "input" }),
+  ];
+  const line = (sel: { session: string; thread: string } | null, collapsed = none) => {
+    const { rows, target } = sidebarRows([{ machine: mac, sessions }], sel && { machine: "mac", ...sel }, collapsed);
+    return [...treeLine(rows, target)];
+  };
+  expect(line({ session: "a2", thread: "main" })).toEqual([["session:mac:a1", false], ["session:mac:a2", true]]);
+  expect(line({ session: "a1", thread: "rev" })).toEqual([["session:mac:a1", false], ["worker:mac:a1:rev", false], ["session:mac:a2", true]]);
+  expect(line({ session: "b1", thread: "main" })).toEqual([["session:mac:b1", true]]);
+  expect(line({ session: "a2", thread: "main" }, new Set([folderKey("mac", "/a")]))).toEqual([]);
+  expect(line(null)).toEqual([]);
+  expect(line({ session: "ask", thread: "main" })).toEqual([]);
+});
+
+test("T135a row marks: the PR number gives way first, then the pin; an unmeasured row shows all", () => {
+  const marks = { pr: "PR #123456", pinned: true, trail: "120/400 · 12 [!]" };
+  expect(rowFit(0, marks)).toEqual({ pr: true, pinned: true });
+  expect(rowFit(400, marks)).toEqual({ pr: true, pinned: true });
+  expect(rowFit(320, marks)).toEqual({ pr: false, pinned: true });
+  expect(rowFit(200, marks)).toEqual({ pr: false, pinned: false });
+  expect(rowFit(200, { ...marks, pr: null, pinned: false })).toEqual({ pr: false, pinned: false });
 });

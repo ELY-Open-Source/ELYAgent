@@ -18,6 +18,9 @@ const KEY_HOOK = "settings.omarchy.hook";
 const KEY_LANGUAGE = "settings.language";
 const KEY_BACKDROP = "settings.backdrop";
 const KEY_OPACITY = "settings.opacity";
+const KEY_SIDEBAR = "settings.sidebar";
+/** The desktop sidebar's width: its default, range and arrow-key step. */
+export const SIDEBAR = { initial: 280, min: 220, max: 420, step: 20 } as const;
 
 export type PrefsStorage = {
   getItem(key: string): Promise<string | null>;
@@ -69,6 +72,13 @@ export function normalizeOpacity(raw: string | number | null | undefined): numbe
   return Math.max(MIN_OPACITY, Math.min(MAX_OPACITY, Math.round(n)));
 }
 
+export function normalizeSidebar(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) return null;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, Math.round(n)));
+}
+
 /** Applies a 0..100 opacity percentage to a #rrggbb or #rrggbbaa hex color string. */
 export function withOpacity(color: string, percent: number): string {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
@@ -109,6 +119,7 @@ export class PrefsStore {
   readonly language: () => AppLanguage;
   readonly backdrop: () => WindowBackdrop;
   readonly opacity: () => number;
+  readonly sidebar: () => number;
   readonly restored: () => boolean;
   readonly themeError: () => ThemeErrorKey | null;
   readonly storageError: () => StorageErrorKey | null;
@@ -121,6 +132,7 @@ export class PrefsStore {
   private readonly _language;
   private readonly _backdrop;
   private readonly _opacity;
+  private readonly _sidebar;
   private readonly _restored;
   private readonly _themeError;
   private readonly _storageError;
@@ -129,6 +141,7 @@ export class PrefsStore {
   private langRev = 0;
   private backdropRev = 0;
   private opacityRev = 0;
+  private sidebarRev = 0;
   private themeTail: Promise<void> = Promise.resolve();
   private readonly unsaved = new Set<string>();
   private loadFailed = false;
@@ -155,6 +168,7 @@ export class PrefsStore {
     this._language = signal<AppLanguage>(initialLang);
     this._backdrop = signal<WindowBackdrop>(defaultBackdropFor(this.os));
     this._opacity = signal<number>(DEFAULT_OPACITY);
+    this._sidebar = signal<number>(SIDEBAR.initial);
     this._restored = signal(false);
     this._themeError = signal<ThemeErrorKey | null>(null);
     this._storageError = signal<StorageErrorKey | null>(null);
@@ -164,25 +178,28 @@ export class PrefsStore {
     this.language = this._language;
     this.backdrop = this._backdrop;
     this.opacity = this._opacity;
+    this.sidebar = this._sidebar;
     this.restored = this._restored;
     this.themeError = this._themeError;
     this.storageError = this._storageError;
   }
 
-  /** Restores saved theme, Omarchy hook, backdrop, opacity, and language; skips any field the user already changed while loading. */
+  /** Restores saved theme, Omarchy hook, backdrop, opacity, sidebar width and language; skips any field the user already changed while loading. */
   async restore(): Promise<void> {
     let savedTheme: string | null = null;
     let savedHook: string | null = null;
     let savedLang: string | null = null;
     let savedBackdrop: string | null = null;
     let savedOpacity: string | null = null;
+    let savedSidebar: string | null = null;
     try {
-      [savedTheme, savedHook, savedLang, savedBackdrop, savedOpacity] = await Promise.all([
+      [savedTheme, savedHook, savedLang, savedBackdrop, savedOpacity, savedSidebar] = await Promise.all([
         this.storage.getItem(KEY_THEME),
         this.storage.getItem(KEY_HOOK),
         this.storage.getItem(KEY_LANGUAGE),
         this.storage.getItem(KEY_BACKDROP),
         this.storage.getItem(KEY_OPACITY),
+        this.storage.getItem(KEY_SIDEBAR),
       ]);
     } catch (e) {
       console.error(`prefs: restore failed: ${e}`);
@@ -208,6 +225,11 @@ export class PrefsStore {
     if (this.opacityRev === 0) {
       const op = normalizeOpacity(savedOpacity);
       if (op !== null) this._opacity.set(op);
+    }
+
+    if (this.sidebarRev === 0) {
+      const width = normalizeSidebar(savedSidebar);
+      if (width !== null) this._sidebar.set(width);
     }
 
     this._restored.set(true);
@@ -364,6 +386,16 @@ export class PrefsStore {
     this._opacity.set(normalized);
     if (this.opacityRev !== rev) return;
     await this.save(KEY_OPACITY, String(normalized));
+  }
+
+  /** Sets and persists the desktop sidebar's width, kept in its range. */
+  async setSidebar(width: number): Promise<void> {
+    const normalized = normalizeSidebar(width);
+    if (normalized === null) return;
+    const rev = ++this.sidebarRev;
+    this._sidebar.set(normalized);
+    if (this.sidebarRev !== rev) return;
+    await this.save(KEY_SIDEBAR, String(normalized));
   }
 
   private async save(key: string, value: string): Promise<void> {

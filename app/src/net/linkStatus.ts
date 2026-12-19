@@ -2,10 +2,12 @@ import { cleanup, effect, signal } from "nsh";
 import type { Link } from "../protocol/Link";
 import type { connectMachines } from "./machines";
 
-/** Desktop polls local Core for Tailscale expiry every 30 s; mobile manages its remote hub link directly. */
+/** Desktop polls local Core for its link and Tailscale expiry every 30 s; mobile manages its remote hub link directly. */
 export function createLinkStatus(desktopConn: ReturnType<typeof connectMachines> | null, refreshMachines: () => void) {
   const localOnline = () => Boolean(desktopConn && desktopConn.local.state() === "open" && desktopConn.local.listed());
   const tailscaleExpired = signal(false);
+  /** How local Core is reached from elsewhere, from its last link status; null while it has not said. */
+  const via = signal<"cloudflare" | "tailscale" | "none" | null>(null);
   let linkSeq = 0;
   let linkTimer: ReturnType<typeof setInterval> | null = null;
   const clearLinkTimer = () => {
@@ -15,6 +17,7 @@ export function createLinkStatus(desktopConn: ReturnType<typeof connectMachines>
     }
   };
   const applyLinkStatus = (st: Link) => {
+    via.set(st.via?.via ?? "none");
     const expired = st.via?.via === "tailscale" && st.expired;
     if (tailscaleExpired() !== expired) {
       tailscaleExpired.set(expired);
@@ -41,6 +44,7 @@ export function createLinkStatus(desktopConn: ReturnType<typeof connectMachines>
       if (!localOnline()) {
         ++linkSeq;
         tailscaleExpired.set(false);
+        via.set(null);
         return;
       }
       checkLink();
@@ -48,5 +52,5 @@ export function createLinkStatus(desktopConn: ReturnType<typeof connectMachines>
     });
     cleanup(clearLinkTimer);
   }
-  return { localOnline, tailscaleExpired, syncLinkStatus };
+  return { localOnline, tailscaleExpired, via, syncLinkStatus };
 }

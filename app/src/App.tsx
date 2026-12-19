@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, createAnimatedValue, effect, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, Storage, untracked, View, type ViewRef } from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, keymap, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, Storage, untracked, View, type ViewRef } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { createAutomations } from "./automations/view";
@@ -49,6 +49,7 @@ import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { showTray } from "./tray/icon";
 import { canCreate, fallbackSelection, isSelected, readUpTo, selectionExists, unread, type ThreadSelection } from "./tree/model";
 import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
+import { MachineCard } from "./tree/MachineCard";
 import { SessionTree, type TreeControls } from "./tree/SessionTree";
 
 
@@ -499,7 +500,7 @@ function App(props: { prefs: PrefsStore }) {
 
   const machineOnline = (id: string | null) => !!id && machines().some((m) => m.machine.id === id && m.machine.online);
 
-  const { localOnline, tailscaleExpired, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
+  const { localOnline, tailscaleExpired, via, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
   const connOnline = () => (desktop ? localOnline() : true);
   const update = platform.os === "ios" ? undefined : createUpdates(desktopConn && platform.os === "linux" ? { kind: "core", online: localOnline, call: () => desktopConn.local.call("update.check") } : nshSource(), () => (desktopConn ? !desktopConn.local.listed() || desktopConn.local.sessions().some((s) => s.status === "running") : false));
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
@@ -734,6 +735,20 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
+  const renderMachineCard = () => (
+    <MachineCard
+      name={() => machines().find((m) => m.machine.id === "local")?.machine.name ?? ""}
+      link={via}
+      core={desktopConn!.local.state}
+      listed={desktopConn!.local.listed}
+      update={() => {
+        const st = update?.online() ? update.state() : null;
+        return st && "offer" in st && st.offer ? st.offer.version : null;
+      }}
+      onOpen={openConnectionSettings}
+    />
+  );
+
   const renderSessionTree = () => (
     <SessionTree
       machines={machines}
@@ -752,8 +767,10 @@ function App(props: { prefs: PrefsStore }) {
       notice={notice}
       emptyState={desktop ? undefined : mobileEmpty}
       controls={(c) => (tree = c)}
-      automations={{ open: () => automations.open() || runOpen(), onOpen: openAutomations, unread: runUnread, running: runRunning }}
+      automations={{ open: () => automations.open() || runOpen(), onOpen: openAutomations, unread: runUnread, running: runRunning, count: automations.count }}
       run={automations.isRun}
+      newKey={shortcuts ? () => (shortcuts.keys("new") === null ? null : keymap.label(shortcuts.keys("new")!)) : undefined}
+      footer={desktopConn ? renderMachineCard : undefined}
     />
   );
 

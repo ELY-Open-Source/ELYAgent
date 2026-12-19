@@ -31,7 +31,7 @@ import { ContextMenu, Icon, Input, MenuItem, StatusDot } from "../ui/kit";
 import { Breath } from "../ui/running";
 import { duration, fade, press, slide, tactile } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
-import { ago, canCreate as canCreateOn, formatProgress, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, statusVariant, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
+import { ago, canCreate as canCreateOn, formatProgress, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, statusVariant, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
 export type SessionTreeProps = {
   machines: () => readonly MachineSessions[];
@@ -41,6 +41,8 @@ export type SessionTreeProps = {
   onSelect: (selection: ThreadSelection) => void;
   /** A new session: in the folder whose ＋ was pressed, else where the app starts drafts. */
   onNew: (at: { machine: string; dir: string } | null) => void;
+  /** The New session shortcut's label, shown on the key. */
+  newKey?: () => string | null;
   /** Desktop session delete trigger (hover or keyboard focus); opens confirmation in the caller. */
   onDelete?: (target: { machine: string; session: Session }) => void;
   /** Pins, renames or archives a session; a rejection shows Core's reason over the list. */
@@ -59,7 +61,9 @@ export type SessionTreeProps = {
   /** Hands the caller the search and rename the command palette runs. */
   controls?: (c: TreeControls) => void;
   /** The automations row under New session (PRD 自动化页). */
-  automations?: { open: () => boolean; onOpen: () => void; unread: () => boolean; running: () => boolean };
+  automations?: { open: () => boolean; onOpen: () => void; unread: () => boolean; running: () => boolean; count: () => number };
+  /** The machine card under the list. */
+  footer?: () => JSX.Element | null;
   /** Runs of automations stay out of folder groups. */
   run?: (machine: string, session: Session) => boolean;
 };
@@ -78,6 +82,10 @@ const wash = () => `${token("muted").slice(0, 7)}80`;
 const lit = () => token("muted");
 const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
+/** Section heads: small mono capitals. */
+const caps = () => ({ fontFamily: token("font-mono"), textTransform: "uppercase", letterSpacing: 0.6 }) as const;
+/** The tree line's x: the folder chevron's middle. */
+const STEM = space(2) + icon.box / 2;
 
 function since(active: number, now: number): string {
   const was = ago(active, now);
@@ -93,7 +101,7 @@ function MachineRow(props: { row: () => Kind<"machine"> }) {
       accessibilityLabel={machine().online ? machine().name : `${machine().name}, ${t("conn.offline")}`}
       style={{ ...line(ROW_H, props.row().pad), opacity: machine().online ? 1 : dim }}
     >
-      <Text class="text-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
+      <Text class="text-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
         {machine().name}
       </Text>
     </View>
@@ -122,7 +130,7 @@ function SectionRow(props: { row: () => Kind<"section">; onToggle: (key: string)
       <View style={{ ...box, rotate: archived() && !props.row().open ? "-90deg" : "0deg", opacity: archived() ? 1 : 0 }}>
         <Icon glyph="chevronDown" size="small" variant="muted" />
       </View>
-      <Text class="text-muted-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
+      <Text class="text-muted-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
         {label()}
       </Text>
     </View>
@@ -239,6 +247,9 @@ function SessionRow(
   const trashHover = signal(false);
   const canDelete = () => platform.desktop && Boolean(props.onDelete);
   const showDelete = () => canDelete() && online() && (props.near() === key() || props.inside() === key());
+  const width = signal(0);
+  const prText = () => (session().pr ? t("git.pr.number", { n: session().pr!.number }) : null);
+  const fit = computed(() => rowFit(width(), { pr: prText(), pinned: Boolean(session().pinned), trail: trail() }));
   const editing = computed(() => props.renaming() === key());
   const draft = signal("");
   const label = () => {
@@ -327,6 +338,7 @@ function SessionRow(
         onLongPress={!desktopAvailable && menus() ? () => held.set(true) : undefined}
         activeStyle={online() ? { opacity: 0.78 } : undefined}
         focusVisibleStyle={{ backgroundColor: lit() }}
+        onLayout={(e) => width.set(e.bounds.size.width)}
         style={{ ...line(ROW_H), flex: 1, minWidth: 0, ...tactile("background-color, opacity") }}
       >
         <View accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={box}>
@@ -334,11 +346,11 @@ function SessionRow(
             {online() && state() === "running" ? <Breath testID={`breath:${id()}`} /> : <StatusDot label="" variant={dot()} size="small" />}
           </View>
         </View>
-        <View testID={`title:${id()}`} style={{ flex: 1, minWidth: 0, overflow: "hidden", flexDirection: "row", alignItems: "center", gap: space(1) }}>
+        <View testID={`title:${id()}`} style={{ flex: 1, minWidth: TITLE_MIN, overflow: "hidden", flexDirection: "row", alignItems: "center", gap: space(1) }}>
           {title()}
           {fresh() && !editing() ? <View testID={`unread:${id()}`} class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0 }} /> : null}
         </View>
-        {session().pr && !editing() ? (
+        {session().pr && !editing() && fit().pr ? (
           <Text
             testID={`pr:${id()}`}
             accessibilityElementsHidden={true}
@@ -346,10 +358,10 @@ function SessionRow(
             class={session().pr!.state === "open" || session().pr!.state === "merged" ? "text-accent" : "text-muted-foreground"}
             style={{ ...small, fontFamily: token("font-mono"), flexShrink: 0 }}
           >
-            {t("git.pr.number", { n: session().pr!.number })}
+            {prText()}
           </Text>
         ) : null}
-        {session().pinned && !editing() ? (
+        {session().pinned && !editing() && fit().pinned ? (
           <View testID={`pinned:${id()}`} accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={{ ...box, flexShrink: 0 }}>
             <Icon glyph="pin" size="small" variant="muted" label={null} />
           </View>
@@ -360,9 +372,9 @@ function SessionRow(
           style={{
             ...small,
             fontFamily: flag() !== null ? undefined : token("font-mono"),
-            flexShrink: 0,
-            minWidth: canDelete() ? icon.box : undefined,
-            textAlign: canDelete() ? "right" : undefined,
+            flexShrink: 1,
+            minWidth: icon.box,
+            textAlign: "right",
             numberOfLines: 1,
             fontWeight: type.small.weight,
             opacity: showDelete() || editing() ? 0 : 1,
@@ -482,6 +494,7 @@ export function SessionTree(props: SessionTreeProps) {
   const shut = () => (query() ? folded : collapsed);
 
   const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H, props.run));
+  const stems = computed(() => treeLine(model().rows, model().target));
   const spot = computed<Spot | null>(
     () => {
       const { rows: all, target } = model();
@@ -609,35 +622,47 @@ export function SessionTree(props: SessionTreeProps) {
         <View
           testID="new-session"
           role="button"
-          accessibilityLabel={t("session.new")}
+          accessibilityLabel={props.newKey?.() ? `${t("session.new")}, ${t("session.new.key", { key: props.newKey()! })}` : t("session.new")}
           accessibilityElementsHidden={searching()}
           importantForAccessibility={searching() ? "no-hide-descendants" : "auto"}
           disabled={!canCreate() || searching()}
           focusable={canCreate() && !searching()}
           onPress={() => create(null)}
-          class="text-foreground"
-          hoverStyle={canCreate() ? { backgroundColor: wash() } : undefined}
-          activeStyle={canCreate() ? { backgroundColor: lit() } : undefined}
-          focusVisibleStyle={{ backgroundColor: lit() }}
+          class="bg-accent text-accent-foreground"
+          hoverStyle={canCreate() ? { opacity: 0.9 } : undefined}
+          activeStyle={canCreate() ? press() : undefined}
+          focusVisibleStyle={{ borderColor: token("ring") }}
           style={{
             ...line(CTRL_H),
+            borderWidth: 1,
+            borderColor: "transparent",
+            marginBottom: space(1),
             ...(searching() ? { position: "absolute", top: 0, left: 0, right: 0, pointerEvents: "none" } : null),
             opacity: canCreate() ? newShown : newShown.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }),
-            ...tactile("background-color"),
+            ...tactile("opacity, border-color, transform"),
           }}
         >
           <View style={box}>
-            <Icon glyph="plus" size="small" />
+            <Icon glyph="plus" size="small" variant="current" />
           </View>
-          <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
+          <Text class="text-accent-foreground" style={{ ...body, flexShrink: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
             {t("session.new")}
           </Text>
+          {props.newKey?.() ? (
+            <Text testID="new-session-key" class="text-accent-foreground" style={{ ...small, fontFamily: token("font-mono"), flex: 1, minWidth: 0, numberOfLines: 1, textAlign: "right", opacity: 0.72 }}>
+              {props.newKey()}
+            </Text>
+          ) : null}
         </View>
         {props.automations ? (
           <View
             testID="automations"
             role="button"
-            accessibilityLabel={[props.automations.unread() ? t("automations.unread", { title: t("automations.title") }) : t("automations.title"), ...(props.automations.running() ? [t("automations.running")] : [])].join(", ")}
+            accessibilityLabel={[
+              props.automations.unread() ? t("automations.unread", { title: t("automations.title") }) : t("automations.title"),
+              t(props.automations.count() === 1 ? "automations.count.one" : "automations.count.other", { n: props.automations.count() }),
+              ...(props.automations.running() ? [t("automations.running")] : []),
+            ].join(", ")}
             accessibilityState={{ selected: props.automations.open() }}
             accessibilityElementsHidden={searching()}
             importantForAccessibility={searching() ? "no-hide-descendants" : "auto"}
@@ -656,10 +681,13 @@ export function SessionTree(props: SessionTreeProps) {
             }}
           >
             <View style={box}>{props.automations.running() ? <Breath testID="automations-breath" /> : <Icon glyph="loop" size="small" />}</View>
-            <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
+            <Text class="text-foreground" style={{ ...body, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
               {t("automations.title")}
             </Text>
             {props.automations.unread() ? <View testID="automations-unread" class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0 }} /> : null}
+            <Text testID="automations-count" class="text-muted-foreground" style={{ ...small, fontFamily: token("font-mono"), flexShrink: 0, minWidth: icon.box, textAlign: "right" }}>
+              {String(props.automations.count())}
+            </Text>
           </View>
         ) : null}
         <View
@@ -723,6 +751,12 @@ export function SessionTree(props: SessionTreeProps) {
               const kind = untracked(() => row().kind);
               return (
                 <View style={{ opacity: seen }}>
+                  {stems().has(row().key) ? (
+                    <View
+                      testID={`stem:${row().key}`}
+                      style={{ position: "absolute", left: STEM, top: 0, width: 1, height: stems().get(row().key) ? ROW_H / 2 : ROW_H, backgroundColor: hairline(), pointerEvents: "none" }}
+                    />
+                  ) : null}
                   {kind === "section" ? (
                     <SectionRow row={row as () => Kind<"section">} onToggle={toggle} />
                   ) : kind === "machine" ? (
@@ -741,6 +775,7 @@ export function SessionTree(props: SessionTreeProps) {
         </View>
         {!hasSessions() && !query() && props.emptyState ? props.emptyState() : null}
       </Scroll>
+      {props.footer?.()}
       </View>
       {props.onSettings ? (
         <View

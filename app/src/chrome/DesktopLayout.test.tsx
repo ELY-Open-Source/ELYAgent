@@ -67,3 +67,35 @@ test("on a 900x520 window ten queued messages, ten input lines and an error leav
     expect(box.y + box.height).toBeLessThanOrEqual(520);
   }
 });
+
+test("T135a resize: the sidebar starts 280 wide, a drag at its right edge or the arrow keys on its grip resize it within 220 to 420, and a double click puts it back", async () => {
+  const app = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows" });
+  await app.waitFor("id:tree");
+  const width = () => app.layout("id:sidebar")!.width;
+  expect(width()).toBe(280);
+  expect(app.accessibility("id:sidebar-resize")!.label).toBe("Resize sidebar");
+  await app.drag("id:sidebar-resize", { x: 60 });
+  await app.waitUntil(() => width() === 340);
+  await app.drag("id:sidebar-resize", { x: 400 });
+  await app.waitUntil(() => width() === 420);
+  await app.drag("id:sidebar-resize", { x: -600 });
+  await app.waitUntil(() => width() === 220);
+  expect(app.viewStyle("id:sidebar-resize-guide")!.effectiveOpacity).toBe(0);
+  const rest = app.viewStyle("id:sidebar-resize")!.backgroundColor;
+  for (let i = 0; i < 40 && app.viewStyle("id:sidebar-resize")!.backgroundColor === rest; i++) await app.keyboard.press("tab");
+  await app.keyboard.press("right");
+  await app.waitUntil(() => width() === 240);
+  await app.keyboard.press("left");
+  await app.keyboard.press("left");
+  await app.waitUntil(() => width() === 220);
+  await app.press("id:sidebar-resize");
+  expect(width()).toBe(220);
+  await app.press("id:sidebar-resize");
+  await app.waitUntil(() => width() === 280);
+
+  const small = await open("./DesktopLayout.fixture.tsx", { width: 720, height: 480, platform: "windows" });
+  await small.waitFor("id:tree");
+  await small.drag("id:sidebar-resize", { x: 400 });
+  await small.waitUntil(() => small.layout("id:sidebar")!.width === 320);
+  expect(small.layout("id:thread")!.width).toBeGreaterThanOrEqual(400);
+});

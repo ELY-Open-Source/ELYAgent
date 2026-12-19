@@ -92,6 +92,8 @@ export function createAutomations(deps: AutomationsDeps) {
     show,
     header,
     page,
+    /** How many automations the machines hold. */
+    count: () => deps.machines().reduce((n, m) => n + entries(m.machine.id).length, 0),
     /** Whether the machine's session is a run of one of its automations; runs stay out of folder groups. */
     isRun: (machine: string, s: Parameters<typeof isRun>[0]) => isRun(s, entries(machine)),
   };

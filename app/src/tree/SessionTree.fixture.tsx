@@ -1,4 +1,4 @@
-import { host, mount, platform, signal, Storage, Text, View } from "nsh";
+import { host, mount, platform, signal, Storage, Text, token, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, type PanelMode } from "../panel/model";
@@ -7,9 +7,11 @@ import type { Session } from "../protocol/Session";
 import { DeleteDialog, type DeleteTarget } from "../session/DeleteDialog";
 import { escapeLayer } from "../ui/escape";
 import { Input } from "../ui/kit";
+import type { ConnState } from "../net/core";
+import { MachineCard } from "./MachineCard";
 import { SessionTree, type TreeControls } from "./SessionTree";
 import type { MachineSessions, ThreadSelection } from "./model";
-import { space } from "../ui/tokens";
+import { space, type } from "../ui/tokens";
 
 const START = Date.now();
 const SEC = 1000;
@@ -132,6 +134,25 @@ function Fixture() {
   const failDelete = signal(false);
   const deletedLog = signal("none");
   host.on("bump", () => bumped.set(true));
+  const chrome = signal(false);
+  const link = signal<"cloudflare" | "tailscale" | "none" | null>("none");
+  const core = signal<ConnState>("open");
+  const listed = signal(true);
+  host.on<boolean>("card-listed", (v) => listed.set(v));
+  const offer = signal<string | null>(null);
+  const cardOpened = signal(0);
+  host.on("chrome", () => chrome.set(true));
+  const grid = signal<Session[] | null>(null);
+  host.on<Session[]>("grid", (list) => grid.set(list));
+  const probe = signal("");
+  host.on<string>("probe", (v) => probe.set(v));
+  const newKey = signal("Ctrl+N");
+  const side = signal(280);
+  host.on<string>("new-key", (v) => newKey.set(v));
+  host.on<number>("side", (v) => side.set(v));
+  host.on<"cloudflare" | "tailscale" | "none" | null>("card-link", (v) => link.set(v));
+  host.on<ConnState>("card-core", (v) => core.set(v));
+  host.on<string | null>("card-update", (v) => offer.set(v));
   host.on("remote-pin", () => inbox.set(inbox().map((s) => (s.id === "pinme" ? { ...s, pinned: true, archived: true } : s))));
   host.on<boolean>("fail-delete", (on) => failDelete.set(Boolean(on)));
   let controls: TreeControls | undefined;
@@ -145,7 +166,7 @@ function Fixture() {
   const single = (): MachineSessions[] =>
     bumped() ? [{ ...SINGLE[0], sessions: SINGLE[0].sessions.map((s) => (s.id === "older" ? { ...s, active: START + MIN } : s)) }] : SINGLE;
   const machines = () =>
-    filterRemoved(
+    grid() ? [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: grid()! }] : filterRemoved(
       mode() === "multi" ? MULTI : mode() === "all-offline" ? ALL_OFFLINE : mode() === "inbox" ? [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: inbox() }] : single(),
     );
   const confirmDelete = async (target: DeleteTarget) => {
@@ -159,7 +180,7 @@ function Fixture() {
   };
   return (
     <View class="flex-1 flex-row bg-background">
-      <View testID="sidebar" style={{ width: 280, paddingHorizontal: space(2), paddingVertical: space(4) }}>
+      <View testID="sidebar" style={{ width: side(), paddingHorizontal: space(2), paddingVertical: space(4), borderRightWidth: 1 }}>
         <SessionTree
           machines={machines}
           selected={selected}
@@ -177,6 +198,9 @@ function Fixture() {
           onSettings={() => settings.set(!settings())}
           settingsOpen={settings}
           controls={(c) => (controls = c)}
+          newKey={chrome() ? newKey : undefined}
+          automations={chrome() ? { open: () => false, onOpen: () => {}, unread: () => false, running: () => false, count: () => 3 } : undefined}
+          footer={chrome() ? () => <MachineCard name={() => "RaidenMei"} link={link} core={core} listed={listed} update={offer} onOpen={() => cardOpened.set(cardOpened() + 1)} /> : undefined}
         />
       </View>
       <View class="flex-1" style={{ padding: space(4), gap: space(2) }}>
@@ -187,6 +211,12 @@ function Fixture() {
         <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
         <Text testID="updates" class="text-foreground">{`updates:${updates().join("|")}`}</Text>
         <Text testID="shows" class="text-foreground">{shows()}</Text>
+        <Text testID="card-opened" class="text-foreground">{`card:${cardOpened()}`}</Text>
+        <View style={{ flexDirection: "row" }}>
+          <Text testID="mono-probe" class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontFamily: token("font-mono"), flexShrink: 0 }}>
+            {probe()}
+          </Text>
+        </View>
         <Input testID="note" accessibilityLabel="Note" class="text-foreground" />
         {settings() ? <SettingsEscape onClose={() => settings.set(false)} /> : null}
       </View>

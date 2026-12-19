@@ -6,6 +6,8 @@ import {
   normalizeBackdrop,
   normalizeLanguage,
   normalizeOpacity,
+  normalizeSidebar,
+  SIDEBAR,
   OMARCHY_THEME,
   PrefsStore,
   themeLabel,
@@ -463,4 +465,37 @@ test("PrefsStore restores, previews, persists, and guards desktop backdrop and o
   await restoring;
   expect(mac.backdrop()).toBe("hud");
   expect(mac.opacity()).toBe(64);
+});
+
+test("T135a width: the sidebar width restores, persists within 220 to 420, ignores junk, and a width set while restoring wins", async () => {
+  expect([normalizeSidebar("300"), normalizeSidebar(100), normalizeSidebar(999), normalizeSidebar("x"), normalizeSidebar(null), normalizeSidebar("  "), normalizeSidebar("\n")]).toEqual([300, 220, 420, null, null, null, null]);
+  const mem = memStorage({ "settings.sidebar": "333" });
+  const store = new PrefsStore({ storage: mem.storage, themes: fakeThemes({ omarchy: false }).themes, currentLocale: () => "en", setLocale: () => {}, os: "windows" });
+  expect(store.sidebar()).toBe(SIDEBAR.initial);
+  await store.restore();
+  expect(store.sidebar()).toBe(333);
+  await store.setSidebar(500);
+  expect([store.sidebar(), mem.data.get("settings.sidebar")]).toEqual([420, "420"]);
+
+  let answer!: () => void;
+  const gate = new Promise<void>((done) => (answer = done));
+  const late: PrefsStorage = {
+    getItem: async (key) => {
+      const old = key === "settings.sidebar" ? "250" : null;
+      await gate;
+      return old;
+    },
+    setItem: async () => {},
+  };
+  const held = new PrefsStore({ storage: late, themes: fakeThemes({ omarchy: false }).themes, currentLocale: () => "en", setLocale: () => {}, os: "windows" });
+  const restoring = held.restore();
+  await held.setSidebar(360);
+  answer();
+  await restoring;
+  expect(held.sidebar()).toBe(360);
+
+  const broken = memStorage({}, { failSet: true });
+  const failing = new PrefsStore({ storage: broken.storage, themes: fakeThemes({ omarchy: false }).themes, currentLocale: () => "en", setLocale: () => {}, os: "windows" });
+  await failing.setSidebar(300);
+  expect([failing.sidebar(), failing.storageError()]).toEqual([300, "settings.save.failed"]);
 });

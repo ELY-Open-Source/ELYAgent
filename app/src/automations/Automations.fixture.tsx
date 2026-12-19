@@ -105,7 +105,7 @@ function App() {
           lit={lit}
           onSelect={(sel) => (note(`select:${sel.session}`), open.set(false))}
           onNew={() => note("new")}
-          automations={{ open, onOpen: () => open.set(true), unread: () => runs(unread), running: () => runs((s) => s.status === "running") }}
+          automations={{ open, onOpen: () => open.set(true), unread: () => runs(unread), running: () => runs((s) => s.status === "running"), count: () => entries().length }}
           run={isRunHere}
         />
       </View>

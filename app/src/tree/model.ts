@@ -2,7 +2,7 @@ import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
 import type { Status } from "../protocol/Status";
 import { folderLabel } from "../session/model";
-import { row as rowSize, space } from "../ui/tokens";
+import { icon, row as rowSize, space, type } from "../ui/tokens";
 
 export type MachineSessions = {
   machine: Machine;
@@ -34,8 +34,8 @@ export type SidebarRow =
   | (RowBase & { kind: "section"; section: "inbox" | "archived"; open: boolean })
   | (RowBase & { kind: "machine" })
   | (RowBase & { kind: "folder"; dir: string; label: string; open: boolean })
-  | (RowBase & { kind: "session"; session: Session })
-  | (RowBase & { kind: "worker"; session: Session; role: string });
+  | (RowBase & { kind: "session"; session: Session; folder: string | null })
+  | (RowBase & { kind: "worker"; session: Session; role: string; folder: string | null });
 
 /** A row's key starts with its kind; machine ids, session ids and role names hold no `:` (Core checks them), so no two rows share a key. */
 export const folderKey = (machine: string, dir: string) => `folder:${machine}:${dir}`;
@@ -99,6 +99,29 @@ function folders(sessions: readonly Session[]): { dir: string; sessions: Session
   return [...by].map(([dir, list]) => ({ dir, sessions: list.sort(pinnedFirst) }));
 }
 
+/** The narrowest a session row's title gets while marks beside it give way. */
+export const TITLE_MIN = 48;
+
+/** A small text's width by its characters: wide (CJK) ones a full em, others the mono advance. */
+const textWidth = (text: string) => [...text].reduce((w, c) => w + (/[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(c) ? type.small.size : type.small.size * 0.6), 0);
+
+/** Which marks a session row of `width` shows beside a title of at least TITLE_MIN: the PR number gives way first, then the pin; the trail is cut last. */
+export function rowFit(width: number, marks: { pr: string | null; pinned: boolean; trail: string }): { pr: boolean; pinned: boolean } {
+  if (width <= 0) return { pr: marks.pr !== null, pinned: marks.pinned };
+  const need = (pr: boolean, pinned: boolean) =>
+    space(4) + icon.box + TITLE_MIN + textWidth(marks.trail) + space(2) * (2 + Number(pr) + Number(pinned)) + (pr ? textWidth(marks.pr!) : 0) + (pinned ? icon.box : 0);
+  const pinned = marks.pinned && need(false, true) <= width;
+  return { pr: marks.pr !== null && need(true, pinned) <= width, pinned };
+}
+
+/** The rows the tree line runs beside: the sessions and Workers of the folder that holds the selected thread, each with whether it ends the folder. */
+export function treeLine(rows: readonly SidebarRow[], target: string | null): ReadonlyMap<string, boolean> {
+  const lit = rows.find((r) => r.key === target);
+  const folder = lit && (lit.kind === "session" || lit.kind === "worker") ? lit.folder : null;
+  const inside = folder === null ? [] : rows.filter((r) => (r.kind === "session" || r.kind === "worker") && r.folder === folder);
+  return new Map(inside.map((r, i) => [r.key, i === inside.length - 1]));
+}
+
 /** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's or section's while that is collapsed. Sessions that need the user sit in Needs attention on top, archived ones in Archived at the bottom (collapsed until opened), the rest in their folders. A query keeps the sessions whose title holds it in any case, with their folders and machines. */
 export function sidebarRows(
   groups: readonly MachineSessions[],
@@ -117,14 +140,14 @@ export function sidebarRows(
     y = row.y + rowHeight;
   };
   const at = (pad: number) => ({ pad, y: y + pad });
-  const pushSession = (machine: Machine, session: Session) => {
+  const pushSession = (machine: Machine, session: Session, folder: string | null = null) => {
     const own = `${machine.id}:${session.id}`;
-    push({ kind: "session", key: `session:${own}`, machine, session, ...at(0) });
+    push({ kind: "session", key: `session:${own}`, machine, session, folder, ...at(0) });
     if (selected?.machine !== machine.id || selected.session !== session.id) return;
     if (selected.thread === "main") target = `session:${own}`;
     for (const worker of session.workers ?? []) {
       const role = worker.role.name;
-      push({ kind: "worker", key: `worker:${own}:${role}`, machine, session, role, ...at(0) });
+      push({ kind: "worker", key: `worker:${own}:${role}`, machine, session, role, folder, ...at(0) });
       if (selected.thread === role) target = `worker:${own}:${role}`;
     }
   };
@@ -152,7 +175,7 @@ export function sidebarRows(
         if (holds(machine, folder.sessions)) target = key;
         continue;
       }
-      for (const session of folder.sessions) pushSession(machine, session);
+      for (const session of folder.sessions) pushSession(machine, session, key);
     }
   }
   const archived = flat((s) => Boolean(s.archived));
