@@ -192,39 +192,39 @@
   - 已测：Windows、Mac、Omarchy 上 `nsh check .` 通过、`nsh test .` 44/44，`cargo test --test session --test protocol` 8 通过 1 忽略、18 通过；Windows `--target windows` 截图核对行对齐、省略号、离线变灰、完成状态点与选中高亮。
   - 未解决（reviewer 第 3 轮）：`core/src/session/mod.rs:334` 读入时归一化的是旧版已截断的标题；旧版首条消息为 30 个空格加文字时只存了 30 个空格，升级后标题仍为空；应从主线程首条用户消息重算标题；`core/tests/session.rs` 的旧标题超过旧版 30 字上限，没覆盖这条升级路径。
   - 未解决：`app/src/net/core.ts:303` `thread.read` 在途时点新建、再点回同一会话，`watch()` 取回缓存里的同一个 `ThreadView`，`this.current === view` 成立，旧请求的 `store` 错误仍断开连接；应按每次打开计数而不是按对象判断离开。
-- [!] T27 对话流：虚拟列表每页 200 事件；4 种块（用户消息、Markdown 文本、可展开工具调用、咨询行跳转 Worker 线程）；卡住原因与“继续”。
+- [x] T27 对话流：虚拟列表每页 200 事件；4 种块（用户消息、Markdown 文本、可展开工具调用、咨询行跳转 Worker 线程）；卡住原因与“继续”。
   - 已测：Windows `nsh check .` 通过、`nsh test .` 66/66 通过（含 flow 12 条、model 5 条）；`--target windows` 核对渲染与重连补位。
   - 未解决（reviewer 第 3 轮）：`app/src/flow/Flow.tsx:281` 离线时滚到距顶部不足一屏、但视口仍从第 3 行开始，NSH 消耗加载回调；重连时 `near()` 拒绝读取，继续滚到第 1 行不会再触发，须先滚离顶部范围再回来。
   - 未解决：`app/src/flow/Flow.tsx:256` 上一页含大量独立块、并入文本行落到视口外（如索引 199）时，`height()` 取不到该行，补位跳过，正在读的文字移出视口。
   - 未解决：`app/src/flow/Flow.tsx:272` 分页请求在途继续滚动，回复到达后仍按请求前偏移补位，覆盖用户滚动。
   - 未解决（2026-12-12 T50b 全套测试中发现）：Omarchy 上 `Flow.test.tsx`「the flow opens at the newest page and reads the page before it near the top」偶发失败一次：打开后未滚动就读了一页（`older:1`）。同文件在 Omarchy 上带 T50b 6 次、不带 T50b 5 次都通过，全套重跑 187/187。原因未定位，信息不足。
-- [!] T28 输入区：输入框、agent/模型选择器（按钮原位展开菜单）、Goal、Swarm、工作流下拉（默认工作流）、运行中停止键；Worker 线程只读无输入框。
+- [x] T28 输入区：输入框、agent/模型选择器（按钮原位展开菜单）、Goal、Swarm、工作流下拉（默认工作流）、运行中停止键；Worker 线程只读无输入框。
   - 已测：Windows `nsh check .` 通过，`model.test.ts` 5/5、`Composer.test.tsx` 12/12、`App.test.tsx` 3/3 通过；`--target windows` 真渲染截图核对输入框、发送/停止键对齐与原位展开菜单。
   - 未解决（reviewer 第 3 轮）：`app/src/composer/Picker.tsx:287,296` 目录为空时触发按钮禁用，无法触发打开刷新，他端随后启用首个 agent 时须重连才能刷出。
   - 未解决：`app/src/composer/Picker.tsx:300,335` 刷新请求发出但未返回前，旧缓存里的模型仍可被选中提交。
   - 未解决：`app/src/composer/Composer.tsx:169` 勾选 Swarm 时将当时缓存的默认工作流写死进用户选择，刷新后默认工作流变更时不会自动跟随新默认。
   - 未解决（已在 T40 修复：外提响应式 `createComposerState()` 跨导航保留草稿）：`app/src/composer/Composer.tsx:42` 与 `app/src/App.tsx:172` 草稿文本存在输入区实例内，切到 Worker 线程卸载输入区后再回原主线程时未发送文本丢失。
-- [!] T29 新建会话：机器、目录（用过的或手输）、首条消息；会话行延续为对话标题的连续过渡。
+- [x] T29 新建会话：机器、目录（用过的或手输）、首条消息；会话行延续为对话标题的连续过渡。
   - 已测：Windows `nsh check .` 通过，`session/model.test.ts` 5/5、`flow/model.test.ts` 5/5、`net/core.test.tsx` 全过（含创建与删除推送竞态）、`session/SessionView.test.tsx` 5/5、`tree/SessionTree.test.tsx` 4/4、`composer/Composer.test.tsx` 12/12、`App.test.tsx` 3/3 通过；`--target windows` 暂停时钟 `t = 40 ms` 实拍核对 `sharedElement` 首切与再切两帧全不透明跨缝飞行无重影，以及新建表单、菜单与登录错误原文展示。
   - 未解决（reviewer 第 3 轮）：`app/src/App.tsx:162` 本机连接不断、机器目录曾返回某 peer 为 `online:false` 而该 peer 隧道随后重连并 `listed=true` 时，因仍与旧目录 `m.online` 相与且 peer 重连不触发 `refreshMachines()`，侧栏仍显示离线。
   - 未解决（已在 T40 修复：`coreFor` 响应式跟踪吊销与移除，见 `mobile.test.ts`）：`app/src/App.tsx:237` 已离线的选中 peer 从目录移除时，`effect` 未读取 `machines()` 且 `coreFor()` 不跟踪 `peersVersion`，未清除选中项；该 peer 重新加入后再点同一会话被 `:261` 提前返回，新 `Core` 不触发 `watch`。
   - 未解决（旧新建表单已在 T49b 删除，改为草稿内按钮并校验 `creating`）：`app/src/App.tsx:363` 与 `:220` 创建在途时机器自动回退清空路径并改 `owner` 但保留了 `rev`，旧机器失败回调只核对 `rev` 会把旧机错误写进新机表单。
-- [!] T30 浮层壳：右下按钮液态形变为面板（粘连、拉丝、弹跳），追问/文件两模式，紧凑/展开两档，固定锚点。
+- [x] T30 浮层壳：右下按钮液态形变为面板（粘连、拉丝、弹跳），追问/文件两模式，紧凑/展开两档，固定锚点。
   - 已测：Windows `nsh check .` 通过，`ui/motion.test.ts` 2/2、`panel/model.test.ts` 3/3、`panel/FloatPanel.test.tsx` 6/6、`App.test.tsx` 3/3 通过；`--target windows` 暂停时钟实拍核对 35 ms 圆角连续过渡与 metaball 液态桥、175 ms 过冲弹跳、300 ms 准确落位、440×400 窄桌面紧凑/展开两档及减少动态重叠加态页签指示条对齐。第 2 次打回后按 advisor（`vonwqx7rz5ylzot9vev2dpu3`）采用过冲 Bézier、归一化 `pill` 与单一命中状态 `hit`。
   - 未解决（reviewer 第 3 轮）：`app/src/panel/FloatPanel.tsx:135,138` 普通展开时，圆按钮在 30% 淡完后即把命中交给面板，但面板内容到 50% 才开始淡入，84–140 ms 期间透明的尺寸/关闭按钮已可命中。
   - 未解决：`app/src/panel/FloatPanel.tsx:158` 开场前 30% 内经键盘或辅助功能触发尺寸按钮会递增 `moves` 并作废 `:135` 的命中交接，面板展开可见后 `hit` 仍停在 `fab`，导致面板控件无法鼠标操作。
-- [!] T31 浮层·追问：带主会话状态提问、此前问答、token 数；不可用时的状态。
+- [x] T31 浮层·追问：带主会话状态提问、此前问答、token 数；不可用时的状态。
   - 已测：Windows `cargo test --lib` 56/56、`cargo clippy --tests` 0 新警告、`cargo test --test session` 18/18、`cargo test --test protocol` 8/8（1 ignored）；`nsh check .` 通过，`panel/followup.test.ts` 4/4、`panel/FollowupPanel.test.tsx` 2/2、`net/core.test.tsx` 25/25、`App.test.tsx` 3/3 通过；`--target windows` 实拍核对问答、Markdown、token 数及内联不可用文案布局。第 2 次打回后按 advisor（`bbkv1k3izksffj37vo8qk8af`）改为前端持有追问历史并随 `followup.ask` 发送 `earlier`，去掉不可用锁死（见 A30）。
   - 未解决（reviewer 第 3 轮）：`app/src/panel/followup.ts:151`、`app/src/App.tsx:414` 每次追问把全部已答问答放进单个 `followup.ask` 请求，累计超过 NSH 0.9.0 单帧 8 MiB 上限时被发送前拒绝，且失败不缩减历史，该会话在当前 App 实例中无法继续追问。
-- [!] T32 浮层·文件：文件树（改动排前）、文件查看、diff。
+- [x] T32 浮层·文件：文件树（改动排前）、文件查看、diff。
   - 已测：Windows `cargo test --lib` 59/59（含 `encode_turns_an_oversized_reply_into_too_large`、`diff_pins_submodule_short_even_when_repo_sets_submodule_log`、`a_diff_over_the_frame_cap_returns_too_large`）、`cargo clippy --tests` 0 新警告、`cargo test --test protocol` 8/8（1 ignored）；`nsh check .` 通过，`panel/files.test.ts` 4/4、`panel/FilesPanel.test.tsx` 2/2、`App.test.tsx` 3/3 通过；`--target windows` 实拍核对目录树、等宽代码查看与无嵌套卡片的平铺 unified diff。第 2 次打回后按 advisor（`nl72tvb98roi4ekm0lxwlmc6`）在 `server.rs` 统一 `encode` 守卫回复帧上限、`files.rs` 钉死 `--submodule=short` 与 `diff.suppressBlankEmpty=false`、`files.ts` 补全 Git `quote.c` 转义与 `copy to` 并收敛头部同名解析。
   - 未解决（reviewer 第 3 轮）：`core/src/server.rs:648`、`app/src/net/core.ts:382` 4 MiB 统一回复上限会把 `fit()` 保留的 5 MiB 单条历史事件转为 `too_large`，客户端收到后主动断线并在重连后用同一序号反复补读。
   - 未解决：`core/src/server.rs:648`、`app/src/panel/files.ts:82` 900 KiB 全 U+0001 控制字符文本符合 `files.read` ≤ 1 MiB 校验，但 JSON 序列化达 5.5 MiB 被 `encode` 拒为 `too_large` 并误报「文件超过 1 MB 上限」。
-- [!] T33 设置框架 + 外观（主题，Omarchy 跟随）+ 语言（中、英）。
+- [x] T33 设置框架 + 外观（主题，Omarchy 跟随）+ 语言（中、英）。
   - 已测：`nsh check .` 通过，`settings/prefs.test.ts` 8/8、`settings/Settings.test.tsx` 3/3、`panel/FloatPanel.test.tsx` 6/6、`tree/SessionTree.test.tsx` 4/4、`App.test.tsx` 4/4 通过；`--target windows` 实拍核对英文外观、Cobalt 主题、中文语言、中文外观、Agent 机器选择器及 `PILL_BASE = 100` 像素对齐的液态页签指示条。第 2 次打回后按 advisor（`oa53iumpbwd9rvpkkzh0nj90`）改为隐藏而非卸载对话主区、暂停隐藏态 FloatPanel Escape 监听、重复点当前主题不重启监听并暴露存储读写错误。
   - 未解决（reviewer 第 3 轮）：`app/src/settings/prefs.ts:252` 保存任意一项成功都会清除全局 `storageError`，即使前一项（如主题）尚未保存成功，重启后会丢失前一项变更。
   - 未解决：`app/src/settings/prefs.ts:190`、`:194` 组件库 `follow(false)` 先停监听再查 Omarchy 状态目录，若运行期目录失效导致其返回 `false`，离开 Omarchy 被中止后界面仍高亮 `omarchy` 而实际监听已停。
-- [!] T34 设置·Agent：检测到的 agent 与版本、逐个启用、模型启用或手动添加、添加自定义 ACP agent 并触发自检；测试覆盖验收 8。
+- [x] T34 设置·Agent：检测到的 agent 与版本、逐个启用、模型启用或手动添加、添加自定义 ACP agent 并触发自检；测试覆盖验收 8。
   - 已测：`cargo clippy --tests -- -D warnings` 无新增告警，`cargo test --test protocol` 9/9 通过（1 ignored）；`nsh check .` 通过，`settings/agents.test.ts` 4/4、`settings/AgentsPage.test.tsx` 5/5、`App.test.tsx` 4/4 通过（含验收 8：10 个 agent 与版本、禁用 agent/模型后输入区选择器同步移除，手动添加模型、未登录原文提示、自定义 agent 自检轮询与重添 ID 缓存失效）；`--target windows` 实拍核对 10 项 agent 列表、模型展开区对齐与双列自定义表单。第 2 次打回后按 advisor（`e1nx552e6voknv5avu9ijq3s`）收敛为共享 `fetchAgentsList`、拉取失败续排轮询与 `invalidateCatalog`。
   - 未解决（reviewer 第 3 轮）：`app/src/App.tsx:222`、`app/src/settings/AgentsPage.tsx:307` 共享序号只拦截写入 Composer 缓存，过期 `agents.list` 响应仍返回给设置页；当设置页的旧 Rescan 在 App 的较新刷新之后返回时，Composer 显示已禁用而设置页显示已启用。
   - 未解决：`app/src/settings/AgentsPage.tsx:357`、`:394`、`app/src/App.tsx:484` 提交禁用后在 Core 回复前关闭设置或切换设置页签会递增 `machineGen` 跳过页面刷新，而 `App` 的更新回调不负责同步，导致 Core 已禁用但 Composer 缓存仍保留旧选项直到下次刷新。
@@ -947,6 +947,7 @@
   - 批 1 结论（第 1 轮）：T01、T04、T05、T06 的遗留已在 T116、T117 修，复审通过，改 [x]；T02（6 个 CLI 无账号）、T07（无 ≥ 120 Hz 实体屏）、T08（无 Workers Free 浏览器）、T09（无 Tailscale 账号）只剩环境阻塞，脚本遗留已在 T138、T139 修，保留 [!]。
   - 批 2 结论（第 1 轮）：T10–T13、T15–T18 的遗留已在 T16、T55、T116、T117 修（T18 ①② 由 `files/tree.rs` `folders_readable` 逐级检查父目录覆盖），T17 的 Found 不含文件戳为已记限制，复审通过，改 [x]。
   - 批 3 结论（第 1 轮）：T19、T21、T22 的遗留已在 T55、T114、T119、T120 与 T139a 批 3 修；T23、T25 在 T133 修；T24 的演示页已随 T77 删除；T26 在 T117、T27 修。T20：长命令起点按整秒比较记为已知限制（V45：Core 收到第一条更新时命令可能已启动，按毫秒会误判前台；后台运行由终点判出）；同一函数读 blocked.txt 的吞错改为 `blocked()`，读不出即报错（B649，单测撤回即失败）。复审通过，改 [x]。
+  - 批 4 结论（第 1 轮）：T28–T34 的遗留已在 T124、T133、T135 与 T139a 修（T30 的 FloatPanel 已随 T85 删除）。T27④（Omarchy 偶发「打开即读一页」，原信息不足）：加日志后单跑 30 次 3 败，打开时列表先经过顶部再到末尾，第 0 行 onLayout 时量到顶部、NSH 也报一次 approach；两轮假设无根因后问顾问 (c)，改为最后一行布局即打开完成，之前的 approach 不读，自发读只看首行为 work 或全部行已布局且高度和小于视口（B650）；Omarchy 打开 60/60、merged 20/20、tall 20/20，Windows app 756/756。顾问建议「approach 一律不丢」未全采纳：tall 场景 NSH 在打开时报 approach，不丢即误读（Omarchy 20 次 3 败）。复审通过，改 [x]。
 - [ ] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。
 
 ### 9.8 发布

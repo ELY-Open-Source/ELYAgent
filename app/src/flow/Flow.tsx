@@ -772,18 +772,39 @@ export function Flow(props: FlowProps) {
   };
   let list: ListRef | undefined;
   let reading = false;
-  /** The list reached its start while Core was away (a running read checks the reach itself; before the first row is laid out every row looks near the start). */
+  /** The list reached its start while Core was away (a running read checks the reach itself). */
   let missed = false;
-  /** The first row has its real size; before that the list measures by estimates and every row looks near the top. */
+  /** The last row has been laid out, so the list has opened at its end; before that it passes its start on the way there and reports approaching it, so reads wait for it. */
   let laid = false;
-  /** The viewport starts less than one viewport below the thread's top, the same reach as `onLoadMoreAtStart`. */
+  /** A read Flow starts itself waits for a row that has a cell but no layout yet; the next row laid out asks again. */
+  let unsettled = false;
+  /** The viewport starts less than one viewport below the thread's top, the same reach as `onLoadMoreAtStart`; asked after a page arrived, when the list holds its place. */
   const near = async () => {
     const at = await list?.measureScrollPosition();
-    if (!at || at.index > 0) return false;
+    if (!at || at.index > 0) return null;
     const box = await list?.measure();
-    return !!box && at.offset < box.bounds.size.height;
+    return box && at.offset < box.bounds.size.height ? `row 0 at ${at.offset} of a ${box.bounds.size.height} viewport` : null;
   };
-  const cells: { ref?: ViewRef; key: () => string }[] = [];
+  /** Every row is laid out and together they are shorter than the viewport, so the list cannot scroll and never approaches its start; the list's position plays no part, since on opening it passes the top on its way to the end. */
+  const short = async () => {
+    const box = await list?.measure();
+    if (!box) return null;
+    let sum = 0;
+    for (const row of items()) {
+      const cell = cells.find((c) => c.key() === row.key);
+      if (!cell) return null;
+      const h = cell.laid ? (await cell.ref?.measure())?.bounds.size.height : undefined;
+      if (h === undefined) {
+        unsettled = true;
+        console.info(`flow: row ${row.key} is not laid out yet; the content is measured again when it is`);
+        return null;
+      }
+      sum += h;
+      if (sum >= box.bounds.size.height) return null;
+    }
+    return `all ${items().length} rows take ${sum} of a ${box.bounds.size.height} viewport`;
+  };
+  const cells: { ref?: ViewRef; key: () => string; laid: boolean }[] = [];
   /** A row's height as laid out now; null when no cell shows it. */
   const height = async (key: string) => {
     const cell = cells.find((c) => c.key() === key);
@@ -799,8 +820,9 @@ export function Flow(props: FlowProps) {
     if (h1 === null) return console.warn(`flow: no cell for joined row ${items()[k].key}; position not kept`);
     list?.scrollToIndex({ index: k, viewOffset: -(offset + h1 - h0), animated: false });
   };
-  /** Reads a page when the list approaches its start, then more while the viewport stays in reach of the top or the first row is a turn's work without its user message; asked again when the first row is laid out and on reconnecting. */
+  /** Reads a page when the list approaches its start, when the first row is a turn's work without its user message, or when the content is too short to scroll, then more while the viewport stays in reach of the top; asked again when rows are laid out and on reconnecting. */
   const pull = async (approached = false) => {
+    if (approached && !laid) console.info("flow: the list passed its start while opening at its end; not read");
     if (!laid || !props.online() || reading) {
       missed ||= approached && laid && !props.online();
       if (missed) console.info("flow: reached the start while Core is away; read once it is back");
@@ -809,8 +831,12 @@ export function Flow(props: FlowProps) {
     reading = true;
     try {
       const asked = approached || missed;
+      const start = props.events()[0]?.seq;
       missed = false;
-      for (let read = asked; props.online() && props.more() && (read || items()[0]?.type === "work" || (await near())); read = false) {
+      for (let read = asked; props.online() && props.more(); read = false) {
+        const why = read ? (approached ? "the list approached its start" : "the start was reached while away") : items()[0]?.type === "work" ? "the first row is work" : await (asked || props.events()[0]?.seq !== start ? near() : short());
+        if (!why) return;
+        console.info(`flow: reading an older page: ${why}`);
         const first = props.events()[0]?.seq;
         let at: Awaited<ReturnType<ListRef["measureScrollPosition"]>> | undefined;
         let head: Row | undefined;
@@ -848,7 +874,10 @@ export function Flow(props: FlowProps) {
       initialScrollAtEnd
       alignment="bottom"
       maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
-      onLoadMoreAtStart={() => void pull(true)}
+      onLoadMoreAtStart={() => {
+        console.info("flow: the list approached its start");
+        void pull(true);
+      }}
       contentStyle={{ paddingHorizontal: columnPadX(windowSize().width), paddingVertical: PAD_Y, gap: BLOCK_GAP }}
       footer={() => (
         <View style={CENTERED}>
@@ -860,16 +889,20 @@ export function Flow(props: FlowProps) {
     >
       {(block, index) => {
         const kind = computed(() => block().type);
-        const cell: (typeof cells)[number] = { key: () => block().key };
+        const cell: (typeof cells)[number] = { key: () => block().key, laid: false };
         cells.push(cell);
+        cleanup(() => cells.splice(cells.indexOf(cell), 1));
         return (
           <View
             ref={(r) => (cell.ref = r)}
             testID={`block:${block().key}`}
             style={CENTERED}
             onLayout={() => {
-              if (index() > 0) return;
-              laid = true;
+              cell.laid = true;
+              const opened = !laid && index() === items().length - 1;
+              laid ||= opened;
+              if (!opened && !unsettled && (index() > 0 || !laid)) return;
+              unsettled = false;
               void pull();
             }}
           >
