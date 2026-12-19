@@ -5,7 +5,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Permission } from "../protocol/Permission";
 import type { Status } from "../protocol/Status";
 import { space } from "../ui/tokens";
-import { Approval, type Ask } from "./Approval";
+import { answers as answerLog, Approval, type Ask } from "./Approval";
 import { Composer } from "./Composer";
 import { createComposerState } from "./state";
 
@@ -67,8 +67,9 @@ function App() {
   Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
   host.on("ask", () => asks.set(ASKS));
   const locked = () => scenario() !== "draft";
+  const answers = answerLog();
   const choose = (id: string, option: string) => {
-    if (scenario() === "refuse" && id === "a1") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "agent", message: "no pending permission request" })), 300));
+    if (scenario() === "refuse" && id === "a1") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "agent", message: "no pending permission request" })), 1500));
     did.set(`chose:${id}:${option}`);
     asks.set(asks().filter((a) => a.id !== id));
     return Promise.resolve();
@@ -77,6 +78,7 @@ function App() {
     <View style={{ flex: 1, justifyContent: "flex-end", gap: space(2) }}>
       <Text testID="did">{did() || "-"}</Text>
       <View testID="other-session" role="button" onPress={() => key.set("m:t")} style={{ height: space(6) }} />
+      <View testID="first-session" role="button" onPress={() => key.set("m:s")} style={{ height: space(6) }} />
       <View testID="give-caps" role="button" onPress={() => agents.set(AGENTS.map((a) => ({ ...a, caps: CAPS })))} style={{ height: space(6) }} />
       <Composer
         sessionKey={key}
@@ -112,7 +114,8 @@ function App() {
             badges={badges}
             online={() => true}
             running={() => status() === "running"}
-            onChoose={choose}
+            answered={(id) => answers.of(`${key()}\n${id}`)}
+            onChoose={(id, option) => answers.track(`${key()}\n${id}`, () => choose(id, option))}
             onStop={() => {
               did.set("stopped");
               status.set("waiting");

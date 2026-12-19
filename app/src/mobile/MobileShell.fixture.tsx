@@ -358,6 +358,7 @@ function Fixture() {
               badges={badges}
               online={() => true}
               running={() => true}
+              answered={() => ({ pending: false, failure: null })}
               onChoose={() => Promise.resolve()}
               onStop={() => Promise.resolve()}
             />

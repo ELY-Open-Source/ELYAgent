@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { draftPermission, offersPlan } from "./model";
-import { askDetail, askTitle, asksFrom } from "./Approval";
+import { answers, askDetail, askTitle, asksFrom } from "./Approval";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
 
@@ -73,7 +73,7 @@ test("a refused answer stays on its own request: shown there with Core's message
   await app.press("id:approval-option:no");
   await app.press("id:approval-next");
   await app.waitFor("text:2/4");
-  await app.wait(500);
+  await app.waitUntil(() => app.enabled("id:approval-option:blue"));
   expect(app.shows("id:approval-error")).toBe(false);
   await app.press("id:approval-option:blue");
   await app.waitFor("text:chose:a2:blue");
@@ -91,6 +91,46 @@ test("another session's card is answerable while an answer in the first is still
   await app.press("id:other-session");
   await app.waitUntil(() => app.enabled("id:approval-option:yes"));
   expect(app.enabled("id:approval-stop")).toBe(true);
+});
+
+test("T134 T82②: a refused answer that lands after the user moved to another session shows there only on its own session's card", async () => {
+  const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
+  await app.waitFor("id:approval");
+  await app.press("id:approval-option:no");
+  await app.press("id:other-session");
+  await app.wait(1800);
+  expect(app.shows("id:approval-error")).toBe(false);
+  await app.press("id:first-session");
+  await app.waitFor("id:approval-error");
+  expect(app.shows("text:Failed to send response\nno pending permission request")).toBe(true);
+});
+
+test("T134 T82③: an answer on its way keeps the card's choices off after the user moves to another session and back", async () => {
+  const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
+  await app.waitFor("id:approval");
+  await app.press("id:approval-option:no");
+  await app.press("id:other-session");
+  await app.press("id:first-session");
+  await app.waitFor("id:approval-option:no");
+  expect(app.enabled("id:approval-option:no")).toBe(false);
+  await app.waitUntil(() => app.enabled("id:approval-option:no"));
+  expect(app.shows("id:approval-error")).toBe(true);
+});
+
+test("T134 T82④: answers sends one answer per key at a time and keeps only the last one's failure", async () => {
+  const log = answers();
+  let fail!: (e: Error) => void;
+  const first = log.track("k", () => new Promise((_, no) => (fail = no)));
+  expect(log.of("k")).toEqual({ pending: true, failure: null });
+  let second = "";
+  await log.track("k", () => Promise.resolve()).catch((e) => (second = String(e)));
+  expect(second.includes("already on its way")).toBe(true);
+  fail(new Error("one"));
+  await first.catch(() => {});
+  expect(log.of("k")).toEqual({ pending: false, failure: "Error: one" });
+  await log.track("k", () => Promise.resolve());
+  expect(log.of("k")).toEqual({ pending: false, failure: null });
+  expect(log.of("other")).toEqual({ pending: false, failure: null });
 });
 
 test("an agent whose caps list no plan mode is not offered Plan", async () => {

@@ -34,6 +34,7 @@ impl Rewound {
 }
 
 /// What checkpoint work on one session needs, taken under the session lock.
+#[derive(Clone)]
 struct Tracked {
     dir: PathBuf,
     home: PathBuf,
@@ -175,9 +176,9 @@ impl Sessions {
         tracked.run("turn diff", move |spot| spot.diff(turn, turns)).await
     }
 
-    /// Restores the session's files to before turn `turn`, or undoes the last rewind when `turn` is None; refused while a turn or Worker runs.
+    /// Restores the session's files to before turn `turn`, or undoes the last rewind when `turn` is None; refused while a turn or Worker runs, for an undo with no rewind to undo, and for a turn wholly rewound and not yet undone; a turn rewound part way is tried again keeping its undo point.
     pub async fn rewind(self: &Arc<Self>, id: &str, turn: Option<u64>) -> Result<(), SessionError> {
-        let tracked = {
+        let (tracked, retry) = {
             let mut live = self.lock();
             let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             let tracked = self.tracked(id, s)?;
@@ -187,34 +188,51 @@ impl Sessions {
             if self.closing.load(Ordering::SeqCst) {
                 return Err(SessionError::Closing);
             }
+            match turn {
+                None if s.meta.undoable.is_none() => return Err(SessionError::Invalid("no rewind to undo".into())),
+                Some(n) if Some(n) == s.meta.undoable && !s.meta.partly => return Err(SessionError::Invalid(format!("turn {n} is already rewound; undo it first"))),
+                _ => {}
+            }
+            let retry = turn.is_some() && turn == s.meta.undoable;
             busy(&live, &s.meta.dir, id, true)?;
             live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.rewinding = true;
-            tracked
+            (tracked, retry)
         };
         let name = turn.map_or_else(|| checkpoint::UNDO.to_owned(), |n| n.to_string());
-        let restored = tracked.run("rewind", move |spot| spot.rewind(&name)).await;
-        let mut live = self.lock();
-        let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        s.rewinding = false;
-        let after = restored?;
-        let partly = matches!(after, Some(Partly::Unrestored(_)));
-        s.meta.run.rewound = (!partly).then(|| turn.map_or(Rewound::Undone, Rewound::Turn));
-        s.meta.undoable = turn;
-        s.meta.partly = partly;
-        s.publish_meta();
-        info!(session = %id, ?turn, "session files rewound");
-        save(&self.root, &s.meta).map_err(SessionError::Store)?;
-        match after {
-            Some(Partly::Unmarked(e)) => {
-                error!(session = %id, error = %e, "files restored but the undo point was not recorded");
-                Err(SessionError::Files(e))
+        let restored = tracked.clone().run("rewind", move |spot| spot.rewind(&name, retry)).await;
+        {
+            let mut live = self.lock();
+            let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            s.rewinding = false;
+            if let (None, Err(SessionError::Files(FilesError::NoCheckpoint(_)))) = (turn, &restored) {
+                error!(session = %id, undoable = ?s.meta.undoable, "the undo point is gone though the session offers it; the rewind is no longer undoable and the files stay as they are");
+                s.meta.undoable = None;
+                s.meta.partly = false;
+                s.publish_meta();
+                save(&self.root, &s.meta).map_err(SessionError::Store)?;
             }
-            Some(Partly::Unrestored(e)) => {
+            let after = restored?;
+            let partly = after.is_some();
+            s.meta.run.rewound = (!partly).then(|| turn.map_or(Rewound::Undone, Rewound::Turn));
+            s.meta.undoable = turn;
+            s.meta.partly = partly;
+            s.publish_meta();
+            info!(session = %id, ?turn, "session files rewound");
+            save(&self.root, &s.meta).map_err(SessionError::Store)?;
+            if let Some(Partly(e)) = after {
                 error!(session = %id, ?turn, error = %e, "rewind failed part way; its undo brings the files from before it back");
-                Err(SessionError::Files(e))
+                return Err(SessionError::Files(e));
             }
-            None => Ok(()),
+            if turn.is_some() {
+                return Ok(());
+            }
+            s.rewinding = true;
         }
+        let removed = tracked.run("unmark", |spot| spot.unmark()).await;
+        if let Some(s) = self.lock().get_mut(id) {
+            s.rewinding = false;
+        }
+        removed.inspect_err(|e| error!(session = %id, error = %e, "undo saved but its undo point was not removed; the next rewind replaces it"))
     }
 
     /// Deletes the checkpoint refs of a session being deleted, after any checkpoint work still running on it.

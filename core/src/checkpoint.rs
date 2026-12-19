@@ -169,8 +169,8 @@ impl Spot<'_> {
         Ok(PathBuf::from(text(self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"], &[0], None)?)?))
     }
 
-    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, a child of the target so it holds every path the restore rewrites or deletes and names what was restored; an undo keeps the old `undo` until it succeeds and deletes only files of its parent (of itself for one without a parent), so files that rewind merely stopped ignoring stay. An error leaves the files and `undo` as they were.
-    pub fn rewind(&self, name: &str) -> Result<Option<Partly>, FilesError> {
+    /// Restores the files to checkpoint `name`. The files now become the `undo` checkpoint first, a child of the target so it holds every path the restore rewrites or deletes and names what was restored; an undo keeps `undo` (the caller removes it with `unmark` once the session no longer offers it) and deletes only files of its parent (of itself for one without a parent), so files that rewind merely stopped ignoring stay. A `retry` of a rewind that failed part way keeps an existing `undo`, which holds the files from before the first try, and deletes only files it holds. An error leaves the files and `undo` as they were.
+    pub fn rewind(&self, name: &str, retry: bool) -> Result<Option<Partly>, FilesError> {
         pinned(self.dir, || self.indexed(|index| {
             let target = self.need(name)?;
             let now = self.commit(index, Some(&target))?;
@@ -181,9 +181,16 @@ impl Spot<'_> {
                 self.git(&["read-tree", &tracked], &[0], Some(index))?;
                 None
             } else {
-                let old = self.find(UNDO)?;
-                self.mark(UNDO, &now)?;
-                Some(old)
+                match (retry, self.find(UNDO)?) {
+                    (true, Some(undo)) => {
+                        self.git(&["read-tree", &undo], &[0], Some(index))?;
+                        None
+                    }
+                    (_, old) => {
+                        self.mark(UNDO, &now)?;
+                        Some(old)
+                    }
+                }
             };
             if wanted != held && self.touches(index, &target)? {
                 let source = format!("--source={target}");
@@ -194,16 +201,21 @@ impl Spot<'_> {
                     fs::create_dir_all(self.dir).map_err(|e| FilesError::Io(format!("recreate {} after git removed it as empty: {e}", self.dir.display())))
                 });
                 if let Err(e) = restored {
-                    let Some(old) = old else { return Err(e) };
-                    return self.unwind(index, &target, &held, old, e);
+                    return match old {
+                        Some(old) => self.unwind(index, &target, &held, old, e),
+                        None if name != UNDO => Ok(Some(Partly(e))),
+                        None => Err(e),
+                    };
                 }
             }
             info!(dir = %self.dir.display(), session = %self.session, checkpoint = name, commit = %target, undo = %now, "files rewound");
-            Ok(match name == UNDO {
-                true => self.mark(UNDO, &now).err().map(Partly::Unmarked),
-                false => None,
-            })
+            Ok(None)
         }))
+    }
+
+    /// Removes `undo` after an undo the session no longer offers; a missing one is fine.
+    pub fn unmark(&self) -> Result<(), FilesError> {
+        self.git(&["update-ref", "-d", &self.reference(UNDO)], &[0], None).map(drop)
     }
 
     /// After a failed restore: puts the previous `undo` back and fails when the files still match `held`, else keeps the new `undo` so the files can come back.
@@ -222,27 +234,22 @@ impl Spot<'_> {
                     }
                     Err(r) => {
                         error!(dir = %self.dir.display(), session = %self.session, error = %r, "cannot put the previous undo point back; undo returns to the files now");
-                        Ok(Some(Partly::Unrestored(e)))
+                        Ok(Some(Partly(e)))
                     }
                 }
             }
-            Ok(_) => Ok(Some(Partly::Unrestored(e))),
+            Ok(_) => Ok(Some(Partly(e))),
             Err(r) => {
                 error!(dir = %self.dir.display(), session = %self.session, error = %r, "cannot tell what the failed rewind changed; undo returns to the files before it");
-                Ok(Some(Partly::Unrestored(e)))
+                Ok(Some(Partly(e)))
             }
         }
     }
 }
 
-/// A rewind that changed something before it failed.
+/// A rewind that changed something before it failed: `undo` holds the files from before the rewind; restoring them to the checkpoint then failed part way.
 #[derive(Debug)]
-pub enum Partly {
-    /// An undo restored the files; recording the files before it as `undo` failed.
-    Unmarked(FilesError),
-    /// `undo` holds the files from before the rewind; restoring them to the checkpoint then failed part way.
-    Unrestored(FilesError),
-}
+pub struct Partly(pub FilesError);
 
 /// Deletes every checkpoint ref of `session` in the common git directory `git` in one transaction; returns the refs and commits deleted, none when the directory is gone.
 pub fn remove(git: &Path, session: &str) -> Result<Vec<(String, String)>, FilesError> {

@@ -348,6 +348,12 @@ proptest! {
                     Cp::Rewind(at) => {
                         let k = 1 + at.index(m.run.turns as usize);
                         let pre = files(&project);
+                        if m.undoable == Some(k as u64) {
+                            let again = sessions.rewind(&id, Some(k as u64)).await;
+                            assert!(matches!(again, Err(SessionError::Invalid(_))), "a second rewind of turn {k}: {again:?}");
+                            assert_eq!(files(&project), pre, "a refused rewind moved files");
+                            continue;
+                        }
                         sessions.rewind(&id, Some(k as u64)).await.unwrap();
                         assert_eq!(files(&project), before[k - 1], "rewind to turn {k}");
                         assert_eq!(meta(&sessions, &id).undoable, Some(k as u64));

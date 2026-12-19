@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, platform, reduceMotion, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { computed, createAnimatedValue, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { Panel } from "../flow/Flow";
 import { clip, shown, toolGlyph, toolTitle, type Clip } from "../flow/model";
@@ -32,8 +32,39 @@ export function askTitle(tool: Tool, fallback: string): string {
   return /[\r\n]/.test(title) ? title : toolTitle(tool, fallback);
 }
 
+/** How the answer to one request stands: on its way, and the failure of the last one. */
+export type Answered = { pending: boolean; failure: string | null };
+
+/** Answers by key, held by the card's owner so one on its way and its failure outlive the card when the user moves to another session and back. */
+export function answers() {
+  const state = signal<ReadonlyMap<string, Answered>>(new Map());
+  const set = (key: string, next: Answered) => {
+    const map = new Map(state());
+    if (!next.pending && next.failure === null) map.delete(key);
+    else map.set(key, next);
+    state.set(map);
+  };
+  return {
+    of: (key: string): Answered => state().get(key) ?? { pending: false, failure: null },
+    /** Sends one answer per key at a time: clears its failure, then records how it ends. */
+    track: (key: string, answer: () => Promise<unknown>) => {
+      if (untracked(() => state().get(key)?.pending)) return Promise.reject(new Error(`an answer to ${key} is already on its way`));
+      set(key, { pending: true, failure: null });
+      return answer().then(
+        () => set(key, { pending: false, failure: null }),
+        (e) => {
+          set(key, { pending: false, failure: e instanceof Failed ? e.failure.message : String(e) });
+          throw e;
+        },
+      );
+    },
+  };
+}
+
 export type ApprovalProps = {
   asks: () => readonly Ask[];
+  /** The answer to request `id` as the owner keeps it. */
+  answered: (id: string) => Answered;
   /** The height, in points, the request may take before it scrolls; on a compact height, the whole card's. */
   room: () => number;
   /** A compact height: the options sit in one fixed key row with the counts and Stop, and only the request scrolls. */
@@ -52,7 +83,6 @@ const INSET = platform.desktop ? space(3) : space(4);
 export function Approval(props: ApprovalProps) {
   const picked = signal<string | null>(null);
   const busy = signal(false);
-  const failed = signal<ReadonlyMap<string, string>>(new Map());
   let last = 0;
   const at = computed(() => {
     const list = props.asks();
@@ -61,12 +91,9 @@ export function Approval(props: ApprovalProps) {
     return last;
   });
   const current = () => props.asks()[at()] ?? null;
-  const error = () => failed().get(current()?.id ?? "") ?? null;
-  const fail = (id: string, message: string | null) => {
-    const next = new Map(failed());
-    if (message === null) next.delete(id);
-    else next.set(id, message);
-    failed.set(next);
+  const error = () => {
+    const id = current()?.id;
+    return id === undefined ? null : props.answered(id).failure;
   };
   const step = (by: number) => {
     const list = props.asks();
@@ -74,12 +101,10 @@ export function Approval(props: ApprovalProps) {
   };
   const choose = async (id: string, option: string) => {
     busy.set(true);
-    fail(id, null);
     try {
       await props.onChoose(id, option);
     } catch (e) {
       console.error(`approval: choosing ${option} for ${id} failed: ${e}`);
-      fail(id, e instanceof Failed ? e.failure.message : String(e));
     } finally {
       busy.set(false);
     }
@@ -93,7 +118,7 @@ export function Approval(props: ApprovalProps) {
   };
   const reveal = createAnimatedValue(0);
   void (reduceMotion() ? fade(reveal, 1) : slide(reveal, 1, duration("sheet")));
-  const off = () => busy() || !props.online();
+  const off = () => busy() || !props.online() || (current() !== null && props.answered(current()!.id).pending);
   const compact = () => props.compact?.() ?? false;
   const title = () => (
     <Text class="text-accent" style={{ flex: 1, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>

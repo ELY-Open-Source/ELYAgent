@@ -20,6 +20,7 @@ export class FakeCore {
   listed: { link: FakeLink; id: number; params: unknown }[] = [];
   created: { link: FakeLink; id: number; params: unknown }[] = [];
   configs: { link: FakeLink; id: number; params: unknown }[] = [];
+  updates: { link: FakeLink; id: number; params: unknown }[] = [];
   goals: { link: FakeLink; id: number; params: unknown }[] = [];
   swarms: { link: FakeLink; id: number; params: unknown }[] = [];
   /** `automations.list` requests; answered with `automationList` unless it is null. */
@@ -99,6 +100,10 @@ export class FakeLink implements Link {
     }
     if (request.method === "session.create") {
       this.core.created.push({ link: this, id: request.id, params: request.params });
+      return;
+    }
+    if (request.method === "session.update") {
+      this.core.updates.push({ link: this, id: request.id, params: request.params });
       return;
     }
     if (request.method === "session.config") {

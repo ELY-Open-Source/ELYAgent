@@ -144,7 +144,28 @@ test("work with no reply after it is unanswered; a page without its user message
   const out = rows(blocks([ev({ type: "tool", id: "a", at: 50 }), ev({ type: "consult", role: "r", ms: 1, at: 70 })]));
   expect(out.length).toBe(1);
   expect(out[0]).toMatchObject({ type: "work", key: "work:tool:1", first: 1, last: 2, start: null, end: 70, answered: false });
-  expect(workCounts((out[0] as Extract<(typeof out)[number], { type: "work" }>).items)).toEqual([{ key: "flow.work.other", n: 1 }]);
+  expect(workCounts((out[0] as Extract<(typeof out)[number], { type: "work" }>).items)).toEqual([{ key: "flow.work.other", n: 1 }, { key: "flow.work.consult", n: 1 }]);
+});
+
+test("T134 T78 late consult: a consult that lands after the reply joins the work but leaves the reply outside and answered", () => {
+  seq = 0;
+  const list = blocks([
+    ev({ type: "user", text: "go", at: 100 }),
+    ev({ type: "tool", id: "t", kind: "execute", at: 200 }),
+    ev({ type: "text", text: "answer", at: 300 }),
+    ev({ type: "consult", role: "reviewer", ms: 5, at: 400 }),
+  ]);
+  const out = rows(list);
+  expect(out.map((r) => r.key)).toEqual(["user:1", "work:tool:2", "text:3"]);
+  expect(out[1]).toMatchObject({ answered: true, last: 4 });
+  expect((out[1] as Extract<(typeof out)[number], { type: "work" }>).items.map((b) => b.key)).toEqual(["tool:2", "consult:4"]);
+});
+
+test("T134 T78 consult count: a page that starts at a consult followed only by the reply still names its work", () => {
+  seq = 4;
+  const out = rows(blocks([ev({ type: "consult", role: "reviewer", ms: 5, at: 400 }), ev({ type: "text", text: "answer", at: 500 })]));
+  expect(out.map((r) => r.key)).toEqual(["work:consult:5", "text:6"]);
+  expect(workCounts((out[0] as Extract<(typeof out)[number], { type: "work" }>).items)).toEqual([{ key: "flow.work.consult", n: 1 }]);
 });
 
 test("a tool id used again in a later turn is a new call in that turn's work", () => {
@@ -201,9 +222,9 @@ test("toolView picks a call's view from its kind, input and content", () => {
   expect(toolView({ ...described, status: "failed", output: { duration: 3 }, content: [{ type: "content", content: { type: "text", text: "Exit code 2\nBuild failed" } }, { type: "content", content: { type: "image", data: "x" } }] })).toEqual({ type: "command", command: whole("make"), output: whole("Build failed", "tail"), exit: 2 });
   expect(toolView({ id: "a", kind: "edit", status: "completed", content: [{ type: "diff", path: "f", newText: "a\r\nb\r\n" }, { type: "diff", path: "g", oldText: "x\n", newText: "" }], output: "done" })).toEqual({ type: "diff", diffs: [{ path: "f", before: [], after: ["a", "b"] }, { path: "g", before: ["x"], after: [] }], output: null });
   const big = "l\n".repeat(1000);
-  expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "h", oldText: big, newText: big + "m" }] })).toEqual({ type: "diff", diffs: [{ path: "h", text: { text: Array(CLIP_LINES).fill("- l").join("\n"), hidden: 2001 - CLIP_LINES, from: "head" } }], output: null });
+  expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "h", oldText: big, newText: big + "m" }] })).toEqual({ type: "diff", diffs: [{ path: "h", text: whole("@@ -1000,0 +1001,1 @@\n+ m") }], output: null });
   const created = Array.from({ length: DIFF_LINES + 1 }, (_, i) => `${i}`);
-  expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "Cargo.lock", newText: created.join("\n") }] })).toEqual({ type: "diff", diffs: [{ path: "Cargo.lock", text: { text: created.slice(0, CLIP_LINES).map((l) => `+ ${l}`).join("\n"), hidden: DIFF_LINES + 1 - CLIP_LINES, from: "head" } }], output: null });
+  expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "Cargo.lock", newText: created.join("\n") }] })).toEqual({ type: "diff", diffs: [{ path: "Cargo.lock", text: { text: [`@@ -0,0 +1,${DIFF_LINES + 1} @@`, ...created.slice(0, CLIP_LINES - 1).map((l) => `+ ${l}`)].join("\n"), hidden: DIFF_LINES + 2 - CLIP_LINES, from: "head" } }], output: null });
   expect(toolView({ id: "a", kind: "edit", content: [{ type: "diff", path: "Cargo.lock", newText: created.slice(1).join("\n") }] })).toEqual({ type: "diff", diffs: [{ path: "Cargo.lock", before: [], after: created.slice(1) }], output: null });
   expect(toolView({ id: "a", kind: "read", status: "completed", input: { file_path: "C:\\A.md" }, output: "1\thi" })).toEqual({ type: "result", path: "C:\\A.md", text: whole("1\thi") });
   expect(toolView({ id: "a", kind: "search", status: "completed", content: [{ type: "content", content: { type: "text", text: "No matches" } }] })).toEqual({ type: "result", path: null, text: whole("No matches") });

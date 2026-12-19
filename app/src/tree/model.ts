@@ -79,10 +79,10 @@ export const canCreate = (groups: readonly MachineSessions[]) => groups.some((m)
 
 export const unread = (session: Session) => (session.ended ?? 0) > (session.seen ?? 0);
 
-/** The turn end to mark read, when the main thread on screen is the one Core pushes, Core is online and the view holds an end above what was read; else null. */
-export function readUpTo(at: { session: Session; pushedMain: boolean; shown: boolean; online: boolean; last: number | null }): number | null {
+/** The turn end to mark read, when the main area shows the main thread (`thread`), that thread is the one Core pushes, Core is online with this connection's sessions listed and the view holds an end above what was read; else null. */
+export function readUpTo(at: { session: Session; thread: string; pushedMain: boolean; shown: boolean; online: boolean; last: number | null }): number | null {
   const ended = at.session.ended ?? 0;
-  if (!at.pushedMain || !at.shown || !at.online || ended <= (at.session.seen ?? 0) || (at.last ?? 0) < ended) return null;
+  if (at.thread !== "main" || !at.pushedMain || !at.shown || !at.online || ended <= (at.session.seen ?? 0) || (at.last ?? 0) < ended) return null;
   return ended;
 }
 

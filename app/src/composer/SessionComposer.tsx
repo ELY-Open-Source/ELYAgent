@@ -5,11 +5,11 @@ import type { Core, ThreadView } from "../net/core";
 import type { Attach } from "../protocol/Attach";
 import type { Dirs } from "../protocol/Dirs";
 import type { Session } from "../protocol/Session";
-import type { createMachineRpc, createSessionActions } from "../session/actions";
+import { sessionErrorKey, type createMachineRpc, type createSessionActions } from "../session/actions";
 import type { newDraft } from "../session/draft";
 import { NewSession } from "../session/NewSession";
 import type { MachineSessions, ThreadSelection } from "../tree/model";
-import { Approval, asksFrom, type Ask } from "./Approval";
+import { Approval, answers as answerLog, asksFrom, type Ask } from "./Approval";
 import { Composer } from "./Composer";
 import type { ComposerState } from "./state";
 import { agentChoices, cachedLevelsFor, pickAgent, recentCommands } from "./model";
@@ -47,6 +47,7 @@ export type SessionComposerDeps = {
 /** The input card for the selected session or the new-session draft, with its pending permission requests. */
 export function createSessionComposer(deps: SessionComposerDeps): (compact?: () => boolean, height?: () => number) => JSX.Element {
   const { selected, session, draft, catalogs, rpc, actions, online } = deps;
+  const answers = answerLog();
   const asks = computed<Ask[]>(() => {
     const ids = session()?.permits ?? [];
     const sel = selected();
@@ -139,9 +140,10 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
           badges={badges}
           online={online}
           running={() => session()?.status === "running"}
+          answered={(id) => answers.of(`${sessionErrorKey(selected())}\n${id}`)}
           onChoose={(id, option) => {
             const sel = selected();
-            return sel ? rpc.permit(sel, id, option) : Promise.reject(new Error("no session selected"));
+            return sel ? answers.track(`${sessionErrorKey(sel)}\n${id}`, () => rpc.permit(sel, id, option)) : Promise.reject(new Error("no session selected"));
           }}
           onStop={deps.onStop}
         />

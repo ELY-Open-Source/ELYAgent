@@ -169,7 +169,7 @@ export class BlockCache {
 export const lastSeq = (b: Done): number => (b.type === "text" ? b.to : b.last);
 const firstSeq = (b: Done): number => (b.type === "text" ? b.from : b.first);
 
-/** Folds each turn (from a user message or a retry start) into rows: its work of tool calls, thoughts, consults and the text that started before the latest of their events; then its plan, the reply, errors and Goal done in order, and its file changes when it has a number and a tool call. Rows equal to `before`'s keep their identity. */
+/** Folds each turn (from a user message or a retry start) into rows: its work of tool calls, thoughts, consults and the text that started before the latest tool call or thought, so a consult that lands after the reply does not take it in; then its plan, the reply, errors and Goal done in order, and its file changes when it has a number and a tool call. Rows equal to `before`'s keep their identity. */
 export function rows(list: readonly Block[], before: readonly Row[] = []): Row[] {
   const kept = new Map(before.map((r) => [r.key, r]));
   const out: Row[] = [];
@@ -187,7 +187,7 @@ export function rows(list: readonly Block[], before: readonly Row[] = []): Row[]
     while (stop < list.length && !opens(list[stop])) stop++;
     const turn = list.slice(i, stop);
     let upTo = -1;
-    for (const b of turn) if (b.type === "thought" || b.type === "tool" || b.type === "consult") upTo = Math.max(upTo, b.last);
+    for (const b of turn) if (b.type === "thought" || b.type === "tool") upTo = Math.max(upTo, b.last);
     const items = turn.filter((b): b is Done => (b.type === "thought" || b.type === "tool" || b.type === "consult" || b.type === "text") && (b.type !== "text" || b.from < upTo));
     const opener = list[i - 1];
     if (items.length) {
@@ -222,13 +222,15 @@ export function rows(list: readonly Block[], before: readonly Row[] = []): Row[]
 /** The order a work row's summary counts its tool calls in. */
 const KINDS: readonly ToolKind[] = ["edit", "delete", "move", "execute", "read", "search", "fetch", "think", "switch_mode", "other"];
 
-/** A work row's summary parts as copy keys and counts: tool calls by kind, thoughts, then failed calls. */
+/** A work row's summary parts as copy keys and counts: tool calls by kind, thoughts, consults, then failed calls. */
 export function workCounts(items: readonly Done[]): { key: string; n: number }[] {
   const kinds = new Map<ToolKind, number>();
   let thoughts = 0;
+  let consults = 0;
   let failed = 0;
   for (const b of items) {
     if (b.type === "thought") thoughts++;
+    if (b.type === "consult") consults++;
     if (b.type !== "tool") continue;
     const kind = b.tool.kind ?? "other";
     kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
@@ -236,6 +238,7 @@ export function workCounts(items: readonly Done[]): { key: string; n: number }[]
   }
   const out = KINDS.filter((k) => kinds.has(k)).map((k) => ({ key: `flow.work.${k}`, n: kinds.get(k)! }));
   if (thoughts) out.push({ key: "flow.work.thought", n: thoughts });
+  if (consults) out.push({ key: "flow.work.consult", n: consults });
   if (failed) out.push({ key: "flow.work.failed", n: failed });
   return out;
 }
@@ -390,6 +393,18 @@ function field(input: Tool["input"], ...names: string[]): string | null {
   return null;
 }
 
+/** A diff too large to compare as its one changed stretch: lines equal at both ends left out, a hunk header, then the removed and the added lines. */
+function changed(before: string[], after: string[]): string {
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  const gone = before.slice(head, before.length - tail);
+  const added = after.slice(head, after.length - tail);
+  const at = (n: number) => (n === 0 ? head : head + 1);
+  return [`@@ -${at(gone.length)},${gone.length} +${at(added.length)},${added.length} @@`, ...gone.map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)].join("\n");
+}
+
 /** Picks a tool call's view by its kind, input and content: output is a string `rawOutput`, else the text content blocks other than the call's description, else `rawOutput` as JSON; only a failed command's leading `Exit code N` becomes its exit code. */
 export function toolView(tool: Tool): ToolView {
   const blocks = tool.content ?? [];
@@ -404,7 +419,7 @@ export function toolView(tool: Tool): ToolView {
     if (b.type !== "diff" || typeof b.path !== "string" || typeof b.newText !== "string") return [];
     const before = lines(b.oldText);
     const after = lines(b.newText);
-    return [before.length + after.length <= DIFF_LINES && (before.length + 1) * (after.length + 1) <= DIFF_CELLS ? { path: b.path, before, after } : { path: b.path, text: clip([...before.map((l) => `- ${l}`), ...after.map((l) => `+ ${l}`)].join("\n"), "head") }];
+    return [before.length + after.length <= DIFF_LINES && (before.length + 1) * (after.length + 1) <= DIFF_CELLS ? { path: b.path, before, after } : { path: b.path, text: clip(changed(before, after), "head") }];
   });
   if (diffs.length) return { type: "diff", diffs, output: tool.status === "failed" && said !== null ? clip(said, "head") : null };
   const command = tool.kind === "execute" ? field(tool.input, "command") : null;

@@ -622,9 +622,10 @@ function App(props: { prefs: PrefsStore }) {
     const pushed = watching()?.selection;
     const ended = readUpTo({
       session: cur,
+      thread: desktop ? "main" : (nav()?.selection.thread ?? "main"),
       pushedMain: pushed?.machine === sel.machine && pushed.session === sel.session && pushed.thread === "main",
       shown: !settings.wanted() && (desktop ? mainWindow()?.state()?.visible === true : lifecycle() === "active" && detailOpen()),
-      online: coreFor(sel.machine)?.state() === "open",
+      online: coreFor(sel.machine)?.state() === "open" && coreFor(sel.machine)?.listed() === true,
       last: main.last(),
     });
     if (ended === null) return;

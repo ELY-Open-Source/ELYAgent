@@ -289,11 +289,13 @@ test("sidebarRows puts sessions that need the user on top, pinned ones first in 
 
 test("readUpTo marks a turn end read only while the pushed main thread is on screen with Core online and holds that end", () => {
   const ended = makeSession({ ended: 9, seen: 4 });
-  const on = { session: ended, pushedMain: true, shown: true, online: true, last: 9 };
+  const on = { session: ended, thread: "main", pushedMain: true, shown: true, online: true, last: 9 };
   expect(readUpTo(on)).toBe(9);
   // A phone in the background, a hidden window, a Worker pushed, Core offline or the end not yet read in: nothing.
   expect(readUpTo({ ...on, shown: false })).toBeNull();
   expect(readUpTo({ ...on, pushedMain: false })).toBeNull();
+  // T134 T86① (V82): a phone on a Worker page while the main thread's reads still end has the main thread pushed but not on screen.
+  expect(readUpTo({ ...on, thread: "reviewer" })).toBeNull();
   expect(readUpTo({ ...on, online: false })).toBeNull();
   expect(readUpTo({ ...on, last: 8 })).toBeNull();
   // Back in front, or online again after a reconnect, the same end is asked for again; once Core pushes seen, never.

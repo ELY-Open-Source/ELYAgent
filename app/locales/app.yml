@@ -485,6 +485,12 @@ flow.work.other.one:
 flow.work.other.other:
   en: "%{n} other tools"
   zh-CN: "其他工具 %{n} 次"
+flow.work.consult.one:
+  en: "%{n} consult"
+  zh-CN: "咨询 %{n} 次"
+flow.work.consult.other:
+  en: "%{n} consults"
+  zh-CN: "咨询 %{n} 次"
 flow.work.thought.one:
   en: "%{n} thought"
   zh-CN: "%{n} 段思考"

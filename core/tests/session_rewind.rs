@@ -154,6 +154,10 @@ async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone()
     sessions.send(&meta.id, "after".into(), Vec::new()).unwrap();
     settled(&sessions, &meta.id).await;
     let prompted = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable;
+    let late = sessions.rewind(&meta.id, None).await;
+    fs::write(project.join("a.txt"), "three\n").unwrap();
+    let before = files(&project);
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
     let undo_ref = git(&project, &["rev-parse", "--git-path", &format!("refs/ely/{}/undo", meta.id)]);
     let lock = project.join(format!("{}.lock", undo_ref.trim()));
     fs::write(&lock, "").unwrap();
@@ -189,6 +193,7 @@ async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone()
     assert!(matches!(locked, Err(SessionError::Files(_))), "recording the undo point failed: {locked:?}");
     assert_eq!(marked, Some(1), "the session publishes the rewind it is in");
     assert_eq!(prompted, None, "the next prompt ends the published rewind");
+    assert!(matches!(late, Err(SessionError::Invalid(_))), "an undo after the prompt ended the rewind: {late:?}");
     assert_eq!(undone, before, "undo puts back every file the rewind changed, byte for byte");
     assert_eq!((staged.as_str(), head_after), ("", head), "the user's index and HEAD are untouched");
     assert!(refs.lines().any(|r| r.ends_with("/undo")) && refs.lines().filter(|r| !r.ends_with("/undo")).count() == 5, "{refs}");
@@ -323,9 +328,9 @@ async fn a_rewind_that_fails_part_way_can_be_undone() {
     assert!(!cleared);
 }
 
-/// T72 ① (B437): an undo deletes the files its rewind brought back even after a prompt cleared the offer.
+/// T72 ① (B437): an undo deletes the files its rewind brought back; once a prompt ends the rewind, an undo is refused and moves no file (T134 T81②).
 #[tokio::test]
-async fn an_undo_after_a_prompt_still_deletes_files_the_rewind_brought_back() {
+async fn an_undo_deletes_files_the_rewind_brought_back_and_a_prompt_ends_it() {
     let root = workdir("rewind-late-undo");
     let project = root.clone();
     git(&project, &["init", "-q"]);
@@ -340,15 +345,20 @@ async fn an_undo_after_a_prompt_still_deletes_files_the_rewind_brought_back() {
     fs::remove_file(project.join("a.txt")).unwrap();
     sessions.rewind(&meta.id, Some(1)).await.unwrap();
     let back = project.join("a.txt").exists();
-    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
-    let offered = settled(&sessions, &meta.id).await.undoable;
     let undone = sessions.rewind(&meta.id, None).await;
     let gone = !project.join("a.txt").exists();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
+    let offered = settled(&sessions, &meta.id).await.undoable;
+    let late = sessions.rewind(&meta.id, None).await;
+    let kept = project.join("a.txt").exists();
     sessions.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert!(back && offered.is_none(), "back {back}, offered {offered:?}");
     assert!(undone.is_ok(), "{undone:?}");
     assert!(gone, "the undo left a.txt the rewind brought back");
+    assert!(matches!(late, Err(SessionError::Invalid(_))), "{late:?}");
+    assert!(kept, "a refused undo moved files");
 }
 
 /// T72 ① (B438): in an empty folder, an undo with nothing on either side of the restore keeps the new files.
@@ -509,4 +519,222 @@ async fn a_git_write_holds_off_turns_and_rewinds_until_it_ends() {
     assert!(matches!(inside, Err(SessionError::DirBusy { .. })), "{inside:?}");
     assert!(matches!(deleted, Err(SessionError::Running(_))), "{deleted:?}");
     assert!(after.is_ok(), "{after:?}");
+}
+
+/// T134 T81② (V09): a second rewind of the turn already rewound is refused and a second undo finds nothing, so neither moves the files or the undo point.
+#[tokio::test]
+async fn a_repeated_rewind_or_undo_changes_nothing() {
+    let root = workdir("rewind-twice");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(project.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let rewound = fs::read_to_string(project.join("a.txt")).unwrap();
+    let undo_ref = |p: &Path| git(p, &["rev-parse", &format!("refs/ely/{}/undo", meta.id)]);
+    let point = undo_ref(&project);
+    let again = sessions.rewind(&meta.id, Some(1)).await;
+    let point_after = undo_ref(&project);
+    sessions.rewind(&meta.id, None).await.unwrap();
+    let removed = git(&project, &["for-each-ref", &format!("refs/ely/{}/undo", meta.id)]);
+    let undone = files(&project);
+    let undone_a = fs::read_to_string(project.join("a.txt")).unwrap();
+    let twice = sessions.rewind(&meta.id, None).await;
+    let still = files(&project);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(again, Err(SessionError::Invalid(_))), "{again:?}");
+    assert_eq!(point_after, point);
+    assert_eq!((rewound.as_str(), undone_a.as_str()), ("v1\n", "v2\n"));
+    assert_eq!(removed.trim(), "", "a done undo removes its undo point");
+    assert!(matches!(twice, Err(SessionError::Invalid(_))), "a second undo brought the rewind back: {twice:?}");
+    assert_eq!(still, undone);
+}
+
+/// T134 T81② round 2: a rewind that failed part way is tried again keeping the undo point it set, so undo still returns to the files before the first try.
+#[tokio::test]
+async fn a_part_way_rewind_tried_again_keeps_its_undo_point() {
+    let root = workdir("rewind-retry");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::create_dir_all(project.join("sub")).unwrap();
+    let (a, b) = (project.join("a.txt"), project.join("sub").join("b.txt"));
+    fs::write(&a, "one\n").unwrap();
+    fs::write(&b, "one\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(&a, "two\n").unwrap();
+    fs::write(&b, "two\n").unwrap();
+    let before = files(&project);
+    let Some(held) = hold(&b) else {
+        sessions.delete(&meta.id).await.unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    };
+    let failed = sessions.rewind(&meta.id, Some(1)).await;
+    drop(held);
+    let retried = sessions.rewind(&meta.id, Some(1)).await;
+    let rewound = (fs::read_to_string(&a).unwrap(), fs::read_to_string(&b).unwrap());
+    let state = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let undone = sessions.rewind(&meta.id, None).await;
+    let after = files(&project);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(failed.is_err(), "the restore did not fail: {failed:?}");
+    assert!(retried.is_ok(), "{retried:?}");
+    assert_eq!(rewound, ("one\n".to_owned(), "one\n".to_owned()));
+    assert_eq!((state.undoable, state.partly), (Some(1), false));
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!(after, before, "undo returns to the files before the first try");
+}
+
+/// T134 T81② round 2: an undo point removed from outside while the session still offers it ends the offer at the next undo, leaves the files and what the agent is told as the rewind left them, and the turn can be rewound again.
+#[tokio::test]
+async fn an_undo_point_gone_ends_the_offer() {
+    let root = workdir("rewind-gone");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(project.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    git(&project, &["update-ref", "-d", &format!("refs/ely/{}/undo", meta.id)]);
+    let undo = sessions.rewind(&meta.id, None).await;
+    let kept = fs::read_to_string(project.join("a.txt")).unwrap();
+    let state = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let offered = state.undoable;
+    let again = sessions.rewind(&meta.id, Some(1)).await;
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(undo, Err(SessionError::Files(FilesError::NoCheckpoint(_)))), "{undo:?}");
+    assert_eq!(offered, None);
+    assert_eq!((kept.as_str(), state.run.rewound), ("v1\n", Some(Rewound::Turn(1))), "the files and what the agent is told stay the rewind's");
+    assert!(again.is_ok(), "{again:?}");
+}
+
+/// T134 T81② round 2: an undo saved but unable to remove its undo point is not done again by a client still offering it.
+#[tokio::test]
+async fn an_undo_whose_point_stays_is_not_done_twice() {
+    let root = workdir("rewind-stuck-undo");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(project.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let undo_ref = git(&project, &["rev-parse", "--git-path", &format!("refs/ely/{}/undo", meta.id)]);
+    let lock = project.join(format!("{}.lock", undo_ref.trim()));
+    fs::write(&lock, "").unwrap();
+    let first = sessions.rewind(&meta.id, None).await;
+    fs::remove_file(&lock).unwrap();
+    let restored = fs::read_to_string(project.join("a.txt")).unwrap();
+    fs::write(project.join("a.txt"), "v3\n").unwrap();
+    let second = sessions.rewind(&meta.id, None).await;
+    let kept = fs::read_to_string(project.join("a.txt")).unwrap();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(first, Err(SessionError::Files(_))), "{first:?}");
+    assert_eq!(restored, "v2\n");
+    assert!(matches!(second, Err(SessionError::Invalid(_))), "{second:?}");
+    assert_eq!(kept, "v3\n");
+}
+
+/// T134 T81② round 3: a retry keeps a file the first try left alone because it was ignored then, though the restored .gitignore no longer ignores it; undo brings back every file from before the first try.
+#[tokio::test]
+async fn a_retry_deletes_only_files_the_first_try_held() {
+    let root = workdir("rewind-retry-ignored");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::create_dir_all(project.join("sub")).unwrap();
+    let (a, b) = (project.join("a.txt"), project.join("sub").join("b.txt"));
+    fs::write(&a, "one\n").unwrap();
+    fs::write(&b, "one\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(&a, "two\n").unwrap();
+    fs::write(&b, "two\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\nbuild/\n").unwrap();
+    fs::create_dir_all(project.join("build")).unwrap();
+    fs::write(project.join("build").join("out.bin"), "bin\n").unwrap();
+    let before = files(&project);
+    let Some(held) = hold(&b) else {
+        sessions.delete(&meta.id).await.unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        return;
+    };
+    let failed = sessions.rewind(&meta.id, Some(1)).await;
+    let ignore = fs::read_to_string(project.join(".gitignore")).unwrap();
+    drop(held);
+    let retried = sessions.rewind(&meta.id, Some(1)).await;
+    let out = project.join("build").join("out.bin").exists();
+    let undone = sessions.rewind(&meta.id, None).await;
+    let after = files(&project);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(failed.is_err(), "the restore did not fail: {failed:?}");
+    assert_eq!(ignore, "data/\n", "the first try restored .gitignore");
+    assert!(retried.is_ok(), "{retried:?}");
+    assert!(out, "the retry deleted a file the first try left alone");
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!(after, before);
+}
+
+/// T134 T81② round 3: Core stopping between an undo's restore and its save leaves the rewind offered with its undo point, so the undo is done again and changes no file.
+#[tokio::test]
+async fn an_undo_cut_before_its_save_is_done_again() {
+    let root = workdir("rewind-undo-crash");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let data = root.join("data").join("sessions");
+    let sessions = open(&data);
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(project.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let saved = fs::read(data.join(&meta.id).join("session.json")).unwrap();
+    let undo = format!("refs/ely/{}/undo", meta.id);
+    let point = git(&project, &["rev-parse", &undo]);
+    sessions.rewind(&meta.id, None).await.unwrap();
+    drop(sessions);
+    fs::write(data.join(&meta.id).join("session.json"), &saved).unwrap();
+    git(&project, &["update-ref", &undo, point.trim()]);
+    let sessions = open(&data);
+    let again = sessions.rewind(&meta.id, None).await;
+    let a = fs::read_to_string(project.join("a.txt")).unwrap();
+    let state = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let left = git(&project, &["for-each-ref", &undo]);
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(again.is_ok(), "{again:?}");
+    assert_eq!(a, "v2\n");
+    assert_eq!((state.undoable, state.run.rewound), (None, Some(Rewound::Undone)));
+    assert_eq!(left.trim(), "");
 }

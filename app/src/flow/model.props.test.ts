@@ -88,7 +88,7 @@ test("I59 property: a tool call in a page shows its turn's changes row with the 
   });
 });
 
-test("I59 property: each turn's tool calls, thoughts and consults fold into its work, its text after them stays outside, and every block shows once", async () => {
+test("I59 property: each turn's tool calls, thoughts and consults fold into its work, its text after its last tool call or thought stays outside, and every block shows once", async () => {
   await forAll(400, (rng) => {
     const list = blocks(thread(rng, rng.int(1, 60)));
     const out = rows(list);
@@ -105,7 +105,7 @@ test("I59 property: each turn's tool calls, thoughts and consults fold into its 
       if (i < list.length && list[i].type !== "user" && list[i].type !== "retry") continue;
       const turn = list.slice(start, i);
       let upTo = -1;
-      for (const b of turn) if (b.type === "tool" || b.type === "thought" || b.type === "consult") upTo = Math.max(upTo, b.last);
+      for (const b of turn) if (b.type === "tool" || b.type === "thought") upTo = Math.max(upTo, b.last);
       for (const b of turn) if (b.type === "text") expect(inWork.has(b.key)).toBe(b.from < upTo);
       start = i + 1;
     }
@@ -152,5 +152,24 @@ test("I59 property: a diff shows as two sides only within its line and cell caps
     const fits = b + a <= DIFF_LINES && (b + 1) * (a + 1) <= DIFF_CELLS;
     expect("before" in d).toBe(fits);
     if ("text" in d) expect(d.text.text.split("\n").length <= CLIP_LINES).toBe(true);
+  });
+}, 60_000);
+
+test("T134 T79 property: a diff too large to compare shows its whole changed stretch, under a unified hunk header whose empty side names the line before", async () => {
+  await forAll(30, (rng, log) => {
+    const n = rng.int(DIFF_LINES + 1, DIFF_LINES * 2);
+    const x = [0, n, rng.int(0, n)][rng.int(0, 2)];
+    const y = rng.int(x, Math.min(n, x + 50));
+    const k = rng.int(y === x ? 1 : 0, 50);
+    log.push(`${n} lines, ${x}..${y} replaced by ${k}`);
+    const before = Array.from({ length: n }, (_, i) => `l${i}`);
+    const added = Array.from({ length: k }, (_, j) => `r${j}`);
+    const after = [...before.slice(0, x), ...added, ...before.slice(y)];
+    const view = toolView({ id: "t", kind: "edit", content: [{ type: "diff", path: "f", oldText: before.join("\n"), newText: after.join("\n") }] });
+    if (view.type !== "diff" || !("text" in view.diffs[0])) throw new Error("not a text diff");
+    const shown = view.diffs[0].text.text.split("\n");
+    const at = (count: number) => (count === 0 ? x : x + 1);
+    expect(view.diffs[0].text.hidden).toBe(0);
+    expect(shown).toEqual([`@@ -${at(y - x)},${y - x} +${at(k)},${k} @@`, ...before.slice(x, y).map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)]);
   });
 }, 60_000);

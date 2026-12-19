@@ -176,6 +176,22 @@ test("leave drops the connection when unwatch fails while still left, and keeps 
   core.close();
 });
 
+test("T134 T86② (V71): a session.update reply is applied, so the seen it carries ends the marking without waiting for a push", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+  const link = [...fake.links][0];
+  link.push({ type: "session", id: SESSION, session: { ...session(SESSION, "seen"), rev: 1, ended: 9, seen: 4 } });
+  await until(() => core.sessions()[0]?.rev === 1);
+  const marked = core.call("session.update", { session: SESSION, seen: 9 });
+  await until(() => fake.updates.length === 1);
+  link.push({ type: "reply", id: fake.updates[0].id, reply: { method: "session.update", result: { ...session(SESSION, "seen"), rev: 2, ended: 9, seen: 9 } } });
+  await marked;
+  expect(core.sessions()[0]?.seen).toBe(9);
+  core.close();
+});
+
 test("session metadata monotonic rev converges across out-of-order pushes, session.config replies, stale list snapshots, and Core restarts", async () => {
   const fake = new FakeCore();
   const core = new Core(fake.dial, async () => {});
