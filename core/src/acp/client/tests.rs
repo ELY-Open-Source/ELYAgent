@@ -159,6 +159,8 @@ fn worker_mode_lost_while_preparing_refuses_ready_and_option_lists_count_by_gene
     assert_eq!(listed(&mirrored, std::slice::from_ref(&model)), Some(String::new()));
     assert_eq!(listed(&separate, &[mode("default")]), None, "an option that never offered the Worker mode does not track it");
     assert_eq!(listed(&config, &[disguised]), Some(String::new()), "the same id outside the Mode category is not the Worker option");
+    let other = SessionConfigOption::select("persona", "Persona", "terse", vec![SessionConfigSelectOption::new("terse", "Terse")]).category(SessionConfigOptionCategory::Mode);
+    assert_eq!(listed(&mirrored, &[other, mode("plan")]), Some("plan".into()), "T139a: the Worker option is found by its id, not as the first Mode option");
 
     let first = Claim::take(&routes, "opencode", Policy::ReadOnly, Stage::Preparing).expect("claim");
     let old = first.epoch;

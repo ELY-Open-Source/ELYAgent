@@ -717,7 +717,7 @@ async fn until(sessions: &Sessions, id: &str, what: &str, want: impl Fn(&ely::se
     }
 }
 
-/// T114 (A75, acceptance 34, 54): a Goal turn that hits a usage limit (before a login message) waits for the reset its error names (30 minutes when none) without spending a failure retry, holds queued messages, keeps waiting across a restart and wakes at its moment, yields to Goal's own limit (noted, queue sent), turns stuck after 24 hours of limits, and the retry sends the turn again behind the retry note.
+/// T114 (A75, acceptance 34, 54): a Goal turn that hits a usage limit (before a login message) waits for the reset its error names (30 minutes when none) without spending a failure retry, holds queued messages, keeps waiting across a restart and wakes at its moment, yields to Goal's own limit (noted, queue sent), sends the queue and turns stuck after 24 hours of limits, and the retry sends the turn again behind the retry note.
 #[tokio::test]
 async fn t114_goal_waits_out_a_usage_limit_across_a_restart_and_retries_behind_the_note() {
     let dir = workdir("goal-usage-limit");
@@ -744,7 +744,10 @@ async fn t114_goal_waits_out_a_usage_limit_across_a_restart_and_retries_behind_t
     let resumed = until(&restarted, &id, "the restart never resumed the wait", |m| m.status == Status::Running).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let still = restarted.list().into_iter().find(|m| m.id == id).unwrap();
-    let early = fs::read_to_string(&log).unwrap_or_default();
+    let early = match fs::read_to_string(&log) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read.unwrap(),
+    };
 
     fs::write(&limit, "Rate limit exceeded").unwrap();
     let unknown = restart(&first, &dir.join("s3"), &id, &settings, |s| s["retry_at"] = json!(1));
@@ -774,8 +777,10 @@ async fn t114_goal_waits_out_a_usage_limit_across_a_restart_and_retries_behind_t
     let day = restart(&first, &dir.join("s4"), &id, &settings, |s| {
         s["retry_at"] = json!(1);
         s["limited"] = json!(unix_ms() - 25 * 3600 * 1000);
+        s["limit"] = json!({"turns": 2});
+        s["goal_turns"] = json!(1);
     });
-    let stuck = until(&day, &id, "24 hours of limits never turned stuck", |m| m.status == Status::Stuck).await;
+    let stuck = until(&day, &id, "24 hours of limits never sent the queue and turned stuck", |m| m.status == Status::Stuck && m.queue.is_empty()).await;
 
     fs::remove_file(&limit).unwrap();
     let wake = unix_ms() + 3000;

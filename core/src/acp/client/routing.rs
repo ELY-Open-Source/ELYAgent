@@ -70,7 +70,7 @@ pub(super) fn listed(w: &Worker, options: &[SessionConfigOption]) -> Option<Stri
         return None;
     }
     let id = w.option.as_deref()?;
-    let option = event::option(options, SessionConfigOptionCategory::Mode).filter(|o| o.id.to_string() == id);
+    let option = options.iter().find(|o| o.id.to_string() == id).filter(|o| o.category == Some(SessionConfigOptionCategory::Mode));
     Some(option.and_then(event::current).unwrap_or_default())
 }
 

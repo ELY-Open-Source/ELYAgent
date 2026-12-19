@@ -512,9 +512,9 @@ pub struct Automation {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[serde(deny_unknown_fields)]
 pub enum Rule {
-    /// Once at a local `YYYY-MM-DDTHH:MM`.
+    /// Once at a local `YYYY-MM-DDTHH:MM`, in the years 1971 to 9997.
     Once { at: String },
-    /// Every `minutes` (at least 5) from when the rule was saved.
+    /// Every `minutes` (5 to 525600) from when the rule was saved.
     Every { minutes: u32 },
     /// Each day at a local `HH:MM`, only on `days` (1 Monday to 7 Sunday) when any are given.
     Daily {

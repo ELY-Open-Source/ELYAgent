@@ -134,7 +134,7 @@ proptest! {
                 match op {
                     Op::Config(m, l) => match sessions.set_config(&id, m.map(str::to_owned), l.map(str::to_owned), None) {
                         Ok(_) => (model, level) = (*m, *l),
-                        Err(e) if cold && l.is_none() && level.is_some() => drop(e),
+                        Err(e) if cold && l.is_none() && level.is_some() && unknown_default(&sessions, &id, *m, &e) => drop(e),
                         Err(e) => wrong.push(format!("step {n} {op:?} refused: {e:?}")),
                     },
                     Op::Restart => {
@@ -161,6 +161,18 @@ proptest! {
             assert!(wrong.is_empty(), "sticky {sticky}, first {first:?}, ops {ops:?}: {wrong:#?}");
         });
     }
+}
+
+/// True when `e` is the cold level clear's refusal and the session holds no default level for the model it would run on.
+fn unknown_default(sessions: &Sessions, id: &str, model: Option<&str>, e: &SessionError) -> bool {
+    let meta = sessions.list().into_iter().find(|m| m.id == id).unwrap();
+    let target = model.map(str::to_owned).or(meta.run.default_model.clone());
+    let known = match &target {
+        Some(m) => meta.run.default_levels.contains_key(m),
+        None => meta.run.default_levels.len() == 1,
+    };
+    let refused = matches!(e, SessionError::Agent(e) if matches!(e.downcast_ref::<ely::acp::AcpError>(), Some(ely::acp::AcpError::ConfigRejected { id, value, .. }) if id == "thought_level" && value == "default"));
+    refused && !known
 }
 
 /// Rewrites the stored session.json through `edit`.
@@ -273,4 +285,45 @@ async fn cold_clears_check_the_default_model_where_it_is_applied() {
     idle(&sessions).await;
     drop(sessions);
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// T139a review (T119): a level set that moves the agent off the model, cold or hot, and a hot level clear after the agent's option list went empty end the turn with an error instead of running on what Meta does not show.
+#[test]
+fn a_model_moved_by_its_level_or_an_empty_option_list_fails_the_turn() {
+    run(async {
+        let root = case("config-kept");
+        let work = root.join("work");
+        fs::create_dir_all(work.join("m")).unwrap();
+        let moved = open_with(&root, MODELS, false, &["--level-resets-model"]);
+        let cold = create(&moved, &work, Some("m4"), Some("low"));
+        let cold_got = reported(&moved, &cold, "t0").await;
+        moved.set_config(&cold, None, None, None).unwrap();
+        let plain = reported(&moved, &cold, &turn(&moved, &cold, 1)).await;
+        moved.set_config(&cold, Some("m4".to_owned()), Some("low".to_owned()), None).unwrap();
+        let hot_got = reported(&moved, &cold, &turn(&moved, &cold, 2)).await;
+        moved.delete(&cold).await.unwrap();
+        idle(&moved).await;
+        drop(moved);
+        let emptied = open_with(&root, MODELS, false, &["--empty-on", "1"]);
+        let id = create(&emptied, &work, None, Some("high"));
+        let first = reported(&emptied, &id, "t0").await;
+        emptied.set_config(&id, None, None, None).unwrap();
+        let cleared = reported(&emptied, &id, &turn(&emptied, &id, 1)).await;
+        let picked = create(&emptied, &work.join("m"), Some("m4"), None);
+        reported(&emptied, &picked, "t0").await.unwrap();
+        emptied.set_config(&picked, None, None, None).unwrap();
+        let unpicked = reported(&emptied, &picked, &turn(&emptied, &picked, 1)).await;
+        emptied.delete(&picked).await.unwrap();
+        emptied.delete(&id).await.unwrap();
+        idle(&emptied).await;
+        drop(emptied);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(cold_got.as_ref().is_err_and(|e| e.contains("m4")), "{cold_got:?}");
+        assert_eq!(plain.as_deref(), Ok("m1/medium"), "with nothing to set the turn runs");
+        assert!(hot_got.as_ref().is_err_and(|e| e.contains("m4")), "{hot_got:?}");
+        assert_eq!(first.as_deref(), Ok("m1/high"));
+        assert!(cleared.as_ref().is_err_and(|e| e.contains("thought_level")), "{cleared:?}");
+        assert!(unpicked.as_ref().is_err_and(|e| e.contains("model")), "{unpicked:?}");
+    });
 }

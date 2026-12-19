@@ -48,20 +48,12 @@ fn fail(id: Value, code: i64, why: String) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": why}})
 }
 
-/// The envelope of one request, parsed once; a present `params` must be an object.
+/// The envelope of one request, parsed once from an object whose jsonrpc is "2.0"; a present `params` must be an object.
 #[derive(Deserialize)]
 struct Request {
-    #[serde(rename = "jsonrpc")]
-    _jsonrpc: Version,
     method: String,
     #[serde(default, deserialize_with = "object")]
     params: Option<Map<String, Value>>,
-}
-
-#[derive(Deserialize)]
-enum Version {
-    #[serde(rename = "2.0")]
-    Two,
 }
 
 fn object<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Map<String, Value>>, D::Error> {
@@ -74,12 +66,15 @@ fn invalid(session: &str, message: &Value, id: Value, kind: &str, why: String) -
     Some(fail(id, -32600, format!("invalid request: {why}")))
 }
 
-/// The reply to one message; none for a notification. A message without jsonrpc "2.0", a string method, an object params if any and an integer or string id if any gets -32600 and is not run.
+/// The reply to one message; none for a notification. A message that is not an object with jsonrpc the string "2.0", a string method, an object params if any and an integer or string id if any gets -32600 and is not run.
 fn answer(session: &str, message: &Value) -> Option<Value> {
     let id = match message.get("id") {
         Some(id) if !(id.is_i64() || id.is_u64() || id.is_string()) => return invalid(session, message, Value::Null, "id", "the id must be an integer or a string".to_owned()),
         id => id.cloned(),
     };
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return invalid(session, message, id.unwrap_or(Value::Null), "jsonrpc", "a message must be an object with jsonrpc the string \"2.0\"".to_owned());
+    }
     let request: Request = match Request::deserialize(message) {
         Ok(request) => request,
         Err(e) => return invalid(session, message, id.unwrap_or(Value::Null), "envelope", e.to_string()),
@@ -93,14 +88,17 @@ fn answer(session: &str, message: &Value) -> Option<Value> {
             Ok(json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "ely", "version": env!("CARGO_PKG_VERSION")}}))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => tools(session).map(|tools| json!({"tools": tools})).map_err(|e| (-32603, format!("{e:#}"))),
+        "tools/list" => tools(session).map(|tools| json!({"tools": tools})).map_err(|e| {
+            error!(%session, error = %e, "ely mcp tools/list failed");
+            (-32603, format!("{e:#}"))
+        }),
         "tools/call" => Ok(call(session, &params)),
         method => Err((-32601, format!("method not found: {method}"))),
     };
     Some(match result {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, why)) => {
-            error!(%session, code, %why, "ely mcp request failed");
+            error!(%session, code, method = %request.method, "ely mcp request failed");
             fail(id, code, why)
         }
     })
@@ -136,7 +134,7 @@ fn call(session: &str, params: &Value) -> Value {
             (text, false)
         }
         Err(e) => {
-            error!(%session, tool = name, error = %e, "ely mcp tool failed");
+            error!(%session, tool = name, error = %e, "ely mcp tool failed; the reason went to the agent");
             (format!("{e:#}"), true)
         }
     };
@@ -154,7 +152,7 @@ fn run(session: &str, name: &str, mut args: Value) -> anyhow::Result<String> {
         args["op"] = Value::String(op.to_owned());
         let r: AutomationRequest = serde_json::from_value(args).context("arguments")?;
         match request::<AutomationReply>("/api/automations", &r)? {
-            AutomationReply::Error(e) => anyhow::bail!(e),
+            AutomationReply::Error(e) => Err(anyhow::anyhow!(e).context("Core refused the automation request")),
             AutomationReply::Saved(entry) => Ok(serde_json::to_string_pretty(&entry)?),
             AutomationReply::Listed(entries) => Ok(serde_json::to_string_pretty(&entries)?),
             AutomationReply::Deleted(id) => Ok(json!({"deleted": id}).to_string()),
@@ -169,8 +167,8 @@ fn run(session: &str, name: &str, mut args: Value) -> anyhow::Result<String> {
             let r: SkillRequest = serde_json::from_value(args).context("arguments")?;
             match request::<SkillReply>("/api/skills", &r)? {
                 SkillReply::Skill { name, dir, body } => Ok(serde_json::to_string_pretty(&json!({"name": name, "dir": dir, "body": body}))?),
-                SkillReply::Error(e) => anyhow::bail!(e),
-                other => anyhow::bail!("unexpected answer from Core to use_skill: {other:?}"),
+                SkillReply::Error(e) => Err(anyhow::anyhow!(e).context("Core refused the skill request")),
+                other => Err(anyhow::anyhow!("{other:?}").context("unexpected answer from Core to use_skill")),
             }
         }
         _ => anyhow::bail!("unknown tool {name:?}"),

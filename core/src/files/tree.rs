@@ -212,7 +212,7 @@ fn folder_ignores(folder: &Path, applies: bool) -> Result<(), FilesError> {
     walker_exclude(folder, applies)
 }
 
-/// Checks the ignore files the walker reads for `dir` and its ancestors, the exclude file git reads in a repository, and the global excludes file.
+/// Checks the ignore files the walker reads for `dir` and its ancestors, the exclude file git reads in a repository, and the global excludes files git and the walker each find.
 fn ignore_files(dir: &Path, in_repo: bool, repo_rules: bool) -> Result<(), FilesError> {
     let mut applies = true;
     for folder in dir.ancestors() {
@@ -232,9 +232,13 @@ fn ignore_files(dir: &Path, in_repo: bool, repo_rules: bool) -> Result<(), Files
         true => std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()).map(|x| Path::new(&x).join("git")).or_else(|| std::env::home_dir().map(|h| h.join(".config/git"))).map(|g| g.join("ignore")),
     };
     match global {
-        Some(global) => ignore_file(&global, true),
+        Some(global) => ignore_file(&global, true)?,
+        None => warn!("no home folder; the global excludes file is not checked"),
+    }
+    match ignore::gitignore::gitconfig_excludes_path() {
+        Some(walker) => ignore_file(&walker, true),
         None => {
-            warn!("no home folder; the global excludes file is not checked");
+            warn!("no home folder; the walker's global excludes file is not checked");
             Ok(())
         }
     }

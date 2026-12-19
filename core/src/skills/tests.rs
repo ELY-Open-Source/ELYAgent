@@ -183,6 +183,29 @@ fn t110_a_skill_folder_whose_path_is_not_utf8_is_left_out() {
     assert_eq!(odd.as_deref(), Some("no skill named odd"));
 }
 
+/// T139a review: turning skills off stops before skills.json would pass its read limit, and a bad SKILL.md with a huge name lists with a short problem.
+#[test]
+fn t139a_skills_json_and_problems_stay_within_their_limits() {
+    let data = dir("skills-limits");
+    let names = |n: usize| (0..n).map(|i| format!("{i:0>60}")).collect::<BTreeSet<_>>();
+    let size = |n: usize| serde_json::to_vec_pretty(&Stored { disabled: names(n) }).unwrap().len() as u64;
+    let each = size(2) - size(1);
+    let written = 1 + ((LARGEST - size(1)) / each) as usize;
+    fs::write(data.join(FILE), serde_json::to_vec_pretty(&Stored { disabled: names(written) }).unwrap()).unwrap();
+    let refused = set(&data, &format!("{written:0>60}"), false).unwrap_err();
+    let still = off(&data).map(|d| d.len());
+    let back = set(&data, &format!("{:0>60}", 0), true);
+    let base = data.join("home");
+    skill(&base, "big", &named(&"n".repeat(500_000), ""));
+    let listed = list(&data, Some(&base), &[], true).unwrap();
+    fs::remove_dir_all(&data).unwrap();
+    assert!(matches!(&refused, SkillError::Invalid(m) if m.contains("would pass")), "{refused:?}");
+    assert_eq!(still.unwrap(), written, "the file still reads after the refused write");
+    assert!(back.is_ok(), "{back:?}");
+    let problem = listed[0].problem.as_deref().unwrap_or_default();
+    assert!(!problem.is_empty() && problem.chars().count() <= PROBLEM, "{} characters", problem.chars().count());
+}
+
 #[test]
 fn t110_pages_hold_every_skill_once_in_path_order() {
     let entry = |i: usize| SkillEntry { name: format!("s{i}"), description: "d".repeat(1000), path: format!("p{i:04}"), folder: None, enabled: true, problem: None };

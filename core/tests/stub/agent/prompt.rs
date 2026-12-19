@@ -171,6 +171,9 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
         let opts = stub_config(&script.config_models, script.levels_only.as_deref(), &drifted_model, &drifted_level);
         cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(opts))))?;
     }
+    if script.empty_on == Some(prompt_n) {
+        cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(Vec::new()))))?;
+    }
     if prompt_n == 1
         && let Some(marker) = script.idle_drift_marker.clone()
         && (!script.config_models.is_empty() || script.levels_only.is_some())

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -55,7 +56,7 @@ impl Sessions {
         self.lock().get(id).filter(|s| !s.deleting).map(|s| s.meta.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))
     }
 
-    /// Once a run of a still saved automation has neither a turn nor a follow-up: ends its agent process, then deletes the automation's idle, unpinned runs beyond the newest RUNS; a deleted automation's runs are left as plain sessions.
+    /// Once a run of a still saved automation has neither a turn nor a follow-up: ends its agent process, then deletes the automation's idle, unpinned runs beyond the newest RUNS, rank and saved automation checked as each deletion begins; a deleted automation's runs are left as plain sessions.
     pub(super) async fn retire(self: Arc<Self>, id: String, automation: String) {
         match crate::automations::saved(&self.data, &automation) {
             Ok(true) => {}
@@ -74,17 +75,29 @@ impl Sessions {
         let old: Vec<String> = {
             let live = self.lock();
             let mut runs: Vec<&Meta> = live.values().map(|s| &s.meta).filter(|m| m.automation.as_deref() == Some(automation.as_str())).collect();
-            runs.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
-            runs.into_iter().skip(RUNS).map(|m| m.id.clone()).collect()
+            runs.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+            runs.into_iter().map(|m| m.id.clone()).collect()
         };
-        let ended = |s: &Live| {
-            s.meta.automation.as_deref() == Some(automation.as_str()) && s.meta.status != Status::Running && !s.meta.pinned && s.turn.is_none() && !s.rewinding && !s.stopping
-                && !s.asking && s.asks.is_empty() && s.meta.queue.is_empty() && !s.seats.values().any(super::swarm::Seat::busy) && s.git.try_lock().is_ok()
+        let ended = |live: &HashMap<String, Live>, s: &Live| {
+            let mine = |o: &&Live| o.meta.automation.as_deref() == Some(automation.as_str()) && !o.deleting;
+            let newer = live.values().filter(mine).filter(|o| (o.meta.created, &o.meta.id) > (s.meta.created, &s.meta.id)).count();
+            let idle = s.meta.automation.as_deref() == Some(automation.as_str()) && s.meta.status != Status::Running && !s.meta.pinned && s.turn.is_none() && !s.rewinding && !s.stopping
+                && !s.asking && s.asks.is_empty() && s.meta.queue.is_empty() && !s.seats.values().any(super::swarm::Seat::busy) && s.git.try_lock().is_ok();
+            if newer < RUNS || !idle {
+                return false;
+            }
+            match crate::automations::saved(&self.data, &automation) {
+                Ok(saved) => saved,
+                Err(e) => {
+                    error!(session = %s.meta.id, %automation, error = %e, "cannot read the automations; the run is kept");
+                    false
+                }
+            }
         };
         for old in old {
             match self.remove(&old, ended).await {
                 Ok(true) => info!(session = %old, %automation, "automation run past the newest {RUNS} deleted"),
-                Ok(false) => info!(session = %old, %automation, "automation run past the newest {RUNS} kept: busy, pinned, queued or asked"),
+                Ok(false) => debug!(session = %old, %automation, "automation run kept: among the newest {RUNS}, busy, pinned, queued, asked, or its automation deleted"),
                 Err(SessionError::NotFound(_)) => info!(session = %old, %automation, "automation run past the newest {RUNS} already deleted"),
                 Err(e) => error!(session = %old, %automation, error = %e, "cannot delete an automation run past the newest {RUNS}"),
             }
@@ -173,17 +186,18 @@ impl Sessions {
 impl Sessions {
     /// Stops the session, ends its agent and removes its files; no turn can start once deletion begins, and once the agent is stopped it runs to the end even if the caller goes away.
     pub async fn delete(self: &Arc<Self>, id: &str) -> Result<(), SessionError> {
-        self.remove(id, |_| true).await.map(drop)
+        self.remove(id, |_, _| true).await.map(drop)
     }
 
-    /// Deletes the session as `delete` does if `when` holds for it as deletion begins, checked under the same lock; false when it does not.
-    pub(super) async fn remove(self: &Arc<Self>, id: &str, when: impl Fn(&Live) -> bool) -> Result<bool, SessionError> {
+    /// Deletes the session as `delete` does if `when` holds for it, among all sessions, as deletion begins, checked under the same lock; false when it does not.
+    pub(super) async fn remove(self: &Arc<Self>, id: &str, when: impl Fn(&HashMap<String, Live>, &Live) -> bool) -> Result<bool, SessionError> {
         let working = {
             let mut live = self.lock();
-            let session = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            if !when(session) {
+            let session = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            if !when(&live, session) {
                 return Ok(false);
             }
+            let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if session.rewinding || session.git_writing.load(Ordering::SeqCst) {
                 return Err(SessionError::Running(id.to_owned()));
             }

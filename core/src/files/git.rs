@@ -166,8 +166,48 @@ pub(super) fn paths(out: Vec<u8>) -> Result<Vec<OsString>, FilesError> {
         .collect()
 }
 
+/// How long `git ls-files --others` may run; it reads every .gitignore it passes, and a FIFO one holds it.
+const UNTRACKED: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Untracked, not ignored paths; past UNTRACKED git is ended and the listing fails.
 pub(super) fn untracked(dir: &Path) -> Result<Vec<OsString>, FilesError> {
-    paths(run(dir, ["ls-files", "--others", "--exclude-standard", "-z"], &[0])?)
+    use std::io::Read;
+    let line = "ls-files --others --exclude-standard -z";
+    let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
+    let mut child = command(dir, line.split(' '), &[]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, line, e))?;
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else { return Err(fail(io::Error::other("no output pipes"))) };
+    let deadline = std::time::Instant::now() + UNTRACKED;
+    let (status, out, err) = std::thread::scope(|scope| {
+        let out = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            stdout.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let err = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Ok(None) => {
+                    warn!(dir = %dir.display(), secs = UNTRACKED.as_secs(), "git ls-files did not finish; ended");
+                    let ended = child.kill().and_then(|()| child.wait());
+                    break ended.and_then(|_| Err(io::Error::other(format!("did not finish in {} s; a .gitignore that is a FIFO or device holds it", UNTRACKED.as_secs()))));
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        let joined = |h: std::thread::ScopedJoinHandle<'_, io::Result<Vec<u8>>>| h.join().unwrap_or_else(|_| Err(io::Error::other("output reader panicked")));
+        (status, joined(out), joined(err))
+    });
+    let status = status.map_err(fail)?;
+    let (out, err) = (out.map_err(fail)?, err.map_err(fail)?);
+    if !status.success() {
+        return Err(FilesError::Git(format!("git {line} exited with {status}: {}", String::from_utf8_lossy(&err).trim())));
+    }
+    debug!(dir = %dir.display(), command = %line, bytes = out.len(), "git ran");
+    paths(out)
 }
 
 /// The diff from `revs[0]` to the working tree, or to `revs[1]`, limited to `dir` and `PAGE_BYTES`.

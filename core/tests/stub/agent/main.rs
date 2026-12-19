@@ -174,6 +174,12 @@ struct Script {
     /// With `--mode-option`, setting `mode` resets the model and level to the first model's defaults and setting another option leaves the mode.
     #[arg(long)]
     mode_resets_model: bool,
+    /// Setting `thought_level` also moves the model back to the first one.
+    #[arg(long)]
+    level_resets_model: bool,
+    /// After answering the Nth prompt, send a `ConfigOptionUpdate` with no options.
+    #[arg(long)]
+    empty_on: Option<u32>,
     /// Declare `mcpCapabilities.http` and `.sse` in `initialize`.
     #[arg(long)]
     mcp_caps: bool,
@@ -304,7 +310,7 @@ async fn main() -> Result<(), Error> {
     let (new_models, load_models) = (script.config_models.clone(), script.config_models.clone());
     let cfg_models = if script.models_after_set.is_empty() { script.config_models.clone() } else { script.models_after_set.clone() };
     let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
-    let (cfg_load, new_load, sticky_level, mode_resets_model) = (script.load.clone(), script.load.clone(), script.sticky_level, script.mode_resets_model);
+    let (cfg_load, new_load, sticky_level, mode_resets_model, level_resets_model) = (script.load.clone(), script.load.clone(), script.sticky_level, script.mode_resets_model, script.level_resets_model);
     let (rich, mcp_caps) = (script.rich, script.mcp_caps);
     let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
     let (new_gate, fork_gate) = (script.new_gate.clone(), script.fork_gate.clone());
@@ -541,6 +547,9 @@ async fn main() -> Result<(), Error> {
                                     return responder.respond_with_error(Error::invalid_params().data(format!("unsupported thought_level: {val}")));
                                 }
                                 entry.1 = val;
+                                if level_resets_model {
+                                    entry.0 = first.clone();
+                                }
                             }
                             "mode" if cfg_mode_option.is_some() => {
                                 cfg_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), val.clone());
@@ -603,10 +612,18 @@ async fn main() -> Result<(), Error> {
                     warn!(prompt = n, code = CRASH, "scripted crash");
                     std::process::exit(CRASH);
                 }
-                if let Some(limit) = script.limit_file.as_ref().filter(|f| f.exists()) {
-                    let why = std::fs::read_to_string(limit).map_err(|e| Error::internal_error().data(e.to_string()))?;
-                    warn!(prompt = n, %why, "scripted usage limit");
-                    return responder.respond_with_error(Error::internal_error().data(why));
+                if let Some(limit) = &script.limit_file {
+                    match std::fs::read_to_string(limit) {
+                        Ok(why) => {
+                            warn!(prompt = n, %why, "scripted usage limit");
+                            return responder.respond_with_error(Error::internal_error().data(why));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            error!(prompt = n, error = %e, "cannot read the limit file");
+                            return responder.respond_with_error(Error::internal_error().data(format!("read the limit file: {e}")));
+                        }
+                    }
                 }
                 let signal = prompt_state.cancel_signal(&prompt.session_id.to_string());
                 let text = prompt::reply(&prompt);

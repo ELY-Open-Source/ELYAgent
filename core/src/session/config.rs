@@ -113,6 +113,17 @@ fn has_choice(config: &[SessionConfigOption], category: SessionConfigOptionCateg
     })
 }
 
+/// Refuses a config whose model moved off `expect`, the model set before the level, while the level was set.
+fn kept(config: &[SessionConfigOption], expect: Option<&str>) -> Result<(), AcpError> {
+    let Some(expect) = expect else { return Ok(()) };
+    let current = current_of(config, SessionConfigOptionCategory::Model);
+    if current.as_deref() == Some(expect) {
+        return Ok(());
+    }
+    warn!(expected = %expect, ?current, "the agent left the model while its level was set");
+    Err(AcpError::ConfigRejected { id: option_id_or(config, SessionConfigOptionCategory::Model, "model"), value: expect.to_owned(), current })
+}
+
 async fn apply_one(
     conn: &Connection,
     session_id: &str,
@@ -215,6 +226,7 @@ pub(super) async fn open_session(
             default_levels.entry(level_key(resolved_m.as_deref()).to_owned()).or_insert(obs_level);
         }
     }
+    let expect_model = current_of(&config, SessionConfigOptionCategory::Model);
     match level.as_deref() {
         Some(l) => {
             let (res, next) = apply_one(conn, &session.id, config, SessionConfigOptionCategory::ThoughtLevel, l).await;
@@ -251,6 +263,9 @@ pub(super) async fn open_session(
         }
     }
 
+    if let Err(e) = kept(&config, expect_model.as_deref()) {
+        return (Err(e), Some(config));
+    }
     let applied = AppliedConfig {
         model: wanted.clone(),
         level: level.clone(),
@@ -292,6 +307,10 @@ async fn reconfigure(
         let target_model = match model.as_deref() {
             Some(m) => Some(m.to_owned()),
             None => match current_of(&config, SessionConfigOptionCategory::Model) {
+                None if applied.model.is_some() => {
+                    warn!(session = %session_id, "model reset refused: the agent's option list has no model now");
+                    return (Err(AcpError::ConfigRejected { id: "model".to_owned(), value: "default".to_owned(), current: None }), config);
+                }
                 None => None,
                 Some(cur) => match applied.default_model.as_deref() {
                     Some(def) if has_choice(&config, SessionConfigOptionCategory::Model, def) => {
@@ -328,6 +347,7 @@ async fn reconfigure(
         }
     }
 
+    let expect_model = current_of(&config, SessionConfigOptionCategory::Model);
     if model_changed || level_changed {
         match level.as_deref() {
             Some(l) => {
@@ -338,6 +358,10 @@ async fn reconfigure(
                 }
             }
             None => {
+                if applied.level.is_some() && current_of(&config, SessionConfigOptionCategory::ThoughtLevel).is_none() {
+                    warn!(session = %session_id, "level reset refused: the agent's option list has no thought level now");
+                    return (Err(AcpError::ConfigRejected { id: "thought_level".to_owned(), value: "default".to_owned(), current: None }), config);
+                }
                 if let Some(cur_level) = current_of(&config, SessionConfigOptionCategory::ThoughtLevel) {
                     let cur_model = current_of(&config, SessionConfigOptionCategory::Model);
                     match default_levels.get(level_key(cur_model.as_deref())).and_then(|d| d.as_deref()) {
@@ -367,6 +391,9 @@ async fn reconfigure(
         }
     }
 
+    if let Err(e) = kept(&config, expect_model.as_deref()) {
+        return (Err(e), config);
+    }
     let next_applied = AppliedConfig {
         model: model.clone(),
         level: level.clone(),

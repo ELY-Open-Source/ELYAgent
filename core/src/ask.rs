@@ -281,14 +281,55 @@ fn post<T: DeserializeOwned>(core: &CoreFile, path: &str, body: &str, deadline: 
         Err(e) => return Ok(Sent::Unanswered { timed_out: false, error: anyhow::Error::new(e).context("answer from Core is not UTF-8") }),
     };
     let Some((head, body)) = response.split_once("\r\n\r\n") else {
-        return Ok(Sent::Unanswered { timed_out: false, error: anyhow::anyhow!("incomplete answer from Core: {response:?}") });
+        return Ok(Sent::Unanswered { timed_out: false, error: anyhow::anyhow!("{response:?}").context("incomplete answer from Core") });
     };
     let status = head.lines().next().unwrap_or_default();
     if status.split_whitespace().nth(1) != Some("200") {
-        bail!("Core answered {status}: {body}");
+        return Err(anyhow::anyhow!("{body}").context(format!("Core answered {status}")));
     }
     Ok(match serde_json::from_str(body) {
         Ok(answer) => Sent::Answer(answer),
-        Err(e) => Sent::Unanswered { timed_out: false, error: anyhow::Error::new(e).context(format!("parse the answer from Core: {body}")) },
+        Err(e) => Sent::Unanswered { timed_out: false, error: anyhow::Error::new(e).context(body.to_owned()).context("parse the answer from Core") },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use super::{CoreFile, Sent, post};
+
+    /// Answers one request with `answer` and returns the port.
+    fn core(answer: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        port
+    }
+
+    /// T139a review (T113): a refused or unreadable answer keeps Core's body out of the error's top line, which `ely mcp` logs, and in its chain, which the agent gets.
+    #[test]
+    fn t139a_an_answer_body_stays_below_the_top_of_the_error() {
+        let ask = |answer: &'static str| {
+            let file = CoreFile { port: core(answer), token: "t".to_owned() };
+            match post::<serde_json::Value>(&file, "/api/skills", "{}", Instant::now() + Duration::from_secs(10)) {
+                Err(e) | Ok(Sent::Unanswered { error: e, .. }) => (format!("{e}"), format!("{e:#}")),
+                Ok(Sent::Answer(a)) => panic!("{a}"),
+            }
+        };
+        let refused = ask("HTTP/1.1 422 Unprocessable\r\nConnection: close\r\n\r\nSECRET-REFUSED");
+        let garbled = ask("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nSECRET-GARBLED");
+        let cut = ask("HTTP/1.1 200 OK SECRET-CUT");
+        for (top, chain) in [&refused, &garbled, &cut] {
+            assert!(!top.contains("SECRET") && chain.contains("SECRET"), "{top} / {chain}");
+        }
+        assert_eq!(refused.0, "Core answered HTTP/1.1 422 Unprocessable");
+    }
 }

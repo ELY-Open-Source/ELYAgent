@@ -4,21 +4,20 @@ use jiff::civil::Time;
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
 
-/// The reset moment the error names: `|<Unix seconds>`, `try again in <duration>`, `try again at <time>` or `resets <time>`; a clock time needs `zone` unless the error names a known one in parentheses.
+/// The latest reset moment the error names anywhere: a `|`-separated field of 10 or more digits of Unix seconds, `try again in <duration>`, `try again at <time>` or `resets <time>`; a clock time needs `zone` unless the error names a known one in parentheses.
 pub fn reset(error: &str, now: Timestamp, zone: Option<&TimeZone>) -> Option<Timestamp> {
     let error = error.to_lowercase();
-    if let Some((_, tail)) = error.rsplit_once('|') {
-        let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-        if let Some(at) = digits.parse().ok().and_then(|s| Timestamp::from_second(s).ok()) {
-            return Some(at);
-        }
-    }
-    let wait = after(&error, "try again in ").and_then(duration).and_then(|d| now.checked_add(d).ok());
-    wait.or_else(|| ["try again at ", "resets "].into_iter().filter_map(|key| after(&error, key)).find_map(|rest| moment(rest, now, zone)))
+    let unix = error.split('|').skip(1).filter_map(|field| {
+        let digits: String = field.trim_start().chars().take_while(char::is_ascii_digit).collect();
+        (digits.len() >= 10).then(|| digits.parse().ok().and_then(|s| Timestamp::from_second(s).ok())).flatten()
+    });
+    let waits = after(&error, "try again in ").filter_map(duration).filter_map(|d| now.checked_add(d).ok());
+    let moments = ["try again at ", "resets "].into_iter().flat_map(|key| after(&error, key)).filter_map(|rest| moment(rest, now, zone));
+    unix.chain(waits).chain(moments).max()
 }
 
-fn after<'a>(error: &'a str, key: &str) -> Option<&'a str> {
-    error.find(key).map(|i| &error[i + key.len()..])
+fn after<'a>(error: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    error.match_indices(key).map(move |(i, _)| &error[i + key.len()..])
 }
 
 /// A run of `<number> <unit>` pairs such as `2 hours 13 minutes`, `1h30m` or `25.3s`.
@@ -110,5 +109,9 @@ mod tests {
         let fold: Timestamp = "2026-11-01T05:45:00Z".parse().unwrap();
         let fall = reset("rate limit resets 1:30 AM (America/New_York)", fold, None).map(|t| t.to_string());
         assert_eq!(fall.as_deref(), Some("2026-11-01T06:30:00Z"), "the second 1:30 of a fall-back night is the next one");
+        assert_eq!(at("Try again in a while: \"Try again in 2 hours\"").as_deref(), Some("2026-12-17T12:00:00Z"), "a later occurrence of a phrase is read");
+        assert_eq!(at("usage limit|1797516000|plan").as_deref(), Some("2026-12-17T14:00:00Z"), "any field holds the Unix seconds");
+        assert_eq!(at("5-hour limit|5 left"), None, "a short number is no Unix second");
+        assert_eq!(at("limit|1797516000; try again in 5 hours").as_deref(), Some("2026-12-17T15:00:00Z"), "the latest moment named wins");
     }
 }

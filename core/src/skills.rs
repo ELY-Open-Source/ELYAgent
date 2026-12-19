@@ -21,6 +21,8 @@ pub const LARGEST: u64 = 1024 * 1024;
 /// Longest name and description, in characters, as in the Agent Skills format.
 const NAME: usize = 64;
 const DESCRIPTION: usize = 1024;
+/// Characters of a problem a listed skill carries, so one bad SKILL.md cannot outgrow a reply.
+const PROBLEM: usize = 1024;
 const BLOCK: &str = include_str!("skill.md");
 
 #[derive(Debug)]
@@ -90,6 +92,10 @@ pub fn set(data: &Path, name: &str, enabled: bool) -> Result<(), SkillError> {
     if changed {
         let file = data.join(FILE);
         let body = serde_json::to_vec_pretty(&Stored { disabled }).map_err(|e| SkillError::Io(format!("encode {}: {e}", file.display())))?;
+        if body.len() as u64 > LARGEST {
+            warn!(skill = %name, bytes = body.len(), "the list of turned-off skills would pass its limit; not written");
+            return Err(SkillError::Invalid(format!("{} would pass {LARGEST} bytes; turn some skills back on first", file.display())));
+        }
         home::write_file(&file, &body).map_err(|e| SkillError::Io(format!("write {}: {e}", file.display())))?;
     }
     info!(skill = %name, enabled, changed, "skill switched");
@@ -186,7 +192,7 @@ fn scan(base: &Path, folder: bool, disabled: &BTreeSet<String>) -> Result<Vec<Fo
         };
         let (name, description, body, size, problem) = match read {
             Ok((name, description, body, size)) => (name, description, body, size, None),
-            Err(why) => (leaf.to_owned(), String::new(), String::new(), 0, Some(why)),
+            Err(why) => (leaf.to_owned(), String::new(), String::new(), 0, Some(why.chars().take(PROBLEM).collect())),
         };
         let enabled = !disabled.contains(&name);
         found.push(Found { entry: SkillEntry { name, description, path: shown.to_owned(), folder: folder.map(str::to_owned), enabled, problem }, body, size });

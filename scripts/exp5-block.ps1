@@ -42,14 +42,31 @@ $ran = ($end - $begin).TotalSeconds
 if ($ran -lt 480) { throw "[$Name] block-$Name.ps1 ran $([int]$ran)s, expected >= 480" }
 if (-not ($answer -cmatch $nonce)) { throw "[$Name] answer lacks nonce $nonce" }
 function Stamp($line) { [DateTimeOffset]::Parse(($line -split '\s+')[0]) }
-$ids = @($lines | ForEach-Object { if ($_ -cmatch 'session update' -and $_ -cmatch 'ToolCallId\("([^"]+)"\)') { $Matches[1] } } | Sort-Object -Unique)
+$quoted = '"(?:[^"\\]|\\.)*"'
+function Debugged($s) { $s.Replace('\"', '"').Replace('\\', '\') }
+function Masked($line) { [regex]::Replace($line, $quoted, { param($m) '"' + ('x' * ($m.Length - 2)) + '"' }) }
+function Update($line) {
+    if ($line -cnotmatch 'session update .*?update=ToolCall(Update)?\(ToolCall(Update)? \{ tool_call_id: ToolCallId\("((?:[^"\\]|\\.)*)"\)') { return $null }
+    $id = Debugged $Matches[3]
+    $shape = Masked $line
+    $content = $shape.IndexOf(' content: '); $places = $shape.IndexOf(' locations: '); $output = $shape.IndexOf(' raw_output: ')
+    $kind = if ($content -ge 0) { $shape.Substring(0, $content) } else { $shape }
+    $said = foreach ($m in [regex]::Matches($line, $quoted)) { if (($m.Index -gt $content -and $content -ge 0 -and $m.Index -lt $places) -or ($output -ge 0 -and $m.Index -gt $output)) { $m.Value } }
+    [pscustomobject]@{ Id = $id; Execute = $kind -cmatch 'kind: (Some\()?Execute'; Said = @($said) }
+}
+$owners = foreach ($line in $lines) {
+    $u = Update $line
+    if ($u) { [pscustomobject]@{ Id = $u.Id; Line = $line; Update = $u } }
+    elseif ($line -cmatch ': tool (call|status) session=\S+ id=(\S+) ') { [pscustomobject]@{ Id = $Matches[2]; Line = $line; Update = $null } }
+}
+$ids = @($owners | Where-Object { $_.Update } | ForEach-Object { $_.Id } | Sort-Object -Unique -CaseSensitive)
 $covering = foreach ($id in $ids) {
-    $mine = @($lines | Where-Object { $_ -cmatch "(^|\s)id=$([regex]::Escape($id))(\s|$)" -or $_.Contains("ToolCallId(`"$id`")") })
-    if (-not ($mine | Where-Object { $_.Contains("NONCE $nonce") })) { continue }
-    if (-not ($mine | Where-Object { $_ -cmatch 'kind: (Some\()?Execute' })) { Write-Host "[$Name] tool call $id is not kind Execute"; continue }
-    $done = @($mine | Where-Object { $_ -cmatch 'tool status .*status=Some\(Completed\)' })
+    $mine = @($owners | Where-Object { $_.Id -ceq $id })
+    if (-not ($mine | Where-Object { $_.Update -and ($_.Update.Said | Where-Object { $_.Contains("NONCE $nonce") }) })) { continue }
+    if (-not ($mine | Where-Object { $_.Update -and $_.Update.Execute })) { Write-Host "[$Name] tool call $id is not kind Execute"; continue }
+    $done = @($mine | Where-Object { $_.Line -cmatch ': tool status session=\S+ id=\S+ status=Some\(Completed\)' })
     if (-not $done) { Write-Host "[$Name] tool call $id never Completed"; continue }
-    $open, $close = (Stamp $mine[0]), (Stamp $done[0])
+    $open, $close = (Stamp $mine[0].Line), (Stamp $done[0].Line)
     Write-Host "[$Name] tool call $id opened $($open.ToString('HH:mm:ss.fff')), Completed $($close.ToString('HH:mm:ss.fff'))"
     if ($open -le $begin -and $close -ge $end) { [pscustomobject]@{ Id = $id; Open = $open; Close = $close } }
 }

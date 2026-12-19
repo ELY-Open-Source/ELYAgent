@@ -117,6 +117,9 @@ async fn t113_ely_mcp_manages_the_folder_automations_and_loads_skills() {
         message.to_string()
     };
     let old_version = mcp.line(&call("jsonrpc", Some(json!("1.0"))));
+    let keyed_version = mcp.line(&call("jsonrpc", Some(json!({"2.0": null}))));
+    let listed_batch = mcp.line(r#"[["2.0", "ping"], 17]"#);
+    let number = mcp.line("17");
     let odd_ids: Vec<Value> = [json!([]), json!(2.5), json!(2.0), Value::Null, json!({"n": 1})].into_iter().map(|id| mcp.line(&call("id", Some(id)))).collect();
     let odd_params: Vec<Value> = [json!(17), Value::Null, json!([])].into_iter().map(|params| mcp.line(&call("params", Some(params)))).collect();
     mcp.quiet(&call("id", None));
@@ -137,6 +140,7 @@ async fn t113_ely_mcp_manages_the_folder_automations_and_loads_skills() {
     let after = mcp.tool("automation_list", json!({}));
     let review = mcp.tool("use_skill", json!({"name": "review"}));
     let missing = mcp.tool("use_skill", json!({"name": "nope"}));
+    let named = mcp.tool("use_skill", json!({"name": "SECRET-SKILL"}));
     let off = mcp.tool("use_skill", json!({"name": "off"}));
     let nameless = mcp.tool("use_skill", json!({}));
     let unknown = mcp.tool("automation_rename", json!({}));
@@ -171,13 +175,16 @@ async fn t113_ely_mcp_manages_the_folder_automations_and_loads_skills() {
     assert!(bad_rule.1 && bad_rule.0.contains("every 1 minutes"), "{bad_rule:?}");
     let listed: Value = serde_json::from_str(&listed.0).unwrap();
     assert_eq!(listed.as_array().unwrap().iter().map(|e| e["automation"]["name"].clone()).collect::<Vec<_>>(), [json!("alias"), json!("nightly")], "only this folder's automations, a path that resolves to it included");
-    let refused = [(&old_version, json!(0)), (&unversioned, Value::Null), (&no_method, Value::Null), (&empty_batch, Value::Null), (&hidden, Value::Null)];
+    let refused = [(&old_version, json!(0)), (&keyed_version, json!(0)), (&number, Value::Null), (&unversioned, Value::Null), (&no_method, Value::Null), (&empty_batch, Value::Null), (&hidden, Value::Null)];
+    let refused = refused.into_iter().chain(listed_batch.as_array().unwrap().iter().map(|r| (r, Value::Null)));
     let refused = refused.into_iter().chain(odd_ids.iter().map(|r| (r, Value::Null))).chain(odd_params.iter().map(|r| (r, json!(0))));
     for (invalid, id) in refused {
         assert_eq!((&invalid["id"], invalid["error"]["code"].as_i64()), (&id, Some(-32600)), "{invalid}");
     }
     assert_eq!((&big["id"], &big["result"]), (&json!(u64::MAX), &json!({})), "an id past i64 is an integer");
-    assert!(typed.1 && !log.contains("SECRET"), "a refused message or a tool's argument error does not reach the log: {log}");
+    assert_eq!(listed_batch.as_array().map(Vec::len), Some(2), "each non-object batch element gets its own answer: {listed_batch}");
+    assert!(named.1 && named.0.contains("SECRET-SKILL"), "{named:?}");
+    assert!(typed.1 && !log.contains("SECRET"), "a refused message, a tool's argument error or Core's reason does not reach the log: {log}");
     assert_eq!(batch, json!([{"jsonrpc": "2.0", "id": 91, "result": {}}, {"jsonrpc": "2.0", "id": "92", "result": {}}]), "a batch is answered as one array without the notification");
     assert_eq!((blank["error"]["code"].as_i64(), bytes["error"]["code"].as_i64(), &still["result"]), (Some(-32700), Some(-32700), &json!({})), "a blank or non UTF-8 line is a parse error and the server goes on");
     assert!(kept.0.contains("nightly"), "an invalid request is not run: {kept:?}");

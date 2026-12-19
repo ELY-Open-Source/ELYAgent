@@ -314,7 +314,7 @@ impl Live {
         }
     }
 
-    /// Decides what Goal wants after a turn that ended with `status` and the agent's usage-limit error with its arrival (`completed` only on ACP `EndTurn`, `plan` when a plan-mode turn left its plan ready): a failed Goal turn that hit a usage limit waits it out first; messages sent during it go next; a stop or a ready plan leaves the session waiting; otherwise Goal continues, retries or settles.
+    /// Decides what Goal wants after a turn that ended with `status` and the agent's usage-limit error with its arrival (`completed` only on ACP `EndTurn`, `plan` when a plan-mode turn left its plan ready): a failed Goal turn that hit a usage limit waits it out first; messages sent during it go next, also once limits have lasted 24 hours, which otherwise leaves it stuck; a stop or a ready plan leaves the session waiting; otherwise Goal continues, retries or settles.
     fn decide(&mut self, status: Status, seen: Option<Seen>, [completed, plan]: [bool; 2], limit: Option<(&str, Timestamp)>) -> Next {
         let id = self.meta.id.clone();
         let stopped = std::mem::take(&mut self.stopping);
@@ -336,16 +336,22 @@ impl Live {
             }
             self.meta.run.swarm_notice = SwarmNotice::None;
         }
-        match limit.filter(|_| failed && !stopped && self.meta.goal) {
-            Some((error, arrived)) => return self.wait_limit(error, arrived, status),
-            None => self.meta.run.limited = None,
-        }
+        let expired = match limit.filter(|_| failed && !stopped && self.meta.goal) {
+            Some((error, arrived)) => match self.wait_limit(error, arrived, status) {
+                Some(next) => return next,
+                None => true,
+            },
+            None => {
+                self.meta.run.limited = None;
+                false
+            }
+        };
         let (queued, ids) = self.dequeue(stopped);
         if !queued.is_empty() {
             self.due = ids;
             return Next { status, start: Some((queued, Duration::ZERO, Origin::User)) };
         }
-        if stopped || !self.meta.goal {
+        if stopped || !self.meta.goal || expired {
             return Next { status, start: None };
         }
         if plan {
@@ -412,18 +418,18 @@ impl Live {
         Next { status, start: Some((vec![Message::from(text::CONTINUE)], Duration::ZERO, Origin::Goal)) }
     }
 
-    /// Retries after the reset the error names, read as of its arrival (else 30 minutes from now, and at least a minute from now), not counting against the failure retries; stuck once limits last 24 hours from the first wait.
-    fn wait_limit(&mut self, error: &str, arrived: Timestamp, status: Status) -> Next {
+    /// Retries after the reset the error names, read as of its arrival (else 30 minutes from now, and at least a minute from now), not counting against the failure retries; none once limits last 24 hours from the first wait.
+    fn wait_limit(&mut self, error: &str, arrived: Timestamp, status: Status) -> Option<Next> {
         let id = self.meta.id.clone();
         let now = Timestamp::now();
         let now_ms = now.as_millisecond().max(0) as u64;
         let since = *self.meta.run.limited.get_or_insert(now_ms);
         let end = since + LIMIT_SPAN.as_millis() as u64;
         if now_ms >= end {
-            warn!(session = %id, since, "Goal waited out usage limits for 24 hours; stuck");
+            warn!(session = %id, since, "Goal waited out usage limits for 24 hours; it stops after any queued messages");
             self.meta.run.limited = None;
             self.meta.run.failures = 0;
-            return Next { status, start: None };
+            return None;
         }
         let zone = TimeZone::try_system().inspect_err(|e| error!(session = %id, error = %e, "cannot read this machine's time zone for a usage limit's reset")).ok();
         let reset = limit::reset(error, arrived, zone.as_ref());
@@ -434,7 +440,7 @@ impl Live {
         .min(end);
         info!(session = %id, reset = ?reset, wait_s = (at - now_ms) / 1000, since, "Goal waits out a usage limit");
         let (messages, origin) = self.again();
-        Next { status, start: Some((messages, Duration::from_millis(at - now_ms), origin)) }
+        Some(Next { status, start: Some((messages, Duration::from_millis(at - now_ms), origin)) })
     }
 
     /// What a retry or a restart sends: the unfinished turn's messages again, or Continue when none are kept.
