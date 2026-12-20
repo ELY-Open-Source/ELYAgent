@@ -266,7 +266,10 @@ impl Connection {
                 .map_err(AcpError::from_acp);
             lock(&end_sinks).clear();
             lock(&end_asks).clear();
-            debug!("connection ended; session receivers and waiting permission requests dropped");
+            match &ended {
+                Ok(()) => debug!("connection ended; session receivers and waiting permission requests dropped"),
+                Err(e) => warn!(error = %e, "agent connection ended on its own; session receivers and waiting permission requests dropped"),
+            }
             ended
         });
         let cx = match ready_rx.await {
@@ -444,6 +447,11 @@ impl Connection {
         {
             debug!("connection already ended");
         }
+    }
+
+    /// Whether the connection has ended: the agent exited or closed its pipes, or `close` ran.
+    pub fn ended(&self) -> bool {
+        lock(&self.task).as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     /// Stops the connection and waits for the agent to exit; a second call returns at once.

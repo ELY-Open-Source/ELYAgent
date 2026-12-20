@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ely::agents::{Decl, Found, Params, Settings};
-use ely::protocol::Update;
-use ely::session::{Attention, Meta, New, Permission, SessionError, Sessions};
+use ely::check::{ITEMS, Outcome};
+use ely::protocol::{Role, Update};
+use ely::session::{Asked, Attention, Meta, New, Permission, SessionError, Sessions, Swarm};
 use ely::store::Status;
-use common::{STUB, idle, workdir};
+use common::{STUB, alive, idle, pid, workdir};
 
 fn open(root: &Path, args: &[&str]) -> Arc<Sessions> {
     open_as(root, args, None)
@@ -479,4 +480,79 @@ async fn a_new_agent_pushes_its_cleared_commands_while_the_turn_runs() {
     idle(&sessions).await;
     std::fs::remove_dir_all(&root).unwrap();
     assert!(cleared, "no running session note showed the old agent's commands cleared");
+}
+
+/// T144: an agent that exits between turns is resumed in a new process by the next message, which the old connection would fail with "send failed because receiver is gone".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_exits_between_turns_is_resumed_by_the_next_message() {
+    let root = workdir("life-exited");
+    let (dir, state) = (root.join("a"), root.join("state"));
+    for d in [&dir, &state] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let sessions = open(&root, &["--exit-after", "1", "--load", state.to_str().unwrap()]);
+    let first = sessions.create(new(&dir, "first")).unwrap();
+    let first = settled(&sessions, &first.id).await;
+    let start = Instant::now();
+    while alive(pid(&first)) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the stub never exited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sessions.send(&first.id, "second".into(), Vec::new()).unwrap();
+    let second = settled(&sessions, &first.id).await;
+    let thread = std::fs::read_to_string(sessions.thread_path(&first.id, "main").unwrap()).unwrap();
+    sessions.delete(&first.id).await.unwrap();
+    idle(&sessions).await;
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!(first.status, Status::Waiting);
+    assert_eq!(second.status, Status::Waiting, "{thread}");
+    assert!(!thread.contains("receiver is gone"), "{thread}");
+    assert!(thread.contains("(earlier:"), "a new agent process resumed the session: {thread}");
+}
+
+/// T144: a Worker agent that exits between consults is resumed in a new process by the next consult.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_agent_that_exits_between_consults_is_resumed_by_the_next_one() {
+    let root = workdir("life-worker-exited");
+    let (work, state) = (root.join("w"), root.join("state"));
+    for d in [&work, &state] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let mut settings = Settings::default();
+    for (id, args) in [("main", vec!["--delay", "60"]), ("helper", vec!["--exit-after", "1", "--load", state.to_str().unwrap()])] {
+        let command = std::iter::once(STUB).chain(args).map(str::to_owned).collect();
+        let decl = Decl { id: id.to_owned(), name: id.to_owned(), detect: STUB.to_owned(), command, main: Params::default(), worker: Params::default() };
+        settings.add_custom(decl.clone()).unwrap();
+        settings.set_checks(&decl, ITEMS.into_iter().map(|i| (i, Outcome::Pass)).collect());
+        settings.set_agent(id, true, &[Found { id: id.to_owned(), path: STUB.into(), version: Ok("stub".to_owned()) }]).unwrap();
+    }
+    let sessions = Sessions::open(&root.join("sessions"), settings).unwrap();
+    let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "helper".into(), model: None, level: None }], prompt: "P\n".into() };
+    let id = sessions.create(New { agent: "main".to_owned(), swarm: Some(swarm), ..new(&work, "go") }).unwrap().id;
+    let (t1, t2) = ("abcdefabcdefabcdefabcdefabcdef01", "abcdefabcdefabcdefabcdefabcdef02");
+    sessions.ask(&work, "helper", t1, "first".into()).unwrap();
+    let first = sessions.wait(t1, Duration::from_secs(30)).await;
+    let acp = sessions.list().into_iter().find(|m| m.id == id).unwrap().workers[0].acp.clone().expect("Worker ACP session");
+    let worker = acp.split('-').nth(1).and_then(|p| p.parse::<u32>().ok()).expect("stub pid");
+    let start = Instant::now();
+    while alive(worker) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the Worker stub never exited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sessions.ask(&work, "helper", t2, "second".into()).unwrap();
+    let second = sessions.wait(t2, Duration::from_secs(30)).await;
+    sessions.stop(&id).await.unwrap();
+    idle(&sessions).await;
+    drop(sessions);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let reply = |r: Result<Asked, ely::session::AskError>| match r {
+        Ok(Asked::Reply(text)) => Ok(text),
+        Ok(Asked::Pending(t)) => Err(format!("pending {t}")),
+        Err(e) => Err(format!("{e:?}")),
+    };
+    assert!(reply(first).is_ok());
+    let second = reply(second);
+    assert!(second.as_ref().is_ok_and(|t| t.contains("(earlier:")), "the consult after the Worker exited is answered by a resumed agent: {second:?}");
 }

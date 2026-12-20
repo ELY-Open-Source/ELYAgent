@@ -391,6 +391,14 @@ impl Sessions {
             s.agent.clone()
         };
         match kept {
+            Some(agent) if agent.conn.ended() => {
+                warn!(session = %id, acp = %agent.session, "agent connection ended since its last use; resuming the session in a new agent");
+                if let Some(s) = self.lock().get_mut(id) {
+                    s.agent = None;
+                }
+                close(&agent).await;
+                self.connect(id, cancel, epoch).await
+            }
             Some(agent) => Ok(agent),
             None => self.connect(id, cancel, epoch).await,
         }

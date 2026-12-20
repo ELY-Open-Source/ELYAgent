@@ -406,15 +406,26 @@ impl Sessions {
 
     /// The role's agent, started read-only with the declaration's Worker parameters if there is none; only its consult queue calls this.
     async fn seat_agent(&self, id: &str, role: &str) -> anyhow::Result<Arc<Agent>> {
-        let (meta, worker, mut closed) = {
-            let live = self.lock();
-            let s = live.get(id).with_context(|| format!("session {id} removed"))?;
-            if let Some(agent) = s.seats.get(role).and_then(|seat| seat.agent.clone()) {
-                return Ok(agent);
+        let (meta, worker, mut closed, ended) = {
+            let mut live = self.lock();
+            let s = live.get_mut(id).with_context(|| format!("session {id} removed"))?;
+            let mut ended = None;
+            if let Some(seat) = s.seats.get_mut(role)
+                && let Some(agent) = seat.agent.clone()
+            {
+                if !agent.conn.ended() {
+                    return Ok(agent);
+                }
+                warn!(session = %id, %role, acp = %agent.session, "Worker agent connection ended since its last use; resuming it in a new agent");
+                seat.agent = None;
+                ended = Some(agent);
             }
             let worker = s.meta.workers.iter().find(|w| w.role.name == role).cloned().with_context(|| format!("session {id} has no Worker {role}"))?;
-            (s.meta.clone(), worker, s.closed.subscribe())
+            (s.meta.clone(), worker, s.closed.subscribe(), ended)
         };
+        if let Some(agent) = ended {
+            close(&agent).await;
+        }
         let started = async {
             let decl_hint = self
                 .settings

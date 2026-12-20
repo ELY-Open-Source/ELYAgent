@@ -65,3 +65,22 @@ pub fn nsh() -> PathBuf {
     assert!(found.starts_with(&format!("nsh {pinned} ")), "{} is `{}`, not NSH {pinned}; run `bash packaging/nsh.sh`", exe.display(), found.trim());
     exe
 }
+
+/// The stub agent's process id, which its ACP session ids carry as `stub-<pid>-...`.
+#[allow(dead_code)]
+pub fn pid(meta: &ely::session::Meta) -> u32 {
+    meta.acp.as_deref().and_then(|a| a.split('-').nth(1)).and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no stub pid in {:?}", meta.acp))
+}
+
+#[allow(dead_code)]
+pub fn alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(std::process::Stdio::null()).status().unwrap().success()
+    }
+}

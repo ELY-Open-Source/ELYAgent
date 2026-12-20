@@ -525,7 +525,7 @@
 ### 10.2 核心
 
 - [x] T143 测试环境与行数：依赖 NSH 版本的验收测试用 `.tmp/nsh` 里钉死的 0.9.0（版本不符即报错说明）；`app/locales/app.yml` 与 `app/src/net/mobile.tailscale.test.ts` 拆到 1000 行内。
-- [ ] T144 几分钟后 `acp: Internal error: "send failed because receiver is gone"`（问题 5）：按 systematic-debugging 复现与定位，修根因，补日志与回归测试。
+- [x] T144 几分钟后 `acp: Internal error: "send failed because receiver is gone"`（问题 5）：按 systematic-debugging 复现与定位，修根因，补日志与回归测试。
 - [ ] T145 远程设备分级（安全 1，A89）：`server/call.rs` 一处判定受限调用；`Run` 记本轮提示词来源，远程来源的一轮里 `/api/automations` create 被拒；远程调用回 `forbidden` 并记日志；测试覆盖每个受限调用远程被拒、本机通过，远程提示词建自动化被拒。
 - [ ] T146 Core 自动跑的 git 不执行仓库配置的命令（安全 2，A98）：测试 fsmonitor、本地 filter、textconv 三种都不执行，全局 filter 照常。
 - [ ] T147 回退不删只是不再被忽略的文件（安全 3）：回退先按目标检查点放回 `.gitignore`，再把被其忽略、目标检查点之后才进索引的文件移出私有索引；撤销对称。测试覆盖删除 `.gitignore` 与改宽忽略规则两种。

@@ -42,6 +42,9 @@ struct Script {
     /// Exit with code 3 on the Nth prompt, counted from 1 across sessions, without replying.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     crash_on: Option<u32>,
+    /// Exit with code 3 100 ms after answering the Nth prompt, as an agent that dies between turns.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    exit_after: Option<u32>,
     /// Return StopReason::Cancelled on the Nth prompt without receiving a local session/cancel.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     cancel_on: Option<u32>,
@@ -632,6 +635,13 @@ async fn main() -> Result<(), Error> {
                 cx.spawn(async move {
                     let answered = answer(script.clone(), state, prompt, n, signal, connection).await;
                     log(&script, &format!("end {text}"))?;
+                    if script.exit_after == Some(n) {
+                        std::thread::spawn(|| {
+                            std::thread::sleep(Duration::from_millis(100));
+                            warn!(code = CRASH, "scripted exit between turns");
+                            std::process::exit(CRASH);
+                        });
+                    }
                     responder.respond_with_result(answered)
                 })
             },
