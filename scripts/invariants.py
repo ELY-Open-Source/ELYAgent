@@ -98,7 +98,7 @@ def test_found(ref, files, scanned):
 
 def main():
     text = DOC.read_text(encoding="utf-8")
-    tasks = set(re.findall(r"^- \[[ x!]\] (T\d+[a-z]?)\b", (ROOT / "TASKS.md").read_text(encoding="utf-8"), re.M))
+    tasks = set(re.findall(r"^- \[[ x!]\] (T\d+[a-z]?)\b", "\n".join((ROOT / f).read_text(encoding="utf-8") for f in ("TASKS.md", "docs/tasks-history.md")), re.M))
     errors = []
     sections = {}
     for heading, width in (("不变量", 7), ("修过的 bug", 6), ("疑似违反", 7)):
@@ -135,7 +135,7 @@ def main():
         if row[1] not in invariants:
             errors.append(f"{vid}: invariant {row[1]} is not listed")
         if row[6] not in tasks:
-            errors.append(f"{vid}: task {row[6]} is not in TASKS.md")
+            errors.append(f"{vid}: task {row[6]} is not in TASKS.md or docs/tasks-history.md")
     by_conclusion = Counter(next((c for c in CONCLUSIONS if r[6].startswith(c)), "?") for r in invariants.values())
     print(f"{len(sections['修过的 bug'])} bugs, {len(invariants)} invariants ({len(invariants) - len(bugs_of)} implicit), {len(violations)} suspected violations")
     print("conclusions: " + ", ".join(f"{k} {n}" for k, n in sorted(by_conclusion.items())))

@@ -431,7 +431,7 @@ fn spawn_nsh_e2e(root: &Path, test_file: &str, copy_core_guard: bool) -> tokio::
     let cargo = std::env::var_os("CARGO_HOME").map_or(home.join(".cargo"), PathBuf::from);
     let rustup = std::env::var_os("RUSTUP_HOME").map_or(home.join(".rustup"), PathBuf::from);
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app");
-    let mut nsh = tokio::process::Command::new("nsh");
+    let mut nsh = tokio::process::Command::new(common::nsh());
     nsh.args(["test", test_file]).current_dir(app).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("CARGO") || k.starts_with("RUST") || k == "OUT_DIR")) {
         nsh.env_remove(key);

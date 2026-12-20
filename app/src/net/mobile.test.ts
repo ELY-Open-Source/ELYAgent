@@ -1,9 +1,8 @@
-﻿import { effect, signal } from "nsh";
+import { effect, signal } from "nsh";
 import { expect, test } from "nsh/test";
-import type { Frame } from "../protocol/Frame";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { Failed, type Link } from "./core";
+import { Failed } from "./core";
 import {
   connectMobileMachines,
   fetchHubMachines,
@@ -13,81 +12,8 @@ import {
   pairDeviceCloudflare,
   parseMobileLink,
   type MobileFetch,
-  type MobileStorage,
 } from "./mobile";
-
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-}
-
-class MemoryStorage implements MobileStorage {
-  readonly data = new Map<string, string>();
-  failSet: Error | null = null;
-  async getItem(key: string): Promise<string | null> {
-    return this.data.get(key) ?? null;
-  }
-  async setItem(key: string, value: string): Promise<void> {
-    if (this.failSet) throw this.failSet;
-    this.data.set(key, value);
-  }
-}
-
-class FakeLink implements Link {
-  private readonly incoming: (string | null)[] = [];
-  private waiter: ((v: string | null) => void) | null = null;
-  readonly sent: string[] = [];
-  closed = false;
-
-  constructor(private readonly sessions: Session[] = []) {}
-
-  push(frame: Frame) {
-    this.deliver(JSON.stringify(frame));
-  }
-
-  end() {
-    if (this.closed) return;
-    this.closed = true;
-    this.deliver(null);
-  }
-
-  private deliver(item: string | null) {
-    if (this.waiter) {
-      const w = this.waiter;
-      this.waiter = null;
-      w(item);
-    } else {
-      this.incoming.push(item);
-    }
-  }
-
-  async write(data: string): Promise<void> {
-    if (this.closed) throw new Error("closed");
-    this.sent.push(data);
-    const req = JSON.parse(data) as { id: number; method: string };
-    if (req.method === "sessions.list") {
-      this.push({ type: "reply", id: req.id, reply: { method: "sessions.list", result: { sessions: this.sessions, more: false } } });
-    }
-  }
-
-  async read(): Promise<string | null> {
-    if (this.incoming.length) return this.incoming.shift()!;
-    return new Promise((resolve) => {
-      this.waiter = resolve;
-    });
-  }
-
-  close() {
-    this.end();
-  }
-}
-
-async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() >= deadline) throw new Error("waitFor timed out");
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
+import { FakeLink, jsonResponse, MemoryStorage, waitFor } from "./mobile.fake";
 
 test("parseMobileLink validates stored Cloudflare credentials and Tailscale mode while rejecting malformed or local entries", () => {
   expect(parseMobileLink(null)).toBeNull();

@@ -272,7 +272,7 @@ async fn the_desktop_app_connects_with_no_setup() {
     let cargo = std::env::var_os("CARGO_HOME").map_or(home.join(".cargo"), std::path::PathBuf::from);
     let rustup = std::env::var_os("RUSTUP_HOME").map_or(home.join(".rustup"), std::path::PathBuf::from);
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app");
-    let mut nsh = tokio::process::Command::new("nsh");
+    let mut nsh = tokio::process::Command::new(crate::common::nsh());
     nsh.args(["test", "src/.e2e/desktop.test.tsx"]).current_dir(app);
     for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(|k| k.starts_with("CARGO") || k.starts_with("RUST") || k == "OUT_DIR")) {
         nsh.env_remove(key);

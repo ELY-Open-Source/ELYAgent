@@ -434,7 +434,7 @@ async fn run_nsh_desktop(root: &Path, args: &[&str]) {
     let cargo = std::env::var_os("CARGO_HOME").map_or(home.join(".cargo"), PathBuf::from);
     let rustup = std::env::var_os("RUSTUP_HOME").map_or(home.join(".rustup"), PathBuf::from);
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app");
-    let mut nsh = tokio::process::Command::new("nsh");
+    let mut nsh = tokio::process::Command::new(common::nsh());
     nsh.args(args).current_dir(app);
     for (key, _) in std::env::vars_os().filter(|(k, _)| {
         k.to_str().is_some_and(|k| (k.starts_with("CARGO") && k != "CARGO_HOME") || (k.starts_with("RUST") && k != "RUSTUP_HOME") || k == "OUT_DIR")
@@ -454,7 +454,7 @@ async fn run_nsh_mobile(phone_root: &Path, args: &[&str], adb_port: Option<&str>
     let gradle = std::env::var_os("GRADLE_USER_HOME").map_or(home.join(".gradle"), PathBuf::from);
     let android_home = std::env::var_os("ANDROID_USER_HOME").map_or(home.join(".android"), PathBuf::from);
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app");
-    let mut nsh = tokio::process::Command::new("nsh");
+    let mut nsh = tokio::process::Command::new(common::nsh());
     nsh.args(args).current_dir(app);
     for (key, _) in std::env::vars_os().filter(|(k, _)| {
         k.to_str().is_some_and(|k| (k.starts_with("CARGO") && k != "CARGO_HOME") || (k.starts_with("RUST") && k != "RUSTUP_HOME") || k == "OUT_DIR")

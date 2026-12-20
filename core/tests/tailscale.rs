@@ -355,7 +355,7 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
     let cargo = std::env::var_os("CARGO_HOME").map_or(real_home.join(".cargo"), std::path::PathBuf::from);
     let rustup = std::env::var_os("RUSTUP_HOME").map_or(real_home.join(".rustup"), std::path::PathBuf::from);
     let app_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app");
-    let mut nsh = tokio::process::Command::new("nsh");
+    let mut nsh = tokio::process::Command::new(common::nsh());
     nsh.args(["test", "src/.e2e/tailscale.test.tsx"]).current_dir(app_dir);
     for (key, _) in std::env::vars_os().filter(|(k, _)| {
         k.to_str().is_some_and(|k| k.starts_with("CARGO") || k.starts_with("RUST") || k == "OUT_DIR" || k == "HTTP_PROXY" || k == "NO_PROXY")

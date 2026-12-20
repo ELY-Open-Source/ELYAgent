@@ -52,3 +52,16 @@ pub fn copy_exec(from: &Path, to: &Path) {
     #[cfg(unix)]
     assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success(), "cannot copy {} to {}", from.display(), to.display());
 }
+
+/// The NSH `packaging/nsh.sh` pins, from `.tmp/nsh`; panics with how to install it when it is missing or another version.
+#[allow(dead_code)]
+pub fn nsh() -> PathBuf {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let script = fs::read_to_string(repo.join("packaging").join("nsh.sh")).unwrap();
+    let pinned = script.lines().find_map(|l| l.strip_prefix("version=\"v")?.strip_suffix('"')).expect("packaging/nsh.sh pins no version");
+    let exe = repo.join(".tmp").join("nsh").join("nsh").join("bin").join(if cfg!(windows) { "nsh.exe" } else { "nsh" });
+    let out = std::process::Command::new(&exe).arg("--version").output().unwrap_or_else(|e| panic!("pinned NSH {pinned} not runnable at {}: {e}; run `bash packaging/nsh.sh`", exe.display()));
+    let found = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(found.starts_with(&format!("nsh {pinned} ")), "{} is `{}`, not NSH {pinned}; run `bash packaging/nsh.sh`", exe.display(), found.trim());
+    exe
+}
