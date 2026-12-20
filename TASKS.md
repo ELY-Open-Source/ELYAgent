@@ -968,3 +968,65 @@
   - 结果：writer 写 `packaging/notes/` 的一句更新说明，另写发布页双语正文（报告 ud1omt70ho9pei7b3zmx8a0a，原样写入 `gh release edit`）；版本号 0.1.3（core、ely-app、ely-tailscale、nsh.json 与锁文件），提交 `5be32fd`，tag `v0.1.3`；流水线 50554501308 五个任务全部成功（ios 上传 TestFlight build 1，VALID）；本机 `packaging/android/package.ps1` 出 APK（签名证书与 0.1.2 相同）上传后重跑 manifest 成功；`latest.json` 0.1.3 含 windows、macos、android 三项，链接均 200；`releases/latest` 为 v0.1.3。验收 60 见 `docs/acceptance.md`。
   - 未改：Android `versionCode` 仍为 1（0.1.2 同样为 1）。
   - 用户 2026-12-18 指示：全部任务做完后先不发版；T139b 与 T140 完成后停在发布前，等用户确认再执行本条。
+
+## 10 用户问题、安全复查、体验与设计重做，发布 0.1.4（2026-12-20 用户目标）
+
+用户原话摘要：手机和电脑都有的 9 个问题（技能页显示 MCP、手机 prompt 不能滚动与大框套小框、Cloudflare 一键部署、颜色刺眼与强调色上的白字、几分钟后 `acp: Internal error: "send failed because receiver is gone"`、追问不能选模型、定时用组件库 WeekView（#0206）与 Countdown（#0210）、彻底清除大框套小框、侧栏文字未居中）；安全复查 6 条（配对设备等于本人、fsmonitor、回退删被忽略文件、自动化清理删续聊运行、推到不同名上游、MCP 掩码绕过）与次一级、遗留、环境、规则、体验各条；设计规则（无嵌套卡片与多余分割线、无标语副标题解释文字、苹果官网式极简、90/10、无渐变高饱和复杂阴影、标题粗深正文细浅、留白 1.5 倍、按意图显示次要控件、桌面多级菜单开启/关闭延时与安全三角区、以真实画面验收）；全部修复后发新版。
+
+假设（本节，查不到即取 recommended option）：
+
+- A89 远程设备分级（PRD 只写「等权限分级」，没有「配对设备等同本人」的决定）：经 hub 或 tailnet 进来的连接（`loopback = false`）只做会话内的事：读、建会话、发消息、排队、停止、审批（`session.permit`）、追问、改名置顶归档、读文件与 diff。只限本机回环的调用：改持久配置或让 Core 以后自己执行命令的——`agents.update`、`agents.login`、`workflows.save/delete`、`mcp.save/check`、`skills.update`、`automations.save/delete/run`、`link.get/set`、`session.git`（提交、推送、建 PR 的写操作）、`session.rewind`，以及把权限模式改成或建成 `auto`（`session.config`、`session.create`）。远程调用这些回 `forbidden`；前端在远程机器上隐藏或禁用相应控件。
+- A90 每个 agent 的技能目录：claude 读 `.claude/skills`，其余 agent 读 `.agents/skills`（用户主目录与会话文件夹两处）。不加声明字段，按内置 claude 的 id 判定。`skills.list` 带 agent id；停用名单按目录（`claude`、`agents`）分别记。`/` 菜单与 `use_skill` 用会话 agent 的目录。
+- A91 技能页：顶部标签条每个已启用 agent 一个标签，末尾一个 MCP 标签（原 MCP 页移入，设置导航去掉单独的 MCP 项）。MCP 仍是 Ely 的 `mcp.json`，交给所有主会话；不读各 agent 自己的 MCP 配置。
+- A92 Cloudflare 一键部署只在桌面端（本机 Core）：Core 内嵌 `hub-cloudflare/src` 与 `wrangler.jsonc`（`include_str!`），部署时写到 `<数据目录>/hub/`，跑 `npx -y wrangler login`（打开浏览器），再 `wrangler deploy`、生成随机 `HUB_SECRET` 经 `wrangler secret put` 写入，从输出取 `*.workers.dev` 地址，凭 secret 取配对码并自行配对，写 `link.json`；手机配对码显示在连接页。没有 `npx` 时报错原样显示。
+- A93 定时用组件库 `WeekView`（周视图，显示每周规则与一次性规则落在本周的时刻）与 `Countdown`（下次运行倒计时）；`kit.ts` 增到 17 个组件。
+- A94 设计规则以用户本节原话为准，取代 A11 中与之冲突的部分：禁止纯黑（`#000`），深色底用主题的近黑灰；强调色填充上的文字与图标为白色；留白取当前 tokens 的 1.5 倍；次要操作在悬停、聚焦或操作时显示。多级菜单只在实际有子菜单的地方实现安全三角区（先查哪里有）。
+- A95 检查点性能：每个会话一个常驻私有索引（`checkpoint.<会话>.index`，复用 stat 缓存），不再每次新建；大文件对象不额外清理（会话删除后由 git 自身 gc 回收）。
+- A96 `mcp.json` 单个服务器的未知字段保留并原样写回（Claude 的配置形状另有字段），不再让主会话开不起来；顶层未知字段同样保留。
+- A97 MCP 掩码：`mcp.save`/`mcp.check` 收到掩码时，只有该服务器的 `command`、`args`、`url`、`type` 与原值都相同才保留原密钥，否则回 `invalid`（要求重填）。`${名}` 展开不变（只本机能写配置，见 A89）。
+
+任务（自上而下）：
+
+### 10.1 范围
+
+- [ ] T142 PRD 与 agents.md：写入 A89–A97 的规则（协议调用的远程限制、每 agent 技能目录、技能页与 MCP 合并、一键部署、WeekView/Countdown、设计规则、检查点索引、mcp.json 未知字段、掩码），验收章节加 61 起的条目。
+
+### 10.2 核心
+
+- [ ] T143 远程设备分级（安全 1，A89）：`server/call.rs` 一处判定只限本机的调用与 `auto` 权限；远程调用回 `forbidden` 并记日志；测试覆盖每个受限调用在远程被拒、本机通过，远程建 `auto` 会话被拒。
+- [ ] T144 Core 自动跑的 git 不执行仓库配置的命令（安全 2）：所有经 `files/git.rs` 的调用带 `core.fsmonitor=false`；检查点 `add -A` 不跑仓库 `.gitattributes` 指定的 filter（按 `git config --get-regexp ^filter\.` 逐个置空 clean/smudge/process）；diff 带 `--no-textconv --no-ext-diff`；`session.git` 的读操作同样。测试：fsmonitor、filter、textconv 三种钩子都不执行。
+- [ ] T145 回退不删只是不再被忽略的文件（安全 3）：回退先按目标检查点放回 `.gitignore`，再把被其忽略、目标检查点之后才进索引的文件移出私有索引；撤销对称。测试覆盖删除 `.gitignore` 与改宽忽略规则两种。
+- [ ] T146 回退的并发与崩溃：回退进行中，包含、被包含文件夹里的会话不开新轮；撤销前比对回退后的工作区，有手动修改时拒绝并报出；回退中途崩溃后重启对账使 `Meta.undoable`/`partly` 与 undo ref 一致。
+- [ ] T147 检查点性能（A95）：常驻私有索引；测试：第二次检查点不重读未改文件（大文件仓库计时或 stat 计数）。
+- [ ] T148 自动化清理只删没人碰过的运行（安全 4）：保留未读（`ended > seen`）、用户发过消息、置顶的运行；测试覆盖三种。
+- [ ] T149 推到不同名上游（安全 5）：上游分支名与本地分支不同时推到 `origin/<本地分支名>` 并设为上游；读 PR 用该名。测试：`checkout -b feature origin/main` 后推送不动远端 `main`。
+- [ ] T150 MCP 掩码与配置容错（安全 6，A96、A97）：掩码只在服务器启动方式未变时保留；未知字段保留与写回；测试覆盖改 url 被拒、未知字段往返与主会话照常开。
+- [ ] T151 调度器写盘失败可见：`automations.json` 写失败后调度停在原地（防重复）并把原因经 `Note::Automations` 推给前端，自动化页显示（文案 writer）；修好写盘后恢复调度。
+- [ ] T152 几分钟后 `acp: Internal error: "send failed because receiver is gone"`（问题 5）：按 systematic-debugging 复现与定位（ACP 连接内部通道的接收端何时被丢弃），修根因，补日志与回归测试。
+- [ ] T153 每 agent 技能（问题 1 Core，A90）：`skills.list` 带 agent，按 agent 目录扫描；停用名单分目录；`/` 菜单与 `use_skill`、技能附件用会话 agent 的目录；重生成 TS 类型。
+- [ ] T154 追问选模型（问题 6）：`followup.ask` 带可选模型与强度（同 agent 已启用模型），分叉副本按所选设定；追问面板加模型选择（与输入区同一选择器）。
+- [ ] T155 遗留加固：写文件 fsync（文件与目录）；Windows 上令牌文件只授当前用户访问；拒绝 UNC 路径（会话文件夹、`dirs.list`）；拒绝 `http://` hub 地址（回环除外）；`release.yml` 的 checkout 设 `persist-credentials: false`。
+- [ ] T156 测试环境与行数：依赖 NSH 版本的验收测试用 `.tmp/nsh` 里钉死的 0.9.0（版本不符即报错说明）；`app/locales/app.yml` 与 `app/src/net/mobile.tailscale.test.ts` 拆到 1000 行内。
+
+### 10.3 前端
+
+- [ ] T157 设计基础（问题 4、A94）：主题去纯黑；强调色填充上白字白图标（新会话、自动化图标等）；标题加粗加深、正文变细变浅；tokens 留白 1.5 倍；修侧栏行文字垂直居中（问题 9）。Windows 真窗口逐处核对。
+- [ ] T158 清除大框套小框与解释文字（问题 2、8）：设置各页、输入区、停靠面板、自动化页、引导、手机各页去掉嵌套卡片、多余分割线、副标题与解释性描述；次要操作按意图显示。真窗口与 Android 模拟器逐页核对。
+- [ ] T159 手机输入区可滚动（问题 2）：长 prompt 在手机输入框内滚动，光标跟随；Android 模拟器实测。
+- [ ] T160 桌面多级菜单：查出有子菜单的菜单，实现开启延时、关闭延时与安全三角区；测试按指针轨迹判定。
+- [ ] T161 技能页（问题 1 前端，A91）：agent 标签条 + MCP 标签，各 agent 列各自技能与开关；去掉导航里的 MCP 项（文案 writer）。
+- [ ] T162 定时用 WeekView 与 Countdown（问题 7，A93）：自动化页时间轴换为 `WeekView`，下次运行显示 `Countdown`。
+- [ ] T163 工具行信息：编辑显示 +/- 行数，命令显示退出码与耗时（成功也显示），终端输出按文本渲染而非原始 JSON。
+- [ ] T164 审批卡键盘操作：方向键选、Enter 确认、Esc 拒绝，焦点进卡。
+- [ ] T165 输入区与排队细节：`/`、`@` 菜单无匹配时 Enter 照常发送；停止失败在界面报出（文案 writer）；编辑排队消息时这一轮结束，改过的内容保留。
+- [ ] T166 通知按自动化静音：自动化行一个静音开关（存本机设置），其运行不发通知（文案 writer）。
+- [ ] T167 git 栏草稿：提交说明与 PR 表单按会话保留，切换会话后回来还在。
+
+### 10.4 连接
+
+- [ ] T168 Cloudflare 一键部署（问题 3，A92）：桌面连接页一个「部署」键，Core 跑 wrangler 登录与部署、写 secret、取地址、自行配对、显示手机配对码；进度与错误逐步显示（文案 writer）；用已登录的 wrangler 实测一次部署。
+
+### 10.5 验收与发布
+
+- [ ] T169 `docs/acceptance.md` 加本节验收，最后一次代码修改后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；真窗口逐页核对对齐、换行、留白与遮挡；advisor 终审。
+- [ ] T170 发布 0.1.4：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
