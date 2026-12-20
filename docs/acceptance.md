@@ -476,6 +476,11 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 | T96 | 已修 | T135 |
 | T97 | 已修 | T135 |
 
-### 60. 发布 0.1.3 — `[ ]`
+### 60. 发布 0.1.3 — `[x]`
 
-- 未做：按用户 2026-12-18 指示，T139b 与 T140 完成后停在发布前，等用户确认再执行 T141。
+- 用户 2026-12-19 确认发布，并接受 Linux 真窗口未经验证、iOS 构建上 TestFlight。
+- 流水线 50554501308（tag `v0.1.3`，提交 `5be32fd`）：ios、windows、macos、linux、manifest 全部成功；本机 Android 包上传后重跑 manifest 成功。
+- `latest.json`：版本 0.1.3，含 `windows-x86_64`（`Ely-0.1.3-windows-x86_64.zip`）、`macos-aarch64`（`Ely-0.1.3-macos-aarch64.tar.gz`）与 `android`（`Ely-0.1.3-android.apk`），三个链接均返回 200；带 `latest.json.sig`。
+- 发布页附件：`.dmg`、Windows `.exe` 与 `.zip`、macOS `.tar.gz`、Linux `.AppImage` 与 `ely_0.1.3_amd64.deb`、Android `.apk`；`releases/latest` 指向 `v0.1.3`；发布页正文（中英双语，Changes、Upgrade Notes、Known Issues、Packages）由 writer 另写（报告 ud1omt70ho9pei7b3zmx8a0a），原样写入；`packaging/notes/` 的一句摘要是应用内更新卡片用的说明，也由 writer 写。
+- TestFlight：ios 任务上传 0.1.3 build 1，App Store Connect 处理结果 VALID。
+- Android：`versionName` 0.1.3，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.2 相同；`versionCode` 仍为 1（与 0.1.2 相同，覆盖安装可用，未改）。

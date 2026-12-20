@@ -963,5 +963,8 @@
 
 ### 9.8 发布
 
-- [ ] T141 发布 0.1.3：前提是 T101–T139a 每条为 [x] 或 [!]，T140 为 [x]（最后一次代码修改之后的全量复跑全部通过，没有未修的回归或反例）。步骤：writer 写更新说明（`packaging/notes/en.md`、`zh-CN.md`）→ 版本号 → `git tag -a v0.1.3` 并 `git push origin v0.1.3` 触发流水线（macOS、Windows、Linux、iOS TestFlight）→ Android 本地构建并上传到发布页 → 重跑 manifest → 按 PRD 验收 60 核对。
+- [x] T141 发布 0.1.3：前提是 T101–T139a 每条为 [x] 或 [!]，T140 为 [x]（最后一次代码修改之后的全量复跑全部通过，没有未修的回归或反例）。步骤：writer 写更新说明（`packaging/notes/en.md`、`zh-CN.md`）→ 版本号 → `git tag -a v0.1.3` 并 `git push origin v0.1.3` 触发流水线（macOS、Windows、Linux、iOS TestFlight）→ Android 本地构建并上传到发布页 → 重跑 manifest → 按 PRD 验收 60 核对。
+  - 用户确认（2026-12-19）：「Release 0.1.3. I accept that Linux real windows are unverified and that iOS ships to TestFlight.」
+  - 结果：writer 写 `packaging/notes/` 的一句更新说明，另写发布页双语正文（报告 ud1omt70ho9pei7b3zmx8a0a，原样写入 `gh release edit`）；版本号 0.1.3（core、ely-app、ely-tailscale、nsh.json 与锁文件），提交 `5be32fd`，tag `v0.1.3`；流水线 50554501308 五个任务全部成功（ios 上传 TestFlight build 1，VALID）；本机 `packaging/android/package.ps1` 出 APK（签名证书与 0.1.2 相同）上传后重跑 manifest 成功；`latest.json` 0.1.3 含 windows、macos、android 三项，链接均 200；`releases/latest` 为 v0.1.3。验收 60 见 `docs/acceptance.md`。
+  - 未改：Android `versionCode` 仍为 1（0.1.2 同样为 1）。
   - 用户 2026-12-18 指示：全部任务做完后先不发版；T139b 与 T140 完成后停在发布前，等用户确认再执行本条。
