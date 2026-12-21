@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use tracing::{error, info, warn};
 
 use crate::files::{FilesError, pinned, run_env, run_input, run_input_env, tree_diff};
-use crate::session::new_id;
 
 /// The checkpoint taken before the last rewind, so it can be undone.
 pub const UNDO: &str = "undo";
@@ -34,9 +33,12 @@ fn text(out: Vec<u8>) -> Result<String, FilesError> {
     String::from_utf8(out).map(|s| s.trim().to_owned()).map_err(|_| FilesError::Git("git output is not UTF-8".to_owned()))
 }
 
-/// A private index file or its lock, `checkpoint.<name>.index[.lock]`; also the single `checkpoint.index` of older versions.
-fn private(name: &str) -> bool {
-    name.starts_with("checkpoint.") && (name.ends_with(".index") || name.ends_with(".index.lock"))
+/// The session's private index, kept between checkpoints so git rehashes only files changed since the last.
+const INDEX: &str = "checkpoint.index";
+
+/// A private index lock, or a `checkpoint.<name>.index[.lock]` of older versions: left by killed work, removed before the next.
+fn stale(name: &str) -> bool {
+    name != INDEX && name.starts_with("checkpoint.") && (name.ends_with(".index") || name.ends_with(".index.lock"))
 }
 
 fn discard(path: &Path) -> io::Result<()> {
@@ -73,33 +75,39 @@ impl Spot<'_> {
         run_input_env(self.dir, args, ok, &env, input)
     }
 
-    /// Runs `work` with a private index under a new random name, after removing those earlier work left (a git of a killed Core may still write its own, never this one); removes it after.
+    /// Runs `work` with the session's private index, after removing its lock and older indexes killed work left; callers hold the session's checkpoint lock, so no two use it at once.
     fn indexed<T>(&self, work: impl FnOnce(&Path) -> Result<T, FilesError>) -> Result<T, FilesError> {
         let list = |e: io::Error| FilesError::Io(format!("list {}: {e}", self.home.display()));
         for entry in fs::read_dir(self.home).map_err(list)? {
             let path = entry.map_err(list)?.path();
-            if path.file_name().and_then(OsStr::to_str).is_some_and(private) {
+            if path.file_name().and_then(OsStr::to_str).is_some_and(stale) {
                 discard(&path).map_err(|e| FilesError::Io(format!("remove {}: {e}", path.display())))?;
-                info!(path = %path.display(), "private index left by earlier checkpoint work removed");
+                info!(path = %path.display(), "private index or lock left by earlier checkpoint work removed");
             }
         }
-        let name = new_id().map_err(|e| FilesError::Io(format!("name a private index: {e:#}")))?;
-        let index = self.home.join(format!("checkpoint.{name}.index"));
-        let done = work(&index);
-        if let Err(e) = discard(&index) {
-            warn!(path = %index.display(), error = %e, "private index not removed; the next checkpoint work removes it");
-        }
-        done
+        work(&self.home.join(INDEX))
     }
 
-    /// Records the files under the directory now as a commit through the new private index `index` started from `from` (HEAD when None), with `from` as its parent: its files are recorded even if ignored now, other ignored files are not, and Core's data directory never is; the user's index, HEAD and branches stay as they are.
+    /// Makes `index` hold `tree`, keeping the file stats of entries whose content matches so `add` rehashes only changed files; an index git cannot read is rebuilt.
+    fn load(&self, index: &Path, tree: &str) -> Result<(), FilesError> {
+        if let Err(e) = self.git(&["read-tree", "-m", tree], &[0], Some(index)) {
+            warn!(path = %index.display(), error = %e, "private index unreadable; rebuilt, so this checkpoint rehashes every file");
+            discard(index).map_err(|e| FilesError::Io(format!("remove {}: {e}", index.display())))?;
+            self.git(&["read-tree", tree], &[0], Some(index))?;
+        }
+        Ok(())
+    }
+
+    /// Records the files under the directory now as a commit through the private index `index` started from `from` (HEAD when None), with `from` as its parent: its files are recorded even if ignored now, other ignored files are not, and Core's data directory never is; the user's index, HEAD and branches stay as they are.
     fn commit(&self, index: &Path, from: Option<&str>) -> Result<String, FilesError> {
         let start = match from {
             Some(commit) => commit.to_owned(),
             None => text(self.git(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], &[0, 1], None)?)?,
         };
-        if !start.is_empty() {
-            self.git(&["read-tree", &start], &[0], Some(index))?;
+        if start.is_empty() {
+            discard(index).map_err(|e| FilesError::Io(format!("remove {}: {e}", index.display())))?;
+        } else {
+            self.load(index, &start)?;
         }
         let ignored = match &self.exclude {
             Some(p) => !self.git(&["check-ignore", "--no-index", "--", p], &[0, 1], None)?.is_empty(),
@@ -217,12 +225,12 @@ impl Spot<'_> {
             let old = if name == UNDO {
                 let parent = text(self.git(&["rev-parse", "--verify", "--quiet", &format!("{target}^1")], &[0, 1], None)?)?;
                 let tracked = if parent.is_empty() { target.clone() } else { parent };
-                self.git(&["read-tree", &tracked], &[0], Some(index))?;
+                self.load(index, &tracked)?;
                 None
             } else {
                 match (retry, self.find(UNDO)?) {
                     (true, Some(undo)) => {
-                        self.git(&["read-tree", &undo], &[0], Some(index))?;
+                        self.load(index, &undo)?;
                         None
                     }
                     (_, old) => Some(old),

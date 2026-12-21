@@ -90,7 +90,7 @@ fn repo(dir: &Path) {
     git(dir, &["commit", "-q", "-m", "init"]);
 }
 
-/// A repository whose `big.slow` takes 2 s for every `git add` through the clean filter of `slow.gitconfig`, a global config, as Core's own git blanks a repository's filters.
+/// A repository whose `big.slow` takes 2 s to hash through the clean filter of `slow.gitconfig`, a global config, as Core's own git blanks a repository's filters; a checkpoint hashes it again only once it changed.
 fn slow(dir: &Path) {
     unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/slow.gitconfig")) };
     repo(dir);
@@ -385,7 +385,7 @@ proptest! {
                     sessions.turn_diff(&id, k).await.unwrap();
                 }
                 let home = fs::read_dir(root.join("data").join("sessions").join(&id)).unwrap();
-                let left: Vec<String> = home.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.")).collect();
+                let left: Vec<String> = home.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.") && n != "checkpoint.index").collect();
                 assert!(left.is_empty(), "private indexes left after {cp:?}: {left:?}");
             }
             sessions.delete(&id).await.unwrap();
@@ -417,6 +417,7 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
         for left in ["checkpoint.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
             fs::write(data.join(&id).join(left), "").unwrap();
         }
+        fs::write(project.join("big.slow"), "changed").unwrap();
         let (s, owned) = (sessions.clone(), id.clone());
         let diff = tokio::spawn(async move { s.turn_diff(&owned, 1).await.map(drop) });
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -436,7 +437,7 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
         };
         let names = refs(&project, &id);
         let first = sessions.turn_diff(&id, 1).await.map(drop);
-        let left: Vec<String> = fs::read_dir(data.join(&id)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.")).collect();
+        let left: Vec<String> = fs::read_dir(data.join(&id)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.") && n != "checkpoint.index").collect();
         let undoable = meta(&sessions, &id).undoable;
         let undone = sessions.rewind(&id, None).await.map(|()| project.join("u.txt").exists());
         if ended.is_err() || !names.contains(&"2".to_owned()) || first.is_err() || !left.is_empty() || undoable != Some(1) || !matches!(undone, Ok(true)) {
@@ -553,10 +554,12 @@ async fn i07_close_waits_for_rewinds_deletes_and_git_calls_and_then_refuses_them
     }
     let [other, gone, lingering, kept] = <[String; 4]>::try_from(more).unwrap();
     let task = |f: fn(Arc<Sessions>, String) -> tokio::task::JoinHandle<Result<(), SessionError>>| f(sessions.clone(), id.clone());
+    fs::write(project.join("big.slow"), "changed").unwrap();
     let rewinding = task(|s, id| tokio::spawn(async move { s.rewind(&id, Some(1)).await }));
     tokio::time::sleep(Duration::from_millis(700)).await;
     let during_rewind = sessions.close_if_idle();
     rewinding.await.unwrap().unwrap();
+    fs::write(project.join("big.slow"), "changed again").unwrap();
     let diff = task(|s, id| tokio::spawn(async move { s.turn_diff(&id, 1).await.map(drop) }));
     tokio::time::sleep(Duration::from_millis(500)).await;
     let deleting = task(|s, id| tokio::spawn(async move { s.delete(&id).await }));
