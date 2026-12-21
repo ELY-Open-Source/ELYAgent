@@ -86,6 +86,7 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       compact={compact}
       locked={() => selected() !== null}
       status={() => (selected() ? (session()?.status ?? null) : null)}
+      turnAt={() => (selected() ? (session()?.active ?? null) : null)}
       retrying={() => Boolean(selected() && session()?.retry_at !== undefined)}
       goal={() => (selected() ? (session()?.goal ?? false) : draft.current().goal)}
       goalLimit={() => session()?.limit ?? null}
@@ -138,7 +139,7 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       }}
       asking={() => asks().length > 0}
       height={height}
-      approval={(room, compact, badges) => (
+      approval={(room, compact, badges, stop) => (
         <Approval
           asks={asks}
           room={room}
@@ -151,7 +152,8 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
             const sel = selected();
             return sel ? answers.track(`${sessionErrorKey(sel)}\n${id}`, () => rpc.permit(sel, id, option)) : Promise.reject(new Error("no session selected"));
           }}
-          onStop={deps.onStop}
+          onStop={stop.halt}
+          stopError={stop.error}
         />
       )}
       onSessionSwarm={actions.switchSwarm}

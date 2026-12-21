@@ -7,6 +7,7 @@ import { ActionKey, hairline, IconKey } from "../settings/controls";
 import { Input } from "../ui/kit";
 import { duration, fade, nudge, slide, tactile } from "../ui/motion";
 import { content, lines, radius, row, space, type } from "../ui/tokens";
+import type { QueueEdit } from "./state";
 
 export type QueueProps = {
   items: () => readonly Queued[];
@@ -17,8 +18,8 @@ export type QueueProps = {
   /** True while a change of this session's queue is on its way. */
   busy: () => boolean;
   /** The message being edited and its unsaved text, kept by the caller per session. */
-  editing: () => { id: string; text: string } | null;
-  onEditing: (next: { id: string; text: string } | null) => void;
+  editing: () => QueueEdit | null;
+  onEditing: (next: QueueEdit | null) => void;
   /** The height the list may take before it scrolls, in points. */
   room: () => number;
   /** On a compact height only the message being edited shows, without the heading. */
@@ -87,7 +88,7 @@ export function Queue(props: QueueProps) {
                     onSubmit={save}
                     onFocus={() => focused.set(true)}
                     onBlur={() => focused.set(false)}
-                    onChange={(e) => props.onEditing({ id, text: e.value })}
+                    onChange={(e) => props.onEditing({ id, text: e.value, was: editing()?.was ?? item().text })}
                     class="text-card-foreground"
                     style={{ fontSize: type.body.size, lineHeight: type.body.line, minHeight: type.body.line * lines.min, maxHeight: type.body.line * lines.max, caretColor: token("ring") }}
                   />
@@ -123,7 +124,7 @@ export function Queue(props: QueueProps) {
                     disabled={off() || index() === props.items().length - 1}
                     onPress={() => act(id, { kind: "move", to: index() + 1 })}
                   />
-                  <IconKey testID={`queue-edit:${id}`} glyph="edit" label={t("queue.edit")} disabled={off() || editing() !== null} onPress={() => props.onEditing({ id, text: item().text })} />
+                  <IconKey testID={`queue-edit:${id}`} glyph="edit" label={t("queue.edit")} disabled={off() || editing() !== null} onPress={() => props.onEditing({ id, text: item().text, was: item().text })} />
                   <IconKey testID={`queue-remove:${id}`} glyph="trash" label={t("queue.remove")} disabled={off()} onPress={() => act(id, { kind: "cancel" })} />
                   <ActionKey
                     testID={`queue-send:${id}`}

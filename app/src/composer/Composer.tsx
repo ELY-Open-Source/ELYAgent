@@ -39,6 +39,8 @@ export type ComposerProps = {
   locked: () => boolean;
   /** Running shows the Stop button beside Send; null in draft mode. */
   status: () => Status | null;
+  /** The session's `active` time, which Core sets as each turn starts and ends: a failed stop shows while it stays the same. */
+  turnAt?: () => number | null;
   /** True while `status()` is `"running"` only because Goal is waiting out a retry delay. */
   retrying?: () => boolean;
   goal: () => boolean;
@@ -83,7 +85,7 @@ export type ComposerProps = {
   /** True while the agent waits on the user; `approval` then takes the input card's place. */
   asking?: () => boolean;
   /** Gets the height, in points, the request may take before it scrolls. */
-  approval?: (room: () => number, compact: () => boolean, badges: () => JSX.Element | null) => JSX.Element;
+  approval?: (room: () => number, compact: () => boolean, badges: () => JSX.Element | null, stop: { halt: () => Promise<void>; error: () => string | null }) => JSX.Element;
   /** The height the composer's screen leaves above the keyboard; the window's when absent. */
   height?: () => number;
   /** Mid-session Swarm enable/switch/disable (`session.swarm`); undefined keeps existing Swarm controls read-only. */
@@ -419,10 +421,13 @@ export function Composer(props: ComposerProps) {
     if (!props.onStop || !props.online() || isStopping()) return;
     const key = props.sessionKey();
     const tok = state.beginStopping(key);
+    const at = props.turnAt?.() ?? null;
+    state.setStopError(key, null);
     try {
       await props.onStop();
     } catch (e) {
       console.error(`composer: stop failed for ${key}: ${e}`);
+      state.setStopError(key, { message: e instanceof Failed ? e.failure.message : String(e), at });
     } finally {
       state.endStopping(key, tok);
     }
@@ -538,6 +543,24 @@ export function Composer(props: ComposerProps) {
   const asking = computed(() => (props.asking?.() ? props.sessionKey() : null));
   const queued = computed(() => (props.onQueue && props.queue?.().length ? props.sessionKey() : null));
   const queueError = () => state.queueError(props.sessionKey());
+  /** A failed stop's reason while its turn still runs. */
+  const stopError = () => {
+    const e = state.stopError(props.sessionKey());
+    return e !== null && props.status() === "running" && e.at === (props.turnAt?.() ?? null) ? e.message : null;
+  };
+  /** A message being edited that leaves the queue (the turn sent it) hands a changed text to the draft. */
+  effect(() => {
+    const key = props.sessionKey();
+    const list = props.queue?.();
+    const e = state.queueEditing(key);
+    if (!e || !list || list.some((q) => q.id === e.id)) return;
+    untracked(() => {
+      state.setQueueEditing(key, null);
+      if (!e.text.trim() || e.text === e.was) return;
+      const draft = state.draft(key);
+      state.setDraft(key, draft.trim() ? `${draft}\n\n${e.text}` : e.text);
+    });
+  });
   const queueEditing = () => {
     const e = state.queueEditing(props.sessionKey());
     return e && (props.queue?.() ?? []).some((q) => q.id === e.id) ? e : null;
@@ -570,16 +593,18 @@ export function Composer(props: ComposerProps) {
   const notesH = signal(0);
   const errorH = signal(0);
   const showChips = () => shown().length > 0;
-  const hasNotes = () => Boolean(props.error?.()) || attachErrors().length > 0 || queueError() !== null;
+  const hasNotes = () => Boolean(props.error?.()) || attachErrors().length > 0 || queueError() !== null || noteStop() !== null;
+  /** The approval card shows the stop error itself while it stands in for the input card. */
+  const noteStop = () => (asking() === null ? stopError() : null);
   /** On a compact height the input row (with Send and the counts) always shows, and one more slot goes to the first of: the menu, the queued message being edited, the errors, the pickers. */
   const editing = computed(() => queueEditing() !== null);
   const slot = computed((): "approval" | "menu" | "queue" | "notes" | "pickers" | null =>
-    !compact() ? null : asking() !== null ? "approval" : asked() !== null ? "menu" : editing() ? "queue" : hasNotes() ? "notes" : "pickers",
+    !compact() ? null : asking() !== null ? "approval" : noteStop() !== null ? "notes" : asked() !== null ? "menu" : editing() ? "queue" : hasNotes() ? "notes" : "pickers",
   );
   /** The pickers' row width: off a compact height they wrap within it, on one they scroll sideways in one row. */
   const pickersW = signal(0);
   effect(() => {
-    if (!attachErrors().length && queueError() === null) notesH.set(0);
+    if (!attachErrors().length && queueError() === null && noteStop() === null) notesH.set(0);
   });
   effect(() => {
     if (!props.error?.()) errorH.set(0);
@@ -783,8 +808,13 @@ export function Composer(props: ComposerProps) {
       )
     ) : null;
   const notesBlock = () =>
-    attachErrors().length || queueError() !== null ? (
+    attachErrors().length || queueError() !== null || noteStop() !== null ? (
       <View onLayout={(e) => notesH.set(e.bounds.size.height)} style={{ gap: space(2) }}>
+        {noteStop() !== null ? (
+          <Text testID="stop-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+            {t("composer.error.stop_failed", { reason: noteStop()! })}
+          </Text>
+        ) : null}
         {attachErrors().length ? (
           <Text testID="attach-error" role="alert" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
             {attachErrors().join("\n")}
@@ -824,6 +854,7 @@ export function Composer(props: ComposerProps) {
           () => (compact() ? visible() - padBottom() : visible() * (queued() !== null ? 0.25 : 0.45)),
           compact,
           badges,
+          { halt, error: stopError },
         ) : <View
           testID="composer-card"
           class="bg-card"

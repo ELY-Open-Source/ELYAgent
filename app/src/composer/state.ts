@@ -43,8 +43,11 @@ export type ComposerState = {
   endPendingQueue: (key: string, tok: number) => void;
   queueError: (key: string) => string | null;
   setQueueError: (key: string, message: string | null) => void;
-  queueEditing: (key: string) => { id: string; text: string } | null;
-  setQueueEditing: (key: string, next: { id: string; text: string } | null) => void;
+  queueEditing: (key: string) => QueueEdit | null;
+  setQueueEditing: (key: string, next: QueueEdit | null) => void;
+  /** Why the last stop failed, with the session's `active` time when it was asked. */
+  stopError: (key: string) => StopError | null;
+  setStopError: (key: string, error: StopError | null) => void;
   /** The attachments waiting with each session's draft. */
   chips: (key: string) => readonly Chip[];
   setChips: (key: string, next: readonly Chip[]) => void;
@@ -54,6 +57,11 @@ export type ComposerState = {
   /** Starts a photo pick for `key`: `live` turns false once the key is pruned, and `end` forgets the pick. */
   beginPick: (key: string) => { live: () => boolean; end: () => void };
 };
+
+/** A queued message being edited: its text now and when the edit began. */
+export type QueueEdit = { id: string; text: string; was: string };
+
+export type StopError = { message: string; at: number | null };
 
 /** Per-session reactive state shared across Composer mounts; per-key monotonic tokens isolate machines and stop stale `finally` clears. */
 export function createComposerState(persist?: { store: DraftStore; machine: () => string | null }): ComposerState {
@@ -67,7 +75,8 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
   const pendingSwarm = signal<ReadonlyMap<string, { value: boolean; token: number }>>(new Map());
   const pendingQueue = signal<ReadonlyMap<string, number>>(new Map());
   const queueErrors = signal<ReadonlyMap<string, string>>(new Map());
-  const queueEdits = signal<ReadonlyMap<string, { id: string; text: string }>>(new Map());
+  const queueEdits = signal<ReadonlyMap<string, QueueEdit>>(new Map());
+  const stopErrors = signal<ReadonlyMap<string, StopError>>(new Map());
   const chips = signal<ReadonlyMap<string, readonly Chip[]>>(new Map());
   const chipErrors = signal<ReadonlyMap<string, readonly string[]>>(new Map());
   const picks = new Map<string, Set<{ dead: boolean }>>();
@@ -295,6 +304,8 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     setQueueError: (key, message) => put(queueErrors, key, message),
     queueEditing: (key) => queueEdits().get(key) ?? null,
     setQueueEditing: (key, next) => put(queueEdits, key, next),
+    stopError: (key) => stopErrors().get(key) ?? null,
+    setStopError: (key, error) => put(stopErrors, key, error),
     chips: (key) => chips().get(key) ?? [],
     setChips,
     chipErrors: (key) => chipErrors().get(key) ?? [],

@@ -434,6 +434,9 @@ composer.error.config_failed:
 composer.error.permission_failed:
   en: "Failed to update permission mode"
   zh-CN: "切换权限模式失败"
+composer.error.stop_failed:
+  en: "Failed to stop: %{reason}"
+  zh-CN: "停止失败：%{reason}"
 composer.error.goal_failed:
   en: "Failed to update Goal"
   zh-CN: "更新 Goal 失败"

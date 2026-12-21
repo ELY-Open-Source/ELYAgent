@@ -25,11 +25,19 @@ function App() {
   Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
   host.on("drop", () => queue.set(queue().slice(1)));
   host.on("close", () => state.setQueueEditing(key(), null));
+  host.on("idle", () => status.set("waiting"));
+  const active = signal(1);
+  host.on("next", () => active.set(active() + 1));
+  const tight = signal(false);
+  host.on("tight", () => tight.set(true));
+  const refuse = () => Promise.reject(new Failed({ kind: "bad_request", message: "the turn already ended" }));
+  const stop = () =>
+    scenario() === "stopfail-slow" ? new Promise((done) => setTimeout(done, 300)).then(refuse) : scenario().startsWith("stopfail") ? refuse() : Promise.resolve();
   const state = createComposerState();
   Storage.getItem("scenario").then((v) => {
     scenario.set(v ?? "");
     const more = (n: number) => Array.from({ length: n }, (_, i) => QUEUE.map((q) => ({ ...q, id: `${q.id}${"b".repeat(i + 1)}` }))).flat();
-    queue.set(v === "both" ? [...QUEUE, ...more(1)] : v === "keyboard" ? [...QUEUE, ...more(4)] : QUEUE);
+    queue.set(v === "both" || v === "stopfail-ask" ? [...QUEUE, ...more(1)] : v === "keyboard" ? [...QUEUE, ...more(4)] : QUEUE);
     if (v === "idle") status.set("waiting");
   });
   const onQueue = (id: string, action: QueueAction) => {
@@ -57,7 +65,7 @@ function App() {
       <Text testID="order">{queue().map((q) => q.id).join(",") || "empty"}</Text>
       <Composer
         sessionKey={key}
-        height={() => (scenario() === "keyboard" ? 400 : 640)}
+        height={() => (scenario() === "keyboard" ? 400 : scenario() === "stopfail-short" ? 330 : 640)}
         state={state}
         locked={() => true}
         status={status}
@@ -71,12 +79,14 @@ function App() {
         online={() => true}
         onSend={(text) => Promise.resolve(did.set(`sent:${text}`))}
         sendKey={sendKey}
-        onStop={() => Promise.resolve()}
+        onStop={stop}
+        turnAt={active}
+        compact={tight}
         onGoal={() => {}}
         queue={queue}
         onQueue={onQueue}
-        asking={() => scenario() === "both"}
-        approval={(room, compact, badges) => (
+        asking={() => scenario() === "both" || scenario() === "stopfail-ask"}
+        approval={(room, compact, badges, halt) => (
           <Approval
             asks={() => [{ id: "a", request: { tool: { id: "t", title: "Run a build", kind: "execute", input: { command: Array.from({ length: 30 }, (_, i) => `step ${i}`).join("\n") } }, options: [{ id: "y", name: "Allow", kind: "allow_once" }] } }]}
             room={room}
@@ -86,7 +96,8 @@ function App() {
             running={() => true}
             answered={() => ({ pending: false, failure: null })}
             onChoose={() => Promise.resolve()}
-            onStop={() => Promise.resolve()}
+            onStop={halt.halt}
+            stopError={halt.error}
           />
         )}
       />

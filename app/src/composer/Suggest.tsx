@@ -179,20 +179,27 @@ export function Suggest(props: {
   const kind = untracked(() => props.trigger().kind);
   const listed = signal<{ entries: readonly FileEntry[] } | "loading" | "failed">(kind === "file" ? "loading" : { entries: [] });
   let asked = 0;
+  /** True from an @ query until Core answers the latest one: Return and Tab wait for its rows meanwhile. */
+  const out = signal(kind === "file");
   if (kind === "file") {
     let first = true;
     effect(() => {
       const query = props.trigger().query;
       const ask = ++asked;
+      out.set(true);
       const timer = setTimeout(
         () =>
           props.files(query).then(
             (found) => {
-              if (ask === asked) listed.set({ entries: found.entries });
+              if (ask !== asked) return;
+              listed.set({ entries: found.entries });
+              out.set(false);
             },
             (e) => {
               console.error(`composer: finding files for @${query} failed: ${e}`);
-              if (ask === asked) listed.set("failed");
+              if (ask !== asked) return;
+              listed.set("failed");
+              out.set(false);
             },
           ),
         first ? 0 : DEBOUNCE,
@@ -235,12 +242,12 @@ export function Suggest(props: {
   };
   effect(() => {
     if (!props.keys()) return;
+    const picks = rows().length > 0 || out();
     const off = keymap.bind(
       {
         up: () => step(-1),
         down: () => step(1),
-        enter: () => pick(current()),
-        tab: () => pick(current()),
+        ...(picks ? { enter: () => pick(current()), tab: () => pick(current()) } : {}),
         escape: () => props.onClose(),
       },
       { when: "always" },

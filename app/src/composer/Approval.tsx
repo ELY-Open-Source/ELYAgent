@@ -76,6 +76,8 @@ export type ApprovalProps = {
   running: () => boolean;
   onChoose: (id: string, option: string) => Promise<unknown>;
   onStop: () => Promise<unknown>;
+  /** Why the last stop of this turn failed. */
+  stopError?: () => string | null;
 };
 
 const INSET = platform.desktop ? space(3) : space(4);
@@ -117,6 +119,7 @@ export function Approval(props: ApprovalProps) {
       .catch((e) => console.error(`approval: stop failed: ${e}`))
       .finally(() => busy.set(false));
   };
+  const stopFailure = () => props.stopError?.() ?? null;
   const options = () => current()?.request?.options ?? [];
   /** The option the keys act on: the agent's allow-once option when a request opens, then where the arrows or the focus move it. */
   const sel = signal<string | null>(null);
@@ -157,12 +160,20 @@ export function Approval(props: ApprovalProps) {
     </Text>
   );
   /** On a compact height the error scrolls with the request, so the keys row keeps its place. */
-  const failure = () =>
-    error() !== null ? (
-      <Text testID="approval-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-        {`${t("approval.failed")}\n${error()}`}
-      </Text>
-    ) : null;
+  const failure = () => (
+    <>
+      {error() !== null ? (
+        <Text testID="approval-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+          {`${t("approval.failed")}\n${error()}`}
+        </Text>
+      ) : null}
+      {stopFailure() !== null ? (
+        <Text testID="approval-stop-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+          {t("composer.error.stop_failed", { reason: stopFailure()! })}
+        </Text>
+      ) : null}
+    </>
+  );
   const keys = () => (
     <>
       {props.badges?.()}

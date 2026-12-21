@@ -94,6 +94,20 @@ test("a slash at the start lists the agent's commands; the arrows and Return pic
   await app.waitFor("id:composer-suggest:command");
 });
 
+test("with no matching row the / and @ menus leave Return to send what was typed", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { sendKey: "enter" } });
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "/zz");
+  await app.waitFor("text:No matching commands");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:/zz|");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+  await app.type("id:composer-input", "see @nothing-like-it");
+  await app.waitFor("text:No matching files");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:see @nothing-like-it|");
+});
+
 test("the / menu shows each command's argument hint, then the enabled skills under Skills; a picked skill becomes an attachment and the / text goes (T126)", async () => {
   const app = await open("./Extras.fixture.tsx", VIEW);
   await app.waitFor("id:composer-input");

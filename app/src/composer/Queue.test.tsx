@@ -182,3 +182,83 @@ test("with Ctrl+Return set, a queued edit whose message leaves elsewhere, or who
   await app.keyboard.press("mod+enter");
   expect(app.shows("text:-")).toBe(true);
 });
+
+test("a queued message whose turn ends while it is being edited leaves the changed text in the draft; an unchanged edit leaves the draft as it was (T167)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "running" } });
+  await app.waitFor("id:queue");
+  await app.press("id:queue-edit:q1");
+  await app.waitFor("id:queue-input:q1");
+  await app.host.send("drop");
+  await app.waitUntil(() => !app.shows("id:queue-input:q1"));
+  expect(app.value("id:composer-input")).toBe("");
+  await app.press("id:queue-edit:q2");
+  await app.type("id:queue-input:q2", " now");
+  await app.host.send("drop");
+  await app.waitUntil(() => !app.shows("id:queue-input:q2"));
+  expect(app.value("id:composer-input")).toBe("Then run the tests now");
+  expect(app.enabled("id:queue-edit:q3")).toBe(true);
+});
+
+test("a stop that fails shows why under the input while its turn runs: the turn ending or the next turn starting takes it away (T167)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "stopfail" } });
+  await app.waitFor("id:composer-stop");
+  await app.press("id:composer-stop");
+  await app.waitFor("text:Failed to stop: the turn already ended");
+  await app.press("id:other-session");
+  await app.waitUntil(() => !app.shows("id:stop-error"));
+  await app.press("id:other-session");
+  await app.waitFor("id:stop-error");
+  await app.host.send("next");
+  await app.waitUntil(() => !app.shows("id:stop-error"));
+  await app.press("id:composer-stop");
+  await app.waitFor("id:stop-error");
+  await app.host.send("idle");
+  await app.waitUntil(() => !app.shows("id:stop-error"));
+});
+
+test("a stop that fails after its turn gave way to the next one shows nothing (T167)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "stopfail-slow" } });
+  await app.waitFor("id:composer-stop");
+  await app.press("id:composer-stop");
+  await app.host.send("next");
+  await app.waitUntil(() => app.enabled("id:composer-stop"));
+  expect(app.shows("id:stop-error")).toBe(false);
+});
+
+test("the approval card's Stop and the input's Stop share one error for the turn (T167)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "stopfail-ask" } });
+  await app.waitFor("id:approval-stop");
+  await app.press("id:approval-stop");
+  await app.waitFor("id:approval-stop-error");
+  expect(app.shows("text:Failed to stop: the turn already ended")).toBe(true);
+  expect(app.shows("id:stop-error")).toBe(false);
+  await app.press("id:other-session");
+  await app.press("id:other-session");
+  await app.waitFor("id:approval-stop-error");
+});
+
+test("on a compact height a failed stop takes the notes slot over an open queued edit (T167)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "stopfail" } });
+  await app.waitFor("id:queue");
+  await app.press("id:queue-edit:q1");
+  await app.waitFor("id:queue-input:q1");
+  await app.host.send("tight");
+  await app.waitFor("id:composer-stop");
+  expect(app.shows("id:queue-input:q1")).toBe(true);
+  await app.press("id:composer-stop");
+  await app.waitFor("id:stop-error");
+  expect(app.shows("id:queue-input:q1")).toBe(false);
+});
+
+test("on a short window the queue gets back the room a failed stop's line took once the turn ends (T167)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "stopfail-short" } });
+  await app.waitFor("id:queue-list");
+  await app.wait(300);
+  const before = app.layout("id:queue-list")!.height;
+  await app.press("id:composer-stop");
+  await app.waitFor("id:stop-error");
+  await app.waitUntil(() => (app.layout("id:queue-list")?.height ?? before) < before);
+  await app.host.send("idle");
+  await app.waitUntil(() => !app.shows("id:stop-error"));
+  await app.waitUntil(() => app.layout("id:queue-list")?.height === before);
+});
