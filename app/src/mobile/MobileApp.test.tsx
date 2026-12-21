@@ -155,7 +155,7 @@ test("phone App lists Automations under New session; it opens as a second-level 
   expect(app.layout("id:automations")!.y).toBeGreaterThan(app.layout("id:new-session")!.y);
   await app.press("id:automations");
   await app.waitFor("id:automations-page");
-  await app.waitFor("id:automations-timeline");
+  await app.waitFor("id:automations-week");
   expect(app.shows("id:composer-input")).toBe(false);
   await app.press("id:thread-back");
   await app.waitUntil(() => !app.shows("id:automations-page"));

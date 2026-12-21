@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import type { Automation } from "../protocol/Automation";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Session } from "../protocol/Session";
-import { busyRun, clock, fromForm, isRun, nextText, planned, ruleText, runsOf, runTime, toForm } from "./model";
+import { busyRun, clock, fromForm, isRun, ruleText, runsOf, runTime, toForm, weekBlocks } from "./model";
 
 const auto = (over: Partial<Automation> = {}): Automation => ({
   id: "a1",
@@ -27,16 +27,6 @@ test("rule text: once, every N minutes, every day, weekdays and listed days (T12
   expect(ruleText({ kind: "daily", at: "07:00", days: [1, 2, 3, 4, 5, 6, 7] })).toBe("Daily 07:00");
   expect(ruleText({ kind: "daily", at: "09:00", days: [1, 2, 3, 4, 5] })).toBe("Weekdays 09:00");
   expect(ruleText({ kind: "daily", at: "09:00", days: [1, 3, 7] })).toBe("Mon, Wed, Sun 09:00");
-});
-
-test("next run text: none, due when its time has come, and in so long with under a minute shown as 1m (T129)", () => {
-  const now = 1_000_000_000;
-  expect(nextText(null, now)).toBe("Not scheduled");
-  expect(nextText(now, now)).toBe("Due now");
-  expect(nextText(now - 5, now)).toBe("Due now");
-  expect(nextText(now + 20_000, now)).toBe("In 1m");
-  expect(nextText(now + 5 * 60_000, now)).toBe("In 5m");
-  expect(nextText(now + 3 * 3_600_000, now)).toBe("In 3h");
 });
 
 test("the form keeps the id, switch, creator and level while agent and model stay, and drops the level when either changes (T129)", () => {
@@ -100,32 +90,30 @@ test("runs: a session of an automation that still exists is a run; the busy run 
   expect(busyRun(sessions, [], "/repo", null)).toBeNull();
 });
 
-test("planned runs in the next 24 hours: every N repeats from its next run, a due run sits at now, others once; off, unscheduled and later ones left out (T130)", () => {
+test("week blocks to the end of the sixth day: an every-N rule is one block a day from its first run there to its last, a due run sits at now, others half an hour that ends by midnight; off, unscheduled and later ones left out (T159)", () => {
   const now = NOW.getTime();
   const min = 60_000;
   const at = (a: Automation, next: number | null): AutomationEntry => ({ automation: a, next });
-  const out = planned(
+  const blocks = weekBlocks(
     [
       at(auto({ id: "e", name: "Every", rule: { kind: "every", minutes: 360 } }), now + 30 * min),
       at(auto({ id: "d", name: "Daily" }), now + 60 * min),
       at(auto({ id: "o", name: "Off", enabled: false }), now + 60 * min),
       at(auto({ id: "n", name: "None" }), null),
-      at(auto({ id: "l", name: "Later" }), now + 25 * 60 * min),
+      at(auto({ id: "l", name: "Later" }), new Date(2026, 11, 25, 0, 0).getTime()),
+      at(auto({ id: "s", name: "Sixth" }), new Date(2026, 11, 24, 23, 45).getTime()),
       at(auto({ id: "w", name: "Waiting", rule: { kind: "every", minutes: 600 } }), now - 700 * min),
     ],
     now,
   );
-  expect(out.map((r) => [r.name, (r.at - now) / min])).toEqual([
-    ["Waiting", 0],
-    ["Every", 30],
-    ["Daily", 60],
-    ["Every", 390],
-    ["Waiting", 500],
-    ["Every", 750],
-    ["Every", 1110],
-    ["Waiting", 1100],
-  ].sort((x, y) => (x[1] as number) - (y[1] as number)));
-  expect(planned([at(auto({ rule: { kind: "every", minutes: 5 } }), now)], now).length).toBe(289);
+  const of = (id: string) => blocks.filter((b) => b.automation.id === id).map((b) => [b.day, b.from, b.to]);
+  expect(of("e")).toEqual([[0, "11:00", "23:00"], ...[1, 2, 3, 4, 5, 6].map((d) => [d, "05:00", "23:00"])]);
+  expect(of("d")).toEqual([[0, "11:30", "12:00"]]);
+  expect(of("s")).toEqual([[6, "23:45", "23:59"]]);
+  expect(of("w")[0]).toEqual([0, "10:30", "18:50"]);
+  expect([...of("o"), ...of("n"), ...of("l")]).toEqual([]);
+  expect(blocks.map((b) => b.day)).toEqual([...blocks.map((b) => b.day)].sort((x, y) => x - y));
+  expect(weekBlocks([at(auto({ rule: { kind: "every", minutes: 5 } }), now)], now)).toHaveLength(7);
 });
 
 test("run times: today's by clock, earlier ones with month/day; runs latest first (T130)", () => {
@@ -136,12 +124,12 @@ test("run times: today's by clock, earlier ones with month/day; runs latest firs
   expect(runsOf(sessions, "a1").map((s) => s.id)).toEqual(["b", "d", "a"]);
 });
 
-test("a daily rule's later runs come from its Core: those after now and within the day are planned, none are made up (T130)", () => {
+test("a daily rule's later runs come from its Core: those after now and within the week are blocks, none are made up (T159)", () => {
   const now = NOW.getTime();
   const hour = 3_600_000;
-  const daily = (next: number, later?: number[]) => planned([{ automation: auto({ rule: { kind: "daily", at: "10:00" } }), next, later }], now).map((r) => r.at - now);
-  expect(daily(now - hour / 2, [now + 23.5 * hour, now + 47.5 * hour])).toEqual([0, 23.5 * hour]);
-  expect(daily(now - 30 * hour, [now - 6 * hour, now + 18 * hour])).toEqual([0, 18 * hour]);
-  expect(daily(now + hour)).toEqual([hour]);
-  expect(planned([{ automation: auto({ rule: { kind: "once", at: "2026-12-18T10:45" } }), next: now + 15 * 60_000 }], now).length).toBe(1);
+  const daily = (next: number, later?: number[]) => weekBlocks([{ automation: auto({ rule: { kind: "daily", at: "10:00" } }), next, later }], now).map((b) => [b.day, b.from]);
+  expect(daily(now - hour / 2, [now + 23.5 * hour, now + 6 * 24 * hour - hour / 2, now + 7 * 24 * hour - hour / 2])).toEqual([[0, "10:30"], [1, "10:00"], [6, "10:00"]]);
+  expect(daily(now - 30 * hour, [now - 6 * hour, now + 18 * hour])).toEqual([[0, "10:30"], [1, "04:30"]]);
+  expect(daily(now + hour)).toEqual([[0, "11:30"]]);
+  expect(weekBlocks([{ automation: auto({ rule: { kind: "once", at: "2026-12-18T10:45" } }), next: now + 15 * 60_000 }], now)).toHaveLength(1);
 });

@@ -345,7 +345,7 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 
 ### 47. 规则的下次运行时刻（属性测试）— `[x]`
 
-- `core/src/automations/props.rs`：`t111_daily_runs_at_its_local_time_on_its_days_and_nothing_in_between`、`t111_every_runs_on_its_grid_once_after_the_last_run`、`t111_once_is_due_at_its_local_time_until_it_runs`、`t111_a_skipped_time_runs_an_hour_later_and_a_repeated_time_runs_once`（夏令时跳过的 02:30 记为 03:30，重复的只取第一次）、`t130_a_daily_rules_later_runs_are_each_next_after_the_one_before_within_two_days`。
+- `core/src/automations/props.rs`：`t111_daily_runs_at_its_local_time_on_its_days_and_nothing_in_between`、`t111_every_runs_on_its_grid_once_after_the_last_run`、`t111_once_is_due_at_its_local_time_until_it_runs`、`t111_a_skipped_time_runs_an_hour_later_and_a_repeated_time_runs_once`（夏令时跳过的 02:30 记为 03:30，重复的只取第一次）、`t159_a_daily_rules_later_runs_are_each_next_after_the_one_before_within_a_week`。
 
 ### 48. MCP 页 stdio 服务器、工具数、停用、缺变量 — `[x]`
 

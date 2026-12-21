@@ -25,13 +25,19 @@ test("the automations row sits under New session, marks unread and running runs,
   expect(app.accessibility("id:automations")!.selected).toBe(true);
 });
 
+/** The seconds row `id`'s countdown shows, read from its days, hours, minutes and seconds. */
+const left = (app: Awaited<ReturnType<typeof open>>, id: string) => {
+  const [d, h, m, s] = (app.accessibility(`id:automation-next:${id}`)?.name.match(/\d+/g) ?? []).map(Number);
+  return ((d * 24 + h) * 60 + m) * 60 + s;
+};
+
 test("each automation is one row: agent and error marks, rule, folder, next run and its switch, which saves enabled (T129)", async () => {
   const app = await open("./Automations.fixture.tsx", VIEW);
   await app.press("id:automations");
   await app.waitFor("id:automation:a1");
   expect(app.shows("id:automation:a1 >> text:Nightly tests")).toBe(true);
   expect([app.shows("id:automation:a1 >> text:Weekdays 09:00"), app.shows("id:automation:a1 >> text:· pay")]).toEqual([true, true]);
-  expect(app.shows("text:In 1h")).toBe(true);
+  expect(Math.round(left(app, "a1") / 60)).toBe(120);
   expect(app.count("id:automation-agent-mark:a1")).toBe(0);
   expect(app.accessibility("id:automation-agent-mark:a2")!.label).toBe("Created by agent");
   expect(app.accessibility("id:automation-error-mark:a2")!.label).toBe("Last run failed: agent exited");
@@ -56,7 +62,7 @@ test("a row opens its editor in place: wrong fields are named before saving, Run
   await app.type("id:automation-name", "Morning tests");
   expect(app.count("id:automation-error")).toBe(0);
   await app.host.send("push");
-  await app.waitFor("text:In 2h");
+  await app.waitUntil(() => Math.round(left(app, "a1") / 60) === 180);
   await app.press("id:automation-kind:every");
   await app.clear("id:automation-minutes");
   await app.type("id:automation-minutes", "3");
@@ -265,23 +271,6 @@ test("a saved Plan is sent as auto for an agent known without a plan mode, and k
   expect(log(app).filter((l) => l.startsWith("save:a1:"))[1]).toContain("claude/-:plan:");
 });
 
-test("the timeline names each planned run on its tick, follows a push, and says when nothing is planned (T130)", async () => {
-  const app = await open("./Automations.fixture.tsx", VIEW);
-  await app.press("id:automations");
-  await app.waitFor("id:automations-timeline");
-  expect(app.shows("id:timeline-now")).toBe(true);
-  const tick = (slots: number[]) => slots.find((i) => app.shows(`id:timeline-tick:${i}`));
-  const first = tick([7, 8])!;
-  expect(app.accessibility(`id:timeline-tick:${first}`)!.label).toMatch(/^Nightly tests · \d\d:\d\d$/);
-  expect(app.count("id:automations-timeline-empty")).toBe(0);
-  await app.host.send("push");
-  await app.waitUntil(() => tick([11, 12]) !== undefined);
-  expect(app.count(`id:timeline-tick:${first}`)).toBe(0);
-  await app.press("id:automation-toggle:a1");
-  await app.waitFor("id:automations-timeline-empty");
-  expect(app.shows("text:No runs scheduled in the next 24 hours")).toBe(true);
-});
-
 test("an open automation lists its runs with title, state and unread dot; one opens its session (T130)", async () => {
   const app = await open("./Automations.fixture.tsx", VIEW);
   await app.press("id:automations");
@@ -301,16 +290,6 @@ test("an open automation lists its runs with title, state and unread dot; one op
   expect(app.shows("id:automations-page")).toBe(false);
 });
 
-test("timeline ticks are no wider than their quarter hour, so hovering one does not read the next (T130)", async () => {
-  const app = await open("./Automations.fixture.tsx", { ...VIEW, width: 720 });
-  await app.press("id:automations");
-  await app.waitFor("id:automations-timeline");
-  const track = app.layout("id:automations-timeline")!;
-  const tick = [7, 8].map((i) => app.layout(`id:timeline-tick:${i}`)).find(Boolean)!;
-  expect(tick.width).toBeLessThanOrEqual(track.width / 96 + 1);
-  expect(tick.x).toBeGreaterThanOrEqual(track.x);
-});
-
 test("an offline machine's runs are listed greyed and do not open (T130)", async () => {
   const app = await open("./Automations.fixture.tsx", VIEW);
   await app.press("id:automations");
@@ -319,28 +298,6 @@ test("an offline machine's runs are listed greyed and do not open (T130)", async
   await app.host.send("offline");
   await app.waitUntil(() => app.accessibility("id:automation-run:r1")!.disabled === true);
   expect(app.accessibility("id:automation-run:r1")!.label).toContain("Offline");
-});
-
-test("a tick that holds more than five runs names every one of them (T130)", async () => {
-  const app = await open("./Automations.fixture.tsx", VIEW);
-  await app.press("id:automations");
-  await app.host.send("crowd");
-  await app.waitFor("id:timeline-tick:0");
-  const lines = (app.accessibility("id:timeline-tick:0")!.label ?? "").split("\n");
-  expect(lines.length).toBe(6);
-  expect(lines.filter((l) => l.startsWith("Crowd 1 · ")).length).toBe(3);
-  expect(lines.filter((l) => l.startsWith("Crowd 2 · ")).length).toBe(3);
-});
-
-test("on a 320 pt screen a run five minutes away has a tick of its own beside the now line, and no empty note (T130)", async () => {
-  const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios" });
-  await app.waitFor("id:automations-timeline");
-  await app.host.send("soon");
-  await app.waitFor("id:timeline-tick:0");
-  const now = app.layout("id:timeline-now")!;
-  const tick = app.layout("id:timeline-tick:0")!;
-  expect(tick.x).toBeGreaterThanOrEqual(now.x + now.width);
-  expect(app.count("id:automations-timeline-empty")).toBe(0);
 });
 
 test("a run opened from the page stays selected in the sidebar but its row is not lit (T130)", async () => {
@@ -364,4 +321,68 @@ test("a paused scheduler shows why at the top of its machine's automations and t
   expect(app.accessibility("id:automations-halted:local")!.role).toBe("alert");
   await app.host.send("halt", null);
   await app.waitUntil(() => !app.shows("id:automations-halted:local"));
+});
+
+/** The labels of the week view's blocks, in its order. */
+const blocks = (app: Awaited<ReturnType<typeof open>>) => {
+  const out: string[] = [];
+  const walk = (n: { role?: string | null; label?: string | null; children?: unknown[] | null }) => {
+    if (n.role === "button" && n.label) out.push(n.label);
+    for (const c of n.children ?? []) walk(c as typeof n);
+  };
+  const root = app.accessibility("id:automations-week");
+  if (root) walk(root);
+  return out;
+};
+
+test("the week view shows each planned run as a block named by its automation, follows a push, opens the row when pressed, and says when nothing is planned (T159)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.waitFor("id:automations-week");
+  const first = blocks(app).find((l) => l.startsWith("Nightly tests "))!;
+  expect(first).toMatch(/^Nightly tests \d\d:\d\d–\d\d:\d\d$/);
+  expect(app.count("id:automations-week-empty")).toBe(0);
+  await app.host.send("push");
+  await app.waitUntil(() => !blocks(app).includes(first));
+  const moved = blocks(app).find((l) => l.startsWith("Nightly tests "))!;
+  await app.press(`label:${moved}`);
+  await app.waitFor("id:automation-editor");
+  expect(app.accessibility("id:automation-row:a1")!.expanded).toBe(true);
+  await app.press("id:automation-cancel");
+  await app.press("id:automation-toggle:a1");
+  await app.waitFor("id:automations-week-empty");
+  expect(app.shows("text:No runs in the next 7 days.")).toBe(true);
+  expect(blocks(app)).toEqual([]);
+});
+
+test("an every-N automation is one block a day however often it runs, and runs that overlap are one block naming them all (T159)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.host.send("crowd");
+  await app.waitUntil(() => blocks(app).some((l) => l.startsWith("Crowd 1, Crowd 2")));
+  expect(blocks(app).filter((l) => l.startsWith("Crowd 1, Crowd 2")).length).toBe(7);
+  expect(blocks(app).filter((l) => /^Crowd \d /.test(l))).toEqual([]);
+  await app.press(`label:${blocks(app).find((l) => l.startsWith("Crowd 1, Crowd 2"))!}`);
+  await app.waitFor("id:automation-editor");
+  expect(app.accessibility("id:automation-row:c1")!.expanded).toBe(true);
+});
+
+test("a scheduled row counts down to its next run; an unscheduled one says so (T159)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.waitFor("id:automation-next:a1");
+  const timer = app.accessibility("id:automation-next:a1")!.children!.find((c) => c.role === "timer");
+  expect(timer?.label).toBe("Next run");
+  expect(app.accessibility("id:automation-next:a2")!.name).toBe("Not scheduled");
+});
+
+test("on a 320 pt screen a run five minutes away is a block within the screen, and no empty note (T159)", async () => {
+  const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios" });
+  await app.waitFor("id:automations-week");
+  await app.host.send("soon");
+  await app.waitUntil(() => blocks(app).some((l) => l.startsWith("Soon ")));
+  const week = app.layout("id:automations-week")!;
+  expect(week.x).toBeGreaterThanOrEqual(0);
+  expect(week.x + week.width).toBeLessThanOrEqual(320);
+  expect(app.count("id:automations-week-empty")).toBe(0);
 });

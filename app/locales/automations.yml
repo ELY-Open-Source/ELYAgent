@@ -53,9 +53,6 @@ automations.day.7:
 automations.days.separator:
   en: ", "
   zh-CN: "、"
-automations.next.in:
-  en: "In %{time}"
-  zh-CN: "%{time}后"
 automations.next.due:
   en: "Due now"
   zh-CN: "待运行"
@@ -170,18 +167,30 @@ busy.automation:
 busy.open:
   en: "Open run"
   zh-CN: "查看运行"
-automations.timeline:
-  en: "Next 24 hours"
-  zh-CN: "未来 24 小时"
+automations.week:
+  en: "7-day schedule"
+  zh-CN: "未来 7 天计划"
+automations.week.empty:
+  en: "No runs in the next 7 days."
+  zh-CN: "未来 7 天没有计划运行。"
+automations.countdown:
+  en: "Next run"
+  zh-CN: "下次运行"
+automations.countdown.days:
+  en: "d"
+  zh-CN: "天"
+automations.countdown.hours:
+  en: "h"
+  zh-CN: "时"
+automations.countdown.minutes:
+  en: "m"
+  zh-CN: "分"
+automations.countdown.seconds:
+  en: "s"
+  zh-CN: "秒"
 automations.timeline.now:
   en: "Now"
   zh-CN: "现在"
-automations.timeline.run:
-  en: "%{name} · %{time}"
-  zh-CN: "%{name} · %{time}"
-automations.timeline.empty:
-  en: "No runs scheduled in the next 24 hours"
-  zh-CN: "未来 24 小时无计划运行"
 automations.runs:
   en: "Runs"
   zh-CN: "运行记录"

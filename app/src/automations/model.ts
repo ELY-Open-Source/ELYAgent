@@ -4,7 +4,6 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Permission } from "../protocol/Permission";
 import type { Rule } from "../protocol/Rule";
 import type { Session } from "../protocol/Session";
-import { ago } from "../tree/model";
 
 export type RuleKind = Rule["kind"];
 
@@ -56,30 +55,42 @@ export function ruleText(rule: Rule): string {
   }
 }
 
-/** The next run relative to `now`: none, due (its time has come and it waits), or in so long. */
-export function nextText(next: number | null, now: number): string {
-  if (next === null) return t("automations.next.none");
-  if (next <= now) return t("automations.next.due");
-  const left = ago(now, next);
-  return t("automations.next.in", { time: left.key === "time.ago.now" ? t("time.ago.minutes", { n: 1 }) : t(left.key, { n: left.n }) });
-}
+/** A run's block in the week view, past which a block of single runs does not reach. */
+const BLOCK = 30 * 60_000;
 
-const DAY = 86_400_000;
+/** The local midnight `days` after the one of `ms`. */
+const midnight = (ms: number, days = 0) => {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
+};
 
-/** Runs planned from `now` to a day on: an every-N rule repeats after its next run, a daily one adds the later runs its machine's Core listed; a due run sits at `now`. */
-export function planned(entries: readonly AutomationEntry[], now: number): { at: number; name: string }[] {
-  const end = now + DAY;
-  const out: { at: number; name: string }[] = [];
+/** One block of the week view: its day from today (0 to 6), from and to (`HH:MM`), and the automation it belongs to. */
+export type WeekBlock = { day: number; from: string; to: string; automation: Automation };
+
+/** The blocks from now to the end of the sixth day after today: an every-N rule repeats after its next run and shows as one block a day from its first run there to its last, other runs (a daily one's from the later runs its machine's Core listed) each a half-hour block that ends by midnight; a due run sits at `now`. */
+export function weekBlocks(entries: readonly AutomationEntry[], now: number): WeekBlock[] {
+  const end = midnight(now, 7);
+  const out: (WeekBlock & { at: number })[] = [];
+  const dayOf = (at: number) => Math.round((midnight(at) - midnight(now)) / 86_400_000);
+  const block = (a: Automation, at: number, until: number) => out.push({ at, day: dayOf(at), from: clock(at), to: clock(Math.min(until, midnight(at, 1) - 60_000)), automation: a });
   for (const { automation: a, next, later } of entries) {
-    if (!a.enabled || next === null || next > end) continue;
-    out.push({ at: Math.max(next, now), name: a.name });
+    if (!a.enabled || next === null || next >= end) continue;
+    const first = Math.max(next, now);
     if (a.rule.kind === "every") {
       const step = a.rule.minutes * 60_000;
-      for (let at = next + Math.max(1, Math.floor((now - next) / step) + 1) * step; at <= end; at += step) out.push({ at, name: a.name });
+      const runs = [first];
+      for (let at = next + Math.max(1, Math.floor((now - next) / step) + 1) * step; at < end; at += step) runs.push(at);
+      for (let i = 0; i < runs.length; ) {
+        let j = i;
+        while (j + 1 < runs.length && midnight(runs[j + 1]) === midnight(runs[i])) j++;
+        block(a, runs[i], j > i ? runs[j] : runs[i] + Math.min(step, BLOCK));
+        i = j + 1;
+      }
+      continue;
     }
-    for (const at of later ?? []) if (at > now && at <= end) out.push({ at, name: a.name });
+    for (const at of [first, ...(later ?? []).filter((at) => at > now && at < end)]) block(a, at, at + BLOCK);
   }
-  return out.sort((x, y) => x.at - y.at);
+  return out.sort((x, y) => x.at - y.at).map(({ at: _, ...b }) => b);
 }
 
 /** A moment as this device's local `HH:MM`. */

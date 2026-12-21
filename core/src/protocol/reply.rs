@@ -242,7 +242,7 @@ pub struct SkillPage {
     pub more: bool,
 }
 
-/// An automation with its next run in Unix milliseconds (none once it will not run again), a daily rule's runs within 48 hours after that one, and the last run's error.
+/// An automation with its next run in Unix milliseconds (none once it will not run again), a daily rule's runs within a week after that one, and the last run's error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct AutomationEntry {
     pub automation: Automation,

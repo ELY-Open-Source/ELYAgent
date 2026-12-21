@@ -142,7 +142,7 @@ fn valid(stored: &Stored) -> Result<(), String> {
     Ok(())
 }
 
-/// Each automation with its next run in `tz`, and a daily one's runs within two days after it, in saving order.
+/// Each automation with its next run in `tz`, and a daily one's runs within a week after it, in saving order.
 fn entries(stored: &Stored, tz: &TimeZone) -> Result<Vec<AutomationEntry>, AutomationError> {
     let entry = |s: &Saved| {
         let next = match s.automation.enabled {

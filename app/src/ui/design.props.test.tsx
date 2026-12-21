@@ -10,15 +10,17 @@ type Box = { x: number; y: number; width: number; height: number };
 /** A new screen: its fixture, how to bring it up, the view that holds it, the views that tell its repeats apart (`parts`), the view it scrolls in, the fixed or computed texts it must show uncut (`must`; headless each against `probe.fixture.tsx`), one of them checked against the fixture's own `line-probe` on real windows too (`line`), selectors whose text follows the clock (`ticks`; the test moves the app's manual clock by its waits), and whether only desktops have it. */
 type Scene = { name: string; fixture: string; storage?: Record<string, string>; scope: string; parts?: string[]; scroll?: string; must: string[]; line?: string; ticks?: RegExp; desktop?: boolean; show: (app: App) => Promise<void> };
 
-/** The timeline's hour marks and the "In 5m" of the next run move with the minute of the app's clock. */
-const CLOCK = /^text:(\d\d:\d\d|In .+)$|\bIn \d+[mh]\b/;
+/** The week view's hours and block times move with the app's clock. */
+const CLOCK = /^text:\d\d:\d\d.*$|\b\d\d:\d\d–\d\d:\d\d\b/;
+/** A countdown's two-digit cell. */
+const COUNTER = /^text:\d\d$/;
 
 const SCENES: Scene[] = [
   {
     name: "automations beside the sidebar",
     fixture: "../automations/Automations.fixture.tsx",
     scope: "automations-page",
-    parts: ["automations-timeline", "automation-row:a1", "automation-editor", "automation:a2"],
+    parts: ["automations-week", "automation-row:a1", "automation-editor", "automation:a2"],
     scroll: "automations-page",
     must: ["Weekdays 09:00", "Schedule", "Save"],
     ticks: CLOCK,
@@ -33,7 +35,7 @@ const SCENES: Scene[] = [
     name: "automations page",
     fixture: "../automations/view.fixture.tsx",
     scope: "automations-page",
-    parts: ["automations-timeline", "automation-row:s", "automation-row:w", "automation-editor"],
+    parts: ["automations-week", "automation-row:s", "automation-row:w", "automation-editor"],
     scroll: "automations-page",
     must: ["Once 2030-01-01 00:00", "Mon, Tue, Wed, Thu, Fri, Sat 23:59", "Save", "No runs yet"],
     ticks: CLOCK,
@@ -103,7 +105,7 @@ const tick = () => new Promise((next) => setTimeout(next, 0));
 /** A text or control, `key` naming it alone in `view` (the scene or one of its parts). */
 type Item = { key: string; sel: string; view: string; scrolls: boolean };
 
-/** The texts and controls (views with a role) `scene` shows, each by a selector that names it alone: in the scene, else in the one part that holds it; `unread` are those its parts do not each name once. */
+/** The texts and controls (views with a role) `scene` shows, each by a selector that names it alone: in the scene, else in the one part that holds it; `unread` are those its parts do not each name once, but for a countdown's digits, which change every second inside the timer checked whole by its role; the week view's texts go by its blocks, which name their automations whole and cut their titles to fit. */
 async function items(app: App, scene: Scene) {
   const roles: string[] = [];
   const walk = (n: AccessibilityNode) => {
@@ -117,9 +119,10 @@ async function items(app: App, scene: Scene) {
   const unread: string[] = [];
   for (const sel of [...texts, ...new Set(roles)]) {
     await tick();
-    const many = app.count(`id:${scene.scope} >> ${sel}`);
-    if (many === 0) continue;
-    const views = many === 1 ? [scene.scope] : (scene.parts ?? []).filter((id) => app.count(`id:${id} >> ${sel}`) === 1);
+    const week = sel.startsWith("text:") ? app.count(`id:automations-week >> ${sel}`) : 0;
+    const many = app.count(`id:${scene.scope} >> ${sel}`) - week;
+    if (many <= 0 || COUNTER.test(sel)) continue;
+    const views = many === 1 && week === 0 ? [scene.scope] : (scene.parts ?? []).filter((id) => id !== "automations-week" && app.count(`id:${id} >> ${sel}`) === 1);
     if (views.length !== many) unread.push(`${sel} x${many}`);
     else for (const id of views) found.push({ key: `id:${id} >> ${sel}`, sel, view: id, scrolls: !!scene.scroll && app.count(`id:${scene.scroll} >> ${sel}`) > 0 });
   }
@@ -143,18 +146,6 @@ async function prober() {
     return seen.get(key)!;
   };
 }
-
-/** The tooltips of the timeline's ticks on screen, each as a key, so a tick that stops rendering is missed like a text. */
-const marks = (app: App) => {
-  const out: string[] = [];
-  const walk = (n: AccessibilityNode, top: boolean) => {
-    if (!top && !n.role && n.label) out.push(`id:automations-timeline >> mark:${n.label}`);
-    n.children.forEach((c) => walk(c, false));
-  };
-  const root = app.accessibility("id:automations-timeline");
-  if (root) walk(root, true);
-  return out;
-};
 
 /** Headless `clipped` is exact; a real window at a fractional scale also flags views that lie whole, so there a view is whole when it lies inside the window and, if it scrolls, inside the scroll view. */
 const cut = (app: App, scene: Scene, box: Box & { clipped: boolean }, scrolls: boolean, window: Box | null) =>
@@ -198,10 +189,6 @@ async function position(app: App, scene: Scene, at: string, window: Box | null, 
     shown.push({ ...item, box });
     whole.add(item.key);
   }
-  for (const key of marks(app)) {
-    met.set(key, "timeline");
-    whole.add(key);
-  }
   const view = scene.scroll ? app.layout(`id:${scene.scroll}`)! : null;
   const boxes = found.map((item) => ({ item, box: app.layout(item.key) }));
   const below = boxes.filter(({ item, box }) => view && item.scrolls && box && !box.hidden && box.y + box.height > view.y + view.height + 0.5).length;
@@ -221,7 +208,7 @@ const scrolled = (app: App, scroll: string, step: number) =>
 
 /** Scrolls `scene` through to its end (a scroll that stays with content below fails): each text and control it shows is whole at some scroll, and so are its `must` texts and those of `base` but for those whose text the clock moved since; a pass the clock changed a text in runs again, up to 3 passes; gives the keys shown whole. */
 async function check(app: App, scene: Scene, width: number | null, height: number | null, base?: Set<string>, pass = 1): Promise<Set<string>> {
-  const ticking = () => JSON.stringify(app.texts().filter((t) => scene.ticks?.test(literal(t))));
+    const ticking = () => JSON.stringify(app.texts().filter((t) => scene.ticks?.test(literal(t)) && !COUNTER.test(literal(t))));
   const clock = ticking();
   const actual = target === "headless" || width === null ? null : app.window(app.windowIds()[0]).state()!.contentBounds.size;
   const at = `${scene.name} in ${width}x${height}${actual ? ` (window ${actual.width}x${actual.height})` : ""}`;

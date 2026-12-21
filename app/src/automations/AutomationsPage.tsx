@@ -9,12 +9,12 @@ import type { Session } from "../protocol/Session";
 import { folderName, usedDirectories } from "../session/model";
 import { hairline, rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
 import { stateKey, unread, type MachineSessions } from "../tree/model";
-import { Icon } from "../ui/kit";
+import { Countdown, Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
 import { content, radius, row, space, type } from "../ui/tokens";
 import { Editor } from "./Editor";
-import { nextText, planned, ruleText, runsOf, runTime, type Form } from "./model";
-import { Timeline } from "./Timeline";
+import { ruleText, runsOf, runTime, type Form } from "./model";
+import { Week } from "./Week";
 
 export type AutomationsPageProps = {
   machines: () => readonly MachineSessions[];
@@ -38,6 +38,7 @@ export type AutomationsPageProps = {
 };
 
 const MINUTE = 60_000;
+const UNITS = ["days", "hours", "minutes", "seconds"] as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight } as const;
 const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
 
@@ -118,9 +119,15 @@ export function AutomationsPage(props: AutomationsPageProps) {
               </Text>
             </View>
           </View>
-          <Text testID={`automation-next:${a().id}`} class="text-muted-foreground" style={{ ...small, numberOfLines: 1 }}>
-            {nextText(p.entry().next, now())}
-          </Text>
+          {p.entry().next === null ? (
+            <Text testID={`automation-next:${a().id}`} class="text-muted-foreground" style={{ ...small, numberOfLines: 1 }}>
+              {t("automations.next.none")}
+            </Text>
+          ) : (
+            <View testID={`automation-next:${a().id}`}>
+              <Countdown label={t("automations.countdown")} target={p.entry().next!} units={UNITS.map((u) => t(`automations.countdown.${u}`))} done={t("automations.next.due")} variant="inline" size="small" />
+            </View>
+          )}
           <ToggleSwitch testID={`automation-toggle:${a().id}`} checked={() => a().enabled} disabled={() => !online(p.machine) || flipping() || expanded()} accessibilityLabel={t("automations.enabled", { name: a().name })} onChange={flip} />
         </View>
         {failed().get(key) ? (
@@ -237,7 +244,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
   return (
     <Scroll testID="automations-page" keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0 }}>
       <View style={{ width: "100%", maxWidth: content, alignSelf: "center", paddingHorizontal: space(4), paddingVertical: space(4), gap: space(4) }}>
-        <Timeline runs={() => planned(shown().flatMap((m) => props.entries(m.machine.id)), now())} now={now} />
+        <Week entries={() => shown().flatMap((m) => props.entries(m.machine.id).map((entry) => ({ machine: m.machine.id, entry })))} now={now} onSelect={(machine, id) => expand(`${machine}:${id}`, machine)} />
         {target() ? (
           <SettingsGroup testID="automation-new">
             <Editor

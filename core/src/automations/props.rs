@@ -41,10 +41,10 @@ fn t111_a_skipped_time_runs_an_hour_later_and_a_repeated_time_runs_once() {
     let monday = next(&Rule::Daily { at: "09:00".into(), days: vec![1, 5] }, utc("2026-12-20T12:00:00Z"), None, &TimeZone::UTC).unwrap();
     assert_eq!(monday, Some(utc("2026-12-21T09:00:00Z")), "from a Sunday, Monday comes before Friday");
     let skipped = later(&daily("02:30"), utc("2027-03-14T05:00:00Z"), utc("2027-03-14T07:30:00Z"), &tz).unwrap();
-    assert_eq!(skipped, vec![utc("2027-03-15T06:30:00Z"), utc("2027-03-16T06:30:00Z")], "after the skipped 02:30 ran at 03:30, the next days run at 02:30 again");
+    assert_eq!(skipped, (15..=21).map(|d| utc(&format!("2027-03-{d}T06:30:00Z"))).collect::<Vec<_>>(), "after the skipped 02:30 ran at 03:30, the next days of the week run at 02:30 again");
     let fridays = Rule::Daily { at: "08:00".into(), days: vec![5] };
     let shanghai = TimeZone::get("Asia/Shanghai").unwrap();
-    assert_eq!(later(&fridays, 0, utc("2026-12-18T00:00:00Z"), &shanghai).unwrap(), Vec::<u64>::new(), "a Friday-only rule has no other run within two days, in any viewer's zone");
+    assert_eq!(later(&fridays, 0, utc("2026-12-18T00:00:00Z"), &shanghai).unwrap(), vec![utc("2026-12-25T00:00:00Z")], "a Friday-only rule runs once more within the week, in its machine's zone");
     let last = next(&daily("09:00"), super::LATEST, None, &TimeZone::UTC).unwrap().unwrap();
     assert_eq!(later(&daily("09:00"), super::LATEST, last, &TimeZone::UTC).unwrap(), Vec::<u64>::new(), "a rule saved at the latest time lists its next run and stops there, not failing the list");
 }
@@ -87,7 +87,7 @@ proptest! {
     }
 
     #[test]
-    fn t130_a_daily_rules_later_runs_are_each_next_after_the_one_before_within_two_days(after in instant(), hour in 0i8..24, minute in 0i8..60, days in prop::collection::btree_set(1u32..=7, 0..4)) {
+    fn t159_a_daily_rules_later_runs_are_each_next_after_the_one_before_within_a_week(after in instant(), hour in 0i8..24, minute in 0i8..60, days in prop::collection::btree_set(1u32..=7, 0..4)) {
         let tz = york();
         let rule = Rule::Daily { at: format!("{hour:02}:{minute:02}"), days: days.into_iter().collect() };
         let first = next(&rule, after, None, &tz).unwrap().unwrap();
@@ -98,7 +98,7 @@ proptest! {
             prop_assert!(due > last && due <= first + LATER);
             last = due;
         }
-        prop_assert!(next(&rule, after, Some(last), &tz).unwrap().unwrap() > first + LATER, "nothing within two days is left out");
+        prop_assert!(next(&rule, after, Some(last), &tz).unwrap().unwrap() > first + LATER, "nothing within the week is left out");
         let every = Rule::Every { minutes: 5 };
         prop_assert!(later(&every, after, first, &tz).unwrap().is_empty());
     }

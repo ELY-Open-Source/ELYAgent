@@ -2,6 +2,6 @@
 import type { Automation } from "./Automation";
 
 /**
- * An automation with its next run in Unix milliseconds (none once it will not run again), a daily rule's runs within 48 hours after that one, and the last run's error.
+ * An automation with its next run in Unix milliseconds (none once it will not run again), a daily rule's runs within a week after that one, and the last run's error.
  */
 export type AutomationEntry = { automation: Automation, next: number | null, later?: Array<number>, error?: string, };
