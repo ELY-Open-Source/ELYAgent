@@ -163,8 +163,8 @@ export function ActionKey(props: ActionKeyProps) {
         paddingHorizontal: space(3),
         borderRadius: KEY_R,
         backgroundColor: bg(),
-        borderWidth: variant() === "subtle" ? 1 : 0,
-        borderColor: variant() === "subtle" ? hairline() : "transparent",
+        borderWidth: variant() === "subtle" && !props.insideCard ? 1 : 0,
+        borderColor: variant() === "subtle" && !props.insideCard ? hairline() : "transparent",
         opacity: off() ? dim : 1,
         ...tactile("background-color, border-color, opacity, transform"),
       }}
@@ -642,10 +642,7 @@ export function TogglePill(props: TogglePillProps) {
           gap: space(1),
           paddingHorizontal: space(2),
           borderRadius: radius.control,
-          backgroundColor: token("background"),
-          borderWidth: 1,
-          borderColor: on() ? token("accent") : hairline(),
-          ...tactile("background-color, border-color"),
+          ...tactile("background-color"),
         }}
       >
         <View

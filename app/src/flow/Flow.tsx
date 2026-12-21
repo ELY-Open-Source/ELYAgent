@@ -146,11 +146,11 @@ function PathLine(props: { testID: string; path: string }) {
   );
 }
 
-/** A tool's text in a framed panel, drawn at once; a clipped text says how many lines it leaves out, above a tail and below a head. */
+/** A tool's text on a muted fill, drawn at once; a clipped text says how many lines it leaves out, above a tail and below a head. */
 export function Panel(props: { testID: string; label?: string; clip: Clip }) {
   const note = () => (props.clip.hidden ? <Text class="text-muted-foreground" style={mono}>{t(props.clip.from === "tail" ? "flow.tool.earlier" : "flow.tool.more", { n: props.clip.hidden })}</Text> : null);
   return (
-    <View testID={props.testID} class="bg-card" selectable style={{ borderWidth: 1, borderColor: token("border"), borderRadius: radius.control, padding: space(2), gap: space(1) }}>
+    <View testID={props.testID} class="bg-muted" selectable style={{ borderRadius: radius.control, padding: space(2), gap: space(1) }}>
       {props.label ? <Text class="text-muted-foreground" style={{ ...mono, fontWeight: type.smallStrong.weight }}>{props.label}</Text> : null}
       {props.clip.from === "tail" ? note() : null}
       <Text testID={`${props.testID}:text`} class="text-foreground" style={mono}>
@@ -458,7 +458,7 @@ function WorkItems(props: { work: () => Work; fresh: boolean; toggles: Toggles; 
   );
 }
 
-const card = { borderWidth: 1, borderColor: token("border"), borderRadius: radius.panel, paddingHorizontal: space(3), paddingVertical: space(2), gap: space(1) } as const;
+const card = { paddingVertical: space(2), gap: space(1) } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight } as const;
 const smallStrong = { ...small, fontWeight: type.smallStrong.weight } as const;
 const MARK = 6;

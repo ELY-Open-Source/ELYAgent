@@ -1,7 +1,7 @@
 import { Picker, Scroll, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { Attach } from "../protocol/Attach";
-import { hairline, IconKey } from "../settings/controls";
+import { IconKey } from "../settings/controls";
 import { Icon, Image } from "../ui/kit";
 import { radius, row, space, type } from "../ui/tokens";
 
@@ -73,6 +73,7 @@ export function Chips(props: { items: () => readonly Chip[]; disabled: () => boo
         {(chip) => (
           <View
             testID={`attachment:${chip().name}`}
+            class="bg-muted"
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -80,8 +81,6 @@ export function Chips(props: { items: () => readonly Chip[]; disabled: () => boo
               height: row.control,
               maxWidth: "100%",
               paddingLeft: chip().url ? space(0.5) : space(2),
-              borderWidth: 1,
-              borderColor: hairline(),
               borderRadius: radius.control,
             }}
           >

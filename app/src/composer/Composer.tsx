@@ -124,7 +124,7 @@ const PILL_MARGIN = platform.desktop ? ({ marginLeft: -space(2), marginRight: sp
 /** Sentinel menu item for turning Swarm off inside an existing Swarm session's workflow menu. */
 const SWARM_OFF = "\u001f:swarm-off";
 
-/** Send or Stop, also the follow-up panel's Ask: vermilion accent key with hover ink-inversion when `primary` can act, muted when disabled, hairline-framed when secondary. */
+/** Send or Stop, also the follow-up panel's Ask: vermilion accent key with hover ink-inversion when `primary` can act, muted when disabled, unframed when secondary. */
 export function ComposerKey(props: {
   testID: string;
   glyph: "send" | "stop";
@@ -168,9 +168,7 @@ export function ComposerKey(props: {
         justifyContent: "center",
         borderRadius: radius.key,
         backgroundColor: bg(),
-        borderWidth: props.primary ? 0 : 1,
-        borderColor: props.primary ? "transparent" : hairline(),
-        ...tactile("background-color, border-color, opacity, transform"),
+        ...tactile("background-color, opacity, transform"),
       }}
     >
       <Icon glyph={props.glyph} size="small" variant="current" label={null} />

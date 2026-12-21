@@ -5,7 +5,7 @@ import type { QueueAction } from "../protocol/QueueAction";
 import type { Queued } from "../protocol/Queued";
 import { ActionKey, hairline, IconKey } from "../settings/controls";
 import { Input } from "../ui/kit";
-import { duration, fade, nudge, slide } from "../ui/motion";
+import { duration, fade, nudge, slide, tactile } from "../ui/motion";
 import { content, lines, radius, row, space, type } from "../ui/tokens";
 
 export type QueueProps = {
@@ -68,12 +68,13 @@ export function Queue(props: QueueProps) {
           const id = item().id;
           const open = computed(() => editing()?.id === id);
           const focused = signal(false);
+          const hovered = signal(false);
           effect(() => {
             if (!open()) focused.set(false);
           });
           const returns = sendKeys(props.sendKey, focused, save);
           return (
-            <View testID={`queue-item:${id}`} style={{ gap: space(1), paddingTop: index() ? space(2) : 0, borderTopWidth: index() ? 1 : 0, borderColor: hairline() }}>
+            <View testID={`queue-item:${id}`} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)} style={{ gap: space(1), paddingTop: index() ? space(2) : 0 }}>
               {open() ? (
                 <View style={{ gap: space(2) }}>
                   <Input
@@ -113,7 +114,7 @@ export function Queue(props: QueueProps) {
                       </Text>
                     ) : null}
                   </View>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: space(1), marginLeft: "auto" }}>
+                  <View focusWithinStyle={{ opacity: 1 }} style={{ flexDirection: "row", alignItems: "center", gap: space(1), marginLeft: "auto", opacity: !platform.desktop || hovered() ? 1 : 0, ...tactile("opacity") }}>
                   <IconKey testID={`queue-up:${id}`} glyph="chevronUp" label={t("queue.up")} disabled={off() || index() === 0} onPress={() => act(id, { kind: "move", to: index() - 1 })} />
                   <IconKey
                     testID={`queue-down:${id}`}

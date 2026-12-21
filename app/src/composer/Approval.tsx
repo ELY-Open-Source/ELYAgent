@@ -254,9 +254,7 @@ function Choice(props: { permit: () => Permit; off: () => boolean; onPress: () =
         paddingHorizontal: space(3),
         paddingVertical: space(1.5),
         borderRadius: radius.control,
-        backgroundColor: primary() ? token(lit() ? "foreground" : "accent") : lit() ? rowHover() : token("background"),
-        borderWidth: primary() ? 0 : 1,
-        borderColor: hairline(),
+        backgroundColor: primary() ? token(lit() ? "foreground" : "accent") : lit() ? rowHover() : "transparent",
         opacity: props.off() ? 0.6 : 1,
         ...tactile("background-color, opacity, transform"),
       }}
