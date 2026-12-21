@@ -107,7 +107,7 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
     }
     tokio::select! {
         () = tokio::time::sleep(Duration::from_secs(delay)) => {}
-        () = signal.notified() => {
+        () = signal.notified(), if !script.ignore_cancel => {
             info!(%session, "prompt cancelled");
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }

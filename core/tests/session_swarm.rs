@@ -383,7 +383,7 @@ async fn a_swarm_switch_keeps_ready_replies_and_off_drops_them() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// T21 (B450): a Worker that finishes starting while a delete is pending keeps its consult, so the reply stays readable when the delete is abandoned.
+/// T21 (B450): a Worker that finishes starting while a delete is pending keeps its consult, so the reply stays readable when the delete is abandoned; the main agent ignores cancel so the delete stays in its stop.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_consult_survives_a_delete_abandoned_while_its_worker_starts() {
     let dir = workdir("swarm-abandon-start");
@@ -392,7 +392,7 @@ async fn a_consult_survives_a_delete_abandoned_while_its_worker_starts() {
         fs::create_dir_all(d).unwrap();
     }
     let mut settings = Settings::load(&dir).unwrap();
-    for decl in [stub_decl("slow-main", vec!["--delay".into(), "60".into()]), stub_decl("gated", vec!["--new-gate".into(), gate.to_string_lossy().into_owned()])] {
+    for decl in [stub_decl("slow-main", vec!["--delay".into(), "60".into(), "--ack".into(), "--ignore-cancel".into()]), stub_decl("gated", vec!["--new-gate".into(), gate.to_string_lossy().into_owned()])] {
         settings.add_custom(decl.clone()).unwrap();
         settings.set_checks(&decl, pass_checks());
         settings.set_agent(&decl.id, true, &[Found { id: decl.id.clone(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
@@ -404,8 +404,9 @@ async fn a_consult_survives_a_delete_abandoned_while_its_worker_starts() {
     let ticket = "abcdefabcdefabcdefabcdefabcdef02";
     sessions.ask(&work, "helper", ticket, "hello".into()).unwrap();
     let start = Instant::now();
-    while !gate.join("new").exists() {
-        assert!(start.elapsed() < WAIT, "the Worker never opened its session");
+    let prompted = || ely::store::read(&sessions.thread_path(&id, "main").unwrap(), 0, 100).unwrap().iter().any(|e| e.kind == Kind::Text { text: "stub: started".into() });
+    while !gate.join("new").exists() || !prompted() {
+        assert!(start.elapsed() < WAIT, "the Worker never opened its session or the main agent never took its prompt");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let reply = {

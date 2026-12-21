@@ -66,6 +66,9 @@ struct Script {
     /// Send `stub: started` as soon as a prompt in a session from `session/new` arrives.
     #[arg(long)]
     ack: bool,
+    /// Leave `--delay` running when `session/cancel` arrives, as an agent slow to stop.
+    #[arg(long)]
+    ignore_cancel: bool,
     /// Make forks wait `--delay` too.
     #[arg(long)]
     slow_fork: bool,
