@@ -61,7 +61,7 @@ export function WorkerStrip(props: WorkerStripProps) {
               >
                 <Text
                   class="text-muted-foreground"
-                  style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}
+                  style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 1 }}
                 >
                   {role}
                 </Text>

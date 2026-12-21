@@ -2,8 +2,8 @@
  "cssVars": {
   "theme": {
    "radius": "12px",
-   "font-sans": "Inter",
-   "font-mono": "ELY Mono",
+   "font-sans": "IBM Plex Sans SC",
+   "font-mono": "Maple Mono NF CN",
    "font-dot": "Doto"
   },
   "light": {

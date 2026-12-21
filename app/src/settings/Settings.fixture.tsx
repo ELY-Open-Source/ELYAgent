@@ -1,5 +1,5 @@
 import { Themes } from "ely/ui";
-import { host, locale, mount, setAccessibilityFocus, signal, Text, View, type ViewRef } from "nsh";
+import { host, locale, mount, setAccessibilityFocus, signal, Text, token, View, type ViewRef } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { createShortcuts } from "../commands/shortcuts";
 import { createNotify } from "../net/notify";
@@ -11,7 +11,7 @@ import { SessionTree } from "../tree/SessionTree";
 import type { MachineSessions } from "../tree/model";
 import { space, type } from "../ui/tokens";
 import { hairline, IconKey } from "./controls";
-import { PrefsStore, type PrefsStorage, type PrefsThemes } from "./prefs";
+import { keepAppFonts, PrefsStore, type PrefsStorage, type PrefsThemes } from "./prefs";
 import { SettingsPane } from "./Settings";
 import { createSettingsNav, SettingsSidebar } from "./SettingsNav";
 
@@ -74,6 +74,7 @@ function Fixture() {
     return store;
   };
 
+  keepAppFonts();
   const prefs = signal(makePrefs(true));
   const shortcuts = createShortcuts();
   const notified = new Map<string, string>();
@@ -197,6 +198,7 @@ function Fixture() {
           <Text testID="last-theme" accessibilityLabel={prefs().theme()} style={{ fontSize: type.small.size }}>
             theme:{prefs().theme()}
           </Text>
+          <Text style={{ fontSize: type.small.size }}>{`fonts:${token("font-sans")}|${token("font-mono")}`}</Text>
           <Text testID="last-hook" accessibilityLabel={String(prefs().hooked())} style={{ fontSize: type.small.size }}>
             hook:{String(prefs().hooked())}
           </Text>

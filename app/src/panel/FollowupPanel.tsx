@@ -9,7 +9,7 @@ import type { Answer } from "../protocol/Answer";
 import type { Choice } from "../protocol/Choice";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import { Input, List, Spinner, TextView } from "../ui/kit";
-import { lines, space, type } from "../ui/tokens";
+import { lines, markdown, space, type } from "../ui/tokens";
 import { sessionFollowupKey, type FollowupEntry, type FollowupPick, type FollowupStore, type FollowupTarget } from "./followup";
 import { PANEL_GAP } from "./model";
 
@@ -34,6 +34,7 @@ export type FollowupPanelProps = {
 };
 
 const ANSWER_TEXT = {
+  ...markdown,
   root: { fontSize: type.small.size, fontWeight: type.small.weight, lineHeight: type.small.line },
   heading: { fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: type.body.line },
 } as const;

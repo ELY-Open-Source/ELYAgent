@@ -37,7 +37,7 @@ import { needsLogin } from "./settings/AgentLogin";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
 import { IconKey } from "./settings/controls";
-import { PrefsStore, windowLook } from "./settings/prefs";
+import { keepAppFonts, PrefsStore, windowLook } from "./settings/prefs";
 import { SettingsPane } from "./settings/Settings";
 import { createSettingsNav, SettingsSidebar, type SettingsTab } from "./settings/SettingsNav";
 import { appCommands } from "./commands/app";
@@ -944,6 +944,7 @@ function App(props: { prefs: PrefsStore }) {
 mount(() => {
   const prefs = new PrefsStore();
   void prefs.restore();
+  keepAppFonts();
   if (!desktopAvailable) return <App prefs={prefs} />;
   Application.on("reopen", show);
   const frameless = platform.os === "windows";

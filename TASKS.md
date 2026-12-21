@@ -642,14 +642,18 @@
 
 用户目标原文为本节 PRD（P0 一眼可见的错、P1 层级、P2 干净度；手机端同改；修完发布 0.1.6）。每条桌面与手机都改（同一套 TSX；手机专有界面 `app/src/mobile/`、底部抽屉一并核对），每条完成时在手机目标上看一眼，T199 只做总核对。顾问时刻 (a) 报告 kcz4hys3lggprqox38z58fed，已采纳全部意见。
 
-- A102 「IBM Plex SC」取 IBM Plex Sans SC（IBM 官方 OFL 字体，含中文）；界面文字全部用它，代码、路径、快捷键用 Maple Mono NF CN（OFL）。字体文件放 `app/ext/ely-app/assets/fonts/`，经 `registry.assets` 随包，带 OFL 文本，只带界面用到的字重（`ui/tokens.ts`：400、500、700；等宽 400、500）。核实（2026-12-21）：应用自己的文字（`Text`、`token("font-sans"|"font-mono")`）随主题 token 走，主题 `font-sans`/`font-mono` 改为二者即覆盖；组件库 0.3.4 的组件把族名写死（`ely_base::tokens::font`），应用里用到的只有 FolderPicker 的 `Button`、两处 `Dialog`、`Countdown`、`WeekView`，改组件库要在本仓库外发新版，不做，这几处由应用自己的文字替代或保留并在验收里写明。其余 9 套主题的字体也是 Inter/ELY Mono：应用切主题时换成这两个族再 `setTheme`。Plex 不含的字（表情等）仍回退系统字体，属正常。
+- A102 「IBM Plex SC」取 IBM Plex Sans SC（IBM 官方 OFL 字体，含中文）；界面文字全部用它，代码、路径、快捷键用 Maple Mono NF CN（OFL）。字体文件放 `app/ext/ely-app/assets/fonts/`，经 `registry.assets` 随包，带 OFL 文本，只带界面用到的字重（`ui/tokens.ts`：400、500、700；等宽只有 400，等宽文字一律用 400）。核实（2026-12-21）：应用自己的文字（`Text`、`token("font-sans"|"font-mono")`）随主题 token 走，主题 `font-sans`/`font-mono` 改为二者即覆盖；组件库 0.3.4 的组件把族名写死（`ely_base::tokens::font`），应用里用到的只有 FolderPicker 的 `Button`、两处 `Dialog`、`Countdown`、`WeekView`，改组件库要在本仓库外发新版，不做，这几处由应用自己的文字替代或保留并在验收里写明。其余 9 套主题的字体也是 Inter/ELY Mono：应用切主题时换成这两个族再 `setTheme`。Plex 不含的字（表情等）仍回退系统字体，属正常。
 - A103 「agent 报的显示名」：ACP 模型配置项选项的 `name`，agent 用声明的显示名（如 Claude Code）；目录未加载时显示 id，加载后换名；同一 agent 两个模型显示名相同时，这两项显示 id。
 - A104 「每个画面最多一个橙色键」只指按钮：橙色实心只给该画面的主动作；开关开启态、选中标签、未读点不算。新会话、添加类、次要动作用次要样式；禁用键一律中性灰。
 - A105 机器「短名」：主机名取第一个 `.` 之前，去掉 `.local`，保持原大小写；IP 地址整串保留；两台机器短名相同时这两台显示全名。
 - A106 触屏没有悬停：版本号手机上只显示 x.y.z；技能描述点名字展开；快捷键页只在桌面；上下文环点按显示百分比。
 - A107 「通用页」现在没有：把「语言」页改为「通用」（语言、桌面通知、版本卡片），页数不变。
 
-- [ ] T177 字体（A102）：随包 IBM Plex Sans SC 与 Maple Mono NF CN；主题与切换后的主题都用这两个族；用户气泡一套中文字体一个字重；设计测试断言没有文字用未随包的字重；Windows、macOS、Linux、Android、iOS 截图核对中文不再粗细交替；量 Windows 与 Android 冷启动时间前后对比，写进验收。
+- [x] T177 字体（A102）：随包 IBM Plex Sans SC 与 Maple Mono NF CN；主题与切换后的主题都用这两个族；用户气泡一套中文字体一个字重；设计测试断言没有文字用未随包的字重；Windows、macOS、Linux、Android、iOS 截图核对中文不再粗细交替；量 Windows 与 Android 冷启动时间前后对比，写进验收。
+  - 做法：主题文件的 `font-sans`/`font-mono` 改为两族；`AppThemes.keepFonts()`（异步，真窗口里模块同步调用时没有反应式运行时，读 token 会抛错）在主题换掉字体后放回，`prefs.ts` 的 `keepAppFonts` 在两个 token 变化时调；等宽文字去掉 500 字重（随包只有 400）。
+  - 截图（临时夹具，两条用户原话加 Markdown 与代码块）：Windows、macOS、Linux 真窗口与 Android、iOS 模拟器上用户气泡都是 IBM Plex Sans SC 500，笔画粗细一致；代码与行内代码是 Maple Mono NF CN。
+  - 冷启动（同一夹具，每轮新开 8 次，开窗到文字出现的中位数）：Windows 带字体 0.84 s、0.81 s，不带 0.64 s，多约 0.2 s；Android 模拟器带字体 8.9 s、4.1 s，不带 9.5 s，波动大于差别，量不出影响。
+  - 审查第 1 轮：Markdown 粗体默认 600、标题与粗体里的行内代码继承粗字重，都未随包；`ui/tokens.ts` 的 `markdown` 定为粗体 700、代码 400，主线程与追问共用，测试断言。第 2 轮 PASS。
 - [ ] T178 等宽收窄：等宽只留代码、路径与快捷键；机器名正文半粗、正常大小写、短名（A105）；CONNECTED、COMMAND PALETTE、相对时间（21h、1w）、版本号改正文字体。
 - [ ] T179 模型名统一（A103）：设置页、输入区菜单与底部、工作流、追问、Worker 处一律用 agent 报的显示名，id 只进读屏标签。
 - [ ] T180 连接页：已连接时不显示登录键；账号用正文字号、灰色。

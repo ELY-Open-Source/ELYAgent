@@ -79,6 +79,16 @@ test("the desktop sets the thread in the compact type, the phone keeps its large
   expect(phone.spanStyle("text:Fix the login timeout").lineHeight).toBe(24);
 });
 
+test("Markdown uses only weights the shipped fonts have: bold text 700, code 400 wherever it stands (A102)", async () => {
+  for (const view of [VIEW, { width: 390, height: 844, platform: "ios" } as const]) {
+    const app = await open("./Flow.fixture.tsx", { ...view, storage: { scenario: "markdown" } });
+    await app.waitFor("text:Title alpha");
+    const styles = (texts: string[]) => texts.map((text) => [text, app.spanStyle(`text:${text}`).fontFamily ?? "IBM Plex Sans SC", app.spanStyle(`text:${text}`).fontWeight]);
+    expect(styles(["Title", "Bold", "Column", "plain"])).toEqual([["Title", "IBM Plex Sans SC", 700], ["Bold", "IBM Plex Sans SC", 700], ["Column", "IBM Plex Sans SC", 400], ["plain", "IBM Plex Sans SC", 400]]);
+    expect(styles(["alpha", "beta", "gamma", "Esc", "delta"])).toEqual(["alpha", "beta", "gamma", "Esc", "delta"].map((text) => [text, "Maple Mono NF CN", 400]));
+  }
+});
+
 test("the flow opens at the newest page and reads the page before it near the top", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "long" } });
   await app.waitFor("text:message 60");

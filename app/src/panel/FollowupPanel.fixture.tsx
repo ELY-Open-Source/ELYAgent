@@ -29,7 +29,7 @@ type Outcome = { ok: Answer } | { fail: ErrorKind; message: string };
 
 const QUEUE: Record<string, Outcome[]> = {
   s1: [
-    { ok: { text: "Main loop holds **lock**.", tokens: 42 } },
+    { ok: { text: "Main loop **holds `lock`**.", tokens: 42 } },
     { ok: { text: "No writes happen.", tokens: null } },
   ],
   s2: [{ fail: "no_fork", message: "no fork" }],

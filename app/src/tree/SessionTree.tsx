@@ -101,7 +101,7 @@ function MachineRow(props: { row: () => Kind<"machine"> }) {
       accessibilityLabel={machine().online ? machine().name : `${machine().name}, ${t("conn.offline")}`}
       style={{ ...line(ROW_H, props.row().pad), opacity: machine().online ? 1 : dim }}
     >
-      <Text class="text-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
+      <Text class="text-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1 }}>
         {machine().name}
       </Text>
     </View>
@@ -130,7 +130,7 @@ function SectionRow(props: { row: () => Kind<"section">; onToggle: (key: string)
       <View style={{ ...box, rotate: archived() && !props.row().open ? "-90deg" : "0deg", opacity: archived() ? 1 : 0 }}>
         <Icon glyph="chevronDown" size="small" variant="muted" />
       </View>
-      <Text class="text-muted-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
+      <Text class="text-muted-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1 }}>
         {label()}
       </Text>
     </View>

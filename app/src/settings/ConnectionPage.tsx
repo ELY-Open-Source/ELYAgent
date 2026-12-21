@@ -548,7 +548,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                       <View selectable accessibilityLabel={t("connection.deploy.code")}>
                         <Text
                           testID="connection-phone-code-value"
-                          class="text-foreground font-mono"
+                          class="text-foreground"
                           style={{ fontSize: type.title.size * 1.5, lineHeight: type.title.line * 1.5, fontWeight: "700", letterSpacing: 2 }}
                         >
                           {phoneCode()!.code}
@@ -634,7 +634,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                   <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
                     <Text
                       testID="connection-tailscale-account"
-                      class="text-foreground font-mono"
+                      class="text-foreground"
                       style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}
                     >
                       {tailscaleLogin()!}

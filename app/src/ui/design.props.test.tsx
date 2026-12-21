@@ -12,6 +12,19 @@ type Scene = { name: string; fixture: string; storage?: Record<string, string>; 
 
 /** The week view's hours and block times move with the app's clock. */
 const CLOCK = /^text:\d\d:\d\d.*$|\b\d\d:\d\d–\d\d:\d\d\b/;
+/** The weights each shipped family has: the app's (`ely-app` assets; no family is the theme's `font-sans`) and the component library's own. */
+const SHIPPED: Record<string, number[]> = { "": [400, 500, 700], "IBM Plex Sans SC": [400, 500, 700], "Maple Mono NF CN": [400], Inter: [500, 600, 700], "ELY Mono": [400, 500, 700], Doto: [900] };
+/** The styles of every span `key` names: each of several, none for a text no span holds as written (an input's value, a transformed case). */
+function spanStyles(app: App, key: string): SpanStyle[] {
+  try {
+    return [app.spanStyle(key)];
+  } catch (e) {
+    const many = /matches (\d+) spans/.exec(String(e));
+    if (many) return Array.from({ length: Number(many[1]) }, (_, n) => app.spanStyle(`${key} >> nth=${n}`));
+    if (String(e).includes("no span matches")) return [];
+    throw e;
+  }
+}
 /** A countdown's two-digit cell. */
 const COUNTER = /^text:\d\d$/;
 /** A late morning: the automations week shows its full 8-hour grid, its tallest. */
@@ -185,6 +198,9 @@ async function position(app: App, scene: Scene, at: string, window: Box | null, 
     met.set(item.key, box ? name(box) : "off screen");
     if (!box || box.width <= 0 || box.height <= 0 || cut(app, scene, box, item.scrolls, window)) continue;
     const where = `${at}: ${item.key} at ${name(box)}`;
+    if (measure && item.sel.startsWith("text:")) {
+      for (const { fontFamily, fontWeight } of spanStyles(app, item.key)) expect([`${where} in ${fontFamily} ${fontWeight}`, SHIPPED[fontFamily ?? ""]?.includes(fontWeight) ?? false]).toEqual([`${where} in ${fontFamily} ${fontWeight}`, true]);
+    }
     expect([where, inside(box, scope), window === null || inside(box, window)]).toEqual([where, true, true]);
     if (probe && item.key.endsWith(` >> ${literal(scene.line!)}`)) expect([`${where} cut short of ${Math.round(probe.width)}`, probe.width <= box.width + 0.5 || box.height > probe.height + 0.5]).toEqual([`${where} cut short of ${Math.round(probe.width)}`, true]);
     const fixed = measure ? scene.must.find((t) => item.key.endsWith(` >> ${literal(t)}`)) : undefined;

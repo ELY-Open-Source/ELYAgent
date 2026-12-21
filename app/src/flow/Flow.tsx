@@ -9,7 +9,7 @@ import { DiffViewer, Icon, List, TextView } from "../ui/kit";
 import { Breath, Shimmer } from "../ui/running";
 import { MessageActions, type MessageActionsProps } from "./MessageActions";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
-import { columnPadX, content, dim, icon, radius, row as rows, space, type } from "../ui/tokens";
+import { columnPadX, content, dim, icon, markdown, radius, row as rows, space, type } from "../ui/tokens";
 import { BlockCache, clip, duration as took, lastSeq, rows as turnRows, stuckReason, toolFacts, toolGlyph, toolTitle, toolView, workCounts, type Block, type Changes, type Clip, type Done, type Row, type ToolFacts, type Took, type Work } from "./model";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -51,9 +51,10 @@ export type FlowProps = {
 const FADE = 150;
 /** Agent text at the app's body and title sizes instead of the text view's own; its code at the small size on the desktop. */
 const TEXT = {
+  ...markdown,
   root: { fontSize: type.body.size, fontWeight: type.body.weight, lineHeight: type.body.line },
   heading: { fontSize: type.title.size, fontWeight: type.title.weight, lineHeight: type.title.line },
-  ...(platform.desktop ? { code: { fontSize: type.small.size }, codeBlockCode: { fontSize: type.small.size, lineHeight: type.small.line } } : {}),
+  ...(platform.desktop ? { code: { ...markdown.code, fontSize: type.small.size }, codeBlockCode: { fontSize: type.small.size, lineHeight: type.small.line } } : {}),
 } as const;
 const PAD_Y = platform.desktop ? space(4) : space(6);
 /** Space between the thread's blocks. */
@@ -120,7 +121,7 @@ function UserBlock(props: { block: BlockOf<"user">; actions: Omit<MessageActions
   return (
     <View onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)} style={{ alignSelf: "flex-end", maxWidth: "80%", alignItems: "flex-end", gap: space(1) }}>
       <View class="bg-muted" selectable style={{ paddingHorizontal: platform.desktop ? space(3) : space(4), paddingVertical: platform.desktop ? space(2) : space(3), borderRadius: space(1) }}>
-        <Text class="text-foreground" style={{ fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: type.body.line }}>
+        <Text class="text-foreground" style={{ fontFamily: token("font-sans"), fontSize: type.body.size, fontWeight: type.bodyStrong.weight, lineHeight: type.body.line }}>
           {props.block().text}
         </Text>
       </View>
@@ -151,7 +152,7 @@ export function Panel(props: { testID: string; label?: string; clip: Clip }) {
   const note = () => (props.clip.hidden ? <Text class="text-muted-foreground" style={mono}>{t(props.clip.from === "tail" ? "flow.tool.earlier" : "flow.tool.more", { n: props.clip.hidden })}</Text> : null);
   return (
     <View testID={props.testID} class="bg-muted" selectable style={{ borderRadius: radius.control, padding: space(2), gap: space(1) }}>
-      {props.label ? <Text class="text-muted-foreground" style={{ ...mono, fontWeight: type.smallStrong.weight }}>{props.label}</Text> : null}
+      {props.label ? <Text class="text-muted-foreground" style={mono}>{props.label}</Text> : null}
       {props.clip.from === "tail" ? note() : null}
       <Text testID={`${props.testID}:text`} class="text-foreground" style={mono}>
         {props.clip.text}
@@ -268,7 +269,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () =
   const status = () => tool().status;
   const facts = computed(() => toolFacts(props.block()));
   const titleText = () => (
-    <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+    <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
       {title()}
     </Text>
   );

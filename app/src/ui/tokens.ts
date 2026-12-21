@@ -19,6 +19,9 @@ export const type = platform.desktop
       smallStrong: { size: 14, weight: 500, line: 20 },
     } as const);
 
+/** Markdown parts at weights the shipped fonts have (A102): the text view's own strong is 600, and its code takes the weight around it. */
+export const markdown = { strong: { fontWeight: 700 }, code: { fontWeight: 400 }, keyboard: { fontWeight: 400 }, math: { fontWeight: 400 } } as const;
+
 export const space = (steps: number): number => steps * 4;
 
 /** The box a 16 pt glyph (`Icon size="small"`) is centered in. */

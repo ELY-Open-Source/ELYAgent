@@ -215,7 +215,7 @@ export function GitBar(props: GitBarProps) {
       ) : (
         <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-            <Text testID="git-branch" class="text-foreground" style={{ ...small, fontFamily: token("font-mono"), fontWeight: type.smallStrong.weight, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+            <Text testID="git-branch" class="text-foreground" style={{ ...small, fontFamily: token("font-mono"), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
               {st()!.branch ?? t("git.branch.detached")}
             </Text>
             <Text testID="git-counts" class="text-muted-foreground" style={{ ...small, flexShrink: 0, numberOfLines: 1 }}>

@@ -147,7 +147,7 @@ export function DiffRowView(props: { row: () => DiffRow }) {
                 {item.path}
               </Text>
               {item.added > 0 ? (
-                <Text class="font-mono text-accent" style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line }}>
+                <Text class="font-mono text-accent" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
                   {t("files.diff.added").replace("{n}", String(item.added))}
                 </Text>
               ) : null}

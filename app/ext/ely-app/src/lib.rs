@@ -32,12 +32,35 @@ fn app_color(theme: &serde_json::Value, scheme: &str, name: &str) -> Result<Shar
     Ok(format!("{}ff", color.to_ascii_lowercase()).into())
 }
 
+/// The app's font families: `font-sans` and `font-mono` of its theme file, kept over whichever theme is shown.
+fn app_fonts() -> Result<[(&'static str, String); 2], String> {
+    let theme: serde_json::Value = serde_json::from_str(APP_THEME.1).map_err(|e| format!("themes/orthographic.json: {e}"))?;
+    let font = |name: &'static str| theme["cssVars"]["theme"][name].as_str().map(|f| (name, f.to_owned())).ok_or_else(|| format!("themes/orthographic.json lacks `{name}`"));
+    Ok([font("font-sans")?, font("font-mono")?])
+}
+
 /// Native theme helpers reading directly from `ely-base` so swatches share one source of truth.
 #[module]
 pub struct AppThemes;
 
 #[module]
 impl AppThemes {
+    /// Puts the app's font families back over the theme shown, which the library's themes set to their own; `true` when it changed them.
+    pub async fn keep_fonts() -> Result<bool, String> {
+        let shown = tokens();
+        let fonts = app_fonts()?;
+        if fonts.iter().all(|(name, family)| shown.font(name).is_some_and(|f| f.as_ref() == family)) {
+            return Ok(false);
+        }
+        let mut next = (*shown).clone();
+        for (name, family) in fonts {
+            next.set_font(name, family);
+        }
+        eprintln!("ely-app: app fonts kept over the theme shown");
+        set_tokens(next);
+        Ok(true)
+    }
+
     /// Returns authentic light and dark preview swatches for every built-in theme, the app's own for its built-in one.
     pub fn swatches() -> Result<Vec<ThemeSwatch>, String> {
         ely_base::Themes::list()
@@ -108,6 +131,7 @@ impl DesktopCore {
 
 #[native_module("ely/app")]
 fn native(registry: &mut Registry) {
+    registry.assets(nsh_core::element::assets!());
     registry.module::<AppThemes>();
     registry.module::<DesktopCore>();
 }
@@ -137,6 +161,22 @@ mod tests {
                 assert!(c.starts_with('#') && c.len() == 9, "bad color {c} for {}", swatch.id);
             }
         }
+    }
+
+    /// The theme's font families are the ones the crate ships, so no text falls back to a system font of another weight.
+    #[test]
+    fn the_theme_fonts_are_shipped() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+        let mut shipped = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("otf" | "ttf")) {
+                shipped.insert(nsh_core::font_family(&std::fs::read(&path).unwrap()).unwrap());
+            }
+        }
+        let fonts = app_fonts().unwrap();
+        assert_eq!(fonts.clone().map(|(_, family)| family), ["IBM Plex Sans SC", "Maple Mono NF CN"]);
+        assert_eq!(shipped, fonts.into_iter().map(|(_, family)| family).collect());
     }
 
     /// A94: the built-in theme's swatch is the app's own file, with white on its accent and no pure black.

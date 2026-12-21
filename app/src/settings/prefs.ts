@@ -1,5 +1,6 @@
+import { AppThemes } from "ely/app";
 import { Themes, type ThemeInfo } from "ely/ui";
-import { locale, platform, setTheme, signal, Storage } from "nsh";
+import { effect, locale, platform, setTheme, signal, Storage, token, untracked } from "nsh";
 import type { Backdrop } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
 
@@ -421,4 +422,13 @@ export class PrefsStore {
   private showStorageError(): void {
     this._storageError.set(this.unsaved.size > 0 ? "settings.save.failed" : this.loadFailed ? "settings.load.failed" : null);
   }
+}
+
+/** Puts the app's fonts back whenever a theme brings the library's own (every theme but the built-in one). */
+export function keepAppFonts(): void {
+  effect(() => {
+    token("font-sans");
+    token("font-mono");
+    untracked(() => void AppThemes.keepFonts().catch((e: unknown) => console.error(`theme fonts: ${e}`)));
+  });
 }

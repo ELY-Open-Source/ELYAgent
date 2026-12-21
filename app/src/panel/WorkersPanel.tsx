@@ -29,7 +29,7 @@ export function WorkersPanel(props: WorkersPanelProps) {
         <>
           <View testID="workers-bar" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
             <IconKey testID="workers-back" glyph="previous" label={t("workers.list")} onPress={props.onBack} />
-            <Text testID="workers-role" class="text-foreground" style={{ ...small, flex: 1, minWidth: 0, fontFamily: token("font-mono"), fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
+            <Text testID="workers-role" class="text-foreground" style={{ ...small, flex: 1, minWidth: 0, fontFamily: token("font-mono"), numberOfLines: 1 }}>
               {props.open()!}
             </Text>
           </View>
@@ -68,7 +68,7 @@ export function WorkersPanel(props: WorkersPanelProps) {
                 ...tactile("background-color, opacity, transform"),
               }}
             >
-              <Text class="text-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, maxWidth: "60%", fontFamily: token("font-mono"), fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
+              <Text class="text-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, maxWidth: "60%", fontFamily: token("font-mono"), numberOfLines: 1 }}>
                 {w().role.name}
               </Text>
               <Text class="text-muted-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1 }}>

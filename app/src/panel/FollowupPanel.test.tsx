@@ -61,6 +61,8 @@ test("follow-up shows pending state, renders markdown answer with optional token
   await app.waitFor("id:followup-answer-1");
   await app.waitFor("text:42 tokens");
   expect(app.shows("id:followup-pending-1")).toBe(false);
+  const span = (text: string) => app.spanStyle(`id:followup-answer-1 >> text:${text}`);
+  expect([span("holds").fontWeight, span("lock").fontWeight, span("lock").fontFamily]).toEqual([700, 400, "Maple Mono NF CN"]);
 
   // Second question forwards the completed first Q&A in `earlier` and omits token text when null.
   await app.press("id:toggle-hold");
@@ -68,7 +70,7 @@ test("follow-up shows pending state, renders markdown answer with optional token
   await app.press("id:followup-ask");
   await app.waitFor("id:followup-answer-2");
   expect(app.accessibility("id:last-earlier")!.label).toBe(
-    JSON.stringify([{ question: "    Why is it waiting?\n", answer: "Main loop holds **lock**." }]),
+    JSON.stringify([{ question: "    Why is it waiting?\n", answer: "Main loop **holds `lock`**." }]),
   );
   expect(app.shows("id:followup-tokens-2")).toBe(false);
 

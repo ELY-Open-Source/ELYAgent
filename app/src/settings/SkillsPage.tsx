@@ -136,7 +136,7 @@ export function SkillsPage(props: SkillsPageProps) {
           <View testID={`skills-group:${untracked(group).folder ?? "user"}`} style={{ gap: space(2) }}>
             <Text
               class="text-muted-foreground"
-              style={{ ...small, numberOfLines: 1, fontWeight: type.smallStrong.weight, ...(untracked(group).folder === null ? {} : { fontFamily: token("font-mono") }) }}
+              style={{ ...small, numberOfLines: 1, ...(untracked(group).folder === null ? { fontWeight: type.smallStrong.weight } : { fontFamily: token("font-mono") }) }}
             >
               {untracked(group).folder ?? t("skills.group.user")}
             </Text>
@@ -163,7 +163,7 @@ export function SkillsPage(props: SkillsPageProps) {
         style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2) }}
       >
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text class={p.skill().enabled ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight, fontFamily: token("font-mono") }}>
+          <Text class={p.skill().enabled ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontFamily: token("font-mono") }}>
             {p.skill().name}
           </Text>
           {p.skill().description ? (

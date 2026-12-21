@@ -22,6 +22,9 @@ const BLOCKS: ThreadEvent[] = [
   at({ type: "status", status: "stuck" }),
 ];
 
+/** Bold, and code where the text around it is bold: in a heading, in strong text and in a table's head. */
+const MARKDOWN: ThreadEvent[] = [at({ type: "text", text: "# Title `alpha`\n\n**Bold `beta`** plain `gamma` <kbd>Esc</kbd>\n\n| Column `delta` |\n| --- |\n| cell |\n" })];
+
 const FAILED: ThreadEvent[] = [at({ type: "user", text: "Go" }), at({ type: "error", message: "agent exited with code 1", kind: "agent" }), at({ type: "status", status: "stuck" })];
 
 const SANITIZED: ThreadEvent[] = [
@@ -233,6 +236,9 @@ function Fixture() {
     if (v === "blocks") {
       events.set(BLOCKS);
       status.set("stuck");
+    } else if (v === "markdown") {
+      events.set(MARKDOWN);
+      status.set("waiting");
     } else if (v === "failed") {
       events.set(FAILED);
       status.set("stuck");

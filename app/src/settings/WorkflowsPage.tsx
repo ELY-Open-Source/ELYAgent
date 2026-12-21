@@ -505,7 +505,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                       style={{
                         flexShrink: 1,
                         minWidth: 0,
-                        fontFamily: token("font-mono"),
                         fontSize: type.smallStrong.size,
                         lineHeight: type.smallStrong.line,
                         fontWeight: selected() ? type.smallStrong.weight : type.small.weight,

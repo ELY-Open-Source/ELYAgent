@@ -36,8 +36,10 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   expect(app.shows("id:settings-omarchy-hook")).toBe(true);
 
   // Clicking a built-in palette updates active theme; toggling Omarchy hook updates hook state.
+  await app.waitFor("text:fonts:IBM Plex Sans SC|Maple Mono NF CN");
   await app.press("id:theme-cobalt");
   await app.waitFor("text:theme:cobalt");
+  await app.waitFor("text:fonts:IBM Plex Sans SC|Maple Mono NF CN");
   expect(app.accessibility("id:theme-cobalt")!.selected).toBe(true);
   await app.press("role:switch[Theme-switch hook]");
   await app.waitFor("text:hook:true");

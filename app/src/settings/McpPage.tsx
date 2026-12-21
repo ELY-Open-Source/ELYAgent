@@ -342,7 +342,7 @@ export function McpPage(props: McpPageProps) {
           style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2), borderRadius: radius.panel, ...tactile("background-color") }}
         >
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text class={on() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight, fontFamily: token("font-mono") }}>
+            <Text class={on() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontFamily: token("font-mono") }}>
               {name}
             </Text>
             <Text testID={`mcp-target:${name}`} class="text-muted-foreground" style={{ ...small, numberOfLines: 1, fontFamily: token("font-mono") }}>
