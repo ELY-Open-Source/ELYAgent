@@ -27,6 +27,9 @@ function Fixture() {
   const noState = signal(false);
   let held: (() => void) | null = null;
   const holdPush = signal(false);
+  const holdCommit = signal(false);
+  const session = signal("s1");
+  const shown = signal(true);
 
   const onGit = async (_: unknown, action: GitAction): Promise<GitState | null> => {
     calls.set([...calls(), JSON.stringify(action)]);
@@ -43,6 +46,10 @@ function Fixture() {
       holdPush.set(false);
       await new Promise<void>((resolve) => (held = resolve));
       throw new Failed({ kind: "git", message: "rejected: fetch first" });
+    }
+    if ((action.kind === "commit" || action.kind === "pr") && holdCommit()) {
+      holdCommit.set(false);
+      await new Promise<void>((resolve) => (held = resolve));
     }
     const cur = repo();
     if (cur === "none") throw new Failed({ kind: "no_git", message: "not in a git work tree" });
@@ -71,10 +78,13 @@ function Fixture() {
         <Button id="fail-read" label="failread" onPress={() => failRead.set(true)} />
         <Button id="no-state" label="nostate" onPress={() => noState.set(true)} />
         <Button id="toggle-running" label={running() ? "running" : "idle"} onPress={() => running.set(!running())} />
+        <Button id="hold-commit" label="holdc" onPress={() => holdCommit.set(true)} />
+        <Button id="switch" label={session()} onPress={() => session.set(session() === "s1" ? "s2" : "s1")} />
+        <Button id="toggle-shown" label={shown() ? "shown" : "hidden"} onPress={() => shown.set(!shown())} />
         <Button id="toggle-online" label={online() ? "online" : "offline"} onPress={() => online.set(!online())} />
       </View>
-      <GitBar
-        target={() => ({ machine: "local", session: "s1" })}
+      {shown() ? <GitBar
+        target={() => ({ machine: "local", session: session() })}
         online={online}
         running={running}
         stamp={() => String(stamp())}
@@ -84,7 +94,7 @@ function Fixture() {
           opened.set([...opened(), url]);
           return { opened: true };
         }}
-      />
+      /> : null}
       <Text testID="calls" class="text-foreground" style={{ fontSize: type.small.size }}>{`calls:${calls().join("|")}`}</Text>
       <Text testID="opened" class="text-foreground" style={{ fontSize: type.small.size }}>{`opened:${opened().join("|")}`}</Text>
     </View>

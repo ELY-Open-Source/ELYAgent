@@ -1,4 +1,4 @@
-import { cleanup, effect, openUrl, signal, Text, token, View } from "nsh";
+import { cleanup, effect, openUrl, signal, Text, token, View, type Signal } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { GitAction } from "../protocol/GitAction";
@@ -38,6 +38,18 @@ export type GitBarProps = {
   onOpenUrl?: (url: string) => Promise<{ opened: boolean }>;
 };
 
+type Draft = { message: Signal<string>; form: Signal<boolean>; prTitle: Signal<string>; prBody: Signal<string> };
+/** Each session's unsent commit message and PR form, kept while the app runs and shared by every bar showing it. */
+const drafts = new Map<string, Draft>();
+const draftOf = (key: string): Draft => {
+  let d = drafts.get(key);
+  if (!d) {
+    d = { message: signal(""), form: signal(false), prTitle: signal(""), prBody: signal("") };
+    drafts.set(key, d);
+  }
+  return d;
+};
+
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
 
 /** The session folder's branch with commit, push and pull request actions, through Core's `session.git`. */
@@ -50,13 +62,21 @@ export function GitBar(props: GitBarProps) {
   /** The write in flight; reads run beside it and are dropped once it starts. */
   const busy = signal<Write["kind"] | null>(null);
   const reading = signal(false);
-  const message = signal("");
-  const form = signal(false);
-  const prTitle = signal("");
-  const prBody = signal("");
+  const draft = () => draftOf(filesTargetKey(props.target()));
+  const message = Object.assign(() => draft().message(), { set: (v: string) => draft().message.set(v) });
+  const form = Object.assign(() => draft().form(), { set: (v: boolean) => draft().form.set(v) });
+  const prTitle = Object.assign(() => draft().prTitle(), { set: (v: string) => draft().prTitle.set(v) });
+  const prBody = Object.assign(() => draft().prBody(), { set: (v: string) => draft().prBody.set(v) });
   let readFor = "";
   let reads = 0;
   let writes = 0;
+  let shown = "";
+  /** Clears what a finished commit or PR used in its session's draft, wherever that session is shown, unless it was edited since. */
+  const settle = (key: string, action: Write) => {
+    const d = draftOf(key);
+    if (action.kind === "commit" && d.message() === action.message) d.message.set("");
+    if (action.kind === "pr" && d.prTitle() === action.title && d.prBody() === action.body) d.form.set(false);
+  };
   cleanup(() => {
     reads++;
     writes++;
@@ -94,6 +114,7 @@ export function GitBar(props: GitBarProps) {
     const target = props.target();
     if (!target || !props.online() || props.running() || busy() !== null) return;
     const id = ++writes;
+    const key = filesTargetKey(target);
     reads++;
     reading.set(false);
     busy.set(action.kind);
@@ -101,7 +122,10 @@ export function GitBar(props: GitBarProps) {
     let unread = false;
     try {
       const next = await props.onGit(target, action);
-      if (id !== writes) return;
+      if (id !== writes) {
+        settle(key, action);
+        return;
+      }
       if (next === null) {
         console.error(`git: ${action.kind} succeeded for ${filesTargetKey(target)} but Core could not read the state again; reading it`);
         unread = true;
@@ -109,8 +133,7 @@ export function GitBar(props: GitBarProps) {
         state.set(next);
         none.set(false);
       }
-      if (action.kind === "commit") message.set("");
-      if (action.kind === "pr") form.set(false);
+      settle(key, action);
     } catch (err) {
       if (id === writes) {
         writeError.set(failed(action.kind, target, err));
@@ -124,7 +147,6 @@ export function GitBar(props: GitBarProps) {
     }
   };
 
-  let shown = "";
   effect(() => {
     const target = props.target();
     const key = filesTargetKey(target);
@@ -140,8 +162,6 @@ export function GitBar(props: GitBarProps) {
       writeError.set(null);
       busy.set(null);
       reading.set(false);
-      message.set("");
-      form.set(false);
     }
     if (!props.online()) {
       readFor = "";
