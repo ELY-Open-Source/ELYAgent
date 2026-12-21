@@ -457,6 +457,9 @@ export function ConnectionPage(props: ConnectionPageProps) {
     const cur = link();
     return cur?.via?.via === "cloudflare" && !cur.revoked ? cur.via.url : null;
   });
+  const connected = computed(() => statusKey() === "connection.status.online");
+  /** Pairing is offered while not connected, or once another hub or a code is typed. */
+  const showConnect = computed(() => !connected() || codeInput() !== "" || urlInput() !== linkedUrl());
   const showLinkedUrl = computed(() => !props.fixedMethod && linkedUrl() !== null);
 
   const tailscaleLogin = computed(() => {
@@ -615,15 +618,17 @@ export function ConnectionPage(props: ConnectionPageProps) {
                     onSubmit={() => void submitCloudflare()}
                   />
                 </View>
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingTop: space(1) }}>
-                  <ActionKey
-                    testID="connection-submit"
-                    label={t(saving() ? "connection.connecting" : "connection.connect")}
-                    variant={canDeploy() ? "subtle" : "primary"}
-                    disabled={busy() || !props.online()}
-                    onPress={() => void submitCloudflare()}
-                  />
-                </View>
+                {showConnect() ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingTop: space(1) }}>
+                    <ActionKey
+                      testID="connection-submit"
+                      label={t(saving() ? "connection.connecting" : "connection.connect")}
+                      variant={canDeploy() ? "subtle" : "primary"}
+                      disabled={busy() || !props.online()}
+                      onPress={() => void submitCloudflare()}
+                    />
+                  </View>
+                ) : null}
               </View>
             </SettingsGroup>
           ) : (
@@ -633,68 +638,70 @@ export function ConnectionPage(props: ConnectionPageProps) {
                   <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
                     <Text
                       testID="connection-tailscale-account"
-                      class="text-foreground"
-                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}
+                      class="text-muted-foreground"
+                      style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight, numberOfLines: 1 }}
                     >
                       {tailscaleLogin()!}
                     </Text>
                   </View>
                 </View>
               ) : null}
-              <View style={{ padding: space(4), gap: FIELD_GAP }}>
-                {tailscaleExpired() ? (
-                  <Text
-                    testID="connection-tailscale-expired"
-                    role="alert"
-                    class="text-destructive"
-                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
-                  >
-                    {t("connection.tailscale.expired")}
-                  </Text>
-                ) : null}
-                <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(2) }}>
-                  <ActionKey
-                    testID="connection-tailscale-signin"
-                    label={t(
-                      saving()
-                        ? "connection.tailscale.signing_in"
-                        : tailscaleExpired()
-                          ? "connection.tailscale.resignin"
-                          : "connection.tailscale.signin",
-                    )}
-                    variant={link()?.via?.via === "tailscale" && link()?.online && !tailscaleExpired() ? "subtle" : "primary"}
-                    disabled={busy() || !props.online()}
-                    onPress={() => void signInTailscale()}
-                  />
-                  {hasPendingUrl() ? (
+              {!connected() ? (
+                <View style={{ padding: space(4), gap: FIELD_GAP }}>
+                  {tailscaleExpired() ? (
+                    <Text
+                      testID="connection-tailscale-expired"
+                      role="alert"
+                      class="text-destructive"
+                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
+                    >
+                      {t("connection.tailscale.expired")}
+                    </Text>
+                  ) : null}
+                  <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space(2) }}>
                     <ActionKey
-                      testID="connection-tailscale-open"
-                      label={t("connection.tailscale.open_link")}
-                      variant="subtle"
+                      testID="connection-tailscale-signin"
+                      label={t(
+                        saving()
+                          ? "connection.tailscale.signing_in"
+                          : tailscaleExpired()
+                            ? "connection.tailscale.resignin"
+                            : "connection.tailscale.signin",
+                      )}
+                      variant="primary"
                       disabled={busy() || !props.online()}
-                      onPress={() => {
-                        if (props.suppressSubmit?.()) return;
-                        const url = pendingAuthUrl();
-                        if (url) {
-                          submitError.set(null);
-                          void launchAuthPage(url, gen, webviewFailed);
-                        }
-                      }}
+                      onPress={() => void signInTailscale()}
                     />
+                    {hasPendingUrl() ? (
+                      <ActionKey
+                        testID="connection-tailscale-open"
+                        label={t("connection.tailscale.open_link")}
+                        variant="subtle"
+                        disabled={busy() || !props.online()}
+                        onPress={() => {
+                          if (props.suppressSubmit?.()) return;
+                          const url = pendingAuthUrl();
+                          if (url) {
+                            submitError.set(null);
+                            void launchAuthPage(url, gen, webviewFailed);
+                          }
+                        }}
+                      />
+                    ) : null}
+                  </View>
+                  {hasPendingUrl() ? (
+                    <View selectable>
+                      <Text
+                        testID="connection-tailscale-url"
+                        class="text-muted-foreground font-mono"
+                        style={{ fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 2 }}
+                      >
+                        {pendingAuthUrl()!}
+                      </Text>
+                    </View>
                   ) : null}
                 </View>
-                {hasPendingUrl() ? (
-                  <View selectable>
-                    <Text
-                      testID="connection-tailscale-url"
-                      class="text-muted-foreground font-mono"
-                      style={{ fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 2 }}
-                    >
-                      {pendingAuthUrl()!}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
+              ) : null}
             </SettingsGroup>
           )}
 

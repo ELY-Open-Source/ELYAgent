@@ -56,8 +56,13 @@ test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, an
   expect(app.accessibility("id:fixture-last-choice")!.label).toBe('{"via":"cloudflare","url":"https://hub.example.com","code":"ABCD2345"}');
   expect(Number(app.accessibility("id:fixture-linked-count")!.label)).toBeGreaterThanOrEqual(2);
 
-  // Pairing code was cleared after successful submit, so immediate re-submit asks for a valid code.
-  await app.press("id:connection-submit");
+  // Connected offers no Connect key until a code or another hub is typed; the code was cleared, so submitting asks for one.
+  expect(app.count("id:connection-submit")).toBe(0);
+  await app.type("id:connection-code", "A");
+  await app.waitFor("id:connection-submit");
+  await app.clear("id:connection-code");
+  await app.waitUntil(() => app.count("id:connection-submit") === 0);
+  await app.submit("id:connection-code");
   await app.waitFor("text:Enter a valid pairing code");
 
   // External CLI re-link updates displayed URL live while staying open on Connected.
@@ -128,6 +133,9 @@ test("ConnectionPage handles Tailscale sign-in, browser open, expiry alert, re-s
   expect(app.shows("id:connection-tailscale-account")).toBe(true);
   expect(app.shows("text:alice@example.com")).toBe(true);
   expect(app.shows("id:connection-tailscale-open")).toBe(false);
+  expect(app.count("id:connection-tailscale-signin")).toBe(0);
+  const [account, status] = [app.spanStyle("text:alice@example.com"), app.spanStyle("text:Cloudflare")];
+  expect([account.fontSize, account.fontWeight, account.color === status.color]).toEqual([13, 400, true]);
 
   // Login expiry shows Expired badge, destructive alert, and switches action label to Sign in again.
   await app.press("id:fixture-ts-expire");
