@@ -150,7 +150,7 @@ test("a link that goes silent is probed, then dropped and dialled again", async 
       write: async (data: string) => {
         silent.push(JSON.parse(data).method);
       },
-      read: () => (hello ? ((hello = false), Promise.resolve(JSON.stringify({ type: "hello", version: 3 }))) : new Promise<null>(() => {})),
+      read: () => (hello ? ((hello = false), Promise.resolve(JSON.stringify({ type: "hello", version: 4 }))) : new Promise<null>(() => {})),
       close: () => {},
     };
   }, async () => {}, 20);

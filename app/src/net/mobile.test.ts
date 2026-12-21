@@ -134,7 +134,7 @@ test("connectMobileMachines pairs atomically, syncs peer tunnels, rejects concur
   const dial = (_url: string, _token: string, id: string) => async () => {
     const link = new FakeLink(id === "mac-1" ? [sampleSession] : []);
     links.set(id, link);
-    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 4 }));
     return link;
   };
 
@@ -246,7 +246,7 @@ test("coreFor reactively notifies selection cleanup when revocation drops peers 
     redials += 1;
     if (redials > 1) throw new Error("tunnel offline");
     link = new FakeLink();
-    queueMicrotask(() => link!.push({ type: "hello", version: 3 }));
+    queueMicrotask(() => link!.push({ type: "hello", version: 4 }));
     return link;
   };
 
@@ -313,7 +313,7 @@ test("in-flight 200 directory reply resolving after a 401 revocation never resta
   const dial = () => async () => {
     dialCount += 1;
     const link = new FakeLink();
-    queueMicrotask(() => link.push({ type: "hello", version: 3 }));
+    queueMicrotask(() => link.push({ type: "hello", version: 4 }));
     return link;
   };
 

@@ -61,7 +61,7 @@ export class FakeCore {
     this.down = false;
     const link = new FakeLink(this);
     this.links.add(link);
-    link.push(this.deploy ? { type: "hello", version: 3, deploy: this.deploy } : { type: "hello", version: 3 });
+    link.push(this.deploy ? { type: "hello", version: 4, deploy: this.deploy } : { type: "hello", version: 4 });
     return link;
   };
 

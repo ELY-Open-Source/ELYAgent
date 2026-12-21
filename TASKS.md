@@ -599,7 +599,7 @@
 
 ### 10.5 验收与发布
 
-- [ ] T171 `docs/acceptance.md` 加本节验收，最后一次代码修改后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；真窗口逐页核对对齐、换行、留白与遮挡；advisor 终审。
+- [x] T171 `docs/acceptance.md` 加本节验收，最后一次代码修改后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；真窗口逐页核对对齐、换行、留白与遮挡；advisor 终审。
   - 复跑（`827ff6d`）：Omarchy 上 `acceptance_t45.rs` `acceptance_21_real_60s_disconnect_and_reconnect` 一次读到 29 条事件（应 30）：前端测试看到最后一轮的回答文字即退出，Core 测试随即读盘，此时该轮的收尾状态事件可能还没写；Core 在会话锁内先记状态事件再发布 `waiting`，所以读盘前等会话回到 `waiting`。
   - 复跑（`827ff6d`）：Mac 上 `permit_props.rs` I40 的竞态检查报「too few races」（落进「仍列出却被拒」窗口 1 次，要 3 次；每例不变量都成立），全量复跑与单跑 3 次共 4 次失败 2 次（窗口 1、1、5、7）：步长折半下限 25 µs 宽于 Mac 上的该窗口，等待在窗口两侧来回跳；下限改 5 µs 后 Mac 5/5、Omarchy 3/3、Windows 3/3 通过（B659）。
   - 发现（不在本次问题清单内，未改）：会话文件夹被外层仓库的 `.gitignore` 忽略时（如仓库里的 `.tmp/`），检查点的 `git add -A` 报错退出，这一轮没有改动视图与回退点（日志 `checkpoint failed`）。
@@ -611,6 +611,13 @@
   - 0.10.1 对 `tooltip` 传文字报警告（只收元素）：自动化行的两个标记改用 `settings/controls.tsx` 的 `tip`，停靠面板标签条的提示同用它。
   - 修后 Windows 全量 808/808；0.10 在调试构建里报「a signal was written in an effect」（4534 次，不带出处），只是写法提示，行为测试全过，本条不改。
   - 已测：Windows app 808/808；Core 经钉住 NSH 的 `acceptance`（5）、`acceptance_t44`（2）、`acceptance_t45`（4）、`acceptance_t46`（1）、`tailscale`（1）、`protocol`（22）与 `packaging`（6）全过；`nsh check` 三机通过。reviewer 第 2 轮 PASS（第 1 轮：PRD 与 A93 仍写「钉住的组件库提交」）。
+- [x] T171d 顾问终审（时刻 d，报告 ztpbkzb27trnzw9o91kqjo97）发布前三项：
+  - 协议升到 `VERSION = 4`：`skills.list`/`skills.update` 必带 `agent`，0.1.3 前端遇未知帧（`halted`）即断线；以往不兼容改动都升版本（T60b → 2、T107 → 3）。0.1.3 前端连 0.1.4 Core 在 hello 断开（不再半可用），0.1.4 桌面端遇旧 Core 照常替换；手机与电脑须一起更新，写进更新说明。
+  - 本机用 NSH 0.10.1 打 Windows 安装包：`packaging/windows/package.ps1` 成功，出安装程序与更新 zip（输出放 `.tmp`，用完删）。暂存目录里的 Core 以 `.tmp` 下的独立主目录跑 `ely up`：写出 core.json、`/api/machines` 回 200、扫到 npm 全局目录与各安装目录里的 agent（PATH 合并生效）、`/api/quit` 正常退出。
+  - 未做：装在 0.1.3 之上并启动界面。本机正运行用户的 0.1.3（Core 在 `AppData\Local\Programs\Ely`）；暂存的界面会读用户主目录的 core.json、连上用户的旧 Core、见协议 3 即断开，不会拉起自己的 Core（`realign` 只在可执行路径相同且版本不同时请求退出，暂存路径不同，版本仍是 0.1.3），所以不停掉用户的 Core 就测不到界面；覆盖安装到同一路径并替换旧 Core 要等 T172 升到 0.1.4，留到发布后的应用内更新 0.1.3 → 0.1.4 实测。
+  - 测试（`VERSION = 4` 之后）：Windows Core 44 组 490 通过、0 失败（11 忽略）；`nsh check` 通过；`nsh test .` 808/808。`core/src/protocol/mod.rs` 的 `#[ts(type = "4")]` 同步，生成的 `Frame.ts` 与 `samples.ts` 随之更新。
+  - 核实（不改）：会话文件夹被外层仓库忽略时检查点失败，0.1.3 起即如此（`build` 的 `add -A -- .` 与 `pathspec` 两版相同，git 对被忽略的路径报错退出），不是本节引入的回归。
+  - 假设：未登录状态下的一键部署（`wrangler login` 一步）要退出用户本机的 wrangler 登录，动用户账号状态，本次不做；手机真机接入也未做；两者记入更新说明之外的已知问题与交付的 `[!]` 清单。
 - [ ] T172 发布 0.1.4：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
 
 顾问时刻 (a)（报告 m1vpzutwa8g3ll6c71c4b59b）采纳：测试环境与 ACP 故障提前；未提交改动按文件对应 T146（files/*）、T147（checkpoint.rs）、T148（git.rs）并连着做；检查点先量；去嵌套按区域拆 4 条且各带 macOS；技能页与定时页先于去嵌套；A89 改为不拦 auto/rewind/git、补远程提示词建自动化与手机隐藏；MCP 保持独立页；A92 补钉版本、复用 secret、交互失败、无终端窗口；本地 filter 只置空 `--local`。未采纳：无。

@@ -754,7 +754,7 @@ export const requests: Request[] = [
 export const frames: Frame[] = [
   {
     "type": "hello",
-    "version": 3,
+    "version": 4,
     "halted": "h",
     "deploy": {
       "state": "running",

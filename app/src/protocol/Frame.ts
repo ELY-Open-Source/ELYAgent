@@ -9,7 +9,7 @@ import type { ThreadEvent } from "./ThreadEvent";
 /**
  * Everything Core sends; the first frame on a connection is `hello`.
  */
-export type Frame = { "type": "hello", version: 3, 
+export type Frame = { "type": "hello", version: 4, 
 /**
  * Why the automation scheduler is paused, when it is.
  */

@@ -18,7 +18,7 @@ pub use call::*;
 pub use error::*;
 pub use reply::*;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// The machine id this Core gives itself in its machine directory.
 pub const LOCAL: &str = "local";
 
@@ -46,7 +46,7 @@ pub struct Request {
 #[ts(export)]
 pub enum Frame {
     Hello {
-        #[ts(type = "3")]
+        #[ts(type = "4")]
         version: u32,
         /// Why the automation scheduler is paused, when it is.
         #[serde(skip_serializing_if = "Option::is_none")]

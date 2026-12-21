@@ -292,7 +292,7 @@ test("I53 property: after every failed attempt the dial waits 0.5-8 s, doubling,
         return { write: async () => void silent.writes++, read: () => ended, close: () => silent.end() };
       }
       if (outcome === "hello") {
-        const frames = [JSON.stringify({ type: "hello", version: 3 })];
+        const frames = [JSON.stringify({ type: "hello", version: 4 })];
         return { write: async () => {}, read: async () => frames.shift() ?? null, close: () => {} };
       }
       if (outcome === "unfilled") fake.faults.push((id) => ({ type: "fail", id, error: { kind: "store", message: "disk busy" } }));

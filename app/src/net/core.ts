@@ -31,7 +31,7 @@ type Params<M extends Method> = Extract<Request, { method: M }> extends { params
 type Result<M extends Method> = Extract<Reply, { method: M }> extends { result: infer R } ? R : undefined;
 type Waiter = { resolve: (reply: Reply) => void; reject: (error: Error) => void };
 
-export const VERSION = 3;
+export const VERSION = 4;
 /** Dial errors that mean no Core runs; others (a refused token) keep the waiting state. */
 const NO_CORE = ["ENOENT", "ECONNREFUSED"];
 const BACKOFF = [500, 1000, 2000, 4000, 8000];

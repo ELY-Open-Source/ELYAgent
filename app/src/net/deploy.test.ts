@@ -25,7 +25,7 @@ for (const [name, before, held] of [
       async () => {
         const link = ++dials === 1 ? new Dropping() : new FakeLink();
         const deploy = dials === 1 ? before : held;
-        queueMicrotask(() => link.push({ type: "hello", version: 3, ...(deploy ? { deploy } : {}) }));
+        queueMicrotask(() => link.push({ type: "hello", version: 4, ...(deploy ? { deploy } : {}) }));
         return link;
       },
       () => Promise.resolve(),
