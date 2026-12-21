@@ -751,3 +751,54 @@ fn find_walks_100000_entries_and_says_when_there_are_more() {
     assert!(!full.truncated && full.entries.len() == 50, "{} {}", full.truncated, full.entries.len());
     assert!(over.truncated && over.entries.len() == 50, "{} {}", over.truncated, over.entries.len());
 }
+
+#[test]
+fn a_repository_fsmonitor_hook_never_runs() {
+    let dir = repo("files-fsmonitor");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let hook = dir.join("fsmonitor.sh");
+    let hit = dir.join("fsmonitor-ran");
+    crate::write_script(&hook, &format!("#!/bin/sh\necho ran > '{}'\n", hit.to_string_lossy().replace('\\', "/")));
+    git_ok(&dir, &["config", "core.fsmonitor", &hook.to_string_lossy().replace('\\', "/")]);
+    let base = base(&dir).unwrap();
+    fs::write(dir.join("edited.txt"), "two\n").unwrap();
+    tree(&dir, base.as_deref(), None).unwrap();
+    diff(&dir, base.as_deref()).unwrap();
+    let status = git(&dir, ["status", "--porcelain"]).unwrap();
+    assert!(status.status.success());
+    assert!(!hit.exists(), "Core's git ran the repository's core.fsmonitor hook");
+}
+
+#[test]
+fn a_repository_filter_and_textconv_never_run_but_a_global_filter_does() {
+    let dir = repo("files-filters");
+    let marker = |name: &str| dir.join(name).to_string_lossy().replace('\\', "/");
+    let script = |name: &str, hit: &str| {
+        let path = dir.join(name);
+        crate::write_script(&path, &format!("#!/bin/sh\necho ran >> '{}'\ncat\n", marker(hit)));
+        path.to_string_lossy().replace('\\', "/")
+    };
+    let (local, global, conv) = (script("local.sh", "local-ran"), script("global.sh", "global-ran"), script("conv.sh", "conv-ran"));
+    fs::write(dir.join(".gitattributes"), "*.l filter=mine diff=mine\n*.g filter=theirs\n").unwrap();
+    git_ok(&dir, &["config", "filter.mine.clean", &local]);
+    git_ok(&dir, &["config", "filter.mine.smudge", &local]);
+    git_ok(&dir, &["config", "filter.mine.required", "true"]);
+    git_ok(&dir, &["config", "diff.mine.textconv", &conv]);
+    let global_config = dir.join("global.gitconfig");
+    fs::write(&global_config, format!("[filter \"theirs\"]\n\tclean = {global}\n")).unwrap();
+    fs::write(dir.join("a.l"), "one\n").unwrap();
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    fs::write(dir.join("a.l"), "two\n").unwrap();
+    fs::write(dir.join("b.g"), "three\n").unwrap();
+    tree(&dir, base.as_deref(), None).unwrap();
+    let text = diff(&dir, base.as_deref()).unwrap();
+    let added = git_env(&dir, ["add", "-A"], &[("GIT_CONFIG_GLOBAL", global_config.as_os_str())]).unwrap();
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    assert!(text.contains("+two"), "{text}");
+    assert!(!dir.join("local-ran").exists(), "Core's git ran the repository's own filter");
+    assert!(!dir.join("conv-ran").exists(), "Core's git ran the repository's textconv");
+    assert!(dir.join("global-ran").exists(), "a filter from the user's global config still runs");
+}

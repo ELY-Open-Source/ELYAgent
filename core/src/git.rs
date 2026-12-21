@@ -12,7 +12,7 @@ use crate::files::{self, FilesError, LOCAL_ENV};
 use crate::protocol::{GitAction, GitState, Pr, PrState};
 
 fn git<S: AsRef<str>>(dir: &Path, args: &[S]) -> Result<(), FilesError> {
-    files::run_env(dir, args.iter().map(|a| a.as_ref()), &[0], &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))]).map(drop)
+    files::run_user(dir, &args.iter().map(|a| a.as_ref()).collect::<Vec<_>>(), &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))]).map(drop)
 }
 
 /// Runs the action in `dir`, leaving out `exclude` (Core's data directory relative to `dir`), then reads the state; None when a write succeeded but the state could not be read again, the folder no longer resolving to itself included. A session folder that no longer resolves to itself is refused.

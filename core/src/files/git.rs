@@ -35,22 +35,52 @@ where
     git_env(dir, args, &[])
 }
 
-/// Runs git in `dir` without the caller's repository variables, then with `env` set.
+/// Runs git in `dir` without the caller's repository variables or the repository's own filter commands, then with `env` set.
 pub(crate) fn git_env<I, S>(dir: &Path, args: I, env: &[(&str, &OsStr)]) -> io::Result<Output>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    command(dir, args, env).stdin(Stdio::null()).output()
+    command(dir, args, env, &unfiltered(dir)?).stdin(Stdio::null()).output()
 }
 
-fn command<I, S>(dir: &Path, args: I, env: &[(&str, &OsStr)]) -> Command
+/// The `-c` settings that empty every filter the repository's own config (`--local`, its includes too) names, so Core's own git runs none of them.
+fn unfiltered(dir: &Path) -> io::Result<Vec<String>> {
+    let out = command(dir, ["config", "--local", "--includes", "--name-only", "--get-regexp", r"^filter\."], &[], &[]).stdin(Stdio::null()).output()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(Vec::new()),
+        Some(128) if stderr.contains("can only be used inside a git repository") => return Ok(Vec::new()),
+        _ => return Err(io::Error::other(format!("git config --local --get-regexp filter exited with {}: {}", out.status, stderr.trim()))),
+    }
+    let mut names: Vec<&str> = std::str::from_utf8(&out.stdout).map_err(io::Error::other)?.lines().filter_map(|key| key.strip_prefix("filter.")?.rsplit_once('.').map(|(name, _)| name)).collect();
+    names.sort_unstable();
+    names.dedup();
+    if !names.is_empty() {
+        info!(dir = %dir.display(), filters = ?names, "repository filters left out of Core's own git");
+    }
+    Ok(names.iter().flat_map(|n| ["clean", "smudge", "process"].map(|k| format!("filter.{n}.{k}=")).into_iter().chain([format!("filter.{n}.required=false")])).flat_map(|kv| ["-c".to_owned(), kv]).collect())
+}
+
+/// Runs git in `dir` as the user's own commit or push: hooks, credential helpers, signing and the repository's filters run.
+pub(crate) fn run_user(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<Vec<u8>, FilesError> {
+    let line = args.join(" ");
+    let out = command(dir, args, env, &[]).stdin(Stdio::null()).output().map_err(|e| not_run(dir, &line, e))?;
+    if !out.status.success() {
+        return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    debug!(dir = %dir.display(), command = %line, "git ran for the user");
+    Ok(out.stdout)
+}
+
+fn command<I, S>(dir: &Path, args: I, env: &[(&str, &OsStr)], guard: &[String]) -> Command
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).arg("--no-optional-locks").arg("--no-lazy-fetch").args(args).env("LC_ALL", "C").env("LANGUAGE", "C");
+    cmd.arg("-C").arg(dir).arg("--no-optional-locks").arg("--no-lazy-fetch").args(["-c", "core.fsmonitor=false"]).args(guard).args(args).env("LC_ALL", "C").env("LANGUAGE", "C");
     for name in LOCAL_ENV {
         cmd.env_remove(name);
     }
@@ -78,7 +108,8 @@ pub(crate) fn run_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u
     use std::io::Write;
     let line = args.join(" ");
     let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
-    let mut child = command(dir, args, &[]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, &line, e))?;
+    let guard = unfiltered(dir).map_err(|e| not_run(dir, &line, e))?;
+    let mut child = command(dir, args, &[], &guard).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, &line, e))?;
     let mut stdin = child.stdin.take().ok_or_else(|| FilesError::Git(format!("git {line} has no stdin")))?;
     let (out, written) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
@@ -174,7 +205,8 @@ pub(super) fn untracked(dir: &Path) -> Result<Vec<OsString>, FilesError> {
     use std::io::Read;
     let line = "ls-files --others --exclude-standard -z";
     let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
-    let mut child = command(dir, line.split(' '), &[]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, line, e))?;
+    let guard = unfiltered(dir).map_err(|e| not_run(dir, line, e))?;
+    let mut child = command(dir, line.split(' '), &[], &guard).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, line, e))?;
     let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else { return Err(fail(io::Error::other("no output pipes"))) };
     let deadline = std::time::Instant::now() + UNTRACKED;
     let (status, out, err) = std::thread::scope(|scope| {
