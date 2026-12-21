@@ -565,6 +565,11 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - `core/src/home.rs` 原子写对文件与目录 `sync_all`，`a_written_file_grants_only_the_current_user`（Windows）；`core/src/dirs.rs` `network_paths_are_refused`；`core/src/remote.rs` `normalize_base` 只收 https 与回环 http，`app/src/settings/connection.test.ts` 同规则；`core/tests/packaging.rs` `every_release_checkout_drops_its_credentials`；依赖 NSH 的测试用 `.tmp/nsh` 里钉住的版本（T143 起；T171c 起为 0.10.1），三台机器的复跑都先装它。
 - 行数：手写文件（除锁文件、生成的协议类型与语料）没有超过 1000 行的（`git ls-files` 逐个统计，T171）。
 
-### 75. 发布 0.1.4 — `[ ]`
+### 75. 发布 0.1.4 — `[x]`
 
-- T172。
+- 流水线 50853043951（签名 tag `v0.1.4`，提交 `f2e8248`）：ios、windows、macos、linux、manifest 全部成功；本机 Android 包上传后重跑 manifest 成功。
+- `latest.json`：版本 0.1.4，含 `windows-x86_64`（`Ely-0.1.4-windows-x86_64.zip`）、`macos-aarch64`（`Ely-0.1.4-macos-aarch64.tar.gz`）与 `android`（`Ely-0.1.4-android.apk`），三个链接都可下载。
+- 发布页附件：`.dmg`、Windows `.exe` 与 `.zip`、macOS `.tar.gz`、Linux `.AppImage` 与 `ely_0.1.4_amd64.deb`、Android `.apk`，都可下载；`releases/latest` 指向 `v0.1.4`；发布页正文（中英）由 writer 写，含「手机与桌面须一起更新」与已知问题。
+- TestFlight：ios 任务上传 0.1.4 build 1，App Store Connect 处理结果 VALID。
+- Android：`versionName` 0.1.4，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.3 相同；`versionCode` 仍为 1。
+- 未做：应用内更新 0.1.3 → 0.1.4 的实机核对（本机运行着用户的 0.1.3，更新由用户触发）。

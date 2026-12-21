@@ -618,6 +618,8 @@
   - 测试（`VERSION = 4` 之后）：Windows Core 44 组 490 通过、0 失败（11 忽略）；`nsh check` 通过；`nsh test .` 808/808。`core/src/protocol/mod.rs` 的 `#[ts(type = "4")]` 同步，生成的 `Frame.ts` 与 `samples.ts` 随之更新。
   - 核实（不改）：会话文件夹被外层仓库忽略时检查点失败，0.1.3 起即如此（`build` 的 `add -A -- .` 与 `pathspec` 两版相同，git 对被忽略的路径报错退出），不是本节引入的回归。
   - 假设：未登录状态下的一键部署（`wrangler login` 一步）要退出用户本机的 wrangler 登录，动用户账号状态，本次不做；手机真机接入也未做；两者记入更新说明之外的已知问题与交付的 `[!]` 清单。
-- [ ] T172 发布 0.1.4：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
+- [x] T172 发布 0.1.4：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
+  - 结果：writer 写 `packaging/notes/` 的一句更新说明与发布页双语正文（报告 yn3km9a102m2tyi5wvihq9oh，原样写入 `gh release edit`）；版本号 0.1.4（core、ely-app、ely-tailscale、nsh.json 与锁文件），提交 `f2e8248`，签名 tag `v0.1.4`；流水线 50853043951 五个任务全部成功（ios 上传 TestFlight build 1，VALID）；本机 `packaging/android/package.ps1` 出 APK（签名证书与 0.1.3 相同）上传后重跑 manifest 成功；`latest.json` 0.1.4 含 windows、macos、android 三项，链接都可下载；`releases/latest` 为 v0.1.4。验收 75 见 `docs/acceptance.md`。
+  - 未做：应用内更新 0.1.3 → 0.1.4 的实机核对（顾问终审第 3.7 条）；本机运行着用户的 0.1.3，更新由用户在「设置 → 外观 → 版本」触发。
 
 顾问时刻 (a)（报告 m1vpzutwa8g3ll6c71c4b59b）采纳：测试环境与 ACP 故障提前；未提交改动按文件对应 T146（files/*）、T147（checkpoint.rs）、T148（git.rs）并连着做；检查点先量；去嵌套按区域拆 4 条且各带 macOS；技能页与定时页先于去嵌套；A89 改为不拦 auto/rewind/git、补远程提示词建自动化与手机隐藏；MCP 保持独立页；A92 补钉版本、复用 secret、交互失败、无终端窗口；本地 filter 只置空 `--local`。未采纳：无。
