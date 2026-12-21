@@ -1,19 +1,19 @@
-import { cleanup, computed, effect, signal, Text, token, untracked, View } from "nsh";
+import { cleanup, computed, effect, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { SkillEntry } from "../protocol/SkillEntry";
 import type { SkillSwitch } from "../protocol/SkillSwitch";
 import { StatusDot } from "../ui/kit";
 import { row, space, type } from "../ui/tokens";
-import { hairline, SettingsGroup, ToggleSwitch } from "./controls";
+import { hairline, SegmentedPill, SettingsGroup, ToggleSwitch } from "./controls";
 
 const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
 
 export type SkillsPageProps = {
   machineId: () => string | null;
-  /** The agent whose skills folders the page lists. */
-  agent: () => string | null;
+  /** The machine's enabled agents, one tab each, or null until its agents are listed; the page lists the chosen one's skills folders. */
+  agents: () => { id: string; name: string }[] | null;
   online: (machineId: string | null) => boolean;
   onList: (machineId: string, agent: string) => Promise<SkillEntry[]>;
   onSwitch: (machineId: string, change: SkillSwitch) => Promise<void>;
@@ -33,6 +33,9 @@ export function skillGroups(skills: SkillEntry[]): SkillGroup[] {
   return [...by.keys()].sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : a > b ? 1 : 0)).map((folder) => ({ folder, skills: by.get(folder)! }));
 }
 
+/** The folder the agent `id` reads skills from, as Core's `Dir::of` picks it. */
+export const skillsDir = (id: string) => (id === "claude" ? ".claude/skills" : ".agents/skills");
+
 const detail = (e: unknown) => (e instanceof Failed ? e.failure.message : String(e));
 
 /** Settings -> Skills page: the selected machine's skills by source, each with its description and a switch. A row shows only what Core listed: the list is read on show, on reconnect and once the switches on the machine settle, never while one is in flight. */
@@ -45,12 +48,18 @@ export function SkillsPage(props: SkillsPageProps) {
   const listError = signal<string | null>(null);
   let listSeq = 0;
   let active: string | null = null;
+  const picked = signal<string | null>(null);
+  /** The chosen tab, or the first agent while the chosen one is not enabled. */
+  const agent = computed(() => {
+    const all = props.agents() ?? [];
+    return all.find((a) => a.id === picked())?.id ?? all[0]?.id ?? null;
+  });
 
   /** What the list is read for; it changes only on a machine or agent switch, a connect or disconnect, the first switch starting or the last one settling. */
   const want = computed(() => {
     const id = props.machineId();
-    const agent = props.agent();
-    return { id, agent, ready: props.online(id) && id !== null && agent !== null && !props.switching(id) };
+    const chosen = agent();
+    return { id, agent: chosen, ready: props.online(id) && id !== null && chosen !== null && !props.switching(id) };
   }, { equals: (a, b) => a.id === b.id && a.agent === b.agent && a.ready === b.ready });
 
   effect(() => {
@@ -98,6 +107,20 @@ export function SkillsPage(props: SkillsPageProps) {
 
   return (
     <View testID="settings-skills" style={{ gap: space(4) }}>
+      {(props.agents()?.length ?? 0) > 0 ? (
+        <Scroll testID="skills-agents" horizontal scrollbar={false} contentStyle={{ flexDirection: "row" }}>
+          <SegmentedPill
+            indicatorTestID="skills-agent-pill"
+            items={props.agents()!.map((a) => ({ id: a.id, label: () => a.name, testID: `skills-agent:${a.id}` }))}
+            value={() => agent() ?? ""}
+            onChange={(id) => picked.set(id)}
+          />
+        </Scroll>
+      ) : isOnline() && props.agents() !== null ? (
+        <Text testID="skills-no-agents" class="text-muted-foreground" style={body}>
+          {t("skills.noAgents")}
+        </Text>
+      ) : null}
       {!isOnline() ? (
         <Text testID="skills-offline" class="text-muted-foreground" style={body}>
           {t("skills.offline")}
@@ -108,7 +131,7 @@ export function SkillsPage(props: SkillsPageProps) {
       {listError() !== null ? <Failure testID="skills-error" detail={listError()!} /> : null}
       {empty() ? (
         <Text testID="skills-empty" class="text-muted-foreground" style={body}>
-          {t("skills.empty")}
+          {t("skills.empty", { dir: skillsDir(agent() ?? "") })}
         </Text>
       ) : null}
       <Each of={groups()} key={(g) => g.folder ?? ""}>

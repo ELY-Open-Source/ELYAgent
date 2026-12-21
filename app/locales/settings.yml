@@ -597,8 +597,11 @@ skills.offline:
   en: "Machine offline"
   zh-CN: "机器已离线"
 skills.empty:
-  en: "No skills found. Add a SKILL.md under ~/.agents/skills/<name>/ or a folder's .agents/skills/<name>/."
-  zh-CN: "未找到技能。可在 ~/.agents/skills/<名称>/ 或项目目录的 .agents/skills/<名称>/ 下添加 SKILL.md。"
+  en: "No skills. Add <name>/SKILL.md under %{dir} in your home or project folder."
+  zh-CN: "暂无技能。把 <名称>/SKILL.md 放在主目录或项目文件夹的 %{dir} 下。"
+skills.noAgents:
+  en: "No agents enabled."
+  zh-CN: "暂无已启用的 Agent。"
 skills.group.user:
   en: "User skills"
   zh-CN: "用户技能"

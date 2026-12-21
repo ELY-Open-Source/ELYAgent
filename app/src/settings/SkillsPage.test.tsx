@@ -94,7 +94,7 @@ test("a machine with no skills says where to add one (T132)", async () => {
   await app.host.send("offline");
   await app.host.send("online");
   await app.waitFor("id:skills-empty");
-  expect(says(app, "skills-empty", "No skills found. Add a SKILL.md under ~/.agents/skills/<name>/ or a folder's .agents/skills/<name>/.")).toBe(true);
+  expect(says(app, "skills-empty", "No skills. Add <name>/SKILL.md under .agents/skills in your home or project folder.")).toBe(true);
 });
 
 test("a switch that lands after the page moved to another machine changes nothing there; back on the first machine, the row shows Core's value (T132)", async () => {
@@ -198,4 +198,52 @@ test("a switch that fails after the page was left shows its reason on the row wh
     expect(app.count(`id:skill-error:${APP_REVIEW} >> text:write skills.json: disk full`)).toBe(1);
     expect(on(app, APP_REVIEW)).toBe("true");
   }
+});
+
+test("one tab per enabled agent; a tab lists that agent's skills and says its own folder when it has none (T158)", async () => {
+  const app = await ready();
+  expect(app.count("id:skills-agent:codex")).toBe(1);
+  expect(app.count("id:skills-agent:claude")).toBe(1);
+  await app.press("id:skills-agent:claude");
+  await app.waitFor("id:skill:/home/me/.claude/skills/draw");
+  expect(app.count(`id:skill:${USER_REVIEW}`)).toBe(0);
+  expect(log(app)).toContain("list:local:claude");
+  await app.press("id:skills-agent:codex");
+  await app.waitFor(`id:skill:${USER_REVIEW}`);
+  expect(app.count("id:skill:/home/me/.claude/skills/draw")).toBe(0);
+  await app.host.send("claude-none");
+  await app.press("id:skills-agent:claude");
+  await app.waitFor("id:skills-empty");
+  expect(says(app, "skills-empty", "No skills. Add <name>/SKILL.md under .claude/skills in your home or project folder.")).toBe(true);
+});
+
+test("a disabled tab falls back to the first agent, and with none enabled the page says so (T158)", async () => {
+  const app = await ready();
+  await app.press("id:skills-agent:claude");
+  await app.waitFor("id:skill:/home/me/.claude/skills/draw");
+  await app.host.send("claude-off");
+  await app.waitFor(`id:skill:${USER_REVIEW}`);
+  expect(app.count("id:skills-agent:claude")).toBe(0);
+  await app.host.send("no-agents");
+  await app.waitFor("id:skills-no-agents");
+  expect(says(app, "skills-no-agents", "No agents enabled.")).toBe(true);
+  expect(app.count("id:skills-agent-pill")).toBe(0);
+});
+
+test("with ten agents on a narrow window every tab can be reached and picked (T158)", async () => {
+  const app = await open("./SkillsPage.fixture.tsx", { width: 360, height: 700, platform: "windows" });
+  await app.waitFor(`id:skill:${USER_REVIEW}`);
+  await app.host.send("many");
+  await app.waitFor("id:skills-agent:droid");
+  const box = app.layout("id:skills-agents")!;
+  const before = app.layout("id:skills-agent:droid")!;
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+  expect(before.x).toBeGreaterThan(box.x + box.width);
+  await app.scroll("id:skills-agents", before.x + before.width - box.x - box.width);
+  await app.press("id:skills-agent:droid");
+  await app.waitFor(`id:skill:${USER_REVIEW}`);
+  const tab = app.layout("id:skills-agent:droid")!;
+  expect(tab.x).toBeGreaterThanOrEqual(box.x);
+  expect(tab.x + tab.width).toBeLessThanOrEqual(box.x + box.width + 1);
+  expect(app.accessibility("id:skills-agent:droid")!.selected).toBe(true);
 });

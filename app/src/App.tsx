@@ -717,7 +717,7 @@ function App(props: { prefs: PrefsStore }) {
     <McpPage machineId={machineId} online={machineOnline} onList={rpc.listMcp} onSave={rpc.saveMcp} onCheck={rpc.checkMcp} onListAgents={(id) => rpc.listAgents(id)} />
   );
 
-  const renderSkills = (machineId: () => string | null) => <SkillsPage machineId={machineId} agent={() => catalogs.listedAgents(machineId())?.find((a) => a.enabled.on)?.decl.id ?? null} online={machineOnline} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} />;
+  const renderSkills = (machineId: () => string | null) => <SkillsPage machineId={machineId} agents={() => catalogs.listedAgents(machineId())?.filter((a) => a.enabled.on).map((a) => ({ id: a.decl.id, name: a.decl.name })) ?? null} online={machineOnline} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} />;
 
   const renderWorkerBar = () => (
     <WorkerStrip
