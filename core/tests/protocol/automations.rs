@@ -125,7 +125,7 @@ fn writable(data: &std::path::Path, on: bool) {
     }
 }
 
-/// Runs one due automation while `automations.json` cannot be written, in `dir` (a missing folder makes the run fail); midway the file also stops parsing, so the automation list cannot be read while paused; returns sessions while paused, the automation after it resumes, and sessions after that.
+/// Runs one due automation while `automations.json` cannot be written, in `dir` (a missing folder makes the run fail); midway the file also stops parsing, so the automation list cannot be read while paused; returns sessions while paused, the automation as pushed once it resumes, and sessions after that.
 async fn unrecorded(name: &str, missing: bool) -> (Vec<Value>, Value, Vec<Value>, u64) {
     let root = workdir(name);
     let (project, other) = (root.join("project"), root.join("other"));
@@ -159,16 +159,16 @@ async fn unrecorded(name: &str, missing: bool) -> (Vec<Value>, Value, Vec<Value>
     let while_paused = sessions_until(&mut client, |_| true).await;
     fs::write(&file, &content).unwrap();
     let resumed = client.push(|f| f["type"] == "halted").await;
+    let pushed = client.push(|f| f["type"] == "automations" && f["automations"].as_array().unwrap().iter().any(|e| e["automation"]["id"] == A && e["next"].as_u64() > Some(at + 60_000))).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let after = sessions_until(&mut client, |_| true).await;
-    let list = client.ok("automations.list", Value::Null).await;
     drop((client, late));
     fs::remove_dir_all(&root).unwrap();
     assert!(paused["halted"].as_str().unwrap().contains("automations.json"), "{paused}");
     assert_eq!(hello["halted"], paused["halted"], "a connection opened while paused learns why in its hello: {hello}");
     assert!(unreadable["halted"].is_string() && !listed.is_empty(), "a new reason reaches open connections even while the list cannot be read: {unreadable} / {listed}");
     assert!(resumed["halted"].is_null(), "resuming is pushed: {resumed}");
-    let entry = list.as_array().unwrap().iter().find(|e| e["automation"]["id"] == A).unwrap().clone();
+    let entry = pushed["automations"].as_array().unwrap().iter().find(|e| e["automation"]["id"] == A).unwrap().clone();
     (while_paused, entry, after, at)
 }
 

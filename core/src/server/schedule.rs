@@ -107,10 +107,7 @@ impl Core {
         };
         let (dir, owned, kept) = (self.dir.clone(), id.to_owned(), error.clone());
         match blocking("automations.ran", move || Ok(automations::ran(&dir, &owned, at, kept)?)).await {
-            Ok(()) => match self.entries().await {
-                Ok(all) => self.sessions.announce(Note::Automations(all)),
-                Err(f) => error!(automation = %id, error = %f.message, "automation run recorded but the list cannot be read to push"),
-            },
+            Ok(()) => self.push_recorded(id).await,
             Err(f) => return Err(Halt::Record { id: id.to_owned(), at, error, failure: f }),
         }
         Ok(true)
@@ -126,7 +123,10 @@ impl Core {
             tokio::time::sleep(RETRY).await;
             let (dir, owned, kept) = (self.dir.clone(), id.to_owned(), error.clone());
             match blocking("automations.ran", move || Ok(automations::ran(&dir, &owned, at, kept)?)).await {
-                Ok(()) => info!(automation = %id, "automation run recorded; scheduler resumed"),
+                Ok(()) => {
+                    info!(automation = %id, "automation run recorded; scheduler resumed");
+                    self.push_recorded(id).await;
+                }
                 Err(f) if f.kind == ErrorKind::AutomationNotFound => info!(automation = %id, "automation deleted while its run was unrecorded; scheduler resumed"),
                 Err(f) => {
                     why = f;
@@ -134,6 +134,14 @@ impl Core {
                 }
             }
             return self.set_halted(None);
+        }
+    }
+
+    /// Pushes the list with the run of `id` just recorded in it.
+    async fn push_recorded(&self, id: &str) {
+        match self.entries().await {
+            Ok(all) => self.sessions.announce(Note::Automations(all)),
+            Err(f) => error!(automation = %id, error = %f.message, "automation run recorded but the list cannot be read to push"),
         }
     }
 
