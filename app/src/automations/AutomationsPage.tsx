@@ -7,7 +7,7 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Dirs } from "../protocol/Dirs";
 import type { Session } from "../protocol/Session";
 import { folderName, usedDirectories } from "../session/model";
-import { configurable, IconKey, rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
+import { configurable, IconKey, rowHover, SettingsGroup, tip, ToggleSwitch } from "../settings/controls";
 import { stateKey, unread, type MachineSessions } from "../tree/model";
 import { Countdown, Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
@@ -111,12 +111,12 @@ export function AutomationsPage(props: AutomationsPageProps) {
           style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(3), paddingVertical: space(1), ...tactile("background-color") }}
         >
           {a().creator.kind === "session" ? (
-            <View testID={`automation-agent-mark:${a().id}`} accessibilityLabel={t("automations.by_agent")} tooltip={t("automations.by_agent")}>
+            <View testID={`automation-agent-mark:${a().id}`} accessibilityLabel={t("automations.by_agent")} tooltip={tip(t("automations.by_agent"))}>
               <Icon glyph="chat" size="small" variant="muted" label={null} />
             </View>
           ) : null}
           {p.entry().error ? (
-            <View testID={`automation-error-mark:${a().id}`} accessibilityLabel={t("automations.error", { reason: p.entry().error! })} tooltip={t("automations.error", { reason: p.entry().error! })}>
+            <View testID={`automation-error-mark:${a().id}`} accessibilityLabel={t("automations.error", { reason: p.entry().error! })} tooltip={tip(t("automations.error", { reason: p.entry().error! }))}>
               <Icon glyph="alert" size="small" variant="accent" label={null} />
             </View>
           ) : null}

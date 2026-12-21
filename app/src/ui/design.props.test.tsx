@@ -14,6 +14,8 @@ type Scene = { name: string; fixture: string; storage?: Record<string, string>; 
 const CLOCK = /^text:\d\d:\d\d.*$|\b\d\d:\d\d–\d\d:\d\d\b/;
 /** A countdown's two-digit cell. */
 const COUNTER = /^text:\d\d$/;
+/** A late morning: the automations week shows its full 8-hour grid, its tallest. */
+const LATE = new Date(2026, 11, 21, 11, 0);
 
 const SCENES: Scene[] = [
   {
@@ -294,7 +296,7 @@ async function sweep(scene: Scene, phone: boolean, cases: number, onTarget: bool
   const platform = onTarget ? {} : { platform: phone ? ("android" as const) : ("windows" as const) };
   const opened = phone ? { width: 375, height: 667 } : { width: 1000, height: 700 };
   measure = onTarget ? null : await prober();
-  const app = await open(scene.fixture, { ...opened, ...platform, storage: scene.storage ?? {}, clock: {} });
+  const app = await open(scene.fixture, { ...opened, ...platform, storage: scene.storage ?? {}, clock: { time: LATE } });
   await scene.show(app);
   await probe(app, scene);
   const [w, h] = phone ? [430, 932] : [1600, 1000];

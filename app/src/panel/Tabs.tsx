@@ -1,7 +1,7 @@
 import { createAnimatedValue, effect, reduceMotion, Text, untracked, View, type AnimatedValue, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import type { IconGlyph } from "ely/ui";
-import { hairline, rowFocus, rowHover } from "../settings/controls";
+import { rowFocus, rowHover, tip } from "../settings/controls";
 import { Icon } from "../ui/kit";
 import { duration, fade, NUDGE, slide, tactile } from "../ui/motion";
 import { icon, radius, space, type } from "../ui/tokens";
@@ -78,15 +78,7 @@ export function TabBar(props: {
             focusable={props.focusable()}
             accessibilityLabel={tabLabel(mode)}
             accessibilityState={{ selected: on() }}
-            tooltip={
-              named() ? undefined : (
-                <View class="bg-card" style={{ borderWidth: 1, borderColor: hairline(), borderRadius: radius.control, paddingHorizontal: space(2), paddingVertical: space(1) }}>
-                  <Text class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-                    {tabLabel(mode)}
-                  </Text>
-                </View>
-              )
-            }
+            tooltip={named() ? undefined : tip(tabLabel(mode))}
             hoverStyle={on() ? undefined : { backgroundColor: rowHover() }}
             activeStyle={{ opacity: 0.78 }}
             focusVisibleStyle={{ backgroundColor: rowFocus() }}

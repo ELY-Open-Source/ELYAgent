@@ -101,7 +101,7 @@ fn nsh_sh_unpacks_only_a_download_matching_its_checksum() {
         fs::create_dir_all(d).unwrap();
     }
     common::copy_exec(&repo().join("packaging/nsh.sh"), &pkg.join("nsh.sh"));
-    common::write_exec(&src.join("nsh").join("bin").join("nsh"), "#!/bin/sh\necho nsh 0.9.0\n");
+    common::write_exec(&src.join("nsh").join("bin").join("nsh"), "#!/bin/sh\necho nsh 0.10.1\n");
     let asset = root.join("asset.tar.gz");
     assert!(Command::new("tar").arg("-czf").arg(&asset).arg("-C").arg(&src).arg("nsh").status().unwrap().success());
     nsh_stubs(&bin);

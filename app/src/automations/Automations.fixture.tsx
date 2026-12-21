@@ -39,7 +39,7 @@ const auto = (over: Partial<Automation> & { id: string; name: string }): Automat
 });
 const session = (over: Partial<Session> & { id: string }): Session => ({ dir: "/work/pay", agent: "claude", title: over.id, status: "waiting", goal: false, created: START - HOUR, active: START - HOUR, rev: 1, ...over });
 
-/** The sidebar, the automations page and an input card: host `run-status` sets the run's status, `run-ended` gives it an unread end, `fail` makes saves fail, `busy` shows the folder busy hint, `draft` moves the draft's folder, `push` sends a new list as a run would, `hold` keeps saves and runs pending until `release`, `run-fail` makes runs fail, `no-agents` empties the agent list as a failed agents.list leaves it, `ok` makes saves succeed again, `plan-saved` saves `a1` with Plan, `no-plan` lists the agent without a plan mode, `offline` takes the machine offline, `crowd` adds two automations every 5 minutes from the next one and two, `pick-run` selects the run as App does from this page and `lit` lights it. */
+/** The sidebar, and the automations page or, while it is closed, an input card, as App shows them: host `run-status` sets the run's status, `run-ended` gives it an unread end, `fail` makes saves fail, `busy` shows the folder busy hint, `draft` moves the draft's folder, `push` sends a new list as a run would, `hold` keeps saves and runs pending until `release`, `run-fail` makes runs fail, `no-agents` empties the agent list as a failed agents.list leaves it, `ok` makes saves succeed again, `plan-saved` saves `a1` with Plan, `no-plan` lists the agent without a plan mode, `offline` takes the machine offline, `crowd` adds two automations every 5 minutes from the next one and two, `pick-run` selects the run as App does from this page and `lit` lights it. */
 function App() {
   const entries = signal<AutomationEntry[]>([
     { automation: auto({ id: "a1", name: "Nightly tests" }), next: START + 2 * HOUR },
@@ -147,25 +147,26 @@ function App() {
               },
             }}
           />
-        ) : null}
-        <Composer
-          sessionKey={() => "local:p"}
-          state={state}
-          locked={() => true}
-          status={() => "waiting"}
-          goal={() => false}
-          swarm={() => false}
-          agent={() => "claude"}
-          model={() => "opus"}
-          workflow={() => null}
-          agents={() => [AGENT]}
-          workflows={() => []}
-          online={() => true}
-          onSend={async () => {}}
-          onGoal={() => {}}
-          error={() => (busy() ? "Failed to send: folder busy" : null)}
-          busy={() => (busy() ? { name: "Nightly tests", open: () => note("open:r1") } : null)}
-        />
+        ) : (
+          <Composer
+            sessionKey={() => "local:p"}
+            state={state}
+            locked={() => true}
+            status={() => "waiting"}
+            goal={() => false}
+            swarm={() => false}
+            agent={() => "claude"}
+            model={() => "opus"}
+            workflow={() => null}
+            agents={() => [AGENT]}
+            workflows={() => []}
+            online={() => true}
+            onSend={async () => {}}
+            onGoal={() => {}}
+            error={() => (busy() ? "Failed to send: folder busy" : null)}
+            busy={() => (busy() ? { name: "Nightly tests", open: () => note("open:r1") } : null)}
+          />
+        )}
       </View>
     </View>
   );

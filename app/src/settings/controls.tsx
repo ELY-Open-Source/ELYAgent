@@ -37,6 +37,17 @@ export function hairline(): string {
   return colorScheme() === "dark" ? `${base}1C` : `${base}18`;
 }
 
+/** A hover tooltip of one line of text: NSH's `tooltip` takes an element. */
+export function tip(text: string) {
+  return (
+    <View class="bg-card" style={{ borderWidth: 1, borderColor: hairline(), borderRadius: radius.control, paddingHorizontal: space(2), paddingVertical: space(1) }}>
+      <Text class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+        {text}
+      </Text>
+    </View>
+  );
+}
+
 /** Hover fill on an elevated `bg-card` surface, tuned for both light and dark themes. */
 export function rowHover(): string {
   return colorScheme() === "dark" ? `${token("foreground").slice(0, 7)}0F` : `${token("muted").slice(0, 7)}66`;

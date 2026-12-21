@@ -508,7 +508,7 @@
 - A90 每个 agent 的技能目录按用户原话：claude 读 `.claude/skills`，其余 agent 读 `.agents/skills`（用户主目录与会话文件夹两处）。按内置 claude 的 id 判定，不加声明字段（目录是 agent 自己的约定，不是能力）。`skills.list` 带 agent id；停用名单按目录（`claude`、`agents`）分别记；停用只作用于 Ely 的 `/` 菜单与 `use_skill`，不影响 agent 原生加载。问题 1 的根因：本机 `~/.agents/skills` 只有 `tripo-studio-mcp`，真实技能在 `~/.claude/skills`，Ely 只读前者。
 - A91 技能页顶部标签条每个已启用 agent 一个标签，列该 agent 的技能；MCP 保持独立设置页（用户抱怨的是技能页里出现 MCP 名字的条目）。
 - A92 Cloudflare 一键部署只在桌面端（本机 Core）：Core 内嵌 `hub-cloudflare/src` 与 `wrangler.jsonc`（`include_str!`），部署时写到 `<数据目录>/hub/`；wrangler 钉到 `hub-cloudflare/package.json` 的版本（`npx -y wrangler@<版本>`）；`wrangler login` 打开浏览器，等待可取消；`wrangler deploy` 后已有 `HUB_SECRET` 复用，没有才生成并 `wrangler secret put`；地址按 wrangler 的稳定输出取（先查文档）；凭 secret 取配对码并自行配对，写 `link.json`，连接页显示手机配对码。wrangler 的交互提问（多账号、首次 workers.dev 子域）在非交互下的失败原样报出；Windows 上不弹终端窗口；没有 `npx` 时报错原样显示。
-- A93 定时用组件库 `WeekView`（周视图）与 `Countdown`（倒计时），两者在钉住的组件库提交里（`app/src/.nsh/types/ely/ui.d.ts` 有类型）；`kit.ts` 增到 17 个组件。
+- A93 定时用组件库 `WeekView`（周视图）与 `Countdown`（倒计时），两者在钉住的组件库版本里（T171c 起为 crates.io 的 `ely-nsh-ui` 0.3.4；`app/src/.nsh/types/ely/ui.d.ts` 有类型）；`kit.ts` 增到 17 个组件。
 - A94 设计规则以用户本节原话为准，取代 A11 中与之冲突的部分：禁止纯黑（`#000`）；用户原话「新会话橙色的背景应该是白字和白图标」，强调色填充上的文字与图标为白色；强调色只用于核心操作与关键数据（90/10），无渐变、高饱和、复杂阴影；留白只放大间距与内边距到 1.5 倍，不放大控件高度，侧栏宽度、36pt 顶栏与手机 320 px 宽的约束不变，验收 58 的设计测试跟着改；次要操作在悬停、聚焦或操作时显示；多级菜单只在实际有自绘子菜单处实现，桌面右键是原生 `Menu.popup`。
 - A95 检查点性能：先量（给数字）再改；确实慢才改为每会话常驻私有索引（用前清遗留锁，损坏时重建，回退与检查点不并发用同一索引），改后重跑全部回退测试；量不出问题标不做。
 - A96 `mcp.json` 单个服务器与顶层的未知字段保留并原样写回，不再让主会话开不起来；未知字段不掩码（文件只本机可读，PRD 写明）。
@@ -602,6 +602,11 @@
 - [ ] T171 `docs/acceptance.md` 加本节验收，最后一次代码修改后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；真窗口逐页核对对齐、换行、留白与遮挡；advisor 终审。
 - [ ] T171b 用户追加（2026-12-21「所有！再多审查3轮」）：T149、T153、T165、T170 四条 `[!]` 各再给至多 3 轮修复与复审，按编号顺序；每条通过即改为 `[x]`，第 3 轮仍不过保持 `[!]` 并更新未解决问题；之后重跑受影响平台、更新验收第 63、70、71、73 条。
   - 假设：「所有」指本节全部 `[!]` 条目；已勾 `[x]` 的条目不重审。
+- [x] T171c 用户追加（2026-12-21「update to the most recent ely nsh and nsh 0.10.1」）：NSH 由 0.9.0 升至 0.10.1（`packaging/nsh.sh`、`nsh.json` 的 `>=0.10, <0.11`），组件库由 git `ee01172d` 改为 crates.io `ely-nsh-ui`/`ely-nsh-base` 0.3.4（当前最新发布），`ely-app` 与 `ely-tailscale` 的 `nsh-core` 改为 crates.io 0.10.1（与组件库同源；0.10 起两份 `nsh-core` 编译即报错）；按 0.10.0 的 Breaking Changes 核对：未用 `Combobox`/`Slider` 的 ref，主题未设 `radius-<步>`/`text-<步>`，macOS 打包已带 `--sign`；全量测试与真窗口复核并入 T171。
+  - 升级后首跑（Windows、Mac、Omarchy 各 808 条）只差设计验收 58「automations beside the sidebar」：同一检查在 0.9.0 与 `cc8334e` 上也失败，7:25 前的各次运行都过、10:20 后都不过；根因是 fixture 在打开的自动化页下仍画输入卡片（App 打开该页时不画），且设计检查用真实时钟，上午晚些时候 WeekView 涨到 8 小时网格（330 高）后在 720×480 下放不下（B658）。修：fixture 只在页关闭时画输入卡片，设计检查把时钟钉在 11:00（周最高时）。
+  - 0.10.1 对 `tooltip` 传文字报警告（只收元素）：自动化行的两个标记改用 `settings/controls.tsx` 的 `tip`，停靠面板标签条的提示同用它。
+  - 修后 Windows 全量 808/808；0.10 在调试构建里报「a signal was written in an effect」（4534 次，不带出处），只是写法提示，行为测试全过，本条不改。
+  - 已测：Windows app 808/808；Core 经钉住 NSH 的 `acceptance`（5）、`acceptance_t44`（2）、`acceptance_t45`（4）、`acceptance_t46`（1）、`tailscale`（1）、`protocol`（22）与 `packaging`（6）全过；`nsh check` 三机通过。reviewer 第 2 轮 PASS（第 1 轮：PRD 与 A93 仍写「钉住的组件库提交」）。
 - [ ] T172 发布 0.1.4：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
 
 顾问时刻 (a)（报告 m1vpzutwa8g3ll6c71c4b59b）采纳：测试环境与 ACP 故障提前；未提交改动按文件对应 T146（files/*）、T147（checkpoint.rs）、T148（git.rs）并连着做；检查点先量；去嵌套按区域拆 4 条且各带 macOS；技能页与定时页先于去嵌套；A89 改为不拦 auto/rewind/git、补远程提示词建自动化与手机隐藏；MCP 保持独立页；A92 补钉版本、复用 secret、交互失败、无终端窗口；本地 filter 只置空 `--local`。未采纳：无。

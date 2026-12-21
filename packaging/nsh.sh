@@ -2,7 +2,7 @@
 # Installs the NSH release app/nsh.json requires into .tmp/nsh and prints its bin directory.
 set -euo pipefail
 
-version="v0.9.0"
+version="v0.10.1"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$root/.tmp/nsh"
 case "$(uname -s)/$(uname -m)" in

@@ -230,7 +230,7 @@ writer: agy gemini-4-neon medium
 
 **动效。** 不做跨区域飞行与形变：会话行的标题不飞进对话标题，面板开关不形变成面板，设置标题不移位。状态切换只用透明度、≤ 8 px 位移与 0.98–1 缩放，桌面 120–200 ms、手机 200–280 ms（先淡出再淡入的互换按每段计），曲线 (.2,0,0,1)，无过冲；同一位置的新旧内容不同时可见，离开的行立即移除：新对话的标题行、设置两栏、选择器菜单、面板、手机两级页面与抽屉页签都原位淡入并带小位移；手势仍 1:1 跟手，松手不回弹过冲。侧栏换选中时，高亮条在同一列表内纵向滑到新行，不拉伸，设置目录同样。文件夹菜单和浏览器是同一个面板，进出子文件夹时新内容从所在一侧淡入。减弱动效时只淡入淡出。运行中用呼吸点（侧栏）与文字微光（进行中的工具行）表示，不用转圈。
 
-**视觉。** 全部用 ELY-NSH 组件，组件本身不用玻璃材质。桌面端窗口背景默认模糊（Windows Mica、macOS 窗口材质、Linux 合成器模糊），不透明度 68%，可在外观设置里关闭或调整；手机端不透明。整个应用用到的组件不超过 20 个（0.1.4 加入组件库的 WeekView 与 Countdown 后为 17 个，两者在钉住的组件库提交里）。另有三条硬规则，线框图按它们画：
+**视觉。** 全部用 ELY-NSH 组件，组件本身不用玻璃材质。桌面端窗口背景默认模糊（Windows Mica、macOS 窗口材质、Linux 合成器模糊），不透明度 68%，可在外观设置里关闭或调整；手机端不透明。整个应用用到的组件不超过 20 个（0.1.4 加入组件库的 WeekView 与 Countdown 后为 17 个，两者在钉住的组件库版本里，当前为 crates.io 的 0.3.4）。另有三条硬规则，线框图按它们画：
 
 1. 不用大框套小框，不用嵌套卡片和多余的分割线。
 2. 不出现标语、副标题、次级标签和解释性描述文字。
@@ -273,7 +273,7 @@ writer: agy gemini-4-neon medium
   - iOS 用 `c-archive` 静态链接。Android 不支持 `c-archive`，用 `c-shared`，`.so` 打进 AAR，经 Rust 扩展的 `android.libraries` 带入 APK；AAR 要带齐 arm64-v8a、armeabi-v7a、x86_64 三个 ABI，每个约 41–43 MB（未裁剪）。
   - Android 15 不许应用绑定 NETLINK_ROUTE，libtailscale 要空导入 `tailscale.com/feature/androidbin`。
   - Go 在库加载时复制环境变量，早于 NSH 设置 `HOME`；Android 上 Rust 扩展在启动节点前经一个导出函数把 `TS_LOGS_DIR` 设到应用数据目录，否则节点崩溃。
-  - Rust 扩展依赖 crates.io 上的 `nsh-core`（与 NSH 同版本），用 git 依赖会编译失败；NSH 0.9.0 要求 rustc ≥ 1.97。
+  - Rust 扩展依赖 crates.io 上的 `nsh-core`（与 NSH 同版本），用 git 依赖会编译失败；NSH 0.10.1 要求 rustc ≥ 1.97。
 - 发现：从节点的设备列表里筛出同一登录名下、名字以 `ely-` 开头的在线设备，不需要填任何地址。
 
 两个已发布的产品这样做：[Rex for iOS 0.1.3](https://releases.sh/superlogical.md) 在手机端内嵌 Tailscale，[Supaterm](https://github.com/supabitapp/supaterm/pull/812) 在主机端用 tsnet 助手进程。
@@ -387,7 +387,7 @@ writer: agy gemini-4-neon medium
 71. 自动化页页首的周视图显示本周每次计划运行；每行的下次运行是倒计时；可静音某个自动化的通知；调度因写盘失败停下时页首显示原因。
 72. 全部界面没有纯黑、没有嵌套卡片与多余分割线、没有副标题与解释性文字；强调色填充上的文字与图标为白色；侧栏行文字垂直居中；次要操作只在悬停、聚焦或操作时出现；手机输入框里的长文可滚动；手机不显示远程不能做的操作。Windows、macOS、Linux 真窗口与 Android、iOS 模拟器的截图逐页核对。
 73. 工具行：编辑显示增删行数，命令显示退出码与耗时，终端输出按文本显示；审批卡可用方向键、Enter、Esc 操作；`/`、`@` 菜单无匹配时 Enter 发送；停止失败时输入区报出原因；编辑排队消息时轮次结束，改动保留；git 区的提交说明与 PR 表单切换会话后还在。
-74. 写入的数据文件与目录都 fsync；Windows 上 `core.json` 只有当前用户可读；UNC 路径与非回环的 `http://` hub 地址被拒；发布流水线的 checkout 不保留凭据；依赖 NSH 版本的测试用钉住的 0.9.0；手写文件都不超过 1000 行。
+74. 写入的数据文件与目录都 fsync；Windows 上 `core.json` 只有当前用户可读；UNC 路径与非回环的 `http://` hub 地址被拒；发布流水线的 checkout 不保留凭据；依赖 NSH 版本的测试用钉住的 0.10.1；手写文件都不超过 1000 行。
 75. 发布 0.1.4：`v0.1.4` 的发布流水线全部任务成功；`latest.json` 含 Windows 与 macOS 的 0.1.4 更新包，Android 链接指向 0.1.4 的 APK；发布页有 Linux 的 AppImage 与 deb；TestFlight 有 0.1.4 的构建。
 
 ## 假设
@@ -421,7 +421,7 @@ writer: agy gemini-4-neon medium
 - [ACP registry](https://agentclientprotocol.com/get-started/registry) 和 [registry.json 2026-09-07 快照](https://cdn.agentclientprotocol.com/registry/v1/v2026.09.07-50f99cd/registry.json)：10 个 agent 的收录情况和启动命令。
 - ACP 协议：[session/fork 提案](https://agentclientprotocol.com/rfds/session-fork)、[会话配置项](https://agentclientprotocol.com/protocol/session-config-options)。
 - [omp 的 ACP 模式](https://instagit.com/can1357/oh-my-pi/how-to-setup-acp-zed-editor/)，第三方教程。
-- [NSH](https://github.com/longbridge/nsh)，提交 a80eba6，实现用 v0.9.0：平台、虚拟列表、WebSocket、系统栏、共享元素、Rust 扩展。
+- [NSH](https://github.com/longbridge/nsh)，提交 a80eba6，实现用 v0.10.1（2026-12-21 由 v0.9.0 升级）：平台、虚拟列表、WebSocket、系统栏、共享元素、Rust 扩展。
 - 9 个实验的步骤、数据与发现：`docs/experiments.md`（2026-12-10 至 12-11）。
 - [Noop](https://github.com/huacnlee/noop)，提交 2b04fd7：NSH 应用骨架和 Cloudflare hub 的参考实现。
 - Cloudflare：[部署按钮](https://developers.cloudflare.com/workers/platform/deploy-buttons/)、[Durable Objects 定价](https://developers.cloudflare.com/durable-objects/platform/pricing)。
