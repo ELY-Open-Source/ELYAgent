@@ -4,9 +4,8 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
-import { StatusDot } from "../ui/kit";
 import { radius, row, space, type } from "../ui/tokens";
-import { ActionKey, configurable, hairline, InlineInput, rowFocus, rowHover, SettingsGroup } from "./controls";
+import { ActionKey, configurable, hairline, InlineInput, rowFocus, rowHover, SettingsGroup, StatusLabel } from "./controls";
 import { RoleEditorRow } from "./WorkflowRoleRow";
 import {
   buildWorkflow,
@@ -458,7 +457,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
             {t("workflows.offline")}
           </Text>
         ) : showEmptyLoading() ? (
-          <StatusDot testID="workflows-loading" label={t("workflows.loading")} variant="busy" size="small" />
+          <StatusLabel testID="workflows-loading" label={t("workflows.loading")} variant="busy" />
         ) : hasWorkflows() ? (
           <View
             testID="workflows-list"
@@ -566,7 +565,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
               <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, minWidth: 140 }}>
                 <InlineInput
                   testID="workflow-name"
-                  mono
                   accessibilityLabel={t("workflows.name")}
                   placeholder={t("workflows.name.placeholder")}
                   value={() => draft()?.name ?? ""}
@@ -662,7 +660,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
               <InlineInput
                 testID="workflow-prompt"
                 multiline
-                mono
                 minHeight={PROMPT_MIN}
                 maxHeight={PROMPT_MAX}
                 accessibilityLabel={t("workflows.prompt")}

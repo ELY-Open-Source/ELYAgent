@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { ago, fallbackSelection, folderKey, formatProgress, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, sidebarRows, statusVariant, rowFit, treeLine, unread } from "./model";
+import { ago, fallbackSelection, folderKey, formatProgress, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, shortNamed, sidebarRows, statusVariant, rowFit, treeLine, unread } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -21,6 +21,12 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 const mac: Machine = { id: "mac", name: "Mac", online: true };
 const box: Machine = { id: "box", name: "Box", online: false };
 const none = new Set<string>();
+
+test("shortNamed shows a host name up to its first dot, an IP address whole, and full names where short ones meet (A105)", () => {
+  const names = (list: string[]) => shortNamed(list.map((name, i) => ({ id: `${i}`, name, online: true }))).map((m) => m.name);
+  expect(names(["leidianyayideMacBook-Air.local", "RaidenMei", "192.168.1.20", "fd7a::1", ".x", "1.2.3.4.5", "300.1.1.1"])).toEqual(["leidianyayideMacBook-Air", "RaidenMei", "192.168.1.20", "fd7a::1", ".x", "1", "300"]);
+  expect(names(["mini.local", "mini.lan", "box.lan"])).toEqual(["mini.local", "mini.lan", "box"]);
+});
 
 test("formatProgress formats Goal counts only when Goal is enabled and progress exists", () => {
   expect(formatProgress(makeSession({ goal: true, progress: { open: 26, done: 12, failed: 2 } }))).toBe("12/40 · 2 [!]");

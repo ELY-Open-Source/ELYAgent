@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, rows, stuckReason, toolFacts, toolGlyph, toolTitle, toolView, workCounts } from "./model";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, rows, stuckReason, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView, workCounts } from "./model";
 
 let seq = 0;
 const ev = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
@@ -60,6 +60,17 @@ test("tool content blocks show their text, a diff its path, removed and added li
   expect(contentText([{ type: "content", content: { type: "text", text: "out" } }, { type: "diff", path: "a.rs", newText: "fn a() {}" }])).toBe("out\na.rs\n+ fn a() {}");
   expect(contentText([{ type: "diff", path: "settings.txt", oldText: "port=8080", newText: "" }])).toBe("settings.txt\n- port=8080");
   expect(contentText([{ type: "diff", path: "b.rs", oldText: "x\ny", newText: "z" }])).toBe("b.rs\n- x\n- y\n+ z");
+});
+
+test("titleIsCommand is true only when the title the agent sent is the whole command and is what shows", () => {
+  const is = (title: string | undefined, input: unknown, kind: "execute" | "read" = "execute") => titleIsCommand({ id: "t", title, kind, input } as Parameters<typeof titleIsCommand>[0]);
+  expect([is("cargo test", { command: "cargo test" }), is("`echo \\`date\\``", { command: "echo `date`" }), is("set -e\r\ncargo test", { command: "set -e\ncargo test" })]).toEqual([true, true, true]);
+  expect(is(undefined, { command: 'echo "Run Core tests" && cargo test', description: "Run Core tests" })).toBe(false);
+  expect(is(undefined, { command: 'git log --grep="Run command"' })).toBe(false);
+  expect(is("Run Core tests", { command: "cat <<EOF\nRun Core tests\nEOF" })).toBe(false);
+  expect(is("set -e\ncargo test", { command: "set -e\ncargo test", description: "Run Core tests" })).toBe(false);
+  expect(is("cargo test\n", { command: "cargo test\n", description: "Run Core tests" })).toBe(false);
+  expect([is("Terminal", undefined), is("cargo test", { command: "cargo test" }, "read")]).toEqual([false, false]);
 });
 
 test("toolTitle keeps single-line titles, prefers input.description for multi-line titles, then first non-empty line, else fallback", () => {

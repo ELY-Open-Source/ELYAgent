@@ -7,7 +7,6 @@ import {
   reduceMotion,
   signal,
   Text,
-  token,
   untracked,
   View,
 } from "nsh";
@@ -31,7 +30,7 @@ import {
   type AgentErrorDisplay,
   type CustomAgentDraft,
 } from "./agents";
-import { ActionKey, configurable, InlineInput, rowFocus, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
+import { ActionKey, configurable, InlineInput, rowFocus, rowHover, SettingsGroup, StatusLabel, ToggleSwitch } from "./controls";
 
 export const CHECK_POLL_MS = 2000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
@@ -159,7 +158,6 @@ function AgentRow(props: AgentRowProps) {
         testID={`agent-version-${props.id}`}
         class="text-muted-foreground"
         style={{
-          fontFamily: token("font-mono"),
           fontSize: type.small.size,
           lineHeight: type.small.line,
           fontWeight: type.small.weight,
@@ -168,7 +166,7 @@ function AgentRow(props: AgentRowProps) {
         {versionText()}
       </Text>
       {checking() ? (
-        <StatusDot testID={`agent-checking-${props.id}`} label={t("agents.checking")} variant="busy" size="small" />
+        <StatusLabel testID={`agent-checking-${props.id}`} label={t("agents.checking")} variant="busy" />
       ) : fit() === "unusable" ? (
         <Text
           testID={`agent-fit-${props.id}`}
@@ -869,8 +867,8 @@ export function AgentsPage(props: AgentsPageProps) {
           ) : null}
 
           {showEmptyLoading() ? (
-            <View testID="agents-loading" style={{ paddingVertical: space(2) }}>
-              <StatusDot label={t("agents.loading")} variant="busy" size="small" />
+            <View style={{ paddingVertical: space(2) }}>
+              <StatusLabel testID="agents-loading" label={t("agents.loading")} variant="busy" />
             </View>
           ) : (
             <SettingsGroup testID="agents-list">

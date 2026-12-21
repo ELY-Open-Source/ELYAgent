@@ -141,18 +141,18 @@ export function DiffRowView(props: { row: () => DiffRow }) {
               style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingTop: platform.desktop ? space(2) : space(3), paddingBottom: space(1) }}
             >
               <Text
-                class="text-foreground"
-                style={{ flex: 1, minWidth: 0, fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line, numberOfLines: 1 }}
+                class="font-mono text-foreground"
+                style={{ flex: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 1 }}
               >
                 {item.path}
               </Text>
               {item.added > 0 ? (
-                <Text class="font-mono text-accent" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+                <Text class="text-accent" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
                   {t("files.diff.added").replace("{n}", String(item.added))}
                 </Text>
               ) : null}
               {item.removed > 0 ? (
-                <Text class="font-mono text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+                <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
                   {t("files.diff.removed").replace("{n}", String(item.removed))}
                 </Text>
               ) : null}
@@ -163,7 +163,7 @@ export function DiffRowView(props: { row: () => DiffRow }) {
           return (
             <Text
               testID={`files-diff-note-${item.key}`}
-              class="font-mono text-muted-foreground"
+              class="text-muted-foreground"
               style={{ fontSize: type.small.size, lineHeight: type.small.line, paddingVertical: space(1) }}
             >
               {item.text}

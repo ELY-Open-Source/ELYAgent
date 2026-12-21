@@ -1,10 +1,9 @@
-import { cleanup, createAnimatedValue, effect, Scroll, Text, token, View, windowSize, type JSX } from "nsh";
+import { cleanup, createAnimatedValue, effect, Scroll, Text, View, windowSize, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { needsLogin } from "../settings/AgentLogin";
 import { CHECK_POLL_MS } from "../settings/AgentsPage";
-import { ActionKey, SettingsGroup } from "../settings/controls";
-import { StatusDot } from "../ui/kit";
+import { ActionKey, SettingsGroup, StatusLabel } from "../settings/controls";
 import { duration, NUDGE, rise } from "../ui/motion";
 import { columnPadX, content, row, space, type } from "../ui/tokens";
 import { folderName } from "./model";
@@ -46,7 +45,7 @@ function Step(props: { n: number; title: string; done: () => boolean; children?:
           justifyContent: "center",
         }}
       >
-        <Text class={props.done() ? "text-accent" : "text-muted-foreground"} style={{ ...small, fontFamily: token("font-mono") }}>
+        <Text class={props.done() ? "text-accent" : "text-muted-foreground"} style={small}>
           {String(props.n)}
         </Text>
       </View>
@@ -99,7 +98,7 @@ export function Onboarding(props: OnboardingProps) {
                 <ActionKey testID="onboard-retry" label={t("conn.retry")} insideCard onPress={props.onReload} />
               </View>
             ) : props.agents() === null ? (
-              <StatusDot testID="onboard-agents-loading" label={t("agents.loading")} variant="busy" size="small" />
+              <StatusLabel testID="onboard-agents-loading" label={t("agents.loading")} variant="busy" />
             ) : listed().length === 0 ? (
               <Text testID="onboard-agents-none" class="text-muted-foreground" style={small}>
                 {t("onboard.agents.none")}
@@ -112,7 +111,7 @@ export function Onboarding(props: OnboardingProps) {
                       <Text class="text-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1 }}>
                         {a().decl.name}
                       </Text>
-                      <StatusDot testID={`onboard-status-${a().decl.id}`} label={t(agentStatus(a()).key)} variant={agentStatus(a()).variant} size="small" />
+                      <StatusLabel testID={`onboard-status-${a().decl.id}`} label={t(agentStatus(a()).key)} variant={agentStatus(a()).variant} />
                     </View>
                   )}
                 </Each>

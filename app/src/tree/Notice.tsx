@@ -3,8 +3,8 @@ import { t } from "nsh/i18n";
 import type { IconGlyph } from "ely/ui";
 import type { ConnState } from "../net/core";
 import type { MobileConnState } from "../net/mobile";
-import { ActionKey } from "../settings/controls";
-import { Icon, Spinner, StatusDot } from "../ui/kit";
+import { ActionKey, StatusLabel } from "../settings/controls";
+import { Icon, Spinner } from "../ui/kit";
 import { icon, space, type } from "../ui/tokens";
 
 const WAITING = { connecting: "conn.connecting", reconnecting: "conn.reconnecting" } as const;
@@ -47,12 +47,12 @@ export function renderConnNotice(props: NoticeProps): JSX.Element | null {
         </View>
       );
     }
-    return <StatusDot testID="conn" label={t(WAITING[state])} variant="busy" />;
+    return <StatusLabel testID="conn" label={t(WAITING[state])} variant="busy" />;
   }
   const state = props.state;
   if (state === "unreachable") {
     if (props.starting) {
-      return <StatusDot testID="conn" label={t("conn.starting")} variant="busy" />;
+      return <StatusLabel testID="conn" label={t("conn.starting")} variant="busy" />;
     }
     return (
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
@@ -81,7 +81,7 @@ export function renderConnNotice(props: NoticeProps): JSX.Element | null {
       </View>
     );
   }
-  return <StatusDot testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
+  return <StatusLabel testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
 }
 
 /** Centered loading screen shown on mobile while saved connection credentials restore from storage. */

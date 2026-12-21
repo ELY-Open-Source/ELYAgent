@@ -82,7 +82,7 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
             <Text
               testID={`followup-tokens-${props.entry().id}`}
               class="text-muted-foreground"
-              style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}
+              style={{ fontSize: type.small.size, lineHeight: type.small.line }}
             >
               {t("followup.tokens", { count: tokens()! })}
             </Text>

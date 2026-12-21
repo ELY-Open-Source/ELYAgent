@@ -1,4 +1,4 @@
-import { host, mount, platform, signal, Storage, Text, token, View } from "nsh";
+import { host, mount, platform, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, type PanelMode } from "../panel/model";
@@ -213,7 +213,7 @@ function Fixture() {
         <Text testID="shows" class="text-foreground">{shows()}</Text>
         <Text testID="card-opened" class="text-foreground">{`card:${cardOpened()}`}</Text>
         <View style={{ flexDirection: "row" }}>
-          <Text testID="mono-probe" class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontFamily: token("font-mono"), flexShrink: 0 }}>
+          <Text testID="line-probe" class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, flexShrink: 0 }}>
             {probe()}
           </Text>
         </View>

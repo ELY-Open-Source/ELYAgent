@@ -3,9 +3,8 @@ import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { SkillEntry } from "../protocol/SkillEntry";
 import type { SkillSwitch } from "../protocol/SkillSwitch";
-import { StatusDot } from "../ui/kit";
 import { row, space, type } from "../ui/tokens";
-import { SegmentedPill, SettingsGroup, ToggleSwitch } from "./controls";
+import { SegmentedPill, SettingsGroup, StatusLabel, ToggleSwitch } from "./controls";
 
 const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
@@ -123,7 +122,7 @@ export function SkillsPage(props: SkillsPageProps) {
           {t("skills.offline")}
         </Text>
       ) : loading() && !loaded() ? (
-        <StatusDot testID="skills-loading" label={t("skills.loading")} variant="busy" size="small" />
+        <StatusLabel testID="skills-loading" label={t("skills.loading")} variant="busy" />
       ) : null}
       {listError() !== null ? <Failure testID="skills-error" detail={listError()!} /> : null}
       {empty() ? (
@@ -163,7 +162,7 @@ export function SkillsPage(props: SkillsPageProps) {
         style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2) }}
       >
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text class={p.skill().enabled ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontFamily: token("font-mono") }}>
+          <Text class={p.skill().enabled ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
             {p.skill().name}
           </Text>
           {p.skill().description ? (
@@ -200,7 +199,7 @@ export function SkillsPage(props: SkillsPageProps) {
         <Text class="text-destructive" style={small}>
           {t("skills.error.failed")}
         </Text>
-        <Text class="text-destructive" style={{ ...small, fontFamily: token("font-mono") }}>
+        <Text class="text-destructive" style={small}>
           {p.detail}
         </Text>
       </View>

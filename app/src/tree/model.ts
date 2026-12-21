@@ -9,6 +9,15 @@ export type MachineSessions = {
   sessions: readonly Session[];
 };
 
+/** Whether `name` is an IPv4 or IPv6 address; host names hold no colon. */
+const isAddress = (name: string) => name.includes(":") || (/^\d{1,3}(\.\d{1,3}){3}$/.test(name) && name.split(".").every((part) => Number(part) <= 255));
+
+/** `machines` by the short names they are shown under (A105): a host name up to its first dot, an IP address whole, and the full name where two machines' short ones are the same. */
+export function shortNamed(machines: readonly Machine[]): Machine[] {
+  const short = machines.map((m) => (isAddress(m.name) ? m.name : m.name.split(".")[0] || m.name));
+  return machines.map((m, i) => ({ ...m, name: short.filter((name) => name === short[i]).length > 1 ? m.name : short[i] }));
+}
+
 export type ThreadSelection = {
   machine: string;
   session: string;

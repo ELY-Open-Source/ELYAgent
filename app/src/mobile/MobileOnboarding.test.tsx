@@ -49,7 +49,7 @@ test("MobileOnboarding starts on two-choice selector, respects safe areas, valid
   await app.waitFor("id:connection-url");
   expect(app.shows("id:connection-method-cloudflare")).toBe(false);
   expect(app.shows("id:connection-method-tailscale")).toBe(false);
-  expect(app.shows("text:NOT CONNECTED")).toBe(false);
+  expect(app.shows("text:Not connected")).toBe(false);
   expect(app.layout("id:onboarding-back")!.y).toBeGreaterThanOrEqual(PHONE.safeArea.top);
 
   // Invalid pairing code shows error and keeps user on onboarding.

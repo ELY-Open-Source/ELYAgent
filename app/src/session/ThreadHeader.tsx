@@ -194,7 +194,7 @@ export function ThreadHeader(props: ThreadHeaderProps) {
             <Text class="text-muted-foreground" style={{ flexShrink: 1, numberOfLines: 1, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
               {displayedFolder()!}
             </Text>
-            <Text class="text-muted-foreground" style={{ flexShrink: 0, fontFamily: token("font-mono"), fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
+            <Text class="text-muted-foreground" style={{ flexShrink: 0, fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.body.weight }}>
               /
             </Text>
           </View>

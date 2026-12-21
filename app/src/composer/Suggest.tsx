@@ -280,11 +280,11 @@ export function Suggest(props: {
         backgroundColor: i() === current() ? rowFocus() : "transparent",
       }}
     >
-      <Text class="text-foreground" style={{ ...small, flexShrink: 0, maxWidth: kind === "file" ? "100%" : "60%", fontFamily: token("font-mono"), numberOfLines: 1 }}>
+      <Text class="text-foreground" style={{ ...small, flexShrink: 0, maxWidth: kind === "file" ? "100%" : "60%", ...(r().kind === "skill" ? null : { fontFamily: token("font-mono") }), numberOfLines: 1 }}>
         {kind === "file" ? <Marked label={r().label} query={query()} /> : r().label}
       </Text>
       {r().hint ? (
-        <Text testID={`suggest-hint:${r().value}`} class="text-muted-foreground" style={{ ...small, flexShrink: 1, maxWidth: "30%", fontFamily: token("font-mono"), numberOfLines: 1 }}>
+        <Text testID={`suggest-hint:${r().value}`} class="text-muted-foreground" style={{ ...small, flexShrink: 1, maxWidth: "30%", numberOfLines: 1 }}>
           {r().hint!}
         </Text>
       ) : null}

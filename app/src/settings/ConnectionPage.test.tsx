@@ -5,7 +5,7 @@ const VIEW = { width: 1024, height: 760, platform: "windows" } as const;
 test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, and polls to Connected", async () => {
   const app = await open("./ConnectionPage.fixture.tsx", VIEW);
   await app.waitFor("id:settings-connection");
-  await app.waitFor("text:NOT CONNECTED");
+  await app.waitFor("id:connection-status >> text:Not connected");
 
   // Client-side validation rejects invalid URL and invalid pairing code before calling Core.
   await app.type("id:connection-url", "not-a-url");
@@ -42,7 +42,7 @@ test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, an
   await app.clear("id:connection-url");
   await app.type("id:connection-url", "https://flaky.example.com/");
   await app.press("id:connection-submit");
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
   expect(app.shows("text:https://flaky.example.com")).toBe(true);
 
   // Re-pairing to another hub normalizes URL/code, calls link.set, clears code, polls from Reconnecting -> Connected, and notifies onLinked.
@@ -50,7 +50,7 @@ test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, an
   await app.type("id:connection-url", "https://hub.example.com///");
   await app.type("id:connection-code", "ABCD-2345");
   await app.press("id:connection-submit");
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
   expect(app.shows("id:connection-linked-url")).toBe(true);
   expect(app.shows("text:https://hub.example.com")).toBe(true);
   expect(app.accessibility("id:fixture-last-choice")!.label).toBe('{"via":"cloudflare","url":"https://hub.example.com","code":"ABCD2345"}');
@@ -69,18 +69,18 @@ test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, an
   // Hub revocation flips status to NOT CONNECTED (not RECONNECTING) and hides stale linked URL.
   const linkedBeforeRevoke = Number(app.accessibility("id:fixture-linked-count")!.label);
   await app.press("id:fixture-revoke");
-  await app.waitFor("text:NOT CONNECTED");
+  await app.waitFor("id:connection-status >> text:Not connected");
   expect(app.shows("id:connection-linked-url")).toBe(false);
   expect(Number(app.accessibility("id:fixture-linked-count")!.label)).toBeGreaterThan(linkedBeforeRevoke);
 
   // Failed re-link while reconnecting preserves submit error and resumes polling so recovery reaches CONNECTED.
   await app.press("id:fixture-reconnecting");
-  await app.waitFor("text:RECONNECTING");
+  await app.waitFor("id:connection-status >> text:Reconnecting");
   await app.type("id:connection-code", "2222-2222");
   await app.press("id:connection-submit");
   await app.waitFor("text:Pairing code is invalid or expired");
   await app.press("id:fixture-recover");
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
   expect(app.shows("text:Pairing code is invalid or expired")).toBe(true);
   expect(app.shows("text:https://recover.example.com")).toBe(true);
 
@@ -101,7 +101,7 @@ test("ConnectionPage handles Tailscale sign-in, browser open, expiry alert, re-s
 
   await app.press("id:connection-method-tailscale");
   await app.waitFor("id:connection-tailscale-signin");
-  await app.waitFor("text:NOT CONNECTED");
+  await app.waitFor("id:connection-status >> text:Not connected");
 
   // Missing ely-tailnet helper and helper startup/login upstream errors surface Tailscale-accurate copy (never Cloudflare hub copy).
   await app.press("id:fixture-ts-missing");
@@ -117,21 +117,21 @@ test("ConnectionPage handles Tailscale sign-in, browser open, expiry alert, re-s
 
   // Sign-in opens browser URL, shows waiting state and manual open-link button, then polls to Connected with account login.
   await app.press("id:connection-tailscale-signin");
-  await app.waitFor("text:WAITING FOR SIGN-IN");
+  await app.waitFor("id:connection-status >> text:Waiting for sign-in");
   expect(app.accessibility("id:fixture-last-choice")!.label).toBe('{"via":"tailscale"}');
   expect(app.accessibility("id:fixture-opened-url")!.label).toBe("https://login.tailscale.com/a/test-node");
   expect(app.shows("id:connection-tailscale-open")).toBe(true);
   expect(app.shows("text:https://login.tailscale.com/a/test-node")).toBe(true);
 
   await app.press("id:fixture-ts-complete");
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
   expect(app.shows("id:connection-tailscale-account")).toBe(true);
   expect(app.shows("text:alice@example.com")).toBe(true);
   expect(app.shows("id:connection-tailscale-open")).toBe(false);
 
   // Login expiry shows Expired badge, destructive alert, and switches action label to Sign in again.
   await app.press("id:fixture-ts-expire");
-  await app.waitFor("text:EXPIRED");
+  await app.waitFor("id:connection-status >> text:Expired");
   await app.waitFor("id:connection-tailscale-expired");
   expect(app.shows("text:Tailscale sign-in expired")).toBe(true);
   expect(app.shows("text:Sign in again")).toBe(true);
@@ -142,7 +142,7 @@ test("ConnectionPage handles Tailscale sign-in, browser open, expiry alert, re-s
   expect(app.shows("text:Tailscale 登录已过期")).toBe(true);
   expect(app.shows("text:重新登录")).toBe(true);
   await app.press("id:fixture-lang-en");
-  await app.waitFor("text:EXPIRED");
+  await app.waitFor("id:connection-status >> text:Expired");
 
   // Failed browser open surfaces open_url error while keeping the clickable link visible, and completing login recovers.
   await app.press("id:fixture-ts-open-fail");
@@ -151,7 +151,7 @@ test("ConnectionPage handles Tailscale sign-in, browser open, expiry alert, re-s
   expect(app.shows("id:connection-tailscale-open")).toBe(true);
 
   await app.press("id:fixture-ts-complete");
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
   expect(app.shows("id:connection-tailscale-expired")).toBe(false);
   expect(app.shows("id:connection-error")).toBe(false);
   expect(app.shows("text:Could not open browser")).toBe(false);
@@ -239,7 +239,7 @@ test("phone ConnectionPage opens Tailscale auth inside in-app WebView overlay, s
   await app.waitFor("id:mock-webview-complete");
   await app.press("id:mock-webview-complete");
   await app.waitUntil(() => !app.shows("id:tailscale-auth-sheet"));
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
   expect(app.shows("text:alice@example.com")).toBe(true);
 });
 
@@ -253,7 +253,7 @@ test("phone ConnectionPage ignores stale inAppAuth callbacks after switching tab
   await app.press("id:connection-method-tailscale");
   await app.waitFor("id:connection-tailscale-signin");
   await app.press("id:connection-tailscale-signin");
-  await app.waitFor("text:WAITING FOR SIGN-IN");
+  await app.waitFor("id:connection-status >> text:Waiting for sign-in");
   await app.press("id:connection-method-cloudflare");
   await app.waitFor("id:connection-url");
   await app.press("id:fixture-release-inapp");
@@ -311,7 +311,7 @@ test("320 pt phone ConnectionPage fits segmented pill, status, Cloudflare inputs
   await app.type("id:connection-url", "https://hub.example.com");
   await app.type("id:connection-code", "ABCD-2345");
   await app.submit("id:connection-code");
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
 
   await app.press("id:connection-method-tailscale");
   await app.waitFor("id:connection-tailscale-signin");

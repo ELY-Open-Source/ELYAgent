@@ -45,7 +45,7 @@ export function MachineCard(props: MachineCardProps) {
           {props.name()}
         </Text>
         {props.update() ? (
-          <Text testID="machine-update" class="text-accent" style={{ ...small, fontFamily: token("font-mono"), flexShrink: 0, numberOfLines: 1 }}>
+          <Text testID="machine-update" class="text-accent" style={{ ...small, flexShrink: 0, numberOfLines: 1 }}>
             {t("machine.update", { version: props.update()! })}
           </Text>
         ) : null}

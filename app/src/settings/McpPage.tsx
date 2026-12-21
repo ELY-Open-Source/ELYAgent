@@ -8,10 +8,9 @@ import type { McpList } from "../protocol/McpList";
 import type { McpSave } from "../protocol/McpSave";
 import type { McpServers } from "../protocol/McpServers";
 import type { McpTools } from "../protocol/McpTools";
-import { StatusDot } from "../ui/kit";
 import { duration, fade, nudge, slide, tactile } from "../ui/motion";
 import { radius, row, space, type } from "../ui/tokens";
-import { ActionKey, configurable, InlineInput, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
+import { ActionKey, configurable, InlineInput, rowHover, SettingsGroup, StatusLabel, ToggleSwitch } from "./controls";
 import { applyDraft, mcpProblem, OWN, sameServer, serverJson, serverTarget, unsupportedBy, withEnabled, without, type McpDraft, type McpProblem } from "./mcp";
 
 const JSON_MIN = 120;
@@ -244,7 +243,7 @@ export function McpPage(props: McpPageProps) {
     };
     return (
       <View testID="mcp-editor" style={{ gap: space(3), padding: space(4), opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown)] }}>
-        <InlineInput testID="mcp-name" mono accessibilityLabel={t("mcp.name")} placeholder={t("mcp.name.placeholder")} value={() => draft()?.name ?? ""} disabled={off()} onChange={(name) => edit({ name })} />
+        <InlineInput testID="mcp-name" accessibilityLabel={t("mcp.name")} placeholder={t("mcp.name.placeholder")} value={() => draft()?.name ?? ""} disabled={off()} onChange={(name) => edit({ name })} />
         <InlineInput
           testID="mcp-json"
           multiline
@@ -263,7 +262,7 @@ export function McpPage(props: McpPageProps) {
               {problemText(formError()!)}
             </Text>
             {formError()!.detail ? (
-              <Text class="text-destructive" style={{ ...small, fontFamily: token("font-mono") }}>
+              <Text class="text-destructive" style={small}>
                 {formError()!.detail!}
               </Text>
             ) : null}
@@ -286,7 +285,7 @@ export function McpPage(props: McpPageProps) {
             {t("mcp.offline")}
           </Text>
         ) : loading() && !loaded() ? (
-          <StatusDot testID="mcp-loading" label={t("mcp.loading")} variant="busy" size="small" />
+          <StatusLabel testID="mcp-loading" label={t("mcp.loading")} variant="busy" />
         ) : (
           <View />
         )}
@@ -298,7 +297,7 @@ export function McpPage(props: McpPageProps) {
             {problemText(pageError()!)}
           </Text>
           {pageError()!.detail ? (
-            <Text class="text-destructive" style={{ ...small, fontFamily: token("font-mono") }}>
+            <Text class="text-destructive" style={small}>
               {pageError()!.detail!}
             </Text>
           ) : null}
@@ -342,7 +341,7 @@ export function McpPage(props: McpPageProps) {
           style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2), borderRadius: radius.panel, ...tactile("background-color") }}
         >
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text class={on() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontFamily: token("font-mono") }}>
+            <Text class={on() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
               {name}
             </Text>
             <Text testID={`mcp-target:${name}`} class="text-muted-foreground" style={{ ...small, numberOfLines: 1, fontFamily: token("font-mono") }}>
@@ -364,7 +363,7 @@ export function McpPage(props: McpPageProps) {
               </Text>
             ) : null}
             {result() && "error" in result()! ? (
-              <Text testID={`mcp-check-error:${name}`} role="alert" class="text-destructive" style={{ ...small, fontFamily: token("font-mono") }}>
+              <Text testID={`mcp-check-error:${name}`} role="alert" class="text-destructive" style={small}>
                 {(result() as { error: string }).error}
               </Text>
             ) : null}

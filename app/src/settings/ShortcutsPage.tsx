@@ -92,7 +92,7 @@ export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: Command
                     borderColor: live() ? token("ring") : hairline(),
                   }}
                 >
-                  <Text class={keys() === null && !live() ? "text-muted-foreground" : "text-foreground"} style={{ ...small, fontFamily: token("font-mono"), numberOfLines: 1 }}>
+                  <Text class={keys() === null && !live() ? "text-muted-foreground" : "text-foreground"} style={{ ...small, ...(keys() === null || live() ? null : { fontFamily: token("font-mono") }), numberOfLines: 1 }}>
                     {live() ? t("settings.shortcuts.recording") : keys() !== null ? keymap.label(keys()!) : t("settings.shortcuts.none")}
                   </Text>
                 </View>

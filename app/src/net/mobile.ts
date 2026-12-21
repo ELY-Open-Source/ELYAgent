@@ -4,7 +4,7 @@ import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
 import type { Machine } from "../protocol/Machine";
 import { normalizeHubUrl, normalizePairingCode } from "../settings/connection";
-import type { MachineSessions } from "../tree/model";
+import { shortNamed, type MachineSessions } from "../tree/model";
 import { Core, Failed, type Dial } from "./core";
 import { nativeTailnet, type MobileTailnet, type TailnetSnapshot } from "./tailscale";
 
@@ -608,7 +608,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     const creds = saved();
     if (!creds || revoked() || expired()) return [];
     const up = hubOnline();
-    return directory().map((m) => {
+    return shortNamed(directory()).map((m) => {
       const peer = peers.get(m.id);
       const online = up && m.online && peer?.state() === "open" && peer.listed();
       return { machine: { ...m, online }, sessions: peer?.sessions() ?? [] };

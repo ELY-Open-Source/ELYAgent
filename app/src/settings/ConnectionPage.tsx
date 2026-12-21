@@ -17,11 +17,11 @@ import { Failed } from "../net/core";
 import type { DeployState } from "../protocol/DeployState";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
-import { IconButton, StatusDot } from "../ui/kit";
+import { IconButton } from "../ui/kit";
 import { Shimmer } from "../ui/running";
 import { row, space, type } from "../ui/tokens";
 import { classifyLinkError, normalizeHubUrl, normalizePairingCode, type LinkErrorDisplay } from "./connection";
-import { ActionKey, hairline, InlineInput, SegmentedPill, SettingsGroup } from "./controls";
+import { ActionKey, hairline, InlineInput, SegmentedPill, SettingsGroup, StatusLabel } from "./controls";
 
 const LINK_POLL_MS = 2000;
 const LINK_IDLE_POLL_MS = 4000;
@@ -508,14 +508,14 @@ export function ConnectionPage(props: ConnectionPageProps) {
                 onChange={selectMethod}
               />
               {showLoadingDot() ? (
-                <StatusDot testID="connection-loading" label={t("connection.loading")} variant="busy" size="small" />
+                <StatusLabel testID="connection-loading" label={t("connection.loading")} variant="busy" />
               ) : hasLink() ? (
-                <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
+                <StatusLabel testID="connection-status" label={t(statusKey())} variant={statusVariant()} />
               ) : null}
             </View>
           ) : showFixedStatus() ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-              <StatusDot testID="connection-status" label={t(statusKey())} variant={statusVariant()} size="small" />
+              <StatusLabel testID="connection-status" label={t(statusKey())} variant={statusVariant()} />
             </View>
           ) : null}
 
@@ -604,7 +604,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
                 <View>
                   <InlineInput
                     testID="connection-code"
-                    mono
                     accessibilityLabel={t("connection.code")}
                     placeholder={t("connection.code.placeholder")}
                     value={codeInput}

@@ -79,7 +79,7 @@ test("phone App first launch chooses Cloudflare, pairs into Storage, transitions
   await app.waitFor("id:mobile-settings-dir");
   await app.press("id:settings-tab-connection");
   await app.waitFor("id:settings-connection");
-  await app.waitFor("text:CONNECTED");
+  await app.waitFor("id:connection-status >> text:Connected");
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
   await app.press("id:settings-tab-language");
@@ -122,7 +122,7 @@ test("phone App skips onboarding when Cloudflare credentials exist, surfaces rev
   await app.waitFor("id:mobile-settings-page");
   await app.waitFor("id:connection-url");
   expect(app.value("id:connection-url")).toBe("https://hub.revoked");
-  expect(app.shows("text:NOT CONNECTED")).toBe(true);
+  expect(app.shows("id:connection-status >> text:Not connected")).toBe(true);
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
   await app.press("id:settings-tab-appearance");

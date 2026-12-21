@@ -10,7 +10,7 @@ import { Breath, Shimmer } from "../ui/running";
 import { MessageActions, type MessageActionsProps } from "./MessageActions";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, markdown, radius, row as rows, space, type } from "../ui/tokens";
-import { BlockCache, clip, duration as took, lastSeq, rows as turnRows, stuckReason, toolFacts, toolGlyph, toolTitle, toolView, workCounts, type Block, type Changes, type Clip, type Done, type Row, type ToolFacts, type Took, type Work } from "./model";
+import { BlockCache, clip, duration as took, lastSeq, rows as turnRows, stuckReason, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView, workCounts, type Block, type Changes, type Clip, type Done, type Row, type ToolFacts, type Took, type Work } from "./model";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -149,10 +149,10 @@ function PathLine(props: { testID: string; path: string }) {
 
 /** A tool's text on a muted fill, drawn at once; a clipped text says how many lines it leaves out, above a tail and below a head. */
 export function Panel(props: { testID: string; label?: string; clip: Clip }) {
-  const note = () => (props.clip.hidden ? <Text class="text-muted-foreground" style={mono}>{t(props.clip.from === "tail" ? "flow.tool.earlier" : "flow.tool.more", { n: props.clip.hidden })}</Text> : null);
+  const note = () => (props.clip.hidden ? <Text class="text-muted-foreground" style={small}>{t(props.clip.from === "tail" ? "flow.tool.earlier" : "flow.tool.more", { n: props.clip.hidden })}</Text> : null);
   return (
     <View testID={props.testID} class="bg-muted" selectable style={{ borderRadius: radius.control, padding: space(2), gap: space(1) }}>
-      {props.label ? <Text class="text-muted-foreground" style={mono}>{props.label}</Text> : null}
+      {props.label ? <Text class="text-muted-foreground" style={small}>{props.label}</Text> : null}
       {props.clip.from === "tail" ? note() : null}
       <Text testID={`${props.testID}:text`} class="text-foreground" style={mono}>
         {props.clip.text}
@@ -204,7 +204,7 @@ function ToolDetail(props: { tool: () => Tool; at: string; toggles: Toggles }) {
               <Panel testID={`command:${id}`} label={t("flow.tool.command")} clip={view.command} />,
               view.output !== null ? <Panel testID={`output:${id}`} label={t("flow.tool.output")} clip={view.output} /> : null,
               view.exit !== null ? (
-                <Text testID={`exit:${id}`} class={view.exit === 0 ? "text-muted-foreground" : "text-destructive"} style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
+                <Text testID={`exit:${id}`} class={view.exit === 0 ? "text-muted-foreground" : "text-destructive"} style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
                   {t("flow.tool.exit", { code: view.exit })}
                 </Text>
               ) : null,
@@ -269,7 +269,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () =
   const status = () => tool().status;
   const facts = computed(() => toolFacts(props.block()));
   const titleText = () => (
-    <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
+    <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, ...(titleIsCommand(tool()) ? { fontFamily: token("font-mono") } : null) }}>
       {title()}
     </Text>
   );
@@ -311,7 +311,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () =
         </View>
         {props.live() && (status() === "pending" || status() === "in_progress") ? <Shimmer testID={`running:${id()}`}>{titleText()}</Shimmer> : titleText()}
         {facts() !== null ? (
-          <Text testID={`tool-facts:${id()}`} class="text-muted-foreground" style={{ flexShrink: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
+          <Text testID={`tool-facts:${id()}`} class="text-muted-foreground" style={{ flexShrink: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line }}>
             {factsText(facts()!)}
           </Text>
         ) : null}
@@ -352,7 +352,7 @@ function ConsultBlock(props: { block: BlockOf<"consult">; online: () => boolean;
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
         <Icon glyph="arrowUpRight" variant="muted" size="small" label={null} />
       </View>
-      <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+      <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
         {t("flow.consult", { role: role(), duration: said(took_()) })}
       </Text>
     </View>
@@ -502,7 +502,7 @@ function PlanCard(props: { block: BlockOf<"plan">; live: () => boolean }) {
         <Text class="text-foreground" style={{ ...smallStrong, flex: 1 }}>
           {t("flow.plan.title")}
         </Text>
-        <Text testID={`${key()}:progress`} class="text-muted-foreground" style={mono}>
+        <Text testID={`${key()}:progress`} class="text-muted-foreground" style={small}>
           {t("flow.plan.progress", { done: steps().filter((s) => s.status === "completed").length, total: steps().length })}
         </Text>
       </View>
@@ -576,10 +576,10 @@ function ChangesCard(props: { row: () => Changes; changed: () => Changed; fresh:
             <Text testID={`${key()}:title`} class="text-foreground" style={{ ...smallStrong, flex: 1 }}>
               {t(files.length === 1 ? "flow.changes.title.one" : "flow.changes.title.other", { n: files.length })}
             </Text>
-            <Text class="text-accent" style={mono}>
+            <Text class="text-accent" style={small}>
               {count("files.diff.added", files.reduce((n, f) => n + f.added, 0))}
             </Text>
-            <Text class="text-muted-foreground" style={mono}>
+            <Text class="text-muted-foreground" style={small}>
               {count("files.diff.removed", files.reduce((n, f) => n + f.removed, 0))}
             </Text>
           </View>,
@@ -605,8 +605,8 @@ function ChangesCard(props: { row: () => Changes; changed: () => Changed; fresh:
                   <Text class="text-foreground" style={{ ...mono, flex: 1, minWidth: 0, numberOfLines: 1 }}>
                     {file.path}
                   </Text>
-                  {file.added > 0 ? <Text class="text-accent" style={mono}>{count("files.diff.added", file.added)}</Text> : null}
-                  {file.removed > 0 ? <Text class="text-muted-foreground" style={mono}>{count("files.diff.removed", file.removed)}</Text> : null}
+                  {file.added > 0 ? <Text class="text-accent" style={small}>{count("files.diff.added", file.added)}</Text> : null}
+                  {file.removed > 0 ? <Text class="text-muted-foreground" style={small}>{count("files.diff.removed", file.removed)}</Text> : null}
                 </View>
                 {open() ? <Panel testID={`changes-diff:${turn()}:${file.path}`} clip={clip(diffText(file), "head")} /> : null}
               </View>

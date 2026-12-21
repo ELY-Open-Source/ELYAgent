@@ -316,6 +316,15 @@ export function toolTitle(tool: Tool, fallback: string): string {
   return inputDescription(tool.input) ?? firstLine(raw) ?? fallback;
 }
 
+/** Whether the line `toolTitle` shows is the command an execute call runs: the agent's own title is that whole command, and no description stands in for it. */
+export function titleIsCommand(tool: Tool): boolean {
+  const plain = (text: string | null | undefined) => (text ?? "").replace(/\r\n?/g, "\n").trim();
+  const title = plain(tool.title);
+  if (tool.kind !== "execute" || title === "" || (/[\r\n]/.test(tool.title!) && inputDescription(tool.input) !== null)) return false;
+  const code = /^`[^]+`$/.test(title) ? title.slice(1, -1).replace(/\\`/g, "`") : title;
+  return plain(code) === plain(field(tool.input, "command"));
+}
+
 /** A tool's input or output as text: strings as they are, anything else as indented JSON. */
 export function shown(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);

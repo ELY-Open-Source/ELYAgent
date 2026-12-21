@@ -579,7 +579,7 @@ test("the palette's rename keeps the typed title over pushes, needs the row on t
   expect(app.value("id:note")).toBe("n");
 });
 
-test("T135a chrome: New session is a solid key naming its shortcut, Automations counts, section heads are mono capitals, the selected folder's rows carry the tree line, and the machine card shows its name and update, reads out link and Core, and opens", async () => {
+test("T135a chrome: New session is a solid key naming its shortcut, Automations counts, section heads are small and in the app type, the selected folder's rows carry the tree line, and the machine card shows its name and update, reads out link and Core, and opens", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:new-session");
   await app.host.send("chrome");
@@ -630,12 +630,12 @@ test("T135a chrome: New session is a solid key naming its shortcut, Automations 
   expect(Math.abs(icon.x - key.x - (key.x + key.width - (title.x + title.width)))).toBeLessThanOrEqual(1);
 });
 
-test("T135a heads: section heads are small mono capitals", async () => {
+test("T178 heads: section heads are small text as written, in the app type", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "inbox" } });
   await app.waitFor("id:session:local:ask");
-  for (const head of ["text:NEEDS ATTENTION", "text:ARCHIVED"]) {
+  for (const head of ["text:Needs attention", "text:Archived"]) {
     const style = app.spanStyle(head);
-    expect([Boolean(style.fontFamily), Math.round(style.letterSpacing * 10)]).toEqual([true, 6]);
+    expect([style.fontFamily, style.letterSpacing]).toEqual(["IBM Plex Sans SC", 0]);
   }
 });
 
@@ -688,8 +688,8 @@ async function rowFitCheck(locale: string) {
   let before = 0;
   for (const n of [1, 123456]) {
     await app.host.send("probe", `PR #${n}`);
-    await app.waitUntil(() => app.layout("id:mono-probe")!.width > before);
-    const box = app.layout("id:mono-probe")!;
+    await app.waitUntil(() => app.layout("id:line-probe")!.width > before);
+    const box = app.layout("id:line-probe")!;
     before = box.width;
     label.set(`PR #${n}`, { width: box.width, height: box.height });
   }

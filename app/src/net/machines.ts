@@ -1,6 +1,6 @@
 import { cleanup, effect, signal, untracked } from "nsh";
 import type { Machine } from "../protocol/Machine";
-import type { MachineSessions } from "../tree/model";
+import { shortNamed, type MachineSessions } from "../tree/model";
 import { Core, local, localDial, localMachines, type Dial } from "./core";
 
 /** This machine's Core and one Core per peer in the machine directory; a peer stays connected while listed, online or not, so its cached sessions and open thread survive offline periods. `onDrop` gets each peer that leaves the directory. */
@@ -103,7 +103,7 @@ export function connectMachines(onDrop: (id: string) => void, net: { local: Dial
       if (!localOnline) return [];
       return [{ machine: { id: "local", name: "local", online: true }, sessions: localCore.sessions() }];
     }
-    return list.map((m) => {
+    return shortNamed(list).map((m) => {
       if (m.id === "local") {
         return { machine: { ...m, online: m.online && localOnline }, sessions: localCore.sessions() };
       }

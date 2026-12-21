@@ -82,8 +82,6 @@ const wash = () => `${token("muted").slice(0, 7)}80`;
 const lit = () => token("muted");
 const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
-/** Section heads: small mono capitals. */
-const caps = () => ({ fontFamily: token("font-mono"), textTransform: "uppercase", letterSpacing: 0.6 }) as const;
 /** The tree line's x: the folder chevron's middle. */
 const STEM = space(2) + icon.box / 2;
 
@@ -101,7 +99,7 @@ function MachineRow(props: { row: () => Kind<"machine"> }) {
       accessibilityLabel={machine().online ? machine().name : `${machine().name}, ${t("conn.offline")}`}
       style={{ ...line(ROW_H, props.row().pad), opacity: machine().online ? 1 : dim }}
     >
-      <Text class="text-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1 }}>
+      <Text class="text-foreground" style={{ ...body, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
         {machine().name}
       </Text>
     </View>
@@ -130,7 +128,7 @@ function SectionRow(props: { row: () => Kind<"section">; onToggle: (key: string)
       <View style={{ ...box, rotate: archived() && !props.row().open ? "-90deg" : "0deg", opacity: archived() ? 1 : 0 }}>
         <Icon glyph="chevronDown" size="small" variant="muted" />
       </View>
-      <Text class="text-muted-foreground" style={{ ...small, ...caps(), flex: 1, minWidth: 0, numberOfLines: 1 }}>
+      <Text class="text-muted-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
         {label()}
       </Text>
     </View>
@@ -356,7 +354,7 @@ function SessionRow(
             accessibilityElementsHidden={true}
             importantForAccessibility="no-hide-descendants"
             class={session().pr!.state === "open" || session().pr!.state === "merged" ? "text-accent" : "text-muted-foreground"}
-            style={{ ...small, fontFamily: token("font-mono"), flexShrink: 0 }}
+            style={{ ...small, flexShrink: 0 }}
           >
             {prText()}
           </Text>
@@ -371,7 +369,6 @@ function SessionRow(
           class={flag() !== null ? "text-foreground" : "text-muted-foreground"}
           style={{
             ...small,
-            fontFamily: flag() !== null ? undefined : token("font-mono"),
             flexShrink: 1,
             minWidth: icon.box,
             textAlign: "right",
@@ -689,7 +686,7 @@ export function SessionTree(props: SessionTreeProps) {
               {t("automations.title")}
             </Text>
             {props.automations.unread() ? <View testID="automations-unread" class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0 }} /> : null}
-            <Text testID="automations-count" class="text-muted-foreground" style={{ ...small, fontFamily: token("font-mono"), flexShrink: 0, minWidth: icon.box, textAlign: "right" }}>
+            <Text testID="automations-count" class="text-muted-foreground" style={{ ...small, flexShrink: 0, minWidth: icon.box, textAlign: "right" }}>
               {String(props.automations.count())}
             </Text>
           </View>

@@ -152,7 +152,6 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const roleCell = () => (
     <InlineInput
       testID={`workflow-role-name-${rowTag()}`}
-      mono
       accessibilityLabel={t("workflows.role.name")}
       placeholder={t("workflows.role.name.placeholder")}
       value={() => props.row()?.name ?? ""}
@@ -196,7 +195,6 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const levelCell = () => (
     <InlineInput
       testID={`workflow-role-level-${rowTag()}`}
-      mono
       accessibilityLabel={t("workflows.role.level")}
       placeholder={t("workflows.role.level.placeholder")}
       value={() => props.row()?.level ?? ""}

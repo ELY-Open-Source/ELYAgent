@@ -16,7 +16,7 @@ import {
   type ViewStyle,
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
-import { Icon, Input } from "../ui/kit";
+import { Icon, Input, StatusDot } from "../ui/kit";
 import { crossFade, duration, NUDGE, press, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
@@ -106,6 +106,18 @@ export function SettingsRow(props: SettingsRowProps) {
         {props.label}
       </Text>
       {props.children}
+    </View>
+  );
+}
+
+/** A state's dot with its word beside it in the app's type; the library's own word is monospace capitals. */
+export function StatusLabel(props: { testID: string; label: string; variant: "online" | "idle" | "busy" | "offline" }) {
+  return (
+    <View testID={props.testID} role="status" accessibilityLabel={props.label} style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+      <StatusDot label="" variant={props.variant} size="small" />
+      <Text class={props.variant === "offline" ? "text-muted-foreground" : "text-foreground"} style={{ fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 1 }}>
+        {props.label}
+      </Text>
     </View>
   );
 }

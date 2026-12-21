@@ -1,4 +1,4 @@
-import { cleanup, effect, openUrl, signal, Text, token, View, type Signal } from "nsh";
+import { cleanup, effect, openUrl, signal, Text, View, type Signal } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { GitAction } from "../protocol/GitAction";
@@ -215,7 +215,7 @@ export function GitBar(props: GitBarProps) {
       ) : (
         <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-            <Text testID="git-branch" class="text-foreground" style={{ ...small, fontFamily: token("font-mono"), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+            <Text testID="git-branch" class="text-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
               {st()!.branch ?? t("git.branch.detached")}
             </Text>
             <Text testID="git-counts" class="text-muted-foreground" style={{ ...small, flexShrink: 0, numberOfLines: 1 }}>
@@ -277,7 +277,7 @@ export function GitBar(props: GitBarProps) {
           ) : canPush() || canPr() ? (
             <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: space(2) }}>
               {canPush() ? (
-                <Text testID="git-push-target" class="text-muted-foreground" style={{ ...small, fontFamily: token("font-mono"), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                <Text testID="git-push-target" class="text-muted-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
                   {st()!.upstream ?? `origin/${st()!.branch}`}
                 </Text>
               ) : null}
