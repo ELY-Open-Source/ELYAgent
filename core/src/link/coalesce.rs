@@ -129,6 +129,10 @@ impl EventCoalescer {
                 out.push(Frame::Halted { halted });
                 Ok(())
             }
+            Note::Deploy(deploy) => {
+                out.push(Frame::Deploy { deploy });
+                Ok(())
+            }
             Note::Event { session, thread, event } => {
                 if !matches!(watch, Some((s, t)) if *s == session && *t == thread) {
                     return Ok(());

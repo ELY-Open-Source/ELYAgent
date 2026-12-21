@@ -440,6 +440,33 @@ connection.connect:
 connection.connecting:
   en: "Connecting"
   zh-CN: "连接中"
+connection.deploy:
+  en: "Deploy"
+  zh-CN: "部署"
+connection.deploy.step.login:
+  en: "Waiting for Cloudflare sign-in…"
+  zh-CN: "等待浏览器登录…"
+connection.deploy.step.deploy:
+  en: "Deploying Hub to Cloudflare…"
+  zh-CN: "正在部署 Hub…"
+connection.deploy.step.secret:
+  en: "Setting Hub secret…"
+  zh-CN: "正在设置 Hub 密钥…"
+connection.deploy.step.pair:
+  en: "Pairing this device…"
+  zh-CN: "正在配对本机…"
+connection.deploy.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+connection.deploy.code:
+  en: "Phone pairing code"
+  zh-CN: "手机配对码"
+connection.deploy.expires:
+  en: "Expires in %{minutes} min"
+  zh-CN: "%{minutes} 分钟后过期"
+connection.deploy.failed:
+  en: "Deploy failed: %{reason}"
+  zh-CN: "部署失败：%{reason}"
 connection.tailscale.signin:
   en: "Sign in"
   zh-CN: "登录"

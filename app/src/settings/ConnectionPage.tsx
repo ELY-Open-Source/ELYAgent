@@ -14,9 +14,11 @@ import {
 } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
+import type { DeployState } from "../protocol/DeployState";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
 import { IconButton, StatusDot } from "../ui/kit";
+import { Shimmer } from "../ui/running";
 import { row, space, type } from "../ui/tokens";
 import { classifyLinkError, normalizeHubUrl, normalizePairingCode, type LinkErrorDisplay } from "./connection";
 import { ActionKey, hairline, InlineInput, SegmentedPill, SettingsGroup } from "./controls";
@@ -27,6 +29,16 @@ const SECTION_GAP = platform.desktop ? space(4) : space(6);
 const FIELD_GAP = platform.desktop ? space(3) : space(4);
 
 type Method = "cloudflare" | "tailscale";
+const MINUTE_MS = 60_000;
+
+/** A deploy Core runs for this computer; Core holds its step and outcome, so they outlive this page and its connection. */
+export type DeployControl = {
+  start: () => void;
+  cancel: () => Promise<void>;
+  state: () => DeployState | null;
+  starting: () => boolean;
+  refused: () => string | null;
+};
 
 function formatLinkError(err: LinkErrorDisplay): string {
   return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
@@ -57,6 +69,8 @@ export type ConnectionPageProps = {
   suppressSubmit?: () => boolean;
   /** Override poll interval for live status sync (tests use a short interval). */
   pollMs?: number;
+  /** Deploys the bundled hub from this computer and pairs it; given only where Core can run wrangler. */
+  deploy?: DeployControl;
 };
 
 /** Settings -> Connection page: liquid Cloudflare / Tailscale selector, single-layer form group, and live status. */
@@ -70,6 +84,8 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const urlInput = signal("");
   const codeInput = signal("");
   const pendingAuthUrl = signal<string | null>(null);
+  const cancelError = signal<string | null>(null);
+  const now = signal(Date.now());
   const inAppAuth = signal<{ url: string; seq: number } | null>(null);
   const insets = safeAreaInsets();
 
@@ -81,6 +97,10 @@ export function ConnectionPage(props: ConnectionPageProps) {
   let webviewFailed = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let wasOnline: boolean | null = null;
+  const codeTimer = props.deploy ? setInterval(() => now.set(Date.now()), 1000) : null;
+  const deployState = () => props.deploy?.state() ?? null;
+  const deploying = computed(() => Boolean(props.deploy && (props.deploy.starting() || deployState()?.state === "running")));
+  const busy = () => saving() || deploying();
 
   effect(() => {
     props.onSavingChange?.(saving());
@@ -174,6 +194,23 @@ export function ConnectionPage(props: ConnectionPageProps) {
     }
   };
 
+  let seenDeploy: string | null = null;
+  effect(() => {
+    const state = deployState();
+    const key = state ? (state.state === "done" ? `done ${state.url} ${state.code}` : state.state) : null;
+    if (key === seenDeploy) return;
+    seenDeploy = key;
+    if (!state || props.fixedMethod) return;
+    now.set(Date.now());
+    methodDirty = true;
+    method.set("cloudflare");
+    if (state.state !== "done") return;
+    urlDirty = false;
+    urlInput.set(state.url);
+    codeInput.set("");
+    void fetchLink(false);
+  });
+
   effect(() => {
     const isOnline = props.online();
     if (isOnline === wasOnline) return;
@@ -199,12 +236,13 @@ export function ConnectionPage(props: ConnectionPageProps) {
     ++loadSeq;
     ++openSeq;
     clearPoll();
+    if (codeTimer !== null) clearInterval(codeTimer);
     props.onSavingChange?.(false);
     props.onAuthOverlayChange?.(false);
   });
 
   const selectMethod = (next: Method) => {
-    if (props.fixedMethod || saving() || method() === next) return;
+    if (props.fixedMethod || busy() || method() === next) return;
     methodDirty = true;
     closeInAppAuth();
     webviewFailed = false;
@@ -247,7 +285,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
   };
 
   const submitCloudflare = async () => {
-    if (!props.online() || saving() || props.suppressSubmit?.()) return;
+    if (!props.online() || busy() || props.suppressSubmit?.()) return;
     const url = normalizeHubUrl(urlInput());
     if (!url) {
       submitError.set({ key: "connection.error.url", raw: null });
@@ -295,8 +333,50 @@ export function ConnectionPage(props: ConnectionPageProps) {
     if (ok && currentGen === gen && !props.onComplete) void fetchLink(false);
   };
 
+  const deploy = () => {
+    if (!props.deploy || !props.online() || busy() || props.suppressSubmit?.()) return;
+    submitError.set(null);
+    cancelError.set(null);
+    props.deploy.start();
+  };
+
+  const cancelDeploy = () => {
+    if (!props.deploy) return;
+    props.deploy.cancel().catch((e: unknown) => {
+      console.error(`settings.connection: link.deploy.cancel failed: ${e}`);
+      cancelError.set(t("connection.deploy.failed", { reason: e instanceof Failed ? e.failure.message : String(e) }));
+    });
+  };
+
+  const deployError = () => {
+    const state = deployState();
+    const failed = props.deploy?.refused() ?? (state?.state === "failed" ? state.message : null);
+    return cancelError() ?? (failed ? t("connection.deploy.failed", { reason: failed }) : null);
+  };
+
+  const phoneCode = computed(() => {
+    const done = deployState();
+    const via = link()?.via;
+    if (done?.state !== "done" || deploying() || via?.via !== "cloudflare" || via.url !== done.url || now() >= done.expires) return null;
+    return done;
+  });
+
+  const stepLabel = () => {
+    const state = deployState();
+    switch (state?.state === "running" ? state.step : "deploy") {
+      case "login":
+        return t("connection.deploy.step.login");
+      case "secret":
+        return t("connection.deploy.step.secret");
+      case "pair":
+        return t("connection.deploy.step.pair");
+      default:
+        return t("connection.deploy.step.deploy");
+    }
+  };
+
   const signInTailscale = async () => {
-    if (!props.online() || saving() || props.suppressSubmit?.()) return;
+    if (!props.online() || busy() || props.suppressSubmit?.()) return;
     const currentGen = gen;
     ++loadSeq;
     ++openSeq;
@@ -343,6 +423,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const isOnline = computed(() => props.online());
   const isCloudflare = computed(() => method() === "cloudflare");
   const error = () => submitError() ?? loadError();
+  const canDeploy = computed(() => Boolean(props.deploy) && !props.fixedMethod);
 
   const statusVariant = (): "online" | "busy" | "offline" => {
     const cur = link();
@@ -396,13 +477,13 @@ export function ConnectionPage(props: ConnectionPageProps) {
       id: "cloudflare" as const,
       testID: "connection-method-cloudflare",
       label: () => t("connection.cloudflare"),
-      disabled: () => saving() && method() !== "cloudflare",
+      disabled: () => busy() && method() !== "cloudflare",
     },
     {
       id: "tailscale" as const,
       testID: "connection-method-tailscale",
       label: () => t("connection.tailscale"),
-      disabled: () => saving() && method() !== "tailscale",
+      disabled: () => busy() && method() !== "tailscale",
     },
   ] as const;
 
@@ -438,6 +519,59 @@ export function ConnectionPage(props: ConnectionPageProps) {
 
           {isCloudflare() ? (
             <SettingsGroup>
+              {canDeploy() ? (
+                <View testID="connection-deploy-row" style={{ padding: space(4), gap: FIELD_GAP }}>
+                  {deploying() ? (
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: space(3) }}>
+                      <Shimmer testID="connection-deploy-step">
+                        <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight, numberOfLines: 1 }}>
+                          {stepLabel()}
+                        </Text>
+                      </Shimmer>
+                      <ActionKey testID="connection-deploy-cancel" label={t("connection.deploy.cancel")} variant="subtle" onPress={cancelDeploy} />
+                    </View>
+                  ) : (
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-start" }}>
+                      <ActionKey
+                        testID="connection-deploy"
+                        label={t("connection.deploy")}
+                        variant="primary"
+                        disabled={busy() || !props.online()}
+                        onPress={() => void deploy()}
+                      />
+                    </View>
+                  )}
+                  {phoneCode() ? (
+                    <View testID="connection-phone-code" style={{ gap: space(1) }}>
+                      <Text class="text-muted-foreground" style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
+                        {t("connection.deploy.code")}
+                      </Text>
+                      <View selectable>
+                        <Text
+                          testID="connection-phone-code-value"
+                          class="text-foreground font-mono"
+                          style={{ fontSize: type.title.size * 1.5, lineHeight: type.title.line * 1.5, fontWeight: "700", letterSpacing: 2 }}
+                        >
+                          {phoneCode()!.code}
+                        </Text>
+                      </View>
+                      <Text testID="connection-phone-code-expires" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+                        {t("connection.deploy.expires", { minutes: Math.max(1, Math.ceil((phoneCode()!.expires - now()) / MINUTE_MS)) })}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {deployError() ? (
+                    <Text
+                      testID="connection-deploy-error"
+                      role="alert"
+                      class="text-destructive"
+                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
+                    >
+                      {deployError()!}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
               {showLinkedUrl() ? (
                 <View>
                   <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
@@ -465,7 +599,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                     accessibilityLabel={t("connection.url")}
                     placeholder={t("connection.url.placeholder")}
                     value={urlInput}
-                    disabled={saving()}
+                    disabled={busy()}
                     onChange={(v) => {
                       urlDirty = true;
                       urlInput.set(v);
@@ -487,7 +621,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                     accessibilityLabel={t("connection.code")}
                     placeholder={t("connection.code.placeholder")}
                     value={codeInput}
-                    disabled={saving()}
+                    disabled={busy()}
                     onChange={(v) => {
                       codeInput.set(v);
                       if (submitError() !== null) submitError.set(null);
@@ -499,8 +633,8 @@ export function ConnectionPage(props: ConnectionPageProps) {
                   <ActionKey
                     testID="connection-submit"
                     label={t(saving() ? "connection.connecting" : "connection.connect")}
-                    variant="primary"
-                    disabled={saving() || !props.online()}
+                    variant={canDeploy() ? "subtle" : "primary"}
+                    disabled={busy() || !props.online()}
                     onPress={() => void submitCloudflare()}
                   />
                 </View>
@@ -543,7 +677,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                           : "connection.tailscale.signin",
                     )}
                     variant={link()?.via?.via === "tailscale" && link()?.online && !tailscaleExpired() ? "subtle" : "primary"}
-                    disabled={saving() || !props.online()}
+                    disabled={busy() || !props.online()}
                     onPress={() => void signInTailscale()}
                   />
                   {hasPendingUrl() ? (
@@ -551,7 +685,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                       testID="connection-tailscale-open"
                       label={t("connection.tailscale.open_link")}
                       variant="subtle"
-                      disabled={saving() || !props.online()}
+                      disabled={busy() || !props.online()}
                       onPress={() => {
                         if (props.suppressSubmit?.()) return;
                         const url = pendingAuthUrl();

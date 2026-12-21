@@ -1,6 +1,7 @@
 import { expect } from "nsh/test";
 import type { Link } from "./core";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
+import type { DeployState } from "../protocol/DeployState";
 import type { Session } from "../protocol/Session";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -34,6 +35,8 @@ export class FakeCore {
   reads: { after: number | null; before: number | null }[] = [];
   /** Most events in one page, as Core caps pages by bytes too. */
   pageSize = 200;
+  /** The deploy state each new connection's hello carries. */
+  deploy: DeployState | null = null;
 
   get events(): ThreadEvent[] {
     return this.thread("main");
@@ -58,7 +61,7 @@ export class FakeCore {
     this.down = false;
     const link = new FakeLink(this);
     this.links.add(link);
-    link.push({ type: "hello", version: 3 });
+    link.push(this.deploy ? { type: "hello", version: 3, deploy: this.deploy } : { type: "hello", version: 3 });
     return link;
   };
 

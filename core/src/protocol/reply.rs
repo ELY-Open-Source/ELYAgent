@@ -97,6 +97,11 @@ pub enum Reply {
         #[ts(optional)]
         id: Option<String>,
     },
+    /// The deploy started, or one was already running; its progress and outcome come as `deploy` pushes.
+    #[serde(rename = "link.deploy")]
+    LinkDeploy,
+    #[serde(rename = "link.deploy.cancel")]
+    LinkDeployCancel,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -197,6 +202,26 @@ pub struct Link {
     pub revoked: bool,
     #[serde(default)]
     pub expired: bool,
+}
+
+/// The step a running `link.deploy` is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DeployStep {
+    Login,
+    Deploy,
+    Secret,
+    Pair,
+}
+
+/// Where `link.deploy` stands, as Core holds it for this computer's connections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DeployState {
+    Running { step: DeployStep },
+    /// The deployed hub and a phone pairing code valid until `expires` (Unix ms).
+    Done { url: String, code: String, expires: u64 },
+    Failed { message: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

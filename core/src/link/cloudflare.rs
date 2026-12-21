@@ -184,7 +184,11 @@ pub async fn pair_cloudflare(raw_url: &str, raw_code: &str, machine_name: &str) 
         StatusCode::UNAUTHORIZED => Err(LinkError::InvalidCode),
         StatusCode::TOO_MANY_REQUESTS => Err(LinkError::RateLimited),
         StatusCode::BAD_REQUEST => Err(LinkError::BadCode),
-        other => Err(LinkError::Upstream(format!("HTTP {other}"))),
+        other => {
+            let said: String = String::from_utf8_lossy(&body).chars().take(500).collect();
+            warn!(status = %other, body = %said, "hub refused pairing");
+            Err(LinkError::Upstream(format!("HTTP {other}: {said}")))
+        }
     }
 }
 

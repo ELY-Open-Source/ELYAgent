@@ -680,6 +680,9 @@ async function handlePairingPage(request: Request, env: Env, url: URL): Promise<
   const hub = env.HUB.getByName("hub");
   if (action === "code") {
     const res = await hub.createCode();
+    if (bearerAuthed && (request.headers.get("accept") ?? "").includes("application/json")) {
+      return Response.json({ code: res.code, minutes: res.minutes }, { headers: { "Cache-Control": "no-store" } });
+    }
     return new Response(
       renderPairingPage(lang, {
         code: { value: res.code, minutes: res.minutes },

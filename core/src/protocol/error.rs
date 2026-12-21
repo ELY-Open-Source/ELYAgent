@@ -74,6 +74,7 @@ pub enum ErrorKind {
     NoCheckpoint,
     Git,
     Io,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

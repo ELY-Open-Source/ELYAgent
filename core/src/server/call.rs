@@ -33,7 +33,7 @@ impl Core {
     pub(super) async fn call(self: &Arc<Self>, call: Call, loopback: bool) -> Result<Reply, Failure> {
         let local_only = matches!(
             call,
-            Call::AgentsUpdate(_) | Call::AgentsLogin(_) | Call::WorkflowsSave(_) | Call::WorkflowsDelete(_) | Call::McpSave(_) | Call::McpCheck(_) | Call::AutomationsSave(_) | Call::AutomationsDelete(_) | Call::LinkGet | Call::LinkSet(_)
+            Call::AgentsUpdate(_) | Call::AgentsLogin(_) | Call::WorkflowsSave(_) | Call::WorkflowsDelete(_) | Call::McpSave(_) | Call::McpCheck(_) | Call::AutomationsSave(_) | Call::AutomationsDelete(_) | Call::LinkGet | Call::LinkSet(_) | Call::LinkDeploy | Call::LinkDeployCancel
         );
         if local_only && !loopback {
             let method = call.method();
@@ -229,7 +229,13 @@ impl Core {
                 Ok(Reply::WorkflowsDelete)
             }
             Call::LinkGet => Ok(Reply::LinkGet(self.link.get())),
+            Call::LinkDeploy => self.link.start_deploy(self).map(|()| Reply::LinkDeploy),
+            Call::LinkDeployCancel => {
+                self.link.cancel_deploy();
+                Ok(Reply::LinkDeployCancel)
+            }
             Call::LinkSet(choice) => {
+                self.clear_deploy(|_| false);
                 self.link.set(self, &self.dir, &self.name, choice).await.map(|(login, id)| Reply::LinkSet { login, id })
             }
         }

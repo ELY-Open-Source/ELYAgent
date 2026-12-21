@@ -178,6 +178,27 @@ test("e2e: pairing page, CSRF/Origin rules, 8 MiB relay + oversize isolation, ha
     });
     assert.equal(nullOriginCode.status, 200);
     assert.ok(/data-code="[A-Z2-9]{8}"/.test(await nullOriginCode.text()));
+    const cookieJson = await fetch(`${server.baseUrl}/`, {
+      method: "POST",
+      headers: { Origin: "null", "Sec-Fetch-Site": "same-origin", Cookie: nullCookie, Accept: "application/json", ...formType },
+      body: "action=code",
+    });
+    assert.ok((cookieJson.headers.get("content-type") ?? "").startsWith("text/html"));
+    const bearerJson = await fetch(`${server.baseUrl}/`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${secret}`, Accept: "application/json", ...formType },
+      body: "action=code",
+    });
+    assert.equal(bearerJson.status, 200);
+    const issued = await bearerJson.json();
+    assert.ok(/^[A-Z2-9]{8}$/.test(issued.code), JSON.stringify(issued));
+    assert.equal(typeof issued.minutes, "number");
+    const wrongBearer = await fetch(`${server.baseUrl}/`, {
+      method: "POST",
+      headers: { Authorization: "Bearer wrong", Accept: "application/json", ...formType },
+      body: "action=code",
+    });
+    assert.equal(wrongBearer.status, 403);
     const nullOriginRevoke = await fetch(`${server.baseUrl}/?lang=en`, {
       method: "POST",
       headers: { Origin: "null", "Sec-Fetch-Site": "same-origin", Cookie: nullCookie, ...formType },

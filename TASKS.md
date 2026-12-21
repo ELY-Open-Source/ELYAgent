@@ -573,7 +573,14 @@
 
 ### 10.4 连接
 
-- [ ] T170 Cloudflare 一键部署（问题 3，A92）：桌面连接页一个「部署」键，Core 跑 wrangler 登录与部署、复用或写入 secret、取地址、自行配对、显示手机配对码；进度与错误逐步显示（文案 writer）；用 wrangler 实测一次部署。
+- [!] T170 Cloudflare 一键部署（问题 3，A92）：桌面连接页一个「部署」键，Core 跑 wrangler 登录与部署、复用或写入 secret、取地址、自行配对、显示手机配对码；进度与错误逐步显示（文案 writer）；用 wrangler 实测一次部署。
+  - 假设：worker 名固定为随包 `wrangler.jsonc` 的 `ely-hub`；hub 源码随 Core 编进二进制，部署时写到 `<数据目录>/hub/`，`HUB_SECRET` 存 `<数据目录>/hub/secret`（Core 原子写，只授当前用户），写入 Worker 成功后才存；本机存的 secret 被 hub 拒绝（403，另一台电脑换过）或本机没有而 worker 有时，生成新值并覆盖（旧 secret 不可读）。本机已配对同一 hub 且未吊销时再部署保留原配对与机器 id。取消在配对写入前有效，之后的取消找不到进行中的部署。部署状态（步骤、地址与手机配对码及到期时刻、失败原因）由 Core 持有，经 hello 与推送只给本机连接；离开设置页、断线重连都不丢，Core 进程重启后为空、部署键回来。wrangler 用 `hub-cloudflare/package.json` 钉的版本经 `npx -y` 运行；登录用 `wrangler login` 打开浏览器。
+  - 实测（2026-12-21，临时 worker `ely-hub-probe-t170`，用后删除）：取消、部署、复用 secret、取码与配对都通过（`core/examples/deploy_probe.rs`）。新 worker 首次部署有一次 wrangler 报 10007（worker 尚不存在），重跑即过；刚部署后取码与配对的偶发 HTTP 500（Cloudflare 1101）与刚换 secret 后的 403 是新版本与新 secret 传到边缘前的窗口：部署后取码在 90 秒内每 3 秒重试（5xx、网络错误，换 secret 后另含 403），之后原样报错；复测换 secret 后第一次 403、第二次取到码并配对成功。
+  - 第 3 轮复审未过，未解决：
+    1. 手机配对码在本机配对前签发，到期时刻却从配对完成起算 10 分钟（`core/src/link/mod.rs` 361–368、390–400）；本机配对重试较久时，页面与 hello 会在 hub 已拒绝该码后多显示至多重试时长。
+    2. 本机配对重试复用同一张一次性码（`mod.rs` 388、398；`hub-cloudflare/src/index.ts` 329–339）；hub 已消费该码而响应丢失时，下次重试回 401，部署以失败结束，本机没配上，需再点部署。
+    3. Core 接受部署后、启动回执送达前 WebSocket 断开：重连后恢复 done，但 `deployRefused` 仍为 connection closed，手机码与「部署失败」同时显示（`app/src/net/core.ts` 283–284、399–404，`ConnectionPage.tsx` 353）。
+    4. 部署成功后手动连接另一 hub 且 `link.set` 失败（如码已过期）时，原连接仍在，部署结果已被清掉，仍有效的手机码消失（`core/src/server/call.rs` 238–239）。
 
 ### 10.5 验收与发布
 

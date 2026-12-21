@@ -105,6 +105,12 @@ pub enum Call {
     /// Loopback connections only.
     #[serde(rename = "link.set")]
     LinkSet(LinkChoice),
+    /// Loopback connections only: deploys the bundled hub with wrangler, pairs this machine, and returns a phone pairing code.
+    #[serde(rename = "link.deploy")]
+    LinkDeploy,
+    /// Loopback connections only: cancels a running `link.deploy`.
+    #[serde(rename = "link.deploy.cancel")]
+    LinkDeployCancel,
 }
 
 impl Call {
@@ -148,6 +154,8 @@ impl Call {
             Self::UpdateCheck => "update.check",
             Self::LinkGet => "link.get",
             Self::LinkSet(_) => "link.set",
+            Self::LinkDeploy => "link.deploy",
+            Self::LinkDeployCancel => "link.deploy.cancel",
         }
     }
 }

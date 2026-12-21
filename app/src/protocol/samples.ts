@@ -574,10 +574,18 @@ export const requests: Request[] = [
   },
   {
     "id": 58,
-    "method": "mcp.list"
+    "method": "link.deploy"
   },
   {
     "id": 59,
+    "method": "link.deploy.cancel"
+  },
+  {
+    "id": 60,
+    "method": "mcp.list"
+  },
+  {
+    "id": 61,
     "method": "mcp.save",
     "params": {
       "revision": "",
@@ -587,7 +595,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 60,
+    "id": 62,
     "method": "mcp.save",
     "params": {
       "revision": "0123456789abcdef",
@@ -623,7 +631,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 61,
+    "id": 63,
     "method": "mcp.check",
     "params": {
       "name": "s",
@@ -631,14 +639,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 62,
+    "id": 64,
     "method": "skills.list",
     "params": {
       "agent": "claude"
     }
   },
   {
-    "id": 63,
+    "id": 65,
     "method": "skills.list",
     "params": {
       "agent": "codex",
@@ -647,7 +655,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 64,
+    "id": 66,
     "method": "skills.update",
     "params": {
       "agent": "claude",
@@ -656,11 +664,11 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 65,
+    "id": 67,
     "method": "automations.list"
   },
   {
-    "id": 66,
+    "id": 68,
     "method": "automations.save",
     "params": {
       "id": "",
@@ -680,7 +688,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 67,
+    "id": 69,
     "method": "automations.save",
     "params": {
       "id": "i",
@@ -708,7 +716,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 68,
+    "id": 70,
     "method": "automations.save",
     "params": {
       "id": "",
@@ -728,14 +736,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 69,
+    "id": 71,
     "method": "automations.delete",
     "params": {
       "id": "i"
     }
   },
   {
-    "id": 70,
+    "id": 72,
     "method": "automations.run",
     "params": {
       "id": "i"
@@ -747,7 +755,11 @@ export const frames: Frame[] = [
   {
     "type": "hello",
     "version": 3,
-    "halted": "h"
+    "halted": "h",
+    "deploy": {
+      "state": "running",
+      "step": "login"
+    }
   },
   {
     "type": "fail",
@@ -1579,6 +1591,32 @@ export const frames: Frame[] = [
   },
   {
     "type": "halted"
+  },
+  {
+    "type": "deploy",
+    "deploy": {
+      "state": "running",
+      "step": "pair"
+    }
+  },
+  {
+    "type": "deploy",
+    "deploy": {
+      "state": "done",
+      "url": "u",
+      "code": "c",
+      "expires": 1
+    }
+  },
+  {
+    "type": "deploy",
+    "deploy": {
+      "state": "failed",
+      "message": "m"
+    }
+  },
+  {
+    "type": "deploy"
   },
   {
     "type": "event",
@@ -2451,6 +2489,20 @@ export const frames: Frame[] = [
     "type": "reply",
     "id": 34,
     "reply": {
+      "method": "link.deploy"
+    }
+  },
+  {
+    "type": "reply",
+    "id": 35,
+    "reply": {
+      "method": "link.deploy.cancel"
+    }
+  },
+  {
+    "type": "reply",
+    "id": 36,
+    "reply": {
       "method": "mcp.list",
       "result": {
         "servers": [
@@ -2471,7 +2523,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 35,
+    "id": 37,
     "reply": {
       "method": "mcp.save",
       "result": {
@@ -2482,7 +2534,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 36,
+    "id": 38,
     "reply": {
       "method": "mcp.check",
       "result": {
@@ -2494,7 +2546,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 37,
+    "id": 39,
     "reply": {
       "method": "skills.list",
       "result": {
@@ -2520,14 +2572,14 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 38,
+    "id": 40,
     "reply": {
       "method": "skills.update"
     }
   },
   {
     "type": "reply",
-    "id": 39,
+    "id": 41,
     "reply": {
       "method": "automations.list",
       "result": [
@@ -2555,7 +2607,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 40,
+    "id": 42,
     "reply": {
       "method": "automations.save",
       "result": {
@@ -2582,14 +2634,14 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 41,
+    "id": 43,
     "reply": {
       "method": "automations.delete"
     }
   },
   {
     "type": "reply",
-    "id": 42,
+    "id": 44,
     "reply": {
       "method": "automations.run",
       "result": {

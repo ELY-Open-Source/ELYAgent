@@ -499,6 +499,17 @@ function App(props: { prefs: PrefsStore }) {
   const machineOnline = (id: string | null) => !!id && machines().some((m) => m.machine.id === id && m.machine.online);
 
   const { localOnline, tailscaleExpired, via, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
+  let deployedTo: string | null = null;
+  effect(() => {
+    const state = desktopConn?.local.deploy();
+    const done = state?.state === "done" ? `${state.url} ${state.code}` : null;
+    if (!desktopConn || done === null || done === deployedTo) return;
+    deployedTo = done;
+    untracked(() => {
+      refreshMachines();
+      desktopConn.local.call("link.get").then(syncLinkStatus, (e: unknown) => console.error(`app: link.get after deploy failed: ${e}`));
+    });
+  });
   const connOnline = () => (desktop ? localOnline() : true);
   const update = platform.os === "ios" ? undefined : createUpdates(desktopConn && platform.os === "linux" ? { kind: "core", online: localOnline, call: () => desktopConn.local.call("update.check") } : nshSource(), () => (desktopConn ? !desktopConn.local.listed() || desktopConn.local.sessions().some((s) => s.status === "running") : false));
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
@@ -686,6 +697,17 @@ function App(props: { prefs: PrefsStore }) {
       onSet={setLink}
       onLinked={() => (mobileConn ? mobileConn.refresh(false) : refreshMachines())}
       onStatus={desktop ? syncLinkStatus : undefined}
+      deploy={
+        desktopConn
+          ? {
+              start: () => void desktopConn.local.startDeploy(),
+              cancel: () => desktopConn.local.call("link.deploy.cancel").then(() => undefined),
+              state: desktopConn.local.deploy,
+              starting: desktopConn.local.deployStarting,
+              refused: desktopConn.local.deployRefused,
+            }
+          : undefined
+      }
     />
   );
 

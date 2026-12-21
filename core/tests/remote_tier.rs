@@ -169,13 +169,15 @@ async fn a_remote_device_cannot_change_this_machines_ely_settings() {
         ("automations.delete", json!({ "id": "i" })),
         ("link.get", Value::Null),
         ("link.set", json!({ "via": "cloudflare", "url": "https://x.test", "code": "ABCD2345" })),
+        ("link.deploy", Value::Null),
+        ("link.deploy.cancel", Value::Null),
     ];
     let mut remote = Vec::new();
     for (n, (method, params)) in restricted.iter().enumerate() {
         remote.push((method, hub.call(10 + n as u64, method, params.clone()).await));
     }
     let mut here = Vec::new();
-    for (n, (method, params)) in restricted.iter().enumerate().filter(|(_, (m, _))| *m != "link.set" && *m != "agents.login") {
+    for (n, (method, params)) in restricted.iter().enumerate().filter(|(_, (m, _))| !["link.set", "agents.login", "link.deploy"].contains(m)) {
         here.push((method, call_local(&mut ws, 30 + n as u64, method, params.clone()).await));
     }
 

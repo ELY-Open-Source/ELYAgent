@@ -266,6 +266,8 @@ pub enum Note {
     Automations(Vec<protocol::AutomationEntry>),
     /// Why the automation scheduler is paused, or None once it runs again.
     Halted(Option<String>),
+    /// The step a running `link.deploy` is on, or None once it ends.
+    Deploy(Option<protocol::DeployState>),
 }
 
 /// One agent process hosting one session's ACP session and the follow-up forks of it.

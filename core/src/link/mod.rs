@@ -3,11 +3,14 @@
 mod cli;
 mod cloudflare;
 mod coalesce;
+mod deploy;
 mod tailscale;
 pub use cli::{cli_cloudflare, cli_cloudflare_in};
 pub(crate) use cli::{live_link_set_call, open_lock};
 pub use cloudflare::{HubFrame, decode_hub_frame, encode_binary, encode_close, encode_text, normalize_code, pair_cloudflare, uplink_url, valid_conn_id};
 pub(crate) use coalesce::{EventCoalescer, PushError};
+pub use deploy::{Deployed, HUB_NAME, deploy_hub, issue_code, settled};
+use deploy::cancel_failure;
 pub use tailscale::{cli_tailscale, cli_tailscale_in, helper_binary};
 pub(crate) use tailscale::{HelperStatus, TailscaleRuntime};
 
@@ -23,9 +26,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
-use crate::protocol::{ErrorKind, Failure, Link, LinkChoice, LinkVia};
+use crate::protocol::{DeployState, DeployStep, ErrorKind, Failure, Link, LinkChoice, LinkVia};
 use crate::remote::{HttpRemote, MAX_WS_BYTES, normalize_base, valid_machine_id};
 use crate::server::{self, Core};
 use crate::{home, text};
@@ -139,15 +142,17 @@ struct LinkState {
 
 /// Manages this machine's active remote link credentials and Cloudflare/Tailscale supervisors.
 pub(crate) struct LinkManager {
-    op: tokio::sync::Mutex<()>,
+    op: Arc<tokio::sync::Mutex<()>>,
     state: Mutex<LinkState>,
+    /// Cancels the running `link.deploy`.
+    deploying: Mutex<Option<watch::Sender<bool>>>,
 }
 
 impl LinkManager {
     pub(crate) fn open(dir: &Path) -> anyhow::Result<Self> {
         let saved = SavedLink::load(dir)?;
         Ok(Self {
-            op: tokio::sync::Mutex::new(()),
+            op: Arc::new(tokio::sync::Mutex::new(())),
             state: Mutex::new(LinkState {
                 saved,
                 online: Arc::new(AtomicBool::new(false)),
@@ -158,6 +163,7 @@ impl LinkManager {
                 stop: None,
                 task: None,
             }),
+            deploying: Mutex::new(None),
         })
     }
 
@@ -215,18 +221,7 @@ impl LinkManager {
             return Err(Failure { kind: ErrorKind::Unavailable, message: text::ERR_LINK_IN_PROGRESS.to_owned() });
         };
         match choice {
-            LinkChoice::Cloudflare { url, code } => {
-                let saved = pair_cloudflare(&url, &code, name).await.map_err(LinkError::into_failure)?;
-                let SavedLink::Cloudflare { ref id, .. } = saved else {
-                    return Err(Failure { kind: ErrorKind::Io, message: "unexpected link variant".to_owned() });
-                };
-                let committed_id = id.clone();
-                let remote = cloudflare::build_remote(&saved).map_err(|e| LinkError::Upstream(e.to_string()).into_failure())?;
-                saved.save(dir).map_err(|e| LinkError::Io(format!("{e:#}")).into_failure())?;
-                let (old_stop, old_task) = self.activate_cloudflare(core, saved, remote);
-                stop_task_gracefully(old_stop, old_task).await;
-                Ok((None, Some(committed_id)))
-            }
+            LinkChoice::Cloudflare { url, code } => Ok((None, Some(self.pair(core, dir, name, &url, &code).await?))),
             LinkChoice::Tailscale => {
                 let Some(bin) = helper_binary() else {
                     return Err(Failure { kind: ErrorKind::Unavailable, message: text::ERR_TAILNET_MISSING.to_owned() });
@@ -300,6 +295,123 @@ impl LinkManager {
                     }
                 }
             }
+        }
+    }
+
+    /// Pairs with a Cloudflare hub, saves the link and switches to it; the caller holds `op`.
+    async fn pair(&self, core: &Arc<Core>, dir: &Path, name: &str, url: &str, code: &str) -> Result<String, Failure> {
+        let saved = pair_cloudflare(url, code, name).await.map_err(LinkError::into_failure)?;
+        self.commit(core, dir, saved).await
+    }
+
+    /// Saves a paired Cloudflare link and switches to it; returns this machine's id.
+    async fn commit(&self, core: &Arc<Core>, dir: &Path, saved: SavedLink) -> Result<String, Failure> {
+        let SavedLink::Cloudflare { ref id, .. } = saved else {
+            return Err(Failure { kind: ErrorKind::Io, message: "unexpected link variant".to_owned() });
+        };
+        let committed_id = id.clone();
+        let remote = cloudflare::build_remote(&saved).map_err(|e| LinkError::Upstream(e.to_string()).into_failure())?;
+        saved.save(dir).map_err(|e| LinkError::Io(format!("{e:#}")).into_failure())?;
+        let (old_stop, old_task) = self.activate_cloudflare(core, saved, remote);
+        stop_task_gracefully(old_stop, old_task).await;
+        Ok(committed_id)
+    }
+
+    /// This machine's id when it is already paired, unrevoked, with the hub at `url`.
+    fn paired_with(&self, url: &str) -> Option<String> {
+        let s = lock(&self.state);
+        match &s.saved {
+            Some(SavedLink::Cloudflare { url: saved, id, .. }) if saved == url && !s.revoked.load(Ordering::Relaxed) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Ends the cancellable part of a deploy: fails if a cancel already came, else later cancels find nothing to cancel.
+    fn past_cancel(&self, cancelled: &watch::Receiver<bool>) -> Result<(), Failure> {
+        let mut slot = lock(&self.deploying);
+        if *cancelled.borrow() {
+            return Err(cancel_failure());
+        }
+        slot.take();
+        Ok(())
+    }
+
+    /// Starts deploying the bundled hub in the background unless a deploy already runs; its steps and outcome go out through `Core::announce_deploy`.
+    pub(crate) fn start_deploy(&self, core: &Arc<Core>) -> Result<(), Failure> {
+        let mut slot = lock(&self.deploying);
+        if slot.is_some() {
+            info!("deploy: already running");
+            return Ok(());
+        }
+        let Ok(guard) = self.op.clone().try_lock_owned() else {
+            return Err(Failure { kind: ErrorKind::Unavailable, message: text::ERR_LINK_IN_PROGRESS.to_owned() });
+        };
+        let (cancel, cancelled) = watch::channel(false);
+        *slot = Some(cancel);
+        drop(slot);
+        core.announce_deploy(Some(DeployState::Running { step: DeployStep::Deploy }));
+        let core = core.clone();
+        tokio::spawn(async move {
+            let (link, dir, name) = core.link_home();
+            let result = link.deploy(&core, &dir, &name, cancelled).await;
+            *lock(&link.deploying) = None;
+            drop(guard);
+            let state = match result {
+                Ok((url, code, minutes)) => {
+                    let expires = crate::server::unix_ms() + u64::from(minutes) * 60_000;
+                    let clear = core.clone();
+                    let shown = code.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(u64::from(minutes) * 60)).await;
+                        clear.clear_deploy(|s| !matches!(s, DeployState::Done { code, .. } if *code == shown));
+                    });
+                    Some(DeployState::Done { url, code, expires })
+                }
+                Err(e) if e.kind == ErrorKind::Cancelled => {
+                    info!("deploy: cancelled");
+                    None
+                }
+                Err(e) => {
+                    warn!(kind = ?e.kind, error = %e.message, "deploy: failed");
+                    Some(DeployState::Failed { message: e.message })
+                }
+            };
+            core.announce_deploy(state);
+        });
+        Ok(())
+    }
+
+    /// Deploys the bundled hub under `<dir>/hub`, pairs this machine with it unless it already is, and returns its URL and a phone pairing code with its minutes.
+    async fn deploy(&self, core: &Arc<Core>, dir: &Path, name: &str, mut cancelled: watch::Receiver<bool>) -> Result<(String, String, u32), Failure> {
+        let step = |s: DeployStep| core.announce_deploy(Some(DeployState::Running { step: s }));
+        let hub = deploy_hub(&dir.join("hub"), HUB_NAME, cancelled.clone(), &step).await?;
+        step(DeployStep::Pair);
+        let (url, code) = (hub.url.as_str(), hub.code.0.as_str());
+        let (phone, minutes) = settled(hub.fresh, &mut cancelled, || issue_code(url, &hub.secret)).await?;
+        let id = match self.paired_with(url) {
+            Some(id) => {
+                self.past_cancel(&cancelled)?;
+                info!(%url, %id, "deploy: already paired with this hub; keeping the pairing");
+                id
+            }
+            None => {
+                let saved = settled(false, &mut cancelled, || async { pair_cloudflare(url, code, name).await.map_err(LinkError::into_failure) }).await?;
+                self.past_cancel(&cancelled)?;
+                self.commit(core, dir, saved).await?
+            }
+        };
+        info!(%url, %id, "deploy: hub deployed and this machine paired");
+        Ok((hub.url, phone, minutes))
+    }
+
+    /// Cancels the running `link.deploy`, if any.
+    pub(crate) fn cancel_deploy(&self) {
+        match lock(&self.deploying).as_ref() {
+            Some(cancel) => {
+                info!("deploy: cancel requested");
+                cancel.send_replace(true);
+            }
+            None => info!("deploy: cancel requested with no deploy running"),
         }
     }
 

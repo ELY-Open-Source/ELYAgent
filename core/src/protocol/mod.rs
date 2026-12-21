@@ -52,6 +52,10 @@ pub enum Frame {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         halted: Option<String>,
+        /// Where `link.deploy` stands; sent to this computer's connections only.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        deploy: Option<DeployState>,
     },
     Reply { id: u64, reply: Reply },
     /// `id` is 0 when the request had no readable id.
@@ -69,6 +73,12 @@ pub enum Frame {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         halted: Option<String>,
+    },
+    /// Push to this computer's connections: where `link.deploy` stands, absent once nothing is left to show.
+    Deploy {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        deploy: Option<DeployState>,
     },
 }
 

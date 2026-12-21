@@ -79,6 +79,8 @@ fn corpus() -> Vec<Value> {
         ("link.get", Value::Null),
         ("link.set", json!({"via": "cloudflare", "url": "u", "code": "c"})),
         ("link.set", json!({"via": "tailscale"})),
+        ("link.deploy", Value::Null),
+        ("link.deploy.cancel", Value::Null),
         ("mcp.list", Value::Null),
         ("mcp.save", json!({"revision": "", "servers": {"mcpServers": {}}})),
         ("mcp.save", json!({"revision": "0123456789abcdef", "servers": {"mcpServers": {"s": {"command": "c", "args": ["a"], "env": {"K": "v"}, "disabled": true}, "i": {"type": "stdio", "command": "c"}, "h": {"type": "http", "url": "u", "headers": {"H": "v"}}, "e": {"type": "sse", "url": "u"}}}})),
@@ -125,7 +127,7 @@ fn i41_the_corpus_parses_and_names_every_method_of_the_ts_call_type() {
         named.insert(parsed.call.method().to_owned());
     }
     assert_eq!(named, ts_methods());
-    assert_eq!(named.len(), 38);
+    assert_eq!(named.len(), 40);
 }
 
 proptest! {
@@ -242,7 +244,7 @@ fn i41_generated_types_accept_core_json() {
     let workflow: Workflow = de(json!({"name": "w", "roles": [{"name": "r", "agent": "a", "model": "m", "level": "l"}], "prompt": "p", "default": true, "builtin": false}));
     let automation = AutomationEntry { automation: de(json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true})), next: Some(1), later: None, error: None };
     let mut frames = vec![
-        Frame::Hello { version: VERSION, halted: Some("h".into()) },
+        Frame::Hello { version: VERSION, halted: Some("h".into()), deploy: Some(DeployState::Running { step: DeployStep::Login }) },
         Frame::Fail { id: 0, error: Failure { kind: ErrorKind::BadRequest, message: "m".into() } },
         Frame::Session { id: "s".into(), session: Some(Box::new(full.clone())) },
         Frame::Session { id: "s".into(), session: None },
@@ -250,6 +252,10 @@ fn i41_generated_types_accept_core_json() {
         Frame::Automations { automations: vec![automation.clone()] },
         Frame::Halted { halted: Some("h".into()) },
         Frame::Halted { halted: None },
+        Frame::Deploy { deploy: Some(DeployState::Running { step: DeployStep::Pair }) },
+        Frame::Deploy { deploy: Some(DeployState::Done { url: "u".into(), code: "c".into(), expires: 1 }) },
+        Frame::Deploy { deploy: Some(DeployState::Failed { message: "m".into() }) },
+        Frame::Deploy { deploy: None },
     ];
     frames.extend(events[..2].iter().map(|e| Frame::Event { session: "s".into(), thread: "main".into(), event: e.clone() }));
     let replies = [
@@ -287,6 +293,8 @@ fn i41_generated_types_accept_core_json() {
         Reply::LinkGet(Link { via: None, online: false, revoked: false, expired: false }),
         Reply::LinkSet { login: None, id: Some("i".into()) },
         Reply::LinkSet { login: Some("l".into()), id: None },
+        Reply::LinkDeploy,
+        Reply::LinkDeployCancel,
         Reply::McpList(McpList { servers: vec![McpEntry { name: "n".into(), server: McpServer { kind: Some(McpKind::Http), url: Some("u".into()), ..McpServer::default() }, missing: vec!["V".into()] }], revision: "r".into() }),
         Reply::McpSave(McpList { servers: Vec::new(), revision: "r".into() }),
         Reply::McpCheck(McpTools { tools: vec!["t".into()] }),

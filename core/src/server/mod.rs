@@ -17,7 +17,7 @@ use tracing::{error, info};
 use crate::agents::Settings;
 use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::link::{HelperStatus, LinkManager, TailscaleRuntime};
-use crate::protocol::{ErrorKind, Failure, LOCAL, Machine};
+use crate::protocol::{DeployState, ErrorKind, Failure, LOCAL, Machine};
 use crate::remote::Remote;
 use crate::session::Sessions;
 use crate::{home, text};
@@ -86,6 +86,7 @@ pub struct Core {
     schedule: tokio::sync::Notify,
     /// Why the automation scheduler is paused: a run it opened is not yet recorded.
     halted: Mutex<Option<String>>,
+    deploy: Mutex<Option<DeployState>>,
 }
 
 impl Core {
@@ -119,6 +120,7 @@ impl Core {
             quit: tokio::sync::Notify::new(),
             schedule: tokio::sync::Notify::new(),
             halted: Mutex::new(None),
+            deploy: Mutex::new(None),
         }))
     }
 
@@ -159,6 +161,33 @@ impl Core {
 
     pub(crate) fn clear_tailscale_runtime(&self, rt: &TailscaleRuntime) {
         self.link.clear_tailscale_runtime(self, rt);
+    }
+
+    /// The link manager, with the dir and machine name `link.*` calls work with.
+    pub(crate) fn link_home(&self) -> (&LinkManager, PathBuf, String) {
+        (&self.link, self.dir.clone(), self.name.clone())
+    }
+
+    /// Sets where `link.deploy` stands and pushes it to this computer's connections.
+    pub(crate) fn announce_deploy(&self, state: Option<DeployState>) {
+        let mut current = self.deploy.lock().unwrap_or_else(|e| e.into_inner());
+        *current = state.clone();
+        self.sessions.announce(crate::session::Note::Deploy(state));
+    }
+
+    /// Clears a finished or failed deploy that `keep` no longer wants shown; a running one stays.
+    pub(crate) fn clear_deploy(&self, keep: impl Fn(&DeployState) -> bool) {
+        let mut current = self.deploy.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_ref().is_some_and(|s| !matches!(s, DeployState::Running { .. }) && !keep(s)) {
+            *current = None;
+            self.sessions.announce(crate::session::Note::Deploy(None));
+        }
+    }
+
+    /// Where `link.deploy` stands for a new connection's hello; a phone code past its expiry is not shown.
+    pub(crate) fn deploy_state(&self) -> Option<DeployState> {
+        let current = self.deploy.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        current.filter(|s| !matches!(s, DeployState::Done { expires, .. } if *expires <= unix_ms()))
     }
 
     pub(crate) fn subscribe_remote_epoch(&self) -> watch::Receiver<u64> {
@@ -284,4 +313,9 @@ mod tests {
         assert!(r.as_ref().is_err_and(|e| e.message.contains("no answer to initialize within 300 s")), "{r:?}");
         assert!(waited >= crate::acp::OPEN && took < std::time::Duration::from_secs(5), "{waited:?} {took:?}");
     }
+}
+
+/// Now as Unix milliseconds.
+pub(crate) fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

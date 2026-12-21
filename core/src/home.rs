@@ -42,15 +42,41 @@ pub fn write_file(path: &Path, body: &[u8]) -> std::io::Result<()> {
     replace(&tmp, path).inspect_err(clean)
 }
 
+/// Renames `from` over `to`; on Windows retries for up to a second while another program (a scanner, the indexer) briefly holds `to` open without delete sharing.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let start = std::time::Instant::now();
+        let mut waited = 0u32;
+        loop {
+            match fs::rename(from, to) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && start.elapsed() < std::time::Duration::from_secs(1) => {
+                    waited += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                done => {
+                    if waited > 0 {
+                        tracing::info!(path = %to.display(), retries = waited, ok = done.is_ok(), "a rename over a file held open was retried");
+                    }
+                    return done;
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    fs::rename(from, to)
+}
+
 /// Renames `from` over `to`, then flushes the folder so the new name survives a crash.
 fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::rename(from, to)?;
+    let step = |what: &str, e: std::io::Error| std::io::Error::new(e.kind(), format!("{what} {}: {e}", to.display()));
+    rename(from, to).map_err(|e| step("rename over", e))?;
     let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
-    options.open(dir)?.sync_all()
+    options.open(dir).and_then(|d| d.sync_all()).map_err(|e| step("flush the folder of", e))
 }
 
 #[cfg(windows)]

@@ -5,6 +5,7 @@ import { connect } from "websocket";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { AttachedKind } from "../protocol/AttachedKind";
 import type { Create } from "../protocol/Create";
+import type { DeployState } from "../protocol/DeployState";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Failure } from "../protocol/Failure";
 import type { Frame } from "../protocol/Frame";
@@ -58,7 +59,7 @@ const ERROR_KINDS = one<ErrorKind>({
   skill_not_found: 1, automation_not_found: 1, not_worker: 1, builtin: 1, duplicate: 1, invalid: 1, not_installed: 1, agent_disabled: 1,
   unknown_model: 1, model_disabled: 1, unusable: 1, needs_login: 1, missing_executable: 1, no_load: 1, no_fork: 1, mode_missing: 1,
   worker_mode_required: 1, config_rejected: 1, acp_session: 1, mode_locked: 1, mode_lost: 1, process_group: 1, agent: 1, store: 1, file_not_found: 1,
-  outside_dir: 1, not_file: 1, too_large: 1, not_text: 1, control_chars: 1, no_git: 1, no_checkpoint: 1, git: 1, io: 1
+  outside_dir: 1, not_file: 1, too_large: 1, not_text: 1, control_chars: 1, no_git: 1, no_checkpoint: 1, git: 1, io: 1, cancelled: 1
 });
 const list = (c: Check): Check => (v) => Array.isArray(v) && v.every(c);
 const obj = (fields: Record<string, Check>): Check => (v) =>
@@ -193,6 +194,12 @@ export class Core {
   readonly automationsError = signal<string | null>(null);
   /** Why Core's automation scheduler is paused, from its hello and each automation push; null while it runs. */
   readonly automationsHalted = signal<string | null>(null);
+  /** Where `link.deploy` stands as Core holds it, from its hello and pushes. */
+  readonly deploy = signal<DeployState | null>(null);
+  /** Whether this app's `link.deploy` call is out. */
+  readonly deployStarting = signal(false);
+  /** Why this app's last `link.deploy` call was refused; null once one is accepted. */
+  readonly deployRefused = signal<string | null>(null);
   /** Pushes seen: a list reply that crossed a push is older than it. */
   private automationPushes = 0;
   private link: Link | null = null;
@@ -273,6 +280,7 @@ export class Core {
       this.link = null;
       this.synced = false;
       this.listed.set(false);
+      this.deploy.set(null);
       for (const waiter of this.waiting.values()) waiter.reject(new Error("core: connection closed"));
       this.waiting.clear();
       if (!this.stopped) {
@@ -384,6 +392,21 @@ export class Core {
     return { session: this.confirmed.get(created.id) ?? created, live: true };
   }
 
+  /** Asks Core to start `link.deploy`; its steps and outcome arrive in `deploy`. */
+  async startDeploy(): Promise<void> {
+    if (this.deployStarting()) return;
+    this.deployStarting.set(true);
+    this.deployRefused.set(null);
+    try {
+      await this.call("link.deploy");
+    } catch (e) {
+      console.error(`core: link.deploy failed: ${e}`);
+      this.deployRefused.set(e instanceof Failed ? e.failure.message : String(e));
+    } finally {
+      this.deployStarting.set(false);
+    }
+  }
+
   async call<M extends Method>(method: M, ...params: Params<M> extends undefined ? [] : [Params<M>]): Promise<Result<M>> {
     const link = this.link;
     if (!link || this.state() !== "open") throw new Error(`core: ${method} while not connected`);
@@ -461,6 +484,7 @@ export class Core {
       case "hello":
         this.outdated.set(frame.version < VERSION);
         this.automationsHalted.set(frame.halted ?? null);
+        this.deploy.set(frame.deploy ?? null);
         if (frame.version !== VERSION) {
           console.error(`core: protocol version ${frame.version}, this app speaks ${VERSION}`);
           this.drop(link);
@@ -510,6 +534,9 @@ export class Core {
         return;
       case "halted":
         this.automationsHalted.set(frame.halted ?? null);
+        return;
+      case "deploy":
+        this.deploy.set(frame.deploy ?? null);
         return;
       default:
         throw new Error(`unknown frame type ${(frame as { type?: unknown }).type}`);
