@@ -539,7 +539,7 @@
 - [!] T153 调度器写盘失败可见：`automations.json` 写失败后调度停在原地（防重复）并把原因推给前端，自动化页显示（文案 writer）；写盘恢复后调度恢复。
   - 已做：写盘失败（含运行失败原因的写盘）暂停并重试同一条记录，期间不开别的运行；暂停原因经独立的 `halted` 帧推送（不读列表），hello 带当前原因，自动化页显示，恢复后清除。
   - 未解决（reviewer 第 3 轮）：`schedule.rs` `fire` 用开运行前取的时刻记 `last`；`open_run` 耗时超过规则间隔（最短 5 分钟）时，记下的下次时刻已过，恢复后立即再开同一自动化。需在开运行后取时刻，取时失败按待记录处理。
-- [ ] T154 每 agent 技能（问题 1 Core，A90）：`skills.list` 带 agent，按 agent 目录扫描；停用名单分目录；`/` 菜单、`use_skill` 与技能附件用会话 agent 的目录；重生成 TS 类型。
+- [x] T154 每 agent 技能（问题 1 Core，A90）：`skills.list` 带 agent，按 agent 目录扫描；停用名单分目录；`/` 菜单、`use_skill` 与技能附件用会话 agent 的目录；重生成 TS 类型。
 - [ ] T155 追问选模型（问题 6）：`followup.ask` 带可选模型与强度（同 agent 已启用模型），分叉副本按所选设定；追问面板加模型选择（与输入区同一选择器）。
 - [ ] T156 遗留加固：写文件 fsync（文件与目录）；Windows 上令牌文件只授当前用户访问；拒绝 UNC 路径（会话文件夹、`dirs.list`）；拒绝 `http://` hub 地址（回环除外）；`release.yml` 的 checkout 设 `persist-credentials: false`。
 

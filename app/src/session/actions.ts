@@ -177,7 +177,7 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
   /** Skills switches in flight per machine: lists wait for them, and read again when the last one settles. */
   const skillsFlying = signal<ReadonlyMap<string, number>>(new Map());
   const skillsMark = (machineId: string, by: number) => skillsFlying.set(new Map(skillsFlying()).set(machineId, (skillsFlying().get(machineId) ?? 0) + by));
-  /** Why the last switch of a skill name on a machine failed, by `machine\nname`; its next switch clears it. */
+  /** Why the last switch of a skill name on a machine failed, by `machine\nagent\nname`; its next switch clears it. */
   const skillsFailed = signal<ReadonlyMap<string, string>>(new Map());
   const skillsFail = (key: string, why: string | null) => {
     const next = new Map(skillsFailed());
@@ -185,13 +185,13 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     else next.set(key, why);
     skillsFailed.set(next);
   };
-  /** Every page of `skills.list` for `folder` (every folder with a session when none). */
-  const everySkill = async (machineId: string, folder: string | null): Promise<SkillEntry[]> => {
+  /** Every page of `skills.list` from `agent`'s skills folders for `folder` (every folder with a session when none). */
+  const everySkill = async (machineId: string, agent: string, folder: string | null): Promise<SkillEntry[]> => {
     const all: SkillEntry[] = [];
     let after: string | undefined;
     for (;;) {
       if (after !== undefined && (skillsFlying().get(machineId) ?? 0) > 0) throw new Error("skills.list stopped: a skills switch is in flight");
-      const page = await requireCore(machineId).call("skills.list", { ...(folder ? { folder } : {}), ...(after ? { after } : {}) });
+      const page = await requireCore(machineId).call("skills.list", { agent, ...(folder ? { folder } : {}), ...(after ? { after } : {}) });
       all.push(...page.skills);
       if (!page.more || !page.skills.length) return all;
       after = page.skills[page.skills.length - 1].path;
@@ -216,16 +216,16 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
       Promise.resolve().then(() => requireCore(target.machine).call("session.update", { session: target.session, ...change })),
     git: (target: FilesTarget, action: GitAction) => Promise.resolve().then(() => requireCore(target.machine).call("session.git", { session: target.session, action })),
     turnDiff: (target: FilesTarget, turn: number) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session, turn })),
-    /** The enabled, usable skills for `folder` (the user's only when none), a folder's before the user's of the same name. */
-    listSkills: async (machineId: string, folder: string | null): Promise<SkillEntry[]> => {
-      const all = await everySkill(machineId, folder);
+    /** The enabled, usable skills of `agent` for `folder` (the user's only when none), a folder's before the user's of the same name. */
+    listSkills: async (machineId: string, agent: string, folder: string | null): Promise<SkillEntry[]> => {
+      const all = await everySkill(machineId, agent, folder);
       const seen = new Set<string>();
       return all.filter((s) => s.enabled && !s.problem && (folder ? true : !s.folder) && !seen.has(s.name) && seen.add(s.name));
     },
-    /** Every skill the settings page shows: the user's and those of each folder with a session. */
-    listAllSkills: (machineId: string) => everySkill(machineId, null),
+    /** Every skill of `agent` the settings page shows: the user's and those of each folder with a session. */
+    listAllSkills: (machineId: string, agent: string) => everySkill(machineId, agent, null),
     switchSkill: async (machineId: string, change: SkillSwitch) => {
-      const key = `${machineId}\n${change.name}`;
+      const key = `${machineId}\n${change.agent}\n${change.name}`;
       skillsMark(machineId, 1);
       skillsFail(key, null);
       try {
@@ -238,7 +238,7 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
       }
     },
     skillsSwitching: (machineId: string) => (skillsFlying().get(machineId) ?? 0) > 0,
-    skillsFailure: (machineId: string, name: string) => skillsFailed().get(`${machineId}\n${name}`) ?? null,
+    skillsFailure: (machineId: string, agent: string, name: string) => skillsFailed().get(`${machineId}\n${agent}\n${name}`) ?? null,
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),
     loginAgent: (machineId: string, agentId: string, method: string) => catalogs.fetchAgentCatalog(machineId, agentId, true, method),

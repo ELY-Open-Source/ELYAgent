@@ -28,11 +28,11 @@ test("I80 skills property: the / menu's skills are every page's enabled, usable 
       },
     } as unknown as Core;
     const rpc = createMachineRpc(() => core, {} as ReturnType<typeof machineCatalogs>);
-    const got = await rpc.listSkills("m", folder);
+    const got = await rpc.listSkills("m", "codex", folder);
     const seen = new Set<string>();
     const want = all.filter((s) => s.enabled && !s.problem && (folder !== null || !s.folder) && !seen.has(s.name) && Boolean(seen.add(s.name)));
     expect(got).toEqual(want);
-    expect(asked.every((p) => (p as { folder?: string }).folder === (folder ?? undefined))).toBe(true);
+    expect((asked as { agent: string; folder?: string }[]).every((p) => p.agent === "codex" && p.folder === (folder ?? undefined))).toBe(true);
   });
 });
 
@@ -48,7 +48,7 @@ test("per machine, a skills switch is in flight from its call until it settles, 
       if (rng.bool() || settle.length === 0) {
         const machine = rng.pick(machines);
         log.push(`switch ${machine}`);
-        const done = rpc.switchSkill(machine, { name: "x", enabled: rng.bool() }).catch(() => undefined);
+        const done = rpc.switchSkill(machine, { agent: "codex", name: "x", enabled: rng.bool() }).catch(() => undefined);
         if (machine === "off") await done;
         else (live.push({ machine, done }), flying.set(machine, flying.get(machine)! + 1));
       } else {
@@ -75,8 +75,8 @@ test("a skills list stops asking for pages once a switch on that machine is in f
     },
   } as unknown as Core;
   const rpc = createMachineRpc(() => core, {} as ReturnType<typeof machineCatalogs>);
-  const listed = rpc.listSkills("m", null);
-  void rpc.switchSkill("m", { name: "a", enabled: false });
+  const listed = rpc.listSkills("m", "codex", null);
+  void rpc.switchSkill("m", { agent: "codex", name: "a", enabled: false });
   first();
   await expect(listed).rejects.toThrow("a skills switch is in flight");
   expect(asked).toEqual(["skills.list", "skills.update"]);

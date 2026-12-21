@@ -48,6 +48,12 @@ export type SessionComposerDeps = {
 export function createSessionComposer(deps: SessionComposerDeps): (compact?: () => boolean, height?: () => number) => JSX.Element {
   const { selected, session, draft, catalogs, rpc, actions, online } = deps;
   const answers = answerLog();
+  /** The agent the prompt goes to: the session's, or the draft's pick. */
+  const sentAgent = () => {
+    if (selected()) return session()?.agent ?? null;
+    const cur = draft.current();
+    return pickAgent(agentChoices(catalogs.agents()), cur.agent, cur.model)?.agent ?? null;
+  };
   const asks = computed<Ask[]>(() => {
     const ids = session()?.permits ?? [];
     const sel = selected();
@@ -97,22 +103,22 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       commands={() => {
         if (selected()) return session()?.commands ?? [];
         const machine = draft.machine()?.id;
-        const cur = draft.current();
-        const agent = pickAgent(agentChoices(catalogs.agents()), cur.agent, cur.model)?.agent ?? null;
-        return recentCommands(deps.machines().find((m) => m.machine.id === machine)?.sessions ?? [], agent, cur.dir);
+        return recentCommands(deps.machines().find((m) => m.machine.id === machine)?.sessions ?? [], sentAgent(), draft.current().dir);
       }}
       skills={{
         source: () => {
           const cur = selected();
           const machine = cur?.machine ?? draft.machine()?.id ?? "";
-          if (machine && (!deps.machines().some((m) => m.machine.id === machine && m.machine.online) || rpc.skillsSwitching(machine))) return null;
-          return `${machine}\n${cur ? (session()?.dir ?? "") : draft.current().dir}`;
+          const agent = sentAgent();
+          if (agent === null || (machine && (!deps.machines().some((m) => m.machine.id === machine && m.machine.online) || rpc.skillsSwitching(machine)))) return null;
+          return `${machine}\n${agent}\n${cur ? (session()?.dir ?? "") : draft.current().dir}`;
         },
         list: () => {
           const cur = selected();
           const machine = cur?.machine ?? draft.machine()?.id;
-          if (!machine) return Promise.reject(new Error("no machine for the skills list"));
-          return rpc.listSkills(machine, cur ? (session()?.dir ?? null) : draft.current().dir || null);
+          const agent = sentAgent();
+          if (!machine || agent === null) return Promise.reject(new Error("no machine or agent for the skills list"));
+          return rpc.listSkills(machine, agent, cur ? (session()?.dir ?? null) : draft.current().dir || null);
         },
       }}
       context={() => (selected() ? (session()?.context ?? null) : null)}

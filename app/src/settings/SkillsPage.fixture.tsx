@@ -87,7 +87,7 @@ function App() {
   return (
     <View class="bg-background" style={{ flex: 1, padding: 16, gap: 8 }}>
       <Scroll testID="settings-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0 }}>
-        {shown() ? <SkillsPage machineId={machine} online={() => up()} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} /> : null}
+        {shown() ? <SkillsPage machineId={machine} agent={() => "codex"} online={() => up()} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} /> : null}
       </Scroll>
       <Text testID="log">{`log:${log().join("|")}`}</Text>
     </View>

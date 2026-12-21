@@ -90,7 +90,7 @@ async fn t113_ely_mcp_manages_the_folder_automations_and_loads_skills() {
     let person = client.ok("session.create", json!({"dir": project, "agent": "runner", "text": "hi"})).await;
     let elsewhere = json!({"name": "elsewhere", "prompt": "p", "dir": other, "agent": "runner", "rule": {"kind": "every", "minutes": 60}, "enabled": false});
     let elsewhere = client.ok("automations.save", elsewhere).await["automation"]["id"].as_str().unwrap().to_owned();
-    client.ok("skills.update", json!({"name": "off", "enabled": false})).await;
+    client.ok("skills.update", json!({"agent": "runner", "name": "off", "enabled": false})).await;
     let alias = json!({"name": "alias", "prompt": "p", "dir": other.join("..").join("project"), "agent": "runner", "rule": {"kind": "every", "minutes": 60}, "enabled": false});
     client.ok("automations.save", alias).await;
 

@@ -166,13 +166,13 @@ impl Core {
                     Some(folder) => (vec![folder], true),
                     None => (self.sessions.list().into_iter().map(|m| m.dir.display().to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect(), false),
                 };
-                let after = q.after;
-                let (skills, more) = blocking("skills.list", move || skills::list(&dir, Some(&home), &folders, one).and_then(|all| skills::page(all, after.as_deref())).map_err(Failure::from)).await?;
+                let (after, which) = (q.after, skills::Dir::of(&q.agent));
+                let (skills, more) = blocking("skills.list", move || skills::list(&dir, Some(&home), &folders, which, one).and_then(|all| skills::page(all, after.as_deref())).map_err(Failure::from)).await?;
                 Ok(Reply::SkillsList(SkillPage { skills, more }))
             }
             Call::SkillsUpdate(s) => {
                 let dir = self.dir.clone();
-                blocking("skills.update", move || skills::set(&dir, &s.name, s.enabled).map_err(Failure::from)).await.map(|()| Reply::SkillsUpdate)
+                blocking("skills.update", move || skills::set(&dir, skills::Dir::of(&s.agent), &s.name, s.enabled).map_err(Failure::from)).await.map(|()| Reply::SkillsUpdate)
             }
             Call::AutomationsList => {
                 let dir = self.dir.clone();

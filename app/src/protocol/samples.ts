@@ -623,12 +623,15 @@ export const requests: Request[] = [
   {
     "id": 61,
     "method": "skills.list",
-    "params": {}
+    "params": {
+      "agent": "claude"
+    }
   },
   {
     "id": 62,
     "method": "skills.list",
     "params": {
+      "agent": "codex",
       "folder": "f",
       "after": "p"
     }
@@ -637,6 +640,7 @@ export const requests: Request[] = [
     "id": 63,
     "method": "skills.update",
     "params": {
+      "agent": "claude",
       "name": "n",
       "enabled": false
     }

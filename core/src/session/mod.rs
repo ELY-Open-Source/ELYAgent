@@ -738,15 +738,15 @@ impl Sessions {
         Ok(Arc::new(Self { root: root.to_owned(), data, home: Mutex::default(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
     }
 
-    /// Sets the home whose `.agents/skills` holds the user's skills.
+    /// Sets the home whose `.claude/skills` and `.agents/skills` hold the user's skills.
     pub fn set_home(&self, home: &Path) {
         *self.home.lock().unwrap_or_else(|e| e.into_inner()) = Some(home.to_owned());
     }
 
-    /// The enabled skill `name` for a session in `folder`.
-    fn skill(&self, folder: &Path, name: &str) -> Result<crate::skills::Found, SessionError> {
+    /// The enabled skill `name` for a session of `agent` in `folder`, from that agent's skills folders.
+    fn skill(&self, folder: &Path, agent: &str, name: &str) -> Result<crate::skills::Found, SessionError> {
         let home = self.home.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        crate::skills::find(&self.data, home.as_deref(), folder, name).map_err(SessionError::Skill)
+        crate::skills::find(&self.data, home.as_deref(), folder, crate::skills::Dir::of(agent), name).map_err(SessionError::Skill)
     }
 
     pub(crate) fn set_caches(&self, path: OsString, scan: Arc<ScanCache>, catalog: Arc<CatalogCache>) {
@@ -834,7 +834,7 @@ impl Sessions {
             return Err(SessionError::NotDir(dir));
         }
         let base = files::base(&dir).map_err(SessionError::Files)?;
-        let ready = attach::check(&dir, new.attach, |name| self.skill(&dir, name))?;
+        let ready = attach::check(&dir, new.attach, |name| self.skill(&dir, &new.agent, name))?;
         let id = new_id().map_err(SessionError::Store)?;
         let at = now().map_err(SessionError::Store)?;
         let mut live = self.lock();

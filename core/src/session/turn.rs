@@ -66,8 +66,8 @@ impl Sessions {
         let message = match list.is_empty() {
             true => Message { remote, ..Message::from(text) },
             false => {
-                let dir = self.lock().get(id).filter(|s| !s.deleting).map(|s| s.meta.dir.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-                let ready = attach::check(&dir, list, |name| self.skill(&dir, name))?;
+                let (dir, agent) = self.lock().get(id).filter(|s| !s.deleting).map(|s| (s.meta.dir.clone(), s.meta.agent.clone())).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+                let ready = attach::check(&dir, list, |name| self.skill(&dir, &agent, name))?;
                 Message { text, files: attach::store(&self.root.join(id), ready)?, remote }
             }
         };
@@ -452,8 +452,8 @@ impl Sessions {
             let parts = match files.is_empty() {
                 true => Vec::new(),
                 false => {
-                    let dir = self.lock().get(id).map(|s| s.meta.dir.clone()).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
-                    match attach::parts(&self.root.join(id), &dir, &files, agent.conn.images(), |name| self.skill(&dir, name)) {
+                    let (dir, named) = self.lock().get(id).map(|s| (s.meta.dir.clone(), s.meta.agent.clone())).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
+                    match attach::parts(&self.root.join(id), &dir, &files, agent.conn.images(), |name| self.skill(&dir, &named, name)) {
                         Ok(parts) => parts,
                         Err(e) => return Ok(TurnEnd { refused: Some(e), ..TurnEnd::default() }),
                     }

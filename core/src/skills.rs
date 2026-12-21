@@ -41,11 +41,52 @@ impl fmt::Display for SkillError {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// The skills folder an agent reads: Claude Code its own, every other agent the shared one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    Claude,
+    Agents,
+}
+
+impl Dir {
+    /// The folder of the agent `id`; by the built-in id, since the folder is the agent's own convention.
+    pub fn of(id: &str) -> Self {
+        if id == "claude" { Self::Claude } else { Self::Agents }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Agents => "agents",
+        }
+    }
+
+    fn hidden(self) -> &'static str {
+        match self {
+            Self::Claude => ".claude",
+            Self::Agents => ".agents",
+        }
+    }
+}
+
+/// Turned-off names by folder key; a bare list is the file Core wrote while it read only `.agents/skills`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Off {
+    Dirs(BTreeMap<String, BTreeSet<String>>),
+    Agents(BTreeSet<String>),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Stored {
+struct Saved {
     #[serde(default)]
-    disabled: BTreeSet<String>,
+    disabled: Option<Off>,
+}
+
+#[derive(Serialize)]
+struct Stored {
+    disabled: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -61,18 +102,33 @@ pub struct Found {
     size: u64,
 }
 
-/// `<base>/.agents/skills`.
-pub fn root(base: &Path) -> PathBuf {
-    base.join(".agents").join("skills")
+/// `<base>/.claude/skills` or `<base>/.agents/skills`.
+pub fn root(base: &Path, dir: Dir) -> PathBuf {
+    base.join(dir.hidden()).join("skills")
 }
 
-fn off(data: &Path) -> Result<BTreeSet<String>, SkillError> {
+/// Every folder's turned-off names, keyed `claude` or `agents`.
+fn stored(data: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, SkillError> {
     let file = data.join(FILE);
-    match bytes(&file) {
-        Ok(body) => serde_json::from_slice::<Stored>(&body).map(|s| s.disabled).map_err(|e| SkillError::Invalid(format!("{}: {e}", file.display()))),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(BTreeSet::new()),
-        Err(e) => Err(SkillError::Io(format!("read {}: {e}", file.display()))),
+    let body = match bytes(&file) {
+        Ok(body) => body,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(SkillError::Io(format!("read {}: {e}", file.display()))),
+    };
+    let read = serde_json::from_slice::<Saved>(&body).map_err(|e| SkillError::Invalid(format!("{}: {e}", file.display())))?;
+    let all = match read.disabled {
+        None => BTreeMap::new(),
+        Some(Off::Agents(names)) => BTreeMap::from([(Dir::Agents.key().to_owned(), names)]),
+        Some(Off::Dirs(all)) => all,
+    };
+    if let Some(key) = all.keys().find(|k| ![Dir::Claude.key(), Dir::Agents.key()].contains(&k.as_str())) {
+        return Err(SkillError::Invalid(format!("{}: {key:?} is not a skills folder; use claude or agents", file.display())));
     }
+    Ok(all)
+}
+
+fn off(data: &Path, dir: Dir) -> Result<BTreeSet<String>, SkillError> {
+    Ok(stored(data)?.remove(dir.key()).unwrap_or_default())
 }
 
 /// A name Core can store and match: trimmed, without control characters, at most 64 characters.
@@ -80,25 +136,27 @@ fn usable(name: &str) -> bool {
     !name.is_empty() && name.trim() == name && !name.chars().any(char::is_control) && name.chars().count() <= NAME
 }
 
-/// Turns the skill `name` on or off in every folder.
-pub fn set(data: &Path, name: &str, enabled: bool) -> Result<(), SkillError> {
+/// Turns the skill `name` of the `dir` folders on or off, in the user's and every session's.
+pub fn set(data: &Path, dir: Dir, name: &str, enabled: bool) -> Result<(), SkillError> {
     static WRITE: Mutex<()> = Mutex::new(());
     if !usable(name) {
         return Err(SkillError::Invalid(format!("{name:?} is not a skill name")));
     }
     let _write = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut disabled = off(data)?;
+    let mut all = stored(data)?;
+    let disabled = all.entry(dir.key().to_owned()).or_default();
     let changed = if enabled { disabled.remove(name) } else { disabled.insert(name.to_owned()) };
+    all.retain(|_, names| !names.is_empty());
     if changed {
         let file = data.join(FILE);
-        let body = serde_json::to_vec_pretty(&Stored { disabled }).map_err(|e| SkillError::Io(format!("encode {}: {e}", file.display())))?;
+        let body = serde_json::to_vec_pretty(&Stored { disabled: all }).map_err(|e| SkillError::Io(format!("encode {}: {e}", file.display())))?;
         if body.len() as u64 > LARGEST {
             warn!(skill = %name, bytes = body.len(), "the list of turned-off skills would pass its limit; not written");
             return Err(SkillError::Invalid(format!("{} would pass {LARGEST} bytes; turn some skills back on first", file.display())));
         }
         home::write_file(&file, &body).map_err(|e| SkillError::Io(format!("write {}: {e}", file.display())))?;
     }
-    info!(skill = %name, enabled, changed, "skill switched");
+    info!(skill = %name, dir = dir.key(), enabled, changed, "skill switched");
     Ok(())
 }
 
@@ -154,9 +212,9 @@ fn read(file: &Path) -> Result<(String, String, String, u64), String> {
     Ok((name, description, body, size))
 }
 
-/// The skills under `base/.agents/skills`; `folder` marks `base` as a session folder, not the user's home.
-fn scan(base: &Path, folder: bool, disabled: &BTreeSet<String>) -> Result<Vec<Found>, SkillError> {
-    let dir = root(base);
+/// The skills under `root(base, which)`; `folder` marks `base` as a session folder, not the user's home.
+fn scan(base: &Path, which: Dir, folder: bool, disabled: &BTreeSet<String>) -> Result<Vec<Found>, SkillError> {
+    let dir = root(base, which);
     let Some(text) = base.to_str() else {
         warn!(path = %dir.display(), "skills under a path that is not UTF-8 are not listed");
         return Ok(Vec::new());
@@ -214,15 +272,15 @@ fn scan(base: &Path, folder: bool, disabled: &BTreeSet<String>) -> Result<Vec<Fo
     Ok(found)
 }
 
-/// The skills of `home` and of each folder in path order; with `one` set a usable folder skill hides the user's of its name.
-pub fn list(data: &Path, home: Option<&Path>, folders: &[String], one: bool) -> Result<Vec<SkillEntry>, SkillError> {
-    let disabled = off(data)?;
+/// The `dir` skills of `home` and of each folder in path order; with `one` set a usable folder skill hides the user's of its name.
+pub fn list(data: &Path, home: Option<&Path>, folders: &[String], dir: Dir, one: bool) -> Result<Vec<SkillEntry>, SkillError> {
+    let disabled = off(data, dir)?;
     let mut mine = Vec::new();
     for folder in folders {
-        mine.extend(scan(Path::new(folder), true, &disabled)?);
+        mine.extend(scan(Path::new(folder), dir, true, &disabled)?);
     }
     let user = match home {
-        Some(home) => scan(home, false, &disabled)?,
+        Some(home) => scan(home, dir, false, &disabled)?,
         None => Vec::new(),
     };
     let user: Vec<Found> = user.into_iter().filter(|u| !one || !mine.iter().any(|m| m.entry.problem.is_none() && m.entry.name == u.entry.name)).collect();
@@ -247,12 +305,12 @@ pub fn page(all: Vec<SkillEntry>, after: Option<&str>) -> Result<(Vec<SkillEntry
     Ok((page, false))
 }
 
-/// The enabled, usable skill `name` for a session in `folder`, the folder's before the user's.
-pub fn find(data: &Path, home: Option<&Path>, folder: &Path, name: &str) -> Result<Found, SkillError> {
-    let disabled = off(data)?;
-    let mut sources = vec![scan(folder, true, &disabled)?];
+/// The enabled, usable `dir` skill `name` for a session in `folder`, the folder's before the user's.
+pub fn find(data: &Path, home: Option<&Path>, folder: &Path, dir: Dir, name: &str) -> Result<Found, SkillError> {
+    let disabled = off(data, dir)?;
+    let mut sources = vec![scan(folder, dir, true, &disabled)?];
     if let Some(home) = home {
-        sources.push(scan(home, false, &disabled)?);
+        sources.push(scan(home, dir, false, &disabled)?);
     }
     let mut broken = None;
     for found in sources.into_iter().flatten().filter(|f| f.entry.name == name) {

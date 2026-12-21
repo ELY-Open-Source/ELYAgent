@@ -463,6 +463,8 @@ pub struct Named {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SkillsQuery {
+    /// The agent whose skills folders are read: `.claude/skills` for Claude Code, `.agents/skills` for the rest.
+    pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub folder: Option<String>,
@@ -472,9 +474,10 @@ pub struct SkillsQuery {
     pub after: Option<String>,
 }
 
-/// Turns a skill on or off by name, in every folder.
+/// Turns a skill of `agent`'s skills folders on or off by name, in the user's and every session's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SkillSwitch {
+    pub agent: String,
     pub name: String,
     pub enabled: bool,
 }

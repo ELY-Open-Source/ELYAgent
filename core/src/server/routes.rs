@@ -245,14 +245,14 @@ async fn skills(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<So
         Err(e) => return e,
     };
     info!(%peer, session = %r.session, name = ?r.name, "skills from a session");
-    let folder = match core.sessions.meta(&r.session) {
-        Ok(meta) => meta.dir,
+    let (folder, which) = match core.sessions.meta(&r.session) {
+        Ok(meta) => (meta.dir, crate::skills::Dir::of(&meta.agent)),
         Err(e) => return Json(SkillReply::Error(e.to_string())).into_response(),
     };
     let (data, home) = (core.dir.clone(), core.home.clone());
     let reply = tokio::task::spawn_blocking(move || match r.name {
-        None => crate::skills::list(&data, Some(&home), &[folder.display().to_string()], true).map(|all| SkillReply::Listed(all.into_iter().filter(|s| s.enabled && s.problem.is_none()).collect())),
-        Some(name) => crate::skills::find(&data, Some(&home), &folder, &name).map(|f| SkillReply::Skill { name: f.entry.name.clone(), dir: f.entry.path.clone(), body: f.body().to_owned() }),
+        None => crate::skills::list(&data, Some(&home), &[folder.display().to_string()], which, true).map(|all| SkillReply::Listed(all.into_iter().filter(|s| s.enabled && s.problem.is_none()).collect())),
+        Some(name) => crate::skills::find(&data, Some(&home), &folder, which, &name).map(|f| SkillReply::Skill { name: f.entry.name.clone(), dir: f.entry.path.clone(), body: f.body().to_owned() }),
     })
     .await;
     let reply = match reply {

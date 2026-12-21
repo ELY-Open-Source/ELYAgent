@@ -12,13 +12,15 @@ const small = { fontSize: type.small.size, lineHeight: type.small.line } as cons
 
 export type SkillsPageProps = {
   machineId: () => string | null;
+  /** The agent whose skills folders the page lists. */
+  agent: () => string | null;
   online: (machineId: string | null) => boolean;
-  onList: (machineId: string) => Promise<SkillEntry[]>;
+  onList: (machineId: string, agent: string) => Promise<SkillEntry[]>;
   onSwitch: (machineId: string, change: SkillSwitch) => Promise<void>;
   /** A switch on the machine is in flight, from this page or not. */
   switching: (machineId: string) => boolean;
-  /** Why the last switch of `name` on the machine failed; its next switch clears it. */
-  failure: (machineId: string, name: string) => string | null;
+  /** Why the last switch of the agent's `name` on the machine failed; its next switch clears it. */
+  failure: (machineId: string, agent: string, name: string) => string | null;
 };
 
 /** One source of skills: the user's own (`folder` null) or a session folder's. */
@@ -44,18 +46,19 @@ export function SkillsPage(props: SkillsPageProps) {
   let listSeq = 0;
   let active: string | null = null;
 
-  /** What the list is read for; it changes only on a machine switch, a connect or disconnect, the first switch starting or the last one settling. */
+  /** What the list is read for; it changes only on a machine or agent switch, a connect or disconnect, the first switch starting or the last one settling. */
   const want = computed(() => {
     const id = props.machineId();
-    return { id, ready: props.online(id) && id !== null && !props.switching(id) };
-  }, { equals: (a, b) => a.id === b.id && a.ready === b.ready });
+    const agent = props.agent();
+    return { id, agent, ready: props.online(id) && id !== null && agent !== null && !props.switching(id) };
+  }, { equals: (a, b) => a.id === b.id && a.agent === b.agent && a.ready === b.ready });
 
   effect(() => {
-    const { id, ready } = want();
+    const { id, agent, ready } = want();
     const seq = ++listSeq;
     untracked(() => {
-      if (id !== active) {
-        active = id;
+      if (`${id}\n${agent}` !== active) {
+        active = `${id}\n${agent}`;
         skills.set([]);
         loaded.set(false);
       }
@@ -63,8 +66,8 @@ export function SkillsPage(props: SkillsPageProps) {
       listError.set(null);
       loading.set(ready);
     });
-    if (!ready || id === null) return;
-    untracked(() => props.onList(id)).then(
+    if (!ready || id === null || agent === null) return;
+    untracked(() => props.onList(id, agent)).then(
       (list) => {
         if (seq !== listSeq) return;
         skills.set(list);
@@ -74,7 +77,7 @@ export function SkillsPage(props: SkillsPageProps) {
       },
       (e) => {
         if (seq !== listSeq) return;
-        console.error(`skills: skills.list failed for ${id}: ${e}`);
+        console.error(`skills: skills.list of ${agent} failed for ${id}: ${e}`);
         listError.set(detail(e));
         loading.set(false);
       },
@@ -131,8 +134,8 @@ export function SkillsPage(props: SkillsPageProps) {
   function SkillRow(p: { skill: () => SkillEntry; first: () => boolean }) {
     const path = untracked(p.skill).path;
     const failure = computed(() => {
-      const id = props.machineId();
-      return id === null ? null : props.failure(id, p.skill().name);
+      const { id, agent } = want();
+      return id === null || agent === null ? null : props.failure(id, agent, p.skill().name);
     });
     return (
       <View
@@ -161,7 +164,10 @@ export function SkillsPage(props: SkillsPageProps) {
             checked={() => p.skill().enabled}
             disabled={() => !fresh()}
             accessibilityLabel={t("skills.enabled", { name: p.skill().name })}
-            onChange={(enabled) => flip({ name: p.skill().name, enabled })}
+            onChange={(enabled) => {
+              const agent = want().agent;
+              if (agent !== null) flip({ agent, name: p.skill().name, enabled });
+            }}
           />
         )}
       </View>

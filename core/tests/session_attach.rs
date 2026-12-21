@@ -189,7 +189,7 @@ async fn t110_a_skill_reaches_the_agent_as_one_text_block_and_the_thread_keeps_i
     skill(&home, "off", "OFF-BODY");
     let sessions = open(&root, &[]);
     sessions.set_home(&home);
-    ely::skills::set(&root, "off", false).unwrap();
+    ely::skills::set(&root, ely::skills::Dir::Agents, "off", false).unwrap();
     let meta = sessions.create(new(&project, "use it", vec![Attach::Skill { name: "demo".into() }])).unwrap();
     settled(&sessions, &meta.id).await;
     sessions.send(&meta.id, "again".into(), vec![Attach::Skill { name: "only".into() }], false).unwrap();
@@ -231,7 +231,7 @@ async fn t110_a_skill_turned_off_while_the_turn_waits_for_its_config_is_not_sent
         assert!(start.elapsed() < Duration::from_secs(30), "the model switch never reached the gate");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    ely::skills::set(&root, "demo", false).unwrap();
+    ely::skills::set(&root, ely::skills::Dir::Agents, "demo", false).unwrap();
     fs::write(gate.join("release-m2"), b"1").unwrap();
     let ended = settled(&sessions, &meta.id).await;
     let events = kinds(&sessions, &meta.id);
@@ -263,7 +263,7 @@ async fn t114_a_local_refusal_naming_a_rate_limit_is_no_usage_limit() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     sessions.set_goal(&meta.id, true, false, None).unwrap();
-    ely::skills::set(&root, "rate limit", false).unwrap();
+    ely::skills::set(&root, ely::skills::Dir::Agents, "rate limit", false).unwrap();
     fs::write(gate.join("release-m2"), b"1").unwrap();
     let start = Instant::now();
     let refused = loop {
