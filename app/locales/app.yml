@@ -152,9 +152,6 @@ tree.state.plan:
 onboard.title:
   en: "Get started"
   zh-CN: "开始使用"
-onboard.lead:
-  en: "Check an agent, pick a folder, and send your first message."
-  zh-CN: "检查可用 agent、选择文件夹，然后发送第一条消息。"
 onboard.step.agents:
   en: "Check agents"
   zh-CN: "检查 Agent"
@@ -179,15 +176,9 @@ onboard.agents.none:
 onboard.manage:
   en: "Manage agents"
   zh-CN: "管理 Agent"
-onboard.folder.none:
-  en: "Choose a folder from the input bar below."
-  zh-CN: "在下方输入区选择一个项目文件夹。"
 onboard.folder.chosen:
   en: "Selected: %{folder}"
   zh-CN: "已选文件夹：%{folder}"
-onboard.send.hint:
-  en: "Type your first message below and press Send."
-  zh-CN: "在下方输入框写下第一条消息并发送。"
 palette.title:
   en: "Command palette"
   zh-CN: "命令面板"

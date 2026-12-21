@@ -3,10 +3,10 @@ import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { needsLogin } from "../settings/AgentLogin";
 import { CHECK_POLL_MS } from "../settings/AgentsPage";
-import { ActionKey, hairline, SettingsGroup } from "../settings/controls";
+import { ActionKey, SettingsGroup } from "../settings/controls";
 import { StatusDot } from "../ui/kit";
 import { duration, NUDGE, rise } from "../ui/motion";
-import { columnPadX, content, radius, row, space, type } from "../ui/tokens";
+import { columnPadX, content, row, space, type } from "../ui/tokens";
 import { folderName } from "./model";
 
 export type OnboardingProps = {
@@ -33,7 +33,7 @@ export function agentStatus(info: AgentInfo): Status {
 const small = { fontSize: type.small.size, lineHeight: type.small.line };
 
 /** One numbered step: its key cap lights once the step is done. */
-function Step(props: { n: number; title: string; done: () => boolean; children: JSX.Element }) {
+function Step(props: { n: number; title: string; done: () => boolean; children?: JSX.Element }) {
   return (
     <View testID={`onboard-step-${props.n}`} style={{ flexDirection: "row", gap: space(3), padding: space(4) }}>
       <View
@@ -42,9 +42,6 @@ function Step(props: { n: number; title: string; done: () => boolean; children: 
         style={{
           width: row.text,
           height: row.text,
-          borderRadius: radius.key,
-          borderWidth: 1,
-          borderColor: props.done() ? token("accent") : hairline(),
           alignItems: "center",
           justifyContent: "center",
         }}
@@ -57,7 +54,7 @@ function Step(props: { n: number; title: string; done: () => boolean; children: 
         <Text class="text-foreground" style={{ fontSize: type.bodyStrong.size, lineHeight: row.text, fontWeight: type.bodyStrong.weight }}>
           {props.title}
         </Text>
-        {props.children}
+        {props.children ?? null}
       </View>
     </View>
   );
@@ -89,14 +86,9 @@ export function Onboarding(props: OnboardingProps) {
           translate: [0, offset],
         }}
       >
-        <View style={{ gap: space(1) }}>
-          <Text testID="onboard-title" class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight }}>
-            {t("onboard.title")}
-          </Text>
-          <Text class="text-muted-foreground" style={small}>
-            {t("onboard.lead")}
-          </Text>
-        </View>
+        <Text testID="onboard-title" class="text-foreground" style={{ fontSize: type.title.size, lineHeight: type.title.line, fontWeight: type.title.weight }}>
+          {t("onboard.title")}
+        </Text>
         <SettingsGroup>
           <Step n={1} title={t("onboard.step.agents")} done={ready}>
             {props.failed() ? (
@@ -131,15 +123,13 @@ export function Onboarding(props: OnboardingProps) {
             </View>
           </Step>
           <Step n={2} title={t("onboard.step.folder")} done={() => props.dir() !== ""}>
-            <Text testID="onboard-folder" class="text-muted-foreground" style={{ ...small, numberOfLines: 1 }}>
-              {props.dir() === "" ? t("onboard.folder.none") : t("onboard.folder.chosen", { folder: folderName(props.dir()) })}
-            </Text>
+            {props.dir() === "" ? null : (
+              <Text testID="onboard-folder" class="text-muted-foreground" style={{ ...small, numberOfLines: 1 }}>
+                {t("onboard.folder.chosen", { folder: folderName(props.dir()) })}
+              </Text>
+            )}
           </Step>
-          <Step n={3} title={t("onboard.step.send")} done={() => false}>
-            <Text class="text-muted-foreground" style={small}>
-              {t("onboard.send.hint")}
-            </Text>
-          </Step>
+          <Step n={3} title={t("onboard.step.send")} done={() => false} />
         </SettingsGroup>
       </View>
     </Scroll>

@@ -7,7 +7,7 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Dirs } from "../protocol/Dirs";
 import type { Session } from "../protocol/Session";
 import { folderName, usedDirectories } from "../session/model";
-import { hairline, rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
+import { rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
 import { stateKey, unread, type MachineSessions } from "../tree/model";
 import { Countdown, Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
@@ -85,7 +85,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
         .finally(() => flipping.set(false));
     };
     return (
-      <View testID={`automation:${a().id}`} style={{ borderTopWidth: 1, borderTopColor: hairline() }}>
+      <View testID={`automation:${a().id}`}>
         <View
           testID={`automation-row:${a().id}`}
           role="button"

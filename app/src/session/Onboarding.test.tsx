@@ -15,7 +15,7 @@ test("the first-run card lists installed agents with their state, links to the a
   expect(app.accessibility("id:onboard-status-old")!.label).toBe("Unusable");
   await app.press("id:onboard-manage");
   await app.waitFor("text:managed:1 reloads:0");
-  expect(app.texts()).toContain("Choose a folder from the input bar below.");
+  expect(app.count("id:onboard-folder")).toBe(0);
   await app.host.send("dir", "/home/me/proj");
   await app.waitFor("text:Selected: proj");
   await app.host.send("none");

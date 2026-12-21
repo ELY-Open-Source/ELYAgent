@@ -1,7 +1,6 @@
 import { token, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { ConnState } from "../net/core";
-import { hairline } from "../settings/controls";
 import { StatusDot } from "../ui/kit";
 import { press, tactile } from "../ui/motion";
 import { radius, row, space, type } from "../ui/tokens";
@@ -37,8 +36,8 @@ export function MachineCard(props: MachineCardProps) {
       onPress={props.onOpen}
       hoverStyle={{ backgroundColor: `${token("muted").slice(0, 7)}80` }}
       activeStyle={press()}
-      focusVisibleStyle={{ borderColor: token("ring") }}
-      style={{ minHeight: row.control + space(4), gap: space(0.5), paddingHorizontal: space(2), paddingVertical: space(1.5), borderWidth: 1, borderColor: hairline(), borderRadius: radius.panel, ...tactile("background-color, border-color, transform") }}
+      focusVisibleStyle={{ backgroundColor: `${token("muted").slice(0, 7)}80` }}
+      style={{ minHeight: row.control + space(4), gap: space(0.5), paddingHorizontal: space(2), paddingVertical: space(1.5), borderRadius: radius.panel, ...tactile("background-color, transform") }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
         <StatusDot label="" variant={VARIANT[core()]} size="small" />
