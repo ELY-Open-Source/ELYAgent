@@ -125,12 +125,15 @@ async fn settled(ws: &mut Ws, id: u64, session: &str) {
 }
 
 async fn create_from_session(port: u16, session: &str) -> Value {
-    let body = json!({ "op": "create", "session": session, "name": "n", "prompt": "p", "rule": { "kind": "every", "minutes": 5 } });
+    from_session(port, json!({ "op": "create", "session": session, "name": "n", "prompt": "p", "rule": { "kind": "every", "minutes": 5 } })).await
+}
+
+async fn from_session(port: u16, body: Value) -> Value {
     let res = reqwest::Client::new().post(format!("http://127.0.0.1:{port}/api/automations")).bearer_auth(TOKEN).json(&body).send().await.unwrap();
     res.json().await.unwrap()
 }
 
-/// T145 (A89): calls that change this machine's Ely settings are refused over a remote connection and served on loopback; a session prompted remotely cannot create automations until a local prompt follows.
+/// T145 (A89): calls that change this machine's Ely settings are refused over a remote connection and served on loopback; a session prompted remotely cannot create or delete automations until a local prompt follows.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remote_device_cannot_change_this_machines_ely_settings() {
     let dir = workdir("remote-tier");
@@ -191,6 +194,11 @@ async fn a_remote_device_cannot_change_this_machines_ely_settings() {
     hub.call(54, "session.send", json!({ "session": session, "text": "from the phone again" })).await;
     settled(&mut ws, 55, &session).await;
     let again = create_from_session(port, &session).await;
+    let made = from_local["saved"]["automation"]["id"].as_str().unwrap_or_default().to_owned();
+    let delete = from_session(port, json!({ "op": "delete", "session": session, "id": made })).await;
+    call_local(&mut ws, 56, "session.send", json!({ "session": session, "text": "from this machine again" })).await;
+    settled(&mut ws, 57, &session).await;
+    let delete_local = from_session(port, json!({ "op": "delete", "session": session, "id": made })).await;
 
     drop(ws);
     core.stop_link();
@@ -213,4 +221,6 @@ async fn a_remote_device_cannot_change_this_machines_ely_settings() {
     assert!(from_remote["error"].as_str().is_some_and(|e| e.contains("remote device")), "{from_remote}");
     assert!(from_local["saved"].is_object(), "a local prompt lets the session create automations: {from_local}");
     assert!(again["error"].as_str().is_some_and(|e| e.contains("remote device")), "{again}");
+    assert!(delete["error"].as_str().is_some_and(|e| e.contains("remote device")), "{delete}");
+    assert!(!made.is_empty() && delete_local["deleted"] == made.as_str(), "a local prompt lets the session delete it: {delete_local}");
 }
