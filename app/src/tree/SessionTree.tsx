@@ -27,11 +27,11 @@ import type { Update } from "../protocol/Update";
 import { hairline } from "../settings/controls";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
-import { ContextMenu, Icon, Input, MenuItem, StatusDot } from "../ui/kit";
+import { ContextMenu, Icon, Input, MenuItem } from "../ui/kit";
 import { Breath } from "../ui/running";
 import { duration, fade, press, slide, tactile } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
-import { ago, canCreate as canCreateOn, formatProgress, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, statusVariant, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
+import { ago, canCreate as canCreateOn, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
 export type SessionTreeProps = {
   machines: () => readonly MachineSessions[];
@@ -228,20 +228,15 @@ function SessionRow(
   const online = () => machine().online;
   const chosen = computed(() => props.lit() && isSelected(props.selected(), machine().id, session().id, "main"));
   const state = () => rowState(session());
-  /** What needs the user, which the row ends with ahead of Goal progress and time. */
+  /** What needs the user, which the row ends with ahead of how long ago it was active. */
   const flag = () => {
     const s = state();
     return s !== null && s in STATE_KEY ? t(STATE_KEY[s as keyof typeof STATE_KEY]) : null;
   };
   const stateText = () => t(stateKey(session()));
-  const when = () => formatProgress(session()) ?? since(session().active, props.now());
+  const when = () => since(session().active, props.now());
   const trail = () => flag() ?? when();
   const fresh = () => unread(session()) && !chosen();
-  const dot = () => {
-    const s = state();
-    if (!online()) return "offline";
-    return s === "approval" || s === "input" || s === "failed" ? "busy" : s === "plan" ? "idle" : s === "done" ? "offline" : statusVariant(session().status, true);
-  };
   const trashHover = signal(false);
   const canDelete = () => platform.desktop && Boolean(props.onDelete);
   const showDelete = () => canDelete() && online() && (props.near() === key() || props.inside() === key());
@@ -341,7 +336,7 @@ function SessionRow(
       >
         <View accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={box}>
           <View style={{ marginLeft: space(2) }}>
-            {online() && state() === "running" ? <Breath testID={`breath:${id()}`} /> : <StatusDot label="" variant={dot()} size="small" />}
+            {online() && state() === "running" ? <Breath testID={`breath:${id()}`} /> : null}
           </View>
         </View>
         <View testID={`title:${id()}`} style={{ flex: 1, minWidth: TITLE_MIN, overflow: "hidden", flexDirection: "row", alignItems: "center", gap: space(1) }}>
@@ -679,9 +674,6 @@ export function SessionTree(props: SessionTreeProps) {
               {t("automations.title")}
             </Text>
             {props.automations.unread() ? <View testID="automations-unread" class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0 }} /> : null}
-            <Text testID="automations-count" class="text-muted-foreground" style={{ ...small, flexShrink: 0, minWidth: icon.box, textAlign: "right" }}>
-              {String(props.automations.count())}
-            </Text>
           </View>
         ) : null}
         <View

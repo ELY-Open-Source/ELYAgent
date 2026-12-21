@@ -1,11 +1,11 @@
-import { expect, open, test, type App } from "nsh/test";
+import { expect, open, test, type App, type LayoutTreeNode } from "nsh/test";
 
 const SIZE = { width: 960, height: 640, platform: "windows" } as const;
 const PAY = "folder:local:/work/pay";
 const TOOLS = "folder:local:/work/tools";
 const PLAY = "folder:local:/play/pay";
 
-test("sessions sit under their folders, newest first; same-named folders show their parent; a row ends in Goal progress or how long ago it was active", async () => {
+test("sessions sit under their folders, newest first; same-named folders show their parent; a row ends in how long ago it was active", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
 
@@ -20,7 +20,7 @@ test("sessions sit under their folders, newest first; same-named folders show th
   expect(order.map((id) => app.layout(`id:${id}`)!.y - top)).toEqual([0, 28, 56, 92, 120, 156, 184]);
   expect(order.map((id) => app.layout(`id:${id}`)!.height)).toEqual([28, 28, 28, 28, 28, 28, 28]);
 
-  expect(app.accessibility("id:session:local:swarm")!.label).toBe("Running, 123456789012345678901234567890, 12/40 · 2 [!]");
+  expect(app.accessibility("id:session:local:swarm")!.label).toBe("Running, 123456789012345678901234567890, now");
   expect(app.accessibility("id:session:local:older")!.label).toBe("Waiting, Login timeout fix, now");
   expect(app.accessibility("id:session:local:done-goal-off")!.label).toBe("Done, Upgrade toolchain, 3h");
   expect(app.accessibility("id:session:local:dup")!.label).toBe("Waiting, Pay sandbox, 2d");
@@ -471,15 +471,36 @@ test("Needs attention holds approval and plan sessions on top with their state; 
   const box = app.layout("id:title:local:fresh")!;
   expect(dot.x + dot.width).toBeLessThanOrEqual(box.x + box.width);
   expect(dot.width).toBe(6);
-  // An approval outranks Goal progress at the row's end; the label keeps both.
-  expect(app.accessibility("id:session:local:goal")!.label).toMatch(/^Approval, Goal asks, 2\/5/);
-  expect(app.shows("text:2/5")).toBe(false);
+  expect(app.accessibility("id:session:local:goal")!.label).toBe("Approval, Goal asks, 3m");
 
   expect(app.accessibility("id:section:archived")!.label).toBe("Archived");
   expect(app.shows("id:session:local:shelf")).toBe(false);
   await app.press("id:section:archived");
   await app.waitFor("id:session:local:shelf");
   expect(y("section:archived")).toBeLessThan(y("session:local:shelf"));
+});
+
+test("only a running row has a mark before its title and only an unread one a dot after it; no row shows a bare count (T183)", async () => {
+  for (const view of [SIZE, { width: 390, height: 844, platform: "ios" } as const]) {
+    for (const [scenario, running, unread] of [["single", ["local:swarm"], []], ["inbox", [], ["local:fresh"]], ["multi", ["mac:a"], []]] as const) {
+      const app = await open("./SessionTree.fixture.tsx", { ...view, storage: { scenario } });
+      await app.waitFor(scenario === "multi" ? "id:session:mac:a" : scenario === "inbox" ? "id:session:local:fresh" : "id:session:local:swarm");
+      const [marked, dotted, rows]: [string[], string[], string[]] = [[], [], []];
+      const walk = (n: LayoutTreeNode) => {
+        const id = /^session:(.+)$/.exec(n.testID ?? "")?.[1];
+        if (id) {
+          rows.push(id);
+          if (n.children[0].children.some((c) => c.children.length > 0)) marked.push(id);
+          if (app.count(`id:unread:${id}`) > 0) dotted.push(id);
+        }
+        n.children.forEach(walk);
+      };
+      app.layoutTree().forEach(walk);
+      expect(rows.length).toBeGreaterThan(1);
+      expect([marked, dotted]).toEqual([[...running], [...unread]]);
+      expect(app.texts().filter((text) => /\d+\/\d+/.test(text))).toEqual([]);
+    }
+  }
 });
 
 test("the row's context menu pins, renames and archives through onUpdate; Escape cancels a rename and Core's error shows over the list", async () => {
@@ -577,14 +598,14 @@ test("the palette's rename keeps the typed title over pushes, needs the row on t
   expect(app.value("id:note")).toBe("n");
 });
 
-test("T135a chrome: New session names its shortcut, Automations counts, section heads are small and in the app type, the selected folder's rows carry the tree line, and the machine card shows its name and update, reads out link and Core, and opens", async () => {
+test("T135a chrome: New session names its shortcut, Automations reads out its count, section heads are small and in the app type, the selected folder's rows carry the tree line, and the machine card shows its name and update, reads out link and Core, and opens", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:new-session");
   await app.host.send("chrome");
   await app.waitFor("id:machine-card");
   expect(app.accessibility("id:new-session")!.label).toBe("New session, Shortcut Ctrl+N");
   expect(app.shows("text:Ctrl+N")).toBe(true);
-  expect(app.shows("text:3")).toBe(true);
+  expect(app.count("text:3")).toBe(0);
   expect(app.accessibility("id:automations")!.label).toBe("Automations, 3 automations");
 
   expect(app.count("id:stem:session:local:older")).toBe(0);
@@ -643,8 +664,6 @@ function rowGrid(running: boolean) {
     input: { attention: "input" },
     failed: { attention: "failed" },
     plan: { attention: "plan" },
-    small: { goal: true, progress: { open: 9, done: 3, failed: 0 } },
-    large: { goal: true, progress: { open: 268, done: 120, failed: 12 } },
   };
   const titles = ["Fix", "把登录超时的重试逻辑改成按指数退避并记录每一次失败", "Rewrite the authentication retry loop with exponential backoff"];
   const now = Date.now();

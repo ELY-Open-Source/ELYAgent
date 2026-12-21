@@ -199,14 +199,6 @@ export function sidebarRows(
   return { rows, target };
 }
 
-/** Goal progress shown at the end of a session row while Goal is on and a checklist is registered. */
-export function formatProgress(session: Session): string | null {
-  if (!session.goal || !session.progress) return null;
-  const { open, done, failed } = session.progress;
-  const total = open + done + failed;
-  return failed > 0 ? `${done}/${total} · ${failed} [!]` : `${done}/${total}`;
-}
-
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -220,21 +212,6 @@ export function ago(active: number, now: number) {
   if (gone < DAY) return { key: "time.ago.hours", n: Math.floor(gone / HOUR) } as const;
   if (gone < WEEK) return { key: "time.ago.days", n: Math.floor(gone / DAY) } as const;
   return { key: "time.ago.weeks", n: Math.floor(gone / WEEK) } as const;
-}
-
-/** Maps a session status on an online machine to a StatusDot variant; offline machines always render offline. */
-export function statusVariant(status: Status, online: boolean): "online" | "idle" | "busy" | "offline" {
-  if (!online) return "offline";
-  switch (status) {
-    case "running":
-      return "online";
-    case "waiting":
-      return "idle";
-    case "stuck":
-      return "busy";
-    case "done":
-      return "offline";
-  }
 }
 
 export const STATUS_KEY = {

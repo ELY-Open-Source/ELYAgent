@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { ago, fallbackSelection, folderKey, formatProgress, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, shortNamed, sidebarRows, statusVariant, rowFit, treeLine, unread } from "./model";
+import { ago, fallbackSelection, folderKey, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, shortNamed, sidebarRows, rowFit, treeLine, unread } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -26,13 +26,6 @@ test("shortNamed shows a host name up to its first dot, an IP address whole, and
   const names = (list: string[]) => shortNamed(list.map((name, i) => ({ id: `${i}`, name, online: true }))).map((m) => m.name);
   expect(names(["leidianyayideMacBook-Air.local", "RaidenMei", "192.168.1.20", "fd7a::1", ".x", "1.2.3.4.5", "300.1.1.1"])).toEqual(["leidianyayideMacBook-Air", "RaidenMei", "192.168.1.20", "fd7a::1", ".x", "1", "300"]);
   expect(names(["mini.local", "mini.lan", "box.lan"])).toEqual(["mini.local", "mini.lan", "box"]);
-});
-
-test("formatProgress formats Goal counts only when Goal is enabled and progress exists", () => {
-  expect(formatProgress(makeSession({ goal: true, progress: { open: 26, done: 12, failed: 2 } }))).toBe("12/40 · 2 [!]");
-  expect(formatProgress(makeSession({ goal: true, progress: { open: 9, done: 3, failed: 0 } }))).toBe("3/12");
-  expect(formatProgress(makeSession({ goal: true, progress: null }))).toBeNull();
-  expect(formatProgress(makeSession({ goal: false, progress: { open: 5, done: 5, failed: 1 } }))).toBeNull();
 });
 
 test("sidebarRows groups a machine's sessions by folder, newest folder and session first, and names same-named folders by their parent", () => {
@@ -215,15 +208,6 @@ test("ago steps through now, minutes, hours, days and weeks", () => {
   expect(step(30 * 24 * 60 * MIN)).toEqual({ key: "time.ago.weeks", n: 4 });
 });
 
-test("statusVariant maps online states and forces offline machines to offline", () => {
-  expect(statusVariant("running", true)).toBe("online");
-  expect(statusVariant("waiting", true)).toBe("idle");
-  expect(statusVariant("stuck", true)).toBe("busy");
-  expect(statusVariant("done", true)).toBe("offline");
-  expect(statusVariant("running", false)).toBe("offline");
-  expect(statusVariant("stuck", false)).toBe("offline");
-});
-
 test("selectionExists checks both main and worker threads", () => {
   const groups = [
     {
@@ -343,7 +327,7 @@ test("T135a tree line: the tree line runs beside the sessions and Workers of the
 });
 
 test("T135a row marks: the PR number gives way first, then the pin; an unmeasured row shows all", () => {
-  const marks = { pr: "PR #123456", pinned: true, trail: "120/400 · 12 [!]" };
+  const marks = { pr: "PR #123456", pinned: true, trail: "Needs approval" };
   expect(rowFit(0, marks)).toEqual({ pr: true, pinned: true });
   expect(rowFit(400, marks)).toEqual({ pr: true, pinned: true });
   expect(rowFit(320, marks)).toEqual({ pr: false, pinned: true });
