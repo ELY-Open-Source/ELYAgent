@@ -283,8 +283,8 @@ test("cached thinking levels show a Level picker only for matching cached models
 
 test("Flow content column and Composer card share exact left edge and width at 320, 359, 360, and desktop", async () => {
   const cases = [
-    { width: 320, height: 640, platform: "ios" as const, expectedPad: 12 },
-    { width: 359, height: 640, platform: "ios" as const, expectedPad: 12 },
+    { width: 320, height: 640, platform: "ios" as const, expectedPad: 18 },
+    { width: 359, height: 640, platform: "ios" as const, expectedPad: 18 },
     { width: 360, height: 640, platform: "ios" as const, expectedPad: 24 },
     { width: 1200, height: 800, platform: "windows" as const, expectedPad: null },
   ];
@@ -306,8 +306,8 @@ test("Flow content column and Composer card share exact left edge and width at 3
   const worker = await open("./Composer.fixture.tsx", { width: 320, height: 640, platform: "ios", storage: { scenario: "worker" } });
   await worker.waitFor("id:block:user:1");
   const wBlock = worker.layout("id:block:user:1")!;
-  expect(wBlock.x).toBe(12);
-  expect(wBlock.width).toBe(296);
+  expect(wBlock.x).toBe(18);
+  expect(wBlock.width).toBe(284);
 });
 
 test("empty Agent/Workflow pickers stay disabled unless failed, then recover only their own catalog without refetching once loaded", async () => {

@@ -1,7 +1,9 @@
 import type { ThemeInfo } from "ely/ui";
+import { token } from "nsh";
 import { expect, test } from "nsh/test";
 import {
   allowedBackdrops,
+  APP_THEME,
   DEFAULT_OPACITY,
   normalizeBackdrop,
   normalizeLanguage,
@@ -498,4 +500,19 @@ test("T135a width: the sidebar width restores, persists within 220 to 420, ignor
   const failing = new PrefsStore({ storage: broken.storage, themes: fakeThemes({ omarchy: false }).themes, currentLocale: () => "en", setLocale: () => {}, os: "windows" });
   await failing.setSidebar(300);
   expect([failing.sidebar(), failing.storageError()]).toEqual([300, "settings.save.failed"]);
+});
+
+test("A94: choosing the built-in theme after another restores the app's own palette, not the library's copy", async () => {
+  const mem = memStorage();
+  const store = new PrefsStore({ storage: mem.storage, currentLocale: () => "en", setLocale: () => {} });
+  const own = token("accent");
+  const other = store.themes.find((item) => item.id !== APP_THEME)!.id;
+  await store.setTheme(other);
+  await new Promise((next) => setTimeout(next, 50));
+  expect(token("accent")).not.toBe(own);
+  await store.setTheme(APP_THEME);
+  await new Promise((next) => setTimeout(next, 50));
+  expect(store.theme()).toBe(APP_THEME);
+  expect(token("accent")).toBe(own);
+  expect(token("accent-foreground").toLowerCase().startsWith("#ffffff")).toBe(true);
 });

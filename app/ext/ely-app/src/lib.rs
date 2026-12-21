@@ -23,18 +23,42 @@ fn hex(hsla: nsh_core::color::Hsla) -> SharedString {
     format!("#{:08x}", nsh_core::Color::from(hsla).0).into()
 }
 
+/// The theme `nsh.json` builds in; its swatch comes from this file, not from the library's copy of the same id.
+const APP_THEME: (&str, &str) = ("orthographic", include_str!("../../../themes/orthographic.json"));
+
+/// One `#rrggbb` color of the built-in theme, as `hex` writes colors.
+fn app_color(theme: &serde_json::Value, scheme: &str, name: &str) -> Result<SharedString, String> {
+    let color = theme["cssVars"][scheme][name].as_str().filter(|c| c.len() == 7 && c.starts_with('#')).ok_or_else(|| format!("themes/orthographic.json lacks a #rrggbb {scheme} `{name}`"))?;
+    Ok(format!("{}ff", color.to_ascii_lowercase()).into())
+}
+
 /// Native theme helpers reading directly from `ely-base` so swatches share one source of truth.
 #[module]
 pub struct AppThemes;
 
 #[module]
 impl AppThemes {
-    /// Returns authentic light and dark preview swatches for every built-in theme.
+    /// Returns authentic light and dark preview swatches for every built-in theme, the app's own for its built-in one.
     pub fn swatches() -> Result<Vec<ThemeSwatch>, String> {
         ely_base::Themes::list()
             .into_iter()
             .map(|info| {
                 let id = info.id.as_ref();
+                if id == APP_THEME.0 {
+                    let theme: serde_json::Value = serde_json::from_str(APP_THEME.1).map_err(|e| format!("themes/orthographic.json: {e}"))?;
+                    let pick = |scheme, name| app_color(&theme, scheme, name);
+                    return Ok(ThemeSwatch {
+                        id: info.id,
+                        light_bg: pick("light", "background")?,
+                        light_card: pick("light", "card")?,
+                        light_fg: pick("light", "foreground")?,
+                        light_accent: pick("light", "accent")?,
+                        dark_bg: pick("dark", "background")?,
+                        dark_card: pick("dark", "card")?,
+                        dark_fg: pick("dark", "foreground")?,
+                        dark_accent: pick("dark", "accent")?,
+                    });
+                }
                 let tokens = ely_base::theme::tokens(id)?;
                 let pick = |name: &str| tokens.color(name).ok_or_else(|| format!("theme `{id}` lacks color token `{name}`"));
                 let (bg, card, fg, accent) = (pick("background")?, pick("card")?, pick("foreground")?, pick("accent")?);
@@ -106,6 +130,22 @@ mod tests {
                 &swatch.dark_accent,
             ] {
                 assert!(c.starts_with('#') && c.len() == 9, "bad color {c} for {}", swatch.id);
+            }
+        }
+    }
+
+    /// A94: the built-in theme's swatch is the app's own file, with white on its accent and no pure black.
+    #[test]
+    fn the_builtin_swatch_is_the_apps_theme() {
+        let list = AppThemes::swatches().expect("swatches");
+        let own = list.iter().find(|s| s.id == APP_THEME.0).expect("orthographic");
+        let theme: serde_json::Value = serde_json::from_str(APP_THEME.1).unwrap();
+        assert_eq!(own.light_accent, app_color(&theme, "light", "accent").unwrap());
+        assert_eq!(own.dark_bg, app_color(&theme, "dark", "background").unwrap());
+        for scheme in ["light", "dark"] {
+            assert_eq!(theme["cssVars"][scheme]["accent-foreground"], "#FFFFFF");
+            for (name, value) in theme["cssVars"][scheme].as_object().unwrap() {
+                assert_ne!(value.as_str().map(str::to_ascii_lowercase).as_deref(), Some("#000000"), "{scheme} {name} is pure black");
             }
         }
     }

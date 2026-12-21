@@ -642,17 +642,20 @@ export function SessionTree(props: SessionTreeProps) {
             ...tactile("opacity, border-color, transform"),
           }}
         >
-          <View style={box}>
+          <View style={{ flex: 1 }} />
+          <View testID="new-session-icon" style={box}>
             <Icon glyph="plus" size="small" variant="current" />
           </View>
-          <Text class="text-accent-foreground" style={{ ...body, flexShrink: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
+          <Text testID="new-session-label" class="text-accent-foreground" style={{ ...body, flexShrink: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
             {t("session.new")}
           </Text>
           {props.newKey?.() ? (
             <Text testID="new-session-key" class="text-accent-foreground" style={{ ...small, fontFamily: token("font-mono"), flex: 1, minWidth: 0, numberOfLines: 1, textAlign: "right", opacity: 0.72 }}>
               {props.newKey()}
             </Text>
-          ) : null}
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
         </View>
         {props.automations ? (
           <View
@@ -680,7 +683,7 @@ export function SessionTree(props: SessionTreeProps) {
               ...tactile("background-color"),
             }}
           >
-            <View style={box}>{props.automations.running() ? <Breath testID="automations-breath" /> : <Icon glyph="loop" size="small" />}</View>
+            <View testID="automations-icon" class="text-foreground" style={box}>{props.automations.running() ? <Breath testID="automations-breath" /> : <Icon glyph="loop" size="small" variant="current" />}</View>
             <Text class="text-foreground" style={{ ...body, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
               {t("automations.title")}
             </Text>
@@ -814,8 +817,8 @@ export function SessionTree(props: SessionTreeProps) {
               ...tactile("background-color"),
             }}
           />
-          <View style={{ ...box, opacity: props.chromeOpacity }}>
-            <Icon glyph="settings" size="small" />
+          <View testID="open-settings-icon" class="text-foreground" style={{ ...box, opacity: props.chromeOpacity }}>
+            <Icon glyph="settings" size="small" variant="current" />
           </View>
           <View testID="open-settings-title" style={{ flex: 1, minWidth: 0, opacity: props.chromeOpacity }}>
             <Text class="text-foreground" style={{ ...body, numberOfLines: 1, fontWeight: type.body.weight }}>

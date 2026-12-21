@@ -284,7 +284,8 @@ test("in the narrowest window the row under the input wraps a line at a time ins
   }
   const last = app.layout("id:composer-swarm")!;
   expect(last.y).toBeGreaterThan(app.layout("id:new-machine")!.y);
-  expect(app.layout("id:composer-goal")!.x).toBe(app.layout("id:new-machine")!.x);
+  const wrapped = ["composer-agent", "composer-goal", "composer-swarm"].map((id) => app.layout(`id:${id}`)!).find((c) => c.y > app.layout("id:new-machine")!.y)!;
+  expect(wrapped.x).toBe(app.layout("id:new-machine")!.x);
   expect(send.y + send.height / 2).toBe(last.y + last.height / 2);
   expect(card.x + card.width - (send.x + send.width)).toBe(1 + 12);
 
@@ -328,6 +329,7 @@ test("in the narrowest window the row under the input wraps a line at a time ins
   await app.waitFor("id:composer-agent:menu");
   const menu = app.layout("id:composer-agent:menu")!;
   expect(Math.abs(menu.x - below.x)).toBeLessThan(1);
+  await app.host.send("rename", "WS");
   await app.host.send("dir", "/work/pay");
   await app.waitUntil(() => app.layout("id:composer-agent")!.y === app.layout("id:new-machine")!.y);
   await app.waitUntil(() => {

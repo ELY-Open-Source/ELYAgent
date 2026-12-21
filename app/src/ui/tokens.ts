@@ -1,9 +1,9 @@
 import { platform } from "nsh";
 
-/** App-level UI tokens every screen is reviewed against (A11): type with its line height, 4 px spacing, icon boxes, one accent; the desktop's are compact (T52). */
+/** App-level UI tokens every screen is reviewed against (A11, A94): type with its line height (titles bold, body regular), 4 px spacing, icon boxes, one accent; the desktop's are compact (T52). */
 export const type = platform.desktop
   ? ({
-      title: { size: 15, weight: 600, line: 20 },
+      title: { size: 15, weight: 700, line: 20 },
       titleStrong: { size: 15, weight: 700, line: 20 },
       body: { size: 13, weight: 400, line: 20 },
       bodyStrong: { size: 13, weight: 500, line: 20 },
@@ -11,7 +11,7 @@ export const type = platform.desktop
       smallStrong: { size: 12, weight: 500, line: 16 },
     } as const)
   : ({
-      title: { size: 18, weight: 600, line: 28 },
+      title: { size: 18, weight: 700, line: 28 },
       titleStrong: { size: 18, weight: 700, line: 28 },
       body: { size: 16, weight: 400, line: 24 },
       bodyStrong: { size: 16, weight: 500, line: 24 },
@@ -33,10 +33,10 @@ export const lines = { min: 2, max: 8 } as const;
 /** The width the conversation and its input card share, centered in the main column. */
 export const content = 720;
 
-/** Horizontal padding shared by ThreadHeader, WorkerStrip, Flow, and Composer so every width aligns. */
+/** Horizontal padding shared by ThreadHeader, WorkerStrip, Flow, and Composer so every width aligns; 1.5 times the 4 px grid's usual (A94). */
 export function columnPadX(viewportWidth: number): number {
-  if (platform.desktop) return space(4);
-  return viewportWidth > 0 && viewportWidth < 360 ? space(3) : space(6);
+  if (platform.desktop) return space(6);
+  return viewportWidth > 0 && viewportWidth < 360 ? space(4.5) : space(6);
 }
 
 /** Available phone height below which header + 3-line input + wrapped composer controls no longer fit without compacting. */

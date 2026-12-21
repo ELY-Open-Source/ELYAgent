@@ -1,5 +1,5 @@
 import { Themes, type ThemeInfo } from "ely/ui";
-import { locale, platform, signal, Storage } from "nsh";
+import { locale, platform, setTheme, signal, Storage } from "nsh";
 import type { Backdrop } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
 
@@ -9,6 +9,8 @@ export type ThemeErrorKey = "settings.appearance.failed";
 export type StorageErrorKey = "settings.save.failed" | "settings.load.failed";
 
 export const OMARCHY_THEME = "omarchy";
+/** The theme `nsh.json` builds in (`themes/orthographic.json`, A94); choosing it restores that, not the library's copy. */
+export const APP_THEME = "orthographic";
 export const MIN_OPACITY = 0;
 export const MAX_OPACITY = 100;
 export const DEFAULT_OPACITY = 68;
@@ -148,7 +150,12 @@ export class PrefsStore {
 
   constructor(deps: PrefsDeps = {}) {
     this.storage = deps.storage ?? Storage;
-    this.themeApi = deps.themes ?? Themes;
+    this.themeApi = deps.themes ?? {
+      list: () => Themes.list(),
+      set: async (id) => (id === APP_THEME ? setTheme(null) : Themes.set(id)),
+      follow: (on) => Themes.follow(on),
+      hook: (on) => Themes.hook(on),
+    };
     this.applyLocale = deps.setLocale ?? ((tag) => setLocale(tag));
     this.os = deps.os ?? platform.os;
     this.themes = this.themeApi.list();

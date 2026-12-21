@@ -27,6 +27,18 @@ test("sessions sit under their folders, newest first; same-named folders show th
   expect(app.layout("id:sidebar")!.width).toBe(280);
 });
 
+test("A94: New session's icon and label sit centered in the filled key, white on the accent", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:new-session-label");
+  const key = app.layout("id:new-session")!;
+  const icon = app.layout("id:new-session-icon")!;
+  const label = app.layout("id:new-session-label")!;
+  const left = icon.x - key.x;
+  const right = key.x + key.width - (label.x + label.width);
+  expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
+  expect(app.spanStyle("text:New session").color).toBe("#ffffffff");
+});
+
 test("Workers show under the selected session only, and a press on one opens its thread", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
@@ -614,6 +626,8 @@ test("T135a chrome: New session is a solid key naming its shortcut, Automations 
   expect(title.width).toBeGreaterThan(40);
   expect(hint.x).toBeGreaterThanOrEqual(title.x + title.width);
   expect(hint.x + hint.width).toBeLessThanOrEqual(key.x + key.width);
+  const icon = app.layout("id:new-session-icon")!;
+  expect(Math.abs(icon.x - key.x - (key.x + key.width - (title.x + title.width)))).toBeLessThanOrEqual(1);
 });
 
 test("T135a heads: section heads are small mono capitals", async () => {

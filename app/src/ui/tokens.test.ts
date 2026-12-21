@@ -4,7 +4,7 @@ import { color, icon, radius, type } from "./tokens";
 
 test("the phone keeps its type and icon box (T52 shrinks only the desktop)", () => {
   expect(platform.desktop).toBe(false);
-  expect(type.title).toEqual({ size: 18, weight: 600, line: 28 });
+  expect(type.title).toEqual({ size: 18, weight: 700, line: 28 });
   expect(type.titleStrong).toEqual({ size: 18, weight: 700, line: 28 });
   expect(type.body).toEqual({ size: 16, weight: 400, line: 24 });
   expect(type.bodyStrong).toEqual({ size: 16, weight: 500, line: 24 });
