@@ -890,6 +890,8 @@ async fn acceptance_21_real_60s_disconnect_and_reconnect() {
     let out = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "nsh test t45_reconnect failed:\n{out}");
 
+    // The frontend stops at the answer's text; the turn's closing status event is on disk once the session reads waiting.
+    reaches(&mut direct, &sid, "waiting", Duration::from_secs(20)).await;
     // Also verify on-disk main thread has contiguous 1..=N sequence numbers and exact 6 turns (30 events).
     let disk_events = ely::store::read(&cfg_dir.join("sessions").join(&sid).join("main.jsonl"), 0, 200).unwrap();
     assert_eq!(disk_events.len(), 30, "expected 6 turns x 5 events = 30 events, got {}", disk_events.len());

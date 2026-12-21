@@ -600,6 +600,8 @@
 ### 10.5 验收与发布
 
 - [ ] T171 `docs/acceptance.md` 加本节验收，最后一次代码修改后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；真窗口逐页核对对齐、换行、留白与遮挡；advisor 终审。
+  - 复跑（`827ff6d`）：Omarchy 上 `acceptance_t45.rs` `acceptance_21_real_60s_disconnect_and_reconnect` 一次读到 29 条事件（应 30）：前端测试看到最后一轮的回答文字即退出，Core 测试随即读盘，此时该轮的收尾状态事件可能还没写；Core 在会话锁内先记状态事件再发布 `waiting`，所以读盘前等会话回到 `waiting`。
+  - 发现（不在本次问题清单内，未改）：会话文件夹被外层仓库的 `.gitignore` 忽略时（如仓库里的 `.tmp/`），检查点的 `git add -A` 报错退出，这一轮没有改动视图与回退点（日志 `checkpoint failed`）。
 - [ ] T171b 用户追加（2026-12-21「所有！再多审查3轮」）：T149、T153、T165、T170 四条 `[!]` 各再给至多 3 轮修复与复审，按编号顺序；每条通过即改为 `[x]`，第 3 轮仍不过保持 `[!]` 并更新未解决问题；之后重跑受影响平台、更新验收第 63、70、71、73 条。
   - 假设：「所有」指本节全部 `[!]` 条目；已勾 `[x]` 的条目不重审。
 - [x] T171c 用户追加（2026-12-21「update to the most recent ely nsh and nsh 0.10.1」）：NSH 由 0.9.0 升至 0.10.1（`packaging/nsh.sh`、`nsh.json` 的 `>=0.10, <0.11`），组件库由 git `ee01172d` 改为 crates.io `ely-nsh-ui`/`ely-nsh-base` 0.3.4（当前最新发布），`ely-app` 与 `ely-tailscale` 的 `nsh-core` 改为 crates.io 0.10.1（与组件库同源；0.10 起两份 `nsh-core` 编译即报错）；按 0.10.0 的 Breaking Changes 核对：未用 `Combobox`/`Slider` 的 ref，主题未设 `radius-<步>`/`text-<步>`，macOS 打包已带 `--sign`；全量测试与真窗口复核并入 T171。
