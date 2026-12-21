@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{error, info, warn};
 
-use crate::files::{FilesError, pinned, run_env, run_input, tree_diff};
+use crate::files::{FilesError, pinned, run_env, run_input, run_input_env, tree_diff};
 use crate::session::new_id;
 
 /// The checkpoint taken before the last rewind, so it can be undone.
@@ -66,6 +66,12 @@ impl Spot<'_> {
         run_env(self.dir, args, ok, &env)
     }
 
+    fn git_input(&self, args: &[&str], ok: &[i32], index: &Path, input: &[u8]) -> Result<Vec<u8>, FilesError> {
+        let mut env: Vec<(&str, &OsStr)> = IDENTITY.iter().map(|(k, v)| (*k, OsStr::new(v))).collect();
+        env.push(("GIT_INDEX_FILE", index.as_os_str()));
+        run_input_env(self.dir, args, ok, &env, input)
+    }
+
     /// Runs `work` with a private index under a new random name, after removing those earlier work left (a git of a killed Core may still write its own, never this one); removes it after.
     fn indexed<T>(&self, work: impl FnOnce(&Path) -> Result<T, FilesError>) -> Result<T, FilesError> {
         let list = |e: io::Error| FilesError::Io(format!("list {}: {e}", self.home.display()));
@@ -114,6 +120,28 @@ impl Spot<'_> {
             commit.extend(["-p", parent]);
         }
         text(self.git(&commit, &[0], None)?)
+    }
+
+    /// Puts the .gitignore files back as `target` has them, then unstages the files the restore would delete that those rules ignore: they were there, ignored, at `target`, not made since.
+    fn keep_ignored(&self, index: &Path, target: &str) -> Result<(), FilesError> {
+        let named = |listed: Vec<u8>| listed.split(|b| *b == 0).any(|p| p.rsplit(|b| *b == b'/').next() == Some(b".gitignore".as_slice()));
+        let mut spec = vec![":(glob)**/.gitignore".to_owned()];
+        spec.extend(self.pathspec().into_iter().skip(1));
+        let in_index = self.git(&[&["ls-files", "-z", "--"][..], &spec.iter().map(String::as_str).collect::<Vec<_>>()].concat(), &[0], Some(index))?;
+        let in_target = self.git(&["ls-tree", "-r", "-z", "--name-only", target, "--", "."], &[0], None)?;
+        if in_index.is_empty() && !named(in_target) {
+            return Ok(());
+        }
+        let source = format!("--source={target}");
+        let restore = [&["-c", "core.autocrlf=false", "restore", &source, "--worktree", "--no-overlay", "--"][..], &spec.iter().map(String::as_str).collect::<Vec<_>>()].concat();
+        self.git(&restore, &[0], Some(index))?;
+        let added = self.git(&["diff-index", "--cached", "-z", "--name-only", "--no-renames", "--diff-filter=A", "--relative", target, "--", "."], &[0], Some(index))?;
+        let ignored = self.git_input(&["check-ignore", "--no-index", "-z", "--stdin"], &[0, 1], index, &added)?;
+        if !ignored.is_empty() {
+            self.git_input(&["update-index", "--force-remove", "-z", "--stdin"], &[0], index, &ignored)?;
+        }
+        info!(dir = %self.dir.display(), session = %self.session, kept = ignored.split(|b| *b == 0).filter(|p| !p.is_empty()).count(), "ignore rules put back before the restore; files they ignore are kept");
+        Ok(())
     }
 
     fn find(&self, name: &str) -> Result<Option<String>, FilesError> {
@@ -208,7 +236,8 @@ impl Spot<'_> {
                 let mut restore = vec!["-c", "core.autocrlf=false", "restore", &source, "--worktree", "--no-overlay", "--"];
                 let spec = self.pathspec();
                 restore.extend(spec.iter().map(String::as_str));
-                let restored = self.git(&restore, &[0], Some(index)).and_then(|_| {
+                let kept = if name != UNDO { self.keep_ignored(index, &target) } else { Ok(()) };
+                let restored = kept.and_then(|_| self.git(&restore, &[0], Some(index))).and_then(|_| {
                     fs::create_dir_all(self.dir).map_err(|e| FilesError::Io(format!("recreate {} after git removed it as empty: {e}", self.dir.display())))
                 });
                 if let Err(e) = restored {
@@ -376,5 +405,53 @@ pub(crate) mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(listed, ["a.txt", ".gitignore\na.txt"]);
         assert!(!diff.contains("data/x.txt"), "{diff}");
+    }
+    /// A rewind of a turn that stopped ignoring files keeps those files: they were ignored at the checkpoint, not made by the turn.
+    #[test]
+    fn a_rewind_keeps_files_the_turn_only_stopped_ignoring() {
+        let (root, dir, home) = repo("checkpoint-unignored");
+        fs::write(dir.join(".gitignore"), "deps/\n").unwrap();
+        fs::create_dir_all(dir.join("deps")).unwrap();
+        fs::write(dir.join("deps").join("lib.js"), "lib").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        let spot = Spot { dir: &dir, home: &home, session: "s", exclude: None };
+        spot.take("1").unwrap();
+        fs::remove_file(dir.join(".gitignore")).unwrap();
+        fs::write(dir.join("a.txt"), "2").unwrap();
+        fs::write(dir.join("new.txt"), "n").unwrap();
+        let rewound = spot.rewind("1", false).unwrap();
+        let after = (dir.join("deps").join("lib.js").exists(), fs::read_to_string(dir.join(".gitignore")).ok(), fs::read_to_string(dir.join("a.txt")).unwrap(), dir.join("new.txt").exists());
+        let undone = spot.undo().unwrap().0;
+        let back = (dir.join("deps").join("lib.js").exists(), dir.join(".gitignore").exists(), fs::read_to_string(dir.join("a.txt")).unwrap(), dir.join("new.txt").exists());
+        fs::remove_dir_all(&root).unwrap();
+        assert!(rewound.is_none() && undone.is_none(), "{rewound:?} {undone:?}");
+        assert_eq!(after, (true, Some("deps/\n".to_owned()), "1".to_owned(), false), "rewind: deps kept, .gitignore back, turn's edits gone");
+        assert_eq!(back, (true, false, "2".to_owned(), true), "undo: the turn's files return, deps kept");
+    }
+
+    /// A rewind of a turn that narrowed the ignore rules keeps the files they stopped ignoring, also when the rewind is tried again.
+    #[test]
+    fn a_rewind_keeps_files_a_narrowed_ignore_rule_exposed() {
+        let (root, dir, home) = repo("checkpoint-narrowed");
+        fs::write(dir.join(".gitignore"), "deps/\n.env\n").unwrap();
+        fs::create_dir_all(dir.join("deps")).unwrap();
+        fs::write(dir.join("deps").join("lib.js"), "lib").unwrap();
+        fs::write(dir.join(".env"), "KEY=1").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        let spot = Spot { dir: &dir, home: &home, session: "s", exclude: None };
+        spot.take("1").unwrap();
+        fs::write(dir.join(".gitignore"), "deps/\n").unwrap();
+        fs::write(dir.join("a.txt"), "2").unwrap();
+        let first = spot.rewind("1", false).unwrap();
+        let after = (dir.join(".env").exists(), fs::read_to_string(dir.join(".gitignore")).unwrap(), fs::read_to_string(dir.join("a.txt")).unwrap());
+        fs::write(dir.join(".gitignore"), "deps/\n").unwrap();
+        let again = spot.rewind("1", true).unwrap();
+        let retried = (dir.join(".env").exists(), dir.join("deps").join("lib.js").exists());
+        fs::remove_dir_all(&root).unwrap();
+        assert!(first.is_none() && again.is_none(), "{first:?} {again:?}");
+        assert_eq!(after, (true, "deps/\n.env\n".to_owned(), "1".to_owned()), "rewind: .env kept, the rules back, the turn's edit gone");
+        assert_eq!(retried, (true, true), "a retried rewind keeps them too");
     }
 }

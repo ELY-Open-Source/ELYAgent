@@ -528,7 +528,7 @@
 - [x] T144 几分钟后 `acp: Internal error: "send failed because receiver is gone"`（问题 5）：按 systematic-debugging 复现与定位，修根因，补日志与回归测试。
 - [x] T145 远程设备分级（安全 1，A89）：`server/call.rs` 一处判定受限调用；`Run` 记本轮提示词来源，远程来源的一轮里 `/api/automations` create 被拒；远程调用回 `forbidden` 并记日志；测试覆盖每个受限调用远程被拒、本机通过，远程提示词建自动化被拒。
 - [x] T146 Core 自动跑的 git 不执行仓库配置的命令（安全 2，A98）：测试 fsmonitor、本地 filter、textconv 三种都不执行，全局 filter 照常。
-- [ ] T147 回退不删只是不再被忽略的文件（安全 3）：回退先按目标检查点放回 `.gitignore`，再把被其忽略、目标检查点之后才进索引的文件移出私有索引；撤销对称。测试覆盖删除 `.gitignore` 与改宽忽略规则两种。
+- [x] T147 回退不删只是不再被忽略的文件（安全 3）：回退先按目标检查点放回 `.gitignore`，再把被其忽略、目标检查点之后才进索引的文件移出私有索引；撤销对称。测试覆盖删除 `.gitignore` 与改宽忽略规则两种。
 - [ ] T148 推到不同名上游（安全 5，A99）：Core 推到 `origin/<本地分支名>` 并设上游，读 PR 用该名；git 栏推送前显示目标分支名。测试：`checkout -b feature origin/main` 后推送不动远端 `main`。
 - [ ] T149 回退的并发与崩溃：回退进行中，包含、被包含文件夹里的会话不开新轮；撤销前比对回退后的工作区，有手动修改时拒绝并报出；回退中途崩溃后重启对账使 `Meta.undoable`/`partly` 与 undo ref 一致。
 - [ ] T150 检查点性能（A95）：先量，确实慢再改；改后重跑全部回退测试。

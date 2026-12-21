@@ -105,18 +105,23 @@ fn not_run(dir: &Path, line: &str, e: io::Error) -> FilesError {
 
 /// Runs git in `dir` with `input` on its stdin; an exit code other than 0 is an error carrying stderr.
 pub(crate) fn run_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, FilesError> {
+    run_input_env(dir, args, &[0], &[], input)
+}
+
+/// Runs git in `dir` with `env` set and `input` on its stdin; an exit code outside `ok` is an error carrying stderr.
+pub(crate) fn run_input_env(dir: &Path, args: &[&str], ok: &[i32], env: &[(&str, &OsStr)], input: &[u8]) -> Result<Vec<u8>, FilesError> {
     use std::io::Write;
     let line = args.join(" ");
     let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
     let guard = unfiltered(dir).map_err(|e| not_run(dir, &line, e))?;
-    let mut child = command(dir, args, &[], &guard).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, &line, e))?;
+    let mut child = command(dir, args, env, &guard).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, &line, e))?;
     let mut stdin = child.stdin.take().ok_or_else(|| FilesError::Git(format!("git {line} has no stdin")))?;
     let (out, written) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
         (child.wait_with_output(), writer.join().unwrap_or_else(|_| Err(io::Error::other("stdin writer panicked"))))
     });
     let out = out.map_err(fail)?;
-    if !out.status.success() {
+    if !out.status.code().is_some_and(|c| ok.contains(&c)) {
         return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
     }
     written.map_err(fail)?;
