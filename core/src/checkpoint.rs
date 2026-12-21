@@ -333,7 +333,7 @@ impl Spot<'_> {
                 files.push((path, file_mode(&meta, expected(path).map(|(mode, _)| mode.as_str()))));
             }
         }
-        let input: Vec<u8> = files.iter().flat_map(|(p, _)| p.bytes().chain([b'\n'])).collect();
+        let input: Vec<u8> = files.iter().flat_map(|(p, _)| p.bytes().chain(*b"\n")).collect();
         let hashes = self.indexed(|index| self.git_input(&["-c", "core.autocrlf=false", "hash-object", "--stdin-paths"], &[0], index, &input))?;
         actual.extend(files.into_iter().zip(String::from_utf8_lossy(&hashes).lines()).map(|((path, mode), hash)| (path, (mode, hash.to_owned()))));
         let mut changed: Vec<String> = was.keys().chain(only.iter().copied()).filter(|path| actual.get(path) != expected(path)).cloned().collect();

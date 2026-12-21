@@ -371,7 +371,12 @@ mod tests {
         held.lock().unwrap();
         assert!(!lock_free(&path).unwrap());
         drop(held);
-        assert!(lock_free(&path).unwrap());
+        // A child forked by a parallel test keeps a copy of the descriptor until its exec fails and it exits.
+        let start = std::time::Instant::now();
+        while !lock_free(&path).unwrap() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "lock still held 5 s after its handle closed");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

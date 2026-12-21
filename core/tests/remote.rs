@@ -685,12 +685,12 @@ async fn v58_a_client_leaving_behind_a_full_queue_starts_the_drain() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// V58: a client that keeps sending 1 MiB frames to an upstream that never reads is cut off within 5 s once the relay holds 64 MiB past its 64-frame queue, instead of buffering without bound.
+/// V58: a client that keeps sending 1 MiB frames to an upstream that never reads stops being read once the relay holds 64 MiB past its 64-frame queue, and is cut off 5 s later instead of buffering without bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn v58_a_client_flooding_a_stalled_upstream_is_cut_off() {
     let root = common::workdir("remote-flood");
     let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
-    let (hub_port, _got) = hub(false).await;
+    let (hub_port, _got) = hub(None).await;
     core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
     let mut ws = dial_ws(port, "peer-flood", Some(LOCAL_TOKEN)).await.unwrap();
     let pad = "f".repeat(1 << 20);
@@ -716,12 +716,12 @@ async fn v58_a_client_flooding_a_stalled_upstream_is_cut_off() {
     })
     .await;
     let took = began.elapsed();
-    assert!(sent > 128 && sent < 160 && end.is_ok() && took < Duration::from_secs(5), "cut off after {sent} MiB in {took:?}; tunnel ended: {}", end.is_ok());
+    assert!(sent > 128 && sent < 160 && end.is_ok() && took >= Duration::from_secs(5) && took < Duration::from_secs(10), "cut off after {sent} MiB in {took:?}; tunnel ended: {}", end.is_ok());
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Serves a hub whose tunnel either never reads and never closes, so only the relay can end it, or reads every frame and reports the count when the tunnel ends.
-async fn hub(read: bool) -> (u16, tokio::sync::mpsc::UnboundedReceiver<usize>) {
+/// Serves a hub whose tunnel never reads and never closes (`None`), so only the relay can end it, or reads every frame, waiting `pause` after each, and reports the count when the tunnel ends.
+async fn hub(read: Option<Duration>) -> (u16, tokio::sync::mpsc::UnboundedReceiver<usize>) {
     let (got_tx, got_rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
     let app = Router::new().route(
         "/api/m/{id}",
@@ -729,14 +729,15 @@ async fn hub(read: bool) -> (u16, tokio::sync::mpsc::UnboundedReceiver<usize>) {
             let got_tx = got_tx.clone();
             async move {
                 upgrade.on_upgrade(move |mut ws| async move {
-                    if !read {
+                    let Some(pause) = read else {
                         let _held = ws;
                         return std::future::pending().await;
-                    }
+                    };
                     let mut got = 0;
                     while let Some(Ok(msg)) = ws.next().await {
                         if let Message::Text(_) | Message::Binary(_) = msg {
                             got += 1;
+                            tokio::time::sleep(pause).await;
                         }
                     }
                     let _ = got_tx.send(got);
@@ -757,7 +758,7 @@ async fn hub(read: bool) -> (u16, tokio::sync::mpsc::UnboundedReceiver<usize>) {
 async fn v58_empty_frames_flooding_a_stalled_upstream_are_cut_off() {
     let root = common::workdir("remote-empty-flood");
     let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
-    let (hub_port, _got) = hub(false).await;
+    let (hub_port, _got) = hub(None).await;
     core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
     let mut ws = dial_ws(port, "peer-empty", Some(LOCAL_TOKEN)).await.unwrap();
     let cut = tokio::time::timeout(Duration::from_secs(120), async {
@@ -779,7 +780,7 @@ async fn v58_empty_frames_flooding_a_stalled_upstream_are_cut_off() {
 async fn v58_a_busy_client_does_not_starve_a_reading_upstream() {
     let root = common::workdir("remote-busy");
     let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
-    let (hub_port, mut got) = hub(true).await;
+    let (hub_port, mut got) = hub(Some(Duration::ZERO)).await;
     core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
     let mut ws = dial_ws(port, "peer-busy", Some(LOCAL_TOKEN)).await.unwrap();
     let pad = "b".repeat(1 << 20);
@@ -789,5 +790,24 @@ async fn v58_a_busy_client_does_not_starve_a_reading_upstream() {
     ws.send(WsMsg::Close(None)).await.unwrap();
     let got = tokio::time::timeout(Duration::from_secs(60), got.recv()).await.expect("upstream never ended").unwrap();
     assert_eq!(got, 256, "upstream read {got} of 256 frames");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// V58: an upstream that reads more slowly than the client sends holds the client back at the cap instead of cutting it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v58_a_slow_reading_upstream_holds_the_client_back_without_cutting_it_off() {
+    let root = common::workdir("remote-slow");
+    let (port, core) = start_core(&root.join("core"), LOCAL_TOKEN).await;
+    let (hub_port, mut got) = hub(Some(Duration::from_millis(30))).await;
+    core.set_remote(Some(Arc::new(HttpRemote::new(&format!("http://127.0.0.1:{hub_port}"), Some(HUB_TOKEN.to_owned()), None).unwrap())));
+    let mut ws = dial_ws(port, "peer-slow", Some(LOCAL_TOKEN)).await.unwrap();
+    let pad = "s".repeat(1 << 20);
+    for i in 0..400usize {
+        ws.send(WsMsg::Text(format!("{i:04}{pad}").into())).await.unwrap_or_else(|e| panic!("cut off after {i} MiB: {e}"));
+    }
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    ws.send(WsMsg::Close(None)).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(60), got.recv()).await.expect("upstream never ended").unwrap();
+    assert_eq!(got, 400, "upstream read {got} of 400 frames");
     std::fs::remove_dir_all(&root).unwrap();
 }

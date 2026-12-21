@@ -27,8 +27,10 @@ use crate::protocol::{LOCAL, Machine};
 pub const MAX_WS_BYTES: usize = 8 << 20;
 /// Maximum HTTP response body for `GET /api/machines`.
 const MAX_DIR_BYTES: usize = 4 << 20;
-/// Bytes, slots included, of client frames the relay holds beyond its 64-frame queue while upstream stops reading; past this the tunnel closes.
+/// Bytes, slots included, of client frames the relay holds beyond its 64-frame queue; past this it stops reading the client.
 const MAX_HELD_BYTES: usize = 64 << 20;
+/// Past the held cap the client is not read, so its leave is seen only after upstream takes held frames; the tunnel closes once upstream takes none for this long.
+const STALL: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -254,6 +256,7 @@ pub(crate) async fn relay(client: WebSocket, upstream: Upstream, machine: String
         let c2u = async {
             let tx = c_out_tx;
             let (mut held, mut held_bytes, mut left) = (VecDeque::new(), 0usize, Some(left_tx));
+            let mut moved = tokio::time::Instant::now();
             loop {
                 tokio::select! {
                     biased;
@@ -262,8 +265,13 @@ pub(crate) async fn relay(client: WebSocket, upstream: Upstream, machine: String
                         let msg: WsMsg = held.pop_front().expect("held is not empty");
                         held_bytes -= held_cost(&msg);
                         permit.send(msg);
+                        moved = tokio::time::Instant::now();
                     }
-                    item = c_rx.next(), if left.is_some() => {
+                    () = tokio::time::sleep_until(moved + STALL), if held_bytes > MAX_HELD_BYTES => {
+                        warn!(%peer, machine = m, held_bytes, "tunnel upstream took no frame for 5 s while the client kept sending; closing");
+                        return Err(());
+                    }
+                    item = c_rx.next(), if left.is_some() && held_bytes <= MAX_HELD_BYTES => {
                         let msg = match item {
                             Some(Ok(Message::Text(text))) => WsMsg::Text(text.as_str().into()),
                             Some(Ok(Message::Binary(bin))) => WsMsg::Binary(bin),
@@ -281,8 +289,8 @@ pub(crate) async fn relay(client: WebSocket, upstream: Upstream, machine: String
                         held_bytes += held_cost(&msg);
                         held.push_back(msg);
                         if held_bytes > MAX_HELD_BYTES {
-                            warn!(%peer, machine = m, held_bytes, "tunnel upstream stopped reading while the client kept sending; closing");
-                            return Err(());
+                            debug!(%peer, machine = m, held_bytes, "tunnel holds the cap of client frames; pausing reads until upstream takes some");
+                            moved = tokio::time::Instant::now();
                         }
                     }
                     else => return Ok(()),
