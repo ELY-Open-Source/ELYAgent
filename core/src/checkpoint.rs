@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{error, info, warn};
 
-use crate::files::{FilesError, pinned, run_env, run_input, run_input_env, tree_diff};
+use crate::files::{FilesError, path, pinned, run_env, run_input, run_input_env, tree_diff};
 
 /// The checkpoint taken before the last rewind, so it can be undone.
 pub const UNDO: &str = "undo";
@@ -35,6 +35,8 @@ fn text(out: Vec<u8>) -> Result<String, FilesError> {
 
 /// The session's private index, kept between checkpoints so git rehashes only files changed since the last.
 const INDEX: &str = "checkpoint.index";
+/// The tree mode of a submodule; a restore leaves its folder as it is, so an undo neither writes nor checks it.
+const GITLINK: &str = "160000";
 
 /// A private index lock, or a `checkpoint.<name>.index[.lock]` of older versions: left by killed work, removed before the next.
 fn stale(name: &str) -> bool {
@@ -301,42 +303,45 @@ impl Spot<'_> {
     fn since(&self, undo: &str) -> Result<Vec<String>, FilesError> {
         let restored = text(self.git(&["rev-parse", "--verify", "--quiet", &format!("{undo}^1")], &[0, 1], None)?)?;
         let restored = if restored.is_empty() { undo.to_owned() } else { restored };
-        let blobs = |tree: &str| -> Result<BTreeMap<String, (String, String)>, FilesError> {
-            let out = self.git(&["-c", "core.quotePath=false", "ls-tree", "-r", "-z", tree, "--", "."], &[0], None)?;
+        let blobs = |tree: &str| -> Result<BTreeMap<Vec<u8>, (String, String)>, FilesError> {
+            let out = self.git(&["ls-tree", "-r", "-z", tree, "--", "."], &[0], None)?;
             Ok(out.split(|b| *b == 0).filter_map(|line| {
-                let line = String::from_utf8_lossy(line);
-                let (head, path) = line.split_once('\t')?;
+                let tab = line.iter().position(|b| *b == b'\t')?;
+                let head = String::from_utf8_lossy(&line[..tab]);
                 let mut head = head.split(' ');
                 let mode = head.next()?.to_owned();
-                Some((path.to_owned(), (mode, head.nth(1)?.to_owned())))
+                let hash = head.nth(1)?.to_owned();
+                (mode != GITLINK).then(|| (line[tab + 1..].to_vec(), (mode, hash)))
             }).collect())
         };
         let (was, held) = (blobs(&restored)?, blobs(undo)?);
-        let only: Vec<&String> = held.keys().filter(|p| !was.contains_key(*p)).collect();
-        let input: Vec<u8> = only.iter().flat_map(|p| p.bytes().chain([0])).collect();
+        let only: Vec<&Vec<u8>> = held.keys().filter(|p| !was.contains_key(*p)).collect();
+        let input: Vec<u8> = only.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
         let ignored = self.indexed(|index| self.git_input(&["check-ignore", "--no-index", "-z", "--stdin"], &[0, 1], index, &input))?;
-        let kept: BTreeSet<String> = ignored.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
-        let expected = |path: &String| was.get(path).or_else(|| kept.contains(path).then(|| &held[path]));
+        let kept: BTreeSet<&[u8]> = ignored.split(|b| *b == 0).filter(|p| !p.is_empty()).collect();
+        let expected = |path: &Vec<u8>| was.get(path).or_else(|| kept.contains(path.as_slice()).then(|| &held[path]));
         let (mut files, mut actual) = (Vec::new(), BTreeMap::new());
-        for path in was.keys().chain(only.iter().copied()) {
-            let file = self.dir.join(path);
+        for name in was.keys().chain(only.iter().copied()) {
+            let file = self.dir.join(path(name)?);
             let meta = match fs::symlink_metadata(&file) {
                 Ok(m) => m,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
                 Err(e) => return Err(FilesError::Io(format!("stat {}: {e}", file.display()))),
             };
             if meta.file_type().is_symlink() {
                 let target = fs::read_link(&file).map_err(|e| FilesError::Io(format!("read link {}: {e}", file.display())))?;
                 let hash = self.indexed(|index| self.git_input(&["hash-object", "--stdin"], &[0], index, &link_text(&target)))?;
-                actual.insert(path, ("120000".to_owned(), String::from_utf8_lossy(&hash).trim().to_owned()));
+                actual.insert(name, ("120000".to_owned(), String::from_utf8_lossy(&hash).trim().to_owned()));
             } else if meta.is_file() {
-                files.push((path, file_mode(&meta, expected(path).map(|(mode, _)| mode.as_str()))));
+                files.push((name, file_mode(&meta, expected(name).map(|(mode, _)| mode.as_str()))));
+            } else {
+                actual.insert(name, ("not a file".to_owned(), String::new()));
             }
         }
-        let input: Vec<u8> = files.iter().flat_map(|(p, _)| p.bytes().chain(*b"\n")).collect();
+        let input: Vec<u8> = files.iter().flat_map(|(p, _)| quoted(p)).collect();
         let hashes = self.indexed(|index| self.git_input(&["-c", "core.autocrlf=false", "hash-object", "--stdin-paths"], &[0], index, &input))?;
-        actual.extend(files.into_iter().zip(String::from_utf8_lossy(&hashes).lines()).map(|((path, mode), hash)| (path, (mode, hash.to_owned()))));
-        let mut changed: Vec<String> = was.keys().chain(only.iter().copied()).filter(|path| actual.get(path) != expected(path)).cloned().collect();
+        actual.extend(files.into_iter().zip(String::from_utf8_lossy(&hashes).lines()).map(|((name, mode), hash)| (name, (mode, hash.to_owned()))));
+        let mut changed: Vec<String> = was.keys().chain(only.iter().copied()).filter(|name| actual.get(name) != expected(name)).map(|name| shown(name)).collect();
         changed.sort();
         Ok(changed)
     }
@@ -385,6 +390,45 @@ fn link_text(target: &Path) -> Vec<u8> {
     return std::os::unix::ffi::OsStrExt::as_bytes(target.as_os_str()).to_vec();
     #[cfg(not(unix))]
     return target.to_string_lossy().replace('\\', "/").into_bytes();
+}
+
+/// `name` for people: as is, or quoted like git with `core.quotePath=false` when it holds a quote, a backslash, a control byte or bytes that are not UTF-8, so each name shows one way.
+fn shown(name: &[u8]) -> String {
+    let plain = |c: char| c != '"' && c != '\\' && !c.is_ascii_control();
+    if let Ok(text) = std::str::from_utf8(name)
+        && text.chars().all(plain)
+    {
+        return text.to_owned();
+    }
+    let mut out = String::from('"');
+    for chunk in name.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '"' | '\\' => out.extend(['\\', c]),
+                c if c.is_ascii_control() => out.push_str(&format!("\\{:03o}", c as u8)),
+                c => out.push(c),
+            }
+        }
+        for b in chunk.invalid() {
+            out.push_str(&format!("\\{b:03o}"));
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `path` as a C-quoted line, which `hash-object --stdin-paths` unquotes, so newlines, a trailing CR or a leading quote stay in the path.
+fn quoted(path: &[u8]) -> Vec<u8> {
+    let mut line = vec![b'"'];
+    for &b in path {
+        match b {
+            b'"' | b'\\' => line.extend([b'\\', b]),
+            0..0x20 | 0x7f => line.extend(format!("\\{b:03o}").bytes()),
+            _ => line.push(b),
+        }
+    }
+    line.extend(*b"\"\n");
+    line
 }
 
 /// The tree mode of a regular file: its executable bit on Unix; elsewhere the recorded executable or link mode, which that file system cannot show.
@@ -444,6 +488,16 @@ pub(crate) mod tests {
     thread_local! {
         /// The git subcommand `Spot::git` refuses on this thread.
         pub(crate) static FAIL: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    /// T149 review: a name shows as is unless it holds a quote, a backslash, a control byte or bytes that are not UTF-8; then it is quoted, so two names never show alike.
+    #[test]
+    fn a_name_shows_one_way() {
+        assert_eq!(shown("文件 a.txt".as_bytes()), "文件 a.txt");
+        assert_eq!(shown(b"n\nl"), "\"n\\012l\"");
+        assert_eq!(shown(b"x\xff"), "\"x\\377\"");
+        assert_eq!(shown("x\u{fffd}".as_bytes()), "x\u{fffd}");
+        assert_eq!(shown(b"\"x\\377\""), "\"\\\"x\\\\377\\\"\"");
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {

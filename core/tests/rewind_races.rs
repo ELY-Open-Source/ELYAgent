@@ -184,3 +184,134 @@ async fn an_undo_sees_an_executable_bit_changed_after_the_rewind() {
     fs::remove_dir_all(&root).unwrap();
     assert!(matches!(&refused, Err(SessionError::Files(FilesError::Changed(p))) if *p == ["a.txt"]), "{refused:?}");
 }
+
+/// T149 review: the undo check reads paths holding a newline, a trailing CR or a leading quote whole, so untouched ones do not refuse the undo and an edited one does.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_undo_reads_paths_with_newlines_cr_and_quotes_whole() {
+    let root = workdir("rewind-odd-paths");
+    let (sessions, id) = repo(&root).await;
+    let odd = ["n\nl.txt", "cr\r", "\"q.txt"];
+    for name in odd {
+        fs::write(root.join(name), "odd\n").unwrap();
+    }
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "odd"]);
+    let next = sessions.send(&id, "two".into(), Vec::new(), false);
+    settled(&sessions, &id).await;
+    fs::write(root.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&id, Some(2)).await.unwrap();
+    let untouched = sessions.rewind(&id, None).await;
+    sessions.rewind(&id, Some(2)).await.unwrap();
+    fs::write(root.join(odd[0]), "edited\n").unwrap();
+    let edited = sessions.rewind(&id, None).await;
+    sessions.delete(&id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(next.is_ok(), "{next:?}");
+    assert!(untouched.is_ok(), "{untouched:?}");
+    assert!(refused(&edited, &["\"n\\012l.txt\""]), "{edited:?}");
+}
+
+/// T149 review: the undo check keys files by their raw name bytes, so `x\xff` and `x\u{fffd}` stay apart: an edit to one refuses the undo naming it alone, both edited are named apart, and one alone untouched does not refuse.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_undo_keeps_names_that_are_not_utf8_apart() {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = std::ffi::OsStr::from_bytes(b"x\xff");
+    for both in [true, false] {
+        let root = workdir(if both { "rewind-raw-both" } else { "rewind-raw-alone" });
+        let (sessions, id) = repo(&root).await;
+        let names: Vec<&std::ffi::OsStr> = if both { vec![raw, std::ffi::OsStr::new("x\u{fffd}")] } else { vec![raw] };
+        for name in &names {
+            fs::write(root.join(name), "v1\n").unwrap();
+        }
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "raw"]);
+        let next = sessions.send(&id, "two".into(), Vec::new(), false);
+        settled(&sessions, &id).await;
+        for name in &names {
+            fs::write(root.join(name), "v2\n").unwrap();
+        }
+        sessions.rewind(&id, Some(2)).await.unwrap();
+        let untouched = sessions.rewind(&id, None).await;
+        sessions.rewind(&id, Some(2)).await.unwrap();
+        fs::write(root.join(raw), "hand\n").unwrap();
+        let edited = sessions.rewind(&id, None).await;
+        let kept = fs::read_to_string(root.join(raw)).unwrap();
+        fs::write(root.join(names[names.len() - 1]), "hand\n").unwrap();
+        let last = sessions.rewind(&id, None).await;
+        sessions.delete(&id).await.unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(next.is_ok(), "{next:?}");
+        assert!(untouched.is_ok(), "both {both}: {untouched:?}");
+        assert!(refused(&edited, &["\"x\\377\""]), "both {both}: {edited:?}");
+        assert!(refused(&last, if both { &["\"x\\377\"", "x\u{fffd}"] } else { &["\"x\\377\""] }), "both {both}: {last:?}");
+        assert_eq!(kept, "hand\n", "both {both}");
+    }
+}
+
+/// Commits what `commit` writes, lets turn 2 change files with `turn`, rewinds it, applies `hand`, and returns the undo's answer.
+async fn undo_after(name: &str, commit: &dyn Fn(&Path), turn: &dyn Fn(&Path), hand: &dyn Fn(&Path)) -> Result<(), SessionError> {
+    let root = workdir(name);
+    let (sessions, id) = repo(&root).await;
+    commit(&root);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "case"]);
+    sessions.send(&id, "two".into(), Vec::new(), false).unwrap();
+    settled(&sessions, &id).await;
+    turn(&root);
+    sessions.rewind(&id, Some(2)).await.unwrap();
+    hand(&root);
+    let undo = sessions.rewind(&id, None).await;
+    sessions.delete(&id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    undo
+}
+
+fn refused(undo: &Result<(), SessionError>, paths: &[&str]) -> bool {
+    matches!(undo, Err(SessionError::Files(FilesError::Changed(p))) if *p == paths)
+}
+
+/// T149 review: each kind of entry the undo would write against each kind the folder holds: a file the turn replaced by a folder, a folder where a file or nothing is expected, and an untouched submodule.
+#[tokio::test]
+async fn an_undo_checks_every_kind_of_entry() {
+    let file = |r: &Path| fs::write(r.join("f"), "v1\n").unwrap();
+    let none = |_: &Path| {};
+    let to_dir = undo_after("undo-file-to-dir", &file, &|r| {
+        fs::remove_file(r.join("f")).unwrap();
+        fs::create_dir(r.join("f")).unwrap();
+        fs::write(r.join("f").join("b"), "b\n").unwrap();
+    }, &none).await;
+    assert!(to_dir.is_ok(), "a file the turn made a folder: {to_dir:?}");
+    let dir_for_file = undo_after("undo-dir-for-file", &file, &|r| fs::write(r.join("f"), "v2\n").unwrap(), &|r| {
+        fs::remove_file(r.join("f")).unwrap();
+        fs::create_dir(r.join("f")).unwrap();
+        fs::write(r.join("f").join("x"), "x\n").unwrap();
+    }).await;
+    assert!(refused(&dir_for_file, &["f"]), "a folder where the undo writes a file: {dir_for_file:?}");
+    let dir_for_none = undo_after("undo-dir-for-none", &none, &|r| fs::write(r.join("n"), "new\n").unwrap(), &|r| {
+        fs::create_dir(r.join("n")).unwrap();
+        fs::write(r.join("n").join("x"), "x\n").unwrap();
+    }).await;
+    assert!(refused(&dir_for_none, &["n"]), "a folder where the undo brings a file back: {dir_for_none:?}");
+    let submodule = undo_after("undo-submodule", &|r| {
+        let sub = r.join("sub");
+        fs::create_dir(&sub).unwrap();
+        git(&sub, &["init", "-q"]);
+        fs::write(sub.join("s"), "s\n").unwrap();
+        git(&sub, &["add", "-A"]);
+        git(&sub, &["commit", "-q", "-m", "sub"]);
+    }, &|r| fs::write(r.join("a.txt"), "v2\n").unwrap(), &none).await;
+    assert!(submodule.is_ok(), "an untouched submodule: {submodule:?}");
+}
+
+/// T149 review: a FIFO where the undo writes a file refuses the undo.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_undo_over_a_fifo_is_refused() {
+    let undo = undo_after("undo-fifo", &|r| fs::write(r.join("f"), "v1\n").unwrap(), &|r| fs::write(r.join("f"), "v2\n").unwrap(), &|r| {
+        fs::remove_file(r.join("f")).unwrap();
+        assert!(Command::new("mkfifo").arg(r.join("f")).status().unwrap().success());
+    }).await;
+    assert!(refused(&undo, &["f"]), "{undo:?}");
+}

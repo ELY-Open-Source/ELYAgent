@@ -189,17 +189,17 @@ pub fn base(dir: &Path) -> Result<Option<String>, FilesError> {
     Ok(Some(base))
 }
 
-/// NUL-separated paths as git wrote them; on Unix they may be any bytes, on Windows git writes UTF-8.
+/// NUL-separated paths as git wrote them.
 pub(super) fn paths(out: Vec<u8>) -> Result<Vec<OsString>, FilesError> {
-    out.split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| -> Result<OsString, FilesError> {
-            #[cfg(unix)]
-            return Ok(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(p).to_owned());
-            #[cfg(windows)]
-            String::from_utf8(p.to_vec()).map(OsString::from).map_err(|_| FilesError::Git(format!("path {} is not UTF-8", String::from_utf8_lossy(p))))
-        })
-        .collect()
+    out.split(|b| *b == 0).filter(|p| !p.is_empty()).map(path).collect()
+}
+
+/// A path as git wrote it; on Unix it may be any bytes, on Windows git writes UTF-8.
+pub(crate) fn path(p: &[u8]) -> Result<OsString, FilesError> {
+    #[cfg(unix)]
+    return Ok(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(p).to_owned());
+    #[cfg(windows)]
+    String::from_utf8(p.to_vec()).map(OsString::from).map_err(|_| FilesError::Git(format!("path {} is not UTF-8", String::from_utf8_lossy(p))))
 }
 
 /// How long `git ls-files --others` may run; it reads every .gitignore it passes, and a FIFO one holds it.

@@ -534,6 +534,10 @@
 - [x] T148 推到不同名上游（安全 5，A99）：Core 推到 `origin/<本地分支名>` 并设上游，读 PR 用该名；git 栏推送前显示目标分支名。测试：`checkout -b feature origin/main` 后推送不动远端 `main`。
 - [!] T149 回退的并发与崩溃：回退进行中，包含、被包含文件夹里的会话不开新轮；撤销前比对回退后的工作区，有手动修改时拒绝并报出；回退中途崩溃后重启对账使 `Meta.undoable`/`partly` 与 undo ref 一致。
   - 未解决（reviewer 第 3 轮）：`checkpoint.rs` `since()` 把要比对的普通文件路径以换行分隔交给 `hash-object --stdin-paths`；路径里含换行的未改文件会被拆成两个路径，哈希失败或错配，撤销被误拒。需逐路径或用能承载任意路径的方式传入。
+  - T171b 第 1 轮：每个路径按 C 风格加引号传入（`hash-object --stdin-paths` 会反引号；行首引号与行尾 CR 也因此保留），B655；`core/tests/rewind_races.rs` `an_undo_reads_paths_with_newlines_cr_and_quotes_whole`（Unix）。
+  - T171b 第 2 轮（第 1 轮打回：比对前把文件名按 UTF-8 有损转换，`x\xff` 与 `x\u{fffd}` 合成一项）：`since()` 按 git 给出的原始字节作键，读文件经 `files::path`（Unix 原样字节，Windows 要求 UTF-8），只在报出时转成文字；`an_undo_keeps_names_that_are_not_utf8_apart`（Linux）。
+  - T171b 第 3 轮（第 2 轮打回：报出仍有损，`x\xff` 报成另一文件的名；父路径成了文件时 `NotADirectory` 未当作不存在，撤销误拒；顾问 cvw3q71roesxtjiizhe3humj：根因成立，按需引号、列全类型矩阵、查子模块）：报出按 git `core.quotePath=false` 规则按需加引号（`shown`）；`NotFound | NotADirectory` 视为不存在；目录与 FIFO 等非文件记为存在（期望不存在或期望文件时都算改动）；子模块条目（160000）不比对，还原不动其目录（实测原代码对未改子模块永远拒绝撤销）。测试：`an_undo_checks_every_kind_of_entry`、`an_undo_over_a_fifo_is_refused`（Unix）、`a_name_shows_one_way`。
+  - 追加 3 轮后仍未通过（reviewer 追加第 3 轮）：目录换回文件的反向替换被误拒。检查点有 `f/b`，该轮删掉目录 `f` 写成普通文件 `f`；回退恢复 `f/b` 后不手改立即撤销，`f` 落入 `only` 且期望不存在，实际是回退恢复的父目录，被记为非文件，撤销报 `Changed(["f"])`。方向安全（拒绝，不覆盖）；需把「期望路径的父目录」与用户放的目录区分开。
 - [x] T150 检查点性能（A95）：先量，确实慢再改；改后重跑全部回退测试。
   - 实测（Windows，2026-12-20）：2 万个小文件 + 200 MB 文件的仓库，每次新建私有索引 8.9 s（只 2 万小文件 8.6 s，耗时在逐个重算小文件），常驻索引 0.14 s；本仓库 0.40–0.46 s 对 0.15 s。确实慢，按 A95 改为常驻索引。
 - [x] T151 自动化清理只删没人碰过的运行（安全 4）：保留未读（`ended > seen`）、用户发过消息、置顶的运行；测试覆盖三种。
@@ -585,6 +589,8 @@
 ### 10.5 验收与发布
 
 - [ ] T171 `docs/acceptance.md` 加本节验收，最后一次代码修改后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；真窗口逐页核对对齐、换行、留白与遮挡；advisor 终审。
+- [ ] T171b 用户追加（2026-12-21「所有！再多审查3轮」）：T149、T153、T165、T170 四条 `[!]` 各再给至多 3 轮修复与复审，按编号顺序；每条通过即改为 `[x]`，第 3 轮仍不过保持 `[!]` 并更新未解决问题；之后重跑受影响平台、更新验收第 63、70、71、73 条。
+  - 假设：「所有」指本节全部 `[!]` 条目；已勾 `[x]` 的条目不重审。
 - [ ] T172 发布 0.1.4：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
 
 顾问时刻 (a)（报告 m1vpzutwa8g3ll6c71c4b59b）采纳：测试环境与 ACP 故障提前；未提交改动按文件对应 T146（files/*）、T147（checkpoint.rs）、T148（git.rs）并连着做；检查点先量；去嵌套按区域拆 4 条且各带 macOS；技能页与定时页先于去嵌套；A89 改为不拦 auto/rewind/git、补远程提示词建自动化与手机隐藏；MCP 保持独立页；A92 补钉版本、复用 secret、交互失败、无终端窗口；本地 filter 只置空 `--local`。未采纳：无。
