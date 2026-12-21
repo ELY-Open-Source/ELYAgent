@@ -582,6 +582,7 @@ export function SessionTree(props: SessionTreeProps) {
 
   const canCreate = () => canCreateOn(props.machines());
   const hasSessions = computed(() => props.machines().some((m) => m.sessions.length > 0));
+  const emptyShown = () => !hasSessions() && !query() && !!props.emptyState;
   const pick = (sel: ThreadSelection) => {
     if (!locked()) props.onSelect(sel);
   };
@@ -736,7 +737,7 @@ export function SessionTree(props: SessionTreeProps) {
           )}
         </View>
       </View>
-      {props.notice?.() ? <View style={{ paddingHorizontal: space(2), opacity: listShown }}>{props.notice()}</View> : null}
+      {!emptyShown() && props.notice?.() ? <View style={{ paddingHorizontal: space(2), opacity: listShown }}>{props.notice()}</View> : null}
       {updateError() !== null ? (
         <View testID="tree-update-error" selectable style={{ paddingHorizontal: space(2) }}>
           <Text class="text-destructive" style={{ ...small, fontWeight: type.small.weight }}>
@@ -776,7 +777,7 @@ export function SessionTree(props: SessionTreeProps) {
             }}
           </Each>
         </View>
-        {!hasSessions() && !query() && props.emptyState ? props.emptyState() : null}
+        {emptyShown() ? props.emptyState!() : null}
       </Scroll>
       {props.footer?.()}
       </View>

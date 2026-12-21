@@ -98,7 +98,7 @@ test("phone App first launch chooses Cloudflare, pairs into Storage, transitions
   await app.waitFor("text:新会话");
 });
 
-test("phone App skips onboarding when Cloudflare credentials exist, surfaces revoked notice on 401, and opens Connection prefilled", async () => {
+test("phone App skips onboarding when Cloudflare credentials exist, surfaces revoked once on 401, and opens Connection prefilled", async () => {
   const app = await open("../App.tsx", {
     ...PHONE,
     platform: "android",
@@ -115,11 +115,9 @@ test("phone App skips onboarding when Cloudflare credentials exist, surfaces rev
     },
   });
 
-  await app.waitFor("id:conn-mobile-revoked");
-  await app.waitFor("id:mobile-empty-state");
-  expect(app.shows("text:Pairing revoked")).toBe(true);
+  await app.waitFor("text:Pairing revoked");
   expect(app.shows("id:mobile-onboarding")).toBe(false);
-  expect(app.shows("text:Device revoked. Pair again")).toBe(true);
+  expect(app.shows("id:conn-mobile-revoked")).toBe(false);
   await app.press("id:mobile-empty-connect");
   await app.waitFor("id:mobile-settings-page");
   await app.waitFor("id:connection-url");
@@ -172,4 +170,19 @@ test("B572: a phone still connecting, with no rows, draws no selection fill over
   await app.waitFor("id:mobile-empty-state");
   await app.wait(400);
   expect([app.count("id:session-highlight-rail"), app.layout("id:session-highlight-rail")]).toEqual([0, null]);
+});
+
+test("a phone still connecting shows one centered connecting block and no second status line", async () => {
+  const app = await open("../App.tsx", {
+    ...PHONE,
+    storage: { [MOBILE_LINK_KEY]: JSON.stringify({ via: "cloudflare", url: "https://hub.slow", id: "dev", token: "tok" }) },
+    network: { "GET https://hub.slow/api/machines": { status: 200, body: "[]", delay: 60_000 } },
+  });
+  await app.waitFor("id:mobile-empty-state");
+  expect(app.shows("id:conn")).toBe(false);
+  const box = app.layout("id:mobile-empty-state")!;
+  for (const id of ["id:mobile-empty-title", "id:mobile-empty-connect"]) {
+    const part = app.layout(id)!;
+    expect(Math.abs(part.x + part.width / 2 - (box.x + box.width / 2))).toBeLessThanOrEqual(1);
+  }
 });

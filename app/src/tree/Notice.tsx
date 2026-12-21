@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import type { IconGlyph } from "ely/ui";
 import type { ConnState } from "../net/core";
 import type { MobileConnState } from "../net/mobile";
-import { ActionKey, SettingsGroup } from "../settings/controls";
+import { ActionKey } from "../settings/controls";
 import { Icon, Spinner, StatusDot } from "../ui/kit";
 import { icon, space, type } from "../ui/tokens";
 
@@ -100,7 +100,7 @@ export function renderMobileBoot(): JSX.Element {
   );
 }
 
-/** Flat block filling mobile's main screen when no sessions are listed yet (unlinked, connecting, offline, revoked/expired, or empty). */
+/** Centered block filling mobile's main screen when no sessions are listed yet (unlinked, connecting, offline, revoked/expired, or empty). */
 export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
   const { state, onlineCount } = props;
   let glyph: IconGlyph | null = "link";
@@ -144,19 +144,18 @@ export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
   }
 
   return (
-    <View testID="mobile-empty-state" style={{ paddingHorizontal: space(2), paddingTop: space(6), paddingBottom: space(4) }}>
-      <SettingsGroup style={{ padding: space(5), gap: space(4) }}>
+    <View testID="mobile-empty-state" style={{ alignItems: "center", gap: space(4), paddingHorizontal: space(5), paddingTop: space(16), paddingBottom: space(6) }}>
         <View class={iconClass} style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
           {glyph ? <Icon glyph={glyph} size="small" variant={iconVariant} label={null} /> : <Spinner size="small" label="" />}
         </View>
         <Text
           testID="mobile-empty-title"
           class="text-foreground"
-          style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}
+          style={{ textAlign: "center", fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}
         >
           {t(titleKey)}
         </Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(2) }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: space(2) }}>
           {mode === "connect" ? (
             <ActionKey
               testID="mobile-empty-connect"
@@ -169,7 +168,6 @@ export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
               testID="mobile-empty-connect"
               label={t("mobile.empty.connect_action")}
               variant="subtle"
-              insideCard
               onPress={props.onOpenConnection}
             />
           ) : mode === "offline" ? (
@@ -184,8 +182,7 @@ export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
                 testID="mobile-empty-connect"
                 label={t("mobile.empty.connect_action")}
                 variant="subtle"
-                insideCard
-                onPress={props.onOpenConnection}
+                  onPress={props.onOpenConnection}
               />
             </>
           ) : (
@@ -198,7 +195,6 @@ export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
             />
           )}
         </View>
-      </SettingsGroup>
     </View>
   );
 }
