@@ -135,11 +135,11 @@ pub fn has_secret(json: &str) -> Result<bool, String> {
     Ok(list.iter().any(|s| s.name == "HUB_SECRET"))
 }
 
-/// A deployed hub: its URL, `HUB_SECRET`, a first pairing code with its minutes, and whether the secret was just set.
+/// A deployed hub: its URL, `HUB_SECRET`, a first pairing code with when it expires (Unix ms), and whether the secret was just set.
 pub struct Deployed {
     pub url: String,
     pub secret: String,
-    pub code: (String, u32),
+    pub code: (String, u64),
     pub fresh: bool,
 }
 
@@ -219,8 +219,25 @@ pub async fn settled<T, F: Future<Output = Result<T, Failure>>>(fresh: bool, can
     }
 }
 
-/// Asks the hub at `url` for a pairing code with its secret; returns the code and how many minutes it lasts.
-pub async fn issue_code(url: &str, secret: &str) -> Result<(String, u32), Failure> {
+/// Pairs this machine with a just-deployed hub, first with `code`; each retry asks for a new code, as the hub may have used up the last one before its answer was lost, and when `fresh` waits out a refused secret too.
+pub async fn pair_hub(url: &str, secret: &str, code: String, name: &str, fresh: bool, cancel: &mut watch::Receiver<bool>) -> Result<super::SavedLink, Failure> {
+    let mut first = Some(code);
+    settled(fresh, cancel, || {
+        let first = first.take();
+        async move {
+            let code = match first {
+                Some(code) => code,
+                None => issue_code(url, secret).await?.0,
+            };
+            super::pair_cloudflare(url, &code, name).await.map_err(super::LinkError::into_failure)
+        }
+    })
+    .await
+}
+
+/// Asks the hub at `url` for a pairing code with its secret; returns the code and when it expires (Unix ms), counted from before the hub issued it.
+pub async fn issue_code(url: &str, secret: &str) -> Result<(String, u64), Failure> {
+    let asked = crate::server::unix_ms();
     #[derive(Deserialize)]
     struct Issued {
         code: String,
@@ -249,12 +266,83 @@ pub async fn issue_code(url: &str, secret: &str) -> Result<(String, u32), Failur
         return Err(fail(kind, text::ERR_DEPLOY_CODE.replace("{error}", &format!("HTTP {status}: {said}"))));
     }
     let issued: Issued = serde_json::from_str(&body).map_err(|e| failed(format!("invalid hub reply: {e}")))?;
-    Ok((issued.code, issued.minutes))
+    Ok((issued.code, asked + u64::from(issued.minutes) * 60_000))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake hub that issues codes after `delay`, refuses the first `refusals` code requests with 403, and answers the first pairing with 502 after using its code up.
+    #[derive(Default)]
+    struct Hub {
+        issued: u8,
+        refusals: u8,
+        delay: u64,
+        open: std::collections::HashSet<String>,
+        pairs: Vec<(String, u16)>,
+        last: u64,
+    }
+
+    async fn fake(hub: Hub) -> (String, std::sync::Arc<std::sync::Mutex<Hub>>) {
+        use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+        use std::sync::{Arc, Mutex};
+        type Shared = State<Arc<Mutex<Hub>>>;
+        async fn code(State(hub): Shared, head: axum::http::HeaderMap) -> (StatusCode, Json<serde_json::Value>) {
+            assert_eq!(head.get("authorization").and_then(|v| v.to_str().ok()), Some("Bearer s3cret"));
+            let (delay, code) = {
+                let mut h = hub.lock().unwrap();
+                if h.refusals > 0 {
+                    h.refusals -= 1;
+                    return (StatusCode::FORBIDDEN, Json(serde_json::json!({})));
+                }
+                h.issued += 1;
+                h.last = crate::server::unix_ms();
+                let code = format!("AAAAAAA{}", h.issued + 1);
+                h.open.insert(code.clone());
+                (h.delay, code)
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            (StatusCode::OK, Json(serde_json::json!({ "code": code, "minutes": 10 })))
+        }
+        async fn pair(State(hub): Shared, Json(body): Json<serde_json::Value>) -> (StatusCode, Json<serde_json::Value>) {
+            let mut hub = hub.lock().unwrap();
+            let code = body["code"].as_str().unwrap().to_owned();
+            let status = match (hub.open.remove(&code), hub.pairs.len()) {
+                (false, _) => StatusCode::UNAUTHORIZED,
+                (true, 0) => StatusCode::BAD_GATEWAY,
+                (true, _) => StatusCode::OK,
+            };
+            hub.pairs.push((code, status.as_u16()));
+            (status, Json(serde_json::json!({ "id": "m-1", "kind": "machine", "name": "pc", "token": "t" })))
+        }
+        let hub = Arc::new(Mutex::new(hub));
+        let app = Router::new().route("/", post(code)).route("/api/pair", post(pair)).with_state(hub.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, hub)
+    }
+
+    #[tokio::test]
+    async fn a_pairing_retry_takes_a_new_code_when_the_hub_used_up_the_last() {
+        for (fresh, refusals) in [(false, 0), (true, 1)] {
+            let open = std::collections::HashSet::from(["AAAAAAA2".to_owned()]);
+            let (url, hub) = fake(Hub { issued: 1, refusals, open, ..Hub::default() }).await;
+            let (_keep, mut cancel) = watch::channel(false);
+            let saved = pair_hub(&url, "s3cret", "AAAAAAA2".to_owned(), "pc", fresh, &mut cancel).await.unwrap();
+            assert!(matches!(saved, super::super::SavedLink::Cloudflare { ref id, .. } if id == "m-1"));
+            assert_eq!(hub.lock().unwrap().pairs, vec![("AAAAAAA2".to_owned(), 502), ("AAAAAAA3".to_owned(), 200)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pairing_code_expires_counted_from_before_the_hub_issued_it() {
+        let (url, hub) = fake(Hub { delay: 1500, ..Hub::default() }).await;
+        let (code, expires) = issue_code(&url, "s3cret").await.unwrap();
+        assert_eq!(code, "AAAAAAA2");
+        assert!(expires <= hub.lock().unwrap().last + 600_000, "{expires} {}", hub.lock().unwrap().last);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn settled_retries_only_what_the_edge_can_still_change() {

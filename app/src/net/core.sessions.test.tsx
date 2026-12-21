@@ -452,14 +452,14 @@ test("deploy progress and its result outlive a dropped connection", async () => 
   const core = new Core(fake.dial, async () => {});
   core.run();
   await until(() => core.listed());
-  [...fake.links][0].push({ type: "deploy", deploy: { state: "running", step: "login" } });
+  [...fake.links][0].push({ type: "deploy", deploy: { state: "running", started: 1, step: "login" } });
   await until(() => core.deploy()?.state === "running");
-  fake.deploy = { state: "done", url: "https://hub.example", code: "12345678", expires: 600_000 };
+  fake.deploy = { state: "done", started: 1, url: "https://hub.example", code: "12345678", expires: 600_000 };
   fake.cut(0);
   await until(() => core.deploy()?.state === "done");
   const done = core.deploy();
   core.close();
-  expect(done).toEqual({ state: "done", url: "https://hub.example", code: "12345678", expires: 600_000 });
+  expect(done).toEqual({ state: "done", started: 1, url: "https://hub.example", code: "12345678", expires: 600_000 });
 });
 
 test("an automations push replaces the list and keeps the connection", async () => {

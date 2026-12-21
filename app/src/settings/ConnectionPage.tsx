@@ -84,7 +84,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const urlInput = signal("");
   const codeInput = signal("");
   const pendingAuthUrl = signal<string | null>(null);
-  const cancelError = signal<string | null>(null);
+  const cancelFailed = signal<{ started: number; reason: string } | null>(null);
   const now = signal(Date.now());
   const inAppAuth = signal<{ url: string; seq: number } | null>(null);
   const insets = safeAreaInsets();
@@ -197,7 +197,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
   let seenDeploy: string | null = null;
   effect(() => {
     const state = deployState();
-    const key = state ? (state.state === "done" ? `done ${state.url} ${state.code}` : state.state) : null;
+    const key = state ? `${state.started} ${state.state}` : null;
     if (key === seenDeploy) return;
     seenDeploy = key;
     if (!state || props.fixedMethod) return;
@@ -336,22 +336,24 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const deploy = () => {
     if (!props.deploy || !props.online() || busy() || props.suppressSubmit?.()) return;
     submitError.set(null);
-    cancelError.set(null);
     props.deploy.start();
   };
 
   const cancelDeploy = () => {
     if (!props.deploy) return;
+    const running = deployState();
     props.deploy.cancel().catch((e: unknown) => {
       console.error(`settings.connection: link.deploy.cancel failed: ${e}`);
-      cancelError.set(t("connection.deploy.failed", { reason: e instanceof Failed ? e.failure.message : String(e) }));
+      if (e instanceof Failed && running?.state === "running") cancelFailed.set({ started: running.started, reason: e.failure.message });
     });
   };
 
   const deployError = () => {
     const state = deployState();
     const failed = props.deploy?.refused() ?? (state?.state === "failed" ? state.message : null);
-    return cancelError() ?? (failed ? t("connection.deploy.failed", { reason: failed }) : null);
+    const stuck = cancelFailed();
+    const reason = stuck && state?.state === "running" && state.started === stuck.started ? stuck.reason : failed;
+    return reason ? t("connection.deploy.failed", { reason }) : null;
   };
 
   const phoneCode = computed(() => {

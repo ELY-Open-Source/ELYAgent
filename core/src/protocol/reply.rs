@@ -214,14 +214,14 @@ pub enum DeployStep {
     Pair,
 }
 
-/// Where `link.deploy` stands, as Core holds it for this computer's connections.
+/// Where `link.deploy` stands, as Core holds it for this computer's connections; `started` (Unix ms) tells one deploy from another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DeployState {
-    Running { step: DeployStep },
+    Running { started: u64, step: DeployStep },
     /// The deployed hub and a phone pairing code valid until `expires` (Unix ms).
-    Done { url: String, code: String, expires: u64 },
-    Failed { message: String },
+    Done { started: u64, url: String, code: String, expires: u64 },
+    Failed { started: u64, message: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

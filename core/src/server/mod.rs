@@ -195,6 +195,11 @@ impl Core {
     }
 
     #[cfg(test)]
+    pub(crate) fn deploy_lock(&self) -> MutexGuard<'_, Option<DeployState>> {
+        lock(&self.deploy)
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_remote(&self) -> bool {
         lock(&self.remote).backend.is_some()
     }
@@ -293,6 +298,21 @@ mod tests {
         t2.join().unwrap();
         drop(core);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_manual_connect_keeps_the_deploy_and_its_phone_code() {
+        let dir = crate::repo_tmp("server-deploy-kept");
+        let core = Core::open(&dir, &dir, "tok".to_owned(), OsString::new()).unwrap();
+        let done = DeployState::Done { started: 1, url: "https://ely-hub.example.workers.dev".into(), code: "ABCD2345".into(), expires: unix_ms() + 600_000 };
+        core.announce_deploy(Some(done.clone()));
+        let choice = crate::protocol::LinkChoice::Cloudflare { url: "https://other.example.workers.dev".into(), code: "x".into() };
+        let r = core.call(crate::protocol::Call::LinkSet(choice), true).await;
+        let kept = core.deploy_state();
+        drop(core);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(kept, Some(done));
     }
 
     /// I43 (V56): agents.login on an agent that never answers initialize fails after OPEN instead of holding the request forever.

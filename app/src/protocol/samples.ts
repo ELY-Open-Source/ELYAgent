@@ -758,6 +758,7 @@ export const frames: Frame[] = [
     "halted": "h",
     "deploy": {
       "state": "running",
+      "started": 1,
       "step": "login"
     }
   },
@@ -1596,6 +1597,7 @@ export const frames: Frame[] = [
     "type": "deploy",
     "deploy": {
       "state": "running",
+      "started": 1,
       "step": "pair"
     }
   },
@@ -1603,6 +1605,7 @@ export const frames: Frame[] = [
     "type": "deploy",
     "deploy": {
       "state": "done",
+      "started": 1,
       "url": "u",
       "code": "c",
       "expires": 1
@@ -1612,6 +1615,7 @@ export const frames: Frame[] = [
     "type": "deploy",
     "deploy": {
       "state": "failed",
+      "started": 1,
       "message": "m"
     }
   },

@@ -2,6 +2,6 @@
 import type { DeployStep } from "./DeployStep";
 
 /**
- * Where `link.deploy` stands, as Core holds it for this computer's connections.
+ * Where `link.deploy` stands, as Core holds it for this computer's connections; `started` (Unix ms) tells one deploy from another.
  */
-export type DeployState = { "state": "running", step: DeployStep, } | { "state": "done", url: string, code: string, expires: number, } | { "state": "failed", message: string, };
+export type DeployState = { "state": "running", started: number, step: DeployStep, } | { "state": "done", started: number, url: string, code: string, expires: number, } | { "state": "failed", started: number, message: string, };

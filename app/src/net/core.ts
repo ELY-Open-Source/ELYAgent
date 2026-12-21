@@ -198,8 +198,10 @@ export class Core {
   readonly deploy = signal<DeployState | null>(null);
   /** Whether this app's `link.deploy` call is out. */
   readonly deployStarting = signal(false);
-  /** Why this app's last `link.deploy` call was refused; null once one is accepted. */
+  /** Why this app's last `link.deploy` call was refused; null once one is accepted or Core shows a deploy started since. */
   readonly deployRefused = signal<string | null>(null);
+  /** When the deploy Core showed as this app's last `link.deploy` call went out had started. */
+  private deployBefore: number | null = null;
   /** Pushes seen: a list reply that crossed a push is older than it. */
   private automationPushes = 0;
   private link: Link | null = null;
@@ -392,11 +394,18 @@ export class Core {
     return { session: this.confirmed.get(created.id) ?? created, live: true };
   }
 
+  /** Takes the deploy Core holds; a deploy started after this app's last call supersedes its refusal, which may have lost only its reply. */
+  private held(state: DeployState | null): void {
+    this.deploy.set(state);
+    if (state && state.started !== this.deployBefore) this.deployRefused.set(null);
+  }
+
   /** Asks Core to start `link.deploy`; its steps and outcome arrive in `deploy`. */
   async startDeploy(): Promise<void> {
     if (this.deployStarting()) return;
     this.deployStarting.set(true);
     this.deployRefused.set(null);
+    this.deployBefore = this.deploy()?.started ?? null;
     try {
       await this.call("link.deploy");
     } catch (e) {
@@ -484,7 +493,7 @@ export class Core {
       case "hello":
         this.outdated.set(frame.version < VERSION);
         this.automationsHalted.set(frame.halted ?? null);
-        this.deploy.set(frame.deploy ?? null);
+        this.held(frame.deploy ?? null);
         if (frame.version !== VERSION) {
           console.error(`core: protocol version ${frame.version}, this app speaks ${VERSION}`);
           this.drop(link);
@@ -536,7 +545,7 @@ export class Core {
         this.automationsHalted.set(frame.halted ?? null);
         return;
       case "deploy":
-        this.deploy.set(frame.deploy ?? null);
+        this.held(frame.deploy ?? null);
         return;
       default:
         throw new Error(`unknown frame type ${(frame as { type?: unknown }).type}`);

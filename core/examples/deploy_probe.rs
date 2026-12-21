@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{bail, ensure};
-use ely::link::{deploy_hub, issue_code, pair_cloudflare, settled};
+use ely::link::{deploy_hub, issue_code, pair_cloudflare, pair_hub, settled};
 use ely::protocol::ErrorKind;
 use tokio::sync::watch;
 use tracing::level_filters::LevelFilter;
@@ -40,9 +40,9 @@ async fn main() -> anyhow::Result<()> {
     ensure!(hub.fresh && hub.secret != "stale" && std::fs::read_to_string(dir.join("secret"))? == hub.secret, "a refused saved secret was not replaced");
     println!("ROTATE replaced a secret the hub refused");
     let (url, code, secret) = (hub.url.as_str(), hub.code.0.as_str(), hub.secret.as_str());
-    let (phone, minutes) = settled(hub.fresh, &mut never, || issue_code(url, secret)).await.map_err(|f| anyhow::anyhow!("{f:?}"))?;
-    println!("CODES {code} and {phone} for {minutes} min");
-    settled(false, &mut never, || async { pair_cloudflare(url, code, "deploy-probe").await.map_err(|e| e.into_failure()) }).await.map_err(|f| anyhow::anyhow!("{f:?}"))?;
+    let (phone, expires) = settled(hub.fresh, &mut never, || issue_code(url, secret)).await.map_err(|f| anyhow::anyhow!("{f:?}"))?;
+    println!("CODES {code} and {phone} until {expires} ms");
+    pair_hub(url, secret, code.to_owned(), "deploy-probe", hub.fresh, &mut never).await.map_err(|f| anyhow::anyhow!("{f:?}"))?;
     println!("PAIRED");
     pair_cloudflare(url, &phone, "deploy-probe-phone").await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
     println!("PAIRED with the second code");

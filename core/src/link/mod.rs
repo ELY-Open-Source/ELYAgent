@@ -9,7 +9,7 @@ pub use cli::{cli_cloudflare, cli_cloudflare_in};
 pub(crate) use cli::{live_link_set_call, open_lock};
 pub use cloudflare::{HubFrame, decode_hub_frame, encode_binary, encode_close, encode_text, normalize_code, pair_cloudflare, uplink_url, valid_conn_id};
 pub(crate) use coalesce::{EventCoalescer, PushError};
-pub use deploy::{Deployed, HUB_NAME, deploy_hub, issue_code, settled};
+pub use deploy::{Deployed, HUB_NAME, deploy_hub, issue_code, pair_hub, settled};
 use deploy::cancel_failure;
 pub use tailscale::{cli_tailscale, cli_tailscale_in, helper_binary};
 pub(crate) use tailscale::{HelperStatus, TailscaleRuntime};
@@ -117,6 +117,9 @@ impl LinkError {
         }
     }
 }
+
+/// A claimed deploy: when it started, its cancel signal, and the link lock it holds.
+type Claim = (u64, watch::Receiver<bool>, tokio::sync::OwnedMutexGuard<()>);
 
 pub(crate) enum TunnelIn {
     Text(String),
@@ -338,56 +341,68 @@ impl LinkManager {
 
     /// Starts deploying the bundled hub in the background unless a deploy already runs; its steps and outcome go out through `Core::announce_deploy`.
     pub(crate) fn start_deploy(&self, core: &Arc<Core>) -> Result<(), Failure> {
-        let mut slot = lock(&self.deploying);
-        if slot.is_some() {
-            info!("deploy: already running");
+        let Some((started, cancelled, guard)) = self.claim(core)? else {
             return Ok(());
-        }
-        let Ok(guard) = self.op.clone().try_lock_owned() else {
-            return Err(Failure { kind: ErrorKind::Unavailable, message: text::ERR_LINK_IN_PROGRESS.to_owned() });
         };
-        let (cancel, cancelled) = watch::channel(false);
-        *slot = Some(cancel);
-        drop(slot);
-        core.announce_deploy(Some(DeployState::Running { step: DeployStep::Deploy }));
         let core = core.clone();
         tokio::spawn(async move {
             let (link, dir, name) = core.link_home();
-            let result = link.deploy(&core, &dir, &name, cancelled).await;
-            *lock(&link.deploying) = None;
-            drop(guard);
-            let state = match result {
-                Ok((url, code, minutes)) => {
-                    let expires = crate::server::unix_ms() + u64::from(minutes) * 60_000;
-                    let clear = core.clone();
-                    let shown = code.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_secs(u64::from(minutes) * 60)).await;
-                        clear.clear_deploy(|s| !matches!(s, DeployState::Done { code, .. } if *code == shown));
-                    });
-                    Some(DeployState::Done { url, code, expires })
-                }
+            let state = match link.deploy(&core, &dir, &name, started, cancelled).await {
+                Ok((url, code, expires)) => Some(DeployState::Done { started, url, code, expires }),
                 Err(e) if e.kind == ErrorKind::Cancelled => {
                     info!("deploy: cancelled");
                     None
                 }
                 Err(e) => {
                     warn!(kind = ?e.kind, error = %e.message, "deploy: failed");
-                    Some(DeployState::Failed { message: e.message })
+                    Some(DeployState::Failed { started, message: e.message })
                 }
             };
-            core.announce_deploy(state);
+            link.finish(&core, state, guard);
         });
         Ok(())
     }
 
-    /// Deploys the bundled hub under `<dir>/hub`, pairs this machine with it unless it already is, and returns its URL and a phone pairing code with its minutes.
-    async fn deploy(&self, core: &Arc<Core>, dir: &Path, name: &str, mut cancelled: watch::Receiver<bool>) -> Result<(String, String, u32), Failure> {
-        let step = |s: DeployStep| core.announce_deploy(Some(DeployState::Running { step: s }));
+    /// Takes the deploy slot and the link lock and announces a deploy started now; None when one already runs.
+    fn claim(&self, core: &Core) -> Result<Option<Claim>, Failure> {
+        let mut slot = lock(&self.deploying);
+        if slot.is_some() {
+            info!("deploy: already running");
+            return Ok(None);
+        }
+        let Ok(guard) = self.op.clone().try_lock_owned() else {
+            return Err(Failure { kind: ErrorKind::Unavailable, message: text::ERR_LINK_IN_PROGRESS.to_owned() });
+        };
+        let (cancel, cancelled) = watch::channel(false);
+        *slot = Some(cancel);
+        let started = crate::server::unix_ms();
+        core.announce_deploy(Some(DeployState::Running { started, step: DeployStep::Deploy }));
+        Ok(Some((started, cancelled, guard)))
+    }
+
+    /// Publishes a deploy's outcome and frees its slot and the link lock under the slot's lock, so the next deploy announces after it; its phone code is cleared at expiry unless another deploy replaced it.
+    fn finish(&self, core: &Arc<Core>, state: Option<DeployState>, guard: tokio::sync::OwnedMutexGuard<()>) {
+        let mut slot = lock(&self.deploying);
+        core.announce_deploy(state.clone());
+        *slot = None;
+        drop(guard);
+        drop(slot);
+        if let Some(DeployState::Done { started, expires, .. }) = state {
+            let core = core.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(expires.saturating_sub(crate::server::unix_ms()))).await;
+                core.clear_deploy(|s| !matches!(s, DeployState::Done { started: shown, .. } if *shown == started));
+            });
+        }
+    }
+
+    /// Deploys the bundled hub under `<dir>/hub`, pairs this machine with it unless it already is, and returns its URL and a phone pairing code with when it expires (Unix ms).
+    async fn deploy(&self, core: &Arc<Core>, dir: &Path, name: &str, started: u64, mut cancelled: watch::Receiver<bool>) -> Result<(String, String, u64), Failure> {
+        let step = |s: DeployStep| core.announce_deploy(Some(DeployState::Running { started, step: s }));
         let hub = deploy_hub(&dir.join("hub"), HUB_NAME, cancelled.clone(), &step).await?;
         step(DeployStep::Pair);
-        let (url, code) = (hub.url.as_str(), hub.code.0.as_str());
-        let (phone, minutes) = settled(hub.fresh, &mut cancelled, || issue_code(url, &hub.secret)).await?;
+        let (url, secret) = (hub.url.as_str(), hub.secret.as_str());
+        let (phone, expires) = settled(hub.fresh, &mut cancelled, || issue_code(url, secret)).await?;
         let id = match self.paired_with(url) {
             Some(id) => {
                 self.past_cancel(&cancelled)?;
@@ -395,13 +410,13 @@ impl LinkManager {
                 id
             }
             None => {
-                let saved = settled(false, &mut cancelled, || async { pair_cloudflare(url, code, name).await.map_err(LinkError::into_failure) }).await?;
+                let saved = pair_hub(url, secret, hub.code.0.clone(), name, hub.fresh, &mut cancelled).await?;
                 self.past_cancel(&cancelled)?;
                 self.commit(core, dir, saved).await?
             }
         };
         info!(%url, %id, "deploy: hub deployed and this machine paired");
-        Ok((hub.url, phone, minutes))
+        Ok((hub.url, phone, expires))
     }
 
     /// Cancels the running `link.deploy`, if any.
@@ -684,6 +699,56 @@ mod tests {
 
         mgr.stop(&core);
         drop(mgr);
+        drop(core);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A deploy's slot stays taken until its outcome is published, so a deploy started next announces after it and is never refused as in progress.
+    #[tokio::test]
+    async fn a_deploy_holds_its_slot_until_its_outcome_is_published() {
+        let dir = crate::repo_tmp("unit-link-deploy-finish");
+        let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
+        let (old, _cancel, guard) = core.link_home().0.claim(&core).unwrap().unwrap();
+        let held = core.deploy_lock();
+        let ending = {
+            let core = core.clone();
+            std::thread::spawn(move || core.link_home().0.finish(&core, Some(DeployState::Failed { started: old, message: "m".into() }), guard))
+        };
+        let taken = || match core.link_home().0.deploying.try_lock() {
+            Err(std::sync::TryLockError::WouldBlock) => None,
+            Ok(slot) => Some(slot.is_some()),
+            Err(e) => panic!("{e}"),
+        };
+        while taken() == Some(true) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(taken(), None, "the slot was freed before the outcome was published");
+        drop(held);
+        ending.join().unwrap();
+        assert_eq!(core.deploy_state(), Some(DeployState::Failed { started: old, message: "m".into() }));
+        let (new, _cancel, guard) = core.link_home().0.claim(&core).unwrap().unwrap();
+        assert_eq!(core.deploy_state(), Some(DeployState::Running { started: new, step: DeployStep::Deploy }));
+        core.link_home().0.finish(&core, None, guard);
+        drop(core);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A phone code's expiry clears its own deploy only, not a later one that shows the same code.
+    #[tokio::test]
+    async fn a_phone_code_expiry_clears_only_its_own_deploy() {
+        let dir = crate::repo_tmp("unit-link-deploy-expiry");
+        let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
+        let link = core.link_home().0;
+        let done = |started: u64, expires: u64| DeployState::Done { started, url: "https://h".into(), code: "ABCD2345".into(), expires };
+        let (old, _cancel, guard) = link.claim(&core).unwrap().unwrap();
+        link.finish(&core, Some(done(old, server::unix_ms() + 50)), guard);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let (new, _cancel, guard) = link.claim(&core).unwrap().unwrap();
+        let far = server::unix_ms() + 600_000;
+        link.finish(&core, Some(done(new, far)), guard);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(core.deploy_state(), Some(done(new, far)));
         drop(core);
         fs::remove_dir_all(&dir).unwrap();
     }
