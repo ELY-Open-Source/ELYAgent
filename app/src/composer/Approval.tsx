@@ -1,4 +1,4 @@
-import { computed, createAnimatedValue, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX } from "nsh";
+import { computed, createAnimatedValue, effect, keymap, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Panel } from "../flow/Flow";
 import { clip, shown, toolGlyph, toolTitle, type Clip } from "../flow/model";
@@ -8,6 +8,7 @@ import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
 import { ActionKey, hairline, IconKey, rowHover } from "../settings/controls";
 import { Icon } from "../ui/kit";
+import { escapeLayer, modalOpen } from "../ui/escape";
 import { duration, fade, nudge, press, slide, tactile } from "../ui/motion";
 import { content, icon, radius, row, space, type } from "../ui/tokens";
 
@@ -116,6 +117,36 @@ export function Approval(props: ApprovalProps) {
       .catch((e) => console.error(`approval: stop failed: ${e}`))
       .finally(() => busy.set(false));
   };
+  const options = () => current()?.request?.options ?? [];
+  /** The option the keys act on: the agent's allow-once option when a request opens, then where the arrows or the focus move it. */
+  const sel = signal<string | null>(null);
+  const opened = computed(() => (current()?.request ? current()!.id : null));
+  effect(() => {
+    opened();
+    const list = untracked(options);
+    sel.set(list.find((o) => o.kind === "allow_once")?.id ?? list[0]?.id ?? null);
+  });
+  /** The keys answer on a desktop while no dialog is over the app; a phone answers by touch, and its back button must not reject. */
+  const keyed = () => platform.desktop && !modalOpen();
+  const move = (by: number) => {
+    if (untracked(off)) return;
+    const list = untracked(options);
+    const i = list.findIndex((o) => o.id === untracked(sel));
+    if (list.length) sel.set(list[Math.min(Math.max(i + by, 0), list.length - 1)].id);
+  };
+  const confirm = () => {
+    const ask = untracked(current);
+    const id = untracked(sel);
+    if (ask && id !== null && !untracked(off)) void choose(ask.id, id);
+  };
+  effect(() => {
+    if (keyed() && current()?.request) keymap.bind({ up: () => move(-1), left: () => move(-1), down: () => move(1), right: () => move(1), enter: confirm }, { when: "notEditing" });
+  });
+  effect(() => {
+    const reject = options().find((o) => o.kind === "reject_once") ?? options().find((o) => o.kind === "reject_always");
+    const ask = current();
+    if (keyed() && reject && ask) escapeLayer({ text: false, close: () => !untracked(off) && void choose(ask.id, reject.id) });
+  });
   const reveal = createAnimatedValue(0);
   void (reduceMotion() ? fade(reveal, 1) : slide(reveal, 1, duration("sheet")));
   const off = () => busy() || !props.online() || (current() !== null && props.answered(current()!.id).pending);
@@ -193,7 +224,7 @@ export function Approval(props: ApprovalProps) {
         const detail = request.tool ? askDetail(request.tool) : null;
         const options = () => (
           <Each of={request.options} key={(o) => o.id}>
-            {(option) => <Choice permit={option} off={off} onPress={() => void choose(ask.id, option().id)} />}
+            {(option) => <Choice permit={option} off={off} aim={() => keyed() && !off() && sel() === option().id} onFocus={() => sel.set(option().id)} onPress={() => void choose(ask.id, option().id)} />}
           </Each>
         );
         return (
@@ -229,18 +260,25 @@ export function Approval(props: ApprovalProps) {
 }
 
 /** One of the agent's options as a full-width key whose text wraps, so options that differ only at the end read in full. */
-function Choice(props: { permit: () => Permit; off: () => boolean; onPress: () => void }) {
+/** `aim`: the keys' selection, given the focus whenever it becomes so. */
+function Choice(props: { permit: () => Permit; off: () => boolean; aim: () => boolean; onFocus: () => void; onPress: () => void }) {
   const primary = () => props.permit().kind === "allow_once";
   const over = signal(false);
+  let ref: ViewRef | undefined;
+  effect(() => {
+    if (props.aim()) queueMicrotask(() => ref?.focus());
+  });
   const lit = () => over() && !props.off();
   return (
     <View
+      ref={(r) => (ref = r)}
       testID={`approval-option:${props.permit().id}`}
       role="button"
       accessibilityLabel={props.permit().name}
       accessibilityState={{ disabled: props.off() }}
       disabled={props.off()}
       focusable={!props.off()}
+      onFocus={props.onFocus}
       onPress={() => {
         if (!props.off()) props.onPress();
       }}

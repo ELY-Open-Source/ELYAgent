@@ -4,6 +4,7 @@ import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Permission } from "../protocol/Permission";
 import type { Status } from "../protocol/Status";
+import { escapeLayer } from "../ui/escape";
 import { space } from "../ui/tokens";
 import { answers as answerLog, Approval, type Ask } from "./Approval";
 import { Composer } from "./Composer";
@@ -49,12 +50,19 @@ const ASKS: Ask[] = [
   { id: "a3", request: null },
 ];
 
+/** A dialog over the app as the delete dialog opens one: Escape closes it. */
+function Modal(props: { onClose: () => void }) {
+  escapeLayer({ close: props.onClose, text: true, modal: true });
+  return <Text testID="modal-open">modal</Text>;
+}
+
 function App() {
   const scenario = signal("");
   const permission = signal<Permission>("auto");
   const asks = signal<Ask[]>([]);
   const status = signal<Status | null>("running");
   const did = signal("");
+  const modal = signal(false);
   const agents = signal(AGENTS);
   const key = signal("m:s");
   const state = createComposerState();
@@ -69,6 +77,7 @@ function App() {
   const locked = () => scenario() !== "draft";
   const answers = answerLog();
   const choose = (id: string, option: string) => {
+    if ((scenario() === "refuse" || scenario() === "refuse-tight") && id === "a1") did.set(`tried:${id}:${option}`);
     if ((scenario() === "refuse" || scenario() === "refuse-tight") && id === "a1") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "agent", message: "no pending permission request" })), 1500));
     did.set(`chose:${id}:${option}`);
     asks.set(asks().filter((a) => a.id !== id));
@@ -77,6 +86,8 @@ function App() {
   return (
     <View style={{ flex: 1, justifyContent: "flex-end", gap: space(2), paddingBottom: scenario() === "refuse-tight" ? 220 : 0 }}>
       <Text testID="did">{did() || "-"}</Text>
+      <View testID="modal" role="button" onPress={() => modal.set(true)} style={{ height: space(6) }} />
+      {modal() ? <Modal onClose={() => modal.set(false)} /> : null}
       <View testID="other-session" role="button" onPress={() => key.set("m:t")} style={{ height: space(6) }} />
       <View testID="first-session" role="button" onPress={() => key.set("m:s")} style={{ height: space(6) }} />
       <View testID="give-caps" role="button" onPress={() => agents.set(AGENTS.map((a) => ({ ...a, caps: CAPS })))} style={{ height: space(6) }} />

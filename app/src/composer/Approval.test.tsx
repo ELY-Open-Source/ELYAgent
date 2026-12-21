@@ -210,3 +210,57 @@ test("T139a T124④: on a landscape phone a refused answer's error scrolls with 
   const card = app.layout("id:approval")!;
   expect([body.height > 0, keys.clipped, keys.y + keys.height <= card.y + card.height, card.y + card.height <= 390 - 220]).toEqual([true, false, true, true]);
 });
+
+test("T166 the keyboard answers a request: the arrows move from the agent's allow option and stop at the ends, Return answers, Escape rejects where the agent offers a rejection", async () => {
+  const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
+  await app.waitFor("id:approval-option:yes");
+  for (const key of ["down", "down", "down", "up"]) await app.keyboard.press(key);
+  await app.keyboard.press("enter");
+  await app.waitFor("text:chose:a1:always");
+  await app.waitFor("id:approval-option:blue");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:chose:a2:blue");
+  await app.waitFor("id:approval-option:l1");
+  await app.keyboard.press("right");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:chose:a4:l2");
+  const again = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
+  await again.waitFor("id:approval-option:yes");
+  await again.keyboard.press("escape");
+  await again.waitFor("text:chose:a1:no");
+  const focused = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
+  await focused.waitFor("id:approval-option:yes");
+  await focused.keyboard.press("space");
+  await focused.waitFor("text:chose:a1:yes");
+});
+
+test("T166 the keys rest while an answer is on its way and under a dialog", async () => {
+  const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
+  await app.waitFor("id:approval-option:yes");
+  await app.keyboard.press("escape");
+  await app.waitFor("text:tried:a1:no");
+  await app.keyboard.press("down");
+  await app.waitFor("id:approval-error");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:tried:a1:yes");
+
+  const under = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
+  await under.waitFor("id:approval-option:yes");
+  await under.press("id:modal");
+  await under.waitFor("id:modal-open");
+  await under.keyboard.press("down");
+  await under.keyboard.press("escape");
+  await under.waitUntil(() => !under.shows("id:modal-open"));
+  expect(under.shows("text:-")).toBe(true);
+  await under.keyboard.press("enter");
+  await under.waitFor("text:chose:a1:yes");
+});
+
+test("T166 a phone answers by touch: its keys and back button leave the request", async () => {
+  const phone = await open("./Approval.fixture.tsx", { width: 390, height: 844, platform: "android", storage: { scenario: "asks" } });
+  await phone.waitFor("id:approval-option:yes");
+  await phone.keyboard.press("enter");
+  await phone.keyboard.press("escape");
+  await phone.wait(300);
+  expect(phone.shows("id:approval-option:yes")).toBe(true);
+});
