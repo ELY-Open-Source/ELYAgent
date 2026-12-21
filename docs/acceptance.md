@@ -484,3 +484,87 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - 发布页附件：`.dmg`、Windows `.exe` 与 `.zip`、macOS `.tar.gz`、Linux `.AppImage` 与 `ely_0.1.3_amd64.deb`、Android `.apk`；`releases/latest` 指向 `v0.1.3`；发布页正文（中英双语，Changes、Upgrade Notes、Known Issues、Packages）由 writer 另写（报告 ud1omt70ho9pei7b3zmx8a0a），原样写入；`packaging/notes/` 的一句摘要是应用内更新卡片用的说明，也由 writer 写。
 - TestFlight：ios 任务上传 0.1.3 build 1，App Store Connect 处理结果 VALID。
 - Android：`versionName` 0.1.3，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.2 相同；`versionCode` 仍为 1（与 0.1.2 相同，覆盖安装可用，未改）。
+
+## 0.1.4（61–75）
+
+日期：2026-12-21。状态：`[x]` 在所述测试场景下通过，`[!]` 不等于通过，`[ ]` 未做。端到端流程跑在 `ely-stub` 测试桩上；真实 agent 用于第 67 条，真实 Cloudflare 用于第 70 条。
+复跑（T171，最后一次产品代码修改之后）：
+- 全量复跑在提交 `827ff6d`（NSH 0.10.1、组件库 0.3.4，最后一次产品代码修改），三台机器都先用 `packaging/nsh.sh` 装 0.10.1。其后 `bd2b028`、`743732c` 只改测试，各自只专项复跑所改的测试。
+- Windows 本机：Core 44 组 490 通过、0 失败（11 忽略）；clippy、`nsh check` 通过；`nsh test .` 808/808；ely-app 与 tailnet 测试通过。
+- Mac：Core 44 组 509 通过、1 失败（12 忽略）：`permit_props.rs` I40 竞态检查覆盖数不足（每例不变量都成立），`743732c` 把折半下限由 25 µs 改为 5 µs 后 Mac 单跑 5/5、Omarchy 3/3、Windows 3/3（B659）；clippy、`nsh check` 通过；`nsh test .` 808/808；ely-app 与 tailnet 测试通过。
+- Omarchy：Core 44 组 515 通过、1 失败（12 忽略）：`acceptance_t45.rs` 第 21 条读盘早于该轮收尾事件，`bd2b028` 改为先等会话回到 `waiting`，改后单跑 3/3；clippy、`nsh check` 通过；`nsh test .` 808/808；ely-app 与 tailnet 测试通过。
+- 真窗口与模拟器（`design.props.test.tsx`，11 条）：见第 72 条。
+
+### 61. 远程连接调用受限请求回 forbidden；远程提示词的一轮不能建、删自动化 — `[x]`
+
+- `core/tests/remote_tier.rs` `a_remote_device_cannot_change_this_machines_ely_settings`：经测试 hub 的上行隧道调用 `agents.update`、`agents.login`、`workflows.save`、`workflows.delete`、`mcp.save`、`mcp.check`、`automations.save`、`automations.delete`、`link.get`、`link.set`、`link.deploy`、`link.deploy.cancel`，每个都回 forbidden；本机回环对其中 9 个不回 forbidden（`link.set`、`agents.login`、`link.deploy` 不在该循环：`link.set` 在同一测试单独调用成功，`agents.login` 的本机调用在 `core/tests/agents_login.rs`，`link.deploy` 的本机调用未在本测试验证）。远程发的一轮之后，`/api/automations` 的 create 与 delete 都回 remote device 错误；本机发一轮之后，create 与 delete 都成功（T171 补 delete；删掉 `schedule.rs` 删除分支的 `remote_prompted` 时测试失败）。
+- 手机端不显示受限控件：`app/src/settings/Restricted.test.tsx`（4 条，按遍手机上每个可按控件，核对没有受限调用）。
+
+### 62. 仓库配置的 fsmonitor、本地 filter 与 textconv 不被执行；全局 filter 照常 — `[x]`
+
+- `core/src/files/tests.rs` `a_repository_fsmonitor_hook_never_runs`、`a_repository_filter_and_textconv_never_run_but_a_global_filter_does`（文件树、diff、git 区读状态与检查点所用的 `add -A` 环境；没有跑完整的检查点与回退流程）。
+
+### 63. 回退保留只是不再被忽略的文件；回退的并发与崩溃 — `[!]`
+
+- `core/src/checkpoint.rs` `a_rewind_keeps_files_the_turn_only_stopped_ignoring`（删 `.gitignore`）、`a_rewind_keeps_files_a_narrowed_ignore_rule_exposed`（放宽规则）；前者回退后撤销回到回退前，后者回退并重试回退，不撤销。
+- `core/tests/rewind_races.rs`：`a_rewind_holds_off_turns_in_a_folder_inside_it`、`an_undo_over_an_edited_file_the_rewind_kept_as_ignored_is_refused`、`an_undo_point_left_by_a_crash_after_the_save_is_removed_on_the_next_start`、`core/tests/session_rewind.rs` `a_rewind_cut_by_a_crash_is_settled_on_the_next_start`（回退中途中断后重启对账）、`an_undo_reads_links_as_git_stores_them`、`an_undo_sees_an_executable_bit_changed_after_the_rewind`。
+- T171b 追加 3 轮：撤销前的比对按原始字节认路径、按需加引号，`NotADirectory` 记为不存在，文件夹与 FIFO 记为存在，跳过子模块（`core/tests/rewind_races.rs` `an_undo_reads_paths_with_newlines_cr_and_quotes_whole`、`an_undo_keeps_names_that_are_not_utf8_apart`、`an_undo_checks_every_kind_of_entry`、`an_undo_over_a_fifo_is_refused`）。
+- 未通过（T149 `[!]`）：文件夹被一轮换成同名文件时，回退还原文件夹后立即撤销、其间没有改动，仍被误拒（`Changed(["f"])`）；误拒方向安全，不丢文件。
+
+### 64. 不同名上游推到 `origin/<本地分支名>` — `[x]`
+
+- `core/src/git.rs` `a_push_of_a_branch_tracking_another_name_publishes_it_under_its_own`（`checkout -b feature origin/main` 后推送，远端 `main` 不动，出现 `feature` 并设为上游）；`app/src/panel/GitBar.test.tsx` 推送键旁显示目标分支名（`git-push-target` 为 `origin/feature/login`；推送完成、没有待推送提交后隐藏）。
+
+### 65. 自动化第 21 次运行后，未读、发过消息与置顶的运行保留 — `[x]`
+
+- `core/tests/session_automation.rs` `t112_a_run_ends_its_agent_after_its_turn_and_only_the_newest_20_runs_stay`（置顶、未读、发过消息的各保留一个；已读、未置顶、没发过消息的最早一次被删）。
+
+### 66. MCP 掩码与未知字段 — `[x]`
+
+- `core/src/mcp/tests.rs` `a_masked_value_is_not_sent_to_a_changed_endpoint`（保留掩码时改 url、类型、命令、参数、加 header、加 env 项或加未知字段，保存都被拒；`mcp.check` 只收名字与 revision，检查的是已存的配置，因此被拒的改动到不了检查）、`unknown_fields_survive_a_save_and_sessions_still_open`；`app/src/settings/mcp.props.test.ts`「an unchanged edit gives back the same file, switches, unknown fields and a server named ely included (T131, T152)」。
+
+### 67. 真实 agent 连续 30 分钟不出现 `send failed because receiver is gone` — `[x]`
+
+- 浸泡（2026-12-21，Windows 本机，真实 Claude Code、sonnet，`core/examples/soak_probe.rs` 30 分钟）：352 轮，每轮一次工具调用与其笔记文件；排队 117/117 发出，追问 59 次，工具事件 1760 条，无错误；Core 日志 `.tmp/soak.log` 中 `receiver is gone` 出现 0 次。
+- 根因与回归测试（T144）：两轮之间退出的 agent 被复用时出现该错误；`core/tests/session_life.rs` `an_agent_that_exits_between_turns_is_resumed_by_the_next_message`（测试桩 `--exit-after`）与 Worker 一条。本条的浸泡只证明连续使用下不出现，没有复现原故障。
+
+### 68. 技能页按 agent 分标签，各读各自的目录 — `[x]`
+
+- `core/src/skills/tests.rs` `t154_each_agent_reads_its_own_skills_folder_and_turning_off_stays_in_it`；`app/src/settings/SkillsPage.test.tsx` T158 三条（每个已启用 agent 一个标签；停用的标签回到第一个；十个 agent 在窄窗口都能选到）。
+
+### 69. 追问选模型 — `[x]`
+
+- `core/tests/followup.rs` `a_followup_answers_on_the_model_it_picks`（测试桩报告当前模型，主会话不变）；`app/src/panel/FollowupPanel.test.tsx`「T155: the follow-up shows the session's model and level …」。
+
+### 70. 一键部署 Cloudflare — `[!]`
+
+- `app/src/settings/ConnectionDeploy.test.tsx` 6 条（步骤、取消、手机码与到期、失败；离开页面再回来；Core 结束后部署键恢复；经 Tailscale 发起后再打开页面）；`app/src/net/core.sessions.test.tsx`「deploy progress and its result outlive a dropped connection」；`core/src/link/deploy.rs` `settled_retries_only_what_the_edge_can_still_change`。
+- 实测（2026-12-21，临时 worker `ely-hub-probe-t170`，用后删除）：`core/examples/deploy_probe.rs` 取消、部署、再部署复用 `HUB_SECRET`、hub 拒绝时换 secret、远端删除 secret 后生成新值、本机配对与第二张码配对都通过。浏览器登录由已登录的 wrangler 跳过，未在未登录状态下点一次部署；手机没有用真机接入。
+- T171b 追加 3 轮修掉上次 4 条及其后发现的顺序问题：`core/src/link/deploy.rs` `a_pairing_retry_takes_a_new_code_when_the_hub_used_up_the_last`、`a_pairing_code_expires_counted_from_before_the_hub_issued_it`；`core/src/link/mod.rs` `a_deploy_holds_its_slot_until_its_outcome_is_published`、`a_phone_code_expiry_clears_only_its_own_deploy`；`core/src/server/mod.rs` `a_failed_manual_connect_keeps_the_deploy_and_its_phone_code`；`app/src/net/deploy.test.ts` 3 条；`ConnectionDeploy.test.tsx` 增至 6 条（取消被拒先于、晚于部署结果，断线丢失的取消）。
+- 未通过（T170 `[!]`）：手动连接成功后的清除在 op 锁之外，其间另一连接启动并立即失败的部署，失败原因会被清掉。
+
+### 71. 自动化页周视图、倒计时、静音、调度暂停原因 — `[x]`
+
+- `app/src/automations/Automations.test.tsx` 与 `model.test.ts` 的 T159 六条（周视图、每隔 N 分钟一天一块、倒计时、320 pt、Core 给的后续时刻）；`Automations.test.tsx` 与 `app/src/net/notify.test.ts` 的 T168 六条（静音键、静音的运行不发通知、读写失败）；`Automations.test.tsx`「a paused scheduler shows why at the top of its machine's automations …(T153)」；`core/tests/protocol/automations.rs` `t153_an_unrecorded_run_pauses_the_scheduler_until_the_file_can_be_written`、`t153_an_unrecorded_failed_run_pauses_and_keeps_its_error`。
+- 相关未解决（T153 `[!]`）：规则版本复用调度起点 `since`，同一毫秒内两次保存或时钟回拨后重新开启时，新规则的首次运行会推后，周视图与倒计时随之指向推后的时刻（如 08:59:59.999 同一毫秒改为每天 09:00，当天这次漏跑，周视图少当天一块，倒计时指向次日）；本条 `[x]` 只覆盖所列测试的正常场景。
+
+### 72. 界面设计规则，五平台真窗口 — `[!]`
+
+- `app/src/ui/design.props.test.tsx`（`827ff6d`）：无头 11/11；`--target windows` 11/11；`--target macos` 11/11；`--target android`（emulator-5554）11/11；`--target ios`（模拟器）10/11，句中 `@` 失败（与 0.1.3 相同，原因未归到产品或驱动）。
+- 未通过：`--target linux` 2/11。Omarchy 的 Hyprland 不接受改窗口尺寸（要 720×480 得 1256×751），9 个尺寸场景失败，与 0.1.3 同因（I69）。Linux 真窗口上的改尺寸与滚动未经验证。
+- Windows 真窗口实拍（1280×800，浅色与深色，临时测试截图存 `.tmp/`，不入库）：布局、自动化页（周视图、倒计时、编辑器）、技能页（agent 标签）、MCP 页、连接页（部署主键为强调色白字）、停靠面板、侧栏、git 栏、输入卡片；未见截断、重叠、错误换行；深色底为 (10,10,10)，非纯黑。屏上另有夹具自带的调试按钮与日志文字，不属于应用。
+- `MobileShell.test.tsx` 在 `--target android`：77 条中 2 条通过，包括 T163「a finger drag inside a long prompt scrolls its text and does not take the page back」（长提示词手指拖动滚动）；其余 75 条按宽度开窗，NSH 0.10 在 Android 上拒绝 `width`，这些在无头运行中通过。
+
+### 73. 工具行、审批卡键盘、菜单回车、停止失败、排队编辑、git 栏草稿 — `[x]`
+
+- `app/src/flow/Flow.test.tsx` 与 `model.test.ts` 的 T165 两条， `core/src/acp/event.rs` `keeps_terminal_output_and_exit_from_meta`；`app/src/composer/Approval.test.tsx` T166 三条；`app/src/composer/Extras.test.tsx` 与 `Queue.test.tsx` 的 T167 七条；`app/src/panel/GitBar.test.tsx` T169 四条。
+- T165 追加复审通过：行上的 +/- 等于打开后视图里的 `+`、`-` 行数（上限内按最小 diff，超出按整段 hunk），`model.props.test.ts` 的 T165 属性测试比对两者，文件逆序不变。
+
+### 74. fsync、令牌权限、UNC、http hub、checkout 凭据、钉住的 NSH、行数 — `[x]`
+
+- `core/src/home.rs` 原子写对文件与目录 `sync_all`，`a_written_file_grants_only_the_current_user`（Windows）；`core/src/dirs.rs` `network_paths_are_refused`；`core/src/remote.rs` `normalize_base` 只收 https 与回环 http，`app/src/settings/connection.test.ts` 同规则；`core/tests/packaging.rs` `every_release_checkout_drops_its_credentials`；依赖 NSH 的测试用 `.tmp/nsh` 里钉住的版本（T143 起；T171c 起为 0.10.1），三台机器的复跑都先装它。
+- 行数：手写文件（除锁文件、生成的协议类型与语料）没有超过 1000 行的（`git ls-files` 逐个统计，T171）。
+
+### 75. 发布 0.1.4 — `[ ]`
+
+- T172。
