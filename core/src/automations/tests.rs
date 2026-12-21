@@ -150,9 +150,9 @@ fn t111_the_file_never_grows_past_what_it_reads_back() {
         }
     }
     let ids: Vec<String> = list(&d, &utc()).unwrap().into_iter().map(|e| e.automation.id).collect();
-    let mut failed: Vec<_> = ids.iter().map(|id| ran(&d, id, LATEST, Some("\u{1}".repeat(ERROR * 600)))).collect();
+    let mut failed: Vec<_> = ids.iter().map(|id| ran(&d, id, LATEST, version(&d, id).unwrap(), Some("\u{1}".repeat(ERROR * 600)))).collect();
     let errors = list(&d, &utc()).map(|l| l.iter().all(|e| e.error.as_ref().is_some_and(|e| e.chars().count() == ERROR)));
-    failed.extend(ids.iter().skip(1).step_by(2).map(|id| ran(&d, id, LATEST, None)));
+    failed.extend(ids.iter().skip(1).step_by(2).map(|id| ran(&d, id, LATEST, version(&d, id).unwrap(), None)));
     let readable = list(&d, &utc());
     let size = fs::metadata(path(&d)).unwrap().len();
     fs::remove_dir_all(&d).unwrap();
@@ -326,13 +326,13 @@ fn t112_a_recorded_run_merges_earlier_due_runs_turns_a_one_time_rule_off_and_kee
     let other = "fedcba9876543210fedcba9876543210";
     put(&d, vec![record(ID, every, NOW - 16 * 60_000, None), record(other, once, NOW, None)]);
     let due = list(&d, &utc()).unwrap()[0].next.unwrap();
-    ran(&d, ID, NOW, None).unwrap();
+    ran(&d, ID, NOW, version(&d, ID).unwrap(), None).unwrap();
     let merged = list(&d, &utc()).unwrap();
-    ran(&d, other, NOW, Some("why".into())).unwrap();
+    ran(&d, other, NOW, version(&d, other).unwrap(), Some("why".into())).unwrap();
     let failed = list(&d, &utc()).unwrap();
-    ran(&d, other, NOW, None).unwrap();
+    ran(&d, other, NOW, version(&d, other).unwrap(), None).unwrap();
     let opened = list(&d, &utc()).unwrap();
-    let missing = ran(&d, "0".repeat(32).as_str(), NOW, None).unwrap_err().to_string();
+    let missing = ran(&d, "0".repeat(32).as_str(), NOW, 0, None).unwrap_err().to_string();
     let (known, unknown) = (saved(&d, ID).unwrap(), saved(&d, &"0".repeat(32)).unwrap());
     fs::remove_dir_all(&d).unwrap();
     assert!(due <= NOW, "three runs were due");
@@ -341,4 +341,27 @@ fn t112_a_recorded_run_merges_earlier_due_runs_turns_a_one_time_rule_off_and_kee
     assert_eq!((opened[1].error.as_deref(), opened[1].automation.enabled), (None, false), "a one-time automation turns off once its session opens");
     assert!(missing.contains("no automation"), "{missing}");
     assert_eq!((known, unknown), (true, false));
+}
+
+/// T153 review: a run is recorded only under the rule it opened under; a save that changes the rule, even in the same millisecond, raises the version, so the old run neither counts nor turns the new one-time rule off, while a save of only the prompt keeps it.
+#[test]
+fn a_run_opened_under_an_older_rule_is_not_recorded() {
+    let d = dir("auto-version");
+    let (saved_every, _) = save(&d, &utc(), NOW, auto("a", every(5)), Creator::Person {}).unwrap();
+    let id = saved_every.automation.id.clone();
+    let opened = version(&d, &id).unwrap();
+    let once = Automation { id: id.clone(), ..auto("a", Rule::Once { at: "2027-01-01T09:00".into() }) };
+    save(&d, &utc(), NOW, once.clone(), Creator::Person {}).unwrap();
+    let raised = version(&d, &id).unwrap();
+    ran(&d, &id, NOW, opened, None).unwrap();
+    let kept = list(&d, &utc()).unwrap()[0].clone();
+    save(&d, &utc(), NOW, Automation { prompt: "other".into(), ..once }, Creator::Person {}).unwrap();
+    let same = version(&d, &id).unwrap();
+    ran(&d, &id, NOW, same, None).unwrap();
+    let recorded = list(&d, &utc()).unwrap()[0].clone();
+    fs::remove_dir_all(&d).unwrap();
+    assert!(raised > opened, "{raised} {opened}");
+    assert!(kept.automation.enabled && kept.next.is_some(), "the new one-time rule still runs: {kept:?}");
+    assert_eq!(same, raised, "a prompt-only save keeps the version");
+    assert!(!recorded.automation.enabled, "a run under the current rule is recorded: {recorded:?}");
 }

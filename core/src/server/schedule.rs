@@ -18,10 +18,31 @@ const LOOK: Duration = Duration::from_secs(60);
 /// How often a paused scheduler tries again to record the run it opened.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// Why a look ended early: the automations could not be read, or the run of `id` at `at` (opened, or failed with `error`) could not be recorded, which would run it again.
+/// Why a look ended early: the automations could not be read, or a run could not be recorded, which would run it again.
 enum Halt {
     Read(Failure),
-    Record { id: String, at: u64, error: Option<String>, failure: Failure },
+    Record(Unrecorded, Failure),
+}
+
+/// A run of `id` opened under rule `version`, or failed with `error`, to record at `at`: a lower bound until `fixed` by a time read after it opened, then kept, so a clock set back never makes a slot due twice and a long pause still merges the slots it missed.
+#[derive(Clone)]
+struct Unrecorded {
+    id: String,
+    at: u64,
+    fixed: bool,
+    version: u64,
+    error: Option<String>,
+}
+
+impl Unrecorded {
+    /// Fixes the time once, to the later of the lower bound and the clock now.
+    fn fix(&mut self) -> Result<(), Failure> {
+        if !self.fixed {
+            self.at = self.at.max(now().map_err(|e| failure(ErrorKind::Io, e.to_string()))?);
+            self.fixed = true;
+        }
+        Ok(())
+    }
 }
 
 impl Core {
@@ -36,8 +57,8 @@ impl Core {
                     error!(error = %e.message, kind = ?e.kind, "automation scheduler cannot read the automations; looks again later");
                     LOOK
                 }
-                Err(Halt::Record { id, at, error, failure }) => {
-                    self.record_until_written(&id, at, error, failure).await;
+                Err(Halt::Record(run, failure)) => {
+                    self.record_until_written(run, failure).await;
                     continue;
                 }
             };
@@ -82,7 +103,7 @@ impl Core {
         blocking("automations.list", move || Ok(automations::list(&dir, &automations::zone()?)?)).await
     }
 
-    /// Opens automation `id` if it is still on and due, all under the settings lock so no save or delete falls between; true when its run was recorded, opened or failed. A busy folder or a stopping Core leaves it due.
+    /// Opens automation `id` if it is still on and due, all under the settings lock so no save or delete falls between, and records the run no earlier than its session was created, so a slow open does not leave it due again; true when its run was recorded, opened or failed. A busy folder or a stopping Core leaves it due.
     async fn fire(&self, id: &str) -> Result<bool, Halt> {
         let settings = self.settings.lock().await;
         let entry = self.entries().await.map_err(Halt::Read)?.into_iter().find(|e| e.automation.id == id);
@@ -91,10 +112,12 @@ impl Core {
             info!(automation = %id, "automation changed before its run opened; not run");
             return Ok(false);
         };
-        let error = match self.open_run(&settings, a).await {
+        let (dir, owned) = (self.dir.clone(), id.to_owned());
+        let version = blocking("automations.version", move || Ok(automations::version(&dir, &owned)?)).await.map_err(Halt::Read)?;
+        let (error, created) = match self.open_run(&settings, a).await {
             Ok(meta) => {
                 info!(automation = %id, session = %meta.id, "automation run opened");
-                None
+                (None, meta.created)
             }
             Err(f) if matches!(f.kind, ErrorKind::DirBusy | ErrorKind::Unavailable) => {
                 info!(automation = %id, reason = %f.message, "automation run waits");
@@ -102,30 +125,43 @@ impl Core {
             }
             Err(f) => {
                 error!(automation = %id, error = %f.message, kind = ?f.kind, "automation run failed; not retried before its next time");
-                Some(f.message)
+                (Some(f.message), at)
             }
         };
-        let (dir, owned, kept) = (self.dir.clone(), id.to_owned(), error.clone());
-        match blocking("automations.ran", move || Ok(automations::ran(&dir, &owned, at, kept)?)).await {
+        let mut run = Unrecorded { id: id.to_owned(), at: at.max(created), fixed: false, version, error };
+        if let Err(f) = run.fix() {
+            return Err(Halt::Record(run, f));
+        }
+        match self.record(&run).await {
             Ok(()) => self.push_recorded(id).await,
-            Err(f) => return Err(Halt::Record { id: id.to_owned(), at, error, failure: f }),
+            Err(f) => return Err(Halt::Record(run, f)),
         }
         Ok(true)
     }
 
-    /// Pauses the scheduler until the run of `id` at `at` is recorded with its `error`, so it never runs twice; every frontend sees why meanwhile. A deleted automation has nothing left to record.
-    async fn record_until_written(&self, id: &str, at: u64, error: Option<String>, mut why: Failure) {
+    /// Writes `run` into the automation file.
+    async fn record(&self, run: &Unrecorded) -> Result<(), Failure> {
+        let (dir, run) = (self.dir.clone(), run.clone());
+        blocking("automations.ran", move || Ok(automations::ran(&dir, &run.id, run.at, run.version, run.error)?)).await
+    }
+
+    /// Pauses the scheduler until `run` is recorded, so it never runs twice; every frontend sees why meanwhile. A deleted automation has nothing left to record.
+    async fn record_until_written(&self, mut run: Unrecorded, mut why: Failure) {
+        let id = run.id.clone();
         loop {
             if self.halted().as_deref() != Some(why.message.as_str()) {
-                error!(automation = %id, error = %why.message, kind = ?why.kind, failed = error.is_some(), "automation scheduler paused: a run is not recorded and would run again; retrying");
+                error!(automation = %id, error = %why.message, kind = ?why.kind, failed = run.error.is_some(), "automation scheduler paused: a run is not recorded and would run again; retrying");
                 self.set_halted(Some(why.message.clone()));
             }
             tokio::time::sleep(RETRY).await;
-            let (dir, owned, kept) = (self.dir.clone(), id.to_owned(), error.clone());
-            match blocking("automations.ran", move || Ok(automations::ran(&dir, &owned, at, kept)?)).await {
+            if let Err(f) = run.fix() {
+                why = f;
+                continue;
+            }
+            match self.record(&run).await {
                 Ok(()) => {
                     info!(automation = %id, "automation run recorded; scheduler resumed");
-                    self.push_recorded(id).await;
+                    self.push_recorded(&id).await;
                 }
                 Err(f) if f.kind == ErrorKind::AutomationNotFound => info!(automation = %id, "automation deleted while its run was unrecorded; scheduler resumed"),
                 Err(f) => {

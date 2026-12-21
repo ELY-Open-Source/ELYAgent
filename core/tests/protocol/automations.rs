@@ -69,6 +69,8 @@ async fn t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failure
     let (a, b, d) = (runs(&list, A)[0].clone(), runs(&list, B)[0].clone(), runs(&list, D)[0].clone());
     let entries = client.ok("automations.list", Value::Null).await;
     let entry = |id: &str| entries.as_array().unwrap().iter().find(|e| e["automation"]["id"] == id).unwrap().clone();
+    let stored: Value = serde_json::from_slice(&fs::read(root.join("data").join("automations.json")).unwrap()).unwrap();
+    let last = |id: &str| stored["automations"].as_array().unwrap().iter().find(|s| s["automation"]["id"] == id).unwrap()["last"].as_u64();
     let now_run = client.ok("automations.run", json!({"id": A})).await;
     let missing = client.fails("automations.run", Some(json!({"id": "nope"}))).await;
     let after = sessions_until(&mut client, |l| runs(l, A).len() == 2 && runs(l, A).iter().all(|m| m["status"] != "running")).await;
@@ -93,6 +95,7 @@ async fn t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failure
     assert!(entry(C)["error"].as_str().is_some_and(|e| e.contains("gone")), "{}", entry(C));
     assert!(entry(C)["next"].as_u64() > Some(at), "a failed run is not retried until its next time: {}", entry(C));
     assert!(entry(A)["next"].as_u64() > Some(at) && entry(A)["error"].is_null(), "{}", entry(A));
+    assert!(last(A) >= a["created"].as_u64() && last(D) >= d["created"].as_u64(), "a run is recorded when its session has opened, so a slow open does not leave it due (T153): {:?} {a} {:?} {d}", last(A), last(D));
     assert_eq!((&now_run["automation"], &now_run["title"]), (&json!(A), &json!("SLOW nightly")));
     assert_eq!(missing, "automation_not_found");
     assert_eq!(runs(&after, A).len(), 2);
