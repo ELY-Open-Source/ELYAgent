@@ -183,8 +183,8 @@ export class ThreadView {
 /** A Core over one machine's tunnel: reconnects on its own and keeps the open thread filled from the last sequence it holds. */
 export class Core {
   readonly state = signal<ConnState>("connecting");
-  /** True while the Core said hello with an older protocol than this app speaks. */
-  readonly outdated = signal(false);
+  /** True while the Core said hello with another protocol than this app speaks, older or newer. */
+  readonly foreign = signal(false);
   readonly sessions = signal<Session[]>([]);
   /** True once this connection's `sessions.list` came back; until then `sessions` may be an earlier Core's. */
   readonly listed = signal(false);
@@ -491,7 +491,7 @@ export class Core {
   private handle(link: Link, frame: Frame): void {
     switch (frame.type) {
       case "hello":
-        this.outdated.set(frame.version < VERSION);
+        this.foreign.set(frame.version !== VERSION);
         this.automationsHalted.set(frame.halted ?? null);
         this.held(frame.deploy ?? null);
         if (frame.version !== VERSION) {

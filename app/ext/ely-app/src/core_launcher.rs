@@ -7,11 +7,19 @@ use std::process::{Command, Stdio};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const CORE_NAME: &str = if cfg!(windows) { "ely.exe" } else { "ely" };
 
-/// Ensures the bundled `ely` Core daemon is running; returns `true` if already live or launched, `false` if no bundled binary exists.
-pub fn ensure_started() -> Result<bool, String> {
+/// What `ensure_started` found: no bundled Core, `core.lock` or `realign.lock` taken by another process (a Core, `ely link` signing in offline, another app instance), or a Core it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    None,
+    Held,
+    Spawned,
+}
+
+/// Starts the bundled `ely` Core unless some process holds its lock.
+pub fn ensure_started() -> Result<Start, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        Ok(false)
+        Ok(Start::None)
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
@@ -20,18 +28,18 @@ pub fn ensure_started() -> Result<bool, String> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn ensure_started_desktop() -> Result<bool, String> {
+fn ensure_started_desktop() -> Result<Start, String> {
     let Some(bin) = find_core_binary() else {
-        return Ok(false);
+        return Ok(Start::None);
     };
     let Some(_turn) = realign_lock(false)? else {
-        return Ok(true);
+        return Ok(Start::Held);
     };
-    if is_core_listening() {
-        return Ok(true);
+    if !lock_free(&core_lock()?)? {
+        return Ok(Start::Held);
     }
     spawn_detached(&bin)?;
-    Ok(true)
+    Ok(Start::Spawned)
 }
 
 /// The lock app instances take to start or replace Core one at a time; `None` when another instance holds it and `wait` is false.
@@ -110,63 +118,10 @@ fn home_dir() -> Option<PathBuf> {
     }
 }
 
+/// The lock a running Core holds, and `ely link` while it signs in with no Core running.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn is_core_listening() -> bool {
-    use std::io::{Read, Write};
-    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-    use std::time::{Duration, Instant};
-
-    let Some(CoreFile { port, token, .. }) = read_core_file() else { return false };
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
-        return false;
-    };
-    if stream.set_read_timeout(Some(Duration::from_millis(250))).is_err()
-        || stream.set_write_timeout(Some(Duration::from_millis(250))).is_err()
-    {
-        return false;
-    }
-    // Verify the listener authenticates and responds with Ely Core's local machine directory JSON within a bounded deadline.
-    let req = format!(
-        "GET /api/machines HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(req.as_bytes()).is_err() {
-        return false;
-    }
-    let deadline = Instant::now() + Duration::from_millis(400);
-    let mut buf = Vec::with_capacity(512);
-    let mut chunk = [0u8; 512];
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
-            return false;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if is_ely_machines_response(&buf) {
-                    return true;
-                }
-                if buf.len() >= 4096 {
-                    break;
-                }
-            }
-            Err(_) => return false,
-        }
-    }
-    is_ely_machines_response(&buf)
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn is_ely_machines_response(bytes: &[u8]) -> bool {
-    if !(bytes.starts_with(b"HTTP/1.1 200") || bytes.starts_with(b"HTTP/1.0 200")) {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(bytes) else { return false };
-    let Some((_, body)) = text.split_once("\r\n\r\n") else { return false };
-    let trimmed = body.trim();
-    trimmed.starts_with('[') && (trimmed.contains("\"id\":\"local\"") || trimmed.contains("\"id\": \"local\""))
+fn core_lock() -> Result<PathBuf, String> {
+    Ok(home_dir().ok_or("no home directory")?.join(".config").join("ely").join("core.lock"))
 }
 
 /// What a running Core wrote in `core.json`.
@@ -216,14 +171,18 @@ pub fn realign() -> Result<Realign, String> {
         if file.version.as_deref() == Some(bundled.as_str()) {
             return Ok(Realign::Current);
         }
-        let lock = home_dir().ok_or("no home directory")?.join(".config").join("ely").join("core.lock");
+        let lock = core_lock()?;
         match request_quit(&file)? {
             Quit::Busy => return Ok(Realign::Busy),
             Quit::Asked => {}
             Quit::Unsupported => stop_holder(&lock)?,
         }
+        let answers = |f: CoreFile| f.version.as_deref() == Some(bundled.as_str()) && std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, f.port)).is_ok();
         let start = Instant::now();
         while !lock_free(&lock)? {
+            if read_core_file().is_some_and(answers) {
+                return Ok(Realign::Restarted);
+            }
             if start.elapsed() > Duration::from_secs(15) {
                 return Err(format!("Core still holds {} 15 s after /api/quit", lock.display()));
             }
@@ -231,7 +190,6 @@ pub fn realign() -> Result<Realign, String> {
         }
         spawn_detached(&bin)?;
         let start = Instant::now();
-        let answers = |f: CoreFile| f.version.as_deref() == Some(bundled.as_str()) && std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, f.port)).is_ok();
         while !read_core_file().is_some_and(answers) {
             if start.elapsed() > Duration::from_secs(15) {
                 return Err(format!("the bundled Core {} did not listen within 15 s of starting", bin.display()));
@@ -335,7 +293,11 @@ fn executable(pid: u32) -> Result<Option<PathBuf>, String> {
 #[cfg(target_os = "linux")]
 fn executable(pid: u32) -> Result<Option<PathBuf>, String> {
     match std::fs::read_link(format!("/proc/{pid}/exe")) {
-        Ok(p) => Ok(Some(p.to_str().and_then(|t| t.strip_suffix(" (deleted)")).map(PathBuf::from).unwrap_or(p))),
+        Ok(p) => {
+            use std::os::unix::ffi::OsStrExt;
+            let stripped = p.as_os_str().as_bytes().strip_suffix(b" (deleted)").map(|b| PathBuf::from(std::ffi::OsStr::from_bytes(b)));
+            Ok(Some(stripped.unwrap_or(p)))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("read /proc/{pid}/exe: {e}")),
     }
@@ -467,8 +429,12 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn stop_holder_interrupts_only_ely_up() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.tmp/ely-app-holder");
-        let _ = std::fs::remove_dir_all(&dir);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.tmp/ely-app-holder");
+        #[cfg(target_os = "macos")]
+        let dir = root.clone();
+        #[cfg(target_os = "linux")]
+        let dir = root.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"not-utf8-\xff"));
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&dir).unwrap();
         let lock = dir.join("core.lock");
         std::fs::write(&lock, b"").unwrap();
@@ -479,7 +445,7 @@ mod tests {
                 std::fs::copy(&me, &exe).unwrap();
             }
             let ready = dir.join(format!("{name}-{}.ready", last.join("-").replace('/', "_")));
-            let child = Command::new(&exe)
+            let child = std::os::unix::process::CommandExt::arg0(&mut Command::new(&exe), name)
                 .args(["core_launcher::tests::holder", "--exact", "--ignored", "--quiet"])
                 .args(last)
                 .env("ELY_HOLD", &lock)
@@ -511,7 +477,7 @@ mod tests {
             other.kill().unwrap();
             other.wait().unwrap();
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -531,15 +497,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn is_ely_machines_response_rejects_generic_http_200_services() {
-        assert!(is_ely_machines_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[{\"id\":\"local\",\"name\":\"PC\",\"online\":true}]"));
-        assert!(!is_ely_machines_response(b"HTTP/1.1 200 OK\r\n\r\n<html>hello</html>"));
-        assert!(!is_ely_machines_response(b"HTTP/1.1 200 OK\r\n\r\n[]"));
-        assert!(!is_ely_machines_response(b"HTTP/1.1 401 Unauthorized\r\n\r\n[{\"id\":\"local\"}]"));
-        assert!(!is_ely_machines_response(b"SSH-2.0-OpenSSH"));
     }
 
     #[test]

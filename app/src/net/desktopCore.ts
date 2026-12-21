@@ -17,25 +17,33 @@ export function useDesktopCoreLauncher(localCore: Core) {
     }
   };
 
+  // After `held` (`ely link` signing in offline holds Core's lock, or a Core is starting) the launcher looks again each grace period until Core answers; after a start it waits for the user's retry.
+  let held = false;
   const grace = () => {
     starting.set(true);
     clearTimer();
     timer = setTimeout(() => {
       timer = null;
       starting.set(false);
+      if (held && localCore.state() !== "open") launch(false);
     }, START_GRACE_MS);
   };
 
-  const launch = (redial: boolean) => {
-    let started = false;
-    try {
-      started = Boolean(DesktopCore?.ensureStarted?.());
-    } catch (e) {
-      console.error(`app: failed to start bundled Core: ${e}`);
-    }
-    if (started && localCore.state() !== "open") grace();
-    if (redial || started) localCore.reconnect();
-  };
+  const launch = (redial: boolean) =>
+    void Promise.resolve()
+      .then(() => DesktopCore?.ensureStarted?.() ?? "none")
+      .then(
+        (found) => {
+          held = found === "held";
+          const started = found !== "none";
+          if (started && localCore.state() !== "open") grace();
+          if (redial || started) localCore.reconnect();
+        },
+        (e: unknown) => {
+          console.error(`app: failed to start bundled Core: ${e}`);
+          if (redial) localCore.reconnect();
+        },
+      );
 
   const tries = signal(0);
   let again: ReturnType<typeof setTimeout> | null = null;
@@ -44,7 +52,7 @@ export function useDesktopCoreLauncher(localCore: Core) {
   effect(() => {
     tries();
     const idle = localCore.state() === "open" && localCore.listed() && !localCore.sessions().some((s) => s.status === "running");
-    if (aligned || asking || again !== null || !(idle || localCore.outdated())) return;
+    if (aligned || asking || again !== null || !(idle || localCore.foreign())) return;
     asking = true;
     DesktopCore.realign().then(
       (done) => {

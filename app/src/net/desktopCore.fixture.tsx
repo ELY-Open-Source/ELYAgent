@@ -4,13 +4,13 @@ import { useDesktopCoreLauncher } from "./desktopCore";
 
 function Fixture() {
   const state = signal("open");
-  const outdated = signal(false);
+  const foreign = signal(false);
   const running = signal(false);
   const listed = signal(false);
   const reconnects = signal(0);
   const core = {
     state,
-    outdated,
+    foreign,
     listed,
     sessions: () => (running() ? [{ status: "running" }] : []),
     reconnect: () => reconnects.set(reconnects() + 1),
@@ -18,10 +18,12 @@ function Fixture() {
   host.on<boolean>("running", (on) => running.set(Boolean(on)));
   host.on<boolean>("listed", (on) => listed.set(Boolean(on)));
   host.on<boolean>("older", (on) => {
-    outdated.set(Boolean(on));
+    foreign.set(Boolean(on));
     state.set(on ? "reconnecting" : "open");
   });
-  useDesktopCoreLauncher(core);
+  host.on<string>("state", (s) => state.set(s));
+  const launcher = useDesktopCoreLauncher(core);
+  host.on("retry", () => launcher.retry());
   return <Text testID="probe">{`reconnects:${reconnects()}`}</Text>;
 }
 

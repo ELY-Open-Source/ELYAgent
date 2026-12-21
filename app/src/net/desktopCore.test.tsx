@@ -8,7 +8,7 @@ test("a Core left by an in-app update is replaced once idle, trying again every 
     clock: {},
     modules: {
       "ely/app": {
-        "DesktopCore.ensureStarted": false,
+        "DesktopCore.ensureStarted": "none",
         "DesktopCore.realign": () => {
           realigns += 1;
           return answers.shift() ?? "current";
@@ -41,7 +41,7 @@ test("a Core that speaks an older protocol is replaced though the app cannot lis
     platform: "windows",
     modules: {
       "ely/app": {
-        "DesktopCore.ensureStarted": false,
+        "DesktopCore.ensureStarted": "none",
         "DesktopCore.realign": () => {
           realigns += 1;
           return "restarted";
@@ -54,4 +54,32 @@ test("a Core that speaks an older protocol is replaced though the app cannot lis
   await app.host.send("older", true);
   await app.waitUntil(() => realigns === 1);
   await app.waitFor("text:reconnects:1");
+});
+
+test("while another process holds Core's lock (an offline `ely link` signing in) the launcher looks again each grace period, and stops once it started a Core", async () => {
+  const answers = ["held", "held", "held", "spawned"];
+  let calls = 0;
+  const app = await open("./desktopCore.fixture.tsx", {
+    platform: "windows",
+    clock: {},
+    modules: {
+      "ely/app": {
+        "DesktopCore.ensureStarted": () => {
+          calls += 1;
+          return answers.shift() ?? "spawned";
+        },
+        "DesktopCore.realign": () => "current",
+      },
+    },
+  });
+  await app.waitUntil(() => calls === 1);
+  await app.host.send("state", "unreachable");
+  await app.host.send("retry");
+  await app.waitUntil(() => calls === 2);
+  await app.clock!.fastForward(6_000);
+  await app.waitUntil(() => calls === 3);
+  await app.clock!.fastForward(6_000);
+  await app.waitUntil(() => calls === 4);
+  await app.clock!.fastForward(60_000);
+  expect(calls).toBe(4);
 });

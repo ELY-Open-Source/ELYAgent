@@ -84,9 +84,14 @@ pub struct DesktopCore;
 
 #[module]
 impl DesktopCore {
-    /// Launches bundled `ely up` silently if Core is not already running; returns `true` when bundled Core is live or started.
-    pub fn ensure_started() -> Result<bool, String> {
-        core_launcher::ensure_started()
+    /// Launches bundled `ely up` silently unless a process holds Core's lock: `none` (no bundled Core), `held` or `spawned`.
+    pub async fn ensure_started() -> Result<String, String> {
+        Ok(match blocking(core_launcher::ensure_started).await.map_err(|e| e.to_string())?? {
+            core_launcher::Start::None => "none",
+            core_launcher::Start::Held => "held",
+            core_launcher::Start::Spawned => "spawned",
+        }
+        .to_owned())
     }
 
     /// Replaces a Core an in-app update left running with the bundled one: `current`, `busy` (a session or Worker runs) or `restarted`.

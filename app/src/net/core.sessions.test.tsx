@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { Core } from "./core";
+import { Core, VERSION } from "./core";
 import { FakeCore, SESSION, session, until } from "./core.fake";
 import type { Session } from "../protocol/Session";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -386,32 +386,34 @@ test("overlapping sessions.list replies never drop new sessions, keep max rev un
   core.close();
 });
 
-test("an older protocol hello is dropped and marks the Core outdated until a hello in this app's protocol", async () => {
-  let dials = 0;
-  let droppedFirst = false;
-  let outdatedAtDrop = false;
-  const core = new Core(async () => {
-    dials += 1;
-    if (dials === 1) {
-      let sent = false;
-      return {
-        write: async () => {},
-        read: () => (sent ? Promise.resolve(null) : ((sent = true), Promise.resolve(JSON.stringify({ type: "hello", version: 2 })))),
-        close: () => {
-          droppedFirst = true;
-          outdatedAtDrop = core.outdated();
-        },
-      };
-    }
-    return new FakeCore().dial();
-  }, async () => {});
-  core.run();
-  await until(() => dials === 2 && core.listed());
-  core.close();
-  expect(droppedFirst).toBe(true);
-  expect(outdatedAtDrop).toBe(true);
-  expect(core.outdated()).toBe(false);
-});
+for (const version of [VERSION - 1, VERSION + 1]) {
+  test(`a protocol ${version} hello is dropped and marks the Core foreign until a hello in this app's protocol`, async () => {
+    let dials = 0;
+    let droppedFirst = false;
+    let foreignAtDrop = false;
+    const core = new Core(async () => {
+      dials += 1;
+      if (dials === 1) {
+        let sent = false;
+        return {
+          write: async () => {},
+          read: () => (sent ? Promise.resolve(null) : ((sent = true), Promise.resolve(JSON.stringify({ type: "hello", version })))),
+          close: () => {
+            droppedFirst = true;
+            foreignAtDrop = core.foreign();
+          },
+        };
+      }
+      return new FakeCore().dial();
+    }, async () => {});
+    core.run();
+    await until(() => dials === 2 && core.listed());
+    core.close();
+    expect(droppedFirst).toBe(true);
+    expect(foreignAtDrop).toBe(true);
+    expect(core.foreign()).toBe(false);
+  });
+}
 
 test("sessions.list is read page by page from the last id until Core says no more, and only then counts as listed", async () => {
   const fake = new FakeCore();

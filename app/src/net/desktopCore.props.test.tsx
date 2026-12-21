@@ -11,7 +11,7 @@ test("I56 property: realign runs once per run unless Core answers busy, retries 
       clock: {},
       modules: {
         "ely/app": {
-          "DesktopCore.ensureStarted": false,
+          "DesktopCore.ensureStarted": "none",
           "DesktopCore.realign": () => {
             const answer = rng.pick(["busy", "busy", "current", "restarted"]);
             calls.push({ at: now, answer, allowed: state.older || (state.listed && !state.running) });
