@@ -1,10 +1,11 @@
-import { computed, platform, Text, token, View } from "nsh";
+import { computed, platform, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Picker, type PickerItem } from "../composer/Picker";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { Icon } from "../ui/kit";
+import { tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
-import { hairline, InlineInput, rowFocus, rowHover, SettingsSeam } from "./controls";
+import { hairline, InlineInput, rowFocus, rowHover } from "./controls";
 import { DEFAULT_MODEL_VALUE, selectableAgents, selectableModels, type RoleDraft } from "./workflows";
 
 const CELL_H = platform.desktop ? row.control : space(10);
@@ -35,7 +36,7 @@ function PickerCell(props: PickerCellProps) {
         paddingLeft: space(3),
         paddingRight: space(1),
         borderRadius: radius.control,
-        backgroundColor: token("background"),
+        backgroundColor: token("card"),
         borderWidth: 1,
         borderColor: hairline(),
         opacity: props.disabled() && !emptyRefresh() ? dim : 1,
@@ -101,7 +102,6 @@ function PickerCell(props: PickerCellProps) {
 export function RoleColumnHeader(props: { withActionSpacer: boolean }) {
   return (
     <View>
-      <SettingsSeam />
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2) }}>
         <Text class="text-muted-foreground" style={{ flex: 1.1, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
           {t("workflows.role.name")}
@@ -135,6 +135,7 @@ export type RoleEditorRowProps = {
 /** One editable Worker role row: name, inline Agent/Model pickers, level, and remove action. */
 export function RoleEditorRow(props: RoleEditorRowProps) {
   const rowTag = () => String(props.rowKey);
+  const hovered = signal(false);
   const agentList = computed(() => selectableAgents(props.agents()));
   const agentItems = computed<PickerItem[]>(() =>
     agentList().map((a) => ({ value: a.decl.id, label: a.decl.name })),
@@ -174,7 +175,6 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const roleCell = () => (
     <InlineInput
       testID={`workflow-role-name-${rowTag()}`}
-      insideCard
       mono
       accessibilityLabel={t("workflows.role.name")}
       placeholder={t("workflows.role.name.placeholder")}
@@ -219,7 +219,6 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const levelCell = () => (
     <InlineInput
       testID={`workflow-role-level-${rowTag()}`}
-      insideCard
       mono
       accessibilityLabel={t("workflows.role.level")}
       placeholder={t("workflows.role.level.placeholder")}
@@ -230,7 +229,10 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   );
 
   const removeSlot = (slotWidth: number) => (
-    <View style={{ width: slotWidth, minHeight: CELL_H, alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+    <View
+      focusWithinStyle={{ opacity: 1 }}
+      style={{ width: slotWidth, minHeight: CELL_H, alignItems: "center", justifyContent: "center", flexShrink: 0, opacity: !platform.desktop || hovered() ? 1 : 0, ...tactile("opacity") }}
+    >
       <View
         testID={`workflow-role-remove-${props.rowKey}`}
         role="button"
@@ -271,8 +273,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   );
 
   return (
-    <View>
-      <SettingsSeam />
+    <View onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
       {props.narrow() ? (
         <View testID={`workflow-role-${rowTag()}`} style={{ paddingHorizontal: space(4), paddingVertical: space(3), gap: space(2) }}>
           <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>

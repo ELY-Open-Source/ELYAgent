@@ -429,7 +429,6 @@ test("appearance exposes Windows Mica/Acrylic, macOS vibrancy, Linux compositor 
   expect(win.shows("id:backdrop-mica")).toBe(true);
   expect(win.shows("id:backdrop-mica-alt")).toBe(true);
   expect(win.shows("id:backdrop-acrylic")).toBe(true);
-  expect(win.shows("id:settings-backdrop-linux-hint")).toBe(false);
   expect(win.shows("id:settings-opacity-slider")).toBe(true);
   expect(win.accessibility("id:last-backdrop")!.label).toBe("window");
 
@@ -453,7 +452,6 @@ test("appearance exposes Windows Mica/Acrylic, macOS vibrancy, Linux compositor 
   const linux = await open("./Settings.fixture.tsx", { width: 920, height: 640, platform: "linux" });
   await linux.waitFor("id:settings-backdrop");
   expect(linux.shows("id:settings-backdrop-toggle")).toBe(true);
-  expect(linux.shows("id:settings-backdrop-linux-hint")).toBe(true);
   await linux.press("id:settings-backdrop-toggle");
   await linux.waitUntil(() => linux.accessibility("id:last-backdrop")!.label === "none");
   await linux.press("id:settings-backdrop-toggle");

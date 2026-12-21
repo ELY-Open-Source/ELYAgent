@@ -55,8 +55,8 @@ export function ruleText(rule: Rule): string {
   }
 }
 
-/** A run's block in the week view, past which a block of single runs does not reach. */
-const BLOCK = 30 * 60_000;
+/** The least a block spans: WeekView draws a block at least a control tall (to 55 minutes on a phone) but sizes its hours from block ends only. */
+const BLOCK = 60 * 60_000;
 
 /** The local midnight `days` after the one of `ms`. */
 const midnight = (ms: number, days = 0) => {
@@ -67,7 +67,7 @@ const midnight = (ms: number, days = 0) => {
 /** One block of the week view: its day from today (0 to 6), from and to (`HH:MM`), and the automation it belongs to. */
 export type WeekBlock = { day: number; from: string; to: string; automation: Automation };
 
-/** The blocks from now to the end of the sixth day after today: an every-N rule repeats after its next run and shows as one block a day from its first run there to its last, other runs (a daily one's from the later runs its machine's Core listed) each a half-hour block that ends by midnight; a due run sits at `now`. */
+/** The blocks from now to the end of the sixth day after today: an every-N rule repeats after its next run and shows as one block a day from its first run there to its last, other runs (a daily one's from the later runs its machine's Core listed) each an hour block that ends by midnight; no block is under an hour; a due run sits at `now`. */
 export function weekBlocks(entries: readonly AutomationEntry[], now: number): WeekBlock[] {
   const end = midnight(now, 7);
   const out: (WeekBlock & { at: number })[] = [];
@@ -83,7 +83,7 @@ export function weekBlocks(entries: readonly AutomationEntry[], now: number): We
       for (let i = 0; i < runs.length; ) {
         let j = i;
         while (j + 1 < runs.length && midnight(runs[j + 1]) === midnight(runs[i])) j++;
-        block(a, runs[i], j > i ? runs[j] : runs[i] + Math.min(step, BLOCK));
+        block(a, runs[i], Math.max(runs[j], runs[i] + BLOCK));
         i = j + 1;
       }
       continue;

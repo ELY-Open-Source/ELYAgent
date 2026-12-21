@@ -40,9 +40,6 @@ export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: Command
 
   return (
     <View testID="settings-shortcuts" style={{ gap: space(3) }}>
-      <Text class="text-muted-foreground" style={small}>
-        {t("settings.shortcuts.hint")}
-      </Text>
       {s.sendError() !== null ? (
         <Text testID="shortcuts-send-error" class="text-destructive" style={small}>
           {t("settings.shortcuts.failed", { reason: s.sendError()! })}

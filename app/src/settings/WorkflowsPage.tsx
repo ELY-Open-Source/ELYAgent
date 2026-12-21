@@ -6,7 +6,7 @@ import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import { StatusDot } from "../ui/kit";
 import { radius, row, space, type } from "../ui/tokens";
-import { ActionKey, hairline, InlineInput, rowFocus, rowHover, SettingsGroup, SettingsSeam } from "./controls";
+import { ActionKey, hairline, InlineInput, rowFocus, rowHover, SettingsGroup } from "./controls";
 import { RoleColumnHeader, RoleEditorRow } from "./WorkflowRoleRow";
 import {
   buildWorkflow,
@@ -571,7 +571,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                 </Text>
                 <InlineInput
                   testID="workflow-name"
-                  insideCard
                   mono
                   accessibilityLabel={t("workflows.name")}
                   placeholder={t("workflows.name.placeholder")}
@@ -593,7 +592,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                     testID="workflow-set-default"
                     label={t("workflows.set_default")}
                     variant="subtle"
-                    insideCard
                     disabled={controlsDisabled() || dirty()}
                     onPress={() => void setDefault()}
                   />
@@ -603,7 +601,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                     testID="workflow-duplicate"
                     label={t("workflows.duplicate")}
                     variant="subtle"
-                    insideCard
                     disabled={controlsDisabled() || !loaded() || !agentsKnown()}
                     onPress={startDuplicate}
                   />
@@ -623,7 +620,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                     testID="workflow-cancel"
                     label={t("workflows.cancel")}
                     variant="subtle"
-                    insideCard
                     disabled={busy()}
                     onPress={cancelNew}
                   />
@@ -651,7 +647,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                 label={t("workflows.role.add")}
                 variant="subtle"
                 icon="plus"
-                insideCard
                 disabled={controlsDisabled() || workerCount() >= MAX_WORKERS}
                 onPress={addRole}
               />
@@ -682,11 +677,9 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                 {t("workflows.prompt")}
               </Text>
             </View>
-            <SettingsSeam />
             <View style={{ padding: space(4) }}>
               <InlineInput
                 testID="workflow-prompt"
-                insideCard
                 multiline
                 mono
                 minHeight={PROMPT_MIN}

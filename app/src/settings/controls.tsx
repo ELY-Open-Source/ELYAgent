@@ -44,24 +44,18 @@ export function rowFocus(): string {
   return colorScheme() === "dark" ? `${token("foreground").slice(0, 7)}1A` : `${token("muted").slice(0, 7)}99`;
 }
 
-/** Single-layer opaque `bg-card` settings group: separates from `bg-background` by surface elevation alone, never an outer border. */
+/** Flat settings group: rows sit on the canvas with no fill, border or seam; their padding insets them under the page title. */
 export function SettingsGroup(props: { testID?: string; hidden?: boolean; children?: JSX.Element; style?: ViewStyle }) {
   return (
     <View
       testID={props.testID}
       accessibilityElementsHidden={props.hidden}
       importantForAccessibility={props.hidden ? "no-hide-descendants" : undefined}
-      class="bg-card"
-      style={{ borderRadius: radius.panel, overflow: "hidden", ...props.style }}
+      style={props.style}
     >
       {props.children}
     </View>
   );
-}
-
-/** 1 px machined seam in canvas color between sibling rows inside a `SettingsGroup`. */
-export function SettingsSeam() {
-  return <View style={{ height: 1, backgroundColor: token("background") }} />;
 }
 
 export type SettingsRowProps = {
@@ -70,36 +64,34 @@ export type SettingsRowProps = {
   children?: JSX.Element;
 };
 
-/** One horizontal setting row with a leading seam inside a `SettingsGroup`. */
+/** One horizontal setting row inside a `SettingsGroup`. */
 export function SettingsRow(props: SettingsRowProps) {
   return (
-    <View testID={props.testID}>
-      <SettingsSeam />
-      <View
+    <View
+      testID={props.testID}
+      style={{
+        paddingHorizontal: space(4),
+        paddingVertical: platform.desktop ? space(2) : space(3),
+        minHeight: platform.desktop ? space(11) : space(13),
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: space(4),
+      }}
+    >
+      <Text
+        class="text-foreground"
         style={{
-          paddingHorizontal: space(4),
-          paddingVertical: platform.desktop ? space(2) : space(3),
-          minHeight: platform.desktop ? space(11) : space(13),
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: space(4),
+          flexShrink: 1,
+          minWidth: 0,
+          fontSize: type.body.size,
+          lineHeight: type.body.line,
+          fontWeight: type.body.weight,
         }}
       >
-        <Text
-          class="text-foreground"
-          style={{
-            flexShrink: 1,
-            minWidth: 0,
-            fontSize: type.body.size,
-            lineHeight: type.body.line,
-            fontWeight: type.bodyStrong.weight,
-          }}
-        >
-          {props.label}
-        </Text>
-        {props.children}
-      </View>
+        {props.label}
+      </Text>
+      {props.children}
     </View>
   );
 }

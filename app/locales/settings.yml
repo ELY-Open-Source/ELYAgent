@@ -29,9 +29,6 @@ settings.appearance.hook:
 settings.tab.shortcuts:
   en: "Shortcuts"
   zh-CN: "快捷键"
-settings.shortcuts.hint:
-  en: "Click a shortcut and press a new key combo. Press Esc to cancel or Backspace to clear."
-  zh-CN: "点击按键框并按下新组合键，按 Esc 取消，按 Backspace 清除。"
 settings.shortcuts.recording:
   en: "Press keys…"
   zh-CN: "请按键…"
@@ -119,9 +116,6 @@ settings.update.install_failed:
 settings.notify:
   en: "Desktop notifications"
   zh-CN: "桌面通知"
-settings.notify.hint:
-  en: "Notify when a turn ends or needs attention, unless you are viewing it."
-  zh-CN: "轮次结束或需要处理时通知，正在查看该会话时不通知。"
 settings.notify.denied:
   en: "Notifications are disabled for Ely in system settings."
   zh-CN: "已在系统设置中关闭 Ely 的通知权限。"
@@ -155,9 +149,6 @@ settings.appearance.blur.sidebar:
 settings.appearance.blur.hud:
   en: "HUD"
   zh-CN: "HUD"
-settings.appearance.blur.linux_hint:
-  en: "Uses transparent window surface; blur strength follows your Linux compositor."
-  zh-CN: "使用透明窗口表面，实际模糊效果由 Linux 合成器（如 Hyprland / KWin）提供。"
 settings.appearance.opacity:
   en: "Opacity"
   zh-CN: "不透明度"
@@ -299,9 +290,6 @@ agents.login.with:
 agents.login.running:
   en: "Signing in"
   zh-CN: "登录中"
-agents.login.terminal:
-  en: "Run in terminal to sign in"
-  zh-CN: "在终端运行以下命令登录"
 agents.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"
@@ -527,12 +515,6 @@ mcp.json:
 mcp.json.placeholder:
   en: "{\"command\": \"npx\", \"args\": [\"-y\", \"...\"]}"
   zh-CN: "{\"command\": \"npx\", \"args\": [\"-y\", \"...\"]}"
-mcp.json.hint:
-  en: "Paste one server object, or a full mcpServers object to add all"
-  zh-CN: "填入单个服务器对象，或粘贴完整的 mcpServers 对象批量添加"
-mcp.masked:
-  en: "Leave •••••• unchanged to keep the saved secret"
-  zh-CN: "保留 •••••• 将继续使用已保存的密钥"
 mcp.save:
   en: "Save"
   zh-CN: "保存"

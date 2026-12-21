@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { needsLogin } from "../settings/AgentLogin";
 import { CHECK_POLL_MS } from "../settings/AgentsPage";
-import { ActionKey, hairline, SettingsGroup, SettingsSeam } from "../settings/controls";
+import { ActionKey, hairline, SettingsGroup } from "../settings/controls";
 import { StatusDot } from "../ui/kit";
 import { duration, NUDGE, rise } from "../ui/motion";
 import { columnPadX, content, radius, row, space, type } from "../ui/tokens";
@@ -130,13 +130,11 @@ export function Onboarding(props: OnboardingProps) {
               <ActionKey testID="onboard-manage" label={t("onboard.manage")} insideCard onPress={props.onManage} />
             </View>
           </Step>
-          <SettingsSeam />
           <Step n={2} title={t("onboard.step.folder")} done={() => props.dir() !== ""}>
             <Text testID="onboard-folder" class="text-muted-foreground" style={{ ...small, numberOfLines: 1 }}>
               {props.dir() === "" ? t("onboard.folder.none") : t("onboard.folder.chosen", { folder: folderName(props.dir()) })}
             </Text>
           </Step>
-          <SettingsSeam />
           <Step n={3} title={t("onboard.step.send")} done={() => false}>
             <Text class="text-muted-foreground" style={small}>
               {t("onboard.send.hint")}

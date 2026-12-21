@@ -32,7 +32,7 @@ import {
   type AgentErrorDisplay,
   type CustomAgentDraft,
 } from "./agents";
-import { ActionKey, InlineInput, rowFocus, rowHover, SettingsGroup, SettingsSeam, ToggleSwitch } from "./controls";
+import { ActionKey, InlineInput, rowFocus, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
 
 export const CHECK_POLL_MS = 2000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
@@ -59,7 +59,6 @@ export type AgentsPageProps = {
 
 type AgentRowProps = {
   id: string;
-  first: () => boolean;
   narrow: () => boolean;
   info: () => AgentInfo | undefined;
   catalog: () => Catalog | undefined;
@@ -253,7 +252,6 @@ function AgentRow(props: AgentRowProps) {
 
   return (
     <View testID={`agent-row-${props.id}`} style={{ overflow: "hidden" }}>
-      {props.first() ? null : <SettingsSeam />}
       <View
         style={{
           paddingHorizontal: space(4),
@@ -332,7 +330,6 @@ function FormField(props: { testID: string; label: string; value: () => string; 
       </Text>
       <InlineInput
         testID={props.testID}
-        insideCard
         disabled={props.disabled}
         accessibilityLabel={props.label}
         value={props.value}
@@ -884,7 +881,6 @@ export function AgentsPage(props: AgentsPageProps) {
                   return (
                     <AgentRow
                       id={id}
-                      first={() => agentIds()[0] === id}
                       narrow={narrow}
                       info={() => agents().find((a) => a.decl.id === id)}
                       catalog={() => catalogFor(id)}

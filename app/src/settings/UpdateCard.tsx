@@ -50,7 +50,7 @@ export function UpdateCard(props: { update: Updates }) {
     <SettingsGroup testID="settings-update">
       <View style={{ paddingHorizontal: space(4), paddingVertical: space(2), minHeight: space(11), flexDirection: "row", alignItems: "center", gap: space(4) }}>
         <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
-          <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.bodyStrong.weight }}>
+          <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight }}>
             {t("settings.update")}
           </Text>
           {u.current() ? (

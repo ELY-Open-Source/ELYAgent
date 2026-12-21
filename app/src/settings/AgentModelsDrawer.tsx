@@ -1,4 +1,4 @@
-import { computed, platform, signal, Text, token, untracked, View, type AnimatedValue } from "nsh";
+import { computed, platform, signal, Text, untracked, View, type AnimatedValue } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog } from "../protocol/Catalog";
@@ -57,12 +57,9 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
       accessibilityElementsHidden={!props.isExpanded()}
       importantForAccessibility={props.isExpanded() ? "yes" : "no-hide-descendants"}
       style={{
-        marginLeft: space(6),
+        marginLeft: space(11),
         marginRight: space(4),
         marginBottom: space(3),
-        paddingLeft: space(3),
-        borderLeftWidth: 2,
-        borderLeftColor: token("accent"),
         gap: platform.desktop ? space(2) : space(3),
         opacity: props.drawerOpacity,
         pointerEvents: props.isExpanded() ? "auto" : "none",
@@ -74,7 +71,6 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
           label={t(props.loadingCatalog() ? "agents.models.loading" : props.catalog() !== undefined ? "agents.models.refresh" : "agents.models.load")}
           variant="subtle"
           icon="loop"
-          insideCard
           disabled={props.loadingCatalog() || !props.isExpanded()}
           onPress={props.onLoadCatalog}
         />
@@ -148,7 +144,6 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
             testID={`agent-enable-all-${props.id}`}
             label={t("agents.models.enable_all")}
             variant="subtle"
-            insideCard
             disabled={props.busy() || !props.isExpanded()}
             onPress={() => props.onEnableAll(disabledModelIds())}
           />
@@ -159,7 +154,6 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
         <View style={{ flex: 1, minWidth: 0 }}>
           <InlineInput
             testID={`agent-manual-model-${props.id}`}
-            insideCard
             disabled={props.busy() || !props.isExpanded()}
             accessibilityLabel={t("agents.models.add_placeholder")}
             placeholder={t("agents.models.add_placeholder")}
@@ -175,7 +169,6 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
           testID={`agent-add-model-${props.id}`}
           label={t("agents.models.add")}
           variant="subtle"
-          insideCard
           disabled={props.busy() || !props.isExpanded()}
           onPress={() => void submitManual()}
         />

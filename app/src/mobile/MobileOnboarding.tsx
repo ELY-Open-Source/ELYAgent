@@ -19,7 +19,7 @@ import { t } from "nsh/i18n";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
 import { ConnectionPage } from "../settings/ConnectionPage";
-import { hairline, rowFocus, rowHover, SettingsGroup, SettingsSeam } from "../settings/controls";
+import { hairline, rowFocus, rowHover, SettingsGroup } from "../settings/controls";
 import { Icon } from "../ui/kit";
 import { duration, NUDGE, slide, tactile } from "../ui/motion";
 import { content, dim, icon, radius, row, space, type } from "../ui/tokens";
@@ -401,7 +401,7 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
               </View>
 
               <SettingsGroup testID="onboarding-methods">
-                {METHODS.map((choice, idx) => {
+                {METHODS.map((choice) => {
                   const labelKey = METHOD_LABEL[choice];
                   const descKey = METHOD_DESC[choice];
                   const labelNode = () => (
@@ -419,7 +419,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                   );
                   return (
                     <View>
-                      {idx > 0 ? <SettingsSeam /> : null}
                       <View
                         ref={(el) => {
                           rowRefs[choice] = el;

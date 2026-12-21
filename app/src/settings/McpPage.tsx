@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, effect, reduceMotion, signal, Text, token, untracked, View, type JSX } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
@@ -10,9 +10,9 @@ import type { McpServers } from "../protocol/McpServers";
 import type { McpTools } from "../protocol/McpTools";
 import { StatusDot } from "../ui/kit";
 import { duration, fade, nudge, slide, tactile } from "../ui/motion";
-import { row, space, type } from "../ui/tokens";
-import { ActionKey, hairline, InlineInput, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
-import { applyDraft, MASK, mcpProblem, OWN, sameServer, serverJson, serverTarget, unsupportedBy, withEnabled, without, type McpDraft, type McpProblem } from "./mcp";
+import { radius, row, space, type } from "../ui/tokens";
+import { ActionKey, InlineInput, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
+import { applyDraft, mcpProblem, OWN, sameServer, serverJson, serverTarget, unsupportedBy, withEnabled, without, type McpDraft, type McpProblem } from "./mcp";
 
 const JSON_MIN = 120;
 const JSON_MAX = 320;
@@ -243,12 +243,12 @@ export function McpPage(props: McpPageProps) {
       confirming.set(false);
     };
     return (
-      <View testID="mcp-editor" style={{ gap: space(3), padding: space(3), opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown)] }}>
+      <View testID="mcp-editor" style={{ gap: space(3), padding: space(4), opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown)] }}>
         <View style={{ gap: space(1) }}>
           <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
             {t("mcp.name")}
           </Text>
-          <InlineInput testID="mcp-name" insideCard mono accessibilityLabel={t("mcp.name")} placeholder={t("mcp.name.placeholder")} value={() => draft()?.name ?? ""} disabled={off()} onChange={(name) => edit({ name })} />
+          <InlineInput testID="mcp-name" mono accessibilityLabel={t("mcp.name")} placeholder={t("mcp.name.placeholder")} value={() => draft()?.name ?? ""} disabled={off()} onChange={(name) => edit({ name })} />
         </View>
         <View style={{ gap: space(1) }}>
           <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
@@ -256,7 +256,6 @@ export function McpPage(props: McpPageProps) {
           </Text>
           <InlineInput
             testID="mcp-json"
-            insideCard
             multiline
             mono
             minHeight={JSON_MIN}
@@ -267,14 +266,6 @@ export function McpPage(props: McpPageProps) {
             disabled={off()}
             onChange={(json) => edit({ json })}
           />
-          <Text testID="mcp-json-hint" class="text-muted-foreground" style={small}>
-            {t("mcp.json.hint")}
-          </Text>
-          {(draft()?.json ?? "").includes(MASK) ? (
-            <Text testID="mcp-masked" class="text-muted-foreground" style={small}>
-              {t("mcp.masked")}
-            </Text>
-          ) : null}
         </View>
         {formError() !== null ? (
           <View testID="mcp-form-error" role="alert" style={{ gap: space(1) }}>
@@ -290,7 +281,7 @@ export function McpPage(props: McpPageProps) {
         ) : null}
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
           <ActionKey testID="mcp-save" label={t("mcp.save")} variant="primary" disabled={off()} onPress={submit} />
-          <ActionKey testID="mcp-cancel" label={t("mcp.cancel")} variant="subtle" insideCard disabled={busy()} onPress={() => open(null)} />
+          <ActionKey testID="mcp-cancel" label={t("mcp.cancel")} variant="subtle" disabled={busy()} onPress={() => open(null)} />
           {saved ? <ActionKey testID="mcp-delete" label={t(confirming() ? "mcp.delete.confirm" : "mcp.delete")} variant="danger" disabled={off()} onPress={remove} /> : null}
         </View>
       </View>
@@ -332,22 +323,24 @@ export function McpPage(props: McpPageProps) {
         <SettingsGroup testID="mcp-list">
           {adding() ? editor() : null}
           <Each of={entries()} key={(e) => e.name}>
-            {(entry) => <McpRow entry={entry} first={() => !adding() && entries()[0]?.name === entry().name} />}
+            {(entry) => <McpRow entry={entry} />}
           </Each>
         </SettingsGroup>
       ) : null}
     </View>
   );
 
-  function McpRow(p: { entry: () => McpEntry; first: () => boolean }) {
+  function McpRow(p: { entry: () => McpEntry }) {
     const name = untracked(p.entry).name;
     const editing = computed(() => draft()?.previous === name);
     const result = computed(() => checks().get(name) ?? null);
     const on = () => !p.entry().server.disabled;
     const unsupported = computed(() => unsupportedBy(p.entry().server, agents()));
     const flip = (next: boolean) => void save(withEnabled(entries(), name, next), (e) => pageError.set(e));
+    const hovered = signal(false);
+    const checkShown = () => !platform.desktop || hovered() || editing() || result() !== null;
     return (
-      <View testID={`mcp:${name}`} style={{ borderTopWidth: p.first() ? 0 : 1, borderTopColor: hairline() }}>
+      <View testID={`mcp:${name}`} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
         <View
           testID={`mcp-row:${name}`}
           role="button"
@@ -356,7 +349,7 @@ export function McpPage(props: McpPageProps) {
           disabled={busy()}
           onPress={() => open(editing() ? null : { previous: name, name, json: serverJson(p.entry().server) })}
           hoverStyle={{ backgroundColor: rowHover() }}
-          style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(3), paddingVertical: space(1), ...tactile("background-color") }}
+          style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2), borderRadius: radius.panel, ...tactile("background-color") }}
         >
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text class={on() ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight, fontFamily: token("font-mono") }}>
@@ -391,14 +384,15 @@ export function McpPage(props: McpPageProps) {
               {t("mcp.tools", { count: (result() as { tools: number }).tools })}
             </Text>
           ) : null}
-          <ActionKey
-            testID={`mcp-check:${name}`}
-            label={t(result() && "running" in result()! ? "mcp.checking" : "mcp.check")}
-            variant="subtle"
-            insideCard
-            disabled={!isOnline() || revision() === null || (result() !== null && "running" in result()!)}
-            onPress={() => check(name)}
-          />
+          <View focusWithinStyle={{ opacity: 1 }} style={{ opacity: checkShown() ? 1 : 0, ...tactile("opacity") }}>
+            <ActionKey
+              testID={`mcp-check:${name}`}
+              label={t(result() && "running" in result()! ? "mcp.checking" : "mcp.check")}
+              variant="subtle"
+              disabled={!isOnline() || revision() === null || (result() !== null && "running" in result()!)}
+              onPress={() => check(name)}
+            />
+          </View>
           <ToggleSwitch testID={`mcp-toggle:${name}`} checked={on} disabled={() => off() || editing()} accessibilityLabel={t("mcp.enabled", { name })} onChange={flip} />
         </View>
         {editing() ? editor() : null}

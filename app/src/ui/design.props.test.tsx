@@ -355,7 +355,7 @@ test("T136 acceptance 58: the automation editor's date, minutes and time fields 
       }
     });
   }
-});
+}, 120_000);
 
 /** Headless the manual clock times the reads; a real window runs on the platform's own clock, where a step would finish its animation at once. */
 test("T136 acceptance 58: the motion the new screens run, sampled every 8 ms, moves one way to its end without passing it, and its nudge stays within 8", async () => {

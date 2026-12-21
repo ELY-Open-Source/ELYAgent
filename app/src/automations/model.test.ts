@@ -90,7 +90,7 @@ test("runs: a session of an automation that still exists is a run; the busy run 
   expect(busyRun(sessions, [], "/repo", null)).toBeNull();
 });
 
-test("week blocks to the end of the sixth day: an every-N rule is one block a day from its first run there to its last, a due run sits at now, others half an hour that ends by midnight; off, unscheduled and later ones left out (T159)", () => {
+test("week blocks to the end of the sixth day: an every-N rule is one block a day from its first run there to its last, a due run sits at now, others an hour that ends by midnight, none under an hour; off, unscheduled and later ones left out (T159)", () => {
   const now = NOW.getTime();
   const min = 60_000;
   const at = (a: Automation, next: number | null): AutomationEntry => ({ automation: a, next });
@@ -108,12 +108,15 @@ test("week blocks to the end of the sixth day: an every-N rule is one block a da
   );
   const of = (id: string) => blocks.filter((b) => b.automation.id === id).map((b) => [b.day, b.from, b.to]);
   expect(of("e")).toEqual([[0, "11:00", "23:00"], ...[1, 2, 3, 4, 5, 6].map((d) => [d, "05:00", "23:00"])]);
-  expect(of("d")).toEqual([[0, "11:30", "12:00"]]);
+  expect(of("d")).toEqual([[0, "11:30", "12:30"]]);
   expect(of("s")).toEqual([[6, "23:45", "23:59"]]);
   expect(of("w")[0]).toEqual([0, "10:30", "18:50"]);
   expect([...of("o"), ...of("n"), ...of("l")]).toEqual([]);
   expect(blocks.map((b) => b.day)).toEqual([...blocks.map((b) => b.day)].sort((x, y) => x - y));
   expect(weekBlocks([at(auto({ rule: { kind: "every", minutes: 5 } }), now)], now)).toHaveLength(7);
+  const late = new Date(2026, 11, 18, 23, 40).getTime();
+  expect(weekBlocks([at(auto({ rule: { kind: "every", minutes: 30 } }), late)], late)[0]).toMatchObject({ from: "23:40", to: "23:59" });
+  expect(weekBlocks([at(auto({ rule: { kind: "every", minutes: 1440 } }), now + 19 * min)], now)[0]).toMatchObject({ from: "10:49", to: "11:49" });
 });
 
 test("run times: today's by clock, earlier ones with month/day; runs latest first (T130)", () => {

@@ -19,7 +19,7 @@ import type { LinkChoice } from "../protocol/LinkChoice";
 import { IconButton, StatusDot } from "../ui/kit";
 import { row, space, type } from "../ui/tokens";
 import { classifyLinkError, normalizeHubUrl, normalizePairingCode, type LinkErrorDisplay } from "./connection";
-import { ActionKey, hairline, InlineInput, SegmentedPill, SettingsGroup, SettingsSeam } from "./controls";
+import { ActionKey, hairline, InlineInput, SegmentedPill, SettingsGroup } from "./controls";
 
 const LINK_POLL_MS = 2000;
 const LINK_IDLE_POLL_MS = 4000;
@@ -449,7 +449,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
                       {linkedUrl()!}
                     </Text>
                   </View>
-                  <SettingsSeam />
                 </View>
               ) : null}
               <View style={{ padding: space(4), gap: FIELD_GAP }}>
@@ -462,7 +461,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
                   </Text>
                   <InlineInput
                     testID="connection-url"
-                    insideCard
                     mono
                     accessibilityLabel={t("connection.url")}
                     placeholder={t("connection.url.placeholder")}
@@ -485,7 +483,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
                   </Text>
                   <InlineInput
                     testID="connection-code"
-                    insideCard
                     mono
                     accessibilityLabel={t("connection.code")}
                     placeholder={t("connection.code.placeholder")}
@@ -522,7 +519,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
                       {tailscaleLogin()!}
                     </Text>
                   </View>
-                  <SettingsSeam />
                 </View>
               ) : null}
               <View style={{ padding: space(4), gap: FIELD_GAP }}>
@@ -547,7 +543,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
                           : "connection.tailscale.signin",
                     )}
                     variant={link()?.via?.via === "tailscale" && link()?.online && !tailscaleExpired() ? "subtle" : "primary"}
-                    insideCard
                     disabled={saving() || !props.online()}
                     onPress={() => void signInTailscale()}
                   />
@@ -556,7 +551,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
                       testID="connection-tailscale-open"
                       label={t("connection.tailscale.open_link")}
                       variant="subtle"
-                      insideCard
                       disabled={saving() || !props.online()}
                       onPress={() => {
                         if (props.suppressSubmit?.()) return;

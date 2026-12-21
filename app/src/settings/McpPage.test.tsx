@@ -118,7 +118,6 @@ test("editing shows the masks and keeps the saved secret; renaming with a mask i
   expect(app.value("id:mcp-name")).toBe("github");
   expect(app.value("id:mcp-json")).toContain('"TOKEN": "••••••"');
   expect(app.value("id:mcp-json")).toContain('"HOST": "${GH_HOST}"');
-  expect(app.shows("id:mcp-masked")).toBe(true);
   expect(app.enabled("id:mcp-toggle:github")).toBe(false);
   await app.clear("id:mcp-name");
   await app.type("id:mcp-name", "gh");

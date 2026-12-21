@@ -134,19 +134,6 @@ export function BackdropCard(props: BackdropCardProps) {
         </SettingsRow>
       </SettingsGroup>
 
-      {os === "linux" ? (
-        <Text
-          testID="settings-backdrop-linux-hint"
-          class="text-muted-foreground"
-          style={{
-            paddingHorizontal: space(1),
-            fontSize: type.small.size,
-            lineHeight: type.small.line,
-          }}
-        >
-          {t("settings.appearance.blur.linux_hint")}
-        </Text>
-      ) : null}
     </View>
   );
 }

@@ -29,7 +29,7 @@ import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { BackdropCard } from "./BackdropCard";
 import { UpdateCard } from "./UpdateCard";
 import { ShortcutsPage } from "./ShortcutsPage";
-import { rowFocus, rowHover, SettingsGroup, SettingsRow, SettingsSeam, ToggleSwitch } from "./controls";
+import { rowFocus, rowHover, SettingsGroup, SettingsRow, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
 import { box, HALF_FADE, lit, R, SETTINGS_TABS, TAB_LABEL_KEY, type SettingsTab } from "./SettingsNav";
 
@@ -385,6 +385,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: space(3),
+                        borderRadius: radius.panel,
                         ...tactile("background-color, opacity"),
                       }}
                     >
@@ -464,52 +465,50 @@ export function SettingsPane(props: SettingsPaneProps) {
             {shownTab() === "language" ? (
               <View testID="settings-language" style={{ gap: SECTION_GAP }}>
                 <SettingsGroup>
-                  {(["zh-CN", "en"] as const).map((code: AppLanguage, idx) => {
+                  {(["zh-CN", "en"] as const).map((code: AppLanguage) => {
                     const selected = () => lang() === code;
                     const label = () => t(code === "zh-CN" ? "settings.language.zh" : "settings.language.en");
                     return (
-                      <View>
-                        {idx > 0 ? <SettingsSeam /> : null}
-                        <View
-                          testID={`lang-${code}`}
-                          role="button"
-                          focusable
-                          accessibilityLabel={label()}
-                          accessibilityState={{ selected: selected() }}
-                          onPress={() => void props.prefs.setLanguage(code)}
-                          hoverStyle={{ backgroundColor: rowHover() }}
-                          activeStyle={{ opacity: 0.72 }}
-                          focusVisibleStyle={{ backgroundColor: rowFocus() }}
+                      <View
+                        testID={`lang-${code}`}
+                        role="button"
+                        focusable
+                        accessibilityLabel={label()}
+                        accessibilityState={{ selected: selected() }}
+                        onPress={() => void props.prefs.setLanguage(code)}
+                        hoverStyle={{ backgroundColor: rowHover() }}
+                        activeStyle={{ opacity: 0.72 }}
+                        focusVisibleStyle={{ backgroundColor: rowFocus() }}
+                        style={{
+                          paddingHorizontal: space(4),
+                          paddingVertical: platform.desktop ? space(2) : space(3),
+                          minHeight: platform.desktop ? space(11) : space(13),
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: space(3),
+                          borderRadius: radius.panel,
+                          ...tactile("background-color, opacity"),
+                        }}
+                      >
+                        <Text
+                          class={selected() ? "text-foreground" : "text-muted-foreground"}
                           style={{
-                            paddingHorizontal: space(4),
-                            paddingVertical: platform.desktop ? space(2) : space(3),
-                            minHeight: platform.desktop ? space(11) : space(13),
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: space(3),
-                            ...tactile("background-color, opacity"),
+                            flex: 1,
+                            minWidth: 0,
+                            fontSize: type.body.size,
+                            lineHeight: type.body.line,
+                            fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
+                            numberOfLines: 1,
                           }}
                         >
-                          <Text
-                            class={selected() ? "text-foreground" : "text-muted-foreground"}
-                            style={{
-                              flex: 1,
-                              minWidth: 0,
-                              fontSize: type.body.size,
-                              lineHeight: type.body.line,
-                              fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
-                              numberOfLines: 1,
-                            }}
-                          >
-                            {label()}
-                          </Text>
-                          {selected() ? (
-                            <View style={box}>
-                              <Icon glyph="check" size="small" variant="accent" label={null} />
-                            </View>
-                          ) : null}
-                        </View>
+                          {label()}
+                        </Text>
+                        {selected() ? (
+                          <View style={box}>
+                            <Icon glyph="check" size="small" variant="accent" label={null} />
+                          </View>
+                        ) : null}
                       </View>
                     );
                   })}
@@ -546,11 +545,8 @@ function NotifyCard(props: { notify: Notify }) {
     <SettingsGroup testID="settings-notify">
       <View style={{ paddingHorizontal: space(4), paddingVertical: space(2), minHeight: space(11), flexDirection: "row", alignItems: "center", gap: space(4) }}>
         <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
-          <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.bodyStrong.weight }}>
+          <Text class="text-foreground" style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight }}>
             {t("settings.notify")}
-          </Text>
-          <Text class="text-muted-foreground" style={small}>
-            {t("settings.notify.hint")}
           </Text>
           {note() !== null ? (
             <Text testID="settings-notify-note" class={n.error() !== null ? "text-destructive" : "text-muted-foreground"} style={small}>

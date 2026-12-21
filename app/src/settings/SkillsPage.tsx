@@ -5,7 +5,7 @@ import type { SkillEntry } from "../protocol/SkillEntry";
 import type { SkillSwitch } from "../protocol/SkillSwitch";
 import { StatusDot } from "../ui/kit";
 import { row, space, type } from "../ui/tokens";
-import { hairline, SegmentedPill, SettingsGroup, ToggleSwitch } from "./controls";
+import { SegmentedPill, SettingsGroup, ToggleSwitch } from "./controls";
 
 const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
@@ -145,7 +145,7 @@ export function SkillsPage(props: SkillsPageProps) {
             </Text>
             <SettingsGroup>
               <Each of={group().skills} key={(s) => s.path}>
-                {(skill) => <SkillRow skill={skill} first={() => group().skills[0]?.path === skill().path} />}
+                {(skill) => <SkillRow skill={skill} />}
               </Each>
             </SettingsGroup>
           </View>
@@ -154,7 +154,7 @@ export function SkillsPage(props: SkillsPageProps) {
     </View>
   );
 
-  function SkillRow(p: { skill: () => SkillEntry; first: () => boolean }) {
+  function SkillRow(p: { skill: () => SkillEntry }) {
     const path = untracked(p.skill).path;
     const failure = computed(() => {
       const { id, agent } = want();
@@ -163,7 +163,7 @@ export function SkillsPage(props: SkillsPageProps) {
     return (
       <View
         testID={`skill:${path}`}
-        style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(3), paddingVertical: space(1), borderTopWidth: p.first() ? 0 : 1, borderTopColor: hairline() }}
+        style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2) }}
       >
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text class={p.skill().enabled ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight, fontFamily: token("font-mono") }}>
