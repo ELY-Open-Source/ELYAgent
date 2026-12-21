@@ -66,8 +66,8 @@ flow.rewind.title:
   en: "Rewind files?"
   zh-CN: "回退文件？"
 flow.rewind.body:
-  en: "Restores folder files to before this message. Agent conversation is not rewound. You can undo this."
-  zh-CN: "将文件恢复到此消息之前。仅回退文件，agent 对话不会回退，可撤销。"
+  en: "Files only. Conversation kept. Undoable."
+  zh-CN: "仅回退文件，对话保留，可撤销。"
 flow.rewind.confirm:
   en: "Rewind files"
   zh-CN: "回退文件"

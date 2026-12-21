@@ -98,29 +98,6 @@ function PickerCell(props: PickerCellProps) {
   );
 }
 
-/** Single shared column header row for Workflow roles on desktop widths. */
-export function RoleColumnHeader(props: { withActionSpacer: boolean }) {
-  return (
-    <View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2) }}>
-        <Text class="text-muted-foreground" style={{ flex: 1.1, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
-          {t("workflows.role.name")}
-        </Text>
-        <Text class="text-muted-foreground" style={{ flex: 1.2, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
-          {t("workflows.role.agent")}
-        </Text>
-        <Text class="text-muted-foreground" style={{ flex: 1.5, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
-          {t("workflows.role.model")}
-        </Text>
-        <Text class="text-muted-foreground" style={{ flex: 0.85, minWidth: 0, fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
-          {t("workflows.role.level")}
-        </Text>
-        {props.withActionSpacer ? <View style={{ width: space(8), flexShrink: 0 }} /> : null}
-      </View>
-    </View>
-  );
-}
-
 export type RoleEditorRowProps = {
   rowKey: number;
   narrow: () => boolean;
@@ -263,39 +240,18 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
     </View>
   );
 
-  const cellLabel = (text: string) => (
-    <Text
-      class="text-muted-foreground"
-      style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
-    >
-      {text}
-    </Text>
-  );
-
   return (
     <View onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
       {props.narrow() ? (
         <View testID={`workflow-role-${rowTag()}`} style={{ paddingHorizontal: space(4), paddingVertical: space(3), gap: space(2) }}>
           <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
-            <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
-              {cellLabel(t("workflows.role.name"))}
-              {roleCell()}
-            </View>
-            <View style={{ width: 112, flexShrink: 0, gap: space(1) }}>
-              {cellLabel(t("workflows.role.level"))}
-              {levelCell()}
-            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>{roleCell()}</View>
+            <View style={{ width: 112, flexShrink: 0 }}>{levelCell()}</View>
             {configurable ? removeSlot(28) : null}
           </View>
           <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
-            <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
-              {cellLabel(t("workflows.role.agent"))}
-              {agentCell()}
-            </View>
-            <View style={{ flex: 1.2, minWidth: 0, gap: space(1) }}>
-              {cellLabel(t("workflows.role.model"))}
-              {modelCell()}
-            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>{agentCell()}</View>
+            <View style={{ flex: 1.2, minWidth: 0 }}>{modelCell()}</View>
           </View>
         </View>
       ) : (

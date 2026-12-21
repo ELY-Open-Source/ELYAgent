@@ -69,6 +69,17 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   await app.waitFor("text:Sign in to this agent first: Login cancelled");
   expect(app.shows("id:agent-login-error-pi")).toBe(true);
 
+  // While one method signs in, only that key says so; every sign-in key is off until it ends.
+  await app.press("id:toggle-hold-catalog");
+  await app.press("id:agent-login-pi-ely-sso");
+  await app.waitUntil(() => app.accessibility("id:agent-login-pi-ely-sso")?.label === "Signing in");
+  expect(app.accessibility("id:agent-login-pi-ely-login")!.label).toBe("Sign in: Log in");
+  expect(app.enabled("id:agent-login-pi-ely-login")).toBe(false);
+  await app.press("id:toggle-hold-catalog");
+  await app.press("id:release-catalog");
+  await app.waitUntil(() => app.accessibility("id:agent-login-pi-ely-sso")?.label === "Sign in: SSO");
+  expect(app.enabled("id:agent-login-pi-ely-login")).toBe(true);
+
   // Enable pi and load its catalog: needs_login surfaces both localized hint and verbatim Core message.
   await app.press("role:switch[pi]");
   await app.waitFor("id:agent-models-btn-pi");
@@ -100,9 +111,8 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   await app.press("id:custom-agent-submit");
 
   await app.waitFor("id:agent-row-my-acp");
-  // Wait for background self-check poll to finish and mark it worker-capable.
-  await app.waitFor("id:agent-fit-my-acp");
-  expect(app.accessibility("role:switch[My ACP]")!.disabled).toBe(false);
+  // Wait for background self-check poll to finish and unlock the switch.
+  await app.waitUntil(() => app.accessibility("role:switch[My ACP]")?.disabled === false);
 
   // Enable custom agent and verify it appears in composer choices; then remove it.
   await app.press("role:switch[My ACP]");
@@ -119,7 +129,7 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   await app.type("id:custom-agent-command", "retry-acp --stdio");
   await app.press("id:arm-fail-poll");
   await app.press("id:custom-agent-submit");
-  await app.waitFor("id:agent-fit-retry-acp");
+  await app.waitUntil(() => app.accessibility("role:switch[Retry ACP]")?.disabled === false);
   expect(app.accessibility("id:poll-errors")!.label).toBe("1");
   expect(app.shows("id:agents-error")).toBe(false);
 });
@@ -183,7 +193,7 @@ test("first fetch failure right after adding custom agent still retries, and rem
   await app.press("id:arm-fail-any");
   await app.press("id:custom-agent-submit");
 
-  await app.waitFor("id:agent-fit-reuse-acp");
+  await app.waitUntil(() => app.accessibility("role:switch[Reuse One]")?.disabled === false);
   expect(Number(app.accessibility("id:poll-errors")!.label)).toBeGreaterThanOrEqual(1);
   expect(app.shows("id:agents-error")).toBe(false);
 
@@ -207,7 +217,7 @@ test("first fetch failure right after adding custom agent still retries, and rem
   await app.type("id:custom-agent-detect", "reuse-acp");
   await app.type("id:custom-agent-command", "reuse --v2");
   await app.press("id:custom-agent-submit");
-  await app.waitFor("id:agent-fit-reuse-acp");
+  await app.waitUntil(() => app.accessibility("role:switch[Reuse Two]")?.disabled === false);
 
   await app.press("id:release-catalog");
   await app.press("role:switch[Reuse Two]");
@@ -234,7 +244,7 @@ test("320 pt phone stacks long machine picker below header title and keeps an ag
   expect(machine.y).toBeGreaterThanOrEqual(title.y + title.height);
   expect(machine.x + machine.width).toBeLessThanOrEqual(320);
 
-  for (const id of ["agent-name-claude", "agent-fit-claude"]) {
+  for (const id of ["agent-name-claude"]) {
     const rect = app.layout(`id:${id}`)!;
     expect(rect.width).toBeGreaterThan(0);
     expect(rect.height).toBeGreaterThan(0);

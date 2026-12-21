@@ -545,10 +545,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                   )}
                   {phoneCode() ? (
                     <View testID="connection-phone-code" style={{ gap: space(1) }}>
-                      <Text class="text-muted-foreground" style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}>
-                        {t("connection.deploy.code")}
-                      </Text>
-                      <View selectable>
+                      <View selectable accessibilityLabel={t("connection.deploy.code")}>
                         <Text
                           testID="connection-phone-code-value"
                           class="text-foreground font-mono"
@@ -588,13 +585,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                 </View>
               ) : null}
               <View style={{ padding: space(4), gap: FIELD_GAP }}>
-                <View style={{ gap: space(1) }}>
-                  <Text
-                    class="text-muted-foreground"
-                    style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
-                  >
-                    {t("connection.url")}
-                  </Text>
+                <View>
                   <InlineInput
                     testID="connection-url"
                     mono
@@ -610,13 +601,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
                     onSubmit={() => void submitCloudflare()}
                   />
                 </View>
-                <View style={{ gap: space(1) }}>
-                  <Text
-                    class="text-muted-foreground"
-                    style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
-                  >
-                    {t("connection.code")}
-                  </Text>
+                <View>
                   <InlineInput
                     testID="connection-code"
                     mono

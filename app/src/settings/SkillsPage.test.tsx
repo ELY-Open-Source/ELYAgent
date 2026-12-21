@@ -88,13 +88,13 @@ test("coming back online reads the list again (T132)", async () => {
   expect(log(app)).toBe("log:list:local|list:local");
 });
 
-test("a machine with no skills says where to add one (T132)", async () => {
+test("a machine with no skills says it has none (T132)", async () => {
   const app = await ready();
   await app.host.send("none");
   await app.host.send("offline");
   await app.host.send("online");
   await app.waitFor("id:skills-empty");
-  expect(says(app, "skills-empty", "No skills. Add <name>/SKILL.md under .agents/skills in your home or project folder.")).toBe(true);
+  expect(says(app, "skills-empty", "No skills")).toBe(true);
 });
 
 test("a switch that lands after the page moved to another machine changes nothing there; back on the first machine, the row shows Core's value (T132)", async () => {
@@ -200,7 +200,7 @@ test("a switch that fails after the page was left shows its reason on the row wh
   }
 });
 
-test("one tab per enabled agent; a tab lists that agent's skills and says its own folder when it has none (T158)", async () => {
+test("one tab per enabled agent; a tab lists that agent's skills and says it has none when empty (T158)", async () => {
   const app = await ready();
   expect(app.count("id:skills-agent:codex")).toBe(1);
   expect(app.count("id:skills-agent:claude")).toBe(1);
@@ -214,7 +214,7 @@ test("one tab per enabled agent; a tab lists that agent's skills and says its ow
   await app.host.send("claude-none");
   await app.press("id:skills-agent:claude");
   await app.waitFor("id:skills-empty");
-  expect(says(app, "skills-empty", "No skills. Add <name>/SKILL.md under .claude/skills in your home or project folder.")).toBe(true);
+  expect(says(app, "skills-empty", "No skills")).toBe(true);
 });
 
 test("a disabled tab falls back to the first agent, and with none enabled the page says so (T158)", async () => {

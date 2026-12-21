@@ -9,7 +9,8 @@ import { ActionKey } from "./controls";
 export type AgentLoginProps = {
   id: string;
   info: () => AgentInfo | undefined;
-  running: () => boolean;
+  signing: () => string | null;
+  loading: () => boolean;
   busy: () => boolean;
   error: () => AgentErrorDisplay | null;
   onLogin: (method: string) => void;
@@ -39,9 +40,9 @@ export function AgentLogin(props: AgentLoginProps) {
             <View style={{ flexDirection: "row" }}>
               <ActionKey
                 testID={`agent-login-${props.id}-${untracked(method).id}`}
-                label={props.running() ? t("agents.login.running") : t("agents.login.with", { name: method().name })}
+                label={props.signing() === method().id ? t("agents.login.running") : t("agents.login.with", { name: method().name })}
                 variant="subtle"
-                disabled={props.running() || props.busy()}
+                disabled={props.loading() || props.busy()}
                 onPress={() => props.onLogin(untracked(method).id)}
               />
             </View>

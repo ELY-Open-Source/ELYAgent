@@ -55,7 +55,7 @@ test("a failed action shows Core's reason until the next action, gh missing show
 
   await app.press("id:no-git");
   await app.waitFor("id:git-none");
-  expect(name(app, "git-none")).toBe("Not a git repository; commit unavailable");
+  expect(name(app, "git-none")).toBe("Not a git repository");
   expect(app.count("id:git-branch")).toBe(0);
 });
 

@@ -579,7 +579,7 @@ test("the palette's rename keeps the typed title over pushes, needs the row on t
   expect(app.value("id:note")).toBe("n");
 });
 
-test("T135a chrome: New session is a solid key naming its shortcut, Automations counts, section heads are mono capitals, the selected folder's rows carry the tree line, and the machine card names link, Core and update and opens", async () => {
+test("T135a chrome: New session is a solid key naming its shortcut, Automations counts, section heads are mono capitals, the selected folder's rows carry the tree line, and the machine card shows its name and update, reads out link and Core, and opens", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:new-session");
   await app.host.send("chrome");
@@ -598,22 +598,22 @@ test("T135a chrome: New session is a solid key naming its shortcut, Automations 
   expect(heights[0] * 2).toBe(heights[1]);
   expect(app.count("id:stem:session:local:done-goal-off")).toBe(0);
 
-  expect(app.shows("text:Local only · Core ready")).toBe(true);
+  expect(app.accessibility("id:machine-card")!.label).toBe("RaidenMei, Local only · Core ready");
   expect(app.count("id:machine-update")).toBe(0);
   await app.host.send("card-link", "cloudflare");
   await app.host.send("card-core", "reconnecting");
   await app.host.send("card-update", "0.1.3");
-  await app.waitFor("text:Cloudflare · Reconnecting");
+  await app.waitUntil(() => app.accessibility("id:machine-card")!.label!.includes("Cloudflare · Reconnecting"));
   expect(app.shows("text:Update 0.1.3")).toBe(true);
   expect(app.accessibility("id:machine-card")!.label).toBe("RaidenMei, Cloudflare · Reconnecting, Update 0.1.3");
   await app.host.send("card-core", "open");
   await app.host.send("card-listed", false);
-  await app.waitFor("text:Cloudflare · Connecting");
+  await app.waitUntil(() => app.accessibility("id:machine-card")!.label!.includes("Cloudflare · Connecting"));
   await app.host.send("card-listed", true);
-  await app.waitFor("text:Cloudflare · Core ready");
+  await app.waitUntil(() => app.accessibility("id:machine-card")!.label!.includes("Cloudflare · Core ready"));
   await app.host.send("card-link", null);
   await app.host.send("card-core", "unreachable");
-  await app.waitFor("text:Offline");
+  await app.waitUntil(() => app.accessibility("id:machine-card")!.label! === "RaidenMei, Offline, Update 0.1.3");
   await app.press("id:machine-card");
   await app.waitFor("text:card:1");
 

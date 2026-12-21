@@ -185,12 +185,6 @@ agents.version.unknown:
 agents.checking:
   en: "Checking"
   zh-CN: "自检中"
-agents.fit.worker:
-  en: "Main and Worker"
-  zh-CN: "主用与 Worker"
-agents.fit.main_only:
-  en: "Main only"
-  zh-CN: "仅主用"
 agents.fit.unusable:
   en: "Unusable"
   zh-CN: "不可用"
@@ -215,15 +209,9 @@ agents.models.refresh:
 agents.models.loading:
   en: "Loading models"
   zh-CN: "获取模型中"
-agents.models.auto_hint:
-  en: "Loading models"
-  zh-CN: "正在读取模型"
 agents.models.enable_all:
   en: "Enable all"
   zh-CN: "全部启用"
-agents.models.all_enabled:
-  en: "All models enabled"
-  zh-CN: "已启用全部模型"
 agents.models.empty:
   en: "No models"
   zh-CN: "无模型"
@@ -329,9 +317,6 @@ workflows.name:
 workflows.name.placeholder:
   en: "my-workflow"
   zh-CN: "my-workflow"
-workflows.roles:
-  en: "Roles"
-  zh-CN: "角色"
 workflows.role.name:
   en: "Role"
   zh-CN: "角色名"
@@ -588,11 +573,11 @@ mcp.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"
 mcp.unsupported:
-  en: "Not passed to unsupported agents: %{agents}"
-  zh-CN: "不支持此传输方式，未传给：%{agents}"
+  en: "Unsupported by %{agents}"
+  zh-CN: "%{agents} 不支持"
 mcp.reserved:
-  en: "\"ely\" is reserved for Ely's own server and is not passed to agents"
-  zh-CN: "名称 \"ely\" 为 Ely 内置服务器保留，不会传给 agent"
+  en: "Reserved name; skipped"
+  zh-CN: "保留名称，已跳过"
 mcp.error.changed:
   en: "MCP config changed elsewhere; list reloaded, please try again"
   zh-CN: "MCP 配置已被外部修改，已重新加载列表，请重试"
@@ -606,8 +591,8 @@ skills.offline:
   en: "Machine offline"
   zh-CN: "机器已离线"
 skills.empty:
-  en: "No skills. Add <name>/SKILL.md under %{dir} in your home or project folder."
-  zh-CN: "暂无技能。把 <名称>/SKILL.md 放在主目录或项目文件夹的 %{dir} 下。"
+  en: "No skills"
+  zh-CN: "暂无技能"
 skills.noAgents:
   en: "No agents enabled."
   zh-CN: "暂无已启用的 Agent。"

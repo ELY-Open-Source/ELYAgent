@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, reduceMotion, signal, Text, View, type JSX } from "nsh";
+import { cleanup, computed, createAnimatedValue, reduceMotion, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { agentChoices, agentKey, draftPermission, offersPlan, type AgentChoice } from "../composer/model";
 import { Picker } from "../composer/Picker";
@@ -36,19 +36,7 @@ export type EditorProps = {
 
 const PERMISSIONS: readonly Permission[] = ["auto", "ask", "plan"];
 const KINDS: readonly RuleKind[] = ["once", "every", "daily"];
-const label = { fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight } as const;
-
-function Field(props: { title: string; children: JSX.Element }) {
-  return (
-    <View style={{ gap: space(1) }}>
-      <Text class="text-muted-foreground" style={label}>
-        {props.title}
-      </Text>
-      {props.children}
-    </View>
-  );
-}
 
 const NEW: Omit<Automation, "name" | "prompt" | "dir" | "agent" | "goal" | "rule"> = { id: "", enabled: true, creator: { kind: "person" } };
 
@@ -127,15 +115,10 @@ export function Editor(props: EditorProps) {
     <View testID={props.testID} style={{ gap: space(3), padding: space(3), opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown)] }}>
       {configurable ? (
         <>
-          <Field title={t("automations.field.name")}>{input("automation-name", "name", t("automations.field.name"))}</Field>
-          <Field title={t("automations.field.prompt")}>
-            <InlineInput testID="automation-prompt" insideCard multiline minHeight={space(16)} maxHeight={space(60)} accessibilityLabel={t("automations.field.prompt")} value={() => form().prompt} disabled={off()} onChange={(prompt) => edit({ prompt })} />
-          </Field>
+          {input("automation-name", "name", t("automations.field.name"), t("automations.field.name"))}
+          <InlineInput testID="automation-prompt" insideCard multiline minHeight={space(16)} maxHeight={space(60)} accessibilityLabel={t("automations.field.prompt")} placeholder={t("automations.field.prompt")} value={() => form().prompt} disabled={off()} onChange={(prompt) => edit({ prompt })} />
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(3) }}>
-            <Field title={t("automations.field.folder")}>
-              <FolderPicker testID="automation-dir" placement="bottom" machine={() => props.machine} used={props.used} value={() => form().dir} disabled={off} list={props.list} onSelect={(dir) => edit({ dir })} />
-            </Field>
-            <Field title={t("automations.field.agent")}>
+            <FolderPicker testID="automation-dir" placement="bottom" machine={() => props.machine} used={props.used} value={() => form().dir} disabled={off} list={props.list} onSelect={(dir) => edit({ dir })} />
               <Picker
                 testID="automation-agent"
                 placement="bottom"
@@ -153,7 +136,6 @@ export function Editor(props: EditorProps) {
                   if (c) edit({ agent: c.agent, model: c.model });
                 }}
               />
-            </Field>
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(3) }}>
             <SegmentedPill
@@ -163,8 +145,7 @@ export function Editor(props: EditorProps) {
             />
             <TogglePill testID="automation-goal" label={t("composer.goal")} checked={() => form().goal} disabled={off} onChange={(goal) => edit({ goal })} />
           </View>
-          <Field title={t("automations.field.rule")}>
-            <View style={{ gap: space(2) }}>
+          <View style={{ gap: space(2) }}>
               <SegmentedPill items={KINDS.map((k) => ({ id: k, label: () => t(`automations.kind.${k}`), testID: `automation-kind:${k}`, disabled: off }))} value={() => form().kind} onChange={(kind) => edit({ kind })} />
               <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
                 {kind() === "once" ? <View style={{ width: digits(10) }}>{input("automation-date", "date", t("automations.kind.once"), t("automations.at.date"))}</View> : null}
@@ -190,13 +171,7 @@ export function Editor(props: EditorProps) {
                     ))
                   : null}
               </View>
-              {kind() === "daily" ? (
-                <Text class="text-muted-foreground" style={small}>
-                  {t("automations.days.hint")}
-                </Text>
-              ) : null}
-            </View>
-          </Field>
+          </View>
         </>
       ) : null}
       {problem() !== null ? (

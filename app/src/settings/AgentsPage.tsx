@@ -27,7 +27,6 @@ import {
   canEnableAgent,
   classifyAgentError,
   EMPTY_CUSTOM_DRAFT,
-  fitKey,
   formatVersion,
   type AgentErrorDisplay,
   type CustomAgentDraft,
@@ -63,6 +62,7 @@ type AgentRowProps = {
   info: () => AgentInfo | undefined;
   catalog: () => Catalog | undefined;
   loadingCatalog: () => boolean;
+  signing: () => string | null;
   catalogError: () => AgentErrorDisplay | null;
   loginError: () => AgentErrorDisplay | null;
   busy: () => boolean;
@@ -169,15 +169,15 @@ function AgentRow(props: AgentRowProps) {
       </Text>
       {checking() ? (
         <StatusDot testID={`agent-checking-${props.id}`} label={t("agents.checking")} variant="busy" size="small" />
-      ) : (
+      ) : fit() === "unusable" ? (
         <Text
           testID={`agent-fit-${props.id}`}
-          class={fit() === "unusable" ? "text-destructive" : "text-muted-foreground"}
+          class="text-destructive"
           style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
         >
-          {t(fitKey(fit()))}
+          {t("agents.fit.unusable")}
         </Text>
-      )}
+      ) : null}
     </>
   );
 
@@ -296,7 +296,7 @@ function AgentRow(props: AgentRowProps) {
       </View>
 
       {needsLogin(props.info()) && configurable ? (
-        <AgentLogin id={props.id} info={props.info} running={props.loadingCatalog} busy={props.busy} error={props.loginError} onLogin={props.onLogin} />
+        <AgentLogin id={props.id} info={props.info} signing={props.signing} loading={props.loadingCatalog} busy={props.busy} error={props.loginError} onLogin={props.onLogin} />
       ) : null}
 
       {drawerMounted() ? (
@@ -321,17 +321,12 @@ function AgentRow(props: AgentRowProps) {
 
 function FormField(props: { testID: string; label: string; value: () => string; onChange: (v: string) => void; flex?: number; disabled?: boolean }) {
   return (
-    <View style={{ ...(props.flex !== undefined ? { flex: props.flex } : null), minWidth: 0, gap: space(1) }}>
-      <Text
-        class="text-muted-foreground"
-        style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
-      >
-        {props.label}
-      </Text>
+    <View style={{ ...(props.flex !== undefined ? { flex: props.flex } : null), minWidth: 0 }}>
       <InlineInput
         testID={props.testID}
         disabled={props.disabled}
         accessibilityLabel={props.label}
+        placeholder={props.label}
         value={props.value}
         onChange={props.onChange}
       />
@@ -348,8 +343,9 @@ export function AgentsPage(props: AgentsPageProps) {
   const catalogs = signal<ReadonlyMap<string, { catalog: Catalog; signature: string }>>(new Map());
   const latestSigs = signal<ReadonlyMap<string, string>>(new Map());
   // The signature each running catalog request started under; a request from another CLI version does not block a new one.
-  const catalogLoading = signal<ReadonlyMap<string, string | undefined>>(new Map());
-  const loadingNow = (id: string) => catalogLoading().has(id) && catalogLoading().get(id) === latestSigs().get(id);
+  const catalogLoading = signal<ReadonlyMap<string, { sig: string | undefined; login: string | undefined }>>(new Map());
+  const loadingNow = (id: string) => catalogLoading().has(id) && catalogLoading().get(id)!.sig === latestSigs().get(id);
+  const signingNow = (id: string) => (loadingNow(id) ? (catalogLoading().get(id)!.login ?? null) : null);
   const catalogErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
   const loginErrors = signal<ReadonlyMap<string, AgentErrorDisplay>>(new Map());
   const busyAgents = signal<ReadonlySet<string>>(new Set());
@@ -439,7 +435,8 @@ export function AgentsPage(props: AgentsPageProps) {
       nextSigs.set(item.decl.id, agentSignature(item));
     }
     for (const [id, sig] of latestSigs()) {
-      if (nextSigs.get(id) !== sig) dropErrors(id);
+      if (!nextSigs.has(id)) invalidateCatalog(id);
+      else if (nextSigs.get(id) !== sig) dropErrors(id);
     }
     latestSigs.set(nextSigs);
 
@@ -628,7 +625,7 @@ export function AgentsPage(props: AgentsPageProps) {
     const startSig = latestSigs().get(agentId);
     const refresh = catalogFor(agentId) !== undefined;
     const nextLoading = new Map(catalogLoading());
-    nextLoading.set(agentId, startSig);
+    nextLoading.set(agentId, { sig: startSig, login });
     catalogLoading.set(nextLoading);
     const errors = login === undefined ? catalogErrors : loginErrors;
     const clearErr = (from: typeof errors) => {
@@ -887,6 +884,7 @@ export function AgentsPage(props: AgentsPageProps) {
                       info={() => agents().find((a) => a.decl.id === id)}
                       catalog={() => catalogFor(id)}
                       loadingCatalog={() => loadingNow(id)}
+                      signing={() => signingNow(id)}
                       catalogError={() => catalogErrors().get(id) ?? null}
                       loginError={() => loginErrors().get(id) ?? null}
                       busy={() => busyAgents().has(id)}

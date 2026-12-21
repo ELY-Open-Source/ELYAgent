@@ -33,9 +33,6 @@ export function skillGroups(skills: SkillEntry[]): SkillGroup[] {
   return [...by.keys()].sort((a, b) => (a === null ? -1 : b === null ? 1 : a < b ? -1 : a > b ? 1 : 0)).map((folder) => ({ folder, skills: by.get(folder)! }));
 }
 
-/** The folder the agent `id` reads skills from, as Core's `Dir::of` picks it. */
-export const skillsDir = (id: string) => (id === "claude" ? ".claude/skills" : ".agents/skills");
-
 const detail = (e: unknown) => (e instanceof Failed ? e.failure.message : String(e));
 
 /** Settings -> Skills page: the selected machine's skills by source, each with its description and a switch. A row shows only what Core listed: the list is read on show, on reconnect and once the switches on the machine settle, never while one is in flight. */
@@ -131,7 +128,7 @@ export function SkillsPage(props: SkillsPageProps) {
       {listError() !== null ? <Failure testID="skills-error" detail={listError()!} /> : null}
       {empty() ? (
         <Text testID="skills-empty" class="text-muted-foreground" style={body}>
-          {t("skills.empty", { dir: skillsDir(agent() ?? "") })}
+          {t("skills.empty")}
         </Text>
       ) : null}
       <Each of={groups()} key={(g) => g.folder ?? ""}>

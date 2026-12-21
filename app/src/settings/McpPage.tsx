@@ -244,29 +244,19 @@ export function McpPage(props: McpPageProps) {
     };
     return (
       <View testID="mcp-editor" style={{ gap: space(3), padding: space(4), opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown)] }}>
-        <View style={{ gap: space(1) }}>
-          <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
-            {t("mcp.name")}
-          </Text>
-          <InlineInput testID="mcp-name" mono accessibilityLabel={t("mcp.name")} placeholder={t("mcp.name.placeholder")} value={() => draft()?.name ?? ""} disabled={off()} onChange={(name) => edit({ name })} />
-        </View>
-        <View style={{ gap: space(1) }}>
-          <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
-            {t("mcp.json")}
-          </Text>
-          <InlineInput
-            testID="mcp-json"
-            multiline
-            mono
-            minHeight={JSON_MIN}
-            maxHeight={JSON_MAX}
-            accessibilityLabel={t("mcp.json")}
-            placeholder={t("mcp.json.placeholder")}
-            value={() => draft()?.json ?? ""}
-            disabled={off()}
-            onChange={(json) => edit({ json })}
-          />
-        </View>
+        <InlineInput testID="mcp-name" mono accessibilityLabel={t("mcp.name")} placeholder={t("mcp.name.placeholder")} value={() => draft()?.name ?? ""} disabled={off()} onChange={(name) => edit({ name })} />
+        <InlineInput
+          testID="mcp-json"
+          multiline
+          mono
+          minHeight={JSON_MIN}
+          maxHeight={JSON_MAX}
+          accessibilityLabel={t("mcp.json")}
+          placeholder={t("mcp.json.placeholder")}
+          value={() => draft()?.json ?? ""}
+          disabled={off()}
+          onChange={(json) => edit({ json })}
+        />
         {formError() !== null ? (
           <View testID="mcp-form-error" role="alert" style={{ gap: space(1) }}>
             <Text class="text-destructive" style={small}>

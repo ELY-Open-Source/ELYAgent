@@ -67,6 +67,7 @@ function makeInitialTen(): AgentInfo[] {
             modes: [],
             auth: [
               { id: "ely-login", name: "Log in" },
+              { id: "ely-sso", name: "SSO" },
               { id: "ely-terminal", name: "Terminal", terminal: { args: ["login"], env: { PI_MODE: "x y" } as Record<string, string> } },
               { id: "ely-bad-env", name: "Bad env", terminal: { args: ["login"], env: { "PI-MODE": "x" } as Record<string, string> } },
             ],
@@ -206,8 +207,9 @@ function Fixture() {
     return rawList(machineId, catalogId);
   };
 
-  const onLogin = (machineId: string, agentId: string, method: string): Promise<Agents> => {
+  const onLogin = async (machineId: string, agentId: string, method: string): Promise<Agents> => {
     restricted.set([...restricted(), "agents.login"]);
+    if (holdCatalog()) await new Promise<void>((r) => (releaseCatalog = r));
     if (agentId !== "pi" || method !== "ely-login") return Promise.reject(new Failed({ kind: "bad_request", message: method }));
     if (++piLoginTries === 1) return Promise.reject(new Failed({ kind: "needs_login", message: "Login cancelled" }));
     piLoggedIn = true;

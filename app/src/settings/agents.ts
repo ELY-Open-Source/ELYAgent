@@ -2,7 +2,6 @@ import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog } from "../protocol/Catalog";
 import type { Decl } from "../protocol/Decl";
-import type { Fit } from "../protocol/Fit";
 import type { Params } from "../protocol/Params";
 import type { Terminal } from "../protocol/Terminal";
 import { trimSpace } from "./workflows";
@@ -20,8 +19,6 @@ export type AgentErrorDisplay = {
   /** Verbatim agent/Core message preserved for login-required errors per PRD A13. */
   raw: string | null;
 };
-
-export type FitKey = "agents.fit.worker" | "agents.fit.main_only" | "agents.fit.unusable";
 
 export type ModelRow = {
   id: string;
@@ -141,12 +138,6 @@ export function loginCommand(decl: Decl, terminal: Terminal): string | null {
 
 export function isValidModelId(raw: string): boolean {
   return WORD.test(raw.trim());
-}
-
-export function fitKey(fit: Fit): FitKey {
-  if (fit === "worker") return "agents.fit.worker";
-  if (fit === "main_only") return "agents.fit.main_only";
-  return "agents.fit.unusable";
 }
 
 export function formatVersion(info: AgentInfo): { key: "agents.not_installed" | "agents.version.unknown" | null; text: string | null } {

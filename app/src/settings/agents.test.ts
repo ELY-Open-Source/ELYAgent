@@ -7,7 +7,6 @@ import {
   canEnableAgent,
   classifyAgentError,
   EMPTY_CUSTOM_DRAFT,
-  fitKey,
   formatVersion,
   isValidModelId,
   loginCommand,
@@ -93,7 +92,7 @@ test("agentModels merges catalog, manual, and already-enabled models without dup
   ]);
 });
 
-test("version formatting, enable gating, fit keys, model validation, and error classification", () => {
+test("version formatting, enable gating, model validation, and error classification", () => {
   expect(formatVersion(sampleAgent())).toEqual({ key: null, text: "2.1.114" });
   expect(formatVersion(sampleAgent({ found: null }))).toEqual({ key: "agents.not_installed", text: null });
   expect(formatVersion(sampleAgent({ found: { id: "claude", path: "/bin/c", version: { Err: "timeout" } } }))).toEqual({
@@ -106,10 +105,6 @@ test("version formatting, enable gating, fit keys, model validation, and error c
   expect(canEnableAgent(sampleAgent({ checking: true, login: false }))).toBe(false);
   expect(canEnableAgent(sampleAgent({ fit: "unusable" }))).toBe(false);
   expect(canEnableAgent(sampleAgent({ fit: "main_only" }))).toBe(true);
-
-  expect(fitKey("worker")).toBe("agents.fit.worker");
-  expect(fitKey("main_only")).toBe("agents.fit.main_only");
-  expect(fitKey("unusable")).toBe("agents.fit.unusable");
 
   expect(isValidModelId("claude-opus-4-6")).toBe(true);
   expect(isValidModelId("bad model")).toBe(false);

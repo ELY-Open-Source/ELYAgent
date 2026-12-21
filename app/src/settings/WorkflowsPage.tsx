@@ -7,7 +7,7 @@ import type { WorkflowSave } from "../protocol/WorkflowSave";
 import { StatusDot } from "../ui/kit";
 import { radius, row, space, type } from "../ui/tokens";
 import { ActionKey, configurable, hairline, InlineInput, rowFocus, rowHover, SettingsGroup } from "./controls";
-import { RoleColumnHeader, RoleEditorRow } from "./WorkflowRoleRow";
+import { RoleEditorRow } from "./WorkflowRoleRow";
 import {
   buildWorkflow,
   classifyWorkflowError,
@@ -564,13 +564,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
         <View testID="workflow-editor" style={{ gap: SECTION_GAP }}>
           <SettingsGroup style={{ padding: space(4), gap: space(3) }}>
             <View style={{ flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", flexWrap: "wrap", gap: space(3) }}>
-              <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, minWidth: 140, gap: space(1) }}>
-                <Text
-                  class="text-muted-foreground"
-                  style={{ fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
-                >
-                  {t("workflows.name")}
-                </Text>
+              <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180, minWidth: 140 }}>
                 <InlineInput
                   testID="workflow-name"
                   mono
@@ -633,31 +627,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
           </SettingsGroup>
 
           <SettingsGroup>
-            <View
-              style={{
-                paddingHorizontal: space(4),
-                paddingVertical: space(3),
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: space(3),
-              }}
-            >
-              <Text class="text-foreground" style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
-                {t("workflows.roles")}
-              </Text>
-              {configurable ? (
-                <ActionKey
-                  testID="workflow-role-add"
-                  label={t("workflows.role.add")}
-                  variant="subtle"
-                  icon="plus"
-                  disabled={controlsDisabled() || workerCount() >= MAX_WORKERS}
-                  onPress={addRole}
-                />
-              ) : null}
-            </View>
-            {narrow() ? null : <RoleColumnHeader withActionSpacer={configurable} />}
             <Each of={roleKeys()} key={(k) => k}>
               {(keyRef) => {
                 const key = untracked(keyRef);
@@ -675,14 +644,21 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                 );
               }}
             </Each>
+            {configurable ? (
+              <View style={{ flexDirection: "row", paddingHorizontal: space(4), paddingVertical: space(3) }}>
+                <ActionKey
+                  testID="workflow-role-add"
+                  label={t("workflows.role.add")}
+                  variant="subtle"
+                  icon="plus"
+                  disabled={controlsDisabled() || workerCount() >= MAX_WORKERS}
+                  onPress={addRole}
+                />
+              </View>
+            ) : null}
           </SettingsGroup>
 
           <SettingsGroup>
-            <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
-              <Text class="text-foreground" style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
-                {t("workflows.prompt")}
-              </Text>
-            </View>
             <View style={{ padding: space(4) }}>
               <InlineInput
                 testID="workflow-prompt"

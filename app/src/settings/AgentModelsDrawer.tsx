@@ -2,7 +2,6 @@ import { computed, platform, signal, Text, untracked, View, type AnimatedValue }
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog } from "../protocol/Catalog";
-import { Spinner } from "../ui/kit";
 import { space, type } from "../ui/tokens";
 import { agentModels, isValidModelId, type AgentErrorDisplay } from "./agents";
 import { ActionKey, configurable, InlineInput, ToggleSwitch } from "./controls";
@@ -87,14 +86,7 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
       ) : null}
 
       {!hasModels() ? (
-        props.loadingCatalog() ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-            <Spinner size="small" label="" />
-            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
-              {t("agents.models.auto_hint")}
-            </Text>
-          </View>
-        ) : (
+        props.loadingCatalog() ? null : (
           <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
             {t("agents.models.empty")}
           </Text>

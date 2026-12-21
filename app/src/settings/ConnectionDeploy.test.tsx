@@ -23,7 +23,7 @@ test("T170 Deploy shows each step, cancels quietly, shows the phone code with it
   await app.waitFor("id:connection-phone-code");
   expect(app.shows("id:connection-phone-code >> text:ABCD2345")).toBe(true);
   expect(app.shows("id:connection-phone-code >> text:Expires in 10 min")).toBe(true);
-  expect(app.shows("id:connection-phone-code >> text:Phone pairing code")).toBe(true);
+  expect(app.shows("text:Phone pairing code")).toBe(false);
   expect(app.value("id:connection-url")).toBe("https://ely-hub.me.workers.dev");
   expect(app.accessibility("id:fixture-linked")!.label).not.toBe("0");
 

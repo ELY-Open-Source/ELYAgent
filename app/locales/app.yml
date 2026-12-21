@@ -144,8 +144,8 @@ onboard.agent.login:
   en: "Needs sign-in"
   zh-CN: "需登录"
 onboard.agents.none:
-  en: "No agents detected. Install one, then rescan in Settings."
-  zh-CN: "未检测到可用 agent。安装后可在设置中重新扫描。"
+  en: "No usable agent found"
+  zh-CN: "未检测到可用 agent"
 onboard.manage:
   en: "Manage agents"
   zh-CN: "管理 Agent"
@@ -612,8 +612,8 @@ git.pr.unavailable:
   en: "PR status unavailable: %{reason}"
   zh-CN: "无法获取 PR 状态：%{reason}"
 git.none:
-  en: "Not a git repository; commit unavailable"
-  zh-CN: "当前目录不是 git 仓库，无法提交"
+  en: "Not a git repository"
+  zh-CN: "不是 Git 仓库"
 changes.none:
   en: "No turns yet"
   zh-CN: "暂无轮次"
@@ -642,8 +642,8 @@ followup.tokens:
   en: "%{count} tokens"
   zh-CN: "%{count} tokens"
 followup.unavailable.no_fork:
-  en: "Agent does not support session fork"
-  zh-CN: "当前 agent 不支持分叉，追问不可用"
+  en: "Agent does not support fork"
+  zh-CN: "当前 agent 不支持分叉"
 followup.unavailable.worker_mode:
   en: "Agent has no read-only Worker mode"
   zh-CN: "当前 agent 缺少只读 Worker 模式，追问不可用"

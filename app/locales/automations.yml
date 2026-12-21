@@ -12,8 +12,8 @@ automations.new:
   en: "New automation"
   zh-CN: "新建自动化"
 automations.empty:
-  en: "No automations yet. Create one here or ask an agent in a session to schedule a recurring task."
-  zh-CN: "暂无自动化。可在此新建，或在会话中让 agent 创建定时任务。"
+  en: "No automations"
+  zh-CN: "暂无自动化"
 automations.rule.once:
   en: "Once %{date} %{time}"
   zh-CN: "单次 %{date} %{time}"
@@ -83,9 +83,6 @@ automations.field.name:
 automations.field.prompt:
   en: "Prompt"
   zh-CN: "提示词"
-automations.field.folder:
-  en: "Folder"
-  zh-CN: "文件夹"
 automations.field.agent:
   en: "Agent & model"
   zh-CN: "Agent 与模型"
@@ -110,9 +107,6 @@ automations.at.time:
 automations.every.unit:
   en: "minutes"
   zh-CN: "分钟"
-automations.days.hint:
-  en: "Leave unselected to run every day"
-  zh-CN: "不选则每天运行"
 automations.model.default:
   en: "Agent default"
   zh-CN: "默认模型"

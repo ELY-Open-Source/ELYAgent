@@ -38,10 +38,10 @@ test("rows show the name, the command or address, missing variables and the swit
 test("http and sse servers name the usable agents that cannot take them; ely is marked reserved (T131)", async () => {
   const app = await ready();
   await app.waitFor("id:mcp-unsupported:events");
-  expect(says(app, "mcp-unsupported:docs", "Not passed to unsupported agents: Gemini CLI")).toBe(true);
-  expect(says(app, "mcp-unsupported:events", "Not passed to unsupported agents: Codex, Gemini CLI")).toBe(true);
+  expect(says(app, "mcp-unsupported:docs", "Unsupported by Gemini CLI")).toBe(true);
+  expect(says(app, "mcp-unsupported:events", "Unsupported by Codex, Gemini CLI")).toBe(true);
   expect(app.shows("id:mcp-unsupported:github")).toBe(false);
-  expect(says(app, "mcp-reserved:ely", "\"ely\" is reserved for Ely's own server and is not passed to agents")).toBe(true);
+  expect(says(app, "mcp-reserved:ely", "Reserved name; skipped")).toBe(true);
   expect(app.shows("id:mcp-reserved:github")).toBe(false);
 });
 

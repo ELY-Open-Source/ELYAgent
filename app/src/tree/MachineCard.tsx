@@ -22,7 +22,7 @@ const LINK_KEY = { cloudflare: "connection.cloudflare", tailscale: "connection.t
 const VARIANT = { open: "online", connecting: "busy", reconnecting: "busy", unreachable: "offline" } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
 
-/** The sidebar's foot: this machine, how it is reached, its Core and a waiting update; opens the connection settings. */
+/** The sidebar's foot: this machine's name with its Core state as a dot, and a waiting update; how it is reached is read out, not shown; opens the connection settings. */
 export function MachineCard(props: MachineCardProps) {
   const core = (): ConnState => (props.core() === "open" && !props.listed() ? "connecting" : props.core());
   const detail = () => [...(props.link() === null ? [] : [t(LINK_KEY[props.link()!])]), t(CORE_KEY[core()])].join(" · ");
@@ -37,7 +37,7 @@ export function MachineCard(props: MachineCardProps) {
       hoverStyle={{ backgroundColor: `${token("muted").slice(0, 7)}80` }}
       activeStyle={press()}
       focusVisibleStyle={{ backgroundColor: `${token("muted").slice(0, 7)}80` }}
-      style={{ minHeight: row.control + space(4), gap: space(0.5), paddingHorizontal: space(2), paddingVertical: space(1.5), borderRadius: radius.panel, ...tactile("background-color, transform") }}
+      style={{ minHeight: row.control + space(2), justifyContent: "center", paddingHorizontal: space(2), paddingVertical: space(1.5), borderRadius: radius.panel, ...tactile("background-color, transform") }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
         <StatusDot label="" variant={VARIANT[core()]} size="small" />
@@ -50,9 +50,6 @@ export function MachineCard(props: MachineCardProps) {
           </Text>
         ) : null}
       </View>
-      <Text testID="machine-detail" class="text-muted-foreground" style={{ ...small, fontFamily: token("font-mono"), numberOfLines: 1 }}>
-        {detail()}
-      </Text>
     </View>
   );
 }

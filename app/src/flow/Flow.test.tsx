@@ -413,7 +413,7 @@ test("a user message copies, puts its text back in the composer, and rewinds its
   await app.waitFor("text:did:edit Ship it");
   await app.press("id:rewind:user:1");
   await app.waitFor("id:rewind-dialog:user:1");
-  expect(app.shows("text:Restores folder files to before this message. Agent conversation is not rewound. You can undo this.")).toBe(true);
+  expect(app.shows("text:Files only. Conversation kept. Undoable.")).toBe(true);
   await app.press("id:rewind-cancel:user:1");
   await app.wait(300);
   expect(app.shows("text:did:edit Ship it")).toBe(true);

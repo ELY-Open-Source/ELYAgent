@@ -87,8 +87,8 @@ test("ConnectionPage validates inputs, surfaces hub errors, pairs Cloudflare, an
   // Switching to zh-CN updates all copy cleanly, and offline Core shows offline state.
   await app.press("id:fixture-lang-zh");
   await app.waitFor("text:已连接");
-  expect(app.shows("text:Hub 地址")).toBe(true);
-  expect(app.shows("text:配对码")).toBe(true);
+  expect(app.accessibility("id:connection-url")!.label).toBe("Hub 地址");
+  expect(app.accessibility("id:connection-code")!.label).toBe("配对码");
 
   await app.press("id:fixture-toggle-online");
   await app.waitFor("id:connection-offline");

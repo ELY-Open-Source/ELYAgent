@@ -24,7 +24,7 @@ const SCENES: Scene[] = [
     scope: "automations-page",
     parts: ["automations-week", "automation-row:a1", "automation-editor", "automation:a2"],
     scroll: "automations-page",
-    must: ["Weekdays 09:00", "Schedule", "Save"],
+    must: ["Weekdays 09:00", "Daily", "Save"],
     ticks: CLOCK,
     desktop: true,
     show: async (app) => {

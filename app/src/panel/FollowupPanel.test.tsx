@@ -96,7 +96,7 @@ test("follow-up displays unavailable reasons per answer without locking input, a
   await app.press("id:pick-s2");
   await app.type("id:followup-input", "Can you fork?");
   await app.press("id:followup-ask");
-  await app.waitFor("text:Agent does not support session fork");
+  await app.waitFor("text:Agent does not support fork");
 
   // Session s3 returns worker_mode_required first, then succeeds once Worker mode is fixed without reconnecting.
   await app.press("id:pick-s3");
@@ -146,7 +146,7 @@ test("an agent whose capabilities say it cannot fork shows the reason up front a
   expect(app.shows("id:followup-no-fork")).toBe(false);
   await app.press("id:pick-s5");
   await app.waitFor("id:followup-no-fork");
-  expect(app.shows("text:Agent does not support session fork")).toBe(true);
+  expect(app.shows("text:Agent does not support fork")).toBe(true);
   expect(app.accessibility("id:followup-input")!.disabled).toBe(true);
   expect(app.accessibility("id:followup-ask")!.disabled).toBe(true);
   await app.press("id:pick-s1");
