@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { Failed } from "../net/core";
 import type { Answer } from "../protocol/Answer";
 import type { ErrorKind } from "../protocol/ErrorKind";
+import type { Followup } from "../protocol/Followup";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 
 export type FollowupTarget = {
@@ -11,9 +12,12 @@ export type FollowupTarget = {
 
 export type FollowupRequest = (question: string, earlier: FollowupTurn[]) => Promise<Answer>;
 
-/** The newest `earlier` turns whose `followup.ask` request for `session` and `question` fits `limit` bytes; older turns are left out. */
-export function fitTurns(session: string, question: string, earlier: readonly FollowupTurn[], limit: number): FollowupTurn[] {
-  let used = Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, method: "followup.ask", params: { session, question, earlier: [] } }));
+/** The model and level a follow-up asks on; null keeps the session's. */
+export type FollowupPick = { model: string | null; level: string | null };
+
+/** The newest `earlier` turns whose `followup.ask` request with `params` fits `limit` bytes; older turns are left out. */
+export function fitTurns(params: Omit<Followup, "earlier">, earlier: readonly FollowupTurn[], limit: number): FollowupTurn[] {
+  let used = Buffer.byteLength(JSON.stringify({ id: Number.MAX_SAFE_INTEGER, method: "followup.ask", params: { ...params, earlier: [] } }));
   let start = earlier.length;
   for (; start > 0; start--) {
     const next = used + Buffer.byteLength(JSON.stringify(earlier[start - 1])) + (start < earlier.length ? 1 : 0);

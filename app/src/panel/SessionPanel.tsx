@@ -1,6 +1,7 @@
 import { computed, type JSX } from "nsh";
 import type { SendKey } from "../commands/shortcuts";
 import type { machineCatalogs } from "../net/catalog";
+import { cachedLevelsFor } from "../composer/model";
 import type { Core, ThreadView } from "../net/core";
 import type { Session } from "../protocol/Session";
 import type { createMachineRpc } from "../session/actions";
@@ -55,6 +56,11 @@ export function createSessionPanel(deps: SessionPanelDeps): (mode: PanelMode) =>
         return caps ? caps.fork : null;
       }}
       onAsk={rpc.askFollowup}
+      agents={deps.catalogs.agents}
+      agent={() => session()?.agent ?? null}
+      model={() => session()?.model ?? null}
+      level={() => session()?.level ?? null}
+      levels={(agent, model) => cachedLevelsFor(deps.catalogs.agentCatalog(selected()?.machine ?? null, agent), model)}
       sendKey={deps.sendKey}
     />
   );

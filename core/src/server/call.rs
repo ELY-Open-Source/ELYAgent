@@ -21,7 +21,7 @@ use crate::store;
 impl Core {
     /// Queues a follow-up at once, so the follow-ups of one connection keep their order; the future answers it.
     pub(super) fn followup(&self, f: Followup) -> impl Future<Output = Result<Reply, Failure>> + use<> {
-        let queued = self.sessions.queue_followup(&f.session, f.question, f.earlier);
+        let queued = self.sessions.queue_followup(f);
         async move { Ok(Reply::FollowupAsk(queued?.await?)) }
     }
 

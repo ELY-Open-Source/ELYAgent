@@ -347,13 +347,23 @@ export const requests: Request[] = [
   },
   {
     "id": 34,
+    "method": "followup.ask",
+    "params": {
+      "session": "s",
+      "question": "q",
+      "model": "m",
+      "level": "high"
+    }
+  },
+  {
+    "id": 35,
     "method": "files.tree",
     "params": {
       "session": "s"
     }
   },
   {
-    "id": 35,
+    "id": 36,
     "method": "files.tree",
     "params": {
       "session": "s",
@@ -361,7 +371,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 36,
+    "id": 37,
     "method": "files.find",
     "params": {
       "session": "s",
@@ -369,7 +379,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 37,
+    "id": 38,
     "method": "files.read",
     "params": {
       "session": "s",
@@ -377,14 +387,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 38,
+    "id": 39,
     "method": "files.diff",
     "params": {
       "session": "s"
     }
   },
   {
-    "id": 39,
+    "id": 40,
     "method": "files.diff",
     "params": {
       "session": "s",
@@ -392,12 +402,12 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 40,
+    "id": 41,
     "method": "agents.list",
     "params": {}
   },
   {
-    "id": 41,
+    "id": 42,
     "method": "agents.list",
     "params": {
       "catalog": "a",
@@ -405,7 +415,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 42,
+    "id": 43,
     "method": "agents.update",
     "params": {
       "op": "add",
@@ -432,7 +442,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 43,
+    "id": 44,
     "method": "agents.update",
     "params": {
       "op": "add",
@@ -445,7 +455,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 44,
+    "id": 45,
     "method": "agents.update",
     "params": {
       "op": "remove",
@@ -453,7 +463,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 45,
+    "id": 46,
     "method": "agents.update",
     "params": {
       "op": "enable",
@@ -462,7 +472,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 46,
+    "id": 47,
     "method": "agents.update",
     "params": {
       "op": "model",
@@ -472,7 +482,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 47,
+    "id": 48,
     "method": "agents.update",
     "params": {
       "op": "add_model",
@@ -481,7 +491,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 48,
+    "id": 49,
     "method": "agents.login",
     "params": {
       "agent": "a",
@@ -489,11 +499,11 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 49,
+    "id": 50,
     "method": "workflows.list"
   },
   {
-    "id": 50,
+    "id": 51,
     "method": "workflows.save",
     "params": {
       "workflow": {
@@ -506,7 +516,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 51,
+    "id": 52,
     "method": "workflows.save",
     "params": {
       "previous": "v",
@@ -532,22 +542,22 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 52,
+    "id": 53,
     "method": "workflows.delete",
     "params": {
       "name": "w"
     }
   },
   {
-    "id": 53,
+    "id": 54,
     "method": "update.check"
   },
   {
-    "id": 54,
+    "id": 55,
     "method": "link.get"
   },
   {
-    "id": 55,
+    "id": 56,
     "method": "link.set",
     "params": {
       "via": "cloudflare",
@@ -556,18 +566,18 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 56,
+    "id": 57,
     "method": "link.set",
     "params": {
       "via": "tailscale"
     }
   },
   {
-    "id": 57,
+    "id": 58,
     "method": "mcp.list"
   },
   {
-    "id": 58,
+    "id": 59,
     "method": "mcp.save",
     "params": {
       "revision": "",
@@ -577,7 +587,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 59,
+    "id": 60,
     "method": "mcp.save",
     "params": {
       "revision": "0123456789abcdef",
@@ -613,7 +623,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 60,
+    "id": 61,
     "method": "mcp.check",
     "params": {
       "name": "s",
@@ -621,14 +631,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 61,
+    "id": 62,
     "method": "skills.list",
     "params": {
       "agent": "claude"
     }
   },
   {
-    "id": 62,
+    "id": 63,
     "method": "skills.list",
     "params": {
       "agent": "codex",
@@ -637,7 +647,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 63,
+    "id": 64,
     "method": "skills.update",
     "params": {
       "agent": "claude",
@@ -646,11 +656,11 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 64,
+    "id": 65,
     "method": "automations.list"
   },
   {
-    "id": 65,
+    "id": 66,
     "method": "automations.save",
     "params": {
       "id": "",
@@ -670,7 +680,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 66,
+    "id": 67,
     "method": "automations.save",
     "params": {
       "id": "i",
@@ -698,7 +708,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 67,
+    "id": 68,
     "method": "automations.save",
     "params": {
       "id": "",
@@ -718,14 +728,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 68,
+    "id": 69,
     "method": "automations.delete",
     "params": {
       "id": "i"
     }
   },
   {
-    "id": 69,
+    "id": 70,
     "method": "automations.run",
     "params": {
       "id": "i"

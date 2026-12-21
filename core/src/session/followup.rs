@@ -25,26 +25,25 @@ impl Drop for Delivery<'_> {
 }
 
 impl Sessions {
-    /// Answers `question` in a read-only fork of the main session's current state, after every follow-up asked before it; the main thread gets no event.
+    /// Answers `question` in a read-only fork of the main session's current state on the session's model, after every follow-up asked before it; the main thread gets no event.
     pub async fn followup(self: &Arc<Self>, id: &str, question: String, earlier: Vec<protocol::FollowupTurn>) -> Result<protocol::Answer, SessionError> {
-        self.queue_followup(id, question, earlier)?.await
+        self.queue_followup(protocol::Followup { session: id.to_owned(), question, earlier, model: None, level: None })?.await
     }
 
-    /// Queues `question` behind every follow-up asked before it at once; the returned future gives its answer.
-    pub fn queue_followup(
-        self: &Arc<Self>,
-        id: &str,
-        question: String,
-        earlier: Vec<protocol::FollowupTurn>,
-    ) -> Result<impl Future<Output = Result<protocol::Answer, SessionError>> + use<>, SessionError> {
+    /// Queues `ask` behind every follow-up asked before it at once, refusing a model the session's agent does not have enabled; the returned future gives its answer.
+    pub fn queue_followup(self: &Arc<Self>, ask: protocol::Followup) -> Result<impl Future<Output = Result<protocol::Answer, SessionError>> + use<>, SessionError> {
         let (tx, rx) = oneshot::channel();
         {
             let mut live = self.lock();
-            let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            s.asks.push_back((question, earlier, tx));
+            let id = ask.session.clone();
+            let s = live.get_mut(&id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.clone()))?;
+            if ask.model.is_some() {
+                self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&s.meta.agent, ask.model.as_deref()).map_err(|e| SessionError::Agent(e.into()))?;
+            }
+            s.asks.push_back((ask, tx));
             if !s.asking && !s.stopping {
                 s.asking = true;
-                tokio::spawn(self.clone().asker(id.to_owned()));
+                tokio::spawn(self.clone().asker(id));
             }
         }
         Ok(async move { rx.await.map_err(|_| SessionError::Agent(anyhow!("follow-up task ended without an answer")))? })
@@ -62,7 +61,7 @@ impl Sessions {
     /// Answers the session's follow-ups one by one until none is waiting; pauses while a stop or delete is pending and turns deleted errors into not found.
     async fn asker(self: Arc<Self>, id: String) {
         loop {
-            let (question, earlier, reply) = {
+            let (ask, reply) = {
                 let mut live = self.lock();
                 let Some(s) = live.get_mut(&id) else { return };
                 match s.asks.front().is_some() && !s.deleting && !s.stopping {
@@ -76,7 +75,7 @@ impl Sessions {
                     }
                 }
             };
-            let answer = match self.answer(&id, question, earlier).await {
+            let answer = match self.answer(&id, ask).await {
                 Err(e) if self.lock().get(&id).is_none_or(|s| s.deleting) => {
                     info!(session = %id, error = %e, "follow-up ended by delete");
                     Err(SessionError::NotFound(id.clone()))
@@ -89,7 +88,7 @@ impl Sessions {
         }
     }
 
-    async fn answer(self: &Arc<Self>, id: &str, question: String, earlier: Vec<protocol::FollowupTurn>) -> Result<protocol::Answer, SessionError> {
+    async fn answer(self: &Arc<Self>, id: &str, ask: protocol::Followup) -> Result<protocol::Answer, SessionError> {
         let meta = {
             let live = self.lock();
             let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
@@ -107,7 +106,9 @@ impl Sessions {
         let (tx, mut events) = unbounded_channel();
         agent.conn.deliver(&fork.id, tx);
         let _delivery = Delivery { conn: &agent.conn, fork: fork.id.clone() };
-        let asked = ask(&earlier, &question);
+        super::config::pick(&agent.conn, &fork.id, fork.config, ask.model.as_deref(), ask.level.as_deref()).await.map_err(|e| SessionError::Agent(e.into()))?;
+        let protocol::Followup { question, earlier, .. } = ask;
+        let asked = prompt(&earlier, &question);
         let prompt = agent.conn.prompt(&fork.id, &asked);
         tokio::pin!(prompt);
         let mut text = String::new();
@@ -136,7 +137,7 @@ impl Sessions {
 }
 
 /// The follow-up prompt: earlier questions and answers as text, then the question.
-fn ask(earlier: &[protocol::FollowupTurn], question: &str) -> String {
+fn prompt(earlier: &[protocol::FollowupTurn], question: &str) -> String {
     if earlier.is_empty() {
         return question.to_owned();
     }

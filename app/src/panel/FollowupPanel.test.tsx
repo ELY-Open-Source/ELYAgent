@@ -180,3 +180,26 @@ test("the follow-up input follows the send key: Return asks with Return set; wit
   await none.keyboard.press("mod+enter");
   expect([none.value("id:followup-input"), none.accessibility("id:last-asked")?.label ?? ""]).toEqual(["Why\n", ""]);
 });
+
+test("T155: the follow-up shows the session's model and level and asks on those picked for its session; the level list follows the picked model and another session asks on its own", async () => {
+  const app = await open("./FollowupPanel.fixture.tsx", VIEW);
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:followup-model");
+  await app.waitFor("id:followup-level");
+  expect([app.accessibility("id:followup-model")!.label, app.shows("text:m1"), app.shows("text:High")]).toEqual(["Model", true, true]);
+  await app.press("id:followup-model");
+  await app.waitFor("id:followup-model:menu");
+  await app.press("id:followup-model:item:1");
+  await app.waitUntil(() => app.shows("text:m2") && !app.shows("text:High"));
+  await app.press("id:followup-level");
+  await app.waitFor("id:followup-level:menu");
+  await app.press("id:followup-level:item:2");
+  await app.type("id:followup-input", "Which model?");
+  await app.press("id:followup-ask");
+  await app.waitUntil(() => app.accessibility("id:last-pick")?.label === JSON.stringify({ model: "m2", level: "high" }));
+  await app.press("id:pick-s2");
+  await app.waitUntil(() => !app.shows("id:followup-level"));
+  await app.type("id:followup-input", "And here?");
+  await app.press("id:followup-ask");
+  await app.waitUntil(() => app.accessibility("id:last-pick")?.label === JSON.stringify({ model: null, level: null }));
+});

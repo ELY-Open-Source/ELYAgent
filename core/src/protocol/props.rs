@@ -55,6 +55,7 @@ fn corpus() -> Vec<Value> {
         ("thread.read", json!({"session": "s", "thread": "main", "after": 1, "before": 9, "unwatch": false})),
         ("followup.ask", json!({"session": "s", "question": "q"})),
         ("followup.ask", json!({"session": "s", "question": "q", "earlier": [{"question": "q", "answer": "a"}]})),
+        ("followup.ask", json!({"session": "s", "question": "q", "model": "m", "level": "high"})),
         ("files.tree", json!({"session": "s"})),
         ("files.tree", json!({"session": "s", "path": "p"})),
         ("files.find", json!({"session": "s", "query": "f"})),

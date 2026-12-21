@@ -2,11 +2,15 @@ import { computed, reduceMotion, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { sendKeys, type SendKey } from "../commands/shortcuts";
 import { ComposerKey } from "../composer/Composer";
+import { DEFAULT_LEVEL, modelChoicesForAgent } from "../composer/model";
+import { Picker } from "../composer/Picker";
+import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Answer } from "../protocol/Answer";
+import type { Choice } from "../protocol/Choice";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import { Input, List, Spinner, TextView } from "../ui/kit";
 import { lines, space, type } from "../ui/tokens";
-import { sessionFollowupKey, type FollowupEntry, type FollowupStore, type FollowupTarget } from "./followup";
+import { sessionFollowupKey, type FollowupEntry, type FollowupPick, type FollowupStore, type FollowupTarget } from "./followup";
 import { PANEL_GAP } from "./model";
 
 export type FollowupPanelProps = {
@@ -16,7 +20,15 @@ export type FollowupPanelProps = {
   online: () => boolean;
   /** Whether the session's agent can fork, from its capabilities; null when they are unknown. */
   forkable: () => boolean | null;
-  onAsk: (target: FollowupTarget, question: string, earlier: FollowupTurn[]) => Promise<Answer>;
+  onAsk: (target: FollowupTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick) => Promise<Answer>;
+  /** The machine's agents, for the session agent's enabled models. */
+  agents: () => readonly AgentInfo[];
+  /** The session's agent, model and level. */
+  agent: () => string | null;
+  model: () => string | null;
+  level: () => string | null;
+  /** The thought levels known for the agent's `model`. */
+  levels: (agent: string, model: string | null) => readonly Choice[];
   /** The desktop's send key (null: return types a line break). */
   sendKey: () => SendKey | null;
 };
@@ -116,14 +128,32 @@ export function FollowupPanel(props: FollowupPanelProps) {
   const disabled = () => !props.online() || props.target() === null || noFork();
   const canAsk = () => !disabled() && draft().trim().length > 0;
 
+  /** The model and level picked per session; a session without one asks on its own. */
+  const picks = signal<ReadonlyMap<string, FollowupPick>>(new Map());
+  const pick = () => picks().get(key()) ?? { model: null, level: null };
+  const setPick = (next: FollowupPick) => picks.set(new Map(picks()).set(key(), next));
+  const modelItems = () => modelChoicesForAgent(props.agents(), props.agent()).map((c) => ({ value: c.model!, label: c.label }));
+  const shownModel = () => pick().model ?? props.model();
+  const levels = computed(() => {
+    const agent = props.agent();
+    return agent ? props.levels(agent, shownModel()) : [];
+  });
+  /** The picked level, else the session's while its model is kept. */
+  const shownLevel = () => pick().level ?? (pick().model === null ? props.level() : null);
+  const levelDisplay = () => {
+    const cur = shownLevel();
+    return cur ? (levels().find((l) => l.id === cur)?.name || cur) : "";
+  };
+
   const focused = signal(false);
   const submit = () => {
     if (!canAsk()) return;
     const target = props.target();
     if (!target) return;
     const question = draft();
+    const chosen = pick();
     void props.store.ask(sessionFollowupKey(target.machine, target.session), question, (q, earlier) =>
-      props.onAsk(target, q, earlier),
+      props.onAsk(target, q, earlier, chosen),
     );
   };
 
@@ -151,6 +181,38 @@ export function FollowupPanel(props: FollowupPanelProps) {
         <Text testID="followup-no-fork" class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
           {t("followup.unavailable.no_fork")}
         </Text>
+      ) : null}
+      {modelItems().length > 0 || levels().length > 0 || shownLevel() !== null ? (
+        <View testID="followup-pickers" style={{ flexDirection: "row", flexWrap: "wrap", gap: space(2) }}>
+          {modelItems().length > 0 ? (
+            <Picker
+              testID="followup-model"
+              label={() => t("composer.model")}
+              display={() => shownModel() ?? ""}
+              empty={() => t("composer.model")}
+              items={modelItems}
+              value={shownModel}
+              disabled={disabled}
+              onSelect={(v) => setPick({ model: v === props.model() ? null : v, level: null })}
+              resetKey={key}
+              online={props.online}
+            />
+          ) : null}
+          {levels().length > 0 || shownLevel() !== null ? (
+            <Picker
+              testID="followup-level"
+              label={() => t("composer.level")}
+              display={levelDisplay}
+              empty={() => t("composer.level")}
+              items={() => [{ value: DEFAULT_LEVEL, label: t("composer.level.default") }, ...levels().map((l) => ({ value: l.id, label: l.name || l.id }))]}
+              value={() => shownLevel() ?? DEFAULT_LEVEL}
+              disabled={disabled}
+              onSelect={(v) => setPick({ ...pick(), level: v === DEFAULT_LEVEL ? null : v })}
+              resetKey={key}
+              online={props.online}
+            />
+          ) : null}
+        </View>
       ) : null}
       <View testID="followup-bar" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2), flexShrink: 1, minHeight: 0 }}>
         <Input

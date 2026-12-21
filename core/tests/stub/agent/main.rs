@@ -310,9 +310,9 @@ async fn main() -> Result<(), Error> {
         (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
     let (fork, login, load, can_load, hang_init, hang_once) =
         (script.fork, script.login, script.load.clone(), script.load.is_some(), script.hang_init, script.hang_once.clone());
-    let (new_models, load_models) = (script.config_models.clone(), script.config_models.clone());
+    let (new_models, load_models, fork_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
     let cfg_models = if script.models_after_set.is_empty() { script.config_models.clone() } else { script.models_after_set.clone() };
-    let (new_levels_only, load_levels_only, cfg_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
+    let (new_levels_only, load_levels_only, cfg_levels_only, fork_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level, mode_resets_model, level_resets_model) = (script.load.clone(), script.load.clone(), script.sticky_level, script.mode_resets_model, script.level_resets_model);
     let (rich, mcp_caps) = (script.rich, script.mcp_caps);
     let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
@@ -604,7 +604,14 @@ async fn main() -> Result<(), Error> {
                 let id = fork_state.session();
                 fork_state.forks.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
                 info!(main = %request.session_id, fork = %id, "session forked");
-                responder.respond(ForkSessionResponse::new(id))
+                let mut resp = ForkSessionResponse::new(id.clone());
+                let mut configs = fork_state.configs.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((model, level)) = configs.get(&request.session_id.to_string()).cloned() {
+                    resp = resp.config_options(stub_config(&fork_models, fork_levels_only.as_deref(), &model, &level));
+                    configs.insert(id, (model, level));
+                }
+                drop(configs);
+                responder.respond(resp)
             },
             agent_client_protocol::on_receive_request!(),
         )

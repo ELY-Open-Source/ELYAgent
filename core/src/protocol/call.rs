@@ -382,6 +382,14 @@ pub struct Followup {
     pub question: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<FollowupTurn>,
+    /// An enabled model of the session's agent for the fork; the session's own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    /// A thought level for the fork; the fork keeps the one it starts with when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub level: Option<String>,
 }
 
 /// One folder of the session directory: its entries, plus every changed file when `path` is the root.

@@ -105,3 +105,32 @@ async fn a_followup_whose_fork_never_answers_fails_after_open() {
     assert!(matches!(&answer, Err(SessionError::Agent(e)) if e.to_string().contains("session/fork within 300 s")), "{answer:?}");
     assert!(waited >= ely::acp::OPEN, "{waited:?}");
 }
+
+/// T155: a follow-up answers on the enabled model and level it picks without moving the main session's; a model the agent has not enabled is refused before any fork.
+#[tokio::test]
+async fn a_followup_answers_on_the_model_it_picks() {
+    let root = workdir("session-followup-model");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut settings = enabled(vec![stub("cfg", &["--fork", "--config-models", "m1,m2", "--report-config"])]);
+    for m in ["m1", "m2"] {
+        settings.add_model("cfg", m).unwrap();
+        settings.set_model("cfg", m, true, &[]).unwrap();
+    }
+    let sessions = Sessions::open(&root.join("sessions"), settings).unwrap();
+    let main = sessions.create(New { model: Some("m1".into()), ..new(&project, "cfg", "first") }).unwrap();
+    let start = Instant::now();
+    while sessions.list().into_iter().find(|m| m.id == main.id).map(|m| m.status) != Some(Status::Waiting) {
+        assert!(start.elapsed() < Duration::from_secs(30), "the first turn did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ask = |model: Option<&str>, level: Option<&str>| ely::protocol::Followup { session: main.id.clone(), question: "q".into(), earlier: Vec::new(), model: model.map(str::to_owned), level: level.map(str::to_owned) };
+    let picked = sessions.queue_followup(ask(Some("m2"), Some("high"))).unwrap().await.map(|a| a.text);
+    let own = sessions.queue_followup(ask(None, None)).unwrap().await.map(|a| a.text);
+    let refused = sessions.queue_followup(ask(Some("nope"), None)).err().map(|e| e.to_string());
+    sessions.delete(&main.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(picked.unwrap(), "stub: q [cfg: m2/high]");
+    assert_eq!(own.unwrap(), "stub: q [cfg: m1/medium]", "the main session keeps its model");
+    assert!(refused.as_deref().is_some_and(|e| e.contains("nope")), "{refused:?}");
+}

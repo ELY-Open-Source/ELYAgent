@@ -155,6 +155,25 @@ async fn apply_one(
     }
 }
 
+/// Sets a follow-up fork to `model`, then `level`; a level that moves the picked model off fails the follow-up.
+pub(super) async fn pick(conn: &Connection, fork: &str, mut config: Vec<SessionConfigOption>, model: Option<&str>, level: Option<&str>) -> Result<(), AcpError> {
+    if let Some(model) = model {
+        let (set, next) = apply_one(conn, fork, config, SessionConfigOptionCategory::Model, model).await;
+        set?;
+        config = next;
+    }
+    if let Some(level) = level {
+        let picked = model.and_then(|_| current_of(&config, SessionConfigOptionCategory::Model));
+        let (set, next) = apply_one(conn, fork, config, SessionConfigOptionCategory::ThoughtLevel, level).await;
+        set?;
+        kept(&next, picked.as_deref())?;
+    }
+    if model.is_some() || level.is_some() {
+        info!(%fork, ?model, ?level, "follow-up fork set to the picked model and level");
+    }
+    Ok(())
+}
+
 /// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring the saved default model and levels on cold clears) and returning the latest config options seen.
 pub(super) async fn open_session(
     conn: &Connection,

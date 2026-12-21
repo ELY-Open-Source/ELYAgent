@@ -260,7 +260,7 @@ impl Sessions {
             (session, workers)
         };
         guard.armed = false;
-        for (_, _, reply) in session.asks.drain(..) {
+        for (_, reply) in session.asks.drain(..) {
             if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
                 debug!(session = %id, "queued follow-up left before delete");
             }

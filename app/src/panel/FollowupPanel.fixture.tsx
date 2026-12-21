@@ -1,14 +1,29 @@
 import { mount, signal, Storage, Text, View } from "nsh";
 import type { SendKey } from "../commands/shortcuts";
 import { Failed } from "../net/core";
+import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Answer } from "../protocol/Answer";
 import type { ErrorKind } from "../protocol/ErrorKind";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import { space, type } from "../ui/tokens";
 import { DockPanel } from "./DockPanel";
 import { DOCK, dockMax, dockWidth, type PanelMode } from "./model";
-import { FollowupStore, type FollowupTarget } from "./followup";
+import { FollowupStore, type FollowupPick, type FollowupTarget } from "./followup";
 import { FollowupPanel } from "./FollowupPanel";
+
+const AGENTS: AgentInfo[] = [
+  {
+    decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude"] },
+    builtin: true,
+    found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } },
+    enabled: { on: true, models: ["m1", "m2"], manual: [] },
+    checks: null,
+    fit: "worker",
+    checking: false,
+    login: false,
+  },
+];
+const LEVELS = [{ id: "low", name: "Low" }, { id: "high", name: "High" }];
 
 type Outcome = { ok: Answer } | { fail: ErrorKind; message: string };
 
@@ -34,6 +49,7 @@ function Fixture() {
   const online = signal(true);
   const lastAsked = signal("");
   const lastEarlier = signal("");
+  const lastPick = signal("");
   const pending = signal(false);
   const sendKey = signal<SendKey | null>(null);
   Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
@@ -41,8 +57,9 @@ function Fixture() {
   const cursors = new Map<string, number>();
   let releasePending: (() => void) | null = null;
 
-  const onAsk = async (target: FollowupTarget, question: string, earlier: FollowupTurn[]): Promise<Answer> => {
+  const onAsk = async (target: FollowupTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick): Promise<Answer> => {
     const sid = target.session;
+    lastPick.set(JSON.stringify(pick));
     lastAsked.set(JSON.stringify({ session: sid, question }));
     lastEarlier.set(JSON.stringify(earlier));
     if (pending()) {
@@ -80,6 +97,7 @@ function Fixture() {
         </View>
         <Text testID="last-asked" accessibilityLabel={lastAsked()} class="text-muted-foreground" style={{ fontSize: type.small.size }}>{lastAsked()}</Text>
         <Text testID="last-earlier" accessibilityLabel={lastEarlier()} class="text-muted-foreground" style={{ fontSize: type.small.size }}>{lastEarlier()}</Text>
+        <Text testID="last-pick" accessibilityLabel={lastPick()} class="text-muted-foreground" style={{ fontSize: type.small.size }}>{lastPick()}</Text>
       </View>
       <View class="flex-1 flex-row" style={{ minHeight: 0 }}>
         <View class="flex-1" />
@@ -98,6 +116,11 @@ function Fixture() {
                 online={online}
                 forkable={() => (current() === "s5" ? false : null)}
                 onAsk={onAsk}
+                agents={() => AGENTS}
+                agent={() => "claude"}
+                model={() => "m1"}
+                level={() => (current() === "s1" ? "high" : null)}
+                levels={(_, model) => (model === "m2" || current() === "s1" ? LEVELS : [])}
                 sendKey={sendKey}
               />
             ) : m === "files" ? (
