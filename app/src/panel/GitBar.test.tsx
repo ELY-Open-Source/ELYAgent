@@ -39,7 +39,7 @@ test("the git bar reads the branch, commits with a message, pushes an unpublishe
   );
 });
 
-test("a failed action shows Core's reason until the next action, gh missing shows why the PR is unknown, and a folder outside git says commit is unavailable", async () => {
+test("a failed action shows Core's reason until the next action, gh missing shows why the PR is unknown, and a folder outside git has no git area until git itself fails", async () => {
   const app = await open("./GitBar.fixture.tsx", VIEW);
   await app.waitFor("id:git-branch");
   await app.press("id:fail-next");
@@ -54,9 +54,13 @@ test("a failed action shows Core's reason until the next action, gh missing show
   expect(app.count("id:git-pr-create")).toBe(0);
 
   await app.press("id:no-git");
-  await app.waitFor("id:git-none");
-  expect(name(app, "git-none")).toBe("Not a git repository");
-  expect(app.count("id:git-branch")).toBe(0);
+  await app.waitUntil(() => app.count("id:git-bar") === 0);
+
+  // A later failure of git itself shows, without the old repository's keys.
+  await app.press("id:fail-read");
+  await app.press("id:bump");
+  await app.waitFor("id:git-read-error");
+  expect([app.count("id:git-branch"), app.count("id:git-push")]).toEqual([0, 0]);
 });
 
 test("a status read while a push is in flight neither frees the buttons nor hides the push's failure", async () => {

@@ -60,7 +60,8 @@ export function ChangesPanel(props: ChangesPanelProps) {
       console.error(`changes: diff of turn ${turn} failed for ${filesTargetKey(target)}: ${err}`);
       if (id !== req) return;
       const text = failureText(err);
-      error.set({ ...toFilesError(err, "diff"), raw: text.length > 0 ? text : null });
+      const shownError = toFilesError(err, "diff");
+      error.set(shownError.key === "files.error.no_git" ? shownError : { ...shownError, raw: text.length > 0 ? text : null });
     } finally {
       if (id === req) loading.set(false);
     }

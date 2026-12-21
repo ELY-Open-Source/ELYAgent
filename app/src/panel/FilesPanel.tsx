@@ -34,12 +34,14 @@ export type FilesPanelProps = {
   onDiff: (target: FilesTarget) => Promise<FileText>;
 };
 
+/** A failed read in words, with its detail; a folder outside git is no failure and reads as plain gray text. */
 export function ErrorNotice(props: { testID: string; error: () => FilesError }) {
+  const plain = () => props.error().key === "files.error.no_git";
   return (
     <View testID={props.testID} selectable style={{ gap: space(1), paddingVertical: space(2) }}>
       <Text
-        class="text-destructive"
-        style={{ fontSize: type.small.size, fontWeight: type.smallStrong.weight, lineHeight: type.small.line }}
+        class={plain() ? "text-muted-foreground" : "text-destructive"}
+        style={{ fontSize: type.small.size, fontWeight: plain() ? type.small.weight : type.smallStrong.weight, lineHeight: type.small.line }}
       >
         {t(props.error().key)}
       </Text>

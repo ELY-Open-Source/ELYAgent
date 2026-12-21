@@ -52,7 +52,7 @@ const draftOf = (key: string): Draft => {
 
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
 
-/** The session folder's branch with commit, push and pull request actions, through Core's `session.git`. */
+/** The session folder's branch with commit, push and pull request actions, through Core's `session.git`; nothing outside git, which the changes above it say. */
 export function GitBar(props: GitBarProps) {
   const state = signal<GitState | null>(null);
   const none = signal(false);
@@ -87,8 +87,10 @@ export function GitBar(props: GitBarProps) {
     console.error(`git: ${kind} failed for ${filesTargetKey(target)}: ${err}`);
     if (err instanceof Failed && err.failure.kind === "no_git") {
       none.set(true);
+      state.set(null);
       return null;
     }
+    none.set(false);
     return t(FAILED_KEY[kind], { reason: failureText(err) });
   };
 
@@ -203,111 +205,111 @@ export function GitBar(props: GitBarProps) {
   };
 
   return (
-    <View testID="git-bar" style={{ gap: space(2), paddingTop: space(2), borderTopWidth: 1, borderColor: hairline() }}>
-      {none() ? (
-        <Text testID="git-none" class="text-muted-foreground" style={small}>
-          {t("git.none")}
-        </Text>
-      ) : st() === null ? (
-        <View testID="git-loading" style={{ flexDirection: "row", alignItems: "center", minHeight: space(6) }}>
-          {reading() ? <Spinner label={t("files.loading")} variant="dots" size="small" /> : null}
-        </View>
-      ) : (
-        <>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-            <Text testID="git-branch" class="text-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
-              {st()!.branch ?? t("git.branch.detached")}
-            </Text>
-            <Text testID="git-counts" class="text-muted-foreground" style={{ ...small, flexShrink: 0, numberOfLines: 1 }}>
-              {counts()}
-            </Text>
-            <View style={{ flex: 1 }} />
-            {busy() !== null || reading() ? <Spinner label={t("files.loading")} variant="dots" size="small" /> : null}
-          </View>
-          {st()!.pr !== null ? (
-            <View
-              testID="git-pr"
-              role="link"
-              focusable
-              accessibilityLabel={`${t("git.pr.view")}: ${t("git.pr.number", { n: st()!.pr!.number })} ${t(PR_STATE_KEY[st()!.pr!.state])}`}
-              onPress={() => openPr(st()!.pr!.url)}
-              style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}
-            >
-              <Text class="text-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
-                {t("git.pr.number", { n: st()!.pr!.number })}
-              </Text>
-              <Text testID="git-pr-state" class={st()!.pr!.state === "closed" ? "text-muted-foreground" : "text-accent"} style={small}>
-                {t(PR_STATE_KEY[st()!.pr!.state])}
-              </Text>
-              <Text class="text-muted-foreground" style={small}>
-                {t("git.pr.view")}
-              </Text>
+    <>
+      {none() ? null : (
+        <View testID="git-bar" style={{ gap: space(2), paddingTop: space(2), borderTopWidth: 1, borderColor: hairline() }}>
+          {st() === null ? (
+            <View testID="git-loading" style={{ flexDirection: "row", alignItems: "center", minHeight: space(6) }}>
+              {reading() ? <Spinner label={t("files.loading")} variant="dots" size="small" /> : null}
             </View>
-          ) : null}
-          {st()!.pr_error !== null ? (
-            <Text testID="git-pr-error" class="text-muted-foreground" style={small}>
-              {t("git.pr.unavailable", { reason: st()!.pr_error! })}
-            </Text>
-          ) : null}
-          {st()!.changed > 0 ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <InlineInput
-                  testID="git-message"
-                  value={message}
-                  placeholder={t("git.commit.field")}
-                  accessibilityLabel={t("git.commit.field")}
-                  disabled={off()}
-                  onChange={(v) => message.set(v)}
-                  onSubmit={commit}
-                />
+          ) : (
+            <>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+                <Text testID="git-branch" class="text-foreground" style={{ ...small, fontWeight: type.smallStrong.weight, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                  {st()!.branch ?? t("git.branch.detached")}
+                </Text>
+                <Text testID="git-counts" class="text-muted-foreground" style={{ ...small, flexShrink: 0, numberOfLines: 1 }}>
+                  {counts()}
+                </Text>
+                <View style={{ flex: 1 }} />
+                {busy() !== null || reading() ? <Spinner label={t("files.loading")} variant="dots" size="small" /> : null}
               </View>
-              <ActionKey testID="git-commit" variant="primary" label={t("git.commit")} disabled={off() || message().trim().length === 0 || !st()?.branch} onPress={commit} />
-            </View>
-          ) : null}
-          {form() ? (
-            <View testID="git-pr-form" style={{ gap: space(2) }}>
-              <InlineInput testID="git-pr-title" value={prTitle} placeholder={t("git.pr.title.field")} accessibilityLabel={t("git.pr.title.field")} disabled={off()} onChange={(v) => prTitle.set(v)} />
-              <InlineInput testID="git-pr-body" multiline minHeight={space(12)} maxHeight={space(30)} value={prBody} placeholder={t("git.pr.body.field")} accessibilityLabel={t("git.pr.body.field")} disabled={off()} onChange={(v) => prBody.set(v)} />
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
-                <ActionKey testID="git-pr-cancel" label={t("git.cancel")} disabled={busy() !== null} onPress={() => form.set(false)} />
-                <ActionKey testID="git-pr-submit" variant="primary" label={t("git.pr.submit")} disabled={off() || !canPr() || prTitle().trim().length === 0} onPress={() => void write({ kind: "pr", title: prTitle(), body: prBody(), branch: st()!.branch! })} />
-              </View>
-            </View>
-          ) : canPush() || canPr() ? (
-            <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: space(2) }}>
-              {canPush() ? (
-                <Text testID="git-push-target" class="text-muted-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
-                  {st()!.upstream ?? `origin/${st()!.branch}`}
+              {st()!.pr !== null ? (
+                <View
+                  testID="git-pr"
+                  role="link"
+                  focusable
+                  accessibilityLabel={`${t("git.pr.view")}: ${t("git.pr.number", { n: st()!.pr!.number })} ${t(PR_STATE_KEY[st()!.pr!.state])}`}
+                  onPress={() => openPr(st()!.pr!.url)}
+                  style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}
+                >
+                  <Text class="text-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
+                    {t("git.pr.number", { n: st()!.pr!.number })}
+                  </Text>
+                  <Text testID="git-pr-state" class={st()!.pr!.state === "closed" ? "text-muted-foreground" : "text-accent"} style={small}>
+                    {t(PR_STATE_KEY[st()!.pr!.state])}
+                  </Text>
+                  <Text class="text-muted-foreground" style={small}>
+                    {t("git.pr.view")}
+                  </Text>
+                </View>
+              ) : null}
+              {st()!.pr_error !== null ? (
+                <Text testID="git-pr-error" class="text-muted-foreground" style={small}>
+                  {t("git.pr.unavailable", { reason: st()!.pr_error! })}
                 </Text>
               ) : null}
-              {canPush() ? <ActionKey testID="git-push" icon="upload" label={t("git.push")} disabled={off()} onPress={() => void write({ kind: "push", branch: st()!.branch! })} /> : null}
-              {canPr() ? (
-                <ActionKey
-                  testID="git-pr-create"
-                  label={t("git.pr.create")}
-                  disabled={off()}
-                  onPress={() => {
-                    prTitle.set(props.title());
-                    prBody.set("");
-                    form.set(true);
-                  }}
-                />
+              {st()!.changed > 0 ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <InlineInput
+                      testID="git-message"
+                      value={message}
+                      placeholder={t("git.commit.field")}
+                      accessibilityLabel={t("git.commit.field")}
+                      disabled={off()}
+                      onChange={(v) => message.set(v)}
+                      onSubmit={commit}
+                    />
+                  </View>
+                  <ActionKey testID="git-commit" variant="primary" label={t("git.commit")} disabled={off() || message().trim().length === 0 || !st()?.branch} onPress={commit} />
+                </View>
               ) : null}
-            </View>
+              {form() ? (
+                <View testID="git-pr-form" style={{ gap: space(2) }}>
+                  <InlineInput testID="git-pr-title" value={prTitle} placeholder={t("git.pr.title.field")} accessibilityLabel={t("git.pr.title.field")} disabled={off()} onChange={(v) => prTitle.set(v)} />
+                  <InlineInput testID="git-pr-body" multiline minHeight={space(12)} maxHeight={space(30)} value={prBody} placeholder={t("git.pr.body.field")} accessibilityLabel={t("git.pr.body.field")} disabled={off()} onChange={(v) => prBody.set(v)} />
+                  <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
+                    <ActionKey testID="git-pr-cancel" label={t("git.cancel")} disabled={busy() !== null} onPress={() => form.set(false)} />
+                    <ActionKey testID="git-pr-submit" variant="primary" label={t("git.pr.submit")} disabled={off() || !canPr() || prTitle().trim().length === 0} onPress={() => void write({ kind: "pr", title: prTitle(), body: prBody(), branch: st()!.branch! })} />
+                  </View>
+                </View>
+              ) : canPush() || canPr() ? (
+                <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: space(2) }}>
+                  {canPush() ? (
+                    <Text testID="git-push-target" class="text-muted-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                      {st()!.upstream ?? `origin/${st()!.branch}`}
+                    </Text>
+                  ) : null}
+                  {canPush() ? <ActionKey testID="git-push" icon="upload" label={t("git.push")} disabled={off()} onPress={() => void write({ kind: "push", branch: st()!.branch! })} /> : null}
+                  {canPr() ? (
+                    <ActionKey
+                      testID="git-pr-create"
+                      label={t("git.pr.create")}
+                      disabled={off()}
+                      onPress={() => {
+                        prTitle.set(props.title());
+                        prBody.set("");
+                        form.set(true);
+                      }}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
+            </>
+          )}
+          {writeError() !== null ? (
+            <Text testID="git-error" class="text-destructive" style={small}>
+              {writeError()}
+            </Text>
           ) : null}
-        </>
+          {readError() !== null ? (
+            <Text testID="git-read-error" class="text-destructive" style={small}>
+              {readError()}
+            </Text>
+          ) : null}
+        </View>
       )}
-      {writeError() !== null ? (
-        <Text testID="git-error" class="text-destructive" style={small}>
-          {writeError()}
-        </Text>
-      ) : null}
-      {readError() !== null ? (
-        <Text testID="git-read-error" class="text-destructive" style={small}>
-          {readError()}
-        </Text>
-      ) : null}
-    </View>
+    </>
   );
 }

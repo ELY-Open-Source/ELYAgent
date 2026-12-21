@@ -70,8 +70,8 @@ test("Changes reads the latest turn's diff, again when the turn ends and on Refr
   await app.waitFor("text:No files changed in this turn");
   await app.press("id:turn-3");
   await app.waitFor("id:changes-error");
-  expect(app.shows("text:Not a git repository")).toBe(true);
-  expect(app.shows("text:not a git work tree")).toBe(true);
+  expect([app.count("text:Not a git repository"), app.count("id:changes-error-detail")]).toEqual([1, 0]);
+  expect(app.spanStyle("text:Not a git repository").color).toBe(app.spanStyle("id:panel-tab-files >> text:Files").color);
   await app.press("id:turn-4");
   await app.waitFor("id:changes-error-detail");
   expect(app.shows("text:turn 4 has no checkpoint")).toBe(true);

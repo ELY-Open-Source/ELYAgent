@@ -611,9 +611,6 @@ git.pr.failed:
 git.pr.unavailable:
   en: "PR status unavailable: %{reason}"
   zh-CN: "无法获取 PR 状态：%{reason}"
-git.none:
-  en: "Not a git repository"
-  zh-CN: "不是 Git 仓库"
 changes.none:
   en: "No turns yet"
   zh-CN: "暂无轮次"
@@ -706,7 +703,7 @@ files.error.not_text:
   zh-CN: "文件不是 UTF-8 文本"
 files.error.no_git:
   en: "Not a git repository"
-  zh-CN: "不是 git 仓库"
+  zh-CN: "不是 Git 仓库"
 files.error.failed:
   en: "Failed to load files"
   zh-CN: "加载文件失败"
