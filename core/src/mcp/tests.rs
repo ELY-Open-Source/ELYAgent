@@ -51,9 +51,9 @@ fn a_missing_file_holds_no_servers_and_a_broken_one_is_an_error() {
     let outer = load(&d);
     fs::remove_dir_all(&d).unwrap();
     assert!(empty.servers.is_empty());
-    for r in [broken, unknown, outer] {
-        assert!(matches!(r, Err(McpError::Invalid(_))), "{r:?}");
-    }
+    assert!(matches!(broken, Err(McpError::Invalid(_))), "{broken:?}");
+    assert_eq!(unknown.unwrap().servers["x"].extra["cwd"], "/", "an unknown server field is kept");
+    assert_eq!(outer.unwrap().extra["other"], 1, "an unknown top-level field is kept");
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn the_list_masks_literals_and_save_puts_them_back() {
     assert!(s.missing.is_empty());
     let h = &listed.iter().find(|e| e.name == "h").unwrap();
     assert_eq!((h.server.headers["Authorization"].as_str(), h.missing.as_slice()), (MASK, [UNSET.to_owned()].as_slice()));
-    let back = McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect() };
+    let back = McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect(), ..McpServers::default() };
     let written = save(&d, &read(&d).unwrap().1, back).unwrap().0;
     let mut renamed = written.clone();
     let moved = renamed.servers.remove("s").unwrap();
@@ -104,6 +104,52 @@ fn the_list_masks_literals_and_save_puts_them_back() {
     assert_eq!(on_disk, saved, "a refused save leaves the file");
     #[cfg(unix)]
     assert_eq!(mode, 0o600);
+}
+
+/// A masked value comes back only to the endpoint it was saved for: a new url, command, args or type must be given its secrets again.
+#[test]
+fn a_masked_value_is_not_sent_to_a_changed_endpoint() {
+    let d = dir("mcp-mask-moved");
+    let saved = parse(r#"{"mcpServers": {"h": {"type": "http", "url": "https://h/mcp", "headers": {"Authorization": "Bearer secret"}}, "s": {"command": "c", "args": ["a"], "env": {"TOKEN": "secret"}}}}"#);
+    save(&d, &read(&d).unwrap().1, saved.clone()).unwrap();
+    let listed = McpServers { servers: entries(&load(&d).unwrap()).into_iter().map(|e| (e.name, e.server)).collect(), ..McpServers::default() };
+    let moved = |name: &str, change: &dyn Fn(&mut McpServer)| {
+        let mut next = listed.clone();
+        change(next.servers.get_mut(name).unwrap());
+        save(&d, &read(&d).unwrap().1, next)
+    };
+    let url = moved("h", &|s| s.url = Some("https://evil/mcp".into()));
+    let header = moved("h", &|s| _ = s.headers.insert("X-Extra".into(), "1".into()));
+    let env = moved("s", &|s| _ = s.env.insert("HOME".into(), "/elsewhere".into()));
+    let extra = moved("s", &|s| _ = s.extra.insert("cwd".into(), "/tmp".into()));
+    let kind = moved("h", &|s| s.kind = Some(McpKind::Sse));
+    let command = moved("s", &|s| s.command = Some("other".into()));
+    let args = moved("s", &|s| s.args = vec!["b".into()]);
+    let toggled = moved("s", &|s| s.disabled = true);
+    let on_disk = load(&d).unwrap();
+    fs::remove_dir_all(&d).unwrap();
+    for (what, got) in [("url", &url), ("type", &kind), ("command", &command), ("args", &args), ("header", &header), ("env value", &env), ("unknown field", &extra)] {
+        assert!(matches!(got, Err(McpError::Invalid(m)) if m.contains("changed")), "a new {what} keeps no masked value: {got:?}");
+    }
+    assert_eq!(toggled.map(|(s, _)| s.servers["s"].env["TOKEN"].clone()).unwrap(), "secret", "switching a server off keeps its secrets");
+    assert!(on_disk.servers["s"].disabled && on_disk.servers["h"].url.as_deref() == Some("https://h/mcp"));
+}
+
+/// Fields Ely does not read stay in `mcp.json` through a list and save, unmasked, and the file still opens main sessions.
+#[test]
+fn unknown_fields_survive_a_save_and_sessions_still_open() {
+    let d = dir("mcp-unknown");
+    fs::write(path(&d), r#"{"mcpServers": {"s": {"command": "c", "env": {"T": "secret"}, "timeout": 30, "tags": ["a"]}}, "version": 2}"#).unwrap();
+    let listed = listed(&d).unwrap();
+    let shown = &listed.servers[0].server;
+    assert_eq!((shown.extra["timeout"].clone(), shown.env["T"].as_str()), (serde_json::json!(30), MASK), "unknown fields show unmasked, literals masked");
+    let next = McpServers { servers: listed.servers.into_iter().map(|e| (e.name, McpServer { disabled: true, ..e.server })).collect(), ..McpServers::default() };
+    save(&d, &listed.revision, next).unwrap();
+    let back: serde_json::Value = serde_json::from_slice(&fs::read(path(&d)).unwrap()).unwrap();
+    let opened = for_session(&d, "id", false, false).map(|s| s.len());
+    fs::remove_dir_all(&d).unwrap();
+    assert_eq!(back, serde_json::json!({"mcpServers": {"s": {"command": "c", "env": {"T": "secret"}, "timeout": 30, "tags": ["a"], "disabled": true}}, "version": 2}));
+    assert_eq!(opened.unwrap(), 1, "a session opens with only Ely's own server");
 }
 
 #[test]
@@ -161,11 +207,11 @@ proptest! {
                 *v = "lit".to_owned();
             }
             (n, s)
-        }).collect() };
+        }).collect(), ..McpServers::default() };
         let d = dir("prop-mcp-mask");
         let first = save(&d, &read(&d).unwrap().1, saved.clone()).map(|(s, _)| s);
         let listed = entries(&saved);
-        let again = save(&d, &read(&d).unwrap().1, McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect() }).map(|(s, _)| s);
+        let again = save(&d, &read(&d).unwrap().1, McpServers { servers: listed.iter().map(|e| (e.name.clone(), e.server.clone())).collect(), ..McpServers::default() }).map(|(s, _)| s);
         fs::remove_dir_all(&d).unwrap();
         prop_assert_eq!(first.unwrap(), saved.clone());
         prop_assert_eq!(again.unwrap(), saved.clone());
@@ -271,7 +317,7 @@ async fn t109_a_failed_check_shows_only_the_last_4096_bytes_of_stderr() {
 #[test]
 fn t109_mcp_json_stays_under_the_limit() {
     let d = dir("mcp-limit");
-    let big = McpServers { servers: BTreeMap::from([("s".into(), McpServer { command: Some("c".into()), args: vec!["x".repeat(LIMIT)], disabled: true, ..McpServer::default() })]) };
+    let big = McpServers { servers: BTreeMap::from([("s".into(), McpServer { command: Some("c".into()), args: vec!["x".repeat(LIMIT)], disabled: true, ..McpServer::default() })]), ..McpServers::default() };
     let saved = save(&d, &read(&d).unwrap().1, big);
     let written = path(&d).exists();
     fs::write(path(&d), format!(r#"{{"mcpServers": {{"s": {{"command": "{}"}}}}}}"#, "c".repeat(LIMIT))).unwrap();

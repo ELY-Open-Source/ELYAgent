@@ -93,7 +93,6 @@ test("a pasted object with fields beside mcpServers, a prototype key, a lone sur
     ["{command", "Invalid JSON"],
     ['{"mcpServers": {"a": {"command": "a"}}, "disabled": true}', "JSON must be a server object or an mcpServers object"],
     ['{"command": "x", "__proto__": {}}', "JSON must be a server object or an mcpServers object"],
-    ['{"command": "x", "timeout": 5}', "JSON must be a server object or an mcpServers object"],
     ['{"command": "x", "args": ["\\uD800"]}', "Invalid JSON"],
     ['{"command": "x", "disabled": false}', "JSON must be a server object or an mcpServers object"],
   ];

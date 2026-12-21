@@ -546,10 +546,13 @@ pub struct AutomationId {
 
 /// `mcp.json`: servers by name, the shape of Claude Code's `mcpServers`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
 pub struct McpServers {
     #[serde(rename = "mcpServers")]
     pub servers: std::collections::BTreeMap<String, McpServer>,
+    /// Top-level fields Ely does not read, written back as they were.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// `mcp.check`: the server's name and the revision of the list that shows it.
@@ -570,7 +573,6 @@ pub struct McpSave {
 
 /// One server: `command`, `args` and `env` for stdio; `type`, `url` and `headers` for http and sse; `${NAME}` takes Core's environment variable.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
 pub struct McpServer {
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<McpKind>,
@@ -588,6 +590,10 @@ pub struct McpServer {
     pub headers: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
+    /// Fields Ely does not read, kept unmasked and written back as they were.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

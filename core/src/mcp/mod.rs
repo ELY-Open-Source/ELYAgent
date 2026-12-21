@@ -97,10 +97,16 @@ pub fn save(dir: &Path, base: &str, mut next: McpServers) -> Result<(McpServers,
         warn!(base, now, "mcp.save refused: mcp.json changed since the page read it");
         return Err(McpError::Changed);
     }
+    next.extra = saved.extra.clone();
     for (name, server) in &mut next.servers {
         let old = saved.servers.get(name);
+        let masked = server.env.values().chain(server.headers.values()).any(|v| v == MASK);
         unmask(name, "env", &mut server.env, old.map(|o| &o.env))?;
         unmask(name, "headers", &mut server.headers, old.map(|o| &o.headers))?;
+        if masked && old.is_some_and(|o| McpServer { disabled: server.disabled, ..o.clone() } != *server) {
+            warn!(server = %name, "mcp.save refused: a masked value would go to a server with other changed fields");
+            return Err(McpError::Invalid(format!("{name}: other fields changed, so its masked values must be entered again")));
+        }
     }
     validate(&next)?;
     let body = serde_json::to_vec_pretty(&next).map_err(|e| McpError::Io(format!("encode: {e}")))?;
@@ -256,7 +262,7 @@ pub fn resolve(server: &McpServer, var: &dyn Fn(&str) -> Option<String>) -> Resu
     if kind(server) == McpKind::Stdio && command.as_deref().is_none_or(|c| c.trim().is_empty()) {
         return Err("the command is empty once its variables are filled in".to_owned());
     }
-    Ok(McpServer { kind: server.kind, command, args, env, url, headers, disabled: server.disabled })
+    Ok(McpServer { kind: server.kind, command, args, env, url, headers, disabled: server.disabled, extra: server.extra.clone() })
 }
 
 /// Ely's own `ely mcp` for main session `session`, then the enabled servers the agent can take, resolved for ACP; the rest are logged with the reason.

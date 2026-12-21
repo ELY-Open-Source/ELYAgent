@@ -31,9 +31,9 @@ const CHECKS: Record<string, (v: unknown) => boolean> = {
   disabled: (v) => typeof v === "boolean",
 };
 
-/** Whether `v` has only server fields, each of its type; Core checks the rest. */
+/** Whether each server field of `v` has its type and no key is `__proto__`; fields Ely does not read pass as they are and Core checks the rest. */
 function isServer(v: unknown): v is McpServer {
-  return isObject(v) && Object.entries(v).every(([k, x]) => Object.hasOwn(CHECKS, k) && CHECKS[k](x));
+  return isObject(v) && Object.entries(v).every(([k, x]) => k !== "__proto__" && (!Object.hasOwn(CHECKS, k) || CHECKS[k](x)));
 }
 
 /** Whether every string in `v`, keys included, is valid UTF-16, which Core's JSON reader needs. */

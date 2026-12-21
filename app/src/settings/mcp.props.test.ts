@@ -7,13 +7,13 @@ import { applyDraft, isServerName, MASK, serverJson, withEnabled, without } from
 const text = (rng: Rng) => rng.pick(["x", "npx", "${HOME}", MASK, "a b", "\"q\"", "ü", ""]);
 const map = (rng: Rng) => Object.fromEntries(Array.from({ length: rng.int(0, 2) }, (_, i) => [`K${i}`, text(rng)]));
 const server = (rng: Rng): McpServer => {
-  const off = rng.bool() ? { disabled: true } : {};
+  const off = { ...(rng.bool() ? { disabled: true } : {}), ...(rng.bool() ? { timeout: 30, tags: ["a"] } : {}) };
   if (rng.bool()) return { command: text(rng), args: Array.from({ length: rng.int(0, 2) }, () => text(rng)), env: map(rng), ...off };
   return { type: rng.pick(["http", "sse"] as const), url: text(rng), headers: map(rng), ...off };
 };
 const entries = (rng: Rng): McpEntry[] => Array.from({ length: rng.int(1, 4) }, (_, i) => ({ name: i === 0 && rng.bool() ? "ely" : `s${i}`, server: server(rng) }));
 
-test("an unchanged edit gives back the same file, switches and a server named ely included (T131)", async () => {
+test("an unchanged edit gives back the same file, switches, unknown fields and a server named ely included (T131, T152)", async () => {
   await forAll(300, (rng, log) => {
     const saved = entries(rng);
     const pick = rng.pick(saved);
