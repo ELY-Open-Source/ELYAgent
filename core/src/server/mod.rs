@@ -84,6 +84,8 @@ pub struct Core {
     quit: tokio::sync::Notify,
     /// Wakes the automation scheduler after an automation is saved or deleted.
     schedule: tokio::sync::Notify,
+    /// Why the automation scheduler is paused: a run it opened is not yet recorded.
+    halted: Mutex<Option<String>>,
 }
 
 impl Core {
@@ -116,6 +118,7 @@ impl Core {
             link,
             quit: tokio::sync::Notify::new(),
             schedule: tokio::sync::Notify::new(),
+            halted: Mutex::new(None),
         }))
     }
 

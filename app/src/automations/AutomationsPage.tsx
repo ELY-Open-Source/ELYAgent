@@ -21,6 +21,8 @@ export type AutomationsPageProps = {
   entries: (machine: string) => readonly AutomationEntry[];
   /** Why the machine's automation list could not be read. */
   failure: (machine: string) => string | null;
+  /** Why the machine's scheduler is paused. */
+  halted: (machine: string) => string | null;
   /** The machine the title's New key opened a new automation's editor for. */
   creating: Signal<string | null>;
   agents: (machine: string) => readonly AgentInfo[];
@@ -52,7 +54,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
   const online = (machine: string) => props.machines().some((m) => m.machine.id === machine && m.machine.online);
   const shown = () => props.machines().filter((m) => m.machine.online || props.entries(m.machine.id).length > 0);
   const several = () => shown().length > 1;
-  const none = () => props.creating() === null && shown().every((m) => props.entries(m.machine.id).length === 0 && props.failure(m.machine.id) === null);
+  const none = () => props.creating() === null && shown().every((m) => props.entries(m.machine.id).length === 0 && props.failure(m.machine.id) === null && props.halted(m.machine.id) === null);
   const used = (machine: string) => () => usedDirectories(props.machines(), machine);
   const expand = (key: string | null, machine: string | null) => {
     open.set(key);
@@ -215,6 +217,11 @@ export function AutomationsPage(props: AutomationsPageProps) {
         {props.failure(p.id) !== null ? (
           <Text testID={`automations-failed:${p.id}`} role="alert" class="text-destructive" style={small}>
             {t("automations.list.failed", { reason: props.failure(p.id)! })}
+          </Text>
+        ) : null}
+        {props.halted(p.id) !== null ? (
+          <Text testID={`automations-halted:${p.id}`} role="alert" class="text-destructive" style={small}>
+            {t("automations.halted", { reason: props.halted(p.id)! })}
           </Text>
         ) : null}
         {has() ? (

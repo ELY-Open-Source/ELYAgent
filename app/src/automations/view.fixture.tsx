@@ -38,6 +38,7 @@ function App() {
   const fake = {
     automations: list,
     automationsError: () => null,
+    automationsHalted: () => null,
     call: async (method: string, params: unknown) => {
       log.set([...log(), `${method}:${JSON.stringify(params)}`]);
       if (holding()) await new Promise<void>((done) => (release = done));

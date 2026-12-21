@@ -432,6 +432,21 @@ test("sessions.list is read page by page from the last id until Core says no mor
   core.close();
 });
 
+test("a halted push sets and clears the pause without touching the list", async () => {
+  const fake = new FakeCore();
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.listed());
+  const link = [...fake.links][0];
+  link.push({ type: "halted", halted: "disk full" });
+  await until(() => core.automationsHalted() === "disk full");
+  link.push({ type: "halted" });
+  await until(() => core.automationsHalted() === null);
+  const kept = !link.closed && core.automations().length === 0;
+  core.close();
+  expect(kept).toBe(true);
+});
+
 test("an automations push replaces the list and keeps the connection", async () => {
   const fake = new FakeCore();
   const core = new Core(fake.dial, async () => {});

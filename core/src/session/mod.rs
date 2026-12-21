@@ -264,6 +264,8 @@ pub enum Note {
     Session { id: String, meta: Option<Box<Meta>> },
     Event { session: String, thread: String, event: Box<store::Event> },
     Automations(Vec<protocol::AutomationEntry>),
+    /// Why the automation scheduler is paused, or None once it runs again.
+    Halted(Option<String>),
 }
 
 /// One agent process hosting one session's ACP session and the follow-up forks of it.

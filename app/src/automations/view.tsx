@@ -56,6 +56,7 @@ export function createAutomations(deps: AutomationsDeps) {
       machines={deps.machines}
       entries={entries}
       failure={(machine) => deps.coreFor(machine)?.automationsError() ?? null}
+      halted={(machine) => deps.coreFor(machine)?.automationsHalted() ?? null}
       creating={creating}
       agents={(machine) => (deps.agentsMissing(machine) ? [] : (deps.listedAgents(machine) ?? []))}
       agentsMissing={deps.agentsMissing}

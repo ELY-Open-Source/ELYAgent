@@ -108,3 +108,82 @@ async fn t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failure
     assert_eq!(runs(&kept_runs, A).len(), 2, "a deleted automation's runs stay and keep its id");
     assert!(orphan.contains("a run cannot create automations"), "a run still cannot create one after its automation is deleted: {orphan}");
 }
+
+/// Makes `automations.json` impossible to replace, or possible again: read-only on Windows, a read-only data folder on Unix.
+fn writable(data: &std::path::Path, on: bool) {
+    #[cfg(windows)]
+    {
+        let file = data.join("automations.json");
+        let mut p = fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(!on);
+        fs::set_permissions(&file, p).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(data, fs::Permissions::from_mode(if on { 0o700 } else { 0o500 })).unwrap();
+    }
+}
+
+/// Runs one due automation while `automations.json` cannot be written, in `dir` (a missing folder makes the run fail); midway the file also stops parsing, so the automation list cannot be read while paused; returns sessions while paused, the automation after it resumes, and sessions after that.
+async fn unrecorded(name: &str, missing: bool) -> (Vec<Value>, Value, Vec<Value>, u64) {
+    let root = workdir(name);
+    let (project, other) = (root.join("project"), root.join("other"));
+    for d in [&project, &other] {
+        fs::create_dir(d).unwrap();
+    }
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let decl = json!({"id": "runner", "name": "Runner", "detect": STUB, "command": [STUB, "--load", state, "--touch"]});
+    client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    checked(&mut client, "runner").await;
+    client.ok("agents.update", json!({"op": "enable", "id": "runner", "on": true})).await;
+    let data = root.join("data");
+    let at = now();
+    let dir = if missing { root.join("gone") } else { project.clone() };
+    let file = data.join("automations.json");
+    let content = serde_json::to_vec_pretty(&json!({"automations": [record(A, &dir, "p", json!({"kind": "every", "minutes": 5}), at - 6 * 60_000)]})).unwrap();
+    fs::write(&file, &content).unwrap();
+    writable(&data, false);
+    client.ok("session.create", json!({"dir": other, "agent": "runner", "text": "wake"})).await;
+    let paused = client.push(|f| f["type"] == "halted").await;
+    let mut late = Client { ws: crate::open(port, "local", Some(TOKEN)).await.unwrap(), next: 0, pushes: Vec::new() };
+    let hello = late.frame().await;
+    writable(&data, true);
+    fs::write(&file, b"{").unwrap();
+    let unreadable = client.push(|f| f["type"] == "halted" && f["halted"] != paused["halted"]).await;
+    let listed = client.fails("automations.list", None).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let while_paused = sessions_until(&mut client, |_| true).await;
+    fs::write(&file, &content).unwrap();
+    let resumed = client.push(|f| f["type"] == "halted").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let after = sessions_until(&mut client, |_| true).await;
+    let list = client.ok("automations.list", Value::Null).await;
+    drop((client, late));
+    fs::remove_dir_all(&root).unwrap();
+    assert!(paused["halted"].as_str().unwrap().contains("automations.json"), "{paused}");
+    assert_eq!(hello["halted"], paused["halted"], "a connection opened while paused learns why in its hello: {hello}");
+    assert!(unreadable["halted"].is_string() && !listed.is_empty(), "a new reason reaches open connections even while the list cannot be read: {unreadable} / {listed}");
+    assert!(resumed["halted"].is_null(), "resuming is pushed: {resumed}");
+    let entry = list.as_array().unwrap().iter().find(|e| e["automation"]["id"] == A).unwrap().clone();
+    (while_paused, entry, after, at)
+}
+
+/// T153: a run that opens but cannot be recorded pauses the scheduler instead of stopping it; the reason reaches open and new connections, and once the file can be written the run is recorded, the pause clears and nothing opens twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn t153_an_unrecorded_run_pauses_the_scheduler_until_the_file_can_be_written() {
+    let (while_paused, entry, after, at) = unrecorded("protocol-automations-halt", false).await;
+    assert_eq!(runs(&while_paused, A).len(), 1, "a paused scheduler opens nothing more: {while_paused:?}");
+    assert!(entry["next"].as_u64() > Some(at + 60_000), "the opened run is recorded once the file can be written, so the next is minutes away: {entry}");
+    assert_eq!(runs(&after, A).len(), 1, "the recorded run does not open again: {after:?}");
+}
+
+/// T153: a run that fails and whose failure cannot be recorded pauses the same way and is recorded with its error, not tried again at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn t153_an_unrecorded_failed_run_pauses_and_keeps_its_error() {
+    let (_, e, _, at) = unrecorded("protocol-automations-halt-failed", true).await;
+    assert!(e["next"].as_u64() > Some(at + 60_000) && e["error"].as_str().is_some_and(|m| m.contains("gone")), "the failed run is recorded with its error: {e}");
+}

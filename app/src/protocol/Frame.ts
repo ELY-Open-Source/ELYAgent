@@ -8,4 +8,8 @@ import type { ThreadEvent } from "./ThreadEvent";
 /**
  * Everything Core sends; the first frame on a connection is `hello`.
  */
-export type Frame = { "type": "hello", version: 3, } | { "type": "reply", id: number, reply: Reply, } | { "type": "fail", id: number, error: Failure, } | { "type": "session", id: string, session: Session | null, } | { "type": "event", session: string, thread: string, event: ThreadEvent, } | { "type": "events", session: string, thread: string, events: Array<ThreadEvent>, } | { "type": "automations", automations: Array<AutomationEntry>, };
+export type Frame = { "type": "hello", version: 3, 
+/**
+ * Why the automation scheduler is paused, when it is.
+ */
+halted?: string, } | { "type": "reply", id: number, reply: Reply, } | { "type": "fail", id: number, error: Failure, } | { "type": "session", id: string, session: Session | null, } | { "type": "event", session: string, thread: string, event: ThreadEvent, } | { "type": "events", session: string, thread: string, events: Array<ThreadEvent>, } | { "type": "automations", automations: Array<AutomationEntry>, } | { "type": "halted", halted?: string, };

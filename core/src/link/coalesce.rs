@@ -125,6 +125,10 @@ impl EventCoalescer {
                 out.push(Frame::Automations { automations });
                 Ok(())
             }
+            Note::Halted(halted) => {
+                out.push(Frame::Halted { halted });
+                Ok(())
+            }
             Note::Event { session, thread, event } => {
                 if !matches!(watch, Some((s, t)) if *s == session && *t == thread) {
                     return Ok(());

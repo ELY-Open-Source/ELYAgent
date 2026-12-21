@@ -191,6 +191,8 @@ export class Core {
   readonly automations = signal<AutomationEntry[]>([]);
   /** Why this connection's `automations.list` failed; null once it answered. */
   readonly automationsError = signal<string | null>(null);
+  /** Why Core's automation scheduler is paused, from its hello and each automation push; null while it runs. */
+  readonly automationsHalted = signal<string | null>(null);
   /** Pushes seen: a list reply that crossed a push is older than it. */
   private automationPushes = 0;
   private link: Link | null = null;
@@ -458,6 +460,7 @@ export class Core {
     switch (frame.type) {
       case "hello":
         this.outdated.set(frame.version < VERSION);
+        this.automationsHalted.set(frame.halted ?? null);
         if (frame.version !== VERSION) {
           console.error(`core: protocol version ${frame.version}, this app speaks ${VERSION}`);
           this.drop(link);
@@ -504,6 +507,9 @@ export class Core {
         this.automationPushes++;
         this.automations.set(frame.automations);
         this.automationsError.set(null);
+        return;
+      case "halted":
+        this.automationsHalted.set(frame.halted ?? null);
         return;
       default:
         throw new Error(`unknown frame type ${(frame as { type?: unknown }).type}`);

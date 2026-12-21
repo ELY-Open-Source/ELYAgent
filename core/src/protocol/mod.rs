@@ -48,6 +48,10 @@ pub enum Frame {
     Hello {
         #[ts(type = "3")]
         version: u32,
+        /// Why the automation scheduler is paused, when it is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        halted: Option<String>,
     },
     Reply { id: u64, reply: Reply },
     /// `id` is 0 when the request had no readable id.
@@ -60,6 +64,12 @@ pub enum Frame {
     Events { session: String, thread: String, events: Vec<Event> },
     /// Push: the automation list changed, by a person or an agent.
     Automations { automations: Vec<AutomationEntry> },
+    /// Push: the automation scheduler paused or resumed; `halted` is why it is paused, absent once it runs again.
+    Halted {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        halted: Option<String>,
+    },
 }
 
 /// Encodes a frame; any reply larger than `page_bytes` becomes `too_large` so the WebSocket stays open.

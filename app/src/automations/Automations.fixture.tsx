@@ -54,6 +54,8 @@ function App() {
   const busy = signal(false);
   const draftDir = signal("/work/pay");
   host.on("draft", () => draftDir.set("/work/tools"));
+  const halted = signal<string | null>(null);
+  host.on("halt", (why: string | null) => halted.set(why));
   host.on("push", () => entries.set(entries().map((e) => ({ ...e, next: (e.next ?? START) + HOUR }))));
   const log = signal<string[]>([]);
   const note = (s: string) => log.set([...log(), s]);
@@ -117,6 +119,7 @@ function App() {
             machines={machines}
             entries={() => entries()}
             failure={() => null}
+            halted={() => halted()}
             creating={creating}
             agents={() => (noAgents() ? [] : [agent()])}
             loadAgents={(m) => note(`agents:${m}`)}

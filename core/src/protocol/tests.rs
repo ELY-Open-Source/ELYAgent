@@ -4,8 +4,9 @@ use crate::store::Kind;
 #[test]
 fn hello_type_carries_the_version() {
     let decl = Frame::decl(&ts_rs::Config::from_env());
-    assert!(decl.contains(&format!("\"type\": \"hello\", version: {VERSION}, }}")), "{decl}");
-    assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION}));
+    assert!(decl.contains(&format!("\"type\": \"hello\", version: {VERSION}, ")), "{decl}");
+    assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION, halted: None }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION}));
+    assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION, halted: Some("x".into()) }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION, "halted": "x"}));
 }
 
 #[test]

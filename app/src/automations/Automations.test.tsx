@@ -352,3 +352,16 @@ test("a run opened from the page stays selected in the sidebar but its row is no
   await app.host.send("lit");
   await app.waitUntil(() => app.accessibility("id:session:local:r1")!.selected === true);
 });
+
+test("a paused scheduler shows why at the top of its machine's automations and the line goes when it resumes (T153)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.waitFor("id:automations-page");
+  expect(app.shows("id:automations-halted:local")).toBe(false);
+  await app.host.send("halt", "write automations.json: Access is denied. (os error 5)");
+  await app.waitFor("id:automations-halted:local");
+  expect(app.count("text:Automation scheduling paused, retrying: write automations.json: Access is denied. (os error 5)")).toBe(1);
+  expect(app.accessibility("id:automations-halted:local")!.role).toBe("alert");
+  await app.host.send("halt", null);
+  await app.waitUntil(() => !app.shows("id:automations-halted:local"));
+});

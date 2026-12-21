@@ -241,12 +241,14 @@ fn i41_generated_types_accept_core_json() {
     let workflow: Workflow = de(json!({"name": "w", "roles": [{"name": "r", "agent": "a", "model": "m", "level": "l"}], "prompt": "p", "default": true, "builtin": false}));
     let automation = AutomationEntry { automation: de(json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true})), next: Some(1), later: None, error: None };
     let mut frames = vec![
-        Frame::Hello { version: VERSION },
+        Frame::Hello { version: VERSION, halted: Some("h".into()) },
         Frame::Fail { id: 0, error: Failure { kind: ErrorKind::BadRequest, message: "m".into() } },
         Frame::Session { id: "s".into(), session: Some(Box::new(full.clone())) },
         Frame::Session { id: "s".into(), session: None },
         Frame::Events { session: "s".into(), thread: "main".into(), events: events.clone() },
         Frame::Automations { automations: vec![automation.clone()] },
+        Frame::Halted { halted: Some("h".into()) },
+        Frame::Halted { halted: None },
     ];
     frames.extend(events[..2].iter().map(|e| Frame::Event { session: "s".into(), thread: "main".into(), event: e.clone() }));
     let replies = [

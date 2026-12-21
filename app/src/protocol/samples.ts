@@ -732,7 +732,8 @@ export const requests: Request[] = [
 export const frames: Frame[] = [
   {
     "type": "hello",
-    "version": 3
+    "version": 3,
+    "halted": "h"
   },
   {
     "type": "fail",
@@ -1557,6 +1558,13 @@ export const frames: Frame[] = [
         "next": 1
       }
     ]
+  },
+  {
+    "type": "halted",
+    "halted": "h"
+  },
+  {
+    "type": "halted"
   },
   {
     "type": "event",

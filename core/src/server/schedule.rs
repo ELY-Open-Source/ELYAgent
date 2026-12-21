@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, info, warn};
 
-use super::{Core, blocking, failure};
+use super::{Core, blocking, failure, lock};
 use crate::agents::Settings;
 use crate::ask::{AutomationReply, AutomationRequest};
 use crate::automations::{self, AutomationError};
@@ -15,11 +15,13 @@ use crate::store::Status;
 
 /// Longest sleep between two looks at the automations.
 const LOOK: Duration = Duration::from_secs(60);
+/// How often a paused scheduler tries again to record the run it opened.
+const RETRY: Duration = Duration::from_secs(5);
 
-/// Why a look ended early: the automations could not be read, or a run opened and could not be recorded, which would open it again.
+/// Why a look ended early: the automations could not be read, or the run of `id` at `at` (opened, or failed with `error`) could not be recorded, which would run it again.
 enum Halt {
     Read(Failure),
-    Record(Failure),
+    Record { id: String, at: u64, error: Option<String>, failure: Failure },
 }
 
 impl Core {
@@ -34,7 +36,10 @@ impl Core {
                     error!(error = %e.message, kind = ?e.kind, "automation scheduler cannot read the automations; looks again later");
                     LOOK
                 }
-                Err(Halt::Record(e)) => return error!(error = %e.message, kind = ?e.kind, "automation scheduler stopped: a run opened but was not recorded and would open again; restart Core once automations.json can be written"),
+                Err(Halt::Record { id, at, error, failure }) => {
+                    self.record_until_written(&id, at, error, failure).await;
+                    continue;
+                }
             };
             let idle = async {
                 loop {
@@ -100,24 +105,47 @@ impl Core {
                 Some(f.message)
             }
         };
-        let opened = error.is_none();
-        let (dir, owned) = (self.dir.clone(), id.to_owned());
-        let recorded = match now() {
-            Ok(at) => blocking("automations.ran", move || Ok(automations::ran(&dir, &owned, at, error)?)).await,
-            Err(e) => Err(failure(ErrorKind::Io, e.to_string())),
-        };
-        match recorded {
+        let (dir, owned, kept) = (self.dir.clone(), id.to_owned(), error.clone());
+        match blocking("automations.ran", move || Ok(automations::ran(&dir, &owned, at, kept)?)).await {
             Ok(()) => match self.entries().await {
                 Ok(all) => self.sessions.announce(Note::Automations(all)),
                 Err(f) => error!(automation = %id, error = %f.message, "automation run recorded but the list cannot be read to push"),
             },
-            Err(f) if opened => return Err(Halt::Record(f)),
-            Err(f) => {
-                error!(automation = %id, error = %f.message, kind = ?f.kind, "cannot record a failed automation run; tried again later");
-                return Ok(false);
-            }
+            Err(f) => return Err(Halt::Record { id: id.to_owned(), at, error, failure: f }),
         }
         Ok(true)
+    }
+
+    /// Pauses the scheduler until the run of `id` at `at` is recorded with its `error`, so it never runs twice; every frontend sees why meanwhile. A deleted automation has nothing left to record.
+    async fn record_until_written(&self, id: &str, at: u64, error: Option<String>, mut why: Failure) {
+        loop {
+            if self.halted().as_deref() != Some(why.message.as_str()) {
+                error!(automation = %id, error = %why.message, kind = ?why.kind, failed = error.is_some(), "automation scheduler paused: a run is not recorded and would run again; retrying");
+                self.set_halted(Some(why.message.clone()));
+            }
+            tokio::time::sleep(RETRY).await;
+            let (dir, owned, kept) = (self.dir.clone(), id.to_owned(), error.clone());
+            match blocking("automations.ran", move || Ok(automations::ran(&dir, &owned, at, kept)?)).await {
+                Ok(()) => info!(automation = %id, "automation run recorded; scheduler resumed"),
+                Err(f) if f.kind == ErrorKind::AutomationNotFound => info!(automation = %id, "automation deleted while its run was unrecorded; scheduler resumed"),
+                Err(f) => {
+                    why = f;
+                    continue;
+                }
+            }
+            return self.set_halted(None);
+        }
+    }
+
+    /// Sets why the scheduler is paused and pushes it on its own, without reading the automation list that may be what fails.
+    fn set_halted(&self, why: Option<String>) {
+        *lock(&self.halted) = why.clone();
+        self.sessions.announce(Note::Halted(why));
+    }
+
+    /// Why the scheduler is paused, if it is.
+    pub(super) fn halted(&self) -> Option<String> {
+        lock(&self.halted).clone()
     }
 
     /// Opens a session in the automation's folder with its prompt as the first message, if its agent and model are usable now.

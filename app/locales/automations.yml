@@ -161,6 +161,9 @@ automations.delete.failed:
 automations.list.failed:
   en: "Failed to load automations: %{reason}"
   zh-CN: "加载自动化失败：%{reason}"
+automations.halted:
+  en: "Automation scheduling paused, retrying: %{reason}"
+  zh-CN: "自动化调度已暂停，自动重试中：%{reason}"
 busy.automation:
   en: "Folder is busy with automation \"%{name}\""
   zh-CN: "文件夹正被自动化「%{name}」占用"
