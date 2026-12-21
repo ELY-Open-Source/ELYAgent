@@ -55,7 +55,7 @@ fn open_with(root: &Path, models: &str, sticky: bool, extra: &[&str]) -> Arc<Ses
 }
 
 fn create(sessions: &Arc<Sessions>, dir: &Path, model: Option<&str>, level: Option<&str>) -> String {
-    let new = New { attach: Vec::new(), dir: dir.to_owned(), agent: "pair".to_owned(), model: model.map(str::to_owned), level: level.map(str::to_owned), text: "t0".to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None };
+    let new = New { attach: Vec::new(), dir: dir.to_owned(), agent: "pair".to_owned(), model: model.map(str::to_owned), level: level.map(str::to_owned), text: "t0".to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None, remote: false };
     sessions.create(new).unwrap().id
 }
 
@@ -81,7 +81,7 @@ async fn reported(sessions: &Sessions, id: &str, text: &str) -> Result<String, S
 
 fn turn(sessions: &Arc<Sessions>, id: &str, n: usize) -> String {
     let text = format!("t{n}");
-    sessions.send(id, text.clone(), Vec::new()).unwrap();
+    sessions.send(id, text.clone(), Vec::new(), false).unwrap();
     text
 }
 

@@ -554,7 +554,7 @@ async fn a_failed_start_that_cannot_be_put_back_keeps_its_images() {
         });
     }
     let png = STANDARD.encode(b"\x89PNG\r\n\x1a\n");
-    let got = sessions.send(&id, "look".into(), vec![Attach::Image { mime: "image/png".into(), data: png, name: Some("a.png".into()) }]);
+    let got = sessions.send(&id, "look".into(), vec![Attach::Image { mime: "image/png".into(), data: png, name: Some("a.png".into()) }], false);
     let kept: Vec<_> = fs::read_dir(home.join("attachments")).map(|d| d.map(|e| e.unwrap().file_name()).collect()).unwrap_or_default();
     let taken: serde_json::Value = serde_json::from_slice(&fs::read(home.join(META).with_extension("taken")).unwrap()).unwrap();
     drop(sessions);

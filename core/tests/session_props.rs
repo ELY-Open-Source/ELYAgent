@@ -47,7 +47,7 @@ fn open(sessions: &Path, agents: &[(&str, &[&str])]) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, agent: &str, text: &str, permission: Permission) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission, automation: None }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission, automation: None, remote: false }
 }
 
 fn meta(sessions: &Sessions, id: &str) -> Meta {
@@ -221,7 +221,7 @@ proptest! {
                 match op {
                     Op::Send(slow) => {
                         let text = if slow { format!("SLOW m{}", i + 1) } else { format!("m{}", i + 1) };
-                        sessions.send(&id, text.clone(), Vec::new()).unwrap();
+                        sessions.send(&id, text.clone(), Vec::new(), false).unwrap();
                         sent.push(text);
                     }
                     Op::Stop => {
@@ -236,7 +236,7 @@ proptest! {
                     }
                     Op::Edit(at) => if let Some((item, old, _)) = pick(&sessions, &id, &at) {
                         let text = format!("e{}", i + 1);
-                        match sessions.queue(&id, &item, QueueAction::Edit { text: text.clone() }).await {
+                        match sessions.queue(&id, &item, QueueAction::Edit { text: text.clone() }, false).await {
                             Ok(m) => {
                                 assert!(m.queue.iter().any(|q| q.id == item && q.text == text), "edit not applied");
                                 dropped.insert(old);
@@ -247,13 +247,13 @@ proptest! {
                     }
                     Op::Move(at, to) => if let Some((item, _, len)) = pick(&sessions, &id, &at) {
                         let to = to.index(len);
-                        match sessions.queue(&id, &item, QueueAction::Move { to: to as u32 }).await {
+                        match sessions.queue(&id, &item, QueueAction::Move { to: to as u32 }, false).await {
                             Ok(m) => assert_eq!(m.queue.iter().position(|q| q.id == item), Some(to), "move not applied"),
                             Err(e) => assert!(!queued(&meta(&sessions, &id), &item), "move of a waiting message failed: {e}"),
                         }
                     }
                     Op::Cancel(at) => if let Some((item, text, _)) = pick(&sessions, &id, &at) {
-                        match sessions.queue(&id, &item, QueueAction::Cancel).await {
+                        match sessions.queue(&id, &item, QueueAction::Cancel, false).await {
                             Ok(m) => {
                                 assert!(!queued(&m, &item), "cancel not applied");
                                 dropped.insert(text);
@@ -262,7 +262,7 @@ proptest! {
                         }
                     }
                     Op::Now(at) => if let Some((item, text, _)) = pick(&sessions, &id, &at) {
-                        let result = sessions.queue(&id, &item, QueueAction::Send).await;
+                        let result = sessions.queue(&id, &item, QueueAction::Send, false).await;
                         assert!(!queued(&meta(&sessions, &id), &item), "send now left the message queued: {result:?}");
                         assert!(users(&kinds(&sessions, &id)).contains(&text), "send now did not start the message: {result:?}");
                     }
@@ -339,7 +339,7 @@ proptest! {
                             }
                         }
                         before.push(files(&project));
-                        sessions.send(&id, format!("`touch f{}`", i + 1), Vec::new()).unwrap();
+                        sessions.send(&id, format!("`touch f{}`", i + 1), Vec::new(), false).unwrap();
                         if matches!(cp, Cp::Stopped) {
                             sessions.stop(&id).await.unwrap();
                         }
@@ -420,7 +420,7 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
         let (s, owned) = (sessions.clone(), id.clone());
         let diff = tokio::spawn(async move { s.turn_diff(&owned, 1).await.map(drop) });
         tokio::time::sleep(Duration::from_millis(500)).await;
-        sessions.send(&id, "next".into(), Vec::new()).unwrap();
+        sessions.send(&id, "next".into(), Vec::new(), false).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
         let ended = match delete {
             false => sessions.stop(&id).await,
@@ -465,7 +465,7 @@ async fn i21_a_checkpoint_failing_while_its_turn_stops_leaves_only_that_turn_wit
     let lock = project.join(".git").join("refs").join("ely").join(&id).join("2.lock");
     fs::write(&lock, "").unwrap();
     let sessions = open(&data, &[("stub", &[])]);
-    sessions.send(&id, "next".into(), Vec::new()).unwrap();
+    sessions.send(&id, "next".into(), Vec::new(), false).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let started = Instant::now();
     sessions.stop(&id).await.unwrap();
@@ -473,7 +473,7 @@ async fn i21_a_checkpoint_failing_while_its_turn_stops_leaves_only_that_turn_wit
     let names = refs(&project, &id);
     let diffs = [sessions.turn_diff(&id, 1).await.map(drop), sessions.turn_diff(&id, 2).await.map(drop)];
     fs::remove_file(&lock).unwrap();
-    sessions.send(&id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&id, "again".into(), Vec::new(), false).unwrap();
     let m = settled(&sessions, &id).await;
     let later = (refs(&project, &id), sessions.turn_diff(&id, 3).await.map(drop));
     sessions.delete(&id).await.unwrap();
@@ -510,7 +510,7 @@ async fn i08_nested_folders_refuse_rewinds_and_git_writes() {
         let near = matches!(*name, "same" | "parent" | "child");
         let rewind = sessions.rewind(b, Some(1)).await;
         let write = sessions.git_check(b, true).map(drop);
-        let turn = sessions.send(b, "again".into(), Vec::new());
+        let turn = sessions.send(b, "again".into(), Vec::new(), false);
         if turn.is_ok() {
             settled(&sessions, b).await;
         }
@@ -581,8 +581,8 @@ async fn i07_close_waits_for_rewinds_deletes_and_git_calls_and_then_refuses_them
     let closed = sessions.close_if_idle();
     let snapshot = || (files(&project), files(&inside), sessions.list().len(), [meta(&sessions, &other), meta(&sessions, &kept)]);
     let before = snapshot();
-    let refused = [sessions.send(&other, "x".into(), Vec::new()), sessions.rewind(&other, Some(1)).await, sessions.delete(&other).await, sessions.git_check(&other, false).map(drop)];
-    let inside_refused = [sessions.send(&kept, "x".into(), Vec::new()), sessions.rewind(&kept, Some(1)).await, sessions.delete(&kept).await, sessions.git_spot(&kept).map(drop)];
+    let refused = [sessions.send(&other, "x".into(), Vec::new(), false), sessions.rewind(&other, Some(1)).await, sessions.delete(&other).await, sessions.git_check(&other, false).map(drop)];
+    let inside_refused = [sessions.send(&kept, "x".into(), Vec::new(), false), sessions.rewind(&kept, Some(1)).await, sessions.delete(&kept).await, sessions.git_spot(&kept).map(drop)];
     let unchanged = snapshot() == before;
     drop(sessions);
     let reopened = open(&root.join("data").join("sessions"), &[("stub", &[])]);
@@ -681,7 +681,7 @@ async fn i05_a_failed_delete_keeps_the_whole_session() {
             if !(kept.0 && kept.1 && kept.2 == ["1"] && kept.3.is_ok()) {
                 wrong.push(format!("{fault:?}: {kept:?}"));
             }
-            sessions.send(&id, "SLOW b".into(), Vec::new()).unwrap();
+            sessions.send(&id, "SLOW b".into(), Vec::new(), false).unwrap();
             until("the new turn runs", || meta(&sessions, &id).status == Status::Running).await;
             sessions.stop(&id).await.unwrap();
             sessions.delete(&id).await.unwrap();
@@ -754,7 +754,7 @@ proptest! {
                         assert!(!early, "follow-up qq{i}x ended before it was queued");
                         asked.push((i, tokio::spawn(ask)));
                     }
-                    1 => sessions.send(&id, format!("SLOW m{i}"), Vec::new()).unwrap(),
+                    1 => sessions.send(&id, format!("SLOW m{i}"), Vec::new(), false).unwrap(),
                     _ => sessions.stop(&id).await.unwrap(),
                 }
                 tokio::time::sleep(Duration::from_millis(pause)).await;

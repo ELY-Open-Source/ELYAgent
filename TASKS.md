@@ -504,7 +504,7 @@
 
 假设（本节，查不到即取 recommended option）：
 
-- A89 远程设备分级（PRD 只写「等权限分级」；顾问 m1vpzutwa8g3ll6c71c4b59b）：分级不是沙箱，配对设备仍能让 agent 以本人身份跑命令；分级只保证 Ely 自己的持久配置不被远程改。只限本机回环的调用：`agents.update`、`agents.login`、`workflows.save/delete`、`mcp.save/check`、`automations.save/delete`、`link.get/set`；远程回 `forbidden`。另：一轮的提示词来自远程连接时，该会话经 `ely mcp` 调 `/api/automations` 的 create 被拒（`Run` 记本轮来源）。`auto` 模式、`session.rewind`、`session.git`、`skills.update`、`automations.run` 远程照常可用（远程本就能发提示词并自己批准）。手机端隐藏这些受限控件。
+- A89 远程设备分级（PRD 只写「等权限分级」；顾问 m1vpzutwa8g3ll6c71c4b59b）：分级不是沙箱，配对设备仍能让 agent 以本人身份跑命令；分级只保证 Ely 自己的持久配置不被远程改。只限本机回环的调用：`agents.update`、`agents.login`、`workflows.save/delete`、`mcp.save/check`、`automations.save/delete`、`link.get/set`；远程回 `forbidden`。另：一轮的提示词来自远程连接时，该会话经 `ely mcp` 调 `/api/automations` 的 create 与 delete 被拒（`Run.remote` 记最近一轮用户提示词来源，Goal 续发轮沿用；消息与排队项带来源，远程编辑排队项即标远程）。`auto` 模式、`session.rewind`、`session.git`、`skills.update`、`automations.run` 远程照常可用（远程本就能发提示词并自己批准）。手机端隐藏这些受限控件。
 - A90 每个 agent 的技能目录按用户原话：claude 读 `.claude/skills`，其余 agent 读 `.agents/skills`（用户主目录与会话文件夹两处）。按内置 claude 的 id 判定，不加声明字段（目录是 agent 自己的约定，不是能力）。`skills.list` 带 agent id；停用名单按目录（`claude`、`agents`）分别记；停用只作用于 Ely 的 `/` 菜单与 `use_skill`，不影响 agent 原生加载。问题 1 的根因：本机 `~/.agents/skills` 只有 `tripo-studio-mcp`，真实技能在 `~/.claude/skills`，Ely 只读前者。
 - A91 技能页顶部标签条每个已启用 agent 一个标签，列该 agent 的技能；MCP 保持独立设置页（用户抱怨的是技能页里出现 MCP 名字的条目）。
 - A92 Cloudflare 一键部署只在桌面端（本机 Core）：Core 内嵌 `hub-cloudflare/src` 与 `wrangler.jsonc`（`include_str!`），部署时写到 `<数据目录>/hub/`；wrangler 钉到 `hub-cloudflare/package.json` 的版本（`npx -y wrangler@<版本>`）；`wrangler login` 打开浏览器，等待可取消；`wrangler deploy` 后已有 `HUB_SECRET` 复用，没有才生成并 `wrangler secret put`；地址按 wrangler 的稳定输出取（先查文档）；凭 secret 取配对码并自行配对，写 `link.json`，连接页显示手机配对码。wrangler 的交互提问（多账号、首次 workers.dev 子域）在非交互下的失败原样报出；Windows 上不弹终端窗口；没有 `npx` 时报错原样显示。
@@ -526,7 +526,7 @@
 
 - [x] T143 测试环境与行数：依赖 NSH 版本的验收测试用 `.tmp/nsh` 里钉死的 0.9.0（版本不符即报错说明）；`app/locales/app.yml` 与 `app/src/net/mobile.tailscale.test.ts` 拆到 1000 行内。
 - [x] T144 几分钟后 `acp: Internal error: "send failed because receiver is gone"`（问题 5）：按 systematic-debugging 复现与定位，修根因，补日志与回归测试。
-- [ ] T145 远程设备分级（安全 1，A89）：`server/call.rs` 一处判定受限调用；`Run` 记本轮提示词来源，远程来源的一轮里 `/api/automations` create 被拒；远程调用回 `forbidden` 并记日志；测试覆盖每个受限调用远程被拒、本机通过，远程提示词建自动化被拒。
+- [x] T145 远程设备分级（安全 1，A89）：`server/call.rs` 一处判定受限调用；`Run` 记本轮提示词来源，远程来源的一轮里 `/api/automations` create 被拒；远程调用回 `forbidden` 并记日志；测试覆盖每个受限调用远程被拒、本机通过，远程提示词建自动化被拒。
 - [ ] T146 Core 自动跑的 git 不执行仓库配置的命令（安全 2，A98）：测试 fsmonitor、本地 filter、textconv 三种都不执行，全局 filter 照常。
 - [ ] T147 回退不删只是不再被忽略的文件（安全 3）：回退先按目标检查点放回 `.gitignore`，再把被其忽略、目标检查点之后才进索引的文件移出私有索引；撤销对称。测试覆盖删除 `.gitignore` 与改宽忽略规则两种。
 - [ ] T148 推到不同名上游（安全 5，A99）：Core 推到 `origin/<本地分支名>` 并设上游，读 PR 用该名；git 栏推送前显示目标分支名。测试：`checkout -b feature origin/main` 后推送不动远端 `main`。

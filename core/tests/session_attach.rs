@@ -39,7 +39,7 @@ fn open_models(root: &Path, args: &[&str], models: &[&str]) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, text: &str, attach: Vec<Attach>) -> New {
-    New { attach, dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None }
+    New { attach, dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None, remote: false }
 }
 
 fn image() -> Attach {
@@ -72,7 +72,7 @@ async fn images_and_files_reach_the_agent_and_the_thread() {
     let file = Attach::File { path: "src/a b.rs".into() };
     let meta = sessions.create(new(&project, "look", vec![image(), file])).unwrap();
     settled(&sessions, &meta.id).await;
-    sessions.send(&meta.id, "again".into(), vec![Attach::File { path: "src/a b.rs".into() }]).unwrap();
+    sessions.send(&meta.id, "again".into(), vec![Attach::File { path: "src/a b.rs".into() }], false).unwrap();
     settled(&sessions, &meta.id).await;
     let events = kinds(&sessions, &meta.id);
     let home = root.join("sessions").join(&meta.id);
@@ -129,7 +129,7 @@ async fn an_agent_without_image_support_fails_the_turn_and_keeps_the_session() {
     let meta = sessions.create(new(&project, "see", vec![image()])).unwrap();
     let done = settled(&sessions, &meta.id).await;
     let refused = kinds(&sessions, &meta.id);
-    sessions.send(&meta.id, "plain".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "plain".into(), Vec::new(), false).unwrap();
     let after = settled(&sessions, &meta.id).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -153,14 +153,14 @@ async fn images_that_will_never_be_sent_are_removed() {
     let other = root.join("other");
     fs::create_dir(&other).unwrap();
     let held = sessions.create(new(&other, "SLOW", Vec::new())).unwrap();
-    let refused = sessions.send(&idle.id, "x".into(), vec![image()]);
-    sessions.send(&held.id, "queued".into(), vec![image()]).unwrap();
+    let refused = sessions.send(&idle.id, "x".into(), vec![image()], false);
+    sessions.send(&held.id, "queued".into(), vec![image()], false).unwrap();
     let queued = fs::read_dir(root.join("sessions").join(&held.id).join("attachments")).unwrap().count();
     sessions.stop(&held.id).await.unwrap();
     let count = |id: &str| fs::read_dir(root.join("sessions").join(id).join("attachments")).map(|d| d.count()).unwrap_or(0);
     let kept = count(&held.id);
     let item = sessions.list().into_iter().find(|m| m.id == held.id).unwrap().queue[0].id.clone();
-    sessions.queue(&held.id, &item, QueueAction::Cancel).await.unwrap();
+    sessions.queue(&held.id, &item, QueueAction::Cancel, false).await.unwrap();
     let (left_idle, left_held) = (count(&idle.id), count(&held.id));
     let busy = busy.unwrap();
     sessions.stop(&busy.id).await.unwrap();
@@ -192,10 +192,10 @@ async fn t110_a_skill_reaches_the_agent_as_one_text_block_and_the_thread_keeps_i
     ely::skills::set(&root, "off", false).unwrap();
     let meta = sessions.create(new(&project, "use it", vec![Attach::Skill { name: "demo".into() }])).unwrap();
     settled(&sessions, &meta.id).await;
-    sessions.send(&meta.id, "again".into(), vec![Attach::Skill { name: "only".into() }]).unwrap();
+    sessions.send(&meta.id, "again".into(), vec![Attach::Skill { name: "only".into() }], false).unwrap();
     settled(&sessions, &meta.id).await;
-    let off = sessions.send(&meta.id, "x".into(), vec![Attach::Skill { name: "off".into() }]).map_err(|e| e.to_string());
-    let missing = sessions.send(&meta.id, "x".into(), vec![Attach::Skill { name: "nope".into() }]);
+    let off = sessions.send(&meta.id, "x".into(), vec![Attach::Skill { name: "off".into() }], false).map_err(|e| e.to_string());
+    let missing = sessions.send(&meta.id, "x".into(), vec![Attach::Skill { name: "nope".into() }], false);
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
@@ -225,7 +225,7 @@ async fn t110_a_skill_turned_off_while_the_turn_waits_for_its_config_is_not_sent
     settled(&sessions, &meta.id).await;
     fs::write(gate.join("hold-m2"), b"1").unwrap();
     sessions.set_config(&meta.id, Some("m2".into()), None, None).unwrap();
-    sessions.send(&meta.id, "use it".into(), vec![Attach::Skill { name: "demo".into() }]).unwrap();
+    sessions.send(&meta.id, "use it".into(), vec![Attach::Skill { name: "demo".into() }], false).unwrap();
     let start = Instant::now();
     while !gate.join("entered-m2").exists() {
         assert!(start.elapsed() < Duration::from_secs(30), "the model switch never reached the gate");
@@ -256,7 +256,7 @@ async fn t114_a_local_refusal_naming_a_rate_limit_is_no_usage_limit() {
     settled(&sessions, &meta.id).await;
     fs::write(gate.join("hold-m2"), b"1").unwrap();
     sessions.set_config(&meta.id, Some("m2".into()), None, None).unwrap();
-    sessions.send(&meta.id, "use it".into(), vec![Attach::Skill { name: "rate limit".into() }]).unwrap();
+    sessions.send(&meta.id, "use it".into(), vec![Attach::Skill { name: "rate limit".into() }], false).unwrap();
     let start = Instant::now();
     while !gate.join("entered-m2").exists() {
         assert!(start.elapsed() < Duration::from_secs(30), "the model switch never reached the gate");

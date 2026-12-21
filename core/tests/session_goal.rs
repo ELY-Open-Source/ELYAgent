@@ -437,7 +437,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
         settings.set_agent(&decl.id, true, &found).unwrap();
     }
     let sessions = Sessions::open(&s1, settings.clone()).unwrap();
-    let created = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "login".into(), model: None, level: None, text: "old goal".into(), swarm: None, goal: true, permission: Default::default(), automation: None }).unwrap();
+    let created = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "login".into(), model: None, level: None, text: "old goal".into(), swarm: None, goal: true, permission: Default::default(), automation: None, remote: false }).unwrap();
     let start = Instant::now();
     loop {
         let m = sessions.list().into_iter().find(|m| m.id == created.id).unwrap();
@@ -475,7 +475,7 @@ async fn crash_right_after_retry_wait_replace_waits_for_new_goal_on_restart() {
     assert!(evs_before.iter().all(|e| !matches!(&e.kind, Kind::User { text, .. } if text == "Continue")), "unexpected auto-Continue: {evs_before:?}");
 
     // Sending a fresh user message after restart delivers goal_replace.md cleanly.
-    reopened.send(&created.id, "brand new goal".into(), Vec::new()).unwrap();
+    reopened.send(&created.id, "brand new goal".into(), Vec::new(), false).unwrap();
     let t0 = Instant::now();
     loop {
         let m = reopened.list().into_iter().find(|m| m.id == created.id).unwrap();
@@ -519,7 +519,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     let sessions = Sessions::open(&s1, settings.clone()).unwrap();
 
     // Case 1: retry wait -> set_goal(off) -> set_goal(on) -> set_config WITHOUT yielding must keep disk at Waiting/no pending.
-    let c1 = sessions.create(New { attach: Vec::new(), dir: work1, agent: "login".into(), model: None, level: None, text: "old".into(), swarm: None, goal: true, permission: Default::default(), automation: None }).unwrap();
+    let c1 = sessions.create(New { attach: Vec::new(), dir: work1, agent: "login".into(), model: None, level: None, text: "old".into(), swarm: None, goal: true, permission: Default::default(), automation: None, remote: false }).unwrap();
     let t0 = Instant::now();
     loop {
         if sessions.list().into_iter().any(|m| m.id == c1.id && m.retry_at.is_some()) {
@@ -556,7 +556,7 @@ async fn retry_wait_off_then_on_and_stop_never_resurrect_running_on_disk() {
     re1.delete(&c1.id).await.unwrap();
 
     // Case 2: normal stop() on a running Goal session commits Waiting/no pending to disk immediately before finish() completes.
-    let c2 = sessions.create(New { attach: Vec::new(), dir: work2, agent: "slow".into(), model: None, level: None, text: "work".into(), swarm: None, goal: true, permission: Default::default(), automation: None }).unwrap();
+    let c2 = sessions.create(New { attach: Vec::new(), dir: work2, agent: "slow".into(), model: None, level: None, text: "work".into(), swarm: None, goal: true, permission: Default::default(), automation: None, remote: false }).unwrap();
     tokio::time::sleep(Duration::from_millis(250)).await;
     let stop_fut = sessions.stop(&c2.id);
     tokio::pin!(stop_fut);
@@ -640,7 +640,7 @@ async fn a_goal_turn_resumed_past_its_limit_is_held_back() {
     settings.set_checks(&fast, pass_checks());
     settings.set_agent("fast", true, &[Found { id: "fast".into(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
     let sessions = Sessions::open(&root, settings.clone()).unwrap();
-    let created = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "fast".into(), model: None, level: None, text: "hi".into(), swarm: None, goal: false, permission: Default::default(), automation: None }).unwrap();
+    let created = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "fast".into(), model: None, level: None, text: "hi".into(), swarm: None, goal: false, permission: Default::default(), automation: None, remote: false }).unwrap();
     let start = Instant::now();
     while sessions.list().into_iter().find(|m| m.id == created.id).unwrap().status == Status::Running {
         assert!(start.elapsed() < WAIT, "first turn never ended");
@@ -670,7 +670,7 @@ async fn a_goal_turn_resumed_past_its_limit_is_held_back() {
     };
     let events = ely::store::read(&thread, 0, usize::MAX).unwrap();
     reopened.set_goal(&created.id, true, false, Some(ely::protocol::GoalLimit { turns: Some(3), tokens: None })).unwrap();
-    reopened.send(&created.id, "more".into(), Vec::new()).unwrap();
+    reopened.send(&created.id, "more".into(), Vec::new(), false).unwrap();
     let t1 = Instant::now();
     while reopened.list().into_iter().find(|m| m.id == created.id).unwrap().status != Status::Stuck {
         assert!(t1.elapsed() < WAIT, "raised limit never reached: {:?} {:?}", reopened.list(), ely::store::read(&thread, 0, usize::MAX).unwrap());
@@ -733,9 +733,9 @@ async fn t114_goal_waits_out_a_usage_limit_across_a_restart_and_retries_behind_t
     settings.set_agent("capped", true, &[Found { id: "capped".into(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
     let first = dir.join("s1");
     let sessions = Sessions::open(&first, settings.clone()).unwrap();
-    let id = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "capped".into(), model: None, level: None, text: "build it".into(), swarm: None, goal: true, permission: Default::default(), automation: None }).unwrap().id;
+    let id = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: "capped".into(), model: None, level: None, text: "build it".into(), swarm: None, goal: true, permission: Default::default(), automation: None, remote: false }).unwrap().id;
     let waiting = until(&sessions, &id, "never waited out the limit", |m| m.retry_at.is_some()).await;
-    sessions.send(&id, "later".into(), Vec::new()).unwrap();
+    sessions.send(&id, "later".into(), Vec::new(), false).unwrap();
     let held = until(&sessions, &id, "the message never queued", |m| m.queue.len() == 1).await;
     let disk: Value = serde_json::from_str(&fs::read_to_string(first.join(&id).join("session.json")).unwrap()).unwrap();
 

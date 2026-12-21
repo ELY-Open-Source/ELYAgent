@@ -27,7 +27,7 @@ fn open(root: &Path) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, text: &str) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None, remote: false }
 }
 
 fn meta(sessions: &Sessions, id: &str) -> Meta {
@@ -61,15 +61,15 @@ async fn queued_messages_can_be_edited_moved_cancelled_sent_now_and_outlive_stop
     let sessions = open(&root);
     let s = sessions.create(new(&root, "SLOW first")).unwrap();
     for text in ["a", "b", "c", "d"] {
-        sessions.send(&s.id, text.into(), Vec::new()).unwrap();
+        sessions.send(&s.id, text.into(), Vec::new(), false).unwrap();
     }
     let queued = meta(&sessions, &s.id);
     let id = |m: &Meta, text: &str| m.queue.iter().find(|q| q.text == text).unwrap().id.clone();
-    sessions.queue(&s.id, &id(&queued, "b"), QueueAction::Edit { text: "b2".into() }).await.unwrap();
-    sessions.queue(&s.id, &id(&queued, "c"), QueueAction::Move { to: 0 }).await.unwrap();
-    let cancelled = sessions.queue(&s.id, &id(&queued, "d"), QueueAction::Cancel).await.unwrap();
-    let far = sessions.queue(&s.id, &id(&queued, "a"), QueueAction::Move { to: 3 }).await;
-    let unknown = sessions.queue(&s.id, "nope", QueueAction::Cancel).await;
+    sessions.queue(&s.id, &id(&queued, "b"), QueueAction::Edit { text: "b2".into() }, false).await.unwrap();
+    sessions.queue(&s.id, &id(&queued, "c"), QueueAction::Move { to: 0 }, false).await.unwrap();
+    let cancelled = sessions.queue(&s.id, &id(&queued, "d"), QueueAction::Cancel, false).await.unwrap();
+    let far = sessions.queue(&s.id, &id(&queued, "a"), QueueAction::Move { to: 3 }, false).await;
+    let unknown = sessions.queue(&s.id, "nope", QueueAction::Cancel, false).await;
     sessions.stop(&s.id).await.unwrap();
     let stopped = meta(&sessions, &s.id);
     idle(&sessions).await;
@@ -77,14 +77,14 @@ async fn queued_messages_can_be_edited_moved_cancelled_sent_now_and_outlive_stop
 
     let sessions = open(&root);
     let reopened = meta(&sessions, &s.id);
-    let sent = sessions.queue(&s.id, &id(&reopened, "a"), QueueAction::Send).await.unwrap();
+    let sent = sessions.queue(&s.id, &id(&reopened, "a"), QueueAction::Send, false).await.unwrap();
     let alone = until(&sessions, &s.id, |m| m.status != Status::Running).await;
-    sessions.send(&s.id, "SLOW second".into(), Vec::new()).unwrap();
+    sessions.send(&s.id, "SLOW second".into(), Vec::new(), false).unwrap();
     until(&sessions, &s.id, |m| m.status == Status::Running).await;
-    sessions.send(&s.id, "e".into(), Vec::new()).unwrap();
-    sessions.send(&s.id, "f".into(), Vec::new()).unwrap();
+    sessions.send(&s.id, "e".into(), Vec::new(), false).unwrap();
+    sessions.send(&s.id, "f".into(), Vec::new(), false).unwrap();
     let running = meta(&sessions, &s.id);
-    let kept = sessions.queue(&s.id, &id(&running, "e"), QueueAction::Send).await.unwrap();
+    let kept = sessions.queue(&s.id, &id(&running, "e"), QueueAction::Send, false).await.unwrap();
     let after = until(&sessions, &s.id, |m| m.status != Status::Running).await;
     let thread = users(&sessions, &s.id);
     sessions.delete(&s.id).await.unwrap();
@@ -109,11 +109,11 @@ async fn the_queue_is_capped_so_session_lists_fit_one_reply() {
     let sessions = open(&root);
     let s = sessions.create(new(&root, "SLOW first")).unwrap();
     let big = "x".repeat(40 << 10);
-    sessions.send(&s.id, big.clone(), Vec::new()).unwrap();
-    let over = sessions.send(&s.id, big.clone(), Vec::new());
-    sessions.send(&s.id, "small".into(), Vec::new()).unwrap();
+    sessions.send(&s.id, big.clone(), Vec::new(), false).unwrap();
+    let over = sessions.send(&s.id, big.clone(), Vec::new(), false);
+    sessions.send(&s.id, "small".into(), Vec::new(), false).unwrap();
     let small = meta(&sessions, &s.id).queue[1].id.clone();
-    let edit = sessions.queue(&s.id, &small, QueueAction::Edit { text: big }).await;
+    let edit = sessions.queue(&s.id, &small, QueueAction::Edit { text: big }, false).await;
     let kept = meta(&sessions, &s.id);
     sessions.stop(&s.id).await.unwrap();
     sessions.delete(&s.id).await.unwrap();
@@ -130,15 +130,15 @@ async fn a_message_being_sent_now_cannot_be_changed_and_its_sender_hears_it_went
     let root = workdir("queue-send");
     let sessions = open(&root);
     let s = sessions.create(new(&root, "SLOW first")).unwrap();
-    sessions.send(&s.id, "e".into(), Vec::new()).unwrap();
+    sessions.send(&s.id, "e".into(), Vec::new(), false).unwrap();
     let item = meta(&sessions, &s.id).queue[0].id.clone();
     let sending = tokio::spawn({
         let (sessions, id, item) = (sessions.clone(), s.id.clone(), item.clone());
-        async move { sessions.queue(&id, &item, QueueAction::Send).await }
+        async move { sessions.queue(&id, &item, QueueAction::Send, false).await }
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let cancel = sessions.queue(&s.id, &item, QueueAction::Cancel).await;
-    let again = sessions.queue(&s.id, &item, QueueAction::Send).await;
+    let cancel = sessions.queue(&s.id, &item, QueueAction::Cancel, false).await;
+    let again = sessions.queue(&s.id, &item, QueueAction::Send, false).await;
     let sent = sending.await.unwrap();
     until(&sessions, &s.id, |m| m.status != Status::Running).await;
     let thread = users(&sessions, &s.id);
@@ -163,7 +163,7 @@ async fn full_queues_in_many_sessions_are_all_kept_and_listed_page_by_page() {
         std::fs::create_dir_all(&dir).unwrap();
         let s = sessions.create(new(&dir, "SLOW first")).unwrap();
         ids.push(s.id.clone());
-        sent.push(sessions.send(&s.id, text.clone(), Vec::new()).map_err(|e| e.to_string()));
+        sent.push(sessions.send(&s.id, text.clone(), Vec::new(), false).map_err(|e| e.to_string()));
     }
     let (mut pages, mut after, mut listed) = (Vec::new(), None::<String>, Vec::new());
     loop {

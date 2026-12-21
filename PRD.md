@@ -126,7 +126,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 
 **MCP。** 配置存在该机器的 `~/.config/ely/mcp.json`，形状与 Claude Code 的 `mcpServers` 相同，便于粘贴：stdio 服务器写 `command`、`args`、`env`，http 与 sse 服务器写 `type`、`url`、`headers`；值里的 `${变量}` 取 Core 进程的环境变量（桌面应用拉起的 Core 读不到 shell 配置文件里设的变量）；每个服务器可单独停用。Core 在主会话的 `session/new` 与 `session/load` 时把启用的服务器交给 agent，不交给 Worker 与追问（`session/fork`）：实验 10 里三个主力在 Worker 会话模式下（追问也切到这个模式）调用 Core 交的 MCP 工具都先请求权限，类别 other 或 execute，只读规则全部拒绝，交了也用不了；agent 自带的 MCP 服务器见「权限」；http 与 sse 只交给在 `initialize` 声明支持的 agent。缺变量或 agent 不支持的服务器不交，日志记原因，设置页标出。设置页可检查一个服务器：启动或连上它，做 MCP 握手并列出工具，失败时原样显示错误。前端读到的配置里，`env` 与 `headers` 的字面值换成掩码（`${变量}` 原样），保存时掩码保留原值，密钥不离开这台机器；只有该服务器其余字段（`command`、`args`、`url`、`type` 与 `env`、`headers` 的非掩码项）都没改时才保留，否则保存与检查被拒，要求重填密钥。配置里 Ely 不认识的字段原样保留并写回，不掩码（文件只本机可读），也不妨碍开会话。
 
-**Ely 的 MCP 服务器。** `ely mcp` 是给 agent 用的 stdio MCP 服务器，Core 只把它交给主会话（命令是 Core 自身的路径加 `mcp`，环境变量 `ELY_SESSION` 是会话 id），Worker 与追问不带。工具 4 个：`automation_create`、`automation_list`、`automation_delete` 经本机回环调 Core（凭 `core.json` 的令牌），只管该会话所在文件夹的自动化；自动化开的会话调用 `automation_create` 时 Core 拒绝，防止自我复制；当前一轮的提示词来自远程连接（见「连接」的远程设备）时同样拒绝；`use_skill` 按名字返回技能正文与技能文件夹路径，工具说明里列出已启用技能的名字与说明。
+**Ely 的 MCP 服务器。** `ely mcp` 是给 agent 用的 stdio MCP 服务器，Core 只把它交给主会话（命令是 Core 自身的路径加 `mcp`，环境变量 `ELY_SESSION` 是会话 id），Worker 与追问不带。工具 4 个：`automation_create`、`automation_list`、`automation_delete` 经本机回环调 Core（凭 `core.json` 的令牌），只管该会话所在文件夹的自动化；自动化开的会话调用 `automation_create` 时 Core 拒绝，防止自我复制；最近一轮用户提示词来自远程连接（见「连接」的远程设备）时 `automation_create` 与 `automation_delete` 同样拒绝；`use_skill` 按名字返回技能正文与技能文件夹路径，工具说明里列出已启用技能的名字与说明。
 
 **技能。** 一个技能是一个文件夹，里面的 `SKILL.md` 以 YAML 头的 `name` 与 `description` 开头。每个 agent 读它自己的技能目录：Claude Code 是 `.claude/skills`，其余 agent 是 `.agents/skills`；Core 按会话的 agent 读两处：`~/<目录>/<名>/SKILL.md` 与会话文件夹的 `<目录>/<名>/SKILL.md`，同名时会话文件夹的优先。目录按 agent 区分是 agent 自己的约定，不是 ACP 能力，所以按 agent 判定。停用的名字按目录分别存在 `~/.config/ely/skills.json`，只影响 Ely 的 `/` 菜单与 `use_skill`，不影响 agent 原生加载这些技能。消息带技能附件时，Core 把 SKILL.md 正文（≤ 64 KiB）与技能文件夹路径作为一个文本块发给 agent；线程里只记技能名。
 
@@ -262,7 +262,7 @@ writer: agy gemini-4-neon medium
 
 **一键部署。** 桌面连接页的部署键调本机 Core 的 `link.deploy`：Core 把编进 `ely` 的 hub 源码与 `wrangler.jsonc`（`include_str!`）写到 `<数据目录>/hub/`，用钉住版本的 wrangler（`npx -y wrangler@<版本>`，不弹终端窗口）先登录（打开浏览器，等待可取消），再部署；已有 `HUB_SECRET` 时复用，没有才生成并写入 Worker 的 secret；从 wrangler 的输出取 hub 地址，凭 secret 取配对码配对本机，再取一个配对码给手机，连接页显示 hub 地址与它。wrangler 在非交互下的提问（多账号、首次注册 workers.dev 子域）与没有 `npx` 时，原样报错。再部署一次不换 secret，已配对的设备不受影响。
 
-**远程设备。** 经 hub 或 tailnet 连进来的设备与本机用户一样能让 agent 跑命令（发提示词并自己批准），分级不是沙箱。分级只保证 Ely 自己的持久配置不被远程改：协议一节列出的设置与自动化写操作只接受本机回环连接；提示词来自远程连接的一轮里，agent 经 `automation_create` 建自动化被拒，所以吊销设备后不会留下它建的定时运行。远程照常能用 `auto` 权限、回退、git 区与立即运行已有自动化。
+**远程设备。** 经 hub 或 tailnet 连进来的设备与本机用户一样能让 agent 跑命令（发提示词并自己批准），分级不是沙箱。分级只保证 Ely 自己的持久配置不被远程改：协议一节列出的设置与自动化写操作只接受本机回环连接；提示词来自远程连接的一轮里（之后的 Goal 续发轮同样），agent 经 `automation_create` 建、经 `automation_delete` 删自动化被拒，所以吊销设备后不会留下它建的定时运行。远程照常能用 `auto` 权限、回退、git 区与立即运行已有自动化。
 
 **Tailscale。** 节点内嵌在 Ely 里，登录在 Ely 里完成，机器和手机都不需要安装 Tailscale 应用。
 
@@ -374,7 +374,7 @@ writer: agy gemini-4-neon medium
 
 **用户问题、安全复查与设计（2026-12-20）**
 
-61. 远程连接调用 `agents.update`、`agents.login`、`workflows.save`、`workflows.delete`、`mcp.save`、`mcp.check`、`automations.save`、`automations.delete`、`link.get`、`link.set`、`link.deploy` 回 forbidden，本机回环通过；提示词来自远程连接的一轮里 agent 经 `automation_create` 建自动化被拒，本机发的一轮照常可建。
+61. 远程连接调用 `agents.update`、`agents.login`、`workflows.save`、`workflows.delete`、`mcp.save`、`mcp.check`、`automations.save`、`automations.delete`、`link.get`、`link.set`、`link.deploy` 回 forbidden，本机回环通过；提示词来自远程连接的一轮里 agent 经 `automation_create` 建、`automation_delete` 删自动化被拒，本机发的一轮照常可建。
 62. 会话文件夹的仓库配置了 `core.fsmonitor`、本地 filter 与 textconv 时，检查点、回退、文件树、diff 与 git 区读状态都不执行它们；全局 filter 照常。
 63. 一轮删除 `.gitignore` 或放宽忽略规则后回退：此前被忽略的文件仍在，`.gitignore` 回到该轮开始前，该轮的改动撤掉；撤销后回到回退前。回退进行中，包含或被包含文件夹里的会话不开新轮；回退后手动改过文件时撤销被拒并报出；回退中途 Core 被杀，重启后可撤销状态与 undo ref 一致。
 64. `checkout -b feature origin/main` 后在 git 区推送：远端 `main` 不动，远端出现 `feature` 并设为上游；推送前 git 区显示目标分支名。

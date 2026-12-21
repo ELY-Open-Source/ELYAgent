@@ -32,7 +32,7 @@ fn enabled(decls: Vec<Decl>) -> Settings {
 }
 
 fn new(dir: &Path, agent: &str, text: &str) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Default::default(), automation: None }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Default::default(), automation: None, remote: false }
 }
 
 #[tokio::test]

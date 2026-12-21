@@ -26,7 +26,7 @@ fn settings(agents: &[(&str, Vec<String>)]) -> Settings {
 }
 
 fn new(dir: &Path, agent: &str, swarm: Option<Swarm>) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: "hi".to_owned(), swarm, goal: false, permission: Default::default(), automation: None }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: "hi".to_owned(), swarm, goal: false, permission: Default::default(), automation: None, remote: false }
 }
 
 async fn waiting(sessions: &Sessions, id: &str) {
@@ -89,7 +89,7 @@ async fn t109_t113_main_sessions_get_ely_mcp_and_the_enabled_servers_the_agent_t
     idle(&sessions).await;
     drop(sessions);
     let sessions = Sessions::open(&root.join("sessions"), settings(&agents)).unwrap();
-    sessions.send(&main.id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&main.id, "again".into(), Vec::new(), false).unwrap();
     waiting(&sessions, &main.id).await;
     let mains = logged(&main_log, 4).await;
     for id in [&main.id, &plain.id] {

@@ -52,7 +52,7 @@ fn open(root: &Path, agent: &Path, agents: &[(String, Vec<String>)]) -> Arc<Sess
 }
 
 fn new(project: &Path, agent: &str) -> New {
-    New { attach: Vec::new(), dir: project.to_owned(), agent: agent.into(), model: None, level: None, text: "`touch a.txt`".into(), swarm: None, goal: false, permission: Permission::Ask, automation: None }
+    New { attach: Vec::new(), dir: project.to_owned(), agent: agent.into(), model: None, level: None, text: "`touch a.txt`".into(), swarm: None, goal: false, permission: Permission::Ask, automation: None, remote: false }
 }
 
 fn kill(agent: &Path) -> Result<(), String> {

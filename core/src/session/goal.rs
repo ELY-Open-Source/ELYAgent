@@ -158,6 +158,9 @@ pub struct Run {
     /// The user renamed the session, so generated titles no longer replace it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub renamed: bool,
+    /// The last user turn's prompt came over a remote connection; Goal turns after it keep it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote: bool,
     /// The title was generated, so a restart keeps it whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub titled: bool,

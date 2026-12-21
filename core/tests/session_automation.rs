@@ -36,7 +36,7 @@ fn saved(root: &Path, dir: &Path) -> String {
 }
 
 fn new(dir: &Path, text: &str, automation: Option<&str>) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: automation.map(str::to_owned) }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: automation.map(str::to_owned), remote: false }
 }
 
 async fn settled(sessions: &Sessions, id: &str) -> Meta {
@@ -93,7 +93,7 @@ async fn t112_a_run_ends_its_agent_after_its_turn_and_only_the_newest_20_runs_st
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let person_alive = alive(pid(&person));
-    sessions.send(&run.id, "second".into(), Vec::new()).unwrap();
+    sessions.send(&run.id, "second".into(), Vec::new(), false).unwrap();
     settled(&sessions, &run.id).await;
     let resumed = std::fs::read_to_string(sessions.thread_path(&run.id, "main").unwrap()).unwrap();
     git(&many, &["init", "-q"]);
@@ -124,7 +124,7 @@ async fn t112_a_run_ends_its_agent_after_its_turn_and_only_the_newest_20_runs_st
     let late = sessions.create(new(&many, "SLOW late", Some(many_auto.as_str()))).unwrap();
     automations::delete(&root.join("data"), &jiff::tz::TimeZone::UTC, &many_auto).unwrap();
     let late = settled(&sessions, &late.id).await;
-    sessions.send(&ids[2], "again".into(), Vec::new()).unwrap();
+    sessions.send(&ids[2], "again".into(), Vec::new(), false).unwrap();
     settled(&sessions, &ids[2]).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let late_alive = alive(pid(&late));

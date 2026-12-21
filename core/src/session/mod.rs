@@ -214,6 +214,8 @@ pub struct New {
     pub goal: bool,
     pub permission: Permission,
     pub automation: Option<String>,
+    /// The first message came over a remote connection.
+    pub remote: bool,
 }
 
 #[derive(Debug)]
@@ -889,7 +891,7 @@ impl Sessions {
         };
         info!(session = %id, dir = %meta.dir.display(), agent = %meta.agent, "session created");
         live.insert(id.clone(), Live::new(meta, thread, seats, self.notes.clone(), self.rev.clone()));
-        if let Err(e) = self.start(&mut live, &id, vec![Message { text: new.text, files }], Duration::ZERO, Origin::User, &[]) {
+        if let Err(e) = self.start(&mut live, &id, vec![Message { text: new.text, files, remote: new.remote }], Duration::ZERO, Origin::User, &[]) {
             drop(live.remove(&id));
             if let Err(r) = discard(&home) {
                 error!(dir = %home.display(), error = %format!("{r:#}"), "cannot remove a session whose first message failed");

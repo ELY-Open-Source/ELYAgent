@@ -38,36 +38,44 @@ fn signed(mime: &str, bytes: &[u8]) -> bool {
 pub struct Message {
     pub text: String,
     pub files: Vec<Attached>,
+    /// Sent over a remote connection, so its turn cannot change Ely's automations.
+    pub remote: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Wire {
     Text(String),
-    Full { text: String, files: Vec<Attached> },
+    Full {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<Attached>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remote: bool,
+    },
 }
 
 impl From<Wire> for Message {
     fn from(w: Wire) -> Self {
         match w {
-            Wire::Text(text) => Self { text, files: Vec::new() },
-            Wire::Full { text, files } => Self { text, files },
+            Wire::Text(text) => Self { text, files: Vec::new(), remote: false },
+            Wire::Full { text, files, remote } => Self { text, files, remote },
         }
     }
 }
 
 impl From<Message> for Wire {
     fn from(m: Message) -> Self {
-        match m.files.is_empty() {
+        match m.files.is_empty() && !m.remote {
             true => Self::Text(m.text),
-            false => Self::Full { text: m.text, files: m.files },
+            false => Self::Full { text: m.text, files: m.files, remote: m.remote },
         }
     }
 }
 
 impl From<String> for Message {
     fn from(text: String) -> Self {
-        Self { text, files: Vec::new() }
+        Self { text, files: Vec::new(), remote: false }
     }
 }
 
@@ -139,7 +147,7 @@ pub(super) fn store(home: &Path, ready: Vec<Ready>) -> Result<Vec<Attached>, Ses
         match a {
             Ok(a) => done.push(a),
             Err(e) => {
-                discard(home, &[Message { text: String::new(), files: done }]);
+                discard(home, &[Message { text: String::new(), files: done, remote: false }]);
                 return Err(e);
             }
         }

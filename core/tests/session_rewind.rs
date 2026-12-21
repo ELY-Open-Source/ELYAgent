@@ -30,7 +30,7 @@ fn open(sessions: &Path) -> Arc<Sessions> {
 }
 
 fn new(dir: &Path, text: &str) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None, remote: false }
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -137,20 +137,20 @@ async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone()
     fs::write(project.join("ignored.txt"), "keep\n").unwrap();
     fs::write(project.join(".gitignore"), "ignored.txt\n*.log\nx.txt\n").unwrap();
     fs::write(project.join("x.txt"), "x2\n").unwrap();
-    sessions.send(&meta.id, "make `touch c.txt`".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "make `touch c.txt`".into(), Vec::new(), false).unwrap();
     settled(&sessions, &meta.id).await;
 
     let first = sessions.turn_diff(&meta.id, 1).await.unwrap();
     let second = sessions.turn_diff(&meta.id, 2).await.unwrap();
     let missing = sessions.turn_diff(&meta.id, 9).await;
-    sessions.send(&meta.id, "SLOW wait".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "SLOW wait".into(), Vec::new(), false).unwrap();
     let running = sessions.rewind(&meta.id, Some(1)).await;
     settled(&sessions, &meta.id).await;
     sessions.rewind(&meta.id, Some(1)).await.unwrap();
     let rewound = files(&project);
     let marked = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable;
     let thread_kept = kinds(&sessions, &meta.id).len();
-    sessions.send(&meta.id, "after".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "after".into(), Vec::new(), false).unwrap();
     settled(&sessions, &meta.id).await;
     let prompted = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap().undoable;
     let late = sessions.rewind(&meta.id, None).await;
@@ -163,7 +163,7 @@ async fn turns_have_checkpoints_their_own_diff_and_a_rewind_that_can_be_undone()
     let locked = sessions.rewind(&meta.id, None).await;
     fs::remove_file(&lock).unwrap();
     let undone = files(&project);
-    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "again".into(), Vec::new(), false).unwrap();
     settled(&sessions, &meta.id).await;
     let staged = git(&project, &["diff", "--cached", "--name-only"]);
     let head_after = git(&project, &["rev-parse", "HEAD"]);
@@ -299,7 +299,7 @@ async fn a_rewind_that_fails_part_way_can_be_undone() {
     let meta = sessions.create(new(&project, "hi")).unwrap();
     settled(&sessions, &meta.id).await;
     write("two\n");
-    sessions.send(&meta.id, "two".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "two".into(), Vec::new(), false).unwrap();
     settled(&sessions, &meta.id).await;
     write("three\n");
     sessions.rewind(&meta.id, Some(2)).await.unwrap();
@@ -391,7 +391,7 @@ async fn an_undo_deletes_files_the_rewind_brought_back_and_a_prompt_ends_it() {
     let undone = sessions.rewind(&meta.id, None).await;
     let gone = !project.join("a.txt").exists();
     sessions.rewind(&meta.id, Some(1)).await.unwrap();
-    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "again".into(), Vec::new(), false).unwrap();
     let offered = settled(&sessions, &meta.id).await.undoable;
     let late = sessions.rewind(&meta.id, None).await;
     let kept = project.join("a.txt").exists();
@@ -443,7 +443,7 @@ async fn a_rewind_that_changes_nothing_keeps_the_earlier_undo() {
     let meta = sessions.create(new(&project, "hi")).unwrap();
     settled(&sessions, &meta.id).await;
     fs::write(&b, "v2\n").unwrap();
-    sessions.send(&meta.id, "two".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "two".into(), Vec::new(), false).unwrap();
     settled(&sessions, &meta.id).await;
     fs::write(&b, "v3\n").unwrap();
     sessions.rewind(&meta.id, Some(2)).await.unwrap();
@@ -482,7 +482,7 @@ async fn delete_removes_checkpoints_from_every_repository_and_all_or_none() {
     git(&sub, &["add", "-A"]);
     git(&sub, &["commit", "-q", "-m", "own"]);
     for text in ["two", "three"] {
-        sessions.send(&meta.id, text.into(), Vec::new()).unwrap();
+        sessions.send(&meta.id, text.into(), Vec::new(), false).unwrap();
         settled(&sessions, &meta.id).await;
     }
     let names = |dir: &Path| git(dir, &["for-each-ref", "--format=%(refname)", &format!("refs/ely/{}/", meta.id)]);
@@ -539,17 +539,17 @@ async fn a_git_write_holds_off_turns_and_rewinds_until_it_ends() {
     settled(&sessions, &other.id).await;
     fs::create_dir(project.join("sub")).unwrap();
     let read = sessions.git_check(&meta.id, false).unwrap();
-    let during_read = sessions.send(&meta.id, "read".into(), Vec::new());
+    let during_read = sessions.send(&meta.id, "read".into(), Vec::new(), false);
     settled(&sessions, &meta.id).await;
     drop(read);
     let write = sessions.git_check(&meta.id, true).unwrap();
-    let sent = sessions.send(&meta.id, "during".into(), Vec::new());
+    let sent = sessions.send(&meta.id, "during".into(), Vec::new(), false);
     let rewound = sessions.rewind(&meta.id, Some(1)).await;
-    let beside = sessions.send(&other.id, "beside".into(), Vec::new());
+    let beside = sessions.send(&other.id, "beside".into(), Vec::new(), false);
     let inside = sessions.create(new(&project.join("sub"), "inside"));
     let deleted = sessions.delete(&meta.id).await;
     drop(write);
-    let after = sessions.send(&meta.id, "after".into(), Vec::new());
+    let after = sessions.send(&meta.id, "after".into(), Vec::new(), false);
     settled(&sessions, &meta.id).await;
     for id in [&meta.id, &other.id] {
         sessions.delete(id).await.unwrap();

@@ -36,7 +36,7 @@ fn enabled(decls: Vec<Decl>) -> Settings {
 }
 
 fn new(dir: &Path, agent: &str, text: &str) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Default::default(), automation: None }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: agent.to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Default::default(), automation: None, remote: false }
 }
 
 fn status(sessions: &Sessions, id: &str) -> Status {
@@ -122,9 +122,9 @@ async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_an
     let session_json = root.join("sessions").join(&meta.id).join("session.json");
     let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_json).unwrap()).unwrap();
     sessions.set_settings(enabled(vec![stub("stub", &["--load", load])]));
-    sessions.send(&meta.id, "crash".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "crash".into(), Vec::new(), false).unwrap();
     wait_for(&sessions, &meta.id, Status::Stuck).await;
-    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "again".into(), Vec::new(), false).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let fresh = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
     let resaved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&session_json).unwrap()).unwrap();
@@ -186,7 +186,7 @@ async fn one_running_session_per_directory_and_stop_waits() {
     let not_dir = sessions.create(new(&root.join("missing"), "stub", "x")).err();
     let slow = sessions.create(new(&project, "slow", "long")).unwrap();
     let busy = sessions.create(new(&project.join("."), "stub", "second")).err();
-    let queued = sessions.send(&slow.id, "more".into(), Vec::new());
+    let queued = sessions.send(&slow.id, "more".into(), Vec::new(), false);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let refused_running = !sessions.close_if_idle();
     let started = Instant::now();
@@ -195,7 +195,7 @@ async fn one_running_session_per_directory_and_stop_waits() {
     let quick = sessions.create(new(&project, "stub", "second")).unwrap();
     wait_for(&sessions, &quick.id, Status::Waiting).await;
     let closed_idle = sessions.close_if_idle();
-    let after_close = sessions.send(&quick.id, "third".into(), Vec::new()).err();
+    let after_close = sessions.send(&quick.id, "third".into(), Vec::new(), false).err();
     let slow_events = kinds(&sessions, &slow.id);
     let delete_after_close = sessions.delete(&quick.id).await.err();
     idle(&sessions).await;
@@ -283,7 +283,7 @@ async fn login_and_disabled_agents_leave_a_typed_error() {
     let mut off = agents();
     off.set_agent("crash", false, &[]).unwrap();
     sessions.set_settings(off);
-    sessions.send(&meta.id, "second".to_owned(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "second".to_owned(), Vec::new(), false).unwrap();
     wait_for(&sessions, &meta.id, Status::Stuck).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -409,7 +409,7 @@ async fn stop_and_delete_together_end_the_turn_and_remove_everything() {
     let meta = sessions.create(new(&root.join("."), "slow", "long")).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let (stopped, deleted) = tokio::join!(sessions.stop(&meta.id), sessions.delete(&meta.id));
-    let again = sessions.send(&meta.id, "x".into(), Vec::new()).err();
+    let again = sessions.send(&meta.id, "x".into(), Vec::new(), false).err();
     let left = names(&root.join("sessions"));
     let listed = sessions.list();
     let resolved = fs::canonicalize(&meta.dir).unwrap() == fs::canonicalize(&root).unwrap();
@@ -432,7 +432,7 @@ async fn abandoned_delete_leaves_the_session_usable() {
         std::future::poll_fn(|cx| Poll::Ready(delete.as_mut().poll(cx).is_pending())).await
     };
     wait_for(&sessions, &meta.id, Status::Waiting).await;
-    let resent = sessions.send(&meta.id, "again".into(), Vec::new());
+    let resent = sessions.send(&meta.id, "again".into(), Vec::new(), false);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let started = Instant::now();
     sessions.stop(&meta.id).await.unwrap();
@@ -469,8 +469,8 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
     fs::create_dir(&queue).unwrap();
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "2"]), stub("acked", &["--ack", "--slow", "3"])])).unwrap();
     let meta = sessions.create(new(&queue, "slow", "first")).unwrap();
-    sessions.send(&meta.id, "second".into(), Vec::new()).unwrap();
-    sessions.send(&meta.id, "third".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "second".into(), Vec::new(), false).unwrap();
+    sessions.send(&meta.id, "third".into(), Vec::new(), false).unwrap();
     let held = sessions.create(goal(&root, "acked", "SLOW goal")).unwrap();
     let start = Instant::now();
     while !kinds(&sessions, &held.id).contains(&Kind::Text { text: "stub: started".into() }) {
@@ -620,7 +620,7 @@ async fn send_immediately_followed_by_stop_does_not_run_orphaned_prompt() {
     let meta = sessions.create(new(&root, "stub", "warm")).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     for i in 0..20 {
-        sessions.send(&meta.id, format!("cancelled-{i}"), Vec::new()).unwrap();
+        sessions.send(&meta.id, format!("cancelled-{i}"), Vec::new(), false).unwrap();
         if i >= 10 {
             tokio::task::yield_now().await;
         }
@@ -630,7 +630,7 @@ async fn send_immediately_followed_by_stop_does_not_run_orphaned_prompt() {
         assert_eq!(status(&sessions, &meta.id), Status::Waiting);
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
-    sessions.send(&meta.id, "kept".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "kept".into(), Vec::new(), false).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -665,12 +665,12 @@ async fn stop_during_a_slow_checkpoint_keeps_the_warm_agent() {
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     for i in 0..5 {
         noise(&work);
-        sessions.send(&meta.id, format!("cancelled-{i}"), Vec::new()).unwrap();
+        sessions.send(&meta.id, format!("cancelled-{i}"), Vec::new(), false).unwrap();
         tokio::time::sleep(Duration::from_millis(10 * i)).await;
         sessions.stop(&meta.id).await.unwrap();
         assert_eq!(status(&sessions, &meta.id), Status::Waiting);
     }
-    sessions.send(&meta.id, "kept".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "kept".into(), Vec::new(), false).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -695,14 +695,14 @@ async fn failed_save_leaves_no_orphan_event_in_thread() {
     fs::remove_file(&meta_path).unwrap();
     fs::create_dir(&meta_path).unwrap();
 
-    let err = sessions.send(&meta.id, "rejected-save".into(), Vec::new()).err();
+    let err = sessions.send(&meta.id, "rejected-save".into(), Vec::new(), false).err();
     assert!(matches!(err, Some(SessionError::Store(_))), "{err:?}");
     assert_eq!(kinds(&sessions, &meta.id), before, "failed save must leave no orphan event in main.jsonl");
     assert!(sub.try_recv().is_err(), "failed save must not publish any thread event");
 
     fs::remove_dir(&meta_path).unwrap();
     fs::write(&meta_path, &saved).unwrap();
-    sessions.send(&meta.id, "after-restore".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "after-restore".into(), Vec::new(), false).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     let seqs: Vec<u64> = store::read(&sessions.thread_path(&meta.id, "main").unwrap(), 0, 1000).unwrap().into_iter().map(|e| e.seq).collect();
@@ -757,7 +757,7 @@ async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
     let mut asking_stop_2 = Box::pin(sessions.followup(id_stop, "q2".into(), Vec::new()));
     assert!(std::future::poll_fn(|cx| Poll::Ready(asking_stop_2.as_mut().poll(cx).is_pending())).await);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    sessions.send(id_stop, "go".into(), Vec::new()).unwrap();
+    sessions.send(id_stop, "go".into(), Vec::new(), false).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     tokio::time::timeout(Duration::from_secs(5), sessions.stop(id_stop)).await.expect("stop deadlocked with queued second followup").unwrap();
     let stop_ans_1 = tokio::time::timeout(Duration::from_secs(5), asking_stop_1).await.expect("first followup hung after stop").unwrap();
@@ -779,7 +779,7 @@ async fn delete_and_stop_do_not_deadlock_while_followup_connect_hangs() {
     }
     let mut asking_r2 = Box::pin(sessions.followup(id_resume, "q2".into(), Vec::new()));
     assert!(std::future::poll_fn(|cx| Poll::Ready(asking_r2.as_mut().poll(cx).is_pending())).await, "q2 must queue behind q1");
-    sessions.send(id_resume, "go".into(), Vec::new()).unwrap();
+    sessions.send(id_resume, "go".into(), Vec::new(), false).unwrap();
     tokio::time::timeout(Duration::from_secs(5), sessions.stop(id_resume)).await.expect("stop deadlocked on hang-once followup").unwrap();
     let r1 = tokio::time::timeout(Duration::from_secs(5), asking_r1).await.expect("q1 hung after stop").unwrap();
     assert!(r1.is_err(), "q1 must fail cleanly after stop: {r1:?}");
@@ -854,7 +854,7 @@ async fn an_agent_whose_session_cannot_be_saved_is_not_kept() {
     wait_for(&sessions, &meta.id, Status::Stuck).await;
     fs::remove_dir(&meta_path).unwrap();
     fs::write(&meta_path, &saved).unwrap();
-    sessions.send(&meta.id, "second".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "second".into(), Vec::new(), false).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
     let events = kinds(&sessions, &meta.id);
@@ -876,7 +876,7 @@ async fn reopen_from_a_real_start_with_its_thread_cut_short_writes_the_message_b
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let (meta_path, thread) = (root.join("sessions").join(&meta.id).join("session.json"), sessions.thread_path(&meta.id, "main").unwrap());
     let cut = fs::metadata(&thread).unwrap().len();
-    sessions.send(&meta.id, "second".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "second".into(), Vec::new(), false).unwrap();
     let saved = fs::read(&meta_path).unwrap();
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     idle(&sessions).await;

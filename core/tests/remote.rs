@@ -244,15 +244,16 @@ async fn core_proxies_remote_machine_directory_and_protocol_tunnels() {
 
     let state_b = root.join("state-b");
     std::fs::create_dir_all(&state_b).unwrap();
+    // Core B's own user adds and enables the stub on Core B's loopback; a remote device cannot change B's agents.
     let decl = json!({"id": "stub", "name": "Stub", "detect": common::STUB, "command": [common::STUB, "--load", state_b, "--touch"]});
-    ws.send(WsMsg::Text(json!({"id": 1, "method": "agents.update", "params": {"op": "add", "decl": decl}}).to_string().into())).await.unwrap();
-    let added = next_json(&mut ws).await;
+    let mut b = dial_ws(port_b, "local", Some(REMOTE_TOKEN)).await.unwrap();
+    assert_eq!(next_json(&mut b).await["type"], "hello");
+    b.send(WsMsg::Text(json!({"id": 1, "method": "agents.update", "params": {"op": "add", "decl": decl}}).to_string().into())).await.unwrap();
+    let added = next_json(&mut b).await;
     assert_eq!(added["type"], "reply", "unexpected add reply: {added}");
-
-    // Wait for stub self-check to finish on Core B via the proxied tunnel.
     for id in 2..120u64 {
-        ws.send(WsMsg::Text(json!({"id": id, "method": "agents.list", "params": {}}).to_string().into())).await.unwrap();
-        let reply = next_json(&mut ws).await;
+        b.send(WsMsg::Text(json!({"id": id, "method": "agents.list", "params": {}}).to_string().into())).await.unwrap();
+        let reply = next_json(&mut b).await;
         assert_eq!(reply["type"], "reply", "unexpected list reply: {reply}");
         let stub = reply["reply"]["result"]["agents"].as_array().unwrap().iter().find(|a| a["decl"]["id"] == "stub").unwrap();
         if stub["checking"] == json!(false) {
@@ -260,10 +261,10 @@ async fn core_proxies_remote_machine_directory_and_protocol_tunnels() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-
-    ws.send(WsMsg::Text(json!({"id": 200, "method": "agents.update", "params": {"op": "enable", "id": "stub", "on": true}}).to_string().into())).await.unwrap();
-    let enabled = next_json(&mut ws).await;
+    b.send(WsMsg::Text(json!({"id": 200, "method": "agents.update", "params": {"op": "enable", "id": "stub", "on": true}}).to_string().into())).await.unwrap();
+    let enabled = next_json(&mut b).await;
     assert_eq!(enabled["type"], "reply", "unexpected enable reply: {enabled}");
+    drop(b);
 
     ws.send(WsMsg::Text(json!({"id": 201, "method": "session.create", "params": {"dir": project_b, "agent": "stub", "text": "hello remote"}}).to_string().into())).await.unwrap();
     let mut early = Vec::new();

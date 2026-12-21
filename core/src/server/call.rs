@@ -31,6 +31,15 @@ impl Core {
     }
 
     pub(super) async fn call(self: &Arc<Self>, call: Call, loopback: bool) -> Result<Reply, Failure> {
+        let local_only = matches!(
+            call,
+            Call::AgentsUpdate(_) | Call::AgentsLogin(_) | Call::WorkflowsSave(_) | Call::WorkflowsDelete(_) | Call::McpSave(_) | Call::McpCheck(_) | Call::AutomationsSave(_) | Call::AutomationsDelete(_) | Call::LinkGet | Call::LinkSet(_)
+        );
+        if local_only && !loopback {
+            let method = call.method();
+            warn!(method, "remote call refused: it changes this machine's Ely settings");
+            return Err(failure(ErrorKind::Forbidden, format!("{method} is only allowed on this machine")));
+        }
         match call {
             Call::SessionsList(p) => match self.sessions.page(p.after.as_deref()) {
                 Ok((sessions, more)) => Ok(Reply::SessionsList(Sessions { sessions, more })),
@@ -40,12 +49,12 @@ impl Core {
                 }
             },
             Call::SessionCreate(c) => {
-                let (sessions, new) = (self.sessions.clone(), self.new_session(c).await?);
+                let (sessions, new) = (self.sessions.clone(), New { remote: !loopback, ..self.new_session(c).await? });
                 Ok(Reply::SessionCreate(Box::new(blocking("session.create", move || sessions.create(new).map_err(Failure::from)).await?)))
             }
             Call::SessionSend(s) => {
                 let sessions = self.sessions.clone();
-                blocking("session.send", move || sessions.send(&s.session, s.text, s.attach).map_err(Failure::from)).await?;
+                blocking("session.send", move || sessions.send(&s.session, s.text, s.attach, !loopback).map_err(Failure::from)).await?;
                 Ok(Reply::SessionSend)
             }
             Call::SessionStop(t) => {
@@ -66,7 +75,7 @@ impl Core {
             }
             Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option)?))),
             Call::SessionUpdate(u) => self.update_session(u),
-            Call::SessionQueue(q) => Ok(Reply::SessionQueue(Box::new(self.sessions.queue(&q.session, &q.id, q.action).await?))),
+            Call::SessionQueue(q) => Ok(Reply::SessionQueue(Box::new(self.sessions.queue(&q.session, &q.id, q.action, !loopback).await?))),
             Call::SessionGit(g) => {
                 let (dir, exclude, lock) = self.sessions.git_spot(&g.session)?;
                 let _held = lock.lock_owned().await;
@@ -219,16 +228,8 @@ impl Core {
                 blocking("workflows.delete", move || workflow::delete(&dir, &n.name).map_err(Failure::from)).await?;
                 Ok(Reply::WorkflowsDelete)
             }
-            Call::LinkGet => {
-                if !loopback {
-                    return Err(failure(ErrorKind::Forbidden, "link.get is only allowed on loopback".to_owned()));
-                }
-                Ok(Reply::LinkGet(self.link.get()))
-            }
+            Call::LinkGet => Ok(Reply::LinkGet(self.link.get())),
             Call::LinkSet(choice) => {
-                if !loopback {
-                    return Err(failure(ErrorKind::Forbidden, "link.set is only allowed on loopback".to_owned()));
-                }
                 self.link.set(self, &self.dir, &self.name, choice).await.map(|(login, id)| Reply::LinkSet { login, id })
             }
         }
@@ -263,7 +264,7 @@ impl Core {
             (Some(agent), workflow) => {
                 settings.usable(&agent, c.model.as_deref())?;
                 let swarm = workflow.map(|name| self.swarm(&settings, &name)).transpose()?;
-                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, attach: c.attach, swarm, goal: c.goal, permission: c.permission, automation: None })
+                Ok(New { dir: c.dir, agent, model: c.model, level: c.level, text: c.text, attach: c.attach, swarm, goal: c.goal, permission: c.permission, automation: None, remote: false })
             }
             (None, Some(name)) if c.model.is_none() && c.level.is_none() => {
                 let w = workflow::get(&self.workflows(), &name)?;
@@ -274,7 +275,7 @@ impl Core {
                 let (main, workers): (Vec<_>, Vec<_>) = w.roles.into_iter().partition(|r| r.name == workflow::MAIN);
                 let main = main.into_iter().next().ok_or_else(|| failure(ErrorKind::Invalid, format!("workflow {name} has no main role")))?;
                 let swarm = Swarm { workflow: w.name, workers, prompt: w.prompt };
-                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, attach: c.attach, swarm: Some(swarm), goal: c.goal, permission: c.permission, automation: None })
+                Ok(New { dir: c.dir, agent: main.agent, model: main.model, level: main.level, text: c.text, attach: c.attach, swarm: Some(swarm), goal: c.goal, permission: c.permission, automation: None, remote: false })
             }
             _ => Err(failure(ErrorKind::BadRequest, "session.create takes an agent with an optional model, level and workflow, or a workflow alone".to_owned())),
         }

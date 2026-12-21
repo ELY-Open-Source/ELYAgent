@@ -42,7 +42,7 @@ fn open_with(root: &Path, args: &[&str], worker: Option<&str>, models: &[&str]) 
 }
 
 fn new(dir: &Path, text: &str) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: None, remote: false }
 }
 
 fn update(session: &str) -> Update {
@@ -80,10 +80,10 @@ async fn sessions_can_be_renamed_pinned_archived_and_read_and_turns_leave_attent
     let early = sessions.update(Update { seen: Some(ended - 1), ..update(&done.id) }).unwrap();
     let read = sessions.update(Update { seen: Some(ended), ..update(&done.id) }).unwrap();
     let queued = sessions.create(new(&b, "SLOW first")).unwrap();
-    sessions.send(&queued.id, "later".into(), Vec::new()).unwrap();
+    sessions.send(&queued.id, "later".into(), Vec::new(), false).unwrap();
     sessions.stop(&queued.id).await.unwrap();
     let input = settled(&sessions, &queued.id).await;
-    let cleared = sessions.queue(&queued.id, &input.queue[0].id, ely::protocol::QueueAction::Cancel).await.unwrap();
+    let cleared = sessions.queue(&queued.id, &input.queue[0].id, ely::protocol::QueueAction::Cancel, false).await.unwrap();
     let bare = sessions.create(new(&c, "SLOW first")).unwrap();
     sessions.stop(&bare.id).await.unwrap();
     let bare = settled(&sessions, &bare.id).await;
@@ -396,7 +396,7 @@ async fn t109_plan_mode_falls_back_to_the_worker_mode_and_a_refused_exit_is_plan
     let goal_users = std::fs::read_to_string(sessions.thread_path(&goal.id, "main").unwrap()).unwrap().matches("\"type\":\"user\"").count();
     let drift = sessions.create(New { permission: Permission::Plan, ..new(&dirs[5], "hi `leave to default`") }).unwrap();
     settled(&sessions, &drift.id).await;
-    sessions.send(&drift.id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&drift.id, "again".into(), Vec::new(), false).unwrap();
     settled(&sessions, &drift.id).await;
     let drifted = std::fs::read_to_string(sessions.thread_path(&drift.id, "main").unwrap()).unwrap();
     for meta in sessions.list() {
@@ -435,7 +435,7 @@ async fn a_plan_mode_option_that_resets_the_model_does_not_loop() {
     let sessions = open_with(&root, &["--config-models", "m1,m2", "--modes", "solo", "--mode-option", "solo", "--mode-resets-model", "--report-mode", "--report-config"], None, &["m2"]);
     let made = sessions.create(New { permission: Permission::Plan, model: Some("m2".to_owned()), ..new(&dir, "hi `leave to build`") }).unwrap();
     let first = settled(&sessions, &made.id).await;
-    sessions.send(&made.id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&made.id, "again".into(), Vec::new(), false).unwrap();
     let second = settled(&sessions, &made.id).await;
     let thread = std::fs::read_to_string(sessions.thread_path(&made.id, "main").unwrap()).unwrap();
     sessions.delete(&made.id).await.unwrap();
@@ -460,10 +460,10 @@ async fn a_new_agent_pushes_its_cleared_commands_while_the_turn_runs() {
         assert!(start.elapsed() < Duration::from_secs(30), "the first agent's commands never arrived");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    sessions.send(&meta.id, "crash".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "crash".into(), Vec::new(), false).unwrap();
     assert_eq!(settled(&sessions, &meta.id).await.status, Status::Stuck);
     let mut notes = sessions.subscribe();
-    sessions.send(&meta.id, "again".into(), Vec::new()).unwrap();
+    sessions.send(&meta.id, "again".into(), Vec::new(), false).unwrap();
     settled(&sessions, &meta.id).await;
     let mut cleared = false;
     loop {
@@ -498,7 +498,7 @@ async fn an_agent_that_exits_between_turns_is_resumed_by_the_next_message() {
         assert!(start.elapsed() < Duration::from_secs(30), "the stub never exited");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    sessions.send(&first.id, "second".into(), Vec::new()).unwrap();
+    sessions.send(&first.id, "second".into(), Vec::new(), false).unwrap();
     let second = settled(&sessions, &first.id).await;
     let thread = std::fs::read_to_string(sessions.thread_path(&first.id, "main").unwrap()).unwrap();
     sessions.delete(&first.id).await.unwrap();

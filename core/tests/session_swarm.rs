@@ -364,7 +364,7 @@ async fn a_swarm_switch_keeps_ready_replies_and_off_drops_them() {
     }
     let sessions = Sessions::open(&root, settings).unwrap();
     let swarm = |prompt: &str| Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "fast".into(), model: None, level: None }], prompt: prompt.into() };
-    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm("A\n")), goal: false, permission: Default::default(), automation: None };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm("A\n")), goal: false, permission: Default::default(), automation: None, remote: false };
     let id = sessions.create(new).unwrap().id;
     let ticket = "abcdefabcdefabcdefabcdefabcdef01";
     sessions.ask(&work, "helper", ticket, "SLOW hello".into()).unwrap();
@@ -399,7 +399,7 @@ async fn a_consult_survives_a_delete_abandoned_while_its_worker_starts() {
     }
     let sessions = Sessions::open(&root, settings).unwrap();
     let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "gated".into(), model: None, level: None }], prompt: "A\n".into() };
-    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None, remote: false };
     let id = sessions.create(new).unwrap().id;
     let ticket = "abcdefabcdefabcdefabcdefabcdef02";
     sessions.ask(&work, "helper", ticket, "hello".into()).unwrap();
@@ -451,7 +451,7 @@ async fn a_consult_survives_a_delete_that_writes_session_json_back() {
     }
     let sessions = Sessions::open(&root, settings).unwrap();
     let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "gated".into(), model: None, level: None }], prompt: "A\n".into() };
-    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None, remote: false };
     let id = sessions.create(new).unwrap().id;
     let refs = work.join(".git").join("refs").join("ely").join(&id);
     let start = Instant::now();
@@ -514,7 +514,7 @@ async fn a_worker_role_in_session_json_must_be_a_role_name() {
     settings.set_agent("fast", true, &[Found { id: "fast".into(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
     let sessions = Sessions::open(&root, settings.clone()).unwrap();
     let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "fast".into(), model: None, level: None }], prompt: "A\n".into() };
-    let new = New { attach: Vec::new(), dir: work.clone(), agent: "fast".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None };
+    let new = New { attach: Vec::new(), dir: work.clone(), agent: "fast".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None, remote: false };
     let id = sessions.create(new).unwrap().id;
     let start = Instant::now();
     while sessions.list().iter().any(|m| m.id == id && m.status == Status::Running) {
@@ -572,7 +572,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
 
     // 1. Active main turn -> Running.
     let m_main = sessions
-        .create(New { attach: Vec::new(), dir: w1.clone(), agent: "slow-main".into(), model: None, level: None, text: "busy".into(), swarm: None, goal: false, permission: Default::default(), automation: None })
+        .create(New { attach: Vec::new(), dir: w1.clone(), agent: "slow-main".into(), model: None, level: None, text: "busy".into(), swarm: None, goal: false, permission: Default::default(), automation: None, remote: false })
         .unwrap();
     let err = sessions.set_swarm(&m_main.id, Some(mk_swarm("wf", "fast"))).await.unwrap_err();
     assert!(matches!(err, ely::session::SessionError::Running(_)), "{err:?}");
@@ -580,7 +580,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
 
     // 2. Goal retry wait -> Running.
     let m_retry = sessions
-        .create(New { attach: Vec::new(), dir: w2.clone(), agent: "login".into(), model: None, level: None, text: "retry".into(), swarm: None, goal: true, permission: Default::default(), automation: None })
+        .create(New { attach: Vec::new(), dir: w2.clone(), agent: "login".into(), model: None, level: None, text: "retry".into(), swarm: None, goal: true, permission: Default::default(), automation: None, remote: false })
         .unwrap();
     let t0 = Instant::now();
     while !sessions.list().into_iter().any(|m| m.id == m_retry.id && m.retry_at.is_some()) {
@@ -604,6 +604,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
             goal: false,
             permission: Default::default(),
             automation: None,
+            remote: false,
         })
         .unwrap();
     let ticket = "0123456789abcdef0123456789abcdef";
@@ -641,6 +642,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
             goal: false,
             permission: Default::default(),
             automation: None,
+            remote: false,
         })
         .unwrap();
     let t2 = Instant::now();
@@ -654,7 +656,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
     drop(sessions);
 
     let reopened = Sessions::open(&s1, settings).unwrap();
-    reopened.send(&m_persist.id, "after-restart".into(), Vec::new()).unwrap();
+    reopened.send(&m_persist.id, "after-restart".into(), Vec::new(), false).unwrap();
     let t3 = Instant::now();
     while reopened.list().into_iter().any(|m| m.id == m_persist.id && m.status != Status::Waiting) {
         assert!(t3.elapsed() < WAIT);
@@ -714,7 +716,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
     {
         let sessions = Sessions::open(&s1, settings.clone()).unwrap();
         let m_a = sessions
-            .create(New { attach: Vec::new(), dir: w1.clone(), agent: "fast".into(), model: None, level: None, text: "seed-a".into(), swarm: None, goal: false, permission: Default::default(), automation: None })
+            .create(New { attach: Vec::new(), dir: w1.clone(), agent: "fast".into(), model: None, level: None, text: "seed-a".into(), swarm: None, goal: false, permission: Default::default(), automation: None, remote: false })
             .unwrap();
         wait_idle(&sessions, &m_a.id).await;
         sessions.set_swarm(&m_a.id, Some(mk_swarm("wf-a", "PROMPT-COMMITTED-A"))).await.unwrap();
@@ -722,7 +724,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         fs::write(&orphan, "PROMPT-UNCOMMITTED-B\n").unwrap();
 
         let m_b = sessions
-            .create(New { attach: Vec::new(), dir: w2.clone(), agent: "fast".into(), model: None, level: None, text: "seed-b".into(), swarm: Some(mk_swarm("wf-b", "PROMPT-B")), goal: false, permission: Default::default(), automation: None })
+            .create(New { attach: Vec::new(), dir: w2.clone(), agent: "fast".into(), model: None, level: None, text: "seed-b".into(), swarm: Some(mk_swarm("wf-b", "PROMPT-B")), goal: false, permission: Default::default(), automation: None, remote: false })
             .unwrap();
         wait_idle(&sessions, &m_b.id).await;
         sessions.set_swarm(&m_b.id, None).await.unwrap();
@@ -735,12 +737,12 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         assert!(!orphan.exists(), "orphan uncommitted prompt snapshot must be pruned on open");
         assert!(!leftover.exists(), "leftover disabled prompt snapshot must be pruned on open");
 
-        reopened.send(&m_a.id, "after-crash-a".into(), Vec::new()).unwrap();
+        reopened.send(&m_a.id, "after-crash-a".into(), Vec::new(), false).unwrap();
         wait_idle(&reopened, &m_a.id).await;
         let t_a = main_texts(&reopened, &m_a.id).pop().unwrap();
         assert!(t_a.contains("PROMPT-COMMITTED-A") && !t_a.contains("PROMPT-UNCOMMITTED-B"), "{t_a}");
 
-        reopened.send(&m_b.id, "after-crash-b".into(), Vec::new()).unwrap();
+        reopened.send(&m_b.id, "after-crash-b".into(), Vec::new(), false).unwrap();
         wait_idle(&reopened, &m_b.id).await;
         let t_b = main_texts(&reopened, &m_b.id).pop().unwrap();
         assert!(t_b.contains("Swarm mode is disabled for this session."), "{t_b}");
@@ -753,7 +755,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
     {
         let sessions = Sessions::open(&s1, settings.clone()).unwrap();
         let m_off = sessions
-            .create(New { attach: Vec::new(), dir: w3.clone(), agent: "ack-slow".into(), model: None, level: None, text: "boot-off".into(), swarm: Some(mk_swarm("wf-a", "PROMPT-A")), goal: false, permission: Default::default(), automation: None })
+            .create(New { attach: Vec::new(), dir: w3.clone(), agent: "ack-slow".into(), model: None, level: None, text: "boot-off".into(), swarm: Some(mk_swarm("wf-a", "PROMPT-A")), goal: false, permission: Default::default(), automation: None, remote: false })
             .unwrap();
         let t0 = Instant::now();
         while !main_texts(&sessions, &m_off.id).iter().any(|t| t.contains("stub: started")) {
@@ -763,7 +765,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         sessions.stop(&m_off.id).await.unwrap();
         sessions.set_swarm(&m_off.id, None).await.unwrap();
         let m_chg = sessions
-            .create(New { attach: Vec::new(), dir: w4.clone(), agent: "ack-slow".into(), model: None, level: None, text: "boot-chg".into(), swarm: Some(mk_swarm("wf-a", "PROMPT-A")), goal: false, permission: Default::default(), automation: None })
+            .create(New { attach: Vec::new(), dir: w4.clone(), agent: "ack-slow".into(), model: None, level: None, text: "boot-chg".into(), swarm: Some(mk_swarm("wf-a", "PROMPT-A")), goal: false, permission: Default::default(), automation: None, remote: false })
             .unwrap();
         let t1 = Instant::now();
         while !main_texts(&sessions, &m_chg.id).iter().any(|t| t.contains("stub: started")) {
@@ -779,8 +781,8 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         let disk_chg: Value = serde_json::from_slice(&fs::read(s1.join(&m_chg.id).join("session.json")).unwrap()).unwrap();
         assert_eq!(disk_chg["swarm_notice"], "changed", "stopped Swarm turn must set Changed on switch: {disk_chg}");
         assert_eq!(disk_chg["had_swarm"], true);
-        sessions.send(&m_off.id, "after-stop-off".into(), Vec::new()).unwrap();
-        sessions.send(&m_chg.id, "after-stop-chg".into(), Vec::new()).unwrap();
+        sessions.send(&m_off.id, "after-stop-off".into(), Vec::new(), false).unwrap();
+        sessions.send(&m_chg.id, "after-stop-chg".into(), Vec::new(), false).unwrap();
         wait_idle(&sessions, &m_off.id).await;
         wait_idle(&sessions, &m_chg.id).await;
         let off_reply = main_texts(&sessions, &m_off.id).pop().unwrap();
@@ -795,15 +797,15 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
     {
         let sessions = Sessions::open(&s1, settings.clone()).unwrap();
         let m_sc = sessions
-            .create(New { attach: Vec::new(), dir: w1.clone(), agent: "self-cancel".into(), model: None, level: None, text: "plain-1".into(), swarm: None, goal: false, permission: Default::default(), automation: None })
+            .create(New { attach: Vec::new(), dir: w1.clone(), agent: "self-cancel".into(), model: None, level: None, text: "plain-1".into(), swarm: None, goal: false, permission: Default::default(), automation: None, remote: false })
             .unwrap();
         wait_idle(&sessions, &m_sc.id).await;
         sessions.set_swarm(&m_sc.id, Some(mk_swarm("wf-sc", "PROMPT-SC"))).await.unwrap();
         // Prompt #2 triggers stub `--cancel-on 2` (returns StopReason::Cancelled without local stop).
-        sessions.send(&m_sc.id, "will-self-cancel".into(), Vec::new()).unwrap();
+        sessions.send(&m_sc.id, "will-self-cancel".into(), Vec::new(), false).unwrap();
         wait_idle(&sessions, &m_sc.id).await;
         // Prompt #3 completes normally and must still receive PROMPT-SC!
-        sessions.send(&m_sc.id, "after-self-cancel".into(), Vec::new()).unwrap();
+        sessions.send(&m_sc.id, "after-self-cancel".into(), Vec::new(), false).unwrap();
         wait_idle(&sessions, &m_sc.id).await;
         let last = main_texts(&sessions, &m_sc.id).pop().unwrap();
         assert!(last.contains("PROMPT-SC"), "agent self-cancel must not clear pending Swarm notice: {last}");
@@ -854,7 +856,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         let sessions = Sessions::open(&s1, s_goal).unwrap();
 
         let m_loop = sessions
-            .create(New { attach: Vec::new(), dir: w1.clone(), agent: "cancel-all".into(), model: None, level: None, text: "goal-cancel".into(), swarm: Some(mk_swarm("wf-c", "PROMPT-C")), goal: true, permission: Default::default(), automation: None })
+            .create(New { attach: Vec::new(), dir: w1.clone(), agent: "cancel-all".into(), model: None, level: None, text: "goal-cancel".into(), swarm: Some(mk_swarm("wf-c", "PROMPT-C")), goal: true, permission: Default::default(), automation: None, remote: false })
             .unwrap();
         let t0 = Instant::now();
         while !sessions.list().into_iter().any(|m| m.id == m_loop.id && m.status == Status::Stuck) {
@@ -868,7 +870,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
 
         // Single MaxTurnRequests in Goal continues immediately without 60 s retry wait or closing the hot agent.
         let m_mt = sessions
-            .create(New { attach: Vec::new(), dir: w2.clone(), agent: "max-turn".into(), model: None, level: None, text: "goal-mt".into(), swarm: None, goal: true, permission: Default::default(), automation: None })
+            .create(New { attach: Vec::new(), dir: w2.clone(), agent: "max-turn".into(), model: None, level: None, text: "goal-mt".into(), swarm: None, goal: true, permission: Default::default(), automation: None, remote: false })
             .unwrap();
         let mt_start = Instant::now();
         while !sessions.list().into_iter().any(|m| m.id == m_mt.id && m.status == Status::Stuck) {
@@ -923,7 +925,7 @@ proptest::proptest! {
                 settings.set_agent(&decl.id, true, &[Found { id: decl.id.clone(), path: STUB.into(), version: Ok("1.0.0".into()) }]).unwrap();
             }
             let sessions = Sessions::open(&dir.join("sessions"), settings).unwrap();
-            let new = New { attach: Vec::new(), dir: work.clone(), agent: "main".into(), model: None, level: None, text: "m0".into(), swarm: swarm_of(&first), goal: false, permission: Default::default(), automation: None };
+            let new = New { attach: Vec::new(), dir: work.clone(), agent: "main".into(), model: None, level: None, text: "m0".into(), swarm: swarm_of(&first), goal: false, permission: Default::default(), automation: None, remote: false };
             let id = sessions.create(new).unwrap().id;
             let reply = |n: usize| {
                 let sessions = sessions.clone();
@@ -951,7 +953,7 @@ proptest::proptest! {
             for (i, step) in steps.iter().enumerate() {
                 let n = i + 1;
                 sessions.set_swarm(&id, swarm_of(step)).await.unwrap();
-                sessions.send(&id, format!("m{n}"), Vec::new()).unwrap();
+                sessions.send(&id, format!("m{n}"), Vec::new(), false).unwrap();
                 let got = reply(n).await;
                 let fine = match (&cur, step) {
                     (a, b) if a == b => got == format!("stub: m{n}"),

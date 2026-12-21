@@ -23,18 +23,21 @@ pub struct Queued {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Attached>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub remote: bool,
 }
 
 impl From<Queued> for Message {
     fn from(q: Queued) -> Self {
-        Self { text: q.text, files: q.files }
+        Self { text: q.text, files: q.files, remote: q.remote }
     }
 }
 
 impl Live {
     /// Adds `message` to the queue and saves it. One sent after a stop follows that stopped turn.
     pub(super) fn enqueue(&mut self, root: &std::path::Path, message: Message) -> Result<(), SessionError> {
-        let item = Queued { id: new_id().map_err(SessionError::Store)?, text: message.text, files: message.files };
+        let item = Queued { id: new_id().map_err(SessionError::Store)?, text: message.text, files: message.files, remote: message.remote };
         let mut meta = self.meta.clone();
         meta.queue.push(item.clone());
         fits(&meta.queue)?;
@@ -70,7 +73,7 @@ fn fits(queue: &[Queued]) -> Result<(), SessionError> {
 
 impl Sessions {
     /// Edits, moves, cancels or sends now one queued message; sending now stops a running turn first (ACP has no steering) and succeeds only if a turn took the message.
-    pub async fn queue(self: &Arc<Self>, id: &str, item: &str, action: QueueAction) -> Result<Meta, SessionError> {
+    pub async fn queue(self: &Arc<Self>, id: &str, item: &str, action: QueueAction, remote: bool) -> Result<Meta, SessionError> {
         let stop = {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
@@ -83,6 +86,7 @@ impl Sessions {
             match action {
                 QueueAction::Edit { ref text } => {
                     meta.queue[at].text = text.clone();
+                    meta.queue[at].remote |= remote;
                     fits(&meta.queue)?;
                 }
                 QueueAction::Move { to } => {

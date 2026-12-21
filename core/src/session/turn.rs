@@ -62,13 +62,13 @@ impl std::fmt::Display for Unrestored {
 
 impl Sessions {
     /// Runs one turn with `text` and its attachments; while a turn runs the message joins the session's queue and goes out when that turn ends.
-    pub fn send(self: &Arc<Self>, id: &str, text: String, list: Vec<protocol::Attach>) -> Result<(), SessionError> {
+    pub fn send(self: &Arc<Self>, id: &str, text: String, list: Vec<protocol::Attach>, remote: bool) -> Result<(), SessionError> {
         let message = match list.is_empty() {
-            true => Message::from(text),
+            true => Message { remote, ..Message::from(text) },
             false => {
                 let dir = self.lock().get(id).filter(|s| !s.deleting).map(|s| s.meta.dir.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
                 let ready = attach::check(&dir, list, |name| self.skill(&dir, name))?;
-                Message { text, files: attach::store(&self.root.join(id), ready)? }
+                Message { text, files: attach::store(&self.root.join(id), ready)?, remote }
             }
         };
         let result = (|| {
@@ -114,6 +114,9 @@ impl Sessions {
         };
         if origin == Origin::User {
             (meta.run.idle, meta.run.failures, meta.run.limited) = (0, 0, None);
+        }
+        if origin != Origin::Goal {
+            meta.run.remote = messages.iter().any(|m| m.remote);
         }
         save(&self.root, &meta).map_err(SessionError::Store)?;
         let raw_text = messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");

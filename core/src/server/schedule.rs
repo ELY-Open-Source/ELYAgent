@@ -123,7 +123,7 @@ impl Core {
     /// Opens a session in the automation's folder with its prompt as the first message, if its agent and model are usable now.
     async fn open_run(&self, settings: &Settings, a: Automation) -> Result<Meta, Failure> {
         settings.usable(&a.agent, a.model.as_deref())?;
-        let new = New { dir: a.dir, agent: a.agent, model: a.model, level: a.level, text: a.prompt, attach: Vec::new(), swarm: None, goal: a.goal, permission: a.permission, automation: Some(a.id) };
+        let new = New { dir: a.dir, agent: a.agent, model: a.model, level: a.level, text: a.prompt, attach: Vec::new(), swarm: None, goal: a.goal, permission: a.permission, automation: Some(a.id), remote: false };
         let sessions = self.sessions.clone();
         blocking("automation run", move || sessions.create(new).map_err(Failure::from)).await
     }
@@ -142,6 +142,7 @@ impl Core {
         match r {
             AutomationRequest::Create { session, name, prompt, rule, goal } => {
                 let meta = self.sessions.meta(&session)?;
+                remote_prompted(&meta)?;
                 if let Some(by) = &meta.automation {
                     return Err(failure(ErrorKind::Invalid, format!("session {} is a run of automation {by}; a run cannot create automations", meta.id)));
                 }
@@ -163,6 +164,7 @@ impl Core {
             }
             AutomationRequest::Delete { session, id } => {
                 let meta = self.sessions.meta(&session)?;
+                remote_prompted(&meta)?;
                 self.delete_automation(&id, Some(&meta.dir)).await?;
                 info!(automation = %id, session = %meta.id, "automation deleted by a session");
                 Ok(AutomationReply::Deleted(id))
@@ -188,4 +190,15 @@ impl Core {
 /// Whether an automation's folder, resolved as a session's is on create, is the session folder `session`; a folder that cannot be resolved is no session's.
 fn same(folder: &Path, session: &Path) -> bool {
     crate::session::canonical(folder).is_ok_and(|f| f == session)
+}
+
+/// Refuses an automation change from a session whose last prompt came over a remote connection.
+fn remote_prompted(meta: &Meta) -> Result<(), Failure> {
+    match meta.run.remote {
+        true => {
+            warn!(session = %meta.id, "automation change refused: the session's prompt came from a remote device");
+            Err(failure(ErrorKind::Forbidden, format!("session {} was prompted from a remote device; only this machine can change automations", meta.id)))
+        }
+        false => Ok(()),
+    }
 }
