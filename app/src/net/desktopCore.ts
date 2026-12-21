@@ -5,7 +5,7 @@ import type { Core } from "./core";
 const START_GRACE_MS = 6_000;
 const REALIGN_RETRY_MS = 30_000;
 
-/** Auto-starts the bundled `ely` Core daemon on desktop, tracks its brief startup window before showing retry, and once per run replaces a Core an in-app update left running with the bundled one, also when that Core speaks an older protocol, trying again every 30 s while Core reports a session or Worker running. */
+/** Auto-starts the bundled `ely` Core daemon on desktop, tracks its brief startup window before showing retry, and once per run replaces a running Core of another version, wherever it came from, with the bundled one, also when that Core speaks an older protocol, trying again every 30 s while Core reports a session or Worker running. */
 export function useDesktopCoreLauncher(localCore: Core) {
   const starting = signal(false);
   let timer: ReturnType<typeof setTimeout> | null = null;

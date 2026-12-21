@@ -24,11 +24,32 @@ fn ensure_started_desktop() -> Result<bool, String> {
     let Some(bin) = find_core_binary() else {
         return Ok(false);
     };
+    let Some(_turn) = realign_lock(false)? else {
+        return Ok(true);
+    };
     if is_core_listening() {
         return Ok(true);
     }
     spawn_detached(&bin)?;
     Ok(true)
+}
+
+/// The lock app instances take to start or replace Core one at a time; `None` when another instance holds it and `wait` is false.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn realign_lock(wait: bool) -> Result<Option<std::fs::File>, String> {
+    let dir = home_dir().ok_or("no home directory")?.join(".config").join("ely");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let path = dir.join("realign.lock");
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    if wait {
+        file.lock().map_err(|e| format!("lock {}: {e}", path.display()))?;
+        return Ok(Some(file));
+    }
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", path.display())),
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -155,7 +176,6 @@ struct CoreFile {
     port: u16,
     token: String,
     version: Option<String>,
-    exe: Option<PathBuf>,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -163,7 +183,7 @@ fn parse_core_file(json: &str) -> Option<CoreFile> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let port = u16::try_from(v["port"].as_u64()?).ok().filter(|p| *p > 0)?;
     let token = v["token"].as_str().filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))?;
-    Some(CoreFile { port, token: token.to_owned(), version: v["version"].as_str().map(str::to_owned), exe: v["exe"].as_str().map(PathBuf::from) })
+    Some(CoreFile { port, token: token.to_owned(), version: v["version"].as_str().map(str::to_owned) })
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -180,7 +200,7 @@ pub enum Realign {
     Restarted,
 }
 
-/// Replaces a Core that an in-app update left running (another version at the bundled path) with the bundled Core; the same `core.json` read decides and addresses the quit.
+/// Replaces a running Core of another version, wherever it was installed, with the bundled Core; one app instance at a time, so the `core.json` read, the quit and the restart act on the same Core (a hand-started `ely up` in between is not guarded).
 pub fn realign() -> Result<Realign, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -189,14 +209,19 @@ pub fn realign() -> Result<Realign, String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         use std::time::{Duration, Instant};
-        let (Some(bin), Some(file)) = (find_core_binary(), read_core_file()) else { return Ok(Realign::Current) };
-        if !is_stale(&file, &bin, &bundled_version(&bin)?) {
+        let Some(bin) = find_core_binary() else { return Ok(Realign::Current) };
+        let _turn = realign_lock(true)?;
+        let Some(file) = read_core_file() else { return Ok(Realign::Current) };
+        let bundled = bundled_version(&bin)?;
+        if file.version.as_deref() == Some(bundled.as_str()) {
             return Ok(Realign::Current);
         }
-        if !request_quit(&file)? {
-            return Ok(Realign::Busy);
-        }
         let lock = home_dir().ok_or("no home directory")?.join(".config").join("ely").join("core.lock");
+        match request_quit(&file)? {
+            Quit::Busy => return Ok(Realign::Busy),
+            Quit::Asked => {}
+            Quit::Unsupported => stop_holder(&lock)?,
+        }
         let start = Instant::now();
         while !lock_free(&lock)? {
             if start.elapsed() > Duration::from_secs(15) {
@@ -205,6 +230,14 @@ pub fn realign() -> Result<Realign, String> {
             std::thread::sleep(Duration::from_millis(100));
         }
         spawn_detached(&bin)?;
+        let start = Instant::now();
+        let answers = |f: CoreFile| f.version.as_deref() == Some(bundled.as_str()) && std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, f.port)).is_ok();
+        while !read_core_file().is_some_and(answers) {
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err(format!("the bundled Core {} did not listen within 15 s of starting", bin.display()));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         Ok(Realign::Restarted)
     }
 }
@@ -233,15 +266,16 @@ fn parse_version(stdout: &str) -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn is_stale(file: &CoreFile, bin: &Path, version: &str) -> bool {
-    let (Some(running), Some(exe)) = (file.version.as_deref(), file.exe.as_deref()) else { return false };
-    let same = |a: &Path, b: &Path| std::fs::canonicalize(a).ok().is_some_and(|a| std::fs::canonicalize(b).ok() == Some(a));
-    running != version && same(exe, bin)
+#[derive(Debug, PartialEq)]
+enum Quit {
+    Asked,
+    Busy,
+    Unsupported,
 }
 
-/// Sends `POST /api/quit`; false when Core refuses because a session or Worker runs.
+/// Sends `POST /api/quit`; `Busy` when Core refuses because a session or Worker runs, `Unsupported` when Core predates the route (0.1.1 and older).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn request_quit(file: &CoreFile) -> Result<bool, String> {
+fn request_quit(file: &CoreFile) -> Result<Quit, String> {
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, TcpStream};
     use std::time::Duration;
@@ -257,11 +291,85 @@ fn request_quit(file: &CoreFile) -> Result<bool, String> {
             Ok(k) => n += k,
         }
     }
-    match &head[..n] {
+    quit_reply(&head[..n])
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn quit_reply(head: &[u8]) -> Result<Quit, String> {
+    match head {
         b"HTTP/1.1 401" => Err("Core refused /api/quit: wrong token".into()),
-        b"HTTP/1.1 409" => Ok(false),
-        _ => Ok(true),
+        b"HTTP/1.1 409" => Ok(Quit::Busy),
+        b"HTTP/1.1 404" | b"HTTP/1.1 405" => Ok(Quit::Unsupported),
+        _ => Ok(Quit::Asked),
     }
+}
+
+/// Interrupts each process with `core.lock` open whose executable is `ely` and whose command ends in `up` (Ctrl-C stops it cleanly); `ely link` and other programs are left alone.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn stop_holder(lock: &Path) -> Result<(), String> {
+    for pid in holders(lock)? {
+        let out = Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).output().map_err(|e| format!("run ps: {e}"))?;
+        let args = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let exe = executable(pid)?;
+        if exe.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()) != Some(CORE_NAME) || !args.ends_with(" up") {
+            eprintln!("ely-app: {} is open in process {pid} ({exe:?}: {args}), not an Ely Core; left running", lock.display());
+            continue;
+        }
+        eprintln!("ely-app: interrupting Core {pid} ({args}), which has no /api/quit");
+        let status = Command::new("kill").args(["-INT", &pid.to_string()]).status().map_err(|e| format!("run kill: {e}"))?;
+        if !status.success() {
+            return Err(format!("kill -INT {pid} failed ({status})"));
+        }
+    }
+    Ok(())
+}
+
+/// The file a process runs; `None` when it has already exited.
+#[cfg(target_os = "macos")]
+fn executable(pid: u32) -> Result<Option<PathBuf>, String> {
+    let out = Command::new("/usr/sbin/lsof").args(["-a", "-p", &pid.to_string(), "-d", "txt", "-Fn"]).output().map_err(|e| format!("run lsof: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix('n')).map(PathBuf::from))
+}
+
+/// The file a process runs, also after an update replaced it on disk; `None` when it has already exited.
+#[cfg(target_os = "linux")]
+fn executable(pid: u32) -> Result<Option<PathBuf>, String> {
+    match std::fs::read_link(format!("/proc/{pid}/exe")) {
+        Ok(p) => Ok(Some(p.to_str().and_then(|t| t.strip_suffix(" (deleted)")).map(PathBuf::from).unwrap_or(p))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read /proc/{pid}/exe: {e}")),
+    }
+}
+
+#[cfg(windows)]
+fn stop_holder(lock: &Path) -> Result<(), String> {
+    Err(format!("the Core holding {} has no /api/quit; the installer stops Cores in its folder, others must be ended by hand", lock.display()))
+}
+
+/// Processes with `lock` open.
+#[cfg(target_os = "macos")]
+fn holders(lock: &Path) -> Result<Vec<u32>, String> {
+    let out = Command::new("/usr/sbin/lsof").arg("-t").arg("--").arg(lock).output().map_err(|e| format!("run lsof: {e}"))?;
+    if !out.status.success() && !out.stdout.is_empty() {
+        return Err(format!("lsof {} failed ({})", lock.display(), out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect())
+}
+
+/// Processes with `lock` open.
+#[cfg(target_os = "linux")]
+fn holders(lock: &Path) -> Result<Vec<u32>, String> {
+    let lock = std::fs::canonicalize(lock).map_err(|e| format!("resolve {}: {e}", lock.display()))?;
+    let procs = std::fs::read_dir("/proc").map_err(|e| format!("read /proc: {e}"))?;
+    let mut out = Vec::new();
+    for entry in procs.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Ok(fds) = std::fs::read_dir(entry.path().join("fd")) else { continue };
+        if fds.flatten().any(|fd| std::fs::read_link(fd.path()).ok().as_deref() == Some(lock.as_path())) {
+            out.push(pid);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -298,31 +406,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_core_file_reads_port_token_version_and_exe() {
+    fn parse_core_file_reads_port_token_and_version() {
         let file = parse_core_file(r#"{"port":45123,"token":"abc123","version":"0.1.2","exe":"C:\\Ely\\core\\ely.exe"}"#).unwrap();
         assert_eq!((file.port, file.token.as_str(), file.version.as_deref()), (45123, "abc123", Some("0.1.2")));
-        assert_eq!(file.exe, Some(PathBuf::from(r"C:\Ely\core\ely.exe")));
         let old = parse_core_file("{\n  \"token\": \"deadbeef\",\n  \"port\" : 8080\n}").unwrap();
-        assert_eq!((old.port, old.version, old.exe), (8080, None, None));
+        assert_eq!((old.port, old.version), (8080, None));
         assert_eq!(parse_core_file(r#"{"port":0,"token":"abc"}"#), None);
         assert_eq!(parse_core_file(r#"{"port":8080}"#), None);
         assert_eq!(parse_core_file(r#"{"port":8080,"token":"bad\r\n"}"#), None);
-    }
-
-    #[test]
-    fn stale_only_for_another_version_of_the_bundled_core() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.tmp/ely-app-stale");
-        std::fs::create_dir_all(dir.join("core")).unwrap();
-        let bin = dir.join("core").join(CORE_NAME);
-        std::fs::write(&bin, b"").unwrap();
-        let other = dir.join(CORE_NAME);
-        std::fs::write(&other, b"").unwrap();
-        let file = |version: Option<&str>, exe: &Path| CoreFile { port: 1, token: "t".into(), version: version.map(str::to_owned), exe: Some(exe.to_owned()) };
-        assert!(is_stale(&file(Some("0.1.1"), &bin), &bin, "0.1.2"));
-        assert!(!is_stale(&file(Some("0.1.2"), &bin), &bin, "0.1.2"), "same version");
-        assert!(!is_stale(&file(Some("0.1.1"), &other), &bin, "0.1.2"), "a Core from elsewhere, such as a dev build");
-        assert!(!is_stale(&file(None, &bin), &bin, "0.1.2"), "a Core older than core.json's version field");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -334,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn request_quit_reads_busy_and_wrong_token() {
+    fn request_quit_reads_busy_missing_route_and_wrong_token() {
         use std::io::{Read, Write};
         let reply = |status: &'static [&'static str]| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -350,15 +441,77 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             });
-            let got = request_quit(&CoreFile { port, token: "t".into(), version: None, exe: None });
+            let got = request_quit(&CoreFile { port, token: "t".into(), version: None });
             server.join().unwrap();
             got
         };
-        assert_eq!(reply(&["HTTP/1.1 204 No Content\r\n\r\n"]), Ok(true));
-        assert_eq!(reply(&[]), Ok(true), "Core stopped before replying");
-        assert_eq!(reply(&["HTTP/1.1 409 Conflict\r\n\r\n"]), Ok(false));
-        assert_eq!(reply(&["HTTP/1.1 4", "09 Conflict\r\n\r\n"]), Ok(false), "a status line split across reads");
+        assert_eq!(reply(&["HTTP/1.1 204 No Content\r\n\r\n"]), Ok(Quit::Asked));
+        assert_eq!(reply(&[]), Ok(Quit::Asked), "Core stopped before replying");
+        assert_eq!(reply(&["HTTP/1.1 409 Conflict\r\n\r\n"]), Ok(Quit::Busy));
+        assert_eq!(reply(&["HTTP/1.1 4", "09 Conflict\r\n\r\n"]), Ok(Quit::Busy), "a status line split across reads");
+        assert_eq!(reply(&["HTTP/1.1 404 Not Found\r\n\r\n"]), Ok(Quit::Unsupported), "a Core from 0.1.1 or older");
         assert!(reply(&["HTTP/1.1 401 Unauthorized\r\n\r\n"]).is_err());
+    }
+
+    /// Run by `stop_holder_interrupts_only_ely_up` as a stand-in Core: holds `ELY_HOLD` open, writes `ELY_HOLD_READY`, waits to be interrupted.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    #[ignore]
+    fn holder() {
+        let Some(path) = std::env::var_os("ELY_HOLD") else { return };
+        let _open = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::fs::write(std::env::var_os("ELY_HOLD_READY").unwrap(), b"").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn stop_holder_interrupts_only_ely_up() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.tmp/ely-app-holder");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("core.lock");
+        std::fs::write(&lock, b"").unwrap();
+        let me = std::env::current_exe().unwrap();
+        let hold = |name: &str, last: &[&str]| {
+            let exe = dir.join(name);
+            if !exe.exists() {
+                std::fs::copy(&me, &exe).unwrap();
+            }
+            let ready = dir.join(format!("{name}-{}.ready", last.join("-").replace('/', "_")));
+            let child = Command::new(&exe)
+                .args(["core_launcher::tests::holder", "--exact", "--ignored", "--quiet"])
+                .args(last)
+                .env("ELY_HOLD", &lock)
+                .env("ELY_HOLD_READY", &ready)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let start = std::time::Instant::now();
+            while !ready.exists() {
+                assert!(start.elapsed().as_secs() < 20, "{name} never held the lock");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            child
+        };
+        let mut core = hold(CORE_NAME, &["up"]);
+        let mut link = hold(CORE_NAME, &["link"]);
+        let mut tail = hold("tail", &["/tmp/ely", "up"]);
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::copy(&me, dir.join("next")).unwrap();
+            std::fs::rename(dir.join("next"), dir.join(CORE_NAME)).unwrap();
+        }
+        let mut others = [&mut link, &mut tail];
+        stop_holder(&lock).unwrap();
+        let status = core.wait().unwrap();
+        assert!(!status.success(), "the interrupted Core exits: {status}");
+        for other in others.iter_mut() {
+            assert_eq!(other.try_wait().unwrap(), None, "a process that is not `ely … up` keeps running");
+            other.kill().unwrap();
+            other.wait().unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
