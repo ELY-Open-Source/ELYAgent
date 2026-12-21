@@ -81,8 +81,13 @@ fn write(dir: &Path, spec: &[String], exclude: Option<&str>, action: GitAction) 
         GitAction::Push { .. } => {
             let source = format!("refs/heads/{branch}");
             match upstream(dir, &branch)? {
-                Some((remote, merge)) => git(dir, &["push", &remote, &format!("{source}:{merge}")])?,
-                None => git(dir, &["push", "-u", "origin", &format!("{source}:{source}")])?,
+                Some((remote, merge)) if merge == source => git(dir, &["push", &remote, &format!("{source}:{merge}")])?,
+                other => {
+                    if let Some((remote, merge)) = other {
+                        info!(dir = %dir.display(), %branch, %remote, %merge, "upstream has another name; pushing to origin under the branch's own name");
+                    }
+                    git(dir, &["push", "-u", "origin", &format!("{source}:{source}")])?
+                }
             };
             info!(dir = %dir.display(), %branch, "pushed");
         }
@@ -95,9 +100,8 @@ fn write(dir: &Path, spec: &[String], exclude: Option<&str>, action: GitAction) 
             if st.branch.as_deref() != Some(branch.as_str()) || st.upstream.is_none() || st.ahead > 0 {
                 return Err(FilesError::Git(format!("push {branch} before creating a pull request")));
             }
-            let head = head(dir, &branch)?;
-            gh(dir, &["pr", "create", "--head", &head, "--title", title, "--body", &body])?;
-            info!(dir = %dir.display(), %branch, %head, "pull request created");
+            gh(dir, &["pr", "create", "--head", &branch, "--title", title, "--body", &body])?;
+            info!(dir = %dir.display(), %branch, "pull request created");
         }
     }
     Ok(())
@@ -122,14 +126,6 @@ fn utf8(out: Vec<u8>, what: &str) -> Result<String, FilesError> {
     })
 }
 
-/// The name `branch` has on its remote, which a pull request names as its head: the remote branch it tracks, or its own name when it tracks none.
-fn head(dir: &Path, branch: &str) -> Result<String, FilesError> {
-    Ok(match upstream(dir, branch)? {
-        Some((_, merge)) => merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_owned(),
-        None => branch.to_owned(),
-    })
-}
-
 /// The remote and remote branch `branch` tracks, None when it tracks nothing or a local branch (remote `.`).
 fn upstream(dir: &Path, branch: &str) -> Result<Option<(String, String)>, FilesError> {
     let get = |key: String| -> Result<String, FilesError> { Ok(utf8(files::run_env(dir, ["config", "--get", key.as_str()], &[0, 1], &[])?, &key)?.trim_end_matches('\n').to_owned()) };
@@ -140,7 +136,7 @@ fn upstream(dir: &Path, branch: &str) -> Result<Option<(String, String)>, FilesE
 fn read(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
     let mut st = read_counts(dir, spec)?;
     if let Some(branch) = st.branch.clone() {
-        match head(dir, &branch).and_then(|head| pull_request(dir, &head)) {
+        match pull_request(dir, &branch) {
             Ok(pr) => st.pr = pr,
             Err(e) => {
                 warn!(dir = %dir.display(), error = %e, "pull request unknown");
@@ -151,7 +147,7 @@ fn read(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
     Ok(st)
 }
 
-/// The branch and counts under `spec`; an upstream that is a local branch or that git no longer compares against (deleted on the remote) counts as none.
+/// The branch and counts under `spec`; an upstream that is a local branch, has another name or that git no longer compares against (deleted on the remote) counts as none.
 fn read_counts(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
     let args: Vec<&str> = ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--"].into_iter().chain(spec.iter().map(String::as_str)).collect();
     let out = files::run_env(dir, &args, &[0], &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))])?;
@@ -182,11 +178,11 @@ fn read_counts(dir: &Path, spec: &[String]) -> Result<GitState, FilesError> {
         }
     }
     let published = match &st.branch {
-        Some(b) if st.upstream.is_some() => upstream(dir, b)?.is_some(),
+        Some(b) if st.upstream.is_some() => upstream(dir, b)?.is_some_and(|(_, merge)| merge == format!("refs/heads/{b}")),
         _ => false,
     };
     if st.upstream.is_some() && (!compared || !published) {
-        info!(dir = %dir.display(), upstream = ?st.upstream, compared, "the upstream is gone or local; the branch counts as unpublished");
+        info!(dir = %dir.display(), upstream = ?st.upstream, compared, "the upstream is gone, local or named differently; the branch counts as unpublished");
         st.upstream = None;
         st.ahead = 0;
     }
@@ -357,9 +353,8 @@ mod tests {
         assert_eq!(sh(&remote, &["log", "-1", "--format=%s", "feature"]).trim(), "add c");
         fs::write(app.join("d.txt"), "d\n").unwrap();
         assert!(matches!(act(GitAction::Commit { message: "add d".to_owned(), branch: "main".into() }), Err(FilesError::Git(m)) if m.contains("feature is checked out now")), "a write for the branch the user saw before is refused");
-        assert_eq!(head(&app, "feature").unwrap(), "feature");
         sh(&repo, &["config", "branch.feature.merge", "refs/heads/1234"]);
-        assert_eq!(head(&app, "feature").unwrap(), "1234", "a pull request names the remote branch, not the local name");
+        assert_eq!(act(GitAction::Status).unwrap().upstream, None, "an upstream with another name reads as unpublished");
         sh(&repo, &["checkout", "-q", "--detach"]);
         assert!(matches!(act(GitAction::Push { branch: "feature".into() }), Err(FilesError::Git(m)) if m.contains("detached")));
         assert!(matches!(act(GitAction::Commit { message: "add d".to_owned(), branch: "feature".into() }), Err(FilesError::Git(m)) if m.contains("detached")), "no commit on a detached HEAD");
@@ -484,5 +479,36 @@ mod tests {
             proptest::prop_assert_eq!(branch(&root).unwrap(), name);
             fs::remove_dir_all(&root).unwrap();
         }
+    }
+    /// A branch made from `origin/main` tracks it by default; a push publishes the branch under its own name and tracks that, leaving the remote's `main` alone.
+    #[test]
+    fn a_push_of_a_branch_tracking_another_name_publishes_it_under_its_own() {
+        let root = canonical(&crate::repo_tmp("git-push-other")).unwrap();
+        let (remote, repo) = (root.join("remote.git"), root.join("repo"));
+        fs::create_dir_all(&remote).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        sh(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        for kv in [["user.name", "ely"], ["user.email", "ely@test"], ["commit.gpgSign", "false"], ["core.hooksPath", "no-hooks"], ["core.autocrlf", "false"]] {
+            sh(&repo, &["config", kv[0], kv[1]]);
+        }
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+        sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+        sh(&repo, &["checkout", "-q", "-b", "feature", "origin/main"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "feature work"]);
+        let before = read_counts(&repo, &[]).unwrap();
+        let pushed = run(&repo, None, GitAction::Push { branch: "feature".into() });
+        let main = sh(&remote, &["log", "-1", "--format=%s", "main"]);
+        let feature = files::git_env(&remote, ["log", "-1", "--format=%s", "feature"], &[]).unwrap();
+        let tracked = sh(&repo, &["rev-parse", "--abbrev-ref", "feature@{upstream}"]);
+        let after = read_counts(&repo, &[]).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((before.upstream, before.ahead), (None, 0), "tracking origin/main reads as unpublished");
+        assert!(pushed.is_ok(), "{pushed:?}");
+        assert_eq!((after.upstream.as_deref(), after.ahead), (Some("origin/feature"), 0));
+        assert_eq!(main.trim(), "base", "the remote's main is not moved");
+        assert_eq!(String::from_utf8_lossy(&feature.stdout).trim(), "feature work");
+        assert_eq!(tracked.trim(), "origin/feature");
     }
 }

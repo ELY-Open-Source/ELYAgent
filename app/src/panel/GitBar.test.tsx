@@ -17,8 +17,10 @@ test("the git bar reads the branch, commits with a message, pushes an unpublishe
   await app.waitUntil(() => name(app, "git-counts") === "Working tree clean · Unpublished");
   expect(app.count("id:git-message")).toBe(0);
 
+  expect(name(app, "git-push-target")).toBe("origin/feature/login");
   await app.press("id:git-push");
   await app.waitUntil(() => name(app, "git-counts") === "Working tree clean");
+  expect(app.count("id:git-push-target")).toBe(0);
   expect(app.count("id:git-push")).toBe(0);
 
   await app.press("id:git-pr-create");

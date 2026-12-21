@@ -263,7 +263,7 @@ pub struct GitAct {
     pub action: GitAction,
 }
 
-/// `commit` stages and commits every change under the session folder; `push` sets the upstream on `origin` when the branch has none; `pr` runs `gh pr create`. A write names the branch the user saw and is refused when another is checked out.
+/// `commit` stages and commits every change under the session folder; `push` pushes to `origin` under the branch's own name and tracks it when the branch has no upstream or one with another name; `pr` runs `gh pr create`. A write names the branch the user saw and is refused when another is checked out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GitAction {

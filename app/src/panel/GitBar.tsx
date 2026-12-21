@@ -255,7 +255,12 @@ export function GitBar(props: GitBarProps) {
               </View>
             </View>
           ) : canPush() || canPr() ? (
-            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: space(2) }}>
+              {canPush() ? (
+                <Text testID="git-push-target" class="text-muted-foreground" style={{ ...small, fontFamily: token("font-mono"), flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                  {st()!.upstream ?? `origin/${st()!.branch}`}
+                </Text>
+              ) : null}
               {canPush() ? <ActionKey testID="git-push" icon="upload" label={t("git.push")} disabled={off()} onPress={() => void write({ kind: "push", branch: st()!.branch! })} /> : null}
               {canPr() ? (
                 <ActionKey
