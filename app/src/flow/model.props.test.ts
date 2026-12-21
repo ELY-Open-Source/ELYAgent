@@ -1,7 +1,8 @@
 import { expect, test } from "nsh/test";
 import { forAll, type Rng } from "../prop";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolView, type Block, type Row } from "./model";
+import type { Tool } from "../protocol/Tool";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolFacts, toolView, type Block, type Row } from "./model";
 
 /** A thread of random events: user messages open numbered turns (or none, as in old threads), a running status may open a retry turn. */
 function thread(rng: Rng, n: number): ThreadEvent[] {
@@ -173,3 +174,50 @@ test("T134 T79 property: a diff too large to compare shows its whole changed str
     expect(shown).toEqual([`@@ -${at(y - x)},${y - x} +${at(k)},${k} @@`, ...before.slice(x, y).map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)]);
   });
 }, 60_000);
+
+/** The longest common run of lines by the textbook table. */
+function lcs(a: string[], b: string[]): number {
+  const row = new Array<number>(b.length + 1).fill(0);
+  for (const x of a) {
+    let diag = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const up = row[j];
+      row[j] = x === b[j - 1] ? diag + 1 : Math.max(row[j], row[j - 1]);
+      diag = up;
+    }
+  }
+  return row[b.length];
+}
+
+test("T165 property: an edit's row counts the lines marked removed and added in its diffs as they open, in any file order", async () => {
+  await forAll(60, async (rng, log) => {
+    await new Promise((r) => setTimeout(r, 0));
+    const line = () => rng.pick(["a", "b", "}", " ", `u${rng.int(0, 99)}`]);
+    const unique = (n: number) => Array.from({ length: n }, (_, i) => `v${i}`);
+    const file = (): [string[], string[]] => {
+      const kind = rng.int(0, 3);
+      if (kind === 0) return [Array.from({ length: rng.int(0, 30) }, line), Array.from({ length: rng.int(0, 30) }, line)];
+      if (kind === 1) return [unique(rng.int(100, 900)), unique(rng.int(100, 900)).reverse()];
+      if (kind === 2) return [Array(rng.int(1, 1200)).fill("a"), ["b", ...Array(rng.int(0, 2600)).fill("a"), "b"]];
+      const base = Array.from({ length: rng.int(500, 1200) }, line);
+      return [base, base.flatMap((l) => (rng.int(0, 99) === 0 ? rng.pick([[], [line()], [l, line()]]) : [l]))];
+    };
+    const files = Array.from({ length: rng.int(1, 3) }, file);
+    log.push(files.map(([b, a]) => `${b.length}->${a.length}`).join(" "));
+    const tool = (list: [string[], string[]][]): Tool => ({ id: "p", kind: "edit", content: list.map(([b, a], i) => ({ type: "diff", path: `f${i}`, oldText: b.join("\n"), newText: a.join("\n") })) });
+    const view = toolView(tool(files));
+    if (view.type !== "diff") throw new Error(`not a diff view: ${view.type}`);
+    let [added, removed] = [0, 0];
+    for (const d of view.diffs) {
+      if ("before" in d) {
+        const kept = lcs(d.before, d.after);
+        [added, removed] = [added + d.after.length - kept, removed + d.before.length - kept];
+      } else {
+        const marks = d.text.text.split("\n")[0].match(/^@@ -\d+,(\d+) \+\d+,(\d+) @@$/)!;
+        [added, removed] = [added + Number(marks[2]), removed + Number(marks[1])];
+      }
+    }
+    expect(toolFacts({ tool: tool(files), start: 0, end: 0 })).toEqual({ type: "diff", added, removed });
+    expect(toolFacts({ tool: tool([...files].reverse()), start: 0, end: 0 })).toEqual({ type: "diff", added, removed });
+  });
+}, 120_000);

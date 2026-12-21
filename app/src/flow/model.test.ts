@@ -333,18 +333,38 @@ test("T165 terminal output chunks join as text, the exit code shows on success, 
   expect(toolFacts({ tool: { id: "h", kind: "edit", content: [{ type: "diff", path: "h", oldText: big, newText: big + "m" }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1, removed: 0 });
   const wide = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
   const ends = ["first", ...wide.slice(1, -1), "last"].join("\n");
-  expect(toolFacts({ tool: { id: "w", kind: "edit", content: [{ type: "diff", path: "w", oldText: wide.join("\n"), newText: ends }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 2, removed: 2 });
-  for (const n of [999, 1000]) {
+  expect(toolFacts({ tool: { id: "w", kind: "edit", content: [{ type: "diff", path: "w", oldText: wide.join("\n"), newText: ends }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 3000, removed: 3000 });
+  for (const [n, marked] of [[999, 1], [1000, 2]]) {
     const file = Array.from({ length: n }, (_, i) => `line ${i}`);
     const swapped = [file[1], file[0], ...file.slice(2)].join("\n");
-    expect(toolFacts({ tool: { id: "s", kind: "edit", content: [{ type: "diff", path: "s", oldText: file.join("\n"), newText: swapped }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1, removed: 1 });
+    expect(toolFacts({ tool: { id: "s", kind: "edit", content: [{ type: "diff", path: "s", oldText: file.join("\n"), newText: swapped }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: marked, removed: marked });
   }
   const far = Array.from({ length: 200_000 }, (_, i) => `line ${i}`);
   const farEdit = ["x", ...far.slice(1, -1), "y"].join("\n");
-  expect(toolFacts({ tool: { id: "f", kind: "edit", content: [{ type: "diff", path: "f", oldText: far.join("\n"), newText: farEdit }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 2, removed: 2 });
+  expect(toolFacts({ tool: { id: "f", kind: "edit", content: [{ type: "diff", path: "f", oldText: far.join("\n"), newText: farEdit }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 200_000, removed: 200_000 });
   const rewrite = (k: string) => Array.from({ length: 2000 }, (_, i) => `${k}${i}`).join("\n");
   const counted: Tool = { id: "r", kind: "edit", content: [{ type: "diff", path: "a", oldText: "a", newText: "b" }, { type: "diff", path: "r", oldText: rewrite("old"), newText: rewrite("new") }] };
-  expect(toolFacts({ tool: counted, start: 0, end: 0 })).toBe(null);
+  expect(toolFacts({ tool: counted, start: 0, end: 0 })).toEqual({ type: "diff", added: 2001, removed: 2001 });
+  const shared = ["}", "", ...Array.from({ length: 3000 }, (_, i) => `${i}`)];
+  const kept = [...shared.slice(0, 2), "x", ...shared.slice(2).reverse()];
+  expect(toolFacts({ tool: { id: "t", kind: "edit", content: [{ type: "diff", path: "t", oldText: ["a", ...shared].join("\n"), newText: ["b", ...kept].join("\n") }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 3004, removed: 3003 });
+  const edit1 = (oldText: string, newText: string) => toolFacts({ tool: { id: "q", kind: "edit", content: [{ type: "diff", path: "q", oldText, newText }] }, start: 0, end: 0 });
+  const grown = ["b", ...Array(1500).fill("a"), "b"].join("\n");
+  expect(edit1("a", grown)).toEqual({ type: "diff", added: 1501, removed: 0 });
+  expect(edit1(grown, "a")).toEqual({ type: "diff", added: 0, removed: 1501 });
+  const long = ["b", ...Array(2600).fill("a"), "b"].join("\n");
+  expect(edit1(Array(1000).fill("a").join("\n"), long)).toEqual({ type: "diff", added: 2602, removed: 1000 });
+  const unique = (n: number) => Array.from({ length: n }, (_, i) => `u${i}`);
+  expect(edit1(unique(710).join("\n"), unique(710).reverse().join("\n"))).toEqual({ type: "diff", added: 709, removed: 709 });
+  const turned = { type: "diff", path: "v", oldText: unique(800).join("\n"), newText: unique(800).reverse().join("\n") };
+  expect(toolFacts({ tool: { id: "v", kind: "edit", content: [turned] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 799, removed: 799 });
+  expect(toolFacts({ tool: { id: "v", kind: "edit", content: [turned, turned] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1600, removed: 1600 });
+  const both = toolView({ id: "v", kind: "edit", content: [turned, turned] });
+  expect(both.type === "diff" && both.diffs.map((d) => ("text" in d ? d.text.text.split("\n")[0] : "sides"))).toEqual(["@@ -1,800 +1,800 @@", "@@ -1,800 +1,800 @@"]);
+  const one = toolView({ id: "v", kind: "edit", content: [turned] });
+  expect(one.type === "diff" && "before" in one.diffs[0]).toBe(true);
+  const braces = (k: string) => Array.from({ length: 2000 }, (_, i) => (i % 10 === 0 ? "}" : `${k}${i}`)).join("\n");
+  expect(toolFacts({ tool: { id: "u", kind: "edit", content: [{ type: "diff", path: "u", oldText: braces("old"), newText: braces("new") }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1999, removed: 1999 });
   const added = Array.from({ length: 1500 }, (_, i) => `new ${i}`).join("\n");
   expect(toolFacts({ tool: { id: "n", kind: "edit", content: [{ type: "diff", path: "n", oldText: "", newText: added }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1500, removed: 0 });
   expect(toolFacts({ tool: { id: "n", kind: "edit", content: [{ type: "diff", path: "n", oldText: added, newText: "" }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 0, removed: 1500 });

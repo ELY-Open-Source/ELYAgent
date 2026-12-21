@@ -369,7 +369,7 @@ export function clip(text: string, from: "head" | "tail"): Clip {
   return { text: kept.join("\n"), hidden: all.length - whole, from };
 }
 
-/** A file diff: its two sides as lines, or as marked text past `DIFF_LINES` lines or `DIFF_CELLS` comparison cells. */
+/** A file diff: its two sides as lines, or as marked text past `DIFF_LINES` lines or `DIFF_CELLS` comparison cells, or when its call's diffs together take more (`sides`). */
 export type Diff = { path: string; before: string[]; after: string[] } | { path: string; text: Clip };
 
 /** The most cells `DiffViewer`'s line-by-line comparison may take, (before + 1) × (after + 1) at 4 bytes each. */
@@ -394,16 +394,10 @@ function field(input: Tool["input"], ...names: string[]): string | null {
   return null;
 }
 
-/** A diff too large to compare as its one changed stretch: lines equal at both ends left out, a hunk header, then the removed and the added lines. */
-function changed(before: string[], after: string[]): string {
-  let head = 0;
-  while (head < before.length && head < after.length && before[head] === after[head]) head++;
-  let tail = 0;
-  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
-  const gone = before.slice(head, before.length - tail);
-  const added = after.slice(head, after.length - tail);
-  const at = (n: number) => (n === 0 ? head : head + 1);
-  return [`@@ -${at(gone.length)},${gone.length} +${at(added.length)},${added.length} @@`, ...gone.map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)].join("\n");
+/** A diff as its one changed stretch: lines equal at both ends left out, a hunk header, then the removed and the added lines. */
+function hunk(d: Stretch): string {
+  const at = (n: number) => (n === 0 ? d.head : d.head + 1);
+  return [`@@ -${at(d.gone.length)},${d.gone.length} +${at(d.added.length)},${d.added.length} @@`, ...d.gone.map((l) => `- ${l}`), ...d.added.map((l) => `+ ${l}`)].join("\n");
 }
 
 /** The exit code a `rawOutput` of only `{ exit_code }` carries (codex-acp, for a command without a terminal). */
@@ -413,55 +407,63 @@ function exitOnly(output: Tool["output"]): number | null {
   return typeof code === "number" ? code : null;
 }
 
-/** The file diffs among a tool call's content blocks, with each side's lines. */
-function diffBlocks(tool: Tool): { path: string; before: string[]; after: string[] }[] {
+/** A file diff of a tool call: both sides, the stretch between their equal ends (`gone` before, `added` after, from line `head`), and that stretch's lines both sides have (`a`, `b`), the only ones a longest common run can hold. */
+type Stretch = { path: string; before: string[]; after: string[]; head: number; gone: string[]; added: string[]; a: string[]; b: string[] };
+
+/** The file diffs among a tool call's content blocks. */
+function stretches(tool: Tool): Stretch[] {
   return (tool.content ?? []).flatMap((block) => {
-    const b = block as { type?: string; path?: unknown; oldText?: string | null; newText?: unknown };
-    return b.type === "diff" && typeof b.path === "string" && typeof b.newText === "string" ? [{ path: b.path, before: lines(b.oldText), after: lines(b.newText) }] : [];
+    const d = block as { type?: string; path?: unknown; oldText?: string | null; newText?: unknown };
+    if (d.type !== "diff" || typeof d.path !== "string" || typeof d.newText !== "string") return [];
+    const [before, after] = [lines(d.oldText), lines(d.newText)];
+    let head = 0;
+    while (head < before.length && head < after.length && before[head] === after[head]) head++;
+    let tail = 0;
+    while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+    const gone = before.slice(head, before.length - tail);
+    const added = after.slice(head, after.length - tail);
+    const [inGone, inAdded] = [new Set(gone), new Set(added)];
+    return [{ path: d.path, before, after, head, gone, added, a: gone.filter((l) => inAdded.has(l)), b: added.filter((l) => inGone.has(l)) }];
   });
 }
 
 const fits = (before: string[], after: string[]) => before.length + after.length <= DIFF_LINES && (before.length + 1) * (after.length + 1) <= DIFF_CELLS;
 
-/** Lines removed and added between two sides by Myers' diff on the stretch between their equal ends; null past `DIFF_CELLS` steps. */
-function tally(before: string[], after: string[]): { added: number; removed: number } | null {
-  let head = 0;
-  while (head < before.length && head < after.length && before[head] === after[head]) head++;
-  let tail = 0;
-  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
-  const a = before.slice(head, before.length - tail);
-  const b = after.slice(head, after.length - tail);
-  if (a.length === 0 || b.length === 0) return { added: b.length, removed: a.length };
-  const max = a.length + b.length;
-  const v = new Int32Array(2 * max + 3);
-  const off = max + 1;
-  let steps = 0;
-  for (let d = 0; ; d++) {
-    for (let k = -d; k <= d; k += 2) {
-      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
-      let y = x - k;
-      while (x < a.length && y < b.length && a[x] === b[y]) {
-        x++;
-        y++;
-        steps++;
-      }
-      v[off + k] = x;
-      if (x >= a.length && y >= b.length) return { added: (d + b.length - a.length) / 2, removed: (d - b.length + a.length) / 2 };
-      if (++steps > DIFF_CELLS) return null;
-    }
-  }
+/** Which of a call's diffs show as two sides in `DiffViewer`: those that fit it, when comparing all of them here takes at most `DIFF_CELLS` cells together; else none, and every diff shows as its changed stretch. */
+function sides(list: Stretch[]): boolean[] {
+  const fit = list.map((d) => fits(d.before, d.after));
+  const cells = list.reduce((n, d, i) => n + (fit[i] ? d.a.length * d.b.length : 0), 0);
+  return cells <= DIFF_CELLS ? fit : list.map(() => false);
 }
 
-/** What a tool call's row shows beside its title: a finished command's exit code (null when the agent sent none) and how long it ran, or the lines an edit added and removed (none when a diff is too long to count). */
+/** The length of the longest common run of lines of `a` and `b`, by the row-by-row table `DiffViewer` compares with. */
+function common(a: string[], b: string[]): number {
+  const row = new Int32Array(b.length + 1);
+  for (const line of a) {
+    let diag = 0;
+    for (let j = 1; j <= b.length; j++) {
+      const up = row[j];
+      row[j] = line === b[j - 1] ? diag + 1 : Math.max(up, row[j - 1]);
+      diag = up;
+    }
+  }
+  return row[b.length];
+}
+
+/** What a tool call's row shows beside its title: a finished command's exit code (null when the agent sent none) and how long it ran, or the lines marked removed and added in the call's diffs as they open (`sides`). */
 export type ToolFacts = { type: "command"; exit: number | null; ms: number } | { type: "diff"; added: number; removed: number } | null;
 
 export function toolFacts(block: { tool: Tool; start: number; end: number }): ToolFacts {
   const tool = block.tool;
-  const diffs = diffBlocks(tool);
-  if (diffs.length) {
-    const sums = diffs.map((d) => tally(d.before, d.after));
-    if (sums.some((d) => d === null)) return null;
-    return { type: "diff", added: sums.reduce((n, d) => n + d!.added, 0), removed: sums.reduce((n, d) => n + d!.removed, 0) };
+  const list = stretches(tool);
+  if (list.length) {
+    const whole = sides(list);
+    let [added, removed] = [0, 0];
+    list.forEach((d, i) => {
+      const kept = whole[i] ? common(d.a, d.b) : 0;
+      [added, removed] = [added + d.added.length - kept, removed + d.gone.length - kept];
+    });
+    return { type: "diff", added, removed };
   }
   if (tool.kind !== "execute" || (tool.status !== "completed" && tool.status !== "failed")) return null;
   return { type: "command", exit: ran(tool, outputText(tool)).exit, ms: block.end - block.start };
@@ -490,7 +492,9 @@ function ran(tool: Tool, said: { text: string | null; terminal: boolean }): { ou
 export function toolView(tool: Tool): ToolView {
   const out = outputText(tool);
   const said = out.text;
-  const diffs = diffBlocks(tool).map((d): Diff => (fits(d.before, d.after) ? d : { path: d.path, text: clip(changed(d.before, d.after), "head") }));
+  const list = stretches(tool);
+  const whole = sides(list);
+  const diffs = list.map((d, i): Diff => (whole[i] ? { path: d.path, before: d.before, after: d.after } : { path: d.path, text: clip(hunk(d), "head") }));
   if (diffs.length) return { type: "diff", diffs, output: tool.status === "failed" && said !== null ? clip(said, "head") : null };
   const command = tool.kind === "execute" ? field(tool.input, "command") : null;
   if (command !== null) {
