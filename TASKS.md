@@ -623,6 +623,7 @@
   - 未做：应用内更新 0.1.3 → 0.1.4 的实机核对（顾问终审第 3.7 条）；本机运行着用户的 0.1.3，更新由用户在「设置 → 外观 → 版本」触发。
 - [x] T173 手机空状态（用户 2026-12-21 截图）：连接中时侧栏顶部的「连接中」与下方「正在连接」重复，吊销时「设备已被吊销」与「设备配对已失效」重复；空状态块左对齐，「设置连接」键是贴底色的无边框键，看着缩进。
   - 结果：空状态显示时不再显示侧栏顶部的连接状态行（`SessionTree.tsx` 的 `emptyShown`）；空状态块去掉 `SettingsGroup`，图标、标题与按钮居中，连接中的「设置连接」改为带细线边框的次要键。新增测试核对连接中只出现一处状态、标题与按钮中心对齐；吊销测试改为只出现一次。`nsh test .` 809/809；Android 模拟器真画面核对连接中与吊销两态居中、不重复。
-- [ ] T174 发布 0.1.5（用户 2026-12-21 要求）：含 T173；协议仍为 4，与 0.1.4 互通；writer 写更新说明与发布页正文；版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
+- [x] T174 发布 0.1.5（用户 2026-12-21 要求）：含 T173；协议仍为 4，与 0.1.4 互通；writer 写更新说明与发布页正文；版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
+  - 结果：writer 写 `packaging/notes/` 更新说明与发布页双语正文，原样写入；版本号 0.1.5（core、ely-app、ely-tailscale、nsh.json 与锁文件），签名 tag `v0.1.5`；流水线 50869342836 五个任务全部成功（ios 上传 TestFlight build 1，VALID）；本机 `packaging/android/package.ps1` 出 APK（签名证书 `a0dd3e56…64ba` 与 0.1.4 相同，versionName 0.1.5，versionCode 仍为 1）上传后重跑 manifest 成功；`latest.json` 0.1.5 含 windows、macos、android 三项，全部附件可下载；`releases/latest` 为 v0.1.5。
 
 顾问时刻 (a)（报告 m1vpzutwa8g3ll6c71c4b59b）采纳：测试环境与 ACP 故障提前；未提交改动按文件对应 T146（files/*）、T147（checkpoint.rs）、T148（git.rs）并连着做；检查点先量；去嵌套按区域拆 4 条且各带 macOS；技能页与定时页先于去嵌套；A89 改为不拦 auto/rewind/git、补远程提示词建自动化与手机隐藏；MCP 保持独立页；A92 补钉版本、复用 secret、交互失败、无终端窗口；本地 filter 只置空 `--local`。未采纳：无。
