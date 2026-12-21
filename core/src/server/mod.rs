@@ -253,6 +253,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Now as Unix milliseconds.
+pub(crate) fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,9 +318,4 @@ mod tests {
         assert!(r.as_ref().is_err_and(|e| e.message.contains("no answer to initialize within 300 s")), "{r:?}");
         assert!(waited >= crate::acp::OPEN && took < std::time::Duration::from_secs(5), "{waited:?} {took:?}");
     }
-}
-
-/// Now as Unix milliseconds.
-pub(crate) fn unix_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

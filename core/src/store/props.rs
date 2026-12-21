@@ -89,7 +89,7 @@ fn reads_match(path: &Path, model: &[Kind]) -> Result<(), TestCaseError> {
 
 #[derive(Debug, Clone)]
 enum Op {
-    Append(Kind),
+    Append(Box<Kind>),
     All(Vec<Kind>),
     Reopen,
     /// A crash while appending these events: the file keeps a strict prefix of their lines.
@@ -98,7 +98,7 @@ enum Op {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        4 => kind().prop_map(Op::Append),
+        4 => kind().prop_map(|k| Op::Append(Box::new(k))),
         2 => prop::collection::vec(kind(), 0..4).prop_map(Op::All),
         1 => Just(Op::Reopen),
         1 => (prop::collection::vec(kind(), 1..4), any::<Index>()).prop_map(|(kinds, cut)| Op::Crash(kinds, cut)),
@@ -118,9 +118,9 @@ proptest! {
         for op in ops {
             match op {
                 Op::Append(kind) => {
-                    let event = thread.as_mut().unwrap().append(kind.clone()).unwrap();
+                    let event = thread.as_mut().unwrap().append((*kind).clone()).unwrap();
                     prop_assert_eq!(event.seq, model.len() as u64 + 1);
-                    model.push(kind);
+                    model.push(*kind);
                 }
                 Op::All(kinds) => {
                     let events = thread.as_mut().unwrap().append_all(kinds.clone()).unwrap();
