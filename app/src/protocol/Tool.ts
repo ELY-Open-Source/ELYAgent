@@ -8,4 +8,12 @@ export type Tool = { id: string, title?: string | null, kind?: "read" | "edit" |
 /**
  * ACP `ToolCallContent` blocks as the agent sent them.
  */
-content?: Array<unknown>, };
+content?: Array<unknown>, 
+/**
+ * A chunk of the command's terminal output, appended to the chunks before it.
+ */
+terminal?: string | null, 
+/**
+ * The command's exit code, when its terminal reports one.
+ */
+exit?: number | null, };

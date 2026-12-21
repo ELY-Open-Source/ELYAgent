@@ -34,7 +34,7 @@ fn tool() -> impl Strategy<Value = Tool> {
     let kinds = [ToolKind::Read, ToolKind::Edit, ToolKind::Delete, ToolKind::Move, ToolKind::Search, ToolKind::Execute, ToolKind::Think, ToolKind::Fetch, ToolKind::SwitchMode, ToolKind::Other];
     let statuses = [ToolCallStatus::Pending, ToolCallStatus::InProgress, ToolCallStatus::Completed, ToolCallStatus::Failed];
     (text(), proptest::option::of(text()), proptest::option::of(select(kinds.to_vec())), proptest::option::of(select(statuses.to_vec())), proptest::option::of(value()), proptest::option::of(value()), any::<bool>())
-        .prop_map(|(id, title, kind, status, input, output, content)| Tool { id, title, kind, status, input, output, content: content.then(Vec::new) })
+        .prop_map(|(id, title, kind, status, input, output, content)| Tool { id, title, kind, status, input, output, content: content.then(Vec::new), terminal: None, exit: None })
 }
 
 fn attached() -> impl Strategy<Value = Attached> {
@@ -322,21 +322,21 @@ fn huge() -> impl Strategy<Value = Kind> {
         long.clone().prop_map(|text| Kind::Text { text }),
         long.clone().prop_map(|text| Kind::Thought { text }),
         long.clone().prop_map(|uri| Kind::Media(Media { kind: "image".into(), mime: Some("image/png".into()), uri: Some(uri), name: None })),
-        (long.clone(), long.clone()).prop_map(|(a, b)| Kind::Tool(Tool { id: "t".into(), title: Some(a), kind: None, status: None, input: Some(json!({"cmd": b})), output: None, content: None })),
-        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(json!(vec!["\u{1}x"; n])), content: None })),
+        (long.clone(), long.clone()).prop_map(|(a, b)| Kind::Tool(Tool { id: "t".into(), title: Some(a), kind: None, status: None, input: Some(json!({"cmd": b})), output: None, content: None, terminal: None, exit: None })),
+        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(json!(vec!["\u{1}x"; n])), content: None, terminal: None, exit: None })),
         many.clone().prop_map(|n| {
             let block: agent_client_protocol::v1::schema::ToolCallContent = serde_json::from_value(json!({"type": "content", "content": {"type": "text", "text": "\u{1}\u{1}line"}})).unwrap();
-            Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: None, content: Some(vec![block; n]) })
+            Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: None, content: Some(vec![block; n]), terminal: None, exit: None })
         }),
-        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), content: None })),
-        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: Some(ToolKind::Read), status: Some(ToolCallStatus::Completed), input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!([0]))).collect())), content: None })),
+        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), content: None, terminal: None, exit: None })),
+        many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: Some(ToolKind::Read), status: Some(ToolCallStatus::Completed), input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!([0]))).collect())), content: None, terminal: None, exit: None })),
         many.clone().prop_map(|n| {
             let options = vec![Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce }, Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce }];
-            Kind::Permission { id: "p".into(), tool: Some(Box::new(Tool { id: "t".into(), title: Some("run".into()), kind: Some(ToolKind::Execute), status: Some(ToolCallStatus::Pending), input: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), output: None, content: None })), options, outcome: None }
+            Kind::Permission { id: "p".into(), tool: Some(Box::new(Tool { id: "t".into(), title: Some("run".into()), kind: Some(ToolKind::Execute), status: Some(ToolCallStatus::Pending), input: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), output: None, content: None, terminal: None, exit: None })), options, outcome: None }
         }),
         long.clone().prop_map(|text| {
             let diff: agent_client_protocol::v1::schema::ToolCallContent = serde_json::from_value(json!({"type": "diff", "path": "/a.txt", "oldText": "a", "newText": text})).unwrap();
-            Kind::Tool(Tool { id: "t".into(), title: Some("edit".into()), kind: Some(ToolKind::Edit), status: None, input: None, output: None, content: Some(vec![diff]) })
+            Kind::Tool(Tool { id: "t".into(), title: Some("edit".into()), kind: Some(ToolKind::Edit), status: None, input: None, output: None, content: Some(vec![diff]), terminal: None, exit: None })
         }),
         long.clone().prop_map(|message| Kind::Error { message, kind: None }),
         many.prop_map(|n| Kind::Plan { steps: vec![Step { content: "\u{1}step".into(), priority: PlanEntryPriority::High, status: PlanEntryStatus::Pending }; n] }),
@@ -403,7 +403,7 @@ fn i87_a_line_at_the_limit_stays_and_one_byte_over_is_cut() {
 
 /// A tool call whose id takes `id` bytes and whose input is over a line.
 fn heavy_id(id: usize) -> Event {
-    let tool = Tool { id: "i".repeat(id), title: None, kind: None, status: None, input: Some(json!("x".repeat(2_000_000))), output: None, content: None };
+    let tool = Tool { id: "i".repeat(id), title: None, kind: None, status: None, input: Some(json!("x".repeat(2_000_000))), output: None, content: None, terminal: None, exit: None };
     Event { seq: 1, at: 1, kind: Kind::Tool(tool) }
 }
 

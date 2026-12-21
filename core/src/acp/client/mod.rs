@@ -279,7 +279,8 @@ impl Connection {
                 return Err(ended.err().unwrap_or_else(|| AcpError::Agent("connection ended before ready".into())));
             }
         };
-        let client = ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true));
+        let output = serde_json::Map::from_iter([("terminal_output_delta".to_owned(), serde_json::Value::Bool(true))]);
+        let client = ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true)).meta(output);
         let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(client)).block_task().await.map_err(AcpError::from_acp)?;
         info!(agent = ?init.agent_info, load = init.agent_capabilities.load_session, fork = init.agent_capabilities.session_capabilities.fork.is_some(), "initialized");
         Ok(Self { cx, init, routes, sinks, asks, stop: Mutex::new(Some(stop)), task: Mutex::new(Some(task)) })

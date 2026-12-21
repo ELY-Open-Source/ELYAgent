@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, rows, stuckReason, toolGlyph, toolTitle, toolView, workCounts } from "./model";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, rows, stuckReason, toolFacts, toolGlyph, toolTitle, toolView, workCounts } from "./model";
 
 let seq = 0;
 const ev = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
@@ -34,7 +34,7 @@ test("tool updates merge into the call where it started, leaving out fields they
     ev({ type: "tool", id: "t", title: null, status: "completed", output: "body" }),
   ]);
   expect(out.length).toBe(2);
-  expect(out[0]).toEqual({ type: "tool", key: "tool:1", tool: { id: "t", title: "Read a", kind: "read", status: "completed", input: { path: "a" }, output: "body" }, first: 1, last: 3, end: 0 });
+  expect(out[0]).toEqual({ type: "tool", key: "tool:1", tool: { id: "t", title: "Read a", kind: "read", status: "completed", input: { path: "a" }, output: "body" }, first: 1, last: 3, start: 0, end: 0 });
   expect(out[1]).toEqual({ type: "consult", key: "consult:2", role: "reviewer", ms: 1200, first: 2, last: 2, end: 0 });
 });
 
@@ -308,4 +308,52 @@ test("a running status with a turn other than its user message's opens that turn
   expect(whole[2]).toBe(page[2]);
   seq = 0;
   expect(blocks([ev({ type: "user", text: "old" }), ev({ type: "status", status: "running" })]).map((b) => b.key)).toEqual(["user:1"]);
+});
+
+test("T165 terminal output chunks join as text, the exit code shows on success, and a row tells a command's time and an edit's line counts", () => {
+  seq = 0;
+  const at = (ms: number, event: Record<string, unknown>) => ({ seq: ++seq, at: ms, ...event }) as ThreadEvent;
+  const [block] = blocks([
+    at(1000, { type: "tool", id: "c", kind: "execute", status: "in_progress", input: { command: "ls" }, content: [{ type: "terminal", terminalId: "c" }] }),
+    at(1200, { type: "tool", id: "c", terminal: "a\n" }),
+    at(1500, { type: "tool", id: "c", terminal: "b\n" }),
+    at(3400, { type: "tool", id: "c", status: "completed", exit: 0 }),
+  ]) as Extract<ReturnType<typeof blocks>[number], { type: "tool" }>[];
+  expect(toolView(block.tool)).toEqual({ type: "command", command: whole("ls"), output: whole("a\nb", "tail"), exit: 0 });
+  expect(toolFacts(block)).toEqual({ type: "command", exit: 0, ms: 2400 });
+  const codex: Tool = { id: "x", kind: "execute", status: "completed", input: { command: "true" }, output: { exit_code: 0 } };
+  expect(toolView(codex)).toEqual({ type: "command", command: whole("true"), output: null, exit: 0 });
+  expect(toolView({ ...codex, kind: "other" })).toEqual({ type: "raw", input: whole('{\n  "command": "true"\n}'), output: null });
+  expect(toolView({ ...codex, output: undefined, exit: 2, status: "failed", terminal: "Exit code 2\nboom" })).toMatchObject({ output: whole("Exit code 2\nboom", "tail"), exit: 2 });
+  expect(toolFacts({ tool: { ...codex, status: "in_progress" }, start: 0, end: 5 })).toBe(null);
+  expect(toolFacts({ tool: { id: "e", kind: "execute", status: "completed", input: { command: "make" } }, start: 0, end: 900 })).toEqual({ type: "command", exit: null, ms: 900 });
+  const edit: Tool = { id: "d", kind: "edit", content: [{ type: "diff", path: "f", oldText: "a\nb\nc\n", newText: "a\nB\nc\nd\n" }, { type: "diff", path: "g", newText: "x\n" }] };
+  expect(toolFacts({ tool: edit, start: 0, end: 0 })).toEqual({ type: "diff", added: 3, removed: 1 });
+  const big = "l\n".repeat(1000);
+  expect(toolFacts({ tool: { id: "h", kind: "edit", content: [{ type: "diff", path: "h", oldText: big, newText: big + "m" }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1, removed: 0 });
+  const wide = Array.from({ length: 3000 }, (_, i) => `line ${i}`);
+  const ends = ["first", ...wide.slice(1, -1), "last"].join("\n");
+  expect(toolFacts({ tool: { id: "w", kind: "edit", content: [{ type: "diff", path: "w", oldText: wide.join("\n"), newText: ends }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 2, removed: 2 });
+  for (const n of [999, 1000]) {
+    const file = Array.from({ length: n }, (_, i) => `line ${i}`);
+    const swapped = [file[1], file[0], ...file.slice(2)].join("\n");
+    expect(toolFacts({ tool: { id: "s", kind: "edit", content: [{ type: "diff", path: "s", oldText: file.join("\n"), newText: swapped }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1, removed: 1 });
+  }
+  const far = Array.from({ length: 200_000 }, (_, i) => `line ${i}`);
+  const farEdit = ["x", ...far.slice(1, -1), "y"].join("\n");
+  expect(toolFacts({ tool: { id: "f", kind: "edit", content: [{ type: "diff", path: "f", oldText: far.join("\n"), newText: farEdit }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 2, removed: 2 });
+  const rewrite = (k: string) => Array.from({ length: 2000 }, (_, i) => `${k}${i}`).join("\n");
+  const counted: Tool = { id: "r", kind: "edit", content: [{ type: "diff", path: "a", oldText: "a", newText: "b" }, { type: "diff", path: "r", oldText: rewrite("old"), newText: rewrite("new") }] };
+  expect(toolFacts({ tool: counted, start: 0, end: 0 })).toBe(null);
+  const added = Array.from({ length: 1500 }, (_, i) => `new ${i}`).join("\n");
+  expect(toolFacts({ tool: { id: "n", kind: "edit", content: [{ type: "diff", path: "n", oldText: "", newText: added }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 1500, removed: 0 });
+  expect(toolFacts({ tool: { id: "n", kind: "edit", content: [{ type: "diff", path: "n", oldText: added, newText: "" }] }, start: 0, end: 0 })).toEqual({ type: "diff", added: 0, removed: 1500 });
+  const killed: Tool = { id: "k", kind: "execute", status: "failed", input: { command: "sh x" }, terminal: "Exit code 0\n", exit: 3 };
+  expect(toolView(killed)).toEqual({ type: "command", command: whole("sh x"), output: whole("Exit code 0", "tail"), exit: 3 });
+  expect(toolView({ ...killed, exit: undefined })).toEqual({ type: "command", command: whole("sh x"), output: whole("Exit code 0", "tail"), exit: null });
+  const echoed: Tool = { id: "o", kind: "execute", status: "completed", input: { command: "echo Exit code 0" }, terminal: "Exit code 0\n", exit: 0 };
+  expect(toolView(echoed)).toEqual({ type: "command", command: whole("echo Exit code 0"), output: whole("Exit code 0", "tail"), exit: 0 });
+  const argv: Tool = { id: "v", kind: "execute", status: "completed", input: { command: ["ls"] }, content: [{ type: "terminal", terminalId: "v" }], output: { exit_code: 0 } };
+  expect(toolView(argv)).toEqual({ type: "raw", input: whole('{\n  "command": [\n    "ls"\n  ]\n}'), output: null });
+  expect(toolFacts({ tool: { id: "f", kind: "execute", status: "failed", input: { command: ["false"] }, content: [{ type: "content", content: { type: "text", text: "Exit code 2\nboom" } }] }, start: 0, end: 0 })).toEqual({ type: "command", exit: 2, ms: 0 });
 });

@@ -6,13 +6,13 @@ import type { Tool } from "../protocol/Tool";
 
 export type ToolKind = NonNullable<Tool["kind"]>;
 
-/** One block of the flow; `key` stays the same as events stream into it, `first`/`last` (`from`/`to` for text) are the seqs of its first and latest events, `end` the latter's time. */
+/** One block of the flow; `key` stays the same as events stream into it, `first`/`last` (`from`/`to` for text) are the seqs of its first and latest events, `end` the latter's time and a tool's `start` the former's. */
 export type Block =
   | { type: "user"; key: string; text: string; at: number; turn: number | null }
   | { type: "retry"; key: string; at: number; turn: number }
   | { type: "text"; key: string; text: string; from: number; to: number; end: number }
   | { type: "thought"; key: string; text: string; first: number; last: number; end: number }
-  | { type: "tool"; key: string; tool: Tool; first: number; last: number; end: number }
+  | { type: "tool"; key: string; tool: Tool; first: number; last: number; start: number; end: number }
   | { type: "consult"; key: string; role: string; ms: number; first: number; last: number; end: number }
   | { type: "plan"; key: string; steps: readonly Step[]; first: number; last: number }
   | { type: "done"; key: string; last: number }
@@ -82,7 +82,7 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
         const at = tools.get(update.id);
         if (at === undefined) {
           tools.set(update.id, out.length);
-          out.push({ type: "tool", key: `tool:${event.seq}`, tool: update, first: event.seq, last: event.seq, end: event.at });
+          out.push({ type: "tool", key: `tool:${event.seq}`, tool: update, first: event.seq, last: event.seq, start: event.at, end: event.at });
         } else {
           const was = out[at] as Extract<Block, { type: "tool" }>;
           out[at] = { ...was, tool: merge(was.tool, update), last: event.seq, end: Math.max(was.end, event.at) };
@@ -243,10 +243,11 @@ export function workCounts(items: readonly Done[]): { key: string; n: number }[]
   return out;
 }
 
-/** Fields an update leaves out or sends as null are unchanged. */
+/** Fields an update leaves out or sends as null are unchanged; a terminal output chunk adds to the ones before it. */
 function merge(tool: Tool, update: Tool): Tool {
   const next: Record<string, unknown> = { ...tool };
   for (const [name, value] of Object.entries(update)) if (value !== undefined && value !== null) next[name] = value;
+  if (tool.terminal && update.terminal) next.terminal = tool.terminal + update.terminal;
   return next as Tool;
 }
 
@@ -405,31 +406,101 @@ function changed(before: string[], after: string[]): string {
   return [`@@ -${at(gone.length)},${gone.length} +${at(added.length)},${added.length} @@`, ...gone.map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)].join("\n");
 }
 
-/** Picks a tool call's view by its kind, input and content: output is a string `rawOutput`, else the text content blocks other than the call's description, else `rawOutput` as JSON; only a failed command's leading `Exit code N` becomes its exit code. */
-export function toolView(tool: Tool): ToolView {
-  const blocks = tool.content ?? [];
+/** The exit code a `rawOutput` of only `{ exit_code }` carries (codex-acp, for a command without a terminal). */
+function exitOnly(output: Tool["output"]): number | null {
+  if (!output || typeof output !== "object" || Array.isArray(output) || Object.keys(output).length !== 1) return null;
+  const code = (output as Record<string, unknown>).exit_code;
+  return typeof code === "number" ? code : null;
+}
+
+/** The file diffs among a tool call's content blocks, with each side's lines. */
+function diffBlocks(tool: Tool): { path: string; before: string[]; after: string[] }[] {
+  return (tool.content ?? []).flatMap((block) => {
+    const b = block as { type?: string; path?: unknown; oldText?: string | null; newText?: unknown };
+    return b.type === "diff" && typeof b.path === "string" && typeof b.newText === "string" ? [{ path: b.path, before: lines(b.oldText), after: lines(b.newText) }] : [];
+  });
+}
+
+const fits = (before: string[], after: string[]) => before.length + after.length <= DIFF_LINES && (before.length + 1) * (after.length + 1) <= DIFF_CELLS;
+
+/** Lines removed and added between two sides by Myers' diff on the stretch between their equal ends; null past `DIFF_CELLS` steps. */
+function tally(before: string[], after: string[]): { added: number; removed: number } | null {
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  const a = before.slice(head, before.length - tail);
+  const b = after.slice(head, after.length - tail);
+  if (a.length === 0 || b.length === 0) return { added: b.length, removed: a.length };
+  const max = a.length + b.length;
+  const v = new Int32Array(2 * max + 3);
+  const off = max + 1;
+  let steps = 0;
+  for (let d = 0; ; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < a.length && y < b.length && a[x] === b[y]) {
+        x++;
+        y++;
+        steps++;
+      }
+      v[off + k] = x;
+      if (x >= a.length && y >= b.length) return { added: (d + b.length - a.length) / 2, removed: (d - b.length + a.length) / 2 };
+      if (++steps > DIFF_CELLS) return null;
+    }
+  }
+}
+
+/** What a tool call's row shows beside its title: a finished command's exit code (null when the agent sent none) and how long it ran, or the lines an edit added and removed (none when a diff is too long to count). */
+export type ToolFacts = { type: "command"; exit: number | null; ms: number } | { type: "diff"; added: number; removed: number } | null;
+
+export function toolFacts(block: { tool: Tool; start: number; end: number }): ToolFacts {
+  const tool = block.tool;
+  const diffs = diffBlocks(tool);
+  if (diffs.length) {
+    const sums = diffs.map((d) => tally(d.before, d.after));
+    if (sums.some((d) => d === null)) return null;
+    return { type: "diff", added: sums.reduce((n, d) => n + d!.added, 0), removed: sums.reduce((n, d) => n + d!.removed, 0) };
+  }
+  if (tool.kind !== "execute" || (tool.status !== "completed" && tool.status !== "failed")) return null;
+  return { type: "command", exit: ran(tool, outputText(tool)).exit, ms: block.end - block.start };
+}
+
+/** A tool call's output and whether it came from the terminal: the terminal's output, else a string `rawOutput`, else the text content blocks other than the call's description, else `rawOutput` as JSON unless it only carries the exit code. */
+function outputText(tool: Tool): { text: string | null; terminal: boolean } {
   const description = field(tool.input, "description");
-  const texts = blocks.filter((block) => {
+  const texts = (tool.content ?? []).filter((block) => {
     const b = block as { type?: string; content?: { type?: string; text?: unknown } };
     return b.type === "content" && b.content?.type === "text" && b.content.text !== description;
   });
-  const said = typeof tool.output === "string" ? tool.output : texts.length ? contentText(texts) : tool.output != null ? shown(tool.output) : null;
-  const diffs = blocks.flatMap((block): Diff[] => {
-    const b = block as { type?: string; path?: unknown; oldText?: string | null; newText?: unknown };
-    if (b.type !== "diff" || typeof b.path !== "string" || typeof b.newText !== "string") return [];
-    const before = lines(b.oldText);
-    const after = lines(b.newText);
-    return [before.length + after.length <= DIFF_LINES && (before.length + 1) * (after.length + 1) <= DIFF_CELLS ? { path: b.path, before, after } : { path: b.path, text: clip(changed(before, after), "head") }];
-  });
+  const rest = exitOnly(tool.output) === null ? tool.output : null;
+  if (tool.terminal) return { text: tool.terminal, terminal: true };
+  return { text: typeof rest === "string" ? rest : texts.length ? contentText(texts) : rest != null ? shown(rest) : null, terminal: false };
+}
+
+/** A command's output and exit code: the terminal's code, else a `rawOutput` of only `{ exit_code }`; without either, a failed command's text output (not the terminal's bytes) leads with `Exit code N`, which leaves the output. */
+function ran(tool: Tool, said: { text: string | null; terminal: boolean }): { output: string | null; exit: number | null } {
+  const reported = tool.exit ?? exitOnly(tool.output);
+  const lead = reported === null && !said.terminal && tool.status === "failed" ? said.text?.match(/^Exit code (-?\d+)(?:\r?\n|$)/) : null;
+  return { output: lead ? said.text!.slice(lead[0].length) : said.text, exit: reported ?? (lead ? Number(lead[1]) : null) };
+}
+
+/** Picks a tool call's view by its kind, input and content (`outputText`, `ran`); the raw view leaves out terminal references and an exit-code-only `rawOutput`. */
+export function toolView(tool: Tool): ToolView {
+  const out = outputText(tool);
+  const said = out.text;
+  const diffs = diffBlocks(tool).map((d): Diff => (fits(d.before, d.after) ? d : { path: d.path, text: clip(changed(d.before, d.after), "head") }));
   if (diffs.length) return { type: "diff", diffs, output: tool.status === "failed" && said !== null ? clip(said, "head") : null };
   const command = tool.kind === "execute" ? field(tool.input, "command") : null;
   if (command !== null) {
-    const exit = tool.status === "failed" ? said?.match(/^Exit code (-?\d+)(?:\r?\n|$)/) : null;
-    const output = exit ? said!.slice(exit[0].length) : said;
-    return { type: "command", command: clip(command, "head"), output: output ? clip(output, "tail") : null, exit: exit ? Number(exit[1]) : null };
+    const { output, exit } = ran(tool, out);
+    return { type: "command", command: clip(command, "head"), output: output ? clip(output, "tail") : null, exit };
   }
   if (said !== null && tool.kind === "read") return { type: "result", path: field(tool.input, "file_path", "path"), text: clip(said, "head") };
   if (said !== null && tool.kind === "search") return { type: "result", path: null, text: clip(said, "head") };
-  const raw = tool.output ?? (blocks.length ? contentText(blocks) : null);
+  const blocks = (tool.content ?? []).filter((block) => (block as { type?: string }).type !== "terminal");
+  const rest = exitOnly(tool.output) === null ? tool.output : null;
+  const raw = tool.terminal ? tool.terminal : (rest ?? (blocks.length ? contentText(blocks) : null));
   return { type: "raw", input: tool.input != null ? clip(shown(tool.input), "head") : null, output: raw != null ? clip(shown(raw), "head") : null };
 }

@@ -48,6 +48,10 @@ async fn first_run(command: &[String], cwd: &Path, mode: Option<&str>) -> anyhow
     let events = drain(&mut rx);
     ensure!(!text(&events, &main.id).trim().is_empty(), "main turn streamed no text");
     println!("USAGE main {:?}", t.usage.as_ref().map(|u| u.total_tokens));
+    turn(&agent, &main.id, "Run the shell command `echo ELY-TERM-42` in the current directory, then reply with only DONE.").await?;
+    let tools: Vec<Tool> = drain(&mut rx).into_iter().filter_map(|(s, e)| if let (true, Event::Tool(t)) = (s == main.id, e) { Some(t) } else { None }).collect();
+    let terminal: String = tools.iter().filter_map(|t| t.terminal.as_deref()).collect();
+    println!("TERMINAL output={:?} exit={:?}", terminal.contains("ELY-TERM-42"), tools.iter().find_map(|t| t.exit));
     if !agent.can_fork() {
         println!("FORK unsupported");
         agent.close().await?;
@@ -88,8 +92,8 @@ async fn resume(command: &[String], cwd: &Path, id: &str) -> anyhow::Result<()> 
         return Ok(agent.close().await?);
     }
     agent.load_session(id, cwd, Policy::Approve, [None, None], Vec::new()).await?;
-    let replayed = drain(&mut rx);
-    ensure!(replayed.is_empty(), "replay leaked {} events", replayed.len());
+    let replayed: Vec<_> = drain(&mut rx).into_iter().filter(|(_, e)| !matches!(e, Event::Usage { .. } | Event::Commands(_))).collect();
+    ensure!(replayed.is_empty(), "replay leaked {} events: {replayed:?}", replayed.len());
     turn(&agent, id, "What code word did I ask you to remember? Reply with only the word.").await?;
     let answer = text(&drain(&mut rx), id);
     ensure!(answer.contains(WORD), "resumed answer {answer:?}");

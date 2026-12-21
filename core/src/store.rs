@@ -393,6 +393,8 @@ mod tests {
             input: Some(json!({"path": "a.txt"})),
             output: Some(json!("hi")),
             content: None,
+            terminal: None,
+            exit: None,
         };
         vec![
             Kind::User { text: "go".into(), files: Vec::new(), turn: None },

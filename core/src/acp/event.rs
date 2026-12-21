@@ -4,7 +4,7 @@ use std::fmt;
 use agent_client_protocol::ErrorCode;
 use agent_client_protocol::v1::schema::{
     AvailableCommand, AvailableCommandInput, ContentBlock, EmbeddedResourceResource, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-    PermissionOptionKind, SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
+    PermissionOptionKind, SessionConfigSelectOption, SessionConfigSelectOptions, SessionUpdate, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind, Meta,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,6 +75,12 @@ pub struct Tool {
     /// ACP `ToolCallContent` blocks as the agent sent them.
     #[ts(type = "Array<unknown>")]
     pub content: Option<Vec<ToolCallContent>>,
+    /// A chunk of the command's terminal output, appended to the chunks before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    /// The command's exit code, when its terminal reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i64>,
 }
 
 /// A non-text block of the agent's reply: its type and where it points, never its bytes.
@@ -176,6 +182,8 @@ pub fn map(update: SessionUpdate) -> Option<Event> {
             input: c.raw_input,
             output: c.raw_output,
             content: Some(c.content),
+            terminal: terminal(c.meta.as_ref()),
+            exit: exit(c.meta.as_ref()),
         })),
         SessionUpdate::ToolCallUpdate(u) => Some(Event::Tool(tool_update(u))),
         SessionUpdate::ConfigOptionUpdate(u) => Some(Event::Config(u.config_options)),
@@ -192,7 +200,19 @@ pub fn tool_update(u: ToolCallUpdate) -> Tool {
         input: u.fields.raw_input,
         output: u.fields.raw_output,
         content: u.fields.content,
+        terminal: terminal(u.meta.as_ref()),
+        exit: exit(u.meta.as_ref()),
     }
+}
+
+/// The output chunk an agent sends under `_meta.terminal_output_delta`, the channel Ely declares in `initialize`.
+fn terminal(meta: Option<&Meta>) -> Option<String> {
+    meta?.get("terminal_output_delta")?.get("data")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The exit code under `_meta.terminal_exit`.
+fn exit(meta: Option<&Meta>) -> Option<i64> {
+    meta?.get("terminal_exit")?.get("exit_code")?.as_i64()
 }
 
 pub fn option(options: &[SessionConfigOption], category: SessionConfigOptionCategory) -> Option<&SessionConfigOption> {
@@ -376,6 +396,20 @@ mod tests {
         assert_eq!(t.content.map(|c| c.len()), Some(1));
         let model = select("model", SessionConfigOptionCategory::Model, "a", &["a", "b"]);
         assert_eq!(map(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(vec![model.clone()]))), Some(Event::Config(vec![model])));
+    }
+
+    #[test]
+    fn keeps_terminal_output_and_exit_from_meta() {
+        let meta = |v: serde_json::Value| v.as_object().cloned();
+        let chunk = ToolCallUpdate::new("t1", ToolCallUpdateFields::new()).meta(meta(json!({"terminal_output_delta": {"terminal_id": "t1", "data": "ok\n"}})));
+        let t = tool_update(chunk);
+        assert_eq!((t.terminal.as_deref(), t.exit), (Some("ok\n"), None));
+        let end = ToolCallUpdate::new("t1", ToolCallUpdateFields::new().status(ToolCallStatus::Completed)).meta(meta(json!({"terminal_exit": {"terminal_id": "t1", "exit_code": 0, "signal": null}})));
+        let t = tool_update(end);
+        assert_eq!((t.terminal, t.exit), (None, Some(0)));
+        let unknown = ToolCallUpdate::new("t1", ToolCallUpdateFields::new()).meta(meta(json!({"terminal_exit": {"exit_code": null}, "terminal_output_delta": {"data": ""}})));
+        let t = tool_update(unknown);
+        assert_eq!((t.terminal, t.exit), (None, None));
     }
 
     #[test]

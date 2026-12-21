@@ -10,7 +10,7 @@ import { Breath, Shimmer } from "../ui/running";
 import { MessageActions, type MessageActionsProps } from "./MessageActions";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, radius, row as rows, space, type } from "../ui/tokens";
-import { BlockCache, clip, duration as took, lastSeq, rows as turnRows, stuckReason, toolGlyph, toolTitle, toolView, workCounts, type Block, type Changes, type Clip, type Done, type Row, type Took, type Work } from "./model";
+import { BlockCache, clip, duration as took, lastSeq, rows as turnRows, stuckReason, toolFacts, toolGlyph, toolTitle, toolView, workCounts, type Block, type Changes, type Clip, type Done, type Row, type ToolFacts, type Took, type Work } from "./model";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -161,6 +161,13 @@ export function Panel(props: { testID: string; label?: string; clip: Clip }) {
   );
 }
 
+/** Beside a tool call's title: a finished command's exit code and time, or an edit's added and removed line counts. */
+function factsText(f: NonNullable<ToolFacts>): string {
+  if (f.type === "diff") return `${t("flow.tool.diff.added").replace("{n}", String(f.added))} ${t("flow.tool.diff.removed").replace("{n}", String(f.removed))}`;
+  const time = said(took(f.ms));
+  return f.exit === null ? time : `${t("flow.tool.exit", { code: f.exit })} · ${time}`;
+}
+
 /** A tool call's input and output: fades in and settles under its row, and fades out before it goes. */
 function ToolDetail(props: { tool: () => Tool; at: string; toggles: Toggles }) {
   const id = props.tool().id;
@@ -196,7 +203,7 @@ function ToolDetail(props: { tool: () => Tool; at: string; toggles: Toggles }) {
               <Panel testID={`command:${id}`} label={t("flow.tool.command")} clip={view.command} />,
               view.output !== null ? <Panel testID={`output:${id}`} label={t("flow.tool.output")} clip={view.output} /> : null,
               view.exit !== null ? (
-                <Text testID={`exit:${id}`} class="text-destructive" style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
+                <Text testID={`exit:${id}`} class={view.exit === 0 ? "text-muted-foreground" : "text-destructive"} style={{ fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
                   {t("flow.tool.exit", { code: view.exit })}
                 </Text>
               ) : null,
@@ -259,6 +266,7 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () =
   };
   const title = () => toolTitle(tool(), t(`tool.kind.${tool().kind ?? "other"}` as const));
   const status = () => tool().status;
+  const facts = computed(() => toolFacts(props.block()));
   const titleText = () => (
     <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
       {title()}
@@ -301,6 +309,11 @@ function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () =
           </View>
         </View>
         {props.live() && (status() === "pending" || status() === "in_progress") ? <Shimmer testID={`running:${id()}`}>{titleText()}</Shimmer> : titleText()}
+        {facts() !== null ? (
+          <Text testID={`tool-facts:${id()}`} class="text-muted-foreground" style={{ flexShrink: 0, numberOfLines: 1, fontFamily: token("font-mono"), fontSize: type.small.size, lineHeight: type.small.line }}>
+            {factsText(facts()!)}
+          </Text>
+        ) : null}
         {status() === "failed" ? <Icon testID={`failed:${id()}`} glyph="alert" variant="accent" size="small" label={null} /> : null}
       </View>
       {props.toggles.open().has(at()) ? <ToolDetail tool={tool} at={at()} toggles={props.toggles} /> : null}

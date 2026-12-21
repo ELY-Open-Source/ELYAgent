@@ -21,7 +21,7 @@ fn fields(kind: &str) -> &'static [(&'static str, Cut)] {
         "user" => &[("/text", Cut::Text), ("/files", Cut::List)],
         "text" | "thought" => &[("/text", Cut::Text)],
         "media" => &[("/uri", Cut::Text), ("/name", Cut::Text)],
-        "tool" => &[("/title", Cut::Text), ("/input", Cut::Free), ("/output", Cut::Free), ("/content", Cut::Content)],
+        "tool" => &[("/title", Cut::Text), ("/input", Cut::Free), ("/output", Cut::Free), ("/content", Cut::Content), ("/terminal", Cut::Text)],
         "permission" => &[("/tool/title", Cut::Text), ("/tool/input", Cut::Free), ("/tool/output", Cut::Free), ("/tool/content", Cut::Content)],
         "plan" => &[("/steps", Cut::List)],
         "consult" => &[("/role", Cut::Text)],

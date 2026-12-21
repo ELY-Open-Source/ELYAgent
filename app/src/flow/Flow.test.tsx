@@ -297,6 +297,21 @@ test("an opened call shows by kind: a command with its output and exit code, a r
   expect(app.shows("id:exit:k6")).toBe(false);
 });
 
+test("T165 a tool row tells a command's exit code and time, also on success, and an edit's line counts; terminal output reads as text", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "kinds" } });
+  await app.waitFor("id:work:tool:2:toggle");
+  if (!app.shows("id:tool:k7")) await app.press("id:work:tool:2:toggle");
+  await app.waitFor("id:tool:k7");
+  expect(app.shows("id:tool-facts:k1") && app.texts().includes("Exit code 2 · 0s")).toBe(true);
+  expect(app.shows("id:tool-facts:k2") && app.texts().includes("+1 -0")).toBe(true);
+  expect(app.shows("id:tool-facts:k3")).toBe(false);
+  expect(app.shows("id:tool-facts:k7") && app.texts().includes("Exit code 0 · 3s")).toBe(true);
+  await app.press("id:tool:k7");
+  await app.waitFor("id:output:k7");
+  expect(app.shows("id:output:k7 >> text:hello")).toBe(true);
+  expect(app.shows("id:exit:k7") && app.texts().includes("Exit code 0")).toBe(true);
+});
+
 test("a turn shows its latest plan, agent errors inline, Goal done, and the files it changed once it ends", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "timeline" } });
   await app.waitFor("id:changes:1");

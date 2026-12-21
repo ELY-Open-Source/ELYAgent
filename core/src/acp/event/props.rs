@@ -115,7 +115,7 @@ fn update() -> impl Strategy<Value = (Value, Want)> {
         if let Some(o) = &output {
             v["rawOutput"] = o.clone();
         }
-        let tool = Tool { id, title: Some(title), kind: kind.map(|k| k.1), status: status.map(|s| s.1), input, output, content: Some(Vec::new()) };
+        let tool = Tool { id, title: Some(title), kind: kind.map(|k| k.1), status: status.map(|s| s.1), input, output, content: Some(Vec::new()), terminal: None, exit: None };
         (v, Want::Tool(ToolOut { tool, new: true }))
     });
     let update = (text(), option::of(text()), option::of(kind()), option::of(status()), raw(), raw()).prop_map(|(id, title, kind, status, input, output)| {
@@ -135,7 +135,7 @@ fn update() -> impl Strategy<Value = (Value, Want)> {
         if let Some(o) = &output {
             v["rawOutput"] = o.clone();
         }
-        let tool = Tool { id, title, kind: kind.map(|k| k.1), status: status.map(|s| s.1), input, output, content: None };
+        let tool = Tool { id, title, kind: kind.map(|k| k.1), status: status.map(|s| s.1), input, output, content: None, terminal: None, exit: None };
         (v, Want::Tool(ToolOut { tool, new: false }))
     });
     let priority = select(vec![("high", PlanEntryPriority::High), ("medium", PlanEntryPriority::Medium), ("low", PlanEntryPriority::Low)]);

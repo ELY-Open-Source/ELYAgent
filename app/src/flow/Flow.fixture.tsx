@@ -192,7 +192,10 @@ const KINDS: ThreadEvent[] = [
   { type: "tool", id: "k4", title: "Edit b.rs", kind: "edit", status: "failed", content: [{ type: "diff", path: "src/b.rs", oldText: "x", newText: "y" }], output: "file changed on disk" },
   { type: "tool", id: "k5", title: "Read", kind: "read", status: "completed", input: { file_path: "src/A.rs" }, output: "upper" },
   { type: "tool", id: "k6", title: "seq 2001", kind: "execute", status: "completed", input: { command: "seq 2001" }, output: Array.from({ length: 2001 }, (_, i) => `${i + 1}`).join("\n") },
-].map((e, i) => ({ ...e, seq: i + 1, at: 0 }) as ThreadEvent);
+  { type: "tool", id: "k7", title: "echo hello", kind: "execute", status: "in_progress", input: { command: "echo hello" }, content: [{ type: "terminal", terminalId: "k7" }], at: 1000 },
+  { type: "tool", id: "k7", terminal: "hello\n", at: 1500 },
+  { type: "tool", id: "k7", status: "completed", exit: 0, at: 4200 },
+].map((e, i) => ({ at: 0, ...e, seq: i + 1 }) as ThreadEvent);
 
 const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   long: { all: LONG, page: 30 },
