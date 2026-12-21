@@ -1,4 +1,5 @@
 import { expect, open, test, type App } from "nsh/test";
+import { inflateSync } from "zlib";
 import { swipeBackDecision } from "./MobileShell";
 
 type Offsets = { detail: number; worker: number; dir: number; page: number; detailCover: number; detailShown: number; pageShown: number; dirShown: number; dirCover: number };
@@ -676,3 +677,74 @@ test("T139a T124⑦: under reduced motion a predictive back on the Settings dire
   }
   expect([faded, o.dirShown, o.dir]).toEqual([true, 1, 0]);
 });
+
+// An 8-bit RGB or RGBA PNG as rows of pixels, for the one test that reads a screenshot's pixels; it yields so no call runs long.
+const pixels = async (png: Uint8Array) => {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const [width, height, depth, color] = [view.getUint32(16), view.getUint32(20), png[24], png[25]];
+  if (depth !== 8 || (color !== 2 && color !== 6) || png[28] !== 0) throw new Error(`unread PNG: depth ${depth} color ${color} interlace ${png[28]}`);
+  const parts: Uint8Array[] = [];
+  for (let at = 8; at < png.length; ) {
+    const size = view.getUint32(at);
+    if (String.fromCharCode(...png.subarray(at + 4, at + 8)) === "IDAT") parts.push(png.subarray(at + 8, at + 8 + size));
+    at += size + 12;
+  }
+  const data = new Uint8Array(inflateSync(Buffer.concat(parts)));
+  const bpp = color === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const out = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    if (y % 16 === 0) await new Promise((r) => setTimeout(r, 0));
+    const kind = data[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const raw = data[y * (stride + 1) + 1 + x];
+      const a = x >= bpp ? out[y * stride + x - bpp] : 0;
+      const b = y > 0 ? out[(y - 1) * stride + x] : 0;
+      const c = x >= bpp && y > 0 ? out[(y - 1) * stride + x - bpp] : 0;
+      const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+      const pred = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][kind];
+      out[y * stride + x] = (raw + pred) & 255;
+    }
+  }
+  return { width, height, gray: (x: number, y: number) => out[y * stride + x * bpp] + out[y * stride + x * bpp + 1] + out[y * stride + x * bpp + 2] };
+};
+
+test("T163: a finger drag inside a long prompt scrolls its text and does not take the page back", async () => {
+  const unsupported = (e: unknown) => ((e as { code?: string }).code === "ERR_NSH_TEST_UNSUPPORTED" ? null : Promise.reject(e));
+  const sized = await open("./MobileShell.fixture.tsx", IPHONE).catch(unsupported);
+  const app = sized ?? (await open("./MobileShell.fixture.tsx"));
+  await app.waitFor("id:session:m1:s1");
+  await app.press("id:session:m1:s1");
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", Array.from({ length: 16 }, (_, i) => `line ${i + 1}`).join("\n"));
+  const box = app.layout("id:composer-input")!;
+  const before = sized ? null : await pixels(await app.screenshot());
+  await app.drag("id:composer-input", { x: 0, y: 250 });
+  const after = sized ? null : await pixels(await app.screenshot());
+  expect(app.shows("id:mobile-detail")).toBe(true);
+  expect(app.value("id:composer-input")!.endsWith("line 16")).toBe(true);
+  const moved = app.layout("id:composer-input")!;
+  expect([moved.x, moved.y, moved.width, moved.height]).toEqual([box.x, box.y, box.width, box.height]);
+  if (!before || !after) return;
+  // Only a device draws: inside the input, the picture after the drag is the one before it moved down by some rows.
+  const root = app.layout("id:mobile-root")!;
+  const scale = before.width / root.width;
+  const top = Math.round(before.height - root.height * scale + box.y * scale);
+  const [left, width, height] = [Math.round(box.x * scale), Math.floor(box.width * scale), Math.floor(box.height * scale)];
+  const crop = (img: { gray: (x: number, y: number) => number }) => Array.from({ length: height }, (_, y) => Int16Array.from({ length: width }, (_, x) => img.gray(left + x, top + y)));
+  const [was, now] = [crop(before), crop(after)];
+  const differs = (shift: number) => {
+    let n = 0;
+    for (let y = shift; y < height; y++) for (let x = 0; x < width; x++) if (Math.abs(now[y][x] - was[y - shift][x]) > 48) n++;
+    return n / (width * (height - shift));
+  };
+  const still = differs(0);
+  let best = 1;
+  for (let shift = 1; shift <= height / 2; shift++) {
+    await new Promise((r) => setTimeout(r, 0));
+    best = Math.min(best, differs(shift));
+  }
+  console.log(`T163 pixels: unshifted ${still}, best shift ${best}`);
+  expect(still).toBeGreaterThan(0.005);
+  expect(best).toBeLessThan(still / 2);
+}, 240_000);

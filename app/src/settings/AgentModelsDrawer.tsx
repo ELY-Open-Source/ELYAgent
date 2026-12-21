@@ -5,7 +5,7 @@ import type { Catalog } from "../protocol/Catalog";
 import { Spinner } from "../ui/kit";
 import { space, type } from "../ui/tokens";
 import { agentModels, isValidModelId, type AgentErrorDisplay } from "./agents";
-import { ActionKey, InlineInput, ToggleSwitch } from "./controls";
+import { ActionKey, configurable, InlineInput, ToggleSwitch } from "./controls";
 
 export function renderAgentError(err: AgentErrorDisplay): string {
   return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
@@ -125,20 +125,22 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
                 >
                   {model().name}
                 </Text>
-                <ToggleSwitch
-                  testID={`agent-model-${props.id}-${untracked(model).id}`}
-                  accessibilityLabel={model().name}
-                  checked={() => model().enabled}
-                  disabled={() => props.busy() || !props.isExpanded()}
-                  onChange={(on) => props.onModel(untracked(model).id, on)}
-                />
+                {configurable ? (
+                  <ToggleSwitch
+                    testID={`agent-model-${props.id}-${untracked(model).id}`}
+                    accessibilityLabel={model().name}
+                    checked={() => model().enabled}
+                    disabled={() => props.busy() || !props.isExpanded()}
+                    onChange={(on) => props.onModel(untracked(model).id, on)}
+                  />
+                ) : null}
               </View>
             )}
           </Each>
         </View>
       )}
 
-      {disabledModelIds().length > 0 ? (
+      {disabledModelIds().length > 0 && configurable ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
           <ActionKey
             testID={`agent-enable-all-${props.id}`}
@@ -150,29 +152,31 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
         </View>
       ) : null}
 
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), maxWidth: space(100) }}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <InlineInput
-            testID={`agent-manual-model-${props.id}`}
+      {configurable ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), maxWidth: space(100) }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <InlineInput
+              testID={`agent-manual-model-${props.id}`}
+              disabled={props.busy() || !props.isExpanded()}
+              accessibilityLabel={t("agents.models.add_placeholder")}
+              placeholder={t("agents.models.add_placeholder")}
+              value={manualInput}
+              onChange={(v) => {
+                manualInput.set(v);
+                if (localError() !== null) localError.set(null);
+              }}
+              onSubmit={() => void submitManual()}
+            />
+          </View>
+          <ActionKey
+            testID={`agent-add-model-${props.id}`}
+            label={t("agents.models.add")}
+            variant="subtle"
             disabled={props.busy() || !props.isExpanded()}
-            accessibilityLabel={t("agents.models.add_placeholder")}
-            placeholder={t("agents.models.add_placeholder")}
-            value={manualInput}
-            onChange={(v) => {
-              manualInput.set(v);
-              if (localError() !== null) localError.set(null);
-            }}
-            onSubmit={() => void submitManual()}
+            onPress={() => void submitManual()}
           />
         </View>
-        <ActionKey
-          testID={`agent-add-model-${props.id}`}
-          label={t("agents.models.add")}
-          variant="subtle"
-          disabled={props.busy() || !props.isExpanded()}
-          onPress={() => void submitManual()}
-        />
-      </View>
+      ) : null}
     </View>
   );
 }

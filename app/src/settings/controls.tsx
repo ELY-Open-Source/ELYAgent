@@ -20,6 +20,9 @@ import { Icon, Input } from "../ui/kit";
 import { crossFade, duration, NUDGE, press, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
+/** A89: a phone reaches Core remotely, so it never shows controls that change settings or automations. */
+export const configurable = platform.desktop;
+
 const SWITCH_W = platform.desktop ? 36 : 44;
 const SWITCH_H = platform.desktop ? 20 : 24;
 const SWITCH_KNOB = platform.desktop ? 14 : 18;

@@ -5,7 +5,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import { Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
-import { hairline, InlineInput, rowFocus, rowHover } from "./controls";
+import { configurable, hairline, InlineInput, rowFocus, rowHover } from "./controls";
 import { DEFAULT_MODEL_VALUE, selectableAgents, selectableModels, type RoleDraft } from "./workflows";
 
 const CELL_H = platform.desktop ? row.control : space(10);
@@ -231,7 +231,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const removeSlot = (slotWidth: number) => (
     <View
       focusWithinStyle={{ opacity: 1 }}
-      style={{ width: slotWidth, minHeight: CELL_H, alignItems: "center", justifyContent: "center", flexShrink: 0, opacity: !platform.desktop || hovered() ? 1 : 0, ...tactile("opacity") }}
+      style={{ width: slotWidth, minHeight: CELL_H, alignItems: "center", justifyContent: "center", flexShrink: 0, opacity: hovered() ? 1 : 0, ...tactile("opacity") }}
     >
       <View
         testID={`workflow-role-remove-${props.rowKey}`}
@@ -285,7 +285,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
               {cellLabel(t("workflows.role.level"))}
               {levelCell()}
             </View>
-            {removeSlot(28)}
+            {configurable ? removeSlot(28) : null}
           </View>
           <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2) }}>
             <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
@@ -307,7 +307,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
           <View style={{ flex: 1.2, minWidth: 0 }}>{agentCell()}</View>
           <View style={{ flex: 1.5, minWidth: 0 }}>{modelCell()}</View>
           <View style={{ flex: 0.85, minWidth: 0 }}>{levelCell()}</View>
-          {removeSlot(space(8))}
+          {configurable ? removeSlot(space(8)) : null}
         </View>
       )}
     </View>

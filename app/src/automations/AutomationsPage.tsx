@@ -7,7 +7,7 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Dirs } from "../protocol/Dirs";
 import type { Session } from "../protocol/Session";
 import { folderName, usedDirectories } from "../session/model";
-import { rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
+import { configurable, rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
 import { stateKey, unread, type MachineSessions } from "../tree/model";
 import { Countdown, Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
@@ -128,7 +128,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
               <Countdown label={t("automations.countdown")} target={p.entry().next!} units={UNITS.map((u) => t(`automations.countdown.${u}`))} done={t("automations.next.due")} variant="inline" size="small" />
             </View>
           )}
-          <ToggleSwitch testID={`automation-toggle:${a().id}`} checked={() => a().enabled} disabled={() => !online(p.machine) || flipping() || expanded()} accessibilityLabel={t("automations.enabled", { name: a().name })} onChange={flip} />
+          {configurable ? <ToggleSwitch testID={`automation-toggle:${a().id}`} checked={() => a().enabled} disabled={() => !online(p.machine) || flipping() || expanded()} accessibilityLabel={t("automations.enabled", { name: a().name })} onChange={flip} /> : null}
         </View>
         {failed().get(key) ? (
           <Text testID={`automation-switch-error:${a().id}`} role="alert" class="text-destructive" style={{ ...small, paddingHorizontal: space(3) }}>
@@ -263,7 +263,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
             />
           </SettingsGroup>
         ) : null}
-        {none() ? (
+        {none() && configurable ? (
           <Text testID="automations-empty" class="text-muted-foreground" style={body}>
             {t("automations.empty")}
           </Text>

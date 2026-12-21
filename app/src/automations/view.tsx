@@ -6,7 +6,7 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Draft } from "../session/draft";
 import { pickMachine, usedDirectories } from "../session/model";
 import { ThreadHeader } from "../session/ThreadHeader";
-import { IconKey } from "../settings/controls";
+import { configurable, IconKey } from "../settings/controls";
 import type { MachineSessions } from "../tree/model";
 import { AutomationsPage } from "./AutomationsPage";
 import { isRun } from "./model";
@@ -47,7 +47,7 @@ export function createAutomations(deps: AutomationsDeps) {
       showBack={() => onBack !== undefined}
       focusOnMount={onBack !== undefined}
       onBack={onBack}
-      trailing={() => (home() ? <IconKey testID="automations-new" glyph="plus" label={t("automations.new")} onPress={() => creating.set(home())} /> : null)}
+      trailing={() => (home() && configurable ? <IconKey testID="automations-new" glyph="plus" label={t("automations.new")} onPress={() => creating.set(home())} /> : null)}
     />
   );
 

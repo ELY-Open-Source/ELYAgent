@@ -19,10 +19,10 @@ import { t } from "nsh/i18n";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
 import { ConnectionPage } from "../settings/ConnectionPage";
-import { hairline, rowFocus, rowHover, SettingsGroup } from "../settings/controls";
+import { rowFocus, rowHover, SettingsGroup } from "../settings/controls";
 import { Icon } from "../ui/kit";
 import { duration, NUDGE, slide, tactile } from "../ui/motion";
-import { content, dim, icon, radius, row, space, type } from "../ui/tokens";
+import { content, dim, icon, row, space, type } from "../ui/tokens";
 import { createSwipeLayer } from "./MobileShell";
 
 type Method = "cloudflare" | "tailscale";
@@ -31,14 +31,6 @@ const METHODS: readonly Method[] = ["cloudflare", "tailscale"];
 const METHOD_LABEL: Record<Method, "connection.cloudflare" | "connection.tailscale"> = {
   cloudflare: "connection.cloudflare",
   tailscale: "connection.tailscale",
-};
-const METHOD_DESC: Record<Method, "onboarding.cloudflare.desc" | "onboarding.tailscale.desc"> = {
-  cloudflare: "onboarding.cloudflare.desc",
-  tailscale: "onboarding.tailscale.desc",
-};
-const METHOD_ICON: Record<Method, "link" | "screen"> = {
-  cloudflare: "link",
-  tailscale: "screen",
 };
 const HALF_FADE = 75;
 const PAD = space(6);
@@ -343,35 +335,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
               }}
             >
               <View style={{ gap: space(3) }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), opacity: chooseOpacity }}>
-                  <View
-                    class="bg-card"
-                    style={{
-                      width: space(9),
-                      height: space(9),
-                      borderRadius: radius.control,
-                      borderWidth: 1,
-                      borderColor: hairline(),
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Icon glyph="screen" size="small" variant="accent" label={null} />
-                  </View>
-                  <Text
-                    class="text-muted-foreground"
-                    style={{
-                      fontFamily: token("font-mono"),
-                      fontSize: type.small.size,
-                      lineHeight: type.small.line,
-                      fontWeight: type.smallStrong.weight,
-                      letterSpacing: 0.8,
-                    }}
-                  >
-                    {t("app.name").toUpperCase()}
-                  </Text>
-                </View>
-
                 <View style={{ gap: space(2) }}>
                   <View
                     ref={(el) => {
@@ -391,19 +354,12 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                       {t("settings.tab.connection")}
                     </Text>
                   </View>
-                  <Text
-                    class="text-muted-foreground"
-                    style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight, opacity: chooseOpacity }}
-                  >
-                    {t("onboarding.subtitle")}
-                  </Text>
                 </View>
               </View>
 
               <SettingsGroup testID="onboarding-methods">
                 {METHODS.map((choice) => {
                   const labelKey = METHOD_LABEL[choice];
-                  const descKey = METHOD_DESC[choice];
                   const labelNode = () => (
                     <Text
                       class="text-foreground"
@@ -442,37 +398,8 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                           ...tactile("background-color, opacity"),
                         }}
                       >
-                        <View
-                          class="bg-background"
-                          style={{
-                            width: space(9),
-                            height: space(9),
-                            borderRadius: radius.control,
-                            borderWidth: 1,
-                            borderColor: hairline(),
-                            alignItems: "center",
-                            justifyContent: "center",
-                            flexShrink: 0,
-                            opacity: chooseOpacity,
-                          }}
-                        >
-                          <Icon glyph={METHOD_ICON[choice]} size="small" variant="accent" label={null} />
-                        </View>
-                        <View style={{ flex: 1, minWidth: 0, gap: space(1) }}>
-                          <View testID={`onboarding-row-label-${choice}`} style={{ minWidth: 0, opacity: chooseOpacity }}>
-                            {labelNode()}
-                          </View>
-                          <Text
-                            class="text-muted-foreground"
-                            style={{
-                              fontSize: type.small.size,
-                              lineHeight: type.small.line,
-                              fontWeight: type.small.weight,
-                              opacity: chooseOpacity,
-                            }}
-                          >
-                            {t(descKey)}
-                          </Text>
+                        <View testID={`onboarding-row-label-${choice}`} style={{ flex: 1, minWidth: 0, opacity: chooseOpacity }}>
+                          {labelNode()}
                         </View>
                         <View style={{ ...box, flexShrink: 0, opacity: chooseOpacity }}>
                           <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
@@ -600,12 +527,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                     {t(METHOD_LABEL[step()!])}
                   </Text>
                 </View>
-                <Text
-                  class="text-muted-foreground"
-                  style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
-                >
-                  {t(METHOD_DESC[step()!])}
-                </Text>
               </View>
 
               <Scroll testID="onboarding-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0 }}>

@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, untracked, View, type JSX } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, reduceMotion, signal, Text, token, untracked, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
@@ -11,7 +11,7 @@ import type { McpTools } from "../protocol/McpTools";
 import { StatusDot } from "../ui/kit";
 import { duration, fade, nudge, slide, tactile } from "../ui/motion";
 import { radius, row, space, type } from "../ui/tokens";
-import { ActionKey, InlineInput, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
+import { ActionKey, configurable, InlineInput, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
 import { applyDraft, mcpProblem, OWN, sameServer, serverJson, serverTarget, unsupportedBy, withEnabled, without, type McpDraft, type McpProblem } from "./mcp";
 
 const JSON_MIN = 120;
@@ -300,7 +300,7 @@ export function McpPage(props: McpPageProps) {
         ) : (
           <View />
         )}
-        <ActionKey testID="mcp-new" label={t("mcp.new")} variant="primary" icon="plus" disabled={off() || adding()} onPress={() => open({ previous: null, name: "", json: "" })} />
+        {configurable ? <ActionKey testID="mcp-new" label={t("mcp.new")} variant="primary" icon="plus" disabled={off() || adding()} onPress={() => open({ previous: null, name: "", json: "" })} /> : null}
       </View>
       {pageError() !== null ? (
         <View testID="mcp-page-error" role="alert" style={{ gap: space(1) }}>
@@ -338,15 +338,15 @@ export function McpPage(props: McpPageProps) {
     const unsupported = computed(() => unsupportedBy(p.entry().server, agents()));
     const flip = (next: boolean) => void save(withEnabled(entries(), name, next), (e) => pageError.set(e));
     const hovered = signal(false);
-    const checkShown = () => !platform.desktop || hovered() || editing() || result() !== null;
+    const checkShown = () => hovered() || editing() || result() !== null;
     return (
       <View testID={`mcp:${name}`} onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
         <View
           testID={`mcp-row:${name}`}
-          role="button"
+          role={configurable ? "button" : undefined}
           accessibilityLabel={name}
           accessibilityState={{ expanded: editing() }}
-          disabled={busy()}
+          disabled={busy() || !configurable}
           onPress={() => open(editing() ? null : { previous: name, name, json: serverJson(p.entry().server) })}
           hoverStyle={{ backgroundColor: rowHover() }}
           style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2), borderRadius: radius.panel, ...tactile("background-color") }}
@@ -384,16 +384,18 @@ export function McpPage(props: McpPageProps) {
               {t("mcp.tools", { count: (result() as { tools: number }).tools })}
             </Text>
           ) : null}
-          <View focusWithinStyle={{ opacity: 1 }} style={{ opacity: checkShown() ? 1 : 0, ...tactile("opacity") }}>
-            <ActionKey
-              testID={`mcp-check:${name}`}
-              label={t(result() && "running" in result()! ? "mcp.checking" : "mcp.check")}
-              variant="subtle"
-              disabled={!isOnline() || revision() === null || (result() !== null && "running" in result()!)}
-              onPress={() => check(name)}
-            />
-          </View>
-          <ToggleSwitch testID={`mcp-toggle:${name}`} checked={on} disabled={() => off() || editing()} accessibilityLabel={t("mcp.enabled", { name })} onChange={flip} />
+          {configurable ? (
+            <View focusWithinStyle={{ opacity: 1 }} style={{ opacity: checkShown() ? 1 : 0, ...tactile("opacity") }}>
+              <ActionKey
+                testID={`mcp-check:${name}`}
+                label={t(result() && "running" in result()! ? "mcp.checking" : "mcp.check")}
+                variant="subtle"
+                disabled={!isOnline() || revision() === null || (result() !== null && "running" in result()!)}
+                onPress={() => check(name)}
+              />
+            </View>
+          ) : null}
+          {configurable ? <ToggleSwitch testID={`mcp-toggle:${name}`} checked={on} disabled={() => off() || editing()} accessibilityLabel={t("mcp.enabled", { name })} onChange={flip} /> : null}
         </View>
         {editing() ? editor() : null}
       </View>

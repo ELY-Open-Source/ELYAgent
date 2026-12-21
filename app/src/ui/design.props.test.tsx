@@ -37,7 +37,7 @@ const SCENES: Scene[] = [
     scope: "automations-page",
     parts: ["automations-week", "automation-row:s", "automation-row:w", "automation-editor"],
     scroll: "automations-page",
-    must: ["Once 2030-01-01 00:00", "Mon, Tue, Wed, Thu, Fri, Sat 23:59", "Save", "No runs yet"],
+    must: ["Once 2030-01-01 00:00", "Mon, Tue, Wed, Thu, Fri, Sat 23:59", "Run now", "No runs yet"],
     ticks: CLOCK,
     show: async (app) => {
       await app.host.send("soon");
@@ -53,11 +53,21 @@ const SCENES: Scene[] = [
     parts: ["mcp-editor", "mcp:github", "mcp:docs", "mcp:events", "mcp:ely"],
     scroll: "settings-scroll",
     must: ["Check", "Save"],
+    desktop: true,
     show: async (app) => {
       await app.waitFor("id:mcp-row:github");
       await app.press("id:mcp-new");
       await app.waitFor("id:mcp-editor");
     },
+  },
+  {
+    name: "mcp, read-only on a phone",
+    fixture: "../settings/McpPage.fixture.tsx",
+    scope: "settings-mcp",
+    parts: ["mcp:github", "mcp:docs", "mcp:events", "mcp:ely"],
+    scroll: "settings-scroll",
+    must: ["github"],
+    show: (app) => app.waitFor("id:mcp-row:github"),
   },
   {
     name: "skills",
@@ -328,7 +338,7 @@ for (const scene of SCENES) {
   }, 600_000);
 }
 
-test("T136 acceptance 58: the automation editor's date, minutes and time fields show any value they take whole, on a phone and on the desktop", async () => {
+test("T136 acceptance 58: the automation editor's date, minutes and time fields show any value they take whole on the desktop; a phone's editor has none (A89)", async () => {
   const run = await real();
   const ways = run === "headless" ? (["android", "windows"] as const).map((platform) => ({ platform, width: platform === "android" ? 320 : 720, height: 640 })) : [run === "desktop" ? { width: 720, height: 640 } : {}];
   for (const way of ways) {
@@ -337,6 +347,10 @@ test("T136 acceptance 58: the automation editor's date, minutes and time fields 
     await app.host.send("soon");
     await app.press("id:automation-row:s");
     await app.waitFor("id:automation-editor");
+    if (platform === "android" || platform === "device") {
+      expect([app.shows("id:automation-kind:once"), app.shows("id:automation-save"), app.shows("id:automation-run")]).toEqual([false, false, true]);
+      continue;
+    }
     await forAll(4, async (rng, log) => {
       const digit = () => String(rng.int(0, 9));
       const run = (n: number) => Array.from({ length: n }, digit).join("");

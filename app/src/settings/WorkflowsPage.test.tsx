@@ -238,57 +238,23 @@ test("Duplicate stays disabled until initial agents.list arrives so copied roles
   expect(app.shows("text:gpt-5.4")).toBe(true);
 });
 
-test("320 pt phone WorkflowsPage fits selector pills and editable role rows cleanly without overlap", async () => {
+test("320 pt phone WorkflowsPage fits the selector pill and read-only role rows (A89)", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
   await app.waitFor("id:workflow-editor");
-
-  for (const id of ["workflow-item-ely", "workflows-new", "workflow-name", "workflow-duplicate", "workflow-role-name-1"]) {
+  for (const id of ["workflow-item-ely", "workflow-name", "workflow-role-name-1", "workflow-role-agent-1", "workflow-role-model-1"]) {
     const rect = app.layout(`id:${id}`)!;
     expect(rect.width).toBeGreaterThan(0);
     expect(rect.height).toBeGreaterThan(0);
     expect(rect.x).toBeGreaterThanOrEqual(0);
     expect(rect.x + rect.width).toBeLessThanOrEqual(320);
   }
-
-  // Selector pill and New workflow button must not overlap on 320 pt viewport.
-  const elyPill = app.layout("id:workflow-item-ely")!;
-  const newBtn = app.layout("id:workflows-new")!;
-  const noOverlap =
-    elyPill.x + elyPill.width <= newBtn.x ||
-    newBtn.x + newBtn.width <= elyPill.x ||
-    elyPill.y + elyPill.height <= newBtn.y ||
-    newBtn.y + newBtn.height <= elyPill.y;
-  expect(noOverlap).toBe(true);
-
   // Built-in ely shows Built-in / Default once in the selector strip, never duplicated in the read-only header.
   expect(app.count("text:Built-in")).toBe(1);
   expect(app.count("text:Default")).toBe(1);
-
-  await app.press("id:workflows-new");
-  await app.waitFor("id:workflow-editor");
-  await app.press("id:workflow-role-add");
-  await app.waitFor("id:workflow-role-remove-3");
-
-  for (const id of [
-    "workflow-name",
-    "workflow-save",
-    "workflow-role-name-3",
-    "workflow-role-level-3",
-    "workflow-role-agent-3",
-    "workflow-role-model-3",
-    "workflow-role-remove-3",
-    "workflow-prompt",
-  ]) {
-    const rect = app.layout(`id:${id}`)!;
-    expect(rect.width).toBeGreaterThan(0);
-    expect(rect.height).toBeGreaterThan(0);
-    expect(rect.x).toBeGreaterThanOrEqual(0);
-    expect(rect.x + rect.width).toBeLessThanOrEqual(320);
-  }
 });
 
-test("64-char workflow name truncates inside pill on 390 pt phone without clipping or overlapping New workflow", async () => {
-  const app = await open("./WorkflowsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+test("64-char workflow name truncates inside pill in a 390 pt window without clipping or overlapping New workflow", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", { width: 390, height: 844, platform: "windows" });
   await app.waitFor("id:workflow-editor");
 
   const longName = "w".repeat(64);
@@ -391,4 +357,10 @@ test("clicking an empty Worker agent picker refreshes agents live", async () => 
   await app.press("id:workflow-role-agent-3");
   await app.waitFor("id:workflow-role-agent-3:menu");
   expect(app.shows("id:workflow-role-agent-3:menu >> text:Codex")).toBe(true);
+});
+
+test("a phone shows the workflow read-only: no new, save, default, duplicate, delete or add-role keys (A89, T163)", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await app.waitFor("id:workflow-editor");
+  for (const id of ["workflows-new", "workflow-save", "workflow-set-default", "workflow-duplicate", "workflow-delete", "workflow-role-add"]) expect(app.count(`id:${id}`)).toBe(0);
 });

@@ -220,7 +220,7 @@ test("first fetch failure right after adding custom agent still retries, and rem
   await app.waitFor("text:Model (reuse --v2)");
 });
 
-test("320 pt phone stacks long machine picker below header title and keeps enabled custom agent metadata readable", async () => {
+test("320 pt phone stacks long machine picker below header title and keeps an agent row's metadata readable (A89)", async () => {
   const app = await open("./AgentsPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
   await app.waitFor("id:agent-row-claude");
 
@@ -234,49 +234,13 @@ test("320 pt phone stacks long machine picker below header title and keeps enabl
   expect(machine.y).toBeGreaterThanOrEqual(title.y + title.height);
   expect(machine.x + machine.width).toBeLessThanOrEqual(320);
 
-  // Add a custom agent on 320 pt narrow column form, enable it, and add 2 models so "2 models" + "Remove" + switch all render.
-  await app.press("id:agents-custom-toggle");
-  await app.waitFor("id:agents-custom-form");
-  expect(app.layout("id:custom-agent-id")!.height).toBeGreaterThan(0);
-  await app.type("id:custom-agent-id", "custom-320");
-  await app.type("id:custom-agent-name", "Custom Runner");
-  await app.type("id:custom-agent-detect", "custom-320");
-  await app.type("id:custom-agent-command", "custom-320 --acp");
-  await app.press("id:custom-agent-submit");
-  await app.waitFor("id:agent-fit-custom-320");
-
-  await app.press("role:switch[Custom Runner]");
-  await app.waitFor("id:agent-models-btn-custom-320");
-  await app.press("id:agent-models-btn-custom-320");
-  await app.waitFor("id:agent-manual-model-custom-320");
-  await app.type("id:agent-manual-model-custom-320", "m-one");
-  await app.press("id:agent-add-model-custom-320");
-  await app.waitUntil(() => app.accessibility("id:agent-models-btn-custom-320")!.label === "1 model");
-  await app.type("id:agent-manual-model-custom-320", "m-two");
-  await app.press("id:agent-add-model-custom-320");
-  await app.waitUntil(() => app.accessibility("id:agent-models-btn-custom-320")!.label === "2 models");
-  await app.press("id:agent-models-btn-custom-320");
-
-  // Scroll down so the newly added custom row at the bottom of the list is laid out in view.
-  await app.scroll("id:settings-screen", 600);
-  for (const id of [
-    "agent-name-custom-320",
-    "agent-version-custom-320",
-    "agent-fit-custom-320",
-    "agent-models-btn-custom-320",
-    "agent-remove-custom-320",
-    "agent-enable-custom-320",
-  ]) {
+  for (const id of ["agent-name-claude", "agent-fit-claude"]) {
     const rect = app.layout(`id:${id}`)!;
     expect(rect.width).toBeGreaterThan(0);
     expect(rect.height).toBeGreaterThan(0);
     expect(rect.x).toBeGreaterThanOrEqual(0);
     expect(rect.x + rect.width).toBeLessThanOrEqual(320);
   }
-  const nameRect = app.layout("id:agent-name-custom-320")!;
-  const switchRect = app.layout("id:agent-enable-custom-320")!;
-  expect(nameRect.width).toBeGreaterThanOrEqual(80);
-  expect(nameRect.x + nameRect.width).toBeLessThanOrEqual(switchRect.x);
 });
 
 test("manual model submit disables input while busy and preserves sequential Enter submissions without losing input", async () => {
@@ -469,4 +433,11 @@ test("expanding Models auto-loads catalog without a manual click and Enable all 
   await app.press("id:agent-enable-all-claude");
   await app.waitUntil(() => !app.shows("id:agent-enable-all-claude"));
   expect(app.accessibility("id:composer-choices")!.label).toContain("claude:claude-sonnet-4-6");
+});
+
+test("a phone lists the agents read-only: no add key, no switches (A89, T163)", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await app.waitFor("id:agent-row-claude");
+  expect(app.count("id:agents-custom-toggle")).toBe(0);
+  expect(app.count("id:agent-enable-claude")).toBe(0);
 });

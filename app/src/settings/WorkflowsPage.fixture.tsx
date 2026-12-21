@@ -176,7 +176,9 @@ function Fixture() {
     workflowsByMachine[machineId] = merged.map((x) => (x.name === next.name ? { ...x, default: kept } : x));
   };
 
+  const restricted = signal<string[]>([]);
   const saveWorkflow = async (machineId: string, req: WorkflowSave) => {
+    restricted.set([...restricted(), "workflows.save"]);
     if (holdSave()) {
       await new Promise<void>((resolve) => {
         releaseSave = resolve;
@@ -187,6 +189,7 @@ function Fixture() {
   };
 
   const deleteWorkflow = async (machineId: string, name: string) => {
+    restricted.set([...restricted(), "workflows.delete"]);
     if (name === "ely") throw new Failed({ kind: "builtin", message: "ely is built-in" });
     const list = workflowsByMachine[machineId] ?? [];
     const target = list.find((x) => x.name === name);
@@ -370,6 +373,9 @@ function Fixture() {
         >
           <Text style={{ fontSize: type.small.size }}>enable-worker</Text>
         </View>
+        <Text testID="restricted" accessibilityLabel={restricted().join("|")} style={{ fontSize: type.small.size }}>
+          restricted:{restricted().join("|")}
+        </Text>
       </View>
 
       <View class="flex-1" style={{ minHeight: 0 }}>

@@ -32,7 +32,7 @@ import {
   type AgentErrorDisplay,
   type CustomAgentDraft,
 } from "./agents";
-import { ActionKey, InlineInput, rowFocus, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
+import { ActionKey, configurable, InlineInput, rowFocus, rowHover, SettingsGroup, ToggleSwitch } from "./controls";
 
 export const CHECK_POLL_MS = 2000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
@@ -227,7 +227,7 @@ function AgentRow(props: AgentRowProps) {
           </View>
         </View>
       ) : null}
-      {isCustom() ? (
+      {isCustom() && configurable ? (
         <ActionKey
           testID={`agent-remove-${props.id}`}
           label={t("agents.remove")}
@@ -283,7 +283,7 @@ function AgentRow(props: AgentRowProps) {
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), flexShrink: 0 }}>
             {props.narrow() ? null : actionNodes()}
-            {enableSwitch()}
+            {configurable ? enableSwitch() : null}
           </View>
         </View>
 
@@ -295,7 +295,7 @@ function AgentRow(props: AgentRowProps) {
         ) : null}
       </View>
 
-      {needsLogin(props.info()) ? (
+      {needsLogin(props.info()) && configurable ? (
         <AgentLogin id={props.id} info={props.info} running={props.loadingCatalog} busy={props.busy} error={props.loginError} onLogin={props.onLogin} />
       ) : null}
 
@@ -797,16 +797,18 @@ export function AgentsPage(props: AgentsPageProps) {
                 if (m) void fetchAgents(m, true, true);
               }}
             />
-            <ActionKey
-              testID="agents-custom-toggle"
-              label={t(customOpen() ? "agents.custom.cancel" : "agents.custom.open")}
-              variant={customOpen() ? "subtle" : "primary"}
-              icon={customOpen() ? "close" : "plus"}
-              onPress={() => {
-                setCustomOpen(!customOpen());
-                customError.set(null);
-              }}
-            />
+            {configurable ? (
+              <ActionKey
+                testID="agents-custom-toggle"
+                label={t(customOpen() ? "agents.custom.cancel" : "agents.custom.open")}
+                variant={customOpen() ? "subtle" : "primary"}
+                icon={customOpen() ? "close" : "plus"}
+                onPress={() => {
+                  setCustomOpen(!customOpen());
+                  customError.set(null);
+                }}
+              />
+            ) : null}
           </View>
 
           {customMounted() ? (

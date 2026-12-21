@@ -1,6 +1,5 @@
 import { Scroll, Text, token, View, windowSize } from "nsh";
 import type { Worker } from "../protocol/Worker";
-import { hairline } from "../settings/controls";
 import { columnPadX, dim, radius, space, type } from "../ui/tokens";
 
 export type WorkerStripProps = {
@@ -46,16 +45,14 @@ export function WorkerStrip(props: WorkerStripProps) {
                 hitSlop={6}
                 accessibilityLabel={role}
                 activeStyle={active() ? { opacity: 0.7 } : undefined}
-                focusVisibleStyle={{ backgroundColor: token("muted") }}
+                focusVisibleStyle={{ backgroundColor: token("border") }}
                 onPress={() => {
                   if (active()) props.onOpen(role);
                 }}
-                class="bg-card"
+                class="bg-muted"
                 style={{
                   height: space(8),
                   paddingHorizontal: space(3),
-                  borderWidth: 1,
-                  borderColor: hairline(),
                   borderRadius: radius.control,
                   justifyContent: "center",
                   flexShrink: 0,

@@ -110,6 +110,7 @@ function Fixture() {
   let releaseUpdate: (() => void) | null = null;
   const pollErrors = signal(0);
   const catalogCalls = signal(0);
+  const restricted = signal<string[]>([]);
   let piLoggedIn = false;
   let piLoginTries = 0;
   const pageKey = signal(0);
@@ -206,6 +207,7 @@ function Fixture() {
   };
 
   const onLogin = (machineId: string, agentId: string, method: string): Promise<Agents> => {
+    restricted.set([...restricted(), "agents.login"]);
     if (agentId !== "pi" || method !== "ely-login") return Promise.reject(new Failed({ kind: "bad_request", message: method }));
     if (++piLoginTries === 1) return Promise.reject(new Failed({ kind: "needs_login", message: "Login cancelled" }));
     piLoggedIn = true;
@@ -214,6 +216,7 @@ function Fixture() {
   };
 
   const onUpdate = async (machineId: string, change: AgentChange): Promise<void> => {
+    restricted.set([...restricted(), "agents.update"]);
     if (change.op === "add_model" && holdUpdate()) await new Promise<void>((r) => (releaseUpdate = r));
     if (failNextUpdate()) {
       failNextUpdate.set(false);
@@ -410,6 +413,9 @@ function Fixture() {
         </Text>
         <Text testID="composer-choices" accessibilityLabel={choicesSummary()} style={{ fontSize: type.small.size }}>
           choices:{choicesSummary()}
+        </Text>
+        <Text testID="restricted" accessibilityLabel={restricted().join("|")} style={{ fontSize: type.small.size }}>
+          restricted:{restricted().join("|")}
         </Text>
       </View>
 

@@ -3,9 +3,9 @@ import { t } from "nsh/i18n";
 import type { IconGlyph } from "ely/ui";
 import type { ConnState } from "../net/core";
 import type { MobileConnState } from "../net/mobile";
-import { ActionKey, hairline, SettingsGroup } from "../settings/controls";
+import { ActionKey, SettingsGroup } from "../settings/controls";
 import { Icon, Spinner, StatusDot } from "../ui/kit";
-import { radius, space, type } from "../ui/tokens";
+import { icon, space, type } from "../ui/tokens";
 
 const WAITING = { connecting: "conn.connecting", reconnecting: "conn.reconnecting" } as const;
 
@@ -100,7 +100,7 @@ export function renderMobileBoot(): JSX.Element {
   );
 }
 
-/** Elevated card filling mobile's main screen when no sessions are listed yet (unlinked, connecting, offline, revoked/expired, or empty). */
+/** Flat block filling mobile's main screen when no sessions are listed yet (unlinked, connecting, offline, revoked/expired, or empty). */
 export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
   const { state, onlineCount } = props;
   let glyph: IconGlyph | null = "link";
@@ -113,13 +113,6 @@ export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
     | "mobile.empty.revoked.title"
     | "mobile.empty.expired.title"
     | "mobile.empty.sessions.title";
-  let bodyKey:
-    | "mobile.empty.unlinked.body"
-    | "mobile.empty.connecting.body"
-    | "mobile.empty.offline.body"
-    | "mobile.empty.revoked.body"
-    | "mobile.empty.expired.body"
-    | "mobile.empty.sessions.body";
   let mode: "connect" | "connecting" | "offline" | "sessions" = "connect";
 
   if (state === "revoked") {
@@ -127,67 +120,42 @@ export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
     iconClass = "text-destructive";
     iconVariant = "current";
     titleKey = "mobile.empty.revoked.title";
-    bodyKey = "mobile.empty.revoked.body";
   } else if (state === "expired") {
     glyph = "alert";
     iconClass = "text-destructive";
     iconVariant = "current";
     titleKey = "mobile.empty.expired.title";
-    bodyKey = "mobile.empty.expired.body";
   } else if (state === "connecting" || state === "reconnecting") {
     glyph = null;
     titleKey = "mobile.empty.connecting.title";
-    bodyKey = "mobile.empty.connecting.body";
     mode = "connecting";
   } else if (state === "unlinked") {
     glyph = "link";
     titleKey = "mobile.empty.unlinked.title";
-    bodyKey = "mobile.empty.unlinked.body";
   } else if (onlineCount === 0) {
     glyph = "screen";
     iconVariant = "muted";
     titleKey = "mobile.empty.offline.title";
-    bodyKey = "mobile.empty.offline.body";
     mode = "offline";
   } else {
     glyph = "chat";
     titleKey = "mobile.empty.sessions.title";
-    bodyKey = "mobile.empty.sessions.body";
     mode = "sessions";
   }
 
   return (
     <View testID="mobile-empty-state" style={{ paddingHorizontal: space(2), paddingTop: space(6), paddingBottom: space(4) }}>
       <SettingsGroup style={{ padding: space(5), gap: space(4) }}>
-        <View
-          class={`bg-background ${iconClass}`}
-          style={{
-            width: space(10),
-            height: space(10),
-            borderRadius: radius.control,
-            borderWidth: 1,
-            borderColor: hairline(),
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
+        <View class={iconClass} style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
           {glyph ? <Icon glyph={glyph} size="small" variant={iconVariant} label={null} /> : <Spinner size="small" label="" />}
         </View>
-        <View style={{ gap: space(1) }}>
-          <Text
-            testID="mobile-empty-title"
-            class="text-foreground"
-            style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}
-          >
-            {t(titleKey)}
-          </Text>
-          <Text
-            class="text-muted-foreground"
-            style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
-          >
-            {t(bodyKey)}
-          </Text>
-        </View>
+        <Text
+          testID="mobile-empty-title"
+          class="text-foreground"
+          style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}
+        >
+          {t(titleKey)}
+        </Text>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(2) }}>
           {mode === "connect" ? (
             <ActionKey

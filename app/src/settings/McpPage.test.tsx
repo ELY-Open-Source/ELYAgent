@@ -344,8 +344,15 @@ test("at phone width a long command stays inside its row (T131)", async () => {
   await app.waitFor("id:mcp-row:github");
   const row = app.layout("id:mcp-row:github")!;
   const target = app.layout("id:mcp-target:github")!;
-  const toggle = app.layout("id:mcp-toggle:github")!;
   expect(target.x + target.width).toBeLessThanOrEqual(row.x + row.width);
-  expect(toggle.x + toggle.width).toBeLessThanOrEqual(row.x + row.width + 0.5);
   expect(row.x + row.width).toBeLessThanOrEqual(320);
+});
+
+test("a phone lists the servers read-only: no new key, no check key, no switches, rows locked (A89, T163)", async () => {
+  const app = await open("./McpPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await app.waitFor("id:mcp-row:github");
+  expect(app.count("id:mcp-new")).toBe(0);
+  expect(app.count("id:mcp-check:github")).toBe(0);
+  expect(app.count("id:mcp-toggle:github")).toBe(0);
+  expect(app.enabled("id:mcp-row:github")).toBe(false);
 });

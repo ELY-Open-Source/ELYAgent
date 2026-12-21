@@ -8,7 +8,7 @@ import type { Automation } from "../protocol/Automation";
 import type { Dirs } from "../protocol/Dirs";
 import type { Permission } from "../protocol/Permission";
 import { FolderPicker } from "../session/FolderPicker";
-import { ActionKey, InlineInput, SegmentedPill, TogglePill } from "../settings/controls";
+import { ActionKey, configurable, InlineInput, SegmentedPill, TogglePill } from "../settings/controls";
 import { duration, fade, nudge, slide } from "../ui/motion";
 import { space, type } from "../ui/tokens";
 import { DAY_KEY, fromForm, toForm, type Form, type RuleKind } from "./model";
@@ -125,76 +125,80 @@ export function Editor(props: EditorProps) {
 
   return (
     <View testID={props.testID} style={{ gap: space(3), padding: space(3), opacity: shown, translate: reduceMotion() ? undefined : [0, nudge(shown)] }}>
-      <Field title={t("automations.field.name")}>{input("automation-name", "name", t("automations.field.name"))}</Field>
-      <Field title={t("automations.field.prompt")}>
-        <InlineInput testID="automation-prompt" insideCard multiline minHeight={space(16)} maxHeight={space(60)} accessibilityLabel={t("automations.field.prompt")} value={() => form().prompt} disabled={off()} onChange={(prompt) => edit({ prompt })} />
-      </Field>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(3) }}>
-        <Field title={t("automations.field.folder")}>
-          <FolderPicker testID="automation-dir" placement="bottom" machine={() => props.machine} used={props.used} value={() => form().dir} disabled={off} list={props.list} onSelect={(dir) => edit({ dir })} />
-        </Field>
-        <Field title={t("automations.field.agent")}>
-          <Picker
-            testID="automation-agent"
-            placement="bottom"
-            label={() => t("automations.field.agent")}
-            display={shownAgent}
-            empty={() => t("composer.agent.none")}
-            items={choices}
-            value={() => chosen()?.value ?? null}
-            disabled={off}
-            onOpen={props.loadAgents}
-            onEmptyPress={props.loadAgents}
-            canRecover={props.agentsMissing}
-            onSelect={(value) => {
-              const c = choices().find((x) => x.value === value);
-              if (c) edit({ agent: c.agent, model: c.model });
-            }}
-          />
-        </Field>
-      </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(3) }}>
-        <SegmentedPill
-          items={PERMISSIONS.filter((p) => p !== "plan" || offersPlan(caps())).map((p) => ({ id: p, label: () => t(`composer.permission.${p}`), testID: `automation-permission:${p}`, disabled: off }))}
-          value={permission}
-          onChange={(permission) => edit({ permission })}
-        />
-        <TogglePill testID="automation-goal" label={t("composer.goal")} checked={() => form().goal} disabled={off} onChange={(goal) => edit({ goal })} />
-      </View>
-      <Field title={t("automations.field.rule")}>
-        <View style={{ gap: space(2) }}>
-          <SegmentedPill items={KINDS.map((k) => ({ id: k, label: () => t(`automations.kind.${k}`), testID: `automation-kind:${k}`, disabled: off }))} value={() => form().kind} onChange={(kind) => edit({ kind })} />
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
-            {kind() === "once" ? <View style={{ width: digits(10) }}>{input("automation-date", "date", t("automations.kind.once"), t("automations.at.date"))}</View> : null}
-            {kind() === "every" ? (
-              <>
-                <View style={{ width: digits(6) }}>{input("automation-minutes", "minutes", t("automations.every.unit"))}</View>
-                <Text class="text-muted-foreground" style={small}>
-                  {t("automations.every.unit")}
-                </Text>
-              </>
-            ) : (
-              <View style={{ width: digits(5) }}>{input("automation-time", "time", t("automations.field.rule"), t("automations.at.time"))}</View>
-            )}
-            {kind() === "daily"
-              ? DAY_KEY.map((key, i) => (
-                  <TogglePill
-                    testID={`automation-day:${i + 1}`}
-                    label={t(key)}
-                    checked={() => form().days.includes(i + 1)}
-                    disabled={off}
-                    onChange={(on) => edit({ days: on ? [...form().days, i + 1] : form().days.filter((d) => d !== i + 1) })}
-                  />
-                ))
-              : null}
+      {configurable ? (
+        <>
+          <Field title={t("automations.field.name")}>{input("automation-name", "name", t("automations.field.name"))}</Field>
+          <Field title={t("automations.field.prompt")}>
+            <InlineInput testID="automation-prompt" insideCard multiline minHeight={space(16)} maxHeight={space(60)} accessibilityLabel={t("automations.field.prompt")} value={() => form().prompt} disabled={off()} onChange={(prompt) => edit({ prompt })} />
+          </Field>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(3) }}>
+            <Field title={t("automations.field.folder")}>
+              <FolderPicker testID="automation-dir" placement="bottom" machine={() => props.machine} used={props.used} value={() => form().dir} disabled={off} list={props.list} onSelect={(dir) => edit({ dir })} />
+            </Field>
+            <Field title={t("automations.field.agent")}>
+              <Picker
+                testID="automation-agent"
+                placement="bottom"
+                label={() => t("automations.field.agent")}
+                display={shownAgent}
+                empty={() => t("composer.agent.none")}
+                items={choices}
+                value={() => chosen()?.value ?? null}
+                disabled={off}
+                onOpen={props.loadAgents}
+                onEmptyPress={props.loadAgents}
+                canRecover={props.agentsMissing}
+                onSelect={(value) => {
+                  const c = choices().find((x) => x.value === value);
+                  if (c) edit({ agent: c.agent, model: c.model });
+                }}
+              />
+            </Field>
           </View>
-          {kind() === "daily" ? (
-            <Text class="text-muted-foreground" style={small}>
-              {t("automations.days.hint")}
-            </Text>
-          ) : null}
-        </View>
-      </Field>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(3) }}>
+            <SegmentedPill
+              items={PERMISSIONS.filter((p) => p !== "plan" || offersPlan(caps())).map((p) => ({ id: p, label: () => t(`composer.permission.${p}`), testID: `automation-permission:${p}`, disabled: off }))}
+              value={permission}
+              onChange={(permission) => edit({ permission })}
+            />
+            <TogglePill testID="automation-goal" label={t("composer.goal")} checked={() => form().goal} disabled={off} onChange={(goal) => edit({ goal })} />
+          </View>
+          <Field title={t("automations.field.rule")}>
+            <View style={{ gap: space(2) }}>
+              <SegmentedPill items={KINDS.map((k) => ({ id: k, label: () => t(`automations.kind.${k}`), testID: `automation-kind:${k}`, disabled: off }))} value={() => form().kind} onChange={(kind) => edit({ kind })} />
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
+                {kind() === "once" ? <View style={{ width: digits(10) }}>{input("automation-date", "date", t("automations.kind.once"), t("automations.at.date"))}</View> : null}
+                {kind() === "every" ? (
+                  <>
+                    <View style={{ width: digits(6) }}>{input("automation-minutes", "minutes", t("automations.every.unit"))}</View>
+                    <Text class="text-muted-foreground" style={small}>
+                      {t("automations.every.unit")}
+                    </Text>
+                  </>
+                ) : (
+                  <View style={{ width: digits(5) }}>{input("automation-time", "time", t("automations.field.rule"), t("automations.at.time"))}</View>
+                )}
+                {kind() === "daily"
+                  ? DAY_KEY.map((key, i) => (
+                      <TogglePill
+                        testID={`automation-day:${i + 1}`}
+                        label={t(key)}
+                        checked={() => form().days.includes(i + 1)}
+                        disabled={off}
+                        onChange={(on) => edit({ days: on ? [...form().days, i + 1] : form().days.filter((d) => d !== i + 1) })}
+                      />
+                    ))
+                  : null}
+              </View>
+              {kind() === "daily" ? (
+                <Text class="text-muted-foreground" style={small}>
+                  {t("automations.days.hint")}
+                </Text>
+              ) : null}
+            </View>
+          </Field>
+        </>
+      ) : null}
       {problem() !== null ? (
         <Text testID="automation-error" role="alert" class="text-destructive" style={small}>
           {problem()!}
@@ -206,10 +210,10 @@ export function Editor(props: EditorProps) {
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(2) }}>
-        <ActionKey testID="automation-save" label={t("automations.save")} variant="primary" disabled={off()} onPress={save} />
+        {configurable ? <ActionKey testID="automation-save" label={t("automations.save")} variant="primary" disabled={off()} onPress={save} /> : null}
         <ActionKey testID="automation-cancel" label={t("automations.cancel")} insideCard disabled={working()} onPress={props.onClose} />
         {props.onRun ? <ActionKey testID="automation-run" label={t("automations.run")} insideCard icon="play" disabled={off()} onPress={() => void act("run", props.onRun!)} /> : null}
-        {props.onDelete ? <ActionKey testID="automation-delete" label={t(confirming() ? "automations.delete.confirm" : "automations.delete")} variant="danger" disabled={off()} onPress={remove} /> : null}
+        {props.onDelete && configurable ? <ActionKey testID="automation-delete" label={t(confirming() ? "automations.delete.confirm" : "automations.delete")} variant="danger" disabled={off()} onPress={remove} /> : null}
       </View>
     </View>
   );

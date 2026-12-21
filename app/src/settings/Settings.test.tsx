@@ -538,3 +538,10 @@ test("the shortcuts page starts with the send key: Return by default, Ctrl+Retur
   expect(bad.shows("id:shortcuts-note")).toBe(false);
   expect(bad.accessibility("id:shortcut-send:enter")!.selected).toBe(true);
 });
+
+test("a phone keeps all seven settings pages (PRD 212, 227)", async () => {
+  const ios = await open("./Settings.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await ios.waitFor("id:settings-tabs");
+  for (const tab of ["connection", "agents", "workflows", "mcp", "skills", "appearance", "language"]) expect(ios.count(`id:settings-tab-${tab}`)).toBe(1);
+  expect(ios.count("id:settings-tab-shortcuts")).toBe(0);
+});

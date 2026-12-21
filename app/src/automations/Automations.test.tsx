@@ -1,6 +1,8 @@
 import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 1200, height: 760, platform: "windows" } as const;
+// The week view reads the wall clock, so its tests run at a fixed local noon, far from midnight.
+const NOON = { clock: { time: new Date(2026, 11, 21, 12, 0, 0) } };
 const log = (app: Awaited<ReturnType<typeof open>>) => app.texts().find((s) => s.startsWith("log:"))!.slice(4).split("|").filter(Boolean);
 
 test("the automations row sits under New session, marks unread and running runs, and runs stay out of the folder groups (T129)", async () => {
@@ -336,7 +338,7 @@ const blocks = (app: Awaited<ReturnType<typeof open>>) => {
 };
 
 test("the week view shows each planned run as a block named by its automation, follows a push, opens the row when pressed, and says when nothing is planned (T159)", async () => {
-  const app = await open("./Automations.fixture.tsx", VIEW);
+  const app = await open("./Automations.fixture.tsx", { ...VIEW, ...NOON });
   await app.press("id:automations");
   await app.waitFor("id:automations-week");
   const first = blocks(app).find((l) => l.startsWith("Nightly tests "))!;
@@ -356,13 +358,13 @@ test("the week view shows each planned run as a block named by its automation, f
 });
 
 test("an every-N automation is one block a day however often it runs, and runs that overlap are one block naming them all (T159)", async () => {
-  const app = await open("./Automations.fixture.tsx", VIEW);
+  const app = await open("./Automations.fixture.tsx", { ...VIEW, ...NOON });
   await app.press("id:automations");
   await app.host.send("crowd");
-  await app.waitUntil(() => blocks(app).some((l) => l.startsWith("Crowd 1, Crowd 2")));
-  expect(blocks(app).filter((l) => l.startsWith("Crowd 1, Crowd 2")).length).toBe(7);
+  const both = () => blocks(app).filter((l) => l.includes("Crowd 1") && l.includes("Crowd 2"));
+  await app.waitUntil(() => both().length === 7);
   expect(blocks(app).filter((l) => /^Crowd \d /.test(l))).toEqual([]);
-  await app.press(`label:${blocks(app).find((l) => l.startsWith("Crowd 1, Crowd 2"))!}`);
+  await app.press(`label:${both().find((l) => l.startsWith("Crowd 1"))!}`);
   await app.waitFor("id:automation-editor");
   expect(app.accessibility("id:automation-row:c1")!.expanded).toBe(true);
 });
@@ -377,7 +379,7 @@ test("a scheduled row counts down to its next run; an unscheduled one says so (T
 });
 
 test("on a 320 pt screen a run five minutes away is a block within the screen, and no empty note (T159)", async () => {
-  const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios" });
+  const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios", ...NOON });
   await app.waitFor("id:automations-week");
   await app.host.send("soon");
   await app.waitUntil(() => blocks(app).some((l) => l.startsWith("Soon ")));
@@ -385,4 +387,11 @@ test("on a 320 pt screen a run five minutes away is a block within the screen, a
   expect(week.x).toBeGreaterThanOrEqual(0);
   expect(week.x + week.width).toBeLessThanOrEqual(320);
   expect(app.count("id:automations-week-empty")).toBe(0);
+});
+
+test("on a phone an empty page shows the week's empty line and no note asking to create one (A89, T163)", async () => {
+  const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios" });
+  await app.waitFor("id:automations-week-empty");
+  expect(app.count("id:automations-empty")).toBe(0);
+  expect(app.count("id:automations-new")).toBe(0);
 });

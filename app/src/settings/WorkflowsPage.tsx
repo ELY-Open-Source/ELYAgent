@@ -6,7 +6,7 @@ import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import { StatusDot } from "../ui/kit";
 import { radius, row, space, type } from "../ui/tokens";
-import { ActionKey, hairline, InlineInput, rowFocus, rowHover, SettingsGroup } from "./controls";
+import { ActionKey, configurable, hairline, InlineInput, rowFocus, rowHover, SettingsGroup } from "./controls";
 import { RoleColumnHeader, RoleEditorRow } from "./WorkflowRoleRow";
 import {
   buildWorkflow,
@@ -430,7 +430,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
   };
 
   const isOnline = computed(() => props.online(props.machineId()));
-  const controlsDisabled = () => busy() || !isOnline();
+  const controlsDisabled = () => !configurable || busy() || !isOnline();
   const showEmptyLoading = computed(() => isOnline() && loading() && workflows().length === 0);
   const hasWorkflows = computed(() => workflows().length > 0);
   const hasDraft = computed(() => draft() !== null);
@@ -540,16 +540,18 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
         ) : (
           <View />
         )}
-        <View style={{ flexShrink: 0, ...(narrow() ? { alignSelf: "flex-start" } : null) }}>
-          <ActionKey
-            testID="workflows-new"
-            label={t("workflows.new")}
-            variant="primary"
-            icon="plus"
-            disabled={controlsDisabled() || !loaded()}
-            onPress={startNew}
-          />
-        </View>
+        {configurable ? (
+          <View style={{ flexShrink: 0, ...(narrow() ? { alignSelf: "flex-start" } : null) }}>
+            <ActionKey
+              testID="workflows-new"
+              label={t("workflows.new")}
+              variant="primary"
+              icon="plus"
+              disabled={controlsDisabled() || !loaded()}
+              onPress={startNew}
+            />
+          </View>
+        ) : null}
       </View>
 
       {pageError() !== null ? (
@@ -579,52 +581,54 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                   onChange={(name) => updateDraft({ name })}
                 />
               </View>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
-                <ActionKey
-                  testID="workflow-save"
-                  label={t("workflows.save")}
-                  variant="primary"
-                  disabled={controlsDisabled() || (isSavedDraft() && !dirty())}
-                  onPress={() => void saveDraft()}
-                />
-                {isSavedDraft() && !isDefaultDraft() ? (
+              {configurable ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
                   <ActionKey
-                    testID="workflow-set-default"
-                    label={t("workflows.set_default")}
-                    variant="subtle"
-                    disabled={controlsDisabled() || dirty()}
-                    onPress={() => void setDefault()}
+                    testID="workflow-save"
+                    label={t("workflows.save")}
+                    variant="primary"
+                    disabled={controlsDisabled() || (isSavedDraft() && !dirty())}
+                    onPress={() => void saveDraft()}
                   />
-                ) : null}
-                {isSavedDraft() ? (
-                  <ActionKey
-                    testID="workflow-duplicate"
-                    label={t("workflows.duplicate")}
-                    variant="subtle"
-                    disabled={controlsDisabled() || !loaded() || !agentsKnown()}
-                    onPress={startDuplicate}
-                  />
-                ) : null}
-                {isSavedDraft() ? (
-                  !isBuiltinDraft() ? (
+                  {isSavedDraft() && !isDefaultDraft() ? (
                     <ActionKey
-                      testID="workflow-delete"
-                      label={t("workflows.delete")}
-                      variant="danger"
-                      disabled={controlsDisabled()}
-                      onPress={() => void deleteSelected()}
+                      testID="workflow-set-default"
+                      label={t("workflows.set_default")}
+                      variant="subtle"
+                      disabled={controlsDisabled() || dirty()}
+                      onPress={() => void setDefault()}
                     />
-                  ) : null
-                ) : (
-                  <ActionKey
-                    testID="workflow-cancel"
-                    label={t("workflows.cancel")}
-                    variant="subtle"
-                    disabled={busy()}
-                    onPress={cancelNew}
-                  />
-                )}
-              </View>
+                  ) : null}
+                  {isSavedDraft() ? (
+                    <ActionKey
+                      testID="workflow-duplicate"
+                      label={t("workflows.duplicate")}
+                      variant="subtle"
+                      disabled={controlsDisabled() || !loaded() || !agentsKnown()}
+                      onPress={startDuplicate}
+                    />
+                  ) : null}
+                  {isSavedDraft() ? (
+                    !isBuiltinDraft() ? (
+                      <ActionKey
+                        testID="workflow-delete"
+                        label={t("workflows.delete")}
+                        variant="danger"
+                        disabled={controlsDisabled()}
+                        onPress={() => void deleteSelected()}
+                      />
+                    ) : null
+                  ) : (
+                    <ActionKey
+                      testID="workflow-cancel"
+                      label={t("workflows.cancel")}
+                      variant="subtle"
+                      disabled={busy()}
+                      onPress={cancelNew}
+                    />
+                  )}
+                </View>
+              ) : null}
             </View>
           </SettingsGroup>
 
@@ -642,16 +646,18 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
               <Text class="text-foreground" style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
                 {t("workflows.roles")}
               </Text>
-              <ActionKey
-                testID="workflow-role-add"
-                label={t("workflows.role.add")}
-                variant="subtle"
-                icon="plus"
-                disabled={controlsDisabled() || workerCount() >= MAX_WORKERS}
-                onPress={addRole}
-              />
+              {configurable ? (
+                <ActionKey
+                  testID="workflow-role-add"
+                  label={t("workflows.role.add")}
+                  variant="subtle"
+                  icon="plus"
+                  disabled={controlsDisabled() || workerCount() >= MAX_WORKERS}
+                  onPress={addRole}
+                />
+              ) : null}
             </View>
-            {narrow() ? null : <RoleColumnHeader withActionSpacer={true} />}
+            {narrow() ? null : <RoleColumnHeader withActionSpacer={configurable} />}
             <Each of={roleKeys()} key={(k) => k}>
               {(keyRef) => {
                 const key = untracked(keyRef);
