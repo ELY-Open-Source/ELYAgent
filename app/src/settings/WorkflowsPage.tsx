@@ -546,7 +546,6 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
             <ActionKey
               testID="workflows-new"
               label={t("workflows.new")}
-              variant="primary"
               icon="plus"
               disabled={controlsDisabled() || !loaded()}
               onPress={startNew}

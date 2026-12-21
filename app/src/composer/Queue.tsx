@@ -97,7 +97,7 @@ export function Queue(props: QueueProps) {
                     <ActionKey
                       testID={`queue-save:${id}`}
                       label={t("queue.save")}
-                      variant="primary"
+                      insideCard
                       disabled={off() || !(editing()?.text.trim())}
                       onPress={save}
                     />

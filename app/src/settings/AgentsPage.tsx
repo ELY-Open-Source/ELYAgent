@@ -788,7 +788,6 @@ export function AgentsPage(props: AgentsPageProps) {
               <ActionKey
                 testID="agents-custom-toggle"
                 label={t(customOpen() ? "agents.custom.cancel" : "agents.custom.open")}
-                variant={customOpen() ? "subtle" : "primary"}
                 icon={customOpen() ? "close" : "plus"}
                 onPress={() => {
                   setCustomOpen(!customOpen());

@@ -235,7 +235,7 @@ export function Approval(props: ApprovalProps) {
         const detail = request.tool ? askDetail(request.tool) : null;
         const options = () => (
           <Each of={request.options} key={(o) => o.id}>
-            {(option) => <Choice permit={option} off={off} aim={() => keyed() && !off() && sel() === option().id} onFocus={() => sel.set(option().id)} onPress={() => void choose(ask.id, option().id)} />}
+            {(option) => <Choice permit={option} primary={() => option().id === request.options.find((o) => o.kind === "allow_once")?.id} off={off} aim={() => keyed() && !off() && sel() === option().id} onFocus={() => sel.set(option().id)} onPress={() => void choose(ask.id, option().id)} />}
           </Each>
         );
         return (
@@ -271,9 +271,9 @@ export function Approval(props: ApprovalProps) {
 }
 
 /** One of the agent's options as a full-width key whose text wraps, so options that differ only at the end read in full. */
-/** `aim`: the keys' selection, given the focus whenever it becomes so. */
-function Choice(props: { permit: () => Permit; off: () => boolean; aim: () => boolean; onFocus: () => void; onPress: () => void }) {
-  const primary = () => props.permit().kind === "allow_once";
+/** `primary`: the one accent key, the first that allows once; `aim`: the keys' selection, given the focus whenever it becomes so. */
+function Choice(props: { permit: () => Permit; primary: () => boolean; off: () => boolean; aim: () => boolean; onFocus: () => void; onPress: () => void }) {
+  const primary = () => props.primary() && !props.off();
   const over = signal(false);
   let ref: ViewRef | undefined;
   effect(() => {
@@ -304,11 +304,10 @@ function Choice(props: { permit: () => Permit; off: () => boolean; aim: () => bo
         paddingVertical: space(1.5),
         borderRadius: radius.control,
         backgroundColor: primary() ? token(lit() ? "foreground" : "accent") : lit() ? rowHover() : "transparent",
-        opacity: props.off() ? 0.6 : 1,
-        ...tactile("background-color, opacity, transform"),
+        ...tactile("background-color, transform"),
       }}
     >
-      <Text class={primary() ? (lit() ? "text-background" : "text-accent-foreground") : "text-foreground"} style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
+      <Text class={props.off() ? "text-muted-foreground" : primary() ? (lit() ? "text-background" : "text-accent-foreground") : "text-foreground"} style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight }}>
         {props.permit().name}
       </Text>
     </View>

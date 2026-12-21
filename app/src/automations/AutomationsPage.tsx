@@ -164,6 +164,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
             testID="automation-editor"
             machine={p.machine}
             automation={a()}
+            main={() => target() === null}
             fresh={props.fresh(p.machine)}
             agents={() => props.agents(p.machine)}
             agentsMissing={() => props.agentsMissing(p.machine)}
@@ -275,6 +276,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
               testID="automation-editor"
               machine={target()!}
               automation={null}
+              main={() => true}
               fresh={props.fresh(target()!)}
               agents={() => props.agents(target()!)}
               agentsMissing={() => props.agentsMissing(target()!)}

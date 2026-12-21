@@ -243,7 +243,7 @@ export function FollowupPanel(props: FollowupPanelProps) {
             caretColor: token("ring"),
           }}
         />
-        <ComposerKey testID="followup-ask" glyph="send" label={() => t("followup.ask")} enabled={canAsk} primary={true} onPress={submit} />
+        <ComposerKey testID="followup-ask" glyph="send" label={() => t("followup.ask")} enabled={canAsk} primary={false} onPress={submit} />
       </View>
     </View>
   );

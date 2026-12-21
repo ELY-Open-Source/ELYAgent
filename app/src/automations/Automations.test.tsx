@@ -9,7 +9,7 @@ test("the automations row sits under New session, marks unread and running runs,
   const app = await open("./Automations.fixture.tsx", VIEW);
   await app.waitFor("id:automations");
   const top = app.layout("id:new-session")!;
-  expect(app.layout("id:automations")!.y).toBe(top.y + top.height + 4);
+  expect(app.layout("id:automations")!.y).toBe(top.y + top.height);
   expect(app.accessibility("id:automations")!.label).toBe("Automations, 2 automations");
   expect(app.shows("id:session:local:p")).toBe(true);
   expect(app.count("id:session:local:r1")).toBe(0);

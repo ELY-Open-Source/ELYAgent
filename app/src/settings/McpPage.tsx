@@ -289,7 +289,7 @@ export function McpPage(props: McpPageProps) {
         ) : (
           <View />
         )}
-        {configurable ? <ActionKey testID="mcp-new" label={t("mcp.new")} variant="primary" icon="plus" disabled={off() || adding()} onPress={() => open({ previous: null, name: "", json: "" })} /> : null}
+        {configurable ? <ActionKey testID="mcp-new" label={t("mcp.new")} icon="plus" disabled={off() || adding()} onPress={() => open({ previous: null, name: "", json: "" })} /> : null}
       </View>
       {pageError() !== null ? (
         <View testID="mcp-page-error" role="alert" style={{ gap: space(1) }}>

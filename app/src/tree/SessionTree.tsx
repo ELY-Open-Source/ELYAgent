@@ -626,34 +626,27 @@ export function SessionTree(props: SessionTreeProps) {
           disabled={!canCreate() || searching()}
           focusable={canCreate() && !searching()}
           onPress={() => create(null)}
-          class="bg-accent text-accent-foreground"
-          hoverStyle={canCreate() ? { opacity: 0.9 } : undefined}
-          activeStyle={canCreate() ? press() : undefined}
-          focusVisibleStyle={{ borderColor: token("ring") }}
+          hoverStyle={canCreate() ? { backgroundColor: wash() } : undefined}
+          activeStyle={canCreate() ? { backgroundColor: lit() } : undefined}
+          focusVisibleStyle={{ backgroundColor: lit() }}
           style={{
             ...line(CTRL_H),
-            borderWidth: 1,
-            borderColor: "transparent",
-            marginBottom: space(1),
             ...(searching() ? { position: "absolute", top: 0, left: 0, right: 0, pointerEvents: "none" } : null),
             opacity: canCreate() ? newShown : newShown.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }),
-            ...tactile("opacity, border-color, transform"),
+            ...tactile("background-color, opacity"),
           }}
         >
-          <View style={{ flex: 1 }} />
-          <View testID="new-session-icon" style={box}>
+          <View testID="new-session-icon" class="text-foreground" style={box}>
             <Icon glyph="plus" size="small" variant="current" />
           </View>
-          <Text testID="new-session-label" class="text-accent-foreground" style={{ ...body, flexShrink: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
+          <Text testID="new-session-label" class="text-foreground" style={{ ...body, flexShrink: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
             {t("session.new")}
           </Text>
           {props.newKey?.() ? (
-            <Text testID="new-session-key" class="text-accent-foreground" style={{ ...small, fontFamily: token("font-mono"), flex: 1, minWidth: 0, numberOfLines: 1, textAlign: "right", opacity: 0.72 }}>
+            <Text testID="new-session-key" class="text-muted-foreground" style={{ ...small, fontFamily: token("font-mono"), flex: 1, minWidth: 0, numberOfLines: 1, textAlign: "right" }}>
               {props.newKey()}
             </Text>
-          ) : (
-            <View style={{ flex: 1 }} />
-          )}
+          ) : null}
         </View>
         {props.automations ? (
           <View

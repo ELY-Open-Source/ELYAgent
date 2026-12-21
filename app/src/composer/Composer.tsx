@@ -144,7 +144,7 @@ export function ComposerKey(props: {
   };
   const cls = () => {
     if (props.primary) return on() ? (lit() ? "text-background" : "text-accent-foreground") : "text-muted-foreground";
-    return "text-foreground";
+    return on() ? "text-foreground" : "text-muted-foreground";
   };
   return (
     <View

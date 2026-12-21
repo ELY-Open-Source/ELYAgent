@@ -4,8 +4,8 @@ import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MENU_MARGIN, MenuList, menuSide, MIN_MENU
 import { Failed } from "../net/core";
 import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
-import { hairline } from "../settings/controls";
-import { Button, Icon, List, Spinner } from "../ui/kit";
+import { ActionKey, hairline } from "../settings/controls";
+import { Icon, List, Spinner } from "../ui/kit";
 import { crossFade, duration, EASE, NUDGE, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, space, type } from "../ui/tokens";
 import { dirsErrorKey, folderLabel, folderName, type DirsErrorKey } from "./model";
@@ -445,7 +445,7 @@ export function FolderPicker(props: FolderPickerProps) {
             {place()?.title ?? ""}
           </Text>
         </View>
-        {openable() ? <Button testID={`${props.testID}:open`} label={t("new.dir.open")} variant="accent" size="small" onPress={pickHere} /> : null}
+        {openable() ? <ActionKey testID={`${props.testID}:open`} label={t("new.dir.open")} onPress={pickHere} /> : null}
       </View>
     );
   };

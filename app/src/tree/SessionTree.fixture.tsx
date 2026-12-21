@@ -9,6 +9,7 @@ import { escapeLayer } from "../ui/escape";
 import { Input } from "../ui/kit";
 import type { ConnState } from "../net/core";
 import { MachineCard } from "./MachineCard";
+import { renderMobileEmptyState } from "./Notice";
 import { SessionTree, type TreeControls } from "./SessionTree";
 import type { MachineSessions, ThreadSelection } from "./model";
 import { space, type } from "../ui/tokens";
@@ -195,6 +196,7 @@ function Fixture() {
             if (change.title === "boom") throw new Error("a title has 1 to 80 characters, not 0");
             inbox.set(inbox().map((s) => (s.id === target.session ? { ...s, ...change } : s)));
           }}
+          emptyState={platform.desktop ? undefined : () => renderMobileEmptyState({ state: "open", onlineCount: 1, onOpenConnection: () => {}, onRetry: () => {}, onNewSession: () => created.set({ count: created().count + 1, at: "none" }) })}
           onSettings={() => settings.set(!settings())}
           settingsOpen={settings}
           controls={(c) => (controls = c)}

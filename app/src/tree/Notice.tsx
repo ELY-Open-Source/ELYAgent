@@ -190,7 +190,6 @@ export function renderMobileEmptyState(props: MobileEmptyProps): JSX.Element {
               testID="mobile-empty-new"
               label={t("session.new")}
               icon="plus"
-              variant="primary"
               onPress={props.onNewSession}
             />
           )}

@@ -133,7 +133,7 @@ export type ActionKeyProps = {
   onPress: () => void;
 };
 
-/** Tactile Inter action button without forced ALL-CAPS or dashed disabled borders. */
+/** Tactile action button; `primary` is the one accent key of its screen (A104), and a disabled key is neutral gray whatever its look. */
 export function ActionKey(props: ActionKeyProps) {
   const pointerOver = signal(false);
   const variant = () => props.variant ?? "subtle";
@@ -143,7 +143,7 @@ export function ActionKey(props: ActionKeyProps) {
     const lit = pointerOver() && !off();
     switch (variant()) {
       case "primary":
-        return lit ? token("foreground") : token("accent");
+        return off() ? token("muted") : lit ? token("foreground") : token("accent");
       case "subtle":
         return lit ? rowHover() : props.insideCard ? token("background") : token("card");
       case "danger":
@@ -152,9 +152,10 @@ export function ActionKey(props: ActionKeyProps) {
   };
 
   const textClass = () => {
+    if (off()) return "text-muted-foreground";
     switch (variant()) {
       case "primary":
-        return pointerOver() && !off() ? "text-background" : "text-accent-foreground";
+        return pointerOver() ? "text-background" : "text-accent-foreground";
       case "danger":
         return "text-destructive";
       case "subtle":
@@ -191,8 +192,7 @@ export function ActionKey(props: ActionKeyProps) {
         backgroundColor: bg(),
         borderWidth: variant() === "subtle" && !props.insideCard ? 1 : 0,
         borderColor: variant() === "subtle" && !props.insideCard ? hairline() : "transparent",
-        opacity: off() ? dim : 1,
-        ...tactile("background-color, border-color, opacity, transform"),
+        ...tactile("background-color, border-color, transform"),
       }}
     >
       {props.icon ? (

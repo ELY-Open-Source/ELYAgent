@@ -18,6 +18,8 @@ export type EditorProps = {
   machine: string;
   /** The automation being edited; null for a new one. */
   automation: Automation | null;
+  /** Its Save is the page's accent key; false while another editor's is. */
+  main: () => boolean;
   fresh: Pick<Form, "dir" | "agent" | "model" | "permission">;
   agents: () => readonly AgentInfo[];
   /** No agents.list runs and none answered since the machine's last failure or its return: opening the agent menu, or pressing it empty, asks again. */
@@ -186,7 +188,7 @@ export function Editor(props: EditorProps) {
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space(2) }}>
-        {configurable ? <ActionKey testID="automation-save" label={t("automations.save")} variant="primary" disabled={off()} onPress={save} /> : null}
+        {configurable ? <ActionKey testID="automation-save" label={t("automations.save")} variant={props.main() ? "primary" : "subtle"} insideCard={!props.main()} disabled={off()} onPress={save} /> : null}
         <ActionKey testID="automation-cancel" label={t("automations.cancel")} insideCard disabled={working()} onPress={props.onClose} />
         {props.onRun ? <ActionKey testID="automation-run" label={t("automations.run")} insideCard icon="play" disabled={off()} onPress={() => void act("run", props.onRun!)} /> : null}
         {props.onDelete && configurable ? <ActionKey testID="automation-delete" label={t(confirming() ? "automations.delete.confirm" : "automations.delete")} variant="danger" disabled={off()} onPress={remove} /> : null}

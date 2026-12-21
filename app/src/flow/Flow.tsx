@@ -642,7 +642,7 @@ function StuckFooter(props: { events: () => readonly ThreadEvent[]; canContinue:
         </Text>
       ) : null}
       <View style={{ paddingLeft: icon.box + space(2), flexDirection: "row" }}>
-        <ActionKey testID="continue" label={t("flow.continue")} variant="primary" disabled={!props.canContinue()} onPress={props.onContinue} />
+        <ActionKey testID="continue" label={t("flow.continue")} disabled={!props.canContinue()} onPress={props.onContinue} />
       </View>
     </View>
   );

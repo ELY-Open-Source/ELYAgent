@@ -27,16 +27,14 @@ test("sessions sit under their folders, newest first; same-named folders show th
   expect(app.layout("id:sidebar")!.width).toBe(280);
 });
 
-test("A94: New session's icon and label sit centered in the filled key, white on the accent", async () => {
+test("A104: New session is a plain row like Automations': its icon and label start where theirs do, in the text's color", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
-  await app.waitFor("id:new-session-label");
-  const key = app.layout("id:new-session")!;
-  const icon = app.layout("id:new-session-icon")!;
-  const label = app.layout("id:new-session-label")!;
-  const left = icon.x - key.x;
-  const right = key.x + key.width - (label.x + label.width);
-  expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
-  expect(app.spanStyle("text:New session").color).toBe("#ffffffff");
+  await app.host.send("chrome");
+  await app.waitFor("id:automations-icon");
+  expect(app.layout("id:new-session-icon")!.x).toBe(app.layout("id:automations-icon")!.x);
+  expect(app.layout("id:new-session-label")!.x).toBe(app.layout("id:automations >> text:Automations")!.x);
+  expect(app.spanStyle("text:New session").color).toBe(app.spanStyle("id:automations >> text:Automations").color);
+  expect(app.viewStyle("id:new-session")!.backgroundColor ?? null).toBeNull();
 });
 
 test("Workers show under the selected session only, and a press on one opens its thread", async () => {
@@ -101,13 +99,13 @@ test("Search turns into a field in place and takes the top; matches by title in 
   await app.waitFor("id:session:local:swarm");
   const head = app.layout("id:new-session")!.y;
   const rowsTop = app.layout("id:session-rows")!.y;
-  expect(app.layout("id:search")!.y).toBe(head + 36);
+  expect(app.layout("id:search")!.y).toBe(head + 32);
   expect(app.accessibility("id:search")!.role).toBe("button");
 
   await app.press("id:search");
   await app.waitFor("id:search-input");
   expect(app.layout("id:search")!.y).toBe(head);
-  expect(app.layout("id:session-rows")!.y).toBe(rowsTop - 36);
+  expect(app.layout("id:session-rows")!.y).toBe(rowsTop - 32);
   expect(app.accessibility("id:new-session")).toBeNull();
   expect(app.accessibility("id:search-input")!.label).toBe("Search");
 
@@ -123,7 +121,7 @@ test("Search turns into a field in place and takes the top; matches by title in 
 
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:search-input"));
-  expect(app.layout("id:search")!.y).toBe(head + 36);
+  expect(app.layout("id:search")!.y).toBe(head + 32);
   await app.waitFor("id:session:local:older");
   expect(app.layout("id:session:local:older")!.y - rowsTop).toBe(56);
   expect(app.accessibility("id:new-session")!.label).toBe("New session");
@@ -376,7 +374,7 @@ test("how long ago a session was active moves on every minute", async () => {
   await app.clock!.runFor(60_000);
   await app.waitUntil(() => older() === "Waiting, Login timeout fix, 1m");
   expect(app.accessibility("id:session:local:done-goal-off")!.label).toBe("Done, Upgrade toolchain, 3h");
-  await app.clock!.runFor(59 * 60_000);
+  await app.clock!.fastForward(59 * 60_000);
   await app.waitUntil(() => older() === "Waiting, Login timeout fix, 1h");
 });
 
@@ -579,7 +577,7 @@ test("the palette's rename keeps the typed title over pushes, needs the row on t
   expect(app.value("id:note")).toBe("n");
 });
 
-test("T135a chrome: New session is a solid key naming its shortcut, Automations counts, section heads are small and in the app type, the selected folder's rows carry the tree line, and the machine card shows its name and update, reads out link and Core, and opens", async () => {
+test("T135a chrome: New session names its shortcut, Automations counts, section heads are small and in the app type, the selected folder's rows carry the tree line, and the machine card shows its name and update, reads out link and Core, and opens", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:new-session");
   await app.host.send("chrome");
@@ -626,8 +624,6 @@ test("T135a chrome: New session is a solid key naming its shortcut, Automations 
   expect(title.width).toBeGreaterThan(40);
   expect(hint.x).toBeGreaterThanOrEqual(title.x + title.width);
   expect(hint.x + hint.width).toBeLessThanOrEqual(key.x + key.width);
-  const icon = app.layout("id:new-session-icon")!;
-  expect(Math.abs(icon.x - key.x - (key.x + key.width - (title.x + title.width)))).toBeLessThanOrEqual(1);
 });
 
 test("T178 heads: section heads are small text as written, in the app type", async () => {
@@ -639,8 +635,8 @@ test("T178 heads: section heads are small text as written, in the app type", asy
   }
 });
 
-/** Every mix of running dot, pin, PR number, trail and title, as sessions of one folder. */
-function rowGrid() {
+/** Every mix of pin, PR number, trail and title, as sessions of one folder, all running or none. */
+function rowGrid(running: boolean) {
   const trails: Record<string, Record<string, unknown>> = {
     time: {},
     approval: { permits: ["p"] },
@@ -653,34 +649,33 @@ function rowGrid() {
   const titles = ["Fix", "把登录超时的重试逻辑改成按指数退避并记录每一次失败", "Rewrite the authentication retry loop with exponential backoff"];
   const now = Date.now();
   const out: Record<string, unknown>[] = [];
-  for (const running of [false, true])
-    for (const pinned of [false, true])
-      for (const pr of [null, 1, 123456])
-        for (const [trail, extra] of Object.entries(trails))
-          titles.forEach((title, i) =>
-            out.push({
-              id: `g-${running ? "r" : "w"}-${pinned ? "p" : "u"}-${pr ?? 0}-${trail}-${i}`,
-              title,
-              dir: "/w/a",
-              agent: "claude",
-              status: running ? "running" : "waiting",
-              goal: false,
-              created: now - 36_000_000,
-              active: now - 36_000_000,
-              rev: 1,
-              pinned,
-              ...(pr === null ? {} : { pr: { number: pr, state: "open", url: `https://github.com/ely/app/pull/${pr}` } }),
-              ...extra,
-            }),
-          );
+  for (const pinned of [false, true])
+    for (const pr of [null, 1, 123456])
+      for (const [trail, extra] of Object.entries(trails))
+        titles.forEach((title, i) =>
+          out.push({
+            id: `g-${running ? "r" : "w"}-${pinned ? "p" : "u"}-${pr ?? 0}-${trail}-${i}`,
+            title,
+            dir: "/w/a",
+            agent: "claude",
+            status: running ? "running" : "waiting",
+            goal: false,
+            created: now - 36_000_000,
+            active: now - 36_000_000,
+            rev: 1,
+            pinned,
+            ...(pr === null ? {} : { pr: { number: pr, state: "open", url: `https://github.com/ely/app/pull/${pr}` } }),
+            ...extra,
+          }),
+        );
   return out;
 }
 
 /** At 220, 221, 280 and 420 every row keeps its marks inside, its title at least 48, its PR number whole or gone, and its trail whole while a PR number or pin shows. */
-async function rowFitCheck(locale: string) {
+async function rowFitCheck(locale: string, running: boolean) {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, locale, storage: { scenario: "single" } });
   await app.waitFor("id:new-session");
-  const grid = rowGrid();
+  const grid = rowGrid(running);
   await app.host.send("grid", grid);
   await app.waitFor(`id:session:local:${grid[grid.length - 1].id}`);
   const natural = new Map<string, number>();
@@ -718,5 +713,6 @@ async function rowFitCheck(locale: string) {
   }
 }
 
-test("T135a row fit en-US: at the sidebar's edge widths every mix of marks fits its row in English", () => rowFitCheck("en-US"));
-test("T135a row fit zh-CN: at the sidebar's edge widths every mix of marks fits its row in Chinese", () => rowFitCheck("zh-CN"));
+for (const locale of ["en-US", "zh-CN"])
+  for (const running of [false, true])
+    test(`T135a row fit ${locale}: at the sidebar's edge widths every mix of marks fits a ${running ? "running" : "resting"} session's row`, () => rowFitCheck(locale, running));

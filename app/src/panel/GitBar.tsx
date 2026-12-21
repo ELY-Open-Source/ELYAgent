@@ -262,7 +262,7 @@ export function GitBar(props: GitBarProps) {
                       onSubmit={commit}
                     />
                   </View>
-                  <ActionKey testID="git-commit" variant="primary" label={t("git.commit")} disabled={off() || message().trim().length === 0 || !st()?.branch} onPress={commit} />
+                  <ActionKey testID="git-commit" label={t("git.commit")} disabled={off() || message().trim().length === 0 || !st()?.branch} onPress={commit} />
                 </View>
               ) : null}
               {form() ? (
@@ -271,7 +271,7 @@ export function GitBar(props: GitBarProps) {
                   <InlineInput testID="git-pr-body" multiline minHeight={space(12)} maxHeight={space(30)} value={prBody} placeholder={t("git.pr.body.field")} accessibilityLabel={t("git.pr.body.field")} disabled={off()} onChange={(v) => prBody.set(v)} />
                   <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
                     <ActionKey testID="git-pr-cancel" label={t("git.cancel")} disabled={busy() !== null} onPress={() => form.set(false)} />
-                    <ActionKey testID="git-pr-submit" variant="primary" label={t("git.pr.submit")} disabled={off() || !canPr() || prTitle().trim().length === 0} onPress={() => void write({ kind: "pr", title: prTitle(), body: prBody(), branch: st()!.branch! })} />
+                    <ActionKey testID="git-pr-submit" label={t("git.pr.submit")} disabled={off() || !canPr() || prTitle().trim().length === 0} onPress={() => void write({ kind: "pr", title: prTitle(), body: prBody(), branch: st()!.branch! })} />
                   </View>
                 </View>
               ) : canPush() || canPr() ? (
