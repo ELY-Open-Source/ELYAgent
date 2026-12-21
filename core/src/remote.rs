@@ -86,6 +86,15 @@ pub fn normalize_base(raw: &str) -> Result<String, RemoteError> {
     if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(RemoteError::Upstream(format!("invalid remote URL: {raw:?}")));
     }
+    let loopback = match parsed.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if parsed.scheme() == "http" && !loopback {
+        return Err(RemoteError::Upstream(format!("remote URL must use https:// unless it is loopback: {raw:?}")));
+    }
     Ok(parsed.as_str().trim_end_matches('/').to_owned())
 }
 
@@ -413,6 +422,13 @@ mod tests {
         assert!(normalize_base("https://hub.example.com?x=1").is_err());
         assert!(normalize_base("https://user:pass@hub.example.com").is_err());
         assert!(normalize_base("http:///only-path").is_err());
+        assert!(normalize_base("http://hub.example.com").is_err());
+        assert!(normalize_base("http://10.0.0.2:8787").is_err());
+        assert!(normalize_base("http://127.999.999.999").is_err());
+        assert_eq!(normalize_base("http://127.255.0.1:8787").unwrap(), "http://127.255.0.1:8787");
+        assert_eq!(normalize_base("http://127.0.0.1:8787/").unwrap(), "http://127.0.0.1:8787");
+        assert_eq!(normalize_base("http://localhost:8787").unwrap(), "http://localhost:8787");
+        assert_eq!(normalize_base("http://[::1]:8787").unwrap(), "http://[::1]:8787");
         assert_eq!(tunnel_url("http://127.0.0.1:9000", "peer-1").unwrap(), "ws://127.0.0.1:9000/api/m/peer-1");
         assert_eq!(tunnel_url("https://hub.example.com", "peer-1").unwrap(), "wss://hub.example.com/api/m/peer-1");
         assert!(matches!(tunnel_url("https://hub.example.com", "../etc"), Err(RemoteError::InvalidId(_))));

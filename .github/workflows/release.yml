@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - name: Build, sign, notarize, and upload macOS DMG
         shell: bash
         env:
@@ -56,6 +57,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - name: Build the iOS app and upload it to TestFlight
         shell: bash
         env:
@@ -84,6 +86,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - name: Build Windows graphical installer and upload
         shell: bash
         env:
@@ -106,6 +109,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - name: Build Linux AppImage + deb and upload
         shell: bash -l {0}
         env:
@@ -130,6 +134,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - name: Write, sign, and upload the update manifest
         shell: bash -l {0}
         env:

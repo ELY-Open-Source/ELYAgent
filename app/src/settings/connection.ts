@@ -1,7 +1,8 @@
 import { Failed } from "../net/core";
 
 const CODE_RE = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/;
-const URL_RE = /^https?:\/\/([^/\s@?#]+)(\/[^\s?#]*)?$/;
+const URL_RE = /^(https?):\/\/([^/\s@?#]+)(\/[^\s?#]*)?$/;
+const LOOPBACK_RE = /^(localhost|127(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}|\[::1\])(:\d+)?$/i;
 const IPV6_HOST_RE = /^\[[0-9a-fA-F:]+\](?::(\d+))?$/;
 const HOST_PORT_RE = /^[^:\s]+(?::(\d+))?$/;
 
@@ -21,12 +22,13 @@ export type LinkErrorDisplay = {
   raw: string | null;
 };
 
-/** Validates an http(s) hub base URL (no credentials, query, or fragment) and strips trailing slashes. */
+/** Validates an https hub base URL (http only for loopback; no credentials, query, or fragment) and strips trailing slashes. */
 export function normalizeHubUrl(raw: string): string | null {
   const trimmed = raw.trim();
   const match = URL_RE.exec(trimmed);
   if (!match) return null;
-  const authority = match[1];
+  const authority = match[2];
+  if (match[1] === "http" && !LOOPBACK_RE.test(authority)) return null;
   const portMatch = authority.startsWith("[") ? IPV6_HOST_RE.exec(authority) : HOST_PORT_RE.exec(authority);
   if (!portMatch) return null;
   if (portMatch[1] !== undefined) {

@@ -118,9 +118,29 @@ pub(super) fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
     home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))
 }
 
-/// The resolved directory; on Windows a plain drive path drops the `\\?\` prefix agents may not accept.
+/// The resolved directory; on Windows a plain drive path drops the `\\?\` prefix agents may not accept, and network paths are refused.
 pub(crate) fn canonical(dir: &Path) -> std::io::Result<PathBuf> {
-    Ok(plain(fs::canonicalize(dir)?))
+    local(dir)?;
+    let resolved = plain(fs::canonicalize(dir)?);
+    local(&resolved)?;
+    Ok(resolved)
+}
+
+/// Refuses a UNC or device path, so Core never opens a network share on its own.
+#[cfg(windows)]
+fn local(path: &Path) -> std::io::Result<()> {
+    use std::path::{Component, Prefix};
+    if let Some(Component::Prefix(p)) = path.components().next()
+        && matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(_))
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a network or device path", path.display())));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn local(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// `path` without the Windows `\\?\` prefix when it names a drive path; unchanged elsewhere.

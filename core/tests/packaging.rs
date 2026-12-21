@@ -31,6 +31,20 @@ fn calls_nsh(line: &str) -> bool {
     line.split(|c: char| c.is_whitespace() || "();&|`".contains(c)).any(|w| w == "nsh")
 }
 
+/// T156: no release job leaves the checkout's GitHub token in the repository's git config.
+#[test]
+fn every_release_checkout_drops_its_credentials() {
+    let flow = yaml(".github/workflows/release.yml");
+    let mut checkouts = 0;
+    for (name, job) in flow["jobs"].as_object().unwrap() {
+        for step in job["steps"].as_array().unwrap().iter().filter(|s| s["uses"].as_str().is_some_and(|u| u.starts_with("actions/checkout@"))) {
+            checkouts += 1;
+            assert_eq!(step["with"]["persist-credentials"], serde_json::Value::Bool(false), "job {name} keeps its checkout credentials");
+        }
+    }
+    assert_eq!(checkouts, 5);
+}
+
 #[test]
 fn every_release_job_runs_nsh_only_after_the_pinned_download() {
     let flow = yaml(".github/workflows/release.yml");

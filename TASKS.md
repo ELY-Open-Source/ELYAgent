@@ -541,7 +541,7 @@
   - 未解决（reviewer 第 3 轮）：`schedule.rs` `fire` 用开运行前取的时刻记 `last`；`open_run` 耗时超过规则间隔（最短 5 分钟）时，记下的下次时刻已过，恢复后立即再开同一自动化。需在开运行后取时刻，取时失败按待记录处理。
 - [x] T154 每 agent 技能（问题 1 Core，A90）：`skills.list` 带 agent，按 agent 目录扫描；停用名单分目录；`/` 菜单、`use_skill` 与技能附件用会话 agent 的目录；重生成 TS 类型。
 - [x] T155 追问选模型（问题 6）：`followup.ask` 带可选模型与强度（同 agent 已启用模型），分叉副本按所选设定；追问面板加模型选择（与输入区同一选择器）。
-- [ ] T156 遗留加固：写文件 fsync（文件与目录）；Windows 上令牌文件只授当前用户访问；拒绝 UNC 路径（会话文件夹、`dirs.list`）；拒绝 `http://` hub 地址（回环除外）；`release.yml` 的 checkout 设 `persist-credentials: false`。
+- [x] T156 遗留加固：写文件 fsync（文件与目录）；Windows 上令牌文件只授当前用户访问；拒绝 UNC 路径（会话文件夹、`dirs.list`）；拒绝 `http://` hub 地址（回环除外）；`release.yml` 的 checkout 设 `persist-credentials: false`。
 
 ### 10.3 前端
 

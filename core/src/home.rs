@@ -28,7 +28,7 @@ fn exe_text(exe: std::io::Result<PathBuf>) -> Option<String> {
     exe.into_os_string().into_string().inspect_err(|p| tracing::warn!(path = ?p, "core.json written without the executable path: it is not UTF-8")).ok()
 }
 
-/// Writes an owner-only temporary file unique to this call, then renames it over `path`.
+/// Writes an owner-only temporary file unique to this call, syncs it, then renames it over `path` durably.
 pub fn write_file(path: &Path, body: &[u8]) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
@@ -39,7 +39,62 @@ pub fn write_file(path: &Path, body: &[u8]) -> std::io::Result<()> {
         _ => {}
     };
     write_private(&tmp, body).inspect_err(clean)?;
-    fs::rename(&tmp, path).inspect_err(clean)
+    replace(&tmp, path).inspect_err(clean)
+}
+
+/// Renames `from` over `to`, then flushes the folder so the new name survives a crash.
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)?;
+    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+    options.open(dir)?.sync_all()
+}
+
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0]).collect()
+}
+
+/// Replaces the file's inherited DACL with one granting only the current user, as 0600 does on Unix.
+#[cfg(windows)]
+fn owner_only(path: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        AddAccessAllowedAce, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorDacl, TokenUser, ACL_REVISION, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut user = [0u64; 64];
+    let mut acl = [0u64; 64];
+    let mut sd = SECURITY_DESCRIPTOR::default();
+    let psd = (&raw mut sd).cast();
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut len = 0;
+        let read = GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), size_of_val(&user) as u32, &mut len);
+        let error = std::io::Error::last_os_error();
+        CloseHandle(token);
+        if read == 0 {
+            return Err(error);
+        }
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        if InitializeAcl(acl.as_mut_ptr().cast(), size_of_val(&acl) as u32, ACL_REVISION) == 0
+            || AddAccessAllowedAce(acl.as_mut_ptr().cast(), ACL_REVISION, FILE_ALL_ACCESS, sid) == 0
+            || InitializeSecurityDescriptor(psd, 1) == 0
+            || SetSecurityDescriptorDacl(psd, 1, acl.as_ptr().cast(), 0) == 0
+            || SetFileSecurityW(wide(path).as_ptr(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, psd) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
@@ -52,12 +107,34 @@ fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(body)
+    let mut file = options.open(path)?;
+    #[cfg(windows)]
+    owner_only(path)?;
+    file.write_all(body)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    /// T156: on Windows a written file grants access to the current user alone, nothing inherited.
+    #[cfg(windows)]
+    #[test]
+    fn a_written_file_grants_only_the_current_user() {
+        let dir = crate::repo_tmp("home-acl");
+        let path = dir.join("token.json");
+        super::write_file(&path, b"{}").unwrap();
+        super::write_file(&path, b"{\"x\":1}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"x\":1}");
+        let run = |cmd: &str, args: &[&str]| String::from_utf8(std::process::Command::new(cmd).args(args).output().unwrap().stdout).unwrap();
+        let user = run("whoami", &[]).trim().to_lowercase();
+        let acl = run("icacls", &[path.to_str().unwrap()]).to_lowercase();
+        let aces: Vec<&str> = acl.lines().filter(|l| l.contains(":(")).collect();
+        assert_eq!(aces.len(), 1, "{acl}");
+        assert!(aces[0].contains(&format!("{user}:(f)")), "{acl}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// I36 (V48): an executable path that is not UTF-8 is recorded as null instead of panicking.
     #[test]

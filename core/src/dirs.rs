@@ -121,6 +121,16 @@ mod tests {
         d.dirs.iter().map(|d| d.name.as_str()).collect()
     }
 
+    /// T156: a UNC or device path is refused before Core opens anything on the network.
+    #[cfg(windows)]
+    #[test]
+    fn network_paths_are_refused() {
+        for p in [r"\\server\share", "//server/share", r"\\?\UNC\server\share", r"\\.\pipe\ely"] {
+            let e = list(Some(p)).unwrap_err();
+            assert!(e.message.contains("network or device path"), "{p}: {e:?}");
+        }
+    }
+
     #[test]
     fn no_path_lists_the_home_folder() {
         let home = canonical(&home::home().unwrap()).unwrap();

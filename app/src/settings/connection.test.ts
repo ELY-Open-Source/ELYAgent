@@ -6,9 +6,16 @@ test("normalizeHubUrl validates http/https bases and strips trailing slashes", (
   expect(normalizeHubUrl("https://hub.example.com///")).toBe("https://hub.example.com");
   expect(normalizeHubUrl(" http://127.0.0.1:8787/ ")).toBe("http://127.0.0.1:8787");
   expect(normalizeHubUrl("https://[::1]:8443/ely")).toBe("https://[::1]:8443/ely");
+  expect(normalizeHubUrl("http://localhost:8787")).toBe("http://localhost:8787");
+  expect(normalizeHubUrl("http://127.255.0.1:8787")).toBe("http://127.255.0.1:8787");
+  expect(normalizeHubUrl("http://[::1]:8787")).toBe("http://[::1]:8787");
   for (const bad of [
     "",
     "hub.example.com",
+    "http://hub.example.com",
+    "http://10.0.0.2:8787",
+    "http://127.999.999.999",
+    "http://127.0.0.256:8787",
     "ws://hub.example.com",
     "ftp://hub.example.com",
     "https://user:pass@hub.example.com",
