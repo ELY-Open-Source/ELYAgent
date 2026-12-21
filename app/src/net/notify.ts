@@ -7,6 +7,7 @@ import type { MachineSessions, ThreadSelection } from "../tree/model";
 export type NotifyKind = "approval" | "input" | "failed" | "plan" | "done";
 
 const KEY = "settings.notify";
+const MUTED = "settings.notify.muted";
 const BODY = { approval: "notify.approval", input: "notify.input", failed: "notify.failed", plan: "notify.plan", done: "notify.done" } as const;
 const PREFIX = "session:";
 
@@ -20,6 +21,9 @@ export function notifyKind(prev: Mark | undefined, next: Session): NotifyKind | 
   if ((next.ended ?? 0) <= (prev.ended ?? 0)) return null;
   return next.attention ?? null;
 }
+
+/** An automation in the muted list: its machine and id. */
+export const muteKey = (machine: string, automation: string): string => JSON.stringify([machine, automation]);
 
 export const notifyId = (sel: { machine: string; session: string }): string => `${PREFIX}${JSON.stringify([sel.machine, sel.session])}`;
 
@@ -83,6 +87,46 @@ export function createNotify(api: NotifyApi = Notifications, store: NotifyStore 
     return answer;
   })();
 
+  /** The automations whose runs send no notification, as `muteKey`s; storage holds the same list. */
+  const muted = signal<ReadonlySet<string>>(new Set());
+  let storedMuted: ReadonlySet<string> | null = null;
+  const readMuted = async () => {
+    const saved = await store.getItem(MUTED);
+    const list: unknown = saved === null ? [] : JSON.parse(saved);
+    if (!Array.isArray(list) || list.some((k) => typeof k !== "string")) throw new Error(`${MUTED} is not a list of strings`);
+    storedMuted = new Set(list as string[]);
+    muted.set(storedMuted);
+  };
+  let muting: Promise<unknown> = readMuted().catch((e) => fail("reading the muted automations", e));
+  /** Waits for pending mutes and, while no read has worked, reads the list again in turn with them; a failed read is logged. */
+  const mutedKnown = () => {
+    const read = muting.then(() => (storedMuted === null ? readMuted() : undefined));
+    muting = read.catch(() => undefined);
+    return read.catch((e) => fail("reading the muted automations", e));
+  };
+
+  /** Mutes or unmutes one automation once the list is read (again, when the first read failed); a failed read or save puts back what storage holds and rejects. */
+  const mute = (machine: string, automation: string, on: boolean): Promise<void> => {
+    const key = muteKey(machine, automation);
+    const done = muting.then(async () => {
+      if (storedMuted === null) await readMuted();
+      const next = new Set(storedMuted);
+      if (on) next.add(key);
+      else next.delete(key);
+      muted.set(next);
+      try {
+        await store.setItem(MUTED, JSON.stringify([...next]));
+        storedMuted = next;
+      } catch (e) {
+        muted.set(storedMuted!);
+        console.error(`notify: ${on ? "muting" : "unmuting"} automation ${key} failed: ${e}`);
+        throw e;
+      }
+    });
+    muting = done.catch(() => undefined);
+    return done;
+  };
+
   /** Saves run one after another; when the last one settles, the switch shows the value storage last took. */
   const set = (on: boolean) => {
     error.set(null);
@@ -114,9 +158,14 @@ export function createNotify(api: NotifyApi = Notifications, store: NotifyStore 
     const deliver = async (machine: string, s: Session, kind: NotifyKind, fresh: readonly string[]) => {
       const key = notifyId({ machine, session: s.id });
       const answer = await grant;
+      await mutedKnown();
       const now = untracked(() => find(machine, s.id));
       const still = now !== undefined && (kind === "approval" ? fresh.some((id) => (now.permits ?? []).includes(id)) : now.ended === s.ended && now.attention === kind);
       if (answer !== "granted" || !untracked(wanted) || !still || untracked(() => deps.viewing(machine, s.id))) return;
+      if (now.automation && untracked(muted).has(muteKey(machine, now.automation))) {
+        console.info(`notify: no ${kind} notification of ${key}: its automation is muted`);
+        return;
+      }
       try {
         const shown = await api.show({ id: key, title: now.title, body: t(BODY[kind]) });
         if (!shown) console.error(`notify: the system did not take the ${kind} notification of ${key}`);
@@ -167,7 +216,7 @@ export function createNotify(api: NotifyApi = Notifications, store: NotifyStore 
     );
   };
 
-  return { wanted, permission, error, settled, set, watch };
+  return { wanted, permission, error, settled, set, watch, muted: (machine: string, automation: string) => muted().has(muteKey(machine, automation)), mute };
 }
 
 export type Notify = ReturnType<typeof createNotify>;

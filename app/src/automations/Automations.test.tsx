@@ -395,3 +395,31 @@ test("on a phone an empty page shows the week's empty line and no note asking to
   expect(app.count("id:automations-empty")).toBe(0);
   expect(app.count("id:automations-new")).toBe(0);
 });
+
+test("each row's mute key shows on hover or focus, stays shown while muted, and reports a failed save under the row (T168)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.waitFor("id:automation:a1");
+  expect(app.viewStyle("id:automation-mute-key:a1")!.opacity).toBe(0);
+  expect(app.viewStyle("id:automation-mute-key:a2")!.opacity).toBe(0);
+  for (let i = 0; i < 60 && app.viewStyle("id:automation-mute-key:a2")!.opacity === 0; i++) await app.keyboard.press("tab");
+  expect(app.viewStyle("id:automation-mute-key:a2")!.opacity).toBe(1);
+  await app.keyboard.press("tab");
+  expect(app.viewStyle("id:automation-mute-key:a2")!.opacity).toBe(1);
+  await app.hover("id:automation-row:a1");
+  await app.waitUntil(() => app.viewStyle("id:automation-mute-key:a1")!.opacity === 1);
+  expect(app.accessibility("id:automation-mute:a1")!.label).toBe("Mute notifications for Nightly tests");
+  await app.press("id:automation-mute:a1");
+  await app.waitUntil(() => app.accessibility("id:automation-mute:a1")!.label === "Unmute notifications for Nightly tests");
+  expect(log(app)).toContain("mute:a1:true");
+  expect(app.shows("id:automation-editor")).toBe(false);
+  await app.hover("id:automation-row:a2");
+  await app.wait(300);
+  expect(app.viewStyle("id:automation-mute-key:a1")!.opacity).toBe(1);
+  expect(app.viewStyle("id:automation-mute-key:a2")!.opacity).toBe(1);
+  await app.host.send("fail");
+  await app.press("id:automation-mute:a2");
+  await app.waitFor("id:automation-switch-error:a2");
+  expect(app.shows("text:Failed to save mute setting: disk full")).toBe(true);
+  expect(app.accessibility("id:automation-mute:a2")!.label).toBe("Mute notifications for Triage");
+});

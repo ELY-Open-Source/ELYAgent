@@ -62,6 +62,7 @@ function App() {
   host.on<string>("run-status", (s) => run.set({ ...run(), status: s as Session["status"] }));
   host.on("run-ended", () => run.set({ ...run(), ended: 5, seen: 1 }));
   host.on("fail", () => failing.set(true));
+  const muted = signal<ReadonlySet<string>>(new Set());
   host.on("ok", () => failing.set(false));
   host.on("offline", () => up.set(false));
   host.on("crowd", () =>
@@ -134,6 +135,17 @@ function App() {
             }}
             remove={async (_, id) => (note(`delete:${id}`), entries.set(entries().filter((e) => e.automation.id !== id)))}
             openRun={(m, s) => (note(`open:${m}:${s}`), open.set(false))}
+            mutes={{
+              muted: (m, id) => muted().has(`${m}:${id}`),
+              mute: async (m, id, on) => {
+                note(`mute:${id}:${on}`);
+                if (failing()) throw new Error("disk full");
+                const next = new Set(muted());
+                if (on) next.add(`${m}:${id}`);
+                else next.delete(`${m}:${id}`);
+                muted.set(next);
+              },
+            }}
           />
         ) : null}
         <Composer

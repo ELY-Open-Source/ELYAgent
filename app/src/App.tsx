@@ -140,6 +140,7 @@ function App(props: { prefs: PrefsStore }) {
   const activeMachineId = computed(() => selected()?.machine ?? draft.machine()?.id ?? null);
   const catalogs = machineCatalogs(coreFor, activeMachineId);
   const input = caret();
+  const notify = desktop ? createNotify() : null;
   const automations = createAutomations({
     machines,
     coreFor,
@@ -148,6 +149,7 @@ function App(props: { prefs: PrefsStore }) {
     agentsMissing: (m) => catalogs.agentsMissing(m),
     fetchAgents: (m) => catalogs.fetchAgents(m),
     openRun: (machine, session) => pickFromTree({ machine, session, thread: "main" }),
+    mutes: notify ?? undefined,
   });
   const runs = (pick: (s: Session) => boolean) => computed(() => machines().some((m) => m.sessions.some((s) => automations.isRun(m.machine.id, s) && pick(s))));
   const runUnread = runs(unread);
@@ -256,7 +258,6 @@ function App(props: { prefs: PrefsStore }) {
   });
 
   if (desktop && desktopConn && desktopAvailable) showTray(machines, desktopConn.local.listed, show);
-  const notify = desktop ? createNotify() : null;
   notify?.watch({
     machines,
     listed: (machine) => coreFor(machine)?.listed() === true,

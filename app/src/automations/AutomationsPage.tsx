@@ -7,7 +7,7 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Dirs } from "../protocol/Dirs";
 import type { Session } from "../protocol/Session";
 import { folderName, usedDirectories } from "../session/model";
-import { configurable, rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
+import { configurable, IconKey, rowHover, SettingsGroup, ToggleSwitch } from "../settings/controls";
 import { stateKey, unread, type MachineSessions } from "../tree/model";
 import { Countdown, Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
@@ -35,6 +35,8 @@ export type AutomationsPageProps = {
   remove: (machine: string, id: string) => Promise<unknown>;
   /** Opens a run's session in the main column. */
   openRun: (machine: string, session: string) => void;
+  /** The desktop's per-automation notification mute, kept on this computer. */
+  mutes?: { muted: (machine: string, automation: string) => boolean; mute: (machine: string, automation: string, on: boolean) => Promise<void> };
 };
 
 const MINUTE = 60_000;
@@ -68,6 +70,16 @@ export function AutomationsPage(props: AutomationsPageProps) {
     const expanded = computed(() => open() === key);
     /** The switch's save is in flight: the row neither opens nor switches again until it ends. */
     const flipping = signal(false);
+    const hovered = signal(false);
+    const focused = signal(false);
+    const muted = () => props.mutes?.muted(p.machine, a().id) ?? false;
+    const toggleMute = () => {
+      clear();
+      props.mutes?.mute(p.machine, a().id, !muted()).catch((e: unknown) => {
+        console.error(`automations: muting ${key} failed: ${e}`);
+        failed.set(new Map(failed()).set(key, t("automations.mute.failed", { reason: failureText(e) })));
+      });
+    };
     const clear = () => {
       const next = new Map(failed());
       next.delete(key);
@@ -85,13 +97,15 @@ export function AutomationsPage(props: AutomationsPageProps) {
         .finally(() => flipping.set(false));
     };
     return (
-      <View testID={`automation:${a().id}`}>
+      <View testID={`automation:${a().id}`} onFocusIn={() => focused.set(true)} onFocusOut={() => focused.set(false)}>
         <View
           testID={`automation-row:${a().id}`}
           role="button"
           accessibilityLabel={a().name}
           accessibilityState={{ expanded: expanded() }}
           disabled={busy() !== null || flipping()}
+          onMouseEnter={() => hovered.set(true)}
+          onMouseLeave={() => hovered.set(false)}
           onPress={() => expand(expanded() ? null : key, p.machine)}
           hoverStyle={{ backgroundColor: rowHover() }}
           style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(3), paddingVertical: space(1), ...tactile("background-color") }}
@@ -128,6 +142,16 @@ export function AutomationsPage(props: AutomationsPageProps) {
               <Countdown label={t("automations.countdown")} target={p.entry().next!} units={UNITS.map((u) => t(`automations.countdown.${u}`))} done={t("automations.next.due")} variant="inline" size="small" />
             </View>
           )}
+          {props.mutes ? (
+            <View testID={`automation-mute-key:${a().id}`} focusWithinStyle={{ opacity: 1 }} style={{ opacity: muted() || hovered() || focused() ? 1 : 0, ...tactile("opacity") }}>
+              <IconKey
+                testID={`automation-mute:${a().id}`}
+                glyph={muted() ? "volumeOff" : "volume"}
+                label={t(muted() ? "automations.unmute" : "automations.mute", { name: a().name })}
+                onPress={toggleMute}
+              />
+            </View>
+          ) : null}
           {configurable ? <ToggleSwitch testID={`automation-toggle:${a().id}`} checked={() => a().enabled} disabled={() => !online(p.machine) || flipping() || expanded()} accessibilityLabel={t("automations.enabled", { name: a().name })} onChange={flip} /> : null}
         </View>
         {failed().get(key) ? (

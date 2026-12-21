@@ -8,7 +8,7 @@ import { pickMachine, usedDirectories } from "../session/model";
 import { ThreadHeader } from "../session/ThreadHeader";
 import { configurable, IconKey } from "../settings/controls";
 import type { MachineSessions } from "../tree/model";
-import { AutomationsPage } from "./AutomationsPage";
+import { AutomationsPage, type AutomationsPageProps } from "./AutomationsPage";
 import { isRun } from "./model";
 
 export type AutomationsDeps = {
@@ -19,6 +19,7 @@ export type AutomationsDeps = {
   agentsMissing: (machine: string) => boolean;
   fetchAgents: (machine: string) => Promise<unknown>;
   openRun: (machine: string, session: string) => void;
+  mutes?: AutomationsPageProps["mutes"];
 };
 
 const NONE: readonly AutomationEntry[] = [];
@@ -76,6 +77,7 @@ export function createAutomations(deps: AutomationsDeps) {
       run={async (machine, id) => core(machine).call("automations.run", { id })}
       remove={async (machine, id) => core(machine).call("automations.delete", { id })}
       openRun={deps.openRun}
+      mutes={deps.mutes}
     />
   );
 

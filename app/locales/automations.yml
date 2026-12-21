@@ -59,6 +59,15 @@ automations.next.due:
 automations.next.none:
   en: "Not scheduled"
   zh-CN: "不再运行"
+automations.mute:
+  en: "Mute notifications for %{name}"
+  zh-CN: "静音 %{name} 的通知"
+automations.unmute:
+  en: "Unmute notifications for %{name}"
+  zh-CN: "恢复 %{name} 的通知"
+automations.mute.failed:
+  en: "Failed to save mute setting: %{reason}"
+  zh-CN: "保存静音设置失败：%{reason}"
 automations.enabled:
   en: "Enable %{name}"
   zh-CN: "启用 %{name}"

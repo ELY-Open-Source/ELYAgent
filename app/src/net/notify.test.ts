@@ -216,3 +216,98 @@ test("a failed read leaves the switch usable, and a failed save turns it back", 
   expect(n.error()).toBe(null);
   expect(n.wanted()).toBe(false);
 });
+
+test("a muted automation's runs send no notification; other runs and sessions still do, and the list is stored (T168)", async () => {
+  const f = fake("granted");
+  const run = { ...base, id: "r1", automation: "a1" } as Session;
+  const other = { ...base, id: "r2", automation: "a2" } as Session;
+  const w = watched(f, [run, other, base]);
+  await tick();
+  await w.n.mute("local", "a1", true);
+  expect(w.n.muted("local", "a1")).toBe(true);
+  expect(w.n.muted("other", "a1")).toBe(false);
+  expect(JSON.parse(f.saved.get("settings.notify.muted")!)).toEqual([JSON.stringify(["local", "a1"])]);
+  w.machines.set(local([{ ...run, ended: 2, attention: "done" }, { ...other, ended: 2, attention: "done" }, { ...base, ended: 2, attention: "done" }]));
+  await tick();
+  expect(f.shown.map((o) => o.id)).toEqual([notifyId({ machine: "local", session: "r2" }), notifyId({ machine: "local", session: "s1" })]);
+  await w.n.mute("local", "a1", false);
+  w.machines.set(local([{ ...run, ended: 3, permits: ["p"] }, { ...other, ended: 2, attention: "done" }, { ...base, ended: 2, attention: "done" }]));
+  await tick();
+  expect(f.shown.length).toBe(3);
+});
+
+test("the muted list is read back from storage, and a failed save rejects and puts back what storage holds (T168)", async () => {
+  const f = fake("granted");
+  f.saved.set("settings.notify.muted", JSON.stringify([JSON.stringify(["local", "a1"])]));
+  const n = createNotify(f.api, f.store);
+  await tick();
+  expect(n.muted("local", "a1")).toBe(true);
+  f.store.setItem = () => Promise.reject(new Error("disk full"));
+  let failure = "";
+  await n.mute("local", "a2", true).catch((e) => (failure = String(e)));
+  expect(failure).toBe("Error: disk full");
+  expect(n.muted("local", "a2")).toBe(false);
+  expect(n.muted("local", "a1")).toBe(true);
+});
+
+test("a notification waits for the muted list: a run of a muted automation that ends before the list is read sends nothing (T168)", async () => {
+  const f = fake("granted");
+  f.saved.set("settings.notify.muted", JSON.stringify([JSON.stringify(["local", "a1"])]));
+  let release = () => {};
+  const read = f.store.getItem;
+  f.store.getItem = (k: string) => (k === "settings.notify.muted" ? new Promise((r) => (release = () => r(read(k)))) : read(k));
+  const run = { ...base, id: "r1", automation: "a1" } as Session;
+  const w = watched(f, [run]);
+  await tick();
+  w.machines.set(local([{ ...run, ended: 2, attention: "done" }]));
+  await tick();
+  release();
+  await tick();
+  expect(f.shown.length).toBe(0);
+});
+
+test("after a failed first read a mute reads the list again before it saves, and keeps the automations already muted; a read that fails again saves nothing (T168)", async () => {
+  const f = fake("granted");
+  f.saved.set("settings.notify.muted", JSON.stringify([JSON.stringify(["local", "a1"])]));
+  const read = f.store.getItem;
+  let fails = 1;
+  f.store.getItem = (k: string) => (k === "settings.notify.muted" && fails-- > 0 ? Promise.reject(new Error("locked")) : read(k));
+  const n = createNotify(f.api, f.store);
+  await tick();
+  expect(n.muted("local", "a1")).toBe(false);
+  await n.mute("local", "a2", true);
+  expect(JSON.parse(f.saved.get("settings.notify.muted")!)).toEqual([JSON.stringify(["local", "a1"]), JSON.stringify(["local", "a2"])]);
+  const g = fake("granted");
+  g.saved.set("settings.notify.muted", "[]");
+  g.store.getItem = (k: string) => (k === "settings.notify.muted" ? Promise.reject(new Error("locked")) : Promise.resolve(null));
+  const m = createNotify(g.api, g.store);
+  await tick();
+  let failure = "";
+  await m.mute("local", "a2", true).catch((e) => (failure = String(e)));
+  expect(failure).toBe("Error: locked");
+  expect(g.saved.get("settings.notify.muted")).toBe("[]");
+  expect(m.muted("local", "a2")).toBe(false);
+});
+
+test("after a failed first read a notification reads the list again, so a muted automation stays muted; while reads keep failing it notifies (T168)", async () => {
+  const f = fake("granted");
+  f.saved.set("settings.notify.muted", JSON.stringify([JSON.stringify(["local", "a1"])]));
+  const read = f.store.getItem;
+  let fails = 1;
+  f.store.getItem = (k: string) => (k === "settings.notify.muted" && fails-- > 0 ? Promise.reject(new Error("locked")) : read(k));
+  const run = { ...base, id: "r1", automation: "a1" } as Session;
+  const w = watched(f, [run]);
+  await tick();
+  w.machines.set(local([{ ...run, ended: 2, attention: "done" }]));
+  await tick();
+  w.machines.set(local([{ ...run, ended: 2, attention: "done", permits: ["p"] }]));
+  await tick();
+  expect(f.shown.length).toBe(0);
+  const g = fake("granted");
+  g.store.getItem = (k: string) => (k === "settings.notify.muted" ? Promise.reject(new Error("locked")) : Promise.resolve(null));
+  const v = watched(g, [run]);
+  await tick();
+  v.machines.set(local([{ ...run, ended: 2, attention: "done" }]));
+  await tick();
+  expect(g.shown.length).toBe(1);
+});
