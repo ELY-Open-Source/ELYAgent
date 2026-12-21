@@ -1,5 +1,6 @@
 //! Per-turn checkpoints of a session directory as commits under hidden refs `refs/ely/<session>/<turn>`, taken through a private index made afresh for each piece of work.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -260,12 +261,76 @@ impl Spot<'_> {
         }))
     }
 
-    /// Undoes the last rewind and names the repository and `undo` commit it restored from, for `unmark`.
-    pub fn undo(&self) -> Result<(Option<Partly>, Undone), FilesError> {
+    /// Undoes the last rewind and names the repository and `undo` commit it restored from, for `unmark`; with `check`, refused when files changed since the rewind, which the undo would overwrite.
+    pub fn undo(&self, check: bool) -> Result<(Option<Partly>, Undone), FilesError> {
         pinned(self.dir, || {
             let undone = Undone { git_dir: format!("--git-dir={}", self.common_dir()?.display()), commit: self.need(UNDO)? };
+            if check {
+                let changed = self.since(&undone.commit)?;
+                if !changed.is_empty() {
+                    info!(dir = %self.dir.display(), session = %self.session, files = changed.len(), "undo refused: files changed since the rewind");
+                    return Err(FilesError::Changed(changed));
+                }
+            }
             self.rewind(UNDO, false).map(|partly| (partly, undone))
         })
+    }
+
+    /// Removes `undo` while it still names `commit`, the point of an undo saved before a crash; gone or replaced, it is left alone.
+    pub fn unmark_left(&self, commit: &str) -> Result<(), FilesError> {
+        if self.find(UNDO)?.as_deref() != Some(commit) {
+            return Ok(());
+        }
+        self.unmark(&Undone { git_dir: format!("--git-dir={}", self.common_dir()?.display()), commit: commit.to_owned() })
+    }
+
+    /// The commit `undo` names now, to tell after a crash whether a rewind replaced it.
+    pub fn marked(&self) -> Result<Option<String>, FilesError> {
+        self.find(UNDO)
+    }
+
+    /// Paths an undo writes or deletes whose files differ from what the finished rewind left: the restored checkpoint's file, or the `undo` file of one kept as ignored, or none.
+    fn since(&self, undo: &str) -> Result<Vec<String>, FilesError> {
+        let restored = text(self.git(&["rev-parse", "--verify", "--quiet", &format!("{undo}^1")], &[0, 1], None)?)?;
+        let restored = if restored.is_empty() { undo.to_owned() } else { restored };
+        let blobs = |tree: &str| -> Result<BTreeMap<String, (String, String)>, FilesError> {
+            let out = self.git(&["-c", "core.quotePath=false", "ls-tree", "-r", "-z", tree, "--", "."], &[0], None)?;
+            Ok(out.split(|b| *b == 0).filter_map(|line| {
+                let line = String::from_utf8_lossy(line);
+                let (head, path) = line.split_once('\t')?;
+                let mut head = head.split(' ');
+                let mode = head.next()?.to_owned();
+                Some((path.to_owned(), (mode, head.nth(1)?.to_owned())))
+            }).collect())
+        };
+        let (was, held) = (blobs(&restored)?, blobs(undo)?);
+        let only: Vec<&String> = held.keys().filter(|p| !was.contains_key(*p)).collect();
+        let input: Vec<u8> = only.iter().flat_map(|p| p.bytes().chain([0])).collect();
+        let ignored = self.indexed(|index| self.git_input(&["check-ignore", "--no-index", "-z", "--stdin"], &[0, 1], index, &input))?;
+        let kept: BTreeSet<String> = ignored.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        let expected = |path: &String| was.get(path).or_else(|| kept.contains(path).then(|| &held[path]));
+        let (mut files, mut actual) = (Vec::new(), BTreeMap::new());
+        for path in was.keys().chain(only.iter().copied()) {
+            let file = self.dir.join(path);
+            let meta = match fs::symlink_metadata(&file) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(FilesError::Io(format!("stat {}: {e}", file.display()))),
+            };
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&file).map_err(|e| FilesError::Io(format!("read link {}: {e}", file.display())))?;
+                let hash = self.indexed(|index| self.git_input(&["hash-object", "--stdin"], &[0], index, &link_text(&target)))?;
+                actual.insert(path, ("120000".to_owned(), String::from_utf8_lossy(&hash).trim().to_owned()));
+            } else if meta.is_file() {
+                files.push((path, file_mode(&meta, expected(path).map(|(mode, _)| mode.as_str()))));
+            }
+        }
+        let input: Vec<u8> = files.iter().flat_map(|(p, _)| p.bytes().chain([b'\n'])).collect();
+        let hashes = self.indexed(|index| self.git_input(&["-c", "core.autocrlf=false", "hash-object", "--stdin-paths"], &[0], index, &input))?;
+        actual.extend(files.into_iter().zip(String::from_utf8_lossy(&hashes).lines()).map(|((path, mode), hash)| (path, (mode, hash.to_owned()))));
+        let mut changed: Vec<String> = was.keys().chain(only.iter().copied()).filter(|path| actual.get(path) != expected(path)).cloned().collect();
+        changed.sort();
+        Ok(changed)
     }
 
     /// Removes the `undo` an undo restored from, in that repository, only while the directory still resolves to itself and the ref still names that commit.
@@ -303,6 +368,29 @@ impl Spot<'_> {
                 Ok(Some(Partly(e)))
             }
         }
+    }
+}
+
+/// The bytes git stores for a symbolic link to `target`.
+fn link_text(target: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStrExt::as_bytes(target.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    return target.to_string_lossy().replace('\\', "/").into_bytes();
+}
+
+/// The tree mode of a regular file: its executable bit on Unix; elsewhere the recorded executable or link mode, which that file system cannot show.
+fn file_mode(meta: &fs::Metadata, recorded: Option<&str>) -> String {
+    #[cfg(unix)]
+    {
+        let _ = recorded;
+        let exec = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        if exec { "100755" } else { "100644" }.to_owned()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        recorded.filter(|m| matches!(*m, "100755" | "120000")).unwrap_or("100644").to_owned()
     }
 }
 
@@ -422,7 +510,7 @@ pub(crate) mod tests {
         fs::write(dir.join("new.txt"), "n").unwrap();
         let rewound = spot.rewind("1", false).unwrap();
         let after = (dir.join("deps").join("lib.js").exists(), fs::read_to_string(dir.join(".gitignore")).ok(), fs::read_to_string(dir.join("a.txt")).unwrap(), dir.join("new.txt").exists());
-        let undone = spot.undo().unwrap().0;
+        let undone = spot.undo(false).unwrap().0;
         let back = (dir.join("deps").join("lib.js").exists(), dir.join(".gitignore").exists(), fs::read_to_string(dir.join("a.txt")).unwrap(), dir.join("new.txt").exists());
         fs::remove_dir_all(&root).unwrap();
         assert!(rewound.is_none() && undone.is_none(), "{rewound:?} {undone:?}");

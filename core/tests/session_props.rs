@@ -90,11 +90,11 @@ fn repo(dir: &Path) {
     git(dir, &["commit", "-q", "-m", "init"]);
 }
 
-/// A repository whose `big.slow` takes 2 s for every `git add` through a clean filter.
+/// A repository whose `big.slow` takes 2 s for every `git add` through the clean filter of `slow.gitconfig`, a global config, as Core's own git blanks a repository's filters.
 fn slow(dir: &Path) {
+    unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/slow.gitconfig")) };
     repo(dir);
     fs::write(dir.join(".gitattributes"), "*.slow filter=slow\n").unwrap();
-    git(dir, &["config", "filter.slow.clean", "sleep 2; cat"]);
     fs::write(dir.join("big.slow"), "x").unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-q", "-m", "slow"]);

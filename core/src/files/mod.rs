@@ -44,6 +44,8 @@ pub enum FilesError {
     NoCheckpoint(String),
     Git(String),
     Io(String),
+    /// Files changed since the last rewind; an undo would overwrite them.
+    Changed(Vec<String>),
 }
 
 impl fmt::Display for FilesError {
@@ -59,6 +61,13 @@ impl fmt::Display for FilesError {
             Self::NoCheckpoint(at) => write!(f, "no checkpoint {at} in this session"),
             Self::Git(m) => write!(f, "git: {m}"),
             Self::Io(m) => f.write_str(m),
+            Self::Changed(paths) => {
+                let shown: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();
+                let more = paths.len().saturating_sub(shown.len());
+                write!(f, "{} changed since the rewind; undo would overwrite them", shown.join(", "))?;
+                if more > 0 { write!(f, " (and {more} more)")?; }
+                Ok(())
+            }
         }
     }
 }

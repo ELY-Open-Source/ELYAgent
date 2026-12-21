@@ -1,0 +1,6 @@
+[include]
+	path = ~/.gitconfig
+[filter "slow"]
+	clean = sleep 2; cat
+[filter "lag"]
+	smudge = cat; sleep 3

@@ -220,6 +220,9 @@ pub struct Run {
     /// A file rewind the agent has not been told about yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewound: Option<Rewound>,
+    /// A rewind or undo under way, saved before it touches files so a restart after a crash can tell what it may have changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restoring: Option<super::rewind::Restoring>,
     /// The model the agent picked in this session's first ACP session, before any override; clearing the model goes back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,

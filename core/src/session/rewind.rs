@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 
 use super::disk::{canonical, plain, save};
-use super::{GitCall, Live, SessionError, Sessions, busy};
+use super::{GitCall, Live, Meta, SessionError, Sessions, busy};
 use crate::checkpoint::{self, Partly, Spot};
 use crate::files::FilesError;
 use crate::store::Status;
@@ -31,6 +31,43 @@ impl Rewound {
             Self::Undone => REWOUND_UNDO.trim_end().to_owned(),
         }
     }
+}
+
+/// A rewind (`turn`) or undo (None) under way, with the commit `undo` named before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restoring {
+    pub turn: Option<u64>,
+    pub undo: Option<String>,
+}
+
+/// Settles a rewind or undo the last Core left under way: an undo already saved only lacks the removal of its undo point; an unsaved undo, or a rewind that replaced `undo`, may have changed files and stays undoable part way; a rewind that left `undo` as it was changed none.
+pub(super) fn settle(root: &Path, data: &Path, meta: &mut Meta) -> anyhow::Result<()> {
+    let Some(left) = meta.run.restoring.clone() else { return Ok(()) };
+    let home = plain(root.join(&meta.id));
+    let spot = canonical(data).map_err(|e| FilesError::Io(format!("resolve {}: {e}", data.display()))).and_then(|data| inside(&meta.dir, &data));
+    let moved = spot.and_then(|exclude| {
+        let spot = Spot { dir: &meta.dir, home: &home, session: &meta.id, exclude };
+        match (left.turn, &left.undo) {
+            (None, Some(undo)) if meta.undoable.is_none() => spot.unmark_left(undo).map(|_| false),
+            (None, _) => Ok(true),
+            (Some(_), _) => spot.marked().map(|now| now != left.undo),
+        }
+    });
+    let moved = match moved {
+        Ok(moved) => moved,
+        Err(e) => {
+            error!(session = %meta.id, error = %e, "cannot read the undo point of the rewind the last Core left under way; it is settled on the next start");
+            return Ok(());
+        }
+    };
+    if moved {
+        meta.undoable = left.turn.or(meta.undoable);
+        meta.partly = true;
+    }
+    meta.run.restoring = None;
+    save(root, meta)?;
+    error!(session = %meta.id, turn = ?left.turn, moved, undoable = ?meta.undoable, "the last Core stopped during a rewind or undo; settled");
+    Ok(())
 }
 
 /// What checkpoint work on one session needs, taken under the session lock.
@@ -178,7 +215,7 @@ impl Sessions {
 
     /// Restores the session's files to before turn `turn`, or undoes the last rewind when `turn` is None; refused while a turn or Worker runs, for an undo with no rewind to undo, and for a turn wholly rewound and not yet undone; a turn rewound part way is tried again keeping its undo point.
     pub async fn rewind(self: &Arc<Self>, id: &str, turn: Option<u64>) -> Result<(), SessionError> {
-        let (tracked, retry) = {
+        let start = {
             let mut live = self.lock();
             let s = live.get(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             let tracked = self.tracked(id, s)?;
@@ -194,21 +231,40 @@ impl Sessions {
                 _ => {}
             }
             let retry = turn.is_some() && turn == s.meta.undoable;
+            let check = !s.meta.partly;
             busy(&live, &s.meta.dir, id, true)?;
             live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.rewinding = true;
-            (tracked, retry)
+            (tracked, retry, check)
         };
+        let (tracked, retry, check) = start;
+        let marked = tracked.clone().run("rewind start", |spot| spot.marked()).await;
+        let begun = marked.and_then(|undo| {
+            let mut live = self.lock();
+            let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            s.meta.run.restoring = Some(Restoring { turn, undo });
+            save(&self.root, &s.meta).map_err(SessionError::Store)
+        });
+        if let Err(e) = begun {
+            if let Some(s) = self.lock().get_mut(id) {
+                s.rewinding = false;
+                s.meta.run.restoring = None;
+            }
+            return Err(e);
+        }
         let restored = tracked
             .clone()
             .run("rewind", move |spot| match turn {
                 Some(n) => spot.rewind(&n.to_string(), retry).map(|partly| (partly, None)),
-                None => spot.undo().map(|(partly, undone)| (partly, Some(undone))),
+                None => spot.undo(check).map(|(partly, undone)| (partly, Some(undone))),
             })
             .await;
         let undone = {
             let mut live = self.lock();
             let s = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             s.rewinding = false;
+            if !matches!(&restored, Ok((None, Some(_)))) {
+                s.meta.run.restoring = None;
+            }
             if let (None, Err(SessionError::Files(FilesError::NoCheckpoint(_)))) = (turn, &restored) {
                 error!(session = %id, undoable = ?s.meta.undoable, "the undo point is gone though the session offers it; the rewind is no longer undoable and the files stay as they are");
                 s.meta.undoable = None;
@@ -216,7 +272,13 @@ impl Sessions {
                 s.publish_meta();
                 save(&self.root, &s.meta).map_err(SessionError::Store)?;
             }
-            let (after, undone) = restored?;
+            let (after, undone) = match restored {
+                Ok(done) => done,
+                Err(e) => {
+                    save(&self.root, &s.meta).map_err(SessionError::Store)?;
+                    return Err(e);
+                }
+            };
             let partly = after.is_some();
             s.meta.run.rewound = (!partly).then(|| turn.map_or(Rewound::Undone, Rewound::Turn));
             s.meta.undoable = turn.or(s.meta.undoable.filter(|_| partly));
@@ -233,10 +295,15 @@ impl Sessions {
             undone
         };
         let removed = tracked.run("unmark", move |spot| spot.unmark(&undone)).await;
-        if let Some(s) = self.lock().get_mut(id) {
-            s.rewinding = false;
+        let mut live = self.lock();
+        let Some(s) = live.get_mut(id) else { return removed };
+        s.rewinding = false;
+        if let Err(e) = &removed {
+            error!(session = %id, error = %e, "undo saved but its undo point was not removed; the next start removes it");
+            return removed;
         }
-        removed.inspect_err(|e| error!(session = %id, error = %e, "undo saved but its undo point was not removed; the next rewind replaces it"))
+        s.meta.run.restoring = None;
+        save(&self.root, &s.meta).map_err(SessionError::Store)
     }
 
     /// Deletes the checkpoint refs of a session being deleted, after any checkpoint work still running on it.

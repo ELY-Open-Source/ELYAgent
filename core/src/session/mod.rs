@@ -659,6 +659,7 @@ impl Sessions {
                 warn!(dir = %dir.display(), "session without any event removed");
                 continue;
             }
+            rewind::settle(root, root.parent().unwrap_or(root), &mut meta)?;
             prune_prompts(&dir, prompt_file(&meta));
             let last = events.iter().rev().find_map(|e| match e.kind {
                 Kind::Status { status, .. } => Some(status),
@@ -906,10 +907,10 @@ impl Sessions {
     }
 }
 
-/// Refuses while another session runs a turn or rewinds in `dir`, and with `nested` also in a folder containing it or inside it; a git write refuses in all of them.
+/// Refuses while another session runs a turn in `dir`, and with `nested` also in a folder containing it or inside it; a rewind or git write refuses in all of them.
 fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str, nested: bool) -> Result<(), SessionError> {
     let overlaps = |d: &Path| d.starts_with(dir) || dir.starts_with(d);
-    let blocks = |s: &Live| s.git_writing.load(Ordering::SeqCst) && overlaps(&s.meta.dir) || (s.meta.status == Status::Running || s.rewinding) && (s.meta.dir == dir || nested && overlaps(&s.meta.dir));
+    let blocks = |s: &Live| (s.git_writing.load(Ordering::SeqCst) || s.rewinding) && overlaps(&s.meta.dir) || s.meta.status == Status::Running && (s.meta.dir == dir || nested && overlaps(&s.meta.dir));
     match live.values().find(|s| s.meta.id != id && blocks(s)) {
         Some(other) => Err(SessionError::DirBusy { dir: other.meta.dir.clone(), session: other.meta.id.clone() }),
         None => Ok(()),

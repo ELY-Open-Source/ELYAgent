@@ -746,7 +746,7 @@ async fn a_retry_deletes_only_files_the_first_try_held() {
     assert_eq!(after, before);
 }
 
-/// T134 T81② round 3: Core stopping between an undo's restore and its save leaves the rewind offered with its undo point, so the undo is done again and changes no file.
+/// T134 T81② round 3, T149: Core stopping between an undo's restore and its save leaves the rewind offered part way with its undo point, so the undo is done again and changes no file.
 #[tokio::test]
 async fn an_undo_cut_before_its_save_is_done_again() {
     let root = workdir("rewind-undo-crash");
@@ -767,7 +767,9 @@ async fn an_undo_cut_before_its_save_is_done_again() {
     let point = git(&project, &["rev-parse", &undo]);
     sessions.rewind(&meta.id, None).await.unwrap();
     drop(sessions);
-    fs::write(data.join(&meta.id).join("session.json"), &saved).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    saved["restoring"] = serde_json::json!({ "turn": null, "undo": point.trim() });
+    fs::write(data.join(&meta.id).join("session.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
     git(&project, &["update-ref", &undo, point.trim()]);
     let sessions = open(&data);
     let again = sessions.rewind(&meta.id, None).await;
@@ -829,7 +831,7 @@ fn unmark_is_bound_to_the_repository_and_commit_the_undo_used() {
     fs::write(sub.join("a.txt"), "v2\n").unwrap();
     spot.rewind("1", false).unwrap();
     let point = git(&root, &["rev-parse", "refs/ely/s/undo"]);
-    let (_, undone) = spot.undo().unwrap();
+    let (_, undone) = spot.undo(false).unwrap();
     let head = git(&root, &["rev-parse", "HEAD"]);
     git(&root, &["update-ref", "refs/ely/s/undo", head.trim()]);
     let moved = spot.unmark(&undone);
@@ -860,4 +862,79 @@ fn unmark_is_bound_to_the_repository_and_commit_the_undo_used() {
     assert!(removed.is_ok(), "{removed:?}");
     assert_eq!(outer_left.trim(), "", "the undo point stayed in the repository restored from");
     assert_eq!(inner_left, inner, "the same name in a repository made inside the folder was touched");
+}
+
+/// T149: an undo over files changed since the rewind is refused and names them (a new file the undo leaves alone is not one), the rewind stays offered and no file moves.
+#[tokio::test]
+async fn an_undo_over_files_changed_since_the_rewind_is_refused() {
+    let root = workdir("rewind-undo-changed");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let sessions = open(&root.join("data").join("sessions"));
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    fs::write(project.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    fs::write(project.join("a.txt"), "edited\n").unwrap();
+    fs::write(project.join("b.txt"), "new\n").unwrap();
+    let before = files(&project);
+    let refused = sessions.rewind(&meta.id, None).await;
+    let after = files(&project);
+    let state = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    let undone = sessions.rewind(&meta.id, None).await;
+    let (a, b) = (fs::read_to_string(project.join("a.txt")).unwrap(), fs::read_to_string(project.join("b.txt")).unwrap());
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(&refused, Err(SessionError::Files(FilesError::Changed(p))) if *p == ["a.txt"]), "{refused:?}");
+    assert_eq!(after, before, "a refused undo moves no file");
+    assert_eq!((state.undoable, state.partly, state.run.restoring), (Some(1), false, None));
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!((a.as_str(), b.as_str()), ("v2\n", "new\n"));
+}
+
+/// T149: Core stopping during a rewind is settled on the next start: a rewind that replaced the undo point is offered part way, one that had not touched it leaves the session as it was.
+#[tokio::test]
+async fn a_rewind_cut_by_a_crash_is_settled_on_the_next_start() {
+    let root = workdir("rewind-crash");
+    let project = root.clone();
+    git(&project, &["init", "-q"]);
+    fs::write(project.join("a.txt"), "v1\n").unwrap();
+    fs::write(project.join(".gitignore"), "data/\n").unwrap();
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+    let data = root.join("data").join("sessions");
+    let sessions = open(&data);
+    let meta = sessions.create(new(&project, "hi")).unwrap();
+    settled(&sessions, &meta.id).await;
+    let file = data.join(&meta.id).join("session.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    fs::write(project.join("a.txt"), "v2\n").unwrap();
+    sessions.rewind(&meta.id, Some(1)).await.unwrap();
+    let point = git(&project, &["rev-parse", &format!("refs/ely/{}/undo", meta.id)]);
+    drop(sessions);
+    saved["restoring"] = serde_json::json!({ "turn": 1, "undo": null });
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let sessions = open(&data);
+    let moved = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let undone = sessions.rewind(&meta.id, None).await;
+    let a = fs::read_to_string(project.join("a.txt")).unwrap();
+    drop(sessions);
+    saved["restoring"] = serde_json::json!({ "turn": 1, "undo": point.trim() });
+    git(&project, &["update-ref", &format!("refs/ely/{}/undo", meta.id), point.trim()]);
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let sessions = open(&data);
+    let still = sessions.list().into_iter().find(|m| m.id == meta.id).unwrap();
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    sessions.delete(&meta.id).await.unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!((moved.undoable, moved.partly, moved.run.restoring), (Some(1), true, None), "a rewind that replaced the undo point is offered part way");
+    assert!(undone.is_ok(), "{undone:?}");
+    assert_eq!(a, "v2\n");
+    assert_eq!((still.undoable, still.partly), (None, false), "a rewind that never replaced the undo point changed nothing");
+    assert!(stored.get("restoring").is_none(), "settled once: {stored}");
 }
