@@ -49,8 +49,8 @@ export type AgentsPageProps = {
   onLogin: (machineId: string, agentId: string, method: string) => Promise<Agents>;
   /** Optional already-cached agents for instant first paint before background refresh returns. */
   initialAgents?: (machineId: string) => readonly AgentInfo[];
-  /** Optional already-cached per-agent catalog for instant display when expanding models. */
-  initialCatalog?: (machineId: string, agentId: string) => Catalog | null;
+  /** An agent's model catalog as the machine's shared store holds it, ahead of the page's own: a probe an earlier page began still shows. */
+  catalog?: (machineId: string | null, agentId: string) => Catalog | null;
   /** Override poll interval for self-check and retry updates (tests use a short interval). */
   pollMs?: number;
 };
@@ -414,7 +414,7 @@ export function AgentsPage(props: AgentsPageProps) {
     }
   };
 
-  const catalogFor = (id: string): Catalog | undefined => catalogs().get(id)?.catalog;
+  const catalogFor = (id: string): Catalog | undefined => props.catalog?.(props.machineId(), id) ?? catalogs().get(id)?.catalog;
 
   // Errors belong to the CLI version they came from.
   const dropErrors = (id: string) => {
@@ -544,14 +544,6 @@ export function AgentsPage(props: AgentsPageProps) {
       const cached = untracked(() => props.initialAgents?.(machine) ?? []);
       if (cached.length > 0) {
         setAgentsList([...cached]);
-        if (props.initialCatalog) {
-          const seeded = new Map<string, { catalog: Catalog; signature: string }>();
-          for (const a of cached) {
-            const cat = untracked(() => props.initialCatalog!(machine, a.decl.id));
-            if (cat) seeded.set(a.decl.id, { catalog: cat, signature: agentSignature(a) });
-          }
-          if (seeded.size > 0) catalogs.set(seeded);
-        }
         void fetchAgents(machine, false, true);
       } else {
         void fetchAgents(machine, true, true);

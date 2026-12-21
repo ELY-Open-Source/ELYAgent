@@ -1,3 +1,4 @@
+import { modelName } from "../composer/model";
 import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog } from "../protocol/Catalog";
@@ -160,7 +161,7 @@ export function agentModels(info: AgentInfo, catalog: Catalog | null | undefined
   for (const choice of catalog?.models ?? []) {
     if (seen.has(choice.id)) continue;
     seen.add(choice.id);
-    rows.push({ id: choice.id, name: choice.name, enabled: enabledSet.has(choice.id), manual: manualSet.has(choice.id) });
+    rows.push({ id: choice.id, name: modelName(catalog, choice.id), enabled: enabledSet.has(choice.id), manual: manualSet.has(choice.id) });
   }
   for (const id of info.enabled.manual) {
     if (seen.has(id)) continue;

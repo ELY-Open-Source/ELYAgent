@@ -1,5 +1,7 @@
 import { Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
+import { modelName, modelSpoken } from "../composer/model";
+import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Worker } from "../protocol/Worker";
 import { IconKey, rowFocus, rowHover } from "../settings/controls";
 import { Icon, List } from "../ui/kit";
@@ -9,6 +11,8 @@ import { FILES_GAP } from "./model";
 
 export type WorkersPanelProps = {
   workers: () => readonly Worker[];
+  /** The machine's agents, for the names of the Workers' agents and models. */
+  agents: () => readonly AgentInfo[];
   /** The Worker whose thread is open in the panel; null shows the list. */
   open: () => string | null;
   online: () => boolean;
@@ -19,10 +23,13 @@ export type WorkersPanelProps = {
 };
 
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
-const agentOf = (w: Worker) => [w.role.agent, w.role.model].filter(Boolean).join(" · ");
 
 /** The session's Swarm Workers: a list, or the open Worker's read-only thread under a row that goes back to the list. */
 export function WorkersPanel(props: WorkersPanelProps) {
+  const agentOf = (w: Worker, model: typeof modelName) => {
+    const info = props.agents().find((a) => a.decl.id === w.role.agent);
+    return [info?.decl.name ?? w.role.agent, ...(w.role.model ? [model(info?.catalog, w.role.model)] : [])].join(" · ");
+  };
   return (
     <View testID="workers-panel" class="flex-1" style={{ minHeight: 0, gap: FILES_GAP }}>
       {props.open() !== null ? (
@@ -52,7 +59,7 @@ export function WorkersPanel(props: WorkersPanelProps) {
               focusable={props.online()}
               disabled={!props.online()}
               accessibilityLabel={w().role.name}
-              accessibilityHint={agentOf(w())}
+              accessibilityHint={agentOf(w(), modelSpoken)}
               onPress={() => props.onOpen(w().role.name)}
               hoverStyle={props.online() ? { backgroundColor: rowHover() } : undefined}
               activeStyle={props.online() ? press() : undefined}
@@ -72,7 +79,7 @@ export function WorkersPanel(props: WorkersPanelProps) {
                 {w().role.name}
               </Text>
               <Text class="text-muted-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1 }}>
-                {agentOf(w())}
+                {agentOf(w(), modelName)}
               </Text>
               <View style={{ width: icon.box, height: icon.box, flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
                 <Icon glyph="arrowRight" variant="muted" size="small" label={null} />

@@ -2,7 +2,7 @@ import { computed, reduceMotion, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { sendKeys, type SendKey } from "../commands/shortcuts";
 import { ComposerKey } from "../composer/Composer";
-import { DEFAULT_LEVEL, modelChoicesForAgent } from "../composer/model";
+import { DEFAULT_LEVEL, modelChoicesForAgent, modelName, modelSpoken } from "../composer/model";
 import { Picker } from "../composer/Picker";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Answer } from "../protocol/Answer";
@@ -133,8 +133,9 @@ export function FollowupPanel(props: FollowupPanelProps) {
   const picks = signal<ReadonlyMap<string, FollowupPick>>(new Map());
   const pick = () => picks().get(key()) ?? { model: null, level: null };
   const setPick = (next: FollowupPick) => picks.set(new Map(picks()).set(key(), next));
-  const modelItems = () => modelChoicesForAgent(props.agents(), props.agent()).map((c) => ({ value: c.model!, label: c.label }));
+  const modelItems = () => modelChoicesForAgent(props.agents(), props.agent()).map((c) => ({ value: c.model!, label: c.label, spoken: c.spoken }));
   const shownModel = () => pick().model ?? props.model();
+  const catalog = () => props.agents().find((a) => a.decl.id === props.agent())?.catalog;
   const levels = computed(() => {
     const agent = props.agent();
     return agent ? props.levels(agent, shownModel()) : [];
@@ -189,7 +190,8 @@ export function FollowupPanel(props: FollowupPanelProps) {
             <Picker
               testID="followup-model"
               label={() => t("composer.model")}
-              display={() => shownModel() ?? ""}
+              display={() => (shownModel() ? modelName(catalog(), shownModel()!) : "")}
+              spoken={() => (shownModel() ? modelSpoken(catalog(), shownModel()!) : null)}
               empty={() => t("composer.model")}
               items={modelItems}
               value={shownModel}

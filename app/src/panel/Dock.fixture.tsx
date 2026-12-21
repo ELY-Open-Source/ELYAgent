@@ -1,5 +1,6 @@
 import { mount, signal, Text, View } from "nsh";
 import { Failed } from "../net/core";
+import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Worker } from "../protocol/Worker";
 import { space, type } from "../ui/tokens";
 import { ChangesPanel } from "./ChangesPanel";
@@ -11,6 +12,20 @@ const DIFFS: Record<number, string> = {
   1: "diff --git a/src/auth.rs b/src/auth.rs\n--- a/src/auth.rs\n+++ b/src/auth.rs\n@@ -1 +1,2 @@\n fn verify() {}\n+fn login() {}\n",
   2: "",
 };
+
+const AGENTS: AgentInfo[] = [
+  {
+    decl: { id: "codex", name: "Codex", detect: "codex", command: ["codex"] },
+    builtin: true,
+    found: { id: "codex", path: "/bin/codex", version: { Ok: "1.0" } },
+    enabled: { on: true, models: ["gpt-5"], manual: [] },
+    checks: null,
+    fit: "worker",
+    checking: false,
+    login: false,
+    catalog: { models: [{ id: "gpt-5", name: "GPT 5" }], current: "gpt-5", levels: [] },
+  },
+];
 
 const WORKERS: Worker[] = [
   { role: { name: "reviewer", agent: "codex", model: "gpt-5" } },
@@ -89,6 +104,7 @@ function Fixture() {
                 />
               ) : m === "workers" ? (
                 <WorkersPanel
+                  agents={() => AGENTS}
                   workers={workers}
                   open={opened}
                   online={online}

@@ -13,6 +13,7 @@ export type AgentChoice = {
   agent: string;
   model: string | null;
   label: string;
+  spoken?: string;
   group: string | null;
   display: string;
 };
@@ -30,6 +31,18 @@ export const DEFAULT_LEVEL = "\u001f";
 /** Encodes an agent and optional model as a collision-free option value. */
 export const agentKey = (agent: string, model: string | null | undefined): string => `${agent}${SEP}${model ?? ""}`;
 
+/** The name the agent gives model `id` (A103); the id while the agent's catalog lacks it or another model has the same name. */
+export function modelName(catalog: AgentCatalog | null | undefined, id: string): string {
+  const name = catalog?.models.find((m) => m.id === id)?.name.trim();
+  return name && !catalog!.models.some((m) => m.id !== id && m.name.trim() === name) ? name : id;
+}
+
+/** What screen readers hear for model `id`: its name, then its id where they differ. */
+export function modelSpoken(catalog: AgentCatalog | null | undefined, id: string): string {
+  const name = modelName(catalog, id);
+  return name === id ? id : `${name}, ${id}`;
+}
+
 /** Selectable agent/model pairs matching Core's `usable`: installed, enabled, fit != unusable, enabled models only. */
 export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
   const out: AgentChoice[] = [];
@@ -41,9 +54,10 @@ export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
           value: agentKey(a.decl.id, model),
           agent: a.decl.id,
           model,
-          label: model,
+          label: modelName(a.catalog, model),
+          spoken: modelSpoken(a.catalog, model),
           group: a.decl.name,
-          display: `${a.decl.name} / ${model}`,
+          display: `${a.decl.name} / ${modelName(a.catalog, model)}`,
         });
       }
     } else {
@@ -69,16 +83,25 @@ export function modelChoicesForAgent(agents: readonly AgentInfo[], agentId: stri
     value: agentKey(a.decl.id, model),
     agent: a.decl.id,
     model,
-    label: model,
+    label: modelName(a.catalog, model),
+    spoken: modelSpoken(a.catalog, model),
     group: null,
-    display: `${a.decl.name} / ${model}`,
+    display: `${a.decl.name} / ${modelName(a.catalog, model)}`,
   }));
 }
 
 /** Human-readable label for a session's agent and optional model. */
 export function formatAgentChoice(agent: string, model: string | null | undefined, agents: readonly AgentInfo[]): string {
-  const name = agents.find((a) => a.decl.id === agent)?.decl.name ?? agent;
-  return model ? `${name} / ${model}` : name;
+  const info = agents.find((a) => a.decl.id === agent);
+  const name = info?.decl.name ?? agent;
+  return model ? `${name} / ${modelName(info?.catalog, model)}` : name;
+}
+
+/** What screen readers hear for a session's agent and optional model, the model with its id. */
+export function spokenAgentChoice(agent: string, model: string | null | undefined, agents: readonly AgentInfo[]): string {
+  const info = agents.find((a) => a.decl.id === agent);
+  const name = info?.decl.name ?? agent;
+  return model ? `${name}, ${modelSpoken(info?.catalog, model)}` : name;
 }
 
 export function workflowChoices(workflows: readonly Workflow[]): WorkflowChoice[] {

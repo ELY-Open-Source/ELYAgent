@@ -7,6 +7,8 @@ import { dim, icon, radius, row, space, type } from "../ui/tokens";
 export type PickerItem = {
   value: string;
   label: string;
+  /** What screen readers hear in place of `label`. */
+  spoken?: string;
   group?: string | null;
   disabled?: boolean;
 };
@@ -15,6 +17,8 @@ export type PickerProps = {
   testID: string;
   label: () => string;
   display: () => string;
+  /** The chosen value as screen readers hear it. */
+  spoken?: () => string | null;
   empty: () => string;
   items: () => readonly PickerItem[];
   value: () => string | null;
@@ -293,7 +297,7 @@ export function MenuList(props: MenuListProps) {
                   role="menuitem"
                   disabled={itemDisabled()}
                   focusable={!itemDisabled()}
-                  accessibilityLabel={entry().item.label}
+                  accessibilityLabel={entry().item.spoken ?? entry().item.label}
                   accessibilityState={{ selected: selected(), disabled: itemDisabled() }}
                   hoverStyle={itemDisabled() ? undefined : { backgroundColor: token("muted") }}
                   activeStyle={itemDisabled() ? undefined : { opacity: 0.78 }}
@@ -541,6 +545,7 @@ export function Picker(props: PickerProps) {
             disabled={!canInteract()}
             focusable={canInteract()}
             accessibilityLabel={props.label()}
+            accessibilityValue={props.spoken?.() ? { text: props.spoken()! } : undefined}
             accessibilityState={{ expanded: open(), disabled: !canInteract() }}
             hoverStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
             activeStyle={canInteract() ? { opacity: 0.78 } : undefined}

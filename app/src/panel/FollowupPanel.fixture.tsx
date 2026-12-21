@@ -17,6 +17,7 @@ const AGENTS: AgentInfo[] = [
     builtin: true,
     found: { id: "claude", path: "/bin/claude", version: { Ok: "1.0" } },
     enabled: { on: true, models: ["m1", "m2"], manual: [] },
+    catalog: { models: [{ id: "m1", name: "Model One" }, { id: "m2", name: "Model Two" }], current: "m1", levels: [] },
     checks: null,
     fit: "worker",
     checking: false,

@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { spotOf } from "./Picker";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Workflow } from "../protocol/Workflow";
-import { agentChoices, cachedLevelsFor, canSend, defaultWorkflow, formatAgentChoice, pickAgent, pickLevel, pickWorkflow, workflowChoices } from "./model";
+import { agentChoices, cachedLevelsFor, canSend, defaultWorkflow, formatAgentChoice, modelName, modelSpoken, pickAgent, pickLevel, pickWorkflow, spokenAgentChoice, workflowChoices } from "./model";
 
 const mkAgent = (id: string, name: string, opts: { found?: boolean; on?: boolean; fit?: AgentInfo["fit"]; models?: string[] } = {}): AgentInfo => ({
   decl: { id, name, detect: id, command: [id] },
@@ -36,6 +36,17 @@ test("agentChoices keeps only installed, enabled, usable agents and their enable
     { agent: "claude", model: "sonnet", group: "Claude Code", display: "Claude Code / sonnet" },
     { agent: "opencode", model: null, group: null, display: "OpenCode" },
   ]);
+});
+
+test("a model shows the agent's name for it, its id while the catalog lacks it or another model has that name, and is read out with its id (A103)", () => {
+  const catalog = { models: [{ id: "opus", name: "Opus 5.5" }, { id: "a", name: "Twin" }, { id: "b", name: "Twin" }, { id: "blank", name: "   " }], current: null, levels: [] };
+  expect(["opus", "a", "b", "blank", "gone"].map((id) => modelName(catalog, id))).toEqual(["Opus 5.5", "a", "b", "blank", "gone"]);
+  expect([modelName(null, "opus"), modelSpoken(catalog, "opus"), modelSpoken(catalog, "a")]).toEqual(["opus", "Opus 5.5, opus", "a"]);
+  const claude = { ...mkAgent("claude", "Claude Code", { models: ["opus"] }), catalog };
+  expect(agentChoices([claude]).map((c) => [c.model, c.label, c.spoken, c.display])).toEqual([["opus", "Opus 5.5", "Opus 5.5, opus", "Claude Code / Opus 5.5"]]);
+  expect(formatAgentChoice("claude", "opus", [claude])).toBe("Claude Code / Opus 5.5");
+  const off = { ...claude, enabled: { ...claude.enabled, models: [] } };
+  expect([spokenAgentChoice("claude", "opus", [off]), spokenAgentChoice("claude", null, [off]), spokenAgentChoice("gone", "x", [])]).toEqual(["Claude Code, Opus 5.5, opus", "Claude Code", "gone, x"]);
 });
 
 test("formatAgentChoice uses agent display name when known and falls back to id", () => {

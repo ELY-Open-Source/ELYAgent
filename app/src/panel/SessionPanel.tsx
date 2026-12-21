@@ -74,6 +74,7 @@ export function createSessionPanel(deps: SessionPanelDeps): (mode: PanelMode) =>
       return (
         <WorkersPanel
           workers={() => session()?.workers ?? []}
+          agents={deps.catalogs.agents}
           open={() => (deps.desktop && deps.isWorker() ? selected()!.thread : null)}
           online={online}
           onOpen={(role) => {

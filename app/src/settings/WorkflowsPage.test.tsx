@@ -2,6 +2,14 @@ import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 1024, height: 820, platform: "windows" } as const;
 
+test("a role's model takes the agent's name for it once a slow probe brings the catalog (A103)", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("text:gpt-5.4");
+  await app.host.send("codex-catalog");
+  await app.waitFor("text:GPT-5.4");
+  expect(app.shows("text:gpt-5.4")).toBe(false);
+});
+
 test("built-in ely is editable in place (name locked, delete hidden) and can be duplicated", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
   await app.waitFor("id:workflow-editor");
@@ -111,8 +119,9 @@ test("Worker role dropdown excludes disabled and main-only agents, and external 
   // Pick claude-sonnet-4-6 on the Worker role, then externally disable it while editor stays open.
   await app.press("id:workflow-role-model-3");
   await app.waitFor("id:workflow-role-model-3:menu");
-  await app.press("id:workflow-role-model-3:menu >> text:claude-sonnet-4-6");
+  await app.press("id:workflow-role-model-3:menu >> text:Claude Sonnet 4.6");
 
+  expect([app.shows("id:workflow-role-model-3 >> text:Claude Sonnet 4.6"), app.accessibility("id:workflow-role-model-3")!.value]).toEqual([true, "Claude Sonnet 4.6, claude-sonnet-4-6"]);
   await app.type("id:workflow-name", "model-check");
   await app.type("id:workflow-role-name-3", "reviewer");
   await app.press("id:fixture-external-disable-sonnet");
@@ -125,8 +134,8 @@ test("Worker role dropdown excludes disabled and main-only agents, and external 
   // Re-opening Model picker no longer lists claude-sonnet-4-6; choosing Default lets Save succeed.
   await app.press("id:workflow-role-model-3");
   await app.waitFor("id:workflow-role-model-3:menu");
-  expect(app.shows("id:workflow-role-model-3:menu >> text:claude-opus-4-6")).toBe(true);
-  expect(app.shows("id:workflow-role-model-3:menu >> text:claude-sonnet-4-6")).toBe(false);
+  expect(app.shows("id:workflow-role-model-3:menu >> text:Claude Opus 4.6")).toBe(true);
+  expect(app.shows("id:workflow-role-model-3:menu >> text:Claude Sonnet 4.6")).toBe(false);
   await app.press("id:workflow-role-model-3:menu >> text:Default");
   await app.press("id:workflow-save");
   await app.waitFor("id:workflow-item-model-check");

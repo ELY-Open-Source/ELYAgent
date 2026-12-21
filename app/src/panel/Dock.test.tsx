@@ -100,7 +100,7 @@ test("Workers lists each role with its agent, opens one's thread under a back ro
   const app = await open("./Dock.fixture.tsx", VIEW);
   await app.press("id:panel-tab-workers");
   await app.waitFor("id:worker-open:reviewer");
-  expect(app.shows("text:codex · gpt-5")).toBe(true);
+  expect(app.shows("text:Codex · GPT 5")).toBe(true);
   expect(app.shows("text:claude")).toBe(true);
 
   // In the narrowest dock a long role shortens and keeps its agent and arrow inside the row.

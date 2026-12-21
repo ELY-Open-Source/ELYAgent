@@ -25,6 +25,7 @@ const AGENTS: AgentInfo[] = [
     checks: null,
     fit: "worker",
     checking: false, login: false,
+    catalog: { models: [{ id: "opus", name: "Opus 5.5" }, { id: "sonnet", name: "Sonnet 5.5" }], current: "opus", levels: [] },
   },
   {
     decl: { id: "codex", name: "Codex", detect: "codex", command: ["codex"] },

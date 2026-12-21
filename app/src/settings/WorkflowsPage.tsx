@@ -2,6 +2,7 @@ import { cleanup, computed, effect, platform, signal, Text, token, untracked, Vi
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
+import type { Catalog } from "../protocol/Catalog";
 import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import { radius, row, space, type } from "../ui/tokens";
@@ -39,6 +40,8 @@ export type WorkflowsPageProps = {
   /** Optional already-cached workflows/agents for instant first paint without waiting for network. */
   initialWorkflows?: (machineId: string) => readonly Workflow[];
   initialAgents?: (machineId: string) => readonly AgentInfo[];
+  /** An agent's model catalog, current as late probes come in. */
+  catalog: (machineId: string | null, agentId: string) => Catalog | null;
   onSave: (machineId: string, req: WorkflowSave) => Promise<WorkflowMutationResult>;
   onDelete: (machineId: string, name: string) => Promise<WorkflowMutationResult>;
 };
@@ -633,6 +636,7 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
                     narrow={narrow}
                     row={() => draft()?.roles.find((r) => r.key === key)}
                     agents={agents}
+                    catalog={(agent) => props.catalog(props.machineId(), agent)}
                     busy={controlsDisabled}
                     onRefreshAgents={refreshAgentsLive}
                     onChange={(patch) => updateRole(key, patch)}

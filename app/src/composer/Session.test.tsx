@@ -79,8 +79,8 @@ test("existing session unlocks same-agent model and level switching, clears leve
   // Model menu lists ONLY current agent's enabled models, hiding other enabled agents like OpenCode.
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
-  expect(app.shows("id:composer-agent:menu >> text:opus")).toBe(true);
-  expect(app.shows("id:composer-agent:menu >> text:sonnet")).toBe(true);
+  expect(app.shows("id:composer-agent:menu >> text:Opus 5.5")).toBe(true);
+  expect(app.shows("id:composer-agent:menu >> text:Sonnet 5.5")).toBe(true);
   expect(app.shows("id:composer-agent:menu >> text:OpenCode")).toBe(false);
 
   // Re-selecting already-active opus is a no-op and preserves level.
@@ -177,7 +177,7 @@ test("mid-session config blocks Send, Continue, and Goal while in flight, isolat
   expect(app.shows("text:Failed to update model or level")).toBe(true);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
   expect(app.accessibility("id:continue")!.disabled).toBe(false);
-  expect(app.shows("id:composer-agent >> text:Claude Code / opus")).toBe(true);
+  expect(app.shows("id:composer-agent >> text:Claude Code / Opus 5.5")).toBe(true);
 
   // Another session shows none of s1's error; coming back shows it again until s1's next action (T84 (3)).
   await app.press("id:btn-s2");
@@ -193,7 +193,7 @@ test("mid-session config blocks Send, Continue, and Goal while in flight, isolat
   await app.press("id:composer-agent:item:1");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
   await app.waitFor("text:cfg:sonnet/none");
-  expect(app.shows("id:composer-agent >> text:Claude Code / sonnet")).toBe(true);
+  expect(app.shows("id:composer-agent >> text:Claude Code / Sonnet 5.5")).toBe(true);
   expect(app.accessibility("id:continue")!.disabled).toBe(false);
 
   await app.press("id:composer-level");

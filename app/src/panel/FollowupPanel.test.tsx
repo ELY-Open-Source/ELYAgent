@@ -188,11 +188,11 @@ test("T155: the follow-up shows the session's model and level and asks on those 
   await app.press("id:panel-toggle");
   await app.waitFor("id:followup-model");
   await app.waitFor("id:followup-level");
-  expect([app.accessibility("id:followup-model")!.label, app.shows("text:m1"), app.shows("text:High")]).toEqual(["Model", true, true]);
+  expect([app.accessibility("id:followup-model")!.label, app.accessibility("id:followup-model")!.value, app.shows("text:Model One"), app.shows("text:High")]).toEqual(["Model", "Model One, m1", true, true]);
   await app.press("id:followup-model");
   await app.waitFor("id:followup-model:menu");
   await app.press("id:followup-model:item:1");
-  await app.waitUntil(() => app.shows("text:m2") && !app.shows("text:High"));
+  await app.waitUntil(() => app.shows("text:Model Two") && !app.shows("text:High"));
   await app.press("id:followup-level");
   await app.waitFor("id:followup-level:menu");
   await app.press("id:followup-level:item:2");

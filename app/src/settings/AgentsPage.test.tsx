@@ -39,8 +39,8 @@ test("Acceptance 8: lists all 10 installed agents with versions, and disabling a
   await app.press("id:agent-models-btn-claude");
   await app.waitFor("id:agent-models-claude");
   await app.press("id:agent-load-models-claude");
-  await app.waitFor("role:switch[Claude Sonnet 4.6]");
-  await app.press("role:switch[Claude Sonnet 4.6]");
+  await app.waitFor("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]");
+  await app.press("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]");
   await app.waitUntil(() => !app.accessibility("id:composer-choices")!.label!.includes("claude-sonnet-4-6"));
   expect(app.accessibility("id:agent-models-btn-claude")!.label).toBe("1 model");
   expect(app.accessibility("id:composer-choices")!.label).toBe("claude:claude-opus-4-6");
@@ -92,7 +92,7 @@ test("custom ACP agent triggers auto self-check, unlocks after check passes, and
   expect(app.shows("id:agent-login-terminal-pi-ely-terminal")).toBe(true);
   expect(app.shows("id:agent-login-terminal-pi-ely-bad-env")).toBe(false);
   await app.press("id:agent-login-pi-ely-login");
-  await app.waitFor("role:switch[Pi One]");
+  await app.waitFor("role:switch[Pi One, pi-1]");
   expect(app.shows("text:Sign in to this agent first: Authentication required")).toBe(false);
   expect(app.shows("id:agent-login-pi-ely-login")).toBe(false);
 
@@ -287,15 +287,15 @@ test("per-model ToggleSwitch stays mounted via keyed Each across agents refresh 
   await app.press("id:agent-models-btn-claude");
   await app.waitFor("id:agent-load-models-claude");
   await app.press("id:agent-load-models-claude");
-  await app.waitFor("role:switch[Claude Sonnet 4.6]");
+  await app.waitFor("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]");
 
   // Tab onto Sonnet's ToggleSwitch (machine -> rescan -> custom -> models-btn -> claude-enable -> load-models -> opus -> sonnet).
   for (let i = 0; i < 8; i++) await app.keyboard.press("tab");
   await app.keyboard.press("enter");
-  await app.waitUntil(() => app.accessibility("role:switch[Claude Sonnet 4.6]")!.checked === "false");
+  await app.waitUntil(() => app.accessibility("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]")!.checked === "false");
   // Pressing Enter a second time without refocusing proves Sonnet's ToggleSwitch stayed mounted across the refresh.
   await app.keyboard.press("enter");
-  await app.waitUntil(() => app.accessibility("role:switch[Claude Sonnet 4.6]")!.checked === "true");
+  await app.waitUntil(() => app.accessibility("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]")!.checked === "true");
 });
 
 test("in-place CLI upgrade preserves manual Refresh models catalog under both arrival orders with background scan", async () => {
@@ -435,19 +435,33 @@ test("expanding Models auto-loads catalog without a manual click and Enable all 
 
   // Expanding Claude's drawer auto-loads its ACP catalog immediately (no manual Load models click).
   await app.press("id:agent-models-btn-claude");
-  await app.waitFor("role:switch[Claude Sonnet 4.6]");
+  await app.waitFor("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]");
 
   // Disable Sonnet so Enable all appears; pressing Enable all turns it back on and hides the button.
-  await app.press("role:switch[Claude Sonnet 4.6]");
+  await app.press("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]");
   await app.waitFor("id:agent-enable-all-claude");
   await app.press("id:agent-enable-all-claude");
   await app.waitUntil(() => !app.shows("id:agent-enable-all-claude"));
   expect(app.accessibility("id:composer-choices")!.label).toContain("claude:claude-sonnet-4-6");
 });
 
-test("a phone lists the agents read-only: no add key, no switches (A89, T163)", async () => {
+test("a catalog a probe from an earlier page brings later shows on this page (A103)", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-row-claude");
+  await app.press("id:toggle-hold-catalog");
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("text:claude-opus-4-6");
+  await app.host.send("late-catalog");
+  await app.waitFor("text:Claude Opus 4.6");
+  expect(app.shows("text:claude-opus-4-6")).toBe(false);
+});
+
+test("a phone lists the agents read-only: no add key, no switches; its models are read out with their ids (A89, A103, T163)", async () => {
   const app = await open("./AgentsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
   await app.waitFor("id:agent-row-claude");
   expect(app.count("id:agents-custom-toggle")).toBe(0);
   expect(app.count("id:agent-enable-claude")).toBe(0);
+  await app.press("id:agent-models-btn-claude");
+  await app.waitFor("text:Claude Opus 4.6");
+  expect(JSON.stringify(app.accessibility("id:agent-models-claude"))).toContain("Claude Opus 4.6, claude-opus-4-6");
 });

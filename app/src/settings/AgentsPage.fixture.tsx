@@ -1,8 +1,9 @@
 import { Themes } from "ely/ui";
-import { locale, mount, signal, Text, View } from "nsh";
+import { host, locale, mount, signal, Text, View } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { Composer } from "../composer/Composer";
 import { agentChoices } from "../composer/model";
+import { agentSignature } from "../net/catalog";
 import { Failed } from "../net/core";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { AgentInfo } from "../protocol/AgentInfo";
@@ -117,6 +118,15 @@ function Fixture() {
   const pageKey = signal(0);
   const seededAgents = signal<AgentInfo[]>([]);
   const seededCatalogs = signal<Record<string, Catalog>>({});
+  /** App's shared store: a seeded catalog while its agent is the one last listed. */
+  const sharedCatalog = (machineId: string | null, id: string): Catalog | null => {
+    const [seed, now] = [seededAgents(), syncedLocal()].map((list) => list.find((a) => a.decl.id === id));
+    return machineId === "local" && seed && now && agentSignature(seed) === agentSignature(now) ? (seededCatalogs()[id] ?? null) : null;
+  };
+  host.on("late-catalog", () => {
+    seededAgents.set(cloneAgents(storeByMachine.local));
+    seededCatalogs.set({ claude: CATALOGS.claude });
+  });
   let releaseCatalog: (() => void) | null = null;
   const heldLists: Array<() => void> = [];
   let localAgentsSeq = 0;
@@ -204,7 +214,10 @@ function Fixture() {
 
   const onList = (machineId: string, catalogId?: string): Promise<Agents> => {
     if (!catalogId && machineId === "local") return fetchLocalShared();
-    return rawList(machineId, catalogId);
+    return rawList(machineId, catalogId).then((res) => {
+      if (catalogId && res.catalog) seededCatalogs.set(Object.fromEntries(Object.entries(seededCatalogs()).filter(([id]) => id !== catalogId)));
+      return res;
+    });
   };
 
   const onLogin = async (machineId: string, agentId: string, method: string): Promise<Agents> => {
@@ -437,7 +450,7 @@ function Fixture() {
                   onLogin={onLogin}
                   onUpdate={onUpdate}
                   initialAgents={(m) => (m === "local" ? seededAgents() : [])}
-                  initialCatalog={(m, id) => (m === "local" ? (seededCatalogs()[id] ?? null) : null)}
+                  catalog={sharedCatalog}
                   pollMs={50}
                 />
               )}

@@ -1,11 +1,12 @@
 import { Themes } from "ely/ui";
-import { locale, mount, signal, Text, View } from "nsh";
+import { host, locale, mount, signal, Text, View } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { Composer } from "../composer/Composer";
 import { pickWorkflow } from "../composer/model";
 import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
+import type { Catalog } from "../protocol/Catalog";
 import type { Machine } from "../protocol/Machine";
 import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
@@ -33,6 +34,7 @@ function makeAgents(): AgentInfo[] {
       builtin: true,
       found: { id: "claude", path: "/usr/bin/claude", version: { Ok: "2.1.114" } },
       enabled: { on: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"], manual: [] },
+      catalog: { models: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }, { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }], current: null, levels: [] },
       checks: null,
       fit: "worker",
       checking: false, login: false,
@@ -100,6 +102,9 @@ function Fixture() {
   const holdNextLoad = signal(false);
   const holdNextAgents = signal(false);
   let failNextAgents = false;
+  /** What App's shared store holds of Codex's models: nothing until host `codex-catalog`, as a slow probe leaves it. */
+  const codexCatalog = signal<Catalog | null>(null);
+  host.on("codex-catalog", () => codexCatalog.set({ models: [{ id: "gpt-5.4", name: "GPT-5.4" }], current: null, levels: [] }));
   let releaseSave: (() => void) | null = null;
   let releaseLoad: (() => void) | null = null;
   let releaseAgents: (() => void) | null = null;
@@ -392,6 +397,7 @@ function Fixture() {
                 onListAgents={listAgents}
                 initialAgents={(m) => (useCache ? (cachedAgents[m] ?? []) : [])}
                 initialWorkflows={(m) => (useCache ? (cachedWorkflows[m] ?? []) : [])}
+                catalog={(m, id) => (id === "codex" ? codexCatalog() : (agentsByMachine[m ?? ""]?.find((a) => a.decl.id === id)?.catalog ?? null))}
                 onSave={async (id, req) => {
                   const res = await saveWorkflow(id, req);
                   qaPrompt.set(qaPromptSummary());

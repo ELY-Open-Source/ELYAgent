@@ -21,6 +21,7 @@ const AGENT: AgentInfo = {
   builtin: true,
   found: { id: "claude", path: "/bin/claude", version: { Ok: "1" } },
   enabled: { on: true, models: ["opus"], manual: [] },
+  catalog: { models: [{ id: "opus", name: "Opus 5.5" }], current: "opus", levels: [] },
   checks: null,
   fit: "worker",
   checking: false,

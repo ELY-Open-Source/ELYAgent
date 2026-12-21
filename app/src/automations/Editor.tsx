@@ -1,6 +1,6 @@
 import { cleanup, computed, createAnimatedValue, reduceMotion, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { agentChoices, agentKey, draftPermission, offersPlan, type AgentChoice } from "../composer/model";
+import { agentChoices, agentKey, draftPermission, formatAgentChoice, offersPlan, spokenAgentChoice, type AgentChoice } from "../composer/model";
 import { Picker } from "../composer/Picker";
 import { failureText } from "../panel/files";
 import type { AgentInfo } from "../protocol/AgentInfo";
@@ -64,13 +64,13 @@ export function Editor(props: EditorProps) {
   const choices = () => {
     const out: AgentChoice[] = [];
     for (const c of agentChoices(props.agents())) {
-      if (c.model !== null && !out.some((o) => o.agent === c.agent)) out.push({ ...c, value: agentKey(c.agent, null), model: null, label: t("automations.model.default"), display: c.group ?? c.agent });
+      if (c.model !== null && !out.some((o) => o.agent === c.agent)) out.push({ ...c, value: agentKey(c.agent, null), model: null, label: t("automations.model.default"), spoken: undefined, display: c.group ?? c.agent });
       out.push(c);
     }
     return out;
   };
   const chosen = () => choices().find((c) => c.agent === form().agent && c.model === form().model) ?? null;
-  const shownAgent = () => chosen()?.display ?? [form().agent, form().model].filter(Boolean).join(" / ");
+  const shownAgent = () => chosen()?.display ?? (form().agent ? formatAgentChoice(form().agent!, form().model, props.agents()) : "");
   /** Kept apart from the fields so typing in one does not remake the rule's inputs. */
   const kind = computed(() => form().kind);
   const caps = () => props.agents().find((a) => a.decl.id === form().agent)?.caps;
@@ -124,6 +124,7 @@ export function Editor(props: EditorProps) {
                 placement="bottom"
                 label={() => t("automations.field.agent")}
                 display={shownAgent}
+                spoken={() => (form().agent ? spokenAgentChoice(form().agent!, form().model, props.agents()) : null)}
                 empty={() => t("composer.agent.none")}
                 items={choices}
                 value={() => chosen()?.value ?? null}

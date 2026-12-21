@@ -1,5 +1,6 @@
 import { computed, platform, signal, Text, untracked, View, type AnimatedValue } from "nsh";
 import { t } from "nsh/i18n";
+import { modelSpoken } from "../composer/model";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog } from "../protocol/Catalog";
 import { space, type } from "../ui/tokens";
@@ -105,6 +106,7 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
                 }}
               >
                 <Text
+                  accessibilityLabel={modelSpoken(props.catalog(), model().id)}
                   class={model().enabled ? "text-foreground" : "text-muted-foreground"}
                   style={{
                     flex: 1,
@@ -120,7 +122,7 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
                 {configurable ? (
                   <ToggleSwitch
                     testID={`agent-model-${props.id}-${untracked(model).id}`}
-                    accessibilityLabel={model().name}
+                    accessibilityLabel={modelSpoken(props.catalog(), model().id)}
                     checked={() => model().enabled}
                     disabled={() => props.busy() || !props.isExpanded()}
                     onChange={(on) => props.onModel(untracked(model).id, on)}

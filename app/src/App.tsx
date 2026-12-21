@@ -719,7 +719,7 @@ function App(props: { prefs: PrefsStore }) {
       onLogin={rpc.loginAgent}
       onUpdate={rpc.updateAgent}
       initialAgents={catalogs.cachedAgents}
-      initialCatalog={catalogs.agentCatalog}
+      catalog={catalogs.agentCatalog}
     />
   );
 
@@ -730,6 +730,7 @@ function App(props: { prefs: PrefsStore }) {
       onListWorkflows={catalogs.fetchWorkflows}
       onListAgents={(id) => rpc.listAgents(id)}
       initialWorkflows={catalogs.cachedWorkflows}
+      catalog={catalogs.agentCatalog}
       initialAgents={catalogs.cachedAgents}
       onSave={rpc.saveWorkflow}
       onDelete={rpc.deleteWorkflow}

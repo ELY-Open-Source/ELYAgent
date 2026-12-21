@@ -1,7 +1,9 @@
 import { computed, platform, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
+import { modelName, modelSpoken } from "../composer/model";
 import { Picker, type PickerItem } from "../composer/Picker";
 import type { AgentInfo } from "../protocol/AgentInfo";
+import type { Catalog } from "../protocol/Catalog";
 import { Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
@@ -14,6 +16,7 @@ type PickerCellProps = {
   testID: string;
   label: () => string;
   display: () => string;
+  spoken?: () => string | null;
   empty: () => string;
   items: () => readonly PickerItem[];
   value: () => string | null;
@@ -86,6 +89,7 @@ function PickerCell(props: PickerCellProps) {
           placement="bottom"
           label={props.label}
           display={props.display}
+          spoken={props.spoken}
           empty={props.empty}
           items={props.items}
           value={props.value}
@@ -103,6 +107,8 @@ export type RoleEditorRowProps = {
   narrow: () => boolean;
   row: () => RoleDraft | undefined;
   agents: () => readonly AgentInfo[];
+  /** An agent's model catalog as the machine last gave it, for its models' names. */
+  catalog: (agent: string) => Catalog | null;
   busy: () => boolean;
   onRefreshAgents: () => void;
   onChange: (patch: Partial<Omit<RoleDraft, "key">>) => void;
@@ -126,13 +132,14 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
     const id = matchedAgent();
     return id ? (agentList().find((a) => a.decl.id === id)?.decl.name ?? id) : "";
   };
+  const catalog = () => (matchedAgent() ? props.catalog(matchedAgent()!) : null);
   const modelList = computed(() => {
     const id = matchedAgent();
     return id ? selectableModels(props.agents(), id) : [];
   });
   const modelItems = computed<PickerItem[]>(() => [
     { value: DEFAULT_MODEL_VALUE, label: t("workflows.role.model.default") },
-    ...modelList().map((m) => ({ value: m, label: m })),
+    ...modelList().map((m) => ({ value: m, label: modelName(catalog(), m), spoken: modelSpoken(catalog(), m) })),
   ]);
   const matchedModel = computed(() => {
     const cur = props.row()?.model ?? "";
@@ -142,7 +149,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   const modelDisplay = () => {
     const m = matchedModel();
     if (m === DEFAULT_MODEL_VALUE) return t("workflows.role.model.default");
-    return m ?? "";
+    return m ? modelName(catalog(), m) : "";
   };
   const agentPlaceholder = () => {
     if (agentItems().length > 0) return t("workflows.role.agent");
@@ -183,6 +190,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
       testID={`workflow-role-model-${rowTag()}`}
       label={() => t("workflows.role.model")}
       display={modelDisplay}
+      spoken={() => (matchedModel() && matchedModel() !== DEFAULT_MODEL_VALUE ? modelSpoken(catalog(), matchedModel()!) : null)}
       empty={() => t("workflows.role.model")}
       items={modelItems}
       value={matchedModel}

@@ -5,28 +5,29 @@ const VIEW = { width: 960, height: 640, platform: "windows" } as const;
 test("draft mode: agent/model menu expands in place with only enabled agents, updates selection, and returns focus", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
   await app.waitFor("id:composer-agent");
-  expect(app.shows("text:Claude Code / opus")).toBe(true);
+  expect(app.shows("text:Claude Code / Opus 5.5")).toBe(true);
   expect(app.shows("id:composer-stop")).toBe(false);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
-  expect(app.shows("text:opus")).toBe(true);
-  expect(app.shows("text:sonnet")).toBe(true);
+  expect(app.shows("text:Opus 5.5")).toBe(true);
+  expect(app.shows("text:Sonnet 5.5")).toBe(true);
+  expect(app.shows("role:menuitem[Sonnet 5.5, sonnet]")).toBe(true);
   expect(app.shows("text:OpenCode")).toBe(true);
   expect(app.shows("text:Codex")).toBe(false);
   expect(app.accessibility("id:composer-agent")!.expanded).toBe(true);
-  expect(app.spanStyle("text:sonnet").lineHeight).toBe(16);
+  expect(app.spanStyle("text:Sonnet 5.5").lineHeight).toBe(16);
 
   await app.press("id:composer-agent:item:1");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / sonnet")).toBe(true);
+  expect(app.shows("text:Claude Code / Sonnet 5.5")).toBe(true);
   expect(app.shows("text:pick:claude/sonnet")).toBe(true);
   await app.keyboard.press("enter");
   await app.waitFor("id:composer-agent:menu");
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / sonnet")).toBe(true);
+  expect(app.shows("text:Claude Code / Sonnet 5.5")).toBe(true);
 });
 
 test("draft mode: Escape and outside press close the open menu and restore focus to the trigger", async () => {
@@ -175,11 +176,11 @@ test("opening the menu refreshes catalogs; removing the focused model while open
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   expect(app.shows("text:refreshes:1")).toBe(true);
-  await app.waitUntil(() => !app.shows("text:opus"));
+  await app.waitUntil(() => !app.shows("text:Opus 5.5"));
   expect(app.shows("id:composer-agent:menu")).toBe(true);
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / sonnet")).toBe(true);
+  expect(app.shows("text:Claude Code / Sonnet 5.5")).toBe(true);
   expect(app.shows("text:pick:claude/sonnet")).toBe(true);
 });
 
@@ -332,7 +333,7 @@ test("empty Agent/Workflow pickers stay disabled unless failed, then recover onl
   await app.waitUntil(() => app.accessibility("id:composer-agent")!.disabled === false);
   await app.press("id:composer-agent");
   await app.waitFor("text:recover:1/0");
-  await app.waitFor("id:composer-agent >> text:Claude Code / opus");
+  await app.waitFor("id:composer-agent >> text:Claude Code / Opus 5.5");
 
   // Once loaded, opening Agent picker opens the menu without firing another recovery or workflow fetch.
   await app.press("id:composer-agent");
