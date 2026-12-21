@@ -245,7 +245,7 @@ fn i40_an_answer_racing_the_agent_exit_ends_the_request_once() {
         let (wait, step, last) = walk[k];
         let dir: i8 = if hit { 0 } else if ok { 1 } else { -1 };
         if dir != 0 {
-            let step = if last != 0 && dir != last { (step / 2).max(25) } else { step };
+            let step = if last != 0 && dir != last { (step / 2).max(5) } else { step };
             walk[k] = (if dir > 0 { wait + step } else { wait.saturating_sub(step) }, step, dir);
         }
         let ends: Vec<&Resolution> = events.iter().filter_map(|e| if let Kind::Permission { id, outcome: Some(r), .. } = &e.kind { (id == *ask).then_some(r) } else { None }).collect();
