@@ -161,6 +161,9 @@ pub struct Run {
     /// The last user turn's prompt came over a remote connection; Goal turns after it keep it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote: bool,
+    /// The user wrote in this automation run, so pruning keeps it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replied: bool,
     /// The title was generated, so a restart keeps it whole.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub titled: bool,

@@ -81,7 +81,7 @@ impl Sessions {
         let ended = |live: &HashMap<String, Live>, s: &Live| {
             let mine = |o: &&Live| o.meta.automation.as_deref() == Some(automation.as_str()) && !o.deleting;
             let newer = live.values().filter(mine).filter(|o| (o.meta.created, &o.meta.id) > (s.meta.created, &s.meta.id)).count();
-            let idle = s.meta.automation.as_deref() == Some(automation.as_str()) && s.meta.status != Status::Running && !s.meta.pinned && s.turn.is_none() && !s.rewinding && !s.stopping
+            let idle = s.meta.automation.as_deref() == Some(automation.as_str()) && s.meta.status != Status::Running && !s.meta.pinned && !s.meta.run.replied && s.meta.ended.unwrap_or(0) <= s.meta.seen.unwrap_or(0) && s.turn.is_none() && !s.rewinding && !s.stopping
                 && !s.asking && s.asks.is_empty() && s.meta.queue.is_empty() && !s.seats.values().any(super::swarm::Seat::busy) && s.git.try_lock().is_ok();
             if newer < RUNS || !idle {
                 return false;
@@ -97,7 +97,7 @@ impl Sessions {
         for old in old {
             match self.remove(&old, ended).await {
                 Ok(true) => info!(session = %old, %automation, "automation run past the newest {RUNS} deleted"),
-                Ok(false) => debug!(session = %old, %automation, "automation run kept: among the newest {RUNS}, busy, pinned, queued, asked, or its automation deleted"),
+                Ok(false) => debug!(session = %old, %automation, "automation run kept: among the newest {RUNS}, busy, pinned, written in, unread, queued, asked, or its automation deleted"),
                 Err(SessionError::NotFound(_)) => info!(session = %old, %automation, "automation run past the newest {RUNS} already deleted"),
                 Err(e) => error!(session = %old, %automation, error = %e, "cannot delete an automation run past the newest {RUNS}"),
             }

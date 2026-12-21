@@ -74,6 +74,7 @@ impl Sessions {
         let result = (|| {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+            s.meta.run.replied |= s.meta.automation.is_some();
             if s.meta.status == Status::Running {
                 return s.enqueue(&self.root, message.clone());
             }
