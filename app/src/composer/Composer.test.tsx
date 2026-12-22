@@ -415,3 +415,52 @@ test("ComposerKey preserves hover ink-inversion across failed send re-enable and
   await app.waitUntil(() => app.accessibility("id:composer-send")!.disabled === false);
   expect(app.viewStyle("id:composer-send")!.backgroundColor).toBe(idleBg);
 });
+
+const LONG = "remote-magpie/claude/claude-opus-5-6-with-a-million-tokens[1m]";
+
+test("on the desktop a model name cut short shows whole while the pointer rests on it, on the button, in the panel and in the menu; a name that fits has no tooltip (T200)", async () => {
+  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "long-names" } });
+  await app.waitFor("id:composer-setup");
+  const names = (text: string) => app.texts().filter((s) => s === text).length;
+  const agent = `Claude Code · ${LONG}`;
+  expect(names(agent)).toBe(1);
+  await app.hover("id:composer-setup");
+  await app.waitUntil(() => names(agent) === 2);
+  await openSetup(app);
+  await app.waitUntil(() => names(agent) === 2);
+  await app.hover("id:composer-agent");
+  await app.waitUntil(() => names(agent) === 3);
+  await app.press("id:composer-agent");
+  await app.waitFor("id:composer-agent:menu");
+  await app.hover("id:composer-agent:item:1");
+  await app.wait(1000);
+  expect([names("m2"), names(LONG)]).toEqual([1, 1]);
+  await app.hover("id:composer-agent:item:0");
+  await app.waitUntil(() => names(LONG) === 2);
+});
+
+test("on a phone a long model name wraps in the menu and shows whole, and the menu holds every row (T200)", async () => {
+  for (const platform of ["ios", "android"] as const) {
+    const app = await open("./Composer.fixture.tsx", { width: 320, height: 640, platform, storage: { scenario: "long-names" } });
+    await openSetup(app);
+    await app.press("id:composer-agent");
+    await app.waitFor("id:composer-agent:menu");
+    await app.wait(300);
+    const [menu, long, short] = ["", ":item:0", ":item:1"].map((s) => app.layout(`id:composer-agent${s || ":menu"}`)!);
+    expect([platform, long.height > short.height, short.clipped, short.y + short.height <= menu.y + menu.height]).toEqual([platform, true, false, true]);
+    expect(app.layout(`id:composer-agent:menu >> text:${LONG}`)!.height).toBeGreaterThan(20);
+  }
+});
+
+test("on a phone the panel's model button wraps, so a session's model shows whole after it was disabled and left the menu (T200)", async () => {
+  for (const platform of ["ios", "android"] as const) {
+    const app = await open("./Composer.fixture.tsx", { width: 320, height: 640, platform, storage: { scenario: "long-stale" } });
+    await openSetup(app);
+    const name = app.layout(`id:composer-agent >> text:Claude Code · ${LONG}`)!;
+    const panel = app.layout("id:composer-setup:panel")!;
+    expect([platform, name.height > 20, name.clipped, name.x + name.width <= panel.x + panel.width]).toEqual([platform, true, false, true]);
+    await app.press("id:composer-agent");
+    await app.waitFor("id:composer-agent:menu");
+    expect(app.shows(`id:composer-agent:menu >> text:${LONG}`)).toBe(false);
+  }
+});

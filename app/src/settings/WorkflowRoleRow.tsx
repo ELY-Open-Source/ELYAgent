@@ -88,6 +88,7 @@ function PickerCell(props: PickerCellProps) {
       ) : (
         <Picker
           testID={props.testID}
+          wraps
           placement="bottom"
           label={props.label}
           display={props.display}

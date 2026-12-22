@@ -235,6 +235,12 @@ function Fixture() {
       locked.set(false);
       agents.set(LONG_AGENTS);
       draft.set({ ...freshDraft(0), agent: "claude", model: "m80" });
+    } else if (v === "long-names" || v === "long-stale") {
+      locked.set(v === "long-stale");
+      enableConfig.set(true);
+      status.set("waiting");
+      agents.set([{ ...LONG_AGENTS[0], enabled: { on: true, models: v === "long-stale" ? ["m2"] : ["remote-magpie/claude/claude-opus-5-6-with-a-million-tokens[1m]", "m2"], manual: [] } }]);
+      draft.set({ ...freshDraft(0), agent: "claude", model: "remote-magpie/claude/claude-opus-5-6-with-a-million-tokens[1m]" });
     } else if (v === "existing-goal") {
       locked.set(true);
       enableConfig.set(true);

@@ -691,6 +691,7 @@ export function Composer(props: ComposerProps) {
       <SetupRow label={agentLabel()}>
         <Picker
           testID="composer-agent"
+          wraps
           label={agentLabel}
           display={agentDisplay}
           empty={() => t("composer.agent.none")}

@@ -3,7 +3,7 @@ import { hairline } from "../settings/controls";
 import { Icon } from "../ui/kit";
 import { duration, fade, nudge, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
-import { MENU_MARGIN, menuSide, MIN_MENU_WIDTH, spotOf, TRIGGER } from "./Picker";
+import { cutName, MENU_MARGIN, menuSide, MIN_MENU_WIDTH, spotOf, TRIGGER } from "./Picker";
 
 export type SetupProps = {
   testID: string;
@@ -46,6 +46,7 @@ export function Setup(props: SetupProps) {
   const shown = createAnimatedValue(1);
   let trigger: ViewRef | undefined;
   const { spot, locate, reposition, cancel, dispose } = spotOf(() => trigger);
+  const name = cutName(props.shown, () => type.smallStrong.weight);
   const focus = (el: ViewRef | undefined) => {
     if (!el) return;
     el.focus();
@@ -89,6 +90,7 @@ export function Setup(props: SetupProps) {
         hoverStyle={props.disabled() ? undefined : { backgroundColor: token("muted") }}
         activeStyle={props.disabled() ? undefined : { opacity: 0.78 }}
         focusVisibleStyle={props.disabled() ? undefined : { backgroundColor: token("muted") }}
+        tooltip={open() ? undefined : name.tooltip()}
         onPress={press}
         style={{
           flexDirection: "row",
@@ -104,7 +106,7 @@ export function Setup(props: SetupProps) {
           ...tactile("background-color, opacity"),
         }}
       >
-        <Text class={props.muted() ? "text-muted-foreground" : "text-foreground"} style={{ ...small, flexShrink: 1, minWidth: 0, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
+        <Text class={props.muted() ? "text-muted-foreground" : "text-foreground"} onLayout={name.onLayout} style={{ ...small, flexShrink: 1, minWidth: 0, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
           {props.shown()}
         </Text>
         <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>

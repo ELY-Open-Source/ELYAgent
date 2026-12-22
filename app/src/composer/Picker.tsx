@@ -1,5 +1,5 @@
-import { cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
-import { hairline } from "../settings/controls";
+import { cleanup, computed, createAnimatedValue, effect, keymap, OffscreenCanvas, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
+import { hairline, tip } from "../settings/controls";
 import { Icon, List } from "../ui/kit";
 import { crossFade, duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
@@ -30,6 +30,8 @@ export type PickerProps = {
   onEmptyPress?: () => void;
   /** Reactive gate for `onEmptyPress`; defaults to true when `onEmptyPress` is provided. */
   canRecover?: () => boolean;
+  /** On a phone, which has no hover, the button's name wraps to show whole. */
+  wraps?: boolean;
   /** Which side of the trigger the expanded menu grows toward; defaults to "top". */
   placement?: "top" | "bottom";
   /** Optional scope key (e.g. sessionKey); changing it closes any open menu immediately so choices never apply to a different scope. */
@@ -100,6 +102,23 @@ export const ITEM_HEIGHT = platform.desktop ? row.text : space(9);
 export const ROW_INSET = platform.desktop ? space(2) : space(3);
 const GROUP_GAP = space(2);
 
+let pen: ReturnType<OffscreenCanvas["getContext"]> | undefined;
+/** The width `text` takes uncut on one line at the small size. */
+function fullWidth(text: string, weight: number): number {
+  pen ??= new OffscreenCanvas(1, 1).getContext("2d");
+  // The canvas keeps every call since it was last cleared whole.
+  pen!.clearRect(0, 0, 1, 1);
+  pen!.font = `${weight} ${type.small.size}px "${token("font-sans")}"`;
+  return pen!.measureText(text).width;
+}
+
+/** A one-line name's full text as a desktop tooltip while its box cuts it short: `onLayout` goes on the text, `tooltip` on what the pointer rests on (T200). */
+export function cutName(text: () => string, weight: () => number) {
+  const width = signal(0);
+  const cut = computed(() => platform.desktop && width() > 0 && fullWidth(text(), weight()) > width() + 0.5);
+  return { onLayout: (e: { bounds: { size: { width: number } } }) => width.set(e.bounds.size.width), tooltip: () => (cut() ? <View style={{ maxWidth: windowSize().width - 2 * MENU_MARGIN }}>{tip(text())}</View> : undefined) };
+}
+
 /** Builds flat virtual-list rows and exact row indexes (accounting for group headers) for a menu. */
 function buildLayout(list: readonly PickerItem[]) {
   const rows: MenuRow[] = [];
@@ -153,6 +172,8 @@ export function MenuList(props: MenuListProps) {
   const initialRow = initialVal !== null ? (layout().itemRowIndex.get(initialVal) ?? 0) : 0;
 
   let listRef: ListRef | undefined;
+  /** The rows' laid-out height, where names wrap; null until measured. */
+  const wrapped = signal<number | null>(null);
   let focusedValue: string | null = initialVal;
   let focusedIndex = initialIdx;
   let pendingFocus: string | null = initialVal;
@@ -243,7 +264,8 @@ export function MenuList(props: MenuListProps) {
       each={layout().rows}
       keyExtractor={(row) => row.key}
       initialScrollIndex={initialRow}
-      style={{ height: Math.min(layout().listHeight, props.maxHeight()) }}
+      onContentSizeChange={platform.desktop ? undefined : (e) => wrapped.set(e.size.height)}
+      style={{ height: Math.min(wrapped() ?? layout().listHeight, MAX_MENU_HEIGHT, props.maxHeight()) }}
       contentStyle={{ paddingVertical: space(1) }}
     >
       {(row) => {
@@ -253,6 +275,7 @@ export function MenuList(props: MenuListProps) {
         const selected = () => chosen(props.value(), entry().item.value);
         const itemDisabled = () => Boolean(entry().item.disabled);
         const showCheck = props.showCheck ?? true;
+        const name = cutName(() => (kind() === "item" ? entry().item.label : ""), () => (kind() === "item" && selected() ? type.smallStrong.weight : type.small.weight));
         let itemEl: ViewRef | undefined;
         effect(() => {
           if (!itemEl) return;
@@ -300,6 +323,7 @@ export function MenuList(props: MenuListProps) {
                   focusable={!itemDisabled()}
                   accessibilityLabel={entry().item.spoken ?? entry().item.label}
                   accessibilityState={{ selected: selected(), disabled: itemDisabled() }}
+                  tooltip={name.tooltip()}
                   hoverStyle={itemDisabled() ? undefined : { backgroundColor: token("muted") }}
                   activeStyle={itemDisabled() ? undefined : { opacity: 0.78 }}
                   focusVisibleStyle={itemDisabled() ? undefined : { backgroundColor: token("muted") }}
@@ -314,7 +338,8 @@ export function MenuList(props: MenuListProps) {
                     flexDirection: "row",
                     alignItems: "center",
                     gap: space(2),
-                    height: ITEM_HEIGHT,
+                    minHeight: ITEM_HEIGHT,
+                    paddingVertical: platform.desktop ? 0 : space(1),
                     paddingHorizontal: ROW_INSET,
                     opacity: itemDisabled() ? dim : 1,
                     ...tactile("background-color, opacity"),
@@ -327,10 +352,11 @@ export function MenuList(props: MenuListProps) {
                   ) : null}
                   <Text
                     class={selected() || !showCheck ? "text-foreground" : "text-muted-foreground"}
+                    onLayout={name.onLayout}
                     style={{
                       flex: 1,
                       minWidth: 0,
-                      numberOfLines: 1,
+                      numberOfLines: platform.desktop ? 1 : undefined,
                       fontSize: type.small.size,
                       lineHeight: type.small.line,
                       fontWeight: selected() ? type.smallStrong.weight : type.small.weight,
@@ -534,6 +560,7 @@ export function Picker(props: PickerProps) {
   const shownDisplay = () => (frozen() ? frozen()!.display : props.display());
   const current = () => shownDisplay() || props.empty();
   const muted = () => !shownDisplay();
+  const name = cutName(current, () => type.smallStrong.weight);
 
   return (
     <>
@@ -551,6 +578,7 @@ export function Picker(props: PickerProps) {
             hoverStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
             activeStyle={canInteract() ? { opacity: 0.78 } : undefined}
             focusVisibleStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
+            tooltip={open() ? undefined : name.tooltip()}
             onLayout={(e) => box.set(e.bounds.size)}
             onPress={toggle}
             style={{
@@ -568,13 +596,14 @@ export function Picker(props: PickerProps) {
           >
             <Text
               class={muted() ? "text-muted-foreground" : "text-foreground"}
+              onLayout={name.onLayout}
               style={{
                 flexShrink: 1,
                 minWidth: 0,
                 fontSize: type.small.size,
                 lineHeight: type.small.line,
                 fontWeight: type.smallStrong.weight,
-                numberOfLines: 1,
+                numberOfLines: props.wraps && !platform.desktop ? undefined : 1,
               }}
             >
               {current()}
