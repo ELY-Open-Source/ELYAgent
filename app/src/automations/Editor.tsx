@@ -107,8 +107,8 @@ export function Editor(props: EditorProps) {
     void act("delete", props.onDelete!);
   };
 
-  /** Wide enough for `chars` digits whole: the inline input's paddings, borders and caret, then 0.62 em a digit. */
-  const digits = (chars: number) => space(7) + Math.ceil(chars * type.body.size * 0.62);
+  /** Wide enough for `chars` digits whole: the inline input's paddings, borders and caret, then 0.64 em a digit. */
+  const digits = (chars: number) => space(7) + Math.ceil(chars * type.body.size * 0.64);
   const input = (testID: string, key: "name" | "date" | "time" | "minutes", title: string, placeholder?: string) => (
     <InlineInput testID={testID} insideCard accessibilityLabel={title} placeholder={placeholder} value={() => form()[key]} disabled={off()} onChange={(v) => edit({ [key]: v })} onSubmit={save} />
   );

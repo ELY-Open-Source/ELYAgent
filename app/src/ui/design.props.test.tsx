@@ -7,8 +7,8 @@ import { NUDGE, nudge } from "./motion";
 type App = Awaited<ReturnType<typeof open>>;
 type Box = { x: number; y: number; width: number; height: number };
 
-/** A new screen: its fixture, how to bring it up, the view that holds it, the views that tell its repeats apart (`parts`), the view it scrolls in, the fixed or computed texts it must show uncut (`must`; headless each against `probe.fixture.tsx`), one of them checked against the fixture's own `line-probe` on real windows too (`line`), selectors whose text follows the clock (`ticks`; the test moves the app's manual clock by its waits), and whether only desktops have it. */
-type Scene = { name: string; fixture: string; storage?: Record<string, string>; scope: string; parts?: string[]; scroll?: string; must: string[]; line?: string; ticks?: RegExp; desktop?: boolean; show: (app: App) => Promise<void> };
+/** A new screen: its fixture, how to bring it up, the view that holds it, the views that tell its repeats apart (`parts`), the view it scrolls in, a view inside that which scrolls its own content (`inner`), the fixed or computed texts it must show uncut (`must`; headless each against `probe.fixture.tsx`), one of them checked against the fixture's own `line-probe` on real windows too (`line`), selectors whose text follows the clock (`ticks`; the test moves the app's manual clock by its waits), and whether only desktops have it. */
+type Scene = { name: string; fixture: string; storage?: Record<string, string>; scope: string; parts?: string[]; scroll?: string; inner?: string; must: string[]; line?: string; ticks?: RegExp; desktop?: boolean; show: (app: App) => Promise<void> };
 
 /** The week view's hours and block times move with the app's clock. */
 const CLOCK = /^text:\d\d:\d\d.*$|\b\d\d:\d\d–\d\d:\d\d\b/;
@@ -52,6 +52,7 @@ const SCENES: Scene[] = [
     scope: "automations-page",
     parts: ["automations-week", "automation-row:s", "automation-row:w", "automation-editor"],
     scroll: "automations-page",
+    inner: "automations-week",
     must: ["Once 2030-01-01 00:00", "Mon, Tue, Wed, Thu, Fri, Sat 23:59", "Run now", "No runs yet"],
     ticks: CLOCK,
     show: async (app) => {
@@ -176,6 +177,16 @@ async function prober() {
 const cut = (app: App, scene: Scene, box: Box & { clipped: boolean }, scrolls: boolean, window: Box | null) =>
   target === "headless" ? box.clipped : (window !== null && !inside(box, window)) || (scrolls && !inside(box, app.layout(`id:${scene.scroll}`)!));
 
+/** On a real window, the frame of `inner` for a view it holds and may clip, else null; one named by another part is not in there. */
+const pane = (app: App, scene: Scene, item: Item): Box | null =>
+  target !== "headless" && scene.inner !== undefined && [scene.scope, scene.inner].some((id) => item.key.startsWith(`id:${id} >> `)) && app.count(`id:${scene.inner} >> ${item.sel}`) > 0 ? app.layout(`id:${scene.inner}`) : null;
+
+/** The part of `a` inside `b`. */
+const clip = (a: Box, b: Box): Box => {
+  const [x, y] = [Math.max(a.x, b.x), Math.max(a.y, b.y)];
+  return { x, y, width: Math.min(a.x + a.width, b.x + b.width) - x, height: Math.min(a.y + a.height, b.y + b.height) - y };
+};
+
 /** `a` holds `b` in the view tree: a view `b`'s selector names lies inside `a`, and is `b` (named alone in the scene) or lies where `b` does. */
 const holds = (app: App, scene: Scene, a: Item & { box: Box }, b: Item & { box: Box }) =>
   app.count(`${a.key} >> ${b.sel}`) > 0 && (b.view === scene.scope || inside(b.box, a.box));
@@ -189,19 +200,23 @@ async function position(app: App, scene: Scene, at: string, window: Box | null, 
   if (!scope) throw new Error(`${at}: no ${scene.scope}`);
   const { found, unread } = await items(app, scene);
   expect([at, unread]).toEqual([at, []]);
-  const shown: (Item & { box: Box })[] = [];
+  const shown: (Item & { box: Box; seen: Box })[] = [];
   const probe = scene.line ? app.layout("id:line-probe")! : null;
   for (const item of found) {
     await tick();
     const box = app.layout(item.key);
     if (box?.hidden) continue;
-    met.set(item.key, box ? name(box) : "off screen");
-    if (!box || box.width <= 0 || box.height <= 0 || cut(app, scene, box, item.scrolls, window)) continue;
+    const frame = box && pane(app, scene, item);
+    const partly = box && frame && !inside(box, frame);
+    // What the pane clips is judged by its visible part and need not come whole; what it hides is not there.
+    const seen = partly ? { ...box, ...clip(box, frame) } : box;
+    if (!partly) met.set(item.key, box ? name(box) : "off screen");
+    if (!box || !seen || seen.width <= 0 || seen.height <= 0 || cut(app, scene, seen, item.scrolls, window)) continue;
     const where = `${at}: ${item.key} at ${name(box)}`;
     if (measure && item.sel.startsWith("text:")) {
       for (const { fontFamily, fontWeight } of spanStyles(app, item.key)) expect([`${where} in ${fontFamily} ${fontWeight}`, SHIPPED[fontFamily ?? ""]?.includes(fontWeight) ?? false]).toEqual([`${where} in ${fontFamily} ${fontWeight}`, true]);
     }
-    expect([where, inside(box, scope), window === null || inside(box, window)]).toEqual([where, true, true]);
+    expect([where, inside(seen, scope), window === null || inside(seen, window)]).toEqual([where, true, true]);
     if (probe && item.key.endsWith(` >> ${literal(scene.line!)}`)) expect([`${where} cut short of ${Math.round(probe.width)}`, probe.width <= box.width + 0.5 || box.height > probe.height + 0.5]).toEqual([`${where} cut short of ${Math.round(probe.width)}`, true]);
     const fixed = measure ? scene.must.find((t) => item.key.endsWith(` >> ${literal(t)}`)) : undefined;
     if (fixed !== undefined) {
@@ -211,11 +226,11 @@ async function position(app: App, scene: Scene, at: string, window: Box | null, 
     }
     for (const other of shown) {
       if ([item, other].some((x) => gone(app, scene, x.key))) continue;
-      const nested = area(box, other.box) > 1 && (holds(app, scene, { ...item, box }, other) || holds(app, scene, other, { ...item, box }));
-      expect([`${where} over ${other.key} at ${name(other.box)}`, nested || area(box, other.box) <= 1]).toEqual([`${where} over ${other.key} at ${name(other.box)}`, true]);
+      const nested = area(seen, other.seen) > 1 && (holds(app, scene, { ...item, box }, other) || holds(app, scene, other, { ...item, box }));
+      expect([`${where} over ${other.key} at ${name(other.box)}`, nested || area(seen, other.seen) <= 1]).toEqual([`${where} over ${other.key} at ${name(other.box)}`, true]);
     }
-    shown.push({ ...item, box });
-    whole.add(item.key);
+    shown.push({ ...item, box, seen });
+    if (!partly) whole.add(item.key);
   }
   const view = scene.scroll ? app.layout(`id:${scene.scroll}`)! : null;
   const boxes = found.map((item) => ({ item, box: app.layout(item.key) }));
@@ -369,6 +384,8 @@ test("T136 acceptance 58: the automation editor's date, minutes and time fields 
       expect([app.shows("id:automation-kind:once"), app.shows("id:automation-save"), app.shows("id:automation-run")]).toEqual([false, false, true]);
       continue;
     }
+    // A real Windows window has no native view to press for a control this far below its edge.
+    await app.scroll("id:automations-page", app.layout("id:automation-editor")!.y - app.layout("id:automations-page")!.y);
     await forAll(4, async (rng, log) => {
       const digit = () => String(rng.int(0, 9));
       const run = (n: number) => Array.from({ length: n }, digit).join("");

@@ -573,3 +573,108 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - TestFlight：ios 任务上传 0.1.4 build 1，App Store Connect 处理结果 VALID。
 - Android：`versionName` 0.1.4，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.3 相同；`versionCode` 仍为 1。
 - 未做：应用内更新 0.1.3 → 0.1.4 的实机核对（本机运行着用户的 0.1.3，更新由用户触发）。
+
+## 0.1.6（76–97）
+
+日期：2026-12-22。状态含义同上。来源是用户 2026-12-21 的界面问题清单（`TASKS.md` 第 11 节，假设 A102–A107）；每条桌面与手机同改，注明的除外。截图由临时测试在 Windows 真窗口、Android 模拟器（emulator-5554）与 iOS 模拟器上拍，存 `.tmp/`，不入库；屏上另有夹具自带的调试文字。
+复跑（T198）：
+- Core 自 0.1.5 起只改了版本号。全量在提交 `5f5546b`（NSH 0.10.1、组件库 0.3.4）；其后唯一的产品改动是自动化编辑器数字框的宽度，应用侧在三台机器上重跑。
+- Windows 本机：Core 44 组 487 通过、3 失败（11 忽略）；clippy 通过；最终代码 `nsh check` 通过、`nsh test .` 851/851；ely-app 8/8、ely-tailscale 14/14、tailnet 通过。3 条失败：两条「禁止读取的文件夹」因本次会话有管理员权限、Git Bash 给子进程开了备份特权，拒绝规则不生效，从 PowerShell 单独跑通过；一条是第 18/19 条的端到端测试，见下。
+- Mac：Core 44 组 508 通过、2 失败（12 忽略）：第 18/19 条，与 `permission_props.rs` I38 一条（满载时 pwsh 有一次没起来，单独重跑 5/5）；clippy 通过；最终代码 `nsh check` 通过、`nsh test .` 852 通过、1 跳过；ely-app 9/9、ely-tailscale 14/14、tailnet 通过。
+- Omarchy：Core 44 组 515 通过、1 失败（12 忽略）：第 18/19 条；clippy 通过；最终代码 `nsh check` 通过、`nsh test .` 852 通过、1 跳过；ely-app 9/9、ely-tailscale 14/14、tailnet 通过。
+- 第 18/19 条三台同因：0.1.5 的 T173 把吊销提示移到空状态，端到端测试还在等旧位置；改后三台单独重跑通过。
+- 真窗口与模拟器（`ui/design.props.test.tsx`，11 条）：Windows 11/11、macOS 11/11；Android 整套 8/11，3 条在模拟器上 10 秒内没画出画面，逐条单独重跑都通过；iOS 10/11，句中 `@` 失败（与 0.1.3 起相同）；Linux 1/11，Omarchy 的 Hyprland 不接受改窗口尺寸（I69），Linux 真窗口上的改尺寸与滚动未经验证。
+- 以上整套之后，测试文件又改过一次（被周视图裁掉一部分的块按可见部分查重叠）。改后重跑：无头 11/11，自动化相关 3 条在 iOS、macOS、Android、Windows 真目标各 3/3；整套真目标没有再跑。
+- 端到端：`acceptance_23_and_24_desktop_native_target` 在 Windows 与 macOS 真窗口通过（T85 加右侧面板后首次重跑）；`acceptance_24_mobile_native_target_via_cloudflare`（`t46_platform_mobile`，自己起本地 Wrangler）在 iOS 模拟器与 Android 模拟器通过。
+- 未跑：`mobile-cloudflare.test.tsx` 要真实 hub 与 47391 端口上的控制端，控制端不在本仓库；它本次改的一行（吊销提示的位置）没有跑过，同样的改动在 `t45_cloudflare_mobile` 里已随第 18/19 条通过。
+
+### 76. 中文用户消息粗细一致；界面用 IBM Plex Sans SC，代码等宽用 Maple Mono NF CN — `[x]`
+
+- `ui/design.props.test.tsx` 与 `flow/Flow.test.tsx`「Markdown uses only weights the shipped fonts have」、`panel/FollowupPanel.test.tsx`：文字只用随包的字重（Plex 400、500、700，Maple 400）。用户原话两条在 Windows、macOS、Linux 真窗口与 Android、iOS 模拟器截图，笔画粗细一致。
+- 冷启动：Windows 多约 0.2 秒；Android 模拟器波动大于差别，量不出。安装包：Windows 安装程序 40.5 → 61.0 MB，macOS dmg 49.3 → 77.3 MB。
+- 例外（A102）：组件库 0.3.4 把字体写死在组件里，删除会话与回退确认两个对话框、每个自动化行的下次运行（`Countdown`）、周视图（`WeekView`）仍是它自己的字体；改组件库要在本仓库外发版，未做。
+
+### 77. 模型名各处用 agent 报的显示名，id 只在读屏标签 — `[x]`
+
+- `composer/model.test.ts` A103、`settings/WorkflowsPage.test.tsx` A103，以及输入区、追问、自动化、Worker 列表、设置页的断言；Windows 与 Android 截图。
+- 例外（A103）：目录还没到，或同一 agent 有两个模型重名时，显示 id。
+
+### 78. 连接页已连接时没有登录键；账号正文字号、灰色 — `[x]`
+
+- `settings/ConnectionPage.test.tsx`；Windows 与 Android 截图。Cloudflare 的 Connect 同样在已连接时隐藏，改地址或填配对码后出现。
+
+### 79. 不是 Git 仓库：一行灰字，只出现一次，没有解释 — `[x]`
+
+- `panel/GitBar.test.tsx`、`panel/Dock.test.tsx`、`panel/FilesPanel.test.tsx`；真正的 git 错误仍显示。Windows 与 Android 截图。
+
+### 80. 每个画面最多一个橙色实心键；新会话是普通行；添加类是次要键；不能按的键中性灰 — `[x]`
+
+- `ui/accent.test.tsx` 逐画面数强调色键；`tree/SessionTree.test.tsx` A104。开关、选中标签、未读点不算（A104）。Windows 与 Android 截图。
+
+### 81. 等宽只留代码、路径、快捷键；机器名正文半粗、原大小写、短名 — `[!]`
+
+- `tree/model.test.ts` A105、`tree/SessionTree.test.tsx` T178、`flow/model.test.ts`；Windows 与 Android 截图。
+- `[!]` 原因：审查第 3 轮未过，一条（标题末尾换行时说明文字被判为命令）其后已修并加测试，未再过审。已知漏判：agent 改写、截断或加前后缀的命令标题显示为正文字体。
+
+### 82. 命令面板只有输入框与列表，背后纯色半透明遮罩（桌面） — `[x]`
+
+- `commands/Palette.test.tsx` 无头与 `--target windows` 各 4/4；Windows 深浅两色截图。
+
+### 83. 自动化页：没有自动化时一行加一个 +；有计划运行才有周视图，无外框 — `[x]`
+
+- `automations/Automations.test.tsx` T185 四条；Windows 与 iOS 截图。手机按 A89 没有 +。星期行下的粗线写死在组件库里，未改。
+
+### 84. 输入区：一个胶囊加一个开关组；未选强度不显示占位；1440 宽一行 — `[!]`
+
+- `session/SessionView.test.tsx`「a 1440 pt window keeps the row…」、`composer/Approval.test.tsx`「a draft with no agent to pick…」；Windows 1440×900、Android 与 iOS 截图；端到端 `acceptance_t44`、`acceptance_17`、`acceptance_8`。权限模式也在面板里，不是「自动」时写在胶囊上。
+- `[!]` 原因：审查第 3 轮未过，一条只涉及端到端测试的等待，其后已修并重跑通过，未再过审。
+
+### 85. 侧栏只有未读与运行中显示点；没有「3/3」类数字 — `[x]`
+
+- `tree/SessionTree.test.tsx` T183；Windows、Android 与 iOS 截图。用户说的是会话行的符号与侧栏的「3/3」；另有两处是我们的决定：机器卡的状态点去掉（状态在读屏标签，连不上时侧栏顶部有文字），Goal 的清单计数界面上不再显示。
+
+### 86. Agent 版本号只显示 x.y.z — `[x]`
+
+- `settings/agents.test.ts` T189（含用户列的 4 个原始字符串）、`settings/AgentsPage.test.tsx`；`acceptance_8` 对本机 10 个真实 CLI 通过。原始字符串在桌面悬停提示与读屏标签。
+
+### 87. 没有 Worker 的会话不显示 Workers 标签 — `[x]`
+
+- `panel/Dock.test.tsx` 与 `panel/BottomDrawer.test.tsx` 的 T190；iOS 截图有与没有 Worker 两种抽屉。
+
+### 88. 文件树：点开头的排后并变淡 — `[x]`
+
+- `panel/files.test.ts` 与 `panel/FilesPanel.test.tsx` 的 T191；Windows、Android 与 iOS 截图。有改动的文件仍置顶。
+
+### 89. 技能页只列名字与开关，描述点开或悬停；没有「User skills」 — `[x]`
+
+- `settings/SkillsPage.test.tsx` 的 T192；Windows、Android 与 iOS 截图。
+
+### 90. 没设快捷键的格留空，悬停出「设置」（桌面） — `[x]`
+
+- `settings/Settings.test.tsx` T193；Windows 深浅两色截图。
+
+### 91. 桌面通知与版本卡片在通用页；主题卡是随当前深浅的小色块，名字正常大小写 — `[x]`
+
+- `settings/Settings.test.tsx` T194；Windows 深浅两色、Android 与 iOS 截图。「浅色下预览仍是深色」在旧代码里没有复现，原因没查明；新色块两种深浅都核对过。
+
+### 92. 每种语言用自己的写法 — `[x]`
+
+- `settings/Settings.test.tsx` T195；`mobile/MobileApp.test.tsx` T195：系统语言为 `zh-CN`、`zh-Hans`、`zh-Hans-CN`、`zh-Hans-US` 时首次启动都是中文（此前只有 `zh-CN` 是）。
+
+### 93. 右侧面板开关是「右侧栏」图标（桌面） — `[x]`
+
+- `chrome/DesktopLayout.test.tsx`；Windows 真窗口截图。
+
+### 94. 工作流强度是下拉 — `[x]`
+
+- `settings/WorkflowsPage.test.tsx` T187 五条；Windows、Android 与 iOS 截图。下拉列 agent 当前模型的强度，别的模型独有的档位不在其中（协议不下发）。
+
+### 95. 上下文用量平时只有圆环，悬停出百分比，手机点按 — `[x]`
+
+- `composer/Extras.test.tsx` T188 六条；Windows、Android 与 iOS 截图。
+
+### 96. 桌面端启动时换掉别的版本的 Core（T175） — `[!]`
+
+- `[!]` 原因：审查用尽轮次未过，最后一轮的问题其后已修，未再过审，见 `TASKS.md` T175。
+
+### 97. 发布 0.1.6 — `[ ]`

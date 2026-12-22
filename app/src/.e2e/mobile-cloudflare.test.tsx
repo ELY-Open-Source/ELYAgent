@@ -80,7 +80,7 @@ test(
       await ctl.write(JSON.stringify({ revoke: saved.id }));
       expect(await ctl.read()).toBe("revoked");
       await app.waitUntil(() => !app.shows("id:mobile-detail"), { timeout: 5_000 });
-      await app.waitFor("id:conn-mobile-revoked", { timeout: 5_000 });
+      await app.waitFor("text:Pairing revoked", { timeout: 5_000 });
       await app.waitUntil(() => !app.shows(rowId), { timeout: 2_000 });
       const revokeMs = Date.now() - revokeStart;
       expect(revokeMs).toBeLessThan(5_000);
