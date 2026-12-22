@@ -688,3 +688,17 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - 未验证：发布版 APK 的启动。本机模拟器是 x86_64，靠翻译跑 arm64，`libtailscale.so` 里读 ARM 寄存器的指令触发 SIGILL；0.1.5 的 APK 在同一处崩，两版该文件逐字节相同。手机界面与流程在模拟器上用 NSH 测试宿主验证过（不含 `libtailscale.so` 的初始化）。
 - 发布后更正：发布页写明 0.1.1 及更早的 Core 说不出自己忙不忙，macOS 与 Linux 上会被直接中断，Windows 上安装目录外的要手动关。应用内更新提示（`packaging/notes/`，随标签签进 `latest.json`）仍写「正忙时等空闲再换」，对这些旧 Core 不成立，改它要重新发版，留到下一版。
 - 未做：应用内更新 0.1.5 → 0.1.6 的实机核对，本机运行着用户的 0.1.5，更新由用户触发。
+
+### 98. 长模型名看得全：桌面悬停出全名，手机换行（T200，0.1.7） — `[x]`
+
+- `composer/Composer.test.tsx` T200：桌面菜单行、下拉按钮与胶囊三处悬停出全名，装得下的名字没有提示；iOS 与 Android 布局上菜单换行且每行都在菜单里。Windows 真窗口与 Android 模拟器截图。
+- 手机上底部胶囊仍一行，点开面板看全名。看不到全名的两处：手机离线时胶囊按不开；追问里已停用的会话模型仍一行（全名在同一会话的输入区面板与读屏里）。
+- 全量：Windows 854/854（打标签前，应用代码与标签相同）；发布提交 `fcec006` 上 Omarchy 与 Mac 各 855 过、1 跳过。
+
+### 99. 发布 0.1.7 — `[x]`
+
+- 流水线 50980702784（签名 tag `v0.1.7`，提交 `fcec006`）：ios、windows、macos、linux、manifest 全部成功；本机用同一提交打的 Android 包上传后重跑 manifest 成功。
+- `latest.json`：版本 0.1.7，含 windows-x86_64、macos-aarch64、android 三项；三个文件都下载过，Windows 与 macOS 的大小与 sha256 相符（android 一项没有这两个字段）。发布页 10 个附件都可下载，`releases/latest` 指向 `v0.1.7`，正文与应用内更新提示（中英）由 writer 写，都写明 0.1.1 及更早的 Core 怎么处理。
+- TestFlight：0.1.7 build 1，VALID。Android：`versionName` 0.1.7，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.6 相同。
+- 启动实测：发布的 AppImage 在 Omarchy（隔离的用户目录）2 秒内拉起 0.1.7 的 Core 并连上。Windows 与 macOS 的 0.1.7 包没有启动实测，启动路径的代码与 0.1.6 相同（第 96 条）。
+- 未验证：发布版 APK 在真 ARM 手机上的启动（原因见第 97 条）；应用内更新到 0.1.7。
