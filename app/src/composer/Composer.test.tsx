@@ -1,14 +1,16 @@
 import { expect, open, test } from "nsh/test";
+import { openSetup } from "./openSetup";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
 
 test("draft mode: agent/model menu expands in place with only enabled agents, updates selection, and returns focus", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
-  await app.waitFor("id:composer-agent");
-  expect(app.shows("text:Claude Code / Opus 5.5")).toBe(true);
+  await app.waitFor("id:composer-setup");
+  expect(app.shows("text:Claude Code · Opus 5.5")).toBe(true);
   expect(app.shows("id:composer-stop")).toBe(false);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   expect(app.shows("text:Opus 5.5")).toBe(true);
@@ -16,23 +18,25 @@ test("draft mode: agent/model menu expands in place with only enabled agents, up
   expect(app.shows("role:menuitem[Sonnet 5.5, sonnet]")).toBe(true);
   expect(app.shows("text:OpenCode")).toBe(true);
   expect(app.shows("text:Codex")).toBe(false);
+  await openSetup(app);
   expect(app.accessibility("id:composer-agent")!.expanded).toBe(true);
   expect(app.spanStyle("text:Sonnet 5.5").lineHeight).toBe(16);
 
   await app.press("id:composer-agent:item:1");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / Sonnet 5.5")).toBe(true);
+  expect(app.shows("text:Claude Code · Sonnet 5.5")).toBe(true);
   expect(app.shows("text:pick:claude/sonnet")).toBe(true);
   await app.keyboard.press("enter");
   await app.waitFor("id:composer-agent:menu");
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / Sonnet 5.5")).toBe(true);
+  expect(app.shows("text:Claude Code · Sonnet 5.5")).toBe(true);
 });
 
 test("draft mode: Escape and outside press close the open menu and restore focus to the trigger", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.keyboard.press("escape");
@@ -41,23 +45,29 @@ test("draft mode: Escape and outside press close the open menu and restore focus
   await app.waitFor("id:composer-agent:menu");
 
   await app.press("id:fixture", { position: { x: 400, y: 120 } });
-  await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  await app.waitUntil(() => !app.shows("id:composer-agent:menu") && !app.shows("id:composer-setup:panel"));
   await app.keyboard.press("enter");
-  await app.waitFor("id:composer-agent:menu");
+  await app.waitFor("id:composer-setup:panel");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:composer-setup:panel"));
 });
 
 test("reduced motion: menu opens, rapid double-press cancels opening, and selection stays visible", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, clock: {}, reducedMotion: true, storage: { scenario: "draft" } });
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
   app.clock!.pause();
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.clock!.runFor(30);
   expect(app.shows("id:composer-agent:menu")).toBe(false);
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.clock!.runFor(200);
   expect(app.shows("id:composer-agent:menu")).toBe(false);
+  await openSetup(app);
   expect(app.viewStyle("id:composer-agent")!.opacity).toBe(1);
 
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.clock!.runFor(160);
   expect(app.shows("id:composer-agent:menu")).toBe(true);
@@ -65,6 +75,7 @@ test("reduced motion: menu opens, rapid double-press cancels opening, and select
   await app.press("id:composer-agent:item:2");
   await app.clock!.runFor(160);
   expect(app.shows("id:composer-agent:menu")).toBe(false);
+  await openSetup(app);
   expect(app.viewStyle("id:composer-agent")!.opacity).toBe(1);
   expect(app.shows("text:OpenCode")).toBe(true);
   expect(app.shows("text:pick:opencode/")).toBe(true);
@@ -73,6 +84,7 @@ test("reduced motion: menu opens, rapid double-press cancels opening, and select
 test("checking Swarm adds a workflow dropdown defaulting to the default workflow beside the agent/model picker that picks main, and New resets all draft fields", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft-readonly-send" } });
   await app.waitFor("role:checkbox[Swarm]");
+  await openSetup(app);
   expect(app.shows("id:composer-agent")).toBe(true);
   expect(app.shows("id:composer-workflow")).toBe(false);
 
@@ -82,6 +94,7 @@ test("checking Swarm adds a workflow dropdown defaulting to the default workflow
   await app.press("role:checkbox[Goal]");
   await app.press("role:checkbox[Swarm]");
   await app.waitFor("id:composer-workflow");
+  await openSetup(app);
   expect(app.shows("id:composer-agent")).toBe(true);
   expect(app.shows("text:ely")).toBe(true);
 
@@ -92,7 +105,7 @@ test("checking Swarm adds a workflow dropdown defaulting to the default workflow
   expect(app.shows("text:wf:fast")).toBe(true);
 
   await app.press("id:btn-new");
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
   expect(app.shows("text:goal:false")).toBe(true);
   expect(app.shows("text:swarm:false")).toBe(true);
   expect(app.shows("text:wf:")).toBe(true);
@@ -118,21 +131,21 @@ test("typing enables Send, preserves indentation and trailing newlines, isolates
 
   await app.press("id:btn-hold-send");
   await app.press("id:composer-send");
-  await app.waitUntil(() => app.accessibility("id:composer-agent")!.disabled === true);
+  await app.waitUntil(() => app.accessibility("id:composer-setup")!.disabled === true);
   expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
   expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(true);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
   await app.press("id:btn-reject-send");
-  await app.waitUntil(() => app.accessibility("id:composer-agent")!.disabled === false);
+  await app.waitUntil(() => app.accessibility("id:composer-setup")!.disabled === false);
   expect(app.shows("text:sent:none")).toBe(true);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(false);
 
   await app.press("id:composer-send");
-  await app.waitUntil(() => app.accessibility("id:composer-agent")!.disabled === true);
+  await app.waitUntil(() => app.accessibility("id:composer-setup")!.disabled === true);
   await app.press("id:btn-resolve-send");
   await app.waitFor('text:sent:s1:"Ship it"');
-  expect(app.accessibility("id:composer-agent")!.disabled).toBe(false);
+  expect(app.accessibility("id:composer-setup")!.disabled).toBe(false);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
   const app2 = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
@@ -146,18 +159,20 @@ test("typing enables Send, preserves indentation and trailing newlines, isolates
 
 test("long virtualized menu scrolls to selected off-viewport item on open, keeps focus, and supports arrow navigation", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "long-menu" } });
-  await app.waitFor("id:composer-agent");
-  expect(app.shows("text:Claude Code / m80")).toBe(true);
+  await app.waitFor("id:composer-setup");
+  expect(app.shows("text:Claude Code · m80")).toBe(true);
 
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.waitFor("id:composer-agent:item:80");
   await app.keyboard.press("arrowdown");
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / m81")).toBe(true);
+  expect(app.shows("text:Claude Code · m81")).toBe(true);
   expect(app.shows("text:pick:claude/m81")).toBe(true);
 
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.waitFor("id:composer-agent:item:81");
@@ -165,22 +180,23 @@ test("long virtualized menu scrolls to selected off-viewport item on open, keeps
   await app.waitFor("id:composer-agent:item:0");
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / m0")).toBe(true);
+  expect(app.shows("text:Claude Code · m0")).toBe(true);
   expect(app.shows("text:pick:claude/m0")).toBe(true);
 });
 
 test("opening the menu refreshes catalogs; removing the focused model while open removes it and moves focus to an adjacent item", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
   await app.press("id:btn-drop-refresh");
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
-  expect(app.shows("text:refreshes:1")).toBe(true);
+  expect(app.shows("text:refreshes:2")).toBe(true);
   await app.waitUntil(() => !app.shows("text:Opus 5.5"));
   expect(app.shows("id:composer-agent:menu")).toBe(true);
   await app.keyboard.press("enter");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.shows("text:Claude Code / Sonnet 5.5")).toBe(true);
+  expect(app.shows("text:Claude Code · Sonnet 5.5")).toBe(true);
   expect(app.shows("text:pick:claude/sonnet")).toBe(true);
 });
 
@@ -218,12 +234,13 @@ test("Send and Stop take the keyboard: Tab reaches them past disabled controls, 
 
 test("offline disables every control and closes an open menu", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.press("id:btn-offline");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
-  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-setup")!.disabled).toBe(true);
   expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(true);
   expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
@@ -237,24 +254,29 @@ test("Worker thread is read-only and renders no composer", async () => {
 
 test("cached thinking levels show a Level picker only for matching cached models, reset on model switch, and stay in Swarm", async () => {
   const plain = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
-  await plain.waitFor("id:composer-agent");
+  await plain.waitFor("id:composer-setup");
+  await openSetup(plain);
   expect(plain.shows("id:composer-level")).toBe(false);
 
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft-levels" } });
+  await openSetup(app);
   await app.waitFor("id:composer-level");
-  expect(app.shows("id:composer-level >> text:Level")).toBe(true);
+  expect(app.shows("id:composer-level >> text:Default")).toBe(true);
   expect(app.shows("text:level:none")).toBe(true);
 
+  await openSetup(app);
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   expect(app.accessibility("id:composer-level:item:0")!.label).toBe("Default");
   expect(app.accessibility("id:composer-level:item:3")!.label).toBe("High");
   await app.press("id:composer-level:item:3");
   await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await openSetup(app);
   expect(app.shows("id:composer-level >> text:High")).toBe(true);
   expect(app.shows("text:level:high")).toBe(true);
 
   // Returning to Default clears the draft level.
+  await openSetup(app);
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   await app.press("id:composer-level:item:0");
@@ -262,23 +284,29 @@ test("cached thinking levels show a Level picker only for matching cached models
   expect(app.shows("text:level:none")).toBe(true);
 
   // Pick High again, then switch to sonnet (whose levels are not cached): picker hides and level resets.
+  await openSetup(app);
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   await app.press("id:composer-level:item:3");
   await app.waitFor("text:level:high");
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.press("id:composer-agent:item:1");
+  await openSetup(app);
   await app.waitUntil(() => !app.shows("id:composer-level"));
   expect(app.shows("text:level:none")).toBe(true);
 
   // Switch back to opus, then toggle Swarm: the level picker stays, since the chosen model is main.
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.press("id:composer-agent:item:0");
+  await openSetup(app);
   await app.waitFor("id:composer-level");
   await app.press("role:checkbox[Swarm]");
   await app.waitFor("id:composer-workflow");
+  await openSetup(app);
   expect(app.shows("id:composer-level")).toBe(true);
 });
 
@@ -313,10 +341,10 @@ test("Flow content column and Composer card share exact left edge and width at 3
 
 test("empty Agent/Workflow pickers stay disabled unless failed, then recover only their own catalog without refetching once loaded", async () => {
   const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "empty-recovery" } });
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
   // While loading or loaded with 0 enabled agents, empty picker is disabled and cannot be pressed to fire requests.
-  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
-  expect(app.enabled("id:composer-agent")).toBe(false);
+  expect(app.accessibility("id:composer-setup")!.disabled).toBe(true);
+  expect(app.enabled("id:composer-setup")).toBe(false);
   expect(app.shows("text:recover:0/0")).toBe(true);
 
   // Same for empty Workflow picker when not in failed state.
@@ -326,16 +354,20 @@ test("empty Agent/Workflow pickers stay disabled unless failed, then recover onl
   expect(app.enabled("id:composer-workflow")).toBe(false);
   expect(app.shows("text:recover:0/0")).toBe(true);
   await app.press("role:checkbox[Swarm]");
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
 
   // Once catalog load fails (`canRecover*` becomes true), pickers enable and recover only their own catalog.
   await app.press("id:btn-fail-catalogs");
-  await app.waitUntil(() => app.accessibility("id:composer-agent")!.disabled === false);
+  await app.waitUntil(() => app.accessibility("id:composer-setup")!.disabled === false);
+  await openSetup(app);
+  expect(app.shows("text:recover:0/0")).toBe(true);
   await app.press("id:composer-agent");
   await app.waitFor("text:recover:1/0");
-  await app.waitFor("id:composer-agent >> text:Claude Code / Opus 5.5");
+  await openSetup(app);
+  await app.waitFor("id:composer-agent >> text:Claude Code · Opus 5.5");
 
   // Once loaded, opening Agent picker opens the menu without firing another recovery or workflow fetch.
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   expect(app.shows("text:recover:1/0")).toBe(true);

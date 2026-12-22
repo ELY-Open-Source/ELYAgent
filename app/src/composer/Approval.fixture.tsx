@@ -91,6 +91,7 @@ function App() {
       <View testID="other-session" role="button" onPress={() => key.set("m:t")} style={{ height: space(6) }} />
       <View testID="first-session" role="button" onPress={() => key.set("m:s")} style={{ height: space(6) }} />
       <View testID="give-caps" role="button" onPress={() => agents.set(AGENTS.map((a) => ({ ...a, caps: CAPS })))} style={{ height: space(6) }} />
+      <View testID="no-agents" role="button" onPress={() => agents.set([])} style={{ height: space(6) }} />
       <Composer
         sessionKey={key}
         state={state}

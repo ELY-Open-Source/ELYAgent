@@ -9,9 +9,9 @@ test(
 
     const app = await open("../App.tsx", { width: 1200, height: 800, platform: "windows", network: "live" });
     await app.waitUntil(() => !app.shows("id:conn"), { timeout: 15000 });
-    await app.waitUntil(() => !app.accessibility("id:composer-agent")!.disabled, { timeout: 15000 });
 
     // Pick `project` via folder browser and start a 5-second main turn with `--fork --ack`.
+    await app.waitUntil(() => app.accessibility("id:new-dir")?.disabled === false, { timeout: 15000 });
     await app.press("id:new-dir");
     await app.waitFor("id:new-dir:row:project", { timeout: 10000 });
     await app.press("id:new-dir:row:project");
@@ -20,6 +20,7 @@ test(
     await app.waitUntil(() => !app.shows("id:new-dir:panel"));
 
     await app.type("id:composer-input", "long running main task");
+    await app.waitUntil(() => !app.accessibility("id:composer-send")!.disabled, { timeout: 15000 });
     await app.press("id:composer-send");
 
     // Wait until main turn is actively running (`stub: started` rendered and Stop button visible).

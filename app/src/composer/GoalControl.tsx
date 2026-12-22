@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef, type ViewStyle } from "nsh";
+import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import { TogglePill } from "../settings/controls";
@@ -26,7 +26,6 @@ export type GoalControlProps = {
   onReplace: () => void;
   limit: () => GoalLimit | null;
   onLimit: (limit: GoalLimit) => void;
-  style?: ViewStyle;
 };
 
 /** Goal toggle pill: direct checkbox on drafts or when Goal is off; shared-bounds Replace / Turn off menu when Goal is active on an existing session. */
@@ -162,7 +161,6 @@ export function GoalControl(props: GoalControlProps) {
         onMenuPress={toggleMenu}
         onLayout={(e) => box.set(e.bounds.size)}
         shellOpacity={() => (open() ? 0 : !props.disabled() ? shell : shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }))}
-        style={props.style}
       />
       {open() ? (
         <MenuPanel

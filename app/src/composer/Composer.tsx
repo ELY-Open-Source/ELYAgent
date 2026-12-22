@@ -26,6 +26,7 @@ import { Queue } from "./Queue";
 import { mention, menuWord, slashOpen, Suggest, type Skills, type SkillsState } from "./Suggest";
 import { createComposerState, type ComposerState } from "./state";
 import { sendKeys, type SendKey } from "../commands/shortcuts";
+import { Setup, SetupRow } from "./Setup";
 import { SwarmControl } from "./SwarmControl";
 
 export type ComposerProps = {
@@ -121,8 +122,8 @@ const INSET = platform.desktop ? space(3) : space(4);
 const QUEUE_INSET = platform.desktop ? space(3) : space(4);
 /** The side of Send and Stop. */
 const KEY = platform.desktop ? space(7) : space(9);
-/** Optical alignment on desktop rows so TogglePill aligns flush with Picker edges when wrapping. */
-const PILL_MARGIN = platform.desktop ? ({ marginLeft: -space(2), marginRight: space(2) } as const) : undefined;
+/** The narrowest desktop pickers row that stays one row. */
+const ONE_ROW = 480;
 /** Sentinel menu item for turning Swarm off inside an existing Swarm session's workflow menu. */
 const SWARM_OFF = "\u001f:swarm-off";
 
@@ -605,7 +606,7 @@ export function Composer(props: ComposerProps) {
   const slot = computed((): "approval" | "menu" | "queue" | "notes" | "pickers" | null =>
     !compact() ? null : asking() !== null ? "approval" : noteStop() !== null ? "notes" : asked() !== null ? "menu" : editing() ? "queue" : hasNotes() ? "notes" : "pickers",
   );
-  /** The pickers' row width: off a compact height they wrap within it, on one they scroll sideways in one row. */
+  /** The pickers' row width: a desktop row of at least ONE_ROW shortens their names instead of wrapping; on a phone they wrap within it, or scroll sideways in one row on a compact height. */
   const pickersW = signal(0);
   effect(() => {
     if (!attachErrors().length && queueError() === null && noteStop() === null) notesH.set(0);
@@ -676,39 +677,86 @@ export function Composer(props: ComposerProps) {
       {showChips() && (compact() || asking() !== null || !chipsShown()) ? badge("composer-attachments-count", "attach", shown().length, t("queue.files", { n: shown().length })) : null}
     </>
   );
-  const pickers = () => (
+  const agentLabel = () => t(props.locked() ? "composer.model" : "composer.agent");
+  const canRecoverAgents = () => !props.locked() && Boolean(props.onRefreshAgents) && (props.canRecoverAgents ? props.canRecoverAgents() : true);
+  const configOff = () => (props.locked() ? !canEditExistingConfig() : draftSending() || !props.online());
+  const agentOff = () => configOff() || (activeAgentChoices().length === 0 && !canRecoverAgents());
+  const levelOff = () => configOff() || (props.locked() && availableLevels().length === 0);
+  const setupOff = () => agentOff() && (!showLevel() || levelOff()) && (!props.onPermission || configOff());
+  /** The permission mode shows once it is not the default, as the button is all that tells it while the panel is closed. */
+  const modeParts = () => (props.onPermission && permission() !== "auto" ? [t(`composer.permission.${permission()}`)] : []);
+  const setupParts = (agent: string | null) => [agent || t("composer.agent.none"), showLevel() ? levelDisplay() : "", ...modeParts()].filter(Boolean);
+  const setupRows = () => (
     <>
-      {props.lead?.()}
-      <Picker
-        testID="composer-agent"
-        label={() => (props.locked() ? t("composer.model") : t("composer.agent"))}
-        display={agentDisplay}
-        empty={() => t("composer.agent.none")}
-        items={activeAgentChoices}
-        spoken={agentSpoken}
-        value={agentValue}
-        disabled={() => (props.locked() ? !canEditExistingConfig() || sameAgentChoices().length === 0 : draftSending() || !props.online())}
-        onSelect={selectAgent}
-        onOpen={props.onRefresh}
-        onEmptyPress={props.onRefreshAgents ? () => { if (!props.locked()) props.onRefreshAgents?.(); } : undefined}
-        canRecover={props.canRecoverAgents ? () => !props.locked() && Boolean(props.canRecoverAgents?.()) : () => !props.locked()}
-        resetKey={props.sessionKey}
-        online={props.online}
-      />
-      {showLevel() ? (
+      <SetupRow label={agentLabel()}>
         <Picker
-          testID="composer-level"
-          label={() => t("composer.level")}
-          display={levelDisplay}
-          empty={() => t("composer.level")}
-          items={levelItems}
-          value={() => resolvedLevel() ?? DEFAULT_LEVEL}
-          disabled={() => (props.locked() ? !canEditExistingConfig() || availableLevels().length === 0 : draftSending() || !props.online())}
-          onSelect={selectLevel}
+          testID="composer-agent"
+          label={agentLabel}
+          display={agentDisplay}
+          empty={() => t("composer.agent.none")}
+          items={activeAgentChoices}
+          spoken={agentSpoken}
+          value={agentValue}
+          disabled={agentOff}
+          onSelect={selectAgent}
+          onOpen={props.onRefresh}
+          onEmptyPress={props.onRefreshAgents}
+          canRecover={canRecoverAgents}
           resetKey={props.sessionKey}
           online={props.online}
         />
+      </SetupRow>
+      {showLevel() ? (
+        <SetupRow label={t("composer.level")}>
+          <Picker
+            testID="composer-level"
+            label={() => t("composer.level")}
+            display={() => levelDisplay() || t("composer.level.default")}
+            empty={() => t("composer.level")}
+            items={levelItems}
+            value={() => resolvedLevel() ?? DEFAULT_LEVEL}
+            disabled={levelOff}
+            onSelect={selectLevel}
+            resetKey={props.sessionKey}
+            online={props.online}
+          />
+        </SetupRow>
       ) : null}
+      {props.onPermission ? (
+        <SetupRow label={t("composer.permission")}>
+          <Picker
+            testID="composer-permission"
+            label={() => t("composer.permission")}
+            display={() => t(`composer.permission.${permission()}`)}
+            empty={() => t("composer.permission")}
+            items={permissionItems}
+            value={permission}
+            disabled={configOff}
+            onSelect={(v) => void selectPermission(v)}
+            resetKey={props.sessionKey}
+            online={props.online}
+          />
+        </SetupRow>
+      ) : null}
+    </>
+  );
+  const pickers = () => (
+    <>
+      {props.lead?.()}
+      <Setup
+        testID="composer-setup"
+        label={agentLabel}
+        shown={() => setupParts(agentDisplay()).join(" · ")}
+        spoken={() => setupParts(agentSpoken()).join(", ")}
+        muted={() => resolvedAgent() === null}
+        disabled={setupOff}
+        onOpen={props.onRefresh}
+        width={pickersW}
+        resetKey={props.sessionKey}
+        online={props.online}
+      >
+        {setupRows}
+      </Setup>
       <Picker
         testID="composer-workflow"
         label={() => t("composer.workflow")}
@@ -734,49 +782,36 @@ export function Composer(props: ComposerProps) {
           setAccessibilityFocus(swarmTrigger);
         }}
       />
-      {props.onPermission ? (
-        <Picker
-          testID="composer-permission"
-          label={() => t("composer.permission")}
-          display={() => t(`composer.permission.${permission()}`)}
-          empty={() => t("composer.permission")}
-          items={permissionItems}
-          value={permission}
-          disabled={() => (props.locked() ? !canEditExistingConfig() : draftSending() || !props.online())}
-          onSelect={(v) => void selectPermission(v)}
-          resetKey={props.sessionKey}
+      <View testID="composer-switches" style={{ flexDirection: "row", flexShrink: 0 }}>
+        <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none", borderWidth: 1, borderColor: hairline(), borderRadius: radius.control }} />
+        <GoalControl
+          sessionKey={props.sessionKey}
+          locked={props.locked}
+          checked={goalChecked}
+          running={() => props.status() === "running" && !props.retrying?.()}
+          disabled={() => !props.online() || goalPending() || configPending() || swarmPending() || draftSending()}
           online={props.online}
+          onToggle={(next) => void toggleGoal(next)}
+          onReplace={() => void toggleGoal(true, true)}
+          limit={() => props.goalLimit?.() ?? null}
+          onLimit={(limit) => void toggleGoal(true, false, limit)}
         />
-      ) : null}
-      <GoalControl
-        sessionKey={props.sessionKey}
-        locked={props.locked}
-        checked={goalChecked}
-        running={() => props.status() === "running" && !props.retrying?.()}
-        disabled={() => !props.online() || goalPending() || configPending() || swarmPending() || draftSending()}
-        online={props.online}
-        onToggle={(next) => void toggleGoal(next)}
-        onReplace={() => void toggleGoal(true, true)}
-        limit={() => props.goalLimit?.() ?? null}
-        onLimit={(limit) => void toggleGoal(true, false, limit)}
-        style={PILL_MARGIN}
-      />
-      <SwarmControl
-        sessionKey={props.sessionKey}
-        locked={props.locked}
-        checked={swarmChecked}
-        disabled={() => draftSending() || !props.online()}
-        online={props.online}
-        canEditExisting={canEditExistingSwarm}
-        items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
-        canRecover={props.canRecoverWorkflows}
-        onRefresh={props.onRefresh}
-        onRefreshWorkflows={props.onRefreshWorkflows}
-        onDraftToggle={toggleDraftSwarm}
-        onSessionSwarm={(wf) => void updateSwarm(wf)}
-        triggerRef={(el) => (swarmTrigger = el)}
-        style={PILL_MARGIN}
-      />
+        <SwarmControl
+          sessionKey={props.sessionKey}
+          locked={props.locked}
+          checked={swarmChecked}
+          disabled={() => draftSending() || !props.online()}
+          online={props.online}
+          canEditExisting={canEditExistingSwarm}
+          items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
+          canRecover={props.canRecoverWorkflows}
+          onRefresh={props.onRefresh}
+          onRefreshWorkflows={props.onRefreshWorkflows}
+          onDraftToggle={toggleDraftSwarm}
+          onSessionSwarm={(wf) => void updateSwarm(wf)}
+          triggerRef={(el) => (swarmTrigger = el)}
+        />
+      </View>
       {compact() ? null : badges()}
     </>
   );
@@ -927,7 +962,9 @@ export function Composer(props: ComposerProps) {
           </View>
           <View testID="composer-controls" onLayout={(e) => controlsH.set(e.bounds.size.height)} style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2), display: compact() && slot() !== "pickers" ? "none" : "flex" }}>
             {platform.desktop ? (
-              <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space(4), minHeight: row.control }}>{pickers()}</View>
+              <View onLayout={(e) => pickersW.set(e.bounds.size.width)} style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: pickersW() < ONE_ROW ? "wrap" : "nowrap", alignItems: "center", columnGap: space(3), minHeight: row.control }}>
+                {pickers()}
+              </View>
             ) : (
               <Scroll
                 testID="composer-pickers"

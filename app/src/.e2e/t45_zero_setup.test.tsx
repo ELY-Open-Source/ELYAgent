@@ -20,9 +20,9 @@ test(
     });
 
     await app.waitUntil(() => !app.shows("id:conn"), { timeout: 15000 });
-    await app.waitUntil(() => !app.accessibility("id:composer-agent")!.disabled, { timeout: 15000 });
     expect(icons).toEqual([IDLE]);
 
+    await app.waitUntil(() => app.accessibility("id:new-dir")?.disabled === false, { timeout: 15000 });
     await app.press("id:new-dir");
     await app.waitFor("id:new-dir:row:project-zero", { timeout: 10000 });
     await app.press("id:new-dir:row:project-zero");
@@ -31,6 +31,7 @@ test(
     await app.waitUntil(() => !app.shows("id:new-dir:panel"));
 
     await app.type("id:composer-input", "hello zero setup");
+    await app.waitUntil(() => !app.accessibility("id:composer-send")!.disabled, { timeout: 15000 });
     await app.press("id:composer-send");
 
     await app.waitUntil(() => app.texts().includes("stub: hello zero setup"), { timeout: 20000 });

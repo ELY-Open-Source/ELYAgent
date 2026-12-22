@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { openSetup } from "./openSetup";
 import { draftPermission, offersPlan } from "./model";
 import { answers, askDetail, askTitle, asksFrom } from "./Approval";
 
@@ -7,8 +8,10 @@ const VIEW = { width: 960, height: 640, platform: "windows" } as const;
 test("the permission picker sets a draft's mode and an open session's mode, showing the chosen name", async () => {
   for (const scenario of ["draft", "session"]) {
     const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario } });
+    await openSetup(app);
     await app.waitFor("id:composer-permission");
     expect(app.shows("text:Auto")).toBe(true);
+    await openSetup(app);
     await app.press("id:composer-permission");
     await app.waitFor("id:composer-permission:menu");
     expect(app.shows("text:Ask")).toBe(true);
@@ -24,7 +27,7 @@ test("pending requests replace the input card, step 1/N, answer by the agent's o
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
   await app.waitFor("id:approval");
   expect(app.shows("id:composer-card")).toBe(false);
-  expect(app.shows("id:composer-permission")).toBe(false);
+  expect(app.shows("id:composer-setup")).toBe(false);
   expect(app.shows("text:Needs your response")).toBe(true);
   expect(app.shows("text:1/4")).toBe(true);
   expect(app.shows("text:touch notes.txt")).toBe(true);
@@ -135,6 +138,7 @@ test("T134 T82④: answers sends one answer per key at a time and keeps only the
 
 test("an agent whose caps list no plan mode is not offered Plan", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "planless" } });
+  await openSetup(app);
   await app.waitFor("id:composer-permission");
   await app.press("id:composer-permission");
   await app.waitFor("id:composer-permission:menu");
@@ -144,6 +148,7 @@ test("an agent whose caps list no plan mode is not offered Plan", async () => {
 
 test("a draft's Plan, picked before caps load, shows as Auto once caps arrive without a plan mode", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
+  await openSetup(app);
   await app.waitFor("id:composer-permission");
   await app.press("id:composer-permission");
   await app.waitFor("id:composer-permission:menu");
@@ -152,7 +157,29 @@ test("a draft's Plan, picked before caps load, shows as Auto once caps arrive wi
   await app.waitUntil(() => app.shows("text:Plan"));
   await app.press("id:give-caps");
   await app.waitUntil(() => !app.shows("text:Plan"));
-  expect(app.shows("text:Auto")).toBe(true);
+  await openSetup(app);
+  expect(app.shows("id:composer-permission >> text:Auto")).toBe(true);
+});
+
+test("a draft with no agent to pick still shows its permission mode on the agent button and lets it change", async () => {
+  const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
+  await openSetup(app);
+  await app.press("id:composer-permission");
+  await app.waitFor("id:composer-permission:menu");
+  await app.press("id:composer-permission:item:1");
+  await app.waitFor("text:permission:ask");
+  await app.keyboard.press("escape");
+  await app.press("id:no-agents");
+  await app.waitFor("id:composer-setup >> text:No enabled agents · Ask");
+  const setup = app.accessibility("id:composer-setup")!;
+  expect([setup.disabled, setup.value]).toEqual([false, "No enabled agents, Ask"]);
+  await openSetup(app);
+  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  await app.press("id:composer-permission");
+  await app.waitFor("id:composer-permission:menu");
+  await app.press("id:composer-permission:item:0");
+  await app.waitFor("text:permission:auto");
+  await app.waitFor("id:composer-setup >> text:No enabled agents");
 });
 
 test("askDetail shows the input exactly: a string as it is, arrays kept apart, every field kept; askTitle keeps a question whole", () => {

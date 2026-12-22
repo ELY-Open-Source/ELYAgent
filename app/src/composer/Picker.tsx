@@ -52,11 +52,12 @@ export const MAX_MENU_WIDTH = 360;
 export const MENU_MARGIN = space(3);
 /** A menu button's page x and width. */
 export type Spot = { x: number; width: number };
-/** A menu grows from its button's left edge, or from its right edge when the right lacks the widest menu and the left has more room; `room` keeps it inside the window, which NSH 0.9.0's Windows host does not do across. */
+/** A menu grows from its button's left edge, or from its right edge when the right lacks the widest menu and the left has more room; `room` keeps it inside the window, also from a button scrolled partly out of it, which NSH 0.9.0's Windows host does not do across. */
 export function menuSide(at: Spot) {
   const right = windowSize().width - MENU_MARGIN - at.x;
   const left = at.x + at.width - MENU_MARGIN;
-  return right < MAX_MENU_WIDTH && left > right ? { align: "end" as const, room: Math.min(MAX_MENU_WIDTH, left) } : { align: "start" as const, room: Math.min(MAX_MENU_WIDTH, right) };
+  const widest = Math.min(MAX_MENU_WIDTH, windowSize().width - 2 * MENU_MARGIN);
+  return right < MAX_MENU_WIDTH && left > right ? { align: "end" as const, room: Math.min(widest, left) } : { align: "start" as const, room: Math.min(widest, right) };
 }
 /** Where a menu button sits; `locate(onReady)` checks generation and runs `onReady` in the same microtask; `reposition()` refreshes coordinates without cancelling pending opens. */
 export function spotOf(trigger: () => Pick<ViewRef, "measure"> | undefined) {

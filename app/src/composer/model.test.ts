@@ -32,8 +32,8 @@ test("agentChoices keeps only installed, enabled, usable agents and their enable
   ];
   const choices = agentChoices(agents);
   expect(choices.map((c) => ({ agent: c.agent, model: c.model, group: c.group, display: c.display }))).toEqual([
-    { agent: "claude", model: "opus", group: "Claude Code", display: "Claude Code / opus" },
-    { agent: "claude", model: "sonnet", group: "Claude Code", display: "Claude Code / sonnet" },
+    { agent: "claude", model: "opus", group: "Claude Code", display: "Claude Code · opus" },
+    { agent: "claude", model: "sonnet", group: "Claude Code", display: "Claude Code · sonnet" },
     { agent: "opencode", model: null, group: null, display: "OpenCode" },
   ]);
 });
@@ -43,17 +43,17 @@ test("a model shows the agent's name for it, its id while the catalog lacks it o
   expect(["opus", "a", "b", "blank", "gone"].map((id) => modelName(catalog, id))).toEqual(["Opus 5.5", "a", "b", "blank", "gone"]);
   expect([modelName(null, "opus"), modelSpoken(catalog, "opus"), modelSpoken(catalog, "a")]).toEqual(["opus", "Opus 5.5, opus", "a"]);
   const claude = { ...mkAgent("claude", "Claude Code", { models: ["opus"] }), catalog };
-  expect(agentChoices([claude]).map((c) => [c.model, c.label, c.spoken, c.display])).toEqual([["opus", "Opus 5.5", "Opus 5.5, opus", "Claude Code / Opus 5.5"]]);
-  expect(formatAgentChoice("claude", "opus", [claude])).toBe("Claude Code / Opus 5.5");
+  expect(agentChoices([claude]).map((c) => [c.model, c.label, c.spoken, c.display])).toEqual([["opus", "Opus 5.5", "Opus 5.5, opus", "Claude Code · Opus 5.5"]]);
+  expect(formatAgentChoice("claude", "opus", [claude])).toBe("Claude Code · Opus 5.5");
   const off = { ...claude, enabled: { ...claude.enabled, models: [] } };
   expect([spokenAgentChoice("claude", "opus", [off]), spokenAgentChoice("claude", null, [off]), spokenAgentChoice("gone", "x", [])]).toEqual(["Claude Code, Opus 5.5, opus", "Claude Code", "gone, x"]);
 });
 
 test("formatAgentChoice uses agent display name when known and falls back to id", () => {
   const agents = [mkAgent("claude", "Claude Code")];
-  expect(formatAgentChoice("claude", "opus", agents)).toBe("Claude Code / opus");
+  expect(formatAgentChoice("claude", "opus", agents)).toBe("Claude Code · opus");
   expect(formatAgentChoice("claude", null, agents)).toBe("Claude Code");
-  expect(formatAgentChoice("custom", "v2", agents)).toBe("custom / v2");
+  expect(formatAgentChoice("custom", "v2", agents)).toBe("custom · v2");
   expect(formatAgentChoice("custom", undefined, agents)).toBe("custom");
 });
 
@@ -72,9 +72,9 @@ test("pickAgent keeps exact match, falls back to same agent, then first enabled 
     mkAgent("claude", "Claude Code", { models: ["opus", "sonnet"] }),
     mkAgent("opencode", "OpenCode"),
   ]);
-  expect(pickAgent(choices, "claude", "sonnet")?.display).toBe("Claude Code / sonnet");
-  expect(pickAgent(choices, "claude", "removed")?.display).toBe("Claude Code / opus");
-  expect(pickAgent(choices, "gone", null)?.display).toBe("Claude Code / opus");
+  expect(pickAgent(choices, "claude", "sonnet")?.display).toBe("Claude Code · sonnet");
+  expect(pickAgent(choices, "claude", "removed")?.display).toBe("Claude Code · opus");
+  expect(pickAgent(choices, "gone", null)?.display).toBe("Claude Code · opus");
   expect(pickAgent([], "claude", null)).toBeNull();
 });
 

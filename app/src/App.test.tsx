@@ -13,7 +13,7 @@ test("without Core the sidebar reports unavailable service with a retry button",
   expect(app.shows("id:new-machine")).toBe(false);
   expect(app.accessibility("id:new-dir")!.disabled).toBe(true);
   expect(app.shows("id:composer")).toBe(true);
-  expect(app.accessibility("id:composer-agent")!.disabled).toBe(true);
+  expect(app.accessibility("id:composer-setup")!.disabled).toBe(true);
   expect(app.accessibility("role:checkbox[Goal]")!.disabled).toBe(true);
   expect(app.accessibility("role:checkbox[Swarm]")!.disabled).toBe(true);
 });
@@ -104,7 +104,7 @@ test("settings replaces the sidebar with the settings directory, switches langua
   expect(app.layout("id:settings-sidebar")!.x).toBeGreaterThanOrEqual(app.layout("id:sidebar")!.x);
   expect(app.layout("id:settings-tab-agents")!.y).toBe(app.layout("id:settings-tab-connection")!.y + 28);
 
-  await app.press("id:settings-tab-language");
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:lang-zh-CN");
   await app.press("id:lang-zh-CN");
   await app.waitFor("text:设置");
@@ -184,8 +184,8 @@ test("Windows frameless WindowBar renders flush right caption controls, toggles 
 
   // Switch locale live and verify localized caption accessible names.
   await app.press("id:open-settings");
-  await app.waitFor("id:settings-tab-language");
-  await app.press("id:settings-tab-language");
+  await app.waitFor("id:settings-tab-general");
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:lang-zh-CN");
   await app.press("id:lang-zh-CN");
   await app.waitUntil(() => app.accessibility("id:window-close")!.label === "关闭");

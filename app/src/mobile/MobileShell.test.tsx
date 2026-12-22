@@ -1,4 +1,5 @@
 import { expect, open, test, type App } from "nsh/test";
+import { openSetup } from "../composer/openSetup";
 import { inflateSync } from "zlib";
 import { swipeBackDecision } from "./MobileShell";
 
@@ -431,19 +432,22 @@ test("MobileShell draft with real 312pt keyboard on 320x640 phone keeps Extra Hi
   await app.waitFor("id:new-session");
   await app.host.send("draft-level-mode", true);
   await app.press("id:new-session");
+  await openSetup(app);
   await app.waitFor("id:composer-level");
 
+  await openSetup(app);
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   await app.press("id:composer-level:item:2");
   await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await openSetup(app);
   expect(app.shows("id:composer-level >> text:Extra High")).toBe(true);
 
   await app.type("id:composer-input", "line one\nline two\nline three");
   await app.host.send("keyboard", 312);
   await app.wait(60);
 
-  await reachable(app, ["composer-level", "composer-goal", "composer-swarm", "composer-send"], { width: 320, height: 640, top: 24 }, 312);
+  await reachable(app, ["composer-setup", "composer-goal", "composer-swarm", "composer-send"], { width: 320, height: 640, top: 24 }, 312);
 });
 
 type Screen = { width: number; height: number; top: number };
@@ -501,11 +505,11 @@ for (const [screen, keyboard] of [
     await app.wait(60);
     expect(app.layout("id:composer-input")!.height).toBeGreaterThanOrEqual(16);
     // A compact composer gives its one extra slot to the error: the queue folds to a count in the input row and the pickers make way (V85).
-    expect([app.shows("id:queue"), app.accessibility("id:composer-queue-count")?.label, app.shows("id:composer-agent")]).toEqual([false, "Queued (10)", false]);
+    expect([app.shows("id:queue"), app.accessibility("id:composer-queue-count")?.label, app.shows("id:composer-setup")]).toEqual([false, "Queued (10)", false]);
     await reachable(app, ["composer-send", "composer-stop", "composer-input", "composer-error", "composer-queue-count"], screen, keyboard);
     await app.host.send("error", null);
-    await app.waitFor("id:composer-agent");
-    await reachable(app, ["composer-send", "composer-stop", "composer-input", "composer-queue-count", "composer-agent", "composer-permission", "composer-goal", "composer-swarm"], screen, keyboard);
+    await app.waitFor("id:composer-setup");
+    await reachable(app, ["composer-send", "composer-stop", "composer-input", "composer-queue-count", "composer-setup", "composer-goal", "composer-swarm"], screen, keyboard);
   });
 }
 
@@ -565,8 +569,8 @@ for (const [screen, keyboard] of [[{ width: 320, height: 568, top: 20 }, 288], L
       if (owner === "menu") inView(app, "suggest:src/m0.rs", "composer-suggest-rows", screen, keyboard);
       if (owner === "queue") inView(app, "queue-input:q3", "queue-list", screen, keyboard);
       if (owner === "error") await reachable(app, ["composer-error"], screen, keyboard);
-      if (owner === "pickers") await reachable(app, ["composer-agent", "composer-permission", "composer-goal", "composer-swarm"], screen, keyboard);
-      expect([app.shows("id:queue"), app.shows("id:composer-error"), app.shows("id:composer-agent")]).toEqual([owner === "queue", owner === "error", owner === "pickers"]);
+      if (owner === "pickers") await reachable(app, ["composer-setup", "composer-goal", "composer-swarm"], screen, keyboard);
+      expect([app.shows("id:queue"), app.shows("id:composer-error"), app.shows("id:composer-setup")]).toEqual([owner === "queue", owner === "error", owner === "pickers"]);
     });
   }
 }
@@ -590,6 +594,7 @@ test("on a 320x568 phone with a 288 pt keyboard a long Swarm draft keeps every p
   await app.host.send("draft-level-mode", true);
   await app.host.send("long-draft");
   await app.press("id:new-session");
+  await openSetup(app);
   await app.waitFor("id:composer-level");
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
@@ -601,7 +606,7 @@ test("on a 320x568 phone with a 288 pt keyboard a long Swarm draft keeps every p
   await app.host.send("keyboard", 288);
   await app.wait(60);
   expect(app.layout("id:composer-pickers")!.height).toBeLessThanOrEqual(36);
-  await reachable(app, ["composer-send", "new-machine", "new-dir", "composer-agent", "composer-level", "composer-workflow", "composer-permission", "composer-goal", "composer-swarm"], screen, 288);
+  await reachable(app, ["composer-send", "new-machine", "new-dir", "composer-setup", "composer-workflow", "composer-goal", "composer-swarm"], screen, 288);
 });
 
 test("acceptance 23: landscape phone (812x375) with closed keyboard keeps WorkerStrip visible so any Worker is <= 2 taps away, and hides it only while keyboard is open", async () => {
@@ -633,9 +638,9 @@ test("a 568x320 landscape phone scrolls the Settings directory to its last page 
   await app.press("id:open-settings");
   await app.waitFor("id:mobile-settings-dir");
   await app.wait(300);
-  for (let i = 0; i < 10 && app.layout("id:settings-tab-language")!.y + app.layout("id:settings-tab-language")!.height > 320 - 21; i++) await app.scroll("id:mobile-settings-scroll", 200);
-  expect(app.layout("id:settings-tab-language")!.y + app.layout("id:settings-tab-language")!.height).toBeLessThanOrEqual(320 - 21);
-  await app.press("id:settings-tab-language");
+  for (let i = 0; i < 10 && app.layout("id:settings-tab-general")!.y + app.layout("id:settings-tab-general")!.height > 320 - 21; i++) await app.scroll("id:mobile-settings-scroll", 200);
+  expect(app.layout("id:settings-tab-general")!.y + app.layout("id:settings-tab-general")!.height).toBeLessThanOrEqual(320 - 21);
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:mobile-settings-page");
 });
 

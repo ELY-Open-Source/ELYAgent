@@ -30,11 +30,8 @@ test(
     await app.waitFor("id:new-session", { timeout: 20000 });
     await app.press("id:new-session");
     await app.waitFor("id:new-dir", { timeout: 15000 });
-    await app.waitUntil(() => {
-      const a = app.accessibility("id:composer-agent");
-      return a !== null && !a.disabled;
-    }, { timeout: 20000 });
 
+    await app.waitUntil(() => app.accessibility("id:new-dir")?.disabled === false, { timeout: 20000 });
     await app.press("id:new-dir");
     await app.waitFor("id:new-dir:panel", { timeout: 15000 });
     await app.waitUntil(() => app.shows("id:new-dir:item:0") || app.shows(`id:new-dir:row:${cfg.folder}`), { timeout: 15000 });
@@ -50,6 +47,7 @@ test(
     await app.waitUntil(() => !app.shows("id:new-dir:panel"), { timeout: 10000 });
 
     await app.type("id:composer-input", cfg.prompt);
+    await app.waitUntil(() => !app.accessibility("id:composer-send")!.disabled, { timeout: 20000 });
     await app.press("id:composer-send");
     await app.waitUntil(() => app.texts().includes(`stub: ${cfg.prompt}`), { timeout: 30000 });
     expect(app.shows("id:worker-strip")).toBe(false);

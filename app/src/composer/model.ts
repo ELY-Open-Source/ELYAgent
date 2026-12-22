@@ -57,7 +57,7 @@ export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
           label: modelName(a.catalog, model),
           spoken: modelSpoken(a.catalog, model),
           group: a.decl.name,
-          display: `${a.decl.name} / ${modelName(a.catalog, model)}`,
+          display: `${a.decl.name} · ${modelName(a.catalog, model)}`,
         });
       }
     } else {
@@ -86,7 +86,7 @@ export function modelChoicesForAgent(agents: readonly AgentInfo[], agentId: stri
     label: modelName(a.catalog, model),
     spoken: modelSpoken(a.catalog, model),
     group: null,
-    display: `${a.decl.name} / ${modelName(a.catalog, model)}`,
+    display: `${a.decl.name} · ${modelName(a.catalog, model)}`,
   }));
 }
 
@@ -94,7 +94,7 @@ export function modelChoicesForAgent(agents: readonly AgentInfo[], agentId: stri
 export function formatAgentChoice(agent: string, model: string | null | undefined, agents: readonly AgentInfo[]): string {
   const info = agents.find((a) => a.decl.id === agent);
   const name = info?.decl.name ?? agent;
-  return model ? `${name} / ${modelName(info?.catalog, model)}` : name;
+  return model ? `${name} · ${modelName(info?.catalog, model)}` : name;
 }
 
 /** What screen readers hear for a session's agent and optional model, the model with its id. */

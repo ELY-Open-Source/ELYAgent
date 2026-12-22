@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { openSetup } from "../composer/openSetup";
 import { Core, local } from "../net/core";
 import { assertIsolatedCore } from "./guard";
 
@@ -9,7 +10,6 @@ test(
 
     const app = await open("../App.tsx", { width: 1200, height: 800, platform: "windows", network: "live" });
     await app.waitUntil(() => !app.shows("id:conn"), { timeout: 15000 });
-    await app.waitUntil(() => !app.accessibility("id:composer-agent")!.disabled, { timeout: 15000 });
 
     // Open Settings -> Workflows, create `qa-tester` with custom role `tester`, save, and set as default.
     await app.press("id:open-settings");
@@ -58,6 +58,8 @@ test(
     expect(app.shows("id:composer-workflow >> text:qa-tester")).toBe(true);
 
     // Main is the composer's choice: `main-stub`.
+    await openSetup(app);
+    await app.waitUntil(() => !app.accessibility("id:composer-agent")!.disabled, { timeout: 15000 });
     await app.press("id:composer-agent");
     await app.waitFor("id:composer-agent:menu", { timeout: 10000 });
     await app.press("id:composer-agent:menu >> text:Main Stub");

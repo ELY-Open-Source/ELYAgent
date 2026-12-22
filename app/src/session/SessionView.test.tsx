@@ -1,4 +1,5 @@
 import { expect, open, test, type App } from "nsh/test";
+import { openSetup } from "../composer/openSetup";
 import { FADE } from "../ui/motion";
 
 const VIEW = { width: 1120, height: 720, platform: "windows" } as const;
@@ -271,12 +272,23 @@ test("the header reads folder / title, a draft's New session and a Worker's back
   expect(app.shows("id:thread-folder")).toBe(false);
 });
 
+test("a 1440 pt window keeps the row under a new session's input on one line, with an unset level left out of the agent button", async () => {
+  const app = await open("./SessionView.fixture.tsx", { ...VIEW, width: 1440 });
+  await app.waitFor("id:new-dir");
+  await app.host.send("rename", "Workstation of the platform team in the east building");
+  await app.host.send("dir", "/work/customer-portal-redesign-2026-migration-staging");
+  await app.waitFor("id:new-dir >> text:customer-portal-redesign-2026-migration-staging");
+  const line = app.layout("id:new-machine")!.y;
+  for (const id of ["new-dir", "composer-setup", "composer-goal", "composer-swarm"]) expect([id, app.layout(`id:${id}`)!.y, app.layout(`id:${id}`)!.clipped]).toEqual([id, line, false]);
+  expect(app.shows("id:composer-setup >> text:Claude Code · opus")).toBe(true);
+});
+
 test("in the narrowest window the row under the input wraps a line at a time instead of covering Send, menus and the folder browser grow from their button, take the roomier side and follow the button to another line, and a long folder name ends in an ellipsis", async () => {
   const app = await open("./SessionView.fixture.tsx", { ...VIEW, width: 720 });
   await app.waitFor("id:new-dir");
   const card = app.layout("id:composer-card")!;
   const send = app.layout("id:composer-send")!;
-  for (const id of ["new-machine", "new-dir", "composer-agent", "composer-goal", "composer-swarm"]) {
+  for (const id of ["new-machine", "new-dir", "composer-setup", "composer-goal", "composer-swarm"]) {
     const control = app.layout(`id:${id}`)!;
     expect(control.clipped).toBe(false);
     expect(control.height).toBe(32);
@@ -284,7 +296,7 @@ test("in the narrowest window the row under the input wraps a line at a time ins
   }
   const last = app.layout("id:composer-swarm")!;
   expect(last.y).toBeGreaterThan(app.layout("id:new-machine")!.y);
-  const wrapped = ["composer-agent", "composer-goal", "composer-swarm"].map((id) => app.layout(`id:${id}`)!).find((c) => c.y > app.layout("id:new-machine")!.y)!;
+  const wrapped = ["composer-setup", "composer-goal", "composer-swarm"].map((id) => app.layout(`id:${id}`)!).find((c) => c.y > app.layout("id:new-machine")!.y)!;
   expect(wrapped.x).toBe(app.layout("id:new-machine")!.x);
   expect(send.y + send.height / 2).toBe(last.y + last.height / 2);
   expect(card.x + card.width - (send.x + send.width)).toBe(1 + 12);
@@ -322,22 +334,21 @@ test("in the narrowest window the row under the input wraps a line at a time ins
   const end = app.layout("id:composer-swarm")!;
   expect(after.y + after.height / 2).toBe(end.y + end.height / 2);
 
-  // The agent menu follows its button back to the first line and grows from the button's right edge there.
-  const below = app.layout("id:composer-agent")!;
+  // The agent panel follows its button back to the first line and grows from the button's right edge there.
+  const below = app.layout("id:composer-setup")!;
   expect(below.y).toBeGreaterThan(app.layout("id:new-machine")!.y);
-  await app.press("id:composer-agent");
-  await app.waitFor("id:composer-agent:menu");
-  const menu = app.layout("id:composer-agent:menu")!;
+  await openSetup(app);
+  const menu = app.layout("id:composer-setup:panel")!;
   expect(Math.abs(menu.x - below.x)).toBeLessThan(1);
   await app.host.send("rename", "WS");
   await app.host.send("dir", "/work/pay");
-  await app.waitUntil(() => app.layout("id:composer-agent")!.y === app.layout("id:new-machine")!.y);
+  await app.waitUntil(() => app.layout("id:composer-setup")!.y === app.layout("id:new-machine")!.y);
   await app.waitUntil(() => {
-    const moved = app.layout("id:composer-agent:menu")!;
-    const agent = app.layout("id:composer-agent")!;
+    const moved = app.layout("id:composer-setup:panel")!;
+    const agent = app.layout("id:composer-setup")!;
     return Math.abs(moved.x + moved.width - (agent.x + agent.width)) < 1;
   });
-  expect(app.layout("id:composer-agent:menu")!.x).toBeGreaterThanOrEqual(12);
+  expect(app.layout("id:composer-setup:panel")!.x).toBeGreaterThanOrEqual(12);
 });
 
 test("New puts the caret in the draft's input, from a session or a Worker thread; opening the app or a thread leaves the input alone", async () => {
@@ -732,7 +743,8 @@ async function titleShown(app: App): Promise<number> {
 
 test("cached thinking level flows from draft picker into session.create and locks onto the created session", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
+  await openSetup(app);
   expect(app.shows("id:composer-level")).toBe(false);
 
   await app.host.send("cache-catalog", {
@@ -746,11 +758,13 @@ test("cached thinking level flows from draft picker into session.create and lock
       ],
     },
   });
+  await openSetup(app);
   await app.waitFor("id:composer-level");
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   await app.press("id:composer-level:item:2");
   await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await openSetup(app);
   expect(app.shows("id:composer-level >> text:High")).toBe(true);
 
   await app.type("id:composer-input", "Deep audit");
@@ -761,14 +775,13 @@ test("cached thinking level flows from draft picker into session.create and lock
       `text:created:${JSON.stringify({ machine: "m1", req: { dir: "/work/pay", agent: "claude", model: "opus", text: "Deep audit", goal: false, level: "high" } })}`,
     ),
   ).toBe(true);
-  expect(app.shows("id:composer-level")).toBe(true);
-  expect(app.accessibility("id:composer-level")!.disabled).toBe(true);
-  expect(app.shows("id:composer-level >> text:High")).toBe(true);
+  expect(app.accessibility("id:composer-setup")!.disabled).toBe(true);
+  expect(app.shows("id:composer-setup >> text:Claude Code · opus · High")).toBe(true);
 });
 
 test("automatic fallback to another agent clears the prior agent's thinking level in UI and session.create", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
   const claude = {
     decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude"] },
     builtin: true,
@@ -796,17 +809,20 @@ test("automatic fallback to another agent clears the prior agent's thinking leve
     key: "m1:codex",
     catalog: { models: [{ id: "gpt", name: "GPT" }], current: "gpt", levels: [{ id: "high", name: "High" }] },
   });
+  await openSetup(app);
   await app.waitFor("id:composer-level");
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   await app.press("id:composer-level:item:1");
   await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await openSetup(app);
   expect(app.shows("id:composer-level >> text:High")).toBe(true);
 
   // Disable Claude externally: draft automatically falls back to Codex and must NOT inherit Claude's High level.
   await app.host.send("set-agents", [{ ...claude, enabled: { on: false, models: ["opus"], manual: [] } }, codex]);
-  await app.waitUntil(() => app.shows("id:composer-agent >> text:Codex / gpt"));
-  expect(app.shows("id:composer-level >> text:Level")).toBe(true);
+  await openSetup(app);
+  await app.waitUntil(() => app.shows("id:composer-agent >> text:Codex · gpt"));
+  expect(app.shows("id:composer-level >> text:Default")).toBe(true);
   expect(app.shows("id:composer-level >> text:High")).toBe(false);
 
   await app.type("id:composer-input", "Fallback check");
@@ -821,7 +837,7 @@ test("automatic fallback to another agent clears the prior agent's thinking leve
 
 test("re-selecting the already-checked default model keeps High, while a catalog default shift clears it", async () => {
   const app = await open("./SessionView.fixture.tsx", VIEW);
-  await app.waitFor("id:composer-agent");
+  await app.waitFor("id:composer-setup");
   const claudeOpusAndSonnet = {
     decl: { id: "claude", name: "Claude Code", detect: "claude", command: ["claude"] },
     builtin: true,
@@ -843,18 +859,22 @@ test("re-selecting the already-checked default model keeps High, while a catalog
       levels: [{ id: "high", name: "High" }],
     },
   });
+  await openSetup(app);
   await app.waitFor("id:composer-level");
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   await app.press("id:composer-level:item:1");
   await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await openSetup(app);
   expect(app.shows("id:composer-level >> text:High")).toBe(true);
 
   // Reopen agent menu and click already-checked default opus: High must survive both in UI and session.create.
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.press("id:composer-agent:item:0");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  await openSetup(app);
   expect(app.shows("id:composer-level >> text:High")).toBe(true);
 
   // If opus disappears from the catalog (default shifts to sonnet without edit), High must not carry over to sonnet.
@@ -867,8 +887,9 @@ test("re-selecting the already-checked default model keeps High, while a catalog
       levels: [{ id: "high", name: "High" }],
     },
   });
-  await app.waitUntil(() => app.shows("id:composer-agent >> text:Claude Code / sonnet"));
-  expect(app.shows("id:composer-level >> text:Level")).toBe(true);
+  await openSetup(app);
+  await app.waitUntil(() => app.shows("id:composer-agent >> text:Claude Code · sonnet"));
+  expect(app.shows("id:composer-level >> text:Default")).toBe(true);
   expect(app.shows("id:composer-level >> text:High")).toBe(false);
 
   // Restore opus, pick High, click checked opus again, and verify session.create sends level: "high".
@@ -884,15 +905,18 @@ test("re-selecting the already-checked default model keeps High, while a catalog
       levels: [{ id: "high", name: "High" }],
     },
   });
-  await app.waitUntil(() => app.shows("id:composer-agent >> text:Claude Code / opus"));
+  await openSetup(app);
+  await app.waitUntil(() => app.shows("id:composer-agent >> text:Claude Code · opus"));
   await app.press("id:composer-level");
   await app.waitFor("id:composer-level:menu");
   await app.press("id:composer-level:item:1");
   await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.press("id:composer-agent:item:0");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu"));
+  await openSetup(app);
   expect(app.shows("id:composer-level >> text:High")).toBe(true);
 
   await app.type("id:composer-input", "Keep high level");
@@ -908,7 +932,7 @@ test("re-selecting the already-checked default model keeps High, while a catalog
 test("320x304 narrow phone draft keeps Extra High, Goal, Swarm, and Send reachable with long folder and 3 lines in en and zh-CN", async () => {
   for (const locale of ["en", "zh-CN"] as const) {
     const app = await open("./SessionView.fixture.tsx", { width: 320, height: 304, platform: "ios", locale });
-    await app.waitFor("id:composer-agent");
+    await app.waitFor("id:composer-setup");
     await app.host.send("dir", "/work/transactions");
     await app.host.send("cache-catalog", {
       key: "m1:claude",
@@ -921,12 +945,16 @@ test("320x304 narrow phone draft keeps Extra High, Goal, Swarm, and Send reachab
         ],
       },
     });
+    await openSetup(app);
     await app.waitFor("id:composer-level");
     await app.press("id:composer-level");
     await app.waitFor("id:composer-level:menu");
     await app.press("id:composer-level:item:2");
     await app.waitUntil(() => !app.shows("id:composer-level:menu"));
+    await openSetup(app);
     expect(app.shows("id:composer-level >> text:Extra High")).toBe(true);
+    const panel = app.layout("id:composer-setup:panel")!;
+    expect([panel.x >= 12, panel.x + panel.width <= 308]).toEqual([true, true]);
 
     await app.type("id:composer-input", "line one\nline two\nline three");
     await app.waitUntil(() => !app.accessibility("id:composer-send")!.disabled);

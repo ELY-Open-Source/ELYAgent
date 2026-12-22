@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef, type ViewStyle } from "nsh";
+import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { TogglePill } from "../settings/controls";
 import { crossFade, duration, slide } from "../ui/motion";
@@ -20,7 +20,6 @@ export type SwarmControlProps = {
   onSessionSwarm: (workflow: string | null) => void;
   /** Exposes the Swarm pill ref so a vanishing workflow menu can return keyboard focus to it. */
   triggerRef?: (el: ViewRef | undefined) => void;
-  style?: ViewStyle;
 };
 
 /** Swarm toggle pill: direct checkbox on drafts or when turning Swarm off; shared-bounds workflow chooser when enabling Swarm mid-session (with empty-catalog recovery). */
@@ -162,7 +161,6 @@ export function SwarmControl(props: SwarmControlProps) {
         onMenuPress={onMenuPress}
         onLayout={(e) => box.set(e.bounds.size)}
         shellOpacity={() => (open() ? 0 : !pillDisabled() ? shell : shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }))}
-        style={props.style}
       />
       {open() ? (
         <MenuPanel
