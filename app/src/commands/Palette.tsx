@@ -1,9 +1,9 @@
-import { cleanup, computed, effect, keymap, Scroll, signal, Text, token, untracked, View, type ScrollRef } from "nsh";
+import { cleanup, computed, effect, keymap, reduceMotion, Scroll, signal, Text, token, untracked, View, type ScrollRef } from "nsh";
 import { t } from "nsh/i18n";
 import { failureText } from "../panel/files";
 import { hairline, rowFocus, rowHover } from "../settings/controls";
 import { escapeLayer, modalOpen } from "../ui/escape";
-import { Dialog, Input } from "../ui/kit";
+import { Input, PlainDialog } from "../ui/kit";
 import { radius, row, space, type } from "../ui/tokens";
 import { COMMANDS, type CommandId, type Shortcuts } from "./shortcuts";
 
@@ -12,6 +12,8 @@ export type Command = { label: () => string; can: () => boolean; run: () => void
 export type Commands = Readonly<Record<CommandId, Command>>;
 
 const ROOM = 8;
+/** The widest the palette gets. */
+const WIDTH = 576;
 
 /** Binds each command's keystroke from the table while no dialog is open and no keystroke is being recorded; a key runs its command only when it can run, and a keystroke that cannot bind is kept in the table's `broken`. */
 export function bindCommands(commands: Commands, shortcuts: Shortcuts) {
@@ -32,7 +34,7 @@ export function bindCommands(commands: Commands, shortcuts: Shortcuts) {
   });
 }
 
-/** The command palette: a field that filters the commands that can run now, arrows and Return to run the chosen one. */
+/** The command palette: a field that filters the commands that can run now and their list, over a plain scrim; arrows and Return run the chosen one. */
 export function CommandPalette(props: { open: () => boolean; commands: Commands; shortcuts: Shortcuts; onClose: () => void }) {
   const query = signal("");
   const rows = computed(() => {
@@ -43,9 +45,12 @@ export function CommandPalette(props: { open: () => boolean; commands: Commands;
   const pick = signal<{ id: CommandId; label: string } | null>(null);
   const chosen = () => pick()?.id ?? null;
   const choose = (id: CommandId | undefined) => pick.set(id === undefined ? null : { id, label: props.commands[id].label() });
+  /** What of the list shows; no height until an opened list is laid out, at its top. */
+  const view = { top: 0, height: 0 };
   effect(() => {
     if (!props.open()) return;
     untracked(() => {
+      Object.assign(view, { top: 0, height: 0 });
       query.set("");
       choose(rows()[0]);
     });
@@ -59,7 +64,6 @@ export function CommandPalette(props: { open: () => boolean; commands: Commands;
     props.commands[id].run();
   };
   let list: ScrollRef | undefined;
-  const view = { top: 0, height: 0 };
   const step = (d: number) => {
     const n = rows().length;
     if (!n) return;
@@ -71,6 +75,7 @@ export function CommandPalette(props: { open: () => boolean; commands: Commands;
     if (i < 0) return;
     const y = i * row.text;
     untracked(() => {
+      if (view.height === 0) return;
       if (y < view.top) list?.scrollTo({ y, animated: false });
       else if (y + row.text > view.top + view.height) list?.scrollTo({ y: y + row.text - view.height, animated: false });
     });
@@ -81,8 +86,17 @@ export function CommandPalette(props: { open: () => boolean; commands: Commands;
   });
   const small = { fontSize: type.small.size, lineHeight: type.small.line };
   return (
-    <Dialog open={props.open()} title={t("palette.title")} size="large" onClose={props.onClose}>
-      <View testID="palette" style={{ gap: space(2) }}>
+    <PlainDialog
+      open={props.open()}
+      animation={reduceMotion() ? "none" : "fade"}
+      accessibilityLabel={t("palette.title")}
+      onCancel={props.onClose}
+      backdropTestID="palette-backdrop"
+      backdropStyle={{ backgroundColor: `${token("background").slice(0, 7)}BF` }}
+      class="bg-card"
+      style={{ width: "100%", maxWidth: WIDTH, alignSelf: "center", marginVertical: "auto", borderWidth: 1, borderColor: hairline(), borderRadius: radius.panel }}
+    >
+      <View testID="palette" style={{ gap: space(2), padding: space(2) }}>
         <Input
           testID="palette-field"
           autoFocus
@@ -159,6 +173,6 @@ export function CommandPalette(props: { open: () => boolean; commands: Commands;
           </Each>
         </Scroll>
       </View>
-    </Dialog>
+    </PlainDialog>
   );
 }

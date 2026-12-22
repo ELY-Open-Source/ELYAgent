@@ -10,6 +10,10 @@ test("mod+k opens the palette, typing filters, arrows and Return run a command, 
   expect(app.count("id:palette:stop")).toBe(0);
   expect(app.count("id:palette:palette")).toBe(0);
   expect(app.count("id:palette:new")).toBe(1);
+  // Only the field and the list, the first command in view, over a plain see-through scrim.
+  expect(app.layout("id:palette:new")!.y).toBe(app.layout("id:palette-rows")!.y);
+  expect(app.count("text:/command palette/i")).toBe(0);
+  expect(app.viewStyle("id:palette-backdrop")!.backgroundColor).toMatch(/^#[0-9a-f]{6}bf$/);
   await app.keyboard.press("mod+n");
   expect(app.texts()).toContain("ran:");
   await app.type("id:palette-field", "Run p");
@@ -30,6 +34,10 @@ test("mod+k opens the palette, typing filters, arrows and Return run a command, 
   await app.keyboard.press("mod+k");
   await app.waitFor("id:palette-field");
   await app.keyboard.press("mod+k");
+  await app.waitUntil(() => app.count("id:palette-field") === 0);
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:palette-field");
+  await app.press("id:palette-backdrop", { position: { x: 5, y: 5 } });
   await app.waitUntil(() => app.count("id:palette-field") === 0);
 });
 
