@@ -37,6 +37,10 @@ export function createAutomations(deps: AutomationsDeps) {
     return found;
   };
 
+  /** The machines the page lists: those with automations, and online ones with a failed list or a paused scheduler. With none, the page is one line with the New key, which the title then leaves out. */
+  const listed = computed(() => deps.machines().filter(({ machine: { id, online } }) => entries(id).length > 0 || (online && Boolean(deps.coreFor(id)?.automationsError() ?? deps.coreFor(id)?.automationsHalted()))));
+  const onNew = () => (home() && configurable ? () => creating.set(home()) : null);
+
   /** The page's title; on phones `onBack` returns to the sessions list. */
   const header = (onBack?: () => void) => (
     <ThreadHeader
@@ -48,7 +52,7 @@ export function createAutomations(deps: AutomationsDeps) {
       showBack={() => onBack !== undefined}
       focusOnMount={onBack !== undefined}
       onBack={onBack}
-      trailing={() => (home() && configurable ? <IconKey testID="automations-new" glyph="plus" label={t("automations.new")} onPress={() => creating.set(home())} /> : null)}
+      trailing={() => (onNew() && listed().length > 0 ? <IconKey testID="automations-new" glyph="plus" label={t("automations.new")} onPress={() => onNew()?.()} /> : null)}
     />
   );
 
@@ -59,6 +63,8 @@ export function createAutomations(deps: AutomationsDeps) {
       failure={(machine) => deps.coreFor(machine)?.automationsError() ?? null}
       halted={(machine) => deps.coreFor(machine)?.automationsHalted() ?? null}
       creating={creating}
+      listed={listed}
+      onNew={onNew}
       agents={(machine) => (deps.agentsMissing(machine) ? [] : (deps.listedAgents(machine) ?? []))}
       agentsMissing={deps.agentsMissing}
       loadAgents={(machine) => void deps.fetchAgents(machine).catch((e: unknown) => console.error(`automations: agents.list on ${machine} failed: ${e}`))}

@@ -19,11 +19,13 @@ const AGENT: AgentInfo = {
   login: false,
 };
 
-/** The page as App makes it, over fake cores: `m` answers, host `drop` takes its core away, `offline` and `online` flip it, `second` adds an online machine `l` with no core, `hold` keeps calls pending until `release`, `leave` and `enter` close and open the page, `agents-fail` fails agents.list while the last list stays cached, `soon` lists one run five minutes away, `probe` shows a text in the inputs' type; the draft is on `m` in `/work/pay` with `claude`. */
+/** The page as App makes it, over fake cores: `m` answers, host `drop` takes its core away, `offline` and `online` flip it, `second` adds an online machine `l` with no core, `second-core` gives it one whose list failed to load, `second-halted` one whose scheduler is paused, `second-offline` takes it offline, `hold` keeps calls pending until `release`, `leave` and `enter` close and open the page, `agents-fail` fails agents.list while the last list stays cached, `soon` lists one run five minutes away, `probe` shows a text in the inputs' type; the draft is on `m` in `/work/pay` with `claude`. */
 function App() {
   const mac = signal(true);
   const second = signal(false);
-  const machines = () => [{ machine: { id: "m", name: "Mac", online: mac() }, sessions: [] }, ...(second() ? [{ machine: { id: "l", name: "Local", online: true }, sessions: [] }] : [])] as MachineSessions[];
+  const secondUp = signal(true);
+  host.on("second-offline", () => secondUp.set(false));
+  const machines = () => [{ machine: { id: "m", name: "Mac", online: mac() }, sessions: [] }, ...(second() ? [{ machine: { id: "l", name: "Local", online: secondUp() }, sessions: [] }] : [])] as MachineSessions[];
   host.on("offline", () => mac.set(false));
   host.on("online", () => mac.set(true));
   host.on("second", () => second.set(true));
@@ -45,6 +47,10 @@ function App() {
       if (method === "automations.save") list.set([{ automation: { ...(params as AutomationEntry["automation"]), id: "a1" }, next: null }]);
     },
   } as unknown as Core;
+  const other = signal<Core | null>(null);
+  const core = (error: string | null, halted: string | null) => ({ automations: () => [], automationsError: () => error, automationsHalted: () => halted }) as unknown as Core;
+  host.on("second-core", () => other.set(core("timed out", null)));
+  host.on("second-halted", () => other.set(core(null, "disk full")));
   const up = signal(true);
   host.on("drop", () => up.set(false));
   host.on("soon", () => list.set([{ automation: { id: "s", name: "Soon", prompt: "p", dir: "/work/pay", agent: "claude", goal: false, rule: { kind: "once", at: "2030-01-01T00:00" }, enabled: true, creator: { kind: "person" } }, next: Date.now() + 5 * 60_000 }]));
@@ -52,7 +58,7 @@ function App() {
   const draft = newDraft(machines, () => true);
   draft.choose("m");
   draft.edit({ dir: "/work/pay", agent: "claude" });
-  const view = createAutomations({ machines, coreFor: (id) => (id === "m" && up() ? fake : null), draft: draft.current, listedAgents: () => [AGENT], agentsMissing: failed, fetchAgents: async (id) => log.set([...log(), `agents:${id}`]), openRun: (m, id) => log.set([...log(), `open:${m}:${id}`]) });
+  const view = createAutomations({ machines, coreFor: (id) => (id === "m" && up() ? fake : id === "l" ? other() : null), draft: draft.current, listedAgents: () => [AGENT], agentsMissing: failed, fetchAgents: async (id) => log.set([...log(), `agents:${id}`]), openRun: (m, id) => log.set([...log(), `open:${m}:${id}`]) });
   view.show(true);
   host.on("leave", () => view.show(false));
   host.on("enter", () => view.show(true));

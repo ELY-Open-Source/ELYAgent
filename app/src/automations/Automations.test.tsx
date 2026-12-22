@@ -337,13 +337,13 @@ const blocks = (app: Awaited<ReturnType<typeof open>>) => {
   return out;
 };
 
-test("the week view shows each planned run as a block named by its automation, follows a push, opens the row when pressed, and says when nothing is planned (T159)", async () => {
+test("the week view shows each planned run as a block named by its automation, follows a push, opens the row when pressed, and goes when nothing is planned (T159, T185)", async () => {
   const app = await open("./Automations.fixture.tsx", { ...VIEW, ...NOON });
   await app.press("id:automations");
   await app.waitFor("id:automations-week");
   const first = blocks(app).find((l) => l.startsWith("Nightly tests "))!;
   expect(first).toMatch(/^Nightly tests \d\d:\d\d–\d\d:\d\d$/);
-  expect(app.count("id:automations-week-empty")).toBe(0);
+  expect(app.viewStyle("id:automations-week")!.borderWidths ?? null).toBeNull();
   await app.host.send("push");
   await app.waitUntil(() => !blocks(app).includes(first));
   const moved = blocks(app).find((l) => l.startsWith("Nightly tests "))!;
@@ -352,9 +352,8 @@ test("the week view shows each planned run as a block named by its automation, f
   expect(app.accessibility("id:automation-row:a1")!.expanded).toBe(true);
   await app.press("id:automation-cancel");
   await app.press("id:automation-toggle:a1");
-  await app.waitFor("id:automations-week-empty");
-  expect(app.shows("text:No runs in the next 7 days.")).toBe(true);
-  expect(blocks(app)).toEqual([]);
+  await app.waitUntil(() => app.count("id:automations-week") === 0);
+  expect([app.count("id:automations-empty"), app.shows("id:automation-row:a1")]).toEqual([0, true]);
 });
 
 test("an every-N automation is one block a day however often it runs, and runs that overlap are one block naming them all (T159)", async () => {
@@ -378,22 +377,58 @@ test("a scheduled row counts down to its next run; an unscheduled one says so (T
   expect(app.accessibility("id:automation-next:a2")!.name).toBe("Not scheduled");
 });
 
-test("on a 320 pt screen a run five minutes away is a block within the screen, and no empty note (T159)", async () => {
+test("on a 320 pt screen a run five minutes away is a block within the screen (T159)", async () => {
   const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios", ...NOON });
-  await app.waitFor("id:automations-week");
   await app.host.send("soon");
   await app.waitUntil(() => blocks(app).some((l) => l.startsWith("Soon ")));
   const week = app.layout("id:automations-week")!;
   expect(week.x).toBeGreaterThanOrEqual(0);
   expect(week.x + week.width).toBeLessThanOrEqual(320);
-  expect(app.count("id:automations-week-empty")).toBe(0);
 });
 
-test("on a phone an empty page shows the week's empty line and no note asking to create one (A89, T163)", async () => {
-  const app = await open("./view.fixture.tsx", { width: 320, height: 640, platform: "ios" });
-  await app.waitFor("id:automations-week-empty");
-  expect(app.count("id:automations-empty")).toBe(0);
-  expect(app.count("id:automations-new")).toBe(0);
+test("without automations the page is one line, with the page's only New key beside it on the desktop and none on a phone; no week and no machine names (A89, T185)", async () => {
+  for (const [view, keys] of [[VIEW, 1], [{ width: 320, height: 640, platform: "ios" } as const, 0]] as const) {
+    const app = await open("./view.fixture.tsx", view);
+    await app.host.send("second");
+    await app.waitFor("id:automations-empty");
+    expect(app.texts().filter((text) => !text.startsWith("log:"))).toEqual(["Automations", "No automations"]);
+    expect([app.count("id:automations-new"), app.count("id:automations-week")]).toEqual([keys, 0]);
+    if (keys === 0) continue;
+    const [line, key] = [app.layout("id:automations-empty")!, app.layout("id:automations-new")!];
+    expect(key.x).toBeGreaterThan(line.x + line.width);
+    expect(Math.abs(key.y + key.height / 2 - line.y - line.height / 2)).toBeLessThanOrEqual(1);
+    await app.press("id:automations-new");
+    await app.waitFor("id:automation-new");
+    expect([app.count("id:automations-empty"), app.count("id:automations-new")]).toEqual([0, 0]);
+  }
+});
+
+test("a machine that fails or pauses and then goes offline with no automations leaves the one empty line, not a blank page (T185)", async () => {
+  for (const [view, keys] of [[VIEW, 1], [{ width: 320, height: 640, platform: "ios" } as const, 0]] as const)
+    for (const [send, line] of [["second-core", "id:automations-failed:l"], ["second-halted", "id:automations-halted:l"]] as const) {
+      const app = await open("./view.fixture.tsx", view);
+      await app.host.send("second");
+      await app.host.send(send);
+      await app.waitFor(line);
+      expect([app.count("id:automations-empty"), app.count("id:automations-new")]).toEqual([0, keys]);
+      await app.host.send("second-offline");
+      await app.waitFor("id:automations-empty");
+      expect([app.count(line), app.count("id:automations-new")]).toEqual([0, keys]);
+    }
+});
+
+test("with several machines a row names its machine beside the folder and a failed list names it in its line; neither has a line of its own, and New is in the title (T185)", async () => {
+  const app = await open("./view.fixture.tsx", VIEW);
+  await app.host.send("weekly");
+  await app.waitFor("id:automation-row:w");
+  expect(app.count("id:automation-machine:w")).toBe(0);
+  await app.host.send("second");
+  await app.waitFor("id:automation-machine:w");
+  await app.host.send("second-core");
+  await app.waitFor("id:automations-failed:l");
+  expect(app.accessibility("id:automations-failed:l")!.name).toBe("Local · Failed to load automations: timed out");
+  expect(app.texts().filter((text) => text === "Mac" || text === "Local")).toEqual([]);
+  expect([app.shows("text:· Mac"), app.count("id:automations-empty"), app.count("id:automations-new")]).toEqual([true, 0, 1]);
 });
 
 test("each row's mute key shows on hover or focus, stays shown while muted, and reports a failed save under the row (T168)", async () => {

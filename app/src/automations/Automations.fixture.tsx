@@ -123,6 +123,8 @@ function App() {
             failure={() => null}
             halted={() => halted()}
             creating={creating}
+            listed={() => (entries().length > 0 || halted() !== null ? machines() : [])}
+            onNew={() => () => creating.set("local")}
             agents={() => (noAgents() ? [] : [agent()])}
             loadAgents={(m) => note(`agents:${m}`)}
             agentsMissing={noAgents}

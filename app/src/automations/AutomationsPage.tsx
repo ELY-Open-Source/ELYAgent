@@ -25,6 +25,10 @@ export type AutomationsPageProps = {
   halted: (machine: string) => string | null;
   /** The machine the title's New key opened a new automation's editor for. */
   creating: Signal<string | null>;
+  /** The machines with automations or something to say about them; with none the page is one line. */
+  listed: () => readonly MachineSessions[];
+  /** Opens a new automation's editor; null while no machine can take one. */
+  onNew: () => (() => void) | null;
   agents: (machine: string) => readonly AgentInfo[];
   loadAgents: (machine: string) => void;
   agentsMissing: (machine: string) => boolean;
@@ -55,16 +59,14 @@ export function AutomationsPage(props: AutomationsPageProps) {
   const busy = signal<string | null>(null);
 
   const online = (machine: string) => props.machines().some((m) => m.machine.id === machine && m.machine.online);
-  const shown = () => props.machines().filter((m) => m.machine.online || props.entries(m.machine.id).length > 0);
-  const several = () => shown().length > 1;
-  const none = () => props.creating() === null && shown().every((m) => props.entries(m.machine.id).length === 0 && props.failure(m.machine.id) === null && props.halted(m.machine.id) === null);
+  const several = () => props.machines().length > 1;
   const used = (machine: string) => () => usedDirectories(props.machines(), machine);
   const expand = (key: string | null, machine: string | null) => {
     open.set(key);
     if (machine) props.loadAgents(machine);
   };
 
-  const Row = (p: { machine: string; entry: () => AutomationEntry }) => {
+  const Row = (p: { machine: string; name: () => string; entry: () => AutomationEntry }) => {
     const a = () => p.entry().automation;
     const key = `${p.machine}:${untracked(() => a().id)}`;
     const expanded = computed(() => open() === key);
@@ -131,6 +133,11 @@ export function AutomationsPage(props: AutomationsPageProps) {
               <Text class="text-muted-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
                 {`· ${folderName(a().dir)}`}
               </Text>
+              {several() ? (
+                <Text testID={`automation-machine:${a().id}`} class="text-muted-foreground" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                  {`· ${p.name()}`}
+                </Text>
+              ) : null}
             </View>
           </View>
           {p.entry().next === null ? (
@@ -239,27 +246,23 @@ export function AutomationsPage(props: AutomationsPageProps) {
   const target = props.creating;
   const Group = (p: { id: string; name: () => string }) => {
     const has = computed(() => props.entries(p.id).length > 0);
+    const named = (text: string) => (several() ? `${p.name()} · ${text}` : text);
     return (
       <View style={{ gap: space(1) }}>
-        {several() ? (
-          <Text class="text-muted-foreground" style={{ ...small, fontWeight: type.smallStrong.weight }}>
-            {p.name()}
-          </Text>
-        ) : null}
         {props.failure(p.id) !== null ? (
           <Text testID={`automations-failed:${p.id}`} role="alert" class="text-destructive" style={small}>
-            {t("automations.list.failed", { reason: props.failure(p.id)! })}
+            {named(t("automations.list.failed", { reason: props.failure(p.id)! }))}
           </Text>
         ) : null}
         {props.halted(p.id) !== null ? (
           <Text testID={`automations-halted:${p.id}`} role="alert" class="text-destructive" style={small}>
-            {t("automations.halted", { reason: props.halted(p.id)! })}
+            {named(t("automations.halted", { reason: props.halted(p.id)! }))}
           </Text>
         ) : null}
         {has() ? (
           <SettingsGroup>
             <Each of={props.entries(p.id)} key={(e) => e.automation.id}>
-              {(entry) => <Row machine={p.id} entry={entry} />}
+              {(entry) => <Row machine={p.id} name={p.name} entry={entry} />}
             </Each>
           </SettingsGroup>
         ) : null}
@@ -269,7 +272,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
   return (
     <Scroll testID="automations-page" keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0 }}>
       <View style={{ width: "100%", maxWidth: content, alignSelf: "center", paddingHorizontal: space(4), paddingVertical: space(4), gap: space(4) }}>
-        <Week entries={() => shown().flatMap((m) => props.entries(m.machine.id).map((entry) => ({ machine: m.machine.id, entry })))} now={now} onSelect={(machine, id) => expand(`${machine}:${id}`, machine)} />
+        <Week entries={() => props.listed().flatMap((m) => props.entries(m.machine.id).map((entry) => ({ machine: m.machine.id, entry })))} now={now} onSelect={(machine, id) => expand(`${machine}:${id}`, machine)} />
         {target() ? (
           <SettingsGroup testID="automation-new">
             <Editor
@@ -289,12 +292,15 @@ export function AutomationsPage(props: AutomationsPageProps) {
             />
           </SettingsGroup>
         ) : null}
-        {none() && configurable ? (
-          <Text testID="automations-empty" class="text-muted-foreground" style={body}>
-            {t("automations.empty")}
-          </Text>
+        {props.listed().length === 0 && target() === null ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(2) }}>
+            <Text testID="automations-empty" class="text-muted-foreground" style={body}>
+              {t("automations.empty")}
+            </Text>
+            {props.onNew() ? <IconKey testID="automations-new" glyph="plus" label={t("automations.new")} onPress={() => props.onNew()?.()} /> : null}
+          </View>
         ) : null}
-        <Each of={shown()} key={(m) => m.machine.id}>
+        <Each of={props.listed()} key={(m) => m.machine.id}>
           {(m) => <Group id={m().machine.id} name={() => m().machine.name} />}
         </Each>
       </View>

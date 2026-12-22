@@ -173,9 +173,6 @@ busy.open:
 automations.week:
   en: "7-day schedule"
   zh-CN: "未来 7 天计划"
-automations.week.empty:
-  en: "No runs in the next 7 days."
-  zh-CN: "未来 7 天没有计划运行。"
 automations.countdown:
   en: "Next run"
   zh-CN: "下次运行"
