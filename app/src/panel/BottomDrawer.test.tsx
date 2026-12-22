@@ -67,6 +67,26 @@ test("FAB opens bottom drawer at half height, respects safe areas, switches tabs
   await app.waitUntil(() => !app.shows("id:bottom-drawer"));
 });
 
+test("T190: the drawer has a Workers tab only with Workers; losing them on it opens Changes, and a first Worker does not take the open tab", async () => {
+  const app = await open("./BottomDrawer.fixture.tsx", { ...PHONE, host: {} });
+  await app.waitFor("id:panel-toggle");
+  await app.press("id:panel-toggle");
+  await app.press("id:panel-tab-workers");
+  await app.waitFor("id:slot-workers");
+  const four = app.layout("id:panel-tab-changes")!.width;
+
+  await app.host.send("workers", false);
+  await app.waitFor("id:slot-changes");
+  expect(app.shows("id:panel-tab-workers")).toBe(false);
+  expect(app.accessibility("id:panel-tab-changes")!.selected).toBe(true);
+  expect(app.layout("id:panel-tab-changes")!.width).toBeGreaterThan(four);
+
+  await app.host.send("workers", true);
+  await app.waitFor("id:panel-tab-workers");
+  expect(app.shows("id:slot-changes")).toBe(true);
+  expect(app.accessibility("id:panel-tab-changes")!.selected).toBe(true);
+});
+
 test("focusing real follow-up Input lifts bottom drawer above the soft keyboard so input and send stay visible", async () => {
   const app = await open("./BottomDrawer.fixture.tsx", { ...PHONE, host: {} });
   await app.waitFor("id:panel-toggle");

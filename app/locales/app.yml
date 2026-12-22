@@ -614,9 +614,6 @@ git.pr.unavailable:
 changes.none:
   en: "No turns yet"
   zh-CN: "暂无轮次"
-workers.empty:
-  en: "No Workers in this session"
-  zh-CN: "当前会话没有 Worker"
 workers.list:
   en: "Back to Workers"
   zh-CN: "返回列表"

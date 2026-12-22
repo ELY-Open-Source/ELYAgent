@@ -17,6 +17,9 @@ settings.tab.workflows:
 settings.tab.appearance:
   en: "Appearance"
   zh-CN: "外观"
+settings.tab.general:
+  en: "General"
+  zh-CN: "通用"
 settings.tab.language:
   en: "Language"
   zh-CN: "语言"
@@ -35,6 +38,9 @@ settings.shortcuts.recording:
 settings.shortcuts.none:
   en: "None"
   zh-CN: "未设置"
+settings.shortcuts.set:
+  en: "Set"
+  zh-CN: "设置"
 settings.shortcuts.send:
   en: "Send message"
   zh-CN: "发送消息"
@@ -161,12 +167,6 @@ settings.save.failed:
 settings.load.failed:
   en: "Failed to load saved preferences"
   zh-CN: "读取已保存设置失败"
-settings.language.zh:
-  en: "Chinese"
-  zh-CN: "中文"
-settings.language.en:
-  en: "English"
-  zh-CN: "英文"
 agents.loading:
   en: "Loading"
   zh-CN: "加载中"
@@ -335,9 +335,6 @@ workflows.role.model.default:
 workflows.role.level:
   en: "Level"
   zh-CN: "强度"
-workflows.role.level.placeholder:
-  en: "medium"
-  zh-CN: "medium"
 workflows.role.add:
   en: "Add role"
   zh-CN: "添加角色"
@@ -596,9 +593,6 @@ skills.empty:
 skills.noAgents:
   en: "No agents enabled."
   zh-CN: "暂无已启用的 Agent。"
-skills.group.user:
-  en: "User skills"
-  zh-CN: "用户技能"
 skills.enabled:
   en: "Enable %{name}"
   zh-CN: "启用 %{name}"

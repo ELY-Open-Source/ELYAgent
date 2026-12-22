@@ -222,6 +222,8 @@ export type MobileShellProps = {
   workerHeader: (opts: { onBack: () => void }) => JSX.Element;
   /** Renders Worker overlay conversation stream (`Flow`). */
   workerFlow: () => JSX.Element | null;
+  /** The open session has Workers: the drawer then has a Workers tab. */
+  hasWorkers: () => boolean;
   /** Renders each BottomDrawer tab's body. */
   panel: (mode: PanelMode) => JSX.Element | null;
   /** Renders Settings Level 1 directory (`SettingsSidebar`). */
@@ -640,6 +642,7 @@ export function MobileShell(props: MobileShellProps) {
           keyboardHeight={kb}
           onControl={(c) => (drawerCtrl = c)}
           onOpenChange={(open) => drawerOpen.set(open)}
+          hasWorkers={props.hasWorkers}
           body={props.panel}
         />
       ) : null}

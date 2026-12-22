@@ -20,7 +20,7 @@ import { Icon } from "../ui/kit";
 import { crossFade, duration, land, NUDGE, slide } from "../ui/motion";
 import { icon, radius, space } from "../ui/tokens";
 import { CONTROL, drawerDetent, drawerGeometry, FAB_RADIUS, FAB_SIZE, HEADER_BUTTONS, PANEL_GAP, PANEL_MARGIN, type DrawerDetent, type PanelMode } from "./model";
-import { TabBar, tabMotion } from "./Tabs";
+import { panelTabs, TabBar } from "./Tabs";
 
 export type BottomDrawerControl = {
   isOpen: () => boolean;
@@ -38,6 +38,8 @@ export type BottomDrawerProps = {
   onControl?: (ctrl: BottomDrawerControl | null) => void;
   /** Called whenever the sheet mounts or finishes closing so the parent can pause edge swipe-back. */
   onOpenChange?: (open: boolean) => void;
+  /** The session has Workers: only then is there a Workers tab. */
+  hasWorkers: () => boolean;
   /** The body of each tab. */
   body: (mode: PanelMode) => JSX.Element | null;
   /** Optional soft-keyboard height override (defaults to `keyboardFrame().height`). */
@@ -59,7 +61,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
   const detent = signal<DrawerDetent>("closed");
   const shownDetent = signal<"expanded" | "half">("half");
   const mode = signal<PanelMode>("changes");
-  const tabs = tabMotion(mode);
+  const tabs = panelTabs({ mode, onMode: (next) => mode.set(next), hasWorkers: props.hasWorkers });
 
   const sheetY = createAnimatedValue(1000);
   const sheetShown = createAnimatedValue(1);
@@ -82,10 +84,10 @@ export function BottomDrawer(props: BottomDrawerProps) {
   const sheetPadLeft = () => SHEET_PAD_X + Math.max(0, insets().left);
   const sheetPadRight = () => SHEET_PAD_X + Math.max(0, insets().right);
   const sheetPadBottom = () => (kbHeight() > 0 ? space(2) : Math.max(space(4), bottomInset()));
-  const tabsWidth = () => Math.max(CONTROL * 4, (props.area().width || 390) - sheetPadLeft() - sheetPadRight() - HEADER_BUTTONS - space(2));
+  const tabsWidth = () => Math.max(CONTROL * tabs.modes().length, (props.area().width || 390) - sheetPadLeft() - sheetPadRight() - HEADER_BUTTONS - space(2));
   const visibleHeight = () => (shownDetent() === "expanded" ? geom().expandedHeight : geom().halfHeight);
   const bodyHeight = () => Math.max(0, visibleHeight() - 1 - HEADER_H);
-  const activeTabRef = () => tabRefs.get(mode());
+  const activeTabRef = () => tabRefs.get(tabs.mode());
 
   const focusView = (el: ViewRef | undefined) => {
     if (!el) return;
@@ -374,7 +376,8 @@ export function BottomDrawer(props: BottomDrawerProps) {
 
               <View testID="panel-header" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
                 <TabBar
-                  mode={mode}
+                  modes={tabs.modes}
+                  mode={tabs.mode}
                   onSelect={selectMode}
                   width={tabsWidth}
                   pill={tabs.pill}
@@ -385,7 +388,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
                       return;
                     }
                     tabRefs.set(m, r);
-                    if (pendingFocus && mode() === m) focusView(r);
+                    if (pendingFocus && tabs.mode() === m) focusView(r);
                   }}
                 />
 
@@ -420,7 +423,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
                 translate: [tabs.shift, 0],
               }}
             >
-              {props.body(mode())}
+              {props.body(tabs.mode())}
             </View>
           </View>
         </View>

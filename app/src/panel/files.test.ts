@@ -50,6 +50,19 @@ test("buildVisibleTree pins changed files first without duplicating changed root
   ]);
 });
 
+test("T191: every level lists folders, dot folders, files, then dot files, whatever order Core gave and folders arrived in", () => {
+  const file = (path: string, changed = false): FileEntry => ({ path, dir: false, changed });
+  const dir = (path: string): FileEntry => ({ path, dir: true, changed: false });
+  const root = [file(".env"), dir(".agents"), file("a.txt"), dir(".bun"), dir("src"), dir("docs"), file(".github/ci.yml", true)];
+  const entries = mergeFolder(root, "src", [file("src/.keep"), dir("src/.cache"), file("src/main.rs"), dir("src/lib")]);
+  const rows = buildVisibleTree(entries, new Set(["src"]));
+  expect(rows.map((r) => r.path)).toEqual([
+    ".github/ci.yml", "docs", "src", "src/lib", "src/.cache", "src/main.rs", "src/.keep", ".agents", ".bun", ".github", "a.txt", ".env",
+  ]);
+  expect(rows.filter((r) => r.hidden).map((r) => r.path)).toEqual(["src/.cache", "src/.keep", ".agents", ".bun", ".github", ".env"]);
+  expect(buildVisibleTree([file(".env", true), file("a.txt", true)], new Set()).map((r) => [r.key, r.hidden])).toEqual([["c:.env", true], ["c:a.txt", false]]);
+});
+
 test("mergeFolder replaces what was known of a folder and keeps changed files the root listed in it", () => {
   const root: FileEntry[] = [
     { path: "out/tracked.txt", dir: false, changed: true },

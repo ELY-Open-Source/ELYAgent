@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
-const TABS = ["connection", "agents", "workflows", "mcp", "skills", "appearance", "language", "shortcuts"] as const;
+const TABS = ["connection", "agents", "workflows", "mcp", "skills", "appearance", "general", "shortcuts"] as const;
 
 test("settings sidebar stacks back button, title, and 5 vertical pages with liquid highlight, switches themes and language live", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);
@@ -46,14 +46,14 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   await app.press("role:switch[Theme-switch hook]");
   await app.waitFor("text:hook:false");
 
-  // Storage write failure displays inline error on both Appearance and Language tabs without rolling back.
+  // Storage write failure displays inline error on both Appearance and General tabs without rolling back.
   await app.press("id:toggle-fail-save");
   await app.press("id:theme-amber");
   await app.waitFor("text:theme:amber");
   await app.waitFor("text:Applied, but failed to save; will reset on restart");
 
-  // Switching to Language tab updates locale live to Chinese across sidebar, page title, and body.
-  await app.press("id:settings-tab-language");
+  // Switching to the General tab updates locale live to Chinese across sidebar, page title, and body.
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:settings-language");
   await app.press("id:lang-zh-CN");
   await app.waitFor("text:设置");
@@ -77,7 +77,7 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   expect(app.shows("text:主题切换钩子")).toBe(true);
 
   // Switching back to English restores English labels live.
-  await app.press("id:settings-tab-language");
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:settings-language");
   await app.press("id:lang-en");
   await app.waitFor("text:Settings");
@@ -171,9 +171,9 @@ test("reduced motion cross-fades both columns over 150 ms and cancels a page swi
   const app = await open("./Settings.fixture.tsx", { ...VIEW, reducedMotion: true, clock: {} });
   await app.waitFor("id:settings-appearance");
 
-  // Reversing Appearance -> Language -> Appearance inside the 75 ms fade-out cancels the swap cleanly.
+  // Reversing Appearance -> General -> Appearance inside the 75 ms fade-out cancels the swap cleanly.
   app.clock!.pause();
-  await app.press("id:settings-tab-language");
+  await app.press("id:settings-tab-general");
   await app.clock!.runFor(40);
   await app.press("id:settings-tab-appearance");
   await app.clock!.runFor(200);
@@ -182,7 +182,7 @@ test("reduced motion cross-fades both columns over 150 ms and cancels a page swi
   expect(app.shows("id:settings-language")).toBe(false);
 
   // Full page switch completes after 150 ms cross-fade.
-  await app.press("id:settings-tab-language");
+  await app.press("id:settings-tab-general");
   await app.clock!.runFor(40);
   expect(app.shows("id:settings-appearance")).toBe(true);
   await app.clock!.runFor(160);
@@ -277,8 +277,8 @@ test("reduced motion keeps Escape and click ownership aligned with wanted during
   expect(app.shows("id:settings-screen")).toBe(true);
   expect(app.accessibility("id:selected-session")!.label).toBe("s1");
 
-  // 3. Settings open on Language -> press Escape -> tabs & back button disable during fade-out -> reopen at 40 ms restores Settings without remounting.
-  await app.press("id:settings-tab-language");
+  // 3. Settings open on General -> press Escape -> tabs & back button disable during fade-out -> reopen at 40 ms restores Settings without remounting.
+  await app.press("id:settings-tab-general");
   await app.clock!.runFor(80);
   await app.clock!.runFor(100);
   expect(app.shows("id:settings-language")).toBe(true);
@@ -400,9 +400,9 @@ test("rapid desktop Settings tab switching settles cleanly in normal glide and r
   await app.waitFor("id:settings-page-appearance");
   app.clock!.pause();
 
-  await app.press("id:settings-tab-language");
+  await app.press("id:settings-tab-general");
   await app.clock!.runFor(45);
-  expect(app.shows("id:settings-page-language")).toBe(true);
+  expect(app.shows("id:settings-page-general")).toBe(true);
   await app.press("id:settings-tab-connection");
   await app.clock!.runFor(260);
   expect(app.shows("id:settings-page-connection")).toBe(true);
@@ -412,16 +412,16 @@ test("rapid desktop Settings tab switching settles cleanly in normal glide and r
   await reduced.waitFor("id:settings-page-appearance");
   reduced.clock!.pause();
 
-  await reduced.press("id:settings-tab-language");
+  await reduced.press("id:settings-tab-general");
   await reduced.clock!.runFor(40);
   // Mid-fade reversal back to the still-shown tab restores it cleanly.
   expect(reduced.shows("id:settings-page-appearance")).toBe(true);
   await reduced.press("id:settings-tab-appearance");
   await reduced.clock!.runFor(120);
   expect(reduced.shows("id:settings-page-appearance")).toBe(true);
-  await reduced.press("id:settings-tab-language");
+  await reduced.press("id:settings-tab-general");
   await reduced.clock!.runFor(200);
-  expect(reduced.shows("id:settings-page-language")).toBe(true);
+  expect(reduced.shows("id:settings-page-general")).toBe(true);
 });
 
 test("appearance exposes Windows Mica/Acrylic, macOS vibrancy, Linux compositor blur, hides on mobile, and disables opacity when off", async () => {
@@ -464,10 +464,40 @@ test("appearance exposes Windows Mica/Acrylic, macOS vibrancy, Linux compositor 
   expect(ios.shows("id:settings-backdrop")).toBe(false);
 });
 
+test("each palette is a small square of its own colors in the appearance shown, beside its name in ordinary case (T194)", async () => {
+  const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.waitFor("id:settings-themes");
+  const names = ["Orthographic", "Amber", "Volt", "Phosphor", "Verdigris", "Cyanotype", "Cobalt", "Ultraviolet", "Magenta", "Carmine"];
+  for (const name of names) expect(app.accessibility(`id:theme-${name.toLowerCase()}`)!.label).toBe(name);
+  const colors = (id: string) => [app.viewStyle(`id:theme-swatch-${id}`)!.backgroundColor, app.viewStyle(`id:theme-accent-${id}`)!.backgroundColor];
+  expect([colors("orthographic"), colors("cobalt")]).toEqual([["#f2f1eeff", "#cc4a14ff"], ["#e7e4eaff", "#0022ffff"]]);
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => colors("cobalt")[0] === "#111111ff");
+  expect([colors("orthographic"), colors("cobalt")]).toEqual([["#1e1d1cff", "#d65018ff"], ["#111111ff", "#566dffff"]]);
+  await app.setColorScheme("light");
+  await app.waitUntil(() => colors("cobalt")[0] === "#e7e4eaff");
+});
+
+test("General names each language in itself, whichever the app shows (T195)", async () => {
+  const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.press("id:settings-tab-general");
+  await app.waitFor("id:settings-language");
+  const names = () => [app.accessibility("id:lang-zh-CN")!.label, app.accessibility("id:lang-en")!.label];
+  expect([app.shows("text:中文"), app.shows("text:English"), names()]).toEqual([true, true, ["中文", "English"]]);
+  await app.press("id:lang-zh-CN");
+  await app.waitFor("text:通用");
+  expect([app.shows("text:中文"), app.shows("text:English"), names()]).toEqual([true, true, ["中文", "English"]]);
+});
+
 test("the notification switch starts on, says when the system refuses, and turning it off clears that", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.waitFor("id:settings-appearance");
+  expect([app.count("id:settings-notify"), app.count("id:settings-update")]).toEqual([0, 0]);
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:settings-notify");
   await app.waitFor("id:settings-notify-note");
+  const top = (id: string) => app.layout(`id:${id}`)!.y;
+  expect([top("settings-language") < top("settings-notify"), top("settings-notify") < top("settings-update")]).toEqual([true, true]);
   expect(app.texts()).toContain("Notifications are disabled for Ely in system settings.");
   await app.press("id:settings-notify-toggle");
   await app.waitUntil(() => app.count("id:settings-notify-note") === 0);
@@ -514,6 +544,35 @@ test("on a real window the shortcuts page records a key press, moves a taken key
   await app.waitUntil(() => app.accessibility("id:shortcut:new")!.value === "Ctrl+N");
 });
 
+test("a command without a shortcut has a blank box until its row is hovered or the box has the keyboard focus, then it offers Set in the same place; screen readers always hear it is unset (T193)", async () => {
+  const app = await open("./Settings.fixture.tsx", VIEW);
+  await app.press("id:settings-tab-shortcuts");
+  await app.waitFor("id:shortcut:pin");
+  const place = () => {
+    const [box, line] = [app.layout("id:shortcut:pin")!, app.layout("id:shortcut-row:pin")!];
+    return [box.x + box.width, box.y - line.y, box.height, line.height];
+  };
+  const spoken = () => [app.accessibility("id:shortcut:pin")!.label, app.accessibility("id:shortcut:pin")!.value];
+  const rest = place();
+  const box = app.viewStyle("id:shortcut:pin")!;
+  expect([app.shows("text:None"), app.shows("text:Set"), app.shows("id:shortcut:palette >> text:Ctrl+K")]).toEqual([false, false, true]);
+  expect([box.borderColors?.every((c) => c.endsWith("00")) ?? true, box.backgroundColor ?? null]).toEqual([true, null]);
+  expect(spoken()).toEqual(["Shortcut for cmd pin", "None"]);
+
+  await app.hover("id:shortcut-row:pin >> text:cmd pin");
+  await app.waitFor("id:shortcut:pin >> text:Set");
+  expect([app.count("text:Set"), place(), spoken()]).toEqual([1, rest, ["Shortcut for cmd pin", "None"]]);
+  await app.hover("id:shortcut-row:palette");
+  await app.waitUntil(() => !app.shows("text:Set"));
+
+  for (let i = 0; i < 60 && !app.shows("id:shortcut:pin >> text:Set"); i++) await app.keyboard.press("tab");
+  expect([app.count("text:Set"), place()]).toEqual([1, rest]);
+  await app.keyboard.press("enter");
+  await app.waitFor("id:shortcut:pin >> text:Press keys…");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:shortcut:pin >> text:Set");
+});
+
 test("the shortcuts page starts with the send key: Return by default, Ctrl+Return when chosen, kept in settings.sendKey across a restart, back to Return on Reset defaults; a stored value it cannot read shows its own error (T127)", async () => {
   const app = await open("./Settings.fixture.tsx", VIEW);
   await app.press("id:settings-tab-shortcuts");
@@ -544,6 +603,6 @@ test("the shortcuts page starts with the send key: Return by default, Ctrl+Retur
 test("a phone keeps all seven settings pages (PRD 212, 227)", async () => {
   const ios = await open("./Settings.fixture.tsx", { width: 390, height: 844, platform: "ios" });
   await ios.waitFor("id:settings-tabs");
-  for (const tab of ["connection", "agents", "workflows", "mcp", "skills", "appearance", "language"]) expect(ios.count(`id:settings-tab-${tab}`)).toBe(1);
+  for (const tab of ["connection", "agents", "workflows", "mcp", "skills", "appearance", "general"]) expect(ios.count(`id:settings-tab-${tab}`)).toBe(1);
   expect(ios.count("id:settings-tab-shortcuts")).toBe(0);
 });

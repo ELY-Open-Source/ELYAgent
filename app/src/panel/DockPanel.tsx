@@ -5,11 +5,13 @@ import { escapeLayer } from "../ui/escape";
 import { duration, NUDGE, rise, tactile } from "../ui/motion";
 import { space } from "../ui/tokens";
 import { DOCK, type PanelMode } from "./model";
-import { TabBar, tabMotion } from "./Tabs";
+import { panelTabs, TabBar } from "./Tabs";
 
 export type DockPanelProps = {
   mode: () => PanelMode;
   onMode: (mode: PanelMode) => void;
+  /** The session has Workers, or one's thread is open: only then is there a Workers tab. */
+  hasWorkers?: () => boolean;
   /** The width now, already kept between `DOCK.min` and `max`. */
   width: () => number;
   max: () => number;
@@ -23,10 +25,10 @@ export type DockPanelProps = {
 const PAD = space(3);
 const GRIP = space(2);
 
-/** The right column beside the thread: four tabs over their body, its width dragged at its left edge or stepped with the arrow keys; it fades in from a nudge when it opens (A54). */
+/** The right column beside the thread: its tabs over their body, its width dragged at its left edge or stepped with the arrow keys; it fades in from a nudge when it opens (A54). */
 export function DockPanel(props: DockPanelProps) {
   escapeLayer({ close: props.onClose, text: true });
-  const tabs = tabMotion(props.mode);
+  const tabs = panelTabs(props);
   const shown = createAnimatedValue(0);
   const offset = createAnimatedValue(NUDGE);
   void rise(shown, offset, duration("sheet"));
@@ -56,10 +58,10 @@ export function DockPanel(props: DockPanelProps) {
       style={{ width: props.width(), borderLeftWidth: 1, borderLeftColor: hairline(), position: "relative", opacity: shown, translate: [offset, 0] }}
     >
       <View testID="panel-header" style={{ paddingHorizontal: PAD, paddingVertical: space(2), borderBottomWidth: 1, borderBottomColor: hairline() }}>
-        <TabBar mode={props.mode} onSelect={props.onMode} width={() => props.width() - 1 - PAD * 2} pill={tabs.pill} focusable={() => true} />
+        <TabBar modes={tabs.modes} mode={tabs.mode} onSelect={props.onMode} width={() => props.width() - 1 - PAD * 2} pill={tabs.pill} focusable={() => true} />
       </View>
       <View testID="panel-body" class="flex-1" style={{ minHeight: 0, padding: PAD, opacity: tabs.shown, translate: [tabs.shift, 0] }}>
-        {props.body(props.mode())}
+        {props.body(tabs.mode())}
       </View>
       <View
         testID="panel-resize"

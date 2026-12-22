@@ -44,12 +44,6 @@ export function WorkersPanel(props: WorkersPanelProps) {
             {props.flow()}
           </View>
         </>
-      ) : props.workers().length === 0 ? (
-        <View testID="workers-empty" class="flex-1" style={{ justifyContent: "center" }}>
-          <Text class="text-muted-foreground" style={small}>
-            {t("workers.empty")}
-          </Text>
-        </View>
       ) : (
         <List testID="workers-list" class="flex-1" each={props.workers()} keyExtractor={(w) => w.role.name} contentStyle={{ gap: space(1) }}>
           {(w) => (

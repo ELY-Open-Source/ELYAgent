@@ -17,13 +17,13 @@ import { SettingsPane } from "./Settings";
 
 const BUILTIN_TEN: Array<[string, string, string, "worker" | "main_only"]> = [
   ["claude", "Claude Code", "2.1.114", "worker"],
-  ["codex", "Codex", "0.118.0", "worker"],
+  ["codex", "Codex", "codex-cli 0.179.0", "worker"],
   ["agy", "Antigravity", "1.5.27", "worker"],
   ["opencode", "OpenCode", "2.5.1", "main_only"],
   ["pi", "pi", "0.4.2", "main_only"],
   ["omp", "omp", "0.9.0", "main_only"],
-  ["devin", "Devin", "1.2.0", "main_only"],
-  ["grok", "Grok Build", "0.3.1", "main_only"],
+  ["devin", "Devin", "devin 3000.17.16 (fd34b432f577)", "main_only"],
+  ["grok", "Grok Build", "grok 1.0.112 (87734434fd21) [stable]", "main_only"],
   ["droid", "Factory", "0.7.4", "main_only"],
   ["kimi", "Kimi Code", "1.0.5", "main_only"],
 ];

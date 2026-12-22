@@ -37,7 +37,7 @@ function Fixture() {
       header={() => (
         <View testID="header" style={{ flexDirection: "row", alignItems: "center", padding: space(3) }}>
           <Text style={{ flex: 1 }}>Title</Text>
-          <IconKey testID="panel-toggle" glyph="menu" label="Panel" onPress={() => open.set(!open())} />
+          <IconKey testID="panel-toggle" glyph="panelRight" label="Panel" onPress={() => open.set(!open())} />
         </View>
       )}
       flow={() => <View testID="flow" class="flex-1" />}

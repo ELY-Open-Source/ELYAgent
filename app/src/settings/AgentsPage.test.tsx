@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { openSetup } from "../composer/openSetup";
 
 const VIEW = { width: 1024, height: 820, platform: "windows" } as const;
 
@@ -11,13 +12,13 @@ test("Acceptance 8: lists all 10 installed agents with versions, and disabling a
   // All 10 built-in agents and their detected versions appear in the Agents page.
   const expected: Array<[string, string]> = [
     ["claude", "2.1.114"],
-    ["codex", "0.118.0"],
+    ["codex", "0.179.0"],
     ["agy", "1.5.27"],
     ["opencode", "2.5.1"],
     ["pi", "0.4.2"],
     ["omp", "0.9.0"],
-    ["devin", "1.2.0"],
-    ["grok", "0.3.1"],
+    ["devin", "3000.17.16"],
+    ["grok", "1.0.112"],
     ["droid", "0.7.4"],
     ["kimi", "1.0.5"],
   ];
@@ -51,12 +52,28 @@ test("Acceptance 8: lists all 10 installed agents with versions, and disabling a
   await app.waitUntil(() => app.accessibility("id:composer-choices")!.label!.includes("claude:claude-custom-1"));
 
   // Open Composer's agent picker and verify only enabled agent & models are listed.
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   expect(app.shows("text:claude-opus-4-6")).toBe(true);
   expect(app.shows("text:claude-custom-1")).toBe(true);
   expect(app.shows("text:gpt-5.4")).toBe(false);
   expect(app.shows("text:claude-sonnet-4-6")).toBe(false);
+});
+
+test("a version shows as x.y.z; resting the pointer on it shows what the CLI printed, which a phone gives only to screen readers (A106, T189)", async () => {
+  const raw = "devin 3000.17.16 (fd34b432f577)";
+  const app = await open("./AgentsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:agent-version-devin >> text:3000.17.16");
+  expect(app.accessibility("id:agent-version-devin")!.label).toBe(raw);
+  expect(app.shows(`text:${raw}`)).toBe(false);
+  await app.hover("id:agent-version-devin");
+  await app.waitFor(`text:${raw}`);
+
+  const phone = await open("./AgentsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await phone.waitFor("id:agent-version-devin >> text:3000.17.16");
+  expect(phone.accessibility("id:agent-version-devin")!.label).toBe(raw);
+  expect(phone.shows(`text:${raw}`)).toBe(false);
 });
 
 test("custom ACP agent triggers auto self-check, unlocks after check passes, and can be removed; needs_login surfaces inline", async () => {

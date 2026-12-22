@@ -37,6 +37,8 @@ export type TreeRow = {
   depth: number;
   expanded: boolean;
   pinned: boolean;
+  /** Its name starts with a dot: it comes after its plain neighbours, in gray. */
+  hidden: boolean;
 };
 
 export type FileLine = {
@@ -126,7 +128,9 @@ function baseOf(path: string): string {
   return slash < 0 ? path : path.slice(slash + 1);
 }
 
-/** Builds visible tree rows: changed files pinned first (full relative path), followed by the collapsible directory hierarchy. */
+const isHidden = (path: string): boolean => baseOf(path).startsWith(".");
+
+/** Builds visible tree rows: changed files pinned first (full relative path), then the collapsible hierarchy, each level its folders, dot folders, files and dot files. */
 export function buildVisibleTree(entries: readonly FileEntry[], expanded: ReadonlySet<string>): TreeRow[] {
   const rows: TreeRow[] = [];
   const changedRoot = new Set<string>();
@@ -144,6 +148,7 @@ export function buildVisibleTree(entries: readonly FileEntry[], expanded: Readon
         depth: 0,
         expanded: false,
         pinned: true,
+        hidden: isHidden(entry.path),
       });
       if (!entry.path.includes("/")) {
         changedRoot.add(entry.path);
@@ -173,7 +178,7 @@ export function buildVisibleTree(entries: readonly FileEntry[], expanded: Readon
   }
 
   for (const list of children.values()) {
-    list.sort((a, b) => Number(b.dir) - Number(a.dir) || a.path.localeCompare(b.path));
+    list.sort((a, b) => Number(b.dir) - Number(a.dir) || Number(isHidden(a.path)) - Number(isHidden(b.path)) || a.path.localeCompare(b.path));
   }
 
   const walk = (parent: string, depth: number) => {
@@ -190,6 +195,7 @@ export function buildVisibleTree(entries: readonly FileEntry[], expanded: Readon
         depth,
         expanded: isOpen,
         pinned: false,
+        hidden: isHidden(entry.path),
       });
       if (isOpen) {
         walk(entry.path, depth + 1);

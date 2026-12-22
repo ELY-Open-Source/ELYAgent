@@ -29,15 +29,18 @@ import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { BackdropCard } from "./BackdropCard";
 import { UpdateCard } from "./UpdateCard";
 import { ShortcutsPage } from "./ShortcutsPage";
-import { rowFocus, rowHover, SettingsGroup, SettingsRow, ToggleSwitch } from "./controls";
+import { hairline, rowFocus, rowHover, SettingsGroup, SettingsRow, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
 import { box, HALF_FADE, lit, R, SETTINGS_TABS, TAB_LABEL_KEY, type SettingsTab } from "./SettingsNav";
 
 const PAD = platform.desktop ? space(4) : space(6);
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
 const GRID_GAP = space(3);
-const SWATCH_H = platform.desktop ? space(12) : space(14);
-const CARD_LABEL_H = platform.desktop ? space(9) : space(10);
+/** Each language under its own name, whatever language the app shows. */
+const LANGUAGES: readonly { code: AppLanguage; name: string }[] = [
+  { code: "zh-CN", name: "中文" },
+  { code: "en", name: "English" },
+];
 
 let cachedSwatches: ReadonlyMap<string, ThemeSwatch> | null = null;
 function loadSwatches(): ReadonlyMap<string, ThemeSwatch> {
@@ -48,118 +51,70 @@ function loadSwatches(): ReadonlyMap<string, ThemeSwatch> {
   return map;
 }
 
-function resolveSwatch(swatch: ThemeSwatch | undefined): { bg: string; card: string; fg: string; accent: string } {
-  if (!swatch) {
-    return { bg: token("background"), card: token("card"), fg: token("foreground"), accent: token("accent") };
-  }
-  return colorScheme() === "dark"
-    ? { bg: swatch.darkBg, card: swatch.darkCard, fg: swatch.darkFg, accent: swatch.darkAccent }
-    : { bg: swatch.lightBg, card: swatch.lightCard, fg: swatch.lightFg, accent: swatch.lightAccent };
-}
-
 type ThemeCardProps = {
   id: string;
   label: () => string;
   selected: () => boolean;
-  swatch: ThemeSwatch | undefined;
+  swatch: ThemeSwatch;
   width: () => number;
   onPress: () => void;
 };
 
-/** Authentic miniature Orthographic Industrial palette preview card backed directly by `ely-base` tokens. */
+/** One palette: a small square of its background and accent in the appearance shown now, and its name. */
 function ThemeCard(props: ThemeCardProps) {
-  const colors = () => resolveSwatch(props.swatch);
-  const active = () => props.selected();
+  const dark = () => colorScheme() === "dark";
   return (
     <View
       testID={`theme-${props.id}`}
       role="button"
       focusable
       accessibilityLabel={props.label()}
-      accessibilityState={{ selected: active() }}
+      accessibilityState={{ selected: props.selected() }}
       onPress={props.onPress}
-      hoverStyle={active() ? undefined : { opacity: 0.92 }}
+      hoverStyle={{ backgroundColor: rowHover() }}
       activeStyle={press()}
-      focusVisibleStyle={{ borderColor: token("ring") }}
-      class="bg-card"
+      focusVisibleStyle={{ backgroundColor: rowFocus() }}
       style={{
         width: props.width(),
+        minHeight: platform.desktop ? space(11) : space(13),
+        paddingHorizontal: platform.desktop ? space(3) : space(2),
         borderRadius: radius.panel,
-        overflow: "hidden",
         borderWidth: 2,
-        borderColor: active() ? token("accent") : "transparent",
-        ...tactile("border-color, opacity, transform"),
+        borderColor: props.selected() ? token("accent") : "transparent",
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space(2),
+        ...tactile("background-color, border-color, opacity, transform"),
       }}
     >
       <View
+        testID={`theme-swatch-${props.id}`}
         style={{
-          height: SWATCH_H,
-          backgroundColor: colors().bg,
-          padding: space(2),
-          flexDirection: "row",
-          gap: space(2),
-        }}
-      >
-        <View
-          style={{
-            width: "28%",
-            height: "100%",
-            borderRadius: space(1),
-            backgroundColor: colors().card,
-            padding: space(1),
-            gap: space(1),
-            justifyContent: "center",
-          }}
-        >
-          <View style={{ height: 3, width: "75%", borderRadius: 2, backgroundColor: colors().fg, opacity: 0.6 }} />
-          <View style={{ height: 3, width: "52%", borderRadius: 2, backgroundColor: colors().fg, opacity: 0.25 }} />
-        </View>
-        <View
-          style={{
-            flex: 1,
-            height: "100%",
-            borderRadius: space(1),
-            backgroundColor: colors().card,
-            padding: space(1),
-            justifyContent: "space-between",
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <View style={{ height: 3, width: "50%", borderRadius: 2, backgroundColor: colors().fg, opacity: 0.55 }} />
-            <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: colors().accent }} />
-          </View>
-          <View style={{ height: 5, width: "36%", borderRadius: 2, backgroundColor: colors().accent }} />
-        </View>
-      </View>
-      <View
-        style={{
-          height: CARD_LABEL_H,
-          paddingHorizontal: space(3),
-          flexDirection: "row",
+          width: space(6),
+          height: space(6),
+          borderRadius: radius.control,
+          borderWidth: 1,
+          borderColor: hairline(),
+          backgroundColor: dark() ? props.swatch.darkBg : props.swatch.lightBg,
           alignItems: "center",
-          justifyContent: "space-between",
-          gap: space(2),
+          justifyContent: "center",
         }}
       >
-        <Text
-          class={active() ? "text-foreground" : "text-muted-foreground"}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            fontSize: type.smallStrong.size,
-            lineHeight: type.smallStrong.line,
-            fontWeight: active() ? type.smallStrong.weight : type.small.weight,
-            numberOfLines: 1,
-          }}
-        >
-          {props.label()}
-        </Text>
-        {active() ? (
-          <View style={box}>
-            <Icon glyph="check" size="small" variant="accent" label={null} />
-          </View>
-        ) : null}
+        <View testID={`theme-accent-${props.id}`} style={{ width: space(3), height: space(3), borderRadius: radius.key, backgroundColor: dark() ? props.swatch.darkAccent : props.swatch.lightAccent }} />
       </View>
+      <Text
+        class={props.selected() ? "text-foreground" : "text-muted-foreground"}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          fontSize: type.body.size,
+          lineHeight: type.body.line,
+          fontWeight: props.selected() ? type.bodyStrong.weight : type.body.weight,
+          numberOfLines: 1,
+        }}
+      >
+        {props.label()}
+      </Text>
     </View>
   );
 }
@@ -183,9 +138,9 @@ export type SettingsPaneProps = {
   skills?: (machineId: () => string | null) => JSX.Element | null;
   /** The shortcut table and each command's name, for the shortcuts page. */
   shortcuts?: { table: Shortcuts; label: (id: CommandId) => string };
-  /** The desktop-notification switch, shown on the appearance page on desktop. */
+  /** The desktop-notification switch, shown on the general page on desktop. */
   notify?: Notify;
-  /** The version card on the appearance page; absent on iOS. */
+  /** The version card on the general page; absent on iOS. */
   update?: Updates;
 };
 
@@ -260,7 +215,7 @@ export function SettingsPane(props: SettingsPaneProps) {
 
   const cardWidth = computed(() => {
     const w = Math.max(240, gridWidth());
-    const cols = w >= 520 ? 3 : 2;
+    const cols = w >= 520 ? 3 : w >= 340 ? 2 : 1;
     return Math.floor((w - GRID_GAP * (cols - 1)) / cols);
   });
 
@@ -361,10 +316,6 @@ export function SettingsPane(props: SettingsPaneProps) {
               <View testID="settings-appearance" style={{ gap: SECTION_GAP }}>
                 <BackdropCard prefs={props.prefs} />
 
-                {props.notify ? <NotifyCard notify={props.notify} /> : null}
-
-                {props.update ? <UpdateCard update={props.update} /> : null}
-
                 {props.prefs.omarchy ? (
                   <SettingsGroup>
                     <View
@@ -431,7 +382,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                       id={item.id}
                       label={() => themeLabel(item, lang())}
                       selected={() => props.prefs.theme() === item.id}
-                      swatch={swatches.get(item.id)}
+                      swatch={swatches.get(item.id)!}
                       width={cardWidth}
                       onPress={() => void props.prefs.setTheme(item.id)}
                     />
@@ -462,18 +413,24 @@ export function SettingsPane(props: SettingsPaneProps) {
 
             {shownTab() === "shortcuts" && props.shortcuts ? <ShortcutsPage shortcuts={props.shortcuts.table} label={props.shortcuts.label} /> : null}
 
-            {shownTab() === "language" ? (
-              <View testID="settings-language" style={{ gap: SECTION_GAP }}>
-                <SettingsGroup>
-                  {(["zh-CN", "en"] as const).map((code: AppLanguage) => {
+            {shownTab() === "general" ? (
+              <View testID="settings-general" style={{ gap: SECTION_GAP }}>
+                <SettingsGroup testID="settings-language">
+                  <Text
+                    role="header"
+                    class="text-muted-foreground"
+                    style={{ paddingHorizontal: space(4), paddingVertical: space(1), fontSize: type.smallStrong.size, lineHeight: type.smallStrong.line, fontWeight: type.smallStrong.weight }}
+                  >
+                    {t("settings.tab.language")}
+                  </Text>
+                  {LANGUAGES.map(({ code, name }) => {
                     const selected = () => lang() === code;
-                    const label = () => t(code === "zh-CN" ? "settings.language.zh" : "settings.language.en");
                     return (
                       <View
                         testID={`lang-${code}`}
                         role="button"
                         focusable
-                        accessibilityLabel={label()}
+                        accessibilityLabel={name}
                         accessibilityState={{ selected: selected() }}
                         onPress={() => void props.prefs.setLanguage(code)}
                         hoverStyle={{ backgroundColor: rowHover() }}
@@ -502,7 +459,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                             numberOfLines: 1,
                           }}
                         >
-                          {label()}
+                          {name}
                         </Text>
                         {selected() ? (
                           <View style={box}>
@@ -513,6 +470,10 @@ export function SettingsPane(props: SettingsPaneProps) {
                     );
                   })}
                 </SettingsGroup>
+
+                {props.notify ? <NotifyCard notify={props.notify} /> : null}
+
+                {props.update ? <UpdateCard update={props.update} /> : null}
 
                 {props.prefs.storageError() !== null ? (
                   <Text

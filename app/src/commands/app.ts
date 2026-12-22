@@ -54,7 +54,7 @@ export function appCommands(d: AppCommandDeps): Commands {
     panel: { label: () => t(d.dockOpen() ? "panel.close" : "panel.open"), can: hasSession, run: () => d.setDock(!d.dockOpen(), d.dockMode()) },
     changes: dockTab("changes"),
     files: dockTab("files"),
-    workers: dockTab("workers"),
+    workers: { ...dockTab("workers"), can: () => hasSession() && (d.session()?.workers?.length ?? 0) > 0 },
     followup: dockTab("followup"),
     stop: {
       label: () => t("composer.stop"),
@@ -76,7 +76,7 @@ export function appCommands(d: AppCommandDeps): Commands {
     "page:mcp": page("mcp"),
     "page:skills": page("skills"),
     "page:appearance": page("appearance"),
-    "page:language": page("language"),
+    "page:language": page("general"),
     "page:shortcuts": page("shortcuts"),
   };
 }

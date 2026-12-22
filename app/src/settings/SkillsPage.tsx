@@ -1,13 +1,18 @@
-import { cleanup, computed, effect, Scroll, signal, Text, token, untracked, View } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, platform, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Failed } from "../net/core";
 import type { SkillEntry } from "../protocol/SkillEntry";
 import type { SkillSwitch } from "../protocol/SkillSwitch";
-import { row, space, type } from "../ui/tokens";
-import { SegmentedPill, SettingsGroup, StatusLabel, ToggleSwitch } from "./controls";
+import { duration, NUDGE, rise, tactile } from "../ui/motion";
+import { radius, row, space, type } from "../ui/tokens";
+import { rowFocus, rowHover, SegmentedPill, SettingsGroup, StatusLabel, tip, ToggleSwitch } from "./controls";
 
 const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
+/** What a row shows under its name, in line with it. */
+const below = { paddingHorizontal: space(4), paddingBottom: space(2) } as const;
+const ROW_H = platform.desktop ? row.control : space(11);
+const TIP_W = 360;
 
 export type SkillsPageProps = {
   machineId: () => string | null;
@@ -34,7 +39,7 @@ export function skillGroups(skills: SkillEntry[]): SkillGroup[] {
 
 const detail = (e: unknown) => (e instanceof Failed ? e.failure.message : String(e));
 
-/** Settings -> Skills page: the selected machine's skills by source, each with its description and a switch. A row shows only what Core listed: the list is read on show, on reconnect and once the switches on the machine settle, never while one is in flight. */
+/** Settings -> Skills page: the selected machine's skills by source, each a name and a switch; pressing the name shows its description. A row shows only what Core listed: the list is read on show, on reconnect and once the switches on the machine settle, never while one is in flight. */
 export function SkillsPage(props: SkillsPageProps) {
   const skills = signal<SkillEntry[]>([]);
   const loading = signal(false);
@@ -133,12 +138,11 @@ export function SkillsPage(props: SkillsPageProps) {
       <Each of={groups()} key={(g) => g.folder ?? ""}>
         {(group) => (
           <View testID={`skills-group:${untracked(group).folder ?? "user"}`} style={{ gap: space(2) }}>
-            <Text
-              class="text-muted-foreground"
-              style={{ ...small, numberOfLines: 1, ...(untracked(group).folder === null ? { fontWeight: type.smallStrong.weight } : { fontFamily: token("font-mono") }) }}
-            >
-              {untracked(group).folder ?? t("skills.group.user")}
-            </Text>
+            {untracked(group).folder !== null ? (
+              <Text class="text-muted-foreground" style={{ ...small, numberOfLines: 1, fontFamily: token("font-mono") }}>
+                {untracked(group).folder}
+              </Text>
+            ) : null}
             <SettingsGroup>
               <Each of={group().skills} key={(s) => s.path}>
                 {(skill) => <SkillRow skill={skill} />}
@@ -156,39 +160,67 @@ export function SkillsPage(props: SkillsPageProps) {
       const { id, agent } = want();
       return id === null || agent === null ? null : props.failure(id, agent, p.skill().name);
     });
+    const open = signal(false);
+    const described = () => p.skill().description !== "";
+    const expanded = computed(() => open() && described());
     return (
-      <View
-        testID={`skill:${path}`}
-        style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2) }}
-      >
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text class={p.skill().enabled ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
-            {p.skill().name}
-          </Text>
-          {p.skill().description ? (
-            <Text testID={`skill-description:${path}`} class="text-muted-foreground" style={{ ...small, numberOfLines: 2 }}>
-              {p.skill().description}
+      <View testID={`skill:${path}`}>
+        <View
+          hoverStyle={described() ? { backgroundColor: rowHover() } : undefined}
+          style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingRight: space(4), borderRadius: radius.control, ...tactile("background-color") }}
+        >
+          <View
+            testID={`skill-name:${path}`}
+            role={described() ? "button" : undefined}
+            focusable={described()}
+            accessibilityLabel={p.skill().name}
+            accessibilityState={described() ? { expanded: expanded() } : undefined}
+            tooltip={described() && !expanded() ? <View style={{ maxWidth: TIP_W }}>{tip(p.skill().description)}</View> : undefined}
+            onPress={described() ? () => open.set(!open()) : undefined}
+            focusVisibleStyle={{ backgroundColor: rowFocus() }}
+            style={{ flex: 1, minWidth: 0, minHeight: ROW_H, justifyContent: "center", paddingLeft: space(4), borderRadius: radius.control }}
+          >
+            <Text class={p.skill().enabled ? "text-foreground" : "text-muted-foreground"} style={{ ...body, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
+              {p.skill().name}
             </Text>
+          </View>
+          {!p.skill().problem ? (
+            <ToggleSwitch
+              testID={`skill-toggle:${path}`}
+              checked={() => p.skill().enabled}
+              disabled={() => !fresh()}
+              accessibilityLabel={t("skills.enabled", { name: p.skill().name })}
+              onChange={(enabled) => {
+                const agent = want().agent;
+                if (agent !== null) flip({ agent, name: p.skill().name, enabled });
+              }}
+            />
           ) : null}
-          {p.skill().problem ? (
-            <Text testID={`skill-problem:${path}`} class="text-destructive" style={small}>
-              {t("skills.problem", { reason: p.skill().problem! })}
-            </Text>
-          ) : null}
-          {failure() !== null ? <Failure testID={`skill-error:${path}`} detail={failure()!} /> : null}
         </View>
-        {p.skill().problem ? null : (
-          <ToggleSwitch
-            testID={`skill-toggle:${path}`}
-            checked={() => p.skill().enabled}
-            disabled={() => !fresh()}
-            accessibilityLabel={t("skills.enabled", { name: p.skill().name })}
-            onChange={(enabled) => {
-              const agent = want().agent;
-              if (agent !== null) flip({ agent, name: p.skill().name, enabled });
-            }}
-          />
-        )}
+        {p.skill().problem ? (
+          <Text testID={`skill-problem:${path}`} class="text-destructive" style={{ ...small, ...below }}>
+            {t("skills.problem", { reason: p.skill().problem! })}
+          </Text>
+        ) : null}
+        {failure() !== null ? (
+          <View style={below}>
+            <Failure testID={`skill-error:${path}`} detail={failure()!} />
+          </View>
+        ) : null}
+        {expanded() ? <Description skill={p.skill} /> : null}
+      </View>
+    );
+  }
+
+  function Description(p: { skill: () => SkillEntry }) {
+    const shown = createAnimatedValue(0);
+    const offset = createAnimatedValue(-NUDGE / 2);
+    void rise(shown, offset, duration("indicator"));
+    return (
+      <View style={{ ...below, opacity: shown, translate: [0, offset] }}>
+        <Text testID={`skill-description:${untracked(p.skill).path}`} class="text-muted-foreground" style={small}>
+          {p.skill().description}
+        </Text>
       </View>
     );
   }

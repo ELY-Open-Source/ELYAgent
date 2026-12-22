@@ -3,6 +3,7 @@ import { host, locale, mount, setAccessibilityFocus, signal, Text, token, View, 
 import { setLocale } from "nsh/i18n";
 import { createShortcuts } from "../commands/shortcuts";
 import { createNotify } from "../net/notify";
+import { createUpdates } from "../net/update";
 import { DockPanel } from "../panel/DockPanel";
 import { DOCK, type PanelMode } from "../panel/model";
 import type { Machine } from "../protocol/Machine";
@@ -81,6 +82,12 @@ function Fixture() {
   const notify = createNotify(
     { permission: async () => "default", requestPermission: async () => "denied", show: async () => true, on: () => () => {} },
     { getItem: async (k) => notified.get(k) ?? null, setItem: async (k, v) => void notified.set(k, v) },
+  );
+
+  const update = createUpdates(
+    { kind: "core", online: () => true, call: async () => ({ current: "0.1.0", latest: "0.2.0", url: "https://example.com/v0.2.0", newer: true }) },
+    () => false,
+    async () => ({ opened: true }),
   );
 
   const closeSettings = () => {
@@ -251,6 +258,7 @@ function Fixture() {
                   </Text>
                 )}
                 notify={notify}
+                update={update}
                 shortcuts={{ table: shortcuts, label: (id) => `cmd ${id}` }}
               />
             </View>
@@ -276,7 +284,7 @@ function Fixture() {
               folder={() => null}
               parentTitle={() => null}
               onBack={() => {}}
-              trailing={() => <IconKey testID="panel-toggle" glyph="menu" label="Panel" onPress={() => dock.set(!dock())} />}
+              trailing={() => <IconKey testID="panel-toggle" glyph="panelRight" label="Panel" onPress={() => dock.set(!dock())} />}
             />
             <View
               testID="hidden-probe"

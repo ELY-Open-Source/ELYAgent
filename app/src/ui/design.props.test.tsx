@@ -90,7 +90,7 @@ const SCENES: Scene[] = [
     scope: "settings-skills",
     parts: ["skills-group:user", "skills-group:/work/api", "skills-group:/work/app"],
     scroll: "settings-scroll",
-    must: ["User skills"],
+    must: ["Unusable: SKILL.md has no name"],
     show: (app) => app.waitFor("id:skill:/home/me/.agents/skills/review"),
   },
   {

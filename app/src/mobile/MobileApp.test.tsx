@@ -82,15 +82,15 @@ test("phone App first launch chooses Cloudflare, pairs into Storage, transitions
   await app.waitFor("id:connection-status >> text:Connected");
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
-  await app.press("id:settings-tab-language");
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:lang-zh-CN");
   await app.press("id:lang-zh-CN");
   await app.waitFor("text:语言");
+  expect(app.count("id:settings-update")).toBe(0);
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
   await app.press("id:settings-tab-appearance");
   await app.waitFor("id:settings-appearance");
-  expect(app.count("id:settings-update")).toBe(0);
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
   await app.press("id:settings-close");
@@ -125,7 +125,7 @@ test("phone App skips onboarding when Cloudflare credentials exist, surfaces rev
   expect(app.shows("id:connection-status >> text:Not connected")).toBe(true);
   await app.press("id:settings-page-back");
   await app.waitUntil(() => !app.shows("id:mobile-settings-page"));
-  await app.press("id:settings-tab-appearance");
+  await app.press("id:settings-tab-general");
   await app.waitFor("id:settings-update");
 });
 
@@ -184,5 +184,13 @@ test("a phone still connecting shows one centered connecting block and no second
   for (const id of ["id:mobile-empty-title", "id:mobile-empty-connect"]) {
     const part = app.layout(id)!;
     expect(Math.abs(part.x + part.width / 2 - (box.x + box.width / 2))).toBeLessThanOrEqual(1);
+  }
+});
+
+test("a first launch on a system in any form of Chinese shows Chinese, as the general page says (T195)", async () => {
+  for (const locale of ["zh-CN", "zh-Hans", "zh-Hans-CN", "zh-Hans-US"]) {
+    const app = await open("../App.tsx", { ...PHONE, locale, storage: {} });
+    await app.waitFor("id:mobile-onboarding");
+    expect([locale, app.shows("text:连接")]).toEqual([locale, true]);
   }
 });

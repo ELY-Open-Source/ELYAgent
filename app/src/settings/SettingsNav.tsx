@@ -7,7 +7,7 @@ import { Icon } from "../ui/kit";
 import { duration, nudge, press, slide, tactile } from "../ui/motion";
 import { icon, row as rows, space, type } from "../ui/tokens";
 
-const ALL_TABS = ["connection", "agents", "workflows", "mcp", "skills", "appearance", "language", "shortcuts"] as const;
+const ALL_TABS = ["connection", "agents", "workflows", "mcp", "skills", "appearance", "general", "shortcuts"] as const;
 export type SettingsTab = (typeof ALL_TABS)[number];
 /** The pages this platform shows: shortcuts only on desktop. */
 export const SETTINGS_TABS: readonly SettingsTab[] = ALL_TABS.filter((tab) => tab !== "shortcuts" || platform.desktop);
@@ -19,7 +19,7 @@ export const TAB_LABEL_KEY = {
   mcp: "settings.tab.mcp",
   skills: "settings.tab.skills",
   appearance: "settings.tab.appearance",
-  language: "settings.tab.language",
+  general: "settings.tab.general",
   shortcuts: "settings.tab.shortcuts",
 } as const;
 
@@ -30,7 +30,7 @@ const TAB_GLYPH: Record<SettingsTab, IconGlyph> = {
   mcp: "grid",
   skills: "flash",
   appearance: "eyedropper",
-  language: "type",
+  general: "settings",
   shortcuts: "keyboard",
 };
 

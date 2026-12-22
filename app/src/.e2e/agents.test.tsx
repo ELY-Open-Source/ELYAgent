@@ -1,5 +1,7 @@
 import { expect, open, test } from "nsh/test";
+import { openSetup } from "../composer/openSetup";
 import { Core, local } from "../net/core";
+import { formatVersion } from "../settings/agents";
 import { assertIsolatedCore } from "./guard";
 
 const BUILTIN_IDS = ["claude", "codex", "agy", "opencode", "pi", "omp", "devin", "grok", "droid", "kimi"] as const;
@@ -25,9 +27,11 @@ test("acceptance 8: Settings Agents page lists all 10 real installed CLIs with v
 
   const app = await open("../App.tsx", { width: 1200, height: 800, platform: "windows", network: "live" });
   await app.waitUntil(() => !app.shows("id:conn"), { timeout: 15000 });
-  await app.waitUntil(() => !app.accessibility("id:composer-agent")!.disabled, { timeout: 15000 });
+  await app.waitUntil(() => !app.accessibility("id:composer-setup")!.disabled, { timeout: 15000 });
 
   // Confirm both enabled agents and both claude models show in Composer picker before disabling.
+  await openSetup(app);
+  await app.waitUntil(() => !app.accessibility("id:composer-agent")!.disabled, { timeout: 15000 });
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.waitUntil(() => app.shows("id:composer-agent:menu >> text:acc8-drop") && app.shows("id:composer-agent:menu >> text:acc8-codex"), { timeout: 10000 });
@@ -47,7 +51,7 @@ test("acceptance 8: Settings Agents page lists all 10 real installed CLIs with v
     const ver = info!.found!.version && "Ok" in info!.found!.version ? info!.found!.version.Ok : "";
     expect(ver.length).toBeGreaterThan(0);
     await app.waitFor(`id:agent-row-${id}`, { timeout: 10000 });
-    expect(app.shows(`id:agent-row-${id} >> text:${ver}`)).toBe(true);
+    expect(app.shows(`id:agent-row-${id} >> text:${formatVersion(info!).text}`)).toBe(true);
     versions[id] = ver;
   }
   console.log(`acceptance-8-ui-versions:${JSON.stringify(versions)}`);
@@ -86,6 +90,7 @@ test("acceptance 8: Settings Agents page lists all 10 real installed CLIs with v
   // Close Settings and verify Composer picker also hides disabled codex and disabled model acc8-drop.
   await app.press("id:settings-close");
   await app.waitUntil(() => !app.shows("id:settings-screen"));
+  await openSetup(app);
   await app.press("id:composer-agent");
   await app.waitFor("id:composer-agent:menu");
   await app.waitUntil(() => !app.shows("id:composer-agent:menu >> text:acc8-drop") && !app.shows("id:composer-agent:menu >> text:acc8-codex"), { timeout: 10000 });

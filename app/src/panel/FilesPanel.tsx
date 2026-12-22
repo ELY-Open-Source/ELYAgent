@@ -108,7 +108,7 @@ function TreeRowView(props: {
         )}
       </View>
       <Text
-        class="text-foreground"
+        class={props.row().hidden ? "text-muted-foreground" : "text-foreground"}
         style={{
           flex: 1,
           minWidth: 0,

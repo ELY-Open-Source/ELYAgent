@@ -30,7 +30,7 @@ import {
   type AgentErrorDisplay,
   type CustomAgentDraft,
 } from "./agents";
-import { ActionKey, configurable, InlineInput, rowFocus, rowHover, SettingsGroup, StatusLabel, ToggleSwitch } from "./controls";
+import { ActionKey, configurable, InlineInput, rowFocus, rowHover, SettingsGroup, StatusLabel, tip, ToggleSwitch } from "./controls";
 
 export const CHECK_POLL_MS = 2000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
@@ -95,12 +95,12 @@ function AgentRow(props: AgentRowProps) {
     const cur = props.info();
     return cur ? canEnableAgent(cur) : false;
   };
-  const versionText = () => {
+  const version = computed(() => {
     const cur = props.info();
-    if (!cur) return "";
+    if (!cur) return { text: "", full: null };
     const ver = formatVersion(cur);
-    return ver.text ?? t(ver.key!);
-  };
+    return { text: ver.text ?? t(ver.key!), full: ver.full };
+  });
   const enabledModelsCount = () => props.info()?.enabled.models.length ?? 0;
   const modelsLabel = () => {
     const count = enabledModelsCount();
@@ -154,17 +154,17 @@ function AgentRow(props: AgentRowProps) {
 
   const metaNodes = () => (
     <>
-      <Text
+      <View
         testID={`agent-version-${props.id}`}
-        class="text-muted-foreground"
-        style={{
-          fontSize: type.small.size,
-          lineHeight: type.small.line,
-          fontWeight: type.small.weight,
-        }}
+        accessible
+        accessibilityLabel={version().full ?? version().text}
+        tooltip={version().full === null ? undefined : tip(version().full!)}
+        style={{ flexShrink: 1, minWidth: 0 }}
       >
-        {versionText()}
-      </Text>
+        <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
+          {version().text}
+        </Text>
+      </View>
       {checking() ? (
         <StatusLabel testID={`agent-checking-${props.id}`} label={t("agents.checking")} variant="busy" />
       ) : fit() === "unusable" ? (

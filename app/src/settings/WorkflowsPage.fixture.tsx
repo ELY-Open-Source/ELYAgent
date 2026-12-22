@@ -7,6 +7,7 @@ import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Catalog } from "../protocol/Catalog";
+import type { Choice } from "../protocol/Choice";
 import type { Machine } from "../protocol/Machine";
 import type { Workflow } from "../protocol/Workflow";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
@@ -34,7 +35,7 @@ function makeAgents(): AgentInfo[] {
       builtin: true,
       found: { id: "claude", path: "/usr/bin/claude", version: { Ok: "2.1.114" } },
       enabled: { on: true, models: ["claude-opus-4-6", "claude-sonnet-4-6"], manual: [] },
-      catalog: { models: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }, { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }], current: null, levels: [] },
+      catalog: { models: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }, { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }], current: "claude-opus-4-6", levels: [{ id: "high", name: "High" }, { id: "max", name: "Max" }] },
       checks: null,
       fit: "worker",
       checking: false, login: false,
@@ -104,7 +105,7 @@ function Fixture() {
   let failNextAgents = false;
   /** What App's shared store holds of Codex's models: nothing until host `codex-catalog`, as a slow probe leaves it. */
   const codexCatalog = signal<Catalog | null>(null);
-  host.on("codex-catalog", () => codexCatalog.set({ models: [{ id: "gpt-5.4", name: "GPT-5.4" }], current: null, levels: [] }));
+  host.on("codex-catalog", (levels: Choice[]) => codexCatalog.set({ models: [{ id: "gpt-5.4", name: "GPT-5.4" }], current: "gpt-5.4", levels }));
   let releaseSave: (() => void) | null = null;
   let releaseLoad: (() => void) | null = null;
   let releaseAgents: (() => void) | null = null;

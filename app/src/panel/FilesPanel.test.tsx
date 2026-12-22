@@ -139,6 +139,22 @@ test("files panel surfaces outside_dir, too_large, diff_too_large without reconn
   await app.waitFor("id:files-row-c:src/auth.rs");
 });
 
+test("T191: dot folders and dot files sit after plain ones in gray, and still open", async () => {
+  const app = await open("./FilesPanel.fixture.tsx", VIEW);
+  await app.press("id:pick-s2");
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:files-row-t:docs");
+  const y = (path: string) => app.layout(`id:files-row-t:${path}`)!.y;
+  const order = ["docs", ".agents", "blob.bin", "huge.log", "notes.txt", ".env"];
+  expect([...order].sort((a, b) => y(a) - y(b))).toEqual(order);
+  const ink = (path: string) => app.spanStyle(`id:files-row-t:${path} >> text:${path}`).color;
+  expect(ink(".agents")).toBe(ink(".env"));
+  expect(ink("docs")).toBe(ink("notes.txt"));
+  expect(ink(".agents")).not.toBe(ink("docs"));
+  await app.press("id:files-row-t:.agents");
+  await app.waitFor("id:files-row-t:.agents/skill.md");
+});
+
 test("files panel drops folder listings begun before a refresh, lists folders expanded offline on reconnect, and forgets folders that are gone", async () => {
   const app = await open("./FilesPanel.fixture.tsx", VIEW);
   await app.waitFor("id:panel-toggle");

@@ -206,7 +206,7 @@ function Fixture() {
         />
       </View>
       <View class="flex-1" style={{ padding: space(4), gap: space(2) }}>
-        <IconKey testID="panel-toggle" glyph="menu" label="Panel" onPress={() => dock.set(!dock())} />
+        <IconKey testID="panel-toggle" glyph="panelRight" label="Panel" onPress={() => dock.set(!dock())} />
         <Text testID="sel" class="text-foreground">{selected() ? `${selected()!.machine}:${selected()!.session}:${selected()!.thread}` : "none"}</Text>
         <Text testID="new-count" class="text-foreground">{`new:${created().count}:${created().at}`}</Text>
         <Text testID="deleted" class="text-foreground">{`deleted:${deletedLog()}`}</Text>

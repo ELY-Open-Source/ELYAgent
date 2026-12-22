@@ -10,12 +10,8 @@ pub use ely_ui;
 pub struct ThemeSwatch {
     pub id: SharedString,
     pub light_bg: SharedString,
-    pub light_card: SharedString,
-    pub light_fg: SharedString,
     pub light_accent: SharedString,
     pub dark_bg: SharedString,
-    pub dark_card: SharedString,
-    pub dark_fg: SharedString,
     pub dark_accent: SharedString,
 }
 
@@ -73,27 +69,19 @@ impl AppThemes {
                     return Ok(ThemeSwatch {
                         id: info.id,
                         light_bg: pick("light", "background")?,
-                        light_card: pick("light", "card")?,
-                        light_fg: pick("light", "foreground")?,
                         light_accent: pick("light", "accent")?,
                         dark_bg: pick("dark", "background")?,
-                        dark_card: pick("dark", "card")?,
-                        dark_fg: pick("dark", "foreground")?,
                         dark_accent: pick("dark", "accent")?,
                     });
                 }
                 let tokens = ely_base::theme::tokens(id)?;
                 let pick = |name: &str| tokens.color(name).ok_or_else(|| format!("theme `{id}` lacks color token `{name}`"));
-                let (bg, card, fg, accent) = (pick("background")?, pick("card")?, pick("foreground")?, pick("accent")?);
+                let (bg, accent) = (pick("background")?, pick("accent")?);
                 Ok(ThemeSwatch {
                     id: info.id,
                     light_bg: hex(bg.light),
-                    light_card: hex(card.light),
-                    light_fg: hex(fg.light),
                     light_accent: hex(accent.light),
                     dark_bg: hex(bg.dark),
-                    dark_card: hex(card.dark),
-                    dark_fg: hex(fg.dark),
                     dark_accent: hex(accent.dark),
                 })
             })
@@ -148,16 +136,7 @@ mod tests {
         assert!(list.len() >= 10);
         for (swatch, info) in list.iter().zip(themes.iter()) {
             assert_eq!(swatch.id, info.id);
-            for c in [
-                &swatch.light_bg,
-                &swatch.light_card,
-                &swatch.light_fg,
-                &swatch.light_accent,
-                &swatch.dark_bg,
-                &swatch.dark_card,
-                &swatch.dark_fg,
-                &swatch.dark_accent,
-            ] {
+            for c in [&swatch.light_bg, &swatch.light_accent, &swatch.dark_bg, &swatch.dark_accent] {
                 assert!(c.starts_with('#') && c.len() == 9, "bad color {c} for {}", swatch.id);
             }
         }

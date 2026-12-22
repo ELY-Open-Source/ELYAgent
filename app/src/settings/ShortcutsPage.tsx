@@ -1,11 +1,11 @@
-import { cleanup, effect, keymap, signal, Text, token, View, type ViewRef } from "nsh";
+import { cleanup, effect, inputModality, keymap, signal, Text, token, View, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { COMMANDS, recordKey, SEND_KEYS, sendLabel, type CommandId, type Shortcuts } from "../commands/shortcuts";
 import { escapeLayer } from "../ui/escape";
 import { radius, row, space, type } from "../ui/tokens";
 import { ActionKey, hairline, rowHover, SegmentedPill, SettingsGroup, SettingsRow } from "./controls";
 
-/** The shortcuts page: each command with its keystroke; a press on the key box records the next key press. */
+/** The shortcuts page: each command with its keystroke; a press on the key box records the next key press; a box without one is blank until the pointer is on its row or the keyboard on it. */
 export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: CommandId) => string }) {
   const s = props.shortcuts;
   const note = signal<{ text: string; error: boolean } | null>(null);
@@ -58,46 +58,57 @@ export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: Command
           let ref: ViewRef | undefined;
           const live = () => s.recording() === id;
           const keys = () => s.keys(id);
+          const hovered = signal(false);
+          const focused = signal(false);
+          const blank = () => keys() === null && !live() && !hovered() && !(focused() && inputModality() === "keyboard");
           return (
-            <SettingsRow testID={`shortcut-row:${id}`} label={props.label(id)}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), flexShrink: 1, minWidth: 0 }}>
-                {s.broken()[id] !== undefined ? (
-                  <Text testID={`shortcut-broken:${id}`} class="text-destructive" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
-                    {t("settings.shortcuts.failed", { reason: s.broken()[id]! })}
-                  </Text>
-                ) : null}
-                <View
-                  ref={(r) => (ref = r)}
-                  testID={`shortcut:${id}`}
-                  role="button"
-                  focusable
-                  accessibilityLabel={t("settings.shortcuts.field", { command: props.label(id) })}
-                  accessibilityValue={{ text: live() ? t("settings.shortcuts.recording") : keys() !== null ? keymap.label(keys()!) : t("settings.shortcuts.none") }}
-                  onPress={() => (live() ? stop() : start(id, ref))}
-                  onKeyDown={(e) => {
-                    if (live()) take(id, e);
-                  }}
-                  onBlur={() => live() && stop()}
-                  captureKeys={live() ? "all" : "none"}
-                  hoverStyle={{ backgroundColor: rowHover() }}
-                  focusVisibleStyle={{ borderColor: token("ring") }}
-                  style={{
-                    minWidth: space(20),
-                    height: row.text,
-                    paddingHorizontal: space(2),
-                    alignItems: "center",
-                    justifyContent: "center",
-                    borderWidth: 1,
-                    borderRadius: radius.key,
-                    borderColor: live() ? token("ring") : hairline(),
-                  }}
-                >
-                  <Text class={keys() === null && !live() ? "text-muted-foreground" : "text-foreground"} style={{ ...small, ...(keys() === null || live() ? null : { fontFamily: token("font-mono") }), numberOfLines: 1 }}>
-                    {live() ? t("settings.shortcuts.recording") : keys() !== null ? keymap.label(keys()!) : t("settings.shortcuts.none")}
-                  </Text>
+            <View onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)}>
+              <SettingsRow testID={`shortcut-row:${id}`} label={props.label(id)}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), flexShrink: 1, minWidth: 0 }}>
+                  {s.broken()[id] !== undefined ? (
+                    <Text testID={`shortcut-broken:${id}`} class="text-destructive" style={{ ...small, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+                      {t("settings.shortcuts.failed", { reason: s.broken()[id]! })}
+                    </Text>
+                  ) : null}
+                  <View
+                    ref={(r) => (ref = r)}
+                    testID={`shortcut:${id}`}
+                    role="button"
+                    focusable
+                    accessibilityLabel={t("settings.shortcuts.field", { command: props.label(id) })}
+                    accessibilityValue={{ text: live() ? t("settings.shortcuts.recording") : keys() !== null ? keymap.label(keys()!) : t("settings.shortcuts.none") }}
+                    onPress={() => (live() ? stop() : start(id, ref))}
+                    onKeyDown={(e) => {
+                      if (live()) take(id, e);
+                    }}
+                    onFocus={() => focused.set(true)}
+                    onBlur={() => {
+                      focused.set(false);
+                      if (live()) stop();
+                    }}
+                    captureKeys={live() ? "all" : "none"}
+                    hoverStyle={{ backgroundColor: rowHover() }}
+                    focusVisibleStyle={{ borderColor: token("ring") }}
+                    style={{
+                      minWidth: space(20),
+                      height: row.text,
+                      paddingHorizontal: space(2),
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderWidth: 1,
+                      borderRadius: radius.key,
+                      borderColor: live() ? token("ring") : blank() ? "transparent" : hairline(),
+                    }}
+                  >
+                    {blank() ? null : (
+                      <Text class={keys() === null && !live() ? "text-muted-foreground" : "text-foreground"} style={{ ...small, ...(keys() === null || live() ? null : { fontFamily: token("font-mono") }), numberOfLines: 1 }}>
+                        {live() ? t("settings.shortcuts.recording") : keys() !== null ? keymap.label(keys()!) : t("settings.shortcuts.set")}
+                      </Text>
+                    )}
+                  </View>
                 </View>
-              </View>
-            </SettingsRow>
+              </SettingsRow>
+            </View>
           );
         })}
       </SettingsGroup>

@@ -3,6 +3,7 @@ import {
   colorScheme,
   createAnimatedValue,
   effect,
+  Path2D,
   platform,
   reduceMotion,
   signal,
@@ -16,7 +17,7 @@ import {
   type ViewStyle,
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
-import { Icon, Input, StatusDot } from "../ui/kit";
+import { Canvas, Icon, Input, StatusDot } from "../ui/kit";
 import { crossFade, duration, NUDGE, press, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
@@ -217,12 +218,31 @@ export function ActionKey(props: ActionKeyProps) {
 
 export type IconKeyProps = {
   testID?: string;
-  glyph: IconGlyph;
+  glyph: IconGlyph | "panelRight";
   label: string;
   focusable?: boolean;
   disabled?: boolean;
   onPress: () => void;
 };
+
+/** The right sidebar, which the library has no glyph for, drawn as its small ones are: round 1.5 pt strokes on a 24 pt grid at 16 pt. */
+function PanelRightGlyph() {
+  return (
+    <Canvas
+      testID="glyph-panel-right"
+      style={{ width: 16, height: 16, flexShrink: 0 }}
+      draw={(cx, size) => {
+        const scale = size.width / 24;
+        cx.scale(scale, scale);
+        cx.lineWidth = 1.5 / scale;
+        cx.lineCap = "round";
+        cx.lineJoin = "round";
+        cx.strokeStyle = token("muted-foreground");
+        cx.stroke(new Path2D("M4 5H20V19H4ZM15 5V19"));
+      }}
+    />
+  );
+}
 
 /** Quiet borderless 32x32 icon button matching the Orthographic hairline shell without heavy black outlines. */
 export function IconKey(props: IconKeyProps) {
@@ -254,7 +274,7 @@ export function IconKey(props: IconKeyProps) {
         ...tactile("background-color, opacity, transform"),
       }}
     >
-      <Icon glyph={props.glyph} size="small" variant="current" label={null} />
+      {props.glyph === "panelRight" ? <PanelRightGlyph /> : <Icon glyph={props.glyph} size="small" variant="current" label={null} />}
     </View>
   );
 }
@@ -623,7 +643,6 @@ export type TogglePillProps = {
   onMenuPress?: () => void;
   onLayout?: (e: { bounds: { size: { width: number; height: number } } }) => void;
   shellOpacity?: () => AnimatedNode | number;
-  style?: ViewStyle;
 };
 
 /** Tactile Orthographic toggle pill (`role="checkbox"` or menu trigger `role="button"`): precision LED pip + Inter label on a strict 4 px grid. */
@@ -656,7 +675,6 @@ export function TogglePill(props: TogglePillProps) {
         borderRadius: radius.control,
         opacity: props.shellOpacity ? props.shellOpacity() : off() ? dim : 1,
         ...tactile("opacity, transform"),
-        ...props.style,
       }}
     >
       <View

@@ -12,7 +12,7 @@ const LOCAL = [
   skill("broken", "/home/me/.agents/skills/broken", null, "", { problem: "SKILL.md has no name" }),
   skill("review", "/home/me/.agents/skills/review", null, "Review a diff"),
   skill("lint", "/work/api/.agents/skills/lint", "/work/api", "Lint the API"),
-  skill("deploy", "/work/app/.agents/skills/deploy", "/work/app", "Ship the app to staging, then to production after the checks pass", { enabled: false }),
+  skill("deploy", "/work/app/.agents/skills/deploy", "/work/app", "Ship the app to staging, then to production after the checks pass, and post the release notes with links to every change since the last version", { enabled: false }),
   skill("review", "/work/app/.agents/skills/review", "/work/app", "Review with the app's rules"),
 ];
 

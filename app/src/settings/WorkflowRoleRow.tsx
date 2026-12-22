@@ -1,6 +1,6 @@
 import { computed, platform, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
-import { modelName, modelSpoken } from "../composer/model";
+import { modelName, modelSpoken, pickLevel } from "../composer/model";
 import { Picker, type PickerItem } from "../composer/Picker";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog } from "../protocol/Catalog";
@@ -8,8 +8,10 @@ import { Icon } from "../ui/kit";
 import { tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 import { configurable, hairline, InlineInput, rowFocus, rowHover } from "./controls";
-import { DEFAULT_MODEL_VALUE, selectableAgents, selectableModels, type RoleDraft } from "./workflows";
+import { DEFAULT_MODEL_VALUE, isValidSingleWord, selectableAgents, selectableModels, type RoleDraft } from "./workflows";
 
+/** The menu value of the default level: no level is a blank, as levels are single words. */
+const NO_LEVEL = " ";
 const CELL_H = platform.desktop ? row.control : space(10);
 
 type PickerCellProps = {
@@ -107,7 +109,7 @@ export type RoleEditorRowProps = {
   narrow: () => boolean;
   row: () => RoleDraft | undefined;
   agents: () => readonly AgentInfo[];
-  /** An agent's model catalog as the machine last gave it, for its models' names. */
+  /** An agent's model catalog as the machine last gave it, for its models' names and levels. */
   catalog: (agent: string) => Catalog | null;
   busy: () => boolean;
   onRefreshAgents: () => void;
@@ -115,7 +117,7 @@ export type RoleEditorRowProps = {
   onRemove: () => void;
 };
 
-/** One editable Worker role row: name, inline Agent/Model pickers, level, and remove action. */
+/** One editable Worker role row: name, inline Agent/Model/Level pickers, and remove action. */
 export function RoleEditorRow(props: RoleEditorRowProps) {
   const rowTag = () => String(props.rowKey);
   const hovered = signal(false);
@@ -151,6 +153,20 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
     if (m === DEFAULT_MODEL_VALUE) return t("workflows.role.model.default");
     return m ? modelName(catalog(), m) : "";
   };
+  /** Every level the agent's catalog lists, whichever model it was read for; the agent itself refuses one the role's model lacks. */
+  const levelsOf = (agent: string) => (props.catalog(agent)?.levels ?? []).filter((l) => isValidSingleWord(l.id));
+  const currentLevel = () => props.row()?.level ?? "";
+  const levelItems = computed<PickerItem[]>(() => {
+    const cur = currentLevel();
+    const levels = matchedAgent() ? levelsOf(matchedAgent()!) : [];
+    return [
+      { value: NO_LEVEL, label: t("composer.level.default") },
+      ...levels.map((l) => ({ value: l.id, label: l.name || l.id })),
+      ...(cur && !pickLevel(levels, cur) ? [{ value: cur, label: cur }] : []),
+    ];
+  });
+  const levelValue = () => currentLevel() || NO_LEVEL;
+  const levelDisplay = () => levelItems().find((i) => i.value === levelValue())?.label ?? "";
   const agentPlaceholder = () => {
     if (agentItems().length > 0) return t("workflows.role.agent");
     return t("workflows.role.none_worker");
@@ -179,8 +195,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
       canRefreshWhenEmpty={() => !props.busy()}
       onOpen={props.onRefreshAgents}
       onSelect={(val) => {
-        const prev = currentAgent();
-        props.onChange(val === prev ? { agent: val } : { agent: val, model: "" });
+        if (val !== currentAgent()) props.onChange({ agent: val, model: "", level: pickLevel(levelsOf(val), currentLevel()) ?? "" });
       }}
     />
   );
@@ -201,13 +216,17 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
   );
 
   const levelCell = () => (
-    <InlineInput
+    <PickerCell
       testID={`workflow-role-level-${rowTag()}`}
-      accessibilityLabel={t("workflows.role.level")}
-      placeholder={t("workflows.role.level.placeholder")}
-      value={() => props.row()?.level ?? ""}
-      disabled={props.busy()}
-      onChange={(level) => props.onChange({ level })}
+      label={() => t("workflows.role.level")}
+      display={levelDisplay}
+      spoken={levelDisplay}
+      empty={() => t("workflows.role.level")}
+      items={levelItems}
+      value={levelValue}
+      disabled={() => props.busy() || matchedAgent() === null}
+      onOpen={props.onRefreshAgents}
+      onSelect={(val) => props.onChange({ level: val === NO_LEVEL ? "" : val })}
     />
   );
 

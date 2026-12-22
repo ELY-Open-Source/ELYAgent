@@ -141,10 +141,13 @@ export function isValidModelId(raw: string): boolean {
   return WORD.test(raw.trim());
 }
 
-export function formatVersion(info: AgentInfo): { key: "agents.not_installed" | "agents.version.unknown" | null; text: string | null } {
-  if (!info.found) return { key: "agents.not_installed", text: null };
-  if ("Ok" in info.found.version) return { key: null, text: info.found.version.Ok };
-  return { key: "agents.version.unknown", text: null };
+/** The first x.y.z of what the CLI printed, or all of it when it has none; `full` is the whole output when `text` leaves some out. */
+export function formatVersion(info: AgentInfo): { key: "agents.not_installed" | "agents.version.unknown" | null; text: string | null; full: string | null } {
+  if (!info.found) return { key: "agents.not_installed", text: null, full: null };
+  if (!("Ok" in info.found.version)) return { key: "agents.version.unknown", text: null, full: null };
+  const raw = info.found.version.Ok;
+  const text = /\d+\.\d+\.\d+/.exec(raw)?.[0] ?? raw;
+  return { key: null, text, full: text === raw ? null : raw };
 }
 
 export function canEnableAgent(info: AgentInfo): boolean {

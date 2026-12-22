@@ -147,7 +147,7 @@ test("normalizeLanguage and themeLabel map supported locales cleanly", () => {
   expect(normalizeLanguage(null)).toBe(null);
 
   expect(themeLabel(SAMPLE_THEMES[0], "zh-CN")).toBe("正交工业");
-  expect(themeLabel(SAMPLE_THEMES[0], "en")).toBe("ORTHOGRAPHIC");
+  expect(themeLabel(SAMPLE_THEMES[0], "en")).toBe("Orthographic");
 });
 
 test("non-Omarchy store restores saved theme and language, switches palettes, and ignores Omarchy controls", async () => {
@@ -168,7 +168,7 @@ test("non-Omarchy store restores saved theme and language, switches palettes, an
   await store.restore();
   expect(store.theme()).toBe("cobalt");
   expect(store.language()).toBe("zh-CN");
-  expect(locales).toEqual(["zh-CN"]);
+  expect(locales).toEqual(["en", "zh-CN"]);
   expect(api.active()).toBe("cobalt");
 
   await store.setTheme(OMARCHY_THEME);
@@ -181,7 +181,7 @@ test("non-Omarchy store restores saved theme and language, switches palettes, an
   await store.setLanguage("en");
   expect(store.language()).toBe("en");
   expect(mem.data.get("settings.language")).toBe("en");
-  expect(locales).toEqual(["zh-CN", "en"]);
+  expect(locales).toEqual(["en", "zh-CN", "en"]);
 });
 
 test("Omarchy store defaults to following system theme, rolls back failed switches, and persists hook state", async () => {
@@ -246,7 +246,7 @@ test("user choices beat in-flight restore and rapid theme switches serialize wit
   expect(store.theme()).toBe("amber");
   expect(api.active()).toBe("amber");
   expect(store.language()).toBe("en");
-  expect(locales).toEqual(["en"]);
+  expect(locales).toEqual(["en", "en"]);
 });
 
 test("committed in-flight theme switch stays synced with UI and storage if a queued follow-up switch fails", async () => {
@@ -373,7 +373,7 @@ test("storage load and save failures surface storageError without rolling back a
 
   await store2.setLanguage("zh-CN");
   expect(store2.language()).toBe("zh-CN");
-  expect(locales).toEqual(["zh-CN"]);
+  expect(locales).toEqual(["en", "zh-CN"]);
   expect(store2.storageError()).toBe("settings.save.failed");
 
   // The error stays until every failed key saves: language alone leaves the theme unsaved.

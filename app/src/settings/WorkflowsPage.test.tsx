@@ -1,13 +1,104 @@
 import { expect, open, test } from "nsh/test";
 
 const VIEW = { width: 1024, height: 820, platform: "windows" } as const;
+const CODEX_LEVELS = [{ id: "low", name: "Low" }, { id: "high", name: "High" }];
 
 test("a role's model takes the agent's name for it once a slow probe brings the catalog (A103)", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
   await app.waitFor("text:gpt-5.4");
-  await app.host.send("codex-catalog");
+  await app.host.send("codex-catalog", CODEX_LEVELS);
   await app.waitFor("text:GPT-5.4");
   expect(app.shows("text:gpt-5.4")).toBe(false);
+});
+
+test("a role's level is a menu of the levels its agent's catalog lists, Default first, and saves (T187)", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-role-level-1 >> text:high");
+  await app.host.send("codex-catalog", CODEX_LEVELS);
+  await app.waitFor("id:workflow-role-level-1 >> text:High");
+  expect([app.accessibility("id:workflow-role-level-1")!.value, app.enabled("id:workflow-save")]).toEqual(["High", false]);
+
+  await app.press("id:workflow-role-remove-2");
+  await app.press("id:workflow-role-level-1");
+  await app.waitFor("id:workflow-role-level-1:menu");
+  const items = [0, 1, 2].map((i) => app.accessibility(`id:workflow-role-level-1:item:${i}`)!.label);
+  expect([items, app.count("id:workflow-role-level-1:item:3")]).toEqual([["Default", "Low", "High"], 0]);
+  await app.press("id:workflow-role-level-1:menu >> text:Low");
+  await app.press("id:workflow-save");
+  // The saved list from Core rebuilds the row under a new key.
+  await app.waitFor("id:workflow-role-level-3 >> text:Low");
+
+  await app.press("id:workflow-role-level-3");
+  await app.press("id:workflow-role-level-3:menu >> text:Default");
+  await app.press("id:workflow-save");
+  await app.waitFor("id:workflow-role-level-4 >> text:Default");
+});
+
+test("a saved level shows as written while the catalog is missing or lacks it, and stays unchanged in the draft (T187)", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-role-level-1 >> text:high");
+  await app.host.send("codex-catalog", [{ id: "low", name: "Low" }]);
+  await app.waitFor("text:GPT-5.4");
+  expect([app.shows("id:workflow-role-level-1 >> text:high"), app.enabled("id:workflow-save")]).toEqual([true, false]);
+  await app.press("id:workflow-role-level-1");
+  await app.waitFor("id:workflow-role-level-1:menu");
+  expect(app.accessibility("id:workflow-role-level-1:item:2")).toMatchObject({ label: "high", selected: true });
+  // The disabled writer's agent has no menu, but its level still shows.
+  expect([app.shows("id:workflow-role-level-2 >> text:medium"), app.enabled("id:workflow-role-level-2")]).toEqual([true, false]);
+});
+
+test("Default is told apart from any level an agent may name, even a control character (T187)", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-role-level-1 >> text:high");
+  await app.host.send("codex-catalog", [{ id: "\u001f", name: "Odd" }]);
+  await app.waitFor("text:GPT-5.4");
+  await app.press("id:workflow-role-level-1");
+  await app.press("id:workflow-role-level-1:menu >> text:Odd");
+  await app.waitFor("id:workflow-role-level-1 >> text:Odd");
+  await app.press("id:workflow-role-level-1");
+  await app.press("id:workflow-role-level-1:menu >> text:Default");
+  await app.waitFor("id:workflow-role-level-1 >> text:Default");
+});
+
+test("another agent keeps the level its catalog lists and drops one it does not (T187)", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-role-level-1 >> text:high");
+  await app.host.send("codex-catalog", [{ id: "low", name: "Low" }]);
+  await app.press("id:workflow-role-agent-1");
+  await app.press("id:workflow-role-agent-1:menu >> text:Codex");
+  expect(app.shows("id:workflow-role-level-1 >> text:high")).toBe(true);
+
+  await app.press("id:workflow-role-agent-1");
+  await app.press("id:workflow-role-agent-1:menu >> text:Claude Code");
+  await app.waitFor("id:workflow-role-level-1 >> text:High");
+  await app.press("id:workflow-role-agent-1");
+  await app.press("id:workflow-role-agent-1:menu >> text:Codex");
+  await app.waitFor("id:workflow-role-level-1 >> text:Default");
+});
+
+test("a model other than the catalog's current one takes any of the agent's levels, and another model alone never changes the level (T187)", async () => {
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-role-level-1 >> text:high");
+  // Codex's catalog is missing: its unlisted level survives a change of model.
+  await app.press("id:workflow-role-model-1");
+  await app.press("id:workflow-role-model-1:menu >> text:Default");
+  await app.waitFor("id:workflow-role-model-1 >> text:Default");
+  expect(app.shows("id:workflow-role-level-1 >> text:high")).toBe(true);
+
+  await app.press("id:workflow-role-agent-1");
+  await app.press("id:workflow-role-agent-1:menu >> text:Claude Code");
+  await app.press("id:workflow-role-model-1");
+  await app.press("id:workflow-role-model-1:menu >> text:Claude Sonnet 4.6");
+  await app.waitFor("id:workflow-role-model-1 >> text:Claude Sonnet 4.6");
+  expect(app.shows("id:workflow-role-level-1 >> text:High")).toBe(true);
+  await app.press("id:workflow-role-level-1");
+  await app.press("id:workflow-role-level-1:menu >> text:Max");
+  await app.waitFor("id:workflow-role-level-1 >> text:Max");
+
+  await app.press("id:workflow-role-model-1");
+  await app.press("id:workflow-role-model-1:menu >> text:Claude Opus 4.6");
+  await app.waitFor("id:workflow-role-model-1 >> text:Claude Opus 4.6");
+  expect(app.shows("id:workflow-role-level-1 >> text:Max")).toBe(true);
 });
 
 test("built-in ely is editable in place (name locked, delete hidden) and can be duplicated", async () => {
@@ -250,7 +341,7 @@ test("Duplicate stays disabled until initial agents.list arrives so copied roles
 test("320 pt phone WorkflowsPage fits the selector pill and read-only role rows (A89)", async () => {
   const app = await open("./WorkflowsPage.fixture.tsx", { width: 320, height: 640, platform: "ios" });
   await app.waitFor("id:workflow-editor");
-  for (const id of ["workflow-item-ely", "workflow-name", "workflow-role-name-1", "workflow-role-agent-1", "workflow-role-model-1"]) {
+  for (const id of ["workflow-item-ely", "workflow-name", "workflow-role-name-1", "workflow-role-agent-1", "workflow-role-model-1", "workflow-role-level-1"]) {
     const rect = app.layout(`id:${id}`)!;
     expect(rect.width).toBeGreaterThan(0);
     expect(rect.height).toBeGreaterThan(0);
@@ -372,4 +463,5 @@ test("a phone shows the workflow read-only: no new, save, default, duplicate, de
   const app = await open("./WorkflowsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
   await app.waitFor("id:workflow-editor");
   for (const id of ["workflows-new", "workflow-save", "workflow-set-default", "workflow-duplicate", "workflow-delete", "workflow-role-add"]) expect(app.count(`id:${id}`)).toBe(0);
+  expect([app.shows("id:workflow-role-level-1 >> text:high"), app.enabled("id:workflow-role-level-1")]).toEqual([true, false]);
 });

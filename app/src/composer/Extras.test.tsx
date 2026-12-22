@@ -562,14 +562,46 @@ test("a draft has no session folder to list, so @ opens nothing", async () => {
   expect(app.shows("text:lists:0")).toBe(true);
 });
 
-test("the context ring shows the share of the window in use and names it for screen readers", async () => {
+test("the context ring stands alone, with the percent only in its screen reader label (T188)", async () => {
   const app = await open("./Extras.fixture.tsx", VIEW);
   await app.waitFor("id:composer-context");
-  expect(app.shows("text:42%")).toBe(true);
+  expect([app.texts().some((x) => x.includes("%")), app.shows("id:composer-context-hint")]).toEqual([false, false]);
   expect(app.accessibility("id:composer-context")?.label).toBe("Context 42% (84,000 / 200,000)");
   const full = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "full" } });
-  await full.waitFor("text:95%");
+  await full.waitFor("id:composer-context");
+  expect(full.accessibility("id:composer-context")?.label).toBe("Context 95% (190,000 / 200,000)");
 });
+
+for (const os of ["windows", "macos", "linux"] as const) {
+  test(`on ${os} keyboard focus on the context ring shows its hint as hover does, until the focus leaves, and Send stays put (T188)`, async () => {
+    const app = await open("./Extras.fixture.tsx", { ...VIEW, platform: os, storage: { scenario: "priced" } });
+    await app.waitFor("id:composer-context");
+    const send = app.layout("id:composer-send")!;
+    for (let i = 0; i < 40 && !app.shows("id:composer-context-hint"); i++) await app.keyboard.press("tab");
+    expect([app.count("id:composer-context-hint"), app.shows("text:Context 42% (84,000 / 200,000)"), app.shows("text:Session cost 1.25 USD")]).toEqual([1, true, true]);
+    expect(app.layout("id:composer-send")!.x).toBe(send.x);
+    await app.keyboard.press("tab");
+    await app.waitUntil(() => !app.shows("id:composer-context-hint"));
+  });
+}
+
+for (const os of ["android", "ios"] as const) {
+  test(`on ${os} a tap on the context ring shows the percent above it, a second tap puts it away, and Send stays put (T188, A106)`, async () => {
+    const app = await open("./Extras.fixture.tsx", { width: 320, height: 640, platform: os });
+    await app.waitFor("id:composer-context");
+    expect(app.shows("text:42%")).toBe(false);
+    const send = app.layout("id:composer-send")!;
+    await app.press("id:composer-context");
+    await app.waitFor("text:42%");
+    const ring = app.layout("id:composer-context")!;
+    const hint = app.layout("id:composer-context-hint")!;
+    expect([hint.clipped, hint.x >= 0, hint.y + hint.height <= ring.y + 1]).toEqual([false, true, true]);
+    expect([app.layout("id:composer-send")!.x, app.layout("id:composer-send")!.y]).toEqual([send.x, send.y]);
+    expect(app.accessibility("id:composer-context")?.label).toBe("Context 42% (84,000 / 200,000)");
+    await app.press("id:composer-context");
+    await app.waitUntil(() => !app.shows("text:42%"));
+  });
+}
 
 test("the context ring's hint adds the session cost the agent reports", async () => {
   const plain = await open("./Extras.fixture.tsx", VIEW);

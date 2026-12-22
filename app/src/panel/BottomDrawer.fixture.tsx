@@ -9,6 +9,8 @@ function Fixture() {
   const draft = signal("");
   const kbOverride = signal<number | null>(null);
   cleanup(host.on("keyboard", (h) => kbOverride.set(typeof h === "number" ? h : null)));
+  const workers = signal(true);
+  cleanup(host.on("workers", (on) => workers.set(Boolean(on))));
   const kb = () => kbOverride() ?? keyboardFrame().height;
 
   return (
@@ -34,6 +36,7 @@ function Fixture() {
         fabBottom={() => 120}
         keyboardHeight={kb}
         onOpenChange={(open) => openState.set(open)}
+        hasWorkers={workers}
         body={(m) =>
           m === "followup" ? (
             <View testID="slot-followup" style={{ flex: 1, justifyContent: "space-between", minHeight: 0 }}>

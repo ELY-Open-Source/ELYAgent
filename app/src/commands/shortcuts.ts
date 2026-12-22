@@ -1,7 +1,7 @@
 import { cleanup, effect, keymap, platform, signal, Storage, type KeyEvent, type SubmitBehavior } from "nsh";
 import { failureText } from "../panel/files";
 
-/** Every command the palette lists, in its order; settings pages are `page:<tab>`. */
+/** Every command the palette lists, in its order; settings pages are `page:<tab>`, but General keeps `page:language`, the id saved keystrokes name. */
 export const COMMANDS = [
   "palette",
   "new",

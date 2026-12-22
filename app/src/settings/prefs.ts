@@ -108,8 +108,9 @@ export function normalizeLanguage(raw: string | null | undefined): AppLanguage |
   return null;
 }
 
+/** A theme's name; the library writes the English one in capitals. */
 export function themeLabel(info: ThemeInfo, lang: AppLanguage): string {
-  return lang === "zh-CN" ? info.zh : info.name;
+  return lang === "zh-CN" ? info.zh : info.name.slice(0, 1) + info.name.slice(1).toLowerCase();
 }
 
 /** Manages persisted appearance (ELY-NSH palette, Omarchy follow/hook, desktop backdrop/opacity) and live language switching. */
@@ -170,6 +171,8 @@ export class PrefsStore {
 
     const initialTheme = this.themes[0]?.id ?? "orthographic";
     const initialLang = normalizeLanguage((deps.currentLocale ?? locale)()) ?? "en";
+    // The translations know zh-CN only, while Apple systems report zh-Hans-*.
+    this.applyLocale(initialLang);
 
     this._theme = signal(initialTheme);
     this._hooked = signal(false);

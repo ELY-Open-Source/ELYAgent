@@ -19,6 +19,10 @@ const TREES: Record<string, FileEntry[]> = {
     { path: "locked", dir: true, changed: false },
   ],
   s2: [
+    { path: ".agents", dir: true, changed: false },
+    { path: ".agents/skill.md", dir: false, changed: false },
+    { path: ".env", dir: false, changed: false },
+    { path: "docs", dir: true, changed: false },
     { path: "notes.txt", dir: false, changed: false },
     { path: "huge.log", dir: false, changed: false },
     { path: "blob.bin", dir: false, changed: false },

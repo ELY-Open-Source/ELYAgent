@@ -93,11 +93,12 @@ test("agentModels merges catalog, manual, and already-enabled models without dup
 });
 
 test("version formatting, enable gating, model validation, and error classification", () => {
-  expect(formatVersion(sampleAgent())).toEqual({ key: null, text: "2.1.114" });
-  expect(formatVersion(sampleAgent({ found: null }))).toEqual({ key: "agents.not_installed", text: null });
+  expect(formatVersion(sampleAgent())).toEqual({ key: null, text: "2.1.114", full: null });
+  expect(formatVersion(sampleAgent({ found: null }))).toEqual({ key: "agents.not_installed", text: null, full: null });
   expect(formatVersion(sampleAgent({ found: { id: "claude", path: "/bin/c", version: { Err: "timeout" } } }))).toEqual({
     key: "agents.version.unknown",
     text: null,
+    full: null,
   });
 
   expect(canEnableAgent(sampleAgent())).toBe(true);
@@ -123,6 +124,24 @@ test("version formatting, enable gating, model validation, and error classificat
     raw: null,
   });
   expect(classifyAgentError(new Error("boom"))).toEqual({ key: "agents.error.failed", raw: null });
+});
+
+test("formatVersion shows the first x.y.z and keeps the whole output, or shows the output as it is when it has none (T189)", () => {
+  const shown = (raw: string) => {
+    const { text, full } = formatVersion(sampleAgent({ found: { id: "claude", path: "/bin/c", version: { Ok: raw } } }));
+    return [text, full];
+  };
+  for (const [raw, text] of [
+    ["2.1.353 (Claude Code)", "2.1.353"],
+    ["codex-cli 0.179.0", "0.179.0"],
+    ["devin 3000.17.16 (fd34b432f577)", "3000.17.16"],
+    ["grok 1.0.112 (87734434fd21) [stable]", "1.0.112"],
+    ["v1.2.3-beta.4", "1.2.3"],
+    ["cli 1.2.3 (node 20.11.0)", "1.2.3"],
+  ]) {
+    expect(shown(raw)).toEqual([text, raw]);
+  }
+  for (const raw of ["1.0", "nightly (fd34b43)"]) expect(shown(raw)).toEqual([raw, null]);
 });
 
 test("loginCommand puts env first and single-quotes empty parts and parts with shell characters", () => {

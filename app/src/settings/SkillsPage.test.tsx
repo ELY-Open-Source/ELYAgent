@@ -18,18 +18,15 @@ const ready = async () => {
   return app;
 };
 
-test("skills group by source, the user's first and then each folder, with name, description, problem and switch (T132)", async () => {
+test("skills group by source, the user's first and then each folder, with name, problem and switch; only a folder has a heading (T132, T192)", async () => {
   const app = await ready();
   const top = (id: string) => app.layout(`id:${id}`)!.y;
   expect(top("skills-group:user")).toBeLessThan(top("skills-group:/work/api"));
   expect(top("skills-group:/work/api")).toBeLessThan(top("skills-group:/work/app"));
-  expect(app.count("id:skills-group:user >> text:User skills")).toBe(1);
   const shown = app.texts();
-  expect(shown.indexOf("User skills")).toBeLessThan(shown.indexOf("/work/api"));
+  expect(shown.slice(shown.indexOf("Claude Code") + 1, shown.indexOf("/work/api"))).toEqual(["broken", "Unusable: SKILL.md has no name", "review"]);
   expect(shown.indexOf("/work/api")).toBeLessThan(shown.indexOf("/work/app"));
-  expect(says(app, `skill-description:${APP_REVIEW}`, "Review with the app's rules")).toBe(true);
   expect(says(app, "skill-problem:/home/me/.agents/skills/broken", "Unusable: SKILL.md has no name")).toBe(true);
-  expect(app.shows("id:skill-description:/home/me/.agents/skills/broken")).toBe(false);
   expect(app.shows("id:skill-toggle:/home/me/.agents/skills/broken")).toBe(false);
   expect(on(app, "/work/app/.agents/skills/deploy")).toBe("false");
   expect(app.accessibility(`id:skill-toggle:${APP_REVIEW}`)!.label).toBe("Enable review");
@@ -246,4 +243,68 @@ test("with ten agents on a narrow window every tab can be reached and picked (T1
   expect(tab.x).toBeGreaterThanOrEqual(box.x);
   expect(tab.x + tab.width).toBeLessThanOrEqual(box.x + box.width + 1);
   expect(app.accessibility("id:skills-agent:droid")!.selected).toBe(true);
+});
+
+const expanded = (app: App, path: string) => app.accessibility(`id:skill-name:${path}`)!.expanded;
+
+test("a row holds back its description until its name is pressed, on the desktop and on a phone (T192)", async () => {
+  for (const [platform, width] of [["windows", 1024], ["ios", 390]] as const) {
+    const app = await open("./SkillsPage.fixture.tsx", { width, height: 820, platform });
+    await app.waitFor(`id:skill:${APP_REVIEW}`);
+    expect(app.count("role:switch")).toBe(4);
+    expect(app.texts()).not.toContain("Review with the app's rules");
+    expect(expanded(app, APP_REVIEW)).toBe(false);
+    await app.press(`id:skill-name:${APP_REVIEW}`);
+    expect(says(app, `skill-description:${APP_REVIEW}`, "Review with the app's rules")).toBe(true);
+    expect(expanded(app, APP_REVIEW)).toBe(true);
+    expect(app.shows(`id:skill-description:${USER_REVIEW}`)).toBe(false);
+    await app.press(`id:skill-name:${APP_REVIEW}`);
+    expect(app.shows(`id:skill-description:${APP_REVIEW}`)).toBe(false);
+    expect(expanded(app, APP_REVIEW)).toBe(false);
+    expect(log(app)).toBe("log:list:local");
+  }
+});
+
+test("a skill without a description does not expand (T192)", async () => {
+  const app = await ready();
+  const name = app.accessibility("id:skill-name:/home/me/.agents/skills/broken");
+  expect(name?.role === "button").toBe(false);
+  expect(name?.expanded ?? null).toBe(null);
+  expect(app.count("role:button[broken]")).toBe(0);
+});
+
+test("resting the pointer on a name shows its description, and an open row does not repeat it (T192)", async () => {
+  const app = await ready();
+  const times = () => app.texts().filter((s) => s === "Review with the app's rules").length;
+  await app.hover(`id:skill-name:${APP_REVIEW}`);
+  await app.waitUntil(() => times() === 1);
+  expect(app.shows(`id:skill-description:${APP_REVIEW}`)).toBe(false);
+  await app.press(`id:skill-name:${APP_REVIEW}`);
+  await app.wait(1000);
+  expect(times()).toBe(1);
+  await app.hover("id:skill-name:/work/app/.agents/skills/deploy");
+  const long = "text:Ship the app to staging, then to production after the checks pass, and post the release notes with links to every change since the last version";
+  await app.waitFor(long);
+  expect(app.layout(long)!.width).toBeLessThanOrEqual(360);
+  expect(app.layout(long)!.height).toBeGreaterThan(16);
+});
+
+test("the keyboard reaches a name and opens and closes its description (T192)", async () => {
+  const app = await ready();
+  for (const _ of ["Codex", "Claude Code", "review"]) await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  expect(expanded(app, USER_REVIEW)).toBe(true);
+  expect(says(app, `skill-description:${USER_REVIEW}`, "Review a diff")).toBe(true);
+  await app.keyboard.press("enter");
+  expect(expanded(app, USER_REVIEW)).toBe(false);
+  expect(log(app)).toBe("log:list:local");
+});
+
+test("a phone switches a skill, which Core allows from afar (A89, T192)", async () => {
+  const app = await open("./SkillsPage.fixture.tsx", { width: 390, height: 820, platform: "ios" });
+  await app.waitFor(`id:skill:${APP_REVIEW}`);
+  const toggle = "id:skill-toggle:/work/app/.agents/skills/deploy";
+  expect(app.accessibility(toggle)!.checked).toBe("false");
+  await app.press(toggle);
+  await app.waitUntil(() => app.accessibility(toggle)!.checked === "true");
 });

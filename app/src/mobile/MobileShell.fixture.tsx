@@ -410,6 +410,7 @@ function Fixture() {
           <Text testID="worker-marker">{`thread:${selected()?.thread ?? ""}`}</Text>
         </View>
       )}
+      hasWorkers={() => (session()?.workers?.length ?? 0) > 0}
       panel={(m) => <Text testID={`drawer-${m}`}>{`${m} ready`}</Text>}
       settingsDir={({ onOpenPage }) => (
         <View style={{ flex: 1, position: "relative" }}>

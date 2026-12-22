@@ -96,7 +96,7 @@ test("offline Changes waits, and reads once it is back; with earlier pages unrea
   await app.waitFor("text:No turns yet");
 });
 
-test("Workers lists each role with its agent, opens one's thread under a back row, and says when there are none", async () => {
+test("Workers lists each role with its agent, and opens one's thread under a back row", async () => {
   const app = await open("./Dock.fixture.tsx", VIEW);
   await app.press("id:panel-tab-workers");
   await app.waitFor("id:worker-open:reviewer");
@@ -119,8 +119,46 @@ test("Workers lists each role with its agent, opens one's thread under a back ro
 
   await app.press("id:toggle-online");
   expect(app.enabled("id:worker-open:writer")).toBe(false);
-  await app.press("id:no-workers");
-  await app.waitFor("text:No Workers in this session");
+});
+
+test("T190: the Workers tab is there only with Workers; losing them on it opens Changes, and a first Worker brings the tab back without taking the open one", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.waitFor("id:changes-turn");
+  const tabs = () => ["changes", "files", "workers", "followup"].filter((m) => app.shows(`id:panel-tab-${m}`));
+  /** The underline rests at the open tab's place, and the tabs share the bar. */
+  const settled = async (mode: string, count: number) => {
+    await app.wait(400);
+    await app.press("id:read-pill");
+    await app.waitFor(`text:pill:${tabs().indexOf(mode)}`);
+    const tab = app.layout(`id:panel-tab-${mode}`)!;
+    const bar = app.layout("id:panel-tabs")!;
+    expect(tab.width).toBe(Math.floor((360 - 1 - 24) / count));
+    expect([bar.width, tab.x - bar.x]).toEqual([tab.width * count, tab.width * tabs().indexOf(mode)]);
+    expect(app.accessibility(`id:panel-tab-${mode}`)!.selected).toBe(true);
+  };
+
+  await app.press("id:panel-tab-workers");
+  await app.waitFor("id:workers-list");
+  await settled("workers", 4);
+  await app.press("id:toggle-workers");
+  await app.waitFor("id:changes-panel");
+  expect(tabs()).toEqual(["changes", "files", "followup"]);
+  expect(app.shows("id:workers-panel")).toBe(false);
+  await settled("changes", 3);
+
+  await app.press("id:toggle-workers");
+  await app.waitFor("id:panel-tab-workers");
+  expect(app.shows("id:changes-panel")).toBe(true);
+  await settled("changes", 4);
+
+  await app.press("id:toggle-workers");
+  await app.press("id:panel-tab-followup");
+  await app.waitFor("id:slot-followup");
+  await settled("followup", 3);
+  await app.press("id:toggle-workers");
+  await app.waitFor("id:panel-tab-workers");
+  expect(app.shows("id:slot-followup")).toBe(true);
+  await settled("followup", 4);
 });
 
 test("latestTurn takes the last turn number from a user message or a running status, and none from threads without them", () => {

@@ -369,6 +369,7 @@ function App(props: { prefs: PrefsStore }) {
     const cur = selected();
     return cur !== null && cur.thread !== "main";
   });
+  const hasWorkers = () => isWorker() || (session()?.workers?.length ?? 0) > 0;
   if (desktop) {
     effect(() => {
       if (!isWorker()) return;
@@ -610,7 +611,7 @@ function App(props: { prefs: PrefsStore }) {
       parentTitle={() => null}
       trailing={() =>
         isDraft() ? null : (
-          <IconKey testID="panel-toggle" glyph="menu" label={t(dockOpen() ? "panel.close" : "panel.open")} onPress={() => setDock(!dockOpen(), dockMode())} />
+          <IconKey testID="panel-toggle" glyph="panelRight" label={t(dockOpen() ? "panel.close" : "panel.open")} onPress={() => setDock(!dockOpen(), dockMode())} />
         )
       }
     />
@@ -838,6 +839,7 @@ function App(props: { prefs: PrefsStore }) {
                   composer={({ compact, height }) => (automations.open() ? null : renderComposer(compact, height))}
                   workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
                   workerFlow={workerFlow}
+                  hasWorkers={hasWorkers}
                   panel={renderPanel}
                   settingsDir={({ onOpenPage }) => (
                     <SettingsSidebar
@@ -923,6 +925,7 @@ function App(props: { prefs: PrefsStore }) {
           <DockPanel
             mode={dockMode}
             onMode={(mode) => setDock(true, mode)}
+            hasWorkers={hasWorkers}
             width={() => dockWidth(dockWant(), threadRow())}
             max={() => dockMax(threadRow())}
             onWidth={(want) => dockWant.set(dockWidth(want, threadRow()))}

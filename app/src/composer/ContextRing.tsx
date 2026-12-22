@@ -1,8 +1,8 @@
-import { Text, token, View } from "nsh";
+import { inputModality, platform, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { Cost } from "../protocol/Cost";
 import type { Window } from "../protocol/Window";
-import { hairline } from "../settings/controls";
+import { hairline, rowFocus } from "../settings/controls";
 import { Canvas } from "../ui/kit";
 import { radius, row, space, type } from "../ui/tokens";
 
@@ -12,8 +12,12 @@ export function costText(cost: Cost): string {
   return `${cost.amount.toLocaleString(undefined, { minimumFractionDigits: money ? 2 : 0, maximumFractionDigits: 2 })} ${cost.unit}`;
 }
 
-/** The share of the agent's context window in use, as a ring and a percent; past 90% it turns to the warning color; the hint adds the session's cost when the agent reports one. */
+/** The tooltips of macOS follow only the pointer, so the ring opens the hint itself when the keyboard reaches it. */
+const macos = platform.os === "macos";
+
+/** The share of the agent's context window in use, as a ring that turns to the warning color past 90%; hover or keyboard focus shows the percent, the tokens and the cost the agent reports, a tap on a phone the percent (A106). */
 export function ContextRing(props: { window: () => Window }) {
+  const open = signal(false);
   const share = () => Math.min(1, props.window().used / Math.max(1, props.window().size));
   const percent = () => Math.round(share() * 100);
   const full = () => share() >= 0.9;
@@ -22,21 +26,29 @@ export function ContextRing(props: { window: () => Window }) {
     const usage = t("composer.context", { percent: percent(), used: props.window().used.toLocaleString(), size: props.window().size.toLocaleString() });
     return cost ? [usage, t("composer.context.cost", { cost: costText(cost) })] : [usage];
   };
+  const hint = () => (
+    <View testID="composer-context-hint" class="bg-card" style={{ borderWidth: 1, borderColor: hairline(), borderRadius: radius.control, paddingHorizontal: space(2), paddingVertical: space(1) }}>
+      {(platform.desktop ? lines() : [`${percent()}%`]).map((line) => (
+        <Text class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontVariant: ["tabular-nums"] }}>
+          {line}
+        </Text>
+      ))}
+    </View>
+  );
   return (
     <View
       testID="composer-context"
       accessible
+      role={platform.desktop ? undefined : "button"}
       accessibilityLabel={lines().join("\n")}
-      tooltip={
-        <View testID="composer-context-hint" class="bg-card" style={{ borderWidth: 1, borderColor: hairline(), borderRadius: radius.control, paddingHorizontal: space(2), paddingVertical: space(1) }}>
-          {lines().map((line) => (
-            <Text class="text-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontVariant: ["tabular-nums"] }}>
-              {line}
-            </Text>
-          ))}
-        </View>
-      }
-      style={{ flexDirection: "row", alignItems: "center", gap: space(1), height: row.control }}
+      tooltip={platform.desktop ? hint() : undefined}
+      focusable
+      hitSlop={platform.desktop ? undefined : 6}
+      onPress={platform.desktop ? undefined : () => open.set(!open())}
+      onFocus={macos ? () => open.set(inputModality() === "keyboard") : undefined}
+      onBlur={macos ? () => open.set(false) : undefined}
+      focusVisibleStyle={{ backgroundColor: rowFocus() }}
+      style={{ alignItems: "center", justifyContent: "center", width: row.control, height: row.control, borderRadius: radius.control, flexShrink: 0 }}
     >
       <Canvas
         style={{ width: 14, height: 14 }}
@@ -55,9 +67,11 @@ export function ContextRing(props: { window: () => Window }) {
           cx.stroke();
         }}
       />
-      <Text class={full() ? "text-destructive" : "text-muted-foreground"} style={{ fontSize: type.small.size, lineHeight: type.small.line, fontVariant: ["tabular-nums"] }}>
-        {`${percent()}%`}
-      </Text>
+      {open() ? (
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: "absolute", right: 0, bottom: row.control, width: "max-content", pointerEvents: "none" }}>
+          {hint()}
+        </View>
+      ) : null}
     </View>
   );
 }

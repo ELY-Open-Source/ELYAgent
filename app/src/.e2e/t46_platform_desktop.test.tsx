@@ -22,10 +22,6 @@ test(
 
     const app = await open("../App.tsx", { network: "live" });
     await app.waitUntil(() => !app.shows("id:conn"), { timeout: 15000 });
-    await app.waitUntil(() => {
-      const a = app.accessibility("id:composer-agent");
-      return a !== null && !a.disabled;
-    }, { timeout: 15000 });
 
     // Optional Acceptance 23 check: <= 2 clicks from launch to Worker's latest reply in visible viewport.
     if (cfg.swarmSid && cfg.workerRole && cfg.workerReply && cfg.workerBlockKey) {
@@ -41,7 +37,7 @@ test(
       const latestSel = `id:block:${cfg.workerBlockKey}`;
       await app.waitFor(latestSel, { timeout: 10000 });
       await app.waitUntil(() => app.shows(`${latestSel} >> text:${cfg.workerReply}`), { timeout: 10000 });
-      const flowBox = app.layout("id:flow")!;
+      const flowBox = app.layout("id:workers-panel >> id:flow")!;
       const latestBox = app.layout(latestSel)!;
       expect(latestBox.clipped).toBe(false);
       expect(latestBox.y).toBeGreaterThanOrEqual(flowBox.y - 1);
@@ -51,6 +47,7 @@ test(
     }
 
     // Acceptance 2: pick folder, leave Goal & Swarm unchecked, send 1 message -> 1 turn, no Workers, status waiting.
+    await app.waitUntil(() => app.accessibility("id:new-dir")?.disabled === false, { timeout: 15000 });
     await app.press("id:new-dir");
     await app.waitFor("id:new-dir:panel", { timeout: 10000 });
     await app.waitUntil(() => app.shows("id:new-dir:item:0") || app.shows(`id:new-dir:row:${cfg.folder}`), { timeout: 10000 });
@@ -66,6 +63,7 @@ test(
     await app.waitUntil(() => !app.shows("id:new-dir:panel"));
 
     await app.type("id:composer-input", cfg.prompt);
+    await app.waitUntil(() => !app.accessibility("id:composer-send")!.disabled, { timeout: 15000 });
     await app.press("id:composer-send");
     await app.waitUntil(() => app.texts().includes(`stub: ${cfg.prompt}`), { timeout: 20000 });
 

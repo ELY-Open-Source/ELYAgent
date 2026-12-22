@@ -6,6 +6,7 @@ import { space, type } from "../ui/tokens";
 import { ChangesPanel } from "./ChangesPanel";
 import { DockPanel } from "./DockPanel";
 import { DOCK, dockMax, dockWidth, type PanelMode } from "./model";
+import { panelTabs } from "./Tabs";
 import { WorkersPanel } from "./WorkersPanel";
 
 const DIFFS: Record<number, string> = {
@@ -54,6 +55,9 @@ function Fixture() {
   const reads = signal<string[]>([]);
   const workers = signal<Worker[]>(WORKERS);
   const opened = signal<string | null>(null);
+  /** The dock's own tab state again, for the underline's place, which a layout does not tell. */
+  const probe = panelTabs({ mode, onMode: () => {}, hasWorkers: () => workers().length > 0 });
+  const pill = signal("");
 
   const onDiff = async (_: unknown, n: number) => {
     reads.set([...reads(), `${n}:${running()}`]);
@@ -73,7 +77,8 @@ function Fixture() {
         <Button id="toggle-running" label={running() ? "running" : "idle"} onPress={() => running.set(!running())} />
         <Button id="toggle-online" label={online() ? "online" : "offline"} onPress={() => online.set(!online())} />
         <Button id="toggle-more" label={more() ? "more" : "all"} onPress={() => more.set(!more())} />
-        <Button id="no-workers" label="no workers" onPress={() => workers.set([])} />
+        <Button id="toggle-workers" label={workers().length > 0 ? "workers" : "no workers"} onPress={() => workers.set(workers().length > 0 ? [] : WORKERS)} />
+        <Button id="read-pill" label={`pill:${pill()}`} onPress={() => void probe.pill.getValue().then((v) => pill.set(String(v)))} />
         <Text testID="reads" accessibilityLabel={reads().join(",")} style={{ fontSize: type.small.size }}>{reads().join(",")}</Text>
         <Text testID="older" accessibilityLabel={String(older())} style={{ fontSize: type.small.size }}>{String(older())}</Text>
       </View>
@@ -83,6 +88,7 @@ function Fixture() {
           <DockPanel
             mode={mode}
             onMode={(m) => mode.set(m)}
+            hasWorkers={() => workers().length > 0}
             width={() => dockWidth(want(), row())}
             max={() => dockMax(row())}
             onWidth={(w) => want.set(dockWidth(w, row()))}

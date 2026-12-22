@@ -2,6 +2,7 @@ import { expect, open, test } from "nsh/test";
 
 test("a wide row keeps the dock beside the thread; a narrow one lays it over the thread below the header, the toggle still pressable", async () => {
   const wide = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows" });
+  expect(wide.shows("id:panel-toggle >> id:glyph-panel-right")).toBe(true);
   await wide.press("id:panel-toggle");
   await wide.waitFor("id:dock-panel");
   const row = wide.layout("id:thread-row")!;
@@ -24,9 +25,9 @@ test("a wide row keeps the dock beside the thread; a narrow one lays it over the
 test("two settings pages asked for while the sessions fade out open the second", async () => {
   const app = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows" });
   await app.waitFor("id:tree");
-  await app.host.send("pages", ["connection", "language"]);
+  await app.host.send("pages", ["connection", "general"]);
   await app.waitUntil(() => app.count("id:tree") === 0);
-  expect(app.texts()).toContain("tab:language");
+  expect(app.texts()).toContain("tab:general");
 });
 
 for (const height of [520, 420, 340]) {

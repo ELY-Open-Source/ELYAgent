@@ -53,6 +53,11 @@ test("A104: on a settings page adding is a secondary key and only the open form'
   await agents.press("id:agents-custom-toggle");
   await agents.waitFor("id:agents-custom-form");
   expect(accentKeys(agents)).toEqual(["custom-agent-submit"]);
+
+  const general = await open("../settings/Settings.fixture.tsx", VIEW);
+  await general.press("id:settings-tab-general");
+  await general.waitFor("id:settings-update-download");
+  expect(accentKeys(general)).toEqual(["settings-update-download"]);
 });
 
 test("A104: with a new automation's editor and a row's both open, one Save takes the accent", async () => {
