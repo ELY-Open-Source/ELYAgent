@@ -591,7 +591,7 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 ### 76. 中文用户消息粗细一致；界面用 IBM Plex Sans SC，代码等宽用 Maple Mono NF CN — `[x]`
 
 - `ui/design.props.test.tsx` 与 `flow/Flow.test.tsx`「Markdown uses only weights the shipped fonts have」、`panel/FollowupPanel.test.tsx`：文字只用随包的字重（Plex 400、500、700，Maple 400）。用户原话两条在 Windows、macOS、Linux 真窗口与 Android、iOS 模拟器截图，笔画粗细一致。
-- 冷启动：Windows 多约 0.2 秒；Android 模拟器波动大于差别，量不出。安装包：Windows 安装程序 40.5 → 61.0 MB，macOS dmg 49.3 → 77.3 MB。
+- 冷启动：Windows 多约 0.2 秒；Android 模拟器波动大于差别，量不出。安装包大 20–30 MB，各平台大小见第 97 条。
 - 例外（A102）：组件库 0.3.4 把字体写死在组件里，删除会话与回退确认两个对话框、每个自动化行的下次运行（`Countdown`）、周视图（`WeekView`）仍是它自己的字体；改组件库要在本仓库外发版，未做。
 
 ### 77. 模型名各处用 agent 报的显示名，id 只在读屏标签 — `[x]`
@@ -678,4 +678,13 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - 打标签前的本地打包实测（2026-12-22，提交 `0fc5b4f`，隔离的用户目录；为让应用读得到隔离目录，测试包比发布包多一项 `fs.read` 授权，Windows 上另换了 id 并关掉单实例，以免碰到用户正在用的 Ely）：Windows 与 Mac 上，没有 Core 时应用 2 秒内拉起随包的 0.1.6 并连上；跑着 v0.1.5 发布包的 Core 时，1–2 秒换成 0.1.6，旧 Core 退出，只剩一个 Core，应用连上。包里的界面是 Plex 与 Maple（截图）。
 - `[!]` 原因：审查用尽轮次未过，最后一轮的问题其后已修，未再过审，见 `TASKS.md` T175。
 
-### 97. 发布 0.1.6 — `[ ]`
+### 97. 发布 0.1.6 — `[x]`
+
+- 流水线 50967761913（签名 tag `v0.1.6`，提交 `cc293e1`）：ios、windows、macos、linux、manifest 全部成功；本机 Android 包上传后重跑 manifest 成功。
+- `latest.json`：版本 0.1.6，含 windows-x86_64、macos-aarch64、android 三项；三个文件都下载核对过大小，Windows 与 macOS 另核对 sha256（android 一项没有 sha256 字段）。发布页 10 个附件都可下载，`releases/latest` 指向 `v0.1.6`，正文（中英）由 writer 写。
+- 大小（0.1.5 → 0.1.6）：Windows 安装程序 40.5 → 61.0 MB，macOS dmg 49.3 → 77.5 MB，AppImage 43.4 → 69.5 MB，deb 47.5 → 74.4 MB，APK 79.2 → 106.1 MB；更新说明写约 20–30 MB。
+- TestFlight：0.1.6 build 1，VALID。Android：`versionName` 0.1.6，`versionCode` 仍为 1，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.5 相同。
+- 启动实测：发布的 AppImage 在 Omarchy（隔离的用户目录）2 秒内拉起 Core 并连上，界面字体正确；Windows 与 Mac 见第 96 条（本地打包，不是流水线产物）。
+- 未验证：发布版 APK 的启动。本机模拟器是 x86_64，靠翻译跑 arm64，`libtailscale.so` 里读 ARM 寄存器的指令触发 SIGILL；0.1.5 的 APK 在同一处崩，两版该文件逐字节相同。手机界面与流程在模拟器上用 NSH 测试宿主验证过（不含 `libtailscale.so` 的初始化）。
+- 发布后更正：发布页写明 0.1.1 及更早的 Core 说不出自己忙不忙，macOS 与 Linux 上会被直接中断，Windows 上安装目录外的要手动关。应用内更新提示（`packaging/notes/`，随标签签进 `latest.json`）仍写「正忙时等空闲再换」，对这些旧 Core 不成立，改它要重新发版，留到下一版。
+- 未做：应用内更新 0.1.5 → 0.1.6 的实机核对，本机运行着用户的 0.1.5，更新由用户触发。
