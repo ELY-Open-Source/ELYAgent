@@ -1,1 +1,1 @@
-Fixes duplicate connection status on mobile when no sessions are loaded yet, and centers the empty-state icon, title, and button. Compatible with 0.1.4.
+Switches UI text to IBM Plex Sans SC and code, paths, and shortcuts to Maple Mono NF CN (~40 MB larger installer). Combines new-session controls into one button, displays agent-reported model names everywhere, and simplifies the sidebar, settings, automations, and workspace panels. Desktop now replaces mismatched running Core versions on startup once idle. Compatible with 0.1.5.

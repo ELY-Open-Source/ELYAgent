@@ -39,7 +39,9 @@ test(
       await app.waitUntil(() => app.shows(`${latestSel} >> text:${cfg.workerReply}`), { timeout: 10000 });
       const flowBox = app.layout("id:workers-panel >> id:flow")!;
       const latestBox = app.layout(latestSel)!;
-      expect(latestBox.clipped).toBe(false);
+      // Inside the pane by its frame: a real window at a fractional scale flags whole views as `clipped`.
+      expect(latestBox.x).toBeGreaterThanOrEqual(flowBox.x);
+      expect(latestBox.x + latestBox.width).toBeLessThanOrEqual(flowBox.x + flowBox.width);
       expect(latestBox.y).toBeGreaterThanOrEqual(flowBox.y - 1);
       expect(latestBox.y + latestBox.height).toBeLessThanOrEqual(flowBox.y + flowBox.height + 1);
       await app.press("id:new-session");

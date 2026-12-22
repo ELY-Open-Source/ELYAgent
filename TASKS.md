@@ -727,7 +727,9 @@
   - 做法：组件库没有右侧栏图标，`IconKey` 加 `panelRight`，用 `Canvas` 按库图标的规格画。
   - T187–T196 合并后：`nsh check` 通过；全量 851/851；Windows 真窗口（深浅两色）、Android 与 iOS 模拟器截图核对。
   - 合并审查第 1 轮 3 条已修：T192 手机误去掉技能开关，放回；T191 有改动的点文件置顶后不变淡，改为按文件名变淡；T187「默认」的菜单值会与控制字符的强度 id 相同，改用不可能是单个词的空格。各加测试。第 2 轮 PASS。
-- [ ] T197 手机端总核对：上面各条在 Android 模拟器与 iOS 模拟器上生效，手机专有界面（`mobile/`、底部抽屉、WorkerStrip）同改。
+- [x] T197 手机端总核对：上面各条在 Android 模拟器与 iOS 模拟器上生效，手机专有界面（`mobile/`、底部抽屉、WorkerStrip）同改。
+  - 已核对（Android 与 iOS 模拟器截图）：会话列表、设置目录、通用页、外观页、技能页（有开关）、Agent 页、工作流页（只读）、输入区胶囊与面板、上下文环点按、文件树、有与没有 Worker 的底部抽屉、自动化空页。Android 上「没有 Worker 的抽屉」没拍到（夹具测试在慢模拟器上超过 30 秒），iOS 与无头测试已覆盖。主题名在 320–430 宽上不截断。
+  - Android 模拟器此前系统服务反复被看门狗杀掉、装不上包，重启后恢复，T183、T186 欠的截图已补。
 - [ ] T198 `docs/acceptance.md` 加本节验收；最后一次代码修改后全量复跑 Windows、Mac（macOS 与 iOS 模拟器）、Omarchy、Android 模拟器；advisor 终审。
-  - 待查：`acceptance_t46` 的 `acceptance_23_and_24_desktop_native_target`（平时忽略，T85 加右侧面板后没跑过）里，Worker 最新回复截图完整可见，NSH 的 `clipped` 却为真；`flow` 重名已改为取面板里的那个。
+  - 已查明：`acceptance_t46` 桌面真窗口那条的 `clipped` 为真，是 NSH 在非整数缩放的真窗口上把完整可见的视图也标为被裁（`ui/design.props.test.tsx` 早有同样说明），改为按位置判断；`flow` 重名改为取面板里的那个。Windows 上通过。
 - [ ] T199 发布 0.1.6（含 T175、T176 与本节）：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
