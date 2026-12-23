@@ -1,7 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { FileText } from "../protocol/FileText";
-import type { ThreadEvent } from "../protocol/ThreadEvent";
 import { IconKey } from "../settings/controls";
 import { List, Spinner } from "../ui/kit";
 import { row, space, type } from "../ui/tokens";
@@ -23,15 +22,6 @@ export type ChangesPanelProps = {
   /** The git area under the changes, given at most half the panel's height and scrolled within it. */
   git?: JSX.Element;
 };
-
-/** The number of the last turn among loaded events: a user message's, or a running status's when a turn restarted without one. */
-export function latestTurn(events: readonly ThreadEvent[]): number | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    if ((e.type === "user" || e.type === "status") && e.turn != null) return e.turn;
-  }
-  return null;
-}
 
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
 

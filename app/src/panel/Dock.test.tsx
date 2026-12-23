@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { latestTurn } from "./ChangesPanel";
+import { latestTurn } from "../net/core";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
 

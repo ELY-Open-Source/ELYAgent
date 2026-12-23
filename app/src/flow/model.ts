@@ -1,5 +1,7 @@
 import type { IconGlyph } from "ely/ui";
+import { type Head, NO_HEAD } from "../net/core";
 import type { ErrorKind } from "../protocol/ErrorKind";
+import type { Status } from "../protocol/Status";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
@@ -43,9 +45,11 @@ const STUCK: Partial<Record<ErrorKind, StuckKey>> = {
 /** The kind of chunk the last block is still taking: text or thought chunks in a row join. */
 type Joining = "text" | "thought" | null;
 
-/** What appending carries between events: the current turn's tool calls by id, the chunk kind being joined, and the turn's number. */
-type State = { tools: Map<string, number>; joining: Joining; turn: number | null };
-const begin = (): State => ({ tools: new Map(), joining: null, turn: null });
+/** What appending carries between events: the current turn's tool calls by id, the chunk kind being joined, the turn's number and the last status. */
+type State = { tools: Map<string, number>; joining: Joining; turn: number | null; status: Status | null };
+const begin = (head: Head): State => ({ tools: new Map(), joining: null, turn: head.turn, status: head.status });
+/** The blocks a list starts with: the plan of the turn its events begin in. */
+const planned = ({ plan }: Head): Block[] => (plan ? [{ type: "plan", key: `plan:${plan.first}`, ...plan }] : []);
 
 function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[], start: number): void {
   const tools = state.tools;
@@ -100,6 +104,7 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
         break;
       }
       case "status":
+        state.status = event.status;
         if (event.status === "done") out.push({ type: "done", key: `done:${event.seq}`, last: event.seq });
         if (event.status === "running" && event.turn !== undefined && event.turn !== state.turn) {
           state.turn = event.turn;
@@ -120,77 +125,88 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
 }
 
 /** Turns events into blocks: text or thought chunks in a row join, updates of a tool call merge into the call and a plan replaces the turn's plan; Goal done shows, and a running status that starts a turn other than the last user message's opens it. */
-export function blocks(events: readonly ThreadEvent[]): Block[] {
-  const out: Block[] = [];
-  appendEvents(out, begin(), events, 0);
+export function blocks(events: readonly ThreadEvent[], head: Head = NO_HEAD): Block[] {
+  const out = planned(head);
+  appendEvents(out, begin(head), events, 0);
   return out;
-}
-
-function samePrefix(prev: readonly ThreadEvent[], next: readonly ThreadEvent[]): boolean {
-  if (next.length < prev.length) return false;
-  for (let i = 0; i < prev.length; i++) if (next[i] !== prev[i]) return false;
-  return true;
 }
 
 /** Incremental block builder that keeps earlier block references intact when new events append at the end. */
 export class BlockCache {
-  private prev: readonly ThreadEvent[] = [];
+  /** The ends and the number of the events last seen; events never change once read, so these tell whether a list only adds to them, also the same list grown in place. */
+  private seen: { first?: ThreadEvent; last?: ThreadEvent; count: number } = { count: 0 };
   private out: Block[] = [];
-  private state = begin();
+  private state = begin(NO_HEAD);
 
-  update(events: readonly ThreadEvent[]): Block[] {
-    if (events === this.prev) return this.out;
-    const n = this.prev.length;
-    if (n > 0 && samePrefix(this.prev, events)) {
-      if (events.length === n) {
-        this.prev = events;
-        return this.out;
-      }
-      const next = this.out.slice();
-      appendEvents(next, this.state, events, n);
-      this.prev = events;
-      this.out = next;
-      return next;
-    }
-    this.state = begin();
-    const next: Block[] = [];
-    appendEvents(next, this.state, events, 0);
-    this.prev = events;
+  /** The thread's last status, as of the last update. */
+  get status(): Status | null {
+    return this.state.status;
+  }
+
+  update(events: readonly ThreadEvent[], head: Head = NO_HEAD): Block[] {
+    const { first, last, count } = this.seen;
+    const more = count > 0 && events.length >= count && events[0] === first && events[count - 1] === last;
+    if (more && events.length === count) return this.out;
+    if (!more) this.state = begin(head);
+    const next = more ? this.out.slice() : planned(head);
+    appendEvents(next, this.state, events, more ? count : 0);
+    this.seen = { first: events[0], last: events.at(-1), count: events.length };
     this.out = next;
     return next;
   }
 }
 
-/** The seq a block starts at; a user message and a retry open their turn. */
-const startSeq = (b: Block): number => (b.type === "text" ? b.from : "first" in b ? b.first : "last" in b ? b.last : 0);
+/** The seq a block starts at, which its key ends with. */
+const startSeq = (b: Block): number => Number(b.key.slice(b.key.indexOf(":") + 1));
+const isOpener = (b: Block): b is Extract<Block, { type: "user" | "retry" }> => b.type === "user" || b.type === "retry";
 
-/** Lays each turn out as rows: its blocks in the order they started, its plan after its last tool call or thought, and its file changes at its end when it has a number and a tool call. A changes row equal to one in `before` keeps its identity, as blocks do on their own. */
-export function rows(list: readonly Block[], before: readonly Row[] = []): Row[] {
+/** The seq to drop the events of `list` before, so that row `k` of the rows shown for it and all below stay as they are: no call loses its start, nor one still running, whose updates are to come. Null when no block can go. A plan is shown before its place in the list and a changes row has none, so the nearest row at or above `k` that shows a block in its place decides. */
+export function trimAt(list: readonly Block[], shown: readonly Row[], k: number): number | null {
+  const first = shown.findLast((r, i) => i <= k && r.type !== "plan" && r.type !== "changes") as Block | undefined;
+  if (!first) return null;
+  const current = list.findLastIndex(isOpener);
+  let reach = 0;
+  let seq: number | null = null;
+  for (const [i, b] of list.entries()) {
+    if (startSeq(b) > startSeq(first)) break;
+    if (i > 0 && b.type !== "plan" && startSeq(b) > reach) seq = startSeq(b);
+    if (b.type === "tool") reach = Math.max(reach, i > current && b.tool.status !== "completed" && b.tool.status !== "failed" ? Infinity : b.last);
+  }
+  return seq;
+}
+
+/** Lays each turn out as rows: its blocks in the order they started, its plan after its last tool call or thought, and its file changes at its end when it has a number and a tool call. `head` is what came before the list. A changes row equal to one in `before` keeps its identity, as blocks do on their own. */
+export function rows(list: readonly Block[], before: readonly Row[] = [], { turn, called: begun }: Head = NO_HEAD): Row[] {
   const kept = new Map(before.flatMap((r) => (r.type === "changes" ? [[r.key, r] as const] : [])));
-  const out: Row[] = [];
-  let i = 0;
-  const opens = (b: Block | undefined) => b?.type === "user" || b?.type === "retry";
   const said = list.findLastIndex((b) => b.type === "text" || b.type === "thought" || b.type === "tool" || b.type === "plan");
-  while (i < list.length) {
-    if (opens(list[i])) {
-      out.push(list[i]);
+  const out: Row[] = [];
+  for (let i = 0; i < list.length; ) {
+    const head = list[i];
+    if (isOpener(head)) {
+      turn = head.turn;
+      out.push(head);
       i++;
       continue;
     }
-    let stop = i;
-    while (stop < list.length && !opens(list[stop])) stop++;
-    const turn = list.slice(i, stop);
-    let upTo = -1;
-    for (const b of turn) if (b.type === "thought" || b.type === "tool") upTo = Math.max(upTo, b.last);
-    for (const b of turn) if (b.type !== "plan" && startSeq(b) <= upTo) out.push(b);
-    for (const b of turn) if (b.type === "plan") out.push(b);
-    for (const b of turn) if (b.type !== "plan" && startSeq(b) > upTo) out.push(b);
-    const opener = list[i - 1];
-    if ((opener?.type === "user" || opener?.type === "retry") && opener.turn !== null && turn.some((b) => b.type === "tool")) {
-      const key = `changes:${opener.turn}`;
+    let plan: Block | null = null;
+    let [upTo, called, stop] = [-1, i === 0 && begun, i];
+    for (; stop < list.length && !isOpener(list[stop]); stop++) {
+      const b = list[stop];
+      if (b.type === "plan") plan = b;
+      else out.push(b);
+      if (b.type === "tool") called = true;
+      if (b.type === "tool" || b.type === "thought") upTo = Math.max(upTo, b.last);
+    }
+    if (plan) {
+      let at = out.length;
+      while (at > 0 && !isOpener(out[at - 1] as Block) && out[at - 1].type !== "changes" && startSeq(out[at - 1] as Block) > upTo) at--;
+      out.splice(at, 0, plan);
+    }
+    if (turn !== null && called) {
+      const key = `changes:${turn}`;
       const settled = said > stop;
       const prev = kept.get(key);
-      out.push(prev?.settled === settled ? prev : { type: "changes", key, turn: opener.turn, settled });
+      out.push(prev?.settled === settled ? prev : { type: "changes", key, turn, settled });
     }
     i = stop;
   }

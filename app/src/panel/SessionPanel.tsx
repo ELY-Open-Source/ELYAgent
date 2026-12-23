@@ -6,7 +6,7 @@ import type { Core, ThreadView } from "../net/core";
 import type { Session } from "../protocol/Session";
 import type { createMachineRpc } from "../session/actions";
 import type { ThreadSelection } from "../tree/model";
-import { ChangesPanel, latestTurn } from "./ChangesPanel";
+import { ChangesPanel } from "./ChangesPanel";
 import { FilesPanel } from "./FilesPanel";
 import type { FollowupStore } from "./followup";
 import { FollowupPanel } from "./FollowupPanel";
@@ -42,7 +42,7 @@ export function createSessionPanel(deps: SessionPanelDeps): (mode: PanelMode) =>
   const mainTurn = computed(() => {
     const sel = selected();
     const main = deps.mainView();
-    return sel && main && main.session === sel.session && deps.mainMachine() === sel.machine ? latestTurn(main.events()) : null;
+    return sel && main && main.session === sel.session && deps.mainMachine() === sel.machine ? main.turn() : null;
   });
 
   const followup = () => (

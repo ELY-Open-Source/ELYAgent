@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { forAll, type Rng } from "../prop";
 import type { Session } from "../protocol/Session";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import { Core, ThreadView } from "./core";
+import { Core, headAfter, latestTurn, NO_HEAD, ThreadView } from "./core";
 import { FakeCore, SESSION, session, until } from "./core.fake";
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
@@ -17,18 +17,47 @@ function checkView(view: ThreadView, thread: readonly ThreadEvent[]): void {
   if (events.length) expect(view.complete()).toBe(events[0].seq === 1);
 }
 
-test("I52 property: pushes, batches, pages and older pages keep a view a contiguous run that is complete iff it starts at 1", async () => {
+/** What the view says of the events before its first and of the latest turn is true of the thread, or unknown. */
+function checkHead(view: ThreadView, thread: readonly ThreadEvent[]): void {
+  if (view.first() === null) return;
+  const real = headAfter(NO_HEAD, thread.slice(0, view.first()! - 1));
+  const { turn, called, plan, status } = view.head;
+  if (turn !== null) expect(turn).toBe(real.turn);
+  if (called) expect(real.called).toBe(true);
+  if (plan) expect([plan.last, plan.steps]).toEqual([real.plan?.last, real.plan?.steps]);
+  if (status !== null) expect(status).toBe(real.status);
+  const latest = latestTurn(thread.slice(0, view.last()!));
+  if (view.turn() !== null || latestTurn(view.events()) !== null) expect(view.turn()).toBe(latest);
+}
+
+/** The next event of a thread whose turns are numbered: a message or a retry opens one. */
+function next(rng: Rng, thread: readonly ThreadEvent[]): ThreadEvent {
+  const seq = thread.length + 1;
+  const turn = latestTurn(thread) ?? 0;
+  const kinds = [
+    { type: "text", text: `e${seq}` },
+    { type: "user", text: `u${seq}`, turn: turn + 1 },
+    { type: "status", status: "running", turn: turn && rng.bool() ? turn : turn + 1 },
+    { type: "status", status: "waiting" },
+    { type: "tool", id: `t${seq}`, status: "completed" },
+    { type: "plan", steps: [{ content: `p${seq}`, status: "pending" }] },
+    { type: "permission", id: "ask", options: [], ...(rng.bool() ? { outcome: "allow" } : {}) },
+  ];
+  return { seq, at: 0, ...rng.pick(kinds) } as ThreadEvent;
+}
+
+test("I52 property: pushes, batches, pages, older pages and trims keep a view a contiguous run that is complete iff it starts at 1, and what it says of the events before it is true", async () => {
   await forAll(400, (rng, log) => {
     const thread: ThreadEvent[] = [];
     const grow = (k: number) => {
-      for (let i = 0; i < k; i++) thread.push({ seq: thread.length + 1, at: 0, type: "text", text: `e${thread.length + 1}` });
+      for (let i = 0; i < k; i++) thread.push(next(rng, thread));
     };
     grow(rng.int(0, 20));
     const view = new ThreadView(SESSION, "main");
     const size = rng.int(1, 8);
     let read = false;
     for (let step = 0; step < 40; step++) {
-      const op = rng.int(0, 4);
+      const op = rng.int(0, 5);
       if (op === 0) {
         const k = rng.int(1, 5);
         grow(k);
@@ -48,7 +77,7 @@ test("I52 property: pushes, batches, pages and older pages keep a view a contigu
         const after = view.last();
         const page = after === null ? thread.slice(-size) : thread.filter((e) => e.seq > after).slice(0, size);
         const bad = rng.bool() ? spoil(rng, page, after === null ? null : "first") : null;
-        const held = view.events();
+        const held = [...view.events()];
         const ok = view.page(bad ?? page);
         read = true;
         log.push(`page after ${after}${bad ? ` spoiled to ${bad.map((e) => e.seq).join(",")}` : ""}`);
@@ -61,12 +90,19 @@ test("I52 property: pushes, batches, pages and older pages keep a view a contigu
         if (first === null) continue;
         const page = thread.filter((e) => e.seq < first).slice(-size);
         const bad = rng.bool() ? spoil(rng, page, "last") : null;
-        const held = view.events();
+        const held = [...view.events()];
         expect(view.prepend(bad ?? page)).toBe(page.length > 0 && !bad);
         if (bad) expect(view.events()).toEqual(held);
         log.push(`older before ${first}${bad ? ` spoiled to ${bad.map((e) => e.seq).join(",")}` : ""}`);
+      } else if (op === 5 && view.first() !== null) {
+        const seq = rng.int(view.first()!, view.last()! + 1);
+        const held = [...view.events()];
+        const ok = view.trim(seq);
+        log.push(`trim before ${seq}: ${ok}`);
+        expect(view.events()).toEqual(ok ? held.filter((e) => e.seq >= seq) : held);
       }
       checkView(view, thread);
+      checkHead(view, thread);
     }
   });
 });

@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { batch, signal } from "nsh";
 import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { connect } from "websocket";
@@ -99,9 +99,47 @@ export function checked(events: unknown): ThreadEvent[] {
 /** A page read from Core holds consecutive sequence numbers. */
 const contiguous = (events: readonly ThreadEvent[]) => events.every((e, i) => i === 0 || e.seq === events[i - 1].seq + 1);
 
+/** What a view still knows of the events before its first: the turn they end in, whether that turn called a tool, its plan with the seq it began at, and the last status; null when unknown. */
+export type Head = { turn: number | null; called: boolean; plan: { first: number; last: number; steps: readonly Step[] } | null; status: Status | null };
+export const NO_HEAD: Head = { turn: null, called: false, plan: null, status: null };
+
+const opens = (e: ThreadEvent, turn: number | null) => e.type === "user" || (e.type === "status" && e.status === "running" && e.turn !== undefined && e.turn !== turn);
+
+/** The head left by `events` that follow `head`. */
+export function headAfter(head: Head, events: readonly ThreadEvent[]): Head {
+  let { turn, called, plan, status } = head;
+  for (const e of events) {
+    if (opens(e, turn)) [turn, called, plan] = [(e as { turn?: number }).turn ?? null, false, null];
+    if (e.type === "status") status = e.status;
+    if (e.type === "tool") called = true;
+    if (e.type === "plan") plan = { first: plan?.first ?? e.seq, last: e.seq, steps: e.steps };
+  }
+  return { turn, called, plan, status };
+}
+
+/** The number of the last turn among `events`: a user message's, or a running status's when a turn restarted without one. */
+export function latestTurn(events: readonly ThreadEvent[]): number | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if ((e.type === "user" || e.type === "status") && e.turn != null) return e.turn;
+  }
+  return null;
+}
+
 /** The events of one thread in sequence order, each once. */
 export class ThreadView {
-  readonly events = signal<ThreadEvent[]>([]);
+  private list: ThreadEvent[] = [];
+  private readonly changed = signal(0);
+  private changes = 0;
+  /** The events held, one array that grows in place: copying it for each event would cost milliseconds in a long thread. */
+  readonly events = (): readonly ThreadEvent[] => {
+    this.changed();
+    return this.list;
+  };
+  /** The latest turn's number among the events seen, kept when `trim` drops the event that gave it. */
+  readonly turn = signal<number | null>(null);
+  /** What came before `events`, set with them. */
+  head: Head = NO_HEAD;
   /** True once the view holds the thread's first event. */
   readonly complete = signal(false);
   /** Pushes that arrive before the first read are held, so they cannot become the start of the thread. */
@@ -139,9 +177,40 @@ export class ThreadView {
   prepend(events: ThreadEvent[]): boolean {
     const first = this.first();
     if (first === null || !events.length || events[events.length - 1].seq !== first - 1 || !contiguous(events)) return false;
-    if (events[0].seq === 1) this.complete.set(true);
-    this.events.set([...events, ...this.events()]);
+    const opened = events.some((e) => opens(e, null));
+    this.head = {
+      turn: opened ? null : this.head.turn,
+      called: !opened && !events.some((e) => e.type === "tool") && this.head.called,
+      plan: opened || events.some((e) => e.type === "plan") ? null : this.head.plan,
+      status: events.some((e) => e.type === "status") ? null : this.head.status,
+    };
+    batch(() => {
+      if (events[0].seq === 1) this.complete.set(true);
+      if (this.turn() === null) this.turn.set(latestTurn(events));
+      this.hold(events.concat(this.list));
+    });
     return true;
+  }
+
+  /** Drops the events before `seq`, which `older` reads back; not while one of them asks for a permission nobody answered. */
+  trim(seq: number): boolean {
+    const events = this.events();
+    const cut = events.length ? seq - events[0].seq : 0;
+    if (cut <= 0 || cut >= events.length) return false;
+    const gone = events.slice(0, cut);
+    const answered = new Set(events.flatMap((e) => (e.type === "permission" && e.outcome ? [e.id] : [])));
+    if (gone.some((e) => e.type === "permission" && !answered.has(e.id))) return false;
+    this.head = headAfter(this.head, gone);
+    batch(() => {
+      this.complete.set(false);
+      this.hold(events.slice(cut));
+    });
+    return true;
+  }
+
+  private hold(list: ThreadEvent[]): void {
+    this.list = list;
+    this.changed.set(++this.changes);
   }
 
   first(): number | null {
@@ -175,8 +244,12 @@ export class ThreadView {
   /** The first events of an empty view decide whether it holds the thread's start. */
   private append(empty: boolean, fresh: ThreadEvent[]): void {
     if (!fresh.length) return;
-    if (empty) this.complete.set(fresh[0].seq === 1);
-    this.events.set([...this.events(), ...fresh]);
+    batch(() => {
+      if (empty) this.complete.set(fresh[0].seq === 1);
+      this.turn.set(latestTurn(fresh) ?? this.turn());
+      for (const event of fresh) this.list.push(event);
+      this.hold(this.list);
+    });
   }
 }
 
@@ -358,11 +431,17 @@ export class Core {
     }
   }
 
-  /** Reads the page before the open thread's first event, one page at a time, until the thread's start; `ready` runs after the page arrives and before it lands. */
+  /** Drops the view's events before `seq` to keep a long thread light, unless a page before its first event is on the way. */
+  trim(view: ThreadView, seq: number): boolean {
+    return !this.reading.has(`${view.session}/${view.thread}`) && view.trim(seq);
+  }
+
+  /** Reads the page before the thread's first event, one page at a time, until the thread's start; `ready` runs after the page arrives and before it lands. Without it only the open thread is read; with it also the main thread beside an open Worker, and the pushes then go back to the Worker. */
   async older(view: ThreadView, ready?: () => Promise<void>): Promise<void> {
     const first = view.first();
     const key = `${view.session}/${view.thread}`;
-    if (this.current !== view || this.reading.get(key) === first || view.complete() || first === null || this.state() !== "open") return;
+    const beside = ready !== undefined && this.current !== null && this.current !== view && this.current.session === view.session;
+    if ((this.current !== view && !beside) || this.reading.get(key) === first || view.complete() || first === null || this.state() !== "open") return;
     const opened = this.opened;
     const link = this.link;
     this.reading.set(key, first);
@@ -374,6 +453,7 @@ export class Core {
       } finally {
         // Open the lock before the page lands, so the read it asks for is not dropped.
         if (this.reading.get(key) === first) this.reading.delete(key);
+        if (beside && this.opened === opened && this.current) void this.fill(this.current);
       }
       if (!view.prepend(page)) throw new Error(`a page before ${first} left a gap or did not end right before it`);
     } catch (e) {

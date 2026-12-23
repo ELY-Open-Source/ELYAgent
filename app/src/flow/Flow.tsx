@@ -1,6 +1,6 @@
 import { cleanup, computed, createAnimatedValue, effect, platform, reduceMotion, signal, Text, token, untracked, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
-import { Failed } from "../net/core";
+import { Failed, type Head } from "../net/core";
 import { parseUnifiedDiff, toFilesError, type DiffFile, type FilesError } from "../panel/files";
 import type { Status } from "../protocol/Status";
 import type { Tool } from "../protocol/Tool";
@@ -10,7 +10,7 @@ import { Breath, Shimmer } from "../ui/running";
 import { MessageActions, type MessageActionsProps } from "./MessageActions";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { columnPadX, content, dim, icon, markdown, radius, row as rows, space, type } from "../ui/tokens";
-import { BlockCache, clip, duration as took, rows as turnRows, stuckReason, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView, type Block, type Changes, type Clip, type Row, type ToolFacts, type Took } from "./model";
+import { BlockCache, clip, duration as took, rows as turnRows, stuckReason, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView, trimAt, type Block, type Changes, type Clip, type Row, type ToolFacts, type Took } from "./model";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -28,6 +28,10 @@ export type FlowProps = {
   onOlder: (ready: () => Promise<void>) => Promise<void>;
   /** The thread has events before the first one held. */
   more: () => boolean;
+  /** What is known of the events before the first one held; read when `events` changes. */
+  head?: () => Head;
+  /** Drops the events before this seq, which `onOlder` reads back; absent where every event stays. */
+  onTrim?: (seq: number) => void;
   /** Reads a numbered turn's file changes as a unified diff; absent where turns have no changes card. */
   turnDiff?: (turn: number) => Promise<string>;
   /** Puts a user message's text in the composer; absent on Worker threads. */
@@ -59,6 +63,10 @@ const TEXT = {
 const PAD_Y = platform.desktop ? space(4) : space(6);
 /** Space between the thread's blocks. */
 const BLOCK_GAP = platform.desktop ? space(4) : space(5);
+/** Rows kept above the viewport, how many more there must be to drop any, and the number of blocks from which they are. */
+const KEEP = 200;
+const SPARE = 100;
+const ROOM = 600;
 /** Space between a block's own parts. */
 const PART_GAP = platform.desktop ? space(2) : space(3);
 const ROW_HEIGHT = platform.desktop ? rows.text : space(8);
@@ -597,8 +605,10 @@ export function Flow(props: FlowProps) {
   let from: readonly Block[] = [];
   let drawn: Row[] = [];
   const all = computed(() => {
-    const list = cache.update(props.events());
-    if (list !== from) [from, drawn] = [list, turnRows(list, drawn)];
+    const events = props.events();
+    const head = props.head?.();
+    const list = cache.update(events, head);
+    if (list !== from) [from, drawn] = [list, turnRows(list, drawn, head)];
     return drawn;
   });
   /** Each finished turn's changes as read, by row key; a row without an entry is not read yet. */
@@ -620,7 +630,10 @@ export function Flow(props: FlowProps) {
   });
   const last = computed(() => items()[items().length - 1]?.key);
   /** The thread runs: the session's status on the main thread; on a Worker thread its latest status event, or running when none is loaded, since a Worker turn's end status is always on the newest page. */
-  const running = () => (props.status() ?? props.events().findLast((e) => e.type === "status")?.status ?? "running") === "running";
+  const running = computed(() => {
+    all();
+    return (props.status() ?? cache.status ?? "running") === "running";
+  });
   const active = computed(() => props.online() && running());
   /** Where the latest turn starts. */
   const latest = computed(() => items().findLastIndex((r) => r.type === "user" || r.type === "retry"));
@@ -642,8 +655,8 @@ export function Flow(props: FlowProps) {
       throw err;
     }
   };
-  /** Changes rows queued or read; a read skipped while Core is away leaves the set. */
-  const asked = new Set<string>();
+  /** The read queued or done for each changes row, by its key; one skipped while Core is away leaves the map, as does one whose turn is dropped, so a read queued for it before finds another in its place. */
+  const asked = new Map<string, symbol>();
   /** Rows whose checkpoint was missing while the thread ran, read once more when it is idle and every checkpoint exists. */
   const later = new Set<string>();
   /** Rows whose read failed without a reply that stays (files, no git, too large), read again on reconnecting. */
@@ -654,14 +667,15 @@ export function Flow(props: FlowProps) {
   let gone = false;
   cleanup(() => (gone = true));
   /** Reads a turn's changes; a directory without git, or a turn without a checkpoint once the thread is idle, has none to show; other failures show on the card with Core's words. */
-  const readChanges = async (row: Changes, read: (turn: number) => Promise<string>) => {
-    if (gone) return;
+  const readChanges = async (row: Changes, id: symbol, read: (turn: number) => Promise<string>) => {
+    if (gone || asked.get(row.key) !== id) return;
     if (!props.online()) return void asked.delete(row.key);
     const idle = !running();
     let got: Changed;
     try {
       got = { files: parseUnifiedDiff(await read(row.turn)) };
     } catch (err) {
+      if (gone || asked.get(row.key) !== id) return;
       const kind = err instanceof Failed ? err.failure.kind : null;
       if (kind === "no_checkpoint" && !idle) {
         console.info(`flow: turn ${row.turn} has no next checkpoint yet; read again when the thread is idle`);
@@ -678,7 +692,7 @@ export function Flow(props: FlowProps) {
         got = { error: { key: toFilesError(err, "diff").key, raw: err instanceof Error ? err.message : String(err) } };
       }
     }
-    if (gone) return;
+    if (gone || asked.get(row.key) !== id) return;
     landed.add(row.key);
     diffs.set(new Map(diffs()).set(row.key, got));
   };
@@ -699,8 +713,9 @@ export function Flow(props: FlowProps) {
     for (const r of list) {
       if (r.type !== "changes" || asked.has(r.key) || !(idle || (r.settled && !later.has(r.key)))) continue;
       later.delete(r.key);
-      asked.add(r.key);
-      reads = reads.then(() => readChanges(r, read));
+      const id = Symbol(r.key);
+      asked.set(r.key, id);
+      reads = reads.then(() => readChanges(r, id, read));
     }
   });
   let list: ListRef | undefined;
@@ -788,8 +803,37 @@ export function Flow(props: FlowProps) {
     } finally {
       reading = false;
       if (missed && laid && props.online() && !gone) void pull();
+      void tidy();
     }
   };
+  let tidying = false;
+  /** Drops what lies more than `KEEP` rows above the viewport once the thread has `ROOM` blocks, so one that runs for days stays as light as a new one. Asked on new events, on scrolling and after a page. */
+  const tidy = async () => {
+    if (tidying || reading || gone || !laid || !props.onTrim || from.length < ROOM) return;
+    tidying = true;
+    try {
+      const at = await list?.measureScrollPosition();
+      if (gone || reading || !at || at.index < KEEP + SPARE) return;
+      const seq = trimAt(from, items(), at.index - KEEP);
+      if (seq === null) return;
+      props.onTrim(seq);
+      forget();
+    } catch (err) {
+      console.warn(`flow: dropping the rows far above the viewport failed; tried again on the next event or scroll: ${err}`);
+    } finally {
+      tidying = false;
+    }
+  };
+  /** Lets go of the changes read for turns no longer held; a page read back asks for them again. */
+  const forget = () => {
+    const held = new Set(all().map((r) => r.key));
+    diffs.set(new Map([...diffs()].filter(([key]) => held.has(key))));
+    for (const keys of [asked, later, failed, landed]) for (const key of keys.keys()) if (!held.has(key)) keys.delete(key);
+  };
+  effect(() => {
+    all();
+    void untracked(tidy);
+  });
   let was = props.online();
   effect(() => {
     const now = props.online();
@@ -808,7 +852,9 @@ export function Flow(props: FlowProps) {
       keyExtractor={(block) => block.key}
       initialScrollAtEnd
       alignment="bottom"
-      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10), animated: !reduceMotion() }}
+      // Not `animated`: rows that keep coming outrun the animation, and the list then stops following its end.
+      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10) }}
+      onScroll={() => void tidy()}
       onLoadMoreAtStart={() => {
         console.info("flow: the list approached its start");
         void pull(true);

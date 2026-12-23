@@ -100,7 +100,7 @@ test("toolGlyph maps every tool kind to an Orthographic icon glyph", () => {
   expect(toolGlyph(undefined)).toBe("grid");
 });
 
-test("BlockCache keeps earlier block references on streaming append and rebuilds cleanly on prepend or replacement", () => {
+test("BlockCache keeps earlier block references on streaming append and rebuilds cleanly on prepend or trim", () => {
   seq = 0;
   const cache = new BlockCache();
   const u1 = ev({ type: "user", text: "first" });
@@ -117,10 +117,8 @@ test("BlockCache keeps earlier block references on streaming append and rebuilds
   expect(b3.map((b) => b.key)).toEqual(["user:0", "user:1", "text:2"]);
   expect(b3).toEqual(blocks([older, u1, t1, t2]));
 
-  // Replacing an interior event rebuilds instead of returning stale blocks.
-  const alt = { ...u1, text: "changed" } as ThreadEvent;
-  const b4 = cache.update([older, alt, t1, t2]);
-  expect(b4[1]).toEqual({ type: "user", key: "user:1", text: "changed", turn: null });
+  // Dropping the oldest events rebuilds from what is left.
+  expect(cache.update([t1, t2])).toEqual(blocks([t1, t2]));
 });
 
 test("A109: every step is a row of its own in the order it started; thought chunks in a row join", () => {

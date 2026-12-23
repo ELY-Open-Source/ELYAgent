@@ -1,8 +1,9 @@
 import { expect, test } from "nsh/test";
+import { headAfter, NO_HEAD } from "../net/core";
 import { forAll, type Rng } from "../prop";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolFacts, toolView, type Block, type Row } from "./model";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolFacts, toolView, trimAt, type Block, type Row } from "./model";
 
 /** A thread of random events: user messages open numbered turns (or none, as in old threads), a running status may open a retry turn. */
 function thread(rng: Rng, n: number): ThreadEvent[] {
@@ -28,13 +29,14 @@ function thread(rng: Rng, n: number): ThreadEvent[] {
 
 const keyOf = (r: Row | Block) => r.key;
 
-test("I59 property: BlockCache over any appends, prepends and replaced events equals blocks of the whole list", async () => {
+test("I59 property: BlockCache over any appends, prepends and trims equals blocks of the events held", async () => {
   await forAll(400, (rng, log) => {
     const all = thread(rng, rng.int(1, 60));
     const cache = new BlockCache();
     let lo = rng.int(0, all.length - 1);
     let hi = lo + 1;
     let view = all.slice(lo, hi);
+    let head = NO_HEAD;
     for (let step = 0; step < 25; step++) {
       const op = rng.int(0, 3);
       if (op === 0 && hi < all.length) {
@@ -44,17 +46,40 @@ test("I59 property: BlockCache over any appends, prepends and replaced events eq
       } else if (op === 1 && lo > 0) {
         lo = rng.int(Math.max(0, lo - 5), lo - 1);
         view = [...all.slice(lo, lo + (hi - lo) - view.length), ...view];
+        head = NO_HEAD;
         log.push(`prepend from ${lo}`);
       } else if (op === 2) {
-        const i = rng.int(0, view.length - 1);
-        view = view.map((e, k) => (k !== i ? e : e.type === "text" ? { ...e, text: `${e.text}!` } : e.type === "tool" ? { ...e, status: e.status === "failed" ? "completed" : "failed" } : { ...e, at: e.at + 1 }));
-        log.push(`replace ${view[i].seq}`);
+        const n = rng.int(0, view.length - 1);
+        head = headAfter(head, view.slice(0, n));
+        view = view.slice(n);
+        lo += n;
+        log.push(`trim to ${lo}`);
       } else {
         log.push("same");
       }
-      expect(cache.update(view)).toEqual(blocks(view));
+      expect(cache.update(view, head)).toEqual(blocks(view, head));
+      const said = view.findLast((e) => e.type === "status");
+      expect(cache.status).toBe(said?.type === "status" ? said.status : head.status);
     }
   });
+});
+
+test("I59 property: dropping the events before trimAt leaves the shown row asked about and every row below it as they were", async () => {
+  let cuts = 0;
+  await forAll(3000, (rng, log) => {
+    const all = thread(rng, rng.int(1, 80));
+    const list = blocks(all);
+    const shown = rows(list).filter((r) => r.type !== "changes" || rng.bool());
+    const k = rng.int(0, shown.length - 1);
+    const seq = trimAt(list, shown, k);
+    log.push(`row ${k} of ${shown.length}, trim before ${seq}`);
+    if (seq === null) return;
+    cuts++;
+    const head = headAfter(NO_HEAD, all.slice(0, seq - 1));
+    const left = rows(blocks(all.slice(seq - 1), head), [], head).filter((r) => r.type !== "changes" || shown.some((s) => s.key === r.key));
+    expect(left.slice(left.length - (shown.length - k))).toEqual(shown.slice(k));
+  });
+  expect(cuts > 600).toBe(true);
 });
 
 /** The changes row each tool call's turn shows, by the seq of the call's latest event (a page may cut a call's updates from its start). */

@@ -437,6 +437,8 @@ function App(props: { prefs: PrefsStore }) {
         onContinue={resume}
         onOlder={(ready) => coreFor(sel.machine)?.older(current, ready) ?? Promise.resolve()}
         more={() => !current.complete()}
+        head={() => current.head}
+        onTrim={(seq) => coreFor(sel.machine)?.trim(current, seq)}
         {...messageActions(sel)}
       />
     );
@@ -455,6 +457,8 @@ function App(props: { prefs: PrefsStore }) {
         onContinue={resume}
         onOlder={(ready) => coreFor(sel.machine)?.older(current, ready) ?? Promise.resolve()}
         more={() => !current.complete()}
+        head={() => current.head}
+        onTrim={(seq) => coreFor(sel.machine)?.trim(current, seq)}
       />
     );
   };

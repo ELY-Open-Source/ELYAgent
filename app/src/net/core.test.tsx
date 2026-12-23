@@ -388,6 +388,45 @@ test("T133 T27③: older runs ready after the page arrives and before it lands, 
   core.close();
 });
 
+test("T205: a main thread beside an open Worker reads its older page, and the pushes go back to the Worker", async () => {
+  const fake = new FakeCore();
+  fake.append(250);
+  fake.append(3, "w");
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const main = core.watch(SESSION, "main");
+  await until(() => main.last() === 250);
+  const worker = core.watch(SESSION, "w");
+  await until(() => worker.last() === 3);
+  await core.older(main);
+  expect(main.first()).toBe(51);
+  await core.older(main, async () => {});
+  expect(main.first()).toBe(1);
+  fake.append(1, "w");
+  await until(() => worker.last() === 4);
+  expect(core.state()).toBe("open");
+  core.close();
+});
+
+test("T205: a thread drops no events while a page before them is on its way, and reads dropped ones back", async () => {
+  const fake = new FakeCore();
+  fake.append(250);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const view = core.watch(SESSION, "main");
+  await until(() => view.last() === 250);
+  await core.older(view, async () => expect(core.trim(view, 100)).toBe(false));
+  expect([view.first(), view.complete()]).toEqual([1, true]);
+  expect(core.trim(view, 100)).toBe(true);
+  expect([view.first(), view.complete()]).toEqual([100, false]);
+  await core.older(view);
+  expect(view.events().map((e) => e.seq)).toEqual(Array.from({ length: 250 }, (_, i) => i + 1));
+  expect(view.complete()).toBe(true);
+  core.close();
+});
+
 test("T133 T23②: a link dropped for its protocol version handles none of the frames already read", async () => {
   let dials = 0;
   const core = new Core(async () => {

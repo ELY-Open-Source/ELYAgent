@@ -1,6 +1,6 @@
 import { host, mount, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Failed } from "../net/core";
+import { Failed, type Head, headAfter, NO_HEAD } from "../net/core";
 import type { Status } from "../protocol/Status";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import { space, type } from "../ui/tokens";
@@ -169,6 +169,11 @@ const RETRY: ThreadEvent[] = [
 /** Turn 1 changed three files, turn 2 none, turn 3 ran outside git, turn 4's diff is too large, and turns 7 and 8 changed a file each; with `drop` the first read fails to write before Core is seen gone, with `early` turn 7's next checkpoint is missing at first, and with `slow` that answer takes 400 ms. */
 const turnDiff = (turn: number): Promise<string> => {
   reads.set([...reads(), turn]);
+  if (queued) {
+    const wait = queued;
+    queued = null;
+    return wait.then(() => "");
+  }
   if (drop) {
     drop = false;
     return Promise.reject(new Error("write failed: socket closed"));
@@ -188,6 +193,8 @@ const online = signal(true);
 let drop = false;
 let early = false;
 let slow = false;
+/** With `turns-queued`, the first read of changes waits for the release button, so the others stay queued. */
+let queued: Promise<void> | null = null;
 
 /** One opened call of each view: a command that exited 2, a file edit, a search, a failed edit, a read, and a command with 2001 lines of output. */
 const KINDS: ThreadEvent[] = [
@@ -202,6 +209,11 @@ const KINDS: ThreadEvent[] = [
   { type: "tool", id: "k7", terminal: "hello\n", at: 1500 },
   { type: "tool", id: "k7", status: "completed", exit: 0, at: 4200 },
 ].map((e, i) => ({ at: 0, ...e, seq: i + 1 }) as ThreadEvent);
+
+/** Enough one-line messages for the ones far above the viewport to be dropped, and more to come. */
+const GROWING = Array.from({ length: 1600 }, (_, i) => ({ seq: i + 1, at: 0, type: "user", text: `line ${i + 1}` }) as ThreadEvent);
+/** Turns of a message and an edit, numbered from 10, whose changes are too large to show. */
+const TURNS = Array.from({ length: 700 }, (_, i) => ({ seq: i + 1, at: 0, ...(i % 2 ? { type: "tool", id: `e${i}`, title: "Edit", kind: "edit", status: "completed" } : { type: "user", text: `ask ${i / 2 + 10}`, turn: i / 2 + 10 }) }) as ThreadEvent);
 
 const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   long: { all: LONG, page: 30 },
@@ -289,6 +301,15 @@ function Fixture() {
       online.set(false);
       events.set(BLOCKS);
       status.set("stuck");
+    } else if (v === "growing") {
+      paged = { all: GROWING, page: 200 };
+      events.set(GROWING.slice(0, 700));
+      status.set("waiting");
+    } else if (v === "turns" || v === "turns-queued") {
+      if (v === "turns-queued") queued = new Promise((done) => (release = done));
+      paged = { all: TURNS, page: 200 };
+      events.set(TURNS);
+      status.set("waiting");
     } else if (v && PAGES[v.replace(/-offline$/, "")]) {
       online.set(!v.endsWith("-offline"));
       paged = PAGES[v.replace(/-offline$/, "")];
@@ -296,6 +317,19 @@ function Fixture() {
       status.set("waiting");
     }
   });
+  let head: Head = NO_HEAD;
+  const trim = (seq: number) => {
+    const cut = events().findIndex((e) => e.seq === seq);
+    head = headAfter(head, events().slice(0, cut));
+    events.set(events().slice(cut));
+  };
+  const peak = signal(0);
+  const grow = (n: number) => {
+    const last = events().at(-1)!.seq;
+    events.set([...events(), ...GROWING.slice(last, last + n)]);
+    peak.set(Math.max(peak(), events().length));
+    return last < GROWING.length;
+  };
   /** How often Flow asked whether there is more, shown on press, so a runaway loop of reads shows as a count. */
   let asks = 0;
   const shownAsks = signal(0);
@@ -317,7 +351,7 @@ function Fixture() {
   return (
     <View class="flex-1 flex-row bg-background">
       <View class="flex-1">
-        <Flow events={events} status={status} retryAt={retryAt} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more}
+        <Flow events={events} status={status} retryAt={retryAt} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} head={() => head} onTrim={trim}
           turnDiff={turnDiff}
           onEdit={(text) => did.set([...did(), `edit ${text}`])}
           onRewind={async (turn) => {
@@ -354,6 +388,8 @@ function Fixture() {
         <Text class="text-foreground">{`opened:${opened()}`}</Text>
         <Text class="text-foreground">{`continue:${continued()}`}</Text>
         <Text class="text-foreground">{`older:${older()}`}</Text>
+        <Text class="text-foreground">{`peak:${peak()}`}</Text>
+        <Text class="text-foreground">{`held:${events()[0]?.seq ?? 0}-${events().at(-1)?.seq ?? 0}`}</Text>
         <Text class="text-foreground">{`reads:${reads().join(",")}`}</Text>
         <Text class="text-foreground">{`did:${did().join(",")}`}</Text>
         <View testID="run" role="button" onPress={() => {
@@ -368,6 +404,14 @@ function Fixture() {
           status.set("waiting");
         }}>
           <Text class="text-foreground">finish</Text>
+        </View>
+        <View testID="grow" role="button" onPress={() => grow(100)}>
+          <Text class="text-foreground">grow</Text>
+        </View>
+        <View testID="stream" role="button" onPress={() => {
+          const timer = setInterval(() => (grow(10) ? undefined : clearInterval(timer)), 50);
+        }}>
+          <Text class="text-foreground">stream</Text>
         </View>
         <View testID="disconnect" role="button" onPress={() => online.set(false)}>
           <Text class="text-foreground">disconnect</Text>

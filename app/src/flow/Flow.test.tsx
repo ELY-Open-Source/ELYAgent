@@ -94,7 +94,7 @@ test("the flow opens at the newest page and reads the page before it near the to
   await app.waitFor("text:message 60");
   expect(inView(app, "text:message 31")).toBe(false);
   expect(app.shows("text:older:0")).toBe(true);
-  for (let i = 0; i < 20 && !app.shows("text:message 1"); i++) await app.scroll("id:flow", -1000);
+  for (let i = 0; i < 20 && !app.shows("text:message 1"); i++) await app.wheel("id:flow", { y: -1000 });
   expect(app.shows("text:older:0")).toBe(false);
   expect(app.shows("text:message 1")).toBe(true);
 });
@@ -117,7 +117,7 @@ test("a first row taller than the window read from its bottom reads no older pag
   await app.waitFor("text:paragraph 600");
   await app.wait(500);
   expect(app.shows("text:older:0")).toBe(true);
-  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.scroll("id:flow", -1000);
+  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -1000 });
   expect(app.shows("text:older:1")).toBe(true);
   await app.wait(1000);
   expect(app.shows("text:older:1")).toBe(true);
@@ -143,8 +143,8 @@ for (const [scenario, row] of [["tall", "the first row"], ["mixed", "a row after
   test(`text read from an older page into ${row} leaves the shown text in place and reads one page`, async () => {
     const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: `${scenario}-offline` } });
     await app.waitFor("text:paragraph 600");
-    for (let i = 0; i < 40 && !app.shows("text:paragraph 402"); i++) await app.scroll("id:flow", -1000);
-    for (let i = 0; i < 40; i++) await app.scroll("id:flow", -1000).catch(() => undefined);
+    for (let i = 0; i < 40 && !app.shows("text:paragraph 402"); i++) await app.wheel("id:flow", { y: -1000 });
+    for (let i = 0; i < 40; i++) await app.wheel("id:flow", { y: -1000 }).catch(() => undefined);
     await app.scroll("id:flow", 300);
     const before = app.layout("text:paragraph 410")!.y;
     await app.press("id:reconnect");
@@ -158,8 +158,8 @@ for (const [scenario, row] of [["tall", "the first row"], ["mixed", "a row after
 test("T133 T27③: a scroll made while an older page is on the way stays in place when the page lands", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "tall-offline-held" } });
   await app.waitFor("text:paragraph 600");
-  for (let i = 0; i < 40 && !app.shows("text:paragraph 402"); i++) await app.scroll("id:flow", -1000);
-  for (let i = 0; i < 40; i++) await app.scroll("id:flow", -1000).catch(() => undefined);
+  for (let i = 0; i < 40 && !app.shows("text:paragraph 402"); i++) await app.wheel("id:flow", { y: -1000 });
+  for (let i = 0; i < 40; i++) await app.wheel("id:flow", { y: -1000 }).catch(() => undefined);
   await app.scroll("id:flow", 300);
   await app.press("id:reconnect");
   await app.wait(300);
@@ -172,12 +172,95 @@ test("T133 T27③: a scroll made while an older page is on the way stays in plac
   expect(Math.abs(app.layout(mark)!.y - before)).toBeLessThan(24);
 });
 
+const held = (app: App) => app.texts().find((x) => x.startsWith("held:"))!.slice(5).split("-").map(Number);
+
+for (const reading of [false, true]) {
+  test(`T205: rows are dropped while events keep coming, with the list ${reading ? "scrolled up, which stays in place" : "at its end, which it keeps following"}`, async () => {
+    const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "growing" } });
+    await app.waitUntil(() => held(app)[0] > 400);
+    const first = held(app)[0];
+    await app.press("id:stream");
+    await app.waitUntil(() => held(app)[1] >= 900, { timeout: 15_000 });
+    if (reading) {
+      await app.wheel("id:flow", { y: -500 });
+      expect(inView(app, `text:line ${held(app)[1]}`)).toBe(false);
+    }
+    const mark = Array.from({ length: 900 }, (_, i) => `text:line ${1600 - i}`).find((m) => app.count(m) && inView(app, m))!;
+    const y = app.layout(mark)!.y;
+    await app.waitUntil(() => held(app)[0] > first, { timeout: 10_000 });
+    if (reading) expect(Math.abs(app.layout(mark)!.y - y)).toBeLessThan(2);
+    await app.waitUntil(() => held(app)[1] === 1600, { timeout: 10_000 });
+    // Kept from the first drop on, the thread would have grown to 1100.
+    expect(Number(app.texts().find((x) => x.startsWith("peak:"))!.slice(5))).toBeLessThan(reading ? 1000 : 800);
+    if (!reading) await app.waitUntil(() => inView(app, "text:line 1600"));
+  });
+}
+
+test("T205: pages read back are dropped again on scrolling down, without a new event", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "growing" } });
+  await app.waitUntil(() => held(app)[0] > 400);
+  for (let i = 0; i < 60 && held(app)[0] > 1; i++) await app.wheel("id:flow", { y: -2000 });
+  expect(held(app)).toEqual([1, 700]);
+  for (let i = 0; i < 80 && !inView(app, "text:line 700"); i++) await app.wheel("id:flow", { y: 2000 });
+  await app.waitUntil(() => held(app)[1] - held(app)[0] < 600);
+  expect(inView(app, "text:line 700")).toBe(true);
+});
+
+test("T205: the changes of a dropped turn are let go, and read again once its page is back", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "turns" } });
+  await app.waitUntil(() => held(app)[0] > 100);
+  const turn = 10 + (held(app)[0] - 3) / 2;
+  const reads = () => app.texts().find((x) => x.startsWith("reads:"))!.slice(6).split(",").filter((x) => Number(x) === Math.floor(turn)).length;
+  expect(reads()).toBe(1);
+  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -2000 });
+  await app.waitUntil(() => reads() === 2);
+});
+
+test("T205: changes still queued when their turn is dropped are read once after its page is back", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "turns-queued" } });
+  await app.waitUntil(() => held(app)[0] > 100);
+  const turn = Math.floor(10 + (held(app)[0] - 3) / 2);
+  const reads = () => app.texts().find((x) => x.startsWith("reads:"))!.slice(6).split(",").map(Number);
+  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -2000 });
+  await app.waitFor("text:older:1");
+  expect(reads()).toEqual([10]);
+  await app.press("id:release-older");
+  await app.waitUntil(() => reads().includes(359));
+  await app.wait(300);
+  expect(reads().filter((x) => x === turn).length).toBe(1);
+});
+
+test("T205: rows far above the viewport are dropped as a thread grows, the shown text stays in place, and scrolling up reads them back", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "growing" } });
+  await app.waitFor("text:line 700");
+  await app.press("id:grow");
+  await app.waitUntil(() => held(app)[0] > 400);
+  const before = held(app)[0];
+  for (const last of [900, 1000, 1100]) {
+    await app.press("id:grow");
+    await app.waitUntil(() => inView(app, `text:line ${last}`));
+  }
+  for (let i = 0; i < 2; i++) await app.scroll("id:flow", -400);
+  const mark = Array.from({ length: 100 }, (_, i) => `text:line ${1100 - i}`).find((m) => inView(app, m))!;
+  const y = app.layout(mark)!.y;
+  await app.press("id:grow");
+  await app.waitUntil(() => held(app)[0] > before && held(app)[1] === 1200);
+  await app.wait(300);
+  expect(Math.abs(app.layout(mark)!.y - y)).toBeLessThan(2);
+  const first = held(app)[0];
+  expect(app.shows("text:older:0")).toBe(true);
+  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -2000 });
+  await app.waitUntil(() => held(app)[0] === first - 200);
+  for (let i = 0; i < 20 && !inView(app, `text:line ${first - 1}`); i++) await app.wheel("id:flow", { y: -200 });
+  expect(inView(app, `text:line ${first - 1}`)).toBe(true);
+});
+
 test("T133 T27①: reaching the top while Core is away reads a page once it is back, even after scrolling down", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "long-offline" } });
   await app.waitFor("text:message 60");
-  for (let i = 0; i < 20 && !inView(app, "text:message 31"); i++) await app.scroll("id:flow", -1000);
+  for (let i = 0; i < 20 && !inView(app, "text:message 31"); i++) await app.wheel("id:flow", { y: -1000 });
   await app.wait(300);
-  for (let i = 0; i < 3; i++) await app.scroll("id:flow", 1000);
+  for (let i = 0; i < 3; i++) await app.wheel("id:flow", { y: 1000 });
   expect(inView(app, "text:message 31")).toBe(false);
   expect(app.shows("text:older:0")).toBe(true);
   await app.press("id:reconnect");
@@ -187,10 +270,10 @@ test("T133 T27①: reaching the top while Core is away reads a page once it is b
 test("T133 T27①: a thread read to its start that reaches the top while Core is away reads nothing on reconnecting and stays live", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "long" } });
   await app.waitFor("text:message 60");
-  for (let i = 0; i < 20 && !app.shows("text:message 1"); i++) await app.scroll("id:flow", -1000);
+  for (let i = 0; i < 20 && !app.shows("text:message 1"); i++) await app.wheel("id:flow", { y: -1000 });
   await app.press("id:disconnect");
   await app.scroll("id:flow", 1000);
-  for (let i = 0; i < 2; i++) await app.scroll("id:flow", -1000).catch(() => undefined);
+  for (let i = 0; i < 2; i++) await app.wheel("id:flow", { y: -1000 }).catch(() => undefined);
   await app.press("id:count-asks");
   const before = Number(app.texts().find((x) => x.startsWith("asks:"))!.slice(5));
   await app.press("id:reconnect");
@@ -245,7 +328,7 @@ test("A110: a page inside a long turn fills the window and reads no older page o
   await app.waitFor("id:tool:call600");
   await app.wait(500);
   expect(app.shows("text:older:0")).toBe(true);
-  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.scroll("id:flow", -1000);
+  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -1000 });
   expect(app.shows("text:older:1")).toBe(true);
 });
 
