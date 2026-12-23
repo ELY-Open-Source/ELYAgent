@@ -712,3 +712,11 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - 未实测：devin（有 `bypass`，未登录，只测了切换与续接）、droid 与 kimi（模式取自安装包）、grok（未登录，读不到模式）、omp（无凭据）。
 - `[!]` 原因：审查第 3 轮未过，3 条已在其后修复、未再过审，见 `TASKS.md` T202。
 - 「询问」不切 agent 的模式：agent 自己默认就是完全访问时（实测本机 Windows 的 claude、Mac 的 codex），选「询问」不会问。
+
+### 101. 发布 0.1.8 — `[x]`
+
+- 流水线 51247124551（签名 tag `v0.1.8`，提交 `81e0c8e`）：ios、windows、macos、linux、manifest 全部成功；本机用同一提交打的 Android 包上传后重跑 manifest 成功。
+- `latest.json`：版本 0.1.8，含 windows-x86_64、macos-aarch64、android 三项；三个文件都下载过，Windows 与 macOS 的大小与 sha256 相符（android 一项没有这两个字段）。发布页 10 个附件都可下载，`releases/latest` 指向 `v0.1.8`，正文与应用内更新提示（中英）由 writer 写。
+- TestFlight：0.1.8 build 1，VALID。Android：`versionName` 0.1.8，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.7 相同；文件大小与 0.1.7 恰好相同（106,102,636 字节），逐项比对过：前端包与两个架构的 `libnsh.so` 都不同，只有 0.1.8 的前端包含 `composer.permission.full`。
+- 启动实测：发布的 AppImage 在 Omarchy（隔离的用户目录）2 秒内拉起 0.1.8 的 Core 并连上。
+- 未验证：Windows 与 macOS 的 0.1.8 包没有启动实测；发布版 APK 在真 ARM 手机上的启动（原因见第 97 条）；应用内更新到 0.1.8。
