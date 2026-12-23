@@ -191,18 +191,58 @@ fn worker_mode_is_required_only_when_modes_switch() {
     let ids = |modes: Option<&SessionModeState>| offered(modes, &config).into_iter().map(|c| c.id).collect::<Vec<_>>();
     assert_eq!(ids(None), ["build", "plan"], "config-only modes are offered");
     assert_eq!(ids(Some(&two)), ["default", "plan", "build"], "a config value a session mode names is not repeated");
-    let at = |h: Option<Home>| h.map(|h| (h.mode, h.plan, h.via));
-    let plan = || "plan".to_owned();
-    assert_eq!(at(home(Some(&two), &[], None, Some("default"))), Some(("default".into(), plan(), Via::SessionMode)), "plan wins over the fallback");
-    assert_eq!(at(home(Some(&two), &[], Some("agent"), None)), Some(("agent".into(), plan(), Via::SessionMode)), "an applied main mode is home");
-    assert_eq!(at(home(None, &config, None, None)), Some(("build".into(), plan(), Via::Config("mode".into()))), "plan offered only as a config value");
-    assert_eq!(at(home(Some(&one), &[], None, None)), None);
+    let sm = |m: &str| Some(Switch { mode: m.into(), via: Via::SessionMode });
+    let by_option = |m: &str| Some(Switch { mode: m.into(), via: Via::Config("mode".into()) });
+    let plan = |modes, config: &[SessionConfigOption], fallback| home(modes, config, None, Modes { plan: fallback, ..Modes::default() });
+    let found = plan(Some(&two), &[], Some("default"));
+    assert_eq!((found.plan, found.mode.as_deref()), (sm("plan"), Some("default")), "plan wins over the fallback");
+    let main = home(Some(&two), &[], Some(&Via::SessionMode), Modes { main: Some("agent"), ..Modes::default() });
+    assert_eq!((main.plan, main.mode.as_deref(), main.main), (sm("plan"), Some("agent"), sm("agent")), "an applied main mode is returned to");
+    let found = plan(None, &config, None);
+    assert_eq!((found.backs(&config), found.plan), (vec![by_option("build").unwrap()], by_option("plan")), "plan offered only as a config value");
+    assert_eq!(plan(Some(&one), &[], None).plan, None);
     let ro = SessionModeState::new("default", vec![SessionMode::new("default", "Default"), SessionMode::new("read-only", "Read only")]);
-    assert_eq!(at(home(Some(&ro), &[], None, Some("read-only"))), Some(("default".into(), "read-only".into(), Via::SessionMode)), "T109: no plan mode falls back to the Worker mode");
-    assert_eq!(at(home(Some(&ro), &[], None, Some("absent"))), None);
+    assert_eq!(plan(Some(&ro), &[], Some("read-only")).plan, sm("read-only"), "T109: no plan mode falls back to the Worker mode");
+    assert_eq!(plan(Some(&ro), &[], Some("absent")).plan, None);
     let build = vec![SessionConfigSelectOption::new("build", "Build"), SessionConfigSelectOption::new("ask", "Ask")];
     let asks = vec![SessionConfigOption::select("mode", "Mode", "build", build).category(SessionConfigOptionCategory::Mode)];
-    assert_eq!(at(home(None, &asks, None, Some("ask"))), Some(("build".into(), "ask".into(), Via::Config("mode".into()))));
+    assert_eq!(plan(None, &asks, Some("ask")).plan, by_option("ask"));
+}
+
+/// T202: each agent's full access mode, as measured or read from its package, is found, with or without a plan mode, and a resumed session returns only from what Ely recorded, where it recorded it.
+#[test]
+fn t202_full_access_uses_the_agents_own_mode_and_a_resumed_session_returns_from_what_was_recorded() {
+    let state = |current: &str, ids: &[&str]| SessionModeState::new(current.to_owned(), ids.iter().map(|m| SessionMode::new((*m).to_owned(), (*m).to_owned())).collect());
+    let sm = |m: &str| Switch { mode: m.into(), via: Via::SessionMode };
+    let by_option = |m: &str| Switch { mode: m.into(), via: Via::Config("mode".into()) };
+    let away = |back: Switch| Away { back, switched: true };
+    let find = |agent: &str, plan: Option<&str>, modes: &SessionModeState, away: &[Away]| {
+        home(Some(modes), &[], None, Modes { plan, full: crate::agents::full_modes(agent), away, ..Modes::default() })
+    };
+    for (agent, plan, ids, full) in [
+        ("claude", Some("default"), &["default", "acceptEdits", "plan", "auto", "bypassPermissions"][..], Some("bypassPermissions")),
+        ("codex", Some("read-only"), &["read-only", "workspace-write", "agent", "agent-full-access"], Some("agent-full-access")),
+        ("devin", None, &["accept-edits", "smart", "ask", "plan", "bypass"], Some("bypass")),
+        ("droid", None, &["normal", "spec", "auto-low", "auto-medium", "auto-high"], Some("auto-high")),
+        ("kimi", None, &["default", "plan", "auto", "yolo"], Some("auto")),
+        ("agy", Some("default"), &["default", "accept-edits", "auto", "plan"], None),
+        ("omp", None, &["default", "plan"], None),
+        ("pi", None, &["medium", "off", "high"], None),
+    ] {
+        let found = find(agent, plan, &state(ids[0], ids), &[]);
+        assert_eq!((found.full.map(|s| s.mode).as_deref(), found.mode.as_deref(), found.away), (full, Some(ids[0]), vec![]), "{agent}");
+    }
+    let resumed = state("agent-full-access", &["read-only", "agent", "agent-full-access"]);
+    let back = find("codex", Some("read-only"), &resumed, &[away(sm("agent"))]);
+    assert_eq!((back.away.clone(), back.backs(&[])), (vec![away(sm("agent"))], vec![sm("agent")]), "a later switch returns there too, not to the mode the agent still reports");
+    let gone = find("codex", Some("read-only"), &resumed, &[away(sm("retired"))]);
+    assert_eq!((gone.away, gone.mode.as_deref()), (vec![], Some("agent-full-access")), "a mode no longer offered is not returned to");
+    let main = home(Some(&resumed), &[], Some(&Via::SessionMode), Modes { main: Some("read-only"), away: &[away(sm("agent"))], ..Modes::default() });
+    assert_eq!((main.away, main.mode.as_deref()), (vec![], Some("read-only")), "a main mode just applied wins over the recorded one");
+    let values = vec![SessionConfigSelectOption::new("default", "Default"), SessionConfigSelectOption::new("bypass", "Bypass")];
+    let config = vec![SessionConfigOption::select("mode", "Mode", "bypass", values).category(SessionConfigOptionCategory::Mode)];
+    let split = home(Some(&state("build", &["chat", "build", "plan"])), &config, None, Modes { full: crate::agents::full_modes("x"), away: &[away(by_option("default"))], ..Modes::default() });
+    assert_eq!((split.away, split.mode.as_deref(), split.full), (vec![away(by_option("default"))], Some("build"), Some(by_option("bypass"))), "the agent's own change in the other place stays");
 }
 
 #[test]

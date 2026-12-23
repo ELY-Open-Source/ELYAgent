@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, ensure};
 use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue};
-use ely::acp::{Connection, Policy, event};
+use ely::acp::{Connection, Modes, Policy, event};
 use ely::agents::{self, Settings};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
@@ -17,7 +17,7 @@ async fn refresh(decl: &ely::agents::Decl, cwd: &std::path::Path, catalog: &agen
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = Connection::start(&decl.command, &decl.main.args, tx).await?;
-    let session = agent.new_session(cwd, Policy::Approve, [None, None], Vec::new()).await?;
+    let session = agent.new_session(cwd, Policy::Approve, Modes::default(), Vec::new()).await?;
     let option = event::option(&session.config, SessionConfigOptionCategory::Model).context("model option")?.id.to_string();
     let set = agent.set_config(&session.id, &option, SessionConfigOptionValue::from(other.id.as_str())).await;
     agent.close().await?;
@@ -42,7 +42,9 @@ async fn main() -> anyhow::Result<()> {
     let mut settings = Settings::default();
     for id in &ids {
         let decl = decls.iter().find(|d| d.id == *id).with_context(|| format!("no built-in agent {id}"))?;
-        let catalog = agents::catalog(decl, &cwd).await.1?;
+        let (caps, catalog) = agents::catalog(decl, &cwd).await;
+        println!("MODES {id} {:?}", caps.map(|c| c.modes));
+        let catalog = catalog?;
         ensure!(!catalog.models.is_empty(), "{id}: no model option");
         let ids = |c: &[ely::acp::Choice]| c.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
         println!("CATALOG {id} current={:?} models={:?} levels={:?}", catalog.current, ids(&catalog.models), ids(&catalog.levels));

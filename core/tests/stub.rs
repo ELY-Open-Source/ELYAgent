@@ -5,7 +5,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::StopReason;
-use ely::acp::{AcpError, Connection, Event, Policy};
+use ely::acp::{AcpError, Connection, Event, Modes, Policy};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use common::{STUB, workdir};
@@ -30,7 +30,7 @@ async fn stub_replies_without_touching_files_or_forking() {
     let dir = workdir("stub-reply");
     let (agent, mut rx) = start(&[]).await;
     assert!(!agent.can_fork());
-    let session = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
+    let session = agent.new_session(&dir, Policy::Approve, Modes::default(), Vec::new()).await.unwrap();
     let turn = agent.prompt(&session.id, "hello").await.unwrap();
     let forked = agent.fork(&session.id, &dir, None).await;
     agent.close().await.unwrap();
@@ -46,7 +46,7 @@ async fn stub_replies_without_touching_files_or_forking() {
 async fn stub_delays_replies_and_honours_cancel() {
     let dir = workdir("stub-delay");
     let (agent, mut rx) = start(&["--delay", "2"]).await;
-    let session = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
+    let session = agent.new_session(&dir, Policy::Approve, Modes::default(), Vec::new()).await.unwrap();
     let started = Instant::now();
     let slow = agent.prompt(&session.id, "wait").await.unwrap();
     let waited = started.elapsed();
@@ -75,7 +75,7 @@ fn stub_rejects_crash_on_zero() {
 async fn stub_crashes_on_the_scripted_prompt() {
     let dir = workdir("stub-crash");
     let (agent, _rx) = start(&["--crash-on", "2"]).await;
-    let session = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
+    let session = agent.new_session(&dir, Policy::Approve, Modes::default(), Vec::new()).await.unwrap();
     let first = agent.prompt(&session.id, "one").await;
     let second = agent.prompt(&session.id, "two").await;
     let closed = agent.close().await;
@@ -91,7 +91,7 @@ async fn stub_forks_when_declared() {
     let dir = workdir("stub-fork");
     let (agent, mut rx) = start(&["--fork"]).await;
     assert!(agent.can_fork());
-    let main = agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap();
+    let main = agent.new_session(&dir, Policy::Approve, Modes::default(), Vec::new()).await.unwrap();
     let fork = agent.fork(&main.id, &dir, None).await.unwrap();
     let turn = agent.prompt(&fork.id, "side").await.unwrap();
     agent.close().await.unwrap();
@@ -117,7 +117,7 @@ async fn stub_session_ids_never_repeat_across_processes() {
                 let (agent, _rx) = start(&["--load", &load]).await;
                 let mut made = Vec::new();
                 for _ in 0..2 {
-                    made.push(agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap().id);
+                    made.push(agent.new_session(&dir, Policy::Approve, Modes::default(), Vec::new()).await.unwrap().id);
                 }
                 agent.close().await.unwrap();
                 made
@@ -144,7 +144,7 @@ async fn stub_session_ids_stay_distinct_when_a_process_id_comes_back() {
     for _ in 0..8 {
         let (agent, _rx) = start(&["--load", &load, "--pid", "4242"]).await;
         for _ in 0..2 {
-            ids.push(agent.new_session(&dir, Policy::Approve, [None, None], Vec::new()).await.unwrap().id);
+            ids.push(agent.new_session(&dir, Policy::Approve, Modes::default(), Vec::new()).await.unwrap().id);
         }
         agent.close().await.unwrap();
     }
@@ -172,13 +172,13 @@ async fn worker_config_answers_that_leave_the_mode_stop_the_session() {
     for (extra, mode, kept) in cases {
         let args: Vec<&str> = ["--config-models", "m1,m2", "--load", saved.to_str().unwrap()].into_iter().chain(extra.iter().copied()).collect();
         let (agent, _rx) = start(&args).await;
-        let worker = agent.new_session(&dir, Policy::ReadOnly, [Some(mode), None], Vec::new()).await.unwrap();
+        let worker = agent.new_session(&dir, Policy::ReadOnly, Modes { main: Some(mode), ..Modes::default() }, Vec::new()).await.unwrap();
         agent.close().await.unwrap();
         for opened in ["new", "load"] {
             let (agent, _rx) = start(&args).await;
             let id = match opened {
-                "new" => agent.new_session(&dir, Policy::ReadOnly, [Some(mode), None], Vec::new()).await.unwrap().id,
-                _ => agent.load_session(&worker.id, &dir, Policy::ReadOnly, [Some(mode), None], Vec::new()).await.unwrap().id,
+                "new" => agent.new_session(&dir, Policy::ReadOnly, Modes { main: Some(mode), ..Modes::default() }, Vec::new()).await.unwrap().id,
+                _ => agent.load_session(&worker.id, &dir, Policy::ReadOnly, Modes { main: Some(mode), ..Modes::default() }, Vec::new()).await.unwrap().id,
             };
             let changed = agent.set_config(&id, "model", SessionConfigOptionValue::from("m2")).await;
             let prompt = agent.prompt(&id, "hello").await;
@@ -192,7 +192,7 @@ async fn worker_config_answers_that_leave_the_mode_stop_the_session() {
         }
     }
     let (agent, _rx) = start(&["--config-models", "m1,m2", "--modes", "solo", "--mode-option", "plan"]).await;
-    let worker = agent.new_session(&dir, Policy::ReadOnly, [Some("plan"), None], Vec::new()).await.unwrap();
+    let worker = agent.new_session(&dir, Policy::ReadOnly, Modes { main: Some("plan"), ..Modes::default() }, Vec::new()).await.unwrap();
     agent.prompt(&worker.id, "`leave to build`").await.unwrap();
     let after = agent.prompt(&worker.id, "hello").await;
     agent.close().await.unwrap();

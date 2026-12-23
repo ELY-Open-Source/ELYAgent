@@ -162,7 +162,7 @@ pub struct Meta {
     pub automation: Option<String>,
 }
 
-/// How the main agent's permission requests are answered: approved, forwarded to the user, or by read-only rules in the agent's plan mode if it has one.
+/// How the main agent's permission requests are answered: approved, forwarded to the user, by read-only rules in the agent's plan mode if it has one, or approved in the agent's full access mode if it has one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Permission {
@@ -170,6 +170,7 @@ pub enum Permission {
     Auto,
     Ask,
     Plan,
+    Full,
 }
 
 impl Permission {
@@ -179,7 +180,7 @@ impl Permission {
 
     fn policy(self) -> acp::Policy {
         match self {
-            Self::Auto => acp::Policy::Approve,
+            Self::Auto | Self::Full => acp::Policy::Approve,
             Self::Ask => acp::Policy::Ask,
             Self::Plan => acp::Policy::Plan,
         }
@@ -281,9 +282,10 @@ struct Agent {
     applied: Mutex<AppliedConfig>,
     /// Spawn-time `(decl, Found, seq)` so hot catalog backfills never write old-process options under an upgraded CLI's cache entry.
     catalog_identity: Option<(Decl, Found, u64)>,
-    /// The mode to leave plan mode for when the agent offers one; `plan` is whether plan mode is set now.
-    home: Option<acp::Home>,
-    plan: AtomicBool,
+    /// Where plan and full access are offered; `switched` is the one this process was last switched to, None outside them; `owed` holds the returns still to make, at first those of a resumed session.
+    home: acp::Home,
+    switched: Mutex<Option<acp::Switch>>,
+    owed: Mutex<Vec<acp::Switch>>,
 }
 
 impl Agent {
@@ -294,10 +296,24 @@ impl Agent {
         worker: Option<String>,
         applied: AppliedConfig,
         catalog_identity: Option<(Decl, Found, u64)>,
-        home: Option<acp::Home>,
+        home: acp::Home,
     ) -> Self {
-        let plan = AtomicBool::new(home.as_ref().is_some_and(|h| h.mode == acp::PLAN));
-        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity, home, plan }
+        let owed = Mutex::new(home.away.iter().filter(|a| a.switched).map(|a| a.back.clone()).collect());
+        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity, home, switched: Mutex::default(), owed }
+    }
+
+    /// The agent's own mode for plan or full access, when `permission` is one of them and the agent offers it.
+    fn special(&self, permission: Permission) -> Option<&acp::Switch> {
+        match permission {
+            Permission::Plan => self.home.plan.as_ref(),
+            Permission::Full => self.home.full.as_ref(),
+            Permission::Auto | Permission::Ask => None,
+        }
+    }
+
+    /// The plan or full access mode this process was last switched to and has not returned from.
+    fn switched(&self) -> Option<acp::Switch> {
+        self.switched.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 

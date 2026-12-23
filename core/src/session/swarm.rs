@@ -17,7 +17,7 @@ use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
 use super::{Agent, Live, Meta, Note, SessionError, Sessions, SwarmNotice, canonical, close, new_id, open_session, prompt_file, remove_prompt_file, unrouted, valid_id};
-use crate::acp::{self, AcpError, Connection, Policy};
+use crate::acp::{self, AcpError, Connection, Modes, Policy};
 use crate::check::Fit;
 use crate::home;
 use crate::protocol::Role;
@@ -449,7 +449,7 @@ impl Sessions {
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
             let mode = decl.worker.mode.as_deref();
-            let (res, options) = open_session(&conn, (&meta.dir, worker.acp.as_deref()), Policy::ReadOnly, [mode, None], [&worker.role.model, &worker.role.level], (None, &BTreeMap::new()), Vec::new()).await;
+            let (res, options) = open_session(&conn, (&meta.dir, worker.acp.as_deref()), Policy::ReadOnly, Modes { main: mode, ..Modes::default() }, [&worker.role.model, &worker.role.level], (None, &BTreeMap::new()), Vec::new()).await;
             self.record_catalog(decl.clone(), cat_ctx, options, false, None);
             match res {
                 Ok(opened) => Ok((conn, raw, opened, decl.worker.mode)),
@@ -468,7 +468,7 @@ impl Sessions {
         let (to_seat, rx) = unbounded_channel();
         conn.adopt(&opened.id, to_seat, None, &mut raw);
         tokio::spawn(unrouted(raw));
-        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, None, None));
+        let agent = Arc::new(Agent::new(conn, opened.id, rx, worker_mode, opened.applied, None, acp::Home::default()));
         let kept = {
             let mut live = self.lock();
             // A pending delete may still be abandoned, so the started agent stays for this consult until the session leaves memory.

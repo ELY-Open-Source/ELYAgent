@@ -5,15 +5,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock, ImageContent, InitializeRequest, InitializeResponse, PromptRequest, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SessionConfigOption, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
+    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock, ImageContent, InitializeRequest, InitializeResponse, PromptRequest, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SessionConfigOption, SessionConfigOptionCategory, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
 };
 use agent_client_protocol::{Agent, Client, JsonRpcRequest};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use super::event::{AcpError, Auth, Caps, Choice, Event, Part, Terminal};
+use super::event::{self, AcpError, Auth, Caps, Choice, Event, Part, Terminal};
 
 mod launch;
 mod routing;
@@ -41,16 +42,58 @@ pub struct Session {
     pub config: Vec<SessionConfigOption>,
     /// The session modes the agent offers.
     pub modes: Vec<Choice>,
-    /// The mode the session is in once ready, set only when the agent offers a `plan` mode or the fallback mode.
-    pub home: Option<Home>,
+    /// Where plan and full access are offered and what the session returns to.
+    pub home: Home,
 }
 
-/// The mode plan mode switches to, the mode to return to after it, and whether the agent offers them as session modes or a config option.
-#[derive(Debug, Clone)]
-pub struct Home {
+/// The modes a session opens with or may switch to: `main` or a Worker's is applied at once, `plan` stands in for a missing `plan` mode, `full` lists full access modes in order, and `away` is what a resumed session held before Ely first switched it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Modes<'a> {
+    pub main: Option<&'a str>,
+    pub plan: Option<&'a str>,
+    pub full: &'a [&'a str],
+    pub away: &'a [Away],
+}
+
+/// A mode and whether the agent offers it as a session mode or a config option.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Switch {
     pub mode: String,
-    pub plan: String,
     via: Via,
+}
+
+impl Switch {
+    /// True when both are set in the same place, so setting one takes the other's.
+    pub fn replaces(&self, other: &Switch) -> bool {
+        self.via == other.via
+    }
+}
+
+/// The mode one place held before Ely first switched the session, and whether Ely has switched that place since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Away {
+    #[serde(flatten)]
+    pub back: Switch,
+    pub switched: bool,
+}
+
+/// The modes for plan and full access if offered, the session mode to return to, the declared main mode where it was applied, and the parts of `Modes::away` that still hold.
+#[derive(Debug, Clone, Default)]
+pub struct Home {
+    pub plan: Option<Switch>,
+    pub full: Option<Switch>,
+    pub mode: Option<String>,
+    pub main: Option<Switch>,
+    pub away: Vec<Away>,
+}
+
+impl Home {
+    /// What brings the session back in each place it has a mode; an option's value is the one in the latest `options`.
+    pub fn backs(&self, options: &[SessionConfigOption]) -> Vec<Switch> {
+        let session = self.mode.clone().map(|mode| Switch { mode, via: Via::SessionMode });
+        let option = event::option(options, SessionConfigOptionCategory::Mode).and_then(|o| Some(Switch { mode: event::current(o)?, via: Via::Config(o.id.to_string()) }));
+        session.into_iter().chain(option).collect()
+    }
 }
 
 #[derive(Debug)]
@@ -72,7 +115,8 @@ enum Stage {
     ModeLost,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Via {
     SessionMode,
     Config(String),

@@ -1,12 +1,11 @@
 import { cleanup, computed, createAnimatedValue, reduceMotion, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { agentChoices, agentKey, draftPermission, formatAgentChoice, offersPlan, spokenAgentChoice, type AgentChoice } from "../composer/model";
+import { agentChoices, agentKey, draftPermission, formatAgentChoice, offersPlan, PERMISSIONS, spokenAgentChoice, type AgentChoice } from "../composer/model";
 import { Picker } from "../composer/Picker";
 import { failureText } from "../panel/files";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Automation } from "../protocol/Automation";
 import type { Dirs } from "../protocol/Dirs";
-import type { Permission } from "../protocol/Permission";
 import { FolderPicker } from "../session/FolderPicker";
 import { ActionKey, configurable, InlineInput, SegmentedPill, TogglePill } from "../settings/controls";
 import { duration, fade, nudge, slide } from "../ui/motion";
@@ -36,7 +35,6 @@ export type EditorProps = {
   onBusy?: (on: boolean) => void;
 };
 
-const PERMISSIONS: readonly Permission[] = ["auto", "ask", "plan"];
 const KINDS: readonly RuleKind[] = ["once", "every", "daily"];
 const small = { fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight } as const;
 

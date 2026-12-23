@@ -17,7 +17,7 @@ import { hairline, IconKey, rowHover } from "../settings/controls";
 import { Icon, Input } from "../ui/kit";
 import { press, tactile } from "../ui/motion";
 import { columnPadX, content, lines, radius, row, space, type } from "../ui/tokens";
-import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, modelChoicesForAgent, offersPlan, pickAgent, pickLevel, pickWorkflow, spokenAgentChoice, workflowChoices } from "./model";
+import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, modelChoicesForAgent, offersPlan, PERMISSIONS, pickAgent, pickLevel, pickWorkflow, spokenAgentChoice, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
 import { Chips, fileChip, skillChip, FRAME, frameSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
@@ -469,7 +469,6 @@ export function Composer(props: ComposerProps) {
     props.onSwarm?.(next);
   };
 
-  const PERMISSIONS: readonly Permission[] = ["auto", "ask", "plan"];
   const mainCaps = () => {
     const id = props.locked() ? props.agent() : resolvedAgent();
     return props.agents().find((a) => a.decl.id === id)?.caps;

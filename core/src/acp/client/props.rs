@@ -13,7 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::launch::{is_npx, prepend_path, spawn};
 use super::routing::{adopt, advance, hold, notify, permit, unlocked, usable};
-use super::{Asks, Claim, Pending, Policy, Routes, Sink, Sinks, Stage, Via, Worker, lock};
+use super::{Asks, Claim, Modes, Pending, Policy, Routes, Sink, Sinks, Stage, Switch, Via, Worker, lock};
 use crate::acp::event::{self, AcpError, Event};
 
 /// One PATH entry as I32 counts it: trailing separators dropped except a root's, ASCII case ignored on Windows and macOS, `/` and `\` alike on Windows.
@@ -513,16 +513,12 @@ proptest! {
         let state = modes.first().map(|first| SessionModeState::new(*first, modes.iter().map(|m| SessionMode::new(*m, *m)).collect()));
         let choices: Vec<SessionConfigSelectOption> = values.iter().map(|v| SessionConfigSelectOption::new(*v, *v)).collect();
         let config: Vec<SessionConfigOption> = values.first().map(|first| SessionConfigOption::select("mode", "Mode", *first, choices).category(SessionConfigOptionCategory::Mode)).into_iter().collect();
-        let got = super::session::home(state.as_ref(), &config, None, fallback).map(|h| (h.mode, h.plan, h.via));
+        let got = super::session::home(state.as_ref(), &config, None, Modes { plan: fallback, ..Modes::default() });
         let pick = |plan: &str| {
-            if modes.contains(&plan) {
-                Some((modes[0].to_owned(), plan.to_owned(), Via::SessionMode))
-            } else if values.contains(&plan) {
-                Some((values[0].to_owned(), plan.to_owned(), Via::Config("mode".into())))
-            } else {
-                None
-            }
+            let via = if modes.contains(&plan) { Via::SessionMode } else if values.contains(&plan) { Via::Config("mode".into()) } else { return None };
+            Some(Switch { mode: plan.to_owned(), via })
         };
-        prop_assert_eq!(got, pick("plan").or_else(|| fallback.and_then(pick)));
+        prop_assert_eq!(got.plan, pick("plan").or_else(|| fallback.and_then(pick)));
+        prop_assert_eq!(got.mode.as_deref(), modes.first().copied());
     }
 }

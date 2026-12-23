@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{SessionConfigOptionCategory, SessionConfigOptionValue, StopReason, ToolCallStatus};
 use anyhow::{Context, bail, ensure};
-use ely::acp::{AcpError, Connection, Event, Policy, Tool, Turn, event};
+use ely::acp::{AcpError, Connection, Event, Modes, Policy, Tool, Turn, event};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time::timeout;
 use tracing::info;
@@ -33,7 +33,7 @@ async fn turn(agent: &Connection, session: &str, prompt: &str) -> anyhow::Result
 async fn first_run(command: &[String], cwd: &Path, mode: Option<&str>) -> anyhow::Result<String> {
     let (tx, mut rx) = unbounded_channel();
     let agent = Connection::start(command, &[], tx).await?;
-    let main = agent.new_session(cwd, Policy::Approve, [None, None], Vec::new()).await?;
+    let main = agent.new_session(cwd, Policy::Approve, Modes::default(), Vec::new()).await?;
     match event::option(&main.config, SessionConfigOptionCategory::ThoughtLevel) {
         Some(o) => {
             let now = event::current(o);
@@ -91,7 +91,7 @@ async fn resume(command: &[String], cwd: &Path, id: &str) -> anyhow::Result<()> 
         println!("LOAD unsupported");
         return Ok(agent.close().await?);
     }
-    agent.load_session(id, cwd, Policy::Approve, [None, None], Vec::new()).await?;
+    agent.load_session(id, cwd, Policy::Approve, Modes::default(), Vec::new()).await?;
     let replayed: Vec<_> = drain(&mut rx).into_iter().filter(|(_, e)| !matches!(e, Event::Usage { .. } | Event::Commands(_))).collect();
     ensure!(replayed.is_empty(), "replay leaked {} events: {replayed:?}", replayed.len());
     turn(&agent, id, "What code word did I ask you to remember? Reply with only the word.").await?;

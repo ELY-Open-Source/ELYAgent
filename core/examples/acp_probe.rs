@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::StopReason;
 use anyhow::{bail, ensure};
-use ely::acp::{Connection, Event, Policy};
+use ely::acp::{Connection, Event, Modes, Policy};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
@@ -36,8 +36,8 @@ async fn main() -> anyhow::Result<()> {
     let mark = tx.clone();
     let agent = Connection::start(&args[sep + 1..], &[], tx).await?;
     let session = match session.as_str() {
-        "new" => agent.new_session(&cwd, Policy::Approve, [None, None], Vec::new()).await?,
-        id => agent.load_session(id, &cwd, Policy::Approve, [None, None], Vec::new()).await?,
+        "new" => agent.new_session(&cwd, Policy::Approve, Modes::default(), Vec::new()).await?,
+        id => agent.load_session(id, &cwd, Policy::Approve, Modes::default(), Vec::new()).await?,
     };
     mark.send((session.id.clone(), Event::Text(TURN.into())))?;
     drop(mark);

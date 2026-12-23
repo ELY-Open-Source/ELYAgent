@@ -136,6 +136,9 @@ export function pickAgent(choices: readonly AgentChoice[], agent: string | null,
 /** True unless the agent's caps are known and list no `plan` mode, the id Core switches to. */
 export const offersPlan = (caps: Caps | null | undefined) => !caps || caps.modes.some((m) => m.id === "plan");
 
+/** The permission modes in menu order. */
+export const PERMISSIONS: readonly Permission[] = ["auto", "ask", "plan", "full"];
+
 /** A draft's mode as shown and sent: Plan falls back to auto when the main agent is known to lack a plan mode. */
 export function draftPermission(chosen: Permission, caps: Caps | null | undefined): Permission {
   return chosen === "plan" && !offersPlan(caps) ? "auto" : chosen;

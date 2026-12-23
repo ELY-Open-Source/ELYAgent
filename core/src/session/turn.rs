@@ -464,7 +464,7 @@ impl Sessions {
                 info!(session = %id, turn = n, "turn stopped before prompt was sent");
                 return Ok(TurnEnd::default());
             };
-            if agent.needs_config(&s.meta.model, &s.meta.level) || agent.home.is_some() && agent.plan.load(Ordering::SeqCst) != (s.meta.permission == Permission::Plan) {
+            if agent.needs_config(&s.meta.model, &s.meta.level) || agent.switched().as_ref() != agent.special(s.meta.permission) {
                 continue;
             }
             if prompt_meta.automatic && s.over(1).is_some() {
@@ -545,20 +545,51 @@ impl Sessions {
         }
     }
 
-    /// Sets the plan mode again at every `plan` turn, since the agent may leave it between turns, and returns to the home mode after; a later pass of the same turn skips a mode option its last answers already show; only the turn calls it.
+    /// Sets the mode of plan or full access again at every such turn, since the agent may leave it between turns, and returns once after; a later pass of the same turn skips a mode option its last answers already show; only the turn calls it.
     async fn sync_mode(&self, id: &str, agent: &Agent, first: bool) -> anyhow::Result<()> {
-        let Some(home) = &agent.home else { return Ok(()) };
-        let want = self.lock().get(id).is_some_and(|s| s.meta.permission == Permission::Plan);
-        if want || agent.plan.load(Ordering::SeqCst) {
-            let options = match first {
-                true => Vec::new(),
-                false => agent.applied.lock().unwrap_or_else(|e| e.into_inner()).options.clone(),
-            };
-            if let Some(options) = agent.conn.plan(&agent.session, home, want, &options).await? {
-                agent.update_options(options);
-            }
-            agent.plan.store(want, Ordering::SeqCst);
+        let Some((permission, mut away)) = self.lock().get(id).map(|s| (s.meta.permission, s.meta.run.away.clone())) else { return Ok(()) };
+        let want = agent.special(permission);
+        if first && permission == Permission::Full && want.is_none() {
+            info!(session = %id, "the agent offers no full access mode; its requests are approved");
         }
+        let owed = agent.owed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (mut owed, back): (Vec<_>, Vec<_>) = owed.into_iter().partition(|o| want.is_some_and(|w| w.replaces(o)));
+        for back in &back {
+            agent.switch(back, first).await?;
+            // Where the option and the session mode mirror each other, a return in one place replaces the main mode applied in the other.
+            if let Some(main) = agent.home.main.as_ref().filter(|m| !m.replaces(back)) {
+                agent.switch(main, first).await?;
+            }
+        }
+        if let Some(want) = want {
+            if owed.is_empty() {
+                // Every place is recorded at the first switch: later a mirroring place may still show the switched mode.
+                let first_switch = away.is_empty();
+                let backs = agent.home.backs(&agent.options()).into_iter().filter(|b| first_switch || b.replaces(want));
+                let missing: Vec<_> = backs.filter(|b| !away.iter().any(|a| a.back.replaces(b))).map(|back| acp::Away { back, switched: false }).collect();
+                away.extend(missing);
+                let to = away.iter_mut().find(|a| a.back.replaces(want));
+                let to = to.ok_or_else(|| anyhow!("the agent does not say which mode it is in, so it could not be returned from {}", want.mode))?;
+                owed.push(to.back.clone());
+                if !std::mem::replace(&mut to.switched, true) {
+                    self.save_away(id, away)?;
+                }
+            }
+            agent.switch(want, first).await?;
+        }
+        *agent.owed.lock().unwrap_or_else(|e| e.into_inner()) = owed;
+        *agent.switched.lock().unwrap_or_else(|e| e.into_inner()) = want.cloned();
+        Ok(())
+    }
+
+    /// Saves what brings the session back; a turn that cannot save it must not switch.
+    fn save_away(&self, id: &str, away: Vec<acp::Away>) -> anyhow::Result<()> {
+        let mut live = self.lock();
+        let s = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
+        let mut meta = s.meta.clone();
+        meta.run.away = away;
+        s.save_meta(&self.root, &meta, false).context("save the mode to return to")?;
+        s.meta = meta;
         Ok(())
     }
 

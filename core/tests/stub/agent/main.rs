@@ -174,6 +174,9 @@ struct Script {
     /// Comma-separated session modes offered on `session/new` and `session/load`, the first current; overrides the modes `--config-models` offers.
     #[arg(long, value_delimiter = ',')]
     modes: Vec<String>,
+    /// With `--load` and `--modes`, a loaded session reports the mode last set on it, as a session mode or through `--mode-option`, as claude and codex do.
+    #[arg(long)]
+    keep_mode: bool,
     /// With `--config-models`, also offer a Mode-category `mode` option holding the session's mode in new and load replies; answering a set of another option moves it to this value, `-` drops it, `~<mode>` keeps it at `<mode>` outside the Mode category.
     #[arg(long)]
     mode_option: Option<String>,
@@ -322,6 +325,8 @@ async fn main() -> Result<(), Error> {
     let (new_gate, fork_gate) = (script.new_gate.clone(), script.fork_gate.clone());
     let (new_log, load_log, fork_log) = (script.mcp_log.clone(), script.mcp_log.clone(), script.mcp_log.clone());
     let (new_modes, load_modes) = (script.modes.clone(), script.modes.clone());
+    let kept_modes = script.load.clone().filter(|_| script.keep_mode);
+    let (set_kept, cfg_kept) = (kept_modes.clone(), kept_modes.clone());
     let ask_on_config = script.ask_on_config;
     let (new_mode_option, load_mode_option, cfg_mode_option) = (script.mode_option.is_some(), script.mode_option.is_some(), script.mode_option.clone());
     let (slow_config, config_gate, new_init_level, load_init_level) =
@@ -451,6 +456,13 @@ async fn main() -> Result<(), Error> {
                 }
                 load_state.loaded.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), earlier.trim_end().replace('\n', " | "));
                 load_state.bind(&id, request.cwd);
+                match kept_modes.as_ref().map(|dir| read_optional_file(&dir.join(format!("{id}.mode")))).transpose() {
+                    Ok(Some(kept)) if !kept.is_empty() => {
+                        load_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), kept);
+                    }
+                    Ok(_) => {}
+                    Err(e) => return responder.respond_with_error(e),
+                }
                 let mut resp = LoadSessionResponse::new();
                 if !load_models.is_empty() || load_levels_only.is_some() {
                     let first = if load_levels_only.is_some() { String::new() } else { first_model_id(&load_models) };
@@ -476,8 +488,12 @@ async fn main() -> Result<(), Error> {
                     }
                     resp = resp.modes(stub_modes()).config_options(options);
                 }
-                if let Some(modes) = mcp::modes(&load_modes) {
-                    load_state.modes.lock().unwrap_or_else(|e| e.into_inner()).entry(request.session_id.to_string()).or_insert_with(|| modes.current_mode_id.to_string());
+                if let Some(mut modes) = mcp::modes(&load_modes) {
+                    let mut now = load_state.modes.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = now.entry(id).or_insert_with(|| modes.current_mode_id.to_string());
+                    if load_modes.contains(now) {
+                        modes.current_mode_id = now.clone().into();
+                    }
                     resp = resp.modes(modes);
                 }
                 info!(session = %request.session_id, "session loaded");
@@ -488,6 +504,11 @@ async fn main() -> Result<(), Error> {
         .on_receive_request(
             async move |request: SetSessionModeRequest, responder, _cx| {
                 info!(session = %request.session_id, mode = %request.mode_id, "session mode set");
+                if let Some(dir) = &set_kept
+                    && let Err(e) = std::fs::write(dir.join(format!("{}.mode", request.session_id)), request.mode_id.to_string())
+                {
+                    return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                }
                 mode_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(request.session_id.to_string(), request.mode_id.to_string());
                 responder.respond(SetSessionModeResponse::new())
             },
@@ -504,7 +525,7 @@ async fn main() -> Result<(), Error> {
                 let cfg_models = cfg_models.clone();
                 let cfg_levels_only = cfg_levels_only.clone();
                 let cfg_load = cfg_load.clone();
-                let cfg_mode_option = cfg_mode_option.clone();
+                let (cfg_mode_option, cfg_kept) = (cfg_mode_option.clone(), cfg_kept.clone());
                 let config_gate = config_gate.clone();
                 let ask_cx = cx.clone();
                 cx.spawn(async move {
@@ -558,6 +579,11 @@ async fn main() -> Result<(), Error> {
                                 }
                             }
                             "mode" if cfg_mode_option.is_some() => {
+                                if let Some(dir) = &cfg_kept
+                                    && let Err(e) = std::fs::write(dir.join(format!("{sid}.mode")), &val)
+                                {
+                                    return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                                }
                                 cfg_state.modes.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), val.clone());
                                 if mode_resets_model {
                                     *entry = (first.clone(), def.clone());

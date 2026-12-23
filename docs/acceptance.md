@@ -702,3 +702,13 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - TestFlight：0.1.7 build 1，VALID。Android：`versionName` 0.1.7，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.6 相同。
 - 启动实测：发布的 AppImage 在 Omarchy（隔离的用户目录）2 秒内拉起 0.1.7 的 Core 并连上。Windows 与 macOS 的 0.1.7 包没有启动实测，启动路径的代码与 0.1.6 相同（第 96 条）。
 - 未验证：发布版 APK 在真 ARM 手机上的启动（原因见第 97 条）；应用内更新到 0.1.7。
+
+### 100. 完全访问权限模式（T202，0.1.8） — `[!]`
+
+- `core/tests/session_permit.rs` T202 十条，前两条：有完全访问模式的测试桩切过去、批准请求、每轮重设，重启后切到「自动」「计划」「询问」都回到该在的模式；没有这种模式的只批准请求。`acp/client/tests.rs` T202 按 8 个 agent 的模式表核对选中的模式。另八条：两种模式分属会话模式与配置项、两处切换在重启后都能回来、原模式与切换目标同名、agent 换了默认模式时 Ely 不发切换、声明了主会话模式的 agent 离开计划后回到主模式、续接后仍报告完全访问的 agent 每次都被设回、重启后先「询问」再「计划」也回得来、主模式只在配置项里时离开完全访问仍回到主模式。
+- 真实 agent（Windows，经 `Sessions`，除注明外每步之间重启）：codex 八步（完全访问、自动、计划、完全访问、询问，不重启接着计划、询问，再重启后询问），依次设为 `agent-full-access`、`agent`、`read-only`、`agent-full-access`、`agent`、`read-only`、`agent`、`agent`，每轮都正常回答，跑的是最终代码（它在回到 `agent` 后续接仍报告 `agent-full-access`）；agy 没有完全访问模式，五轮正常（第 2 轮送审的代码，最终代码没有重跑）；claude 的模式切换都被接受，但测试进程里没有登录，没有跑完一轮。
+- 全量（最终代码，版本 0.1.8）：Mac 与 Omarchy 的 clippy 通过，Core 各 521、527 过、0 失败，应用各 858 过、1 跳过。Windows：应用 857/857（之后应用代码只改了版本号）。Windows Core 在第 3 轮送审的代码上跑过会话、权限、追问、自动化、测试桩与自检相关的 11 个测试文件，全过；单元测试一次跑有 4 条失败，单独重跑 3 条通过，`find_answers_within_two_seconds…` 在 CPU 100% 时用了 4.2 秒，没有在空闲时重跑，查找代码自 0.1.7 未改。`permission_props` 设 `WINELOADERNOEXEC=1` 后 5/5（Git Bash 登录脚本会多调一次 git），权限规则自 0.1.7 未改。
+- 界面：`Approval.test.tsx`、`Automations.test.tsx` T202（中文界面胶囊写「完全访问」）；Windows 真窗口与 iOS 模拟器截图。
+- 未实测：devin（有 `bypass`，未登录，只测了切换与续接）、droid 与 kimi（模式取自安装包）、grok（未登录，读不到模式）、omp（无凭据）。
+- `[!]` 原因：审查第 3 轮未过，3 条已在其后修复、未再过审，见 `TASKS.md` T202。
+- 「询问」不切 agent 的模式：agent 自己默认就是完全访问时（实测本机 Windows 的 claude、Mac 的 codex），选「询问」不会问。

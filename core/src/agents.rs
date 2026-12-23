@@ -14,7 +14,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
-use crate::acp::{self, AcpError, Caps, Choice, Connection, OPEN, Policy, event};
+use crate::acp::{self, AcpError, Caps, Choice, Connection, Modes, OPEN, Policy, event};
 use crate::check::{self, Checks, Fit};
 use crate::home;
 
@@ -73,6 +73,14 @@ pub fn builtin() -> Vec<Decl> {
         decl("droid", "Factory", &["droid", "exec", "--output-format", "acp-daemon"], None, &[]),
         decl("kimi", "Kimi Code", &["kimi", "acp"], None, &[]),
     ]
+}
+
+/// The session modes in which `agent` runs everything without asking (A108); Kimi's `yolo` still asks and the `auto` of others is not one.
+pub fn full_modes(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "kimi" => &["auto"],
+        _ => &["bypassPermissions", "agent-full-access", "bypass", "auto-high"],
+    }
 }
 
 /// An agent whose detect executable resolved on PATH.
@@ -258,7 +266,7 @@ pub async fn catalog(decl: &Decl, cwd: &Path) -> (Option<Caps>, Result<Catalog, 
             return (None, Err(e));
         }
     };
-    let session = acp::within(OPEN, "session/new", agent.new_session(cwd, Policy::Approve, [decl.main.mode.as_deref(), None], Vec::new())).await;
+    let session = acp::within(OPEN, "session/new", agent.new_session(cwd, Policy::Approve, Modes { main: decl.main.mode.as_deref(), ..Modes::default() }, Vec::new())).await;
     if let Err(e) = agent.close().await {
         warn!(agent = %decl.id, error = %e, "agent exited uncleanly after the catalog session");
     }

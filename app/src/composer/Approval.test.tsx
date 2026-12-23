@@ -146,6 +146,37 @@ test("an agent whose caps list no plan mode is not offered Plan", async () => {
   expect(app.shows("text:Plan")).toBe(false);
 });
 
+test("full access is offered whatever the agent's modes, in a draft and an open session, and the agent button tells it (T202)", async () => {
+  for (const view of [VIEW, { width: 390, height: 844, platform: "ios" } as const]) {
+    for (const [scenario, last] of [["draft", 3], ["session", 3], ["planless", 2]] as const) {
+      const app = await open("./Approval.fixture.tsx", { ...view, storage: { scenario } });
+      await openSetup(app);
+      await app.press("id:composer-permission");
+      await app.waitFor("id:composer-permission:menu");
+      expect(app.count(`id:composer-permission:item:${last + 1}`)).toBe(0);
+      await app.press(`id:composer-permission:item:${last}`);
+      await app.waitFor("text:permission:full");
+      await app.waitUntil(() => !app.shows("id:composer-permission:menu"));
+      expect(app.shows("id:composer-permission >> text:Full access")).toBe(true);
+      expect(String(app.accessibility("id:composer-setup")!.value)).toContain("Full access");
+    }
+  }
+});
+
+test("in Chinese the agent button and the menu say 完全访问 (T202)", async () => {
+  const app = await open("./Approval.fixture.tsx", { ...VIEW, locale: "zh-CN", storage: { scenario: "draft" } });
+  await openSetup(app);
+  await app.press("id:composer-permission");
+  await app.waitFor("id:composer-permission:menu");
+  await app.press("id:composer-permission:item:3");
+  await app.waitFor("text:permission:full");
+  await app.waitUntil(() => !app.shows("id:composer-permission:menu"));
+  expect(app.shows("id:composer-permission >> text:完全访问")).toBe(true);
+  expect(String(app.accessibility("id:composer-setup")!.value)).toContain("完全访问");
+  expect(app.shows("id:composer-setup >> text:Claude Code · opus · 完全访问")).toBe(true);
+  expect(app.shows("text:Full access")).toBe(false);
+});
+
 test("a draft's Plan, picked before caps load, shows as Auto once caps arrive without a plan mode", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
   await openSetup(app);

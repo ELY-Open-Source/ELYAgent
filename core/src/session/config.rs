@@ -11,8 +11,8 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use super::{Agent, Meta, Permission, SessionError, Sessions, close, unrouted};
-use crate::acp::{self, AcpError, Connection, Policy};
-use crate::agents::{AgentError, Decl, Found};
+use crate::acp::{self, AcpError, Connection, Modes, Policy};
+use crate::agents::{AgentError, Decl, Found, full_modes};
 use crate::agents_cache::{Opening, level_key};
 use crate::store::{Kind, Resolution};
 
@@ -35,7 +35,7 @@ pub(super) struct Opened {
     pub id: String,
     pub applied: AppliedConfig,
     pub modes: Vec<acp::Choice>,
-    pub home: Option<acp::Home>,
+    pub home: acp::Home,
 }
 
 /// Result of syncing a live hot agent's ACP config before a prompt.
@@ -53,6 +53,19 @@ impl Agent {
     pub(super) fn needs_config(&self, model: &Option<String>, level: &Option<String>) -> bool {
         let applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
         applied.dirty || applied.model != *model || applied.level != *level
+    }
+
+    pub(super) fn options(&self) -> Vec<SessionConfigOption> {
+        self.applied.lock().unwrap_or_else(|e| e.into_inner()).options.clone()
+    }
+
+    /// Switches the live session to `to`; unless `force`, an option already showing it is left alone.
+    pub(super) async fn switch(&self, to: &acp::Switch, force: bool) -> Result<(), AcpError> {
+        let shown = if force { Vec::new() } else { self.options() };
+        if let Some(options) = self.conn.switch(&self.session, to, &shown).await? {
+            self.update_options(options);
+        }
+        Ok(())
     }
 
     /// Updates cached option choices on a live config update event and marks `dirty` if the agent drifted from applied values.
@@ -179,7 +192,7 @@ pub(super) async fn open_session(
     conn: &Connection,
     (dir, acp): (&Path, Option<&str>),
     policy: Policy,
-    modes: [Option<&str>; 2],
+    modes: Modes<'_>,
     [wanted, level]: [&Option<String>; 2],
     (persisted_model, persisted_defaults): (Option<&str>, &BTreeMap<String, Option<String>>),
     servers: Vec<McpServer>,
@@ -603,7 +616,7 @@ impl Sessions {
             let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
-            let modes = [decl.main.mode.as_deref(), decl.worker.mode.as_deref()];
+            let modes = Modes { main: decl.main.mode.as_deref(), plan: decl.worker.mode.as_deref(), full: full_modes(&decl.id), away: if meta.acp.is_some() { &meta.run.away } else { &[] } };
             let (http, sse) = conn.mcp();
             let servers = crate::mcp::for_session(&self.data, id, http, sse).map_err(|e| anyhow!("{e}"))?;
             let (res, options) = open_session(&conn, (&meta.dir, meta.acp.as_deref()), Policy::Plan, modes, [&meta.model, &meta.level], (meta.run.default_model.as_deref(), &meta.run.default_levels), servers).await;
@@ -668,10 +681,11 @@ impl Sessions {
             let applied = agent.applied.lock().unwrap_or_else(|e| e.into_inner());
             (applied.default_model.clone(), applied.default_levels.clone())
         };
-        if stale || s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults || s.meta.run.default_model != default_model {
+        if stale || s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults || s.meta.run.default_model != default_model || s.meta.run.away != agent.home.away {
             let mut meta = Meta { acp: Some(agent.session.clone()), commands: Vec::new(), context: None, ..s.meta.clone() };
             meta.run.default_levels = defaults;
             meta.run.default_model = default_model;
+            meta.run.away = agent.home.away.clone();
             s.save_meta(&self.root, &meta, false)?;
             s.meta = meta;
             if stale {

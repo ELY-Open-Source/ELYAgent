@@ -314,6 +314,9 @@ composer.permission.ask:
 composer.permission.plan:
   en: "Plan"
   zh-CN: "计划"
+composer.permission.full:
+  en: "Full access"
+  zh-CN: "完全访问"
 composer.attach:
   en: "Attach image"
   zh-CN: "添加图片"

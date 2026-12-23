@@ -252,6 +252,18 @@ test("a switch's failure clears once the row saves from its editor (T129)", asyn
   expect(app.count("id:automation-switch-error:a2")).toBe(0);
 });
 
+test("an automation is saved with full access, also for an agent without a plan mode (T202)", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  await app.host.send("no-plan");
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-editor");
+  await app.press("id:automation-permission:full");
+  await app.press("id:automation-save");
+  await app.waitUntil(() => log(app).some((l) => l.startsWith("save:a1:")));
+  expect(log(app).find((l) => l.startsWith("save:a1:"))).toContain("claude/-:full:");
+});
+
 test("a saved Plan is sent as auto for an agent known without a plan mode, and kept while the agent is unknown (T129)", async () => {
   const app = await open("./Automations.fixture.tsx", VIEW);
   await app.press("id:automations");

@@ -196,6 +196,9 @@ pub struct Run {
     /// Unix milliseconds the retry wait of the last Core ends at; `resume` waits until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_at: Option<u64>,
+    /// What each place of this ACP session held before Ely first switched it to plan or full access; kept after the return, since a resumed codex session reports full access even then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<crate::acp::Away>,
     /// HEAD at the last count, to tell new commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,

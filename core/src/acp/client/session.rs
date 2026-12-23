@@ -6,21 +6,21 @@ use agent_client_protocol::v1::schema::{
 use tracing::{debug, info, warn};
 
 use super::routing::{advance, hold, listed, lose, unlocked, usable};
-use super::{Claim, Connection, Home, PLAN, Policy, Session, Stage, Via, Worker};
+use super::{Away, Claim, Connection, Home, Modes, PLAN, Policy, Session, Stage, Switch, Via, Worker};
 use crate::acp::event::{self, AcpError, Choice};
 
 impl Connection {
-    /// Opens a session; `plan` is the mode plan mode uses when the agent offers no `plan` mode.
-    pub async fn new_session(&self, cwd: &Path, policy: Policy, [mode, plan]: [Option<&str>; 2], servers: Vec<McpServer>) -> Result<Session, AcpError> {
+    /// Opens a session.
+    pub async fn new_session(&self, cwd: &Path, policy: Policy, modes: Modes<'_>, servers: Vec<McpServer>) -> Result<Session, AcpError> {
         let routes = self.routes.clone();
         let request = NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(servers);
         let (r, claim) = self.ordered(request, move |r| Claim::take(&routes, &r.session_id.to_string(), policy, Stage::Preparing)).await?;
         let claim = claim.ok_or_else(|| AcpError::SessionExists(r.session_id.to_string()))?;
-        self.ready(claim, "new", policy, r.modes, r.config_options, [mode, plan]).await
+        self.ready(claim, "new", policy, r.modes, r.config_options, modes).await
     }
 
     /// Resumes a session; history the agent replays during load is not forwarded.
-    pub async fn load_session(&self, id: &str, cwd: &Path, policy: Policy, [mode, plan]: [Option<&str>; 2], servers: Vec<McpServer>) -> Result<Session, AcpError> {
+    pub async fn load_session(&self, id: &str, cwd: &Path, policy: Policy, modes: Modes<'_>, servers: Vec<McpServer>) -> Result<Session, AcpError> {
         if !self.can_load() {
             return Err(AcpError::NoLoad);
         }
@@ -28,7 +28,7 @@ impl Connection {
         let (routes, sid, epoch) = (self.routes.clone(), id.to_owned(), claim.epoch);
         let request = LoadSessionRequest::new(id.to_owned(), cwd.to_path_buf()).mcp_servers(servers);
         let (r, ()) = self.ordered(request, move |_| advance(&routes, &sid, epoch)).await?;
-        self.ready(claim, "load", policy, r.modes, r.config_options, [mode, plan]).await
+        self.ready(claim, "load", policy, r.modes, r.config_options, modes).await
     }
 
     /// Forks a Ready session for a follow-up; the copy always runs under read-only rules.
@@ -43,7 +43,7 @@ impl Connection {
         let fork = r.session_id.to_string();
         let claim = claim.ok_or_else(|| AcpError::SessionExists(fork.clone()))?;
         info!(main = %id, fork = %fork, "forked");
-        self.ready(claim, "fork", Policy::ReadOnly, r.modes, r.config_options, [mode, None]).await
+        self.ready(claim, "fork", Policy::ReadOnly, r.modes, r.config_options, Modes { main: mode, ..Modes::default() }).await
     }
 
     /// Read-only sessions on an agent with switchable modes must name their Worker mode.
@@ -54,8 +54,9 @@ impl Connection {
         policy: Policy,
         modes: Option<SessionModeState>,
         config: Option<Vec<SessionConfigOption>>,
-        [mode, plan]: [Option<&str>; 2],
+        wanted: Modes<'_>,
     ) -> Result<Session, AcpError> {
+        let mode = wanted.main;
         let id = claim.id.clone();
         let mut config = config.unwrap_or_default();
         let held = policy == Policy::ReadOnly;
@@ -79,7 +80,7 @@ impl Connection {
                 return Err(e);
             }
         };
-        let home = home(modes.as_ref(), &config, mode.filter(|_| via == Some(Via::SessionMode)), plan);
+        let home = home(modes.as_ref(), &config, via.as_ref(), wanted);
         if let Err(e) = claim.ready(worker) {
             warn!(session = %id, how, error = %e, "session not ready");
             return Err(e);
@@ -153,24 +154,24 @@ impl Connection {
         Ok(r.config_options)
     }
 
-    /// Switches the session into plan mode, or back to `home`, the way the agent offers plan; returns the new config options when set through one, and sets no option whose value in `options` is already the mode.
-    pub async fn plan(&self, session: &str, home: &Home, on: bool, options: &[SessionConfigOption]) -> Result<Option<Vec<SessionConfigOption>>, AcpError> {
+    /// Switches the session to `to` the way the agent offers it; returns the new config options when set through one, and sets no option whose value in `options` is already the mode.
+    pub async fn switch(&self, session: &str, to: &Switch, options: &[SessionConfigOption]) -> Result<Option<Vec<SessionConfigOption>>, AcpError> {
         usable(&self.routes, session, false)?;
-        let mode = if on { home.plan.as_str() } else { home.mode.as_str() };
-        if let Via::Config(id) = &home.via
+        let mode = to.mode.as_str();
+        if let Via::Config(id) = &to.via
             && options.iter().find(|o| o.id.to_string() == *id).and_then(event::current).as_deref() == Some(mode)
         {
             debug!(%session, %mode, "mode option already set");
             return Ok(None);
         }
-        let updated = match &home.via {
+        let updated = match &to.via {
             Via::SessionMode => {
                 self.cx.send_request(SetSessionModeRequest::new(session.to_owned(), mode.to_owned())).block_task().await.map_err(AcpError::from_acp)?;
                 None
             }
             Via::Config(option) => Some(self.send_config(session, option, SessionConfigOptionValue::from(mode), None).await?),
         };
-        info!(%session, %mode, via = ?home.via, "plan mode switched");
+        info!(%session, %mode, via = ?to.via, "permission mode switched");
         Ok(updated)
     }
 }
@@ -193,17 +194,28 @@ pub(super) fn offered(modes: Option<&SessionModeState>, config: &[SessionConfigO
     all
 }
 
-/// Where plan mode, else `fallback`, is offered and the mode to return to: `set` if it was applied as a session mode, else the agent's current one.
-pub(super) fn home(modes: Option<&SessionModeState>, config: &[SessionConfigOption], set: Option<&str>, fallback: Option<&str>) -> Option<Home> {
-    for plan in std::iter::once(PLAN).chain(fallback) {
-        if let Some(m) = modes.filter(|m| m.available_modes.iter().any(|a| a.id.to_string() == plan)) {
-            return Some(Home { mode: set.map_or_else(|| m.current_mode_id.to_string(), str::to_owned), plan: plan.to_owned(), via: Via::SessionMode });
-        }
-        if let Some(option) = event::option(config, SessionConfigOptionCategory::Mode).filter(|o| event::values(o).iter().any(|v| v == plan)) {
-            return Some(Home { mode: event::current(option)?, plan: plan.to_owned(), via: Via::Config(option.id.to_string()) });
-        }
+/// Finds plan mode (`plan`, else the stand-in) and full access, each as a session mode before a config value, and what the session returns to; `away` is dropped where the main mode was just `applied` or once the agent no longer offers it.
+pub(super) fn home(modes: Option<&SessionModeState>, config: &[SessionConfigOption], applied: Option<&Via>, wanted: Modes<'_>) -> Home {
+    let ids: Vec<String> = modes.iter().flat_map(|m| &m.available_modes).map(|m| m.id.to_string()).collect();
+    let option = event::option(config, SessionConfigOptionCategory::Mode).map(|o| (Via::Config(o.id.to_string()), event::values(o)));
+    let as_option = |mode: &str| option.as_ref().filter(|(_, values)| values.iter().any(|v| v == mode)).map(|(via, _)| via.clone());
+    let find = |mode: &str| {
+        let via = if ids.iter().any(|m| m == mode) { Via::SessionMode } else { as_option(mode)? };
+        Some(Switch { mode: mode.to_owned(), via })
+    };
+    let holds = |away: &Away| match &away.back.via {
+        Via::SessionMode => ids.contains(&away.back.mode),
+        via => as_option(&away.back.mode).as_ref() == Some(via),
+    };
+    let (away, gone): (Vec<Away>, Vec<Away>) = wanted.away.iter().filter(|a| applied != Some(&a.back.via)).cloned().partition(holds);
+    for gone in gone {
+        warn!(mode = %gone.back.mode, via = ?gone.back.via, "the mode to return to is no longer offered; the session stays in its current one");
     }
-    None
+    let main = wanted.main.zip(applied).map(|(mode, via)| Switch { mode: mode.to_owned(), via: via.clone() });
+    let mode = main.iter().chain(away.iter().map(|a| &a.back)).find(|s| s.via == Via::SessionMode).map(|s| s.mode.clone()).or_else(|| modes.map(|m| m.current_mode_id.to_string()));
+    let plan = std::iter::once(PLAN).chain(wanted.plan).find_map(find);
+    let full = wanted.full.iter().find_map(|m| find(m));
+    Home { plan, full, mode, main, away }
 }
 
 pub(super) fn switchable(modes: Option<&SessionModeState>, config: &[SessionConfigOption]) -> bool {
