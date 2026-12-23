@@ -437,3 +437,29 @@ fn i87_an_old_row_with_long_ids_is_read_whole_and_an_unsendable_one_ends_the_pag
     assert_eq!(fit_page(vec![huge.clone(), Event { seq: 3, ..small.clone() }], false, crate::server::PAGE_BYTES, 64).unwrap(), [Event { seq: 3, ..small }]);
     assert!(fit_page(vec![huge], true, crate::server::PAGE_BYTES, 64).is_err());
 }
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// B662: a tool result's image data goes when it is base64, however its lines break, and stays when one character makes it something else.
+    #[test]
+    fn b662_only_base64_is_left_out(bytes in prop::collection::vec(any::<u8>(), 60..200), width in 1usize..90, ending in select(vec!["\n", "\r\n"]), last in any::<bool>(), extra in select(vec!["a", "=", " ", "é", "-"]), at in any::<Index>()) {
+        use base64::Engine;
+        let plain = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let mut wrapped = plain.as_bytes().chunks(width).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(ending);
+        if last {
+            wrapped.push_str(ending);
+        }
+        let mut other = plain.clone();
+        other.insert_str(at.index(plain.len() + 1), extra);
+        let through = |data: &str| {
+            let output = json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]);
+            let tool = Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(output), content: None, terminal: None, exit: None };
+            let Kind::Tool(tool) = fit(Event { seq: 1, at: 1, kind: Kind::Tool(tool) }).unwrap().kind else { panic!("not a tool") };
+            tool.output.unwrap()[0]["source"]["data"].as_str().unwrap().to_owned()
+        };
+        prop_assert_eq!(through(&plain), format!("[cut {} bytes]", plain.len()));
+        prop_assert_eq!(through(&wrapped), format!("[cut {} bytes]", wrapped.len()));
+        prop_assert_eq!(through(&other), other);
+    }
+}

@@ -276,6 +276,8 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 
 ### 36. 工作组折叠与按类型渲染（T78、T79）— `[x]`
 
+- 2026-12-23 起工作组已按用户要求去掉（T204、第 102 条），按类型渲染不变；下面是当时的记录。
+
 - `app/src/flow/Flow.test.tsx` 31/31（工作组、命令输出与退出码、真 diff、搜索结果）；`app/src/flow/model.test.ts` 17/17。
 - 大文件实测（2026-12-16，无头）：新建 1 万行文件的 diff 展开用 0.7 s，10 万行用 3.8 s；T93 加 `DIFF_LINES = 5000`，两侧合计超过 5000 行时改显截断的纯文本（`model.test.ts` 覆盖 5001 行与 5000 行，加断言后单独重跑 17/17 通过；427 条全量结果早于这两条断言）。
 - 原未解决（T139b 复审通过，已修）：`TASKS.md` T78、T79（T79③ 由上条处理，未经复审）。
@@ -720,3 +722,13 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - TestFlight：0.1.8 build 1，VALID。Android：`versionName` 0.1.8，签名证书 SHA-256 `a0dd3e56…64ba` 与 0.1.7 相同；文件大小与 0.1.7 恰好相同（106,102,636 字节），逐项比对过：前端包与两个架构的 `libnsh.so` 都不同，只有 0.1.8 的前端包含 `composer.permission.full`。
 - 启动实测：发布的 AppImage 在 Omarchy（隔离的用户目录）2 秒内拉起 0.1.8 的 Core 并连上。
 - 未验证：Windows 与 macOS 的 0.1.8 包没有启动实测；发布版 APK 在真 ARM 手机上的启动（原因见第 97 条）；应用内更新到 0.1.8。
+
+### 102. 对话流只折叠工具调用，长会话加载（T204） — `[!]`
+
+- `flow/Flow.test.tsx` A109：思考、文字、回答直接显示，每个工具调用是收起的一行，运行中的那行与末尾的「处理中」有微光，桌面与手机两种布局。Windows 真窗口按两种尺寸截图；手机模拟器没有截图。
+- `net/core.test.tsx` A110：主线程每次读都有新事件时，Worker 在主线程到了一页后就打开。`Flow.test.tsx` A110：一轮有 600 个调用时打开不自行往前读，滚到顶部才读一页。
+- `core/src/store.rs`：`a_page_anywhere_reads_only_its_own_events`、`text_under_the_names_of_encoded_bytes_is_kept`、`image_bytes_in_a_tool_call_are_neither_stored_nor_sent`（新写入、读回与旧文件三路一致，文字与工具输入不动）。
+- 用户的会话实测（25,980 条事件、291 MB，Windows，release 构建）：在开头、四分之一、中间与末尾各往后、往前读一页 200 条，都在 29 毫秒以内；改前每次续读要扫完整个文件（264 MB 时 2.3 秒）。按记录推算，一页的中位大小从 2.2 MB 降到 0.34 MB。没有在真手机上实测。
+- `net/core.test.tsx` A110 穷举：在途的读有 8 种回答，后面排着 0、1、3 次读，其间有无推送，共 48 种，打开 Worker 都不等后面的读。`store/props.rs` `b662_only_base64_is_left_out`：只有解得开的 base64 被换掉，换行位置不限，改一个字符就原样保留。
+- 全量：Omarchy 在最终代码上 clippy 通过，Core 44 组全过，应用 857 过、1 跳过。Mac 在第 3 轮送审的代码上同样全过，其后的修复没有在 Mac 上重跑。Windows：clippy、类型检查、store 22 项与 `core`、`pages`、`core.sessions` 三个文件的测试通过；`Flow.test.tsx` 39 条里 8 条超时（CPU 被别的程序占满），没有跑全量。
+- `[!]` 原因：审查第 3 轮未过，4 条已在其后修复、未再过审，见 `TASKS.md` T204。

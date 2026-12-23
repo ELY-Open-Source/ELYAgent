@@ -1,11 +1,17 @@
+use agent_client_protocol::v1::schema::{ContentBlock, EmbeddedResourceResource, ToolCallContent};
 use anyhow::{Context, bail};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::Event;
+use super::{Event, Kind};
 
 /// Most bytes one event line, its newline included, may take, so any event fits a page and a frame.
 pub const EVENT_BYTES: usize = 1 << 20;
+/// Base64 longer than this is left out of a tool call's result; the note in its place is shorter.
+const BINARY: usize = 64;
+
 /// How a display field is cut: text truncated, free-form JSON replaced whole, a list cut to its leading items, tool content noted.
 #[derive(Clone, Copy)]
 enum Cut {
@@ -30,8 +36,59 @@ fn fields(kind: &str) -> &'static [(&'static str, Cut)] {
     }
 }
 
-/// The event as it is when its line fits EVENT_BYTES, else with its display fields cut in one pass to budgets that fit by construction.
-pub(crate) fn fit(event: Event) -> anyhow::Result<Event> {
+/// Leaves the encoded image, audio and file bytes out of a tool call's result: the app shows none of them, and screenshots would make up most of a thread.
+fn lean(event: &mut Event) {
+    let tool = match &mut event.kind {
+        Kind::Tool(tool) => tool,
+        Kind::Permission { tool: Some(tool), .. } => tool.as_mut(),
+        _ => return,
+    };
+    if let Some(output) = &mut tool.output {
+        lean_value(output);
+    }
+    for block in tool.content.iter_mut().flatten() {
+        let ToolCallContent::Content(c) = block else { continue };
+        match &mut c.content {
+            ContentBlock::Image(i) => leave_out(&mut i.data),
+            ContentBlock::Audio(a) => leave_out(&mut a.data),
+            ContentBlock::Resource(r) => {
+                if let EmbeddedResourceResource::BlobResourceContents(b) = &mut r.resource {
+                    leave_out(&mut b.blob);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `lean` for free-form JSON: `data` of an object that says it is an image, audio or base64 of a media type.
+fn lean_value(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(lean_value),
+        Value::Object(map) => {
+            let typed = map.contains_key("mimeType") || map.contains_key("media_type");
+            let encoded = typed && matches!(map.get("type").and_then(Value::as_str), Some("image" | "audio" | "base64"));
+            for (key, item) in map.iter_mut() {
+                match item {
+                    Value::String(s) if encoded && key == "data" => leave_out(s),
+                    _ => lean_value(item),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Replaces `data` when it decodes as base64, line breaks aside; any other text stays.
+fn leave_out(data: &mut String) {
+    if data.len() > BINARY && STANDARD.decode(data.replace(['\r', '\n'], "")).is_ok() {
+        *data = format!("[cut {} bytes]", data.len());
+    }
+}
+
+/// The event as it is, without a tool result's encoded bytes (`lean`), when its line fits EVENT_BYTES, else with its display fields cut in one pass to budgets that fit by construction.
+pub(crate) fn fit(mut event: Event) -> anyhow::Result<Event> {
+    lean(&mut event);
     let before = size(&event)?;
     if before <= EVENT_BYTES {
         return Ok(event);
@@ -40,7 +97,8 @@ pub(crate) fn fit(event: Event) -> anyhow::Result<Event> {
 }
 
 /// `fit` for a row read back: one written before the limit whose ids and options alone exceed a line comes whole while its line fits `room`.
-pub(crate) fn fit_read(event: Event, room: usize) -> anyhow::Result<Event> {
+pub(crate) fn fit_read(mut event: Event, room: usize) -> anyhow::Result<Event> {
+    lean(&mut event);
     let before = size(&event)?;
     if before <= EVENT_BYTES {
         return Ok(event);

@@ -168,7 +168,7 @@ test("V69: an empty Worker thread opened again after it grew reads back to its s
   void core.run();
   await until(() => core.state() === "open");
   const w = core.watch(SESSION, "w");
-  expect(await core.filled(w)).toBe(true);
+  expect(await core.arrived(w)).toBe(true);
   expect(w.complete()).toBe(true);
   core.leave();
   await until(() => [...fake.links].every((link) => link.watch === null));

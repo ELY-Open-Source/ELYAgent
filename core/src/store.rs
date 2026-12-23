@@ -13,8 +13,10 @@ use tracing::{debug, info, warn};
 use crate::acp::{Media, Permit, Step, Tool};
 use crate::protocol::ErrorKind;
 
-/// Bytes read per step when paging from the end of a thread.
+/// Bytes read per step when looking back for a line break.
 const CHUNK: u64 = 64 * 1024;
+/// Bytes that hold a line's `{"seq":` and any u64 after it.
+const HEAD: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -216,7 +218,7 @@ impl Thread {
         #[cfg(unix)]
         file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .with_context(|| format!("chmod 600 {}", path.display()))?;
-        let (count, len) = scan(&file, path, |_| true)?;
+        let (count, len) = scan(&mut file, path, 1, |_| true)?;
         let total = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
         if total > len {
             warn!(path = %path.display(), kept = len, dropped = total - len, "dropping incomplete last line");
@@ -275,76 +277,100 @@ impl Thread {
     }
 }
 
-/// Up to `limit` events with `seq > after`; a line still being written is not returned.
+/// Up to `limit` events with `seq > after`; a line still being written is not returned. Only the lines returned are checked, and finding them costs the same wherever `after` is.
 pub fn read(path: &Path, after: u64, limit: usize) -> anyhow::Result<Vec<Event>> {
-    let file = open_regular(path, false)?;
+    let mut file = open_regular(path, false)?;
+    let end = complete(&mut file, path, None)?;
+    page(&mut file, path, after.saturating_add(1), limit, end)
+}
+
+/// Up to `limit` events with `seq < before`, or the newest without `before`, oldest first; checked and found as `read` does.
+pub fn read_before(path: &Path, before: Option<u64>, limit: usize) -> anyhow::Result<Vec<Event>> {
+    let mut file = open_regular(path, false)?;
+    let end = complete(&mut file, path, None)?;
+    if end == 0 {
+        return Ok(Vec::new());
+    }
+    let last = complete(&mut file, path, Some(end - 1))?;
+    let last = seq_at(&mut file, path, last)?;
+    let to = before.map_or(last, |b| last.min(b.saturating_sub(1)));
+    let limit = limit.min(usize::try_from(to).unwrap_or(usize::MAX));
+    page(&mut file, path, to - limit as u64 + 1, limit, end)
+}
+
+/// Up to `limit` events from seq `first` on; none when no line before `end` has it.
+fn page(file: &mut File, path: &Path, first: u64, limit: usize, end: u64) -> anyhow::Result<Vec<Event>> {
     let mut events = Vec::new();
-    scan(&file, path, |e| {
-        if events.len() == limit {
-            return false;
-        }
-        if e.seq > after {
-            events.push(e);
-        }
-        true
+    if limit == 0 {
+        return Ok(events);
+    }
+    let start = if first == 1 {
+        0
+    } else {
+        let Some(start) = find(file, path, first, end)? else { return Ok(events) };
+        ensure!(start > 0, "{}: the first event does not have seq 1", path.display());
+        start
+    };
+    file.seek(SeekFrom::Start(start)).with_context(|| format!("seek {}", path.display()))?;
+    scan(file, path, first, |e| {
+        events.push(e);
+        events.len() < limit
     })?;
     Ok(events)
 }
 
-/// Up to `limit` events with `seq < before`, or the newest without `before`, oldest first; it reads back from the end, so only the lines it passes are checked for a continuous sequence.
-pub fn read_before(path: &Path, before: Option<u64>, limit: usize) -> anyhow::Result<Vec<Event>> {
-    let mut file = open_regular(path, false)?;
-    let mut pos = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
-    let mut buf = Vec::new();
-    loop {
-        if let Some(i) = buf.iter().rposition(|&b| b == b'\n') {
-            buf.truncate(i + 1);
-            break;
+/// Where the last line break before `to` (or the end of the file) ends; 0 without one.
+fn complete(file: &mut File, path: &Path, to: Option<u64>) -> anyhow::Result<u64> {
+    let mut pos = match to {
+        Some(to) => to,
+        None => file.metadata().with_context(|| format!("stat {}", path.display()))?.len(),
+    };
+    while pos > 0 {
+        let start = pos.saturating_sub(CHUNK);
+        let mut chunk = vec![0; usize::try_from(pos - start).context("chunk size")?];
+        file.seek(SeekFrom::Start(start)).and_then(|_| file.read_exact(&mut chunk)).with_context(|| format!("read {}", path.display()))?;
+        if let Some(i) = chunk.iter().rposition(|&b| b == b'\n') {
+            return Ok(start + i as u64 + 1);
         }
-        if pos == 0 {
-            return Ok(Vec::new());
-        }
-        prepend(&mut file, path, &mut pos, &mut buf)?;
+        pos = start;
     }
-    let (mut events, mut newer) = (Vec::new(), None::<u64>);
-    while events.len() < limit && !buf.is_empty() {
-        let start = match buf[..buf.len() - 1].iter().rposition(|&b| b == b'\n') {
-            Some(i) => i + 1,
-            None if pos == 0 => 0,
-            None => {
-                prepend(&mut file, path, &mut pos, &mut buf)?;
-                continue;
-            }
+    Ok(0)
+}
+
+/// Halves the bytes before `end` to the start of the first line whose seq is `seq` or more; seqs only grow along the file, so few other lines are looked at, and only at their seq.
+fn find(file: &mut File, path: &Path, seq: u64, end: u64) -> anyhow::Result<Option<u64>> {
+    let (mut low, mut high, mut found) = (0, end, None);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let start = if mid == 0 {
+            0
+        } else {
+            file.seek(SeekFrom::Start(mid - 1)).with_context(|| format!("seek {}", path.display()))?;
+            mid - 1 + BufReader::new(&mut *file).skip_until(b'\n').with_context(|| format!("read {}", path.display()))? as u64
         };
-        let at = pos + start as u64;
-        let event: Event = serde_json::from_slice(&buf[start..]).with_context(|| format!("{}: bad event at byte {at}", path.display()))?;
-        if let Some(newer) = newer {
-            ensure!(newer.checked_sub(1) == Some(event.seq), "{}: seq {} at byte {at} breaks the sequence", path.display(), event.seq);
-        }
-        newer = Some(event.seq);
-        buf.truncate(start);
-        if before.is_none_or(|b| event.seq < b) {
-            events.push(event);
+        if start >= high {
+            high = mid;
+        } else if seq_at(file, path, start)? < seq {
+            low = start + 1;
+        } else {
+            found = Some(start);
+            high = mid;
         }
     }
-    ensure!(!buf.is_empty() || newer == Some(1), "{}: the first event has seq {newer:?}, not 1", path.display());
-    events.reverse();
-    Ok(events)
+    Ok(found)
 }
 
-/// Reads the chunk before `pos` in front of `buf`.
-fn prepend(file: &mut File, path: &Path, pos: &mut u64, buf: &mut Vec<u8>) -> anyhow::Result<()> {
-    let start = pos.saturating_sub(CHUNK);
-    let mut chunk = vec![0; usize::try_from(*pos - start).context("chunk size")?];
-    file.seek(SeekFrom::Start(start)).and_then(|_| file.read_exact(&mut chunk)).with_context(|| format!("read {}", path.display()))?;
-    chunk.append(buf);
-    *buf = chunk;
-    *pos = start;
-    Ok(())
+/// The seq of the line at `start`; every event is written with it first.
+fn seq_at(file: &mut File, path: &Path, start: u64) -> anyhow::Result<u64> {
+    let mut head = Vec::new();
+    file.seek(SeekFrom::Start(start)).and_then(|_| Read::by_ref(file).take(HEAD).read_to_end(&mut head)).with_context(|| format!("read {}", path.display()))?;
+    let digits = head.strip_prefix(br#"{"seq":"#).unwrap_or_default();
+    let len = digits.iter().position(|b| !b.is_ascii_digit()).unwrap_or(0);
+    std::str::from_utf8(&digits[..len]).ok().and_then(|d| d.parse().ok()).with_context(|| format!("{}: bad event at byte {start}", path.display()))
 }
 
-/// Feeds complete lines to `keep` until it returns false; returns the event count and byte length read.
-fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow::Result<(u64, u64)> {
+/// Feeds complete lines from the file's position, the first of which must have seq `first`, to `keep` until it returns false; returns the event count and byte length read.
+fn scan(file: &mut File, path: &Path, first: u64, mut keep: impl FnMut(Event) -> bool) -> anyhow::Result<(u64, u64)> {
     let mut reader = BufReader::new(file);
     let (mut count, mut len, mut line) = (0u64, 0u64, Vec::new());
     loop {
@@ -353,8 +379,9 @@ fn scan(file: &File, path: &Path, mut keep: impl FnMut(Event) -> bool) -> anyhow
         if n == 0 || line.last() != Some(&b'\n') {
             return Ok((count, len));
         }
-        let event: Event = serde_json::from_slice(&line).with_context(|| format!("{}:{}: bad event", path.display(), count + 1))?;
-        ensure!(event.seq == count + 1, "{}:{}: seq {} breaks the sequence", path.display(), count + 1, event.seq);
+        let seq = first + count;
+        let event: Event = serde_json::from_slice(&line).with_context(|| format!("{}:{seq}: bad event", path.display()))?;
+        ensure!(event.seq == seq, "{}:{seq}: seq {} breaks the sequence", path.display(), event.seq);
         count += 1;
         len += n as u64;
         if !keep(event) {
@@ -467,14 +494,78 @@ mod tests {
         let broken = read_before(&gap, None, 200).err().map(|e| format!("{e:#}"));
         let headless = dir.join("headless.jsonl");
         fs::write(&headless, format!("{new_line}\n")).unwrap();
+        let forward_headless = read(&headless, 2, 200).is_err();
         let headless = (read_before(&headless, None, 200).err().map(|e| format!("{e:#}")), read_before(&headless, Some(3), 200).is_err());
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((newest, page, older, none), (vec![4, 5], vec![2, 3], vec![1, 2], vec![]));
         assert_eq!(all, forward);
         assert_eq!(all[1].kind, Kind::Text { text: long });
-        assert!(broken.as_ref().is_some_and(|e| e.contains("seq 1 at byte 0 breaks the sequence")), "{broken:?}");
-        assert!(headless.0.as_ref().is_some_and(|e| e.contains("the first event has seq Some(3), not 1")), "{headless:?}");
-        assert!(headless.1, "a page that reads down to byte 0 checks the start too");
+        assert!(broken.as_ref().is_some_and(|e| e.contains(":2: seq 3 breaks the sequence")), "{broken:?}");
+        assert!(headless.0.as_ref().is_some_and(|e| e.contains(":1: seq 3 breaks the sequence")), "{headless:?}");
+        assert!(headless.1 && forward_headless, "a page that starts at byte 0 checks the start too");
+    }
+
+    #[test]
+    fn a_page_anywhere_reads_only_its_own_events() {
+        let dir = crate::repo_tmp("store-find");
+        let path = dir.join("t.jsonl");
+        let line = |seq: u64, good: bool| format!("{{\"seq\":{seq},\"at\":{},\"type\":\"text\",\"text\":\"{}\"}}\n", if good { "1" } else { "bad" }, "a".repeat(seq as usize * 37 % 900));
+        let n = 300;
+        for first in [1, 2, 7, 150, 296, 300] {
+            let page = first..(first + 5).min(n + 1);
+            fs::write(&path, (1..=n).map(|seq| line(seq, page.contains(&seq))).collect::<String>()).unwrap();
+            let seqs = |events: anyhow::Result<Vec<Event>>| events.unwrap().iter().map(|e| e.seq).collect::<Vec<_>>();
+            let want: Vec<u64> = page.clone().collect();
+            assert_eq!(seqs(read(&path, first - 1, want.len())), want, "read after {}", first - 1);
+            assert_eq!(seqs(read_before(&path, Some(page.end), want.len())), want, "read before {}", page.end);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn text_under_the_names_of_encoded_bytes_is_kept() {
+        let text = "这是普通文本。".repeat(5);
+        let words = "plain words, not bytes ".repeat(9);
+        let output = json!([{"uri": "notes:1", "mimeType": "text/plain", "blob": text}, {"type": "image", "mimeType": "image/png", "data": words}, {"uri": "notes:2", "mimeType": "text/plain", "blob": "key=value\n".repeat(7)}, {"uri": "notes:3", "mimeType": "text/plain", "blob": "identifier".repeat(8)}, {"type": "image", "mimeType": "image/png", "data": "a".repeat(65)}]);
+        let tool: Tool = serde_json::from_value(json!({"id": "t1", "output": output})).unwrap();
+        let event = fit(Event { seq: 1, at: 1, kind: Kind::Tool(tool.clone()) }).unwrap();
+        assert_eq!(event.kind, Kind::Tool(tool));
+    }
+
+    #[test]
+    fn image_bytes_in_a_tool_call_are_neither_stored_nor_sent() {
+        let dir = crate::repo_tmp("store-image");
+        let (path, old) = (dir.join("t.jsonl"), dir.join("old.jsonl"));
+        let bytes = "iVBORw0KGgoA".repeat(20_000);
+        let tool: Tool = serde_json::from_value(json!({
+            "id": "t1",
+            "input": {"type": "image", "data": bytes},
+            "output": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": bytes}}, {"type": "text", "text": bytes}],
+            "content": [
+                {"type": "content", "content": {"type": "image", "mimeType": "image/png", "data": bytes}},
+                {"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///a.bin", "blob": bytes}}},
+                {"type": "content", "content": {"type": "text", "text": bytes}},
+            ],
+        }))
+        .unwrap();
+        let kinds = [Kind::Tool(tool.clone()), Kind::Permission { id: "p".into(), tool: Some(Box::new(tool)), options: Vec::new(), outcome: None }];
+        let appended = Thread::open(&path).unwrap().append_all(kinds.to_vec()).unwrap();
+        let stored = read(&path, 0, 200).unwrap();
+        let raw: String = kinds.into_iter().zip(1..).map(|(kind, seq)| serde_json::to_string(&Event { seq, at: appended[0].at, kind }).unwrap() + "\n").collect();
+        fs::write(&old, raw).unwrap();
+        let sent = crate::protocol::fit_page(read(&old, 0, 200).unwrap(), true, crate::server::PAGE_BYTES, 64).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((&stored, &sent), (&appended, &appended), "written, read back and read from a thread of an older Core are the same");
+        let note = json!("[cut 240000 bytes]");
+        for (event, at) in appended.iter().zip(["", "/tool"]) {
+            let v = serde_json::to_value(event).unwrap();
+            for cut in ["/output/0/source/data", "/content/0/content/data", "/content/1/content/resource/blob"] {
+                assert_eq!(v.pointer(&format!("{at}{cut}")), Some(&note), "{cut}");
+            }
+            for kept in ["/input/data", "/output/1/text", "/content/2/content/text"] {
+                assert_eq!(v.pointer(&format!("{at}{kept}")), Some(&json!(bytes)), "{kept}");
+            }
+        }
     }
 
     #[test]

@@ -49,7 +49,7 @@ const SANITIZED: ThreadEvent[] = [
   }),
 ];
 
-/** A finished turn whose work ends in a reply, then a turn that runs a command now. */
+/** A finished turn that ends in a reply, then a turn that runs a command now. */
 const WORK: ThreadEvent[] = [
   at({ type: "user", text: "Ship it" }),
   at({ type: "thought", text: "Plan ", at: 1_000 }),
@@ -62,6 +62,9 @@ const WORK: ThreadEvent[] = [
   at({ type: "user", text: "Again", at: 80_000 }),
   at({ type: "tool", id: "w4", title: "cargo test", kind: "execute", status: "in_progress", at: 81_000 }),
 ].map((e, i) => ({ ...e, seq: i + 1 }));
+
+/** One turn of 600 calls, far more than a page. */
+const TURN: ThreadEvent[] = [{ type: "user", text: "Do it all" }, ...Array.from({ length: 600 }, (_, i) => ({ type: "tool", id: `call${i + 1}`, title: `Read ${i + 1}.rs`, kind: "read", status: "completed" }))].map((e, i) => ({ ...e, seq: i + 1, at: 0 }) as ThreadEvent);
 
 /** A turn whose call starts on the page before the one with its update and reply. */
 const SPLIT: ThreadEvent[] = [
@@ -206,8 +209,8 @@ const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   tall: { all: TALL, page: 200 },
   mixed: { all: MIXED, page: 200 },
   crowd: { all: CROWD, page: 200 },
-  work: { all: WORK, page: 8 },
   split: { all: SPLIT, page: 3 },
+  turn: { all: TURN, page: 200 },
 };
 
 /** One finished turn of two messages for the message actions; the scenario's suffix picks how Core answers. */

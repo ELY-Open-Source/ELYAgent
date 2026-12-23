@@ -216,6 +216,8 @@ export class Core {
   /** Each thread's page read in flight, by the first event it reads before. */
   private reading = new Map<string, number>();
   private filling = new Map<string, Promise<boolean>>();
+  /** Each thread being filled: settles when its read under way has ended, false when that dropped the link. */
+  private landing = new Map<string, { page: Promise<boolean>; settle: (ok: boolean) => void }>();
   /** Sessions confirmed on this connection (id -> latest snapshot); cleared on hello and removed only by delete pushes. */
   private confirmed = new Map<string, Session>();
   /** Sessions deleted on this connection so stale replies or snapshots never resurrect them. */
@@ -323,9 +325,10 @@ export class Core {
     return view;
   }
 
-  /** Settles once the reads that catch the view up have ended (at once when none runs). */
-  filled(view: ThreadView): Promise<boolean> {
-    return this.filling.get(`${view.session}/${view.thread}`) ?? Promise.resolve(true);
+  /** Settles once the read under way has ended (at once when none runs), false when it dropped the link; a running thread always has more to read, so catching up may never end. */
+  arrived(view: ThreadView): Promise<boolean> {
+    const key = `${view.session}/${view.thread}`;
+    return this.landing.get(key)?.page ?? this.filling.get(key) ?? Promise.resolve(true);
   }
 
   /** Opens the thread: reads it after its last event, which also makes it the thread Core pushes, now and after every reconnect. */
@@ -627,6 +630,7 @@ export class Core {
   private fill(view: ThreadView): Promise<boolean> {
     const key = `${view.session}/${view.thread}`;
     const opened = this.opened;
+    if (!this.landing.has(key)) this.landing.set(key, deferred());
     const run = (this.filling.get(key) ?? Promise.resolve(true)).then(async () => {
       for (;;) {
         if (this.opened !== opened) return true;
@@ -635,9 +639,10 @@ export class Core {
           const last = view.last();
           const page = checked(await this.call("thread.read", { session: view.session, thread: view.thread, after: last }));
           if (this.opened !== opened) return true;
+          if (page.length && ((last !== null && page[0].seq !== last + 1) || !contiguous(page))) throw new Error(`a page after ${last} did not continue the thread`);
           const continuous = view.page(page);
+          this.land(key);
           if (!page.length && continuous) return true;
-          if (page.length && view.last() === last) throw new Error(`a page after ${last} did not continue the thread`);
         } catch (e) {
           if (this.opened !== opened) {
             console.warn(`core: reading ${key} failed after it was left: ${e}`);
@@ -645,6 +650,7 @@ export class Core {
           }
           if (e instanceof Failed && (e.failure.kind === "session_not_found" || e.failure.kind === "thread_not_found")) {
             console.warn(`core: reading ${key} failed: ${e.failure.kind}`);
+            this.land(key);
             return true;
           }
           console.error(`core: reading ${key} failed, dropping the connection: ${e}`);
@@ -654,7 +660,18 @@ export class Core {
       }
     });
     this.filling.set(key, run);
+    void run.then((ok) => {
+      if (ok && this.filling.get(key) !== run) return;
+      this.landing.get(key)?.settle(ok);
+      this.landing.delete(key);
+    });
     return run;
+  }
+
+  /** Lets those waiting for the read under way go on; the next ones wait for the next read. */
+  private land(key: string): void {
+    this.landing.get(key)?.settle(true);
+    this.landing.set(key, deferred());
   }
 
   /** Closes a link; NSH's close rejects when the close handshake fails, and the read side ends the link either way. */
@@ -665,6 +682,11 @@ export class Core {
       .then(() => link.close())
       .catch((e) => console.warn(`core: closing the connection failed: ${e}`));
   }
+}
+
+function deferred(): { page: Promise<boolean>; settle: (ok: boolean) => void } {
+  let settle!: (ok: boolean) => void;
+  return { page: new Promise((done) => (settle = done)), settle };
 }
 
 async function readCore(): Promise<{ port: number; token: string }> {

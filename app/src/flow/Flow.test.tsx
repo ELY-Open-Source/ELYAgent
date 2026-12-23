@@ -213,68 +213,49 @@ test("multi-line tool titles prefer input.description or the first non-empty lin
   expect(app.shows("id:tool-icon:m2")).toBe(true);
 });
 
-test("a turn's work folds under one line: done it sums the turn up and keeps the reply outside, live it shows the running call", async () => {
-  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "work" } });
-  await app.waitFor("id:work:thought:2:toggle");
-  const done = "Worked for 8s · Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed";
-  expect(app.shows(`text:${done}`)).toBe(true);
-  expect(app.accessibility("id:work:thought:2:toggle")!.expanded).toBe(false);
-  expect(app.shows("id:work-failed:work:thought:2")).toBe(true);
-  expect(app.shows("id:tool:w1")).toBe(false);
-  expect(app.shows("text:Done, tests pass.")).toBe(true);
-
-  expect(app.shows("id:working:work:tool:10")).toBe(true);
-  expect(app.shows("id:working:work:tool:10 >> text:cargo test")).toBe(true);
-  expect(app.shows("id:tool:w4")).toBe(false);
-
-  await app.press("id:work:thought:2:toggle");
-  await app.waitFor("id:tool:w1");
-  expect(app.shows("text:Plan the change")).toBe(true);
-  expect(app.shows("text:Editing now.")).toBe(true);
-  expect(app.accessibility("id:work:thought:2:toggle")!.expanded).toBe(true);
-  await app.press("id:work:thought:2:toggle");
-  await app.waitUntil(() => !app.shows("id:tool:w1"));
+test("A109: only tool calls fold: thoughts, text and replies show, each call is a closed row, and the running one glows above the working line", async () => {
+  for (const view of [VIEW, { width: 390, height: 844, platform: "ios" } as const]) {
+    const app = await open("./Flow.fixture.tsx", { ...view, storage: { scenario: "work" } });
+    await app.waitFor("id:tool:w4");
+    for (const text of ["Plan the change", "Editing now.", "Done, tests pass."]) expect([text, app.shows(`text:${text}`)]).toEqual([text, true]);
+    for (const id of ["w1", "w2", "w3", "w4"]) expect([id, app.accessibility(`id:tool:${id}`)!.expanded]).toEqual([id, false]);
+    const tops = ["id:thought:2", "id:tool:w1", "id:text:text:5", "id:tool:w2", "id:tool:w3", "id:text:text:8", "id:tool:w4", "id:working"].map((at) => app.layout(at)!.y);
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    expect(app.shows("id:failed:w3")).toBe(true);
+    expect(app.shows("id:running:w4 >> text:cargo test")).toBe(true);
+    expect(app.shows("id:working >> text:Working")).toBe(true);
+  }
 });
 
-test("a Worker thread with no status event loaded runs: its live work glows without the session's status", async () => {
+test("a Worker thread with no status event loaded runs: its running call and working line glow without the session's status", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "worker" } });
-  await app.waitFor("id:working:work:tool:10");
-  expect(app.shows("id:working:work:tool:10 >> text:cargo test")).toBe(true);
-  expect(app.accessibility("id:work:tool:10:toggle")!.expanded).toBe(false);
+  await app.waitFor("id:running:w4");
+  expect(app.shows("id:working")).toBe(true);
 });
 
-test("a call left running when its turn got stuck does not glow, and its work stays open", async () => {
+test("a call left running when its turn got stuck does not glow", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "stale" } });
   await app.waitFor("id:tool:s1");
-  expect(app.accessibility("id:work:tool:2:toggle")!.expanded).toBe(true);
   expect(app.shows("id:running:s1")).toBe(false);
-  expect(app.shows("id:working:work:tool:2")).toBe(false);
+  expect(app.shows("id:working")).toBe(false);
 });
 
-test("a work row without its user message shows no duration; opened by hand it stays open when an older page joins into its first thought", async () => {
-  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "work-offline" } });
-  await app.waitFor("id:work:thought:3:toggle");
-  expect(app.shows("text:Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed")).toBe(true);
-  expect(app.accessibility("id:work:thought:3:toggle")!.expanded).toBe(false);
-  await app.press("id:work:thought:3:toggle");
-  await app.waitFor("id:tool:w1");
-  await app.press("id:reconnect");
-  await app.waitFor("id:work:thought:2:toggle");
-  expect(app.accessibility("id:work:thought:2:toggle")!.expanded).toBe(true);
-  expect(app.shows("text:Plan the change")).toBe(true);
-  expect(app.shows("text:Worked for 8s · Edited 1 file · Ran 1 command · Read 1 file · 1 thought · 1 failed")).toBe(true);
+test("A110: a page inside a long turn fills the window and reads no older page on its own, though the turn starts far above", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "turn" } });
+  await app.waitFor("id:tool:call600");
+  await app.wait(500);
+  expect(app.shows("text:older:0")).toBe(true);
+  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.scroll("id:flow", -1000);
+  expect(app.shows("text:older:1")).toBe(true);
 });
 
 test("a tool call opened by hand stays open when its start arrives in an older page", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "split-offline" } });
-  await app.waitFor("id:work:text:3:toggle");
-  await app.press("id:work:text:3:toggle");
   await app.waitFor("id:tool:c1");
   await app.press("id:tool:c1");
   await app.waitFor("id:output:c1");
   await app.press("id:reconnect");
-  await app.waitFor("id:work:tool:2:toggle");
-  expect(app.accessibility("id:work:tool:2:toggle")!.expanded).toBe(true);
+  await app.waitFor("text:Build it");
   expect(app.accessibility("id:tool:c1")!.expanded).toBe(true);
   expect(app.shows("id:command:c1")).toBe(true);
   expect(app.shows("id:output:c1")).toBe(true);
@@ -282,35 +263,44 @@ test("a tool call opened by hand stays open when its start arrives in an older p
 
 test("an opened call shows by kind: a command with its output and exit code, a real diff, a search result; a failed edit adds its output", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "kinds" } });
-  await app.waitFor("id:work:tool:2:toggle");
-  for (const id of ["k1", "k2", "k3", "k4", "k5", "k6"]) {
-    if (!app.shows(`id:tool:${id}`)) await app.press("id:work:tool:2:toggle");
+  /** Opens one call, checks it, and closes it again, so each row stays in the window. */
+  const opened = async (id: string, ready: string, check: () => void) => {
     await app.waitFor(`id:tool:${id}`);
     await app.press(`id:tool:${id}`);
-  }
-  await app.waitFor("id:exit:k1");
-  expect(app.shows("id:command:k1 >> text:cargo test")).toBe(true);
-  expect(app.shows("id:output:k1 >> text:error: 1 test failed")).toBe(true);
-  expect(app.shows("id:output:k1 >> text:Exit code 2")).toBe(false);
-  expect(app.shows("text:Exit code 2")).toBe(true);
-  expect(app.accessibility("id:diff:k2:0")!.label).toBe("Diff for src/a.rs");
-  expect(app.shows("text:src/b.rs")).toBe(true);
-  expect(app.shows("id:output:k2")).toBe(false);
-  expect(app.shows("id:input:k2")).toBe(false);
-  expect(app.shows("id:output:k3 >> text:Results")).toBe(true);
-  expect(app.shows("id:input:k3")).toBe(false);
-  expect(app.shows("id:diff:k4:0")).toBe(true);
-  expect(app.shows("id:output:k4 >> text:file changed on disk")).toBe(true);
-  expect(app.shows("id:path:k5") && app.shows("text:src/A.rs") && !app.shows("text:SRC/A.RS")).toBe(true);
-  expect(app.shows("id:output:k6 >> text:1801 earlier lines")).toBe(true);
-  expect(app.texts().some((x) => x.startsWith("1802\n") && x.endsWith("\n2001"))).toBe(true);
-  expect(app.shows("id:exit:k6")).toBe(false);
+    await app.waitFor(ready);
+    check();
+    await app.press(`id:tool:${id}`);
+    await app.waitUntil(() => !app.shows(ready));
+  };
+  await opened("k1", "id:exit:k1", () => {
+    expect(app.shows("id:command:k1 >> text:cargo test")).toBe(true);
+    expect(app.shows("id:output:k1 >> text:error: 1 test failed")).toBe(true);
+    expect(app.shows("id:output:k1 >> text:Exit code 2")).toBe(false);
+    expect(app.shows("text:Exit code 2")).toBe(true);
+  });
+  await opened("k2", "id:diff:k2:0", () => {
+    expect(app.accessibility("id:diff:k2:0")!.label).toBe("Diff for src/a.rs");
+    expect(app.shows("id:output:k2")).toBe(false);
+    expect(app.shows("id:input:k2")).toBe(false);
+  });
+  await opened("k3", "id:output:k3", () => {
+    expect(app.shows("id:output:k3 >> text:Results")).toBe(true);
+    expect(app.shows("id:input:k3")).toBe(false);
+  });
+  await opened("k4", "id:diff:k4:0", () => {
+    expect(app.shows("text:src/b.rs")).toBe(true);
+    expect(app.shows("id:output:k4 >> text:file changed on disk")).toBe(true);
+  });
+  await opened("k5", "id:path:k5", () => expect(app.shows("text:src/A.rs") && !app.shows("text:SRC/A.RS")).toBe(true));
+  await opened("k6", "id:output:k6", () => {
+    expect(app.shows("id:output:k6 >> text:1801 earlier lines")).toBe(true);
+    expect(app.texts().some((x) => x.startsWith("1802\n") && x.endsWith("\n2001"))).toBe(true);
+    expect(app.shows("id:exit:k6")).toBe(false);
+  });
 });
 
 test("T165 a tool row tells a command's exit code and time, also on success, and an edit's line counts; terminal output reads as text", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "kinds" } });
-  await app.waitFor("id:work:tool:2:toggle");
-  if (!app.shows("id:tool:k7")) await app.press("id:work:tool:2:toggle");
   await app.waitFor("id:tool:k7");
   expect(app.shows("id:tool-facts:k1") && app.texts().includes("Exit code 2 · 0s")).toBe(true);
   expect(app.shows("id:tool-facts:k2") && app.texts().includes("+1 -0")).toBe(true);
@@ -377,13 +367,13 @@ test("a missing checkpoint that answers after the thread went idle is read again
   await app.waitFor("text:reads:7,8,7");
 });
 
-test("a Goal retry starts its own turn under a rule: its own work, and its own changes by the next number", async () => {
+test("a Goal retry starts its own turn under a rule: its own calls, and its own changes by the next number", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "retry" } });
   await app.waitFor("id:changes:8");
   expect(app.shows("id:retry:5")).toBe(true);
   expect(app.shows("id:changes:7")).toBe(true);
   expect(app.shows("text:reads:7,8")).toBe(true);
-  expect(app.shows("id:work:tool:3") && app.shows("id:work:tool:6")).toBe(true);
+  expect(app.shows("id:tool:r1") && app.shows("id:tool:r2")).toBe(true);
 });
 
 test("a Goal waiting to retry shows when it tries next under the live retry rule, and the line leaves once the turn settles", async () => {

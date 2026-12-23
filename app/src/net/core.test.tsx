@@ -437,3 +437,86 @@ test("T133 T23③: a write that throws at once fails the call and leaves no repl
   expect((core as unknown as { waiting: Map<number, unknown> }).waiting.size).toBe(0);
   core.close();
 });
+
+test("A110: a Worker opens after one page of its session's main thread, though that thread runs and every read of it finds more", async () => {
+  const fake = new FakeCore();
+  fake.append(50);
+  fake.append(3, "w");
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  // A running thread on a slow link: each read of main finds events written while the one before was on its way.
+  const grow = (_id: number, params: { thread: string }) => {
+    if (params.thread === "main") fake.append(1);
+    fake.faults.push(grow);
+    return null;
+  };
+  fake.faults.push(grow);
+  const main = core.watch(SESSION, "main");
+  expect(await core.arrived(main)).toBe(true);
+  expect(main.last() !== null).toBe(true);
+  const worker = core.watch(SESSION, "w");
+  await until(() => worker.last() === 3);
+  const held = main.last();
+  core.watch(SESSION, "main");
+  await until(() => main.last()! > held!);
+  core.close();
+  expect(main.events().map((e) => e.seq)).toEqual(Array.from({ length: main.last()! - main.first()! + 1 }, (_, i) => main.first()! + i));
+});
+
+test("A110: arrived tells a refused page from an added one, and asking again and again keeps nothing waiting", async () => {
+  const fake = new FakeCore();
+  fake.append(4);
+  const core = new Core(fake.dial, async () => {});
+  core.run();
+  await until(() => core.state() === "open");
+  const gap = [fake.events[1], fake.events[3]];
+  fake.faults.push((id) => ({ type: "reply", id, reply: { method: "thread.read", result: gap } }));
+  const main = core.watch(SESSION, "main");
+  expect(await core.arrived(main)).toBe(false);
+  await until(() => main.last() === 4);
+  for (let i = 0; i < 100; i++) expect(await core.arrived(main)).toBe(true);
+  expect((core as unknown as { landing: Map<string, unknown> }).landing.size).toBe(0);
+  core.close();
+});
+
+test("A110: arrived settles with the read under way, whatever its answer and however many reads wait behind it", async () => {
+  const events = (fake: FakeCore, ...at: number[]) => at.map((i) => fake.events[i]);
+  const page = (result: unknown) => ({ reply: { method: "thread.read", result } });
+  const fail = (kind: string) => ({ error: { kind, message: kind } });
+  /** Each answer to the read under way, and whether it keeps the link; a push moves the thread to 4 before it. */
+  const answers: [string, (fake: FakeCore) => object, boolean][] = [
+    ["an empty page", () => page([]), true],
+    ["the next page", (fake) => page(events(fake, 1, 2)), true],
+    ["no such thread", () => fail("thread_not_found"), true],
+    ["no such session", () => fail("session_not_found"), true],
+    ["a page with a gap", (fake) => page(events(fake, 1, 3)), false],
+    ["a page that starts late", (fake) => page(events(fake, 2, 3)), false],
+    ["a page already held", (fake) => page(events(fake, 0)), false],
+    ["a store error", () => fail("store"), false],
+  ];
+  for (const [name, answer, kept] of answers) for (const queued of [0, 1, 3]) for (const pushed of [false, true]) {
+    const fake = new FakeCore();
+    fake.append(1);
+    const core = new Core(fake.dial, async () => {});
+    core.run();
+    await until(() => core.state() === "open");
+    const main = core.watch(SESSION, "main");
+    await until(() => main.last() === 1);
+    await core.arrived(main);
+    const [link] = fake.links;
+    let id = 0;
+    fake.faults.push((n) => void (id = n), ...Array.from({ length: 8 }, () => () => undefined));
+    const fill = (core as unknown as { fill: (view: typeof main) => Promise<boolean> }).fill.bind(core);
+    for (let i = 0; i <= queued; i++) void fill(main);
+    await until(() => id > 0);
+    const arrived = core.arrived(main);
+    if (!pushed) link.watch = null;
+    fake.append(3);
+    const body = answer(fake);
+    link.push({ type: "error" in body ? "fail" : "reply", id, ...body });
+    const got = await Promise.race([arrived, new Promise((done) => setTimeout(() => done("waits"), 500))]);
+    expect([name, queued, pushed, got]).toEqual([name, queued, pushed, kept]);
+    core.close();
+  }
+}, 60_000);

@@ -14,7 +14,7 @@
 | 项 | Lody | T3 Code | Ely 现状 | Ely 目标 |
 | --- | --- | --- | --- | --- |
 | 行类型 | text、thought、tool_call、image、file、plan、subagent_task、system_notice、agent 切换分隔线、错误横幅（`packages/components/src/components/ai-gui/view.tsx`） | 18 种 | 4 种 | 加思考、计划、改动、状态、错误（T78–T80）；审批卡在输入区（T82） |
-| 工具分组 | 相邻 thought 与工具并成 activity group，标题按类计数「Ran 3 commands · Read 2 files」；一轮结束整段折成「Worked for 12s」，运行中「Working」（`assistant-turn-render-blocks.ts`） | 「工作了 3 分钟」带编辑数和失败标记 | 每个调用一行，展开是原始 JSON | 一轮一个工作组，最终回答在组外（T78） |
+| 工具分组 | 相邻 thought 与工具并成 activity group，标题按类计数「Ran 3 commands · Read 2 files」；一轮结束整段折成「Worked for 12s」，运行中「Working」（`assistant-turn-render-blocks.ts`） | 「工作了 3 分钟」带编辑数和失败标记 | 每个调用一行，展开是原始 JSON | 每个调用一行，思考与文字直接显示，没有外层折叠（A109，用户 2026-12-23；此前一轮一个工作组，T78） |
 | 最终回答 | 只露出最后一段连续正文；中断或无回答的轮保持展开 | 组外 | — | 同 Lody |
 | 工具渲染 | 动词时态 Reading→Read；命令高亮 + 输出 + Exit N；diff 用 `@pierre/diffs`；搜索等宽原文（`tool-call-detail.tsx`） | 按类型 | diff 压成纯文本 | 命令、真 diff、搜索/读取（T79） |
 | 运行指示 | `.agent-shimmer`：60% 宽渐变带 `translateX(-100%→167%)`，2.2 s linear，只动 transform，减弱动效关闭（`packages/components/src/style/index.css`） | — | 无 | 微光 + 呼吸点（T77） |

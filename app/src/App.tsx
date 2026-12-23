@@ -278,7 +278,7 @@ function App(props: { prefs: PrefsStore }) {
     const prevMain = mainNav();
     const sameMain = prevMain !== null && prevMain.selection.machine === next.machine && prevMain.selection.session === next.session;
     if (next.thread !== "main") {
-      // Core pushes one thread per connection: let the main thread's reads end, then move the watch to the Worker.
+      // Core pushes one thread per connection: let the main thread's next page arrive, then move the watch to the Worker.
       const current = mainView();
       const main = sameMain && current ? current : target.watch(next.session, "main");
       batch(() => {
@@ -289,7 +289,7 @@ function App(props: { prefs: PrefsStore }) {
         nav.set(nextNav);
         view.set(target.view(next.session, next.thread));
       });
-      void target.filled(main).then((ok) => {
+      void target.arrived(main).then((ok) => {
         if (nav() !== nextNav) return;
         if (!ok) console.warn(`app: reading main of ${next.session} failed before watching ${next.thread}; it fills when watched again`);
         target.watch(next.session, next.thread);

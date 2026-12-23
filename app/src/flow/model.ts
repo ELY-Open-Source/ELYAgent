@@ -6,26 +6,22 @@ import type { Tool } from "../protocol/Tool";
 
 export type ToolKind = NonNullable<Tool["kind"]>;
 
-/** One block of the flow; `key` stays the same as events stream into it, `first`/`last` (`from`/`to` for text) are the seqs of its first and latest events, `end` the latter's time and a tool's `start` the former's. */
+/** One block of the flow; `key` stays the same as events stream into it, `first`/`last` (`from`/`to` for text) are the seqs of its first and latest events; a tool's `start` and `end` are their times. */
 export type Block =
-  | { type: "user"; key: string; text: string; at: number; turn: number | null }
-  | { type: "retry"; key: string; at: number; turn: number }
-  | { type: "text"; key: string; text: string; from: number; to: number; end: number }
-  | { type: "thought"; key: string; text: string; first: number; last: number; end: number }
+  | { type: "user"; key: string; text: string; turn: number | null }
+  | { type: "retry"; key: string; turn: number }
+  | { type: "text"; key: string; text: string; from: number; to: number }
+  | { type: "thought"; key: string; text: string; first: number; last: number }
   | { type: "tool"; key: string; tool: Tool; first: number; last: number; start: number; end: number }
-  | { type: "consult"; key: string; role: string; ms: number; first: number; last: number; end: number }
+  | { type: "consult"; key: string; role: string; ms: number; first: number }
   | { type: "plan"; key: string; steps: readonly Step[]; first: number; last: number }
   | { type: "done"; key: string; last: number }
   | { type: "error"; key: string; last: number; reason: Reason };
 
-/** A turn's work: its tool calls, thoughts, consults and the text between them, spanning seqs `first` to `last`; `start` is the time of its user message, null while that message is not loaded; `answered` when a reply follows it and no error ended the turn. */
-export type Work = { type: "work"; key: string; items: readonly Done[]; first: number; last: number; start: number | null; end: number; answered: boolean };
-/** What a turn's work holds. */
-export type Done = Extract<Block, { type: "text" | "thought" | "tool" | "consult" }>;
 /** Where a finished turn's file changes show, keyed by `turn`, the number Core gave it, so an older page loading above keeps the row; `settled` once a later turn shows agent output, which comes only after the next turn's checkpoint. */
 export type Changes = { type: "changes"; key: string; turn: number; settled: boolean };
-/** A row of the flow: a user message, a turn's start without one (a Goal retry, or the head of a page), a turn's work, its plan, a reply, an error, Goal done, or the turn's file changes. */
-export type Row = Extract<Block, { type: "user" | "retry" | "text" | "plan" | "done" | "error" }> | Work | Changes;
+/** A row of the flow: a block, or a finished turn's file changes. */
+export type Row = Block | Changes;
 
 export type StuckKey = "flow.stuck.no_progress" | "flow.stuck.goal_limit" | "flow.stuck.needs_login" | "flow.stuck.mode_lost" | "flow.stuck.failed";
 /** Why a stuck session stopped: a copy key, and the raw detail when the key alone does not say it. */
@@ -58,22 +54,22 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
     const event = events[i];
     switch (event.type) {
       case "user":
-        out.push({ type: "user", key: `user:${event.seq}`, text: event.text, at: event.at, turn: event.turn ?? null });
+        out.push({ type: "user", key: `user:${event.seq}`, text: event.text, turn: event.turn ?? null });
         tools.clear();
         state.turn = event.turn ?? null;
         joining = null;
         break;
       case "text": {
         const last = out[out.length - 1];
-        if (joining === "text" && last?.type === "text") out[out.length - 1] = { ...last, text: last.text + event.text, to: event.seq, end: event.at };
-        else out.push({ type: "text", key: `text:${event.seq}`, text: event.text, from: event.seq, to: event.seq, end: event.at });
+        if (joining === "text" && last?.type === "text") out[out.length - 1] = { ...last, text: last.text + event.text, to: event.seq };
+        else out.push({ type: "text", key: `text:${event.seq}`, text: event.text, from: event.seq, to: event.seq });
         joining = "text";
         break;
       }
       case "thought": {
         const last = out[out.length - 1];
-        if (joining === "thought" && last?.type === "thought") out[out.length - 1] = { ...last, text: last.text + event.text, last: event.seq, end: event.at };
-        else out.push({ type: "thought", key: `thought:${event.seq}`, text: event.text, first: event.seq, last: event.seq, end: event.at });
+        if (joining === "thought" && last?.type === "thought") out[out.length - 1] = { ...last, text: last.text + event.text, last: event.seq };
+        else out.push({ type: "thought", key: `thought:${event.seq}`, text: event.text, first: event.seq, last: event.seq });
         joining = "thought";
         break;
       }
@@ -91,7 +87,7 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
         break;
       }
       case "consult":
-        out.push({ type: "consult", key: `consult:${event.seq}`, role: event.role, ms: event.ms, first: event.seq, last: event.seq, end: event.at });
+        out.push({ type: "consult", key: `consult:${event.seq}`, role: event.role, ms: event.ms, first: event.seq });
         joining = null;
         break;
       case "plan": {
@@ -107,7 +103,7 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
         if (event.status === "done") out.push({ type: "done", key: `done:${event.seq}`, last: event.seq });
         if (event.status === "running" && event.turn !== undefined && event.turn !== state.turn) {
           state.turn = event.turn;
-          out.push({ type: "retry", key: `retry:${event.seq}`, at: event.at, turn: event.turn });
+          out.push({ type: "retry", key: `retry:${event.seq}`, turn: event.turn });
           tools.clear();
         }
         joining = null;
@@ -165,21 +161,19 @@ export class BlockCache {
   }
 }
 
-/** The seq of a block's latest event. */
-export const lastSeq = (b: Done): number => (b.type === "text" ? b.to : b.last);
-const firstSeq = (b: Done): number => (b.type === "text" ? b.from : b.first);
+/** The seq a block starts at; a user message and a retry open their turn. */
+const startSeq = (b: Block): number => (b.type === "text" ? b.from : "first" in b ? b.first : "last" in b ? b.last : 0);
 
-/** Folds each turn (from a user message or a retry start) into rows: its work of tool calls, thoughts, consults and the text that started before the latest tool call or thought, so a consult that lands after the reply does not take it in; then its plan, the reply, errors and Goal done in order, and its file changes when it has a number and a tool call. Rows equal to `before`'s keep their identity. */
+/** Lays each turn out as rows: its blocks in the order they started, its plan after its last tool call or thought, and its file changes at its end when it has a number and a tool call. A changes row equal to one in `before` keeps its identity, as blocks do on their own. */
 export function rows(list: readonly Block[], before: readonly Row[] = []): Row[] {
-  const kept = new Map(before.map((r) => [r.key, r]));
+  const kept = new Map(before.flatMap((r) => (r.type === "changes" ? [[r.key, r] as const] : [])));
   const out: Row[] = [];
   let i = 0;
   const opens = (b: Block | undefined) => b?.type === "user" || b?.type === "retry";
   const said = list.findLastIndex((b) => b.type === "text" || b.type === "thought" || b.type === "tool" || b.type === "plan");
   while (i < list.length) {
-    const head = list[i];
-    if (head.type === "user" || head.type === "retry") {
-      out.push(head);
+    if (opens(list[i])) {
+      out.push(list[i]);
       i++;
       continue;
     }
@@ -188,58 +182,18 @@ export function rows(list: readonly Block[], before: readonly Row[] = []): Row[]
     const turn = list.slice(i, stop);
     let upTo = -1;
     for (const b of turn) if (b.type === "thought" || b.type === "tool") upTo = Math.max(upTo, b.last);
-    const items = turn.filter((b): b is Done => (b.type === "thought" || b.type === "tool" || b.type === "consult" || b.type === "text") && (b.type !== "text" || b.from < upTo));
-    const opener = list[i - 1];
-    if (items.length) {
-      const answered = turn.some((b) => b.type === "text" && b.from > upTo && b.text.trim() !== "") && !turn.some((b) => b.type === "error");
-      const work: Work = {
-        type: "work",
-        key: `work:${items[0].key}`,
-        items,
-        first: Math.min(...items.map(firstSeq)),
-        last: Math.max(...items.map(lastSeq)),
-        start: opener?.type === "user" || opener?.type === "retry" ? opener.at : null,
-        end: Math.max(...items.map((b) => b.end)),
-        answered,
-      };
-      const prev = kept.get(work.key);
-      const same = prev?.type === "work" && prev.answered === work.answered && prev.start === work.start && prev.end === work.end && prev.first === work.first && prev.last === work.last && prev.items.length === items.length && prev.items.every((b, k) => b === items[k]);
-      out.push(same ? prev : work);
-    }
+    for (const b of turn) if (b.type !== "plan" && startSeq(b) <= upTo) out.push(b);
     for (const b of turn) if (b.type === "plan") out.push(b);
-    for (const b of turn) if ((b.type === "text" && b.from > upTo) || b.type === "error" || b.type === "done") out.push(b);
-    if ((opener?.type === "user" || opener?.type === "retry") && opener.turn !== null && items.some((b) => b.type === "tool")) {
+    for (const b of turn) if (b.type !== "plan" && startSeq(b) > upTo) out.push(b);
+    const opener = list[i - 1];
+    if ((opener?.type === "user" || opener?.type === "retry") && opener.turn !== null && turn.some((b) => b.type === "tool")) {
       const key = `changes:${opener.turn}`;
       const settled = said > stop;
       const prev = kept.get(key);
-      out.push(prev?.type === "changes" && prev.turn === opener.turn && prev.settled === settled ? prev : { type: "changes", key, turn: opener.turn, settled });
+      out.push(prev?.settled === settled ? prev : { type: "changes", key, turn: opener.turn, settled });
     }
     i = stop;
   }
-  return out;
-}
-
-/** The order a work row's summary counts its tool calls in. */
-const KINDS: readonly ToolKind[] = ["edit", "delete", "move", "execute", "read", "search", "fetch", "think", "switch_mode", "other"];
-
-/** A work row's summary parts as copy keys and counts: tool calls by kind, thoughts, consults, then failed calls. */
-export function workCounts(items: readonly Done[]): { key: string; n: number }[] {
-  const kinds = new Map<ToolKind, number>();
-  let thoughts = 0;
-  let consults = 0;
-  let failed = 0;
-  for (const b of items) {
-    if (b.type === "thought") thoughts++;
-    if (b.type === "consult") consults++;
-    if (b.type !== "tool") continue;
-    const kind = b.tool.kind ?? "other";
-    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
-    if (b.tool.status === "failed") failed++;
-  }
-  const out = KINDS.filter((k) => kinds.has(k)).map((k) => ({ key: `flow.work.${k}`, n: kinds.get(k)! }));
-  if (thoughts) out.push({ key: "flow.work.thought", n: thoughts });
-  if (consults) out.push({ key: "flow.work.consult", n: consults });
-  if (failed) out.push({ key: "flow.work.failed", n: failed });
   return out;
 }
 

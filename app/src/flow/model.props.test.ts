@@ -62,7 +62,7 @@ function changesOf(list: readonly Row[]): Map<number, string> {
   const out = new Map<number, string>();
   let tools: number[] = [];
   for (const r of list) {
-    if (r.type === "work") tools = r.items.filter((b) => b.type === "tool").map((b) => (b.type === "tool" ? b.last : 0));
+    if (r.type === "tool") tools.push(r.last);
     else if (r.type === "changes") for (const k of tools) out.set(k, r.key);
     else if (r.type === "user" || r.type === "retry") tools = [];
   }
@@ -89,27 +89,19 @@ test("I59 property: a tool call in a page shows its turn's changes row with the 
   });
 });
 
-test("I59 property: each turn's tool calls, thoughts and consults fold into its work, its text after its last tool call or thought stays outside, and every block shows once", async () => {
+test("I59 property: every block is a row of its own, once and in the order it started, but a turn's plan, which follows its last tool call or thought", async () => {
   await forAll(400, (rng) => {
     const list = blocks(thread(rng, rng.int(1, 60)));
-    const out = rows(list);
-    const shown: string[] = [];
-    for (const r of out) {
-      if (r.type === "work") shown.push(...r.items.map(keyOf));
-      else if (r.type !== "changes") shown.push(r.key);
-      if (r.type !== "work") expect(["tool", "thought", "consult"].includes(r.type)).toBe(false);
-    }
-    expect([...shown].sort()).toEqual(list.map(keyOf).sort());
-    const inWork = new Set(out.flatMap((r) => (r.type === "work" ? r.items.map(keyOf) : [])));
-    let start = 0;
-    for (let i = 0; i <= list.length; i++) {
-      if (i < list.length && list[i].type !== "user" && list[i].type !== "retry") continue;
-      const turn = list.slice(start, i);
-      let upTo = -1;
-      for (const b of turn) if (b.type === "tool" || b.type === "thought") upTo = Math.max(upTo, b.last);
-      for (const b of turn) if (b.type === "text") expect(inWork.has(b.key)).toBe(b.from < upTo);
-      start = i + 1;
-    }
+    const out = rows(list).filter((r) => r.type !== "changes");
+    const seqOf = (key: string) => Number(key.split(":").at(-1));
+    expect(out.map(keyOf).sort()).toEqual(list.map(keyOf).sort());
+    const plain = out.filter((r) => r.type !== "plan").map((r) => seqOf(r.key));
+    expect(plain).toEqual([...plain].sort((a, b) => a - b));
+    out.forEach((r, i) => {
+      if (r.type !== "plan") return;
+      const end = out.findIndex((x, k) => k > i && (x.type === "user" || x.type === "retry"));
+      expect(out.slice(i + 1, end < 0 ? undefined : end).some((x) => x.type === "tool" || x.type === "thought")).toBe(false);
+    });
   });
 });
 
