@@ -90,7 +90,7 @@ export function createAutomations(deps: AutomationsDeps) {
   const show = (on: boolean) => {
     open.set(on);
     if (!on) creating.set(null);
-    else {
+    else if (configurable) {
       const id = home();
       if (id) void deps.fetchAgents(id).catch((e: unknown) => console.error(`automations: agents.list on ${id} failed: ${e}`));
     }
@@ -104,6 +104,6 @@ export function createAutomations(deps: AutomationsDeps) {
     /** How many automations the machines hold. */
     count: () => deps.machines().reduce((n, m) => n + entries(m.machine.id).length, 0),
     /** Whether the machine's session is a run of one of its automations; runs stay out of folder groups. */
-    isRun: (machine: string, s: Parameters<typeof isRun>[0]) => isRun(s, entries(machine)),
+    isRun: (machine: string, s: Parameters<typeof isRun>[0]) => isRun(s, entries(machine), deps.coreFor(machine)?.automationsError() != null),
   };
 }

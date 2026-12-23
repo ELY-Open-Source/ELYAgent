@@ -8,7 +8,8 @@ import type { FollowupTurn } from "../protocol/FollowupTurn";
 import { space, type } from "../ui/tokens";
 import { DockPanel } from "./DockPanel";
 import { DOCK, dockMax, dockWidth, type PanelMode } from "./model";
-import { FollowupStore, type FollowupPick, type FollowupTarget } from "./followup";
+import { FollowupStore, type FollowupPick } from "./followup";
+import type { FilesTarget } from "./files";
 import { FollowupPanel } from "./FollowupPanel";
 
 const AGENTS: AgentInfo[] = [
@@ -58,7 +59,7 @@ function Fixture() {
   const cursors = new Map<string, number>();
   let releasePending: (() => void) | null = null;
 
-  const onAsk = async (target: FollowupTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick): Promise<Answer> => {
+  const onAsk = async (target: FilesTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick): Promise<Answer> => {
     const sid = target.session;
     lastPick.set(JSON.stringify(pick));
     lastAsked.set(JSON.stringify({ session: sid, question }));

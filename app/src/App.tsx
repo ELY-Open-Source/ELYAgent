@@ -1,21 +1,21 @@
-import { batch, cleanup, computed, createAnimatedValue, effect, keymap, lifecycle, mount, platform, reduceMotion, setAccessibilityFocus, signal, Storage, untracked, View, type ViewRef } from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, keymap, lifecycle, mount, platform, reduceMotion, signal, Storage, untracked, View } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { createAutomations } from "./automations/view";
 import { DesktopLayout } from "./chrome/DesktopLayout";
+import { createSettingsDoor } from "./chrome/settingsDoor";
 import { WINDOW_BAR_H } from "./chrome/WindowBar";
 import type { Attach } from "./protocol/Attach";
 import { caret } from "./composer/Composer";
 import { createComposerState } from "./composer/state";
 import { createSessionComposer } from "./composer/SessionComposer";
 import { Flow } from "./flow/Flow";
-import { CONTINUE } from "./flow/model";
 import { MobileOnboarding } from "./mobile/MobileOnboarding";
 import { MobileShell } from "./mobile/MobileShell";
 import { WorkerStrip } from "./mobile/WorkerStrip";
 import { machineCatalogs } from "./net/catalog";
 import { createNotify } from "./net/notify";
-import { createUpdates, nshSource } from "./net/update";
+import { checkOnce, createUpdates, nshSource } from "./net/update";
 import type { ThreadView } from "./net/core";
 import { useDesktopCoreLauncher } from "./net/desktopCore";
 import { createLinkStatus } from "./net/linkStatus";
@@ -27,19 +27,19 @@ import { FollowupStore } from "./panel/followup";
 import { DOCK, dockMax, dockOver, dockWidth, type PanelMode } from "./panel/model";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
-import { createMachineRpc, createSessionActions } from "./session/actions";
-import { newDraft } from "./session/draft";
+import { createContinue, createMachineRpc, createSessionActions, listAgentsOf } from "./session/actions";
+import { newDraft, nextDraft } from "./session/draft";
+import { createFirstRun } from "./session/firstRun";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { folderName } from "./session/model";
 import { Onboarding } from "./session/Onboarding";
 import { ThreadHeader } from "./session/ThreadHeader";
-import { needsLogin } from "./settings/AgentLogin";
 import { AgentsPage } from "./settings/AgentsPage";
 import { ConnectionPage } from "./settings/ConnectionPage";
 import { IconKey } from "./settings/controls";
 import { keepAppFonts, PrefsStore, windowLook } from "./settings/prefs";
 import { SettingsPane } from "./settings/Settings";
-import { createSettingsNav, SettingsSidebar, type SettingsTab } from "./settings/SettingsNav";
+import { SettingsSidebar, type SettingsTab } from "./settings/SettingsNav";
 import { appCommands } from "./commands/app";
 import { bindCommands, CommandPalette } from "./commands/Palette";
 import { createShortcuts } from "./commands/shortcuts";
@@ -47,9 +47,10 @@ import { McpPage } from "./settings/McpPage";
 import { SkillsPage } from "./settings/SkillsPage";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { showTray } from "./tray/icon";
-import { canCreate, fallbackSelection, isSelected, readUpTo, selectionExists, unread, type ThreadSelection } from "./tree/model";
+import { canCreate, fallbackSelection, isSelected, openSession, selectionExists, unread, type ThreadSelection } from "./tree/model";
 import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
 import { MachineCard } from "./tree/MachineCard";
+import { markSeen } from "./tree/seen";
 import { SessionTree, type TreeControls } from "./tree/SessionTree";
 
 
@@ -72,8 +73,7 @@ function App(props: { prefs: PrefsStore }) {
     if (lifecycle() !== "active") void composerState.flushAll();
   });
   const prefs = props.prefs;
-  let settingsBtnRef: ViewRef | undefined;
-  const settings = createSettingsNav({ onEscape: () => closeSettings(true) });
+  const { settings, settingsPageOpen, settingsMachine, settingsButton, closeSettings, openPage, openConnectionSettings, openAgentsSettings, toggleSettings } = createSettingsDoor({ desktop, machine: () => activeMachineId() });
 
   const nav = signal<NavState | null>(null);
   const mainNav = signal<NavState | null>(null);
@@ -87,7 +87,6 @@ function App(props: { prefs: PrefsStore }) {
   const dockWant = signal<number>(DOCK.initial);
   const threadRow = signal(0);
   const detailOpen = signal(false);
-  const settingsPageOpen = signal(false);
   const onboardingReady = signal(desktop);
   const onboarding = signal(false);
   const onboardingRevealing = signal(false);
@@ -97,7 +96,7 @@ function App(props: { prefs: PrefsStore }) {
   let watchedMachine: string | null = null;
 
   const onDropMachine = (id: string) => {
-    followups.clearMachine(id);
+    followups.pruneMachine(id, []);
     catalogs.drop(id);
     composerState.prunePrefix(`${id}:`);
   };
@@ -174,62 +173,15 @@ function App(props: { prefs: PrefsStore }) {
     return core.call("dirs.list", { path });
   };
 
-  const closeSettings = (restoreFocus: boolean, immediate = false) => {
-    settingsPageOpen.set(false);
-    settingsMachine.set(null);
-    settings.close(
-      restoreFocus
-        ? () => {
-            if (settingsBtnRef) {
-              settingsBtnRef.focus();
-              setAccessibilityFocus(settingsBtnRef);
-            }
-          }
-        : undefined,
-      immediate,
-    );
-  };
+  const firstRun = createFirstRun({ desktop, machines, machine: activeMachineId, settingsOpen: settings.wanted, catalogs });
 
-  const openPage = (tab: SettingsTab) => (settings.wanted() ? settings.select(tab) : settings.show(tab));
-  const openConnectionSettings = () => {
-    openPage("connection");
-    if (!desktop) settingsPageOpen.set(true);
-  };
-  const settingsMachine = signal<string | null>(null);
-  const openAgentsSettings = () => {
-    settingsMachine.set(activeMachineId());
-    openPage("agents");
-  };
-  const reloadAgents = () => void catalogs.fetchAgents(activeMachineId()!).catch((e: unknown) => console.error(`app: agents.list for the first-run card failed: ${e}`));
-  /** Reads the first-run card's agents as settings close; only a handshake sees a sign-in made in a terminal, so of the agents the card counts as needing one and not signing in now, one that asked for a login is probed, and a failed streaming self-check runs again. */
-  const recheckAgents = () => {
-    const machine = activeMachineId()!;
-    void catalogs
-      .fetchAgents(machine)
-      .then((res) => {
-        const stale = res.agents.filter((a) => (a.login || needsLogin(a)) && !catalogs.isSigningIn(machine, a.decl.id));
-        const checks = stale.some((a) => a.builtin === false && a.checks?.stream?.result === "fail") ? [catalogs.fetchAgents(machine, true).then(() => undefined)] : [];
-        const probes = stale.filter((a) => a.login).map((a) => catalogs.fetchAgentCatalog(machine, a.decl.id, true).then(() => undefined));
-        return Promise.all([...checks, ...probes].map((p) => p.catch((e: unknown) => console.error(`app: sign-in recheck for the first-run card failed on ${machine}: ${e}`))));
-      })
-      .catch((e: unknown) => console.error(`app: agents.list for the first-run card failed: ${e}`));
-  };
-  const firstRun = () => desktop && canCreate(machines()) && machines().every((m) => m.sessions.length === 0);
-  effect(() => void (!settings.wanted() && untracked(() => firstRun() && activeMachineId() && recheckAgents())));
-
-  const toggleSettings = () => {
-    if (settings.wanted()) return closeSettings(true);
-    settingsPageOpen.set(false);
-    settings.show();
-  };
-
-  const leave = (keepDetailOpen = false) => {
+  /** Goes to a fresh draft, in `place` when given; `keep` carries the open draft's attachments over (`nextDraft`). */
+  const leave = (keepDetailOpen = false, place: { machine: string; dir: string } | null = null, keep = false) => {
     nav.set(null);
     mainNav.set(null);
     view.set(null);
     mainView.set(null);
-    draft.reset();
-    composerState.prunePrefix("new:");
+    nextDraft(draft, composerState, place, keep);
     coreFor(watchedMachine)?.leave();
     watchedMachine = null;
     if (!desktop && !keepDetailOpen) detailOpen.set(false);
@@ -301,10 +253,8 @@ function App(props: { prefs: PrefsStore }) {
     watching.set(nextNav);
     nav.set(nextNav);
     view.set(nextView);
-    if (next.thread === "main") {
-      if (!sameMain) mainNav.set(nextNav);
-      mainView.set(nextView);
-    }
+    if (!sameMain) mainNav.set(nextNav);
+    mainView.set(nextView);
   };
 
   const pickFromTree = (next: ThreadSelection) => {
@@ -323,9 +273,8 @@ function App(props: { prefs: PrefsStore }) {
       automations.show(false);
       const open = selected();
       const dir = session()?.dir;
-      const from = at ?? (open && dir ? { machine: open.machine, dir } : null);
-      leave(!desktop);
-      if (from) draft.seed(from.machine, from.dir);
+      const place = at ?? (open && dir ? { machine: open.machine, dir } : null);
+      leave(!desktop, place, !open);
       if (!desktop) detailOpen.set(true);
     });
     input.focus();
@@ -337,25 +286,14 @@ function App(props: { prefs: PrefsStore }) {
       closeSettings(false);
       const open = selected();
       const dir = session()?.dir;
-      if (open) {
-        leave(!desktop);
-        if (dir) draft.seed(open.machine, dir);
-      }
+      if (open) leave(!desktop, dir ? { machine: open.machine, dir } : null);
       automations.show(true);
       if (!desktop) detailOpen.set(true);
     });
 
-  const session = (): Session | null => {
-    const current = selected();
-    if (!current) return null;
-    return coreFor(current.machine)?.sessions().find((s) => s.id === current.session) ?? null;
-  };
-
-  const online = () => {
-    const id = activeMachineId();
-    if (!id) return false;
-    return machines().some((m) => m.machine.id === id && m.machine.online);
-  };
+  const session = openSession(selected, (machine) => coreFor(machine)?.sessions());
+  const machineOnline = (id: string | null) => !!id && machines().some((m) => m.machine.id === id && m.machine.online);
+  const online = computed(() => machineOnline(activeMachineId()));
 
   const isDraft = computed(() => selected() === null);
   /** The open session is a run of an automation: its path is 自动化 / title, and the sidebar stays on the automations row. */
@@ -380,32 +318,9 @@ function App(props: { prefs: PrefsStore }) {
     });
   }
 
-  const canContinue = () => {
-    const current = selected();
-    if (!current || !online()) return false;
-    const key = `${current.machine}:${current.session}`;
-    return (
-      !composerState.sending().has(key) &&
-      !composerState.pendingConfig().has(key) &&
-      !composerState.pendingGoal().has(key) &&
-      !composerState.pendingSwarm().has(key)
-    );
-  };
-
   const openConsult = (sel: ThreadSelection, role: string) => {
     const next: ThreadSelection = { ...sel, thread: role };
     if (selectionExists(machines(), next)) pick(next);
-  };
-
-  const resume = () => {
-    const current = selected();
-    if (!current || !canContinue()) return;
-    const key = `${current.machine}:${current.session}`;
-    const tok = composerState.beginSending(key);
-    void actions
-      .send(CONTINUE, [])
-      .catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`))
-      .finally(() => composerState.endSending(key, tok));
   };
 
   /** Edit and resend and file rewinds on the main thread's user messages. */
@@ -424,7 +339,7 @@ function App(props: { prefs: PrefsStore }) {
   const mainFlow = () => {
     const current = mainView();
     const sel = mainNav()?.selection;
-    if (!current || !sel) return firstRun() ? <Onboarding agents={() => catalogs.listedAgents(activeMachineId())} failed={() => catalogs.agentsFailed(activeMachineId())} onReload={reloadAgents} dir={() => draft.current().dir} onManage={openAgentsSettings} /> : null;
+    if (!current || !sel) return firstRun.shown() ? <Onboarding agents={firstRun.agents} failed={firstRun.failed} onReload={firstRun.reload} dir={() => draft.current().dir} onManage={openAgentsSettings} /> : null;
     return (
       <Flow
         events={current.events}
@@ -501,8 +416,6 @@ function App(props: { prefs: PrefsStore }) {
 
   const rpc = createMachineRpc(coreFor, catalogs);
 
-  const machineOnline = (id: string | null) => !!id && machines().some((m) => m.machine.id === id && m.machine.online);
-
   const { localOnline, tailscaleExpired, via, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
   let deployedTo: string | null = null;
   effect(() => {
@@ -517,6 +430,7 @@ function App(props: { prefs: PrefsStore }) {
   });
   const connOnline = () => (desktop ? localOnline() : true);
   const update = platform.os === "ios" ? undefined : createUpdates(desktopConn && platform.os === "linux" ? { kind: "core", online: localOnline, call: () => desktopConn.local.call("update.check") } : nshSource(), () => (desktopConn ? !desktopConn.local.listed() || desktopConn.local.sessions().some((s) => s.status === "running") : false));
+  if (update) checkOnce(update);
   const getLink = () => (desktopConn ? desktopConn.local.call("link.get") : mobileConn!.getLink());
   const setLink = (choice: LinkChoice) => (desktopConn ? desktopConn.local.call("link.set", choice) : mobileConn!.setLink(choice));
 
@@ -525,6 +439,7 @@ function App(props: { prefs: PrefsStore }) {
     coreFor,
     onDraftGoal: (on) => draft.goal(on),
   });
+  const { canContinue, resume } = createContinue({ selected, online, state: composerState, send: actions.send });
 
   const notice = () =>
     !desktop && mobileConn
@@ -562,19 +477,25 @@ function App(props: { prefs: PrefsStore }) {
     if (cur && cur.thread !== "main") pick({ ...cur, thread: "main" });
   };
 
-  const renderMainHeader = (onBack: () => void) => (
+  /** The main thread's or the draft's header: a back arrow on a phone, the panel key on a desktop. */
+  const renderMainHeader = (onBack?: () => void) => (
     <ThreadHeader
       transitionKey={() => {
         const cur = mainNav();
-        return cur ? `${cur.selection.machine}:${cur.selection.session}:main:${cur.seq}` : `new:${draft.current().rev}`;
+        return cur && selected() ? `${cur.selection.machine}:${cur.selection.session}:main:${cur.seq}` : `new:${draft.current().rev}`;
       }}
       draft={isDraft}
       title={() => (selected() ? (session()?.title ?? "") : t("session.new"))}
       folder={folderTitle}
       parentTitle={() => null}
-      showBack={() => true}
-      focusOnMount
+      showBack={() => !desktop}
+      focusOnMount={!desktop}
       onBack={onBack}
+      trailing={() =>
+        !desktop || isDraft() ? null : (
+          <IconKey testID="panel-toggle" glyph="panelRight" label={t(dockOpen() ? "panel.close" : "panel.open")} onPress={() => setDock(!dockOpen(), dockMode())} />
+        )
+      }
     />
   );
 
@@ -603,24 +524,6 @@ function App(props: { prefs: PrefsStore }) {
     });
   };
 
-  const renderHeader = () => (
-    <ThreadHeader
-      transitionKey={() => {
-        const cur = mainNav();
-        return cur && selected() ? `${cur.selection.machine}:${cur.selection.session}:main:${cur.seq}` : `new:${draft.current().rev}`;
-      }}
-      draft={isDraft}
-      title={() => (selected() ? (session()?.title ?? "") : t("session.new"))}
-      folder={folderTitle}
-      parentTitle={() => null}
-      trailing={() =>
-        isDraft() ? null : (
-          <IconKey testID="panel-toggle" glyph="panelRight" label={t(dockOpen() ? "panel.close" : "panel.open")} onPress={() => setDock(!dockOpen(), dockMode())} />
-        )
-      }
-    />
-  );
-
   const shortcuts = desktop ? createShortcuts() : null;
   const sendKey = () => shortcuts?.send() ?? null;
   const renderPanel = createSessionPanel({
@@ -641,30 +544,19 @@ function App(props: { prefs: PrefsStore }) {
     sendKey,
   });
 
-  /** Marks the main thread's last turn end read while it is on screen; Core's pushed `seen` ends it, a reconnect retries it. */
-  const marking = new Set<string>();
-  effect(() => {
-    const sel = mainNav()?.selection;
-    const cur = session();
-    const main = mainView();
-    if (!sel || !cur || !main || cur.id !== sel.session) return;
-    const pushed = watching()?.selection;
-    const ended = readUpTo({
-      session: cur,
-      thread: desktop ? "main" : (nav()?.selection.thread ?? "main"),
-      pushedMain: pushed?.machine === sel.machine && pushed.session === sel.session && pushed.thread === "main",
-      shown: !settings.wanted() && (desktop ? mainWindow()?.state()?.visible === true : lifecycle() === "active" && detailOpen()),
-      online: coreFor(sel.machine)?.state() === "open" && coreFor(sel.machine)?.listed() === true,
-      last: main.last(),
-    });
-    if (ended === null) return;
-    const mark = `${sel.machine}:${cur.id}:${ended}`;
-    if (marking.has(mark)) return;
-    marking.add(mark);
-    rpc
-      .update(sel, { seen: ended })
-      .catch((e: unknown) => console.error(`app: marking ${mark} read failed: ${e}`))
-      .finally(() => marking.delete(mark));
+  markSeen({
+    desktop,
+    main: () => mainNav()?.selection ?? null,
+    session,
+    last: () => mainView()?.last() ?? null,
+    thread: () => nav()?.selection.thread ?? "main",
+    pushed: () => watching()?.selection ?? null,
+    settingsOpen: settings.wanted,
+    windowVisible: () => mainWindow()?.state()?.visible === true,
+    appActive: () => lifecycle() === "active",
+    detailOpen,
+    ready: (machine) => coreFor(machine)?.state() === "open" && coreFor(machine)?.listed() === true,
+    update: rpc.update,
   });
 
   const renderComposer = createSessionComposer({
@@ -746,12 +638,13 @@ function App(props: { prefs: PrefsStore }) {
     <McpPage machineId={machineId} online={machineOnline} onList={rpc.listMcp} onSave={rpc.saveMcp} onCheck={rpc.checkMcp} onListAgents={(id) => rpc.listAgents(id)} />
   );
 
-  const renderSkills = (machineId: () => string | null) => <SkillsPage machineId={machineId} agents={() => catalogs.listedAgents(machineId())?.filter((a) => a.enabled.on).map((a) => ({ id: a.decl.id, name: a.decl.name })) ?? null} online={machineOnline} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} />;
+  const renderSkills = (machineId: () => string | null) => {
+    listAgentsOf(machineId, machineOnline, catalogs);
+    return <SkillsPage machineId={machineId} agents={() => catalogs.listedAgents(machineId())?.filter((a) => a.enabled.on).map((a) => ({ id: a.decl.id, name: a.decl.name })) ?? null} agentsFailed={catalogs.agentsFailed} online={machineOnline} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} />;
+  };
 
   const renderWorkerBar = () => (
     <WorkerStrip
-      machine={() => selected()?.machine ?? null}
-      session={() => selected()?.session ?? null}
       workers={() => session()?.workers ?? []}
       online={online}
       onOpen={(role) => {
@@ -761,17 +654,18 @@ function App(props: { prefs: PrefsStore }) {
     />
   );
 
+  const offered = () => {
+    const st = update?.online() ? update.state() : null;
+    return st && "offer" in st && st.offer ? st.offer.version : null;
+  };
   const renderMachineCard = () => (
     <MachineCard
       name={() => machines().find((m) => m.machine.id === "local")?.machine.name ?? ""}
       link={via}
       core={desktopConn!.local.state}
       listed={desktopConn!.local.listed}
-      update={() => {
-        const st = update?.online() ? update.state() : null;
-        return st && "offer" in st && st.offer ? st.offer.version : null;
-      }}
-      onOpen={openConnectionSettings}
+      update={offered}
+      onOpen={() => (offered() ? openPage("general") : openConnectionSettings())}
     />
   );
 
@@ -786,7 +680,7 @@ function App(props: { prefs: PrefsStore }) {
       onUpdate={(target, change) => rpc.update(target, change).then(() => undefined)}
       onSettings={toggleSettings}
       settingsOpen={settings.wanted}
-      settingsRef={(r) => (settingsBtnRef = r)}
+      settingsRef={settingsButton}
       settingsCovers
       deferFocus={settings.deferFocus}
       chromeOpacity={settings.treeOpacity}
@@ -922,7 +816,7 @@ function App(props: { prefs: PrefsStore }) {
           shortcuts={{ table: shortcuts!, label: (id) => commands[id].label() }}
         />
       )}
-      header={() => (automations.open() ? automations.header() : renderHeader())}
+      header={() => (automations.open() ? automations.header() : renderMainHeader())}
       flow={() => (automations.open() ? automations.page() : mainFlow())}
       panel={() =>
         automations.open() || isDraft() || !dockOpen() ? null : (

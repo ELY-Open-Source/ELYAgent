@@ -470,3 +470,21 @@ test("each row's mute key shows on hover or focus, stays shown while muted, and 
   expect(app.shows("text:Failed to save mute setting: disk full")).toBe(true);
   expect(app.accessibility("id:automation-mute:a2")!.label).toBe("Mute notifications for Triage");
 });
+
+test("T208: opening a row reads the machine's agents once and closing it reads nothing; a phone, whose editor picks no agent, never reads them", async () => {
+  const app = await open("./Automations.fixture.tsx", VIEW);
+  await app.press("id:automations");
+  const reads = (a: typeof app) => log(a).filter((s) => s === "agents:local").length;
+  await app.press("id:automation-row:a1");
+  await app.waitFor("id:automation-editor");
+  expect(reads(app)).toBe(1);
+  await app.press("id:automation-row:a1");
+  await app.waitUntil(() => app.count("id:automation-editor") === 0);
+  expect(reads(app)).toBe(1);
+
+  const phone = await open("./view.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await phone.host.send("weekly");
+  await phone.press("id:automation-row:w");
+  await phone.waitFor("id:automation-editor");
+  expect(log(phone).filter((s) => s.startsWith("agents:"))).toEqual([]);
+});

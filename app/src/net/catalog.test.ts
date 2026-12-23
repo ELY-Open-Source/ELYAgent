@@ -365,10 +365,11 @@ test("fetchAgents and fetchWorkflows dedup in-flight calls and derive failed sta
   expect(store.agentsFailed("local")).toBe(false);
   expect(store.workflowsFailed("local")).toBe(false);
 
-  // Post-mutation `fresh: true` starts a new RPC even while another fetch is in-flight.
+  // After a change a fetch starts a new RPC even while one sent before it is in flight.
   const p1 = store.fetchAgents("local");
   const firstSettle = settleAgents!;
-  const p2 = store.fetchAgents("local", { fresh: true });
+  await store.changeAgents("local", async () => {});
+  const p2 = store.fetchAgents("local");
   expect(agentCalls).toBe(4);
   firstSettle(true);
   settleAgents!(true);
@@ -491,7 +492,7 @@ test("T135 T90④: a list reply sent before a sign-in answered does not put the 
   const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
   await Promise.resolve();
   await Promise.resolve();
-  const old = store.fetchAgents("local", { fresh: true });
+  const old = store.fetchAgents("local", true);
   await store.fetchAgentCatalog("local", "claude", true, "web");
   expect(store.listedAgents("local")?.[0]?.login).toBe(false);
   late();
@@ -525,7 +526,7 @@ test("T135 R2 sign-in: a list reply sent before a sign-in answered keeps the sig
   await Promise.resolve();
   const login = store.fetchAgentCatalog("local", "a", true, "web");
   expect(store.isSigningIn("local", "a")).toBe(true);
-  const fresh = store.fetchAgents("local", { fresh: true });
+  const fresh = store.fetchAgents("local", true);
   signed();
   await login;
   expect(store.isSigningIn("local", "a")).toBe(false);
@@ -558,7 +559,7 @@ test("T135 R3 handshake: a probe or sign-in sets login, caps and catalog of the 
       await Promise.resolve();
       await Promise.resolve();
       const shaking = store.fetchAgentCatalog("local", "a", true, signIn ? "web" : undefined);
-      const fresh = store.fetchAgents("local", { fresh: true });
+      const fresh = store.fetchAgents("local", true);
       if (probeFirst) {
         probe();
         await shaking;
@@ -631,4 +632,51 @@ test("T139a T129①②: the listed agents stay unknown from a failed agents.list
   expect(store.listedAgents("m")?.map((a) => a.decl.id)).toEqual(["claude"]);
   store.drop("m");
   expect([store.listedAgents("m"), store.agentsMissing("m")]).toEqual([null, true]);
+});
+
+test("T208: a machine that is not the active one forgets its agents when its connection ends, so nothing of the old connection shows after it is back (I54)", async () => {
+  const listed = signal(true);
+  let calls = 0;
+  const core = (up: () => boolean) =>
+    ({
+      listed: up,
+      call: (method: string) => {
+        if (method === "agents.list") calls += 1;
+        return Promise.resolve(method === "agents.list" ? { agents: [{ decl: { id: "claude" } }], catalog: null } : []);
+      },
+    }) as unknown as Core;
+  const cores: Record<string, Core> = { a: core(() => true), b: core(listed) };
+  const store = machineCatalogs((id) => (id ? (cores[id] ?? null) : null), () => "a");
+  await store.fetchAgents("b");
+  await Promise.resolve();
+  expect([store.listedAgents("a")?.length, store.listedAgents("b")?.length]).toEqual([1, 1]);
+  const before = calls;
+  listed.set(false);
+  expect([store.listedAgents("a")?.length, store.listedAgents("b"), store.cachedAgents("b")]).toEqual([1, null, []]);
+  listed.set(true);
+  expect([store.listedAgents("b"), store.agentsMissing("b"), calls]).toEqual([null, true, before]);
+});
+
+test("T212: after a reconnect whose agents.list is slow or fails, the draft and the input card know no agent of the earlier connection, though its workflows came", async () => {
+  const listed = signal(true);
+  let settle: ((ok: boolean) => void) | null = null;
+  const fakeCore = {
+    listed: () => listed(),
+    call: (method: string) =>
+      method === "agents.list" ? new Promise((done, fail) => (settle = (ok) => (ok ? done({ agents: [{ decl: { id: "claude" } }], catalog: null }) : fail(new Error("boom"))))) : Promise.resolve([{ name: "ely" }]),
+  } as unknown as Core;
+  const store = machineCatalogs((id) => (id === "local" ? fakeCore : null), () => "local");
+  const land = () => new Promise((done) => setTimeout(done, 0));
+  const seen = () => [store.catalog()?.agents.length ?? null, store.agents().length, store.listedAgents("local")?.length ?? null, store.workflows().length];
+  settle!(true);
+  await land();
+  expect(seen()).toEqual([1, 1, 1, 1]);
+  listed.set(false);
+  expect(seen()).toEqual([null, 0, null, 1]);
+  listed.set(true);
+  await land();
+  expect(seen()).toEqual([null, 0, null, 1]);
+  settle!(false);
+  await land();
+  expect(seen()).toEqual([null, 0, null, 1]);
 });

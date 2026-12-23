@@ -1,6 +1,6 @@
 import { AppThemes } from "ely/app";
 import { Themes, type ThemeInfo } from "ely/ui";
-import { effect, locale, platform, setTheme, signal, Storage, token, untracked } from "nsh";
+import { effect, locale, platform, setTheme, signal, Storage, token, untracked, type StorageModule } from "nsh";
 import type { Backdrop } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
 
@@ -25,10 +25,7 @@ const KEY_SIDEBAR = "settings.sidebar";
 /** The desktop sidebar's width: its default, range and arrow-key step. */
 export const SIDEBAR = { initial: 280, min: 220, max: 420, step: 20 } as const;
 
-export type PrefsStorage = {
-  getItem(key: string): Promise<string | null>;
-  setItem(key: string, value: string): Promise<void>;
-};
+export type PrefsStorage = Pick<StorageModule, "getItem" | "setItem">;
 
 export type PrefsThemes = {
   list(): ThemeInfo[];
@@ -94,16 +91,14 @@ export function withOpacity(color: string, percent: number): string {
 
 /** Maps a persisted backdrop preference to native NSH window attributes for Windows, macOS, and Linux. */
 export function windowLook(os: string, backdrop: WindowBackdrop): { backdrop: WindowBackdrop; transparent: boolean } {
-  if (os === "windows") return { backdrop, transparent: false };
-  if (os === "macos") return { backdrop, transparent: false };
   if (os === "linux") return { backdrop, transparent: backdrop !== "none" };
-  return { backdrop: "none", transparent: false };
+  return { backdrop: os === "windows" || os === "macos" ? backdrop : "none", transparent: false };
 }
 
 export function normalizeLanguage(raw: string | null | undefined): AppLanguage | null {
   if (!raw) return null;
   const lower = raw.trim().toLowerCase();
-  if (lower === "zh-cn" || lower.startsWith("zh")) return "zh-CN";
+  if (lower.startsWith("zh")) return "zh-CN";
   if (lower === "en" || lower.startsWith("en-")) return "en";
   return null;
 }
@@ -364,10 +359,9 @@ export class PrefsStore {
 
   /** Switches app language live and persists the choice across launches. */
   async setLanguage(lang: AppLanguage): Promise<void> {
-    const rev = ++this.langRev;
+    this.langRev += 1;
     this._language.set(lang);
     this.applyLocale(lang);
-    if (this.langRev !== rev) return;
     await this.save(KEY_LANGUAGE, lang);
   }
 
@@ -375,9 +369,8 @@ export class PrefsStore {
   async setBackdrop(next: WindowBackdrop): Promise<void> {
     const normalized = normalizeBackdrop(next, this.os);
     if (normalized === null) return;
-    const rev = ++this.backdropRev;
+    this.backdropRev += 1;
     this._backdrop.set(normalized);
-    if (this.backdropRev !== rev) return;
     await this.save(KEY_BACKDROP, normalized);
   }
 
@@ -389,13 +382,12 @@ export class PrefsStore {
     this._opacity.set(normalized);
   }
 
-  /** Commits and persists desktop window surface opacity (20–100%). */
+  /** Commits and persists desktop window surface opacity (0–100%). */
   async setOpacity(percent: number): Promise<void> {
     const normalized = normalizeOpacity(percent);
     if (normalized === null) return;
-    const rev = ++this.opacityRev;
+    this.opacityRev += 1;
     this._opacity.set(normalized);
-    if (this.opacityRev !== rev) return;
     await this.save(KEY_OPACITY, String(normalized));
   }
 
@@ -403,9 +395,8 @@ export class PrefsStore {
   async setSidebar(width: number): Promise<void> {
     const normalized = normalizeSidebar(width);
     if (normalized === null) return;
-    const rev = ++this.sidebarRev;
+    this.sidebarRev += 1;
     this._sidebar.set(normalized);
-    if (this.sidebarRev !== rev) return;
     await this.save(KEY_SIDEBAR, String(normalized));
   }
 

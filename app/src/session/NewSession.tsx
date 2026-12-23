@@ -21,9 +21,9 @@ export type NewSessionProps = {
 
 /** A new session's machine button, shown once several machines are connected, and its folder button: the first items of the input card's row, wrapping with the rest. */
 export function NewSession(props: NewSessionProps) {
-  const online = () => onlineMachines(props.machines());
-  const resolved = () => pickMachine(props.machines(), props.machine());
-  const used = () => usedDirectories(props.machines(), resolved()?.id ?? null);
+  const online = computed(() => onlineMachines(props.machines()));
+  const resolved = computed(() => pickMachine(props.machines(), props.machine()));
+  const used = computed(() => usedDirectories(props.machines(), resolved()?.id ?? null), { equals: (a, b) => a.length === b.length && a.every((dir, i) => dir === b[i]) });
   const canEdit = () => props.online() && !props.busy() && resolved() !== null;
   const several = computed(() => props.machines().length > 1);
 

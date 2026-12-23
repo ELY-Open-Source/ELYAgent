@@ -753,3 +753,34 @@ test("T163: a finger drag inside a long prompt scrolls its text and does not tak
   expect(still).toBeGreaterThan(0.005);
   expect(best).toBeLessThan(still / 2);
 }, 240_000);
+
+test("T207: a Settings page on its way back takes no press, and the panel toggle leaves with the conversation instead of staying over the list", async () => {
+  for (const reducedMotion of [false, true]) {
+    const app = await open("./MobileShell.fixture.tsx", { ...IPHONE, clock: {}, reducedMotion });
+    await app.waitFor("id:open-settings");
+    app.clock!.pause();
+    await app.press("id:open-settings");
+    await app.clock!.runFor(600);
+    await app.press("id:settings-tab-connection");
+    await app.clock!.runFor(600);
+    await app.press("id:mock-connect");
+    expect(app.shows("text:connects:1")).toBe(true);
+    await app.press("id:settings-page-back");
+    await app.clock!.runFor(20);
+    expect(app.shows("id:mobile-settings-page")).toBe(true);
+    await expect(app.press("id:mock-connect")).rejects.toThrow();
+    await app.clock!.runFor(600);
+    expect(app.shows("id:mobile-settings-page")).toBe(false);
+    await app.press("id:settings-close");
+    await app.clock!.runFor(600);
+
+    await app.press("id:session:m1:s1");
+    await app.clock!.runFor(600);
+    expect(app.shows("id:panel-toggle")).toBe(true);
+    await app.press("id:mobile-detail >> id:thread-back");
+    await app.clock!.runFor(20);
+    expect([app.shows("id:mobile-detail"), app.shows("id:panel-toggle")]).toEqual([true, false]);
+    await app.clock!.runFor(600);
+    expect(app.shows("id:mobile-detail")).toBe(false);
+  }
+});

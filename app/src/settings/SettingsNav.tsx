@@ -181,7 +181,7 @@ export type SettingsSidebarProps = {
   showSelection?: boolean;
 };
 
-/** Left sidebar directory when Settings is open: back button + "Settings" heading + 5 icon-aligned vertical pages with a sliding highlight. */
+/** Left sidebar directory when Settings is open: back button + "Settings" heading + the icon-aligned vertical pages with a sliding highlight. */
 export function SettingsSidebar(props: SettingsSidebarProps) {
   let headingRef: ViewRef | undefined;
   const focusHeading = () => {

@@ -142,6 +142,7 @@ function Fixture() {
   const leaves = signal(0);
   const sends = signal(0);
   const kbOverride = signal<number | null>(null);
+  const connects = signal(0);
   const offsetsLine = signal("");
   const draftMode = signal(false);
   const longDraft = signal(false);
@@ -301,8 +302,6 @@ function Fixture() {
       )}
       workerBar={() => (
         <WorkerStrip
-          machine={() => selected()?.machine ?? null}
-          session={() => selected()?.session ?? null}
           workers={() => session()?.workers ?? []}
           online={() => true}
           onOpen={openWorker}
@@ -438,6 +437,9 @@ function Fixture() {
             <View testID="mock-conn-page" style={{ minHeight: 240, position: "relative" }}>
               <View testID="page-edge-probe" style={{ position: "absolute", left: -24, top: 80, width: 16, height: 120 }} />
               <Text>Connection slot</Text>
+              <View testID="mock-connect" role="button" onPress={() => connects.set(connects() + 1)} style={{ height: 40 }}>
+                <Text>{`connects:${connects()}`}</Text>
+              </View>
             </View>
           )}
         />

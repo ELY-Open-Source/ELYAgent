@@ -18,6 +18,8 @@ export type SkillsPageProps = {
   machineId: () => string | null;
   /** The machine's enabled agents, one tab each, or null until its agents are listed; the page lists the chosen one's skills folders. */
   agents: () => { id: string; name: string }[] | null;
+  /** The machine's last `agents.list` failed; while the agents are unknown the page says so, else that they load. */
+  agentsFailed: (machineId: string | null) => boolean;
   online: (machineId: string | null) => boolean;
   onList: (machineId: string, agent: string) => Promise<SkillEntry[]>;
   onSwitch: (machineId: string, change: SkillSwitch) => Promise<void>;
@@ -104,6 +106,8 @@ export function SkillsPage(props: SkillsPageProps) {
 
   const isOnline = computed(() => props.online(props.machineId()));
   const groups = computed(() => skillGroups(skills()));
+  /** The machine is there but its agents are unknown: still read, or that failed. */
+  const unknown = computed(() => (!isOnline() || props.agents() !== null ? null : props.agentsFailed(props.machineId()) ? "failed" : "loading"));
   const empty = computed(() => loaded() && skills().length === 0);
 
   return (
@@ -126,9 +130,10 @@ export function SkillsPage(props: SkillsPageProps) {
         <Text testID="skills-offline" class="text-muted-foreground" style={body}>
           {t("skills.offline")}
         </Text>
-      ) : loading() && !loaded() ? (
+      ) : unknown() === "loading" || (loading() && !loaded()) ? (
         <StatusLabel testID="skills-loading" label={t("skills.loading")} variant="busy" />
       ) : null}
+      {unknown() === "failed" ? <Failure testID="skills-agents-error" /> : null}
       {listError() !== null ? <Failure testID="skills-error" detail={listError()!} /> : null}
       {empty() ? (
         <Text testID="skills-empty" class="text-muted-foreground" style={body}>
@@ -225,15 +230,17 @@ export function SkillsPage(props: SkillsPageProps) {
     );
   }
 
-  function Failure(p: { testID: string; detail: string }) {
+  function Failure(p: { testID: string; detail?: string }) {
     return (
       <View testID={p.testID} role="alert" style={{ gap: space(1) }}>
         <Text class="text-destructive" style={small}>
           {t("skills.error.failed")}
         </Text>
-        <Text class="text-destructive" style={small}>
-          {p.detail}
-        </Text>
+        {p.detail !== undefined ? (
+          <Text class="text-destructive" style={small}>
+            {p.detail}
+          </Text>
+        ) : null}
       </View>
     );
   }

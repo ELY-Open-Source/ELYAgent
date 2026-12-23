@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, platform, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, platform, signal, Text, untracked, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { FileEntry } from "../protocol/FileEntry";
 import type { FileText } from "../protocol/FileText";
@@ -7,12 +7,9 @@ import { Icon, List, Spinner } from "../ui/kit";
 import { tactile } from "../ui/motion";
 import { dim, icon, radius, space, type } from "../ui/tokens";
 import {
-  buildVisibleTree,
   toFilesError,
   filesTargetKey,
   flattenDiffRows,
-  mergeFolder,
-  parentOf,
   parseUnifiedDiff,
   splitFileLines,
   type DiffRow,
@@ -22,6 +19,7 @@ import {
   type FilesTarget,
   type TreeRow,
 } from "./files";
+import { createFolders } from "./folders";
 import { FILE_ROW_PAD, FILES_GAP } from "./model";
 
 export type FilesPanelProps = {
@@ -33,6 +31,26 @@ export type FilesPanelProps = {
   onRead: (target: FilesTarget, path: string) => Promise<FileText>;
   onDiff: (target: FilesTarget) => Promise<FileText>;
 };
+
+/** The whole area while its first read is out. */
+export function Loading(props: { testID: string }) {
+  return (
+    <View testID={props.testID} class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
+      <Spinner label={t("files.loading")} variant="dots" size="small" />
+    </View>
+  );
+}
+
+/** The whole area with nothing to list. */
+export function Blank(props: { testID: string; text: string }) {
+  return (
+    <View testID={props.testID} class="flex-1" style={{ justifyContent: "center" }}>
+      <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+        {props.text}
+      </Text>
+    </View>
+  );
+}
 
 /** A failed read in words, with its detail; a folder outside git is no failure and reads as plain gray text. */
 export function ErrorNotice(props: { testID: string; error: () => FilesError }) {
@@ -211,15 +229,7 @@ export function DiffRowView(props: { row: () => DiffRow }) {
 /** Files mode inside the panel: read-only directory tree (changed files first), file viewer, and unified git diff. */
 export function FilesPanel(props: FilesPanelProps) {
   const subView = signal<FilesSubView>("tree");
-  const entries = signal<FileEntry[]>([]);
-  const expanded = signal<Set<string>>(new Set());
-  const treeLoaded = signal(false);
-  const treeLoading = signal(false);
-  const treeError = signal<FilesError | null>(null);
-  const loadedDirs = new Set<string>();
-  const failedDirs = new Set<string>();
-  const loadingDirs = signal<ReadonlySet<string>>(new Set());
-  const folderError = signal<{ folder: string; error: FilesError } | null>(null);
+  const folders = createFolders((target, folder) => props.onTree(target, folder));
 
   const openPath = signal<string | null>(null);
   const fileLines = signal<FileLine[]>([]);
@@ -233,100 +243,14 @@ export function FilesPanel(props: FilesPanelProps) {
 
   let activeKey = "";
   let wasOnline = false;
-  let treeReq = 0;
   let readReq = 0;
   let diffReq = 0;
 
   cleanup(() => {
-    treeReq++;
+    folders.dispose();
     readReq++;
     diffReq++;
   });
-
-  const visibleTree = computed(() => buildVisibleTree(entries(), expanded()));
-
-  const setLoading = (folder: string, on: boolean) => {
-    const next = new Set(loadingDirs());
-    if (on) next.add(folder);
-    else next.delete(folder);
-    loadingDirs.set(next);
-  };
-
-  // Lists every expanded folder that is listed but not loaded; drops expanded folders their loaded parent no longer has.
-  const loadExpanded = (target: FilesTarget) => {
-    const dirs = new Set(entries().filter((e) => e.dir).map((e) => e.path));
-    const kept = new Set<string>();
-    const dropped = new Set<string>();
-    for (const folder of [...expanded()].sort((a, b) => a.length - b.length)) {
-      const parent = parentOf(folder);
-      if (dropped.has(parent) || (!dirs.has(folder) && (parent === "" || loadedDirs.has(parent)))) {
-        dropped.add(folder);
-        continue;
-      }
-      kept.add(folder);
-      if (dirs.has(folder) && !loadedDirs.has(folder) && !failedDirs.has(folder)) void loadFolder(target, folder);
-    }
-    if (dropped.size > 0) expanded.set(kept);
-  };
-
-  /** The folder's row is on screen: it and every folder above it are expanded. */
-  const shown = (folder: string) => {
-    const parts = folder.split("/");
-    return parts.every((_, i) => expanded().has(parts.slice(0, i + 1).join("/")));
-  };
-
-  const loadFolder = async (target: FilesTarget, folder: string) => {
-    const key = filesTargetKey(target);
-    const req = treeReq;
-    if (loadingDirs().has(folder)) return;
-    setLoading(folder, true);
-    if (folderError()?.folder === folder) folderError.set(null);
-    try {
-      const list = await props.onTree(target, folder);
-      if (req !== treeReq || activeKey !== key) return;
-      entries.set(mergeFolder(entries(), folder, list));
-      loadedDirs.add(folder);
-      loadExpanded(target);
-    } catch (err) {
-      console.error(`files: listing ${folder} failed for ${key}: ${err}`);
-      if (req !== treeReq || activeKey !== key) return;
-      failedDirs.add(folder);
-      if (shown(folder)) folderError.set({ folder, error: toFilesError(err, "tree") });
-      else if (expanded().has(folder)) {
-        const next = new Set(expanded());
-        next.delete(folder);
-        expanded.set(next);
-      }
-    } finally {
-      if (req === treeReq && activeKey === key) setLoading(folder, false);
-    }
-  };
-
-  const loadTree = async (target: FilesTarget) => {
-    const key = filesTargetKey(target);
-    const req = ++treeReq;
-    treeLoading.set(true);
-    treeError.set(null);
-    folderError.set(null);
-    try {
-      const list = await props.onTree(target, null);
-      if (req !== treeReq || activeKey !== key) return;
-      treeReq++; // folder listings begun against the old root are dropped and listed again
-      loadedDirs.clear();
-      failedDirs.clear();
-      loadingDirs.set(new Set());
-      folderError.set(null);
-      entries.set(list);
-      treeLoaded.set(true);
-      treeLoading.set(false);
-      loadExpanded(target);
-    } catch (err) {
-      console.error(`files: tree failed for ${key}: ${err}`);
-      if (req !== treeReq || activeKey !== key) return;
-      treeError.set(toFilesError(err, "tree"));
-      treeLoading.set(false);
-    }
-  };
 
   const loadDiff = async (target: FilesTarget) => {
     const key = filesTargetKey(target);
@@ -377,22 +301,6 @@ export function FilesPanel(props: FilesPanelProps) {
     fileLoading.set(false);
   };
 
-  const toggleDir = (path: string) => {
-    const next = new Set(expanded());
-    if (next.has(path)) {
-      next.delete(path);
-      for (const dir of failedDirs) if (dir.startsWith(`${path}/`)) next.delete(dir);
-      const failed = folderError()?.folder;
-      if (failed === path || failed?.startsWith(`${path}/`)) folderError.set(null);
-    } else {
-      next.add(path);
-      failedDirs.delete(path);
-      const target = props.target();
-      if (target && props.online() && !loadedDirs.has(path)) void loadFolder(target, path);
-    }
-    expanded.set(next);
-  };
-
   const refresh = () => {
     const target = props.target();
     if (!target || !props.online()) return;
@@ -402,7 +310,7 @@ export function FilesPanel(props: FilesPanelProps) {
       return;
     }
     if (subView() === "tree") {
-      void loadTree(target);
+      void folders.load(target);
     } else {
       void loadDiff(target);
     }
@@ -419,18 +327,9 @@ export function FilesPanel(props: FilesPanelProps) {
 
     if (key !== activeKey) {
       activeKey = key;
-      treeReq++;
       readReq++;
       diffReq++;
-      entries.set([]);
-      expanded.set(new Set());
-      treeLoaded.set(false);
-      treeLoading.set(false);
-      treeError.set(null);
-      loadedDirs.clear();
-      failedDirs.clear();
-      loadingDirs.set(new Set());
-      folderError.set(null);
+      folders.reset();
       openPath.set(null);
       fileLines.set([]);
       fileLoading.set(false);
@@ -441,13 +340,10 @@ export function FilesPanel(props: FilesPanelProps) {
       diffError.set(null);
     }
 
-    if (target && back && treeLoaded()) {
-      failedDirs.clear();
-      untracked(() => loadExpanded(target));
-    }
+    if (target && back && folders.loaded()) untracked(() => folders.reconnect(target));
     if (!target || !isOnline || openPath() !== null) return;
-    if (view === "tree" && !treeLoaded() && !treeLoading() && treeError() === null) {
-      void loadTree(target);
+    if (view === "tree" && !folders.loaded() && !folders.loading() && folders.error() === null) {
+      void folders.load(target);
     } else if (view === "diff" && !diffLoaded() && !diffLoading() && diffError() === null) {
       void loadDiff(target);
     }
@@ -535,9 +431,7 @@ export function FilesPanel(props: FilesPanelProps) {
 
       {openPath() !== null ? (
         fileLoading() ? (
-          <View testID="files-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
-            <Spinner label={t("files.loading")} variant="dots" size="small" />
-          </View>
+          <Loading testID="files-loading" />
         ) : fileError() !== null ? (
           <ErrorNotice testID="files-read-error" error={() => fileError()!} />
         ) : (
@@ -552,34 +446,28 @@ export function FilesPanel(props: FilesPanelProps) {
           </List>
         )
       ) : subView() === "tree" ? (
-        treeLoading() && !treeLoaded() ? (
-          <View testID="files-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
-            <Spinner label={t("files.loading")} variant="dots" size="small" />
-          </View>
-        ) : treeError() !== null ? (
-          <ErrorNotice testID="files-tree-error" error={() => treeError()!} />
-        ) : visibleTree().length === 0 ? (
-          <View testID="files-empty" class="flex-1" style={{ justifyContent: "center" }}>
-            <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-              {t("files.empty")}
-            </Text>
-          </View>
+        folders.loading() && !folders.loaded() ? (
+          <Loading testID="files-loading" />
+        ) : folders.error() !== null ? (
+          <ErrorNotice testID="files-tree-error" error={() => folders.error()!} />
+        ) : folders.rows().length === 0 ? (
+          <Blank testID="files-empty" text={t("files.empty")} />
         ) : (
           <View class="flex-1" style={{ minHeight: 0 }}>
-            {folderError() !== null ? <ErrorNotice testID="files-folder-error" error={() => folderError()!.error} /> : null}
+            {folders.folderError() !== null ? <ErrorNotice testID="files-folder-error" error={() => folders.folderError()!.error} /> : null}
             <List
               testID="files-tree"
               class="flex-1"
-              each={visibleTree()}
+              each={folders.rows()}
               keyExtractor={(r) => r.key}
               contentStyle={{ gap: space(1) }}
             >
               {(row) => (
                 <TreeRowView
                   row={row}
-                  loading={() => !row().pinned && loadingDirs().has(row().path)}
+                  loading={() => !row().pinned && folders.loadingDirs().has(row().path)}
                   online={props.online}
-                  onToggleDir={toggleDir}
+                  onToggleDir={(path) => folders.toggle(props.online() ? props.target() : null, path)}
                   onOpenFile={(path) => void openFile(path)}
                 />
               )}
@@ -587,17 +475,11 @@ export function FilesPanel(props: FilesPanelProps) {
           </View>
         )
       ) : diffLoading() && !diffLoaded() ? (
-        <View testID="files-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
-          <Spinner label={t("files.loading")} variant="dots" size="small" />
-        </View>
+        <Loading testID="files-loading" />
       ) : diffError() !== null ? (
         <ErrorNotice testID="files-diff-error" error={() => diffError()!} />
       ) : diffRows().length === 0 ? (
-        <View testID="files-diff-empty" class="flex-1" style={{ justifyContent: "center" }}>
-          <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
-            {t("files.diff.empty")}
-          </Text>
-        </View>
+        <Blank testID="files-diff-empty" text={t("files.diff.empty")} />
       ) : (
         <List
           testID="files-diff-list"

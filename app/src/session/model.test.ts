@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { Session } from "../protocol/Session";
 import type { MachineSessions } from "../tree/model";
-import { classifyCreateError, createErrorKey, createRequest, dirsErrorKey, folderLabel, folderName, onlineMachines, pickMachine, usedDirectories } from "./model";
+import { classifyCreateError, createErrorKey, createRequest, dirsErrorKey, folderLabel, folderLabels, folderName, onlineMachines, pickMachine, usedDirectories } from "./model";
 
 const mkSession = (id: string, dir: string, active: number): Session => ({
   id,
@@ -138,4 +138,13 @@ test("createRequest sends a permission mode other than auto, for one agent and f
   expect(createRequest({ ...base, swarm: false, permission: "ask" })?.permission).toBe("ask");
   expect(createRequest({ ...base, swarm: true, permission: "plan" })?.permission).toBe("plan");
   expect(createRequest({ ...base, swarm: false, permission: "auto" })?.permission).toBe(undefined);
+});
+
+test("T207: naming many folders reads the list of folders once", () => {
+  let reads = 0;
+  const among = Array.from({ length: 100 }, (_, i) => `/p${i}/${i % 2 ? "app" : `f${i}`}`);
+  const label = folderLabels({ *[Symbol.iterator]() { for (const path of among) (reads++, yield path); } });
+  expect([label(among[0]), label(among[1]), reads]).toEqual(["f0", "p1/app", 100]);
+  for (const path of among) label(path);
+  expect(reads).toBe(100);
 });

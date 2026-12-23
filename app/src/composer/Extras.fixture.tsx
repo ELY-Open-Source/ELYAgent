@@ -35,7 +35,14 @@ const COMMANDS = [
 ];
 
 /** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`; `unlisted` makes the skills source null, as while a machine is offline), `create` a send from a new session that opens the next new session on machine `n`, `moved` one whose draft moved to machine `n` before the reply (it resolves false); host `new` opens the next new session. */
+/** How often the composer read a model's name and an attached image's bytes; host `count` shows both, host `counted` attaches the image and gives the agent 50 models. */
+const reads = { names: 0, bytes: 0 };
+const NAMED: AgentInfo[] = [{ ...agent("seeing", true), enabled: { on: true, models: Array.from({ length: 50 }, (_, i) => `m${i}`), manual: [] }, catalog: { current: null, levels: [], models: Array.from({ length: 50 }, (_, i) => ({ id: `m${i}`, get name() { return (reads.names++, `Model ${i}`); } })) } }];
+const COUNTED = { id: "counted", name: "a.png", attach: { kind: "image" as const, mime: "image/png", name: "a.png", get data() { return (reads.bytes++, "AAAA"); } } };
+
 function App() {
+  const counted = signal(false);
+  const count = signal("");
   const scenario = signal("");
   const sent = signal("-");
   const lists = signal(0);
@@ -43,8 +50,15 @@ function App() {
   const machine = signal("m");
   const state = createComposerState({ store: Storage, machine });
   const key = signal("m:s");
+  host.on("counted", () => (scenario.set("draft"), counted.set(true), state.setChips(key(), [COUNTED])));
+  host.on("count", () => count.set(`names:${reads.names} bytes:${reads.bytes}`));
   let fresh = 0;
-  host.on("new", () => key.set(`new:${++fresh}`));
+  host.on("new", () => {
+    const from = key().startsWith("new:") ? { key: key(), machine: machine() } : null;
+    state.renew(`new:${++fresh}`, from);
+    key.set(`new:${fresh}`);
+  });
+  host.on("attach", () => state.setChips(key(), [...state.chips(key()), { id: "shot", name: "shot.png", attach: { kind: "image", mime: "image/png", name: "shot.png", data: "AAAA" } }, { id: "tidy", name: "tidy", attach: { kind: "skill", name: "tidy" } }]));
   host.on("switch", () => key.set(key() === "m:s" ? "m:t" : "m:s"));
   host.on("replace", (text) => state.setDraft(key(), String(text)));
   let release = () => {};
@@ -67,6 +81,7 @@ function App() {
         <View testID="blind" role="button" onPress={() => scenario.set("blind")} style={{ height: space(6) }} />
         <View testID="grow" role="button" onPress={() => state.setDraft("m:s", "x".repeat(1_800_000))} style={{ height: space(6) }} />
         <Text testID="sent">{sent().slice(0, 200)}</Text>
+        <Text testID="count">{count()}</Text>
         <Text testID="lists">{`lists:${lists()}`}</Text>
         <Text testID="asked">{`asked:${asked()}`}</Text>
       </View>
@@ -83,7 +98,7 @@ function App() {
         agent={() => (scenario() === "blind" ? "blind" : "seeing")}
         model={() => "m"}
         workflow={() => null}
-        agents={() => [agent("seeing", true), agent("blind", false)]}
+        agents={() => (counted() ? NAMED : [agent("seeing", true), agent("blind", false)])}
         workflows={() => []}
         online={() => true}
         onSend={(text, attach) => {

@@ -230,7 +230,10 @@ function Fixture() {
     return rawList(machineId, agentId);
   };
 
-  const onUpdate = async (machineId: string, change: AgentChange): Promise<void> => {
+  /** How many updates asked for the list after them. */
+  const relists = signal(0);
+  const onUpdate = async (machineId: string, change: AgentChange, relist = true): Promise<void> => {
+    if (relist) relists.set(relists() + 1);
     restricted.set([...restricted(), "agents.update"]);
     if (change.op === "add_model" && holdUpdate()) await new Promise<void>((r) => (releaseUpdate = r));
     if (failNextUpdate()) {
@@ -428,6 +431,9 @@ function Fixture() {
         </Text>
         <Text testID="composer-choices" accessibilityLabel={choicesSummary()} style={{ fontSize: type.small.size }}>
           choices:{choicesSummary()}
+        </Text>
+        <Text testID="relists" accessibilityLabel={String(relists())} style={{ fontSize: type.small.size }}>
+          {`relists:${relists()}`}
         </Text>
         <Text testID="restricted" accessibilityLabel={restricted().join("|")} style={{ fontSize: type.small.size }}>
           restricted:{restricted().join("|")}

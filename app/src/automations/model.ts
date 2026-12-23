@@ -4,6 +4,7 @@ import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Permission } from "../protocol/Permission";
 import type { Rule } from "../protocol/Rule";
 import type { Session } from "../protocol/Session";
+import { trimSpace } from "../settings/workflows";
 
 export type RuleKind = Rule["kind"];
 
@@ -26,8 +27,6 @@ export type Form = {
 const MINUTES = { min: 5, max: 525_600 } as const;
 /** The years Core's rules take (automations/rule.rs). */
 const YEARS = { min: 1971, max: 9997 } as const;
-/** Rust's `str::trim`, which Core checks names and prompts with: Unicode White_Space at both ends. */
-const trim = (s: string) => s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -135,9 +134,9 @@ export function toForm(a: Automation | null, fresh: Pick<Form, "dir" | "agent" |
 
 /** The automation to save from `form` over `base` (its id, switch, creator, and level while agent and model stay), or the key of the first field that is wrong; a one-time run already past is Core's to refuse, in its machine's time zone. */
 export function fromForm(form: Form, base: Automation): { automation: Automation } | { invalid: string } {
-  const name = trim(form.name);
+  const name = trimSpace(form.name);
   if (!name) return { invalid: "automations.invalid.name" };
-  if (!trim(form.prompt)) return { invalid: "automations.invalid.prompt" };
+  if (!trimSpace(form.prompt)) return { invalid: "automations.invalid.prompt" };
   if (!form.dir) return { invalid: "automations.invalid.folder" };
   if (!form.agent) return { invalid: "automations.invalid.agent" };
   let rule: Rule;
@@ -181,15 +180,14 @@ export function fromForm(form: Form, base: Automation): { automation: Automation
   };
 }
 
-/** Whether `s` is a run of an automation that still exists. */
-export const isRun = (s: Session, entries: readonly AutomationEntry[]) => s.automation !== undefined && entries.some((e) => e.automation.id === s.automation);
+/** Whether `s` is a run of an automation that still exists; with no list because reading it `failed`, every session an automation made counts. */
+export const isRun = (s: Session, entries: readonly AutomationEntry[], failed = false) => s.automation !== undefined && ((failed && entries.length === 0) || entries.some((e) => e.automation.id === s.automation));
 
-/** The running run, other than `except`, that holds `dir` (A84), with its automation. */
-export function busyRun(sessions: readonly Session[], entries: readonly AutomationEntry[], dir: string, except: string | null) {
+/** The running run, other than `except`, that holds `dir` (A84), with its automation, named by the session while the list `failed`. */
+export function busyRun(sessions: readonly Session[], entries: readonly AutomationEntry[], dir: string, except: string | null, failed = false) {
   for (const s of sessions) {
-    if (s.id === except || s.dir !== dir || s.status !== "running" || !s.automation) continue;
-    const entry = entries.find((e) => e.automation.id === s.automation);
-    if (entry) return { session: s, automation: entry.automation };
+    if (s.id === except || s.dir !== dir || s.status !== "running" || !isRun(s, entries, failed)) continue;
+    return { session: s, automation: { name: entries.find((e) => e.automation.id === s.automation)?.automation.name ?? s.title } };
   }
   return null;
 }

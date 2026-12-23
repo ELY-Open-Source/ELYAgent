@@ -2,10 +2,10 @@ import { cleanup, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { FileText } from "../protocol/FileText";
 import { IconKey } from "../settings/controls";
-import { List, Spinner } from "../ui/kit";
+import { List } from "../ui/kit";
 import { row, space, type } from "../ui/tokens";
 import { failureText, flattenDiffRows, filesTargetKey, parseUnifiedDiff, toFilesError, type DiffRow, type FilesError, type FilesTarget } from "./files";
-import { DiffRowView, ErrorNotice } from "./FilesPanel";
+import { Blank, DiffRowView, ErrorNotice, Loading } from "./FilesPanel";
 import { FILES_GAP } from "./model";
 
 export type ChangesPanelProps = {
@@ -92,15 +92,9 @@ export function ChangesPanel(props: ChangesPanelProps) {
     <View testID="changes-panel" class="flex-1" style={{ minHeight: 0, gap: space(2) }} onLayout={(e) => height.set(e.bounds.size.height)}>
       <View class="flex-1" style={{ minHeight: 0, gap: FILES_GAP }}>
         {props.turn() === null && props.more() ? (
-          <View testID="changes-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
-            <Spinner label={t("files.loading")} variant="dots" size="small" />
-          </View>
+          <Loading testID="changes-loading" />
         ) : props.turn() === null ? (
-          <View testID="changes-none" class="flex-1" style={{ justifyContent: "center" }}>
-            <Text class="text-muted-foreground" style={small}>
-              {t("changes.none")}
-            </Text>
-          </View>
+          <Blank testID="changes-none" text={t("changes.none")} />
         ) : (
           <>
             <View testID="changes-bar" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
@@ -110,17 +104,11 @@ export function ChangesPanel(props: ChangesPanelProps) {
               <IconKey testID="changes-refresh" glyph="loop" label={t("files.refresh")} disabled={!props.online() || loading()} onPress={refresh} />
             </View>
             {loading() && rows() === null ? (
-              <View testID="changes-loading" class="flex-1" style={{ alignItems: "center", justifyContent: "center" }}>
-                <Spinner label={t("files.loading")} variant="dots" size="small" />
-              </View>
+              <Loading testID="changes-loading" />
             ) : error() !== null ? (
               <ErrorNotice testID="changes-error" error={() => error()!} />
             ) : rows() !== null && rows()!.length === 0 ? (
-              <View testID="changes-empty" class="flex-1" style={{ justifyContent: "center" }}>
-                <Text class="text-muted-foreground" style={small}>
-                  {t("changes.empty")}
-                </Text>
-              </View>
+              <Blank testID="changes-empty" text={t("changes.empty")} />
             ) : (
               <List testID="changes-list" class="flex-1" each={rows() ?? []} keyExtractor={(r) => r.key} contentStyle={{ gap: space(1) }}>
                 {(row) => <DiffRowView row={row} />}

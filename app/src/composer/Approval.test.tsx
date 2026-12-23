@@ -130,7 +130,7 @@ test("T134 T82④: answers sends one answer per key at a time and keeps only the
   expect(second.includes("already on its way")).toBe(true);
   fail(new Error("one"));
   await first.catch(() => {});
-  expect(log.of("k")).toEqual({ pending: false, failure: "Error: one" });
+  expect(log.of("k")).toEqual({ pending: false, failure: "one" });
   await log.track("k", () => Promise.resolve());
   expect(log.of("k")).toEqual({ pending: false, failure: null });
   expect(log.of("other")).toEqual({ pending: false, failure: null });

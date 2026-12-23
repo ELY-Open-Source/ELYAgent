@@ -1,4 +1,4 @@
-import { effect, signal, untracked } from "nsh";
+import { computed, effect, signal, untracked } from "nsh";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
@@ -12,6 +12,8 @@ export type Catalog = {
   workflows: readonly Workflow[];
 };
 
+const NO_AGENTS: readonly AgentInfo[] = [];
+const NO_WORKFLOWS: readonly Workflow[] = [];
 const catalogKey = (machineId: string, agentId: string) => `${machineId}\u001f${agentId}`;
 
 /** A listed agent with the fields a handshake sets (login, caps, catalog) taken from a probe that applied later; switches, models and checks stay the list's. */
@@ -40,38 +42,94 @@ type CachedAgentCatalog = {
   signature: string;
 };
 
-/** `agents.list` and `workflows.list` per machine, numbered so an older reply never overwrites a newer one; `catalog` holds the `active` machine's and follows it. */
+/** One kind of list per machine: requests are numbered, only the newest one's answer or failure lands, and an overtaken one settles as the newer did. */
+function newestRequests<T>(what: string, changed: () => void) {
+  const seqs = new Map<string, number>();
+  const inFlight = new Map<string, { seq: number; promise: Promise<T> }>();
+  const latest = new Map<string, { seq: number; value: T }>();
+  const failed = new Map<string, { seq: number; error: unknown }>();
+  /** The newest request of `id` when its list last changed or may have: only a later one tells what the list is now. */
+  const outdated = new Map<string, number>();
+  const current = (id: string, seq: number) => seq > (outdated.get(id) ?? 0);
+  /** Drops the kept value a change outdated, once the read after it came to nothing. */
+  const unknown = (id: string) => {
+    if (!outdated.delete(id) || !latest.delete(id)) return;
+    console.warn(`app: the ${what} of ${id} are unknown until a read of them succeeds`);
+  };
+  /** Runs `work`, a change to the list of `id`; it may have happened even when `work` fails. */
+  const change = async <R>(id: string, work: () => Promise<R>): Promise<R> => {
+    const mark = () => outdated.set(id, seqs.get(id) ?? 0);
+    mark();
+    try {
+      return await work();
+    } finally {
+      mark();
+    }
+  };
+  /** The newest answer of `id` is a failure. */
+  const broken = (id: string) => (failed.get(id)?.seq ?? 0) > (latest.get(id)?.seq ?? 0);
+  const overtaken = (id: string, seq: number): Promise<T> | null => {
+    if (inFlight.get(id)?.seq === seq) inFlight.delete(id);
+    if (seqs.get(id) === seq) return null;
+    changed();
+    const newer = inFlight.get(id);
+    if (newer) return newer.promise;
+    const [value, error] = [latest.get(id), failed.get(id)];
+    if (error && broken(id) && error.seq > seq) return Promise.reject(error.error);
+    return value && value.seq > seq ? Promise.resolve(value.value) : Promise.reject(new Error("machine offline"));
+  };
+  /** Asks, or with `share` joins the request in flight unless the list changed since; `land` makes the kept value of an answer. */
+  const run = (id: string, share: boolean, ask: () => Promise<T>, land: (reply: T, seq: number) => T): Promise<T> => {
+    const existing = share ? inFlight.get(id) : undefined;
+    if (existing && current(id, existing.seq)) return existing.promise;
+    const seq = (seqs.get(id) ?? 0) + 1;
+    seqs.set(id, seq);
+    const promise = ask().then(
+      (reply) => {
+        const newer = overtaken(id, seq);
+        if (newer) return newer;
+        const value = land(reply, seq);
+        latest.set(id, { seq, value });
+        if (current(id, seq)) outdated.delete(id);
+        changed();
+        return value;
+      },
+      (error) => {
+        const newer = overtaken(id, seq);
+        if (newer) return newer;
+        failed.set(id, { seq, error });
+        if (current(id, seq)) unknown(id);
+        changed();
+        throw error;
+      },
+    );
+    inFlight.set(id, { seq, promise });
+    changed();
+    return promise;
+  };
+  /** Lets no request of `id` made so far land. */
+  const cut = (id: string) => {
+    seqs.set(id, (seqs.get(id) ?? 0) + 1);
+    inFlight.delete(id);
+    unknown(id);
+  };
+  return { seqs, inFlight, latest, failed, broken, change, run, cut };
+}
+
+/** `agents.list` and `workflows.list` per machine, numbered so an older reply never overwrites a newer one; `catalog` reads the `active` machine's from the same records as every other view of them. */
 export function machineCatalogs(coreFor: (machineId: string | null | undefined) => Core | null, active: () => string | null) {
-  const catalog = signal<Catalog | null>(null);
   const agentCatalogs = signal<ReadonlyMap<string, ReadonlyMap<string, CachedAgentCatalog>>>(new Map());
-  const agentSeqs = new Map<string, number>();
-  const agentInFlight = new Map<string, { seq: number; promise: Promise<Agents> }>();
-  const agentLatest = new Map<string, { seq: number; value: Agents }>();
-  const agentFailed = new Map<string, { seq: number; error: unknown }>();
   const agentCatalogSeqs = new Map<string, number>();
   const latestListSeq = new Map<string, number>();
   const latestAgentSigs = signal<ReadonlyMap<string, ReadonlyMap<string, string>>>(new Map());
   const dropGens = new Map<string, number>();
-  const workflowSeqs = new Map<string, number>();
-  const workflowInFlight = new Map<string, { seq: number; promise: Promise<Workflow[]> }>();
-  const workflowLatest = new Map<string, { seq: number; list: Workflow[] }>();
-  const workflowFailed = new Map<string, { seq: number; error: unknown }>();
   /** Probe and sign-in replies that applied, per machine and agent, with the last list request issued before; such list replies take their handshake fields. */
   const shook = new Map<string, Map<string, { after: number; info: AgentInfo }>>();
   const signingIn = new Map<string, number>();
   const statusTick = signal(0);
   const bumpStatus = () => untracked(() => statusTick.set(statusTick() + 1));
-
-  const activeAgents = () => {
-    const cur = catalog();
-    const id = active();
-    return cur && id && cur.machine === id ? cur.agents : [];
-  };
-  const activeWorkflows = () => {
-    const cur = catalog();
-    const id = active();
-    return cur && id && cur.machine === id ? cur.workflows : [];
-  };
+  const agentLists = newestRequests<Agents>("agents", bumpStatus);
+  const workflowLists = newestRequests<Workflow[]>("workflows", bumpStatus);
 
   const bumpCatalogSeq = (targetId: string, agentId: string) => {
     const key = catalogKey(targetId, agentId);
@@ -146,11 +204,9 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
   /** Puts a probe's handshake fields for one agent, at the same signature, on that agent in the machine's listed agents. */
   const syncAgentCaps = (targetId: string, info: AgentInfo, signature: string) => {
     const withCaps = (agents: readonly AgentInfo[]) => agents.map((a) => (a.decl.id === info.decl.id && agentSignature(a) === signature ? handshake(a, info) : a));
-    const latest = agentLatest.get(targetId);
-    if (latest) agentLatest.set(targetId, { seq: latest.seq, value: { ...latest.value, agents: withCaps(latest.value.agents) } });
+    const latest = agentLists.latest.get(targetId);
+    if (latest) agentLists.latest.set(targetId, { seq: latest.seq, value: { ...latest.value, agents: withCaps(latest.value.agents) } });
     bumpStatus();
-    const cur = catalog();
-    if (cur?.machine === targetId) catalog.set({ ...cur, agents: withCaps(cur.agents) });
   };
 
   /** Reads one agent's catalog; with `login`, signs in by that method first and reads the catalog Core returns. */
@@ -183,133 +239,36 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       setAgentCatalog(targetId, agentId, { catalog: res.catalog, signature });
       syncAgentCaps(targetId, info!, signature);
       if (!shook.has(targetId)) shook.set(targetId, new Map());
-      shook.get(targetId)!.set(agentId, { after: agentSeqs.get(targetId) ?? 0, info: info! });
+      shook.get(targetId)!.set(agentId, { after: agentLists.seqs.get(targetId) ?? 0, info: info! });
       return res;
     });
   };
 
-  const fetchAgentsList = (targetId: string, opts?: boolean | { refresh?: boolean; fresh?: boolean }): Promise<Agents> => {
-    const refresh = typeof opts === "boolean" ? opts : Boolean(opts?.refresh);
-    const fresh = typeof opts === "object" && Boolean(opts?.fresh);
+  /** `refresh` has Core look for agents again. */
+  const fetchAgentsList = (targetId: string, refresh = false): Promise<Agents> => {
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
-    if (!refresh && !fresh) {
-      const existing = agentInFlight.get(targetId);
-      if (existing) return existing.promise;
-    }
-    const seq = (agentSeqs.get(targetId) ?? 0) + 1;
-    agentSeqs.set(targetId, seq);
-    const resolveSuperseded = (): Promise<Agents> | null => {
-      if (agentSeqs.get(targetId) === seq) return null;
-      const newer = agentInFlight.get(targetId);
-      if (newer) return newer.promise;
-      const latest = agentLatest.get(targetId);
-      const failed = agentFailed.get(targetId);
-      if (failed && (!latest || failed.seq > latest.seq) && failed.seq > seq) {
-        return Promise.reject(failed.error);
-      }
-      if (latest && latest.seq > seq) return Promise.resolve(latest.value);
-      return Promise.reject(new Error("machine offline"));
-    };
-    const promise = target.call("agents.list", refresh ? { refresh: true } : {}).then(
-      (reply) => {
-        if (agentInFlight.get(targetId)?.seq === seq) agentInFlight.delete(targetId);
-        const superseded = resolveSuperseded();
-        if (superseded) {
-          bumpStatus();
-          return superseded;
-        }
+    return agentLists.run(
+      targetId,
+      !refresh,
+      () => target.call("agents.list", refresh ? { refresh: true } : {}),
+      (reply, seq) => {
         const probed = shook.get(targetId);
         const kept = (a: AgentInfo) => {
           const s = probed?.get(a.decl.id);
           return s && seq <= s.after && agentSignature(a) === agentSignature(s.info) ? handshake(a, s.info) : a;
         };
         const res = probed ? { ...reply, agents: reply.agents.map(kept) } : reply;
-        agentLatest.set(targetId, { seq, value: res });
-        bumpStatus();
         syncAgentSnapshots(targetId, res.agents);
-        if (active() === targetId) {
-          const prev = catalog();
-          catalog.set({ machine: targetId, agents: res.agents, workflows: prev?.machine === targetId ? prev.workflows : [] });
-        }
         return res;
       },
-      (err) => {
-        if (agentInFlight.get(targetId)?.seq === seq) agentInFlight.delete(targetId);
-        const superseded = resolveSuperseded();
-        if (superseded) {
-          bumpStatus();
-          return superseded;
-        }
-        agentFailed.set(targetId, { seq, error: err });
-        bumpStatus();
-        throw err;
-      },
     );
-    agentInFlight.set(targetId, { seq, promise });
-    bumpStatus();
-    return promise;
   };
 
-  /** `fresh` follows a change to the list: it does not share a request in flight, and when it fails the machine's workflows are unknown rather than the stale ones. */
-  const fetchWorkflowsList = (targetId: string, fresh = false): Promise<Workflow[]> => {
+  const fetchWorkflowsList = (targetId: string): Promise<Workflow[]> => {
     const target = coreFor(targetId);
     if (!target) return Promise.reject(new Error("machine offline"));
-    if (!fresh) {
-      const existing = workflowInFlight.get(targetId);
-      if (existing) return existing.promise;
-    }
-    const seq = (workflowSeqs.get(targetId) ?? 0) + 1;
-    workflowSeqs.set(targetId, seq);
-    const resolveSuperseded = (): Promise<Workflow[]> | null => {
-      if (workflowSeqs.get(targetId) === seq) return null;
-      const newer = workflowInFlight.get(targetId);
-      if (newer) return newer.promise;
-      const latest = workflowLatest.get(targetId);
-      const failed = workflowFailed.get(targetId);
-      if (failed && (!latest || failed.seq > latest.seq) && failed.seq > seq) {
-        return Promise.reject(failed.error);
-      }
-      if (latest && latest.seq > seq) return Promise.resolve(latest.list);
-      return Promise.reject(new Error("machine offline"));
-    };
-    const promise = target.call("workflows.list").then(
-      (res) => {
-        if (workflowInFlight.get(targetId)?.seq === seq) workflowInFlight.delete(targetId);
-        const superseded = resolveSuperseded();
-        if (superseded) {
-          bumpStatus();
-          return superseded;
-        }
-        workflowLatest.set(targetId, { seq, list: res });
-        bumpStatus();
-        if (active() === targetId) {
-          const prev = catalog();
-          catalog.set({ machine: targetId, agents: prev?.machine === targetId ? prev.agents : [], workflows: res });
-        }
-        return res;
-      },
-      (err) => {
-        if (workflowInFlight.get(targetId)?.seq === seq) workflowInFlight.delete(targetId);
-        const superseded = resolveSuperseded();
-        if (superseded) {
-          bumpStatus();
-          return superseded;
-        }
-        workflowFailed.set(targetId, { seq, error: err });
-        if (fresh) {
-          workflowLatest.delete(targetId);
-          const prev = catalog();
-          if (prev?.machine === targetId) catalog.set(agentLatest.has(targetId) ? { ...prev, workflows: [] } : null);
-          console.warn(`app: workflows of ${targetId} are unknown until a workflows.list succeeds`);
-        }
-        bumpStatus();
-        throw err;
-      },
-    );
-    workflowInFlight.set(targetId, { seq, promise });
-    bumpStatus();
-    return promise;
+    return workflowLists.run(targetId, true, () => target.call("workflows.list"), (list) => list);
   };
 
   const refreshCatalogs = () => {
@@ -320,24 +279,29 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     fetchWorkflowsList(targetId).catch((e) => console.error(`app: workflows.list failed for ${targetId}: ${e}`));
   };
 
+  /** Forgets what a machine's connection listed, once it ends. */
+  const forget = (id: string) => {
+    for (const lists of [agentLists, workflowLists]) lists.cut(id);
+    for (const cache of [agentLists.latest, agentLists.failed, shook]) cache.delete(id);
+    bumpStatus();
+  };
+  /** The machines asked for a list while connected, whichever is active. */
+  const connected = new Set<string>();
+  effect(() => {
+    statusTick();
+    for (const id of new Set([...connected, ...agentLists.seqs.keys(), ...workflowLists.seqs.keys()])) {
+      if (coreFor(id)?.listed()) connected.add(id);
+      else if (connected.delete(id)) forget(id);
+    }
+  });
+
   let lastReady: { id: string; core: Core } | null = null;
   effect(() => {
     const targetId = active();
     const target = coreFor(targetId);
     const ready = Boolean(targetId && target && target.listed());
     if (!ready || !targetId || !target) {
-      const gone = targetId ?? lastReady?.id;
       lastReady = null;
-      if (gone) {
-        agentSeqs.set(gone, (agentSeqs.get(gone) ?? 0) + 1);
-        agentInFlight.delete(gone);
-        agentLatest.delete(gone);
-        agentFailed.delete(gone);
-        shook.delete(gone);
-        workflowSeqs.set(gone, (workflowSeqs.get(gone) ?? 0) + 1);
-        workflowInFlight.delete(gone);
-        bumpStatus();
-      }
       return;
     }
     if (lastReady && lastReady.id === targetId && lastReady.core === target) return;
@@ -354,10 +318,8 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
       nextSigs.delete(id);
       latestAgentSigs.set(nextSigs);
     }
-    for (const seqs of [agentSeqs, workflowSeqs]) seqs.set(id, (seqs.get(id) ?? 0) + 1);
-    for (const cache of [agentInFlight, agentLatest, agentFailed, workflowInFlight, workflowLatest, workflowFailed, shook]) cache.delete(id);
-    if (catalog()?.machine === id) catalog.set(null);
-    bumpStatus();
+    for (const cache of [workflowLists.latest, workflowLists.failed]) cache.delete(id);
+    forget(id);
     if (agentCatalogs().has(id)) {
       const next = new Map(agentCatalogs());
       next.delete(id);
@@ -376,31 +338,39 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
 
   /** The last listed agents, null before one or once a later `agents.list` failed, until one succeeds (a retry in flight included). */
   const known = (machineId: string): readonly AgentInfo[] | null => {
-    const latest = agentLatest.get(machineId);
-    const failed = agentFailed.get(machineId);
-    return !latest || (failed && failed.seq > latest.seq) ? null : latest.value.agents;
+    return agentLists.broken(machineId) ? null : (agentLists.latest.get(machineId)?.value.agents ?? null);
   };
 
   const cachedAgents = (machineId: string | null | undefined): readonly AgentInfo[] => (machineId ? (known(machineId) ?? []) : []);
 
   const cachedWorkflows = (machineId: string | null | undefined): readonly Workflow[] => {
-    if (!machineId) return [];
-    return workflowLatest.get(machineId)?.list ?? [];
+    return (machineId && workflowLists.latest.get(machineId)?.value) || NO_WORKFLOWS;
+  };
+
+  /** The active machine's agents and workflows; null until this connection's `agents.list` answered. */
+  const catalog = computed(
+    (): Catalog | null => {
+      statusTick();
+      const id = active();
+      const latest = id ? agentLists.latest.get(id) : undefined;
+      return id && latest ? { machine: id, agents: latest.value.agents, workflows: cachedWorkflows(id) } : null;
+    },
+    { equals: (a, b) => a === b || (a !== null && b !== null && a.machine === b.machine && a.agents === b.agents && a.workflows === b.workflows) },
+  );
+  const activeWorkflows = () => {
+    statusTick();
+    return cachedWorkflows(active());
   };
 
   const agentsFailed = (machineId: string | null | undefined): boolean => {
     statusTick();
-    if (!machineId || agentInFlight.has(machineId)) return false;
-    const failed = agentFailed.get(machineId);
-    if (!failed) return false;
-    const latest = agentLatest.get(machineId);
-    return !latest || failed.seq > latest.seq;
+    return !!machineId && !agentLists.inFlight.has(machineId) && agentLists.broken(machineId);
   };
 
   /** No `agents.list` runs and the machine's agents are unknown: none answered yet, or the last one failed. */
   const agentsMissing = (machineId: string): boolean => {
     statusTick();
-    return !agentInFlight.has(machineId) && known(machineId) === null;
+    return !agentLists.inFlight.has(machineId) && known(machineId) === null;
   };
 
   /** A picker opened (A68): reads the machine's agents and workflows again, joining reads already in flight. */
@@ -412,7 +382,7 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
   /** No `agents.list` runs and one has answered or failed, so a press on an empty agent picker may ask again. */
   const agentsIdle = (machineId: string | null | undefined): boolean => {
     statusTick();
-    return !!machineId && !agentInFlight.has(machineId) && (agentLatest.has(machineId) || agentFailed.has(machineId));
+    return !!machineId && !agentLists.inFlight.has(machineId) && (agentLists.latest.has(machineId) || agentLists.failed.has(machineId));
   };
 
   /** The machine's agents from its last `agents.list` reply on this connection; null before one arrives and after a later one failed. */
@@ -429,16 +399,12 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
 
   const workflowsFailed = (machineId: string | null | undefined): boolean => {
     statusTick();
-    if (!machineId || workflowInFlight.has(machineId)) return false;
-    const failed = workflowFailed.get(machineId);
-    if (!failed) return false;
-    const latest = workflowLatest.get(machineId);
-    return !latest || failed.seq > latest.seq;
+    return !!machineId && !workflowLists.inFlight.has(machineId) && workflowLists.broken(machineId);
   };
 
   return {
     catalog: () => catalog(),
-    agents: activeAgents,
+    agents: () => catalog()?.agents ?? NO_AGENTS,
     workflows: activeWorkflows,
     cachedAgents,
     cachedWorkflows,
@@ -451,9 +417,11 @@ export function machineCatalogs(coreFor: (machineId: string | null | undefined) 
     workflowsFailed,
     agentCatalog,
     fetchAgents: fetchAgentsList,
+    changeAgents: agentLists.change,
     fetchAgentCatalog,
     clearAgentCatalog,
     fetchWorkflows: fetchWorkflowsList,
+    changeWorkflows: workflowLists.change,
     refresh: refreshCatalogs,
     drop,
   };

@@ -735,3 +735,24 @@ async function rowFitCheck(locale: string, running: boolean) {
 for (const locale of ["en-US", "zh-CN"])
   for (const running of [false, true])
     test(`T135a row fit ${locale}: at the sidebar's edge widths every mix of marks fits a ${running ? "running" : "resting"} session's row`, () => rowFitCheck(locale, running));
+
+test("T207: a push for one session and the pointer over one row render that row, not the other 39", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.host.send("counted");
+  await app.waitFor("id:session:local:c39");
+  let last = 0;
+  const reads = async () => {
+    await app.host.send("count");
+    const now = Number(app.texts().find((s) => s.startsWith("online:"))!.slice(7));
+    const since = now - last;
+    last = now;
+    return since;
+  };
+  await reads();
+  await app.host.send("counted-push");
+  await app.waitFor("text:Pushed");
+  expect(await reads()).toBeLessThan(40);
+  await app.hover("id:session:local:c7");
+  await app.waitUntil(() => app.viewStyle("id:session-delete:local:c7")!.opacity === 1);
+  expect(await reads()).toBeLessThan(40);
+});

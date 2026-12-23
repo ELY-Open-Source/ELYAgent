@@ -311,3 +311,15 @@ test("after a failed first read a notification reads the list again, so a muted 
   await tick();
   expect(g.shown.length).toBe(1);
 });
+
+test("T208: a push that replaces one session looks at that one only", async () => {
+  const f = fake("granted");
+  let reads = 0;
+  const still = Object.defineProperty({ ...base, id: "s2" }, "permits", { get: () => (reads++, []), enumerable: true }) as Session;
+  const w = watched(f, [base, still]);
+  await tick();
+  const before = reads;
+  w.machines.set(local([{ ...base, permits: ["p1"] }, still]));
+  await tick();
+  expect([f.shown.length, reads]).toEqual([1, before]);
+});

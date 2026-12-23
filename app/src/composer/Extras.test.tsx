@@ -691,3 +691,56 @@ test("T139a T124③: on a landscape phone with the keyboard up, a long error scr
   const notes = app.layout("id:composer-notes")!;
   expect([send.clipped, send.y + send.height <= 390 - 220, notes.y >= 0, notes.height < app.layout("id:composer-error")!.height]).toEqual([false, true, true, true]);
 });
+
+test("T207: a restart brings a draft's @ files back as references with its text", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, clock: {} });
+  await app.type("id:composer-input", "see @READ");
+  await app.clock!.runFor(200);
+  await app.press("id:suggest:README.md");
+  await app.waitUntil(() => app.value("id:composer-input") === "see @README.md ");
+  await app.clock!.runFor(400);
+  const kept = app.storage();
+  const again = await open("./Extras.fixture.tsx", { ...VIEW, storage: kept });
+  await again.waitUntil(() => again.value("id:composer-input") === "see @README.md ");
+  await again.press("id:composer-send");
+  await again.waitFor("text:see @README.md |file:README.md");
+  await again.waitUntil(() => again.storage()["draft:m:s"] === undefined);
+});
+
+test("T207: typing reads neither the models' names nor the attached images again", async () => {
+  const app = await open("./Extras.fixture.tsx", VIEW);
+  await app.host.send("counted");
+  await app.type("id:composer-input", "a");
+  const count = async () => (await app.host.send("count"), app.texts().find((s) => s.startsWith("names:"))!);
+  const before = await count();
+  expect(Number(before.match(/bytes:(\d+)/)![1])).toBeGreaterThan(0);
+  await app.type("id:composer-input", "bcdefgh");
+  await app.waitUntil(() => app.value("id:composer-input") === "abcdefgh");
+  expect(await count()).toBe(before);
+});
+
+test("T207: New on an open draft keeps its images and skills with its text; New from a session starts without them, and those of a draft being sent go only with it", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, clock: {} });
+  await app.waitFor("id:composer-input");
+  await app.host.send("new");
+  await app.type("id:composer-input", "plan");
+  await app.host.send("attach");
+  await app.clock!.runFor(400);
+  await app.host.send("new");
+  await app.waitUntil(() => app.value("id:composer-input") === "plan");
+  expect([app.shows("id:attachment:shot.png"), app.shows("id:attachment:tidy")]).toEqual([true, true]);
+  await app.host.send("switch");
+  await app.host.send("new");
+  await app.waitUntil(() => app.value("id:composer-input") === "plan");
+  expect(app.shows("id:composer-attachments")).toBe(false);
+
+  const held = await open("./Extras.fixture.tsx", { ...VIEW, clock: {}, storage: { scenario: "hold" } });
+  await held.waitFor("id:composer-input");
+  await held.host.send("new");
+  await held.type("id:composer-input", "go");
+  await held.host.send("attach");
+  await held.press("id:composer-send");
+  await held.host.send("new");
+  await held.waitUntil(() => held.value("id:composer-input") === "");
+  expect(held.shows("id:composer-attachments")).toBe(false);
+});

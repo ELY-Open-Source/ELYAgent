@@ -88,7 +88,6 @@ const CLAUDE_LEVELS: AgentCatalog = {
 function Fixture() {
   const sessionKey = signal("s1");
   const locked = signal(false);
-  const thread = signal("main");
   const status = signal<Status | null>(null);
   const retrying = signal(false);
   const draft = signal<Draft>(freshDraft(0));
@@ -139,7 +138,7 @@ function Fixture() {
     !composerState.pendingGoal().has(activeKey()) &&
     !composerState.pendingSwarm().has(activeKey());
 
-  const selected = (): ThreadSelection | null => (locked() ? { machine: machineId(), session: sessionKey(), thread: thread() } : null);
+  const selected = (): ThreadSelection | null => (locked() ? { machine: machineId(), session: sessionKey(), thread: "main" } : null);
   const applyConfigCall = async (m: string | null, l: string | null) => {
     if (holdConfig()) {
       await new Promise<void>((resolve, reject) => {
@@ -276,10 +275,6 @@ function Fixture() {
       locked.set(true);
       status.set("waiting");
       draft.set({ ...freshDraft(0), agent: "claude", model: "opus", workflow: "ely", swarm: true });
-    } else if (v === "worker") {
-      locked.set(true);
-      thread.set("reviewer");
-      status.set("running");
     } else if (v === "empty-recovery") {
       locked.set(false);
       status.set(null);
@@ -321,7 +316,7 @@ function Fixture() {
       <View class="flex-1">
         <Flow
           events={() => (status() === "stuck" ? [...EVENTS, { seq: 3, at: 0, type: "error", message: "boom", kind: "agent" }] : EVENTS)}
-          status={() => (thread() === "main" ? status() : null)}
+          status={status}
           onOpen={() => {}}
           online={isOnline}
           canContinue={canContinue}
@@ -342,103 +337,101 @@ function Fixture() {
           onOlder={async () => {}}
           more={() => false}
         />
-        {thread() === "main" ? (
-          <Composer
-            sessionKey={activeKey}
-            state={composerState}
-            locked={locked}
-            status={status}
-            retrying={retrying}
-            goal={() => draft().goal}
-            goalLimit={goalLimit}
-            swarm={() => draft().swarm}
-            agent={() => draft().agent}
-            model={() => draft().model}
-            level={() => draft().level}
-            levels={(agent, model) => cachedLevelsFor(cachedCatalogs()[agent], model)}
-            workflow={() => draft().workflow}
-            agents={agents}
-            workflows={workflowsList}
-            online={isOnline}
-            canSubmit={canSubmit}
-            onSend={async (text) => {
-              if (holdSend()) {
-                await new Promise<void>((resolve, reject) => {
-                  settleSend = (ok) => (ok ? resolve() : reject(new Error("held send rejected")));
-                });
-                sent.set(`${sessionKey()}:${JSON.stringify(text)}`);
-                return;
-              }
-              if (failSend()) throw new Error("send rejected");
+        <Composer
+          sessionKey={activeKey}
+          state={composerState}
+          locked={locked}
+          status={status}
+          retrying={retrying}
+          goal={() => draft().goal}
+          goalLimit={goalLimit}
+          swarm={() => draft().swarm}
+          agent={() => draft().agent}
+          model={() => draft().model}
+          level={() => draft().level}
+          levels={(agent, model) => cachedLevelsFor(cachedCatalogs()[agent], model)}
+          workflow={() => draft().workflow}
+          agents={agents}
+          workflows={workflowsList}
+          online={isOnline}
+          canSubmit={canSubmit}
+          onSend={async (text) => {
+            if (holdSend()) {
+              await new Promise<void>((resolve, reject) => {
+                settleSend = (ok) => (ok ? resolve() : reject(new Error("held send rejected")));
+              });
               sent.set(`${sessionKey()}:${JSON.stringify(text)}`);
-            }}
-            onStop={async () => {
-              stops.set(stops() + 1);
-              status.set("waiting");
-            }}
-            onGoal={async (on, replace, limit) => {
-              if (limit) {
-                goalLimit.set(limit);
-                goalCalls.set([...goalCalls(), `limit:${limit.turns ?? "-"}:${limit.tokens ?? "-"}`]);
-                return;
-              }
-              if (useActions()) {
-                await actions.switchGoal(on, replace);
-                return;
-              }
-              if (failGoal()) throw new Error("goal rejected");
-              if (raceGoal()) {
-                draft.set({ ...draft(), goal: on });
-                await new Promise((done) => setTimeout(done, 10));
-                draft.set({ ...draft(), goal: !on });
-                await new Promise((done) => setTimeout(done, 10));
-                return;
-              }
-              goalCalls.set([...goalCalls(), replace ? "replace" : on ? "on" : "off"]);
+              return;
+            }
+            if (failSend()) throw new Error("send rejected");
+            sent.set(`${sessionKey()}:${JSON.stringify(text)}`);
+          }}
+          onStop={async () => {
+            stops.set(stops() + 1);
+            status.set("waiting");
+          }}
+          onGoal={async (on, replace, limit) => {
+            if (limit) {
+              goalLimit.set(limit);
+              goalCalls.set([...goalCalls(), `limit:${limit.turns ?? "-"}:${limit.tokens ?? "-"}`]);
+              return;
+            }
+            if (useActions()) {
+              await actions.switchGoal(on, replace);
+              return;
+            }
+            if (failGoal()) throw new Error("goal rejected");
+            if (raceGoal()) {
               draft.set({ ...draft(), goal: on });
-            }}
-            onSwarm={(on) => draft.set({ ...draft(), swarm: on })}
-            onAgent={(a, m) => draft.set({ ...draft(), agent: a, model: m, level: null })}
-            onLevel={(l) => draft.set({ ...draft(), level: l })}
-            onConfig={async (m, l) => {
-              if (!enableConfig()) return;
-              if (useActions()) {
-                await actions.updateConfig(m, l);
-                return;
-              }
-              configError.set(null);
-              if (failConfig()) {
-                configError.set(t("composer.error.config_failed"));
-                throw new Error("config rejected");
-              }
-              await applyConfigCall(m, l);
-            }}
-            onSessionSwarm={enableSwarm() ? (wf) => actions.switchSwarm(wf) : undefined}
-            error={() => (useActions() ? actions.error() : configError())}
-            onWorkflow={(w) => draft.set({ ...draft(), workflow: w })}
-            onRefresh={splitRefresh() ? undefined : refresh}
-            onRefreshAgents={
-              splitRefresh()
-                ? () => {
-                    agentRecoveries.set(agentRecoveries() + 1);
-                    canRecoverAgents.set(false);
-                    agents.set(AGENTS);
-                  }
-                : undefined
+              await new Promise((done) => setTimeout(done, 10));
+              draft.set({ ...draft(), goal: !on });
+              await new Promise((done) => setTimeout(done, 10));
+              return;
             }
-            canRecoverAgents={splitRefresh() ? canRecoverAgents : undefined}
-            onRefreshWorkflows={
-              splitRefresh()
-                ? () => {
-                    workflowRecoveries.set(workflowRecoveries() + 1);
-                    canRecoverWorkflows.set(false);
-                    workflowsList.set(WORKFLOWS);
-                  }
-                : undefined
+            goalCalls.set([...goalCalls(), replace ? "replace" : on ? "on" : "off"]);
+            draft.set({ ...draft(), goal: on });
+          }}
+          onSwarm={(on) => draft.set({ ...draft(), swarm: on })}
+          onAgent={(a, m) => draft.set({ ...draft(), agent: a, model: m, level: null })}
+          onLevel={(l) => draft.set({ ...draft(), level: l })}
+          onConfig={async (m, l) => {
+            if (!enableConfig()) return;
+            if (useActions()) {
+              await actions.updateConfig(m, l);
+              return;
             }
-            canRecoverWorkflows={splitRefresh() ? canRecoverWorkflows : undefined}
-          />
-        ) : null}
+            configError.set(null);
+            if (failConfig()) {
+              configError.set(t("composer.error.config_failed"));
+              throw new Error("config rejected");
+            }
+            await applyConfigCall(m, l);
+          }}
+          onSessionSwarm={enableSwarm() ? (wf) => actions.switchSwarm(wf) : undefined}
+          error={() => (useActions() ? actions.error() : configError())}
+          onWorkflow={(w) => draft.set({ ...draft(), workflow: w })}
+          onRefresh={splitRefresh() ? undefined : refresh}
+          onRefreshAgents={
+            splitRefresh()
+              ? () => {
+                  agentRecoveries.set(agentRecoveries() + 1);
+                  canRecoverAgents.set(false);
+                  agents.set(AGENTS);
+                }
+              : undefined
+          }
+          canRecoverAgents={splitRefresh() ? canRecoverAgents : undefined}
+          onRefreshWorkflows={
+            splitRefresh()
+              ? () => {
+                  workflowRecoveries.set(workflowRecoveries() + 1);
+                  canRecoverWorkflows.set(false);
+                  workflowsList.set(WORKFLOWS);
+                }
+              : undefined
+          }
+          canRecoverWorkflows={splitRefresh() ? canRecoverWorkflows : undefined}
+        />
       </View>
       {platform.desktop ? (
       <View style={{ width: 220, padding: space(2), gap: space(1) }}>

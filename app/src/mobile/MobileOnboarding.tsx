@@ -9,7 +9,6 @@ import {
   setAccessibilityFocus,
   signal,
   Text,
-  token,
   View,
   type JSX,
   type ViewRef,
@@ -20,9 +19,10 @@ import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
 import { ConnectionPage } from "../settings/ConnectionPage";
 import { rowFocus, rowHover, SettingsGroup } from "../settings/controls";
+import { BackKey } from "../session/BackKey";
 import { Icon } from "../ui/kit";
 import { duration, NUDGE, slide, tactile } from "../ui/motion";
-import { content, dim, icon, row, space, type } from "../ui/tokens";
+import { content, icon, space, type } from "../ui/tokens";
 import { createSwipeLayer } from "./MobileShell";
 
 type Method = "cloudflare" | "tailscale";
@@ -35,7 +35,6 @@ const METHOD_LABEL: Record<Method, "connection.cloudflare" | "connection.tailsca
 const HALF_FADE = 75;
 const PAD = space(6);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
-const lit = () => token("muted");
 
 export type MobileOnboardingProps = {
   onGet: () => Promise<Link>;
@@ -360,19 +359,6 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
               <SettingsGroup testID="onboarding-methods">
                 {METHODS.map((choice) => {
                   const labelKey = METHOD_LABEL[choice];
-                  const labelNode = () => (
-                    <Text
-                      class="text-foreground"
-                      style={{
-                        fontSize: type.bodyStrong.size,
-                        lineHeight: type.bodyStrong.line,
-                        fontWeight: type.bodyStrong.weight,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {t(labelKey)}
-                    </Text>
-                  );
                   return (
                     <View>
                       <View
@@ -399,7 +385,12 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                         }}
                       >
                         <View testID={`onboarding-row-label-${choice}`} style={{ flex: 1, minWidth: 0, opacity: chooseOpacity }}>
-                          {labelNode()}
+                          <Text
+                            class="text-foreground"
+                            style={{ fontSize: type.bodyStrong.size, lineHeight: type.bodyStrong.line, fontWeight: type.bodyStrong.weight, numberOfLines: 1 }}
+                          >
+                            {t(labelKey)}
+                          </Text>
                         </View>
                         <View style={{ ...box, flexShrink: 0, opacity: chooseOpacity }}>
                           <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
@@ -474,40 +465,8 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
                   gap: space(3),
                 }}
               >
-                <View>
-                  <View
-                    testID="onboarding-back"
-                    role="button"
-                    focusable={!saving()}
-                    disabled={saving()}
-                    hitSlop={8}
-                    accessibilityLabel={t("nav.back")}
-                    accessibilityState={{ disabled: saving() }}
-                    activeStyle={{ opacity: 0.6 }}
-                    focusVisibleStyle={{ backgroundColor: lit() }}
-                    onPress={() => closeMethod(false)}
-                    style={{
-                      alignSelf: "flex-start",
-                      minHeight: row.control,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: space(1),
-                      marginLeft: -space(2),
-                      paddingHorizontal: space(2),
-                      borderRadius: space(1),
-                      opacity: saving() ? dim : 1,
-                    }}
-                  >
-                    <View style={{ ...box, rotate: "180deg" }}>
-                      <Icon glyph="arrowRight" size="small" variant="muted" label={null} />
-                    </View>
-                    <Text
-                      class="text-muted-foreground"
-                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}
-                    >
-                      {t("settings.tab.connection")}
-                    </Text>
-                  </View>
+                <View style={{ alignSelf: "flex-start" }}>
+                  <BackKey testID="onboarding-back" label={t("nav.back")} text={t("settings.tab.connection")} hitSlop={8} pressed={0.6} disabled={saving()} onPress={() => closeMethod(false)} />
                 </View>
 
                 <View

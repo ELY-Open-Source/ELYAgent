@@ -45,6 +45,10 @@ function App() {
       queue.set([]);
       return Promise.reject(new Failed({ kind: "bad_request", message: `no queued message ${id}` }));
     }
+    if (scenario() === "sent" && action.kind === "edit") {
+      setTimeout(() => queue.set(queue().slice(1)), 50);
+      return new Promise((done) => setTimeout(() => done(did.set(`${action.kind}:${id}`)), 300));
+    }
     if (scenario() === "slow") return new Promise((done) => setTimeout(() => done(did.set(`${action.kind}:${id}`)), 500));
     if (scenario() === "refuse") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "bad_request", message: `message ${id} is being sent` })), 200));
     const list = [...queue()];

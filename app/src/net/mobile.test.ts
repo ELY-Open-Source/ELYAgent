@@ -64,7 +64,7 @@ test("pairDeviceCloudflare pairs as kind=device and maps 401, 429, 400, and netw
   }, "upstream");
 });
 
-test("fetchHubMachines throws HubRevokedError on 401/403 and filters local, invalid, and duplicate ids", async () => {
+test("fetchHubMachines throws HubRevokedError on 401 only and filters local, invalid, and duplicate ids", async () => {
   const list = await fetchHubMachines("https://hub.example", "tok-1", async (_url, init) => {
     expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer tok-1");
     return jsonResponse(200, [
@@ -87,6 +87,35 @@ test("fetchHubMachines throws HubRevokedError on 401/403 and filters local, inva
     revokedErr = e;
   }
   expect(revokedErr instanceof HubRevokedError).toBe(true);
+  const refused = await fetchHubMachines("https://hub.example", "tok-1", async () => jsonResponse(403, {})).catch((e: unknown) => e);
+  expect([refused instanceof Error, refused instanceof HubRevokedError]).toEqual([true, false]);
+});
+
+test("T208: a 403 on the directory, as a proxy in between gives, keeps the pairing and the tunnels, and the next read goes through", async () => {
+  const storage = new MemoryStorage();
+  storage.data.set(MOBILE_LINK_KEY, JSON.stringify({ via: "cloudflare", url: "https://hub.test", id: "dev-1", token: "tok" }));
+  let refuse = false;
+  const fetchFn: MobileFetch = async () => (refuse ? jsonResponse(403, {}) : jsonResponse(200, [{ id: "mac-1", name: "Mac", online: true }]));
+  const dial = () => async () => {
+    const link = new FakeLink();
+    queueMicrotask(() => link.push({ type: "hello", version: 4 }));
+    return link;
+  };
+  const mgr = connectMobileMachines(() => {}, { storage, fetch: fetchFn, dial, pollMs: 60_000, watchLifecycle: false });
+  try {
+    await waitFor(() => mgr.connState() === "open" && Boolean(mgr.coreFor("mac-1")?.listed()));
+    const core = mgr.coreFor("mac-1");
+    expect(mgr.machines()).toBe(mgr.machines());
+    refuse = true;
+    mgr.refresh(true);
+    await waitFor(() => mgr.connState() !== "open");
+    expect([mgr.connState(), mgr.revoked(), mgr.coreFor("mac-1") === core]).toEqual(["reconnecting", false, true]);
+    refuse = false;
+    mgr.refresh(true);
+    await waitFor(() => mgr.connState() === "open");
+  } finally {
+    mgr.dispose();
+  }
 });
 
 test("connectMobileMachines pairs atomically, syncs peer tunnels, rejects concurrent setup, and tears down all tunnels within 5s on revocation", async () => {

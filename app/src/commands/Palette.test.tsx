@@ -87,3 +87,27 @@ test("a command's shortcut runs it only while it can run", async () => {
   await app.keyboard.press("mod+.");
   await app.waitFor("text:ran:new,stop");
 });
+
+test("T208: a push while the palette is closed asks no command whether it can run", async () => {
+  const app = await open("./Palette.fixture.tsx", VIEW);
+  await app.host.send("asked");
+  const before = app.texts().find((x) => x.startsWith("asked:"));
+  await app.host.send("push-running");
+  await app.host.send("push-running");
+  await app.host.send("asked");
+  expect(app.texts().find((x) => x.startsWith("asked:"))).toBe(before);
+});
+
+test("T212: Return with nothing to run keeps the field's focus, so the next Return runs what the changed query finds", async () => {
+  const app = await open("./Palette.fixture.tsx", VIEW);
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:palette-field");
+  await app.type("id:palette-field", "zz");
+  await app.waitFor("id:palette-empty");
+  await app.keyboard.press("enter");
+  for (let i = 0; i < 2; i++) await app.keyboard.press("backspace");
+  await app.waitFor("id:palette:new");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.count("id:palette-field") === 0);
+  expect(app.texts()).toContain("ran:new");
+});

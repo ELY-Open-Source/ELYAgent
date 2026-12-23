@@ -1,6 +1,6 @@
-import { effect, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import type { UpdateState, Updates } from "../net/update";
+import { checkOnce, type UpdateState, type Updates } from "../net/update";
 import { space, type } from "../ui/tokens";
 import { ActionKey, SettingsGroup } from "./controls";
 
@@ -25,12 +25,10 @@ function note(s: UpdateState | null, online: boolean, busy: boolean): string {
   }
 }
 
-/** Version card: checks once when shown; downloads and installs where the app can replace itself, else opens the download page. */
+/** Version card: checks when shown unless the app has; downloads and installs where the app can replace itself, else opens the download page. */
 export function UpdateCard(props: { update: Updates }) {
   const u = props.update;
-  effect(() => {
-    if (u.online() && u.state() === null) u.check();
-  });
+  checkOnce(u);
   const st = () => (u.online() ? u.state() : null);
   const offer = () => {
     const s = st();

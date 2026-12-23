@@ -37,9 +37,12 @@ export function bindCommands(commands: Commands, shortcuts: Shortcuts) {
 /** The command palette: a field that filters the commands that can run now and their list, over a plain scrim; arrows and Return run the chosen one. */
 export function CommandPalette(props: { open: () => boolean; commands: Commands; shortcuts: Shortcuts; onClose: () => void }) {
   const query = signal("");
+  /** The rows last shown: a closed palette fades out with them and follows no command. */
+  let last: CommandId[] = [];
   const rows = computed(() => {
+    if (!props.open()) return last;
     const q = query().trim().toLowerCase();
-    return COMMANDS.filter((id) => id !== "palette" && props.commands[id].can() && props.commands[id].label().toLowerCase().includes(q));
+    return (last = COMMANDS.filter((id) => id !== "palette" && props.commands[id].can() && props.commands[id].label().toLowerCase().includes(q)));
   });
   /** The chosen command and its label then: it changes only when the user types, moves or points, and Return runs nothing once the label changed. */
   const pick = signal<{ id: CommandId; label: string } | null>(null);
@@ -99,6 +102,7 @@ export function CommandPalette(props: { open: () => boolean; commands: Commands;
       <View testID="palette" style={{ gap: space(2), padding: space(2) }}>
         <Input
           testID="palette-field"
+          submitBehavior="submit"
           autoFocus
           accessibilityLabel={t("palette.field")}
           placeholder={t("palette.field")}

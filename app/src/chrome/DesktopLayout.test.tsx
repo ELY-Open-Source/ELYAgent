@@ -118,3 +118,20 @@ test("T135a resize: the sidebar starts 280 wide, a drag at its right edge or the
   await small.waitUntil(() => small.layout("id:sidebar")!.width === 320);
   expect(small.layout("id:thread")!.width).toBeGreaterThanOrEqual(400);
 });
+
+test("T207: in a 720x480 window, where the pickers take two lines,, an edited queued message, the @ menu and a two-line error still leave 120 pt of conversation: the pickers go onto one", async () => {
+  const app = await open("./DesktopLayout.fixture.tsx", { width: 720, height: 480, platform: "windows" });
+  await app.host.send("full-row");
+  await app.host.send("real-composer");
+  await app.waitUntil(() => app.layout("id:composer-controls")?.height === 64);
+  await app.host.send("two-line-error");
+  await app.waitFor("id:queue-edit:q0");
+  await app.press("id:queue-edit:q0");
+  await app.waitFor("id:queue-input:q0");
+  await app.type("id:composer-input", "@m");
+  await app.waitFor("id:suggest:src/m0.rs");
+  await app.wait(60);
+  const two = app.layout("id:composer-controls")!;
+  expect(two.height).toBe(32);
+  expect(app.layout("id:flow")!.height).toBeGreaterThanOrEqual(120);
+});

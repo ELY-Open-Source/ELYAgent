@@ -21,6 +21,8 @@ function Fixture() {
   host.on("real-composer", () => real.set(true));
   const wrap = signal(false);
   host.on("two-line-error", () => wrap.set(true));
+  const full = signal(false);
+  host.on("full-row", () => full.set(true));
   const state = createComposerState();
   host.on("chips", () => state.setChips("m:s", ["a.png", "b.png"].map((name) => ({ id: name, name, attach: { kind: "image", mime: "image/png", data: "iVBORw0KGgo=", name } }))));
   const queue = Array.from({ length: 10 }, (_, i) => ({ id: `q${i}`, text: `queued message ${i}` }));
@@ -63,11 +65,12 @@ function Fixture() {
             locked={() => true}
             status={() => "running"}
             goal={() => false}
-            swarm={() => false}
+            swarm={full}
             agent={() => "claude"}
-            model={() => null}
-            workflow={() => null}
+            model={() => (full() ? "claude-opus-5-5-long" : null)}
+            workflow={() => (full() ? "careful-review" : null)}
             agents={() => []}
+            level={() => (full() ? "high" : null)}
             workflows={() => []}
             online={() => true}
             onSend={() => Promise.resolve()}

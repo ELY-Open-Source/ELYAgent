@@ -5,11 +5,7 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog } from "../protocol/Catalog";
 import { space, type } from "../ui/tokens";
 import { agentModels, isValidModelId, type AgentErrorDisplay } from "./agents";
-import { ActionKey, configurable, InlineInput, ToggleSwitch } from "./controls";
-
-export function renderAgentError(err: AgentErrorDisplay): string {
-  return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
-}
+import { ActionKey, configurable, errorText, InlineInput, ToggleSwitch } from "./controls";
 
 export type AgentModelsDrawerProps = {
   id: string;
@@ -82,7 +78,7 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
           class="text-destructive"
           style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
         >
-          {renderAgentError(modelError()!)}
+          {errorText(modelError()!)}
         </Text>
       ) : null}
 

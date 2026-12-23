@@ -74,6 +74,9 @@ const INITIAL_MACHINES = (): MachineSessions[] => [
   { machine: { id: "m3", name: "Linux-Box", online: true }, sessions: [] },
 ];
 
+/** How often the new session's buttons read the machine list; host `machine-reads` shows it. */
+let machineReads = 0;
+
 /** The reviewer Worker's thread in s1, its latest reply last (acceptance 23). */
 const REVIEWER: ThreadEvent[] = [
   { seq: 1, at: 1, type: "user", text: "Review the callback change." },
@@ -122,6 +125,8 @@ const FOLDERS: Record<string, { home: string; dirs: Record<string, Dirs> }> = {
 };
 
 function Fixture() {
+  const readsShown = signal("");
+  host.on("machine-reads", () => readsShown.set(`machine-reads:${machineReads}`));
   const machines = signal<MachineSessions[]>(INITIAL_MACHINES());
   const agents = signal<AgentInfo[]>(AGENTS);
   const nav = signal<{ selection: ThreadSelection; seq: number } | null>(null);
@@ -323,6 +328,7 @@ function Fixture() {
             <Text style={{ fontSize: 10 }}>offlist</Text>
           </View>
         </View>
+        <Text style={{ fontSize: 10 }}>{readsShown()}</Text>
         <Text testID="status-dirs" style={{ fontSize: 10 }}>{`dirs:${dirsAsked()}`}</Text>
         <Text testID="status-create" style={{ fontSize: 10 }}>{`created:${lastCreate()}`}</Text>
       </View>
@@ -401,7 +407,7 @@ function Fixture() {
             lead={() =>
               isDraft() ? (
                 <NewSession
-                  machines={machines}
+                  machines={() => (machineReads++, machines())}
                   machine={() => draft.current().machine}
                   dir={() => draft.current().dir}
                   online={online}

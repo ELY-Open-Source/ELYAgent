@@ -4,7 +4,8 @@ import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Create } from "../protocol/Create";
 import type { Session } from "../protocol/Session";
 import { Failed } from "../net/core";
-import { newDraft } from "./draft";
+import { createComposerState } from "../composer/state";
+import { newDraft, nextDraft } from "./draft";
 
 const agent = (id: string, modes: string[] | null): AgentInfo => ({
   decl: { id, name: id, detect: id, command: [id] },
@@ -63,4 +64,33 @@ test("a create refused because the folder is busy marks the draft dirBusy until 
   await draft.create("go", [], catalog, send).catch(() => {});
   expect(draft.current().dirBusy).toBe(false);
   expect(draft.current().error).not.toBeNull();
+});
+
+test("T207: the next draft takes over images and skills only on the machine their text stays on", async () => {
+  for (const [name, start, place, text, chips] of [
+    ["the folder key on another machine", "a", { machine: "b", dir: "/b" }, "on b", []],
+    ["New, back to the default machine", "b", null, "", []],
+    ["the folder key on the same machine", "a", { machine: "a", dir: "/x" }, "typed", ["shot.png", "tidy"]],
+    ["New on the default machine", "a", null, "typed", ["shot.png", "tidy"]],
+    ["images without a text, on another machine", "a:", { machine: "b", dir: "/b" }, "on b", []],
+    ["images without a text, on the same machine", "a:", null, "", ["shot.png", "tidy"]],
+    ["a text typed on another machine and cleared, then images on this one", "b-", null, "", ["shot.png", "tidy"]],
+    ["a text typed before its draft moved to this machine", "a>b", { machine: "b", dir: "/b" }, "on b", []],
+  ] as const) {
+    const disk = new Map([["draft:b:new", "on b"]]);
+    const store = { getItem: async (k: string) => disk.get(k) ?? null, setItem: async (k: string, v: string) => void disk.set(k, v), removeItem: async (k: string) => void disk.delete(k), keys: async () => [...disk.keys()] };
+    const machines = signal(["a", "b"].map((id) => ({ machine: { id, name: id, online: true }, sessions: [] })));
+    const draft = newDraft(machines as never, () => true);
+    const state = createComposerState({ store, machine: () => draft.machine()?.id ?? null });
+    await new Promise((r) => setTimeout(r, 5));
+    const key = () => `new:${draft.current().rev}`;
+    draft.seed(start[0], `/${start[0]}`);
+    if (start !== "a:") state.setDraft(key(), "typed");
+    if (start === "b-") (state.setDraft(key(), ""), draft.choose("a"));
+    state.setChips(key(), [{ id: "i", name: "shot.png", attach: { kind: "image", mime: "image/png", name: "shot.png", data: "AAAA" } }, { id: "s", name: "tidy", attach: { kind: "skill", name: "tidy" } }]);
+    if (start === "a>b") draft.choose("b");
+    nextDraft(draft, state, place, true);
+    state.restore(key());
+    expect([name, state.draft(key()), state.chips(key()).map((c) => c.name)]).toEqual([name, text, chips]);
+  }
 });

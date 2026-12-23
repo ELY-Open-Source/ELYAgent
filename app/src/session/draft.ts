@@ -8,6 +8,7 @@ import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Create } from "../protocol/Create";
 import type { Permission } from "../protocol/Permission";
 import type { Session } from "../protocol/Session";
+import type { ComposerState } from "../composer/state";
 import type { MachineSessions } from "../tree/model";
 import { classifyCreateError, createRequest, pickMachine, usedDirectories } from "./model";
 
@@ -195,4 +196,14 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
     goal: (on: boolean) => state.set({ ...state(), goal: on }),
     create,
   };
+}
+
+/** Starts the draft after the open session or draft, in `place` when given; `keep` hands it the open draft's attachments while both are on one machine. */
+export function nextDraft(draft: ReturnType<typeof newDraft>, state: Pick<ComposerState, "renew">, place: { machine: string; dir: string } | null, keep: boolean): void {
+  batch(() => {
+    const from = keep ? { key: `new:${draft.current().rev}`, machine: draft.machine()?.id ?? null } : null;
+    draft.reset();
+    if (place) draft.seed(place.machine, place.dir);
+    state.renew(`new:${draft.current().rev}`, from);
+  });
 }

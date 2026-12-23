@@ -16,7 +16,7 @@ const LOCAL = [
   skill("review", "/work/app/.agents/skills/review", "/work/app", "Review with the app's rules"),
 ];
 
-/** The skills page, scrolling as settings holds it, over the app's own machine calls and a fake Core that reads the list when asked and switches a name in every folder, as Core does: host `offline` drops the link (pending calls fail at once, as in `core.ts`, while Core still finishes what it took), `online` brings it back, `fail` fails the next switch, `fail-list` the next list, `hold` keeps Core's work until `release` (all) or `release-one` (the latest), `added` adds a skill on disk, `claude-none` empties Claude Code's skills, `no-agents` disables every agent, `many` enables ten agents, `claude-off` disables Claude Code, `none` empties the machine, `remote`/`local` switch machines, `hide`/`show` leave and reopen the page. */
+/** The skills page, scrolling as settings holds it, over the app's own machine calls and a fake Core that reads the list when asked and switches a name in every folder, as Core does: host `offline` drops the link (pending calls fail at once, as in `core.ts`, while Core still finishes what it took), `online` brings it back, `fail` fails the next switch, `fail-list` the next list, `hold` keeps Core's work until `release` (all) or `release-one` (the latest), `added` adds a skill on disk, `claude-none` empties Claude Code's skills, `no-agents` disables every agent, `agents-loading` and `agents-failed` leave them unknown while they are read and after that failed, `many` enables ten agents, `claude-off` disables Claude Code, `none` empties the machine, `remote`/`local` switch machines, `hide`/`show` leave and reopen the page. */
 function App() {
   const local = signal<SkillEntry[]>(LOCAL);
   const remote = signal<SkillEntry[]>([skill("far", "/home/far/.agents/skills/far", null, "Far away"), skill("review", "/home/far/.agents/skills/review", null, "Far review")]);
@@ -59,6 +59,9 @@ function App() {
   host.on("show", () => shown.set(true));
   host.on("claude-none", () => claude.set([]));
   host.on("no-agents", () => agents.set([]));
+  const agentsFailed = signal(false);
+  host.on("agents-loading", () => (agentsFailed.set(false), agents.set(null)));
+  host.on("agents-failed", () => (agentsFailed.set(true), agents.set(null)));
   host.on("many", () => agents.set(["claude", "codex", "gemini", "qwen", "kimi", "opencode", "goose", "cursor", "copilot", "droid"].map((id) => ({ id, name: `${id} agent long name` }))));
   host.on("claude-off", () => agents.set([{ id: "codex", name: "Codex" }]));
 
@@ -93,7 +96,7 @@ function App() {
   return (
     <View class="bg-background" style={{ flex: 1, padding: 16, gap: 8 }}>
       <Scroll testID="settings-scroll" keyboardShouldPersistTaps="handled" class="flex-1" style={{ minHeight: 0 }}>
-        {shown() ? <SkillsPage machineId={machine} agents={agents} online={() => up()} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} /> : null}
+        {shown() ? <SkillsPage machineId={machine} agents={agents} agentsFailed={agentsFailed} online={() => up()} onList={rpc.listAllSkills} onSwitch={rpc.switchSkill} switching={rpc.skillsSwitching} failure={rpc.skillsFailure} /> : null}
       </Scroll>
       <Text testID="log">{`log:${log().join("|")}`}</Text>
     </View>

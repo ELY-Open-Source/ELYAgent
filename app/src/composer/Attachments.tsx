@@ -12,11 +12,12 @@ export type Chip = { id: string; attach: Attach; name: string; url?: string };
 const LIMIT = 5 * 1024 * 1024;
 /** Core's limit on one WebSocket message (`MAX_WS_BYTES`); a send or create frame must stay under it. */
 export const FRAME = 8 * 1024 * 1024;
-/** Room for the frame's id, method, session or folder and options around the text and attachments. */
+/** Room for the frame's field names, id, method, session or folder and options around the text and attachments. */
 const ENVELOPE = 4096;
 
-/** The bytes of the frame that sends `text` with `chips`. */
-export const frameSize = (text: string, chips: readonly Chip[]) => Buffer.byteLength(JSON.stringify({ text, attach: chips.map((c) => c.attach) })) + ENVELOPE;
+/** The bytes of a frame that sends `text`, and those `chips` add to it; apart, so typing never measures the images again. */
+export const textSize = (text: string) => Buffer.byteLength(JSON.stringify(text)) + ENVELOPE;
+export const attachSize = (chips: readonly Chip[]) => Buffer.byteLength(JSON.stringify(chips.map((c) => c.attach)));
 /** The most images one message carries. */
 export const IMAGES = 8;
 let seq = 0;
@@ -50,7 +51,7 @@ export async function pickImages(text: string, have: readonly Chip[], live: () =
         return;
       }
       const chip: Chip = { id: `i${++seq}`, attach: { kind: "image", mime: file.type, data, name: file.name }, name: file.name };
-      const size = frameSize(text, [...kept, chip]);
+      const size = textSize(text) + attachSize([...kept, chip]);
       if (size > FRAME) {
         console.error(`composer: image ${file.name} would bring the message to ${size} bytes`);
         fail(t("composer.attach.total", { name: file.name }));

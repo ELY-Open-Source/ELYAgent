@@ -433,7 +433,7 @@ test("T133 T23②: a link dropped for its protocol version handles none of the f
     dials += 1;
     const queue: string[] = [JSON.stringify({ type: "hello", version: 2 }), ...Array.from({ length: 20 }, () => JSON.stringify({ type: "automations", automations: [{ id: "a" }] }))];
     return { write: async () => {}, read: async () => queue.shift() ?? new Promise<null>(() => {}), close: () => {} };
-  }, async () => {});
+  }, () => new Promise((done) => setTimeout(done, 0)));
   core.run();
   await until(() => dials >= 2);
   core.close();
@@ -481,7 +481,12 @@ test("A110: a Worker opens after one page of its session's main thread, though t
   const fake = new FakeCore();
   fake.append(50);
   fake.append(3, "w");
-  const core = new Core(fake.dial, async () => {});
+  const core = new Core(async () => {
+    const link = await fake.dial();
+    const read = link.read.bind(link);
+    link.read = () => new Promise((done) => setTimeout(done, 0)).then(read);
+    return link;
+  }, async () => {});
   core.run();
   await until(() => core.state() === "open");
   // A running thread on a slow link: each read of main finds events written while the one before was on its way.

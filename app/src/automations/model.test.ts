@@ -2,6 +2,8 @@ import { expect, test } from "nsh/test";
 import type { Automation } from "../protocol/Automation";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
 import type { Session } from "../protocol/Session";
+import { newDraft } from "../session/draft";
+import { createAutomations } from "./view";
 import { busyRun, clock, fromForm, isRun, ruleText, runsOf, runTime, toForm, weekBlocks } from "./model";
 
 const auto = (over: Partial<Automation> = {}): Automation => ({
@@ -88,6 +90,9 @@ test("runs: a session of an automation that still exists is a run; the busy run 
   expect(busyRun(sessions, entries, "/repo", null)?.automation.name).toBe("Nightly");
   expect(busyRun(sessions, entries, "/repo", "held")).toBeNull();
   expect(busyRun(sessions, [], "/repo", null)).toBeNull();
+  // T208: with the first automations.list failed no list says which automations exist, so every session one made counts.
+  expect([isRun(run({}), [], true), isRun(run({ automation: undefined }), [], true), isRun(run({ automation: "gone" }), entries, true)]).toEqual([true, false, false]);
+  expect(busyRun(sessions, [], "/repo", null, true)).toEqual({ session: sessions[3], automation: { name: sessions[3].title } });
 });
 
 test("week blocks to the end of the sixth day: an every-N rule is one block a day from its first run there to its last, a due run sits at now, others an hour that ends by midnight, none under an hour; off, unscheduled and later ones left out (T159)", () => {
@@ -135,4 +140,11 @@ test("a daily rule's later runs come from its Core: those after now and within t
   expect(daily(now - 30 * hour, [now - 6 * hour, now + 18 * hour])).toEqual([[0, "10:30"], [1, "04:30"]]);
   expect(daily(now + hour)).toEqual([[0, "11:30"]]);
   expect(weekBlocks([{ automation: auto({ rule: { kind: "once", at: "2026-12-18T10:45" } }), next: now + 15 * 60_000 }], now)).toHaveLength(1);
+});
+
+test("T208: while the machine's automations.list has failed with nothing listed, the sidebar takes a session an automation made as a run", () => {
+  const core = (error: string | null) => ({ automations: () => [], automationsError: () => error, automationsHalted: () => null });
+  const page = (error: string | null) =>
+    createAutomations({ machines: () => [], coreFor: () => core(error) as never, draft: newDraft(() => [], () => true).current, listedAgents: () => null, agentsMissing: () => true, fetchAgents: async () => {}, openRun: () => {} });
+  expect([page("timed out").isRun("m", run({})), page("timed out").isRun("m", run({ automation: undefined })), page(null).isRun("m", run({}))]).toEqual([true, false, false]);
 });

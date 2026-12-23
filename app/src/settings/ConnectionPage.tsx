@@ -21,7 +21,7 @@ import { IconButton } from "../ui/kit";
 import { Shimmer } from "../ui/running";
 import { row, space, type } from "../ui/tokens";
 import { classifyLinkError, normalizeHubUrl, normalizePairingCode, type LinkErrorDisplay } from "./connection";
-import { ActionKey, hairline, InlineInput, SegmentedPill, SettingsGroup, StatusLabel } from "./controls";
+import { ActionKey, errorText, hairline, InlineInput, SegmentedPill, SettingsGroup, StatusLabel } from "./controls";
 
 const LINK_POLL_MS = 2000;
 const LINK_IDLE_POLL_MS = 4000;
@@ -39,10 +39,6 @@ export type DeployControl = {
   starting: () => boolean;
   refused: () => string | null;
 };
-
-function formatLinkError(err: LinkErrorDisplay): string {
-  return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
-}
 
 export type ConnectionPageProps = {
   online: () => boolean;
@@ -165,12 +161,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
         urlInput.set(next.via.url);
       }
       const tailscaleReady = next.via?.via === "tailscale" && next.online && !next.expired;
-      if (tailscaleReady) {
-        pendingAuthUrl.set(null);
-        closeInAppAuth();
-        webviewFailed = false;
-        if (submitError()?.key === "connection.error.open_url") submitError.set(null);
-      } else if (next.via?.via !== "tailscale") {
+      if (tailscaleReady || next.via?.via !== "tailscale") {
         pendingAuthUrl.set(null);
         closeInAppAuth();
         webviewFailed = false;
@@ -427,19 +418,6 @@ export function ConnectionPage(props: ConnectionPageProps) {
   const error = () => submitError() ?? loadError();
   const canDeploy = computed(() => Boolean(props.deploy) && !props.fixedMethod);
 
-  const statusVariant = (): "online" | "busy" | "offline" => {
-    const cur = link();
-    const shown = method();
-    if (!cur?.via || cur.via.via !== shown) return "offline";
-    if (cur.via.via === "cloudflare") {
-      if (cur.revoked) return "offline";
-      return cur.online ? "online" : "busy";
-    }
-    if (cur.online && !cur.expired) return "online";
-    if (pendingAuthUrl()) return "busy";
-    return cur.expired ? "offline" : "busy";
-  };
-
   const statusKey = () => {
     const cur = link();
     const shown = method();
@@ -451,6 +429,12 @@ export function ConnectionPage(props: ConnectionPageProps) {
     if (cur.online && !cur.expired) return "connection.status.online";
     if (pendingAuthUrl()) return "connection.status.awaiting_login";
     return cur.expired ? "connection.status.expired" : "connection.status.offline";
+  };
+
+  const statusVariant = (): "online" | "busy" | "offline" => {
+    const key = statusKey();
+    if (key === "connection.status.online") return "online";
+    return key === "connection.status.unlinked" || key === "connection.status.expired" ? "offline" : "busy";
   };
 
   const linkedUrl = computed(() => {
@@ -575,49 +559,43 @@ export function ConnectionPage(props: ConnectionPageProps) {
                 </View>
               ) : null}
               {showLinkedUrl() ? (
-                <View>
-                  <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
-                    <Text
-                      testID="connection-linked-url"
-                      class="text-muted-foreground font-mono"
-                      style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
-                    >
-                      {linkedUrl()!}
-                    </Text>
-                  </View>
+                <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
+                  <Text
+                    testID="connection-linked-url"
+                    class="text-muted-foreground font-mono"
+                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight, numberOfLines: 1 }}
+                  >
+                    {linkedUrl()!}
+                  </Text>
                 </View>
               ) : null}
               <View style={{ padding: space(4), gap: FIELD_GAP }}>
-                <View>
-                  <InlineInput
-                    testID="connection-url"
-                    mono
-                    accessibilityLabel={t("connection.url")}
-                    placeholder={t("connection.url.placeholder")}
-                    value={urlInput}
-                    disabled={busy()}
-                    onChange={(v) => {
-                      urlDirty = true;
-                      urlInput.set(v);
-                      if (submitError() !== null) submitError.set(null);
-                    }}
-                    onSubmit={() => void submitCloudflare()}
-                  />
-                </View>
-                <View>
-                  <InlineInput
-                    testID="connection-code"
-                    accessibilityLabel={t("connection.code")}
-                    placeholder={t("connection.code.placeholder")}
-                    value={codeInput}
-                    disabled={busy()}
-                    onChange={(v) => {
-                      codeInput.set(v);
-                      if (submitError() !== null) submitError.set(null);
-                    }}
-                    onSubmit={() => void submitCloudflare()}
-                  />
-                </View>
+                <InlineInput
+                  testID="connection-url"
+                  mono
+                  accessibilityLabel={t("connection.url")}
+                  placeholder={t("connection.url.placeholder")}
+                  value={urlInput}
+                  disabled={busy()}
+                  onChange={(v) => {
+                    urlDirty = true;
+                    urlInput.set(v);
+                    if (submitError() !== null) submitError.set(null);
+                  }}
+                  onSubmit={() => void submitCloudflare()}
+                />
+                <InlineInput
+                  testID="connection-code"
+                  accessibilityLabel={t("connection.code")}
+                  placeholder={t("connection.code.placeholder")}
+                  value={codeInput}
+                  disabled={busy()}
+                  onChange={(v) => {
+                    codeInput.set(v);
+                    if (submitError() !== null) submitError.set(null);
+                  }}
+                  onSubmit={() => void submitCloudflare()}
+                />
                 {showConnect() ? (
                   <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingTop: space(1) }}>
                     <ActionKey
@@ -634,16 +612,14 @@ export function ConnectionPage(props: ConnectionPageProps) {
           ) : (
             <SettingsGroup>
               {hasTailscaleLogin() ? (
-                <View>
-                  <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
-                    <Text
-                      testID="connection-tailscale-account"
-                      class="text-muted-foreground"
-                      style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight, numberOfLines: 1 }}
-                    >
-                      {tailscaleLogin()!}
-                    </Text>
-                  </View>
+                <View style={{ paddingHorizontal: space(4), paddingVertical: space(3) }}>
+                  <Text
+                    testID="connection-tailscale-account"
+                    class="text-muted-foreground"
+                    style={{ fontSize: type.body.size, lineHeight: type.body.line, fontWeight: type.body.weight, numberOfLines: 1 }}
+                  >
+                    {tailscaleLogin()!}
+                  </Text>
                 </View>
               ) : null}
               {!connected() ? (
@@ -712,7 +688,7 @@ export function ConnectionPage(props: ConnectionPageProps) {
               class="text-destructive"
               style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}
             >
-              {formatLinkError(error()!)}
+              {errorText(error()!)}
             </Text>
           ) : null}
         </View>

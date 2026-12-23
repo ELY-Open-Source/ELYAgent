@@ -55,8 +55,6 @@ mod imp {
         fn tailscale_new() -> c_int;
         fn tailscale_set_dir(sd: c_int, dir: *const c_char) -> c_int;
         fn tailscale_set_hostname(sd: c_int, hostname: *const c_char) -> c_int;
-        fn tailscale_set_authkey(sd: c_int, authkey: *const c_char) -> c_int;
-        fn tailscale_set_control_url(sd: c_int, url: *const c_char) -> c_int;
         fn tailscale_start(sd: c_int) -> c_int;
         fn tailscale_close(sd: c_int) -> c_int;
         fn tailscale_errmsg(sd: c_int, buf: *mut c_char, len: usize) -> c_int;
@@ -95,8 +93,6 @@ mod imp {
         sd: c_int,
         dir: PathBuf,
         hostname: String,
-        control_url: String,
-        auth_key: String,
         login_rec: LoginRecord,
         forwarder: Arc<LoopbackForwarder>,
     }
@@ -244,16 +240,14 @@ mod imp {
         })
     }
 
-    pub fn start(dir: &Path, raw_hostname: &str, control_url: &str, auth_key: &str) -> Result<TailnetSnapshot, String> {
+    pub fn start(dir: &Path, raw_hostname: &str) -> Result<TailnetSnapshot, String> {
         let _lifecycle = LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
         let hostname = mobile_hostname(raw_hostname);
-        let control = control_url.trim().to_owned();
-        let key = auth_key.trim().to_owned();
 
         let existing = {
             let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().and_then(|s| {
-                (s.dir == dir && s.hostname == hostname && s.control_url == control && s.auth_key == key)
+                (s.dir == dir && s.hostname == hostname)
                     .then(|| (s.sd, Arc::clone(&s.forwarder), s.login_rec.had_login))
             })
         };
@@ -284,12 +278,6 @@ mod imp {
                 check_lifecycle(sd, "configure_logging", unsafe { ely_tailscale_configure_logging(sd) })?;
                 check_lifecycle(sd, "set_dir", unsafe { tailscale_set_dir(sd, cstr(&dir.to_string_lossy())?.as_ptr()) })?;
                 check_lifecycle(sd, "set_hostname", unsafe { tailscale_set_hostname(sd, cstr(&hostname)?.as_ptr()) })?;
-                if !control.is_empty() {
-                    check_lifecycle(sd, "set_control_url", unsafe { tailscale_set_control_url(sd, cstr(&control)?.as_ptr()) })?;
-                }
-                if !key.is_empty() {
-                    check_lifecycle(sd, "set_authkey", unsafe { tailscale_set_authkey(sd, cstr(&key)?.as_ptr()) })?;
-                }
                 log::info!(target: "ely_tailscale", "starting node host={hostname}");
                 check_lifecycle(sd, "start", unsafe { tailscale_start(sd) })
             })() {
@@ -307,8 +295,6 @@ mod imp {
                 sd,
                 dir: dir.to_path_buf(),
                 hostname,
-                control_url: control,
-                auth_key: key,
                 login_rec,
                 forwarder: Arc::clone(&forwarder),
             });
@@ -406,7 +392,7 @@ mod imp {
         false
     }
 
-    pub fn start(_: &Path, _: &str, _: &str, _: &str) -> Result<TailnetSnapshot, String> {
+    pub fn start(_: &Path, _: &str) -> Result<TailnetSnapshot, String> {
         Err(UNAVAILABLE.to_owned())
     }
 

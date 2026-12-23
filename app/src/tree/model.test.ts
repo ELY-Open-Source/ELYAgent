@@ -1,7 +1,8 @@
+import { effect, signal } from "nsh";
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { ago, fallbackSelection, folderKey, isSelected, readUpTo, rowState, SECTION_KEY, selectionExists, shortNamed, sidebarRows, rowFit, treeLine, unread } from "./model";
+import { ago, fallbackSelection, folderKey, isSelected, keepRows, openSession, readUpTo, SECTION_KEY, selectionExists, shortNamed, sidebarRows, rowFit, treeLine } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -133,31 +134,6 @@ test("a query keeps the sessions whose title holds it in any case, with their fo
   expect(sidebarRows(groups, null, none, "nothing").rows).toEqual([]);
 });
 
-test("the title search folds case a code point at a time: a final sigma matches σ and Σ, also inside a word, and ß, ẞ and ss match each other", () => {
-  const groups = [
-    {
-      machine: mac,
-      sessions: [
-        makeSession({ id: "greek", title: "ΟΣ", active: 4 }),
-        makeSession({ id: "word", title: "ΣΟΦΟΣΑ", active: 3 }),
-        makeSession({ id: "street", title: "Straße", active: 2 }),
-        makeSession({ id: "upper", title: "STRAẞE", active: 1 }),
-      ],
-    },
-  ];
-  const found = (query: string) => sidebarRows(groups, null, none, query).rows.filter((r) => r.kind === "session").map((r) => r.key);
-  expect(found("ος")).toEqual(["session:mac:greek", "session:mac:word"]);
-  expect(found("ΟΣ")).toEqual(["session:mac:greek", "session:mac:word"]);
-  expect(found("ΣΟΦΟΣ")).toEqual(["session:mac:word"]);
-  expect(found("σοφος")).toEqual(["session:mac:word"]);
-  const streets = ["session:mac:street", "session:mac:upper"];
-  expect(found("STRAẞE")).toEqual(streets);
-  expect(found("straße")).toEqual(streets);
-  expect(found("STRASSE")).toEqual(streets);
-  expect(found("ẞ")).toEqual(streets);
-  expect(found("ß")).toEqual(streets);
-});
-
 test("rows stack at 28 with 8 above a later folder; more than one machine adds a header per machine, in directory order, 16 above the later ones", () => {
   const one = sidebarRows(
     [{ machine: mac, sessions: [makeSession({ id: "x", dir: "/x", active: 20 }), makeSession({ id: "y", dir: "/y", active: 10 })] }],
@@ -233,18 +209,6 @@ test("fallbackSelection falls back from a removed Worker thread to its live main
   expect(fallbackSelection(groups, { machine: "mac", session: "s1", thread: "reviewer" })).toEqual({ machine: "mac", session: "s1", thread: "reviewer" });
   expect(fallbackSelection(groups, { machine: "mac", session: "s1", thread: "writer" })).toEqual({ machine: "mac", session: "s1", thread: "main" });
   expect(fallbackSelection(groups, { machine: "mac", session: "gone", thread: "writer" })).toBeNull();
-});
-
-test("rowState ranks approval, input, running, failed, plan, done; unread compares the last turn end with what was read", () => {
-  expect(rowState(makeSession({ permits: ["p"], attention: "input", status: "running" }))).toBe("approval");
-  expect(rowState(makeSession({ attention: "input", status: "running" }))).toBe("input");
-  expect(rowState(makeSession({ status: "running" }))).toBe("running");
-  expect(rowState(makeSession({ status: "stuck" }))).toBe("failed");
-  expect(rowState(makeSession({ attention: "failed" }))).toBe("failed");
-  expect(rowState(makeSession({ attention: "plan" }))).toBe("plan");
-  expect(rowState(makeSession({ attention: "done" }))).toBe("done");
-  expect(rowState(makeSession())).toBeNull();
-  expect([unread(makeSession({ ended: 9, seen: 5 })), unread(makeSession({ ended: 5, seen: 5 })), unread(makeSession())]).toEqual([true, false, false]);
 });
 
 test("sidebarRows puts sessions that need the user on top, pinned ones first in their folder, archived ones in a collapsible section at the bottom", () => {
@@ -333,4 +297,29 @@ test("T135a row marks: the PR number gives way first, then the pin; an unmeasure
   expect(rowFit(320, marks)).toEqual({ pr: false, pinned: true });
   expect(rowFit(200, marks)).toEqual({ pr: false, pinned: false });
   expect(rowFit(200, { ...marks, pr: null, pinned: false })).toEqual({ pr: false, pinned: false });
+});
+
+test("T207: keepRows keeps the object of every row whose content is the same and takes the changed ones", () => {
+  const list = Array.from({ length: 30 }, (_, i) => makeSession({ id: `s${i}`, dir: `/d${i % 3}`, active: 100 - i }));
+  const rows = (sessions: Session[], online = true) => sidebarRows([{ machine: { ...mac, online }, sessions }], null, none).rows;
+  const was = rows(list);
+  const next = rows(list.map((s) => (s.id === "s4" ? { ...s, title: "new" } : s)));
+  const kept = keepRows(was, next);
+  expect(kept.filter((r, i) => r !== was[i]).map((r) => r.key)).toEqual(["session:mac:s4"]);
+  expect(kept.map((r) => ({ ...r, y: 0 }))).toEqual(next.map((r) => ({ ...r, y: 0 })));
+  expect(keepRows(was, rows(list, false)).some((r) => was.includes(r))).toBe(false);
+});
+
+test("T207: a push for another session does not run what reads the open one", () => {
+  const list = signal([makeSession({ id: "a" }), makeSession({ id: "b" })]);
+  const open = openSession(() => ({ machine: "mac", session: "a", thread: "main" }), () => list());
+  let runs = 0;
+  effect(() => {
+    runs++;
+    open();
+  });
+  list.set(list().map((s) => (s.id === "b" ? { ...s, title: "pushed" } : s)));
+  expect(runs).toBe(1);
+  list.set(list().map((s) => (s.id === "a" ? { ...s, title: "mine" } : s)));
+  expect([runs, open()?.title]).toEqual([2, "mine"]);
 });

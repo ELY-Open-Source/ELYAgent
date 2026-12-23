@@ -5,7 +5,8 @@ import type { Core, ThreadView } from "../net/core";
 import type { Attach } from "../protocol/Attach";
 import type { Dirs } from "../protocol/Dirs";
 import type { Session } from "../protocol/Session";
-import { sessionErrorKey, type createMachineRpc, type createSessionActions } from "../session/actions";
+import { filesTargetKey } from "../panel/files";
+import type { createMachineRpc, createSessionActions } from "../session/actions";
 import type { newDraft } from "../session/draft";
 import { NewSession } from "../session/NewSession";
 import type { MachineSessions, ThreadSelection } from "../tree/model";
@@ -147,10 +148,10 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
           badges={badges}
           online={online}
           running={() => session()?.status === "running"}
-          answered={(id) => answers.of(`${sessionErrorKey(selected())}\n${id}`)}
+          answered={(id) => answers.of(`${filesTargetKey(selected())}\n${id}`)}
           onChoose={(id, option) => {
             const sel = selected();
-            return sel ? answers.track(`${sessionErrorKey(sel)}\n${id}`, () => rpc.permit(sel, id, option)) : Promise.reject(new Error("no session selected"));
+            return sel ? answers.track(`${filesTargetKey(sel)}\n${id}`, () => rpc.permit(sel, id, option)) : Promise.reject(new Error("no session selected"));
           }}
           onStop={stop.halt}
           stopError={stop.error}
@@ -196,7 +197,7 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
         const sel = selected();
         const at = deps.isDraft() ? (d.dirBusy && d.owner ? { machine: d.owner, dir: d.dir, except: null } : null) : actions.dirBusy() && sel && session() ? { machine: sel.machine, dir: session()!.dir, except: sel.session } : null;
         const core = at && deps.coreFor(at.machine);
-        const run = at && core ? busyRun(core.sessions(), core.automations(), at.dir, at.except) : null;
+        const run = at && core ? busyRun(core.sessions(), core.automations(), at.dir, at.except, core.automationsError() !== null) : null;
         return run && at ? { name: run.automation.name, open: () => deps.onOpen({ machine: at.machine, session: run.session.id, thread: "main" }) } : null;
       }}
       inputRef={deps.inputRef}

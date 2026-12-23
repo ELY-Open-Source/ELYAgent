@@ -8,7 +8,8 @@ import { ActionKey, hairline } from "../settings/controls";
 import { Icon, List, Spinner } from "../ui/kit";
 import { crossFade, duration, EASE, NUDGE, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, space, type } from "../ui/tokens";
-import { dirsErrorKey, folderLabel, folderName, type DirsErrorKey } from "./model";
+import { BackKey } from "./BackKey";
+import { dirsErrorKey, folderLabel, folderLabels, folderName, type DirsErrorKey } from "./model";
 
 export type FolderPickerProps = {
   testID: string;
@@ -102,7 +103,10 @@ export function FolderPicker(props: FolderPickerProps) {
   const state = computed(() => (problem() !== null ? "error" : listing() === null ? "loading" : listing()!.dirs.length ? "rows" : "empty"));
   const canOpen = () => !props.disabled();
   const bodyHeight = () => Math.max(ITEM_HEIGHT, Math.min(MAX_MENU_HEIGHT, room() - HEADER - BORDERS));
-  const menuItems = () => [...props.used().map((d) => ({ value: d, label: folderLabel(d, props.used()) })), { value: BROWSE, label: t("new.dir.browse") }];
+  const menuItems = computed(() => {
+    const label = folderLabels(props.used());
+    return [...props.used().map((d) => ({ value: d, label: label(d) })), { value: BROWSE, label: t("new.dir.browse") }];
+  });
 
   const focusView = (el: ViewRef) => {
     el.focus();
@@ -388,45 +392,11 @@ export function FolderPicker(props: FolderPickerProps) {
     );
   };
 
-  const backKey = () => (
-    <View
-      testID={`${props.testID}:back`}
-      role="button"
-      focusable
-      accessibilityLabel={t("new.dir.up")}
-      hoverStyle={{ backgroundColor: token("muted") }}
-      focusVisibleStyle={{ backgroundColor: token("muted") }}
-      onFocus={() => (focused = null)}
-      onPress={up}
-      activeStyle={{ opacity: 0.78 }}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: space(1),
-        maxWidth: BACK_MAX_WIDTH,
-        minHeight: space(8),
-        marginLeft: -space(2),
-        paddingHorizontal: space(2),
-        borderRadius: radius.control,
-        ...tactile("background-color, opacity"),
-      }}
-    >
-      <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
-        <Icon glyph="arrowRight" variant="muted" size="small" label={null} />
-      </View>
-      <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
-        <Text class="text-muted-foreground" style={{ numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
-          {place()?.back?.title ?? ""}
-        </Text>
-      </View>
-    </View>
-  );
-
   const header = () => {
     nav();
     return (
       <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), height: HEADER, paddingHorizontal: ROW_INSET }}>
-        {backPath() !== null ? backKey() : null}
+        {backPath() !== null ? <BackKey testID={`${props.testID}:back`} label={t("new.dir.up")} text={place()?.back?.title ?? ""} maxWidth={BACK_MAX_WIDTH} pressed={0.78} onPress={up} onFocus={() => (focused = null)} /> : null}
         <View
           ref={(el) => {
             if (el && wantTitle) {

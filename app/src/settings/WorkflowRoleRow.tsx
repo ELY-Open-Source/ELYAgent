@@ -23,18 +23,15 @@ type PickerCellProps = {
   items: () => readonly PickerItem[];
   value: () => string | null;
   disabled: () => boolean;
-  canRefreshWhenEmpty?: () => boolean;
   onSelect: (value: string) => void;
   onOpen: () => void;
 };
 
+/** A boxed picker; while its list is empty a press asks for the choices again. */
 function PickerCell(props: PickerCellProps) {
-  const emptyRefresh = computed(() => Boolean(props.canRefreshWhenEmpty?.()) && props.items().length === 0);
+  const empty = computed(() => props.items().length === 0);
   return (
     <View
-      onFocusIn={props.onOpen}
-      onTouchStartCapture={props.onOpen}
-      onMouseUp={props.onOpen}
       style={{
         minHeight: CELL_H,
         justifyContent: "center",
@@ -44,63 +41,13 @@ function PickerCell(props: PickerCellProps) {
         backgroundColor: token("card"),
         borderWidth: 1,
         borderColor: hairline(),
-        opacity: props.disabled() && !emptyRefresh() ? dim : 1,
+        opacity: props.disabled() ? dim : 1,
         minWidth: 0,
       }}
     >
-      {emptyRefresh() ? (
-        <View
-          testID={props.testID}
-          role="button"
-          focusable
-          accessibilityLabel={props.label()}
-          hoverStyle={{ backgroundColor: rowHover() }}
-          focusVisibleStyle={{ backgroundColor: rowFocus() }}
-          onPress={props.onOpen}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: space(1),
-            minHeight: space(8),
-            marginLeft: -space(2),
-            paddingHorizontal: space(2),
-            borderRadius: radius.control,
-            opacity: dim,
-          }}
-        >
-          <Text
-            class="text-muted-foreground"
-            style={{
-              flexShrink: 1,
-              minWidth: 0,
-              fontSize: type.small.size,
-              lineHeight: type.small.line,
-              fontWeight: type.smallStrong.weight,
-              numberOfLines: 1,
-            }}
-          >
-            {props.empty()}
-          </Text>
-          <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-            <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
-          </View>
-        </View>
-      ) : (
-        <Picker
-          testID={props.testID}
-          wraps
-          placement="bottom"
-          label={props.label}
-          display={props.display}
-          spoken={props.spoken}
-          empty={props.empty}
-          items={props.items}
-          value={props.value}
-          disabled={props.disabled}
-          onSelect={props.onSelect}
-          onOpen={props.onOpen}
-        />
-      )}
+      <View style={{ opacity: empty() && !props.disabled() ? dim : 1 }}>
+        <Picker wraps placement="bottom" onEmptyPress={props.onOpen} {...props} />
+      </View>
     </View>
   );
 }
@@ -192,8 +139,7 @@ export function RoleEditorRow(props: RoleEditorRowProps) {
       empty={agentPlaceholder}
       items={agentItems}
       value={matchedAgent}
-      disabled={() => props.busy() || agentItems().length === 0}
-      canRefreshWhenEmpty={() => !props.busy()}
+      disabled={props.busy}
       onOpen={props.onRefreshAgents}
       onSelect={(val) => {
         if (val !== currentAgent()) props.onChange({ agent: val, model: "", level: pickLevel(levelsOf(val), currentLevel()) ?? "" });

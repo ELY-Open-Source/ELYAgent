@@ -18,12 +18,6 @@ export type AgentChoice = {
   display: string;
 };
 
-export type WorkflowChoice = {
-  value: string;
-  label: string;
-  isDefault: boolean;
-};
-
 const SEP = "\u001f";
 /** Sentinel menu value for leaving the agent's default thinking level untouched. */
 export const DEFAULT_LEVEL = "\u001f";
@@ -31,17 +25,25 @@ export const DEFAULT_LEVEL = "\u001f";
 /** Encodes an agent and optional model as a collision-free option value. */
 export const agentKey = (agent: string, model: string | null | undefined): string => `${agent}${SEP}${model ?? ""}`;
 
-/** The name the agent gives model `id` (A103); the id while the agent's catalog lacks it or another model has the same name. */
-export function modelName(catalog: AgentCatalog | null | undefined, id: string): string {
-  const name = catalog?.models.find((m) => m.id === id)?.name.trim();
-  return name && !catalog!.models.some((m) => m.id !== id && m.name.trim() === name) ? name : id;
+/** Names for a catalog's models, reading the catalog once: the name the agent gives an id (A103); the id while the catalog lacks it or another model has the same name. */
+function modelNames(catalog: AgentCatalog | null | undefined): (id: string) => string {
+  const names = new Map<string, string>();
+  const holders = new Map<string, Set<string>>();
+  for (const m of catalog?.models ?? []) {
+    const name = m.name.trim();
+    if (!names.has(m.id)) names.set(m.id, name);
+    holders.set(name, (holders.get(name) ?? new Set()).add(m.id));
+  }
+  return (id) => {
+    const name = names.get(id);
+    return name && holders.get(name)!.size === 1 ? name : id;
+  };
 }
+export const modelName = (catalog: AgentCatalog | null | undefined, id: string): string => modelNames(catalog)(id);
 
+const spoken = (name: string, id: string) => (name === id ? id : `${name}, ${id}`);
 /** What screen readers hear for model `id`: its name, then its id where they differ. */
-export function modelSpoken(catalog: AgentCatalog | null | undefined, id: string): string {
-  const name = modelName(catalog, id);
-  return name === id ? id : `${name}, ${id}`;
-}
+export const modelSpoken = (catalog: AgentCatalog | null | undefined, id: string): string => spoken(modelName(catalog, id), id);
 
 /** Selectable agent/model pairs matching Core's `usable`: installed, enabled, fit != unusable, enabled models only. */
 export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
@@ -49,15 +51,17 @@ export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
   for (const a of agents) {
     if (!a.found || !a.enabled.on || a.fit === "unusable") continue;
     if (a.enabled.models.length > 0) {
+      const names = modelNames(a.catalog);
       for (const model of a.enabled.models) {
+        const name = names(model);
         out.push({
           value: agentKey(a.decl.id, model),
           agent: a.decl.id,
           model,
-          label: modelName(a.catalog, model),
-          spoken: modelSpoken(a.catalog, model),
+          label: name,
+          spoken: spoken(name, model),
           group: a.decl.name,
-          display: `${a.decl.name} · ${modelName(a.catalog, model)}`,
+          display: `${a.decl.name} · ${name}`,
         });
       }
     } else {
@@ -76,18 +80,7 @@ export function agentChoices(agents: readonly AgentInfo[]): AgentChoice[] {
 
 /** Enabled model choices for a single agent, used when switching models mid-session without changing agents. */
 export function modelChoicesForAgent(agents: readonly AgentInfo[], agentId: string | null): AgentChoice[] {
-  if (!agentId) return [];
-  const a = agents.find((entry) => entry.decl.id === agentId);
-  if (!a || !a.found || !a.enabled.on || a.fit === "unusable" || a.enabled.models.length === 0) return [];
-  return a.enabled.models.map((model) => ({
-    value: agentKey(a.decl.id, model),
-    agent: a.decl.id,
-    model,
-    label: modelName(a.catalog, model),
-    spoken: modelSpoken(a.catalog, model),
-    group: null,
-    display: `${a.decl.name} · ${modelName(a.catalog, model)}`,
-  }));
+  return agentChoices(agents.filter((a) => a.decl.id === agentId)).flatMap((c) => (c.model === null ? [] : [{ ...c, group: null }]));
 }
 
 /** Human-readable label for a session's agent and optional model. */
@@ -104,8 +97,8 @@ export function spokenAgentChoice(agent: string, model: string | null | undefine
   return model ? `${name}, ${modelSpoken(info?.catalog, model)}` : name;
 }
 
-export function workflowChoices(workflows: readonly Workflow[]): WorkflowChoice[] {
-  return workflows.map((w) => ({ value: w.name, label: w.name, isDefault: w.default }));
+export function workflowChoices(workflows: readonly Workflow[]): { value: string; label: string }[] {
+  return workflows.map((w) => ({ value: w.name, label: w.name }));
 }
 
 /** The workflow marked default, or the first available workflow when none is flagged. */
@@ -132,7 +125,6 @@ export function pickAgent(choices: readonly AgentChoice[], agent: string | null,
   return choices[0];
 }
 
-/** Resolves the active draft workflow against available workflows, falling back to the default workflow. */
 /** True unless the agent's caps are known and list no `plan` mode, the id Core switches to. */
 export const offersPlan = (caps: Caps | null | undefined) => !caps || caps.modes.some((m) => m.id === "plan");
 
@@ -144,6 +136,7 @@ export function draftPermission(chosen: Permission, caps: Caps | null | undefine
   return chosen === "plan" && !offersPlan(caps) ? "auto" : chosen;
 }
 
+/** Resolves the active draft workflow against available workflows, falling back to the default workflow. */
 export function pickWorkflow(workflows: readonly Workflow[], current: string | null): string | null {
   if (current && workflows.some((w) => w.name === current)) return current;
   return defaultWorkflow(workflows);

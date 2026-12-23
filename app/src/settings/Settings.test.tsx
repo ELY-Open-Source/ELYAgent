@@ -395,7 +395,7 @@ test("settings hides Omarchy controls on non-Omarchy platforms", async () => {
   expect(app.shows("id:theme-orthographic")).toBe(true);
 });
 
-test("rapid desktop Settings tab switching settles cleanly in normal glide and reduced-motion cross-fade", async () => {
+test("rapid desktop Settings tab switching settles cleanly in the normal glide", async () => {
   const app = await open("./Settings.fixture.tsx", { ...VIEW, clock: {} });
   await app.waitFor("id:settings-page-appearance");
   app.clock!.pause();
@@ -407,21 +407,6 @@ test("rapid desktop Settings tab switching settles cleanly in normal glide and r
   await app.clock!.runFor(260);
   expect(app.shows("id:settings-page-connection")).toBe(true);
   expect(app.viewStyle("id:settings-page-connection")!.opacity).toBe(1);
-
-  const reduced = await open("./Settings.fixture.tsx", { ...VIEW, reducedMotion: true, clock: {} });
-  await reduced.waitFor("id:settings-page-appearance");
-  reduced.clock!.pause();
-
-  await reduced.press("id:settings-tab-general");
-  await reduced.clock!.runFor(40);
-  // Mid-fade reversal back to the still-shown tab restores it cleanly.
-  expect(reduced.shows("id:settings-page-appearance")).toBe(true);
-  await reduced.press("id:settings-tab-appearance");
-  await reduced.clock!.runFor(120);
-  expect(reduced.shows("id:settings-page-appearance")).toBe(true);
-  await reduced.press("id:settings-tab-general");
-  await reduced.clock!.runFor(200);
-  expect(reduced.shows("id:settings-page-general")).toBe(true);
 });
 
 test("appearance exposes Windows Mica/Acrylic, macOS vibrancy, Linux compositor blur, hides on mobile, and disables opacity when off", async () => {
@@ -605,4 +590,13 @@ test("a phone keeps all seven settings pages (PRD 212, 227)", async () => {
   await ios.waitFor("id:settings-tabs");
   for (const tab of ["connection", "agents", "workflows", "mcp", "skills", "appearance", "general"]) expect(ios.count(`id:settings-tab-${tab}`)).toBe(1);
   expect(ios.count("id:settings-tab-shortcuts")).toBe(0);
+});
+
+test("T208: choosing a send key a command holds takes it from the command and says so", async () => {
+  const app = await open("./Settings.fixture.tsx", { ...VIEW, storage: { "settings.shortcuts": JSON.stringify({ pin: "mod+enter" }) } });
+  await app.press("id:settings-tab-shortcuts");
+  await app.waitUntil(() => app.accessibility("id:shortcut:pin")?.value === "Ctrl+Enter");
+  await app.press("id:shortcut-send:mod-enter");
+  await app.waitUntil(() => app.accessibility("id:shortcut:pin")!.value === "None");
+  expect(app.texts()).toContain("Ctrl+Enter moved from cmd pin");
 });

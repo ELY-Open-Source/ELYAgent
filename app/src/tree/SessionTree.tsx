@@ -31,7 +31,7 @@ import { ContextMenu, Icon, Input, MenuItem } from "../ui/kit";
 import { Breath } from "../ui/running";
 import { duration, fade, press, slide, tactile } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
-import { ago, canCreate as canCreateOn, isSelected, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
+import { ago, canCreate as canCreateOn, isSelected, keepRows, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
 export type SessionTreeProps = {
   machines: () => readonly MachineSessions[];
@@ -137,8 +137,6 @@ function SectionRow(props: { row: () => Kind<"section">; onToggle: (key: string)
 
 type FolderProps = {
   row: () => Kind<"folder">;
-  near: Signal<string | null>;
-  inside: Signal<string | null>;
   onToggle: (key: string) => void;
   onNew: (at: { machine: string; dir: string }) => void;
 };
@@ -146,14 +144,16 @@ type FolderProps = {
 function FolderRow(props: FolderProps) {
   const key = () => props.row().key;
   const online = () => props.row().machine.online;
-  const plus = () => (platform.desktop ? props.near() === key() || props.inside() === key() : online());
+  const near = signal(false);
+  const inside = signal(false);
+  const plus = () => (platform.desktop ? near() || inside() : online());
   return (
     <View
       testID={key()}
-      onMouseEnter={() => props.near.set(key())}
-      onMouseLeave={() => props.near() === key() && props.near.set(null)}
-      onFocusIn={() => props.inside.set(key())}
-      onFocusOut={() => props.inside() === key() && props.inside.set(null)}
+      onMouseEnter={() => near.set(true)}
+      onMouseLeave={() => near.set(false)}
+      onFocusIn={() => inside.set(true)}
+      onFocusOut={() => inside.set(false)}
       hoverStyle={online() ? { backgroundColor: wash() } : undefined}
       style={{ ...line(ROW_H, props.row().pad), paddingHorizontal: 0, gap: 0, opacity: online() ? 1 : dim, ...tactile("background-color, opacity") }}
     >
@@ -214,8 +214,6 @@ function SessionRow(
   props: ThreadProps & {
     row: () => Kind<"session">;
     now: () => number;
-    near: Signal<string | null>;
-    inside: Signal<string | null>;
     renaming: Signal<string | null>;
     onDelete?: (target: { machine: string; session: Session }) => void;
     onUpdate?: (target: { machine: string; session: string }, change: Change) => void;
@@ -237,9 +235,11 @@ function SessionRow(
   const when = () => since(session().active, props.now());
   const trail = () => flag() ?? when();
   const fresh = () => unread(session()) && !chosen();
+  const near = signal(false);
+  const inside = signal(false);
   const trashHover = signal(false);
   const canDelete = () => platform.desktop && Boolean(props.onDelete);
-  const showDelete = () => canDelete() && online() && (props.near() === key() || props.inside() === key());
+  const showDelete = () => canDelete() && online() && (near() || inside());
   const width = signal(0);
   const prText = () => (session().pr ? t("git.pr.number", { n: session().pr!.number }) : null);
   const fit = computed(() => rowFit(width(), { pr: prText(), pinned: Boolean(session().pinned), trail: trail() }));
@@ -302,13 +302,13 @@ function SessionRow(
     );
   const row = (
     <View
-      onMouseEnter={() => props.near.set(key())}
+      onMouseEnter={() => near.set(true)}
       onMouseLeave={() => {
-        if (props.near() === key()) props.near.set(null);
+        near.set(false);
         trashHover.set(false);
       }}
-      onFocusIn={() => props.inside.set(key())}
-      onFocusOut={() => props.inside() === key() && props.inside.set(null)}
+      onFocusIn={() => inside.set(true)}
+      onFocusOut={() => inside.set(false)}
       onContextMenu={
         desktopAvailable
           ? (e) => {
@@ -472,8 +472,6 @@ export function SessionTree(props: SessionTreeProps) {
   const collapsed = signal<ReadonlySet<string>>(new Set([SECTION_KEY.archived]));
   const renaming = signal<string | null>(null);
   const updateError = signal<string | null>(null);
-  const near = signal<string | null>(null);
-  const inside = signal<string | null>(null);
   const now = signal(Date.now());
   const tick = setInterval(() => now.set(Date.now()), MINUTE);
   cleanup(() => clearInterval(tick));
@@ -486,7 +484,8 @@ export function SessionTree(props: SessionTreeProps) {
   const shut = () => (query() ? folded : collapsed);
 
   const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H, props.run));
-  const stems = computed(() => treeLine(model().rows, model().target));
+  const rowsShown = computed<SidebarRow[]>((prev) => keepRows(prev ?? [], model().rows));
+  const stems = computed(() => treeLine(model().rows, model().target), { equals: (a, b) => a.size === b.size && [...a].every(([key, last]) => b.get(key) === last) });
   const spot = computed<Spot | null>(
     () => {
       const { rows: all, target } = model();
@@ -730,7 +729,7 @@ export function SessionTree(props: SessionTreeProps) {
       <Scroll testID="session-list" keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0, opacity: listShown }}>
         <View testID="session-rows">
           <Highlight testID="session-highlight" target={spot} />
-          <Each of={model().rows} key={(r) => r.key}>
+          <Each of={rowsShown()} key={(r) => r.key}>
             {(row) => {
               const seen = createAnimatedValue(shown ? 0 : 1);
               if (shown) void (reduceMotion() ? fade(seen, 1) : slide(seen, 1, duration("sheet")));
@@ -748,9 +747,9 @@ export function SessionTree(props: SessionTreeProps) {
                   ) : kind === "machine" ? (
                     <MachineRow row={row as () => Kind<"machine">} />
                   ) : kind === "folder" ? (
-                    <FolderRow row={row as () => Kind<"folder">} near={near} inside={inside} onToggle={toggle} onNew={create} />
+                    <FolderRow row={row as () => Kind<"folder">} onToggle={toggle} onNew={create} />
                   ) : kind === "session" ? (
-                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} near={near} inside={inside} renaming={renaming} onDelete={remove} onUpdate={update} />
+                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} renaming={renaming} onDelete={remove} onUpdate={update} />
                   ) : (
                     <WorkerRow {...threadProps} row={row as () => Kind<"worker">} />
                   )}

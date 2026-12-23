@@ -225,3 +225,13 @@ test("spotOf runs onReady in the same microtask without cross-session race, isol
   await repA;
   expect(gate5.spot()).toEqual({ x: 590, width: 80 });
 });
+
+test("T207: the agent menu's choices read a catalog's names once, however many models are enabled", () => {
+  let reads = 0;
+  const ids = Array.from({ length: 200 }, (_, i) => `m${i}`);
+  const agent = mkAgent("big", "Big", { models: ids });
+  const models = ids.map((id, i) => ({ id, get name() { return (reads++, i < 2 ? "Twin" : `Model ${i}`); } }));
+  const choices = agentChoices([{ ...agent, catalog: { models, current: null, levels: [] } }]);
+  expect(choices.slice(0, 3).map((c) => c.label)).toEqual(["m0", "m1", "Model 2"]);
+  expect(reads).toBe(200);
+});

@@ -25,7 +25,7 @@ export type TailnetLoginResult = {
 
 export type MobileTailnet = {
   available(): boolean;
-  start(hostname: string, controlUrl?: string | null, authKey?: string | null): Promise<TailnetSnapshot>;
+  start(hostname: string): Promise<TailnetSnapshot>;
   login(): Promise<TailnetLoginResult>;
   status(): Promise<TailnetSnapshot>;
   resume(): Promise<TailnetSnapshot>;
@@ -68,7 +68,7 @@ function parseLogin(raw: string): TailnetLoginResult {
 export function nativeTailnet(): MobileTailnet {
   return {
     available: () => Tailnet.available(),
-    start: async (hostname, controlUrl, authKey) => parseSnapshot(await Tailnet.start(hostname, controlUrl ?? null, authKey ?? null)),
+    start: async (hostname) => parseSnapshot(await Tailnet.start(hostname)),
     login: async () => parseLogin(await Tailnet.login()),
     status: async () => parseSnapshot(await Tailnet.status()),
     resume: async () => parseSnapshot(await Tailnet.resume()),

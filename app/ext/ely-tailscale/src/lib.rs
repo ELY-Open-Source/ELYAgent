@@ -22,11 +22,9 @@ impl Tailnet {
     }
 
     /// Starts the embedded node and loopback forwarder; returns JSON `TailnetSnapshot`.
-    pub async fn start(hostname: String, control_url: Option<String>, auth_key: Option<String>) -> Result<String, String> {
+    pub async fn start(hostname: String) -> Result<String, String> {
         let dir = nsh_core::data_dir().ok_or("no app data directory")?.join("tailscale");
-        let control = control_url.unwrap_or_default();
-        let key = auth_key.unwrap_or_default();
-        let snap = blocking(move || ffi::start(&dir, &hostname, &control, &key))
+        let snap = blocking(move || ffi::start(&dir, &hostname))
             .await
             .map_err(|e| e.to_string())??;
         serde_json::to_string(&snap).map_err(|e| format!("encode tailnet snapshot: {e}"))

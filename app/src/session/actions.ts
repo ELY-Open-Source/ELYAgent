@@ -1,10 +1,12 @@
-import { signal, untracked } from "nsh";
+import { effect, signal, untracked } from "nsh";
 import { t } from "nsh/i18n";
 import type { machineCatalogs } from "../net/catalog";
 import { Failed, type Core } from "../net/core";
-import type { FilesTarget } from "../panel/files";
-import { fitTurns, type FollowupPick, type FollowupTarget } from "../panel/followup";
+import { failureText, filesTargetKey, type FilesTarget } from "../panel/files";
+import { fitTurns, type FollowupPick } from "../panel/followup";
 import { FRAME } from "../composer/Attachments";
+import type { ComposerState } from "../composer/state";
+import { CONTINUE } from "../flow/model";
 import type { AgentChange } from "../protocol/AgentChange";
 import type { Attach } from "../protocol/Attach";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
@@ -20,9 +22,8 @@ import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { Update } from "../protocol/Update";
 import type { ThreadSelection } from "../tree/model";
 
+type ContinueLocks = Pick<ComposerState, "sending" | "pendingConfig" | "pendingGoal" | "pendingSwarm" | "beginSending" | "endSending">;
 type MachineCatalogs = ReturnType<typeof machineCatalogs>;
-
-export const sessionErrorKey = (sel: ThreadSelection | null): string | null => (sel ? `${sel.machine}:${sel.session}` : null);
 
 export type SessionActionsDeps = {
   selected: () => ThreadSelection | null;
@@ -34,7 +35,7 @@ export type SessionActionsDeps = {
 export function createSessionActions(deps: SessionActionsDeps) {
   const errors = signal<ReadonlyMap<string, { text: string; dirBusy: boolean }>>(new Map());
 
-  const setError = (key: string, message: string, dirBusy = false) => {
+  const setError = (key: string, message: string, dirBusy: boolean) => {
     untracked(() => {
       const next = new Map(errors());
       next.set(key, { text: message, dirBusy });
@@ -42,8 +43,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
     });
   };
 
-  const clearError = (key: string | null) => {
-    if (!key) return;
+  const clearError = (key: string) => {
     untracked(() => {
       if (!errors().has(key)) return;
       const next = new Map(errors());
@@ -52,119 +52,58 @@ export function createSessionActions(deps: SessionActionsDeps) {
     });
   };
 
-  const send = async (text: string, attach: Attach[]) => {
+  /** One change of the selected session: clears its error, and a failure is logged, kept on that session as `said` puts it and thrown. */
+  const change = async (method: string, said: (e: unknown) => string, run: (core: Core, session: string) => Promise<unknown>) => {
     const current = deps.selected();
-    if (!current) throw new Error("no session selected");
-    const key = sessionErrorKey(current)!;
+    if (!current) return;
+    const key = filesTargetKey(current);
     clearError(key);
     try {
       const target = deps.coreFor(current.machine);
-      if (!target) throw new Error(`machine ${current.machine} offline`);
-      await target.call("session.send", attach.length ? { session: current.session, text, attach } : { session: current.session, text });
+      if (!target) throw new Error("machine offline");
+      await run(target, current.session);
     } catch (e) {
-      console.error(`app: session.send failed for ${key}: ${e}`);
-      setError(key, t("composer.error.send_failed", { reason: e instanceof Failed ? e.failure.message : String(e) }), e instanceof Failed && e.failure.kind === "dir_busy");
+      console.error(`app: ${method} failed for ${key}: ${e}`);
+      setError(key, said(e), method === "session.send" && e instanceof Failed && e.failure.kind === "dir_busy");
       throw e;
     }
   };
 
-  const updateConfig = async (model: string | null, level: string | null) => {
-    const current = deps.selected();
-    if (!current) return;
-    const key = sessionErrorKey(current)!;
-    clearError(key);
-    const target = deps.coreFor(current.machine);
-    if (!target) {
-      setError(key, t("composer.error.config_failed"));
-      throw new Error("machine offline");
-    }
-    try {
-      await target.call("session.config", { session: current.session, model, level });
-    } catch (e) {
-      console.error(`app: session.config failed for ${key}: ${e}`);
-      setError(key, t("composer.error.config_failed"));
-      throw e;
-    }
+  const send = async (text: string, attach: Attach[]) => {
+    if (!deps.selected()) throw new Error("no session selected");
+    await change("session.send", (e) => t("composer.error.send_failed", { reason: failureText(e) }), (core, session) => core.call("session.send", attach.length ? { session, text, attach } : { session, text }));
   };
-
-  const updatePermission = async (permission: Permission) => {
-    const current = deps.selected();
-    if (!current) return;
-    const key = sessionErrorKey(current)!;
-    clearError(key);
-    const target = deps.coreFor(current.machine);
-    if (!target) {
-      setError(key, t("composer.error.permission_failed"));
-      throw new Error("machine offline");
-    }
-    try {
-      await target.call("session.config", { session: current.session, permission });
-    } catch (e) {
-      console.error(`app: session.config permission failed for ${key}: ${e}`);
-      setError(key, t("composer.error.permission_failed"));
-      throw e;
-    }
-  };
-
+  const updateConfig = (model: string | null, level: string | null) => change("session.config", () => t("composer.error.config_failed"), (core, session) => core.call("session.config", { session, model, level }));
+  const updatePermission = (permission: Permission) => change("session.config permission", () => t("composer.error.permission_failed"), (core, session) => core.call("session.config", { session, permission }));
   const switchGoal = async (on: boolean, replace?: boolean, limit?: GoalLimit) => {
-    const current = deps.selected();
-    if (!current) {
-      deps.onDraftGoal(on);
-      return;
-    }
-    const key = sessionErrorKey(current)!;
-    clearError(key);
-    const target = deps.coreFor(current.machine);
-    if (!target) {
-      setError(key, t("composer.error.goal_failed"));
-      throw new Error("machine offline");
-    }
-    try {
-      await target.call("session.goal", { session: current.session, on, ...(replace ? { replace: true } : {}), ...(limit ? { limit } : {}) });
-    } catch (e) {
-      console.error(`app: session.goal failed for ${key}: ${e}`);
-      setError(key, t("composer.error.goal_failed"));
-      throw e;
-    }
+    if (!deps.selected()) return deps.onDraftGoal(on);
+    await change("session.goal", () => t("composer.error.goal_failed"), (core, session) => core.call("session.goal", { session, on, ...(replace ? { replace: true } : {}), ...(limit ? { limit } : {}) }));
   };
-
-  const switchSwarm = async (workflow: string | null) => {
-    const current = deps.selected();
-    if (!current) return;
-    const key = sessionErrorKey(current)!;
-    clearError(key);
-    const target = deps.coreFor(current.machine);
-    if (!target) {
-      setError(key, t("composer.error.swarm_failed"));
-      throw new Error("machine offline");
-    }
-    try {
-      await target.call("session.swarm", { session: current.session, workflow });
-    } catch (e) {
-      console.error(`app: session.swarm failed for ${key}: ${e}`);
-      const msgKey = e instanceof Failed && e.failure.kind === "running" ? "composer.error.swarm_busy" : "composer.error.swarm_failed";
-      setError(key, t(msgKey));
-      throw e;
-    }
-  };
+  const switchSwarm = (workflow: string | null) =>
+    change("session.swarm", (e) => t(e instanceof Failed && e.failure.kind === "running" ? "composer.error.swarm_busy" : "composer.error.swarm_failed"), (core, session) => core.call("session.swarm", { session, workflow }));
 
   return {
-    error: () => {
-      const key = sessionErrorKey(deps.selected());
-      return key ? (errors().get(key)?.text ?? null) : null;
-    },
+    error: () => errors().get(filesTargetKey(deps.selected()))?.text ?? null,
     /** Whether the selected session's last send failed because another session runs in its folder (A84). */
-    dirBusy: () => {
-      const key = sessionErrorKey(deps.selected());
-      return key ? errors().get(key)?.dirBusy === true : false;
-    },
-    clearError,
+    dirBusy: () => errors().get(filesTargetKey(deps.selected()))?.dirBusy === true,
     send,
     updateConfig,
     updatePermission,
     switchGoal,
     switchSwarm,
   };
+}
+
+/** Lists the agents of the machine a page shows when none are known: once per machine shown and connection, so a failure is not asked again and again. */
+export function listAgentsOf(machineId: () => string | null, online: (id: string) => boolean, catalogs: MachineCatalogs) {
+  let asked: string | null = null;
+  effect(() => {
+    const id = machineId();
+    if (id === null || !online(id)) return void (asked = null);
+    if (asked === id || catalogs.listedAgents(id) !== null) return;
+    asked = id;
+    untracked(() => catalogs.fetchAgents(id)).catch((e: unknown) => console.error(`app: agents.list for the skills page failed for ${id}: ${e}`));
+  });
 }
 
 /** Shared Core RPC adapters for follow-ups, files, agents, and workflows across machines. */
@@ -185,6 +124,15 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     else next.set(key, why);
     skillsFailed.set(next);
   };
+  /** The workflows as they are after a change, or why they could not be listed again. */
+  const listedAfter = async (machineId: string, change: string) => {
+    try {
+      return { workflows: await catalogs.fetchWorkflows(machineId) };
+    } catch (e) {
+      console.error(`app: workflows.list after ${change} failed for ${machineId}: ${e}`);
+      return { workflows: null, listError: e };
+    }
+  };
   /** Every page of `skills.list` from `agent`'s skills folders for `folder` (every folder with a session when none). */
   const everySkill = async (machineId: string, agent: string, folder: string | null): Promise<SkillEntry[]> => {
     const all: SkillEntry[] = [];
@@ -198,7 +146,7 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     }
   };
   return {
-    askFollowup: (target: FollowupTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick) =>
+    askFollowup: (target: FilesTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick) =>
       Promise.resolve().then(() => {
         const params = { session: target.session, question, ...(pick.model ? { model: pick.model } : {}), ...(pick.level ? { level: pick.level } : {}) };
         return requireCore(target.machine).call("followup.ask", { ...params, earlier: fitTurns(params, earlier, FRAME) });
@@ -234,7 +182,7 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
       try {
         await requireCore(machineId).call("skills.update", change);
       } catch (e) {
-        skillsFail(key, e instanceof Failed ? e.failure.message : String(e));
+        skillsFail(key, failureText(e));
         throw e;
       } finally {
         skillsMark(machineId, -1);
@@ -245,36 +193,53 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),
     loginAgent: (machineId: string, agentId: string, method: string) => catalogs.fetchAgentCatalog(machineId, agentId, true, method),
-    updateAgent: async (machineId: string, change: AgentChange) => {
-      await requireCore(machineId).call("agents.update", change);
+    /** Applies the change, then lists the agents unless more changes follow (`relist` false). */
+    updateAgent: async (machineId: string, change: AgentChange, relist = true) => {
+      const core = requireCore(machineId);
+      await catalogs.changeAgents(machineId, () => core.call("agents.update", change));
       if (change.op === "remove") catalogs.clearAgentCatalog(machineId, change.id);
+      if (!relist) return undefined;
       try {
-        return await catalogs.fetchAgents(machineId, { fresh: true });
+        return await catalogs.fetchAgents(machineId);
       } catch (e) {
         console.error(`app: agents.list after update failed for ${machineId}: ${e}`);
         return undefined;
       }
     },
     saveWorkflow: async (machineId: string, req: WorkflowSave) => {
-      await requireCore(machineId).call("workflows.save", req);
-      try {
-        return { workflows: await catalogs.fetchWorkflows(machineId, true) };
-      } catch (e) {
-        console.error(`app: workflows.list after save failed for ${machineId}: ${e}`);
-        return { workflows: null, listError: e };
-      }
+      const core = requireCore(machineId);
+      await catalogs.changeWorkflows(machineId, () => core.call("workflows.save", req));
+      return listedAfter(machineId, "save");
     },
     listMcp: (machineId: string) => requireCore(machineId).call("mcp.list"),
     saveMcp: (machineId: string, req: McpSave) => requireCore(machineId).call("mcp.save", req),
     checkMcp: (machineId: string, req: McpCheck) => requireCore(machineId).call("mcp.check", req),
     deleteWorkflow: async (machineId: string, name: string) => {
-      await requireCore(machineId).call("workflows.delete", { name });
-      try {
-        return { workflows: await catalogs.fetchWorkflows(machineId, true) };
-      } catch (e) {
-        console.error(`app: workflows.list after delete failed for ${machineId}: ${e}`);
-        return { workflows: null, listError: e };
-      }
+      const core = requireCore(machineId);
+      await catalogs.changeWorkflows(machineId, () => core.call("workflows.delete", { name }));
+      return listedAfter(machineId, "delete");
     },
   };
+}
+
+/** Continue on the selected session: allowed online with no send, Continue or change of it on its way, and sent as a message is, so its failure shows on the session. */
+export function createContinue(deps: { selected: () => ThreadSelection | null; online: () => boolean; state: ContinueLocks; send: (text: string, attach: Attach[]) => Promise<unknown> }) {
+  const { selected, state } = deps;
+  const canContinue = () => {
+    const current = selected();
+    if (!current || !deps.online()) return false;
+    const key = filesTargetKey(current);
+    return ![state.sending, state.pendingConfig, state.pendingGoal, state.pendingSwarm].some((held) => held().has(key));
+  };
+  const resume = () => {
+    const current = selected();
+    if (!current || !canContinue()) return;
+    const key = filesTargetKey(current);
+    const tok = state.beginSending(key);
+    void deps
+      .send(CONTINUE, [])
+      .catch((e) => console.error(`app: sending Continue to ${current.session} failed: ${e}`))
+      .finally(() => state.endSending(key, tok));
+  };
+  return { canContinue, resume };
 }

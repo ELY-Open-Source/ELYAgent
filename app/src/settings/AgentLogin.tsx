@@ -2,9 +2,8 @@ import { Text, token, untracked, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { space, type } from "../ui/tokens";
-import { renderAgentError } from "./AgentModelsDrawer";
 import { loginCommand, type AgentErrorDisplay } from "./agents";
-import { ActionKey } from "./controls";
+import { ActionKey, errorText } from "./controls";
 
 export type AgentLoginProps = {
   id: string;
@@ -51,7 +50,7 @@ export function AgentLogin(props: AgentLoginProps) {
       </Each>
       {props.error() ? (
         <Text testID={`agent-login-error-${props.id}`} class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.small.weight }}>
-          {renderAgentError(props.error()!)}
+          {errorText(props.error()!)}
         </Text>
       ) : null}
     </View>

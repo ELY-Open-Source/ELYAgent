@@ -638,7 +638,7 @@ export function MobileShell(props: MobileShellProps) {
         <BottomDrawer
           area={area}
           fabBottom={fabBottom}
-          fabFits={() => (area().height || 844) - fabBottom() - FAB_SIZE - PANEL_MARGIN >= topPad() + aboveFlow()}
+          fabFits={() => !detailSwipe.closing() && !detailSwipe.dragging() && (area().height || 844) - fabBottom() - FAB_SIZE - PANEL_MARGIN >= topPad() + aboveFlow()}
           keyboardHeight={kb}
           onControl={(c) => (drawerCtrl = c)}
           onOpenChange={(open) => drawerOpen.set(open)}
@@ -668,7 +668,7 @@ export function MobileShell(props: MobileShellProps) {
             paddingLeft: leftPad() + space(3),
             paddingRight: rightPad() + space(3),
             paddingBottom: bottomPad() + space(2),
-            pointerEvents: props.settings.wanted() && !dirCovered() ? "auto" : "none",
+            pointerEvents: props.settings.wanted() && !dirCovered() && !settingsDirSwipe.closing() ? "auto" : "none",
             translate: [
               !reduceMotion() && settingsPageSwipe.dragging()
                 ? settingsPageSwipe.x.interpolate({
@@ -742,6 +742,7 @@ export function MobileShell(props: MobileShellProps) {
           <View class="flex-1" style={{ minHeight: 0, paddingBottom: bottomPad(), opacity: settingsPageSwipe.shown }}>
             {props.settingsPage({ onBack: () => finishCloseSettingsPage(false) })}
           </View>
+          {settingsPageSwipe.closing() ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} /> : null}
         </View>
       ) : null}
     </View>

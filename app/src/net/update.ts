@@ -126,3 +126,10 @@ export function createUpdates(source: AppSource | CoreSource, busy: () => boolea
 }
 
 export type Updates = ReturnType<typeof createUpdates>;
+
+/** Checks when the source is ready and nothing has been looked up yet; the app calls it at startup and the card when shown. */
+export function checkOnce(u: Updates): void {
+  effect(() => {
+    if (u.online() && u.state() === null) untracked(u.check);
+  });
+}

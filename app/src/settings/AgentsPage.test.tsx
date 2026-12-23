@@ -454,11 +454,15 @@ test("expanding Models auto-loads catalog without a manual click and Enable all 
   await app.press("id:agent-models-btn-claude");
   await app.waitFor("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]");
 
-  // Disable Sonnet so Enable all appears; pressing Enable all turns it back on and hides the button.
+  // Disable both so Enable all appears; pressing Enable all turns them on, hides the button and lists the agents once, after the last (T208).
   await app.press("role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]");
   await app.waitFor("id:agent-enable-all-claude");
+  await app.press("role:switch[Claude Opus 4.6, claude-opus-4-6]");
+  await app.waitUntil(() => app.accessibility("id:composer-choices")!.label === "claude,codex:gpt-5.4");
+  const relists = Number(app.accessibility("id:relists")!.label);
   await app.press("id:agent-enable-all-claude");
   await app.waitUntil(() => !app.shows("id:agent-enable-all-claude"));
+  expect(Number(app.accessibility("id:relists")!.label)).toBe(relists + 1);
   expect(app.accessibility("id:composer-choices")!.label).toContain("claude:claude-sonnet-4-6");
 });
 
@@ -481,4 +485,9 @@ test("a phone lists the agents read-only: no add key, no switches; its models ar
   await app.press("id:agent-models-btn-claude");
   await app.waitFor("text:Claude Opus 4.6");
   expect(JSON.stringify(app.accessibility("id:agent-models-claude"))).toContain("Claude Opus 4.6, claude-opus-4-6");
+});
+
+test("T208: a settings page other than Appearance does not build the palettes' swatches", async () => {
+  const app = await open("./AgentsPage.fixture.tsx", { ...VIEW, modules: { "ely/app": { "AppThemes.swatches": null } } });
+  await app.waitFor("id:agent-row-claude");
 });

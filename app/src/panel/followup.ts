@@ -5,11 +5,6 @@ import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Followup } from "../protocol/Followup";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 
-export type FollowupTarget = {
-  machine: string;
-  session: string;
-};
-
 export type FollowupRequest = (question: string, earlier: FollowupTurn[]) => Promise<Answer>;
 
 /** The model and level a follow-up asks on; null keeps the session's. */
@@ -56,10 +51,7 @@ export type FollowupEntry = {
 };
 
 const EMPTY: readonly FollowupEntry[] = [];
-
-export function sessionFollowupKey(machine: string, session: string): string {
-  return `${machine}:${session}`;
-}
+const UNPICKED: FollowupPick = { model: null, level: null };
 
 /** Maps a Core follow-up failure kind and raw message to a localized error key and optional raw detail. */
 export function classifyFollowupError(kind: ErrorKind | null, message: string | null): FollowupError {
@@ -98,6 +90,7 @@ type Bucket = {
   queue: QueuedAsk[];
   draining: boolean;
   draft: string;
+  pick: FollowupPick;
   /** Monotonic epoch incremented per bucket so late replies never resurrect a deleted session. */
   epoch: number;
 };
@@ -116,7 +109,7 @@ export class FollowupStore {
   private ensure(key: string): Bucket {
     let bucket = this.buckets.get(key);
     if (!bucket) {
-      bucket = { entries: [], queue: [], draining: false, draft: "", epoch: this.nextEpoch++ };
+      bucket = { entries: [], queue: [], draining: false, draft: "", pick: UNPICKED, epoch: this.nextEpoch++ };
       this.buckets.set(key, bucket);
     }
     return bucket;
@@ -137,6 +130,18 @@ export class FollowupStore {
     const bucket = this.ensure(key);
     if (bucket.draft === value) return;
     bucket.draft = value;
+    this.bump();
+  }
+
+  /** The model and level picked for `key`; without one it asks on the session's own. */
+  pick(key: string): FollowupPick {
+    this.version();
+    return this.buckets.get(key)?.pick ?? UNPICKED;
+  }
+
+  setPick(key: string, pick: FollowupPick): void {
+    if (!key) return;
+    this.ensure(key).pick = pick;
     this.bump();
   }
 
@@ -214,16 +219,4 @@ export class FollowupStore {
     if (changed) this.bump();
   }
 
-  /** Removes all follow-up state belonging to a machine removed from the directory. */
-  clearMachine(machine: string): void {
-    const prefix = `${machine}:`;
-    let changed = false;
-    for (const key of Array.from(this.buckets.keys())) {
-      if (key.startsWith(prefix)) {
-        this.buckets.delete(key);
-        changed = true;
-      }
-    }
-    if (changed) this.bump();
-  }
 }

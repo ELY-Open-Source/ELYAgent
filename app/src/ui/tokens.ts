@@ -4,7 +4,6 @@ import { platform } from "nsh";
 export const type = platform.desktop
   ? ({
       title: { size: 15, weight: 700, line: 20 },
-      titleStrong: { size: 15, weight: 700, line: 20 },
       body: { size: 13, weight: 400, line: 20 },
       bodyStrong: { size: 13, weight: 500, line: 20 },
       small: { size: 12, weight: 400, line: 16 },
@@ -12,7 +11,6 @@ export const type = platform.desktop
     } as const)
   : ({
       title: { size: 18, weight: 700, line: 28 },
-      titleStrong: { size: 18, weight: 700, line: 28 },
       body: { size: 16, weight: 400, line: 24 },
       bodyStrong: { size: 16, weight: 500, line: 24 },
       small: { size: 14, weight: 400, line: 20 },
@@ -52,9 +50,6 @@ export function isCompactHeight(availableHeight: number): boolean {
 
 /** Machined Orthographic Industrial radii (A48): 2 px keys, 4 px controls/chips, 6 px panels/cards. */
 export const radius = { key: 2, control: 4, panel: 6 } as const;
-
-/** Neutral surfaces carry 90% of the screen; the theme's `accent` is the single 10% accent (vermilion on Orthographic). */
-export const color = { accent: "accent", surface: "background", text: "foreground", muted: "muted-foreground" } as const;
 
 /** Opacity of a control that is disabled because its machine is offline. */
 export const dim = 0.45;

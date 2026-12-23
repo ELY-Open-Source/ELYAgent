@@ -2,7 +2,8 @@ import { signal } from "nsh";
 import { expect, test } from "nsh/test";
 import { Failed, type Core } from "../net/core";
 import type { ThreadSelection } from "../tree/model";
-import { createSessionActions } from "./actions";
+import { machineCatalogs } from "../net/catalog";
+import { createMachineRpc, createSessionActions, listAgentsOf } from "./actions";
 
 test("createSessionActions sends session.config, keeps a failure on its own session across switches, and clears it on that session's next action", async () => {
   const sel = signal<ThreadSelection | null>({ machine: "local", session: "s1", thread: "main" });
@@ -249,4 +250,46 @@ test("a send refused because the folder is busy is marked dirBusy on its session
   refuse = null;
   await actions.send("go", []);
   expect(actions.error()).toBeNull();
+});
+
+test("T207: the skills page's machine gets its agents listed when none were, once per connection, and a failed list is not asked again and again", async () => {
+  const up = signal(true);
+  const shown = signal<string | null>("a");
+  const calls: string[] = [];
+  let fail = false;
+  const core = (id: string) =>
+    ({
+      listed: up,
+      call: (method: string) => {
+        if (method !== "agents.list") return Promise.resolve([]);
+        calls.push(id);
+        return fail ? Promise.reject(new Error("no")) : Promise.resolve({ agents: [{ decl: { id: `claude-${id}` } }], catalog: null });
+      },
+    }) as unknown as Core;
+  const cores = new Map(["a", "b", "c"].map((id) => [id, core(id)]));
+  const catalogs = machineCatalogs((id) => cores.get(id ?? "") ?? null, () => "a");
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  listAgentsOf(shown, () => up(), catalogs);
+  await settle();
+  expect(calls).toEqual(["a"]);
+  shown.set("b");
+  await settle();
+  expect([calls, catalogs.listedAgents("b")?.map((a) => a.decl.id)]).toEqual([["a", "b"], ["claude-b"]]);
+  shown.set("a");
+  await settle();
+  expect(calls).toEqual(["a", "b"]);
+  fail = true;
+  shown.set("c");
+  await settle();
+  expect(calls).toEqual(["a", "b", "c"]);
+});
+
+test("T207: enabling every model of an agent lists the agents once, after the last change", async () => {
+  const calls: string[] = [];
+  const core = { listed: () => true, call: (method: string) => (calls.push(method), Promise.resolve(method === "agents.list" ? { agents: [], catalog: null } : null)) } as unknown as Core;
+  const rpc = createMachineRpc(() => core, machineCatalogs(() => core, () => null));
+  for (let i = 0; i < 5; i++) await rpc.updateAgent("m", { op: "model", agent: "claude", model: `m${i}`, on: true }, i === 4);
+  expect(calls).toEqual([...Array(5).fill("agents.update"), "agents.list"]);
 });

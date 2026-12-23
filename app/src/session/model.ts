@@ -67,13 +67,24 @@ export function folderName(path: string): string {
   return trimmed.slice(lastSeparator(trimmed) + 1);
 }
 
-/** What a folder button or row shows: its name, or `parent/name` when another of `among` has the same name (A42). */
-export function folderLabel(path: string, among: readonly string[]): string {
-  const name = folderName(path);
-  if (!among.some((p) => p !== path && folderName(p) === name)) return name;
-  const trimmed = trimEnd(path);
-  return `${folderName(trimmed.slice(0, lastSeparator(trimmed)))}/${name}`;
+/** What folder buttons and rows show, reading `among` once: a folder's name, or `parent/name` when another of `among` has the same name (A42). */
+export function folderLabels(among: Iterable<string>): (path: string) => string {
+  const named = new Map<string, string[]>();
+  for (const path of new Set(among)) {
+    const name = folderName(path);
+    const list = named.get(name);
+    if (list) list.push(path);
+    else named.set(name, [path]);
+  }
+  return (path) => {
+    const name = folderName(path);
+    const same = named.get(name) ?? [];
+    if (!same.length || (same.length === 1 && same[0] === path)) return name;
+    const trimmed = trimEnd(path);
+    return `${folderName(trimmed.slice(0, lastSeparator(trimmed)))}/${name}`;
+  };
 }
+export const folderLabel = (path: string, among: readonly string[]): string => folderLabels(among)(path);
 
 export type DirsErrorKey = "new.dir.error.not_dir" | "new.dir.error.io" | "new.dir.error.too_large" | "new.dir.error.failed";
 

@@ -51,8 +51,9 @@ export function useDesktopCoreLauncher(localCore: Core) {
   let asking = false;
   effect(() => {
     tries();
+    if (aligned || asking || again !== null) return;
     const idle = localCore.state() === "open" && localCore.listed() && !localCore.sessions().some((s) => s.status === "running");
-    if (aligned || asking || again !== null || !(idle || localCore.foreign())) return;
+    if (!idle && !localCore.foreign()) return;
     asking = true;
     DesktopCore.realign().then(
       (done) => {

@@ -10,17 +10,18 @@ import type { Choice } from "../protocol/Choice";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 import { Input, List, Spinner, TextView } from "../ui/kit";
 import { lines, markdown, space, type } from "../ui/tokens";
-import { sessionFollowupKey, type FollowupEntry, type FollowupPick, type FollowupStore, type FollowupTarget } from "./followup";
+import { filesTargetKey, type FilesTarget } from "./files";
+import type { FollowupEntry, FollowupPick, FollowupStore } from "./followup";
 import { PANEL_GAP } from "./model";
 
 export type FollowupPanelProps = {
   /** Machine and session owning the follow-up history and draft; null when no session is selected. */
-  target: () => FollowupTarget | null;
+  target: () => FilesTarget | null;
   store: FollowupStore;
   online: () => boolean;
   /** Whether the session's agent can fork, from its capabilities; null when they are unknown. */
   forkable: () => boolean | null;
-  onAsk: (target: FollowupTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick) => Promise<Answer>;
+  onAsk: (target: FilesTarget, question: string, earlier: FollowupTurn[], pick: FollowupPick) => Promise<Answer>;
   /** The machine's agents, for the session agent's enabled models. */
   agents: () => readonly AgentInfo[];
   /** The session's agent, model and level. */
@@ -119,20 +120,15 @@ function FollowupRow(props: { entry: () => FollowupEntry }) {
 
 /** Follow-up mode inside the panel: asks against the main session's fork, carries earlier Q&A, and renders token usage or failures. */
 export function FollowupPanel(props: FollowupPanelProps) {
-  const key = computed(() => {
-    const t = props.target();
-    return t ? sessionFollowupKey(t.machine, t.session) : "";
-  });
+  const key = computed(() => filesTargetKey(props.target()));
   const entries = computed(() => props.store.entries(key()));
   const draft = computed(() => props.store.draft(key()));
   const noFork = () => props.forkable() === false;
   const disabled = () => !props.online() || props.target() === null || noFork();
   const canAsk = () => !disabled() && draft().trim().length > 0;
 
-  /** The model and level picked per session; a session without one asks on its own. */
-  const picks = signal<ReadonlyMap<string, FollowupPick>>(new Map());
-  const pick = () => picks().get(key()) ?? { model: null, level: null };
-  const setPick = (next: FollowupPick) => picks.set(new Map(picks()).set(key(), next));
+  const pick = () => props.store.pick(key());
+  const setPick = (next: FollowupPick) => props.store.setPick(key(), next);
   const modelItems = () => modelChoicesForAgent(props.agents(), props.agent()).map((c) => ({ value: c.model!, label: c.label, spoken: c.spoken }));
   const shownModel = () => pick().model ?? props.model();
   const catalog = () => props.agents().find((a) => a.decl.id === props.agent())?.catalog;
@@ -154,7 +150,7 @@ export function FollowupPanel(props: FollowupPanelProps) {
     if (!target) return;
     const question = draft();
     const chosen = pick();
-    void props.store.ask(sessionFollowupKey(target.machine, target.session), question, (q, earlier) =>
+    void props.store.ask(filesTargetKey(target), question, (q, earlier) =>
       props.onAsk(target, q, earlier, chosen),
     );
   };

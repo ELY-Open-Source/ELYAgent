@@ -1,8 +1,8 @@
-import { cleanup, createAnimatedValue, effect, platform, reduceMotion, safeAreaInsets, setAccessibilityFocus, signal, Text, token, View, windowSize, type JSX, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, platform, reduceMotion, safeAreaInsets, setAccessibilityFocus, signal, Text, View, windowSize, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
-import { Icon } from "../ui/kit";
 import { crossFade, duration, NUDGE, rise } from "../ui/motion";
-import { columnPadX, icon, radius, row, space, type } from "../ui/tokens";
+import { columnPadX, row, space, type } from "../ui/tokens";
+import { BackKey } from "./BackKey";
 
 export type ThreadHeaderProps = {
   /** Changes on navigation to a different thread; live title updates keep the same key. */
@@ -116,66 +116,9 @@ export function ThreadHeader(props: ThreadHeaderProps) {
     <View testID="thread-header" style={{ flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: padX(), paddingTop: space(4), paddingBottom: space(2) }}>
       <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space(2), minHeight: row.control, opacity: shown, translate: [0, offset] }}>
         {displayedParent() !== null ? (
-          <View
-            testID="thread-back"
-            role="button"
-            focusable
-            hitSlop={platform.desktop ? undefined : 8}
-            accessibilityLabel={t("thread.back")}
-            hoverStyle={{ backgroundColor: token("muted") }}
-            focusVisibleStyle={{ backgroundColor: token("muted") }}
-            onPress={() => props.onBack?.()}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: space(1),
-              maxWidth: backMaxWidth(),
-              minHeight: space(8),
-              marginLeft: -space(2),
-              paddingHorizontal: space(2),
-              borderRadius: radius.control,
-            }}
-          >
-            <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
-              <Icon glyph="arrowRight" variant="muted" size="small" label={null} />
-            </View>
-            <View style={{ flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
-              <Text
-                class="text-muted-foreground"
-                style={{
-                  numberOfLines: 1,
-                  fontSize: type.small.size,
-                  lineHeight: type.small.line,
-                  fontWeight: type.smallStrong.weight,
-                }}
-              >
-                {displayedParent()!}
-              </Text>
-            </View>
-          </View>
+          <BackKey testID="thread-back" label={t("thread.back")} text={displayedParent()!} maxWidth={backMaxWidth()} hitSlop={platform.desktop ? undefined : 8} onPress={() => props.onBack?.()} />
         ) : props.showBack?.() ? (
-          <View
-            testID="thread-back"
-            role="button"
-            focusable
-            hitSlop={8}
-            accessibilityLabel={t("nav.back")}
-            activeStyle={{ opacity: 0.6 }}
-            focusVisibleStyle={{ backgroundColor: token("muted") }}
-            onPress={() => props.onBack?.()}
-            style={{
-              width: icon.box + space(3),
-              height: icon.box + space(3),
-              marginLeft: -space(2),
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.control,
-            }}
-          >
-            <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: "180deg" }}>
-              <Icon glyph="arrowRight" variant="muted" size="small" label={null} />
-            </View>
-          </View>
+          <BackKey testID="thread-back" label={t("nav.back")} hitSlop={8} pressed={0.6} onPress={() => props.onBack?.()} />
         ) : null}
         {displayedFolder() !== null ? (
           <View

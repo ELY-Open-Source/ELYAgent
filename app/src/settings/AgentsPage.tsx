@@ -30,22 +30,19 @@ import {
   type AgentErrorDisplay,
   type CustomAgentDraft,
 } from "./agents";
-import { ActionKey, configurable, InlineInput, rowFocus, rowHover, SettingsGroup, StatusLabel, tip, ToggleSwitch } from "./controls";
+import { ActionKey, configurable, errorText, InlineInput, rowFocus, rowHover, SettingsGroup, StatusLabel, tip, ToggleSwitch } from "./controls";
 
 export const CHECK_POLL_MS = 2000;
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
 const FIELD_GAP = platform.desktop ? space(3) : space(4);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
 
-function renderAgentError(err: AgentErrorDisplay): string {
-  return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
-}
-
 export type AgentsPageProps = {
   machineId: () => string | null;
   online: (machineId: string | null) => boolean;
   onList: (machineId: string, catalog?: string, refresh?: boolean) => Promise<Agents>;
-  onUpdate: (machineId: string, change: AgentChange) => Promise<Agents | void>;
+  /** Applies a change and lists the agents after it, unless `relist` is false: more changes follow. */
+  onUpdate: (machineId: string, change: AgentChange, relist?: boolean) => Promise<Agents | void>;
   onLogin: (machineId: string, agentId: string, method: string) => Promise<Agents>;
   /** Optional already-cached agents for instant first paint before background refresh returns. */
   initialAgents?: (machineId: string) => readonly AgentInfo[];
@@ -677,7 +674,7 @@ export function AgentsPage(props: AgentsPageProps) {
       for (const model of modelIds) {
         if (gen !== machineGen || props.machineId() !== machine) return;
         try {
-          lastUpdated = await props.onUpdate(machine, { op: "model", agent: agentId, model, on: true });
+          lastUpdated = await props.onUpdate(machine, { op: "model", agent: agentId, model, on: true }, model === modelIds[modelIds.length - 1]);
         } catch (e) {
           console.error(`settings.agents: enable_all(${model}) failed for ${machine}/${agentId}: ${e}`);
           showUpdateError(machine, gen, agentId, startSig, e);
@@ -832,7 +829,7 @@ export function AgentsPage(props: AgentsPageProps) {
                   class="text-destructive"
                   style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
                 >
-                  {renderAgentError(customError()!)}
+                  {errorText(customError()!)}
                 </Text>
               ) : null}
               <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space(2) }}>
@@ -853,7 +850,7 @@ export function AgentsPage(props: AgentsPageProps) {
               class="text-destructive"
               style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
             >
-              {renderAgentError(pageError()!)}
+              {errorText(pageError()!)}
             </Text>
           ) : null}
 

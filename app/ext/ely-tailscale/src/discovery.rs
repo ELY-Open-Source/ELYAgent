@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -10,7 +10,6 @@ pub const TAILNET_PORT: u16 = 7710;
 pub struct DiscoveredMachine {
     pub id: String,
     pub name: String,
-    pub ip: String,
     pub online: bool,
 }
 
@@ -85,22 +84,19 @@ pub fn mobile_hostname(raw: &str) -> String {
     let trimmed = slug.trim_matches('-');
     let without_ely = trimmed.strip_prefix("ely-").unwrap_or(trimmed).trim_matches('-');
     let mut host = if without_ely.is_empty() {
-        "ely-mobile".to_owned()
+        "phone-mobile".to_owned()
     } else if without_ely.starts_with("phone-") || without_ely.starts_with("mobile-") {
         without_ely.to_owned()
     } else {
         format!("phone-{without_ely}")
     };
-    if host.starts_with("ely-") {
-        host = format!("phone-{}", host.trim_start_matches("ely-"));
-    }
     if host.len() > 63 {
         host.truncate(63);
         while host.ends_with('-') {
             host.pop();
         }
     }
-    if host.is_empty() { "phone-device".to_owned() } else { host }
+    host
 }
 
 pub fn valid_machine_id(id: &str) -> bool {
@@ -244,6 +240,30 @@ fn detect_expired(st: &Value, had_login: bool, now: i64) -> bool {
     had_login && matches!(state, "NeedsLogin" | "NeedsMachineAuth")
 }
 
+/// This login's other Ely machines by name, each with its address, or `None` while offline; of nodes sharing a name an online one wins, and an online one without an address yet counts for nothing.
+fn ely_peers(st: &Value, login: &str, self_id: &str, now: i64) -> BTreeMap<String, Option<String>> {
+    let mut found = BTreeMap::new();
+    for peer in st.get("Peer").and_then(Value::as_object).into_iter().flat_map(|peers| peers.values()) {
+        if peer.get("ShareeNode").and_then(Value::as_bool) == Some(true) || is_tagged(peer) || key_expired(peer, now) || user_login(st, peer) != login {
+            continue;
+        }
+        let id = peer_node_id(peer);
+        if !id.starts_with("ely-") || id == self_id || !valid_machine_id(&id) {
+            continue;
+        }
+        let online = peer.get("Online").and_then(Value::as_bool) == Some(true);
+        let ip = if online { first_ip(peer) } else { None };
+        if online && ip.is_none() {
+            continue;
+        }
+        let known = found.entry(id).or_insert(None);
+        if known.is_none() {
+            *known = ip;
+        }
+    }
+    found
+}
+
 /// Parses `tailscale_status_json` into status and same-login `ely-` machines (including offline ones).
 pub fn parse_status(raw_json: &str, had_login: bool, now: i64) -> Result<(TailscaleStatus, Vec<DiscoveredMachine>), String> {
     let st: Value = serde_json::from_str(raw_json).map_err(|e| format!("invalid tailscale status json: {e}"))?;
@@ -267,34 +287,14 @@ pub fn parse_status(raw_json: &str, had_login: bool, now: i64) -> Result<(Tailsc
     if !online {
         return Ok((status, Vec::new()));
     }
-    let mut seen = HashSet::new();
-    let mut machines = Vec::new();
-    if let Some(peers) = st.get("Peer").and_then(Value::as_object) {
-        for peer in peers.values() {
-            if peer.get("ShareeNode").and_then(Value::as_bool) == Some(true)
-                || is_tagged(peer)
-                || key_expired(peer, now)
-            {
-                continue;
-            }
-            if user_login(&st, peer) != login {
-                continue;
-            }
-            let peer_online = peer.get("Online").and_then(Value::as_bool) == Some(true);
-            let ip = first_ip(peer).unwrap_or_default();
-            if peer_online && ip.is_empty() {
-                continue;
-            }
-            let id = peer_node_id(peer);
-            if !id.starts_with("ely-") || id == self_id || id == "local" || !valid_machine_id(&id) || !seen.insert(id.clone()) {
-                continue;
-            }
-            let trimmed = id.strip_prefix("ely-").unwrap_or(&id);
-            let name = if trimmed.is_empty() { id.clone() } else { trimmed.to_owned() };
-            machines.push(DiscoveredMachine { id, name, ip, online: peer_online });
-        }
-    }
-    machines.sort_by(|a, b| a.id.cmp(&b.id));
+    let machines = ely_peers(&st, &login, &self_id, now)
+        .into_iter()
+        .map(|(id, ip)| {
+            let short = id.strip_prefix("ely-").unwrap_or(&id);
+            let name = if short.is_empty() { id.clone() } else { short.to_owned() };
+            DiscoveredMachine { name, online: ip.is_some(), id }
+        })
+        .collect();
     Ok((status, machines))
 }
 
@@ -315,30 +315,14 @@ pub fn lookup_peer_ip(raw_json: &str, id: &str, had_login: bool, now: i64) -> Re
         return Err(PeerLookupError::Offline);
     }
     let self_id = peer_node_id(self_peer);
-    if !id.starts_with("ely-") || id == self_id || id == "local" || !valid_machine_id(id) {
+    if !id.starts_with("ely-") || id == self_id || !valid_machine_id(id) {
         return Err(PeerLookupError::BadId);
     }
-    if let Some(peers) = st.get("Peer").and_then(Value::as_object) {
-        for peer in peers.values() {
-            if peer.get("ShareeNode").and_then(Value::as_bool) == Some(true) || is_tagged(peer) || key_expired(peer, now) {
-                continue;
-            }
-            if user_login(&st, peer) != login {
-                continue;
-            }
-            if peer_node_id(peer) != id {
-                continue;
-            }
-            let Some(ip) = first_ip(peer) else {
-                continue;
-            };
-            if peer.get("Online").and_then(Value::as_bool) == Some(true) {
-                return Ok(ip);
-            }
-            return Err(PeerLookupError::PeerOffline);
-        }
+    match ely_peers(&st, &login, &self_id, now).remove(id) {
+        Some(Some(ip)) => Ok(ip),
+        Some(None) => Err(PeerLookupError::PeerOffline),
+        None => Err(PeerLookupError::NotFound),
     }
-    Err(PeerLookupError::NotFound)
 }
 
 #[cfg(test)]
@@ -383,16 +367,82 @@ mod tests {
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].id, "ely-mac");
         assert_eq!(list[0].name, "mac");
-        assert_eq!(list[0].ip, "100.64.0.1");
         assert!(list[0].online);
         assert_eq!(list[1].id, "ely-offline");
         assert_eq!(list[1].name, "offline");
-        assert_eq!(list[1].ip, "100.64.0.3");
         assert!(!list[1].online);
         assert_eq!(list[2].id, "ely-win");
         assert_eq!(list[2].name, "win");
-        assert_eq!(list[2].ip, "100.64.0.2");
         assert!(list[2].online);
+    }
+
+    /// Of two nodes with one name and login the online one counts, whichever the status lists first.
+    #[test]
+    fn an_online_node_wins_over_an_offline_one_of_the_same_name() {
+        let now = parse_rfc3339_utc("2026-12-13T00:00:00Z").unwrap();
+        let node = |online: bool, ip: &str| format!(r#"{{ "HostName": "ely-mac", "DNSName": "ely-mac.tail123.ts.net.", "UserID": 100, "Online": {online}, "TailscaleIPs": ["{ip}"] }}"#);
+        for (a, b) in [(false, true), (true, false), (false, false)] {
+            let raw = format!(
+                r#"{{ "BackendState": "Running", "Self": {{ "HostName": "phone-ios", "UserID": 100 }}, "User": {{ "100": {{ "LoginName": "alice@example.com" }} }}, "Peer": {{ "k1": {}, "k2": {} }} }}"#,
+                node(a, "100.64.0.1"),
+                node(b, "100.64.0.2")
+            );
+            let (_, list) = parse_status(&raw, true, now).unwrap();
+            assert_eq!(list.iter().map(|m| (m.id.as_str(), m.online)).collect::<Vec<_>>(), [("ely-mac", a || b)], "{a} {b}");
+            let want = if a { Ok("100.64.0.1".to_owned()) } else if b { Ok("100.64.0.2".to_owned()) } else { Err(PeerLookupError::PeerOffline) };
+            assert_eq!(lookup_peer_ip(&raw, "ely-mac", true, now), want, "{a} {b}");
+        }
+    }
+
+    /// Every three nodes of every kind, two of one name and the third of that name or another: the list and the lookup agree.
+    #[test]
+    fn the_list_and_the_lookup_agree_on_every_table_of_nodes() {
+        let now = parse_rfc3339_utc("2026-12-13T00:00:00Z").unwrap();
+        let kinds: [(&str, Value); 5] = [
+            ("own", serde_json::json!({ "UserID": 100 })),
+            ("other account", serde_json::json!({ "UserID": 200 })),
+            ("tagged", serde_json::json!({ "UserID": 100, "Tags": ["tag:ci"] })),
+            ("expired", serde_json::json!({ "UserID": 100, "KeyExpiry": "2025-01-01T00:00:00Z" })),
+            ("shared", serde_json::json!({ "UserID": 100, "ShareeNode": true })),
+        ];
+        // A node by number: its kind, then whether it is online and whether it has an address.
+        let node = |n: usize, name: &str, ip: &str| {
+            let (online, addressed) = (n & 1 == 1, n & 2 == 2);
+            let mut peer = kinds[n / 4].1.clone();
+            peer["HostName"] = name.into();
+            peer["Online"] = online.into();
+            peer["TailscaleIPs"] = if addressed { serde_json::json!([ip]) } else { Value::Null };
+            peer
+        };
+        for case in 0..20 * 20 * 20 * 2 {
+            let picks = [case % 20, case / 20 % 20, case / 400 % 20];
+            let names = ["ely-a", "ely-a", if case < 8000 { "ely-a" } else { "ely-b" }];
+            let ips = ["100.64.0.1", "100.64.0.2", "100.64.0.3"];
+            let raw = serde_json::json!({
+                "BackendState": "Running",
+                "Self": { "HostName": "phone-ios", "UserID": 100 },
+                "User": { "100": { "LoginName": "alice@example.com" }, "200": { "LoginName": "bob@example.com" } },
+                "Peer": { "k0": node(picks[0], names[0], ips[0]), "k1": node(picks[1], names[1], ips[1]), "k2": node(picks[2], names[2], ips[2]) }
+            })
+            .to_string();
+            let (_, list) = parse_status(&raw, true, now).unwrap();
+            for name in ["ely-a", "ely-b"] {
+                let own = || (0..3).filter(|&i| names[i] == name && picks[i] < 4);
+                let reached = own().find(|&i| picks[i] == 3);
+                let want = match reached {
+                    Some(i) => Ok(ips[i].to_owned()),
+                    None if own().any(|i| picks[i] & 1 == 0) => Err(PeerLookupError::PeerOffline),
+                    None => Err(PeerLookupError::NotFound),
+                };
+                let listed: Vec<bool> = list.iter().filter(|m| m.id == name).map(|m| m.online).collect();
+                let shown = match want {
+                    Ok(_) => vec![true],
+                    Err(PeerLookupError::PeerOffline) => vec![false],
+                    _ => vec![],
+                };
+                assert_eq!((listed, lookup_peer_ip(&raw, name, true, now)), (shown, want), "{name} in {raw}");
+            }
+        }
     }
 
     #[test]
@@ -458,7 +508,8 @@ mod tests {
         assert_eq!(mobile_hostname("iPhone"), "phone-iphone");
         assert_eq!(mobile_hostname("ely-iphone"), "phone-iphone");
         assert_eq!(mobile_hostname("Android 15.local"), "phone-android-15");
-        assert!(!mobile_hostname("ely-").starts_with("ely-"));
+        assert_eq!(mobile_hostname("ely-"), "phone-ely");
+        assert_eq!(mobile_hostname(""), "phone-mobile");
     }
 
     #[test]

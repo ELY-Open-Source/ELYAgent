@@ -205,3 +205,27 @@ test("T155: the follow-up shows the session's model and level and asks on those 
   await app.press("id:followup-ask");
   await app.waitUntil(() => app.accessibility("id:last-pick")?.label === JSON.stringify({ model: null, level: null }));
 });
+
+test("T207: the follow-up's picked model and level outlive a tab switch and a closed panel, and the next question asks on them", async () => {
+  const app = await open("./FollowupPanel.fixture.tsx", VIEW);
+  await app.press("id:panel-toggle");
+  await app.waitFor("id:followup-model");
+  await app.press("id:followup-model");
+  await app.waitFor("id:followup-model:menu");
+  await app.press("id:followup-model:item:1");
+  await app.waitFor("text:Model Two");
+  await app.press("id:followup-level");
+  await app.waitFor("id:followup-level:menu");
+  await app.press("id:followup-level:item:2");
+  await app.press("id:panel-tab-files");
+  await app.waitFor("id:slot-files");
+  await app.press("id:panel-tab-followup");
+  await app.waitFor("id:followup-model");
+  expect([app.shows("text:Model Two"), app.shows("text:High")]).toEqual([true, true]);
+  await app.press("id:panel-toggle");
+  await app.waitUntil(() => !app.shows("id:followup-panel"));
+  await app.press("id:panel-toggle");
+  await app.type("id:followup-input", "Still there?");
+  await app.press("id:followup-ask");
+  await app.waitUntil(() => app.accessibility("id:last-pick")?.label === JSON.stringify({ model: "m2", level: "high" }));
+});

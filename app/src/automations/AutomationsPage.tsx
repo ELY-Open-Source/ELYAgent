@@ -63,7 +63,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
   const used = (machine: string) => () => usedDirectories(props.machines(), machine);
   const expand = (key: string | null, machine: string | null) => {
     open.set(key);
-    if (machine) props.loadAgents(machine);
+    if (key && machine && configurable) props.loadAgents(machine);
   };
 
   const Row = (p: { machine: string; name: () => string; entry: () => AutomationEntry }) => {

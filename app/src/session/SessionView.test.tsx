@@ -976,3 +976,13 @@ test("320x304 narrow phone draft keeps Extra High, Goal, Swarm, and Send reachab
     }
   }
 });
+
+test("T207: opening the folder menu does not go through the machines' sessions again", async () => {
+  const app = await open("./SessionView.fixture.tsx", VIEW);
+  await app.waitFor("id:new-dir");
+  const reads = async () => (await app.host.send("machine-reads"), app.texts().find((s) => s.startsWith("machine-reads:"))!);
+  const before = await reads();
+  await app.press("id:new-dir");
+  await app.waitFor("id:new-dir:item:1");
+  expect(await reads()).toBe(before);
+});

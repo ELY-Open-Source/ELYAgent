@@ -2,7 +2,7 @@ import { computed, createAnimatedValue, effect, keymap, platform, reduceMotion, 
 import { t } from "nsh/i18n";
 import { Panel } from "../flow/Flow";
 import { clip, shown, toolGlyph, toolTitle, type Clip } from "../flow/model";
-import { Failed } from "../net/core";
+import { failureText } from "../panel/files";
 import type { Permit } from "../protocol/Permit";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
@@ -54,7 +54,7 @@ export function answers() {
       return answer().then(
         () => set(key, { pending: false, failure: null }),
         (e) => {
-          set(key, { pending: false, failure: e instanceof Failed ? e.failure.message : String(e) });
+          set(key, { pending: false, failure: failureText(e) });
           throw e;
         },
       );
@@ -270,8 +270,7 @@ export function Approval(props: ApprovalProps) {
   );
 }
 
-/** One of the agent's options as a full-width key whose text wraps, so options that differ only at the end read in full. */
-/** `primary`: the one accent key, the first that allows once; `aim`: the keys' selection, given the focus whenever it becomes so. */
+/** One of the agent's options as a full-width key whose text wraps, so options that differ only at the end read in full; `primary`: the one accent key, the first that allows once; `aim`: the keys' selection, given the focus whenever it becomes so. */
 function Choice(props: { permit: () => Permit; primary: () => boolean; off: () => boolean; aim: () => boolean; onFocus: () => void; onPress: () => void }) {
   const primary = () => props.primary() && !props.off();
   const over = signal(false);

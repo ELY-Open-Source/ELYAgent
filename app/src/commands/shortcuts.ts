@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, platform, signal, Storage, type KeyEvent, type SubmitBehavior } from "nsh";
+import { cleanup, effect, keymap, platform, signal, Storage, type KeyEvent, type StorageModule, type SubmitBehavior } from "nsh";
 import { failureText } from "../panel/files";
 
 /** Every command the palette lists, in its order; settings pages are `page:<tab>`, but General keeps `page:language`, the id saved keystrokes name. */
@@ -62,7 +62,8 @@ const SEND_KEY = "settings.sendKey";
 /** The keys that send a message: Return, or Control / Command with Return. */
 export type SendKey = "enter" | "mod-enter";
 export const SEND_KEYS: readonly SendKey[] = ["enter", "mod-enter"];
-export const sendLabel = (k: SendKey) => keymap.label(k === "enter" ? "enter" : "mod+enter");
+const stroke = (k: SendKey) => (k === "enter" ? "enter" : "mod+enter");
+export const sendLabel = (k: SendKey) => keymap.label(stroke(k));
 /** Two keystroke texts name the same keys here when this platform labels them alike (`F2` and `f2`, `shift+mod+k` and `mod+shift+k`). */
 const same = (a: string, b: string) => keymap.label(a) === keymap.label(b);
 
@@ -133,13 +134,8 @@ export function recordKey(e: KeyEvent): Recorded {
   return { keys };
 }
 
-export type ShortcutStore = {
-  getItem(key: string): Promise<string | null>;
-  setItem(key: string, value: string): Promise<void>;
-};
-
 /** The shortcut table: defaults with the user's changes over them, stored as `{ command: keystroke | null }`. */
-export function createShortcuts(store: ShortcutStore = Storage) {
+export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"> = Storage) {
   const changes = signal<Partial<Record<CommandId, string | null>>>({});
   const error = signal<string | null>(null);
   /** The command whose keystroke the settings page records now; the app's bindings rest meanwhile. */
@@ -150,14 +146,25 @@ export function createShortcuts(store: ShortcutStore = Storage) {
   /** Why the send key could not be read or saved; kept apart from the table's error. */
   const sendError = signal<string | null>(null);
   let sendSeq = 0;
-  const fail = (what: string, e: unknown) => {
+  let saveSeq = 0;
+  /** Logs a failure and shows it unless a save began after `seq`. */
+  const fail = (what: string, e: unknown, seq = 0) => {
     console.error(`shortcuts: ${what} failed: ${e}`);
-    error.set(failureText(e));
+    if (seq === saveSeq) error.set(failureText(e));
+  };
+  /** The command that holds the send key's keystroke. */
+  const clash = () => COMMANDS.find((id) => keys(id) !== null && same(keys(id)!, stroke(send())));
+  /** After a read: a command stored with the send key's keystroke loses it, and that is reported. */
+  const dropClash = () => {
+    const id = clash();
+    if (!id) return;
+    fail(`reading the shortcut of ${id}`, new Error(`${keys(id)} is the send key's`), saveSeq);
+    changes.set({ ...changes(), [id]: null });
   };
 
   void store.getItem(KEY).then(
     (raw) => {
-      if (raw === null) return;
+      if (raw === null || saveSeq > 0) return;
       const parsed: unknown = JSON.parse(raw);
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${KEY} is not an object`);
       const next: Partial<Record<CommandId, string | null>> = {};
@@ -186,6 +193,7 @@ export function createShortcuts(store: ShortcutStore = Storage) {
         if (!(id in next) && d !== null && [...owner.keys()].some((o) => same(o, d))) next[id] = null;
       }
       changes.set(next);
+      dropClash();
     },
     (e: unknown) => fail("reading the shortcuts", e),
   ).catch((e: unknown) => fail("reading the shortcuts", e));
@@ -199,15 +207,20 @@ export function createShortcuts(store: ShortcutStore = Storage) {
       if (raw === null || sendSeq > 0) return;
       if (!(SEND_KEYS as readonly string[]).includes(raw)) throw new Error(`${SEND_KEY} is ${JSON.stringify(raw)}`);
       send.set(raw as SendKey);
+      dropClash();
     },
     (e: unknown) => failSend("reading the send key", 0, e),
   ).catch((e: unknown) => failSend("reading the send key", 0, e));
 
-  const setSend = (next: SendKey) => {
+  /** Chooses the send key; the command that had its keystroke loses it and is returned. */
+  const setSend = (next: SendKey): CommandId | null => {
     const seq = ++sendSeq;
     send.set(next);
     sendError.set(null);
     store.setItem(SEND_KEY, next).catch((e: unknown) => failSend("saving the send key", seq, e));
+    const from = clash();
+    if (from) save({ ...changes(), [from]: null });
+    return from ?? null;
   };
 
   const keys = (id: CommandId): string | null => {
@@ -216,17 +229,19 @@ export function createShortcuts(store: ShortcutStore = Storage) {
   };
 
   const save = (next: Partial<Record<CommandId, string | null>>) => {
+    const seq = ++saveSeq;
     changes.set(next);
     error.set(null);
-    store.setItem(KEY, JSON.stringify(next)).catch((e: unknown) => fail("saving the shortcuts", e));
+    store.setItem(KEY, JSON.stringify(next)).catch((e: unknown) => fail("saving the shortcuts", e, seq));
   };
 
-  /** Binds `id` to `next` (null clears it); the command that had `next` loses it and is returned. */
+  /** Binds `id` to `next` (null clears it); the command that had `next` loses it and is returned; the send key, when it had it, goes back to Return. */
   const assign = (id: CommandId, next: string | null): CommandId | null => {
     const updated = { ...changes(), [id]: next };
     const from = next === null ? undefined : COMMANDS.find((other) => other !== id && keys(other) !== null && same(keys(other)!, next));
     if (from) updated[from] = null;
     save(updated);
+    if (next !== null && send() === "mod-enter" && same(next, stroke("mod-enter"))) setSend("enter");
     return from ?? null;
   };
 

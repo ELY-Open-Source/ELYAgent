@@ -129,7 +129,9 @@ function Fixture() {
     return snap;
   };
 
+  const agentLists = signal(0);
   const listAgents = async (machineId: string): Promise<Agents> => {
+    agentLists.set(agentLists() + 1);
     if (holdNextAgents()) {
       holdNextAgents.set(false);
       await new Promise<void>((resolve) => {
@@ -183,6 +185,18 @@ function Fixture() {
   };
 
   const restricted = signal<string[]>([]);
+  /** What this machine's Core holds, the default starred; host `refuse` fails every change, `lose-list` loses the list read after one. */
+  const coreList = signal("");
+  const noteCore = () => coreList.set(workflowsByMachine.local.map((w) => `${w.name}${w.default ? "*" : ""}`).join(","));
+  noteCore();
+  let refuse = false;
+  let loseList = false;
+  host.on<boolean>("refuse", (on) => (refuse = on));
+  host.on<boolean>("lose-list", (on) => (loseList = on));
+  const changed = async (machineId: string) => {
+    noteCore();
+    return loseList ? { workflows: null, listError: new Error("list lost") } : { workflows: await listWorkflows(machineId) };
+  };
   const saveWorkflow = async (machineId: string, req: WorkflowSave) => {
     restricted.set([...restricted(), "workflows.save"]);
     if (holdSave()) {
@@ -190,12 +204,14 @@ function Fixture() {
         releaseSave = resolve;
       });
     }
+    if (refuse) throw new Error("refused");
     applySave(machineId, req);
-    return { workflows: await listWorkflows(machineId) };
+    return changed(machineId);
   };
 
   const deleteWorkflow = async (machineId: string, name: string) => {
     restricted.set([...restricted(), "workflows.delete"]);
+    if (refuse) throw new Error("refused");
     if (name === "ely") throw new Failed({ kind: "builtin", message: "ely is built-in" });
     const list = workflowsByMachine[machineId] ?? [];
     const target = list.find((x) => x.name === name);
@@ -204,7 +220,7 @@ function Fixture() {
     workflowsByMachine[machineId] = target.default
       ? remaining.map((x) => ({ ...x, default: x.name === "ely" }))
       : remaining;
-    return { workflows: await listWorkflows(machineId) };
+    return changed(machineId);
   };
 
   const mem = new Map<string, string>();
@@ -379,6 +395,12 @@ function Fixture() {
         >
           <Text style={{ fontSize: type.small.size }}>enable-worker</Text>
         </View>
+        <Text testID="core-list" accessibilityLabel={coreList()} style={{ fontSize: type.small.size }}>
+          core
+        </Text>
+        <Text testID="agent-lists" accessibilityLabel={String(agentLists())} style={{ fontSize: type.small.size }}>
+          {`lists:${agentLists()}`}
+        </Text>
         <Text testID="restricted" accessibilityLabel={restricted().join("|")} style={{ fontSize: type.small.size }}>
           restricted:{restricted().join("|")}
         </Text>

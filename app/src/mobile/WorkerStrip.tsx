@@ -3,8 +3,6 @@ import type { Worker } from "../protocol/Worker";
 import { columnPadX, dim, radius, space, type } from "../ui/tokens";
 
 export type WorkerStripProps = {
-  machine: () => string | null;
-  session: () => string | null;
   workers: () => readonly Worker[];
   online: () => boolean;
   onOpen: (role: string) => void;
@@ -12,13 +10,9 @@ export type WorkerStripProps = {
 
 /** Fixed single-row horizontal Swarm Worker bar rendered under the phone main-thread header. */
 export function WorkerStrip(props: WorkerStripProps) {
-  const machine = () => props.machine();
-  const session = () => props.session();
-  const list = () => props.workers();
-
   return (
     <>
-      {machine() && session() && list().length > 0 ? (
+      {props.workers().length > 0 ? (
         <Scroll
           horizontal
           scrollbar={false}
@@ -33,7 +27,7 @@ export function WorkerStrip(props: WorkerStripProps) {
             paddingBottom: space(2),
           }}
         >
-          {list().map((w) => {
+          {props.workers().map((w) => {
             const role = w.role.name;
             const active = () => props.online();
             return (

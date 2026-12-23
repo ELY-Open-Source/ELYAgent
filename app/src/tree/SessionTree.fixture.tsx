@@ -111,6 +111,10 @@ const INBOX: Session[] = [
   session({ id: "shelf", title: "Old work", archived: true, active: START - 30 * MIN }),
 ];
 
+/** 40 sessions of one machine whose `online` counts its reads, which every row's styles make. */
+const reads = { online: 0 };
+const COUNTED = { id: "local", name: "RaidenMei", get online() { return (reads.online++, true); } };
+
 /** Settings' Escape as the app makes it: not from a text field. */
 function SettingsEscape(props: { onClose: () => void }) {
   escapeLayer({ close: props.onClose, text: false });
@@ -145,6 +149,11 @@ function Fixture() {
   host.on("chrome", () => chrome.set(true));
   const grid = signal<Session[] | null>(null);
   host.on<Session[]>("grid", (list) => grid.set(list));
+  const counted = signal<Session[] | null>(null);
+  host.on("counted", () => counted.set(Array.from({ length: 40 }, (_, i) => session({ id: `c${i}`, title: `Counted ${i}`, active: START - i * MIN }))));
+  host.on("counted-push", () => counted.set(counted()!.map((s) => (s.id === "c5" ? { ...s, title: "Pushed" } : s))));
+  const count = signal("");
+  host.on("count", () => count.set(`online:${reads.online}`));
   const probe = signal("");
   host.on<string>("probe", (v) => probe.set(v));
   const newKey = signal("Ctrl+N");
@@ -167,7 +176,7 @@ function Fixture() {
   const single = (): MachineSessions[] =>
     bumped() ? [{ ...SINGLE[0], sessions: SINGLE[0].sessions.map((s) => (s.id === "older" ? { ...s, active: START + MIN } : s)) }] : SINGLE;
   const machines = () =>
-    grid() ? [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: grid()! }] : filterRemoved(
+    counted() ? [{ machine: COUNTED, sessions: counted()! }] : grid() ? [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: grid()! }] : filterRemoved(
       mode() === "multi" ? MULTI : mode() === "all-offline" ? ALL_OFFLINE : mode() === "inbox" ? [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: inbox() }] : single(),
     );
   const confirmDelete = async (target: DeleteTarget) => {
@@ -212,6 +221,7 @@ function Fixture() {
         <Text testID="deleted" class="text-foreground">{`deleted:${deletedLog()}`}</Text>
         <Text testID="settings" class="text-foreground">{`settings:${settings()}`}</Text>
         <Text testID="updates" class="text-foreground">{`updates:${updates().join("|")}`}</Text>
+        <Text testID="count">{count()}</Text>
         <Text testID="shows" class="text-foreground">{shows()}</Text>
         <Text testID="card-opened" class="text-foreground">{`card:${cardOpened()}`}</Text>
         <View style={{ flexDirection: "row" }}>

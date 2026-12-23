@@ -20,7 +20,7 @@ const CORE_KEY = { open: "machine.core.ready", connecting: "conn.connecting", re
 const LINK_KEY = { cloudflare: "connection.cloudflare", tailscale: "connection.tailscale", none: "machine.link.none" } as const;
 const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
 
-/** The sidebar's foot: this machine's name and a waiting update; its Core state and how it is reached are read out, not shown; opens the connection settings. */
+/** The sidebar's foot: this machine's name and a waiting update; its Core state and how it is reached are read out, not shown; opens the connection settings, or the General page while an update waits. */
 export function MachineCard(props: MachineCardProps) {
   const core = (): ConnState => (props.core() === "open" && !props.listed() ? "connecting" : props.core());
   const detail = () => [...(props.link() === null ? [] : [t(LINK_KEY[props.link()!])]), t(CORE_KEY[core()])].join(" · ");
@@ -29,7 +29,7 @@ export function MachineCard(props: MachineCardProps) {
       testID="machine-card"
       role="button"
       accessibilityLabel={[props.name(), detail(), ...(props.update() ? [t("machine.update", { version: props.update()! })] : [])].join(", ")}
-      accessibilityHint={t("machine.open")}
+      accessibilityHint={t(props.update() ? "machine.open.update" : "machine.open")}
       focusable
       onPress={props.onOpen}
       hoverStyle={{ backgroundColor: `${token("muted").slice(0, 7)}80` }}

@@ -465,3 +465,21 @@ test("a phone shows the workflow read-only: no new, save, default, duplicate, de
   for (const id of ["workflows-new", "workflow-save", "workflow-set-default", "workflow-duplicate", "workflow-delete", "workflow-role-add"]) expect(app.count(`id:${id}`)).toBe(0);
   expect([app.shows("id:workflow-role-level-1 >> text:high"), app.enabled("id:workflow-role-level-1")]).toEqual([true, false]);
 });
+
+test("T208: touching a read-only role cell on a phone, or tabbing over the cells on the desktop, reads no agents; opening a menu does", async () => {
+  const phone = await open("./WorkflowsPage.fixture.tsx", { width: 390, height: 844, platform: "ios" });
+  await phone.waitFor("id:workflow-role-agent-1");
+  const lists = (app: typeof phone) => app.accessibility("id:agent-lists")!.label;
+  const before = lists(phone);
+  for (const cell of ["agent", "model", "level"]) await phone.touch([{ id: 1, actions: [{ type: "down", target: `id:workflow-role-${cell}-1` }, { type: "up" }] }]);
+  expect(lists(phone)).toBe(before);
+
+  const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
+  await app.waitFor("id:workflow-role-agent-1");
+  const loaded = Number(lists(app));
+  for (let i = 0; i < 25; i++) await app.keyboard.press("tab");
+  expect(Number(lists(app))).toBe(loaded);
+  await app.press("id:workflow-role-agent-1");
+  await app.waitFor("id:workflow-role-agent-1:menu");
+  expect(Number(lists(app))).toBe(loaded + 1);
+});

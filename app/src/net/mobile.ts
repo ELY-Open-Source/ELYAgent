@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, lifecycle, platform, signal, Storage, untracked } from "nsh";
+import { batch, cleanup, computed, effect, lifecycle, platform, signal, Storage, untracked, type StorageModule } from "nsh";
 import { connect } from "websocket";
 import type { Link } from "../protocol/Link";
 import type { LinkChoice } from "../protocol/LinkChoice";
@@ -28,11 +28,7 @@ export type MobileSavedLink =
 
 export type MobileConnState = "unlinked" | "revoked" | "expired" | "connecting" | "open" | "reconnecting";
 
-export type MobileStorage = {
-  getItem(key: string): Promise<string | null>;
-  setItem(key: string, value: string): Promise<void>;
-  removeItem?(key: string): Promise<void>;
-};
+export type MobileStorage = Pick<StorageModule, "getItem" | "setItem">;
 
 export type MobileFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -81,17 +77,16 @@ export function hubWsUrl(baseUrl: string, machineId: string): string {
 }
 
 async function fetchWithTimeout(fetchFn: MobileFetch, url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
-  const hasAbort = typeof AbortController !== "undefined";
-  const controller = hasAbort ? new AbortController() : null;
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller?.abort();
+      controller.abort();
       reject(new Error(`request timed out after ${timeoutMs}ms`));
     }, timeoutMs);
   });
   try {
-    return await Promise.race([fetchFn(url, controller ? { ...init, signal: controller.signal } : init), timeout]);
+    return await Promise.race([fetchFn(url, { ...init, signal: controller.signal }), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -151,7 +146,7 @@ export async function fetchHubMachines(url: string, token: string, fetchFn: Mobi
     { headers: { Authorization: `Bearer ${token}` } },
     PAIR_TIMEOUT_MS,
   );
-  if (res.status === 401 || res.status === 403) throw new HubRevokedError(res.status);
+  if (res.status === 401) throw new HubRevokedError(res.status);
   if (!res.ok) throw new Error(`hub GET /api/machines returned ${res.status}`);
   const raw = (await res.json()) as unknown;
   if (!Array.isArray(raw)) throw new Error("hub GET /api/machines returned non-array");
@@ -370,14 +365,9 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     return Promise.resolve();
   };
 
-  const ensureTailnetSnapshot = async (): Promise<TailnetSnapshot> => {
-    if (!tailnet.available()) {
-      throw new Failed({ kind: "unavailable", message: "Cannot find the ely-tailnet helper binary" });
-    }
-    if (tailnetStarted) {
-      return tailnet.status();
-    }
-    return enqueueTailnet(async () => {
+  /** A snapshot from the node, started first when it does not run, else from `ask`; in turn with the other node steps, and stopping a node Tailscale no longer uses. */
+  const fromNode = (ask: () => Promise<TailnetSnapshot>): Promise<TailnetSnapshot> =>
+    enqueueTailnet(async () => {
       if (disposed || saved()?.via !== "tailscale") {
         if (tailnetStarted) {
           tailnetStarted = false;
@@ -385,11 +375,17 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
         }
         throw new Error("tailscale no longer active");
       }
-      if (tailnetStarted) return tailnet.status();
+      if (tailnetStarted) return ask();
       const snap = await tailnet.start(deviceName);
       tailnetStarted = true;
       return snap;
     });
+
+  const ensureTailnetSnapshot = async (): Promise<TailnetSnapshot> => {
+    if (!tailnet.available()) {
+      throw new Failed({ kind: "unavailable", message: "Cannot find the ely-tailnet helper binary" });
+    }
+    return tailnetStarted ? tailnet.status() : fromNode(() => tailnet.status());
   };
 
   /** A directory or status answer lands only if no answer to a later request landed first, so newer triggers never starve a slow one. */
@@ -445,26 +441,25 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     );
   };
 
-  const refreshTailscale = (force: boolean) => {
-    const now = Date.now();
-    if (!force && inFlightGen === credGen && now - inFlightAt < 400) return;
+  /** Reads a snapshot by `read` and applies it if it lands; `rebuilt` redials every peer. */
+  const readTailscale = async (what: string, read: () => Promise<TailnetSnapshot>, rebuilt: boolean): Promise<void> => {
     const gen = credGen;
     const seq = ++dirSeq;
     inFlightGen = gen;
-    inFlightAt = now;
-    void ensureTailnetSnapshot().then(
-      (snap) => {
-        if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
-        if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !snapLands(seq, snap)) return;
-        void applyTailscaleSnapshot(snap).catch((e) => console.error(`mobile: persist tailscale link failed: ${e}`));
-      },
-      (e) => {
-        if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
-        if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !lands(seq)) return;
-        console.warn(`mobile: tailscale status failed: ${e}`);
-        hubOnline.set(false);
-      },
-    );
+    inFlightAt = Date.now();
+    const stale = () => {
+      if (inFlightGen === gen && seq === dirSeq) inFlightGen = -1;
+      return disposed || gen !== credGen || saved()?.via !== "tailscale";
+    };
+    try {
+      const snap = await read();
+      if (stale() || !snapLands(seq, snap)) return;
+      void applyTailscaleSnapshot(snap, rebuilt).catch((e) => console.error(`mobile: persist tailscale link failed: ${e}`));
+    } catch (e) {
+      if (stale() || !lands(seq)) return;
+      console.warn(`mobile: tailscale ${what} failed: ${e}`);
+      hubOnline.set(false);
+    }
   };
 
   const refresh = (force = false) => {
@@ -473,7 +468,8 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     if (creds.via === "cloudflare") {
       refreshCloudflare(creds, force);
     } else {
-      refreshTailscale(force);
+      if (!force && inFlightGen === credGen && Date.now() - inFlightAt < 400) return;
+      void readTailscale("status", ensureTailnetSnapshot, false);
     }
   };
 
@@ -484,36 +480,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
       if (!revoked()) refresh(true);
       return;
     }
-    if (!tailnet.available()) return;
-    const gen = credGen;
-    const started = ++dirSeq;
-    inFlightGen = gen;
-    inFlightAt = Date.now();
-    try {
-      const snap = await enqueueTailnet(async () => {
-        if (disposed || saved()?.via !== "tailscale") {
-          if (tailnetStarted) {
-            tailnetStarted = false;
-            await tailnet.stop();
-          }
-          throw new Error("tailscale no longer active");
-        }
-        if (!tailnetStarted) {
-          const started = await tailnet.start(deviceName);
-          tailnetStarted = true;
-          return started;
-        }
-        return tailnet.resume();
-      });
-      if (inFlightGen === gen && started === dirSeq) inFlightGen = -1;
-      if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !snapLands(started, snap)) return;
-      void applyTailscaleSnapshot(snap, true).catch((e) => console.error(`mobile: persist tailscale link failed: ${e}`));
-    } catch (e) {
-      if (inFlightGen === gen && started === dirSeq) inFlightGen = -1;
-      if (disposed || gen !== credGen || saved()?.via !== "tailscale" || !lands(started)) return;
-      console.warn(`mobile: tailscale resume failed: ${e}`);
-      hubOnline.set(false);
-    }
+    if (tailnet.available()) await readTailscale("resume", () => fromNode(() => tailnet.resume()), true);
   };
 
   // Restore saved mobile connection settings on startup.
@@ -603,7 +570,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
     return peers.get(machineId) ?? null;
   };
 
-  const machines = (): MachineSessions[] => {
+  const machines = computed((): MachineSessions[] => {
     peersVersion();
     const creds = saved();
     if (!creds || revoked() || expired()) return [];
@@ -613,7 +580,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
       const online = up && m.online && peer?.state() === "open" && peer.listed();
       return { machine: { ...m, online }, sessions: peer?.sessions() ?? [] };
     });
-  };
+  });
 
   const readLinkState = (): Link => {
     const cur = saved();

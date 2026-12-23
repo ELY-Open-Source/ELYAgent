@@ -21,6 +21,9 @@ export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: Command
     s.recording.set(id);
     ref?.focus();
   };
+  /** Says which command, or the send key, lost `keys` to the one just set. */
+  const moved = (from: CommandId | "send" | null, keys: string) =>
+    note.set(from === null ? null : { text: t("settings.shortcuts.moved", { keys, command: from === "send" ? t("settings.shortcuts.send") : props.label(from) }), error: false });
   const take = (id: CommandId, e: Parameters<typeof recordKey>[0]) => {
     const got = recordKey(e);
     if ("wait" in got) return;
@@ -33,8 +36,9 @@ export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: Command
       note.set({ text: got.error === "reserved" ? t("settings.shortcuts.reserved", { keys: got.keys }) : t("settings.shortcuts.modifier"), error: true });
       return;
     }
+    const send = s.send();
     const from = s.assign(id, got.keys);
-    note.set(from === null ? null : { text: t("settings.shortcuts.moved", { keys: keymap.label(got.keys), command: props.label(from) }), error: false });
+    moved(s.send() === send ? from : "send", keymap.label(got.keys));
     stop();
   };
 
@@ -52,7 +56,7 @@ export function ShortcutsPage(props: { shortcuts: Shortcuts; label: (id: Command
       ) : null}
       <SettingsGroup>
         <SettingsRow testID="shortcut-row:send" label={t("settings.shortcuts.send")}>
-          <SegmentedPill indicatorTestID="shortcut-send-pill" items={SEND_KEYS.map((k) => ({ id: k, label: () => sendLabel(k), testID: `shortcut-send:${k}` }))} value={s.send} onChange={s.setSend} />
+          <SegmentedPill indicatorTestID="shortcut-send-pill" items={SEND_KEYS.map((k) => ({ id: k, label: () => sendLabel(k), testID: `shortcut-send:${k}` }))} value={s.send} onChange={(k) => moved(s.setSend(k), sendLabel(k))} />
         </SettingsRow>
         {COMMANDS.map((id) => {
           let ref: ViewRef | undefined;

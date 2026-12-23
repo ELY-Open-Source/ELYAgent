@@ -262,3 +262,22 @@ test("on a short window the queue gets back the room a failed stop's line took o
   await app.waitUntil(() => !app.shows("id:stop-error"));
   await app.waitUntil(() => app.layout("id:queue-list")?.height === before);
 });
+
+test("T207: a queued message sent while its saved edit is on its way does not come back into the draft; one whose edit Core refused does", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "sent" } });
+  await app.waitFor("id:queue");
+  await app.press("id:queue-edit:q1");
+  await app.type("id:queue-input:q1", " now");
+  await app.press("id:queue-save:q1");
+  await app.waitUntil(() => !app.shows("id:queue-input:q1"));
+  await app.waitFor("text:edit:q1");
+  await app.wait(50);
+  expect(app.value("id:composer-input")).toBe("");
+
+  const refused = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "vanish" } });
+  await refused.waitFor("id:queue");
+  await refused.press("id:queue-edit:q1");
+  await refused.type("id:queue-input:q1", " now");
+  await refused.press("id:queue-save:q1");
+  await refused.waitUntil(() => refused.value("id:composer-input") === "Also update the README now");
+});

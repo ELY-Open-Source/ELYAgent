@@ -1,7 +1,8 @@
+import { computed } from "nsh";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
 import type { Status } from "../protocol/Status";
-import { folderLabel } from "../session/model";
+import { folderLabels } from "../session/model";
 import { icon, row as rowSize, space, type } from "../ui/tokens";
 
 export type MachineSessions = {
@@ -82,10 +83,10 @@ export function stateKey(session: Session): (typeof STATE_KEY)[keyof typeof STAT
 const NEEDS: ReadonlySet<RowState | null> = new Set<RowState | null>(["approval", "input", "failed", "plan"]);
 export const needsYou = (session: Session) => !session.archived && NEEDS.has(rowState(session));
 
-/** A reply the user has not read: a turn ended after the sequence read up to. */
 /** Whether a new session can start: some machine is online. */
 export const canCreate = (groups: readonly MachineSessions[]) => groups.some((m) => m.machine.online);
 
+/** A reply the user has not read: a turn ended after the sequence read up to. */
 export const unread = (session: Session) => (session.ended ?? 0) > (session.seen ?? 0);
 
 /** The turn end to mark read, when the main area shows the main thread (`thread`), that thread is the one Core pushes, Core is online with this connection's sessions listed and the view holds an end above what was read; else null. */
@@ -174,12 +175,12 @@ export function sidebarRows(
     const rest = sessions.filter((s) => !s.archived && !needsYou(s) && !run(machine.id, s));
     if (q && !rest.length) continue;
     if (groups.length > 1) push({ kind: "machine", key: `machine:${machine.id}`, machine, ...at(rows.length ? MACHINE_GAP : 0) });
-    const dirs = groups.find((g) => g.machine.id === machine.id)!.sessions.map((s) => s.dir);
+    const label = folderLabels(groups.find((g) => g.machine.id === machine.id)!.sessions.map((s) => s.dir));
     for (const folder of folders(rest)) {
       const key = folderKey(machine.id, folder.dir);
       const open = !collapsed.has(key);
       const after = rows.length > 0 && rows[rows.length - 1].kind !== "machine";
-      push({ kind: "folder", key, machine, dir: folder.dir, label: folderLabel(folder.dir, dirs), open, ...at(after ? FOLDER_GAP : 0) });
+      push({ kind: "folder", key, machine, dir: folder.dir, label: label(folder.dir), open, ...at(after ? FOLDER_GAP : 0) });
       if (!open) {
         if (holds(machine, folder.sessions)) target = key;
         continue;
@@ -197,6 +198,18 @@ export function sidebarRows(
     }
   }
   return { rows, target };
+}
+
+const sameMachine = (a: Machine, b: Machine) => a.id === b.id && a.name === b.name && a.online === b.online;
+const sameRow = (a: SidebarRow, b: SidebarRow) => (Object.keys(b) as (keyof SidebarRow)[]).every((k) => k === "y" || a[k] === b[k] || (k === "machine" && sameMachine(a.machine, b.machine)));
+
+/** `next` with every row whose content did not change kept as `prev`'s object, so only changed rows render again; a kept row's `y` may be old. */
+export function keepRows(prev: readonly SidebarRow[], next: readonly SidebarRow[]): SidebarRow[] {
+  const by = new Map(prev.map((r) => [r.key, r]));
+  return next.map((r) => {
+    const was = by.get(r.key);
+    return was && sameRow(was, r) ? was : r;
+  });
 }
 
 const MINUTE = 60_000;
@@ -224,6 +237,13 @@ export const STATUS_KEY = {
 export function isSelected(current: ThreadSelection | null, machine: string, session: string, thread: string): boolean {
   return current !== null && current.machine === machine && current.session === session && current.thread === thread;
 }
+
+/** The selected session as its Core last sent it, so a push for another session leaves its readers alone. */
+export const openSession = (selected: () => ThreadSelection | null, sessions: (machine: string) => readonly Session[] | undefined) =>
+  computed(() => {
+    const current = selected();
+    return (current && sessions(current.machine)?.find((s) => s.id === current.session)) ?? null;
+  });
 
 /** Whether `selection` still exists in `groups`; returns false once a session or worker is removed. */
 export function selectionExists(groups: readonly MachineSessions[], selection: ThreadSelection): boolean {

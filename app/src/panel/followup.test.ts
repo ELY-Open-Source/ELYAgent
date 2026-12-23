@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { Failed } from "../net/core";
 import type { Answer } from "../protocol/Answer";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
-import { classifyFollowupError, FollowupStore, sessionFollowupKey } from "./followup";
+import { classifyFollowupError, FollowupStore } from "./followup";
 
 test("classifyFollowupError maps capability unavailability and retryable errors", () => {
   expect(classifyFollowupError("no_fork", "no fork")).toEqual({
@@ -39,8 +39,8 @@ test("classifyFollowupError maps capability unavailability and retryable errors"
 
 test("FollowupStore preserves verbatim whitespace, serializes queued asks, and forwards completed earlier turns", async () => {
   const store = new FollowupStore();
-  const s1 = sessionFollowupKey("local", "s1");
-  const s2 = sessionFollowupKey("local", "s2");
+  const s1 = "local:s1";
+  const s2 = "local:s2";
   const calls: Array<{ question: string; earlier: FollowupTurn[] }> = [];
 
   let resolveFirst!: (a: Answer) => void;
@@ -92,7 +92,7 @@ test("FollowupStore preserves verbatim whitespace, serializes queued asks, and f
 
 test("FollowupStore shows capability failures per answer without locking out later retries and omits failed turns from earlier", async () => {
   const store = new FollowupStore();
-  const k = sessionFollowupKey("local", "s1");
+  const k = "local:s1";
   const seenEarlier: FollowupTurn[][] = [];
 
   await store.ask(k, "Check?", async (_, earlier) => {
@@ -115,9 +115,9 @@ test("FollowupStore shows capability failures per answer without locking out lat
 
 test("FollowupStore prunes deleted sessions, skips queued asks for them, and clears removed machines", async () => {
   const store = new FollowupStore();
-  const s1 = sessionFollowupKey("local", "s1");
-  const s2 = sessionFollowupKey("local", "s2");
-  const remote = sessionFollowupKey("mac", "r1");
+  const s1 = "local:s1";
+  const s2 = "local:s2";
+  const remote = "mac:r1";
 
   let finish!: (a: Answer) => void;
   let secondCalled = false;
@@ -138,6 +138,6 @@ test("FollowupStore prunes deleted sessions, skips queued asks for them, and cle
   expect(store.entries(s2)).toHaveLength(1);
   expect(store.entries(remote)).toHaveLength(1);
 
-  store.clearMachine("mac");
+  store.pruneMachine("mac", []);
   expect(store.entries(remote)).toHaveLength(0);
 });

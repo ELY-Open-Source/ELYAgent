@@ -119,6 +119,46 @@ function ThemeCard(props: ThemeCardProps) {
   );
 }
 
+/** One choice of a list, checked when chosen; `muted` grays the others' names. */
+function ChoiceRow(props: { testID: string; label: string; muted?: boolean; selected: () => boolean; onPress: () => void }) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      focusable
+      accessibilityLabel={props.label}
+      accessibilityState={{ selected: props.selected() }}
+      onPress={props.onPress}
+      hoverStyle={{ backgroundColor: rowHover() }}
+      activeStyle={{ opacity: 0.72 }}
+      focusVisibleStyle={{ backgroundColor: rowFocus() }}
+      style={{
+        paddingHorizontal: space(4),
+        paddingVertical: platform.desktop ? space(2) : space(3),
+        minHeight: platform.desktop ? space(11) : space(13),
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: space(3),
+        borderRadius: radius.panel,
+        ...tactile("background-color, opacity"),
+      }}
+    >
+      <Text
+        class={props.muted && !props.selected() ? "text-muted-foreground" : "text-foreground"}
+        style={{ flex: 1, minWidth: 0, fontSize: type.body.size, lineHeight: type.body.line, fontWeight: props.selected() ? type.bodyStrong.weight : type.body.weight, numberOfLines: 1 }}
+      >
+        {props.label}
+      </Text>
+      {props.selected() ? (
+        <View style={box}>
+          <Icon glyph="check" size="small" variant="accent" label={null} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 export type SettingsPaneProps = {
   prefs: PrefsStore;
   machines: () => readonly Machine[];
@@ -211,13 +251,19 @@ export function SettingsPane(props: SettingsPaneProps) {
   const stackMachine = computed(() => !platform.desktop || headerWidth() < 420);
   const inlineMachineMax = computed(() => Math.min(240, Math.max(120, Math.floor(headerWidth() * 0.42))));
   const lang = () => props.prefs.language();
-  const swatches = loadSwatches();
 
   const cardWidth = computed(() => {
     const w = Math.max(240, gridWidth());
     const cols = w >= 520 ? 3 : w >= 340 ? 2 : 1;
     return Math.floor((w - GRID_GAP * (cols - 1)) / cols);
   });
+
+  const storageFailure = () =>
+    props.prefs.storageError() !== null ? (
+      <Text testID="settings-storage-error" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
+        {t(props.prefs.storageError()!)}
+      </Text>
+    ) : null;
 
   const renderMachinePicker = (inline: boolean) => (
     <View
@@ -318,47 +364,7 @@ export function SettingsPane(props: SettingsPaneProps) {
 
                 {props.prefs.omarchy ? (
                   <SettingsGroup>
-                    <View
-                      testID="theme-omarchy"
-                      role="button"
-                      focusable
-                      accessibilityLabel={t("settings.appearance.omarchy")}
-                      accessibilityState={{ selected: props.prefs.theme() === OMARCHY_THEME }}
-                      onPress={() => void props.prefs.setTheme(OMARCHY_THEME)}
-                      hoverStyle={{ backgroundColor: rowHover() }}
-                      activeStyle={{ opacity: 0.72 }}
-                      focusVisibleStyle={{ backgroundColor: rowFocus() }}
-                      style={{
-                        paddingHorizontal: space(4),
-                        paddingVertical: platform.desktop ? space(2) : space(3),
-                        minHeight: platform.desktop ? space(11) : space(13),
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: space(3),
-                        borderRadius: radius.panel,
-                        ...tactile("background-color, opacity"),
-                      }}
-                    >
-                      <Text
-                        class="text-foreground"
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          fontSize: type.body.size,
-                          lineHeight: type.body.line,
-                          fontWeight: props.prefs.theme() === OMARCHY_THEME ? type.bodyStrong.weight : type.body.weight,
-                          numberOfLines: 1,
-                        }}
-                      >
-                        {t("settings.appearance.omarchy")}
-                      </Text>
-                      {props.prefs.theme() === OMARCHY_THEME ? (
-                        <View style={box}>
-                          <Icon glyph="check" size="small" variant="accent" label={null} />
-                        </View>
-                      ) : null}
-                    </View>
+                    <ChoiceRow testID="theme-omarchy" label={t("settings.appearance.omarchy")} selected={() => props.prefs.theme() === OMARCHY_THEME} onPress={() => void props.prefs.setTheme(OMARCHY_THEME)} />
                     <SettingsRow label={t("settings.appearance.hook")}>
                       <ToggleSwitch
                         testID="settings-omarchy-hook"
@@ -382,7 +388,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                       id={item.id}
                       label={() => themeLabel(item, lang())}
                       selected={() => props.prefs.theme() === item.id}
-                      swatch={swatches.get(item.id)!}
+                      swatch={loadSwatches().get(item.id)!}
                       width={cardWidth}
                       onPress={() => void props.prefs.setTheme(item.id)}
                     />
@@ -399,15 +405,7 @@ export function SettingsPane(props: SettingsPaneProps) {
                   </Text>
                 ) : null}
 
-                {props.prefs.storageError() !== null ? (
-                  <Text
-                    testID="settings-storage-error"
-                    class="text-destructive"
-                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
-                  >
-                    {t(props.prefs.storageError()!)}
-                  </Text>
-                ) : null}
+                {storageFailure()}
               </View>
             ) : null}
 
@@ -423,67 +421,16 @@ export function SettingsPane(props: SettingsPaneProps) {
                   >
                     {t("settings.tab.language")}
                   </Text>
-                  {LANGUAGES.map(({ code, name }) => {
-                    const selected = () => lang() === code;
-                    return (
-                      <View
-                        testID={`lang-${code}`}
-                        role="button"
-                        focusable
-                        accessibilityLabel={name}
-                        accessibilityState={{ selected: selected() }}
-                        onPress={() => void props.prefs.setLanguage(code)}
-                        hoverStyle={{ backgroundColor: rowHover() }}
-                        activeStyle={{ opacity: 0.72 }}
-                        focusVisibleStyle={{ backgroundColor: rowFocus() }}
-                        style={{
-                          paddingHorizontal: space(4),
-                          paddingVertical: platform.desktop ? space(2) : space(3),
-                          minHeight: platform.desktop ? space(11) : space(13),
-                          flexDirection: "row",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: space(3),
-                          borderRadius: radius.panel,
-                          ...tactile("background-color, opacity"),
-                        }}
-                      >
-                        <Text
-                          class={selected() ? "text-foreground" : "text-muted-foreground"}
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            fontSize: type.body.size,
-                            lineHeight: type.body.line,
-                            fontWeight: selected() ? type.bodyStrong.weight : type.body.weight,
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {name}
-                        </Text>
-                        {selected() ? (
-                          <View style={box}>
-                            <Icon glyph="check" size="small" variant="accent" label={null} />
-                          </View>
-                        ) : null}
-                      </View>
-                    );
-                  })}
+                  {LANGUAGES.map(({ code, name }) => (
+                    <ChoiceRow testID={`lang-${code}`} label={name} muted selected={() => lang() === code} onPress={() => void props.prefs.setLanguage(code)} />
+                  ))}
                 </SettingsGroup>
 
                 {props.notify ? <NotifyCard notify={props.notify} /> : null}
 
                 {props.update ? <UpdateCard update={props.update} /> : null}
 
-                {props.prefs.storageError() !== null ? (
-                  <Text
-                    testID="settings-storage-error"
-                    class="text-destructive"
-                    style={{ fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}
-                  >
-                    {t(props.prefs.storageError()!)}
-                  </Text>
-                ) : null}
+                {storageFailure()}
               </View>
             ) : null}
           </View>

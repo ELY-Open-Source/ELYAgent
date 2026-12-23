@@ -83,3 +83,19 @@ test("while another process holds Core's lock (an offline `ely link` signing in)
   await app.clock!.fastForward(60_000);
   expect(calls).toBe(4);
 });
+
+test("T208: once the running Core is settled as current, session updates are not looked at again", async () => {
+  let realigns = 0;
+  const app = await open("./desktopCore.fixture.tsx", {
+    platform: "windows",
+    modules: { "ely/app": { "DesktopCore.ensureStarted": "none", "DesktopCore.realign": () => (realigns++, "current") } },
+  });
+  await app.host.send("listed", true);
+  await app.waitUntil(() => realigns === 1);
+  await app.host.send("running", true);
+  await app.host.send("reads");
+  const before = app.texts().find((x) => x.startsWith("reads:"));
+  for (const on of [false, true, false]) await app.host.send("running", on);
+  await app.host.send("reads");
+  expect([app.texts().find((x) => x.startsWith("reads:")), realigns]).toEqual([before, 1]);
+});

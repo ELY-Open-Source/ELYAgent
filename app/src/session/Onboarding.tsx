@@ -1,11 +1,11 @@
-import { cleanup, createAnimatedValue, effect, Scroll, Text, View, windowSize, type JSX } from "nsh";
+import { createAnimatedValue, Scroll, Text, View, windowSize, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { needsLogin } from "../settings/AgentLogin";
-import { CHECK_POLL_MS } from "../settings/AgentsPage";
 import { ActionKey, SettingsGroup, StatusLabel } from "../settings/controls";
 import { duration, NUDGE, rise } from "../ui/motion";
 import { columnPadX, content, row, space, type } from "../ui/tokens";
+import { cardAgents, pollChecks } from "./firstRun";
 import { folderName } from "./model";
 
 export type OnboardingProps = {
@@ -64,13 +64,10 @@ export function Onboarding(props: OnboardingProps) {
   const shown = createAnimatedValue(0);
   const offset = createAnimatedValue(NUDGE);
   void rise(shown, offset, duration("sheet"));
-  const listed = () => (props.agents() ?? []).filter((a) => a.found || a.checking);
+  const card = () => cardAgents(props.agents(), props.failed());
+  const listed = () => card().listed;
   const ready = () => listed().some((a) => agentStatus(a).key === "onboard.agent.ready");
-  effect(() => {
-    if (!listed().some((a) => a.checking)) return;
-    const timer = setInterval(props.onReload, CHECK_POLL_MS);
-    cleanup(() => clearInterval(timer));
-  });
+  pollChecks(listed, props.onReload);
   return (
     <Scroll testID="onboarding" class="flex-1" style={{ minHeight: 0 }}>
       <View
@@ -90,16 +87,16 @@ export function Onboarding(props: OnboardingProps) {
         </Text>
         <SettingsGroup>
           <Step n={1} title={t("onboard.step.agents")} done={ready}>
-            {props.failed() ? (
+            {card().state === "failed" ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: space(3) }}>
                 <Text testID="onboard-agents-failed" class="text-destructive" style={small}>
                   {t("agents.error.failed")}
                 </Text>
                 <ActionKey testID="onboard-retry" label={t("conn.retry")} insideCard onPress={props.onReload} />
               </View>
-            ) : props.agents() === null ? (
+            ) : card().state === "loading" ? (
               <StatusLabel testID="onboard-agents-loading" label={t("agents.loading")} variant="busy" />
-            ) : listed().length === 0 ? (
+            ) : card().state === "none" ? (
               <Text testID="onboard-agents-none" class="text-muted-foreground" style={small}>
                 {t("onboard.agents.none")}
               </Text>

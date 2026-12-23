@@ -1,6 +1,6 @@
 import { cleanup, computed, effect, platform, Scroll, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
-import { Failed } from "../net/core";
+import { failureText } from "../panel/files";
 import type { Attach } from "../protocol/Attach";
 import type { Command } from "../protocol/Command";
 import type { FileMatches } from "../protocol/FileMatches";
@@ -20,7 +20,7 @@ import { columnPadX, content, lines, radius, row, space, type } from "../ui/toke
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, modelChoicesForAgent, offersPlan, PERMISSIONS, pickAgent, pickLevel, pickWorkflow, spokenAgentChoice, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
-import { Chips, fileChip, skillChip, FRAME, frameSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
+import { attachSize, Chips, fileChip, skillChip, FRAME, textSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
 import { ContextRing } from "./ContextRing";
 import { Queue } from "./Queue";
 import { mention, menuWord, slashOpen, Suggest, type Skills, type SkillsState } from "./Suggest";
@@ -116,10 +116,8 @@ export type ComposerProps = {
 
 /** Space around the card, matching the conversation's. */
 const PAD = platform.desktop ? space(4) : space(6);
-/** Space inside the card around the input and its row. */
+/** Space inside the card around the input and its row, and inside the queue's card. */
 const INSET = platform.desktop ? space(3) : space(4);
-/** The queue card's padding (Queue's INSET). */
-const QUEUE_INSET = platform.desktop ? space(3) : space(4);
 /** The side of Send and Stop. */
 const KEY = platform.desktop ? space(7) : space(9);
 /** The narrowest desktop pickers row that stays one row. */
@@ -137,7 +135,7 @@ export function ComposerKey(props: {
   onPress: () => void;
 }) {
   const pointerOver = signal(false);
-  const on = () => props.enabled();
+  const on = computed(() => props.enabled());
   const lit = () => pointerOver() && on();
   const bg = () => {
     if (props.primary) return on() ? (lit() ? token("foreground") : token("accent")) : token("muted");
@@ -213,9 +211,8 @@ export function Composer(props: ComposerProps) {
   effect(() => state.restore(props.sessionKey()));
   cleanup(() => props.inputRef?.(undefined));
 
-  const choices = () => agentChoices(props.agents());
-  const sameAgentChoices = () => modelChoicesForAgent(props.agents(), resolvedAgent());
-  const activeAgentChoices = () => (props.locked() ? sameAgentChoices() : choices());
+  const choices = computed(() => agentChoices(props.agents()));
+  const activeAgentChoices = computed(() => (props.locked() ? modelChoicesForAgent(props.agents(), props.agent()) : choices()));
   const workflows = () => workflowChoices(props.workflows());
 
   const resolvedAgent = () => {
@@ -280,10 +277,17 @@ export function Composer(props: ComposerProps) {
   const canEditExistingConfig = () => props.locked() && Boolean(props.onConfig) && props.online() && !isSending() && !configPending() && !goalPending() && !swarmPending();
   const canEditExistingSwarm = () =>
     props.locked() && Boolean(props.onSessionSwarm) && props.online() && props.status() !== "running" && !isSending() && !swarmPending() && !configPending() && !goalPending();
-  const existingWorkflowItems = () => {
-    const list = workflows().map((w) => ({ value: w.value, label: w.label }));
-    if (props.locked() && props.onSessionSwarm && isSwarm()) list.push({ value: SWARM_OFF, label: t("composer.swarm.off") });
-    return list;
+  const existingWorkflowItems = () => [...workflows(), ...(props.locked() && props.onSessionSwarm && isSwarm() ? [{ value: SWARM_OFF, label: t("composer.swarm.off") }] : [])];
+  /** Runs one change under the lock `tok` holds on `key`, logs its failure and hands `fail` why. */
+  const during = async (key: string, tok: number, end: (key: string, tok: number) => void, what: string, run: () => Promise<unknown> | void, fail?: (message: string) => void) => {
+    try {
+      await run();
+    } catch (e) {
+      console.error(`composer: ${what} failed for ${key}: ${e}`);
+      fail?.(failureText(e));
+    } finally {
+      end(key, tok);
+    }
   };
 
   const chips = () => state.chips(props.sessionKey());
@@ -293,7 +297,8 @@ export function Composer(props: ComposerProps) {
   /** What goes with the draft: the shown chips and the files the menu wrote, which the draft still names (`state.setDraft`). */
   const outgoing = (list: readonly Chip[]) => list.filter((c) => c.attach.kind !== "file" || !c.attach.path.endsWith("/"));
   const noImage = () => chips().some((c) => c.attach.kind === "image") && mainCaps()?.image === false;
-  const overFrame = computed(() => frameSize(text(), outgoing(chips())) > FRAME);
+  const attached = computed(() => attachSize(outgoing(chips())));
+  const overFrame = computed(() => attached() + textSize(text()) > FRAME);
   const attachErrors = () => [
     ...(noImage() ? [t("composer.attach.no_image")] : []),
     ...(overFrame() ? [t("composer.attach.frame")] : []),
@@ -375,7 +380,7 @@ export function Composer(props: ComposerProps) {
     input?.setSelection(next.caret);
   };
 
-  const sendable = () =>
+  const sendable = computed(() =>
     !noImage() &&
     !overFrame() &&
     canSend({
@@ -387,7 +392,7 @@ export function Composer(props: ComposerProps) {
       agent: resolvedAgent(),
       workflow: resolvedWorkflow(),
       ready: props.canSubmit ? props.canSubmit() : true,
-    });
+    }));
 
   const onInput = (e: { value: string }) => {
     const c = cursor();
@@ -404,8 +409,7 @@ export function Composer(props: ComposerProps) {
     const raw = text();
     const gen = state.draftGen(key);
     const sent = chips();
-    const tok = state.beginSending(key);
-    try {
+    await during(key, state.beginSending(key), state.endSending, "send", async () => {
       const kept = (await props.onSend(raw, outgoing(sent).map((c) => c.attach))) === false;
       state.dropSent(key);
       if (kept) return;
@@ -413,11 +417,7 @@ export function Composer(props: ComposerProps) {
       const ids = new Set(sent.map((c) => c.id));
       state.setChips(key, state.chips(key).filter((c) => !ids.has(c.id) || c.attach.kind === "file"));
       state.setChipErrors(key, []);
-    } catch (e) {
-      console.error(`composer: send failed for ${key}: ${e}`);
-    } finally {
-      state.endSending(key, tok);
-    }
+    });
   };
 
   const returns = sendKeys(() => props.sendKey?.() ?? null, focused, () => void submit());
@@ -425,43 +425,21 @@ export function Composer(props: ComposerProps) {
   const halt = async () => {
     if (!props.onStop || !props.online() || isStopping()) return;
     const key = props.sessionKey();
-    const tok = state.beginStopping(key);
     const at = props.turnAt?.() ?? null;
     state.setStopError(key, null);
-    try {
-      await props.onStop();
-    } catch (e) {
-      console.error(`composer: stop failed for ${key}: ${e}`);
-      state.setStopError(key, { message: e instanceof Failed ? e.failure.message : String(e), at });
-    } finally {
-      state.endStopping(key, tok);
-    }
+    await during(key, state.beginStopping(key), state.endStopping, "stop", props.onStop, (message) => state.setStopError(key, { message, at }));
   };
 
   const toggleGoal = async (next: boolean, replace = false, limit?: GoalLimit) => {
     if (!props.online() || goalPending() || configPending() || swarmPending() || draftSending()) return;
     const key = props.sessionKey();
-    const tok = state.beginPendingGoal(key, next);
-    try {
-      await props.onGoal(next, replace || undefined, limit);
-    } catch (err) {
-      console.error(`composer: goal update failed for ${key}: ${err}`);
-    } finally {
-      state.endPendingGoal(key, tok);
-    }
+    await during(key, state.beginPendingGoal(key, next), state.endPendingGoal, "goal update", () => props.onGoal(next, replace || undefined, limit));
   };
 
   const updateSwarm = async (workflow: string | null) => {
     if (!canEditExistingSwarm()) return;
     const key = props.sessionKey();
-    const tok = state.beginPendingSwarm(key, workflow !== null);
-    try {
-      await props.onSessionSwarm!(workflow);
-    } catch (err) {
-      console.error(`composer: swarm update failed for ${key}: ${err}`);
-    } finally {
-      state.endPendingSwarm(key, tok);
-    }
+    await during(key, state.beginPendingSwarm(key, workflow !== null), state.endPendingSwarm, "swarm update", () => props.onSessionSwarm!(workflow));
   };
 
   const toggleDraftSwarm = (next: boolean) => {
@@ -488,27 +466,13 @@ export function Composer(props: ComposerProps) {
     }
     if (!canEditExistingConfig()) return;
     const key = props.sessionKey();
-    const tok = state.beginPendingConfig(key);
-    try {
-      await props.onPermission(next);
-    } catch (err) {
-      console.error(`composer: permission update failed for ${key}: ${err}`);
-    } finally {
-      state.endPendingConfig(key, tok);
-    }
+    await during(key, state.beginPendingConfig(key), state.endPendingConfig, "permission update", () => props.onPermission!(next));
   };
 
   const updateConfig = async (model: string | null, level: string | null) => {
-    if (!props.onConfig || !props.online() || isSending() || configPending() || goalPending() || swarmPending()) return;
+    if (!canEditExistingConfig()) return;
     const key = props.sessionKey();
-    const tok = state.beginPendingConfig(key);
-    try {
-      await props.onConfig(model, level);
-    } catch (err) {
-      console.error(`composer: config update failed for ${key}: ${err}`);
-    } finally {
-      state.endPendingConfig(key, tok);
-    }
+    await during(key, state.beginPendingConfig(key), state.endPendingConfig, "config update", () => props.onConfig!(model, level));
   };
 
   const selectAgent = (encoded: string) => {
@@ -534,11 +498,7 @@ export function Composer(props: ComposerProps) {
 
   const selectWorkflow = (name: string) => {
     if (props.locked()) {
-      if (name === SWARM_OFF) {
-        void updateSwarm(null);
-        return;
-      }
-      void updateSwarm(name);
+      void updateSwarm(name === SWARM_OFF ? null : name);
       return;
     }
     props.onWorkflow?.(name);
@@ -552,12 +512,12 @@ export function Composer(props: ComposerProps) {
     const e = state.stopError(props.sessionKey());
     return e !== null && props.status() === "running" && e.at === (props.turnAt?.() ?? null) ? e.message : null;
   };
-  /** A message being edited that leaves the queue (the turn sent it) hands a changed text to the draft. */
+  /** A message being edited that leaves the queue (the turn sent it) hands a changed text to the draft, unless the save on its way lands. */
   effect(() => {
     const key = props.sessionKey();
     const list = props.queue?.();
     const e = state.queueEditing(key);
-    if (!e || !list || list.some((q) => q.id === e.id)) return;
+    if (!e || !list || state.pendingQueue().has(key) || list.some((q) => q.id === e.id)) return;
     untracked(() => {
       state.setQueueEditing(key, null);
       if (!e.text.trim() || e.text === e.was) return;
@@ -573,17 +533,12 @@ export function Composer(props: ComposerProps) {
   const queueAction = async (id: string, action: QueueAction) => {
     const key = props.sessionKey();
     if (!props.onQueue || state.pendingQueue().has(key)) return;
-    const tok = state.beginPendingQueue(key);
     state.setQueueError(key, null);
-    try {
-      await props.onQueue(id, action);
+    const change = async () => {
+      await props.onQueue!(id, action);
       if (action.kind === "edit") state.setQueueEditing(key, null);
-    } catch (e) {
-      console.error(`composer: queue ${action.kind} of ${id} failed for ${key}: ${e}`);
-      state.setQueueError(key, e instanceof Failed ? e.failure.message : String(e));
-    } finally {
-      state.endPendingQueue(key, tok);
-    }
+    };
+    await during(key, state.beginPendingQueue(key), state.endPendingQueue, `queue ${action.kind} of ${id}`, change, (message) => state.setQueueError(key, message));
   };
   const compact = () => Boolean(props.compact?.());
   const narrowPhone = () => !platform.desktop && windowSize().width > 0 && windowSize().width < 360;
@@ -614,16 +569,23 @@ export function Composer(props: ComposerProps) {
     if (!props.error?.()) errorH.set(0);
   });
   /** What the composer's height leaves once the card's frame, its pickers row and the input's first line are set aside. */
-  const free = computed(() => {
+  const freeBeside = (controls: number) => {
     const card = compact()
-      ? padBottom() + 2 * space(1) + 2 + (slot() === "pickers" ? space(1) + controlsH() : 0)
-      : padBottom() + inset() + space(2) + 2 + space(2) + controlsH();
+      ? padBottom() + 2 * space(1) + 2 + (slot() === "pickers" ? space(1) + controls : 0)
+      : padBottom() + inset() + space(2) + 2 + space(2) + controls;
     return visible() - card - (compact() ? Math.max(type.body.line, KEY) : type.body.line);
-  });
+  };
+  const free = computed(() => freeBeside(controlsH()));
   /** Each part's frame plus one row: the menu (without its heading when the rest would not fit) and a queued message being edited always take it, then the errors scroll in at least a line, then the queue and the attachments take it or fold to a count. */
   const MENU_NEED = () => (compact() ? 0 : row.text - space(2)) + space(1) + 1 + gapY() + row.text;
-  const QUEUE_NEED = () => (compact() ? 2 * space(2) + 2 : 2 * QUEUE_INSET + 2 + type.smallStrong.line + space(2)) + gapY() + row.text;
+  const QUEUE_NEED = () => (compact() ? 2 * space(2) + 2 : 2 * INSET + 2 + type.smallStrong.line + space(2)) + gapY() + row.text;
   const CHIPS_NEED = () => gapY() + row.control;
+  /** Wrapped onto two lines the pickers would push the parts that must show into the conversation's room: they stay on one. */
+  const squeezed = computed(() => {
+    const menu = asked() !== null ? MENU_NEED() - (row.text - space(2)) : 0;
+    const queue = editing() && queued() !== null ? QUEUE_NEED() : 0;
+    return !compact() && freeBeside(2 * row.control) < menu + queue + (notesH() || errorH() ? type.small.line + gapY() : 0);
+  });
   const fit = computed(() => {
     let left = free();
     const take = (want: boolean, need: number, must: boolean) => {
@@ -803,7 +765,7 @@ export function Composer(props: ComposerProps) {
           disabled={() => draftSending() || !props.online()}
           online={props.online}
           canEditExisting={canEditExistingSwarm}
-          items={() => workflows().map((w) => ({ value: w.value, label: w.label }))}
+          items={workflows}
           canRecover={props.canRecoverWorkflows}
           onRefresh={props.onRefresh}
           onRefreshWorkflows={props.onRefreshWorkflows}
@@ -962,7 +924,7 @@ export function Composer(props: ComposerProps) {
           </View>
           <View testID="composer-controls" onLayout={(e) => controlsH.set(e.bounds.size.height)} style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2), display: compact() && slot() !== "pickers" ? "none" : "flex" }}>
             {platform.desktop ? (
-              <View onLayout={(e) => pickersW.set(e.bounds.size.width)} style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: pickersW() < ONE_ROW ? "wrap" : "nowrap", alignItems: "center", columnGap: space(3), minHeight: row.control }}>
+              <View onLayout={(e) => pickersW.set(e.bounds.size.width)} style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: pickersW() < ONE_ROW && !squeezed() ? "wrap" : "nowrap", alignItems: "center", columnGap: space(3), minHeight: row.control }}>
                 {pickers()}
               </View>
             ) : (

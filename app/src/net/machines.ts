@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, untracked } from "nsh";
+import { cleanup, computed, effect, signal, untracked } from "nsh";
 import type { Machine } from "../protocol/Machine";
 import { shortNamed, type MachineSessions } from "../tree/model";
 import { Core, local, localDial, localMachines, type Dial } from "./core";
@@ -95,7 +95,7 @@ export function connectMachines(onDrop: (id: string) => void, net: { local: Dial
   });
 
   /** Every machine with its sessions; a peer counts as online only while this machine's Core and the peer's own link are both up. */
-  const machines = (): MachineSessions[] => {
+  const machines = computed((): MachineSessions[] => {
     peersVersion();
     const localOnline = localCore.state() === "open" && localCore.listed();
     const list = directory();
@@ -111,7 +111,7 @@ export function connectMachines(onDrop: (id: string) => void, net: { local: Dial
       const peerOnline = localOnline && m.online && peer?.state() === "open" && peer.listed();
       return { machine: { ...m, online: peerOnline }, sessions: peer?.sessions() ?? [] };
     });
-  };
+  });
 
   return { local: localCore, coreFor, machines, refresh };
 }

@@ -60,3 +60,39 @@ test("a stored entry that does not parse is reported and dropped, and the other 
   expect(s.keys("new")).toBe("mod+n");
   expect(s.keys("search")).toBe("mod+g");
 });
+
+test("T208: an earlier save that fails after a later one landed leaves no error; the last save's failure shows (V117)", async () => {
+  const saves: { ok: () => void; fail: () => void }[] = [];
+  const s = createShortcuts({ getItem: async () => null, setItem: () => new Promise<void>((done, fail) => saves.push({ ok: done, fail: () => fail(new Error("disk full")) })) });
+  await tick();
+  s.assign("pin", "mod+p");
+  s.assign("archive", "mod+g");
+  saves[1].ok();
+  await tick();
+  saves[0].fail();
+  await tick();
+  expect(s.error()).toBe(null);
+  s.assign("pin", null);
+  saves[2].fail();
+  await tick();
+  expect(s.error()).toBe("disk full");
+});
+
+test("T208: the send key and a command never share a keystroke: the one set last takes it, and of two stored alike the command's is reported and dropped", async () => {
+  const s = createShortcuts(memory().store);
+  await tick();
+  expect(s.assign("pin", "mod+enter")).toBe(null);
+  expect([s.setSend("mod-enter"), s.keys("pin"), s.send()]).toEqual(["pin", null, "mod-enter"]);
+  expect([s.assign("new", "mod+enter"), s.keys("new"), s.send()]).toEqual([null, "mod+enter", "enter"]);
+  expect(s.error()).toBe(null);
+
+  for (const late of ["settings.shortcuts", "settings.sendKey"]) {
+    const m = memory();
+    m.saved.set("settings.shortcuts", JSON.stringify({ pin: "mod+enter", search: "mod+g" }));
+    m.saved.set("settings.sendKey", "mod-enter");
+    const stored = createShortcuts({ ...m.store, getItem: async (k) => (k === late ? tick() : Promise.resolve()).then(() => m.store.getItem(k)) });
+    await tick();
+    await tick();
+    expect([late, stored.send(), stored.keys("pin"), stored.keys("search"), stored.error() !== null]).toEqual([late, "mod-enter", null, "mod+g", true]);
+  }
+});

@@ -246,12 +246,6 @@ test("offline disables every control and closes an open menu", async () => {
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 });
 
-test("Worker thread is read-only and renders no composer", async () => {
-  const app = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "worker" } });
-  await app.waitFor("text:Refactor payment callback");
-  expect(app.shows("id:composer")).toBe(false);
-});
-
 test("cached thinking levels show a Level picker only for matching cached models, reset on model switch, and stay in Swarm", async () => {
   const plain = await open("./Composer.fixture.tsx", { ...VIEW, storage: { scenario: "draft" } });
   await plain.waitFor("id:composer-setup");

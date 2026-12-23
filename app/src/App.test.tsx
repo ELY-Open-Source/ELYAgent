@@ -219,3 +219,26 @@ test("at 1200x480 with an 8-line main composer and 36pt WindowBar, thread-stage 
   const stage = app.layout("id:thread-stage")!;
   expect(stage.height).toBeGreaterThanOrEqual(200);
 });
+
+test("T207: a newer version shows on the machine card from the start, without the General page, and the card then opens that page", async () => {
+  const found = { version: "9.9.9", canInstall: false, url: "https://example.com/v9.9.9" };
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: { ...NO_CORE, "nsh/updater": { checkForUpdate: () => found } } });
+  await app.waitFor("text:Update 9.9.9");
+  expect(app.shows("id:settings-screen")).toBe(false);
+  await app.press("id:machine-card");
+  await app.waitFor("id:settings-update");
+
+  const latest = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: { ...NO_CORE, "nsh/updater": { checkForUpdate: () => null } } });
+  await latest.waitFor("id:machine-card");
+  await latest.press("id:machine-card");
+  await latest.waitFor("text:Core offline");
+});
+
+for (const [os, want] of [["android", 1], ["ios", 0], ["windows", 1]] as const)
+  test(`T207: ${os} ${want ? "looks for a newer version as the app starts" : "has no updater and never looks for a newer version"}`, async () => {
+    let checks = 0;
+    const app = await open("./App.tsx", { width: 1200, height: 800, platform: os, modules: { ...NO_CORE, "nsh/updater": { checkForUpdate: () => (checks++, null) } } });
+    await app.waitFor(os === "windows" ? "id:machine-card" : "id:mobile-onboarding");
+    await app.wait(100);
+    expect(checks).toBe(want);
+  });

@@ -136,7 +136,7 @@ test("a switch cut off by a disconnect fails on its row, reads nothing on the de
   await app.host.send("online");
   await app.waitUntil(() => log(app) === "log:list:local|switch:local:review:false|list:local");
   await app.waitUntil(() => on(app, APP_REVIEW) === "false");
-  expect(app.count(`id:skill-error:${APP_REVIEW} >> text:Error: core: connection closed`)).toBe(1);
+  expect(app.count(`id:skill-error:${APP_REVIEW} >> text:core: connection closed`)).toBe(1);
 });
 
 test("after a reconnect the switches wait for the new list (T132)", async () => {
@@ -308,3 +308,18 @@ test("a phone switches a skill, which Core allows from afar (A89, T192)", async 
   await app.press(toggle);
   await app.waitUntil(() => app.accessibility(toggle)!.checked === "true");
 });
+
+for (const view of [VIEW, { width: 390, height: 844, platform: "ios" } as const])
+  test(`T207: on ${view.platform} the page says that the agents are being read, and that reading them failed, instead of staying blank`, async () => {
+    const app = await open("./SkillsPage.fixture.tsx", view);
+    await app.waitFor(`id:skill:${USER_REVIEW}`);
+    await app.host.send("agents-loading");
+    await app.waitFor("id:skills-loading");
+    expect([app.accessibility("id:skills-loading")!.label, app.shows("id:skills-agents-error"), app.shows("id:skills-no-agents")]).toEqual(["Loading", false, false]);
+    await app.host.send("agents-failed");
+    await app.waitFor("id:skills-agents-error");
+    expect([app.count("id:skills-agents-error >> text:Request failed"), app.shows("id:skills-loading")]).toEqual([1, false]);
+    await app.host.send("offline");
+    await app.waitFor("id:skills-offline");
+    expect(app.shows("id:skills-agents-error")).toBe(false);
+  });

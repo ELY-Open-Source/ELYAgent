@@ -1,4 +1,4 @@
-import { cleanup, effect, Notifications, signal, Storage, untracked, type NotificationPermission, type ShowNotificationOptions } from "nsh";
+import { cleanup, effect, Notifications, signal, Storage, untracked, type NotificationPermission, type ShowNotificationOptions, type StorageModule } from "nsh";
 import { t } from "nsh/i18n";
 import { failureText } from "../panel/files";
 import type { Session } from "../protocol/Session";
@@ -42,13 +42,8 @@ export type NotifyApi = {
   on(event: "press", listener: (press: { id: string }) => void): () => void;
 };
 
-export type NotifyStore = {
-  getItem(key: string): Promise<string | null>;
-  setItem(key: string, value: string): Promise<void>;
-};
-
 /** The desktop-notification switch (stored, on by default) and the system's permission; turning it on asks the system at once, and each notification waits for that answer. */
-export function createNotify(api: NotifyApi = Notifications, store: NotifyStore = Storage) {
+export function createNotify(api: NotifyApi = Notifications, store: Pick<StorageModule, "getItem" | "setItem"> = Storage) {
   const wanted = signal(true);
   const permission = signal<NotificationPermission | null>(null);
   const error = signal<string | null>(null);
@@ -153,7 +148,8 @@ export function createNotify(api: NotifyApi = Notifications, store: NotifyStore 
     selected: () => ThreadSelection | null;
     open: (sel: ThreadSelection) => void;
   }) => {
-    let seen = new Map<string, Mark>();
+    /** The sessions last seen, by machine then id; an unchanged one is the same object. */
+    let seen = new Map<string, Map<string, Session>>();
     const find = (machine: string, id: string) => deps.machines().find((m) => m.machine.id === machine)?.sessions.find((s) => s.id === id);
     const deliver = async (machine: string, s: Session, kind: NotifyKind, fresh: readonly string[]) => {
       const key = notifyId({ machine, session: s.id });
@@ -175,13 +171,14 @@ export function createNotify(api: NotifyApi = Notifications, store: NotifyStore 
     };
     effect(() => {
       const all = deps.machines();
-      const next = new Map<string, Mark>();
+      const next = new Map<string, Map<string, Session>>();
       for (const m of all) {
+        const before = seen.get(m.machine.id);
+        next.set(m.machine.id, new Map(m.sessions.map((s) => [s.id, s])));
         for (const s of m.sessions) {
-          const key = notifyId({ machine: m.machine.id, session: s.id });
-          const prev = seen.get(key);
+          const prev = before?.get(s.id);
+          if (prev === s) continue;
           const kind = notifyKind(prev, s);
-          next.set(key, { permits: s.permits, ended: s.ended });
           const fresh = (s.permits ?? []).filter((id) => !(prev?.permits ?? []).includes(id));
           if (kind !== null && untracked(wanted)) void deliver(m.machine.id, s, kind, fresh);
         }

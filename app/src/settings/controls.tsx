@@ -17,9 +17,12 @@ import {
   type ViewStyle,
 } from "nsh";
 import type { IconGlyph } from "ely/ui";
+import { t } from "nsh/i18n";
 import { Canvas, Icon, Input, StatusDot } from "../ui/kit";
 import { crossFade, duration, NUDGE, press, rise, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
+import type { AgentErrorDisplay } from "./agents";
+import type { LinkErrorDisplay } from "./connection";
 
 /** A89: a phone reaches Core remotely, so it never shows controls that change settings or automations. */
 export const configurable = platform.desktop;
@@ -36,6 +39,11 @@ const KEY_R = radius.key;
 export function hairline(): string {
   const base = token("foreground").slice(0, 7);
   return colorScheme() === "dark" ? `${base}1C` : `${base}18`;
+}
+
+/** An error's own words, then what the agent or Core said. */
+export function errorText(err: AgentErrorDisplay | LinkErrorDisplay): string {
+  return err.raw ? `${t(err.key)}: ${err.raw}` : t(err.key);
 }
 
 /** A hover tooltip of one line of text: NSH's `tooltip` takes an element. */

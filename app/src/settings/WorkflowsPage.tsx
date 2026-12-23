@@ -318,117 +318,73 @@ export function WorkflowsPage(props: WorkflowsPageProps) {
     formError.set(null);
   };
 
-  const saveDraft = async () => {
+  /** Runs one change: `send` calls Core and names the workflow to show then (null: the default) and the list to assume when the one read after it was lost; it gives null when it sent nothing. */
+  const mutate = async (what: string, send: (id: string, gen: number) => Promise<{ res: WorkflowMutationResult; show: string | null; assumed: () => Workflow[] } | null>) => {
     const id = props.machineId();
-    const cur = draft();
-    if (!id || !props.online(id) || !cur || busy()) return;
+    if (!id || !props.online(id) || busy()) return;
     const gen = machineGen;
     busy.set(true);
     formError.set(null);
     pageError.set(null);
     try {
+      const done = await send(id, gen);
+      if (!done || gen !== machineGen) return;
+      ++wfLoadSeq;
+      const { workflows: list, listError } = done.res;
+      if (list) pageError.set(null);
+      applyWorkflowsList(list ?? done.assumed(), done.show);
+      if (!list && listError) pageError.set(classifyWorkflowError(listError));
+    } catch (e) {
+      if (gen !== machineGen) return;
+      console.error(`workflows: ${what} failed for ${id}: ${e}`);
+      formError.set(classifyWorkflowError(e));
+    } finally {
+      if (gen === machineGen) busy.set(false);
+    }
+  };
+
+  const saveDraft = async () => {
+    const cur = draft();
+    if (!cur) return;
+    const previous = cur.mode === "saved" ? cur.previous : null;
+    await mutate(`save ${cur.name}`, async (id, gen) => {
       // Refresh agents before validating so models/agents disabled by another client cannot pass stale validation.
       const freshAgents = await fetchAgents(id, gen, true);
-      if (gen !== machineGen) return;
+      if (gen !== machineGen) return null;
       const built = buildWorkflow(cur, freshAgents);
       if (!built.ok) {
         formError.set(built.error);
-        return;
+        return null;
       }
       // Invalidate any earlier workflows.list load so it cannot overwrite the post-save list.
       ++wfLoadSeq;
-      const res = await props.onSave(id, {
-        previous: cur.mode === "saved" ? cur.previous : null,
-        workflow: built.workflow,
-      });
-      if (gen !== machineGen) return;
-      ++wfLoadSeq;
-      if (res.workflows) {
-        pageError.set(null);
-        applyWorkflowsList(res.workflows, built.workflow.name);
-      } else {
-        const old = cur.mode === "saved" ? cur.previous : built.workflow.name;
-        const kept = workflows().some((w) => w.name === old && w.default);
-        const nextList = [
-          ...workflows().filter((w) => w.name !== (cur.mode === "saved" ? cur.previous : null) && w.name !== built.workflow.name),
-          { ...built.workflow, default: kept },
-        ].sort((a, b) => (a.builtin ? -1 : b.builtin ? 1 : a.name.localeCompare(b.name)));
-        applyWorkflowsList(nextList, built.workflow.name);
-        if (res.listError) pageError.set(classifyWorkflowError(res.listError));
-      }
-    } catch (e) {
-      if (gen !== machineGen) return;
-      console.error(`workflows: save failed for ${id}/${cur.name}: ${e}`);
-      formError.set(classifyWorkflowError(e));
-    } finally {
-      if (gen === machineGen) busy.set(false);
-    }
+      const { workflow } = built;
+      const assumed = () => {
+        const kept = workflows().some((w) => w.name === (previous ?? workflow.name) && w.default);
+        return [...workflows().filter((w) => w.name !== previous && w.name !== workflow.name), { ...workflow, default: kept }].sort((a, b) => (a.builtin ? -1 : b.builtin ? 1 : a.name.localeCompare(b.name)));
+      };
+      return { res: await props.onSave(id, { previous, workflow }), show: workflow.name, assumed };
+    });
   };
 
   const setDefault = async () => {
-    const id = props.machineId();
     const saved = currentSaved();
-    if (!id || !props.online(id) || !saved || saved.default || busy()) return;
-    const gen = machineGen;
-    busy.set(true);
-    formError.set(null);
-    pageError.set(null);
-    ++wfLoadSeq;
-    try {
-      const res = await props.onSave(id, {
-        previous: saved.name,
-        workflow: { ...saved, default: true },
-        default_only: true,
-      });
-      if (gen !== machineGen) return;
+    if (!saved || saved.default) return;
+    await mutate(`set default ${saved.name}`, async (id) => {
       ++wfLoadSeq;
-      if (res.workflows) {
-        pageError.set(null);
-        applyWorkflowsList(res.workflows, saved.name);
-      } else {
-        const nextList = workflows().map((w) => ({ ...w, default: w.name === saved.name }));
-        applyWorkflowsList(nextList, saved.name);
-        if (res.listError) pageError.set(classifyWorkflowError(res.listError));
-      }
-    } catch (e) {
-      if (gen !== machineGen) return;
-      console.error(`workflows: set default failed for ${id}/${saved.name}: ${e}`);
-      formError.set(classifyWorkflowError(e));
-    } finally {
-      if (gen === machineGen) busy.set(false);
-    }
+      const res = await props.onSave(id, { previous: saved.name, workflow: { ...saved, default: true }, default_only: true });
+      return { res, show: saved.name, assumed: () => workflows().map((w) => ({ ...w, default: w.name === saved.name })) };
+    });
   };
 
   const deleteSelected = async () => {
-    const id = props.machineId();
     const saved = currentSaved();
-    if (!id || !props.online(id) || !saved || saved.builtin || busy()) return;
-    const gen = machineGen;
-    busy.set(true);
-    formError.set(null);
-    pageError.set(null);
-    ++wfLoadSeq;
-    try {
-      const res = await props.onDelete(id, saved.name);
-      if (gen !== machineGen) return;
+    if (!saved || saved.builtin) return;
+    await mutate(`delete ${saved.name}`, async (id) => {
       ++wfLoadSeq;
-      if (res.workflows) {
-        pageError.set(null);
-        applyWorkflowsList(res.workflows, null);
-      } else {
-        const remaining = workflows()
-          .filter((w) => w.name !== saved.name)
-          .map((w) => (saved.default && w.builtin ? { ...w, default: true } : w));
-        applyWorkflowsList(remaining, null);
-        if (res.listError) pageError.set(classifyWorkflowError(res.listError));
-      }
-    } catch (e) {
-      if (gen !== machineGen) return;
-      console.error(`workflows: delete failed for ${id}/${saved.name}: ${e}`);
-      formError.set(classifyWorkflowError(e));
-    } finally {
-      if (gen === machineGen) busy.set(false);
-    }
+      const assumed = () => workflows().filter((w) => w.name !== saved.name).map((w) => (saved.default && w.builtin ? { ...w, default: true } : w));
+      return { res: await props.onDelete(id, saved.name), show: null, assumed };
+    });
   };
 
   const isOnline = computed(() => props.online(props.machineId()));
