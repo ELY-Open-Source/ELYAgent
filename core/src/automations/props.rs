@@ -2,9 +2,10 @@ use jiff::{SignedDuration, Timestamp};
 use jiff::civil::date;
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use proptest::prelude::*;
+use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
-use super::{LATER, later, next};
-use crate::protocol::Rule;
+use super::{LATER, LATEST, later, list, next, ran, save, version};
+use crate::protocol::{Automation, Creator, Rule};
 
 fn york() -> TimeZone {
     TimeZone::get("America/New_York").unwrap()
@@ -112,4 +113,134 @@ proptest! {
         prop_assert_eq!(due, ms(want));
         prop_assert_eq!(next(&Rule::Once { at }, 0, Some(due), &tz).unwrap(), None);
     }
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    /// The clock moves by this many ms, back when negative.
+    Clock(i64),
+    Rule(usize),
+    Switch,
+    Prompt,
+    /// A change of rule that is refused as the clock is past `LATEST`.
+    Refused(usize),
+    /// The scheduler opens a run, to be recorded later.
+    Open,
+    /// The open run is recorded, as failed when true.
+    Record(bool),
+}
+
+fn rules() -> [Rule; 4] {
+    let daily = |at: &str| Rule::Daily { at: at.into(), days: vec![] };
+    [Rule::Every { minutes: 5 }, Rule::Every { minutes: 7 }, daily("00:00"), daily("00:01")]
+}
+
+/// I75, I76 (B738), 100 seeded runs of up to 29 steps on the saved file, the clock standing still, moving or going back between them, and one that changes the rule and back in one millisecond while a run is open: after every step, on or off, the file counts from the clock's time at the last change of rule or turning on, and when on the next run is due by that and the last run recorded since; a run is recorded, with its error if it failed, exactly when the file has the rule and the moment it opened under, also when the file had others in between; any change saved clears the error, and a refused change of rule leaves the saved automation as it was, an error included.
+#[test]
+fn i75_the_next_run_counts_from_the_last_change_whatever_the_clock_did() {
+    /// 2026-12-18T00:00Z.
+    const START: i64 = 1_797_552_000_000;
+    let step = prop_oneof![
+        3 => prop_oneof![Just(1i64), Just(-1), -600_000i64..600_000, -200_000_000i64..200_000_000].prop_map(Step::Clock),
+        3 => (0usize..4).prop_map(Step::Rule),
+        3 => Just(Step::Switch),
+        1 => Just(Step::Prompt),
+        2 => (0usize..4).prop_map(Step::Refused),
+        3 => Just(Step::Open),
+        3 => any::<bool>().prop_map(Step::Record),
+    ];
+    // Each told from the file before and after a step.
+    const MET: [&str; 10] = ["counts anew from the same moment", "from an earlier one", "from an earlier one while off", "due 1 ms later", "last run set", "last run kept from a run of another rule", "from a run of the same rule at another moment", "set after a refused change", "set after the file had another rule or moment", "refused over an error"];
+    let met: [std::cell::Cell<usize>; 10] = Default::default();
+    let count = |i: usize, on: bool| met[i].set(met[i].get() + usize::from(on));
+    let dir = crate::repo_tmp("auto-clock");
+    let config = ProptestConfig { cases: 100, failure_persistence: None, ..ProptestConfig::default() };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    // Starts 1 ms or 2 before a daily rule is due, or anywhere near.
+    let start = prop_oneof![Just(START - 1), Just(START + 59_999), Just(START - 2), START - 600_000..START + 600_000];
+    let check = |(start, steps): (i64, Vec<Step>)| {
+        let _ = std::fs::remove_file(super::path(&dir));
+        let mut clock = start;
+        let new = Automation { id: String::new(), name: "n".into(), prompt: "p".into(), dir: std::env::temp_dir(), agent: "a".into(), model: None, level: None, permission: Default::default(), goal: false, rule: rules()[0].clone(), enabled: true, creator: Creator::Person {} };
+        let mut a = save(&dir, &TimeZone::UTC, clock as u64, new, Creator::Person {}).unwrap().0.automation;
+        let file = || super::load(&dir).unwrap().automations.remove(0);
+        let json = |s: &super::Saved| serde_json::to_value(s).unwrap();
+        // When the count began, the last run recorded since, and its error.
+        let (mut from, mut last, mut error) = (clock as u64, None, None);
+        // The open run: what Core opened it under, the rule and moment then, and whether since then a change was refused or the file had another rule or moment.
+        let mut open = None;
+        for step in steps {
+            let was = file();
+            let mut to = a.clone();
+            let mut closed = None;
+            match step {
+                Step::Clock(ms) => clock += ms,
+                Step::Rule(i) => to.rule = rules()[i].clone(),
+                Step::Switch => to.enabled = !a.enabled,
+                Step::Prompt => to.prompt.push('p'),
+                Step::Refused(i) => {
+                    to.rule = rules()[i].clone();
+                    if to.rule != a.rule {
+                        let refused = save(&dir, &TimeZone::UTC, LATEST + 1, to, Creator::Person {}).is_err();
+                        prop_assert!(refused);
+                        prop_assert_eq!(json(&file()), json(&was), "a refused change");
+                        count(9, was.error.is_some());
+                        open = open.map(|(v, rule, at, _, left)| (v, rule, at, true, left));
+                    }
+                    to = a.clone();
+                }
+                Step::Open => open = Some((version(&dir, &a.id).unwrap(), a.rule.clone(), from, false, false)),
+                Step::Record(failed) => {
+                    if let Some((v, rule, at, refused, left)) = open.take() {
+                        let why = failed.then(|| format!("failed at {clock}"));
+                        ran(&dir, &a.id, clock as u64, v, why.clone()).unwrap();
+                        if (&rule, at) == (&a.rule, from) {
+                            (last, error) = (Some(clock as u64), why);
+                        }
+                        closed = Some((rule, at, refused, left));
+                    }
+                }
+            }
+            let mut anew = false;
+            if to != a {
+                save(&dir, &TimeZone::UTC, clock as u64, to.clone(), Creator::Person {}).unwrap();
+                anew = to.rule != a.rule || (to.enabled && !a.enabled);
+                if anew {
+                    (from, last) = (clock as u64, None);
+                }
+                (a, error) = (to, None);
+            }
+            let is = file();
+            prop_assert_eq!((&is.automation, is.since, is.last, &is.error), (&a, from, last, &error), "what the file holds");
+            open = open.map(|(v, rule, at, refused, left)| {
+                let left = left || (&is.automation.rule, is.since) != (&v.0, v.1);
+                (v, rule, at, refused, left)
+            });
+            let due = list(&dir, &TimeZone::UTC).unwrap()[0].next;
+            let want = if a.enabled { next(&a.rule, from, last, &TimeZone::UTC).unwrap() } else { None };
+            prop_assert_eq!(due, want, "counted from {}, last run {:?}", from, last);
+            count(0, anew && is.since == was.since);
+            count(1, anew && is.since < was.since);
+            count(2, anew && is.since < was.since && !is.automation.enabled);
+            count(3, anew && due == Some(is.since + 1));
+            if let Some((rule, at, refused, left)) = closed {
+                let (set, kept) = (is.last != was.last && is.last == Some(clock as u64), is.last == was.last && is.last != Some(clock as u64));
+                count(4, set);
+                count(5, kept && rule != is.automation.rule);
+                count(6, kept && rule == is.automation.rule && at != is.since);
+                count(7, set && refused);
+                count(8, set && left);
+            }
+        }
+        Ok(())
+    };
+    let checked = runner.run(&(start, prop::collection::vec(step, 1..30)), check);
+    // Too rare to be drawn.
+    let back = check((START, vec![Step::Open, Step::Rule(1), Step::Rule(0), Step::Record(false)]));
+    std::fs::remove_dir_all(&dir).unwrap();
+    checked.unwrap_or_else(|e| panic!("{e}"));
+    back.unwrap_or_else(|e| panic!("changed and back: {e}"));
+    let met: Vec<_> = MET.iter().zip(met.map(|n| n.get())).collect();
+    println!("{met:?}");
+    assert!(met.iter().all(|(_, n)| *n > 0), "{met:?}");
 }

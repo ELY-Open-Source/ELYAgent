@@ -9,7 +9,7 @@ use super::{Core, blocking, failure, lock};
 use crate::agents::Settings;
 use crate::ask::{AutomationReply, AutomationRequest};
 use crate::automations::{self, AutomationError};
-use crate::protocol::{Automation, AutomationEntry, Creator, ErrorKind, Failure};
+use crate::protocol::{Automation, AutomationEntry, Creator, ErrorKind, Failure, Rule};
 use crate::session::{Meta, New, Note, now};
 use crate::store::Status;
 
@@ -30,7 +30,7 @@ struct Unrecorded {
     id: String,
     at: u64,
     fixed: bool,
-    version: u64,
+    version: (Rule, u64),
     error: Option<String>,
 }
 

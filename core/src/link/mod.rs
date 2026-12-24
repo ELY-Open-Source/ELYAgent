@@ -232,10 +232,18 @@ impl LinkManager {
         abort_task(stop, task);
     }
 
+    /// Links as chosen and clears the outcome of a deploy before it, under the link lock, so a deploy started next keeps its own.
     pub(crate) async fn set(&self, core: &Arc<Core>, dir: &Path, name: &str, choice: LinkChoice) -> Result<(Option<String>, Option<String>), Failure> {
         let Ok(_guard) = self.op.try_lock() else {
             return Err(Failure { kind: ErrorKind::Unavailable, message: text::ERR_LINK_IN_PROGRESS.to_owned() });
         };
+        let set = self.switch(core, dir, name, choice).await?;
+        core.clear_deploy(|_| false);
+        Ok(set)
+    }
+
+    /// Switches to the chosen link; the caller holds `op`.
+    async fn switch(&self, core: &Arc<Core>, dir: &Path, name: &str, choice: LinkChoice) -> Result<(Option<String>, Option<String>), Failure> {
         match choice {
             LinkChoice::Cloudflare { url, code } => Ok((None, Some(self.pair(core, dir, name, &url, &code).await?))),
             LinkChoice::Tailscale => {

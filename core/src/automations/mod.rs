@@ -55,7 +55,7 @@ struct Stored {
 #[serde(deny_unknown_fields)]
 struct Saved {
     automation: Automation,
-    /// Unix ms the rule last changed or the automation was last turned on, rising on every such change; every-N-minutes rules count from it, and a run is recorded only against the value it opened under.
+    /// Unix ms by the clock when the rule last changed or the automation was last turned on; its next run counts from it.
     since: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<u64>,
@@ -212,7 +212,7 @@ pub fn save(dir: &Path, tz: &TimeZone, now: u64, mut a: Automation, creator: Cre
             a.creator = old.automation.creator.clone();
             let reset = old.automation.rule != a.rule || (a.enabled && !old.automation.enabled);
             if reset {
-                old.since = now.max(old.since + 1);
+                old.since = now;
                 old.last = None;
             }
             old.automation = a.clone();
@@ -252,18 +252,18 @@ pub fn saved(dir: &Path, id: &str) -> Result<bool, AutomationError> {
     Ok(load(dir)?.automations.iter().any(|s| s.automation.id == id))
 }
 
-/// The `since` of automation `id`: the version of its rule a run opens under.
-pub fn version(dir: &Path, id: &str) -> Result<u64, AutomationError> {
-    load(dir)?.automations.iter().find(|s| s.automation.id == id).map(|s| s.since).ok_or_else(|| AutomationError::NotFound(id.to_owned()))
+/// What a run of automation `id` opens under: its rule and the moment that counts from, which two changes share only when they are due at the same times.
+pub fn version(dir: &Path, id: &str) -> Result<(Rule, u64), AutomationError> {
+    load(dir)?.automations.into_iter().find(|s| s.automation.id == id).map(|s| (s.automation.rule, s.since)).ok_or_else(|| AutomationError::NotFound(id.to_owned()))
 }
 
 /// Records a scheduled run of `id` at `at`, opened under `version`, so runs due before it merge into this one, with why opening its session failed; a one-time automation turns off once its session is open. A save that changed the rule or turned it back on since forgot the last run, so the run is not recorded then. Needs no time zone, so only reading and writing the file can fail.
-pub fn ran(dir: &Path, id: &str, at: u64, version: u64, error: Option<String>) -> Result<(), AutomationError> {
+pub fn ran(dir: &Path, id: &str, at: u64, version: (Rule, u64), error: Option<String>) -> Result<(), AutomationError> {
     let _write = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut stored = load(dir)?;
     let s = stored.automations.iter_mut().find(|s| s.automation.id == id).ok_or_else(|| AutomationError::NotFound(id.to_owned()))?;
-    if s.since != version {
-        info!(id, at, version, since = s.since, "automation rule changed or turned back on after this run opened; the run is not recorded");
+    if (&s.automation.rule, s.since) != (&version.0, version.1) {
+        info!(id, at, ?version, since = s.since, "automation rule changed or turned back on after this run opened; the run is not recorded");
         return Ok(());
     }
     s.last = Some(at);

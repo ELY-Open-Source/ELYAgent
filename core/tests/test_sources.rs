@@ -49,7 +49,7 @@ fn broken(file: &str, before: &[&str], line: &str) -> Option<&'static str> {
         return None;
     }
     // A folder that only has to exist may be the system's; nothing is written there.
-    if line.contains("temp_dir()") && !(file.ends_with("src/automations/tests.rs") && ["dir: std::env::temp_dir(),", "\"dir\": std::env::temp_dir(),"].iter().any(|value| line.contains(value))) {
+    if line.contains("temp_dir()") && !(["tests.rs", "props.rs"].iter().any(|f| file.ends_with(&format!("src/automations/{f}"))) && ["dir: std::env::temp_dir(),", "\"dir\": std::env::temp_dir(),"].iter().any(|value| line.contains(value))) {
         return Some("uses the system's temporary folder; take repo_tmp or common::workdir");
     }
     if let Some((left, right)) = line.split_once("remove_dir_all(") {

@@ -236,7 +236,6 @@ impl Core {
             }
             Call::LinkSet(choice) => {
                 let (login, id) = self.link.set(self, &self.dir, &self.name, choice).await?;
-                self.clear_deploy(|_| false);
                 Ok(Reply::LinkSet { login, id })
             }
         }

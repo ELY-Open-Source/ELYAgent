@@ -332,7 +332,7 @@ fn t112_a_recorded_run_merges_earlier_due_runs_turns_a_one_time_rule_off_and_kee
     let failed = list(&d, &utc()).unwrap();
     ran(&d, other, NOW, version(&d, other).unwrap(), None).unwrap();
     let opened = list(&d, &utc()).unwrap();
-    let missing = ran(&d, "0".repeat(32).as_str(), NOW, 0, None).unwrap_err().to_string();
+    let missing = ran(&d, "0".repeat(32).as_str(), NOW, (Rule::Every { minutes: 5 }, NOW), None).unwrap_err().to_string();
     let (known, unknown) = (saved(&d, ID).unwrap(), saved(&d, &"0".repeat(32)).unwrap());
     fs::remove_dir_all(&d).unwrap();
     assert!(due <= NOW, "three runs were due");
@@ -343,7 +343,7 @@ fn t112_a_recorded_run_merges_earlier_due_runs_turns_a_one_time_rule_off_and_kee
     assert_eq!((known, unknown), (true, false));
 }
 
-/// T153 review: a run is recorded only under the rule it opened under; a save that changes the rule, even in the same millisecond, raises the version, so the old run neither counts nor turns the new one-time rule off, while a save of only the prompt keeps it.
+/// T153 review: a run is recorded only under the rule it opened under; after a save that changes the rule, even in the same millisecond, the old run neither counts nor turns the new one-time rule off, while a save of only the prompt keeps it.
 #[test]
 fn a_run_opened_under_an_older_rule_is_not_recorded() {
     let d = dir("auto-version");
@@ -352,16 +352,16 @@ fn a_run_opened_under_an_older_rule_is_not_recorded() {
     let opened = version(&d, &id).unwrap();
     let once = Automation { id: id.clone(), ..auto("a", Rule::Once { at: "2027-01-01T09:00".into() }) };
     save(&d, &utc(), NOW, once.clone(), Creator::Person {}).unwrap();
-    let raised = version(&d, &id).unwrap();
-    ran(&d, &id, NOW, opened, None).unwrap();
+    let changed = version(&d, &id).unwrap();
+    ran(&d, &id, NOW, opened.clone(), None).unwrap();
     let kept = list(&d, &utc()).unwrap()[0].clone();
     save(&d, &utc(), NOW, Automation { prompt: "other".into(), ..once }, Creator::Person {}).unwrap();
     let same = version(&d, &id).unwrap();
-    ran(&d, &id, NOW, same, None).unwrap();
+    ran(&d, &id, NOW, same.clone(), None).unwrap();
     let recorded = list(&d, &utc()).unwrap()[0].clone();
     fs::remove_dir_all(&d).unwrap();
-    assert!(raised > opened, "{raised} {opened}");
+    assert_ne!(changed, opened);
     assert!(kept.automation.enabled && kept.next.is_some(), "the new one-time rule still runs: {kept:?}");
-    assert_eq!(same, raised, "a prompt-only save keeps the version");
+    assert_eq!(same, changed, "a prompt-only save keeps the version");
     assert!(!recorded.automation.enabled, "a run under the current rule is recorded: {recorded:?}");
 }

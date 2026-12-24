@@ -178,6 +178,10 @@ impl Core {
 
     /// Clears a finished or failed deploy that `keep` no longer wants shown; a running one stays.
     pub(crate) fn clear_deploy(&self, keep: impl Fn(&DeployState) -> bool) {
+        #[cfg(test)]
+        if let Some(first) = tests::BEFORE_CLEAR.take() {
+            first();
+        }
         let mut current = self.deploy.lock().unwrap_or_else(|e| e.into_inner());
         if current.as_ref().is_some_and(|s| !matches!(s, DeployState::Running { .. }) && !keep(s)) {
             *current = None;
@@ -265,6 +269,11 @@ pub(crate) fn unix_ms() -> u64 {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// What `Core::clear_deploy` runs first, once, on this thread.
+        pub(super) static BEFORE_CLEAR: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
+
     #[test]
     fn concurrent_set_remote_never_desyncs_watch_epoch() {
         let dir = crate::repo_tmp("server-epoch");
@@ -311,6 +320,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(r.is_err(), "{r:?}");
         assert_eq!(kept, Some(done));
+    }
+
+    /// I51 (B739): connecting by hand clears the outcome of the deploy before it; the reason of a deploy that starts and fails just as that is cleared stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn i51_connecting_clears_only_the_deploy_before_it() {
+        let dir = crate::repo_tmp("server-deploy-connect");
+        // A file in the hub folder's place fails every deploy as it starts.
+        std::fs::write(dir.join("hub"), "").unwrap();
+        let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", hub.local_addr().unwrap());
+        let pair = axum::routing::post(|| async { axum::Json(serde_json::json!({"id": "m_1", "token": "t", "kind": "machine"})) });
+        let hub = tokio::spawn(async move { axum::serve(hub, axum::Router::new().route("/api/pair", pair)).await });
+        let core = Core::open(&dir, &dir, "tok".to_owned(), OsString::new()).unwrap();
+        core.announce_deploy(Some(DeployState::Failed { started: 1, message: "before".into() }));
+        let (tell, told) = std::sync::mpsc::channel();
+        let other = core.clone();
+        BEFORE_CLEAR.set(Some(Box::new(move || {
+            let ran = other.link.start_deploy(&other).is_ok();
+            let start = std::time::Instant::now();
+            while ran && matches!(other.deploy_state(), Some(DeployState::Running { .. })) {
+                assert!(start.elapsed() < std::time::Duration::from_secs(30), "the deploy never failed");
+                std::thread::yield_now();
+            }
+            tell.send(ran.then(|| other.deploy_state()).flatten()).unwrap();
+        })));
+        let r = core.call(crate::protocol::Call::LinkSet(crate::protocol::LinkChoice::Cloudflare { url, code: "ABCD2345".into() }), true).await;
+        let (left, after) = (told.try_recv(), core.deploy_state());
+        core.stop_link();
+        hub.abort();
+        drop(core);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(r.is_ok(), "{r:?}");
+        let left = left.expect("connecting clears the deploy before it");
+        assert!(left.as_ref().is_none_or(|s| matches!(s, DeployState::Failed { started, message } if *started > 1 && message.contains("create hub folder"))), "{left:?}");
+        assert_eq!(after, left, "what the other deploy left, or nothing when it was refused");
     }
 
     /// I43 (V56): agents.login on an agent that never answers initialize fails after OPEN instead of holding the request forever.

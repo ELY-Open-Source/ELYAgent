@@ -319,6 +319,8 @@ fn a_command_that_appears_between_two_of_cores_git_commands_is_not_started() {
                 // The whole repository again, so that the rewind can go on in it.
                 let copied = Command::new("sh").args(["-c", "cp -R \"$1\" \"$2\"", "sh", &at(&top.join(".git")), &at(&ready)]).status().unwrap();
                 assert!(copied.success());
+                // What that `git add` writes to the first repository is found from the new one too, whether git reads the files again or not.
+                fs::write(ready.join("objects/info/alternates"), format!("{}\n", at(&top.join(".git/objects")))).unwrap();
                 lines = format!("mv '{}' '{}'", at(&ready), at(&dir.join(".git")));
                 file = ready.join("config");
                 set_all(&file, "filter");

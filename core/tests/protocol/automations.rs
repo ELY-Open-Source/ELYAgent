@@ -114,6 +114,48 @@ async fn t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failure
     assert!(orphan.contains("a run cannot create automations"), "a run still cannot create one after its automation is deleted: {orphan}");
 }
 
+/// B738: a daily run due 1 ms after its rule was changed and turned on in one millisecond opens, and so does one turned on after the clock went back a day; turned on through Core after such a step back, an every-5-minutes rule is due 5 minutes from now.
+#[tokio::test(flavor = "multi_thread")]
+async fn b738_a_run_due_after_the_last_change_opens_whatever_the_clock_did() {
+    use ely::automations;
+    use ely::protocol::{Automation, Creator, Rule};
+    let root = workdir("protocol-automations-clock");
+    let port = start(&root).await;
+    let mut client = Client::connect(port).await;
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    let decl = json!({"id": "runner", "name": "Runner", "detect": STUB, "command": [STUB, "--load", state, "--touch"]});
+    client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    checked(&mut client, "runner").await;
+    client.ok("agents.update", json!({"op": "enable", "id": "runner", "on": true})).await;
+    let minute = jiff::ZonedDateTime::now().checked_sub(jiff::SignedDuration::from_mins(2)).unwrap().strftime("%Y-%m-%dT%H:%M").to_string();
+    let due = jiff::tz::TimeZone::system().to_ambiguous_timestamp(minute.parse().unwrap()).compatible().unwrap().as_millisecond() as u64;
+    let daily = Rule::Daily { at: minute[11..].to_owned(), days: vec![] };
+    // Each save as `save` gets it from Core, with the clock's time then; off until the last, so nothing is due before it.
+    let data = root.join("data");
+    let made = |name: &str, clocks: [u64; 3], rule: Rule| {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        let put = |now, a| automations::save(&data, &automations::zone().unwrap(), now, a, Creator::Person {}).unwrap().0.automation;
+        let a = put(clocks[0], Automation { id: String::new(), name: name.into(), prompt: name.into(), dir, agent: "runner".into(), model: None, level: None, permission: Default::default(), goal: false, rule: Rule::Every { minutes: 9 }, enabled: false, creator: Creator::Person {} });
+        let a = put(clocks[1], Automation { rule, ..a });
+        if clocks[2] == 0 { a } else { put(clocks[2], Automation { enabled: true, ..a }) }
+    };
+    const DAY: u64 = 86_400_000;
+    let same = made("same", [due - 1; 3], daily.clone());
+    let back = made("back", [due + DAY, due + DAY, due - 1], daily);
+    let every = made("every", [now() + DAY, now() + DAY, 0], Rule::Every { minutes: 5 });
+    let before = now();
+    let on = client.ok("automations.save", serde_json::to_value(Automation { enabled: true, ..every }).unwrap()).await;
+    let after = now();
+    let list = sessions_until(&mut client, |l| [&same, &back].iter().all(|a| runs(l, &a.id).iter().any(|m| m["status"] != "running"))).await;
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!([runs(&list, &same.id).len(), runs(&list, &back.id).len()], [1, 1], "{list:?}");
+    let next = on["next"].as_u64().unwrap();
+    assert!((before + 300_000..=after + 300_000).contains(&next), "{next} is not 5 minutes after {before} to {after}");
+}
+
 /// Makes `automations.json` impossible to replace, or possible again: read-only on Windows, a read-only data folder on Unix.
 fn writable(data: &std::path::Path, on: bool) {
     #[cfg(windows)]
@@ -128,6 +170,58 @@ fn writable(data: &std::path::Path, on: bool) {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(data, fs::Permissions::from_mode(if on { 0o700 } else { 0o500 })).unwrap();
     }
+}
+
+/// B738: while a run waits to be recorded its rule is changed to a one-time one for tomorrow, and that save puts the new file in place but fails as the folder cannot be flushed; the run is then not recorded, and the automation stays as that save left it, on and due at the new rule's minute tomorrow. Unix, by a user a folder's mode holds for.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn b738_a_run_is_not_recorded_under_a_rule_whose_save_failed_after_it_landed() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = workdir("protocol-automations-landed");
+    let (project, other, data, state) = (root.join("project"), root.join("other"), root.join("data"), root.join("state"));
+    let mode = |m| fs::set_permissions(&data, fs::Permissions::from_mode(m)).unwrap();
+    let port = start(&root).await;
+    mode(0o300);
+    let held = fs::read_dir(&data).is_err();
+    mode(0o700);
+    if !held {
+        eprintln!("SKIPPED: this user reads a folder of mode 0300");
+        return fs::remove_dir_all(&root).unwrap();
+    }
+    for d in [&project, &other, &state] {
+        fs::create_dir(d).unwrap();
+    }
+    let mut client = Client::connect(port).await;
+    let decl = json!({"id": "runner", "name": "Runner", "detect": STUB, "command": [STUB, "--load", state, "--touch"]});
+    client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    checked(&mut client, "runner").await;
+    client.ok("agents.update", json!({"op": "enable", "id": "runner", "on": true})).await;
+    let file = data.join("automations.json");
+    let stored = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap()["automations"][0].clone();
+    fs::write(&file, serde_json::to_vec_pretty(&json!({"automations": [record(A, &project, "p", json!({"kind": "every", "minutes": 5}), now() - 6 * 60_000)]})).unwrap()).unwrap();
+    mode(0o500);
+    client.ok("session.create", json!({"dir": other, "agent": "runner", "text": "wake"})).await;
+    let paused = client.push(|f| f["type"] == "halted").await;
+    let mut changed = stored()["automation"].clone();
+    let tomorrow = jiff::ZonedDateTime::now().checked_add(jiff::Span::new().days(1)).unwrap().strftime("%Y-%m-%dT%H:%M").to_string();
+    changed["rule"] = json!({"kind": "once", "at": tomorrow});
+    let due = jiff::tz::TimeZone::system().to_ambiguous_timestamp(tomorrow.parse().unwrap()).compatible().unwrap().as_millisecond();
+    mode(0o300);
+    let refused = client.call("automations.save", Some(changed.clone())).await;
+    let landed = stored();
+    mode(0o700);
+    client.push(|f| f["type"] == "halted" && f["halted"].is_null()).await;
+    let entry = client.ok("automations.list", Value::Null).await[0].clone();
+    let list = sessions_until(&mut client, |l| l.iter().all(|m| m["status"] != "running")).await;
+    let kept = stored();
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(paused["halted"].is_string(), "{paused}");
+    assert!(refused["error"]["message"].as_str().is_some_and(|m| m.contains("flush the folder")), "{refused}");
+    assert_eq!((&landed["automation"], &landed["last"]), (&changed, &Value::Null), "the new file is in place");
+    assert_eq!(kept, landed, "the run is not recorded");
+    assert_eq!(runs(&list, A).len(), 1, "{list:?}");
+    assert_eq!((&entry["automation"]["enabled"], &entry["next"]), (&json!(true), &json!(due)), "{entry}");
 }
 
 /// Runs one due automation while `automations.json` cannot be written, in `dir` (a missing folder makes the run fail); midway the file also stops parsing, so the automation list cannot be read while paused; returns sessions while paused, the automation as pushed once it resumes, and sessions after that.
