@@ -21,7 +21,7 @@ const RETRY: Duration = Duration::from_secs(5);
 /// Why a look ended early: the automations could not be read, or a run could not be recorded, which would run it again.
 enum Halt {
     Read(Failure),
-    Record(Unrecorded, Failure),
+    Record(Box<Unrecorded>, Failure),
 }
 
 /// A run of `id` opened under rule `version`, or failed with `error`, to record at `at`: a lower bound until `fixed` by a time read after it opened, then kept, so a clock set back never makes a slot due twice and a long pause still merges the slots it missed.
@@ -58,7 +58,7 @@ impl Core {
                     LOOK
                 }
                 Err(Halt::Record(run, failure)) => {
-                    self.record_until_written(run, failure).await;
+                    self.record_until_written(*run, failure).await;
                     continue;
                 }
             };
@@ -130,11 +130,11 @@ impl Core {
         };
         let mut run = Unrecorded { id: id.to_owned(), at: at.max(created), fixed: false, version, error };
         if let Err(f) = run.fix() {
-            return Err(Halt::Record(run, f));
+            return Err(Halt::Record(run.into(), f));
         }
         match self.record(&run).await {
             Ok(()) => self.push_recorded(id).await,
-            Err(f) => return Err(Halt::Record(run, f)),
+            Err(f) => return Err(Halt::Record(run.into(), f)),
         }
         Ok(true)
     }
