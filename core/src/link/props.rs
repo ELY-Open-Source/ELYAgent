@@ -397,7 +397,7 @@ struct Helper {
     before: Vec<(u16, String)>,
 }
 
-/// I48, I49 (B095, B100, B583, B590), 1500 seeded runs of 30 steps, each pairing, signing in, stopping or having a task of a present, replaced or stopped link report a revocation, a helper's status, its loss or its restart: only the link in use changes whether a remote backend is installed, whether `link.get` shows it online or revoked which helper token `/api/tailnet` takes and which one the backend sends; a status read before its helper's restart changes nothing.
+/// I48, I49: when a replaced or stopped link, or a helper as it was before its restart, still reports, nothing installed changes (B095, B583), and a stop takes away the remote backend and the helper's token (B100, B590).
 #[tokio::test]
 async fn i48_only_the_link_in_use_changes_what_is_installed() {
     use std::sync::atomic::Ordering;

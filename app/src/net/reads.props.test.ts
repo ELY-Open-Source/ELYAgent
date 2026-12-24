@@ -9,6 +9,22 @@ const KINDS = { after: ["good", "error", "gone", "no result", "apart"], before: 
 const STEPS = ["leave", "main", "worker", "older"] as const;
 type Step = (typeof STEPS)[number];
 const MOVES: Step[][] = [[], ...STEPS.map((a) => [a]), ...STEPS.flatMap((a) => STEPS.map((b) => [a, b]))];
+/** What the client says of each answer that is wrong. */
+const WHY = { error: /broken/, gone: /deleted|thread_not_found/, "no result": /events are not an array/, apart: /did not continue|left a gap/ } as const;
+
+/** Runs `work` and gives what the client wrote to the console meanwhile. */
+async function heard(work: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const { warn, error } = console;
+  console.warn = console.error = (...said: unknown[]) => void lines.push(said.join(" "));
+  try {
+    await work();
+  } finally {
+    Object.assign(console, { warn, error });
+  }
+  return lines;
+}
+
 const settle = () => new Promise((done) => setTimeout(done, 0));
 
 /** Opens main (9 events, the last 2 read) and holds back the answer to one read of `kind`. */
@@ -53,7 +69,7 @@ async function held(kind: keyof typeof KINDS) {
   return { fake, core, view, links, id: id! };
 }
 
-test("I52 exhaustive: whatever a thread.read answers and whatever two leaves, opens or reads of an older page came before its answer, only a failed one whose thread nobody left or opened since drops the connection, a good older page joins its view, one is read once, and the thread then reads on to both ends", async () => {
+test("I52 (B001, B046, B224, B225, B228, B229, B588): when a page of a thread or an unwatch is answered badly, the connection drops only if nobody left or opened a thread since; while it stays, a good older page joins its view, is asked for once, and the thread opened again reads on to its end and its start", async () => {
   let cases = 0;
   const met = tally("a failed read dropped", "a failed read kept after the thread was left", "a failed older page dropped", "a failed older page kept after the watch moved", "a failed unwatch dropped", "a failed unwatch kept", "a thread that is gone kept", "an older page landed after the watch moved", "an older page asked for twice");
   for (const kind of Object.keys(KINDS) as (keyof typeof KINDS)[]) for (const answer of KINDS[kind]) for (const moves of MOVES) {
@@ -79,12 +95,18 @@ test("I52 exhaustive: whatever a thread.read answers and whatever two leaves, op
     }
     const page = kind === "after" ? fake.events.slice(9, 11) : kind === "before" ? fake.events.slice(5, 7) : [];
     const apart = kind === "after" ? fake.events.slice(10, 12) : fake.events.slice(4, 6);
-    links[0].push(
-      answer === "error" || answer === "gone"
-        ? { type: "fail", id, error: { kind: answer === "gone" ? "thread_not_found" : "store", message: "no" } }
-        : { type: "reply", id, reply: answer === "no result" ? { method: "thread.read" } : { method: "thread.read", result: answer === "apart" ? apart : page } },
-    );
-    for (let i = 0; i < 4; i++) await settle();
+    const said = await heard(async () => {
+      links[0].push(
+        answer === "error" || answer === "gone"
+          ? { type: "fail", id, error: { kind: answer === "gone" ? "thread_not_found" : "store", message: answer === "gone" ? "deleted" : "broken" } }
+          : { type: "reply", id, reply: answer === "no result" ? { method: "thread.read" } : { method: "thread.read", result: answer === "apart" ? apart : page } },
+      );
+      for (let i = 0; i < 4; i++) await settle();
+    });
+    const failures = said.filter((l) => /thread\.read|reading/.test(l));
+    // A next page that comes after its thread was left is let go unread.
+    const silent = answer === "good" || (kind === "after" && answer === "apart" && moved);
+    expect([what, failures.length, silent || WHY[answer].test(failures.join())]).toEqual([what, silent ? 0 : 1, true]);
     const dropped = links[0].closed;
     expect([what, dropped]).toEqual([what, !moved && answer !== "good" && answer !== "gone"]);
     const older = fake.reads.filter((r) => r.before === 8).length;
@@ -115,7 +137,7 @@ test("I52 exhaustive: whatever a thread.read answers and whatever two leaves, op
   met.all();
 }, 120_000);
 
-test("I52 exhaustive: a screen that asks for the next older page as each one lands reads any thread of up to 12 events to its start, each page once", async () => {
+test("I52 (B224): an older page asked for as the one before it lands is read, each page once, to the start of the thread", async () => {
   let cases = 0;
   const met = tally("a page asked for as the one before landed");
   for (let length = 1; length <= 12; length++) for (let size = 1; size <= 4; size++) {

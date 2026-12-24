@@ -10,8 +10,8 @@ use ts_rs::TS;
 
 use super::disk::{META, save};
 use super::{Live, Meta, Note, SessionError, Sessions, TITLE_MAX, Working, close};
-use crate::acp::AcpError;
-use crate::protocol::{Pr, Update};
+use crate::acp::{AcpError, OPEN};
+use crate::protocol::{Followup, Pr, Update};
 use crate::store::Status;
 
 /// Runs of one automation kept; older ended, unpinned runs are deleted.
@@ -103,9 +103,11 @@ impl Sessions {
         }
     }
 
-    /// Names the session from its first turn in a read-only fork; the title stays on any failure and after a rename.
+    /// Names the session from its first turn in a read-only fork, within OPEN; the title stays on any failure and after a rename.
     pub(super) async fn retitle(self: Arc<Self>, id: String, _working: Working) {
-        let answer = match self.followup(&id, TITLE_PROMPT.to_owned(), Vec::new()).await {
+        let ask = Followup { session: id.clone(), question: TITLE_PROMPT.to_owned(), earlier: Vec::new(), model: None, level: None };
+        let asked = async { self.queue_within(ask, Some(OPEN))?.await };
+        let answer = match asked.await {
             Ok(answer) => answer.text,
             Err(SessionError::Agent(e)) if matches!(e.downcast_ref(), Some(AcpError::NoFork)) => return info!(session = %id, "agent cannot fork; title kept"),
             Err(e) => return warn!(session = %id, error = %e, "title not generated; title kept"),
@@ -259,7 +261,7 @@ impl Sessions {
             (session, workers)
         };
         guard.armed = false;
-        for (_, reply) in session.asks.drain(..) {
+        for (.., reply) in session.asks.drain(..) {
             if reply.send(Err(SessionError::NotFound(id.to_owned()))).is_err() {
                 debug!(session = %id, "queued follow-up left before delete");
             }

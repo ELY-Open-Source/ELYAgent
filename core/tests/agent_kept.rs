@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::{STUB, idle, workdir};
 use ely::agents::{Decl, Found, Params, Settings};
 use ely::session::{Meta, New, Permission, Sessions};
-use ely::store::Status;
+use ely::store::{Kind, Status};
 use serde_json::Value;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -67,18 +67,18 @@ async fn settled(sessions: &Sessions, id: &str) -> Meta {
     }
 }
 
-/// I06 (B406): an agent whose session could not be saved is not used again, also when the turn is stopped just then; the next turn's agent is the one session.json names.
+/// I06 (B406): when a new agent's session cannot be saved and its turn is stopped just then, the next message is answered in another session, the one session.json names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn i06_an_agent_that_could_not_be_saved_is_not_used_after_a_stop() {
     let ((refused_tx, refused), lines) = (channel(), Arc::new(Mutex::new(Vec::new())));
     tracing_subscriber::registry().with(Gate { lines: lines.clone(), refused: Mutex::new(refused_tx) }).init();
     let dir = workdir("agent-kept");
-    let (work, gate) = (dir.join("work"), dir.join("gate"));
-    for d in [&work, &gate] {
+    let (work, gate, opened, kept) = (dir.join("work"), dir.join("gate"), dir.join("opened"), dir.join("kept"));
+    for d in [&work, &gate, &kept] {
         fs::create_dir_all(d).unwrap();
     }
     let mut settings = Settings::default();
-    let command = [STUB, "--new-gate", gate.to_str().unwrap()].map(str::to_owned).to_vec();
+    let command = [STUB, "--new-gate", gate.to_str().unwrap(), "--mcp-log", opened.to_str().unwrap(), "--load", kept.to_str().unwrap()].map(str::to_owned).to_vec();
     settings.add_custom(Decl { id: "stub".into(), name: "stub".into(), detect: STUB.into(), command, main: Params::default(), worker: Params::default() }).unwrap();
     settings.set_agent("stub", true, &[Found { id: "stub".into(), path: STUB.into(), version: Ok("stub".into()) }]).unwrap();
     let sessions = Sessions::open(&dir.join("sessions"), settings).unwrap();
@@ -102,11 +102,19 @@ async fn i06_an_agent_that_could_not_be_saved_is_not_used_after_a_stop() {
     sessions.send(&id, "second".into(), Vec::new(), false).unwrap();
     let after = settled(&sessions, &id).await;
     let stored: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let events = ely::store::read(&sessions.thread_path(&id, "main").unwrap(), 0, usize::MAX).unwrap();
+    let answered = events.iter().any(|e| matches!(&e.kind, Kind::Text { text } if text == "stub: second"));
+    let opened = fs::read_to_string(&opened).unwrap().lines().count();
+    // The stub keeps each session's messages in a file of that session's id.
+    let took: Vec<(String, String)> = fs::read_dir(&kept).unwrap().map(|f| f.unwrap()).map(|f| (f.file_name().into_string().unwrap(), fs::read_to_string(f.path()).unwrap())).collect();
     idle(&sessions).await;
     drop(sessions);
     fs::remove_dir_all(&dir).unwrap();
     let lines = lines.lock().unwrap();
     assert!(reached, "the stop came after the turn had ended: {lines:#?}");
-    assert_eq!(after.status, Status::Waiting, "{lines:#?}");
-    assert!(stored["acp"].is_string(), "the agent of the second turn is not in session.json: {stored}");
+    assert!(after.status == Status::Waiting && answered, "{after:?}: {lines:#?}");
+    assert_eq!(opened, 2, "agent sessions opened");
+    let [(session, message)] = took.as_slice() else { panic!("sessions that took a message: {took:?}") };
+    assert_eq!(message, "stub: second\n");
+    assert_eq!((stored["acp"].as_str(), after.acp.as_deref()), (Some(session.as_str()), Some(session.as_str())), "the session in session.json, in memory");
 }

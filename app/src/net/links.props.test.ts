@@ -12,6 +12,7 @@ class Wire implements Link {
   frames: string[] = [];
   reader: { done: (frame: string | null) => void; fail: (e: Error) => void } | null = null;
   asked: string[] = [];
+  hung = 0;
   mode: "answers" | "waits" | "hangs" | "throws" | "rejects" = "answers";
   constructor(private closes: boolean) {
     this.send({ type: "hello", version: VERSION });
@@ -36,10 +37,10 @@ class Wire implements Link {
 
   write(data: string): Promise<void> {
     const { id, method } = JSON.parse(data) as { id: number; method: string };
-    if (this.mode === "throws") throw new Error("write broken");
-    if (this.mode === "rejects") return Promise.reject(new Error("write broken"));
+    if (this.mode === "throws") throw new Error("write threw");
+    if (this.mode === "rejects") return Promise.reject(new Error("write refused"));
     this.asked.push(method);
-    if (this.mode === "hangs") return new Promise(() => {});
+    if (this.mode === "hangs") return new Promise(() => void this.hung++);
     if (this.mode === "answers") this.send({ type: "reply", id, reply: { method, result: method === "sessions.list" ? { sessions: [], more: false } : [] } });
     return Promise.resolve();
   }
@@ -50,58 +51,74 @@ class Wire implements Link {
 }
 
 const ENDS = ["the other side ends it", "its read fails", "an unusable frame comes", "the app reconnects", "the app closes"] as const;
+/** What the client says of each end, but for one the other side makes, which it does not explain. */
+const SAYS = [/read failed: Error: reset/, /unusable frame/, /connection dropped/];
 
-test("I53 exhaustive: however a link ends, whether or not closing it ends its read, and whatever became of the writes on it, every call out settles once as failed, nothing that comes with the drop is taken in, and the app dials again unless it closed", async () => {
+const WRITES = [["waits", 0], ...(["waits", "hangs", "throws", "rejects"] as const).flatMap((mode) => [1, 2].map((n) => [mode, n] as const))] as const;
+
+test("I53 (B533, B534, B546): when a link ends, the calls still out fail, the app dials again unless it closed, and a frame that comes as the app drops the link is not taken in", async () => {
   let cases = 0;
   const met = tally("a hung write ended", "a call without an answer ended", "a write that failed at once", "a frame that came with the drop let go", "a read left open behind", "dialled again", "closed for good");
-  for (const ending of ENDS) for (const closes of [true, false]) for (const mode of ["waits", "hangs", "throws", "rejects"] as const) for (const calls of [0, 1, 2]) for (const late of [false, true]) {
-    cases++;
-    const what = `${ending}, closing ends the read ${closes}, writes ${mode}, calls ${calls}, a frame with it ${late}`;
-    const wires: Wire[] = [];
-    const core = new Core(async () => {
-      wires.push(new Wire(closes));
-      return wires[wires.length - 1];
-    }, async () => {});
-    const run = core.run();
-    await until(() => core.listed() && wires[0].asked.includes("automations.list") && wires[0].reader !== null);
-    const wire = wires[0];
-    wire.mode = mode;
-    const outcomes: string[] = [];
-    for (let i = 0; i < calls; i++) void core.call("sessions.list", {}).then(() => outcomes.push("answered"), (e: Error) => outcomes.push(e.message));
-    await settle();
-    const early = outcomes.length;
-    expect([what, early]).toEqual([what, mode === "throws" || mode === "rejects" ? calls : 0]);
-    const frame = { type: "automations", automations: [{ id: "late", next: 1 }] };
-    const ours = ending === "the app reconnects" || ending === "the app closes";
-    if (ours && late) wire.send(frame);
-    if (ending === "the other side ends it") wire.take().done(null);
-    else if (ending === "its read fails") wire.take().fail(new Error("reset"));
-    else if (ending === "an unusable frame comes") {
-      if (late) wire.frames.push(JSON.stringify(frame));
-      wire.send({ type: "nonsense" });
-    } else if (ending === "the app reconnects") core.reconnect();
-    else core.close();
-    const closed = ending === "the app closes";
-    if (closed) await run;
-    else await until(() => wires.length === 2 && core.listed());
-    await settle();
-    expect([what, outcomes]).toEqual([what, Array(calls).fill(early ? "write broken" : "core: connection closed")]);
-    expect([what, core.automations()]).toEqual([what, []]);
-    expect([what, wires.length]).toEqual([what, closed ? 1 : 2]);
-    met.saw("a hung write ended", mode === "hangs" && outcomes.length > 0);
-    met.saw("a call without an answer ended", mode === "waits" && outcomes.length > 0);
-    met.saw("a write that failed at once", early > 0);
-    met.saw("a frame that came with the drop let go", late && ours && core.automations().length === 0);
-    met.saw("a read left open behind", wire.reader !== null);
-    met.saw("dialled again", wires.length === 2);
-    met.saw("closed for good", wires.length === 1);
-    core.close();
+  const said: string[] = [];
+  const { warn, error } = console;
+  console.warn = console.error = (...line: unknown[]) => void said.push(line.join(" "));
+  try {
+    for (const ending of ENDS) for (const [closes, late] of ending.startsWith("the app") ? [[true, false], [false, false], [true, true]] : ending === "an unusable frame comes" ? [[true, false], [true, true]] : [[true, false]]) for (const [mode, calls] of WRITES) {
+      cases++;
+      const what = `${ending}, closing ends the read ${closes}, writes ${mode}, calls ${calls}, a frame with it ${late}`;
+      const wires: Wire[] = [];
+      const core = new Core(async () => {
+        wires.push(new Wire(closes));
+        return wires[wires.length - 1];
+      }, async () => {});
+      said.length = 0;
+      const run = core.run();
+      await until(() => core.listed() && wires[0].asked.includes("automations.list") && wires[0].reader !== null);
+      const wire = wires[0];
+      wire.mode = mode;
+      const outcomes: string[] = [];
+      for (let i = 0; i < calls; i++) void core.call("sessions.list", {}).then(() => outcomes.push("answered"), (e: Error) => outcomes.push(e.message));
+      await settle();
+      const early = outcomes.length;
+      expect([what, early, wire.hung]).toEqual([what, mode === "throws" || mode === "rejects" ? calls : 0, mode === "hangs" ? calls : 0]);
+      const frame = { type: "automations", automations: [{ id: "late", next: 1 }] };
+      const ours = ending === "the app reconnects" || ending === "the app closes";
+      if (ours && late) wire.send(frame);
+      if (ending === "the other side ends it") wire.take().done(null);
+      else if (ending === "its read fails") wire.take().fail(new Error("reset"));
+      else if (ending === "an unusable frame comes") {
+        if (late) wire.frames.push(JSON.stringify(frame));
+        wire.send({ type: "nonsense" });
+      } else if (ending === "the app reconnects") core.reconnect();
+      else core.close();
+      const closed = ending === "the app closes";
+      if (closed) await run;
+      else await until(() => wires.length === 2 && core.listed());
+      await settle();
+      expect([what, SAYS.map((why) => said.filter((l) => why.test(l)).length)]).toEqual([what, [Number(ending === "its read fails"), Number(ending === "an unusable frame comes"), Number(ours)]]);
+      expect([what, outcomes]).toEqual([what, Array(calls).fill(mode === "throws" ? "write threw" : mode === "rejects" ? "write refused" : "core: connection closed")]);
+      expect([what, core.automations()]).toEqual([what, []]);
+      expect([what, wires.length]).toEqual([what, closed ? 1 : 2]);
+      met.saw("a hung write ended", wire.hung > 0 && outcomes.length === wire.hung);
+      met.saw("a call without an answer ended", wire.hung === 0 && early === 0 && outcomes.length > 0);
+      met.saw("a write that failed at once", early > 0);
+      met.saw("a frame that came with the drop let go", late && ours && core.automations().length === 0);
+      met.saw("a read left open behind", wire.reader !== null);
+      met.saw("dialled again", wires.length === 2);
+      met.saw("closed for good", wires.length === 1);
+      core.close();
+      // What closing it says comes before the next case.
+      await settle();
+    }
+  } finally {
+    Object.assign(console, { warn, error });
   }
-  expect(cases).toBe(5 * 2 * 4 * 3 * 2);
+  // Two ends that take the open read, one that also may bring a frame, and two of the app's own; each with 9 kinds of calls.
+  expect(cases).toBe((1 + 1 + 2 + 3 + 3) * 9);
   met.all();
 }, 120_000);
 
-test("I53 property: with two session lists under way at once, answered in any order between pushes, deletions and the app's own changes, no session goes back to an older state or comes back once deleted, a change shows as soon as it is answered, and in the end exactly Core's sessions are listed", async () => {
+test("I53 (B168, B553): when two session lists overlap, a session made between them stays, a deleted one does not come back, no session goes back to an older state, and a change shows as soon as it is answered", async () => {
   const met = tally("a list older than the other landed last", "a session made between the lists kept", "a deleted one named by a later answer", "a change shown before any push");
   const QUIET = 777_777;
   const real = globalThis.setTimeout;

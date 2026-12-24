@@ -946,3 +946,52 @@ proptest! {
         }
     }
 }
+
+/// I16 (B174): an accepted consult whose ticket is not registered yet keeps the session locked, so a Swarm switch cannot come between and leave the ticket behind.
+#[tokio::test]
+async fn i16_an_accepted_consult_holds_off_a_switch_until_its_ticket_is_in() {
+    use std::sync::TryLockError;
+    use std::time::{Duration, Instant};
+    let dir = canonical(&case_dir("i16-admission")).unwrap();
+    let (root, id, ticket) = (dir.join("sessions"), "0123456789abcdef0123456789abcdef", "abcdefabcdefabcdefabcdefabcdef01");
+    let home = root.join(id);
+    fs::create_dir_all(&home).unwrap();
+    Thread::open(&home.join(MAIN)).unwrap().append(Kind::Text { text: "hi".into() }).unwrap();
+    let worker = json!({"role": {"name": "helper", "agent": "none"}, "acp": null});
+    let body = json!({"id": id, "dir": dir, "agent": "none", "title": "t", "status": "waiting", "created": 1, "active": 1, "workflow": "wf", "workers": [worker], "turns": 1});
+    fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+    let sessions = Sessions::open(&root, Settings::default()).unwrap();
+    // Consults are taken while the session runs.
+    sessions.lock().get_mut(id).unwrap().meta.status = Status::Running;
+    let locked = || matches!(sessions.live.try_lock(), Err(TryLockError::WouldBlock));
+    let (asking, held, early) = {
+        let tickets = sessions.tickets.lock().unwrap();
+        let asking = tokio::task::spawn_blocking({
+            let (sessions, dir) = (sessions.clone(), dir.clone());
+            move || sessions.ask(None, &dir, "helper", ticket, "q".into())
+        });
+        let start = Instant::now();
+        while !locked() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::yield_now();
+        }
+        let mut held = locked();
+        // Far longer than an ask that needs no other lock takes.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(100) {
+            held &= locked();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (asking, held, tickets.contains_key(ticket))
+    };
+    let asked = asking.await.unwrap();
+    let registered = sessions.tickets.lock().unwrap().contains_key(ticket);
+    let start = Instant::now();
+    while std::sync::Arc::strong_count(&sessions) > 1 {
+        assert!(start.elapsed() < Duration::from_secs(30), "the consult still holds the sessions");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(sessions);
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(asked.is_ok() && registered && !early, "{asked:?}, registered {registered}, before its turn {early}");
+    assert!(held, "a switch could take the session while the accepted consult had no ticket");
+}

@@ -14,8 +14,12 @@ mod read;
 #[cfg(test)]
 mod props;
 #[cfg(test)]
+mod spawns;
+#[cfg(test)]
 mod tests;
 mod tree;
+#[cfg(all(test, target_os = "linux"))]
+mod walk_opens;
 
 #[cfg(test)]
 pub(crate) use git::git_env;

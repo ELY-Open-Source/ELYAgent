@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{STUB, alive, idle, pid, workdir};
+use common::{Held, STUB, alive, idle, pid, workdir};
 use ely::agents::{Decl, Found, Params, Settings};
 use ely::session::{New, Permission, Sessions};
 use ely::store::{self, Kind, Status};
@@ -66,6 +66,7 @@ async fn stop_during_a_slow_checkpoint_keeps_the_warm_agent() {
     let (sessions, id) = warm(&root, &[]).await;
     let (held, go) = (root.join("work/.git/held"), root.join("work/.git/go"));
     for i in 0..5 {
+        let gate = Held(root.join("work"));
         fs::write(root.join("work/a.held"), format!("{i}\n")).unwrap();
         sessions.send(&id, format!("cancelled-{i}"), Vec::new(), false).unwrap();
         appears(&held).await;
@@ -74,7 +75,7 @@ async fn stop_during_a_slow_checkpoint_keeps_the_warm_agent() {
             async move { sessions.stop(&id).await }
         });
         tokio::time::sleep(Duration::from_millis(10 * i)).await;
-        fs::write(&go, "").unwrap();
+        drop(gate);
         stop.await.unwrap().unwrap();
         assert_eq!(sessions.meta(&id).unwrap().status, Status::Waiting);
         fs::remove_file(&held).unwrap();
@@ -95,6 +96,7 @@ async fn stop_during_a_slow_checkpoint_keeps_the_warm_agent() {
 async fn a_checkpoint_longer_than_the_stop_limit_keeps_the_warm_agent() {
     let root = workdir("session-stop-long-checkpoint");
     let (sessions, id) = warm(&root, &[]).await;
+    let gate = Held(root.join("work"));
     fs::write(root.join("work/a.held"), "x\n").unwrap();
     sessions.send(&id, "cancelled".into(), Vec::new(), false).unwrap();
     appears(&root.join("work/.git/held")).await;
@@ -106,7 +108,7 @@ async fn a_checkpoint_longer_than_the_stop_limit_keeps_the_warm_agent() {
         early |= poll!(&mut stop).is_ready();
     }
     tokio::time::resume();
-    fs::write(root.join("work/.git/go"), "").unwrap();
+    drop(gate);
     stop.await.unwrap();
     let stopped = sessions.meta(&id).unwrap().status;
     sessions.send(&id, "kept".into(), Vec::new(), false).unwrap();

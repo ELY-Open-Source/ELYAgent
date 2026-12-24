@@ -1,4 +1,4 @@
-import { host, mount, signal, Storage, Text, View } from "nsh";
+import { host, mount, signal, Storage, Text, View, type InputRef } from "nsh";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Attach } from "../protocol/Attach";
 import { Composer } from "./Composer";
@@ -32,6 +32,9 @@ function Fixture() {
   const state = createComposerState({ store: Storage, machine });
   host.on<string>("replace", (text) => state.setDraft(key(), text));
 
+  let input: InputRef | undefined;
+  host.on<number>("caret", (at) => input!.setSelection(at));
+
   const queries = signal<string[]>([]);
   const lists = signal<string[]>([]);
   const sent = signal<string[]>([]);
@@ -60,6 +63,7 @@ function Fixture() {
         <Composer
           sessionKey={key}
           height={() => 640}
+          inputRef={(ref) => (input = ref)}
           state={state}
           locked={() => !key().startsWith("new:")}
           status={() => "waiting"}

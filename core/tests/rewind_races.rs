@@ -71,6 +71,7 @@ async fn a_rewind_holds_off_turns_in_a_folder_inside_it() {
     let inner = sessions.create(new(&project.join("sub"), "inner")).unwrap();
     settled(&sessions, &inner.id).await;
     fs::write(project.join("a.txt"), "v2\n").unwrap();
+    let held = common::Held(project.clone());
     let rewinding = {
         let sessions = sessions.clone();
         let id = outer.id.clone();
@@ -78,16 +79,12 @@ async fn a_rewind_holds_off_turns_in_a_folder_inside_it() {
     };
     let start = Instant::now();
     while !project.join(".git/held").exists() {
-        if start.elapsed() > Duration::from_secs(30) {
-            // Lets a rewind that comes late go on, so the failed test ends.
-            fs::write(project.join(".git/go"), "").unwrap();
-            panic!("the rewind never wrote a.txt");
-        }
+        assert!(start.elapsed() < Duration::from_secs(30), "the rewind never wrote a.txt");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let during = sessions.send(&inner.id, "during".into(), Vec::new(), false);
     let open = !rewinding.is_finished();
-    fs::write(project.join(".git/go"), "").unwrap();
+    drop(held);
     let rewound = rewinding.await.unwrap();
     let after = sessions.send(&inner.id, "after".into(), Vec::new(), false);
     settled(&sessions, &inner.id).await;

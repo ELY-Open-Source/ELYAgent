@@ -94,7 +94,7 @@ impl ChildCore {
             .env("HOME", root)
             .env("USERPROFILE", root)
             .env("PATH", path)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
@@ -150,6 +150,17 @@ impl ChildCore {
     fn kill_now(mut self) {
         self.stop().unwrap();
     }
+
+    /// Ends Core by closing its stdin and waits for it: it ends the agents it started, which live in process groups of their own and would outlive a kill.
+    fn close(mut self) {
+        drop(self.child.stdin.take());
+        let start = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "child core did not end after its stdin closed");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.exited = true;
+    }
 }
 
 impl Drop for ChildCore {
@@ -179,12 +190,20 @@ fn serve_child_helper() {
         .with_ansi(false)
         .with_writer(std::io::stderr)
         .try_init();
+    let (closed, on_close) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).expect("read stdin");
+        closed.send(()).ok();
+    });
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     rt.block_on(async move {
         let core = Core::open(&root, &data, token, path).unwrap();
         core.resume_checks().await;
         let listener = core.listen(&data).await.unwrap();
-        let _ = server::serve(listener, core).await;
+        tokio::select! {
+            _ = server::serve(listener, core) => {}
+            _ = on_close => {}
+        }
     });
 }
 
@@ -785,7 +804,7 @@ async fn acceptance_8_real_ten_clis_in_settings_ui() {
         .await
         .unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-    core.kill_now();
+    core.close();
     assert!(run.status.success(), "nsh test src/.e2e/agents.test.tsx failed:\n{out}");
     println!("{out}");
 }

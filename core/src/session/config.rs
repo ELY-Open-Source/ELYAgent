@@ -1,6 +1,7 @@
 //! Session ACP configuration helpers: model resolution, open/resume application, mid-session `session.config`, and hot-agent reconfiguration.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -195,7 +196,7 @@ pub(super) async fn follow(conn: &Connection, fork: &str, applied: AppliedConfig
         }
     }
     if applied.dirty || applied.model != model || applied.level != level {
-        let (set, next) = reconfigure(conn, fork, &AppliedConfig { options: config, ..applied }, [&model, &level]).await;
+        let (set, next) = reconfigure(conn, fork, &AppliedConfig { options: config, ..applied }, [&model, &level], &|_, _| {}).await;
         set?;
         config = next;
         info!(%fork, ?model, ?level, "follow-up fork set to the session's model and level");
@@ -224,14 +225,25 @@ async fn set_shown(conn: &Connection, fork: &str, config: Vec<SessionConfigOptio
     Ok(next)
 }
 
-/// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring the saved default model and levels on cold clears) and returning the latest config options seen.
+/// Told of a model's own level, by the model's key.
+pub(super) type Learn<'a> = &'a (dyn Fn(&str, &Option<String>) + Sync);
+
+/// Keeps the level a model just moved to shows as its own unless one is known, telling `learn` before the next request: once another level is set the agent shows the default no more.
+fn note(defaults: &mut BTreeMap<String, Option<String>>, learn: Learn<'_>, model: Option<&str>, level: Option<String>) {
+    if let Entry::Vacant(new) = defaults.entry(level_key(model).to_owned()) {
+        learn(new.key(), &level);
+        new.insert(level);
+    }
+}
+
+/// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring the saved default model and levels on cold clears) and returning the latest config options seen; `learn` is told of a new default as `note` says.
 pub(super) async fn open_session(
     conn: &Connection,
     (dir, acp): (&Path, Option<&str>),
     policy: Policy,
     modes: Modes<'_>,
     [wanted, level]: [&Option<String>; 2],
-    (persisted_model, persisted_defaults): (Option<&str>, &BTreeMap<String, Option<String>>),
+    (persisted_model, persisted_defaults, learn): (Option<&str>, &BTreeMap<String, Option<String>>, Learn<'_>),
     servers: Vec<McpServer>,
 ) -> (Result<Opened, AcpError>, Option<Vec<SessionConfigOption>>) {
     let session = match acp {
@@ -292,7 +304,7 @@ pub(super) async fn open_session(
         let resolved_m = current_of(&config, SessionConfigOptionCategory::Model);
         let obs_level = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
         if acp.is_none() || obs_level != level_before || at_default {
-            default_levels.entry(level_key(resolved_m.as_deref()).to_owned()).or_insert(obs_level);
+            note(&mut default_levels, learn, resolved_m.as_deref(), obs_level);
         }
     }
     let expect_model = current_of(&config, SessionConfigOptionCategory::Model);
@@ -346,12 +358,13 @@ pub(super) async fn open_session(
     (Ok(Opened { id: session.id, applied, modes: session.modes, home: session.home }), Some(config))
 }
 
-/// Applies only the changed `(model, level)` options on an already-open ACP session, preserving per-model defaults and rejecting un-restorable defaults.
+/// Applies only the changed `(model, level)` options on an already-open ACP session, preserving per-model defaults and rejecting un-restorable defaults; `learn` is told of a new default as `note` says.
 async fn reconfigure(
     conn: &Connection,
     session_id: &str,
     applied: &AppliedConfig,
     [model, level]: [&Option<String>; 2],
+    learn: Learn<'_>,
 ) -> (Result<AppliedConfig, AcpError>, Vec<SessionConfigOption>) {
     let mut config = applied.options.clone();
     let mut default_levels = applied.default_levels.clone();
@@ -411,7 +424,7 @@ async fn reconfigure(
             let obs_level = current_of(&config, SessionConfigOptionCategory::ThoughtLevel);
             let carried_override = applied.level.is_some() && obs_level == level_before_switch && obs_level == applied.level && prev_default != Some(level_before_switch);
             if !carried_override {
-                default_levels.entry(level_key(resolved_m.as_deref()).to_owned()).or_insert(obs_level);
+                note(&mut default_levels, learn, resolved_m.as_deref(), obs_level);
             }
         }
     }
@@ -585,17 +598,14 @@ impl Sessions {
         Ok(s.meta.clone())
     }
 
-    fn persist_defaults(&self, id: &str, defaults: &BTreeMap<String, Option<String>>) {
+    /// Saves the level `model` has of its own, seen on the ACP session `acp`; not once a stop, a delete or another session has ended the work of `epoch`.
+    fn learned(&self, id: &str, acp: &str, epoch: u64, model: &str, level: &Option<String>) {
         let mut live = self.lock();
-        let Some(s) = live.get_mut(id).filter(|s| !s.deleting) else { return };
-        if s.meta.run.default_levels == *defaults {
-            return;
-        }
+        let Some(s) = live.get_mut(id).filter(|s| *s.cancel_connect.borrow() == epoch && s.meta.acp.as_deref() == Some(acp)) else { return };
         let mut meta = s.meta.clone();
-        meta.run.default_levels = defaults.clone();
+        meta.run.default_levels.insert(model.to_owned(), level.clone());
         if let Err(e) = s.save_meta(&self.root, &meta, false) {
-            warn!(session = %id, error = %format!("{e:#}"), "cannot persist observed default_levels");
-            return;
+            warn!(session = %id, %model, error = %format!("{e:#}"), "cannot save the model's own level; the session's next save takes it along");
         }
         s.meta = meta;
     }
@@ -627,20 +637,19 @@ impl Sessions {
             .as_ref()
             .filter(|(spawn_decl, _, _)| *spawn_decl == decl)
             .map(|(_, found, seq)| (found.clone(), *seq));
+        let learn = |model: &str, level: &Option<String>| self.learned(id, &agent.session, epoch, model, level);
         let (res, options) = tokio::select! {
             biased;
             _ = cancel.wait_for(|v| *v != epoch) => {
                 info!(session = %id, turn = n, "config update cancelled in flight; closing hot agent to prevent late writes");
                 return Ok(SyncOutcome::CloseAgent);
             }
-            out = reconfigure(&agent.conn, &agent.session, &applied, [&meta.model, &meta.level]) => out,
+            out = reconfigure(&agent.conn, &agent.session, &applied, [&meta.model, &meta.level], &learn) => out,
         };
         self.record_catalog(decl, cat_ctx, Some(options), true, None);
         match res {
             Ok(next_applied) => {
-                let defaults = next_applied.default_levels.clone();
                 *agent.applied.lock().unwrap_or_else(|e| e.into_inner()) = next_applied;
-                self.persist_defaults(id, &defaults);
                 info!(session = %id, turn = n, model = ?meta.model, level = ?meta.level, "hot agent reconfigured");
                 Ok(SyncOutcome::Ready)
             }
@@ -655,6 +664,8 @@ impl Sessions {
     /// Probes CLI version first, then verifies the agent and model are enabled right before starting, opens/resumes ACP, and keeps the agent.
     pub(super) async fn connect(self: &Arc<Self>, id: &str, mut cancel: watch::Receiver<u64>, epoch: u64) -> anyhow::Result<Arc<Agent>> {
         let meta = self.lock().get(id).map(|s| s.meta.clone()).ok_or_else(|| AcpError::UnknownSession(id.to_owned()))?;
+        // A session that was never opened starts over, so nothing is learned of it before `keep`.
+        let learn = |model: &str, level: &Option<String>| if let Some(acp) = &meta.acp { self.learned(id, acp, epoch, model, level) };
         let started = async {
             let decl_hint = self.usable(&meta).ok();
             let cat_ctx = match decl_hint.as_ref() {
@@ -668,7 +679,7 @@ impl Sessions {
             let modes = Modes { main: decl.main.mode.as_deref(), plan: decl.worker.mode.as_deref(), full: full_modes(&decl.id), away: if meta.acp.is_some() { &meta.run.away } else { &[] } };
             let (http, sse) = conn.mcp();
             let servers = crate::mcp::for_session(&self.data, id, http, sse).map_err(|e| anyhow!("{e}"))?;
-            let (res, options) = open_session(&conn, (&meta.dir, meta.acp.as_deref()), Policy::Plan, modes, [&meta.model, &meta.level], (meta.run.default_model.as_deref(), &meta.run.default_levels), servers).await;
+            let (res, options) = open_session(&conn, (&meta.dir, meta.acp.as_deref()), Policy::Plan, modes, [&meta.model, &meta.level], (meta.run.default_model.as_deref(), &meta.run.default_levels, &learn), servers).await;
             let identity = cat_ctx.as_ref().map(|(found, seq)| (decl.clone(), found.clone(), *seq));
             let caps = (conn.caps(res.as_ref().map(|o| o.modes.clone()).unwrap_or_default()), Opening::of(&res));
             if let Some(write) = self.record_catalog(decl.clone(), cat_ctx, options, false, Some(caps))

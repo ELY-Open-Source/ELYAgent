@@ -256,3 +256,110 @@ fn a_checkpoint_records_a_moved_submodule_gitmodules_ignores() {
         }
     }
 }
+
+/// I92, for each place a command can appear while one of Core's operations runs: a filter and a hook put in the config, in a new `config.worktree`, in a new include, in a file included before, in a config of the same length and time, or in a repository made nearer to the folder, by a filter of the user's own that Core's `git add` runs during a rewind: the rewind goes on to its end and starts neither, while a person's git starts the filter both ways and, where git knows hooks in the config, the hook. Run again in a child, as the user's own config comes from the environment.
+#[test]
+fn a_command_that_appears_between_two_of_cores_git_commands_is_not_started() {
+    const CASES: [&str; 6] = ["config", "worktree", "include", "included", "same time", "nearer"];
+    let Some(root) = std::env::var_os("ELY_GIT_BETWEEN").map(std::path::PathBuf::from) else {
+        let root = workdir("git-guard-between");
+        let root = std::path::PathBuf::from(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+        let plant = root.join("plant.sh").to_string_lossy().replace('\\', "/");
+        fs::write(root.join("user.gitconfig"), format!("[filter \"own\"]\n\tclean = sh '{plant}'\n")).unwrap();
+        let name = "a_command_that_appears_between_two_of_cores_git_commands_is_not_started";
+        let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env("ELY_GIT_BETWEEN", &root).env("GIT_CONFIG_GLOBAL", root.join("user.gitconfig")).output().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains(&format!("tried {}", CASES.len())), "{said}");
+        return;
+    };
+    // Git before 2.54 knows no hooks in the config.
+    let hooks = Command::new("git").args(["hook", "list", "reference-transaction"]).output().unwrap().status.code() != Some(129);
+    let mut wrong = Vec::new();
+    for case in CASES {
+        let base = root.join(case.replace(' ', "-"));
+        let (top, ran, home) = (base.join("top"), base.join("ran"), base.join("home"));
+        for d in [&base, &top, &ran, &home, &top.join("in")] {
+            fs::create_dir(d).unwrap();
+        }
+        let at = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        assert!(git(&top, &["init", "-q"]) && (case != "worktree" || git(&top, &["config", "extensions.worktreeConfig", "true"])));
+        let (dir, config, more) = (top.join("in"), top.join(".git/config"), top.join(".git/more"));
+        let write = |text: &str| [("a.l", text), ("a.own", text), (".gitattributes", "*.l filter=plain\n*.own filter=own\n")].iter().for_each(|(f, t)| fs::write(dir.join(f), t).unwrap());
+        write("001\n");
+        let set_all = |file: &Path, name: &str| {
+            for (key, value) in [("clean", "clean"), ("smudge", "smudge")] {
+                set(&top, file, &format!("{name}.plain.{key}"), &format!("touch '{}/{value}'; cat", at(&ran)));
+            }
+            set(&top, file, "hook.new.command", &format!("touch '{}/hook'", at(&ran)));
+            set(&top, file, "hook.new.event", if name == "filter" { "reference-transaction" } else { "reference-transactiom" });
+        };
+        match case {
+            "included" => {
+                fs::write(&more, "[user]\n\tname = t\n").unwrap();
+                set(&top, &config, "include.path", "more");
+            }
+            "same time" => set_all(&config, "filtex"),
+            _ => {}
+        }
+        // Nothing to do until the rewind: the person's filter only passes the text on.
+        let (plant, ready, done) = (root.join("plant.sh"), base.join("ready"), base.join("done"));
+        fs::write(&plant, "cat\n").unwrap();
+        assert!(git(&top, &["add", "-A"]) && git(&top, &["commit", "-qm", "1"]));
+        let spot = Spot { dir: &dir, home: &home, session: "s", exclude: None };
+        spot.take("1").unwrap();
+        let mut file = match case {
+            "worktree" => top.join(".git/config.worktree"),
+            "included" => more.clone(),
+            _ => config.clone(),
+        };
+        let mut lines = format!("mv '{}' '{}'", at(&ready), at(&file));
+        match case {
+            "nearer" => {
+                // The whole repository again, so that the rewind can go on in it.
+                let copied = Command::new("sh").args(["-c", "cp -R \"$1\" \"$2\"", "sh", &at(&top.join(".git")), &at(&ready)]).status().unwrap();
+                assert!(copied.success());
+                lines = format!("mv '{}' '{}'", at(&ready), at(&dir.join(".git")));
+                file = ready.join("config");
+                set_all(&file, "filter");
+            }
+            "include" => {
+                set_all(&more, "filter");
+                fs::copy(&config, &ready).unwrap();
+                set(&top, &ready, "include.path", "more");
+            }
+            "same time" => {
+                let body = fs::read_to_string(&config).unwrap();
+                fs::write(&ready, body.replace("[filtex", "[filter").replace("transactiom", "transaction")).unwrap();
+                let time = fs::metadata(&config).unwrap().modified().unwrap();
+                fs::File::options().write(true).open(&ready).unwrap().set_modified(time).unwrap();
+                assert_eq!(fs::metadata(&ready).unwrap().len(), body.len() as u64);
+            }
+            _ => {
+                if file.exists() {
+                    fs::copy(&file, &ready).unwrap();
+                }
+                set_all(&ready, "filter");
+            }
+        }
+        fs::write(&plant, format!("if [ ! -e '{0}' ]; then : > '{0}'; {lines}; fi\ncat\n", at(&done))).unwrap();
+        write("002\n");
+        let early = done.exists();
+        let rewound = spot.rewind("1", false);
+        // The undo point is made after the add that planted the commands, by a git that would start the hook.
+        let went_on = matches!(rewound, Ok(None)) && git(&dir, &["rev-parse", "--verify", "--quiet", "refs/ely/s/undo"]);
+        let core = names(&ran);
+        let planted = !early && done.exists() && !ready.exists();
+        write("003\n");
+        let added = git(&dir, &["add", "-A"]);
+        fs::remove_file(dir.join("a.l")).unwrap();
+        let theirs = [added, git(&dir, &["checkout", "--", "a.l"]), git(&dir, &["update-ref", "refs/x", "HEAD"])];
+        let person = names(&ran);
+        let started = ["clean", "smudge", "hook"].iter().all(|n| person.contains(*n) || *n == "hook" && !hooks);
+        if !core.is_empty() || !planted || !went_on || theirs != [true; 3] || !started {
+            wrong.push(format!("{case}: planted {planted}, Core's git started {core:?}, the rewind gave {:?} and went on {went_on}; a person's git gave {theirs:?} and started {person:?}", rewound.map(|p| p.is_some())));
+        }
+    }
+    println!("tried {}", CASES.len());
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

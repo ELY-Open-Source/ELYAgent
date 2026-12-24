@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use agent_client_protocol::v1::schema::StopReason;
 use anyhow::anyhow;
@@ -33,6 +34,11 @@ impl Sessions {
 
     /// Queues `ask` behind every follow-up asked before it at once, refusing a model the session's agent does not have enabled; the returned future gives its answer.
     pub fn queue_followup(self: &Arc<Self>, ask: protocol::Followup) -> Result<impl Future<Output = Result<protocol::Answer, SessionError>> + use<>, SessionError> {
+        self.queue_within(ask, None)
+    }
+
+    /// `queue_followup` whose question, once its turn comes, fails when it is not answered within `limit`.
+    pub(super) fn queue_within(self: &Arc<Self>, ask: protocol::Followup, limit: Option<Duration>) -> Result<impl Future<Output = Result<protocol::Answer, SessionError>> + use<>, SessionError> {
         let (tx, rx) = oneshot::channel();
         {
             let mut live = self.lock();
@@ -44,7 +50,7 @@ impl Sessions {
             if ask.model.is_some() {
                 self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&s.meta.agent, ask.model.as_deref()).map_err(|e| SessionError::Agent(e.into()))?;
             }
-            s.asks.push_back((ask, tx));
+            s.asks.push_back((ask, limit, tx));
             if !s.asking && !s.stopping {
                 s.asking = true;
                 tokio::spawn(self.clone().asker(id));
@@ -65,7 +71,7 @@ impl Sessions {
     /// Answers the session's follow-ups one by one until none is waiting; pauses while a stop or delete is pending and turns deleted errors into not found.
     async fn asker(self: Arc<Self>, id: String) {
         loop {
-            let (ask, reply) = {
+            let (ask, limit, reply) = {
                 let mut live = self.lock();
                 let Some(s) = live.get_mut(&id) else { return };
                 match s.asks.front().is_some() && !s.deleting && !s.stopping {
@@ -79,7 +85,12 @@ impl Sessions {
                     }
                 }
             };
-            let answer = match self.answer(&id, ask).await {
+            let answering = self.answer(&id, ask);
+            let answer = match limit {
+                Some(limit) => tokio::time::timeout(limit, answering).await.unwrap_or_else(|_| Err(SessionError::Agent(anyhow!("no answer within {} s", limit.as_secs())))),
+                None => answering.await,
+            };
+            let answer = match answer {
                 Err(e) if self.lock().get(&id).is_none_or(|s| s.deleting) => {
                     info!(session = %id, error = %e, "follow-up ended by delete");
                     Err(SessionError::NotFound(id.clone()))
@@ -113,7 +124,8 @@ impl Sessions {
         agent.conn.deliver(&fork.id, tx);
         let _delivery = Delivery { conn: &agent.conn, fork: fork.id.clone() };
         let picked = [ask.model.as_deref(), ask.level.as_deref()];
-        super::config::follow(&agent.conn, &fork.id, applied, fork.config, wanted, picked).await.map_err(|e| SessionError::Agent(e.into()))?;
+        let set = super::config::follow(&agent.conn, &fork.id, applied, fork.config, wanted, picked);
+        acp::within(acp::OPEN, "session/set_config_option", set).await.map_err(|e| SessionError::Agent(e.into()))?;
         let protocol::Followup { question, earlier, .. } = ask;
         let asked = prompt(&earlier, &question);
         let prompt = agent.conn.prompt(&fork.id, &asked);

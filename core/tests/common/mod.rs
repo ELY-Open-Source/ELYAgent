@@ -43,6 +43,19 @@ pub async fn idle(sessions: &std::sync::Arc<ely::session::Sessions>) {
     }
 }
 
+/// Lets the git that waits in a filter of `slow.gitconfig` in the repository `.0` go on when dropped: a runtime waits for it as it ends, so without this a failed test would not end.
+#[allow(dead_code)]
+#[must_use]
+pub struct Held(pub PathBuf);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Err(e) = fs::write(self.0.join(".git/go"), "") {
+            eprintln!("cannot let git go on in {}: {e}", self.0.display());
+        }
+    }
+}
+
 /// Writes an executable script; on Unix through `sh`, since a write handle in this test process leaks into concurrent forks and exec then fails with ETXTBSY.
 #[allow(dead_code)]
 pub fn write_exec(path: &Path, body: &str) {

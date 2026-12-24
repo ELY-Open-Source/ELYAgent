@@ -306,6 +306,12 @@ fn spawn_detached(bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+mod realign_props;
+
+#[cfg(test)]
+mod quit_props;
+
 #[cfg(test)]
 mod tests {
     use super::*;

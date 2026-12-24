@@ -349,7 +349,7 @@ struct Live {
     /// Held while the agent is started or closed, so the session never has two agent processes.
     link: Arc<tokio::sync::Mutex<()>>,
     /// Follow-ups waiting in the order asked; one task answers them while `asking`.
-    asks: VecDeque<(protocol::Followup, Reply)>,
+    asks: VecDeque<(protocol::Followup, Option<Duration>, Reply)>,
     asking: bool,
     /// Worker threads and agents by role; empty outside Swarm.
     seats: HashMap<String, swarm::Seat>,

@@ -14,6 +14,10 @@ use crate::home;
 use crate::protocol::{McpEntry, McpKind, McpList, McpServer, McpServers};
 
 mod check;
+#[cfg(test)]
+mod mask_props;
+#[cfg(test)]
+mod props;
 pub mod serve;
 #[cfg(test)]
 mod tests;

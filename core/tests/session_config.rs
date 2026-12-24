@@ -932,9 +932,11 @@ async fn real_codex_mid_session_config_switch() {
         .expect("codex models")
         .iter()
         .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        // Ids with a slash come from the user's own Codex settings and may be refused by whatever serves them.
+        .filter(|m| !m.contains('/'))
         .collect();
     assert!(models.len() >= 2, "need at least 2 real codex models, got {models:?}");
-    let m1 = catalog["current"].as_str().map(str::to_owned).unwrap_or_else(|| models[0].clone());
+    let m1 = catalog["current"].as_str().filter(|c| models.iter().any(|m| m == c)).unwrap_or(&models[0]).to_owned();
     let m2 = models.iter().find(|m| **m != m1).expect("second codex model").clone();
     client.ok("agents.update", json!({"op": "model", "agent": "codex", "model": &m1, "on": true})).await;
     client.ok("agents.update", json!({"op": "model", "agent": "codex", "model": &m2, "on": true})).await;

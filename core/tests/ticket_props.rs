@@ -48,6 +48,7 @@ struct Ticket {
     role: usize,
     message: String,
     state: State,
+    taken: bool,
 }
 
 /// How often each situation was seen to come out as the rule says.
@@ -101,11 +102,30 @@ impl Bench {
         self.sessions.wait(&self.tickets[n].id, limit).await
     }
 
-    /// The main thread's consults of a role recorded before its last turn end.
-    fn answered(&self, role: usize) -> usize {
+    /// Whether ticket `n` can have had its answer before the last main turn ended: a role answers in the order asked and each consult is recorded just before its ticket has the answer, so that takes one recorded consult for it and for each of the role before it.
+    fn recorded(&self, n: usize) -> bool {
+        let role = self.tickets[n].role;
         let events = ely::store::read(&self.sessions.thread_path(&self.id, "main").unwrap(), 0, usize::MAX).unwrap();
         let end = events.iter().rposition(|e| matches!(e.kind, Kind::Status { status, .. } if status != Status::Running)).unwrap_or(0);
-        events[..end].iter().filter(|e| matches!(&e.kind, Kind::Consult { role: r, .. } if r == ROLES[role])).count()
+        let consults = events[..end].iter().filter(|e| matches!(&e.kind, Kind::Consult { role: r, .. } if r == ROLES[role])).count();
+        consults > self.tickets[..n].iter().filter(|t| t.role == role && t.taken).count()
+    }
+
+    /// Whether the Worker was given the message of ticket `n`.
+    fn told(&self, n: usize) -> bool {
+        let thread = ely::store::read(&self.sessions.thread_path(&self.id, ROLES[self.tickets[n].role]).unwrap(), 0, usize::MAX).unwrap();
+        thread.iter().any(|e| matches!(&e.kind, Kind::User { text, .. } if text.contains(&self.tickets[n].message)))
+    }
+
+    /// The open tickets of `role` still without an answer, oldest first.
+    async fn unanswered(&self, role: usize) -> Vec<usize> {
+        let mut left = Vec::new();
+        for n in 0..self.tickets.len() {
+            if self.tickets[n].role == role && self.tickets[n].state == State::Open && matches!(self.read(n, Duration::ZERO).await, Ok(Asked::Pending(_))) {
+                left.push(n);
+            }
+        }
+        left
     }
 
     /// Waits until the main agent answered `--ack` to the last prompt.
@@ -124,7 +144,6 @@ impl Bench {
     /// The main turn is over: finished consults lost their tickets, open ones did not.
     async fn turn_over(&mut self, at: &str, kept: &'static str) {
         self.running = false;
-        let mut waiting = BTreeMap::new();
         for n in 0..self.tickets.len() {
             match self.tickets[n].state {
                 State::Done(_) => {
@@ -133,13 +152,14 @@ impl Bench {
                     self.saw("a read consult's ticket ends with the turn");
                 }
                 State::Open => match self.read(n, Duration::ZERO).await {
-                    Ok(_) => {
-                        let role = self.tickets[n].role;
-                        *waiting.entry(role).or_insert(0) += 1;
-                        self.saw(if waiting[&role] > 1 { "a queued consult outlives the turn" } else { kept });
+                    // Its answer, if it has one, may have come after the turn ended, even when its consult was recorded before.
+                    Ok(got) => {
+                        // Not given to its Worker even now, so it was in the queue as the turn ended.
+                        let queued = matches!(got, Asked::Pending(_)) && !self.told(n);
+                        self.saw(if queued { "a queued consult outlives the turn" } else { kept });
                     }
                     // It may have finished just before the turn did.
-                    Err(AskError::NoTicket(_)) if self.answered(self.tickets[n].role) > 0 => self.tickets[n].state = State::Gone,
+                    Err(AskError::NoTicket(_)) if self.recorded(n) => self.tickets[n].state = State::Gone,
                     Err(e) => panic!("{at}: an open consult was lost: {e}"),
                 },
                 State::Gone => {}
@@ -147,10 +167,12 @@ impl Bench {
         }
     }
 
-    async fn settle(&mut self, at: &str) {
+    /// Reads the open consults, waiting up to `limit` for each; without a wait those that have no answer yet stay open.
+    async fn settle(&mut self, at: &str, limit: Duration) {
         for n in 0..self.tickets.len() {
             if self.tickets[n].state == State::Open {
-                match self.read(n, WAIT).await {
+                match self.read(n, limit).await {
+                    Ok(Asked::Pending(_)) if limit.is_zero() => {}
                     Ok(Asked::Reply(text)) => {
                         assert!(text.contains(&self.tickets[n].message), "{at}: {text:?} answers {:?}", self.tickets[n].message);
                         self.tickets[n].state = State::Done(text);
@@ -178,11 +200,13 @@ impl Bench {
                 };
                 assert!(fine, "{at}: {got:?}, not {what}");
                 let state = if got.is_ok() { State::Open } else { State::Gone };
-                self.tickets.push(Ticket { id, role, message, state });
+                self.tickets.push(Ticket { id, role, message, state, taken: got.is_ok() });
                 self.saw(what);
             }
-            Step::Settle => self.settle(at).await,
+            Step::Settle => self.settle(at, WAIT).await,
             Step::End if self.running => {
+                // What is answered here was so while the turn ran for certain, and its ticket has to go.
+                self.settle(at, Duration::ZERO).await;
                 self.sessions.stop(&self.id).await.unwrap();
                 // The stop is told of the end before the tickets go, both under the session lock, which this waits for.
                 self.sessions.list();
@@ -198,7 +222,7 @@ impl Bench {
                     assert!(matches!(self.sessions.set_swarm(&self.id, to()).await, Err(SessionError::Running(_))), "{at}: a switch during a turn");
                     return self.saw("a switch during a turn is refused");
                 }
-                self.settle(at).await;
+                self.settle(at, WAIT).await;
                 let start = Instant::now();
                 // A Worker is busy for a moment after its reply was read.
                 while let Err(e) = self.sessions.set_swarm(&self.id, to()).await {
@@ -224,24 +248,34 @@ impl Bench {
             Step::Abandon if self.running => {
                 // Stopping a turn that has its prompt waits for the agent, so the delete cannot get past it in one poll.
                 self.prompted(at).await;
+                self.settle(at, Duration::ZERO).await;
                 let mut stood = 0;
+                // Each Worker has the oldest consult of its queue before the delete comes.
+                for role in 0..ROLES.len() {
+                    let start = Instant::now();
+                    while let Some(&oldest) = self.unanswered(role).await.first()
+                        && !self.told(oldest)
+                    {
+                        assert!(start.elapsed() < WAIT, "{at}: the Worker never took its oldest consult");
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
                 {
                     let mut delete = std::pin::pin!(self.sessions.delete(&self.id));
                     let pending = std::future::poll_fn(|cx| Poll::Ready(delete.as_mut().poll(cx).is_pending())).await;
                     assert!(pending, "{at}: the delete ended in its first poll");
-                    // Not polled again, so it cannot go on; the oldest consult ends meanwhile and its runner looks at the queue.
-                    if let Some(first) = self.tickets.iter().position(|t| t.state == State::Open) {
-                        assert!(!matches!(self.read(first, WAIT).await, Ok(Asked::Pending(_))), "{at}: a consult stood still");
+                    // Not polled again, so it cannot go on; each oldest consult ends meanwhile and its runner looks at the queue.
+                    for role in 0..ROLES.len() {
+                        // The oldest runs, as it has no answer; those behind it are queued, and the delete is under way.
+                        let left = self.unanswered(role).await;
+                        let Some((&running, queued)) = left.split_first() else { continue };
+                        assert!(!matches!(self.read(running, WAIT).await, Ok(Asked::Pending(_))), "{at}: a consult stood still");
                         // Far longer than a runner takes from one consult to the next.
                         tokio::time::sleep(Duration::from_millis(100)).await;
-                        let role = self.tickets[first].role;
-                        let thread = ely::store::read(&self.sessions.thread_path(&self.id, ROLES[role]).unwrap(), 0, usize::MAX).unwrap();
-                        let told = |m: &str| thread.iter().any(|e| matches!(&e.kind, Kind::User { text, .. } if text.contains(m)));
-                        for next in self.tickets[first + 1..].iter().filter(|t| t.role == role && t.state == State::Open) {
-                            assert!(!told(&next.message), "{at}: {:?} left the queue during a delete", next.message);
+                        for &n in queued {
+                            assert!(!self.told(n) && matches!(self.read(n, Duration::ZERO).await, Ok(Asked::Pending(_))), "{at}: {:?} left the queue during a delete", self.tickets[n].message);
                             stood += 1;
                         }
-                        assert!(told(&self.tickets[first].message), "{at}: {thread:?}");
                     }
                 }
                 let start = Instant::now();
@@ -296,7 +330,7 @@ async fn follow(root: PathBuf, steps: Vec<Step>) -> Seen {
     seen
 }
 
-/// I15, I16 (B041, B042, B043, B442, B450), four written orders and twelve seeded ones: a reply reads the same until the next main turn ends, a consult still open then keeps its ticket and its place in the queue, also when a delete was started and given up, during which none leaves the queue; a switch keeps replies, turning Swarm off or deleting the session drops them; a consult of a role the workflow has not, or outside a turn, leaves no ticket.
+/// I15, I16: a consult's reply reads the same again until the main turn ends (B041); its ticket goes with that turn or with its session (B042) and stays through a Swarm switch (B442); while a delete is under way no consult leaves the queue, and after one given up they are answered (B043).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn i15_tickets_live_as_the_model_says() {
     use Step::{Abandon, Ask, End, Settle, Start, Switch};
@@ -332,7 +366,6 @@ async fn i15_tickets_live_as_the_model_says() {
         }
     }
     fs::remove_dir_all(&root).unwrap();
-    println!("{seen:#?}");
     for what in [
         "taken", "refused: no turn runs", "refused: no Swarm", "refused: no such role now", "a reply reads the same again", "a read consult's ticket ends with the turn", "an open consult outlives the turn",
         "a queued consult outlives the turn", "an open consult outlives a given up delete", "a queue stands still during a delete", "a switch during a turn is refused", "a reply outlives a switch", "turning Swarm off drops the tickets", "a delete drops the tickets",

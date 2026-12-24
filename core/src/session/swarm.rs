@@ -410,7 +410,7 @@ impl Sessions {
         self.seat_record(id, role, vec![kind]).context("record Worker event")
     }
 
-    /// The role's agent, started read-only with the declaration's Worker parameters if there is none; only its consult queue calls this.
+    /// The role's agent, started read-only with the declaration's Worker parameters, within OPEN, if there is none; only its consult queue calls this.
     async fn seat_agent(&self, id: &str, role: &str) -> anyhow::Result<Arc<Agent>> {
         let (meta, worker, mut closed, ended) = {
             let mut live = self.lock();
@@ -455,7 +455,7 @@ impl Sessions {
             let (tx, raw) = unbounded_channel();
             let conn = Connection::start_for(Some(id), true, &decl.command, &decl.worker.args, tx).await?;
             let mode = decl.worker.mode.as_deref();
-            let (res, options) = open_session(&conn, (&meta.dir, worker.acp.as_deref()), Policy::ReadOnly, Modes { main: mode, ..Modes::default() }, [&worker.role.model, &worker.role.level], (None, &BTreeMap::new()), Vec::new()).await;
+            let (res, options) = open_session(&conn, (&meta.dir, worker.acp.as_deref()), Policy::ReadOnly, Modes { main: mode, ..Modes::default() }, [&worker.role.model, &worker.role.level], (None, &BTreeMap::new(), &|_, _| {}), Vec::new()).await;
             self.record_catalog(decl.clone(), cat_ctx, options, false, None);
             match res {
                 Ok(opened) => Ok((conn, raw, opened, decl.worker.mode)),
@@ -468,7 +468,7 @@ impl Sessions {
             }
         };
         let (conn, mut raw, opened, worker_mode) = tokio::select! {
-            started = started => started?,
+            started = tokio::time::timeout(acp::OPEN, started) => started.unwrap_or_else(|_| Err(anyhow!("the Worker's agent did not start within {} s", acp::OPEN.as_secs())))?,
             _ = closed.wait_for(|c| *c) => bail!("session {id} removed while its Worker {role} started; the agent gets stdin EOF"),
         };
         let (to_seat, rx) = unbounded_channel();

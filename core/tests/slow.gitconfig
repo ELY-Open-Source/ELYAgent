@@ -2,7 +2,8 @@
 	path = ~/.gitconfig
 [filter "slow"]
 	clean = "sleep 2; cat"
+# A gate no test opens lets git go on after 2 minutes, so nothing is left behind.
 [filter "hold"]
-	clean = "touch .git/held; until [ -e .git/go ]; do sleep 0.1; done; cat"
+	clean = "touch .git/held; n=0; until [ -e .git/go ] || [ $n -ge 1200 ]; do sleep 0.1; n=$((n + 1)); done; cat"
 [filter "hold-out"]
-	smudge = "touch .git/held; until [ -e .git/go ]; do sleep 0.1; done; cat"
+	smudge = "touch .git/held; n=0; until [ -e .git/go ] || [ $n -ge 1200 ]; do sleep 0.1; n=$((n + 1)); done; cat"

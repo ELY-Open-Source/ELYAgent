@@ -82,6 +82,9 @@ fn moment(text: &str, now: Timestamp, zone: Option<&TimeZone>) -> Option<Timesta
 }
 
 #[cfg(test)]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

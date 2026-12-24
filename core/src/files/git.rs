@@ -342,7 +342,7 @@ fn new_link(path: &OsStr, target: &[u8]) -> Vec<u8> {
 }
 
 /// The diff git gives for the untracked `path`, which is no link to a folder.
-fn new_file(dir: &Path, path: &OsStr) -> Result<Vec<u8>, FilesError> {
+pub(super) fn new_file(dir: &Path, path: &OsStr) -> Result<Vec<u8>, FilesError> {
     let mut args = ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null"]
         .map(OsStr::new)
         .to_vec();

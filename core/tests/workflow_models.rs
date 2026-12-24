@@ -4,6 +4,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::workdir;
+use ely::acp::AcpError;
 use ely::agents;
 
 fn recorded() -> BTreeMap<String, Vec<String>> {
@@ -21,19 +22,38 @@ fn i27_builtin_workflow_models_are_in_the_recorded_catalogs() {
     }
 }
 
-/// I27: the recorded catalogs are what the installed claude, codex and agy offer today.
+/// I27: every model of the built-in workflow is in the catalog its agent offers today; an agent that is not installed or not logged in is skipped, saying so, and with every agent skipped the test fails.
 #[tokio::test]
 #[ignore = "runs the real installed claude, codex and agy CLIs"]
-async fn i27_recorded_catalogs_match_the_real_agents() {
+async fn i27_the_real_agents_offer_the_builtin_workflow_models() {
     let dir = workdir("i27-catalogs");
     std::fs::create_dir_all(&dir).unwrap();
     let decls = agents::builtin();
-    let mut live = BTreeMap::new();
-    for agent in recorded().keys() {
-        let decl = decls.iter().find(|d| d.id == *agent).unwrap_or_else(|| panic!("no built-in agent {agent}"));
-        let catalog = agents::catalog(decl, &dir).await.1.unwrap_or_else(|e| panic!("{agent}: {e}"));
-        live.insert(agent.clone(), catalog.models.into_iter().map(|c| c.id).collect::<Vec<_>>());
+    let (mut skipped, mut missing, mut checked) = (Vec::new(), Vec::new(), 0);
+    for role in ely::workflow::builtin().roles {
+        let decl = decls.iter().find(|d| d.id == role.agent).unwrap_or_else(|| panic!("no built-in agent {}", role.agent));
+        let model = role.model.unwrap_or_else(|| panic!("role {} names no model", role.name));
+        if let Err(e) = which::which(&decl.detect) {
+            skipped.push(format!("{}: not installed: {e}", role.agent));
+            continue;
+        }
+        match agents::catalog(decl, &dir).await.1 {
+            Ok(catalog) => {
+                checked += 1;
+                let ids: Vec<String> = catalog.models.into_iter().map(|c| c.id).collect();
+                println!("CHECKED {} ({}): {model}: {}", role.name, role.agent, ids.contains(&model));
+                if !ids.contains(&model) {
+                    missing.push(format!("{} ({}): {model} not in {ids:?}", role.name, role.agent));
+                }
+            }
+            Err(e @ AcpError::NeedsLogin(_)) => skipped.push(format!("{}: {e}", role.agent)),
+            Err(e) => panic!("{}: {e}", role.agent),
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(live, recorded(), "update core/tests/catalogs.json from the live catalogs");
+    for why in &skipped {
+        println!("SKIPPED {why}");
+    }
+    assert!(checked > 0, "no agent could be asked: {skipped:?}");
+    assert_eq!(missing, Vec::<String>::new());
 }
