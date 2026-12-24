@@ -18,7 +18,9 @@ if [ -z "${ANDROID_SDK_ROOT:-}" ] && [ -n "${ANDROID_HOME:-}" ]; then
   export ANDROID_SDK_ROOT="$ANDROID_HOME"
 fi
 
-if [ ! -f "$root/app/ext/ely-tailscale/prebuilt/android/jni/arm64-v8a/libtailscale.so" ]; then
+ts="$root/app/ext/ely-tailscale"
+lib="$ts/prebuilt/android/libtailscale.aar" # Built last, after every ABI.
+if [ ! -f "$lib" ] || [ "$ts/go/ely_bridge.go" -nt "$lib" ] || [ "$ts/go/ely_android.go" -nt "$lib" ] || [ "$root/scripts/build-libtailscale.sh" -nt "$lib" ]; then
   echo "Building libtailscale for Android..."
   bash "$root/scripts/build-libtailscale.sh" android
 fi

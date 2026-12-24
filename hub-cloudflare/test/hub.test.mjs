@@ -221,6 +221,23 @@ test("e2e: pairing page, CSRF/Origin rules, 8 MiB relay + oversize isolation, ha
     assert.equal(badLogin.status, 401);
     assert.ok((await badLogin.text()).includes("口令错误"));
 
+    // T209: a form body over 8 KiB is refused whatever its type, also when it comes chunked, without a Content-Length.
+    const multipart = `--b\r\nContent-Disposition: form-data; name="action"\r\n\r\nlogin\r\n--b\r\nContent-Disposition: form-data; name="secret"\r\n\r\n${secret}\r\n--b\r\nContent-Disposition: form-data; name="pad"\r\n\r\n${"x".repeat(64 * 1024)}\r\n--b--\r\n`;
+    for (const [type, big] of [
+      ["multipart/form-data; boundary=b", multipart],
+      ["application/x-www-form-urlencoded", `${formBody}&pad=${"x".repeat(64 * 1024)}`],
+    ]) {
+      const chunked = await fetch(`${server.baseUrl}/`, {
+        method: "POST",
+        redirect: "manual",
+        duplex: "half",
+        headers: { Origin: server.baseUrl, "Content-Type": type },
+        body: new Blob([big]).stream(),
+      });
+      assert.equal(chunked.status, 400, type);
+      await chunked.body?.cancel();
+    }
+
     const okLogin = await fetch(`${server.baseUrl}/?lang=en`, {
       method: "POST",
       redirect: "manual",

@@ -166,12 +166,19 @@ func TestElyHostname(t *testing.T) {
 func TestFilterPeersAndExpiry(t *testing.T) {
 	now := time.Now()
 	st := testStatus("alice@example.com", "Running", false)
-	_, list, err := filterPeers(st, now)
+	list, err := filterPeers(st, now)
 	if err != nil {
 		t.Fatalf("filterPeers: %v", err)
 	}
 	if len(list) != 1 || list[0] != (machine{ID: "ely-macbook", Name: "macbook", Online: true}) {
 		t.Fatalf("unexpected filtered machines: %+v", list)
+	}
+
+	// lookupPeer tells an offline machine from one that is not this login's.
+	for id, want := range map[string][2]bool{"ely-macbook": {true, true}, "ely-offline": {true, false}, "ely-other-user": {}, "phone-alice": {}, "ely-tagged": {}, "ely-shared": {}, "ely-expired": {}, "ely-workstation": {}, "ely-none": {}} {
+		if _, exists, online := lookupPeer(st, id, now); [2]bool{exists, online} != want {
+			t.Fatalf("lookupPeer(%s) = %v, %v, want %v", id, exists, online, want)
+		}
 	}
 
 	// Fresh NeedsLogin is not expired; NeedsLogin after prior login IS expired.
@@ -186,6 +193,59 @@ func TestFilterPeersAndExpiry(t *testing.T) {
 	st.Self.KeyExpiry = &past
 	if !detectExpired(st, true, now) {
 		t.Fatal("past KeyExpiry must be marked expired")
+	}
+}
+
+// T209: two nodes that share a name (a reinstalled machine's old entry) reach the one that is online, as the list shows.
+func TestLookupPeerPrefersTheOnlineNodeOfAName(t *testing.T) {
+	st := testStatus("alice@example.com", "Running", false)
+	for i := byte(0); i < 4; i++ {
+		st.Peer[makeKey(i)] = &ipnstate.PeerStatus{HostName: "ely-twin", UserID: st.Self.UserID, Online: i == 0, TailscaleIPs: []netip.Addr{netip.AddrFrom4([4]byte{100, 64, 1, i})}}
+	}
+	for range 100 {
+		peer, exists, online := lookupPeer(st, "ely-twin", time.Now())
+		if !exists || !online || peer.TailscaleIPs[0] != netip.MustParseAddr("100.64.1.0") {
+			t.Fatalf("lookupPeer = %+v, %v, %v", peer, exists, online)
+		}
+	}
+}
+
+// T209: when one end of a tunnel closes, the other end gets a normal close, not a cut connection.
+func TestRelayClosesTheOtherEndNormally(t *testing.T) {
+	for i := range 100 {
+		ends := make(chan *websocket.Conn, 2)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			ends <- c
+			<-r.Context().Done()
+		}))
+		dial := func() *websocket.Conn {
+			c, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			return c
+		}
+		left, right := dial(), dial()
+		done := make(chan struct{})
+		go func() { relayWS(context.Background(), <-ends, <-ends); close(done) }()
+		got := make(chan error, 1)
+		go func() { _, _, err := right.Read(context.Background()); got <- err }()
+		_ = left.Close(websocket.StatusGoingAway, "")
+		if err := <-got; websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+			t.Fatalf("round %d: the other end read %v", i, err)
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("relay did not end within 3s")
+		}
+		_ = right.CloseNow()
+		srv.CloseClientConnections()
+		srv.Close()
 	}
 }
 

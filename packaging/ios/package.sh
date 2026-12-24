@@ -17,7 +17,9 @@ for f in dist.key dist.cer ely-appstore.mobileprovision; do
 done
 mkdir -p "$dist" "$root/.tmp"
 
-if [ ! -f "$root/app/ext/ely-tailscale/prebuilt/ios/libtailscale.a" ]; then
+ts="$root/app/ext/ely-tailscale"
+lib="$ts/prebuilt/ios/libtailscale.a"
+if [ ! -f "$lib" ] || [ "$ts/go/ely_bridge.go" -nt "$lib" ] || [ "$root/scripts/build-libtailscale.sh" -nt "$lib" ]; then
   echo "Building libtailscale for iOS..."
   bash "$root/scripts/build-libtailscale.sh" ios
 fi

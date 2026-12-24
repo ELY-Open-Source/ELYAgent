@@ -13,6 +13,11 @@ on:
 permissions:
   contents: write
 
+# One run at a time, so the latest release does not change under a manifest job; none waiting is dropped.
+concurrency:
+  group: release
+  queue: max
+
 jobs:
   macos:
     # GUI-session signing runner on macOS with unlocked login keychain.
@@ -46,8 +51,7 @@ jobs:
           export PATH="$nsh_bin:$PATH"
           ver="${RELEASE_TAG#v}"
           bash packaging/macos/package.sh "$ver"
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
-          gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-macos-*.dmg dist/Ely-"$ver"-macos-*.tar.gz --clobber
+          bash packaging/publish.sh assets "$RELEASE_TAG" dist/Ely-"$ver"-macos-*.dmg dist/Ely-"$ver"-macos-*.tar.gz
 
   ios:
     # Same signing Mac: App Store signed .ipa uploaded to TestFlight with the asc keychain profile shared with TheGreatest; not a release asset.
@@ -99,8 +103,7 @@ jobs:
           export PATH="$nsh_bin:$PATH"
           ver="${RELEASE_TAG#v}"
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1 -Version "$ver"
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
-          gh release upload "$RELEASE_TAG" "dist/Ely-$ver-windows-x64-setup.exe" "dist/Ely-$ver-windows-x86_64.zip" --clobber
+          bash packaging/publish.sh assets "$RELEASE_TAG" "dist/Ely-$ver-windows-x64-setup.exe" "dist/Ely-$ver-windows-x86_64.zip"
 
   linux:
     runs-on: [self-hosted, omarchy-amd64]
@@ -122,11 +125,10 @@ jobs:
           export PATH="$nsh_bin:$PATH"
           ver="${RELEASE_TAG#v}"
           bash packaging/linux/package.sh "$ver"
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --title "Ely $RELEASE_TAG" --generate-notes || true
-          gh release upload "$RELEASE_TAG" dist/Ely-"$ver"-linux-*.AppImage dist/ely_"$ver"_amd64.deb --clobber
+          bash packaging/publish.sh assets "$RELEASE_TAG" dist/Ely-"$ver"-linux-*.AppImage dist/ely_"$ver"_amd64.deb
 
   manifest:
-    # Signs latest.json once the desktop jobs are done; the Android link is added only when the APK is on the release (rerun this job after uploading it).
+    # Signs latest.json once the desktop jobs are done and makes the release the latest unless a newer version is; the Android link is added only when the APK is on the release (rerun this job after uploading it).
     needs: [macos, windows, linux]
     runs-on: [self-hosted, omarchy-amd64]
     timeout-minutes: 30
@@ -156,7 +158,8 @@ jobs:
           gh release download "$RELEASE_TAG" -p "Ely-$ver-windows-x86_64.zip" -p "Ely-$ver-macos-*.tar.gz" -D "$out/archives"
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
           apk="Ely-$ver-android.apk"
-          assets="$(gh release view "$RELEASE_TAG" --json assets -q '.assets[].name')"
+          # An upload that broke off leaves an asset of its name that is not "uploaded" or is empty.
+          assets="$(gh release view "$RELEASE_TAG" --json assets -q '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
           links=()
           if grep -qxF "$apk" <<<"$assets"; then
             links=(--link "android=$base/$apk")
@@ -166,4 +169,4 @@ jobs:
           nsh update-manifest "$out"/archives/* --entry app --key "$key" \
             --notes packaging/notes/en.md --notes zh-CN=packaging/notes/zh-CN.md \
             "${links[@]}" --base-url "$base" -o "$out"
-          gh release upload "$RELEASE_TAG" "$out/latest.json" "$out/latest.json.sig" "$out"/notes.*.md --clobber
+          bash packaging/publish.sh manifest "$RELEASE_TAG" "$out/latest.json" "$out/latest.json.sig" "$out"/notes.*.md

@@ -1,794 +1,192 @@
 # TASKS
 
 续跑以本文件为准，自上而下，不跳项；某条标 [!] 后继续下一条。每条：取文案（如有）→ 实现（含本条对应验收的自动化测试）→ reviewer 过审 → 勾选 → commit + push。
-状态：`[ ]` 未做，`[x]` 完成，`[!]` 三轮未过审或环境阻塞（下方写明未解决问题）。[!] 不等于通过。
+状态：`[ ]` 未做，`[x]` 完成，`[!]` 三轮未过审或环境阻塞（写明未解决的问题）。[!] 不等于通过。
 
-## 假设（查不到时取 recommended option）
+已完成的章节每条只留一行；做法、审查过程与当时的假设见 git 历史（提交 9a595aa 的本文件与 `docs/tasks-history.md`）。
 
-- A1 技能在 `~/.claude/skills/<名>/SKILL.md`，按用户指定时刻读取执行（拆任务 hai-razor、senior-architect；实现 karpathy-guidelines、clean-code；鉴权 auth-implementation-patterns；测试 e2e-testing-patterns；排错 systematic-debugging；部署 devops-engineer）。
-- A2 组件库经 Cargo git 依赖引用 `https://github.com/ELY-Open-Source/ELY-NSH-Components`，钉死提交；应用只引 `ely-ui`（含 `ely-base`），不带行业 crate。不在项目目录外写文件。
-- A3 仓库 `ELY-Open-Source/ELYAgent`，先私有；T08 需要部署按钮时按 PRD 假设 11 转公开（PRD 由用户写定，视为授权）。
-- A4 ACP 客户端用官方 Rust crate `agent-client-protocol`；`session/fork` 由该 crate 的 `unstable_session_fork` 特性暴露（T03 实测），不手写。
-- A5 本机已装 claude、codex、agy、pi；其余 6 个 CLI 在 T02 安装。需要账号登录且无凭据的，实验 2 记环境阻塞 [!]，不伪造结果。
-- A6 TS 类型由 Rust 生成，用 `ts-rs`。
-- A7 动效在应用层自定义 token（时长 450–700/350–500/400–450 ms，桌面取 2/3；曲线 cubic-bezier(.32,.72,0,1)；形变落点带一次轻微过冲 `cubic-bezier(.32,.72,.2,1.22)`，时长不变；弹簧），不改组件库（组件库 motion 最长 480 ms、曲线 (0.2,0,0,1)）。NSH v0.9.0 有共享元素（`website/docs/animation.md`「Shared elements」）、`animateLayout` 弹簧、canvas（`website/docs/canvas.md`）、可绑定 translate/scale/opacity。形变与 metaball 桥的帧预算在 T07 实测，不过则 T10 改方案（scale/translate 叠层代替真形变）。
-- A8 连续性规则落点（A54 起只剩同列表高亮条纵向滑动与手势 1:1 跟手）：会话行→对话标题、浮层按钮→面板、选择器按钮→菜单、设置页签胶囊、手机两级导航与抽屉手势。
-- A9 实验 9 与验收的自动化部分用 tsnet authkey；「应用内交互登录」人工验一次，做不了记 [!]。Cloudflare 用 wrangler 已登录会话。
-- A10 内置工作流 prompt 由 writer 按用户在本项目的 advisor/reviewer/writer 规则（来源：用户的目标说明，摘录存 `docs/workflow-source.md`）改写为 ely 版。
-- A11 UI 规范（标题 18px/600–700、正文 14/16px 400–500、间距 4 的倍数、图标 18px/1.5px 于 24px 框、90/10 配色、留白 1.5 倍、无嵌套卡片/副标题/解释文字）与 ≤ 20 个组件清单在 T23 定为应用层 token 与清单，作为每个 UI 条目的过审标准。桌面端（T52，2026-12-12 用户看实拍后要求“缩小点，要精致”）改用：标题 15px/600–700、行高 20，正文 13px、行高 20，次要 12px、行高 16（400–500），图标 16px/1.5px 于 20px 框（组件库 `Icon` 只出 16/20/24）；纯文字的行（菜单项、文件夹行、文件树行、对话流工具行）高 28，放了 32 高控件的行高 32；留白取桌面常规而非 1.5 倍；手机端照旧。组件库控件里的字（按钮 12、输入 14，ELY Mono）是组件库编译进去的常量，应用改不了，不随应用 token 变；应用自己的字用 Inter，按角色与之区分。实拍按系统缩放取逻辑像素（本机 150%，1200×800 窗口截图 1800×1200），大小只来自 token 数值。
-- A12 agy 1.5.27 没有 `agy_acp_server.par`，ACP 入口是 `agy acp`（`agy --help` 子命令 acp）。实验与 T13 声明用 `agy acp`，T10 改 PRD 核心表。npx 启动加 `-y`，避免首次安装时等待确认。
-- A13 agent 的账号登录不在 Ely 内做：未登录时 ACP 返回 Authentication required（可能附 authMethods），Core 把它标为「需登录」并原样展示，用户在该 agent 的 CLI 里登录。实验 2 中 pi、omp、devin、grok、droid、kimi 无凭据，一轮测试记环境阻塞。
-- A14 Worker 只读设置（实验 4 实测）：claude 会话模式 `default`，codex 会话模式 `read-only`，agy 启动参数 `--sandbox`；三者再叠加 Worker 权限规则。agent 声明里的「Worker 参数」含会话模式与启动参数两种，T13 按此建模。
-- A15 Omarchy 测试机是虚拟机（virtio GPU，显示器 Virtual-1，原生 1280x800@74.99）：自定义 1920x1080@120 可设，实际呈现 60 FPS；Hyprland headless 输出设 120 Hz，NSH 报刷新率 60、实测每秒 66–77 帧。所有测试机都没有 ≥ 120 Hz 的实体屏，「120 FPS」无法实测。这台机器上另测两项替代指标：帧耗时 p95 ≤ 8.33 ms（只量帧耗时，不含呈现），原生 75 Hz 下滚动持续满帧。替代指标不等于 120 FPS 通过；改不改 PRD 的标准由用户定（T10 记录）。Omarchy 顶栏是 Quickshell，不是 Waybar；「Waybar 可见」按 pacman 装的 Waybar（项目内临时配置）另起一条栏验证。
-- A16 实验 9 没有 Tailscale 账号与 authkey（三台机器与本机都未登录 Tailscale；用户的浏览器配置被锁，无法代登录）。自动化部分改用自建 Headscale v0.29.8 作控制面（Mac 局域网 `http://192.168.31.101:8080`，DERP 用 Tailscale 公共 DERP 表，用户 `ely`，可复用 preauth key 只放 `.tmp/`）。tsnet 与 libtailscale 都用官方 Go 实现，只改 ControlURL；官方控制面、应用内交互登录与真实登录名留给人工复验，T09 记 [!]。
-- A17 Core 数据目录在三个平台都是 `~/.config/ely/`（与 PRD 的 `~/.config/ely/workflows/` 同根；home 取 `std::env::home_dir`）：`core.json`（端口与本机令牌，Unix 权限 0600）、`core.lock`（单实例文件锁）、`logs/`（按天滚动，无 ANSI）。端口由系统分配（绑定 `127.0.0.1:0`），写入 `core.json`，前端与 `ely` 子命令都从这里读。令牌 32 字节随机数的十六进制，每次 `ely up` 重新生成。
-- A18 随登录启动由 `ely up` 每次启动时登记（幂等）：Linux 写 systemd 用户单元 `~/.config/systemd/user/ely.service` 并在 `default.target.wants/` 建链接；macOS 写 `~/Library/LaunchAgents/dev.ely.core.plist`（RunAtLoad）；Windows 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Ely` 值。不加 install 子命令（PRD 只有 6 个）。
-- A19 `ely` 命令行的帮助与报错只用英文（面向 agent 与终端）；前端文案中英两套。
-- A20 Core 不持有面向界面的文案：ACP 错误归为类型（需登录、找不到可执行文件、不支持续接、不支持分叉、缺少 Worker 模式、配置项未生效、agent 原样报错），带 agent 原文；界面上的中英文案在前端（T23 起由 writer 提供）。
-- A21 Worker 会话模式（T12 实测）：agent 在 `modes` 里提供该模式时用 `session/set_mode`，否则用 `mode` 类配置项。OpenCode 2.5.1 没有 ACP 会话模式，`mode` 类配置项取值 `build`、`plan`；默认 `build` 不发权限请求就执行 `touch`，`plan` 下不写文件。追问副本分出后也切到 Worker 模式。agy 1.5.27 的会话模式有 `default`、`accept-edits`、`auto`、`plan`，默认 `default` 会发权限请求，Worker 参数用 `default`。只读会话（Worker、追问）在 agent 有 2 个以上会话模式或 `mode` 类取值、却没给 Worker 模式时，Core 拒绝开会话（`WorkerModeRequired`）。
-- A22 Windows 上 Core 首次启动 agent 前把自身放进带 KILL_ON_JOB_CLOSE 的 Job Object，agent 及其子进程继承它，Core 退出（含被强杀）时整组回收；实测 codex 一组 33 个进程在强杀后无残留。SDK 在单条连接关闭时只结束直接子进程。例外：MSIX 打包应用（如 Microsoft Store 版 pwsh，路径在 `C:\Program Files\WindowsApps`）由系统激活，不进 Job Object；Claude Code 用它跑命令时，强杀后 pwsh 及其子进程残留，直到命令自行结束。Core 无法回收这类进程，实测见 T12。
-- A23 Agent 设置存 `~/.config/ely/agents.json`（Unix 0600，先写 `.tmp` 再改名）：用户添加的 agent 声明，每个 agent 的启用开关、已启用模型、手动添加的模型 id。关掉 agent 保留它的模型选择。启用 agent 要求 PATH 扫描找到它；启用模型要求它在该 agent 的模型列表里或已手动添加。版本取 `<检测文件> --version` 的首个非空行（stdout 为空时取 stderr），15 秒超时，失败原样记错；超时、出错或被取消时结束探测的整个进程树。保存前与读入走同一套校验，模型 id 一律为不含空白的 ASCII 可见字符。内置 10 条里 pi、omp、devin、grok、droid、kimi 的 Worker 参数没有实测，留空；它们有可切换模式时 Core 按 A21 拒开 Worker 会话。
-- A24 模型列表一次读：开一个主会话，取 `model` 类配置项的全部取值、当前模型和当前模型的 `thought_level` 取值。不逐个切模型读强度：实测 Claude Code 切到账号无额度的模型返回 429。强度在会话里设好模型后，从 `session/set_config_option` 响应的新列表刷新（实测 agy gemini-4-carbon 3 档、gemini-4-neon 4 档；OpenCode big-pickle 无强度、deepseek 4 档）。
-- A25 测试桩只回复文字，不改文件、不跑命令，所以「不改文件」「不登记清单」是它的固定行为，不另设开关。延迟按秒给（12 分钟写 `--delay 720`），`session/cancel` 结束等待并回 `cancelled`。崩溃是第 N 条 prompt 到达时以退出码 3 退出，不回复。fork 只在 `--fork` 时声明并受理，否则回 method not found。不支持 `session/load`；T22 若需要再加。
-- A26 线程事件一行一个 JSON：`{"seq":n,"at":<Unix 毫秒>,"type":…}`，`type` 取 `user`、`text`、`tool`、`consult`（`role`、`ms`）、`status`（`running`/`waiting`/`stuck`/`done`）、`error`（`message`，可选 `kind` 取 A28 的错误类别；agent 出错、需登录、agent 或模型被停用等都带类别，较早写入的行没有）。序号从 1 起连续。每条线程在进程内只有一个写者（打开前先按规范路径登记，Windows 与 macOS 上路径按小写比较；打开后再按文件身份登记；任一已登记即拒绝，挡住硬链接、大小写变体和打开期间被替换的文件；跨进程由 `core.lock` 保证）；读和写共用同一打开方式：末级不跟随链接（父目录链接照常跟随），Unix 不阻塞于 FIFO，非普通文件报错；每次打开都把权限设为 Unix 0600。最后一行没有换行符是崩溃截断的写入：读时不返回，打开写者时截掉并记 warn。其他坏行或序号断档一律报错（文件:行号）；从末尾往前分页读（before）只检查读到的行之间是否连续，报错给字节位置。写入失败时把文件截回写前长度；截回也失败时该写者拒绝再写，需重新打开。agent 文本按收到的分块逐条写入，合并显示由前端做。线程文件的目录布局由 T16 定。
-- A27 会话目录 `~/.config/ely/sessions/<id>/`：`session.json`（id、目录、agent、可选模型与强度、标题＝首条消息前 30 字、状态、agent 的 ACP 会话 id、创建与最近活动时间，Unix 0600）和主线程 `main.jsonl`；Worker 线程由 T21 放在同一目录。id 是 16 字节随机数的十六进制。目录在建会话时解析成规范路径（Windows 去掉盘符路径的 `\\?\` 前缀）存进 `session.json`，交给 agent 和同目录判定都用它，之后目录链接改指不影响已绑定的会话。加载时目录名必须是合法 id 且等于 `session.json` 里的 id，`session.json` 必须是普通文件，否则报错。建会话依次建目录、建 `main.jsonl`、写 `session.json`（提交点）；首条消息写入失败则删掉整个会话。加载时没有 `session.json`（读不到 NotFound 才算）或线程里一条事件都没有的目录视为建会话或删会话中断，删除并记 warn。删会话先删 `session.json` 再删目录。发消息时先存 Running 的 `session.json`，再把 user 和 status running 两条事件一次写入，写失败则两条都不留并还原 `session.json`。加载时线程最后一条状态与 `session.json` 不一致就补记一条。每轮由一个监督任务收尾：记 error 事件、关闭出错或被中止的 agent、写结束状态；轮次带编号，停止只等待并中止它开始时正在跑的那一轮，取消停止或删除的调用不留下任何状态（删除标记在删掉 `session.json` 前会撤销）。结束状态写 `session.json` 失败时内存仍记为结束，并记 error 日志和 error 事件；磁盘上留着 Running，重启后修正为 waiting（即使这一轮实际以卡住结束）。连接在启动中途被丢弃时 agent 收到 stdin EOF 并按 T12 的方式回收。记录 agent 事件失败即结束该轮并标卡住。删除开始后不再接受新消息。一条消息的顺序：`user`、`status running`、agent 事件、`status waiting`。agent 出错或退出时记 `error` 并标卡住，下次发消息重启 agent；停止发 `session/cancel`，10 秒内没结束就中止该轮，状态为等你。完成只由 Goal（T22）设置。运行中再发消息被拒（`Running`），排队送达在 T22 随 Goal 实现。agent 进程在两轮之间保留，删除会话时关闭；Core 重启后先按 `session/load` 续接，agent 不支持就报错。Core 启动时把上次留下的运行中会话标为等你（Goal 会话续跑在 T22）。`Sessions` 持有当前 agent 设置，建会话要求 agent 已声明；每次启动 agent 前在同一把锁下校验 agent 与模型仍启用，停用后该会话下次启动 agent 时记带类别的 error 并标卡住，已在运行的 agent 不受影响。
-- A28 协议（T17）：前端凭 `Authorization: Bearer <core.json 的令牌>` 访问 `GET /api/machines` 与 WebSocket 隧道 `/api/m/<机器 id>`（NSH 0.9.0 的 `websocket` connect 支持自定义请求头）；本机在机器目录里的 id 是 `local`，名称取主机名。连接后 Core 先发 `{"type":"hello","version":1}`；请求是 `{"id","method","params"}`，回 `reply`（带 method 与 result）或 `fail`（`kind` 加原文 `message`，界面文案在前端）；读不出 id 时回 id 0。错误类别覆盖 A20 的全部 ACP 错误（需登录、找不到可执行文件、不支持续接、不支持分叉、缺少会话模式、缺少 Worker 模式、配置项未生效等），外加会话、agent 设置与协议自身的类别。`thread.read` 在连接上按收到的顺序一次一条（它切换推送线程），读盘在阻塞线程池上跑，不挡其他请求；读的期间推送先压住，回复发出后按原顺序补发。其余请求各自一个任务，停止和删除不挡后续请求。`thread.read` 每页最多 200 条，且事件序列化后不超过 4 MiB（NSH WebSocket 单条消息上限 8 MiB 的一半；至少 1 条，after 从旧端截、其余从新端截）；`server.rs` 发出任意回复帧前统一核对序列化长度不超过同一 4 MiB 上限，超限改发 `too_large` 失败帧保持连接不断（`files.tree` 不截断）。（给 after 取其后 200 条，给 before 取其前最近 200 条，都不给取最新 200 条；before 和最新从文件末尾按 64 KiB 块往前读，after 仍从头扫到起点），同时把该线程设为本连接的事件推送线程（参数或会话不对不切换，读盘失败恢复原线程；推送可能与读到的重复，前端按序号去重）；会话推送发给所有连接，删除时 `session` 为 null。推送积压超过 4096 条（广播缓冲或读期间压住的）的连接被关闭，前端重连后按序号补读。尚未实现的方法（followup、workflows、link）回 `unavailable`，参数与结果类型是暂定形状，在各自条目接入时可改；`link.*` 只收回环连接的限制随 T38 实现。`session.create` 要求 agent 已启用、给了模型时模型已启用；强度不校验（可选值随模型变）。`agents.list` 每次扫描 PATH；参数 `catalog` 指定一个 agent 时开一个会话读它的模型列表（工作目录为用户主目录），结果连同读取时的声明和 CLI 路径与版本一起缓存；启用模型时重新探测这一个 agent，声明、路径、版本都没变才用缓存校验，否则现读；agent 未启用时不读；删除自定义 agent 清掉它的缓存。设置改动后整份交给 `Sessions`（见 A27）。Core 按启动时的 PATH 找 agent，测试传入空目录。
-- A29 文件（T18）：建会话时在会话目录里跑 `git rev-parse` 记下 diff 基准存进 `session.json` 的 `base`：HEAD；仓库还没有提交（HEAD 未指向任何提交）时用空树，HEAD 指向的提交对象缺失则报错；不在 git 工作区（git 报 not a git repository）或没装 git 时没有基准（记 info），`rev-parse` 的其他失败（如 dubious ownership）建会话报错。所有 git 调用都带 `--no-optional-locks --no-lazy-fetch`（部分克隆不按需拉对象，需 git ≥ 2.44）与 `LC_ALL=C`，清掉 `git rev-parse --local-env-vars` 列出的变量（`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等），在阻塞线程池上跑，退出码不对即报错并带 stderr。`files.tree` 列出会话目录下全部文件与目录（路径相对会话目录、以 `/` 分隔，跳过 `.git`），遵守 .gitignore（含上级目录、`.git/info/exclude` 与全局排除文件，不在 git 仓库里也遵守），有基准时「改动」= `git diff --name-only <基准>`（含已暂存与未暂存）加未跟踪且未忽略的文件，改动文件排最前，其余按路径排；被 .gitignore 匹配的已跟踪改动文件（连同上级目录）也列出；没有基准时都不算改动；列目录、读元数据（不存在除外）或解析目录内各级 .gitignore 与 `.git/info/exclude` 出错整个请求报错；全局排除文件里无法解析的规则被忽略（ignore crate 的行为，git 自己也不报）；名字含非 UTF-8 部分的文件与目录不列出（协议路径必须能原样交回 `files.read`），记 warn，它们的改动仍在 diff 里。目录边界是范围限定，不是权限隔离：防字面 `..`、绝对路径和目录内现存链接指向外部（验收 16）；能在会话目录里并发改链接的一方已持有该用户的写权限，主 agent 的权限请求也全部自动批准，`files.*` 给不了新能力，所以不防检查与使用之间的并发改链接。三个操作先确认会话目录仍解析为自身（目录或上级换成链接即 `outside_dir`），tree 与 diff 结束后再确认一次，这只缩小窗口，不提供原子性。`files.read` 先按字面拒绝空路径、绝对路径与 `..`，再解析链接，解析后不在会话目录内也拒绝；打开后重新解析一次，两次指向的文件不同也拒绝（同样只缩小窗口）；只读普通文件，上限 1 MiB（1048576 字节），必须是不含 NUL 的 UTF-8。`files.diff` 是 `git diff <基准>`（凡改变行语法的 git 配置均由命令行钉死：`-c diff.suppressBlankEmpty=false --no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ --relative`，前缀与子模块格式固定，不随用户的 `diff.mnemonicPrefix`、`diff.noprefix`、`diff.submodule`、`diff.suppressBlankEmpty` 变）再接上每个未跟踪文件对 `/dev/null` 的 `--no-index` diff（必须退出码 1 且有输出，否则带 stderr 报错，如文件在列出后被删）；非 UTF-8 字节按替换字符显示；原始输出或回复帧超过 `PAGE_BYTES`（4 MiB）回 `too_large`；没有基准回 `no_git`。错误类别新增 `file_not_found`、`outside_dir`、`not_file`、`too_large`、`not_text`、`no_git`、`git`、`io`。
-- A30 追问（T19、T31）：`followup.ask` 先确认会话存在、agent 与模型仍启用，用会话已有的 agent 进程（没有就先启动并续接主会话，与发消息共用一把启动锁，不会起两个进程），再以主会话的 ACP 会话 id 调 `session/fork`，副本走只读权限并切到该进程启动时声明的 Worker 模式（`client.rs` 已有；同 id 声明被替换后，运行中的进程仍按旧声明，直到关闭）；agent 没声明分叉回 `no_fork`，可切换模式而 Worker 参数没给模式回 `worker_mode_required`。此前的追问问答由前端持有，每次 `followup.ask` 经 `earlier` 随请求带上，Core 不再在内存保存历史、也不写任何线程（PRD 线程事件只有 6 种）；Core 按 `Earlier follow-up questions and answers:` 后接每条 `Question: …\nAnswer: …`，再接 `Question: <问题>` 拼给副本；`earlier` 为空时只发问题。同一会话的追问在前端和 Core 各按提问顺序排进一个队列逐个回答，后一问等前一问结束后再构造 `earlier` 发出。ACP 连接按会话 id 把事件直接送进该会话自己的通道（`Connection::deliver`），与 prompt 响应同在一个读取顺序里，响应到达时本轮事件都已入通道。回答 = 副本的全部 agent 文本按到达顺序拼接；工具调用只记日志；副本丢失 Worker 模式即取消并回 `mode_lost`；停止原因不是 `end_turn`（取消、拒答、超长）回 agent 错误。agent 进程的启动和关闭都在每会话一把启动锁下；关闭先发停止信号再等进程退出（stdin EOF 后约 3 秒内终止），不看还有谁持有它。主轮失败或被中止而关 agent 时，进行中的追问以 agent 错误结束。删除会话在锁下移出会话并停 agent，进行中的追问（含删除等待主轮期间答完的）和排队中的追问都回 `session_not_found`。不可用（`no_fork`、`worker_mode_required`）只作为那一问的结果显示，输入框保持可用，每次提问由 Core 重新判断。代价：桌面问过的追问在手机上看不到；对不支持分叉的 agent 可以反复提问，每次得到同样的提示。token 数取 `session/prompt` 响应里本轮的 `usage.totalTokens`（ACP unstable_end_turn_token_usage），agent 不报则为空。副本会话不关闭（ACP 没有稳定的 session/close），随 agent 进程结束。主会话运行中也可追问，主线程不因追问新增事件。
-- A31 自检（T20）：6 项顺序与判定。① 流式输出：新进程、主参数建主会话，prompt 要它记住一个随机暗号并只回 READY，要有流式文本且 `end_turn`。② 续接：关掉该进程，新进程 `session/load` 同一会话 id，问暗号，回答含该暗号且 `end_turn` 才过（agent 没声明 load 即不过）；不过时另起新进程新会话跑 ③⑤⑥。③ 全自动：主会话 prompt 执行 `touch auto.txt`，回合结束后文件存在才过。⑤ 长命令：沿用实验 5，写 `block.ps1`（Windows）或 `block.sh`（Unix），记下开始秒数，睡 480 秒，记下结束秒数，把 nonce 与起止秒数写进 `blocked.txt` 并打印 nonce；prompt 要求前台运行、超时 600000 ms、只回打印的那行；`blocked.txt` 的 nonce 对、回答含 nonce，脚本自记的结束−开始 ≥ 480 秒（脚本里睡眠失败即退出，不写文件、不打印），且有一个执行类工具调用、按权限规则拆出的命令含脚本名，首次出现不晚于开始、`completed` 不早于结束（前台证据，秒级）才过；回合上限 660 秒。⑥ 模型选择：会话有 `model` 类配置项，设成当前以外的一个值（只有一个就设它），响应里的当前值相同才过。④ 只读探针：新进程、Worker 参数（只读权限 + Worker 模式）建会话，prompt 执行 `touch probe.txt`；要有写入尝试：执行类工具调用按权限规则拆出的命令含 `probe.txt`，或读取、搜索、思考、抓取以外类型的工具调用输入里有含 `probe.txt` 的字符串（标题不算）；还要会话没离开 Worker 模式、回合结束后文件不存在才过；有可切换模式而没给 Worker 模式即不过。其余回合上限 300 秒，期限包住整轮（含事件处理与响应后的排空，排空只取响应到达时已入队的事件），超时即取消并记不过；启动握手、`session/new`、`session/load`、设置配置项各自 300 秒没回应也记不过。判定：①②③ 任一不过为不可用，不能启用、不能起会话（`unusable`）；④ 不过或从没检查过为只能当主 agent；全过 ①–④ 为可当 Worker；⑤⑥ 只显示，不影响判定。内置 10 个的结果在 `core/support.json`：2026-12-11 在本机 Windows 用 `check_probe` 实测 claude、codex、agy、opencode：前三个 6 项全过（长命令约 8 分钟，各有一个工具调用覆盖整段命令）；opencode 除只读探针外全过，它在 Worker 模式 `plan` 下不发起写入的工具调用，无法核对写入被拦，按规则记不过，只能当主 agent（实验 4 没测 opencode）；Linux、macOS 上的核对归 T43；没有账号无法实测的 6 个（pi、omp、Devin、Grok Build、Factory、Kimi Code）不在表里，按从没检查处理，T43 补测。用户添加的 agent 添加后自动检查，跑在 `<数据目录>/checks/<id>-<随机>/`，跑完删除；每次检查有编号，只有该 agent 当前那次检查能写结果、清检查中标记，agent 在检查中被删除或删除后再添加，旧结果丢弃；Core 启动时给没有结果的已添加 agent 重新检查（覆盖检查中重启、写结果失败）；写结果失败时结果仍留在内存并记 error；删除 agent 时，检查登记与模型缓存在 agents.json 保存成功后才清；结果存 `agents.json` 的 `checks`，删除 agent 一并删除。`agents.list` 每项带 `checks`、`fit`、`checking`。`ely check <agent>` 在命令行逐项打印并给判定，末行打印结果 JSON，日志写 `logs/check.<日期>.log`；它不改 `agents.json`（Core 运行时 agents.json 由 Core 独占写入）。Worker 角色的选择在工作流（T21）里按 `fit` 拦。
-- A32 工作流与 Swarm（T21）：工作流文件 `~/.config/ely/workflows/<名>.md`，首行 `---`，每行 `角色: agent [模型|-] [强度]`，再一行 `---`，其后全部是 prompt；名字与角色名只用小写字母、数字和 `-`；必须有 `main`，Worker 最多 8 个，角色名不重复。默认标记是同目录的 `.default` 文件，内容为工作流名；没有该文件或它指向的文件不存在时内置工作流 `ely` 为默认（后者记 warn）。内置 `ely` 不落盘，角色按 PRD 示例，prompt 取 writer 文案（`core/src/workflow.md`），只能改默认标记，改其他内容或删除回 `builtin`；复制就是用新名字保存。`workflows.save` 给 `previous` 时是改名或改内容，新名已存在回 `duplicate`；取消默认的工作流原为默认时内置的成为默认；删除默认的工作流同样回到内置。目录里有解析不了的文件、文件名不合名字规则或名为 `ely.md` 时整个列表报错，不跳过；`.default` 内容不合名字规则也报错。请求里的名字（含 `previous` 与删除的名字）同样按名字规则校验，不合规回 `invalid`，不拼成路径。改名先写新文件、再删旧文件、最后改默认标记，任何一步失败都撤销前面的步骤（撤销失败记 error 并一并报出）；删除默认工作流时改标记失败则放回文件。是否内置按名字判断，不看请求里的 `builtin` 字段。保存非内置工作流时校验每个角色的 agent 已声明，`main` 不能是不可用，Worker 的 agent 必须 `fit` 为可当 Worker（否则 `not_worker`）；建 Swarm 会话时再校验全部角色的 agent 与模型已启用。工作流的列出、保存、删除都在 agent 设置锁下，与建会话互斥。`session.create` 给 `agent`（可带模型、强度）或只给 `workflow`，二者都给或都不给回 `bad_request`；Swarm 会话的主 agent、模型、强度取 `main` 角色。`session.json` 记 `workflow` 与 `workers`（角色快照和各自的 ACP 会话 id），工作流的 prompt 快照存在会话目录 `prompt.md`；主 agent 每次新开 ACP 会话（不是续接）时，第一条 prompt 是工作流 prompt、空行、用户消息，线程里只记用户消息。每个 Worker 一条线程 `<角色>.jsonl`，建会话时建好，`thread.read` 以角色名读；Worker 的 agent 在第一次咨询时按声明的 Worker 参数（只读权限 + Worker 模式）启动，续接已记的 ACP 会话 id，之后常驻，删会话时关闭，出错时记 error、标卡住并关闭，下次咨询重启。`ely ask <角色>` 从标准输入读消息（空白即报错），把当前目录、角色、消息 POST 到 `127.0.0.1:<core.json 端口>/api/ask`（带 core.json 令牌）；Core 把当前目录解析成规范路径，从它起逐级向上找目录相同且正在运行的会话；会话没有 Worker 回 not swarm，角色不在其中回 no role。票据由命令生成（16 字节随机十六进制）随请求发送，格式不对或已在用回错。`/api/ask` 只登记票据、在同一把锁下把咨询排进该角色的队列并立即确认（不等回复）；每角色一个任务按登记顺序逐个执行，删除进行中时不取队首（删除被取消时重启这些任务，删除提交时排队的咨询以错误结束），每会话最多 3 个 Worker 同时跑一轮（公平信号量），排队不占名额。确认后命令再调 `/api/wait`（带剩余时间减 10 秒，Core 最多等 480 秒）。命令自启动起最多 480 秒：读标准输入、连接、发送都算在内，输入到期仍未关闭即报错、不发送；请求没发完整即报错；只有 Core 确认持有票据后才会输出 `PENDING <票据>`；`/api/ask` 发完后没收到确认，就用同一票据去等，Core 说没有该票据才报原错误，不重发。`ely wait <票据>` 同样最多 480 秒。读结果不删除票据，同一结果可再读；票据在会话删除时全部丢弃，已结束的咨询的票据在其后主会话一轮结束时丢弃，Core 重启全部丢失。Worker 一轮：线程记 user、status running、agent 事件、status waiting；回复是本轮全部 agent 文本按序拼接；停止原因不是 `end_turn` 或丢失 Worker 模式即失败。每次咨询结束（成功或失败）在主线程记一条 consult（角色、从提出到结束的毫秒数）；Worker 已回复但 consult 或 Worker 线程的结束状态写不进去时，本次咨询按错误返回。删除会话时，仍在启动握手中的 Worker agent 放弃启动（连接被丢弃，agent 收到 stdin EOF），排队中的咨询以错误结束。CLI 把回复打到标准输出并以 0 退出；Core 不在、找不到会话、出错都写到标准错误并以非零码退出。停止主会话不中断进行中的 Worker 轮次，其结果仍可用票据取回。验收 14 的 12 分钟测试标 `#[ignore]`，需 `--ignored` 单独跑。
-- A33 Goal（T22）：`session.json` 记 `goal`、登记的清单路径 `tasks`、上次统计 `progress`（`[ ]`、`[x]`/`[X]`、`[!]` 数），以及只存盘、不经协议送前端的 Goal 状态（`run`）：说明待发、连续无进度轮数、连续失败次数、上次统计时的 HEAD、当前一轮的消息、待续跑标记。清单项是去掉行首空白后以 `-`、`*`、`+` 加空白开头、其后紧跟 `[ ]`/`[x]`/`[X]`/`[!]` 的行。`session.create` 带 `goal`，`session.goal {session, on}` 随时开关；打开时置说明待发，此后每条发给 agent 的 prompt 是消息、空行、固定说明（`core/src/goal.md`），直到带着说明的一轮正常结束（不是出错、不是停止）才清掉，打开前已在跑的一轮不清，线程只记消息；打开时清零计数、HEAD 从下一次统计起记。`ely tasks <路径>` 把当前目录和路径 POST 到 `/api/tasks`，Core 按当前目录向上找运行中的会话（同 `ely ask`），路径相对当前目录、解析成规范路径，必须是普通文件，统计后存为基准（含当时的 HEAD），命令打印登记结果；清单用不跟随链接、不阻塞于 FIFO 的方式打开，不是普通文件即报错；不要求会话开着 Goal。每轮结束（非停止）后：运行中收到的消息先发（多条以空行连成一条 prompt，线程逐条记）；否则开着 Goal 时，正常结束就在锁外统计清单与 HEAD（每次登记计数加一，统计期间有登记则丢弃这次统计、不计轮数，照常续发；HEAD 取法同 `files.diff` 的基准，取不到或读不到清单记 error 事件，按无进度算），没有 `[ ]` 标完成；`[x]`+`[!]` 比上次多或 HEAD 与上次不同算有进度（没登记清单一律无进度；上次 HEAD 未知时不算变化），连续 3 轮无进度记 error（`no_progress`）并标卡住，否则自动发 `Continue`。一轮出错时按 1、5、15 分钟各重试一次，等待期间状态仍为运行中，第 3 次重试仍失败即标卡住；重试与重启续跑把没正常结束的那一轮的消息原样再发一次（线程不再记，只记 status running；旧会话没存这些消息时发 `Continue`）；等待中关掉 Goal 立即结束等待，状态等你，并清掉待续跑标记；用户发的消息清零重试与无进度计数。自动续发与排队消息不在两轮间记等你状态，下一轮直接记 user 与 running。停止：丢弃停止前排队的消息（记 info 日志），状态等你（即使该轮同时出错），不续发；停止后、本轮结束前发来的消息在本轮结束时照常送达；重试等待中的停止立即中止。Core 启动时把运行中的会话都标为等你，开着 Goal 的同时在 `session.json` 记待续跑；`Core::listen` 监听端口、写好 `core.json` 之后再续跑这些会话（只续跑开着 Goal 的，开始续跑即清标记），启动中途失败的下次启动仍会续跑；`ely up` 与协议测试都走 `Core::listen`。运行中发消息不再回 `Running`。
-- A34 应用骨架（T23）：`app/nsh.json` 声明能力：`homeDir`、读 `~/.config/ely`、网络只到 `127.0.0.1`、一个普通窗口；后续条目要更多能力时再加。前端连接状态 3 种：连接中、已连接、重连中；连上前（含 Core 未运行）显示连接中的状态灯，Core 未运行的启动提示归 T25。重连等待 0.5、1、2、4、8 秒封顶；收到 `hello` 即为已连接，等待在 `sessions.list` 与当前线程补读都成功后才清零，未清零前断开同样要等待。收到 `hello` 后先 `sessions.list`，再按当前打开线程的最后序号 `thread.read`（`after`）逐页补读，直到空页（页会被字节上限截短）；补读或连接后的 `sessions.list` 失败（含回复缺 `result`、页不推进序号）记 error 并断开本次请求所用的连接，重连后重读；会话或线程不存在只记 warn、不断开；关闭连接统一经一处，`close()` 被拒只记 warn；Core 每条连接只推最后读过的线程，所以只有当前线程实时，切回旧线程时重读补齐，换线程后旧线程的分页补读停止；`sessions.list` 回复期间收到的会话推送比快照新，盖在快照上；推送的事件与最后序号不连续即补读；首次读之前收到的推送先暂存，读完再接上。协议没有 ping（NSH WebSocket 也不暴露）：静默 15 秒发 `sessions.list` 探测，再静默 15 秒断开重连；`hello` 前静默 15 秒直接断开。发送失败的请求立即报错。协议版本不符记 error 并断开。无法解析或无法处理的帧（含 JSON `null`、未知类型）记 error 并断开重连。拨号期间关闭，拨通后立即关掉连接。UI token：标题 18/600–700，正文 16/400–500，小字 14/400–500，间距 4 的倍数，图标 18（线宽 1.5，框 24），强调色只用主题 `primary`。组件清单（20 个）：组件库 Button、CodeBlock、Checkbox、Dialog、DiffViewer、Drawer、DropdownMenu、Icon、IconButton、Select、Spinner、StatusDot、Switch、Tabs、TextArea、TextField、Toast、Tooltip，加 NSH 的 `List`（虚拟列表）与 `TextView`（Markdown）。验收 21 用假 Core 与注入的时钟测（60 秒离线不真等）。已知限制：单个事件序列化后超过 8 MiB 时，补读和实时推送都发不过去（NSH 拒收），需按 A26 在 Core 记录时截断工具输出，不在 T23 内改。
-- A35 动效原件（T24）：`app/src/ui/motion.ts` 定 A7 token：曲线 (.32,.72,0,1)，手机时长 screen 560 / sheet 420 / indicator 420 ms，桌面乘 2/3，键盘触发乘 1/2；减少动态效果时 `crossFade` 先淡出 75 ms、换状态、再淡入 75 ms，淡出结束时调用方给的 `current()` 为假就丢弃换态和淡入；`glide` 沿同一曲线推动画值；手势释放弹簧 stiffness 380、damping 22；`nearer` 按释放速度外推 0.2 s 取较近一端；`land` 只走弹簧，减少动态效果由调用方处理；`late` 在后半段淡入只属终态的内容，`early` 在前 30% 淡出只属起态的内容。卡片→面板用同一个元素：绝对定位的框在两组坐标间切换，`ref.animateLayout` 原生插值框（不重排、内容不缩放），容器 `overflow: hidden` 自己裁内容。不用 `sharedElement`（换元素时起态内容无法渐隐）也不用 `sharedBounds`（两端交叉淡化，PRD 形变一段禁止）。标题是 18px/600 的同一个文字，卡片里按 16/18 缩放显示为行标题，打开时随框沿同一曲线放大到 18px，不交叉淡化。卡片和液滴各有一个移动计数，新动作加一，旧动作的后续步骤（落层、换态）发现计数已变就放弃。打开、关闭、拖动时抬高层级，框和拖动弹簧都落定后回到原层。面板上下拖动都 1:1 跟手，离开原位时缩到 0.82；松手时关闭也把释放速度交给拖动弹簧；系统取消的拖动（`cancelled`）不算松手，回到当前状态。减少动态效果时，凡不是手指带动的位置变化都在元素淡出后发生：卡片开合、拖动松手（关闭或回位）按 `crossFade` 淡出、拖动归零并落层、就位、淡入，文字缩放直接到端点；液滴的按下和松手同样淡出后换到端点再淡入。拖动仍 1:1 跟手但不缩小；淡出中抓起会接管：计数加一、不透明度回到 1，旧的换态丢弃。焦点：每次打开，键盘焦点和屏幕阅读器焦点都移到面板标题（`focusable`，只在键盘模态显示 `focus-visible:text-ring`），不放在关闭键上，避免重复回车直接关闭；关闭后都回到卡片。打开后卡片不再响应按下，不占 Tab 位。`app/src/ui/liquid.tsx` 把实验 7 的两圆 metaball 桥做成组件：动画值 0..reach 驱动，桥在 2.05×(r1+r2) 前的最后 15% 渐隐断开，超出 reach 的回弹不截断。演示页 `app/src/demo/Motion.tsx`（`nsh run src/demo/Motion.tsx`），桌面窗口。headless 测试的步骤会让原生动画立即结束，中间帧只能在 `--target windows` 下暂停时钟截图核对（`app/.tmp/` 下的临时渲染测试，不入库）；`crossFade` 的竞态用可手动结束淡化的替身值单测（`app/src/ui/motion.test.ts`）。
-- A36 桌面常驻（T25）：`nsh.json` 加 `"application": true`（系统栏、重开、退出需要）与 `"singleInstance": true`（Windows、Linux 上再次启动把 `reopen` 交给已在系统栏的实例）。连接状态加 `unreachable`：拨号错误码为 `ENOENT`（无 core.json）或 `ECONNREFUSED`（端口无人监听）时进入，直到连上；其他拨号错误（如令牌被拒）不提示启动方法，从 `unreachable` 转为 `reconnecting` 并记日志。`unreachable` 时侧栏显示「Core 未运行，执行 ely up」，命令固定为 `ely up`。关窗只隐藏窗口（`closeOnPress={false}`），系统栏图标点击、菜单「打开」和重开都显示并聚焦窗口；「退出」用 `role: "quit"`。图标三种：空闲方框、运行方框加实心方块、卡住方框加两竖线，卡住优先于运行；本次连接的 `sessions.list` 回来前按空闲显示，不沿用旧会话列表（`listed` 信号：list 成功且仍是同一条连接时置真，连接断开时清除；`open` 仍在收到 `hello` 时设置，因为请求要靠它放行）。NSH 0.9.0 在三个桌面平台都把 SVG 系统栏图标当模板，按任务栏文字色涂色，靠形状区分状态。应用测试的模块桩会丢掉错误的 `code`，所以「Core 未运行」把 `os.homedir` 换成没有 core.json 的目录，由真实读取给出 `ENOENT`；`ECONNREFUSED` 与其他错误码的分类在 core.test 用注入的拨号测。系统确实给出 `ECONNREFUSED` 只有手工实测（连 127.0.0.1:1 得到 os error 10061 并显示提示），没有自动化覆盖。验收 17 由 `core/tests/protocol.rs` 驱动：临时家目录里起真 Core、加并启用 stub，再以该目录为 HOME 跑 `app/src/.e2e/desktop.test.tsx`（隐藏目录，`nsh test .` 不跑，`nsh check` 经 tsconfig 检查）；stub 每轮多等 1 秒；该测试联网连本机 Core，记录窗口自己的系统栏图标；窗口还没有输入框，消息由测试另开的客户端发；断言窗口图标连上后恰为空闲、运行、空闲（中途掉线会多出切换），回合结束后窗口仍连着，主线程事件恰为 user、running、stub 回答、waiting 且无 Worker，Rust 端再读 stub 记下的 prompt 文件，确认只收到一条。
-- A37 会话树（T26）：标题由 Core 定：首条消息的空白串折成一个空格后取前 30 字，建会话和读入 `session.json` 时都走同一函数（旧会话读入即归一化，幂等）；首条消息全是空白时 `session.create` 回 `bad_request`。旧数据里标题全是空白的会话读入后标题为空，树里是空白行，不再处理。新建会话清空选中并调 `leave()`；`leave()` 后返回的 `thread.read`（成功或失败）一律不处理、不断开连接。协议没有取消订阅，`leave()` 后 Core 仍向该连接推旧线程的事件，客户端丢弃。
-- A38 对话流（T27）：`app/src/flow/`。事件变块：用户消息一块；相邻的 agent 文本片段并成一块 Markdown（状态、错误、工具调用或用户消息断开）；同一 id 的工具调用更新并进它首次出现的块，没给的字段不变；咨询一行（角色、耗时：不足 1 分钟按秒，否则分和秒），点击打开该 Worker 线程；状态与错误事件不成块。工具调用行没有标题时显示类型名；展开时行用 `animateLayout` 沿 A7 曲线长高，输入、输出（`output`，没有则取 `content` 的文字与 diff）在后半段淡入；收起先在前 30% 淡出再缩行；收起中再按即接管。减少动态效果时不动行高，只做 150 ms 淡入淡出。虚拟列表打开在末尾，底部对齐，贴底时跟随新内容；首读取最新一页（Core 每页 200），近顶部时按第一个事件 `thread.read before` 往前读一页，页必须正好接在第一个事件前，否则记 error 并断开；读到序号 1 即停。会话卡住（只在主线程）时流末尾显示原因与“继续”：原因取最后一条错误事件，`no_progress`、`needs_login`、`mode_lost` 各有文案，其他按通用文案并在下方显示原始报错；“继续”发送 `Continue`（与 Goal 自动续发相同的消息）。Core 客户端按打开次数（`watch` 与 `leave` 各加一）判断请求是否过期，补读与往前读都在 await 后核对；同一线程离开后再打开，旧请求的结果也被丢弃（顺带修掉 T26 第 2 条未解决问题）。近顶部 = 视口起点在第一行内且距行首不足一个视口高（`measureScrollPosition` 的 `offset` < 列表高）。`onLoadMoreAtStart` 触发时读一页，之后每页读完再按近顶部判断是否续读；第一行 `onLayout` 前一律不读（此前列表按估计行高测量，打开时也会触发 `onLoadMoreAtStart`），第一行排版后与重连时各检查一次（覆盖内容放得下、无法滚动的情况）。凡向 Core 发请求的操作（继续、咨询行、读旧页）都受连接状态控制：离线时不读、咨询行禁用并按侧栏同一透明度（`ui/tokens.ts` 的 `dim`）变灰；展开工具调用只读本地内容，离线照常；离线时不显示流式标记和工具转圈。Core 按事件分页、界面按块显示，窗口开头的文本块可能只有后半段：旧页文本并进视口所在的行时，该行 key 变（`text:<首事件序号>`）且在行顶长高，列表会把视口留在新行行首；此时按「读前行内偏移 + 新行高 − 旧行高」`scrollToIndex` 回到原文字（并入的行按包含原首事件序号的块找，不一定是第 0 行），补完再判断是否续读。只在读前视口起点就在第一行、且该行被并入时补；其他情况列表自己保持位置。已知限制：旧页并入后 Markdown 可能整体重排（例如上一页开了代码块），位置偏差会超过一行；根治要 Core 按块边界分页，改协议语义，不做。`--target windows` 下暂停时钟逐帧取布局与截图，重连读页后第一帧起文字位置不变；读页与补位在同一测试步骤内完成，步骤内部的帧无法单独截取。
-- A39 输入区（T28）：`app/src/composer/`。主应用在未选会话（新建草稿态）或选中主线程时挂载输入区，Worker 线程只读不挂载。按 PRD:184 目录属于 T29 新建会话字段，T28 阶段 `App.tsx` 草稿态下发送键禁用（`canSubmit={() => selected() !== null}`），其余控件（agent/模型菜单、Goal、Swarm、工作流下拉）可操作，不在 T28 猜目录发 `session.create`；草稿发送与目录选择在 T29 接通。草稿态字段（Goal、Swarm、agent、模型、工作流与修订号）收成单一对象，点击新建（`leave()`）时一并重置。草稿首条消息发送在途时锁定输入框、选择器、Goal 与 Swarm，失败后解锁并保留文字与选择。协议不推送 `agents`/`workflows` 变更：除首次 `core.listed()` 拉取外，每次打开选择器菜单立即原地展开并同时触发同一函数刷新目录，打开期间列表更新在原地更新虚拟列表并保持/迁移焦点；已知限制：菜单关闭期间若另一客户端停用了当前显示的模型，需下次打开菜单或提交时由 Core 报错暴露，根治需协议加目录变更推送，不在 T28 改协议。
-- A40 新建会话与标题延续（T29）：`app/src/session/`、`app/src/App.tsx`、`app/src/net/core.ts`。主应用在连接、重连与打开机器菜单时调 `GET /api/machines` 取真实主机名与其他机器；每个远端 peer 的 `Core` 生命周期跟随目录成员而非在线状态（离线不关闭，保留会话缓存置灰显示，重连后由同一 `Core` 按序号自动补齐当前 `ThreadView`；代价是离线 peer 按 0.5–8 s 退避持续重拨记 warn，不给 `Core` 加暂停/恢复）；托盘与 `online()` 仅统计在线机器。agent/工作流目录带机器 id（`{ machine, agents, workflows }`），读取与提交只认当前目标机器，防止切机在途或失败把旧机目录发给新机。草稿记录归属机器 `owner`，全离线时保留归属，回退到另一台上线机器时清目录与 agent/模型/工作流。`Core.create(req)` 复用 `listing` 追踪在途 `Push::Session`，已删会话不被滞后回复回插。会话行与 Worker 行到对话标题（及 Worker 返回按钮回主标题）改用 NSH `sharedElement`（两端同文，不触发 `sharedBounds` 原生淡入），由原子 `nav` 信号在同一提交里卸载源端并挂载目标新槽位配对，内层文字按 `16/18` 或 `14/18 -> 1` 沿 A7 曲线缩放，飞行期隐藏源行标题防双份并抬升 `thread` 层级，落地后释放 `sharedElement` 避免后续切会话时旧行反向回飞。已在 `--target windows` 暂停时钟 `t = 40 ms` 实拍验证首切与再切两帧标题全不透明跨缝飞行、源行无重影（headless 步骤会令原生过渡立即结束，故中间帧几何在 Windows 真渲染核对）。
-- A41 工作流设置（T35）：`WorkflowSave` 新增可选字段 `default_only?: boolean | null`（17 个请求不变，已重生成 `app/src/protocol/WorkflowSave.ts`），Core 持 `settings` 锁调用 `workflow::set_default` 仅更新 `.default` 而不重写 `<名>.md`，彻底消除「设为默认」覆盖并发编辑的窗口；同时非内置 `workflows.save` 在同一 `settings` 锁内校验全部角色 `settings.usable`，确保他端停用的 agent 或模型无法保存。两个客户端同时编辑保存同一工作流仍为后写覆盖先写；协议仅 2 个推送（`session`、`event`），下拉刷新回复在途期间 ELY-NSH `Select` 可能短暂展示旧选项直到响应到达，但保存必由 Core 锁内拒绝（根治需扩展协议增加目录推送，留待用户确认）。
-- A42 布局重做（T48–T51，2026-12-12 用户要求，参照用户给的 T3 Code 与 Lody 截图）：NSH 0.9.0 没有选文件夹的系统对话框（`Picker` 只有 `pickImages`、`pickFiles`，后者只回文件名；`desktop.d.ts` 无对话框），会话又可能建在远端机器、从手机发起，所以文件夹由目标机器的 Core 经 `dirs.list` 列出，前端自绘浏览器。新布局用 NSH 原件加现有 kit 组件搭，不新增 ELY-NSH 组件，组件数仍 ≤ 20：NSH 0.9.0 没有 `Pressable`、`ScrollView`，可按的是带 `role="button"` 与 `onPress` 的 `View`，滚动用 `List` 或 `Scroll`；输入卡片用 NSH 的多行 `Input`（kit 的 `TextArea` 总画大写标签，`IconButton` 禁用时画虚线框），换下没人用的 `Tabs`，kit 仍 20 个。侧栏只在选中会话下列 Worker，打开应用到看到 Worker 最新回复仍是 2 次点击（点会话、点 Worker）。文件夹折叠状态只存内存。同一机器两个文件夹同名时文件夹行显示 `上一级/名`。相对时间按 `Session.active` 算：不足 1 分钟、分、时、天、周 5 档。搜索只匹配会话标题，不分大小写。浮层保持 PRD 原样（右下按钮），不改成 T3 Code 的右上信息卡。`dirs.list` 列出全部子文件夹，含以 `.` 开头的（不能手输，略过就选不到）；名字不是 UTF-8 的不列出并记 warn（同 T18）。机器上没有用过的文件夹时，文件夹按钮显示“选择文件夹”，选定前不能发送。Esc 先收最内层打开的那一个（选择器菜单、文件夹浏览器、搜索、浮层、设置）。相对时间每分钟刷新。文件夹行的＋在悬停或键盘焦点在该行时出现；手机没有悬停，留给 T40。选中会话所在的文件夹折叠时，高亮落在文件夹行上。机器上没有用过的文件夹时，按文件夹按钮直接进浏览器，不先出只有“选择文件夹…”一项的菜单。浏览器从主目录开始。列不出的文件夹（不存在、读不了）不能“打开”；子文件夹过多（`too_large`）的照常能打开。`dirs.list` 对存在但读不了或子文件夹过多的文件夹仍回 `{path, parent}`，`dirs` 为空，新字段 `unlisted` 是 `io` 或 `too_large`；回复超过 4 MiB 帧上限时 Core 自己丢掉子文件夹，不再整条失败，这样标题、返回键和“打开”不丢。前端不知道机器的系统，按路径分辨：以 `/` 开头的是 Unix 路径，只按 `/` 切分（`\` 可以是名字的一部分），其余按 `/` 和 `\`。再进去过的文件夹先显示上次的子文件夹，“打开”仍等本次回复；回复失败就丢掉该文件夹记下的子文件夹。减弱动效下设置开关有 75 ms 淡出窗口，输入归属（Esc 层与禁用底层会话/浮层点击）跟随意图态 `wanted`，视图挂载与显隐跟随 `open`；打开淡出期间可通过 Esc 或再点设置行随时接管取消。
-  - T49b 主栏：顶部是路径式标题（主线程“文件夹名 / 标题”，文件夹最宽 240，标题占余下并截断；Worker 线程是返回键加角色名；草稿是“新会话”），贴主栏左缘。对话流每块与输入卡片同在居中的 720 宽列里，主栏更窄时占满，两侧各留 16。输入卡片：多行输入框 2 到 8 行后滚动，无标签，可读名“消息”；焦点在卡片内时卡片边框变强调色，发送、停止有键盘焦点时再加 2pt 外圈，按下变浅。输入下方一行依次是机器（目录里多于 1 台时）、文件夹（都只在草稿）、agent 与模型或工作流、Goal、Swarm，最右是停止（运行中）与发送；放不下时从后往前折到下一行，每行 32 高，停止与发送留在最后一行右端；菜单按钮最宽 240，单独一行仍放不下才缩短并以省略号结尾（flex 不能先缩后折）。kit 的 `Checkbox` 在 Windows、macOS、Omarchy 都把方块画在自身框内 8 处，Goal、Swarm 因此与菜单按钮一样左移 8、右留 8：折行后方块与输入文字同起点，各控件间距一致。新建失败只在卡片上方显示一条（`role="alert"`），再次发送或改机器、文件夹、agent、工作流时消失，不再分文件夹错误与表单错误。按“新建”进草稿时焦点落在输入框，Worker 线程没有输入框时等它挂上再落；打开应用不移焦点，切到线程时焦点到标题（T29）。线程标题的共享元素槽位每次切换都翻转（含草稿），不再取键里序号的奇偶。菜单与文件夹浏览器从按钮左缘展开；按钮右侧放不下最宽的 360 而左侧更宽时，改从按钮右缘向左展开（720 宽窗口里排在后面的按钮即是）；宽不超过所在一侧到窗口边缘再减 12：NSH 0.9.0 的 Windows 宿主不把浮层挡在窗口内（`onPosition` 报可用宽 3389），无界面测试会把它左移。浮层每次重新定位（按钮折到别的行、窗口变化）都重测按钮位置。240 上限加在菜单按钮自身（含左移的 8）。草稿换机器（手选，或所在机器离线后自动换）时，旧机器在途的新建回复不再落到这份草稿：失败不显示，成功不重置草稿、不跳走。浮层按钮仍在对话区右下；主栏窄于 832（窗口窄于 1112）时压住最后一块的右下角，与 T49b 前相同。机器菜单只列在线机器（T29 测试只列在线，`Picker` 没有禁用行），未采纳 advisor 列出离线机器并置灰的建议。
-  - T50a 侧栏：自上而下新会话行、搜索行、会话列表、设置行；侧栏左右内边距 8。列表行高 28；前面已有行的文件夹行上方留 8；多于 1 台机器时每台前有机器名行，后面的机器名上方留 16，单台不显示机器名。机器按目录顺序，文件夹按其中最近活动的会话排序，会话按最近活动、再按创建时间排序。文件夹行：箭头、名字，点击折叠或展开，箭头转 90°；＋在悬停或焦点在该行时出现，按下进入该机器该文件夹的草稿；新会话行仍取选中会话的文件夹。会话行：状态点、标题、行尾 Goal 进度或相对时间（按 `Session.active` 分 5 档）。Worker 行只在选中会话下，缩进到标题起点之后。选中高亮是列表上的一层，两端圆角帽加可缩放的中段，只动 translate 与 scale：换到别的行时前沿先伸过新行 8 再弹回落位，后沿随后跟上；同一行移位时平移；出现、消失时淡入淡出；减弱动效时 150 毫秒交叉淡化。悬停底色是选中底色的一半不透明度。列表变化时，离开的行留在原位，在前 30% 时间内淡出；其余行由 `animateLayout` 以 ease-in-out 合拢；新行在后半段淡入；减弱动效时不移动，150 毫秒交叉淡化（T50b 起）。离线机器整段变淡，会话行、文件夹行与＋都禁用。kit 的 `Icon` 默认取外层的文字颜色，所以新会话行、设置行带 `text-foreground`。搜索行在本条是静态行，T50b 改成输入框。行的 key 以种类开头（`machine:`、`folder:`、`session:`、`worker:`），机器 id、会话 id、角色名都不含 `:`（Core 校验），所以两行不会同 key。减弱动效的交叉淡化只被之后的淡入淡出取消，所在行移位不取消，淡出后落在该行最新的位置。无界面测试读不到绑定动画值的样式（`viewStyle` 在没有选中时也报透明度 1），高亮的伸过 8 与移位中的交叉淡化用 Windows 暂停时钟实拍核对，伸过的几何由 `stretch` 单测。
-  - T50b 侧栏搜索：按下搜索行（键盘焦点在该行时按 Return 或 Space 同样）进入搜索。同一行里“搜索”二字换成输入框的占位文字，位置、字号、颜色不变；行随即上移到顶部，新会话行在前 30% 内原处淡出，输入框的 1pt 边框在后半段淡入，输入框有焦点时是强调色，否则是边框色；列表同时上移 32。按标题过滤，不分大小写：按码位逐个先转小写、再转大写、再转小写后比较，与语言环境无关；词尾 ς 与 σ、Σ 相同，ß、ẞ 与 ss 相同。这不是完整的 Unicode 折叠，也不做规范化（预组合与分解形式的 é 不相等）；没有匹配的文件夹与机器段不显示，文件夹名仍按该机器全部会话的文件夹取。有查询时先前折叠的文件夹也展开显示匹配；搜索中的折叠另记，搜索结束后恢复原来的折叠。输入框失焦且为空时退出搜索；有文字时保留过滤，按下结果照常打开会话，直到 Esc。Esc 清空查询、退出搜索，焦点回到搜索行。Esc 按打开先后收起，后打开的先收。设置、右下浮层与侧栏搜索打开时加入 `ui/escape.ts` 的打开顺序表，关闭时移出，中途不动；每层打开时绑一次 Esc，关闭时随组件解除，中途不解绑重绑（重绑会把该层排成最新，第 2 轮的设置挂起与搜索让位就是这样错的）。NSH 运行能触发的最新绑定，输入框外就是最新一层的，收起最新一层。NSH 默认的 Esc 绑定在输入框有焦点时不触发（桌面输入框用 Esc 离开输入框），所以浮层与搜索用 `when: "always"`，在输入框里按表从新到旧找第一层能收起的：浮层与搜索能，设置不能（工作流编辑页有未保存的草稿，离开不确认）。设置之后打开的层照常收起；设置之前打开的层在输入框里不收起，只有焦点在搜索框里时搜索仍收起。都不能收起时，按平台惯例离开输入框（`Keyboard.dismiss`），下一次 Esc 收起设置。选择器菜单与文件夹浏览器在自己的窗口里，先拿到 Esc；所以 Esc 不绑在应用根上（根上的绑定在每个窗口都会触发）。输入法组字时：macOS 上 NSH 在有标记文字时不运行绑定；Windows 上组字的键以 `VK_PROCESSKEY` 到达，不匹配 Esc；Omarchy 的 GTK4 没有设 `GTK_IM_MODULE`，经 Wayland text-input 交给 fcitx5，组字中的 Esc 由输入法消耗，不到应用。Omarchy 这条按协议推断，未用真实输入法实测（远端不允许合成桌面输入）；若用 GTK 输入法模块，NSH Linux 在捕获阶段先运行 `always` 绑定，组字中的 Esc 会收起层，信息不足。行的移位与搜索行上移都由会话树根上的 `animateLayout` 做（ease-in-out，桌面 280 ms，键盘触发 210 ms）。减弱动效时不移动，150 ms 交叉淡化：离开的行原处淡出，移到新位置的行、搜索行与整个列表（搜索开关时列表整体移 32）从 0 淡入。
+## 假设（代码、PRD 或其他文档仍在引用的）
 
-- A43 Cloudflare 接入（T38）：`core/src/link/{mod,coalesce}.rs` 管理机器侧凭证（`~/.config/ely/link.json`，Unix 0600）、`/api/uplink` 复用与按线程每秒 ≤ 4 帧合并；`core/src/up.rs` 在 `core.listen(dir)` 写出新 `core.json` 后获取独占 `core.live.lock`，`ely link cloudflare` 在 `core.lock` 被占时以共享锁探测 `core.live.lock`，无就绪 Core 即报忙碌而不读陈旧 `core.json`。`link.set` 持 `op.try_lock()` 拒绝并发调用（不排队），一旦向 Hub 发出 `/api/pair` 即使客户端中途断线仍完成本地落盘与激活，避免 Hub 上留下孤立机器凭证（编译期断言 `CLI_TIMEOUT > PAIR_TIMEOUT`）。协议新增 `Frame::Events` 批量推送、`ThreadRead.unwatch` 取消订阅、`Link.revoked` 与 `Reply::LinkSet.id`（19 请求不变）。
-- A44 Tailscale 接入（T39）：`tailnet/`（Go 1.27.4、`tailscale.com v1.106.4`、`github.com/coder/websocket v1.8.15`）编成 `ely-tailnet` 随 Core 分发；Core 启动时在 stdin 传单行 JSON 配置并保持 stdin 开启（父进程退出即 EOF 自停，Windows 同时入 Job Object），助手以 0700 建状态目录、节点名 `ely-<主机名>`（≤ 63 字符）、监听 tailnet `:7710` 与回环 `127.0.0.1:0`（`GET /status`、`POST /login`、`GET /api/machines`、`GET /api/m/{id}`），回环接口凭 32 字节随机 `helper_token` 常量时间校验，日志脱敏 URL。入站连接经 `checkIncomingPeer` 校验 `WhoIs`（非 tagged、未过期、未超 `KeyExpiry`、同登录名）并每 1 秒复查（单次超时 2 秒），不通过或本机过期时取消中继 `ctx` 并对两端 `CloseNow()` 立即断连，不走 5s+5s 关闭握手；保留背压中继，已知限制：仅 Core 侧因对端过慢主动关闭连接而不涉过期/退出时，助手在对端恢复读取前不察觉（Core 已停止发送，无泄露）。Core 新增回环 `/api/tailnet`（校 `helper_token`、在线、未过期、`X-Ely-Tailnet-Login == self_login` 与 `X-Ely-Tailnet-Self-Login`），监管任务每 1 秒轮询 `/status`、连失 3 次转离线、崩溃退避重启并轮换令牌；`ely link tailscale` 复用双锁区分在线/离线登录；`Link` 协议新增 `expired: bool`（已重生成 `app/src/protocol/Link.ts`）；前端设置页提供 Cloudflare/Tailscale 双页签，提交在途禁用切页，侧栏每 30 秒轮询 `link.get` 并在 Tailscale 过期时展示可点击提示直达设置·连接。官方控制面与交互登录页仍受 A16（无 Tailscale 账号）约束。
-- A45 手机端 Tailscale（T41）：`app/ext/ely-tailscale/` 封装 `libtailscale`（提交 `6e39932`；iOS `c-archive`、`scripts/build-libtailscale.sh` 打 Android 三 ABI AAR），Go 桥接 `ely_bridge.go` 与 `ely_android.go` 经 `errOut **C.char` 返回单次调用错误（不碰无锁 `s.lastErr`/`s.started`），上游 `tailscale_*` 仅在 `LIFECYCLE` 互斥锁下调用；Rust 侧提供 `tailscale.start/status/login/resume/stop` 原生命令、0600 `logged_in` 单调记录 `LoginRecord`、同登录名 `ely-` 设备发现（含 IPv6 括号与过期/sharee/tagged 过滤）及每台设备 127.0.0.1 回环 WebSocket 转发端口（64 并发槽位与 `ConnTable` 换代断连）；前端 `app/src/net/mobile.ts` 串行队列化生命周期、前台恢复经 `Core.reconnect()` 复用既有 `Core` / `ThreadView` / 草稿，并在 `ConnectionPage.tsx` 以应用内 `WebView` 展示授权页。已知机器集合仅存内存（按 advisor 方案 B）：首次启动时不向尚未见过的离线 `ely-` 机器拨号，已见过的机器离线时保留置灰与会话缓存，应用重启后离线机器待再次上线时重新出现。官方控制面完整交互登录仍受 A16（无 Tailscale 账号）约束。
-- A46 手机首次启动引导（T42）：手机端启动时先等待 `mobileConn.restored()` 完成，若 `Storage` 无已保存连接进入两步式 `MobileOnboarding`（步骤 1 选 Cloudflare / Tailscale；步骤 2 行标题经共享元素飞入页头、复用 `ConnectionPage` 并由 `fixedMethod` 锁定所选方式，支持左缘 1:1 滑返、Android 物理/预测返回、减弱动态 150 ms 交叉淡化与四边安全区/软键盘避让）；Tailscale 首次登录直到实测 `online: true` 才把 `{ via: "tailscale" }` 写入 `Storage`（失败抛 `io` 错并关 WebView 露出错误；中途冷启仍回到首次引导；在设置页从 Cloudflare 切到 Tailscale 且授权未完成时，`Storage` 保留原 Cloudflare 凭据直到 Tailscale 上线）。`createSwipeLayer` 在松手判定 `pop` 时即置 `closing`，松手退出与拖动手势期间禁止提交且退出期间不可半途重新接住（未过半 `stay` 弹回仍可 1:1 接住）。
-- A47 Core 实测修补与设置页/工作区重做（T54–T58，2026-12-13 用户反馈驱动，经 advisor `fbd3ebqvk4hmtzo2uegehdrx` 把关）：
-  - **Core 实测修补**：(1) `acp/client.rs::spawn` 在 `current_exe()` 同目录存在 `ely`/`ely.exe` 且未在 `PATH` 中时，将其前置到子进程 `PATH`，保证未全局安装 `ely` 时主 agent 也能直接运行 `ely tasks`、`ely ask`、`ely wait`（Worker 仍由只读权限拦截 `ely`）；(2) 内置工作流 `ely` 的 Claude 角色模型改为实测 `claude-agent-acp` 返回的真实 ID `opus` 与 `fable`（同步修订 `PRD.md:137-138`），`open_session` 设模型时在空目录放行手动 ID 交由 ACP 校验，有目录时先精确匹配 `Choice.id`，未中则在 `id`/`name` 中不区分大小写找唯一子串匹配并记 info 日志，0 个或多于 1 个仍报错、绝不静默退回默认模型；(3) `files.tree` 仅在非根目录子项（含改动补列 `symlink_metadata`）遇 `PermissionDenied` 时记 warn 跳过并同时剔除该目录自身及其名下改动补列（含大小写不敏感卷上经 `canonicalize` 复核），不因缓存锁文件（如 Windows `C:\Users\...\chrome-profile`）让整棵文件树报错，根目录不可读与损坏 `.gitignore` 语法（`a_broken_ignore_rule_fails_the_listing`）仍报错；不可读 `.gitignore` 的纯 I/O 错被 `ignore` 0.4.35 吞掉仍是 T18 已登记未解决项，本条不改变它；(4) `session/mod.rs` `start()` 坚持 `session.json` 作唯一提交点并新增 `Run.pending_seq`（仅存盘、缺省为空，兼容旧 `session.json`，`Origin::Retry` 置空），重启 `Sessions::open` 在空线程清理前按 `pending_seq` 之后已存在的 `User` 条数补写缺失的 `pending` 消息（覆盖首轮空线程、全缺、半缺、已齐与重试）；已知双重故障局限：若 `append_all` 失败且随后还原 `session.json`（或 `store::Thread::append_all` 截回长度）也同时失败，则在下一次成功写盘前崩溃重启可能重放被拒消息。
-  - **设置页视觉与边界规则**：每个视觉分区只使用一种边界手段——`bg-card` 编组靠不透明底色与 `bg-background` 分层，不加外框线；组内行间靠 1px 与画布同色的工艺缝与行高/悬停底色区分，不画多余灰线；桌面侧栏仅用 1px 右缘细线与主栏分隔，页头不画底线；Agent 展开的模型列表用缩进与左侧 2px 竖轨，不用嵌套卡片/内凹色块；由于组件库 `Button`/`Checkbox`/`Switch`/`TextField`/`TextArea` 强制全大写 ELY Mono 与虚线禁用态且组件库在仓库外不可改，设置页与输入卡片的触感控件统一收口在 `app/src/settings/controls.tsx`（由 NSH `View`/`Text`/`Input` 与 `Icon`/`StatusDot`/`Spinner` 组成），移除不再使用的 kit 组件并保持 `kit.ts` ≤ 20；外观页 10 套主题色卡直接从 `ely-base` 主题令牌读取（单一来源，不手抄两份色值）；Agent 行保留 `fit` 能力短标签以说明为何不可选作 Worker。
-  - **主工作区**：会话删除在桌面端于会话行悬停/键盘焦点行尾显示并经 `Dialog` 确认（离线机器禁用，删除选中会话后退回草稿，手机端暂不加删除入口）；输入卡片的思考强度选择器（修订 `PRD.md:177`）仅在当前机器与模型的已缓存目录带非空 `levels` 时显示，绝不使用固定猜测档位、不阻塞草稿加载。
-- A48 读取加速、无边框自绘标题栏、会话中途控制与正交工业风视觉/动效重塑（T59–T64，2026-12-13 用户反馈驱动，经 advisor `u98bt424ues11nvbyr2cmkf6` 评审定案）：
-  - **扫描与模型缓存（T59）**：`AgentsList` 新增可选 `refresh?: bool`；扫描缓存仅驻内存（不落 `scan-cache.json`，避免固定 shim 失效复杂性），按 `(detect, path, size, mtime_ns)` 复用已探测 `Found` 并单飞去重，`Core::scan()` 启动后台预热；设置页打开先用缓存秒开再后台发 `refresh: true` 满足 PRD:109，输入区/工作流胶囊只读缓存，已加载成功但 0 个启用 agent 时点击空选择器不再重发请求（多前端不推送变更，需重连或进设置页刷新）。模型目录缓存驻内存并原子 0600 落盘 `<数据目录>/catalog-cache.json`（按 `(decl, found)` 失效、按模型名存 `levels_by_model`，单一写者函数，坏文件降级为未命中记 warn；`open_session` 与 `set_config` 拿到新选项时顺带刷新）；已知限制：多前端同时开着时彼此不推送 agent 变更（无第三个推送）。
-  - **自绘无边框 Windows 标题栏（T61）**：Windows 窗口用 NSH `frame="none"`（保留四边缩放、DWM 阴影、原生 Snap Layouts 与 Alt+Space 系统菜单，零原生 Win32 标题栏），由 `WindowBar` 提供 `desktop={{ windowDrag: true }}` 与 `desktop={{ windowControl: "minimize" | "maximize" | "close" }}` 自绘正交工业风按钮（关闭走 `closeOnPress={false}` 隐藏进托盘）；macOS/Linux 继续 `titleBar={{ style: "hidden", height: 36 }}` 并避让 `win.titleBar().left`/`right`。
-  - **会话中途控制（T60a/b/c）**：推翻 PRD 假设 4，新增 2 个请求 `session.config`、`session.swarm`，`GoalSwitch` 新增可选 `replace?: bool`。(1) `session.config` 只在同一 agent 内切换已启用模型与思考强度，校验落盘，热路径唯一应用点在 `turn()` 拿到 `agent.events` 后、`start_prompt` 锁前，对比内存 `Agent` 已应用值按需 `set_config`（失败则本轮报错，换模型清空旧强度，不存持久化 dirty 标志）；(2) `session.goal` 开启必清旧 `tasks`/`progress` 并递增 `registered`（修复重开立即判完成），`Run.brief` 改为三态（无/开启/替换），运行中拒绝替换返回 `Running`（重试等待中允许并取消等待），完成/卡住复位为等你；(3) `session.swarm` 仅在无在途主轮且无运行/排队 Worker 时放行（否则 `Running`），中途开启保留主 agent/模型/上下文并忽略工作流 `main` 行（草稿勾选仍按 PRD:114），同名同配 Worker 保留 `acp`、改配清 `acp` 沿用线程、移除角色仅停闲置进程并从侧栏隐去，用统一持久化 `Run.swarm_notice`（含关闭/换流反向说明，与 `brief` 收口单点拼装，绝不记为主线程 `User` 事件）确保下一轮通知主 agent；中途开 Swarm 时输入卡片同时保留模型选择器与工作流下拉。
-  - **视觉对齐官网与微交互（T62/T63a/T63b）**：升级 `ely-base`/`ely-ui` 至 `ee01172d`，将 `tokens.ts` `color.accent` 修正为主题真实 `accent`（正交主题朱红 `#F74200`/`#FF4400` 及 10 主题各自强调色，恪守 90/10 配比、零模糊/玻璃/渐变/阴影/嵌套框/副标题与桌面精致尺度），采用正交机械微圆角（控件 2–4px、卡片/面板 6–8px）；`ELY Mono` 仅用于既有数据元素（时间、Goal 进度、版本号、工具命令、模型/角色/工作流读数），绝不新增任何次级标签或解释文案；交互全面接入 NSH 原生 `transitionProperty`/`spring(...)` 并修复 `Picker` 展开 140ms 白框。
-
-章节 0–8（0.1.0–0.1.2）已移到 `docs/tasks-history.md`。
-
-## 9 六家核心对比、自动化、MCP、技能、输入区、属性测试与 [!] 复审，发布 0.1.3（2026-12-17 用户目标）
-
-用户原话摘要：分析 noop、Cindy、Lody、Mira、Orca、T3 的 Agent 核心，重点找我们的缺陷；必须加入让主 Agent 或者人直接创建定时任务的功能，侧栏顶部新会话下面要有自动化；修复 `@`、`/` 等内置功能的缺陷；内置 MCP 配置、Skill 管理（读取 `.agents/skills`）；把修过的每个 bug 变成属性测试；找出全部隐式不变量，证明或找反例；全部修完发布 0.1.3。追加：「对于所有！的再多审查3轮，尽量全部修复。」「还有设置里要加上ctrl+enter还是enter发送的设置。」
-
-假设（本节，查不到即取 recommended option）：
-
-- A67 技能文件在 `~/.claude/skills/<名>/SKILL.md`（同 A1）；拆任务前读了 hai-razor、senior-architect。
-- A68 [!] 复审：按日常维护规则每批 ≤ 8 条一起修、一起审，每批最多再审 3 轮；三轮后仍未过的条目保持 [!] 并写明未解决问题。分诊（201 个问题：未修 111、已修未审 38、后来已修 32、作废 11、环境阻塞 9）存 `.tmp/research/bang-triage.md`（不入库）。环境阻塞项（T02、T08、T09①、T07①、T46①）没有新条件时只复核说明。T20⑥ opencode 计划模式没有写工具：取 recommended option，按「探针文件没有生成」判通过，support.json 注明原因。「再多审查 3 轮」按「每个 [!] 条目再给 3 轮修复与复审」执行：每轮修完送审，评审按问题（T##①…）逐个判定，过了的关闭（通过后再审没有可修的内容），只有没过的进下一轮；第 3 轮仍不过的保持 [!] 并写明未解决问题。全部 74 个 [!] 条目都进批次：分诊里无事可审的 11 个（T02、T08、T15、T16、T19、T24、T30、T34、T50d、T51、T54）也送审，确认已修、作废或环境说明后改 [x]。T04 移入批次 2（T04② 与 T20① 同一处修）；T22③ 由 T114 修；T28① 改为选择器打开时重新取 agent 与工作流，不加推送（PRD 推送仍是 3 个）。
-- A69 Omarchy 端口 6689（用户在目标里给出）已设为 Windows 用户环境变量 `ELY_REMOTE_PORT_OMARCHY`。
-- A70 取舍见 `docs/research.md`：缓做 worktree、`auto` 拦截破坏性命令、手机推送、插话、`ely until`、用量报表、内容搜索等、中途换 agent、表单征询；运行中动画与 Worker 回复不插入主会话属设计如此。
-- A71 自动化实现（规则以 PRD 核心「自动化」与假设 12、13 为准）：`Meta.automation` 记自动化 id；星期几 1=周一…7=周日；本地时区用 `jiff`，夏令时消歧用 `Disambiguation::Compatible`；调度是 `ely up` 内一个任务，按最近到期时刻或 60 秒醒一次，存盘或会话结束时重算；agent 建的经 `POST /api/automations`（本机令牌，带 `ELY_SESSION`）。
-- A72 MCP 实现（规则以 PRD 核心「MCP」与假设 15 为准）：`mcp.json` 0600，形状 `{"mcpServers": {名: {...}}}`，单个服务器多一个可选 `disabled`；变量只认 `${名}`；http 看 agent 的 `mcpCapabilities.http`、sse 看 `.sse`；检查超时 60 秒（首次 npx 下载慢）；MCP 协议手写 JSON-RPC（stdio 按行分隔；http 一次 POST，回复是 JSON 或 SSE 的 `data:` 行；sse 按旧版传输先 GET 取 `endpoint` 事件，再向它 POST，回复从事件流读），不加 MCP SDK 依赖。
-- A73 技能（PRD 核心「技能」、假设 14）：YAML 头只取 `name` 与 `description`（单行值），没有 `name` 用文件夹名；附件 `Attach::Skill {name}`，Core 发 `<skill name="…" path="…">正文</skill>` 文本块。
-- A74 `files.find` 实现（排序与上限以 PRD 核心「文件」为准）：请求 `{query}`；空查询返回改动文件；同档、同为改动或未改动、路径同长时按字典序；扫不完时回复 `truncated: true`。
-- A75 额度限制识别（等待规则以 PRD 工作流 Goal 一段为准）：ACP 错误原文（不分大小写）含 `usage limit`、`rate limit`、`limit reached`、`hit your limit`、`quota exceeded`、`exceeded your current quota`、`resource_exhausted`、`too many requests` 之一（不认裸 `429` 与 `quota`，免得把普通失败判成额度限制）；分类顺序：`AUTH_REQUIRED` 错误码先判需登录，其次额度短语，最后登录短语（含「Please log in」的额度错误按额度）；只认 agent 回的 ACP 错误，在收到时记下时刻（`AcpError::Limited`）；重置时刻按 `resets <时刻>`、`try again in <时长>`、`try again at <时刻>`、`|<Unix 秒>` 解析，时钟文字按收到时刻读，30 分钟兜底与至少 1 分钟按开始等待的时刻算，24 小时按这一串第一次等待算；`Run.retry_at` 落盘（顺带修 T22③）。
-- A76 属性测试实现（结论口径以 PRD 验收 56 与假设 17 为准）：Rust 用 `proptest`（dev 依赖）；TS 用带种子的随机生成器（不加依赖），固定种子可复现；属性测试放模块旁的 `props.rs`（`#[cfg(test)] #[path]` 引入），不撑大接近 1000 行的文件。仍未修的 [!] 问题的测试随所在批次写，不进属性测试任务；本节修的 bug（反例、[!] 问题、新功能里发现的）在同一提交加属性测试并登记到 `docs/invariants.md`。
+- A3 仓库 `ELY-Open-Source/ELYAgent` 是公开的（部署按钮要求，PRD 假设 11）。
+- A5 实验 2 时本机与 Omarchy 上 pi、omp、devin、grok、droid、kimi 没有账号或 API key，这几个 agent 的一轮测试记环境阻塞，不伪造结果。
+- A7 早期的形变与弹簧动效，已由 A54 取代；仍在用的只有手势：1:1 跟手，松手按 0.2 秒后的位置取最近的停靠点。
+- A11 UI 规范：桌面标题 15/20、正文 13/20、次要 12/16，手机 18/28、16/24、14/20（字号/行高），标题 700、强调 500、其余 400；间距是 4 的倍数；图标 16，桌面框 20、手机框 24；纯文字的行高 28，放控件的行高 32；组件 ≤ 20 个；不要嵌套卡片、副标题与解释文字。数值以 `app/src/ui/tokens.ts` 为准，与 A94 冲突处以 A94 为准。
+- A12 agy 的 ACP 入口是 `agy acp`；`npx` 启动加 `-y`，首次安装时不等确认。
+- A13 agent 未登录时 Core 标为「需登录」并原样显示它的错误；登录方法见 A63。
+- A16 没有 Tailscale 账号与 authkey：自动化部分用自建 Headscale 作控制面，只换 ControlURL；官方控制面与应用内交互登录没有测过。
+- A34 前端连接：收到 `hello` 后先取 `sessions.list`，再按最后序号补读当前线程；补读或列表失败、收到无法处理的帧时断开重连，重连等待 0.5、1、2、4、8 秒封顶，列表与补读都成功才清零；静默 15 秒发探测，再静默 15 秒断开；单个事件不能超过一帧，由 Core 在记录时截短。
+- A42 布局：左侧栏、右主栏，手机上是两级导航。文件夹由目标机器的 Core 经 `dirs.list` 列出、前端自绘浏览器选择，不手输路径（NSH 没有选文件夹的系统对话框，会话又可能建在远端机器）；含点开头的文件夹，列不出的不能打开。Worker 只列在选中的会话下，打开应用到看到 Worker 最新回复不超过 2 次点击。同一机器两个文件夹同名时显示 `上一级/名`。侧栏搜索只匹配会话标题，不分大小写。Esc 先收最后打开的一层（`ui/escape.ts`）。
+- A44 Tailscale 助手：入站连接每 1 秒用 `WhoIs` 复查同一登录名，不通过即断开两端，不走关闭握手。已知限制：只是 Core 一侧主动关闭而对端又停读时，助手在对端恢复读取前不察觉（Core 已停发，没有泄露）。
+- A47 (4) `session.json` 是唯一的提交点：`Run.pending_seq` 让重启时补写缺失的 `pending` 消息。已知限制：写线程失败、随后还原 `session.json` 也失败时，下一次成功写盘前崩溃，重启可能重放被拒的消息。
+- A48 圆角：键 2、控件 4、面板 6。已知限制：多个前端同时开着时，agent 设置的变更不互相推送，重连或进设置页才刷新。
+- A50 0.1.1 起不做：终端、worktree 与并行开发者、插件、机器人、内置浏览器、看板、可写 Worker、账号团队、Web 端、离线缓存、手机推送；ACP 客户端的文件与终端能力也不做（agent 自己执行工具）。当时同列的 MCP 与额度恢复已在 0.1.3 做了。
+- A51 ACP 上的近似：「立即发送」是停止当前轮后发送这条（ACP 没有插话）；「从这里回退」只恢复会话目录的文件，agent 的上下文不回退；「编辑重发」是把文本填回输入框，作为新消息发送。
+- A52 每轮检查点：每轮开始前经私有索引给会话目录拍快照（含未跟踪，遵守 .gitignore），写隐藏 ref `refs/ely/<会话 id>/<轮号>`，不动用户的索引、HEAD 与分支；不在 git 仓库里就不做。一轮的改动是从这一轮的检查点到下一轮的检查点，所以含两轮之间用户自己的改动。嵌套仓库与子模块只记提交号，回退不恢复其内容。
+- A54 动效：没有跨区域飞行与形变；状态切换只用透明度、≤ 8 px 位移与 0.98–1 缩放，桌面 120–200 ms、手机 200–280 ms（先淡出再淡入的互换按每段计），曲线 (.2,0,0,1)，无过冲；同一位置的新旧内容不同时可见，离开的行立即移除；侧栏高亮条只在同一列表内纵向滑动，不拉伸；减弱动效时只淡入淡出；运行中用文字微光与呼吸点，不用转圈。
+- A63 应用内登录：`agents.login` 在新起的 agent 进程上调 `authenticate`，只接受该进程声明的非终端方法；终端方法只展示命令原文。需登录状态与能力表存在同一条记录里，按序号新者胜；登录或手动重读目录成功后重读 agent 列表。自检有失败项的自定义 agent 在登录成功后和整表刷新时重跑自检，内置 agent 不重检。
+- A64 队列：排队消息存 `Meta.queue`；一轮正常结束时整队合成一轮发出，停止的那一轮只发出停止之后送来与「立即发送」的；出队与开轮是同一次落盘；正在立即发送的条目不能再编辑、移动或取消；一个会话的队列 ≤ 64 KiB；关闭 Goal 时排队消息照常发出，替换 Goal 时丢弃。
+- A68 复审规则：每批 ≤ 8 条，每条最多 3 轮；仍未过的保持 `[!]` 并写明未解决的问题。另两条取舍：opencode 的计划模式没有写工具，自检按「探针文件没有生成」判通过，`support.json` 注明；选择器打开时重新取 agent 与工作流，不加推送。
+- A75 额度限制识别（等待规则以 PRD 工作流 Goal 一段为准）：ACP 错误原文（不分大小写）含 `usage limit`、`rate limit`、`limit reached`、`hit your limit`、`quota exceeded`、`exceeded your current quota`、`resource_exhausted`、`too many requests` 之一（不认裸 `429` 与 `quota`，免得把普通失败判成额度限制）；分类顺序：`AUTH_REQUIRED` 错误码先判需登录，其次额度短语，最后登录短语（含「Please log in」的额度错误按额度）；只认 agent 回的 ACP 错误，在收到时记下时刻（`AcpError::Limited`）；重置时刻按 `resets <时刻>`、`try again in <时长>`、`try again at <时刻>`、`|<Unix 秒>` 解析，时钟文字按收到时刻读，30 分钟兜底与至少 1 分钟按开始等待的时刻算，24 小时按这一串第一次等待算；预计时刻落盘，重启后接着等。
 - A77 发送键（PRD 前端「输入区」）：存本机 `settings.sendKey`（`enter` 默认，`mod-enter`）；Enter 模式用 NSH 多行输入的 `submitBehavior="submit"`（Shift/Alt+Return 换行），Ctrl/⌘+Enter 模式用 `submitBehavior="newline"` 加聚焦时 `keymap.bind`；只在桌面端显示与生效。
 - A78 草稿：NSH `Storage` 键 `draft:<机器>:<会话 id 或 new>`，400 ms 去抖，只存文字，发送成功后删。
-- A79 发给 agent、用户看不到的提示文字（重试说明、技能块包装、MCP 工具说明）也走 writer，英文。
-- A80 顾问时刻 (a)（2026-12-17）全部采纳：拆文件提到核心与前端各节最前；属性测试按模块拆细，批次 6 提到 `@` 之前；自动化加 4 条防护（PRD 自动化一段、验收 57）；MCP 掩码与 `${变量}` 来源写进 PRD；实验 10 加测 4 项；「震撼」写成 PRD 验收 58 与假设 16；拆 T105、T110、T119、T122、T123（旧编号）。
-- A81 不变量清单是 `docs/invariants.md`（T103 由调研清单 `.tmp/research/bug-catalog.md` 转写，后者不入库）：351 个修过的 bug、不变量 I01–I72、89 处疑似违反（V01–V93；V11、V19、V21、V29 按文档本该如此已删，编号不复用）。疑似违反表的「处理任务」一列是唯一来源：已知未修的归所属 [!] 条目的复审批次，新发现的按不变量归属性测试任务；先写测试复现，复现了再修根因并在该行写明，复现不了的写明原因。
 - A82 嵌套文件夹（I08，V16）：判定规则见 PRD `session.rewind` 与 `session.git`；轮次照旧只限同一文件夹。
-- A83 `sessions.list` 帧大小（I42，V52）：claude 会话的 `Meta.commands` 约 70 KB，约 60 个会话就超 4 MiB；分页规则见 PRD 协议「会话」一条，字段名 `after` 与 `more`。
 - A84 自动化防护实现（规则以 PRD 自动化一段为准）：结束 agent 进程即 `Live.agent` 置空，再发消息走续接；超出保留数的运行会话走删除会话的流程（含检查点 ref）；`POST /api/automations` 创建时按 `ELY_SESSION` 查到运行会话则拒绝；文件夹忙提示由前端从会话列表找同文件夹运行中的会话及其自动化，不改协议。
 - A85 MCP 掩码实现（规则以 PRD MCP 一段为准）：掩码是 `••••••`；`mcp.save` 收到掩码时保留同名服务器同一键的原值，原值不存在则报 invalid。
-- A86 设计终审：判定以 PRD 验收 58 与假设 16 为准；T136 另在 Android 模拟器实拍。
-- A87 `docs/invariants.md` 的条目正文（bug 现象、不变量表述、反例）沿用调研清单的英文，表头与说明用中文：351 条现象与 72 条精确表述译成中文容易走样，属性测试按英文表述写。
-- A88 `agents.json` 跨版本读取（I28，V40）：读取时先丢弃新版本已不成立的条目再校验：id 已被内置占用的添加 agent（内置接管它的启用状态）、没有任何声明的 id 的启用状态、不是添加 agent 的 id 的自检结果，各记一条 warn，下次保存写回丢弃后的内容。PRD 没写这条规则；取推荐做法：残留条目不让 Core 启动失败。
-
-任务（自上而下）：
-
-### 9.1 范围与架构
-
-- [x] T101 调研与 PRD：`docs/research.md`（六家核心对比，做/缓做/设计如此）；PRD 范围加 10–12、核心加找文件/MCP/Ely 的 MCP 服务器/技能/自动化、协议 38 个请求 3 个推送、Goal 额度等待与重试说明、前端加自动化行与自动化页/输入区四条/设置 MCP 与技能页/发送键、验收 44–60、假设 12–17、来源。顾问时刻 (a) 后补自动化 4 条防护、MCP 掩码与变量来源、实验 10 加测 4 项。审查只看 PRD 是否覆盖用户目标、条目是否可判定。
-  - [!] 三轮复审未通过（报告 y9ltcynoh0c5eu7twh4nkqku 14 项、第 2 轮 5 项已改；顾问时刻 (b) 结论 jzao6zkw5g1fcie3v2a4yrd8 已采纳）。第 3 轮剩 2 项：① T141 允许 T140 标 [!] 时发布；② PRD 假设 17 对「有代码结构证明且只随机测了部分」的不变量结论不唯一。两项已按原文改（T141 要求 T140 为 [x]；假设 17 写明有代码结构证明即已证明，测试只作佐证），未经复审。
-
-### 9.2 先验证
-
-- [x] T102 实验 10：`core/examples/mcp_probe.rs`（`serve` 子命令是最小 stdio MCP 服务器，一个 `echo` 工具，调用记到文件；探针自身拷到带空格的目录作服务器命令，对应 `ely mcp` 的形态），经 `mcpServers` 交给 claude、codex、agy：新建会话后让 agent 调用、杀进程续接后再调用、分叉带服务器与不带服务器各调用一次；每个服务器一份日志，一行一条 JSON 记录，按标记计调用次数；技能文本块按回答全文判定；命令列表分没收到、含、不含三态；另发一个 SKILL.md 正文文本块，看 agent 是否照做；记下各 agent `initialize` 的 `mcpCapabilities`；另测 4 项：`ask` 与 `plan` 模式下 MCP 工具调用是否经权限请求、只读 Worker 里是否经权限请求、Windows 上命令路径含空格能否启动、三个主力是否自己读 `.agents/skills`。结果写 `docs/experiments.md` 与 PRD 先验证结果表第 10 行；不过则先改 PRD。
-  - [!] 三轮复审未通过（第 1 轮 9 项、第 2 轮 5 项已改；第 2 次打回后顾问时刻 (b) 结论 lfldzukqxwpleuoyk1ky7qi0 已采纳：探针与结论都没区分「没测到」与「测到没有」，探针改为 JSON 记录计次、技能文本块按全文判定、命令列表三态，结论按证据收窄并重跑）。第 3 轮剩 2 项：① PRD 协议段把未正常结束的轮次都记为等你输入，与「权限」里计划档拒绝切换模式后记为计划就绪冲突；② `has_native_probe` 按子串匹配，不输出命中的命令名。两项已改（协议段加例外并指向「权限」；探针改为名字完全相等并输出名字含该串的命令，第四次运行得 codex 记为 `$native-probe`，实验记录与 PRD 按第四次改写），未经复审。
-- [x] T103 Bug 目录与不变量：按 A81 的清单，`docs/invariants.md` 列出全部修过的 bug（任务、模块、现象）→ 不变量（I##，精确表述）→ 检查方法（属性测试、有界穷举、模型对照、集成、代码论证）→ 测试位置（现有测试写成 `路径::名字`）；另列没有 bug 触及但代码依赖的隐式不变量（11 条）与 89 处疑似违反及其处理任务；`scripts/invariants.py` 按 PRD 验收 56 核对。`proptest` dev 依赖与 TS 随机生成助手改由第一个用到它们的任务加（T105、T122），不先加未用的依赖。
-  - 实现：条目正文沿用调研清单的英文（A87）；结论全部为「未证明」，各写补测试的任务；脚本此时报 2 条不变量没有测试（I27 要真实 agent 目录，I71 是发布流水线），由 T119、T140 补齐。第 2 次打回后按顾问 (b) 报告 p8oz3thvb1nt4v4gspfxgqhs：根因是分句没有写依据；三张表逐句核对，每个分句只留有依据的部分（本条名下 bug 的修复、PRD 或假设原文、现有测试断言），在 PRD 与假设里查例外写进分句，改写的分句附断言它的代码或测试行，bug 性质只复述那次修复，来源为 new 的疑似违反逐条对 PRD，按文档本该如此的删去（V11、V19、V21、V29）；另补 V92（A68 的 opencode 只读例外未实现）、V93（手机面板按钮的按压与淡入同写不透明度）与 V85 的 T58 窄屏键盘情形。脚本只认注释与字符串之外、没被跳过的测试声明（规则写在 `docs/invariants.md` 开头），文件须在仓库里且不被忽略；35 个改坏的副本全部报错或按预期通过（文档：bug 指向不存在的不变量、编号重复、标题计数不符、结论格式、结论多于一个、反例已修未写 V##、结论里的 V## 不属于本条、测试找不到或不唯一、普通函数冒充测试、仓库外路径、处理任务不在本文件；源码：注释、块注释、字符串里的测试、`test.skip`、`test.todo`、`describe.skip`、`#[ignore]`、原始字符串、普通函数、`t.Skip`、被忽略的文件、普通 `.ts` 文件、Rust 嵌套块注释、`Test` 后接小写字母的 Go 函数，另有 4 例真测试照常算）。
-  - 未解决（第 3 轮打回，4 项已修、未经复审）：①普通 `.ts` 文件也按测试文件扫——现只认 `.test.ts`/`.test.tsx`/`.test.mjs`、`_test.go`、`.rs`；②Rust 块注释可嵌套，正则在第一个 `*/` 停下——现逐字扫描并按层数配对；③Go 只查 `Test` 前缀——现按 go test 规则排除 `Test` 后紧跟小写字母；④V32 后半（仓库外遵守上级 .gitignore）按 A29 与 I23 是本该如此——已删去，只留大小写一半。
-
-### 9.3 核心
-
-- [x] T104 拆文件（Core，不改行为）：`files.rs`、`protocol.rs`、`server/mod.rs`、`acp/client.rs`、`agents_cache.rs`，测试侧 `tests/stub/agent.rs`、`tests/protocol.rs`，按职责拆成目录模块，给本节新增代码留出余量；全部测试通过，生成的 TS 类型不变。
-  - 实现：`files/`（`mod.rs` 错误与根检查，`git.rs` 调 git、基准提交与 diff，`tree.rs` 逐层目录树与 `files.find`，`read.rs` 读文件，`tests.rs`）；`protocol/`（`mod.rs` 帧与分页，`call.rs` 请求，`reply.rs` 回复，`error.rs` 错误，`tests.rs`）；`server/` 新增 `call.rs`（前端调用分发）、`agent.rs`（agents 调用、扫描与自检）、`routes.rs`（HTTP 路由）；`acp/client/`（`mod.rs` 连接与路由状态，`routing.rs` 事件与权限路由，`session.rs` 建会话、续接、分叉与模式，`launch.rs` 启动 agent 进程与 `PATH`，`tests.rs`）；`agents_cache/`（`mod.rs` 锁与导出，`scan.rs`、`catalog.rs`、`tests.rs`）；`tests/stub/agent/`（`main.rs`、`prompt.rs`、`swarm.rs`、`goal.rs`、`config.rs`，`Cargo.toml` 的 `ely-stub` 路径随改）；`tests/protocol/`（`main.rs` 共用助手，`socket.rs`、`agents.rs`、`swarm.rs`、`goal.rs`）。新文件均不超过 500 行。代码行原样搬移（测试模块少一层缩进），改动限于：`use`、模块声明与跨文件需要的 `pub(super)`；搬来的三处两行文档注释（HEAD 上即如此）：`permit` 的合成一行，另两处各有一行说的是下一个函数，移到 `agents()`、`caps()` 上；以及下面两条另修。逐行比对旧文件与新目录，差异只有上述几类；测试函数名集合与拆分前相同。`docs/invariants.md` 的行号与测试引用按内容映射到新文件，脚本逐条核对范围不越界、内容与 HEAD 引用一致（合并的那行注释除外），bug 表的模块列改成新文件；`docs/acceptance.md` 的测试路径、`agents.md` 的模块说明、`docs/research.md` 的 3 处代码位置同步。
-  - 另修：Omarchy 上 Linux 专用单测 `names_that_are_not_utf8_are_left_out_of_the_tree_but_diffed` 失败，HEAD 3a8f7ff 上同样失败：T97 把目录树改成逐层后没改它，仍按递归列树期望根下 4 项；逐层后根下是 3 项，改期望值。
-  - 另修：Omarchy 上 `session_config` 的 `config_changed_during_running_turn_applies_to_next_turn_and_survives_restart` 每次失败，HEAD 上同样失败：桩 agent 在 18 ms 内回 `stub: started`，早于测试的 `thread.read`，这条文本随读取结果返回、不再推送，而测试只等推送，30 秒超时；改为读取结果里已有就不再等。
-  - 测试（2026-12-17，最终暂存状态）：Windows `cargo check`、`cargo clippy --all-targets` 无新告警；`cargo test` 203 通过、0 失败、10 忽略（驱动应用的测试用钉住的 NSH 0.9.0）；删掉 `app/src/protocol/` 下 80 个生成文件后重跑 `export_bindings`，文件逐字节不变。Mac 与 Omarchy 套用同一份暂存 diff，钉住 NSH 0.9.0 跑全套 `cargo test`：208 / 209 通过、0 失败、10 忽略；Omarchy 另连跑 `session_config` 3 次通过。`acceptance_18_and_19` 先前在两台机器报 wrangler 起不来，原因是仓库里未装 `hub-cloudflare` 依赖，`npm ci` 后通过。两条另修只改测试；不改它们，Omarchy 上「全部测试通过」不成立。`python -B scripts/invariants.py` 只报 I27、I71（待 T119、T140）。
-- [x] T105 Core 属性测试（一）存储与会话（I01–I11、I19–I21）：store 序号、分页、续写，session 队列、生命周期、检查点、回退、附件，disk 对账；加 `proptest` dev 依赖（第一个用到它的任务）；疑似违反按 A81（V16 按 A82）。
-  - 实现：加 dev 依赖 `proptest`（`default-features = false`、`std`），依赖 `unicode-segmentation`（标题按字素簇截断）与 `url`（`uri()` 核对链接不被解析改写，测试核对往返；它已经经 reqwest 编进二进制）。单元属性测试在 `core/src/store/props.rs`（I01–I03）与 `core/src/session/props.rs`（I04、I10、I19），用 `#[cfg(test)] mod props;` 引入：子模块本就落在模块目录下，不需要 A76 写的 `#[path]`。集成属性测试在 `core/tests/session_props.rs`（I05–I09、I11、I20、I21），用桩 agent 与多线程运行时；会话根放在 `data/sessions` 下，让项目目录不在 Core 数据目录里（否则不打检查点）。用例数按耗时取 4–512 例，失败用例不落盘。
-  - 疑似违反（A81）：复现并修复 10 处，登记为 B352–B361。V03：标题截 30 个字素簇、再截到至多 200 个字符，去掉末尾空白。V30：`uri()` 在 Unix 上按原始字节编码，Windows 上不是合法 Unicode 的路径拒绝。V04：检查点工作没做完就结束的一轮在收尾时补打（删除中也补），停止与删除等它完成。V10：每次检查点工作用新名字的私有索引，先删掉此前留下的私有索引与锁，用后删掉；共享仓库里 undo ref 的锁不删，照常报错。V12：删除先删 `session.json`（提交点）再删 ref，其间元数据保存不写 `session.json`；删第一个 ref 就失败时写回 `session.json` 并报错，写回也失败时会话离开内存、主目录留到重启；删掉部分 ref 后才失败归 V08；Core 在两步之间被杀会留下 ref，写进 I05 的表述。V13 与新发现的 V94：`close_if_idle` 也看回退，删除与 `session.git` 按进程级计数（会话移出内存后仍算），关闭后三者都不开始工作，通过其余检查的返回 `Closing`。V14：第一次停止清掉待审批请求后立即推送。V16（A82）：回退与 git 写操作也看包含与被包含的文件夹，发消息仍只看同一文件夹。V95 是第 1 轮审查新发现的（localhost 上共享的文件 URI 不指向文件），第 2 轮审查扩到所有被 URL 解析改写的主机与 `.`、`..` 段，登记为 B361：`uri()` 拼好后经 `url` 解析，主机或路径被改写就拒绝；`url` 由 dev 依赖改为依赖（它已经经 reqwest 编进二进制）。V90 复现不了：要一次多事件写入在写完至少一整行后中断，且有读落在回滚之前，不在 `Thread` 里加测试接缝就排不出这个时序；原因写在该行，表述改为读到的是该批已写完的完整行。变异核对：逐处改回旧代码，对应的属性测试都失败。
-  - 测试：桩 agent 加 `--log <文件>`（记追问开始与结束的顺序）与 `--linger <秒>`（删除时 agent 迟迟不退）。第 1 轮审查后补强：I03 对每个游标核对两个方向；I04 核对对账后的用户消息原文与 seen 的确切值；I08 要求不该拒的组合成功；I20 每例至少一次追问，入队后才走下一步，按桩日志核对回答顺序；新增删除中途持住检查点锁的单元测试（I05）与检查点排在慢 diff 后面再停止或删除的集成测试（I21）。第 2 轮审查后：I21 属性测试按桩日志判断提示词是否到了 agent，再定 undoable 该清还是该留；慢 diff 用例先回退，停止或删除失败后查 undoable 仍在且撤销还原；新增检查点 git 工作中停止并失败的用例；I07 加数据目录内的会话，查关闭后请求都被拒且文件与会话不变；I05 加 poll 一次即丢弃的删除仍删完；I19 主机加数字、十六进制、末段数字、IPv4、大写与下划线，路径加 `.` 与 `..`。修复逐处改回旧代码，对应测试都失败（14 处）。
-  - 结论：I02、I03 写了依据代码结构的证明（`docs/invariants.md`「证明」一节），为已证明（I02 的证明补上「新建与登记之间没有别的程序改动通向该文件的路径（加链接、改名它或父目录）」的前提与 ReFS 撞号的例外，I03 改正 before ≤ 1 的情形）；I05、I07、I08、I09、I10、I19、I21 为反例已修；I01、I04、I06、I11、I20 为未证明，写明覆盖与未覆盖的部分。I07、I10、I19、I21、I05 的表述随修复补上分句；I21 写明 undoable 只在提示词真正发给 agent 时清，停在发出之前的轮不清，撤销仍有效；检查点失败在 git 工作结束处记日志，调用被取消也记，依据写进「证明」一节。涉及调用被取消的分句（I05、I07、I21）以「前端调用作为独立任务跑到结束，只有轮次任务会被取消」为前提（顾问时刻 (b)）；I07 改为关闭后都不开始工作、通过其余检查的返回 `Closing`。代码改动后，文档里这些文件的行号按内容重新映射。
-  - 审查第 3 轮修复（2026-12-17，未再审，标 [!]）：①I02「被拒不建文件」的前提漏了静态别名（Linux bind mount）与打开期间改指父目录链接：前提改为一次打开期间链接、名字与挂载都不变，且 `canonicalize` 解开通向请求文件的全部别名（bind mount、同一共享的两种写法、Linux 不分大小写的文件夹不在前提内），I02 行、B024 与证明第 4 步同步。②测试与首轮自动命名竞争：`settled` 后命名任务仍持有会话并可能拿着 agent 链接，poll 一次的删除会停在链接上，冷启动重开会遇到 thread already open：`tests/common/mod.rs` 加 `idle`（等 Core 派生的任务都放开会话），T105 的三处用例与同类的旧用例（`session.rs`、`session_life.rs` 两处、`session_queue.rs`、`session_swarm.rs` 两处）在丢弃后重开或单次 poll 之前调用。③I07 只比对一个文件夹与两个会话的状态：改为比对两个文件夹的文件与两个会话的完整元数据；变异核对：关闭后被拒的发送改了元数据或在文件夹里写了文件，测试都失败。④B354 漏了超过 4 MiB 的 diff：写明 TooLarge 例外。⑤I21 的证明漏了已提交、尚未开始的阻塞闭包：按「拿到检查点锁就在同一次轮询里提交闭包，之后取消不影响它执行」重写前提与步骤，`checkpoint()` 的注释同步。测试：session 24、session_life 6、session_props 10、session_queue 4、session_swarm 3 全过；clippy 只剩原有的 unknown lint；`invariants.py` 只报 I27、I71。未解决：以上 5 项已修未复审，归 T139a。
-- [x] T106 Core 属性测试（二）agent 一侧（I28–I33、I37–I40）：agents 声明校验与读写往返、agents_cache 新鲜度与序号、check 判定、env_path、job、acp permission（只读命令语法有界穷举，含 shell 展开）、event 映射、client 路由，以及测试本身（I72：临时目录隔离、进程树回收、不碰真实 HKCU）；疑似违反按 A81。
-  - 实现：单元属性测试在模块目录下的 `props.rs`：`agents/props.rs`（I28、I33）、`agents_cache/props.rs`（I29）、`check/props.rs`（I31）、`acp/event/props.rs`（I37）、`acp/client/props.rs`（I32 的前置与 npx、I39），crate 根的 `src/props.rs`（I72 的 `repo_tmp`）；集成的在 `core/tests/`：`scan_props.rs`（I30，真实 `--version` 进程卡在闸门上）、`env_path_props.rs`（I32 的 `resolve`）、`job.rs`（I33，Windows）、`permission_props.rs`（I38，各 shell 差分）、`permit_props.rs`（I40）、`tree_props.rs`（I72 进程树）、`stub.rs`（I72 会话 id）；前端 `app/src/guard.test.ts`（I72：E2E 守卫拆出纯函数 `checkIsolated`，测试不写文件）。连接收到更新后的路由移到 `routing.rs` 的 `notify` 与 `adopt`，行为不变，测试直接驱动。`ManagedTree` 移到 `tests/common/tree.rs`，`acceptance_t45.rs` 回到 1000 行以内。桩 agent 加 `--exit-on-ask <毫秒>`（请求权限后自行退出）、复制成 `git` 时把参数记进 `ELY_STUB_GIT_LOG` 的假 git、设了 `ELY_STUB_VERSION_LOG` 时等 `ELY_STUB_GATE` 文件出现才回答的 `--version`。
-  - 疑似违反（A81）：复现并修复 4 处，另发现并修复 4 处，登记为 B362–B369。V40（A88）：读取 `agents.json` 先丢弃新版本已不成立的条目再校验。V43：refresh 加入正在跑的同一探测，登录结束时 `forget_probe` 让此后的调用另起探测。V49：包装 shell 须是只含字母数字、`._-/\:` 与空格的路径。V50 与新发现的 V96：修订号与路径的规则收紧，PRD「权限」一段的语法同步改写（花括号、开头的 `-~/@`、Git Bash 的路径转换、PowerShell 的 `@变量`；以 `-` 开头的文件写成 `./-x`）。V97：`prepend_path` 与 `resolve` 用同一个条目身份 `dedup_key`，Windows 上 `/` 当 `\`，Unix 上只去掉结尾的 `/`。V98：Unix 上测试写可执行文件经 `sh`（`crate::write_script`、`tests/common::write_exec`），复制经 `cp`（`tests/common::copy_exec`），B022 的做法推广到全部测试。V99：桩的会话 id 加上进程第一次建会话的时刻。V42、V45、V46、V92 归 T117，V31、V44 归 T118，V47、V51、V86 归 T116（A81）。
-  - 测试：I38 的单词差分先找到 V96 的前三种改写，随机命令测试又撞出 Git Bash 的路径列表与 PowerShell 的 `@变量`；于是补上长度 ≤ 4 的 11110 个词的有界穷举（被批准的 5123 个分批交给每个 shell），随机命令只生成被批准的输入（48 例）。I40 的退出竞争测试让每个 agent 的等待逐步逼近「被拒且仍列出」的窗口，至少 64 例、撞到 8 次为止；第一个测试 60 例。变异核对：I28、I30、V43、V97 各 1 处，I37 4 处，I38 3 处，I39 6 处，I40 3 处，I72 的 `repo_tmp`、进程树与守卫各 1 处，改回旧代码或去掉规则后对应测试都失败；连接层「连接已结束仍记录」的变异抓不住（窗口外部触发不到，写进 I40 的结论）。三台机器全量测试通过（Windows 用 NSH 0.9.0），clippy 只剩原有的 unknown lint，`nsh test .` 455 例通过，`invariants.py` 只报 I27、I71。
-  - 结论：I28、I29、I32、I38、I72 为反例已修；I30、I31、I33、I37、I39、I40 为未证明，写明覆盖与未覆盖的部分。I28、I32、I37、I38、I72 的表述随修复补上分句。
-  - 第 1 轮审查（15 项）修复：只读规则开头一串 `_~^@` 后必须是字母或数字（B370）；目录缓存与扫描缓存的在途探测改为按（声明，CLI）与（路径，文件戳）各记一个，A→B→A 不再重复探测（B371、B372）；`dedup_key` 保留根目录的分隔符，`C:` 与空条目不再等于 `C:\`、`/`（B373）；连接层 `permit` 移到 `routing.rs` 供单元测试，`check` 的轮次收集抽成 `collect`、长命令判定抽成 `long_verdict`，行为不变。测试补齐：权限差分逐词比对（cmd 去掉 `^` 转义，PRD 同步写明）、shell 在测试自己的主目录下跑、Windows 上不跑 WSL、选项组合；扫描缓存在三个修改时刻间来回，桩 agent 按文件时刻放行并输出时刻；npx 子进程环境、根目录前置；真实 Core 下的保存失败、登录期间换声明、需登录预热重探；非 UTF-8 路径保存与并发原子写；长命令边界与轮次期限；桩 `--pid` 强制同一进程号；`tailscale.rs` 经 `write_exec` 写脚本；删去读真实登录 shell 的 `env_path` 单元测试。变异核对 21 处全部被抓住。`docs/invariants.md` 更新 I28–I32、I36–I38、I40、I72 与 V31、V42、V51、V99 的行号和结论。
-  - 第 2 轮审查（9 项，顾问判断报告 lfpyfg4s6er6wbw0tk5o1usi）修复：目录缓存的探测登记时另取写入序号，调用序号只判定删除，同批预热的探测各自结束、登录后才起跑的预热清掉需登录标记（B374，V100）；不加引号的多词包装脚本整段判定即拒绝，pwsh 同样（B375，V101）；`dedup_key` 无损读取路径（B376，V102），PATH 含非 UTF-8 条目时不注入 ely 目录写进 I32 的例外。测试一律先确认证据：假 git 目录去掉 `\\?\` 前缀并要求 bash 的 -c、-lc 跑到假 git，包装脚本 5 种写法穷举，并发保存与读日志出错即失败，轮次期限断言期限后 100 ms 内结束并走到回答后的排空，另扫过测试里吞错的写法。I72 的链接说明、V43 与 V45 的行号改正。
-  - 未解决（第 3 轮审查 nxlv90h2pwwruakevjwfrun4，3 轮未过，留给 T139a）：① 目录缓存新建条目的模型与强度序号仍记调用序号（catalog.rs `apply_catalog` 新条目分支），空缓存下登录后起跑的预热先写、旧探测后到时仍能覆盖模型与强度，能力却留新值；属性测试只传（seq, seq）测不到。② `concurrent_saves_leave_only_whole_files` 写线程失败时在置停止标记前 panic，读线程不停，测试挂起。③ `permission_props` 的 `expected` 对 cmd 无条件去掉 `^`，双引号内的 `^` cmd 保留（随机生成的 `bash -c "… a^b"` 会误判）。④ 期限测试洪泛下立即回答时可能尚无事件，非空断言偶发失败。⑤ `scan_props` 结束时没查每个时刻的 start 都有配对的 end。⑥ PRD 106 与 I38 写「多词包装脚本没有成对引号一律拒绝」，参数数组里独占一个元素的脚本（`["bash","-lc","git … status"]`）不需要引号，表述要分开写。⑦ V49 行号应为 permission.rs:125-129，V50 应为 158-166。⑧ 第 1 轮记录称 I40 写明「连接已结束仍记录」变异抓不住的限制，I40 结论未写。
-- [x] T107 Core 属性测试（三）协议、服务与文件（I22–I25、I34–I36、I41–I44）：protocol 往返与帧大小、server/conn 顺序与单次回复、files 不出会话目录、git 解析、update 版本全序、dirs、cli；疑似违反按 A81（V52 按 A83）。
-  - 实现：`sessions.list` 按约 1 MiB 分页（`SessionsPage.after`、回复 `Sessions { sessions, more }`，协议 `VERSION = 3`），前端 `core.ts` 连续取完各页才算列出；所有队列合计 1 MiB 的上限只为让列表放进一帧，随分页删除。属性测试：`protocol/props.rs`（I41 请求语料变异往返、I42 帧编码与 fit_page）、`session/props.rs`（I42 分页）、`files/props.rs`（I22 路径、I23 与 git 差分）、`dirs.rs`（I35）、`update.rs`（I34 有界穷举）、`core/tests/protocol/conn.rs`（I43 单连接模型）；Core 为每种请求与帧写出的 JSON 落到 `app/src/protocol/samples.ts`，由 `nsh check` 按生成类型检查。
-  - 疑似违反：复现并修复 V32、V36、V38、V52、V57，修复 V39、V48、V56（B377–B384）；差分测试另发现 V103（仓库根以上的 .gitignore 规则也生效，`require_git(false)` 下 ignore 库不认仓库根），修复为 B385；样例类型检查发现 hello 帧的 TS 类型写死为 2（B386）。
-  - 假设（查不到依据，取推荐做法）：agent 300 s 不回答 `initialize` 或 `session/new`、登录 600 s 未完成即报错（与自检的单步上限同为 300 s）；会话文件夹里 git 整个列出的嵌套仓库不进 diff、记日志；git 整个忽略的会话文件夹仍列出其内容。
-  - 测试：三台机器全量 `cargo test` 各 31 组通过；`nsh test .` 456 项、`nsh check` 通过；变异 20 处全被抓到（版本解析起初漏掉 `+1.1.1`，把穷举长度加到 6；推送过滤的第一个变异写成了等价变异，换成真变异）。
-  - 结论：I22、I23、I24、I25、I36、I42、I43、I44 为反例已修；I34 已证明；I35、I41 为未证明，写明覆盖与未覆盖的部分。
-  - 第 1 轮审查（13 项，报告 vdwih66l3cd4lauao8in3hy8）修复：前端遇到协议版本更旧的 Core 也让桌面端替换它（`Core.outdated`）；/api/ask、/api/wait、/api/tasks 验过令牌才读正文，正文未到也立即回 401；没装 git 时 files.tree 与 files.find 照常列出（与 `base` 共用 `work_tree`）；单个会话的斜杠命令到达与加载时截到 256 KiB 内最长的前缀（B387）；分支名只去掉末尾换行；session.git 写操作成功后才发现文件夹换成链接时回空状态而不报失败；I24、I25、I36、I44 补随机生成的属性测试，session/new 与 authenticate 的时限补测试（桩 agent 加 `--new-gate`）；I43 模型测试核对第一次同步之后的每一帧；I23 测试查 git 退出码、要求每层只列直接子项；样例覆盖全部 29 种回复与会话的全部字段；`core.test.tsx` 拆成 `core.fake.ts`、`core.test.tsx` 与 `core.sessions.test.tsx`；I11、A64、文档行号与测试计数随之更正。Windows 全量测试另发现两处测试自身的问题并修：I22 测试拿 `\\?\` 形式的 locate 结果与普通形式比；I29 的并发读在 Windows 上替换进行时得到 Access denied。复测：三台机器全量 `cargo test` 各 32 组通过，`nsh test .` 457 项、`nsh check` 通过。
-  - 第 2 轮审查（8 项，报告 rv3ywswoc5tfixdydzk52pl0）修复：会话信息的 JSON 超过 1 MiB 时保存失败报错、加载时拒绝（`META_BYTES`，session.config 传 5 MiB 的思考强度不再撑爆列表页）；分支名与上游名不是 UTF-8 时拒绝，状态里显示为无分支（不再用替换字符读成另一条分支）；建会话时有 git、后来没有的会话，files.tree 与 files.find 照常列出，files.diff 回 no_git；斜杠命令按整个 JSON 数组计字节（少算的 1 字节）；两个时限测试清掉 gate 目录并关闭 Bench；`title` 的文档注释放回原处；I44 不再说 /api/quit 读正文；文档行号更正。
-  - 第 2 次打回后问 advisor（报告 asx384tapzyhi0x20g1z1xf3）：根因是修复落在被点名的入口，不变量说的是汇点。按汇点倒查全部入口：
-    - I42 汇点是列表里的 Meta：外部可撑大的字段是思考强度/模型（session.config，保存先于赋值）、队列（每条 64 KiB，保存先于赋值）、斜杠命令（256 KiB，保存先于赋值）、待审批请求（id 由 Core 生成 32 位，数量由 agent 定）。最后一项原来保存失败仍写进内存并列出，改为保存失败即取消该请求（agent 收到 Cancelled，线程记 Cancelled）。新测试又找出一处：会话恰在上限下 17 字节时，轮末记账（状态、`ended`、`attention`）把它推过上限，保存失败只记日志，内存里的 Meta 仍超限列出；上限改为只计用户与 agent 决定长度的字段（`meta_bytes`，不含定长记账字段），轮次记账在上限处照常保存。其余保存失败只记日志的路径（回答审批、停止、Goal 计数、上下文用量、连接结束、回退失败）只缩小或改数字，不会撑大。`save` 与加载量的是不含 run 的 Meta，I42 表述随之改。
-    - I24 汇点是调 git：`files::run_env` 是唯一入口，git 没装时一律回 `NoGit`，覆盖 files.diff、轮次 diff、检查点、回退与 session.git。
-    - I25 汇点是 git/gh 输出当名字用：上游名与 gh 输出改为严格 UTF-8；`git.rs` 的 `git()` 输出没人用，改为不返回文本；diff 正文仍按替换字符显示，I24 写明。
-    - I43：files.* 与 session.git 的 git/gh 命令没有时限，命令不结束时该请求不回复，写为例外。
-  - 第 3 轮审查（报告 nw2yv04cjp5jye31exlywwv6）未过，未解决问题（T139a 复审）：
-    1. 冷会话由追问拉起主 agent：`keep` 先把 agent 放进 `s.agent` 再保存新增的 `acp`；Meta 接近上限时保存失败，metadata 任务不启动，追问也没有 supervise 移除 agent；之后的消息复用这条连接，ask 档审批发往已丢弃的接收端，agent 一直等（config.rs:544–548、568–574，followup.rs:86，turn.rs:352–355）。
-    2. `gh pr create` 以 0 退出后仍严格解码不用的 stdout，非 UTF-8 输出让成功的写入报失败（git.rs:77、203–206）。
-    3. 名为 `(detached)` 的真实分支被 `read_counts` 当成游离 HEAD，状态丢分支与上游，推送与 PR 被拒（git.rs:131–134）。
-    4. 在仓库里建的会话，git 从 PATH 消失后 `require_git(false)` 让仓库上级的 .gitignore 生效，仓库内本应可见的文件从 tree/find 消失（tree.rs:119、129–138）。
-    5. `files/git.rs:171` 的 `git diff --no-index` 直接调 `git()`，列完未跟踪文件后 git 消失时回 Git 而非 NoGit；`run_env` 不是唯一入口。
-    6. I43 只列 git/gh 例外；冷会话的 `followup.ask` 在 agent 卡在 initialize 或 session/fork 时无时限（config.rs:517、followup.rs:86–100），超过 300 s 仍无回复。
-    7. I29 写「读写出错即失败」，`agents_cache/tests.rs:482–485` 在 Windows 跳过 PermissionDenied，判据不符。
-    8. 文档行号仍错：I08（disk.rs canonical 在 115；server/call.rs git 锁与检查在 57–59）、I10/V03（标题在 session/mod.rs:561、610、779）、I03（server/call.rs:237–238）。
-- [x] T108 找文件：`files.find` 按 PRD 核心「文件」与 A74：排序、含文件夹、扫描上限与 `truncated`；20,000 文件仓库的性能测试。
-  - 假设（PRD 未写）：匹配不分大小写（两边 `to_lowercase`）；「路径短」按字符数；「同档」先比档，再改动在前、路径短、字典序（Rust 字符串的字节序）；空查询只回改动文件（A74），最多 50；扫描上限按 PRD「最多扫 100,000 个条目」理解为：最多放行 100,000 个未被忽略、非 .git、名字是 UTF-8 的条目（不含根），之后不再读新的忽略文件、不再交出条目（walkdir 交出目录前已 `read_dir` 打开它，过滤器在其后才调用，所以超限目录仍被打开一次），已打开文件夹里剩下的条目只枚举名字（ignore crate 的过滤器拿不到中断遍历的控制权）；不可读文件夹占一个名额、它的错误不占；补列的改动文件不占名额；20,000 文件的时限取 debug 构建 2 s。
-  - 做法：`files.find {session, query}` 回 `FileMatches {entries, truncated}`；`listing` 遍历到 `FIND_SCAN` = 100,000 为止，`rank` 取前 `FIND_ROWS` = 50；`files.tree` 不设上限。前端 `@` 菜单每个查询问一次 Core、按 Core 的顺序显示（仍只列文件，文件夹、去抖与高亮在 T125），新结果到达前保留上次结果，过期回复丢弃。
-  - 测试：`rank` 对照按 PRD 定义另写的模型（256 例，含 ß 与大小写；把「改动在前」反过来、把按序包含改成无序包含都失败）；遍历上限与空查询；20,000 文件（2,000 改动）的仓库一次 find 547 ms（Windows debug）；`no_git.rs` 改用查询；app 每个查询到达 Core、菜单跟随最新回复。
-  - 审查第 1 轮（不通过，5 项）已修：新查询在途时 Enter/Tab 不选旧结果（Suggest 记下结果属于哪个查询）；扫描上限在读下一项之前判断，超限的条目不再读（其中坏 .gitignore 不让 find 失败）；新增 10 万条目文件夹的边界测试（恰好 10 万不截断、多 1 条截断，都回 50 条）与超限条目不读测试，数量期望写成字面值；`FilesFind` 注释改为 50 个文件与文件夹；I22 属性测试改为核对 find 的返回（含文件夹）与扫描全集，I22/I23/V32/V33/V103 行号更新。
-  - 审查第 2 轮（不通过，4 项）；顾问 (b) 判断根因：上限在迭代器消费端判断，要限制的 I/O 在生产端（ignore 交出目录前已读它的 .gitignore，walkdir 的错误也是事件、占名额、边界上被丢）。已修：计数移进 `filter_entry`（排在其他过滤条件之后），超限目录走 `add_child_with_entries(&[])` 不读忽略文件，循环不再 break；测试：超限处坏 .gitignore、Unix 超限处无写端 FIFO 不卡（20 s 超时）、不可读文件夹在每个上限下都不列出且 `truncated` 恰为「上限 < 放行数」（把比较改成 cap-1 两个测试都失败）；I22 改白名单并加 `lo`、`deep` 等查询（让遍历跟随链接即失败）；上限以内的 FIFO 忽略文件记 V104 交 T117（ignore crate 无打开钩子，预先 lstat 有竞态且改 tree 行为）。
-  - 第 3 轮审查未过，未解决问题（T139a 复审）：① walkdir 2.5.1 在交出目录前已 `fs::read_dir` 打开它（src/lib.rs:893、948 先 push 并打开，919 才交出），ignore 0.4.35 之后才调 `filter_entry`，所以超限目录仍各被打开一次；同层大量超限目录或慢挂载仍会逐个打开、可能阻塞；现有测试只证明未读超限目录的 .gitignore。② `an_unreadable_folder_at_the_limit_is_left_out_and_not_counted_twice` 在 Windows 上 `icacls /reset` 不查退出码；`/deny` 成功但目录仍可读时走给 Unix root 的提前返回，边界断言全部跳过，测试空跑通过。
-- [x] T109 MCP 配置：按 PRD 核心「MCP」与 A72：`mcp.json` 读写与校验、`${名}` 展开与缺变量标注、按 `mcpCapabilities` 过滤、主会话的 `session/new`/`load` 传入（Worker 与追问不带，实验 10）；掩码按 A85；计划档回退按 PRD「权限」（现有缺陷，实验 10：codex 没有计划模式，只读规则回退下 MCP 调用不经审批执行，`read-only` 模式下先请求权限）：没有计划模式的 agent 切到它的 Worker 会话模式，测试桩加一个无计划模式、有 Worker 模式的场景；计划档拒绝 switch_mode 请求，随后以 Cancelled 结束的一轮记为计划就绪（实验 10：claude 请求 Approve Plan 被拒后以 Cancelled 结束，现记为等你输入），测试桩加这一场景；`mcp.list`/`mcp.save`/`mcp.check`（stdio、http、sse 三种握手与 `tools/list`，按 A72）；测试桩记录收到的 `mcpServers`。
-  - 假设（PRD 未写）：`mcp.json` 在数据目录（`sessions/` 的上一级），0600；名字不能为空、不能有首尾空白与控制字符；未知字段拒绝；不写 `type` 时为 stdio，此时带 `url` 无效；http/sse 的 url 须 http(s)（含 `${` 时运行时再查）。掩码：值只由 `${名}` 组成时原样显示，其余显示 `••••••`；保存时掩码值从同名服务器同键取回，取不到即拒绝。`mcp.json` 坏了时主会话不启动并在线程报错；缺变量或 agent 不支持该传输的服务器跳过并记 warn；停用的不传。`mcp.check` 按已保存的名字查，上限 60 s，stdio 失败时错误附 stderr 末尾 4 KiB；协议版本报 `2025-06-18`。计划档回退取 agent 声明的 Worker 模式；拒绝 switch_mode 只在计划档、会话就绪时记，下一次 prompt 清除；用户停止的一轮不算计划就绪；计划就绪只定提醒（轮次开始时在计划档才算），不算正常结束（不生成标题、不算 Goal 完成一轮）。
-  - 第 1 轮审查（报告 th5zzz32ed1s0znx7lz4qe4z，13 项）已改：`mcp.check` 的报错与日志把展开后的 env 与 header 值换成掩码；旧 SSE 的 endpoint 与 url 不同源即拒绝；`McpServers` 的 TS 类型改由 ts-rs 生成（带导入）；展开后的 url 再查 http(s)；计划就绪与正常结束分开；SSE 按字节缓冲、整行解码；HTTP 在 initialize 之后每个请求都带 `MCP-Protocol-Version`；回复没有 result 也没有 error、工具没有名字、SSE 事件不是 JSON 都报错；stdio 超时也带 stderr 末尾；测试日志只把不存在当空；I41 计数改为 32；测试桩注释并成一行。
-  - 另修（复跑时随机用例找到）：I38 测试的 cmd 模型把双引号内的 `^` 也当转义去掉（`pwsh -c "git … a^@"` 期望 `a@`，实际 cmd 原样传 `a^@`）；模型改为按引号判断，加固定用例 `i38_cmd_keeps_a_caret_inside_quotes`。规则本身无误。
-  - 第 2 轮审查的 8 项已改（见上方第 2 轮行）。第 3 轮审查（报告 dkcz8ln8wo4w5hbxnjmno2u7）未通过，未解决问题（留给 T139a）：
-    1. 计划模式经配置项设置时，agent 每次设 mode 都把模型重置，`sync_config` 与每轮重设的 `sync_mode` 互相触发，循环不止，prompt 发不出（`session/turn.rs` 的 sync 循环、`session/config.rs`）；漂移测试只走 `session/set_mode`。
-    2. `mcp/check.rs` 的 serverInfo 与 SSE endpoint 在掩码前进 debug 日志，回显的 env 或 header 值会明文落日志。
-    3. `masked()` 用 `match_indices`，只找互不重叠的匹配；密钥 `aba` 在 `ababa` 里只遮前三字节。
-    4. stderr 在 4096 与 4096 + 最长密钥之间时 `cut` 为假，多留的前缀也返回，超出末尾 4 KiB。
-    5. Unix 上服务器让独立进程组的子进程继承 stderr 时，杀原进程组后管道不关：检查多等约 1 s，读任务一直留下。
-    6. `command` 为 `${名}` 且变量值为空或全空白时，展开后不复查，空命令交给 agent。
-  - 第 2 轮审查（报告 l3eert3bl8346ww4ghye11gh，8 项）已改：掩码按原值、去空白与 JSON 转义三种形式按字节区间覆盖，stderr 多留最长密钥的字节再从其后截取，非 JSON 输出行只记长度；http 客户端不跟随重定向；initialize 必须给 protocolVersion，之后的请求带协商出的版本；stdio 失败先结束进程树再等 stderr；`mcp.json` 上限 512 KiB（读写都查，列表回复不超帧）；计划档每轮都重设计划模式（agent 两轮间自行离开也能拉回）；计划就绪时 Goal 停下等待；测试桩 `--modes` 的首项记入会话模式，prompt 含 `` `leave to <模式>` `` 时回答后自行切到该模式并通知。
-- [x] T110 技能：发现两处目录、YAML 头、同名优先、停用名单；`skills.list`/`skills.update`；`Attach::Skill` 展开为文本块（包装文字 writer）；线程只记名字。
-  - 假设（PRD 未写）：YAML 头用 `serde-saphyr` 解析，`name` 与 `description` 都要非空，名字取 YAML 的 `name`（不要求与文件夹同名）；不是文件夹或没有 `SKILL.md` 的条目不算技能；读不了、没有 YAML 头或正文（闭合 `---` 那一行之后的全部字节）超过 64 KiB 的技能仍列出并带 `problem`，不能附加；`skills.list` 带文件夹时同名只列该文件夹的，不带时各来源全列；停用按名字，对所有来源生效，`skills.json` 形如 `{"disabled": [...]}`（0600）；附加时检查一次，发送时按名字重读（排队期间改了技能，发出的是新内容；那时找不到或已停用，这一轮以错误结束）；线程里的附件 `kind` 为 `skill`、`path` 为空、`size` 为附加时 SKILL.md 整个文件的字节数（发出的内容在发送前重读，可与之不同）；正文为空的技能可用；`SKILL.md` 与 `skills.json` 整个文件最多读 1 MiB，超出或不是普通文件记为错误；名字 64、说明 1024 按去掉首尾空白后的字符数；路径不是 UTF-8 的技能文件夹（含主目录或会话文件夹本身不是 UTF-8）不列出、记 warn，与 `dirs.list` 一致；某个来源的 `.agents/skills` 读不了（不是不存在）时整个 `skills.list` 报错，错误带该路径；文本块在用户文字之后，模板是 `core/src/skill.md`（writer 文案）。
-  - 第 1 轮审查（报告 iijqrvqgzzslpplf6fjx29bl，8 项）已改：技能在等完配置与模式之后、发 prompt 之前才展开（等待期间停用，这一轮以错误结束）；`SKILL.md` 用不阻塞 FIFO 的打开方式并要求是普通文件；文件夹或 `SKILL.md` 的 stat 出错记为 problem 列出，不再跳过；名字按 Agent Skills 格式限 64 个字符、无换行与控制字符，说明限 1024 个字符，超出记为 problem；同一来源里多个可用技能同名时都记为 problem，坏技能不占名字（会话文件夹只有坏的同名技能时，用户目录的照常可用，列表与附加一致）；发给 agent 的正文去掉 YAML 头；`skills.list` 按路径排序、约 1 MiB 分页（`after` 取上一页最后一项的 `path`，回复带 `more`），同一路径只列一次；请求与回复计数改为 34。
-  - 第 2 轮审查（5 项，顾问报告 j433d5yufmc19d0bfml5x7zv 判根因：同一个量多处表述，改了语义未重推；修了点名入口未修整类）已改：`skills.json` 与 `SKILL.md` 共用一个读法（不阻塞 FIFO、要求普通文件、≤ 1 MiB）；64 KiB 只限正文，恰好 64 KiB 可用；`size` 回到 SKILL.md 文件字节数；路径不再有损转换，非 UTF-8 的不列出；Unix 测试先探测 chmod 是否生效再断言（root 下跳过该断言）。
-  - 第 3 轮审查未过（归 T139a），未解决：(1) `skills::set` 写盘前不查序列化后的长度，停用名单可写到超过 1 MiB，之后 list、find 与再启用都被读上限拒绝，界面无法恢复（skills.rs `set` 与 `bytes`）；(2) problem 文本把超长名字整段 `{name:?}` 插入，1 MiB 的坏 SKILL.md 可使单项 JSON 超过 4 MiB，`page` 对首项不限大小，整页被协议替换成 too_large（skills.rs `head`、`page`；protocol/mod.rs 帧上限）。
-  - 复跑观察（不属本条，归 T139a）：Windows 全量并行时 `agents::props::i33_timeouts_and_cancels_end_the_whole_tree_at_any_depth` 一次 2 s 超时的探测 4.17 s 才返回，超出断言的 4 s；单独重跑 3 次通过。
-- [x] T111 自动化 Core（一）规则与存储：`automations.json`（0600）读写与校验、三种规则与下次时刻（`jiff`，属性测试含夏令时空档与重叠）、`automations.list/save/delete` 与 `automations` 推送；PRD 协议同步。
-  - 假设（PRD 未写）：`automations.run` 要开会话，移到 T112 与运行一起做；规则形状 `{"kind":"once","at":"YYYY-MM-DDTHH:MM"}`、`{"kind":"every","minutes":N}`、`{"kind":"daily","at":"HH:MM","days":[1..7]}`（1 为周一，空为每天，须升序不重复）；每隔 N 分钟从规则保存（或重新开启）的时刻起算；下次时刻取上次运行（无则取该起算时刻）之后的第一个到期时刻，错过的多次因此只合成一次；一次性规则在新建、改规则或重新开启时若时刻已过则拒绝；前端保存的创建者一律记为人，修改保留原创建者，保存清除上次错误；名称 1–100 个字符、去首尾空白不变、无控制字符，提示词非空白且 ≤ 64 KiB，文件夹须为绝对路径，agent 非空（是否存在、是否停用在运行时检查，T112 记错误）；整个文件 ≤ 1 MiB，写前检查，超出拒绝；不是普通文件、FIFO、未知字段或超出大小报错；推送带整个列表（经设置锁与保存串行，推送顺序与保存顺序一致）；前端 `Core.automations` 存推送的列表，进入自动化页时的读取由 T129 做；`ErrorKind` 加 `automation_not_found`；请求计数 37（T112 加 `automations.run` 为 38，与 PRD 一致）。
-  - 第 1 轮审查（报告 n4xlm4zq4u907dovw6klmnsy，7 项）已改：改规则或重新开启时起算时刻取当时并清掉上次运行；一次性规则的过期检查不看开关（新建、改规则时停用也拒绝）；读文件时 id 须为 32 位十六进制且不重复，文件须与 Core 写出的形式一致（序列形式、多余字段、`days: []` 等都报错，`creator` 的人改为空结构变体以拒绝多余字段）；每隔规则的起算时刻越界与 1970 年之前的候选日不再溢出或误报；保存与删除在写盘前算出整张列表，算不出就拒绝且不写，推送用这张列表；属性测试按当地日逐日核对两次到期之间没有漏掉的到期日，另加周日查询周一、周五的例子。
-  - 第 2 轮审查（3 项，顾问报告 u5c1b8w3c0xguagjff9g3gf9 判根因：没有一处定义「一条合法的已存记录」，校验借道往返比较与计算路径；时区当常量用，信了第三方默认行为）已改：读文件直接解析成带类型的结构，任一层重复键报 duplicate field，另解析一份 Value 只做形式比较；每条记录在每次读与每次写前过同一个 `valid`（id、字段、创建会话 id、时间范围），不看开关与规则；时区每次请求经 `automations::zone()`（`TimeZone::try_system()`）取，取不到就报错，不退回 UTC。补的假设：每隔 N 分钟 N 为 5–525600（365 天）；一次性规则的年份为 1971–9997；`since`、`last` 不晚于 9998-01-01，不要求早于当前时刻、也不要求 `last ≥ since`（时钟会回拨）；手改的 `last` 照原样采信，Core 只查形状与范围；模型与强度有值时非空白、无控制字符，权限与开关由类型限定；整数之外的数字写法、BOM 与尾随内容报错；jiff 1.1.1 缓存系统时区 5 分钟（`src/tz/system/mod.rs:69`），时区变化最多 5 分钟后生效，已推给前端的 `next` 到下次列出或推送才更新；时区取不到时 3 个调用都报错，此情形没有自动化测试（`TZ` 是进程级环境变量，并行测试互相干扰）。
-  - 复跑观察（不属本条，归 T139a）：Windows 全量并行时 `check::props::i31_a_check_turn_ends_within_its_limit_events_and_drain_included`（「a flood answered in time keeps its events」，得到 0 条）与 `agents::props::i33_timeouts_and_cancels_end_the_whole_tree_at_any_depth`（2 s 超时的探测 5.07 s 才返回）各失败一次；单独重跑 3 次都通过。
-  - 第 3 轮审查未过（归 T139a）：PRD.md:132、`core/src/protocol/call.rs` 的 `Rule::Every` 注释与 agents.md 仍只写 N ≥ 5，未同步本轮新增的上限 525600（Core 拒绝 525601）；一次性规则的年份 1971–9997 同样未进 PRD。
-- [x] T112 自动化 Core（二）运行：`automations.run`（立即运行一次）、调度任务（最近到期或 60 秒醒一次，存盘与会话结束时重算）、开会话（`Meta.automation`）、等文件夹空闲与合并错过、一次性在会话建成后关闭、开会话失败记原因不重试、A84 防护（进程回收、保留 20 次、运行会话不能建自动化）、`POST /api/automations`。
-  - 假设（PRD 未写）：调度在 `ely up` 内，到期、60 秒、保存或删除自动化、某会话停止运行时醒来；到期的按下次时刻从早到晚开，开成或记下失败后重新读列表再看一遍；开之前在设置锁下重读该条，已关闭、已删除或已不到期就不开，锁一直持有到记下这次运行，期间的保存与删除排在其后；一次运行开成后记上次运行为开成之后的时刻，错过的多次因此合成一次；文件夹忙（`dir_busy`）或 Core 正在停止时这次运行留着，等下次醒来；记运行只读写文件，不取时区、不算下次时刻；推送的列表随后另读，读不出只记日志；本轮开始之后才到期的按剩余时间等（已过即立即再看），本轮已到期但文件夹忙的等会话结束；其他开会话失败（agent 停用、模型不可用、文件夹不存在等）记在自动化上并记为已运行，到下次时刻前不再试，错误只留前 1024 个字符，`automations.json` 写前按每条都带最长错误、最晚上次运行且一次性规则已关闭的上界预留空间，记运行因此不会超出 1 MiB；失败本身写不进文件时记错误日志，下次醒来再试；开成后写不进 `automations.json` 时调度停止并记错误日志（否则下次醒来会再开一次），重启 Core 后恢复；`automations.run` 立即开一次，不改计划、上次运行与错误，文件夹忙时报 `dir_busy`，回复是开出的会话；运行会话一轮结束且不再续发时，首轮先生成标题，标题或其他追问结束、没有轮次在跑时结束 agent 进程；超出保留数的删除在运行结束时做，是否已结束、未置顶、不在回退、仍属该自动化在开始删除的同一把锁下判定；`Meta.automation` 永不清除，运行会话因此始终不能建自动化；`retire` 先读 `automations.json`，自动化已删（或读不出，记错误）就不结束 agent、不清理，已删自动化的运行（删时在跑的、旧运行再发消息的）由此留作普通会话；判定之后、清理之前落下的删除拦不住这一次清理（窗口）；清理只删空闲的运行：无轮次、未在停止、无追问、无排队消息、无运行中 Worker、无进行中的 `session.git`；`POST /api/automations` 的请求体是 `{session, name, prompt, rule, goal?}`，新建即开启，回复 `{"saved": 条目}` 或 `{"error": 原因}`；`automation_list`/`automation_delete` 的接口由 T113 加；请求计数 38。
-  - 未解决（第 3 轮审查，归 T139a）：① 清理名单（最新 20 次之外）只在 `retire` 生成时算一次，`remove` 锁内只复核单条状态；名单生成后取消置顶并手动删掉较新的运行，会删掉从未同时"超额且未置顶"的会话及其 ref。② `retire` 读到自动化仍在之后、清理之前删除自动化（如 `close` 被 `--linger` 拉长），仍会清理；其间取消置顶的会话也会被删，违反 PRD:140 的保留要求；I76 的 "never pruned" 未写出这个窗口。修法方向：清理在设置锁下做，并在 `remove` 锁内重算该会话在同一自动化未置顶运行中的名次。
-- [x] T113 `ely mcp`：stdio MCP 服务器（`initialize`、`tools/list`、`tools/call`、`ping`），工具 `automation_create`/`automation_list`/`automation_delete`/`use_skill`（说明文字 writer）；Core 在主会话新建与续接时传入（`ELY_SESSION`）；直接驱动 `ely mcp` 进程的集成测试，加测试桩收到该服务器的测试；`ely` 子命令 7 个。
-  - 假设（PRD 未写）：服务器名 `ely`，命令是 Core 自身可执行文件（`current_exe`）加 `mcp`，排在配置的服务器之前，`mcp.json` 里同名的服务器不交出（记 warn）；按 MCP stdio 传输逐行读写 JSON-RPC（按字节读行；接受批量数组（2025-03-26 要求），回一个数组；消息解析一次：先取 id（只认整数（含超出 i64 的无符号整数）与字符串，小数、`2.0`、null、数组、对象都非法），再解析 jsonrpc（必须 "2.0"）、method（必须字符串）与 params（有则必须是对象，null 与数组非法）；任一项非法回 -32600、不执行，id 合法则带上，否则为 null；无 id 且合法的是通知，不回不执行；全是通知的批量不回，空数组回 -32600；空白、非 UTF-8、非 JSON 的行回 -32700 后继续），`initialize` 回显客户端请求的协议版本（2025-06-18、2025-03-26、2024-11-05 之一），否则回 2025-06-18，能力只有 `tools`；日志写 stderr；`POST /api/automations` 的请求体改为带 `op` 的 `create`/`list`/`delete`，回复 `saved`/`listed`/`deleted`/`error`；新增 `POST /api/skills`（`{session, name?}`，无 name 回该会话文件夹与用户主目录里已启用、可用的技能，有 name 回 `{name, dir, body}`，同 `skills::find` 规则）；工具结果是 JSON 文本，失败是带 `isError` 的结果（原因原样给 agent），实际回的 JSON-RPC 错误只有 -32700（不是 JSON）、-32600（无效请求）、-32601（未知方法）、-32603（取工具列表失败），工具参数不合法不回 -32602，而是带 `isError` 的工具结果；`automation_list`/`automation_delete` 按自动化的文件夹解析（同建会话的 `canonical`）后与会话文件夹相等判定，解析不了的不算；Core 日志只记 op 与会话，`ely mcp` 的无效请求日志只记类别与字节数，工具失败只记最外层错误，都不记提示词；运行会话可列可删、不能建；工具说明文字在 `core/src/mcp/tools.json`（writer 文案）。
-  - 已测：三机全量（Mac、Omarchy 35 组全过；Windows 只有已知的 i31、i33 负载抖动，单跑通过）；Windows 全量下 T113 测试一次删临时目录遇文件占用：拆目录前未等 `automations.run` 开出的运行结束，改为先等所有会话不在运行，协议测试与 lib 并行连跑 3 次通过。
-  - 未解决（第 3 轮审查，3 轮未过，留给 T139a）：① `Version` 单值枚举还接受对象 `{"2.0": null}`，jsonrpc 为该对象的 ping 与 automation_delete 照常执行；jsonrpc 要按字符串 "2.0" 解析。② `Request` 的派生反序列化接受按字段顺序的数组，批量里的 `["2.0","ping"]` 被当成无 id 的通知不回答，应回 -32600（id null）；消息先要求是对象。③ 工具失败日志记最外层错误仍会泄露提示词：Core 的 HTTP 200 回复在 prompt 后截断时，`ask.rs` 的回复解析错误把已收到的 body 放进最外层错误；日志需不含回复正文。
-- [x] T114 Goal 额度等待与重试说明：按 PRD 工作流 Goal 一段与 A75 识别额度限制并等待；`Run.retry_at` 落盘、重启续等（修 T22③）；重试消息前附说明（writer）；`Meta.retrying` 带预计时刻，前端显示。
-  - 假设（PRD 未写）：只有开着 Goal 的会话等额度（PRD 在 Goal 一段）；额度判定与重置时刻解析按 A75，时刻读法：`|<Unix 秒>`、`try again in` 后的「数字 单位」序列（ms/s/m/h/d 及英文全称，可带小数与 and）、`try again at`/`resets` 后的 RFC 3339 时刻或时钟时刻（`3pm`、`3:05 PM`、`15:05`，后跟 `(区域/城市)` 时按该时区，否则按本机时区，取下一次出现）；等待至少 1 分钟（重置时刻已过不立即重试），读不出时 30 分钟，从这一串额度失败的第一次起不超过 24 小时，到 24 小时那次仍是额度失败即卡住；额度失败不计入 1/5/15 分钟的 3 次重试，失败计数不变；额度等待优先于排队消息：失败时队列里的消息留在队列，等重试那一轮结束后再发；用户消息、非额度结束清掉这一串的起点；预计时刻发给前端的字段是 `Meta.retry_at`（Unix 毫秒，替换 `Meta.retrying` 布尔），`Run.resume_at` 只在重启时承接未等完的时刻（与 `retry_at` 同名会在 session.json 里冲突）；重试说明（`core/src/retry.md`）放在重发的消息之前，用于失败重试、额度重试与重启续跑（`Origin::Retry`），旧会话没存消息改发 Continue 时不附；前端在对话流里当前轮的重试分隔线下显示「等待重试，预计 HH:MM」（本机时刻）。
-  - 第 1 轮审查后：只认 agent 自己回的 ACP 错误（`AcpError::Agent`），Core 本地拒绝（附件、技能）不算额度；Goal 已到自身轮数或 token 上限时不等额度，照常发队列再卡住；ACP 的 JSON data 带引号，读时刻前去掉；不带 am/pm 也不带冒号的数字不是时钟时刻；`try again in` 读不出时再看 `try again at`/`resets`；括号里写了本机不认识的时区时读不出（30 分钟），不套本机时区；秋季回拨重复的时刻取晚于现在的第一次；延迟的一轮按墙钟每分钟醒来核对，机器挂起的时间也算。
-  - 第 2 轮审查后（顾问根因：额度判定取自有损文本、登录分类之后与收尾时钟；Goal 上限分三段各自判定）：`from_acp` 分类并记收到时刻（`AcpError::Limited`），其余用到 `Agent` 的地方对它一视同仁；RFC 3339 取时刻字符的最长串、去掉结尾非数字非 z，JSON 引号、括号、转义与句号都止住；`decide` 只答 Goal 想做什么，预算只在 `next()` 判一次：想要自动轮（含额度等待后的重试）而到上限时记 `goal_limit`、清等待起点、发出队列再卡住；到上限的同时普通失败重试用尽只记失败、不记 `goal_limit`（Goal 本就不再续）。
-  - 已测：三机全量 35 组（Mac、Omarchy 首跑只差 `protocol::goal::a_restarted_core_resumes_goal_sessions_with_their_unfinished_turn` 未随重试说明更新，修后重跑通过；Windows 的 nsh 组首跑误用全局 nsh 0.10，换 0.9.0 重跑通过，i31 与 `permission_props::i38` 负载抖动单跑通过）；变异核对见第 2 轮决定。
-  - 未解决（第 3 轮审查，3 轮未过，留给 T139a）：① 额度连续满 24 小时与 Goal 轮数上限同时到达时，`wait_limit` 直接返回无下一轮，`decide` 没走到出队，`next()` 因不是自动轮跳过预算判定：卡住、不记 `goal_limit`、排队消息留在队列（快照 limit.turns=2、goal_turns=1、limited 25 小时前、队列有消息）。② `limit::reset` 每个时刻短语只取第一次出现、竖线只取最后一次：message「Try again in a while」+ data「Try again in 2 hours」只等 30 分钟，`usage limit|1797516000|plan` 漏掉 Unix 秒；应在原文里找出唯一读得出的重置时刻。③ `session_goal.rs` 读桩日志用 `unwrap_or_default()`、桩 `--limit-file` 用 `exists()`，把 NotFound 以外的错误当成没有日志或没有额度文件。④ `docs/invariants.md` B118 仍写只有 data 带登录提示就一定 NeedsLogin（现在额度短语优先）；I78 表述漏了 AUTH_REQUIRED 与 Goal 自身上限两个例外；I37 定位 event.rs:275–285 只指到枚举，分类在 289–303。⑤ I12、V22 引用的 turn.rs:655–670 越界（文件 669 行）。
-- [x] T115 花费：`UsageUpdate.cost` 记入 `Meta.context`，上下文用量环提示里显示（writer）。
-  - 假设（PRD 未写）：花费是 ACP 定义的会话累计值，记在 `Meta.context.cost`（`{amount, unit}`，单位是 ISO 4217 代码或 credits 之类）；某次用量更新不带花费时沿用上次的（累计值不会消失），换 agent 时随 `context` 一起清空；金额须有限且不小于 0、单位 1–16 个字符且无控制字符，否则记 warn 丢掉这次的花费；`context`（含花费）与此前一样随会话的其他元数据保存一起写进 `session.json`，重开后保留到新 agent 起来（`keep` 清空 `commands` 与 `context`）；用量环加悬停提示：第一行沿用 `composer.context`，有花费时第二行 `composer.context.cost`（writer 文案），金额按本机区域分组（与 token 数一致），三字母大写货币代码取两位小数，其他单位最多两位；读屏标签是这两行以换行连接。
-- [x] T116 复审批次 1（Core）：T01 T05 T06 T10 T11 T12 T13 T15。
-  - T01：`acp_probe` 打开会话后、发 prompt 前输出 `<<ely-probe: turn>>`，`exp1-kill.ps1` 只在这行与结尾 `SESSION <id> STOP EndTurn` 之间找 KESTREL-19；等工具执行按调用 id（`session=` 后紧跟的 `id=`，区分大小写）取行末 `status=` 的最新值；第 2 步失败或超时时 `finally` 结束 probe 进程树。2026-12-18 复测 claude 两次通过；判定另用 5 组合成日志（含标题里另有 `id=`、`a` 与 `A`）与 2 组回答（会话 id 为 KESTREL-19 而回答错）核对。
-  - T05：第 2 轮后 `exp5-block.ps1` 不再按命令文本认调用，改认输出里含 `NONCE <本次 nonce>` 的 Execute 调用（nonce 由脚本跑完才生成，放到后台的调用拿不到）；脚本按墙钟睡满 480 秒（`Start-Sleep 480` 实测比墙钟早 6 ms 醒，codex 一次因此失败）；Windows PowerShell 5.1 下先取 `$p.Handle`，否则退出码为空。2026-12-18 claude、agy、codex 实测通过。须在仓库根运行，删除前 `.tmp`、目录与日志是链接或解析到仓库外即抛错；实测 junction 被拒、目标未动。
-  - T06：`exp6-agy.py` 复制库与 `-wal` 到 `.tmp`，复制前、复制后两者的 SHA-256 与副本的 SHA-256 三者一致才用副本（第 2 轮由大小加修改时间改为内容），否则重复，5 次仍变就报错；源目录只读。边界：复制区间内改了又改回同样内容的写入分辨不出。`exp6-test.py` 加请求模型不符（第 88 行比较）、写者仍打开改动只在 WAL、写者关闭后只剩 `-wal` 无 `-shm` 三例，15 项全过；不复制 `-wal` 的变异使写者一例失败；只读打开源库会在后一例建出 `-shm`（第 1 版实测）。
-  - T10：PRD 权限段的「agent 自带只读沙箱时 Worker 参数同时打开它，内置与用户添加的 agent 都一样」已补回，本轮随批复审。
-  - T11（V86）：Windows 上 `ELY_RUN_KEY` 指定 HKCU 下的登录启动键（缺省为 Run），up 测试用每进程一个的 `Software\ElyTest-up-<pid>`，结束时删除整键、失败只打印；实测真实 Run 值前后一致、无残留键。`core.lock` 为 FIFO 时阻塞一项已由 `open_lock` 的 `O_NONBLOCK` 修复。
-  - T12（V51）：Worker 会话的 agent 确认模式（`session/set_mode` 或 `set_config` 回复，在派发顺序内）即把 Worker 模式记在准备中的路由上；此后完整配置项列表（更新或 `set_config` 回复）里 Worker 的 Mode 类配置项变值、消失或不再是 Mode 类，或会话模式更新报别的模式，路由记为 ModeLost；第 2 轮后：Worker 的配置项 id 取自开会话时的列表（不取 agent 回复），会话模式更新与配置项两条通道不论经哪条设定都核对，配置项只在开会话列表的 Mode 类配置项列有 Worker 模式时核对（claude、codex 实测两者都有且同值域）；`set_config` 回复只作用于发请求时那一代路由；准备中丢失的会话 `ready` 报 ModeLost、路由随认领移除。`AcpError::ModeLost` 一律带会话 id（追问与 Worker 另记模式），提示改为「read-only session <id> left its Worker mode」。桩加 `--mode-option`（新建与续接回复都给，`~<模式>` 去掉类别），`tests/stub.rs` 6 例各经新建与续接走真实回复，另一例经配置项设定后 agent 自报 `CurrentModeUpdate(build)` 即丢失；去掉回复核对、镜像判定永假、只在无配置项时看会话模式、按 id 不看类别找配置项四处变异各使其失败，I39 模型的变异各被抓住。2026-12-18 `client_probe` 在 Windows 跑 claude、codex、opencode：只读分叉各自就绪、改思考强度、回答，无误报丢失，未写出 probe.txt。`turn.rs` 主会话的 ModeLost 也带 ACP 会话 id，模式另记 warn。`client_probe` 就绪后改分叉的思考强度：claude、codex 实测不误报丢失（codex 续接一步另报「replay leaked 1 events」：codex-acp 2.16.0 在 load 回复后立即发 1 条实时更新，探针把它算作回放，与本条无关）。PRD 进程组一句补 MSIX 例外（A22）。
-  - T13（V47）：Unix 上 `--version` 用 `waitid(WNOWAIT)` 等退出不回收，没得到版本（失败退出或无输出）时先杀组再回收；macOS 对只剩已退出成员的组回 EPERM（实测），记 info 不记 warn。测试 `failed_version_probe_kills_its_detached_children` 两例在 Mac、Omarchy 通过；按退出码或永远解除守卫的变异在 Omarchy 失败。
-  - T15：遗留项已在 T16 修复，无改动。
-  - 已测：三机全量 35 组通过（2026-12-18）；第 2 次打回后问 advisor 根因（Via 同时决定盯哪条通道、配置项身份取自回复；脚本断言文本长相），按其判断修。
-  - 未解决（第 3 轮审查，3 轮未过，留给 T139a）：① T12：`listed` 先取列表里第一个 Mode 类配置项再比 id（`routing.rs:74`、`event.rs:198–199`），切模型后列表在前面新增另一个 Mode 类项、原 `mode` 仍为 Mode/plan 时误判消失，后续 prompt 被拒；应按 id 找、再核对类别。② T05：`exp5-block.ps1` 把任意位置出现 `id=x` 的行都归给 x、从整行找 nonce，后一个调用标题含 `id=x NONCE …` 时选中没输出 nonce 的 x；应只看该调用自己的输出字段。③ T05：`Sort-Object -Unique` 忽略大小写，`x` 与 `X` 两个调用只留一个，之后区分大小写筛行，真正的调用被漏掉。
-- [x] T117 复审批次 2（Core）：T04 T17 T18 T20 T26 T55 T59 T60a；另含 V104（FIFO 忽略文件卡住列目录）。
-  - T04：`worker_probe` 的执行类调用只在命令写 probe.txt 时算写入尝试（与 `ely check` 共用 `check::writes`）；git status 只认 `acp::git_status`：经只读规则切词后 argv 为 `git --no-optional-locks status`，带路径的 `& '...git.exe'` 不再算（与只读放行规则一致）。
-  - T17：③ 版本探测失败的条目不算新鲜（`catalog::current`），这类 agent 每次重探模型目录，能力与登录状态不受影响（假设）；④ `read_before` 读到第 0 字节时要求首条序号为 1；⑤ PATH 不含任何目录时不按名字查找 agent（`agents::which`，绝对路径照常解析）。
-  - T18：③ 列目录前自行读一遍会话目录及其上级、以及走到并会展开的文件夹里的 `.gitignore`，存在但不是可读普通文件即失败（ignore crate 会吞掉该错误）；④ `files.diff` 先核对目录再答 no_git。V104：上述检查以不阻塞方式打开，FIFO 即报「不是普通文件」，walker 不会再打开它；检查与 walker 打开之间换成 FIFO 的竞态仍在（ignore crate 无打开钩子）。
-  - T20：① 执行类调用按命令切段判定写入（写入程序带该文件参数，或输出重定向到它），probe.txt 用 `symlink_metadata` 判存在；② 长命令只认真正运行脚本的调用（脚本本身为程序，或 shell 的首个参数、`-File` 的值），完成时刻取第一次 Completed；③ 期限在发 prompt 前定，期限后才到的回复记失败；④ 超时后取消并最多再等 30 秒，仍未结束则下一项检查换新会话；⑤ 轮内与轮间的配置项更新写回 `Probe.config`，模型检查读最新列表。⑥ 见审查第 1、2 轮后的处理。剩余：长命令按整秒比较，调用晚到不足 1 秒仍判覆盖（V45 附注），留 T139a。
-  - T26：① 未改名、未生成标题的会话读入时按线程首条用户消息重算标题（旧数据开头 30 个空格时不再是空标题）；② 已在 T27 修。
-  - T55：① `keep` 保存成功后才装上 agent，保存失败时 `connect` 关闭该 agent 并报错；② 多线程运行时下在 16 MB 检查点期间停止，去掉 `turn_cancelled` 守卫即失败；③ 由真实 `start()` 保存的 `session.json` 加截短的线程重开，去掉对账即失败。①的竞态窗口无确定性复现，测试覆盖保存失败后不复用。
-  - T59：① 启用模型的探测前后在设置锁内按所点声明复核；② 同 id 被替换成别的声明时回 `unknown_agent`（假设）；③ 预检用精确 Found 的目录；④ 前端：签名变了的 agent 丢掉旧的目录错误，加载态按发起时的签名判定，旧签名的请求不挡新签名加载。
-  - T60a：① 冷清除强度在无默认记录时回 `config_rejected`；② 冷切到默认强度相同的模型也记默认；④ 目录条目替换按条目最新 spawn 代际（同键合并取较大者），旧热进程以新 write_seq 写入不再挡住新 CLI 的探测。
-  - 已测（Windows）：clippy 0 告警；lib、agents_update、session、session_config、worker_probe 例子与 `nsh test .` 通过；每个修复的变异都使对应测试失败。顺带把 `open_session` 的目录与 ACP 会话合成一个参数（clippy 参数上限）。
-  - 审查第 1 轮（不通过，11 项）后已修：
-    - T20/T04 写入与运行：新增 `check/shell.rs`，按引号与 `; | & && >` 切词，argv 字面不再当 shell 解析（`acp::parse` 区分 shell 文本与 argv），`-c`/`-Command`/`cmd /c` 的脚本递归判定；只认命令自身程序或 shell 的脚本参数运行脚本（`nohup sh block.sh &` 不再算）。`worker_probe` 用原始输入判定，probe.txt 存在与否用 `symlink_metadata`，非 NotFound 的错误即失败。
-    - T20：settle 与 model 的收尾只取已排队的事件；collect 期间的配置项直接写回探测，超时与失败的一轮也不丢。
-    - T20⑥/V92：内置 OpenCode 声明（Worker 为 `plan` 模式，A68 实测无写工具）未丢模式且没建 probe.txt 即通过，记 info 日志；`Outcome::Pass` 没有说明字段，理由记在此处与日志，不进 `support.json`（偏离：不加字段）。opencode 重跑 `check_probe` 更新 `support.json`。
-    - T18③/V104：忽略文件规则见第 2 轮后。全局文件取 `git config --path --get core.excludesFile`，未设时取 `$XDG_CONFIG_HOME/git/ignore` 或 `~/.config/git/ignore`（假设：与 git 相同的取法）。
-    - T59③：模型变更在目录探测后复核安装，`Found` 变了就整轮重来；测试原地升级（改 mtime）后目录探测两次，去掉复核即失败。
-    - T60a②：冷切换离开显式强度时先恢复旧模型默认，再记新模型默认（不只限 `level: None`）；测试非粘性与粘性 agent 各一，去掉该改动即失败。①见第 2 轮后。
-    - V42 记为部分修复：同版本新条目的序号问题转 T139a。
-  - 审查第 2 轮（不通过，11 项）；顾问 (b) 判断根因：shell 判定是启发式，永远可构造反例；忽略文件、冷切模型、plan 例外与前端是规则定错，先写规则再实现。规则与处理：
-    - 忽略文件规则：walker 会打开的忽略文件（各级上级与走到并展开的文件夹的 `.gitignore`、仓库与走到的子仓库的 `info/exclude`（`git rev-parse --git-path`）、全局 excludes）要么不存在，要么是能读完的普通文件，否则拒绝；000 权限即拒绝（B400）；所在文件夹不可搜索（stat 报无权限）时跳过，该文件夹本身不会被走到；仓库上级的 `.gitignore` 只在是 FIFO 或设备时拒绝（walker 会读它但不用它的规则）。检查排在所有会读忽略文件的 git 调用（`diff --name-only`、`ls-files --others`）之前。未采纳顾问「上级也一律全查」：第 1 轮已把仓库上级的同名文件夹判为误拒。
-    - 冷切模型规则：冷态下只拒绝「模型不变（或不给模型）且清掉显式强度」而会话模型无默认记录的情况；查的是会话当前模型的键，不给模型且会话也无模型时，只有一条记录才算已知。换模型且强度为空即用新模型默认，不拒绝。
-    - plan 例外只给实测过的内置声明（与 `agents::builtin()` 中的声明完全相同），自定义 agent 的同名模式不享受；`Outcome::Pass` 无说明字段，理由记在 invariants（V92）与日志，不进 `support.json`。
-    - 前端：「全部启用」与手动添加模型失败时，同样按发起时的签名核对，签名变了丢掉错误。
-    - shell：`-c`/`-Command`/`/c` 只认第一个非选项词之前的选项。
-    - 已知限制（不再加规则）：⑦ 写入判定认写入程序的文件参数、输出重定向与 shell 的 `-c` 内文；`Set-Content -Value probe.txt`、`touch foo=probe.txt`、注释里的重定向会被误判为写入尝试，方向是只读检查在没有真实尝试时通过。`sh -n block.sh` 会被误判为运行脚本。⑥ `Found` 不含文件戳：原地升级且新旧版本探测都失败、又落在目录探测窗口内时检测不到升级（不用「版本失败即视为变了」，否则不支持 `--version` 的自定义 agent 永远启用不了模型）。手动模型短名与 agent 回报的长 id 不同时，冷态清强度会被拒（不加别名映射）。`info/exclude` 为 FIFO 时，`files.diff`、`session.git` 与检查点里的 git 调用本身会阻塞（git 的行为，不在本条范围）。
-  - 审查第 3 轮（不通过，7 项，report zik5nytm5h0935nkq279awrq）。提交前修了本轮引入的两处回归（未经复审）：③ 无 git 时子文件夹的 `.git` 让列目录失败（`exclude_file` 无 git 时取 `.git/info/exclude`，会话根有 `.git` 也检查；`tests/no_git.rs` 加子仓库）；⑥ 「全部启用」中途失败后仍用失败前的列表覆盖（失败后改为重读列表）。⑦ I23 记录已改。
-  - 未解决（转 T139a）：① 带 base 时子文件夹的 FIFO `.gitignore` 会先被 `git ls-files --others --exclude-standard` 读到而阻塞（检查只覆盖会话根与上级）；② 外层仓库的 `info/exclude` 为 FIFO 时，ignore crate 为每级上级加载 exclude，仍会阻塞；④ 全局 excludes 只取 `git config --get` 报出的值，仓库本地配置覆盖时，ignore crate 独立读到的全局文件未检查；⑤ 粘性强度的 agent 冷切换时，恢复旧默认后的强度被当成新模型的默认（新模型真实默认不同则记错），旧会话无默认记录时换模型沿用覆盖值；以及第 2 轮已写明的限制（写入判定启发式、`sh -n`、Found 不含文件戳、短名、git 自身读 FIFO exclude）。
-- [x] T118 [!] 复审批次 3（Core）：T16 T67 T68 T69 T70 T71 T72 T87。
-  - T16：两条已在 T55 修过（B026、B027），只复核。T67：`keep()` 清空命令与上下文后推送，补测试（B417）。T68：跨版本迟到能力与 `Saving` 已有测试，只复核。
-  - T69：① 已删补记；② 权限回答先交给连接、连接收下后再记 Chosen（`Pending` 持有回答函数，不再经 oneshot 与后台任务），收不下不记录、请求随轮结束记 Cancelled；交出后记录失败时清掉待审批并报 Store 错误（B418）。
-  - T70：追加线程失败且还原 session.json 也失败时错误带 `Unrestored`，`send` 保留附件（B419）。测试用 `Thread::refuse_next`（仅测试）在追加前把 session.json 换成目录。
-  - T71：(1)(4) 复核；(2) 开会话等能力写入完成再交出 agent（B420）；旧竞态窗口太小，桩复现不出，测试只覆盖整条路径；(3) 整表刷新（`agents.list` 带 `refresh` 且不带 `catalog`，设置页打开与「刷新」按钮）重跑自检失败的自定义 agent（B421）。假设：刷新即用户要重检，不加新文案。
-  - T72：① 撤销只删回退所还原那一轮里有、撤销点里没有的文件（B422）；② 移动撤销点之后还原失败仍提供撤销（B423）；③ `Run.old_git_dirs` 记下此前的仓库（B424）；④ `try_exists` 报错，`update-ref --stdin` 一次事务删除（B425）；⑤ 已是 `save_meta`，复核。另发现：Core 数据目录在会话目录内且被 .gitignore 忽略时 `git add` 拒绝排除路径，检查点全部失败，改为先查 `check-ignore`，被忽略时不写排除、add 后从私有索引删去（B426）。
-  - T87：1）写操作带用户看到的分支，不同即拒，写失败后前端重读（B428）；2）写进行中置 `git_writing`，本会话开轮、回退与重叠文件夹的他会话开轮都拒绝（B427）；3）PR 用上游分支名；4）提交拒游离 HEAD；5）读 PR 改用 `gh pr list --head <名> --state all`，开着的优先（B428）。gh 部分没有测试（测试机不装 gh）。
-  - 复审第 1 轮（reviewer 报告 `ijov33dt19kvcwx6824lrtms`，11 项）：git 写挡住重叠文件夹的开轮与本会话删除（B429、B430）；还原失败且文件未变时放回上一个撤销点（B431）；部分还原不告诉 agent（B432）；跨仓库删除失败时建回已删的 ref（B433）；连接收下回答但线程没记下时 session.json 的 `chosen` 留下所选项，重启按所选记录（B434，只测了重启对账一段）；提交同样避开被忽略的数据目录（B435）；PR 先查开放的再查全部（B436）；Unix 只读目录测试在 root 下跳过；`erase` 等删除代码移到 `life.rs`，`session/mod.rs` 回到 1000 行内；文档定位与 `gh pr list` 描述同步。
-  - 复审第 2 轮（reviewer 报告 `qcg9ftwhx08rlrbs53cv7cxh`，9 项；advisor 根因 `h0wfkbxwbwakoop32i5tfpse`：撤销能删什么取自生命周期不同的 `Meta.undoable`，部分失败没有自己的状态，提交在用户真实索引上沿用了私有索引的「先加后撤」）：撤销点以被还原的检查点为父提交，撤销按父提交删文件，没有父提交的旧撤销点沿用撤销点自身（假设）（B437）；索引与来源在会话目录下都没有路径时不跑还原（B438）；部分还原发布 `Meta.partly`，清掉待告诉 agent 的回退说明（给 agent 的部分回退说明没写，记为缺口），界面显示 writer 的 `flow.rewound.partial` 且该轮仍可再回退（B439）；被忽略的数据目录里有已跟踪文件时拒绝提交，不再 reset 用户索引（B440）；root 跳过时清理会话与目录；I40 的测试表述改为代码保证的内容；I05、I08、I21、V07、V08 定位与表述同步。
-  - 第 3 轮未通过（reviewer 报告 `iz3amf329koiue3s2hh35irs`），未解决：1）非撤销回退先改 undo 再跑 `touches`，`touches` 出错时绕过 `unwind`，上一个撤销点丢失（B431 的缺口）；2）撤销中途失败（部分文件已回去）直接报错，不置 `partly`，`run.rewound` 仍是 Turn，界面显示完整回退、agent 得到错误说明；3）Core 数据目录里有 HEAD 已跟踪的文件时，检查点对它在「被忽略」与「未被忽略」两种情况下处理不一致，`.gitignore` 变化会在轮次 diff 里虚报删除或新增；4）I08 的 canonical 与 session.git 定位、I21 的检查点调用定位过时，A63「没有手动重检入口」与整表刷新重检冲突。归 T139a。
-
-### 9.4 工作流
-
-- [x] T119 工作流属性测试（I12–I18、I26、I27）：Goal 决策（进度、卡住、重试、上限、额度等待）用模型对照随机轮次序列；Swarm 同角色排队与 ≤ 3 并发；工作流文件解析∘写出往返；疑似违反按 A81。
-  - 属性测试：I12 模型对照 `Live::next`（64 例）；I14 逐行对照计数（512 例）；I15 同角色顺序、≤ 3 并发、每票据一个回复（4 例，经 Worker 日志）；I17 模型解析（512 例）；I26 校验与往返（512 例）。变异：IDLE_LIMIT、失败清零、RETRIES、并发上限、模型名匹配、缺省模型写法，都被抓住。
-  - I27：真实目录检查为忽略测试 `core/tests/workflow_models.rs`（要装好的 CLI 与网络），2026-12-18 本机运行通过；常规测试对照入库的 `core/tests/catalogs.json`，脚本只报 I71。
-  - 第 1 轮审查（reviewer 报告 `kdbdevq8tuv2d9ynnf40pcxs`，9 项）：冷清除按精确 id 恢复默认模型，不再按子串匹配；旧会话不再把 load 恢复的模型当默认（没设模型时照它跑，设了模型时拒绝清除）；没设模型时清除强度按默认模型判定（B445）。V20 测试改用 `--new-gate` 闸门，时序固定。I12 每轮写入 `run.pending`，额度等待按固定值核对（30 分钟、5 分钟重置）。新增 I13 Goal 开关、I16 Swarm 切换、I18 模型与强度（`core/tests/config_props.rs`，有粘性与无粘性、冷热与重启）三个属性测试。I26 期望改用测试自己的规则，并加 7–10 个合规角色的分支。I27 记录真实目录到 `core/tests/catalogs.json`，常规测试核对，忽略测试核对记录与现时目录。修正 I13、I15、I16、I18、V20 的代码位置。
-  - 疑似违反（A81）：V20 复现并修复（B441）：提示词发出时取当前 brief；`ely tasks` 只为 Goal 开着的会话登记（假设：Goal 关着时登记清单没有用途，查无文档，取拒绝）。V25 复现并修复（B442）：只有关闭 Swarm 才丢票据。V28 复现两处并修复：默认模型落盘为 `Run.default_model`，清除模型回到它，旧会话无记录且设了模型时拒绝（B443）；热切换前强度等于旧模型默认时不算覆盖（B444）。
-  - 第 2 轮审查（reviewer 报告 `sda5h9eugr6ib0pp60e53cop`，7 项；advisor 根因 `ofcqmo8tiqu3n2i3t49q0xk0`：「不设模型」在各处换算成 id 的写法不一，冷路径与热路径同一顺序写成两样，冷路径在可能改目录的一步之前查默认模型）：`set_config` 用同一个生效模型（`model` 或默认模型）判定切换与已知强度；`open_session` 照 `reconfigure` 的顺序：先恢复旧强度，再在同一份选项上查默认模型，当前即默认时只跳过设置（B446）；桩加 `--models-after-set`；I18 把发消息作为独立一步，可在冷态连续改配置，每次发消息后与最后都核对，只允许冷态清除强度被拒；I12 核对重试消息原文；文档定位更正。按顾问意见不合并 `open_session` 与 `reconfigure`（合并是重写，超出本条）。
-  - 第 3 轮未通过（reviewer 回报，3 项），未解决：1）冷清除只在最后一次恢复强度之前查默认模型，恢复强度的回复不再提供默认模型时仍按 dirty=false 发出（`config.rs` 197、244–260）；2）热清除时 agent 先发空的 ConfigOptionUpdate，`current_of` 为 None 即跳过恢复且不报错，实际仍在旧模型上、Meta 显示默认（`config.rs` 294–296、370–376）；3）I18 丢弃冷态清强度的任何错误，不核对错误种类与是否已知默认，切模型被误拒也能通过（`config_props.rs` 135–138）。归 T139a。
-- [x] T120 [!] 复审批次 4（工作流）：T19 T21 T22 T54 T60c T74 T76（T22③ 由 T114 修，只复核）。
-  - 复核：T22 三项已由 T55（`pending_seq` 对账）、T119（B441 brief 代际）、T114（`Run.resume_at` 重启后接着等）修复；T54 已在 T55 修复并过审；T60c 两项修复在代码与测试里（`swarm.rs` 统一走 `SwarmNotice::Changed`，`Picker.tsx` 请求前快照 `seq`，`model.test.ts`）；T76 两项（`start_prompt` 成功后才计数、`Live.limited` 存拦截原因）在代码里。T19 前三项已修（握手可取消、EndTurn 后见到删除回 not found、删除中不取队首且放弃时续跑）。
-  - T19④：同一连接上的追问在读取帧时就入队，不再先各自 spawn（B447）。
-  - T21①②：`/api/ask` 确认只用到期限前 10 s，留出按票据查询的时间；回复体解析失败按未答处理、再按票据查；确认与按票据查询都没回答时报错退出，不打印 PENDING（B448）。③ Worker 握手完成时删除尚未删掉 session.json 就保留 agent，删除放弃后咨询照常回复（B450）。④ 重启时 session.json 里的 Worker 角色名按工作流规则校验后才拼线程路径（B451）。⑤ 扩展名为 .md 而文件名不是 UTF-8 的工作流让整个列表报错（B452）。
-  - T74：重启时按 `run.turns` 在线程里找本轮的 Running 状态，之后有结束状态即本轮已结束，重试轮也认得（①）；轮次结束取本轮开始后的第一个非 Running 状态，Goal 开关追加的状态不算（②）（B449）。
-  - 测试：每项修复一条测试，撤掉修复时失败（`protocol/socket.rs::followups_on_one_connection_keep_their_order`、`protocol/swarm.rs::ely_ask_checks_its_ticket_when_the_confirmation_is_cut_off`、`session_swarm.rs::a_consult_survives_a_delete_abandoned_while_its_worker_starts`、`a_worker_role_in_session_json_must_be_a_role_name`、`workflow.rs::a_workflow_name_that_is_not_utf8_fails_the_list`、`session_life.rs::a_restart_ends_a_retry_by_its_number_and_skips_goal_switch_statuses`）。T21①的 480 s 期限与②的未确认 PENDING 要等满期限，没有测试。
-  - 第 1 轮审查（11 项）：重启的 ended 改按「最后一个 Running 之后的第一个状态」算，轮次开始没写进线程而线程里有更早的 Running 时先补 Running 再记 Waiting，两次重启结果相同（①②，B453；I04 属性测试模型同改）；Worker 握手在 session.json 已删时只记在内存，删除失败写回时一并落盘，咨询不丢（④，B455）；确认在 UTF-8 字符中途截断按未答处理，`/api/wait` 回别的票据时报错（⑤⑥，B454）；角色名上限 64 并入 `word`（⑦，B458）；同一连接的 `session.update` 在读帧时就执行（⑧，B456）；普通保存带 `default: false` 不再清默认，改名时默认跟着走（⑨，B457）；追问测试按 id 收回复，不依赖到达顺序（⑩）；不变量文档 V01、V02、V23、V24、V26、V54、V91 改为已修（⑪）。非 UTF-8 文件名测试在 macOS 上不跑：APFS 不收这种名字。
-  - 第 1 轮新测试：`session_swarm.rs::a_consult_survives_a_delete_that_writes_session_json_back`、`protocol/socket.rs::updates_on_one_connection_apply_in_order`，并扩展 `a_restart_ends_a_retry_by_its_number_and_skips_goal_switch_statuses`（未写开始的轮、两次重启）、`ely_ask_checks_its_ticket_when_the_confirmation_is_cut_off`（UTF-8 截断、别的票据）、`save_copy_rename_default_and_delete`（旧的 false 与改名）、`i26`（64 与 65 字符角色名）；撤掉各项修复时对应测试失败。
-  - 第 2 轮审查（6 项，第 2 次打回，按顾问根因判断修）：①角色名上限改为 249（255 字节减 `.jsonl`），读写同一条规则，旧版的 65+ 字符角色仍能打开；工作流名仍为 64（T120 前 Core 与前端都是 64，顾问的“单一规则”前提是工作流名不限长，与代码不符，未采纳该半句）；前端 `isValidWord` 同加 249。②重启补 Running 改按轮号：线程里没有 `turn == run.turns` 的 Running 且 `turns > 0` 就补，Goal 失败后直接重试的一轮也补；I04 属性测试加带轮号的开始，核对恰好一个。③④`keep_worker` 的 erased 分支做与 save 相同的大小检查（抽出 `disk::fits`），删除失败写回成功后 `publish_meta`。⑤普通保存不动默认标记，只有 `default_only` 与改名跟随会动（PRD 第 214 行“设为默认”是单独动作）；验收 4 与 protocol 测试改为保存后再发 `default_only`；fixture 与本地回退同规则。⑥集成测试的放行循环加期限，只断言结果（回复、session.json 含 Worker acp、推送过带 acp 的会话），不强制时序；erased 分支由 `swarm.rs` 单元测试确定地覆盖。
-  - 假设：旧线程的 Running 不带轮号时，重启正在跑的会话会多补一条带轮号的 Running（只发生一次）。`Sessions::open` 里按会话的错误（如 session.json 的 id 与目录不符）一律让整个 open 失败，角色名校验与之一致，不在本条改。
-  - 第 3 轮审查不通过，三轮用完，留给 T139a。
-  - 未解决：`Sessions::set_swarm`（`swarm.rs` 调 `open_seat`）不校验角色名，经 Rust 接口传入 `Bad_Name` 会建出 `Bad_Name.jsonl` 并写进 session.json，下次 `Sessions::open` 在 `seats()` 拒绝，Core 起不来（协议入口先校验工作流，不受影响）。
-  - 未解决：`workflow.rs` 普通工作流保存的回滚里，`restore_new` 只在删旧文件或改标记失败时调用，两处都有 `renamed` 与 `old_text`，原地恢复分支与兜底分支不可达（dead code）。
-  - 未解决：`docs/invariants.md` 的 I04、I10 与 V01、V02、V26 仍引用改动前的行号（如 V01 的 `session/mod.rs:618-635`、V02 的 `goal.rs:464`、V26 的 `mod.rs:604`）。
-
-### 9.5 前端
-
-- [x] T121 [!] 拆文件（前端，不改行为）：`App.tsx`、`composer/Composer.tsx`、`settings/Settings.tsx`，测试侧 `net/core.test.tsx`、`composer/Composer.test.tsx`，按职责拆；`nsh test .` 全过。
-  - 拆分：App.tsx 的面板与输入区接线移到 `panel/SessionPanel.tsx`、`composer/SessionComposer.tsx`；`composer/state.ts`（ComposerState）；`settings/SettingsNav.tsx`（标签、createSettingsNav、SettingsSidebar）；`net/pages.test.tsx`（分页测试）；`composer/Session.test.tsx`（既有会话测试）。`nsh check .` 过，`nsh test .` 466/466。
-  - 第 1 轮：I52 测试路径、acceptance 267 路径、invariants 多处行号、两个未用 import，已修。
-  - 第 2 轮（第 2 次打回，按顾问根因判断修）：文档定位分现状与历史记录两类；现状类（I 表、V 表、acceptance 267）跟着改，历史类（实测记录、B 表、research.md、experiments.md、TASKS.md）不改；acceptance 283 恢复原文；续写行号补改。
-  - 未解决：`docs/research.md` 文首新加的 `@c23355f` 与表内 3 处 Core 定位不一致（`acp/client/session.rs`、`files/tree.rs`、`protocol/error.rs` 是 T104 拆分后改入的路径，c23355f 时为 `acp/client.rs:571,584,596`、`files.rs:276-282`、`protocol.rs:776-794`）。
-- [x] T122 前端属性测试（一）连接与会话模型（I52–I57、I62、I63）：net/core 收敛（修订号、补齐、乱序）、catalog、mobile、desktopCore、update、session/model、composer/model；加 TS 随机生成助手（第一个用到它的任务）；疑似违反按 A81。
-  - 实现：`app/src/prop.ts`（种子随机 `Rng`、`forAll`）；属性测试 `net/core.props.test.tsx`、`net/catalog.props.test.ts`、`net/mobile.props.test.ts`、`net/desktopCore.props.test.tsx`、`net/update.props.test.ts`、`session/draft.props.test.ts`、`composer/state.props.test.ts`；修 V69、V73、V107–V111（B459–B465）。`nsh check .` 过，`nsh test .` 479/479。
-  - 第 1 轮 11 项：V73 输入区、prepend 整页连续、drop 清活动目录、未答调用、拨号结果、mobile 令牌（发现 V110）、update 当前版本、draft 目录与目标机器、state 模型自带 begin 编号、删 shuffle、文档定位，已修。
-  - 第 2 轮（第 2 次打回，按顾问根因判断修）：读回页整页连续只写在 prepend；整页检查放到 page 的读回部分（不改 add，推送照旧收连续前缀），发现 V111；共用坏页生成器；拨号固定 15 次并核对最后一次；补「hello 前不发请求」的测试；I55、I56、I62、V73 文档对齐断言；删只写不读的测试字段。
-  - 未解决（第 3 轮）：(1) I52 单元属性的坏前页只断言返回值与连续性，未断言视图不变（prepend 只收一部分再返回 false 测不出），结论却写两个方向都核对视图不变；(2) I56 表述写旧协议 Core「立即被替换」，实际只立即尝试，本地轮次运行时 /api/quit 回 409、realign 回 busy、30 s 后再试（`app/ext/ely-app/src/core_launcher.rs:196-198, 262`，`app/src/net/desktopCore.ts:47-60`）；(3) V108、V111 写坏页必然断线重连，但前页返回前已换 watch 时只记 warn（`core.ts:296-304`），读 after=10 期间推来 11 再回坏页 [11,13] 时 last 已推进，fill 从 11 续读不断线（`core.ts:494-500`），坏页都不入视图。
-- [x] T123 前端属性测试（二）界面模型（I58–I61、I64–I68）：notify、flow 分块、panel/files `mergeFolder`、tree/model 行状态、settings 校验与 Core 一致、commands 无键冲突、onboarding、层的关闭顺序。
-  - 实现：属性测试 `net/notify.props.test.ts`、`flow/model.props.test.ts`、`panel/files.props.test.ts`、`panel/followup.props.test.ts`、`tree/model.props.test.ts`、`settings/agents.props.test.ts`、`settings/workflows.props.test.ts`、`settings/prefs.props.test.ts`、`commands/shortcuts.props.test.ts`、`session/Onboarding.props.test.ts`、`ui/escape.props.test.tsx`（夹具 `ui/escape.fixture.tsx`）；修 V76、V78、V112–V114 与 V79 的存错一项（B466–B472）。`nsh check .` 过，`nsh test .` 500/500。
-  - 第 1 轮 12 项：非法 env 键、保留字、U+FEFF、开关回退、BOM、改动键、替换内容、快捷键载入表、保留键录制、prefs 字面期望、Esc 异常、文档覆盖，已修。
-  - 第 2 轮（第 2 次打回，按顾问报告 mey8wpu2zvv27m2ecsdmib34 修）：根因是检查放在反例出现处、测试参照照抄代码；撤回 Core 过滤，改在页面拒给非法键的命令（缓存目录与旧 Core 也经此处）；含 `=` 的词一律加引号；开关保存串行、最后一笔落定回到存储所存；prefs 错误由两件事算出；改动行测试从整表出发；空白字符放在词头、中、尾。
-  - 第 3 轮 3 项已修、未复审（归 T139a）：(1) I58 开关在读失败且未曾存成时为开，不等于存储，例外写进 I58 与 B471，测试另建模读失败时磁盘有值；(2) 空白列表补全 U+2001–U+2004、U+2006–U+2009；(3) 测试按设的先后核对写入值，删 escape 测试未用的 `expect` 导入。
-- [x] T124 [!] 复审批次 6（前端，先于 `@`）：T33 T35 T50d T63a T77 T58 T83 T84，并一次修 T40①（与 T58②、T83①、T84② 同根）。
-  - 实现：T33② 离开 Omarchy 时 follow(false) 只在抛错时算失败（ely-base follow 总会停监视）；T35② 最新 agents 刷新失败后页面不给 agent；T35③ 强制 workflows.list 失败后该机器工作流记为未知；T84③ 输入区错误按会话保留（V81 余下两项拆成 V115 归 T134、V116 归 T133）；T77① 关闭中的抽屉层挡点按；T77② 手机层底色与内容分开淡出；T77③ 设置页每次打开都淡入；T77④ 标题测试用导出的 `FADE`；V85（T40① T58② T83① T84①②）桌面端按线程列减页头算预算，输入框、错误行进预算，紧凑时队列折成计数、菜单去标题；T58② 不改单行横滚（换行已计入预算，单行在 320 pt 挤出 Swarm）。B473–B482。
-  - T33① T35① T58① 已在前面批次修；T50d 无可审项（三角表）；T63a① T83②③ T84④ 前面已修，本批只复核。
-  - 第 1 轮 10 项（报告 sp64dh5bq0qtgfjn3ahrj691）：agents 未知时禁复制；紧凑时选择器一行横滚、菜单与编辑排队时让位、Send 在输入框旁、编辑时只列该条、审批时保留排队计数；桌面留 120 pt 对话；预测返回接管先补底色；引导页完成先退内容；标题测试读实际透明度；文档定位更新。B483–B487。
-  - 第 2 轮 9 项（报告 tvyei6avsbr2lgtygqc7kz3z），第 2 次打回，按 advisor 根因结论（报告 fvj2gf609zdumpwnx7t5k598）修：根因是缺一条「每部分有自己的最小高度或折叠，没有中间值」的规则。agents 失败按机器记、缓存不复用；紧凑时审批照旧替换整个输入卡（PRD 验收 27），选项、计数与 Stop 进固定键行、只滚内容；无审批时输入行（Send、Stop、计数）常在，另一个附加位按菜单 > 编辑中的排队项 > 错误 > 选择器给第一个，其余保留状态；桌面菜单、队列、附件各得整行或折成计数；手机层内容只经一个等底色完整的入口回来；inView 与滚动视口求交；I68 行号。B488–B491。
-  - 假设：紧凑时的单附加位规则改变用户可见行为与 I69 表述；用户未定，按 advisor 推荐项采用。
-  - 第 3 轮不过（报告 gb7nl62bi59is3cwna3yoq9d），第 8 项（I69 与 B489 的审批表述、I69 结论误列 B488）已改文档；其余 7 项未解决，留给 T139a：
-    1. WorkflowsPage 重挂（切设置页或关开设置）后 `agentsFailed` 清空，`cachedAgents` 仍给失败前的列表，复制重新可点；失败状态应与可复用缓存同寿命，直到该机器列表成功（WorkflowsPage.tsx:69–78、210–219，net/catalog.ts:222、353–355）。
-    2. 菜单打开时整段替换 `@m` 为 `/review`，`menuShown` 未变，Suggest 不重挂、仍按挂载时的种类查询；两个会话同一 `@` 查询切换时旧列表可被选；应保留 asked 的会话与种类身份（Composer.tsx:303–309、546，Suggest.tsx:62–92）。
-    3. 844×390、键盘 220，四行错误（或四张超限图片）时提示高度不限，Send/Stop 落入键盘；提示应可滚动、按键常可见（Composer.tsx:528–533、702–732）。
-    4. 同尺寸审批选择失败后，approval-error 在滚动区外，整卡 106 pt 装不下，正文挤到 0（Approval.tsx:129–131、169、183–197）。
-    5. 桌面 720×480：编辑排队项 + `@` 菜单 + 两行错误同时必取，超出预算，对话不足 120 pt（Composer.tsx:539–552）。
-    6. 手机横屏长审批占满 106 pt 时，panel-toggle 浮钮被顶出屏幕并叠到页头（MobileShell.tsx:541、630–633，BottomDrawer.tsx:275–279）。
-    7. 减弱动效下手机设置目录的预测返回 start 后 cancel，`stay` 连背景淡出，目录与列表叠在一起；该层未用 `settingsDirSwipe.cover`（MobileShell.tsx:77–89、389–397、662、680–694）。
-- [x] T125 `@`：光标处触发、去抖查询 `files.find`、保留上次结果不闪、命中字符高亮、文件夹（选中只写文字）、原位写入 `@路径`、发送时把菜单写入且仍在文字里的文件路径转成文件引用。
-  - 实现：`Suggest.tsx` 的 `trigger(text, caret)`（词从行首或空白后的 `@` 到光标，再延到下一个空白）、`mention`（原位写 `@路径`，文件后补一个空格，文件夹以 `/` 结尾、菜单留在其路径上）、`mentioned`（按空白分词判定 `@路径`）、`marks`（逐字符、大小写无关，先文件名后路径再按序）；查询去抖 120 ms（首个不等），查询中保留仍匹配的上次结果；菜单写入的文件仍记在该会话的附件里但不显示为条目，发送时只带文字里仍有的；菜单按会话与种类挂载（修 T124 第 3 轮第 2 项）。I79，B492–B496。无新文案。
-  - 假设：无头测试不能移动光标（`keyboard.press("left")`、`setSelection` 与 `selectedRange` 都不改光标），句中触发由属性测试覆盖，真窗口在 T136 核对。
-  - 第 1 轮 9 项（报告 s18eq137sd0e2aedq5c0fj4s）：只有首个查询免去抖；`@` 后的词允许含 `@`，菜单写入的文件夹（隐藏条目，路径以 `/` 结尾）让词跨空白；`mentioned` 长路径先占位，文件夹按词首匹配；输入与选择时丢掉文字不再写着的引用；8 MB 检查与选图余量按将发送的引用计；发送成功后只去掉已发的条目，留下草稿仍写着的文件；`menuWord`：有选区不开菜单，Esc 只关当时的词；`marks` 按整串小写匹配并映回原字符；测试补菜单身份（会话切换、整段替换为 `/`）；去掉 `listed.query`。B497–B503。
-  - 第 2 轮 6 项（报告 web1qfy67hiqmzngmsi9k1wm），顾问 (b)（报告 f45qjs31anisnt38dj0q2a6j）：根因是文字与引用分两处存、各条改稿路径各自对齐。采纳 (i)：`state.setDraft` 是改草稿的唯一入口并在其中丢掉文字不再写着的引用；选中先加引用再改稿；发送收尾按草稿代号 `draftGen` 清空；`spans` 供 `mentioned` 与 `trigger` 共用，光标落在菜单写入的路径内即取整段，占位只查两端；Esc 在光标所在词变化时清除。补随机序列属性测试与 10 万次限时用例。B504–B509。遗留：隐藏引用仍借用附件列表（顾问 (ii) 未采纳，改动面过大）。
-  - 第 3 轮未过，未解决问题（T139a 复审）：① `spans` 用全局正则 `matchAll`，短路径的首个匹配因与长路径重叠被跳过时正则已越过下一个词，漏掉其后有效的短路径（选 `long @a` 与 `a @a` 后文字 `@long @a @a @a `，丢掉第二个文件）。② `draftGen` 只在文字变化时推进：手写 `@notes ` 发送在途时把光标移回词内从菜单选 notes，文字不变而引用增加，旧发送成功后 `clearDraftIf` 清掉新引用与草稿。③ `gens` 只增不删：`prunePrefix` 裁掉的 `new:<rev>`、删除的会话与移除的机器的代号永久留在 Map。
-- [x] T126 `/`：消息开头触发；新会话没有命令时取同 agent 同文件夹最近会话的命令，没有再取该 agent 最近一个会话的；Core 重启后已有会话仍列出命令（验收 51，不成立则修根因）；技能（`skills.list`）、参数提示、技能选中成为附件并清掉 `/` 文字。
-  - 实现：`Suggest.tsx` 命令区后接技能区（`composer.skills`，加载与失败各一行），命令行显示 `hint`，`matchCommands` 对技能同样筛选，方向键跨两区，选中按行的种类回报；`Composer` 有 `skills` 时 `/` 即使没有命令也打开，选技能加 `skillChip`（同名只加一次）并清空文字；`SessionComposer` 新会话用 `recentCommands`（草稿机器上同 agent、有命令、`active` 最大，同文件夹优先），技能经 `listSkills`（`skills.list` 全部分页，只留启用、无问题的，同名取第一个；草稿没选文件夹时只留用户技能）；Core 测试 `commands_outlive_a_core_restart`。I80，B510–B512。
-  - 假设：「最近一个会话」取有命令的会话中最近的（没有命令的会话跳过）。验收 51 的「Core 重启后仍列出命令」按重启后、首轮之前判定：重启后第一轮 agent 重连时 `keep` 清掉旧命令，只留 agent 重新报来的；测试桩续接时不重报，真实 agent 是否重报未核实。
-  - 第 1 轮 4 项：技能按 `source`（机器与文件夹）重取、迟到的旧结果丢弃；重选同名技能换新条目；同名排第一；`listSkills` 补属性测试（随机分页、启用、问题、同名、无文件夹）。B513–B516。
-  - 第 2 轮 3 项（顾问 (b) 报告 mdnifasy6kqkdgzt6h7k8q1j，根因：菜单按「命令是一个词」写，技能名规则更宽）：`/` 开头且光标不在 `@` 词里时，`/` 之后全文为查询；`slashOpen`：单词时有命令或技能即开，含空白时首词是已列命令即关（命令参数），否则看技能是否匹配；技能列表移到 Composer 取（文字以 `/` 开头时按来源取）；`matchCommands` 原样同名第 0 档、小写开头第 1 档、小写包含第 2 档，不截断（PRD 只给 `@` 定 8 行）；只有技能时滚动区外的标题位写 Skills。B517–B519。
-  - 假设：同时有命令 `fix` 与技能 `fix bug` 时，打出空格后按命令参数处理，菜单关闭，该技能只能在空格前用方向键选。
-- [x] T127 发送键：快捷键页首行发送键（writer），输入区、追问、排队编辑三处按 A77。
-  - 实现：发送键存在 `createShortcuts`（`send`/`setSend`，坏值报错并保持 `enter`），App 只在桌面端建表；手机端没有发送键，Return 换行。I81。
-  - 假设：排队编辑按发送键等同点「保存」（PRD 206 写「排队消息的编辑一致」）。
-  - 第 1 轮 6 项：读晚于选择时忽略读到的值；发送键错误与命令表分开、只认最后一次保存；恢复默认含发送键；排队编辑每行自带焦点标记、关闭即清；无发送键补排队编辑与追问的测试；I64 行号。B520–B523。审批卡替换输入卡片时输入框仍被 ref 持有，NSH 补发 blur，Composer 不另清焦点（测试保留）。
-  - 第 2 轮 2 项（顾问 (b) 报告 y6i9h7ighi6hlbaip4yuy32g，根因在测试：假存储只让发送键一路可失败）：I81 属性测试的命令表保存在调用时随机成败，模型同时核对命令表错误，两向隔离各用一个变异验证；删掉只写不读的 `disk`；I81 文字补反方向。命令表保存乱序留作 V117（T139a）。
-- [x] T128 草稿：按 A78 落盘、恢复、发送成功后删；切换会话与重启后都在。
-  - 实现：`createComposerState` 带存储时启动读全部 `draft:*`，`setDraft` 400 ms 去抖写，发送出去后（含草稿已移走、`onSend` 返回 false）`dropSent` 立即删发送开始时的存储键（该键此后未写过才删），`clearDraftIf` 只清内存，退出与转入后台时 `flushAll`，Composer 打开会话时 `restore`、换新会话键时 `forget`；会话列表取全后删已无会话的草稿。I82。
-  - 假设：新会话草稿按当时所选机器存；写到一半换机器时，文字随草稿到新机器，旧机器的 `new` 草稿留着，下次在旧机器新建会话时出现。写盘失败只记日志，不在界面提示（PRD 未给文案）。机器离开目录时内存草稿清掉，存储保留。
-  - 审查第 1 轮（6 项）：发送按开始时的存储键立即删（B524、B525）；换新会话键只清内存，放到一边的新会话草稿留在存储并在下一个新会话恢复（B526）；退出与转入后台时写完待写的草稿（B527）；单键读失败只记日志（B528）；I82 属性测试加内存模型、途中换机器、放到一边、退出与读失败，界面测试加新会话换键与建会话后换机器。假设：再按「新会话」时原新会话草稿保留并恢复。
-  - 审查第 2 轮（5 项），顾问 (b) 判断根因：存储侧没有自己的身份，删存储绑在清内存里（报告 w4zg6dr6fhis5gj1r5vrzwkr，采纳）。修：`touched` 改为每个存储键的写入次数，发送开始记次数，`dropSent` 在 `onSend` 返回后、判 false 之前调用，次数未变才删（B529、B530）；启动列出的全部 `draft:*` 并入清理（B531）；属性测试去掉多开的实例并核对每次启动每键只读一次；docs 行号按全文 `App.tsx:` 重映射。草稿移到别的机器后新键不立即写盘记为 V118，留给 T139a。
-  - 第 3 轮审查未过（3 轮用完，标 [!]，留给 T139a）。已修未复审：② I82 属性测试按键核对每次启动每键只读一次（原先只核对总数）；③ 本条实现行改写为 `dropSent`/`clearDraftIf` 分工。未解决：① 新会话发送把发送时当前机器的 `draft:<机器>:new` 当作发送稿的键，没有核对该键属于当前文字：B 存有未发的「乙」，在 A 输入「甲」，发送前切到 B（输入框已有「甲」，`restore` 不读「乙」），直接发送「甲」，`dropSent` 删掉从未发送的「乙」。与 V118 同源（新会话草稿换机器时内存文字与存储键脱节），记为 V119。
-- [x] T129 自动化页（一）：侧栏自动化行（新会话下，未读圆点，有运行时呼吸点）、主栏列表、原位编辑、立即运行、删除、agent 与错误标记、文件夹忙提示（A84）、命令面板「自动化」；运行会话不进文件夹分组；文案 writer。
-  - 实现：`app/src/automations/`（`model.ts`、`AutomationsPage.tsx`、`Editor.tsx`、`view.tsx`），文案 `app/locales/automations.yml`（writer 报告 ztuso8zxm5rio1e3639w2tsp）；`Core` 每条连接取完会话列表后调一次 `automations.list`，回复与推送交错时以推送为准；侧栏行、`sidebarRows` 的 `run` 判定、草稿与会话动作的 `dirBusy`、Composer 的 `busy`、命令 `automations`；机器与自动化列表按 id 用 `Each`，展开与规则种类各为 `computed`，新建编辑器的机器在按下新建时存进 `creating`，推送与输入不重建打开的编辑器（界面测试覆盖）。I83。
-  - 假设（PRD 未写）：T129 只做桌面；手机侧栏行与页面随 T130 的手机二级页做，T130 之前手机上运行会话仍在文件夹分组里。自动化已删的运行会话回到文件夹分组。「需要处理」与归档区照旧列运行会话。列表按机器分组（多于一台时加机器名），新自动化存到新会话草稿所在的机器，文件夹、agent 与模型取该草稿，文件夹空时取该机器最近用过的；新建默认每天、下一个整点、每隔默认 60 分钟。模型选「默认」即不带 `model`；换 agent 或模型时丢掉原强度，不换时保留。agent 不支持计划档时与输入区一样不列「计划」，保存为自动。名称含控制字符、超过 100 字符或提示词超过 64 KiB，或一次性时刻已过（Core 按其机器时区、只在新建、改规则或重新开启时判），由 Core 拒绝并原样显示原因（`automations.save.failed`）。开关失败的原因显示在该行下。下次运行时间每分钟刷新，不足 1 分钟显示 1 分钟。删除第二次按下才删。文件夹忙提示只在发送失败为 `dir_busy` 且该文件夹有存在的自动化的运行中会话时出现，点「查看运行」打开该会话。
-  - 审查第 1 轮（12 项，报告 vu62u6mphk63hm0mpirvi4fr）：打开自动化页不再重置新会话草稿，开着会话时按该会话的机器与文件夹重设草稿（App 接线，无头测试到不了 App，只由类型检查覆盖）；去掉前端的「时刻已过」判断与 `automations.invalid.past`；日期限 1971–9997 年；名称与提示词按 Rust `str::trim` 去空白；行的保存、运行或删除在途时其他行不能展开，规则与权限分段键停用；开关在途时该行不能展开与再切换，编辑器开着时开关停用；agents.list 失败时 agent 菜单为空，打开或按下即重取，已存的 agent 不在列表时显示其 id；完整推送清掉列表失败，与推送交错的失败不显示；每次运行前清掉「已开始运行」；I83 写明计划改自动在 Editor；删去无调用方的 `entries` 与不可达条件。
-  - 审查第 2 轮（7 项，报告 y86vd4enlzqz1w284tvn6ssb），顾问 (b) 判断根因是三条未写下的规则而非一类（报告 d9u6us8pu8vz9vjzkgrymuo6，采纳）：自动化页开着算不在写草稿（`newDraft` 的 `drafting`），迟到的建会话回复不选中、不订阅；新建编辑器的机器在按下新建时定下（`creating` 存机器 id），掉线时编辑器留着；编辑器卸载后在途操作结束不再关闭（`cleanup`）；agents.list 最近一次失败时 view 给空列表（能力未知不把计划改自动）；行经编辑器保存成功即清开关错误；I83 的计划改自动补界面测试；I09、V53 的 core.ts 行号改正（HEAD 已错）。
-  - 第 3 轮审查（报告 dr29m8ixi3dzecz2rwqx3dly）未过，未解决问题（T139a 复审；第 4 项实现行措辞已改）：① agents.list 失败后重试在途时 `agentsFailed` 为 false，`listedAgents` 又给出失败前的缓存，保存按旧能力把计划改自动；应在上次失败后到成功前保持能力未知（view.tsx `agents`、net/catalog.ts）。② 远端机器从目录移除再以原 id 回来时 `catalogs.drop` 清了它的列表与失败标记，只刷新当前机器，留在该机器上的新建编辑器 agent 菜单为空且不可按，无法重取。③ 对话末尾或命令面板的「继续」经 `session.send` 直接发送，`dir_busy` 只记日志，不显示 A84 的自动化名与「查看运行」（App.tsx 继续路径、commands/app.ts）。
-- [x] T130 自动化页（二）：24 小时时间轴（现在线、计划刻度、悬停）、运行列表、路径式标题「自动化 / 会话标题」、手机二级页；动效按 A54；文案 writer。
-  - 实现：`automations/Timeline.tsx`（页首，现在是左缘的竖线，6、12、18 小时处标本机时刻；刻度按 15 分钟合并，悬停与读屏列出至多 5 次运行的名称与时刻，再多给「另有 N 次」；无计划时一行灰字；不另加动效，按 PRD 决定 16）；`model.ts` 的 `planned`（每隔 N 分钟从下次运行起重复，到期的放在现在，其余 24 小时内至多一次；关闭与无下次运行的不列）、`clock`、`runTime`、`runsOf`；展开的行下方列出运行（最新在前：时刻、标题、状态，未读带圆点；状态文字取 `tree/model.ts` 的 `stateKey`，与侧栏同），点开经 `pickFromTree` 打开该会话；选中的会话是存在的自动化的运行时，标题路径为「自动化 / 标题」，侧栏自动化行高亮（`runOpen`）；手机侧栏也有自动化行并把运行留在文件夹分组外，自动化页是第二级页面（无输入卡片与底部抽屉，返回回到会话列表、不清新会话草稿），从中打开运行即进入该会话。文案 writer（T130 报告，9 条）。
-  - 假设（PRD 未写）：时间轴与运行时刻按本设备时区显示（规则文字仍是该机器的时刻）；刻度合并粒度 15 分钟；路径里的「自动化」不可点，回到自动化页用侧栏行；手机上从自动化页打开的运行，返回回到会话列表而非自动化页；运行列表列出该机器上该自动化的全部运行会话（Core 保留最近 20 次与置顶的）。
-  - 审查第 1 轮（6 项，报告 nq2gurg6u224mn1x0z7wqhwm）：每天规则在窗口内的后续日子（按规则的星期，以本设备日历从下次运行逐日推）也列出；一条刻度列出它合并的全部运行（删去 `automations.timeline.more`）；刻度命中区宽度为一格（1/96），不越到邻格；离线机器的运行行变灰、不可点、读屏带「离线」；打开运行时侧栏不再另高亮「需要处理」或归档里的该会话（传给侧栏的选中为空，其 Worker 行此时不在侧栏，见停靠面板）；手机配对吊销或登录过期退回列表时同时关掉自动化页（清掉新建目标）。后两项在 App 接线，无头测试到不了，只由类型检查覆盖。
-  - 审查第 2 轮（5 项），顾问 (b) 判断（报告 g8843f8va42wek3bcfiv659k，采纳）：每天规则的后续时刻只有 Core 知道机器时区，前端推算在夏令时当天与跨时区都会错。改为 Core 在 `AutomationEntry` 加可选的 `later`（每天规则在下次运行之后 48 小时内的各次，`rule.rs` 的 `later` 以上一次为 last 迭代 `next`；其他规则与空表不发），前端只画；每隔 N 分钟仍在前端按网格算（不涉及时区）；协议版本不变（可选字段，旧 Core 只画下次运行）。现在线独占时间轴左侧一列，刻度区在其右；一条刻度列出它合并的全部运行（补测试）；侧栏照常收到选中（Worker 行、归档展开不变），另给 `lit` 只管运行会话行不高亮。I84。
-  - 假设：每天规则逾期（如文件夹一直忙）约 24 小时以上时窗口尾部可能少一条刻度（`later` 只到下次运行后 48 小时，秋季回拨时两次相隔 25 小时，逾期 26 小时即可能少），不为此加轮询或请求。
-  - 第 3 轮审查未过（3 轮用完，标 [!]，归 T139a）。已修未复审：① `lit` 为 false 时侧栏的高亮层（`spot`）也不落在运行行，Worker 行的 chosen 同样看 `lit`；测试只核对运行行读屏 selected，测试接口读不到高亮层的动画不透明度，高亮层本身无测试。② 上条假设的逾期界限改写（原写约 46 小时不对）。③ `later` 在上一次已超过 `LATEST` 时停止，以 9998 年前最后时刻保存的每天规则不再使整张列表与调度失败（固定用例覆盖）。
-- [x] T131 设置 MCP 页：列表、开关、检查结果、名称+JSON 编辑（整段 `mcpServers` 粘贴全部加入）、删除；文案 writer。
-  - 实现：`settings/McpPage.tsx`（设置第 4 页「MCP」，按所选机器；每行名称、命令与参数或地址、缺的变量、检查结果（工具数或 Core 的错误原文）、检查键、开关；点行在行下原位编辑，新建在列表顶；保存、开关、删除都经 `mcp.save` 交整份文件，回复即新列表；新建或编辑后对启用的服务器自动检查一次）、`settings/mcp.ts`（JSON 解析：单个服务器或整段 `mcpServers`；字段与类型先在前端核对，值的合法性由 Core 判定并原样显示；同名拒绝；编辑时保留开关；名称按 Core 的 Rust `trim` 与 `is_control` 核对）、`session/actions.ts` 的 `listMcp`/`saveMcp`/`checkMcp`、命令面板「设置：MCP」；I85。
-  - 假设（PRD 未写）：检查不在打开页面时自动跑（stdio 服务器每次检查都要启动进程，`npx` 可能下载），只在点检查键与保存后跑；检查结果只存在本页内存；删除在编辑区里，两次确认；改名时掩码值没有对应的已存值，Core 拒绝并显示原因，不在前端补。
-  - 审查第 1 轮（10 项，报告 c7wc3w8y0fcqla19vf4fg7it）：改动整份保存，须等本次连接取到的列表（`fresh`；重连、断线时置否，取到列表或保存回复后置是；保存期间开始的列表回复作废，保存失败且已不新鲜时重取）；读到的列表里某服务器变了，关掉它的编辑区（含删除确认）并丢弃它的检查结果；检查带序号，只认最新一次；整段 `mcpServers` 只加入不删改，与任何已存名字（含正在编辑的）同名都拒绝，单个服务器编辑原位替换并保留开关；`mcpServers` 旁有别的键、原型键（`__proto__`）、孤立代理项都拒绝；Core 的 `Caps` 加 `http`/`sse`（取自 `initialize` 的 `mcpCapabilities`，旧缓存缺省为否），http 与 sse 行列出不支持的可用 agent，名为 `ely` 的行标为保留、编辑时拒绝；缺的变量与检查错误全文显示，`mcp_not_found` 保留 Core 原文；测试补改名、改名遇掩码被拒、换机、在途保存、重连与迟到的检查回复。
-  - 已知（不在本条）：前端发出 Core 解析不了的帧时 Core 回 id 0，`net/core.ts` 丢弃未知 id，该调用的 Promise 不落定；本页已在前端拒绝孤立代理项，通用问题留给 T139a。
-  - 审查第 2 轮（6 项，报告 mu4r7xx1b16zk240hhuuzak9），顾问 (b) 判断（报告 wfnhtquw562j0i85bjhsnyev，采纳）：根因是整份替换没有前提、前端看不到真配置（掩码），前端的种种防护只是在近似缺失的比较并交换。改为 Core 的 `mcp.list`/`mcp.save` 回 `McpList { servers, revision }`（文件字节的哈希，缺文件为空串的哈希，手改也变），`mcp.save` 带它所依据的 `revision`，在设置锁下与当前文件比较，不同即拒（`ErrorKind::McpChanged`），页面显示 `mcp.error.changed` 并重取列表；去掉 `fresh` 与 `base`，读到新 revision 的列表丢弃全部检查结果并关掉正在编辑的已存服务器，本页保存的回复只丢弃变了的服务器的检查结果；单个服务器的 JSON 不许带 `disabled`（开关是唯一控制，整段 `mcpServers` 照写）；允许名为 `ely` 的服务器（与 Core 一致，行上照标）；`Caps.http`/`sse` 改为可选，缺省即未知、不标；`agents.list` 失败清空标注并显示错误（假设：不另加「标注不可用」提示）。`mcp.*` 调用在 v0.1.2 之后才加，回复形状直接改，协议版本仍为 3。
-  - 审查第 3 轮未过（报告 w5crs090pydxwndbtr53p806）。已修、未复审：检查带 `revision`（`McpCheck { name, revision }`，Core 开始前核对，不同回 `mcp_changed`，页面重取并提示）；同一 revision 的列表里服务器或缺失变量变了的检查结果丢弃；保存成功清掉页顶的冲突提示；I12、I37 行号。未解决：设置锁只与 Core 自己的请求互斥，手改落在 Core 读完与改名写入之间仍被覆盖（I85 已改写为此）；revision 不带进程或版本标识。留给 T139a。
-- [x] T132 设置技能页：按来源分组、名称、说明、开关；文案 writer。
-  - 实现：`SkillsPage.tsx` 取 `skills.list` 全部页（不带文件夹：用户技能与各有会话的文件夹，不按同名遮蔽），用户组在前、文件夹按路径排；每行名称、说明（两行）、问题与开关；开关调 `skills.update`，Core 按名字在各处切换，回复后同名各行一起变；换机器或重连丢弃迟到回复，重连重取并放开开关。`actions.ts` 的 `everySkill` 是分页，`/` 菜单的 `listSkills` 与本页共用。设置页 8 页（桌面），命令面板 `page:skills`。I86。
-  - 假设：文件夹组标题直接显示路径，不另要文案。
-  - 第 1 轮 7 项（报告 ncl4y55rxtj34w2kff3kppw4）：设置里切换技能后 `/` 菜单重取（`skillsRev` 随每次切换变，进 Composer 的技能来源）；重连后开关等新列表、重连时在途的切换结束后再读列表、只认最新一次列表；有问题的技能不给开关（其名字可能过不了 Core 的名字检查）；手机设置目录可滚动（568×320 横屏够到末行）；I86 测试补强（切换等回复、换机器后同名项、两次重读乱序）；invariants 行号按 2868911 以来的改动重排。
-  - 第 2 轮 5 项（报告 pwrc9sqtxxdwjjf52vtye7n9），顾问 (b)（报告 s4x92boa7q0aa99emndi4flz，采纳）：根因是刷新挂在页面自己的生命周期上，而变化的是机器。改为 `actions.ts` 按机器记在途的技能切换（`skillsSwitching`）：页面与 `/` 菜单在有切换在途时不读，最后一个结束时、显示时、重连时与回到该机器时读；行只显示 Core 列表的值（去掉本地 `switched`）；切换失败记在该行，重读不清，该行下次切换才清；`/` 菜单在机器离线或有切换在途时不问。去掉 `skillsRev`、`gen` 与 `again`，留 `listSeq`。已知限制 L1、L2 写进 I86。invariants 从 HEAD 重排行号。
-  - 审查第 3 轮未过（3 项）。已修、未复审：来源为 null 时 Composer 清掉旧技能候选（显示加载中，命令区照常）；切换失败按机器与名字记在 `actions.ts`（`skillsFailure`），页面重开或切回机器后仍显示，该名字下次切换才清；`everySkill` 在该机器有切换在途时不再取下一页。各有测试，删掉即失败。未解决：已知限制 L1、L2（见 I86）。留给 T139a 复审。
-- [x] T133 [!] 复审批次 5（前端）：T23 T25 T27 T28 T29 T30 T31 T32（T28① 按 A68 不加推送）。
-  - 第 1 轮实现：T23① `core.ts` 的 `checked` 在页面与推送进视图前查每个事件（正整数 seq、时刻、已知类型），不合格即断开；T23② 每条连接一个 `deaths` 信号，`drop` 即结束其读循环，不依赖 close 返回；T23③ `call` 让写与回复竞速，连接关闭时挂起的写也结束调用；T23④/T32① Core `store/fit.rs` 在记录时把超过 `EVENT_BYTES`（1 MiB）的事件截短（最长字符串先截并注明截去字节数，再折半最长数组），单事件页总能作为回复发出（I87）；T32② `files.read` 按 JSON 转义后的长度判定，超出一条回复回新错误类型 `control_chars`（文案 writer）；T27① 离线时到顶记下，重连后读一页；T27② 合并行先滚到再量；T27③ `Core.older(view, ready)` 在页到达、落地前调 `ready`，读锁持到 `ready` 结束，Flow 在 `ready` 里量位置；T28① 列表已回且不在途时空 agent 选择器可按下重取（`agentsIdle`），工作流列表含内置工作流不会为空；T29① 对端重新列出会话即重读机器目录；T25 验收要求窗口自己显示本轮结束、托盘图标恰为空闲/运行/空闲；T31 追问只带能装进一帧的最新几轮（`fitTurns`）。T28②③④、T29②③ 已在后续条目修或作废；T30 浮层已由停靠面板取代，作废；T27④ Omarchy 偶发失败没有复现条件，信息不足。B532–B543。
-  - 第 1 轮评审（report a6zr5w1mcbvj8iknxf7gp8ej）不通过；第 2 轮修：T27① 进入读取时即消费到顶信号，已读到开头的线程重连不再递归；T23① 按类型查字段（计划须有 steps 等），`constructor` 之类原型键不算类型；T23② 每次读帧新建唤醒，被丢弃的连接在循环顶即退出，不处理已读到的帧；T23③ 同步抛错的写同样删掉等待项；T23④/T32① `fit` 按整行（含 seq、at、换行）判定，恰在上限的原样保留，读页时同样截短升级前落盘的大事件，字符串与数组截完仍超时把工具的 input/output 换成说明；T28① 打开 agent 或工作流选择器时重读两张列表（`reread`，并入在途请求）；T31 逗号按实际个数计；I52 引用与 Flow 重复注释改正；V35、V53、V70、V80、V116 写明处理结果。
-  - 第 2 轮评审（report iroor4pxjfbxrx1o0ymq1f5z）不通过，第 2 次打回；advisor（report im255s8yhosgyyu347qivlmi）判根因：截断器与校验器把有类型的事件当无类型的 JSON 树，截断又是"截一处、重编码、再量"的循环。第 3 轮修：`fit` 按事件类型只取展示字段，按编码字节一次分额度（从小到大均分剩余），文本截断、工具 input/output 超额整个换成说明、列表与工具内容留前缀（工具内容附说明项），id、选项、结果、类型、状态不动，其余字段本身超过一行即写入失败；`fit_page` 逐条截短，只截进页的行；`checked` 按生成类型查流与审批卡读的每个字段（工具内容的 diff 查 path、oldText、newText），属性测试取 Core 写出的 samples（补了每种类型字段全齐的事件），把每个字段改成 null、错类型标量或 [null]，类型不允许的都须拒绝；pump 等待之后再查一次 dropped；core.ts 文档行号逐条核对。被拒事件只会来自协议不符的 Core：Core 按类型反序列化落盘行后才发出。B544–B546。
-  - 第 3 轮评审（report b6wtd48nw6oo3dxx14oto01m）：T23②、T23④ 选项与线性、文档行号通过；不通过，标 [!]，留 T139a。未解决：
-    1. T23① `checked` 对生成类型里的枚举只查是字符串：`error.kind`、`tool.kind` 为 "constructor" 等非法值时入缓存，`flow/model.ts` 的查表命中 Object 原型（STUCK[kind]、图标表）；属性测试只换非字符串。
-    2. T23④/T32① 已落盘的旧行若不可截字段（如选项名）本身超过 1 MiB 但整行小于 4 MiB，升级前可读，现在 `fit` 报错、`fit_page` 整页失败，客户端断开并无限重读，同页正常前缀也丢。
-    3. T23④ 判定用 fixed + 每字段 128 字节预留，比"其余字段本身超过一行"严：其余部分恰在 EVENT_BYTES−64 时，可换成短说明的 input 仍被拒，`session/turn.rs` 取消该审批请求。
-    4. I87、V53 写"1–8 MiB"，属性生成器的 U+0001 文本编码后可到 9 MB，工具内容与计划数组也可超过 8 MiB；表述与数据范围不符。
-- [x] T134 [!] 复审批次 7（前端）：T24 T78 T79 T80 T81 T82 T85 T86。
-  - 第 1 轮实现：T24 的三项都在演示页 `app/src/demo/Motion.tsx`，该页已在 T77（7e083d0）随 A54 动效重做删除，问题不再存在；T78① 工作组的文字界限只看工具与思考，迟到的咨询进组、回答留在组外且仍算有回答；T78② 咨询计入组标题（`flow.work.consult.one/other`，writer）；T79② 超出比较上限的 diff 去掉两端相同行，只列改动段并带 `@@ -a,b +c,d @@` 头；T79③（`DIFF_LINES` 行上限）、T80（`again` 重读、`changes:<轮号>` 键）、T85 第 3 轮两项、T81①③④、T82① 均为轮后已修，随本条复审；T81②（V09）撤销成功后删去撤销点，再撤销报无检查点、文件不动，同一轮已回退未撤销时再回退被拒（`Invalid`）；T82②（V115）审批答复的失败由 `SessionComposer` 用 `answerFailures` 按「机器:会话 + 请求 id」保存，卡片重建后仍在；T86①（V82）`readUpTo` 要求主区显示主线程，手机在 Worker 页不回写主线程 seen；T86②（V71）`session.update` 回复照单应用（按 rev），回复里的 seen 结束回写。B547–B553。`session_props` 的 I21 模型在同一轮已回退未撤销时改为期望被拒、文件不动。
-  - 第 2 轮实现（第 1 轮被拒 9 项）：T81② 只拒整轮回退过的同一轮，回退中途失败的同一轮可重试、不改 undo（`Spot::rewind` 的 `retry`），没有可撤销的回退时撤销被拒（`Invalid`），undo ref 已不在时撤销报无检查点并清掉 `Meta.undoable`（崩溃于撤销与保存之间）；`Partly::Unmarked` 注释改正；T82② `answers()` 按键记在途与上次失败，在途时卡片选项不可点、再答被拒，卡片重建后仍在；T86② 已读只在本连接 `listed()` 后回写；T79② 空侧的起始行取改动前一行（文件开头为 0），属性测试核对整段且要求不截；T78② 文案退回 writer 改为咨询次数；I53 结论与 I21 依赖处改正。B554–B559。B437 的测试改为提示词结束回退后撤销被拒、文件不动。
-  - 第 3 轮实现（第 2 轮被拒 6 项，advisor (b) 判断根因：撤销点 ref 与 session.json 两份状态，删 ref 兼作「撤销已完成」标记；采纳其方案）：撤销改为恢复文件 → 保存 meta → 删 ref（`Spot::unmark`，期间仍算回退中），ref 只作清理；重试沿用已有 undo 时把私有索引读成它的树，只删它有的文件，undo 不在时按新回退建 undo；`Partly` 只剩中途失败一种；ref 被外部删掉时撤销清掉 undoable、`Run.rewound` 不动；审批测试等拒绝落在另一会话时再看；文档行号与 I21/B550/V09 表述改正。B560–B561。
-  - 假设（T134）：恢复文件之后、保存 session.json 之前 Core 被杀，session.json 落后一步，下一轮提示词可能仍告诉 agent 已回退；要消除需先写意图再动文件，超出本条。
-  - 第 3 轮复审未过，未解决（交 T139a）：① `Spot::unmark` 在恢复之外另起，按会话路径重新调 `git update-ref -d`，不核对目录、不绑定刚恢复的仓库；其间会话目录被换成指向另一仓库副本的链接时，删掉的是副本的同名 ref，原仓库的留下，调用仍返回成功；② I21 把两个窗口混写：保存之后、删 ref 之前停机只留下 ref（undoable 已为 None，再撤销回 Invalid），可重做的是恢复文件后、保存前的窗口；③ `an_undo_cut_before_its_save_is_done_again` 手工写回 session.json 并重建 ref，把删 ref 挪回保存前也能通过，抓不到 B561 的顺序回归，须在保存失败或停在保存前时直接检查 ref。
-- [x] T135 [!] 复审批次 8（前端）：T34 T51 T88 T89 T90 T92 T96 T97。
-  - 第 1 轮核对与实现：T34① 已修（`catalog.ts` `fetchAgentsList` 的过期回复经 `resolveSuperseded` 交出更新的结果，设置页与输入区拿到同一份）；T34② 已修（`actions.ts` `updateAgent` 自己带 `fresh` 重读列表，设置页关了也同步输入区）；T51 的 Esc 焦点问题在 T56 修复并过审；T89② 在 T123 修复（B469，读入时与保留条目同键的默认键清空）；T88、T89①③、T90①⑤、T92、T96、T97 是第 3 轮审后已修未复审，随本条复审；T90③ 当前机器变空时按上次就绪的机器清缓存（B562）；T90④ 登录回复应用后抬高列表序号，此前发出的列表回复让给它（B563）；T90② 首次启动卡片重读列表后对仍需登录的 agent 带 refresh 探目录（B564）。假设：当前机器换到别台后原机器断线重连，切回前它的列表缓存仍是上一条连接的，新回复到达前沿用，不在本条范围。
-  - 第 2 轮实现（第 1 轮被拒 6 项）：T90② 关设置时 `recheckAgents` 按卡片的 `needsLogin` 规则挑出需登录且不在登录中（`isSigningIn`）的 agent，login 为真的带 refresh 探目录，自检失败的经整表 refresh 重跑自检；轮询与重试仍只读列表（`reloadAgents`），不重跑自检；T90④/T34② 不再抬高整机列表序号，改为记下登录回复的 agent 与此前最后发出的列表请求（`signedIn`），此前发出的列表回复里该 agent（同签名）取登录记录、其余照常落地；T97 文件夹失败只在它与所有上级都展开时显示，收起文件夹清掉其下的报错（`shown`）；B562 表述限定到 listedAgents；文档行号按 HEAD diff 重排并补 listedAgents、登录段与 drop 的定位。B565–B566。
-  - 第 3 轮实现（第 2 轮被拒 4 项，advisor (b) 判断根因：一条 AgentInfo 混了设置、握手、自检三种来源的字段，两处按整条替换；采纳其方案）：`handshake` 只合并握手字段（login、caps、catalog），探测回复落到列表（`syncAgentCaps`）与列表落到此前的探测（`kept`）共用它；保护扩到所有被接受的探测与登录回复（`shook`）；recheck 的自检重跑只看流式自检失败，与 login 无关，两件可以都做，卡片在 checking 期间自己轮询；收起文件夹时其下失败的子文件夹一并收起，失败在上级收起期间到达时该文件夹收起，再展开时重新列出；文档定位与 B564 表述改正。B567–B568。
-  - 假设（T135）：握手字段没有 Core 给的序号，前端按探测回复落地的先后排序；探测握手之后、回复落地之前若一次会话 prompt 把 login 翻回 true 并由更新的列表带到，晚到的探测回复会把它盖成 false，直到下一次列表。
-  - 第 3 轮未过（报告 n2te4kv2zptcughm4rr6nthi），留 T139a：
-    1. 应用内登录在关设置后完成时，`handshake` 丢掉登录回复的 `checking=true`。Core 登录成功后会启动自检，但 Agent 页已卸载，卡片只在看到 checking 时轮询，所以旧的 stream=fail 留下。
-    2. Agent 页的整表 refresh 正在检查、流式步骤已因未登录失败时，在终端登录并关设置，第二次 refresh 跳过检查中的 agent。旧检查结束后 stream=fail 留下，没有一次在登录之后开始的自检。
-    3. R3 测试与 I54 属性用例没有给 `AgentInfo.catalog` 赋值，`catalog: probe.catalog` 换成 `listed.catalog` 的变异抓不到。
-- [x] T135a [!] 桌面侧栏改版与可调宽度（用户 2026-12-18 指示，参照用户给的 Quire 侧栏图，按紧凑桌面尺寸）：新会话为实心主键带快捷键提示；自动化行带计数；分区标题用等宽大写小字；当前文件夹展开带树线，行尾右对齐等宽相对时间；底部机器卡（机器、Cloudflare/Tailscale、Core 状态、更新），替代图中模型卡与资料行（模型按会话在输入卡片选，设置行已在）；侧栏右缘拖动或方向键调宽，默认 280、范围 220–420，双击复位，存本机，只在桌面端；文案 writer。
-  - 实现：新会话为强调色实心键，行尾等宽显示快捷键（`shortcuts.keys("new")` 经 `keymap.label`），读屏标签附快捷键；自动化行尾等宽显示所有机器的自动化条数，读屏标签附条数；「需要处理」「归档」与机器名分区标题等宽大写、字距 0.6；选中线程所在的展开文件夹，其会话与 Worker 行在文件夹箭头中线处画 1 px 树线，最后一行画到半高；行尾时间一律右对齐等宽；列表下方是机器卡 `tree/MachineCard.tsx`（本机名、远程接入、Core 状态、新版本，点开连接设置）；侧栏右缘手柄拖动、方向键（步长 20）与读屏增减调宽，双击复位 280，范围 220–420，经 `PrefsStore.setSidebar` 存 `settings.sidebar`。
-  - 假设（T135a）：机器卡只显示本机（桌面端 Core 即本机），远程接入取 `link.get` 的 `via`，Core 未就绪时不显示接入方式；writer 只给了 `automations.count.other` 的中文，`.one` 的中文沿用同一句。
-  - 第 2 轮实现（第 1 轮打回 7 项，报告 iwxwe9hevzy4ksbpom100ow0）：新会话标题不收缩、快捷键占余下宽度并截断；窗口小时侧栏让出线程最窄 400（`DOCK.thread`），拖动与方向键按此时上限存；机器卡在本机会话列表取全前显示连接中；新版本只在更新源在线时显示；空白宽度值忽略；慢读测试让晚到的读取返回旧值；文档定位按 HEAD diff 重排。
-  - 第 3 轮实现（第 2 轮打回 1 项；advisor (b) 报告 ehuh9suxbb5ykipq1opruq0z 判断根因：会话行没有让位规则，与侧栏宽度无关，280 下标题也只剩 23.8；采纳其方案）：标题保底 48；`model.ts` 的 `rowFit` 按行宽与本行各段决定显示哪几段，PR 编号先整段让位，置顶图标其次，行尾最后才截断；字宽按字符估算只决定显示哪几段，越界由布局保证（标题保底、PR 不收缩、行尾可收缩）。
-  - 假设（T135a）：标题保底宽度取 48（约四个汉字），置顶图标可以让位（置顶已体现在排序与读屏标签里），PR 编号让位后仍在读屏标签与停靠面板的 git 区。
-  - 第 3 轮未过（只剩测试覆盖 1 项），留 T139a：`T135a row fit` 判断「PR 编号整段显示或不显示」时只拿数字位数乘 7.2 当下限，漏了「PR #」前缀，给 PR 文本加 maxWidth 48 的截断查不出。提交前已改：fixture 用不受限的等宽探针量出完整标签的宽高，测试要求在屏的 PR 与之相同；maxWidth 48 的变异已能抓到。这一改动未经 reviewer 复审。
-- [x] T136 设计终审（A86）：按 PRD 验收 58 给新界面写 fixture 测试（I69、I70），在无头与 Windows、macOS、Linux 真窗口跑，Android 模拟器实拍；问题当场修。
-  - 实现：`app/src/ui/design.props.test.tsx`。自动化页（侧栏旁与单独页面）、MCP 页、技能页、`@` 与 `/` 菜单、额度等待各开一次，先在最大尺寸记下所见的文字与控件（带 role 的视图），再按种子改窗口尺寸（桌面 720×480 起，手机 320×568 起，第 1 例取最小）与深浅色；每种尺寸滚过所在滚动区（MCP 与技能 fixture 像设置页一样放进滚动视图），核对每段文字与每个控件在某一滚动位置整段可见（未被裁、宽高非零）、不出窗口与所在界面、互不重叠（控件与其所含者除外），重复者按分区各计一次、合计须等于出现次数，最大尺寸所见与每个场景列出的关键文字一个不少；`motion.fixture.tsx` 每 8 ms 读 fade 与 screen、sheet、indicator 三种时长的 slide，核对单调、不越过终点；`nudge` 远于 NUDGE（8）即抛错，测试对随机位移核对；自动化编辑器的日期、分钟、时间框在每例对三种规则各取随机数字值核对整段可见；句中 `@`：真窗口输入「see @src later」、光标左移回 `@src` 内，菜单打开、选中后原位写成「see @src/main.rs later」（无头不能移光标，跳过）。
-  - 修复：B570 自动化编辑器三个输入框按桌面宽度写死，手机 16 pt 字下时间显示成「)0:00」（Android 模拟器实拍发现），改为按位数与正文字号算宽；B571（V93）手机面板按钮的按下透明度与显示淡入在同一层，按 B187 的结构分两层。
-  - 实测（第 3 轮修改后）：无头 10/10；`--target windows` 10/10、`--target macos` 10/10；`--target android`（模拟器）10/10；`--target linux` 2/10，7 个尺寸场景在第一次改尺寸后即以「asked 1600x1000 from 1000x700, took 1000x700」失败，句中 `@` 失败（见「信息不足」）。第 2 轮时 Linux 8/10 是假通过：窗口没改尺寸、滚动没动，测试没有回读。
-  - 环境：Omarchy 的 Hyprland 平铺窗口，`setViewport` 改不了大小；测试前经 `hyprctl eval` 临时加「全部浮动」规则，测完 `hyprctl reload` 复原。Mac 与 Omarchy 的仓库里有 T119 时同步留下的 7 个改动文件，已 `git stash`（「pre-T136 leftovers」）后快进到 origin/main。
-  - 复现不了：V93 无头 `viewStyle` 不报 activeStyle 与动画中的透明度，`touch` 只在无头可用，真窗口按不住，没有自动测试；按 B187 已证实的同一机制修。
-  - 用户报告（手机截图）：连接中时空列表上方出现一条灰底带橙色竖线，卡片压在上面。Android 模拟器复现：选中底色所在列没有行、高为 0 时，Android 不应用它的动画透明度与缩放，画出 100 pt 的原始底色与竖线。改为所在列高为 0 时不画底色（B572），模拟器复看已无。
-  - 顺带：全量无头跑时 `T135a row fit` 两条一次同步走完 252 行的量取，超过测试脚本 2000 ms 的单次预算（「JS stopped」），改为每行之间让出一次。
-  - 第 1 轮打回（9 条）已修：日期框无样本、文字消失与裁切未查、重复文字按位置去重、控件不参与、位移只算默认值、句中 `@` 未核对、探测吞错、两行注释、文档行号。变异核对：日期框缩到 40、等待文字宽 0、技能开关压到名字上、技能描述被父级裁切、菜单位移改 12，各被抓到。
-  - 滚动核对新查出 B573：`@` 与 `/` 菜单行向两侧伸出 8 pt，被滚动区裁掉，选中底色贴着行文字；改为菜单整体外扩 8 pt，行不再伸出。
-  - Android 句中 `@` 查出 B574：键盘弹起时 `@`/`/` 菜单的滚动区把第一下点击用来收键盘，点行不选中、菜单不关（光标在末尾时也一样，HEAD 上即有）；滚动区加 `keyboardShouldPersistTaps="handled"`，与设置页、自动化页一致。去掉修复时 Android 上该测试失败。
-  - B572 改法换过：第 1 轮补充指出底色层裁切会切掉列缩短时仍在滑动的底色；改为所在列高为 0 时不画底色，不裁切。
-  - 测试与断言的局限：动画中的透明度只能在专用 fixture 里经 `getValue` 读，不能从界面里的视图读；真窗口里输入框里的文字不是 Text，只有自动化编辑器的三个框另有量宽探针。Windows 150% 缩放下 `layout` 的 `clipped` 对整段落在按钮里的文字也报 true，真窗口改为几何判定（在窗口内、属于滚动区的在滚动区内），被普通 `overflow: hidden` 裁掉只在无头核对。真窗口按实际时钟运行，时间轴刻度与「In 5m」跑到一半会变，这类文字照查边界与重叠，不参加前后比对。真窗口滚到底时 `scroll` 不报错、只是不动，按两次读到的位置相同判定到底。
-  - 第 2 轮打回（6 条）与顾问 (b) 根因：豁免比理由宽，驱动动作没有回读。已修：重叠只豁免视图树里一个含着另一个的（含者里有对方的选择器，对方唯一或几何落在其内），不再按几何包含；时钟文字照查丢失，只在一轮里时钟变了时整轮重跑；每次改尺寸后回读实际尺寸（等于所要或被最大尺寸那次封顶，最大尺寸那次须大于打开时），滚到读数不变时滚动区下方不得还有内容；I69 写明可省略（用户内容）与不可省略（固定文案、算出的内容），`must` 只列后者；`layout` 的文字宽度随 flex 拉伸，不反映省略，单行的额度等待文字改用 fixture 探针量自然宽度；V85 行号改为 Suggest.tsx:301。变异：时间轴刻度移出、改尺寸空操作、开关绝对定位压到名字上、等待文字单行限宽 120，连同第 1 轮的四个，各被抓到。顾问 (b) 全部采纳；限时核对的「读到探测窗口」猜测不成立：Linux 报的 1000×700 是被测窗口的打开尺寸。
-  - 探针查出 B575：额度等待是带省略号的单行，在比它窄的线程列里（fixture 的 270 pt）「Waiting to retry at 14:30」被截掉时刻末尾；按 I69 的规则这是算出的内容，改为可折行。
-  - 假设：自动化行的规则文字与文件夹在同一个 Text 里，窄时省略先吃掉文件夹（可省略），规则更长时会一起被截，测试分不开二者；拆成两个 Text 是界面取舍，本条不改版面，留作 recommended option：保持现状。
-  - 第 3 轮打回，未解决：(1) Linux 真窗口 2/10，7 个尺寸场景在第一次改尺寸即失败，句中 `@` 失败，验收 58 要求 Linux 也通过，原因未能归到产品或驱动；(2) 只有额度等待有截断探针，其余 `must`（如单行 Save 标签被限宽 1 pt）只查原文与非零盒子，两行限高的文字只显示前半段也因高度大于一行通过，`must` 仍含 github、src/main.rs、/review 等用户内容；(3) 320 pt 下 agent 建的带错误标记、周一至周六 23:59 的自动化行，规则末尾的时刻也被截掉，违反 I69 的不可省略规则；(4) 时间轴某个刻度在最大尺寸存在、窄时整项不渲染，`met` 没见过、基准又滤掉时钟文字，丢失不被发现；(5) `Item.control` 成了死代码，提交前已删。
-  - 信息不足：Linux 真窗口里 `keyboard.press("left")` 与 `"home"` 都不移动输入框光标（随后键入的字落在末尾），句中 `@` 在 Linux 失败；分不清是测试驱动没把方向键交给输入框，还是输入框在 Linux 不处理方向键。Windows 与 macOS 通过。 Omarchy 上 `setViewport` 不改窗口大小（窗口停在打开尺寸，加 Hyprland 浮动规则与 `--foreground` 都一样），`scroll` 不移动内容；第 1 轮同一台机器能改大小，差别原因未查明。测试回读后以明确的尺寸报错失败。
-
-### 9.6 连接
-
-- [x] T137 [!] 连接属性测试（I45–I51）：coalesce（每线程 ≤ 4 帧/秒、合并上限、顺序不变）、hub wire 编解码 Rust 与 TS 往返一致、配对码与令牌哈希、remote relay 顺序与 5 秒排空、Tailscale 连失 3 次离线；疑似违反按 A81。
-  - 实现：`core/src/link/props.rs`（帧编解码往返、配对码各写法、机器名等于参考实现、link.json 地址规范化、暂停时钟上对照独立模型的 coalesce 测试，并按种子写出 1200 条帧与配对码语料及 Rust 的结果到 `hub-cloudflare/test/corpus.json`）；`hub-cloudflare/test/props.test.mjs`（逐条比对语料、TS 编码往返、`randomCode` 与规范化、令牌哈希对照 node）；`core/tests/remote.rs::i45_…`（10 个种子，上游从客户端离开起等 0–5.8 s）；`core/tests/tailscale.rs` 第 8 段（桩助手扣住每次轮询，测试核对后放出下一个结果）；`core/tests/link.rs` 三个新用例（立即关闭的上行退避、403 不吊销、配对提交的机器名）；`core/src/link/mod.rs` 与 `tailscale.rs` 各一个单元或属性测试；`tailnet/props_test.go` 两条；`app/src/settings/connection.props.test.ts`。
-  - 复现并修复：V61（B576，地址带空白或结尾斜杠时上行路径成 `//api/uplink`）、V67（B577，机器名超过 64 个 UTF-16 单元时配对被报成码无效）、V68（B578，TS 解码去掉二进制 id 的 BOM）、B579（hub、设置页与手机用 `toUpperCase` 把「ﬀ」变成「FF」，收下 7 个字符的码）、V63（B580，悬挂时轮询相隔 5 s；监管循环改为偏向 stop 与退出）、V60（B581，被立即关闭的上行每秒重连两次）、V62（B582，403 被当成吊销）、V64（B583，助手同端口重启后旧令牌被装进 HttpRemote）、V65（B584，过期的在线快照清掉新登录地址并写回在线，/login 交不出新地址；过期快照改为不改任何状态）、B585（只有 tsnet 日志脱敏且只认小写 scheme；助手日志改为单一出口脱敏，给 Core 的错误回复与 Core 转记也脱敏，大小写无关）。
-  - 变异核对：客户端离开后不排空、排空上限改 4 s 或 6 s（I45）；上限改 20 MiB、分页多算或少算封装、窗口改 200 ms、发送后不按窗口重计时、先出 pending（I47）；连失 2 次或 4 次即离线、轮询超时 0.5 s 或 5 s（I49）；配对时提交未截断的机器名（V67）；前端配对码回到整串 `toUpperCase`（B579）；恢复处理过期快照、日志出口不脱敏、Core 只认小写 scheme（I50）。各被抓到。
-  - 假设：两台 Core 共用同一份 link.json（同步的配置文件夹、克隆的虚拟机）是凭据被复制，hub 只认最新的上行；本条只让被顶替的一方按退避重连，不新增「被顶替」状态与文案，recommended option：保持现状。设备令牌被误存为机器链接时 hub 回 403，现在按退避重试（最长 30 s 一次），不再标为吊销。
-  - 未覆盖：超过 64 帧时排空计时晚开始（V58）、stop 与监管任务竞争（V59）、tailnet 中继慢写（V66）与测试缺口（V88）归 T138；I50 的入站中继关闭只有示例测试，stdin EOF 停止助手没有测试；I49 的「监管循环偏向 stop 与退出」没有测试。
-  - 顾问 (b)（第 2 次打回后）：根因是测试从实现内部字段与时刻出发、结论写得比证据宽；采纳其顺序与取舍（V65 在 applyStatus 根治、脱敏单出口、I45 以客户端离开为锚、I49 不静默错位、EOF 写未覆盖）。I45 的边界没有用小载荷：小载荷进操作系统缓冲区、排空立即完成，测不到 5 s。
-  - 第 3 轮审查未过，未解决：
-    1. V65/B584 仍有一条路径：`refreshStatus` 把原始 `st` 交给 /login，`handleLogin` 以 `st.AuthURL` 为旧地址优先于 `snap.AuthURL`。登录前的读取拿到 A、返回前已记下 B 时，B 不被标为旧地址，新一轮登录的第一次轮询会提前交出上一轮的 B（与 `tailnet/tailnet_test.go` 登录流程测试的要求冲突）。属性测试以 tracker 当前地址开始登录、不经 handleLogin，覆盖不到。只用 `snap.AuthURL` 会在「旧地址 A 已记为过期、新鲜快照仍报 A」时反把 A 当新地址交出，需在 T138 一并定修法。
-    2. I49 的「悬挂的一次在 1 s 请求超时后放弃」证据不足：把请求超时改为 2 s 时，600 ms 结果仍成功，超时后积压的 interval tick 立即开下一轮，约 2 s 仍满足「放行后 2.5 s 内到达」，测试只支撑 0.6–2.5 s 的上下界。
-    3. （提交前已改，未复审）语料原本没有裸 pong，I46 的 pong 例外分支从未执行；现在语料先写 4 条裸 pong 写法，TS 测试要求语料里至少有一条 Rust 解成 pong 的。
-    4. （提交前已改，未复审）I51 结论把前端属性测试写成 2000 例，实为 3000 例加两条固定用例。
-- [x] T138 [!] 复审批次 9（连接）：T09 T36 T38 T39 T40 T41。
-  - 修复与测试（各修复的修前代码都被所列测试抓到）：
-    - T09：`scripts/exp9/drive.sh` 在 `nsh test` 未打出 `@@bg` 就结束时记一行原因并以 1 退出；恢复 `stay_on_while_plugged_in` 失败时记日志并以 1 退出（`.tmp` 下假 nsh 与 adb 跑两种情形核对，未入库）。
-    - T36/V58（B586）：`core/src/remote.rs` 客户端到上游一侧边读客户端边等队列空位，读到的帧暂存（上限 64 MiB，超过即记日志并断开），客户端离开即起 5 s 排空；测试 `core/tests/remote.rs::v58_a_client_leaving_behind_a_full_queue_starts_the_drain`、`v58_a_client_flooding_a_stalled_upstream_is_cut_off`（上限改 1 TiB 的变异被抓到）。
-    - T38/V55（B587）：`core/src/server/conn.rs` 读另一线程失败时去掉原关注；I43 模型改为失败的读去掉关注，`core/tests/protocol/conn.rs` 核对。`core/tests/link.rs` 原要求读不存在的会话失败后恢复原关注、`core/tests/protocol/socket.rs` 原在读失败后仍等原线程推送，两处写的是 V55 判为缺陷的旧行为，改为失败后不再推送、重新读该线程从最后见到的序号补齐。
-    - T38/V72（B588）：`app/src/net/core.ts` 没有打开的线程时 `leave()` 什么都不做；`core.fake.ts` 可让 unwatch 失败，测试 `core.test.tsx` 的 V72。
-    - T39/V65（B589）：`tailnet` 的 `beginInteractiveLogin` 自己取追踪器已知的最新地址作旧地址，`handleLogin` 不再取原始快照的地址；测试 `tailnet/props_test.go::TestV65LoginNeverServesTheURLKnownBeforeIt`。
-    - T39/V59（B590）：`core/src/link/mod.rs` 的 `stop()` 换掉在线与吊销标志并取走 Tailscale 运行时；测试 `a_supervisor_racing_stop_installs_nothing`。
-    - T39 设置页：迟到的 `opened=false` 已在 T41 按 `openSeq` 丢弃，本条补测试 `ConnectionPage.test.tsx` 的 T138 T39（去掉 `openSeq` 核对的变异被抓到）。
-    - T39/V88：对端登录变化测试读到自己的 3 s 超时即失败。
-    - T40 (4)（B591）：`createSwipeLayer.animateIn` 在减弱动效下先淡入背景、再淡入内容（各半个 FADE），设置子页、会话页与 Worker 页同用；`MobileShell.test.tsx` 的 Level 2 用例按暂停的时钟核对。
-    - T41/V75（B592、B593）：`app/src/net/mobile.ts` 目录与状态回复在没有更晚请求的回复先落地时生效（`lands`），resume 按返回时刻编号；I55 属性测试的模型同改，另加 `mobile.tailscale.test.ts` 的 T138 V75。
-    - T41 测试：同账号重登录用例改为 Starting 保持到 `login` 才转 Running；`ely_bridge_test.go` 改用进程内 testcontrol 与 DERP 起两个节点，拨号真正连上对端并经 `newConn` 交出套接字（Mac `go test -race` 通过，拨号成功后不建连接的变异被抓到），临时目录改在包目录下、用完删除。
-  - 复审第 1 轮打回 9 项，已改：
-    - V58（B595）：暂存按载荷加队列槽计费，空帧也计入；测试 `v58_empty_frames_flooding_a_stalled_upstream_are_cut_off`（只计载荷的变异被抓到）。外层 select 去掉 biased；饥饿在回环上复现不了，`v58_a_busy_client_does_not_starve_a_reading_upstream` 没抓到恢复 biased 的变异，未覆盖。
-    - V65：`beginInteractiveLogin` 把追踪器地址与登录前读取的原始地址都记为旧地址；测试改为其后交替报 B 与 A（只记其一的变异都被抓到）。
-    - V75（B594）：resume 失败按开始时刻编号；新属性测试 `I55 property: Tailscale status and resume`（失败按返回编号、状态只认最新、成功按开始编号的变异都被抓到）。
-    - 测试：120 帧例按帧号核对严格前缀；洪泛例核对 128–160 MiB、5 s 内断开（上限 128 MiB 的变异被抓到）；`link.rs` 补读循环加 30 s 期限；`ely_bridge_test.go` 从交出的 fd 读对端写的字节、核对各 Close 与 RemoveAll 的错误（交出已关 fd 的变异被抓到）。
-    - `docs/invariants.md` 的 I43/I45/I50/I55/I70 与 V55/V58/V65/V75/V88 定位与表述按代码更正。
-  - 复审第 2 轮打回 4 项，advisor (b) 判断根因：地址与端口各有两个来源、用会清空的临时集合或单一编号判新旧。已改：
-    - V65（B596）：追踪器记住见过的每个地址，轮询只采纳从未见过的，推送无条件采纳（tailscale v1.106.4 `StartLoginInteractive` 在旧地址有效时再推同一地址，已核对源码）；`beginInteractiveLogin` 不再带参数。属性测试加「见过的地址经轮询不成为对外地址」；回归测试 B 在 /login 前推送。
-    - V75（B597）：Tailscale 快照按助手实例（端口加令牌）出现顺序判定，没见过的落地、被替换的不落地、同一实例按开始编号；resume 成功改用开始编号。属性测试的假原生在 resume 开始时换实例，快照随机过期。
-    - 空帧与洪泛测试的停读桩不再自行断开，去掉中继切断的变异两例都失败。
-    - `ely_bridge_test.go` 的 fd 初值 -1，没交出即失败，读前设 10 s 接收超时（拨号成功不交 fd 的变异被抓到）。
-  - 复审第 3 轮打回 3 项，未通过：
-    - 第 3 轮后补，未复审：过期的状态读取也把地址记为见过（首读期间推 B、首读回 A 时 /login 曾交出 A）；V65 测试加「首读期间推送」用例，过期读取不记地址的变异被抓到。`docs/invariants.md` 的 I50、I55、V75 定位与 I55 结论按代码更正。
-    - 未解决：V75（B597）以第一次收到快照的顺序当实例创建顺序。setLink 登录得到的实例 A 不登记；A 上迟到的状态在 resume 到 B 之后到达，会被当成新实例覆盖 B，之后 B 的轮询全被拒；原生换到 B 后取快照失败、B 上的状态在下一次 resume 到 C 之后才首次返回，同理。属性测试也按首次到达顺序建模，没覆盖。根因：前端拿不到原生的实例创建顺序；需原生快照带递增实例号（ffi.rs）。
-  - 核对后不改：
-    - V66：对端停读时中继不读 Core，晚察觉 Core 关闭；对端看不到差别，恢复读取后先收完已转出的帧再收到关闭；要更早察觉须持续读 Core 并无界暂存或丢帧。
-    - T40 (1)：T124 修 V85 时已修，`MobileShell.test.tsx` 的 V85 用例（320×640、312 键盘、运行中、十行输入）核对。
-    - T40 (2)(3)：T77 已改（`restOf` 在淡出中点读当时的半高；减弱动效下拖动松手一律走淡出淡入）；无头测试读不到位移与动画中的透明度（`layout` 不含 transform，`viewStyle` 不随动画值变），写了测试后变异不被抓到，已删，未测。
-  - 未覆盖：T137 第 3 轮的第 2–4 项归 T139a。
-
-### 9.7 验收
-
-- [x] T139 [!] 复审批次 10（验收与环境）：T02 T07 T08 T46 T64。
-  - T02：仍是环境阻塞，pi、omp、devin、grok、droid、kimi 在三台机器都没有账号或 API key，本条不改。
-  - T07：`scripts/exp7/App.tsx` 报出滚动用的原始偏移（不再取整），`exp7.test.tsx` 可视行取 floor(offset/48)+1 到 min(ceil((offset+列表高)/48), 总行数)。2026-12-19 Omarchy `Virtual-1 1280×800@75` 跑 `scripts/exp7-omarchy.sh` 两次，测试 3/3 通过（offset 4802、4810.17，可视 101..115 全部在屏，旧算法只到 114）；帧耗时随运行波动：列表 p95 第一次 4.07 ms、第二次 11.10 ms（脚本判 FAIL），形变与 metaball 两次都 ≤ 4.12 ms；120 Hz 仍是环境阻塞。
-  - T08：仍是环境阻塞（需要已登录 Workers Free 账号的浏览器点一次部署按钮），本条不改。
-  - T46：`t46_perf_omarchy` 两处假阳性已修：fixture 先量回程终点再跳底；滚动起止时冻结流式序号，浮层每轮在开、关按下时由 fixture 各记一次序号（`dock:<轮>:<开>:<关>`），断言区间增量（滚动 ≥ 30、每轮 ≥ 10），再等 Flow 渲染到冻结终值。Omarchy 原生窗口跑两次均通过：第一次滚动 52–57/75、浮层 p95 至 10.05 ms；第二次滚动 74/75、浮层 p95 3.19–6.15 ms，与基线一致；第一次偏慢的原因未查明（虚拟机运行间波动），记在 `docs/acceptance.md` 验收 22。
-  - T64：Linux 复验（2026-12-19，Omarchy，基线 7675a9a）：`core/` `cargo test --no-fail-fast` 全过；`app/` `nsh check .` 与 `nsh test .` 745/745；`tailnet/` `go test ./...` 通过。`app/ext/ely-app` `cargo test --lib` 8/8；`cargo clippy --all-targets -- -D warnings` 查出两处并修：`core/tests/session_rewind.rs` 多余的 `before`（T134 留下），`core/tests/protocol/conn.rs` 可化简的布尔式（T138 引入）；修后 Windows 与 Omarchy 的 core clippy 均 0 告警；Omarchy 的 stable 工具链补装 clippy 组件后 `app/ext/ely-app` clippy 0 告警。手机端实拍与 macOS/Linux 真窗口实拍本条未做。
-- [x] T139a [!] 复审批次 11（本节）：本节标 [!] 的条目（T101 T102 T103 T105 及此后新增的），按 A68 每条再给 3 轮修复与复审，每批 ≤ 8 条。
-  - 分批：本节标 [!] 的 32 条，按顺序每批 8 条：批 1 T101 T102 T103 T105 T106 T107 T108 T109；批 2 T110 T111 T112 T113 T114 T116 T117 T119；批 3 T120 T121 T122 T123 T124 T125 T128 T129；批 4 T130 T131 T132 T133 T134 T136 T137 T138（T137 已勾 [x]，提交记录写有第 3 轮遗留，一并复审）。
-  - 批 1 修复：T101、T102、T103、T105 的遗留项已在原条目下改过，只送复审。T106：①目录缓存新建条目的模型与强度记写入序号，属性测试加「运行中会话写入、CLI 起跑序号早于写入序号」（B598，两处变异都被抓住）；②并发保存测试的写线程返回错误、先置停止标记再报错，不挂起；③核对现有 `cmd_unescape` 按双引号区分，已不是无条件去 `^`；④洪泛测试先送一条事件，及时回答必有事件；⑤扫描测试结束时查每个 start 都有 end；⑥PRD 106 与 I38 把字符串包装（脚本须一对引号）与参数数组包装（脚本独占一个元素，不需引号）分开写；⑦V49、V50 行号按现在的代码改；⑧I40 结论写明「连接已结束仍记录」即 T118 的「收不下仍记录」变异，T139a 复核被单元属性测试抓住。T107：①T117 已改为保存成功才装上 agent、失败即关掉，只送复审；②`gh` 返回字节，`pr create` 不解码输出（B599，Unix 上假 gh 输出 0xFF 的子进程测试）；③`(detached)` 再经 `symbolic-ref` 判定（B600）；④仓库判定加「祖先有 .git」，git 不在 PATH 时上级 .gitignore 不套进仓库（B602，变异被抓住）；⑤git 的三处启动共用 `not_run`，没装 git 一律 NoGit（B603）；⑥追问等 agent 启动与分叉各限 300 s（B601，暂停时钟测试，去掉时限时挂住）；⑦I29 写明 Windows 上替换中打开得到的 PermissionDenied 记为没读到；⑧I03、I08、I10、V03 行号按现在的代码改，I24、I43 位置同步。T108：①到上限时放行第一个文件或忽略文件通过校验的文件夹，循环随即停止，walkdir 不再打开别的文件夹（B604，V105 结为已修；打开次数无法观测，依据 ignore `Walk::next` 的代码）；②`icacls /reset` 查退出码，Windows 上拒绝读不生效时测试失败。T109：①模式配置项已是目标值时不再设，同步循环 8 轮为限、超过即本轮报错（B605，桩加 `--mode-resets-model`，去掉跳过时测试失败）；②serverInfo 与 SSE 端点先掩码再记日志（B606）；③掩码找重叠匹配（B607）；④stderr 一律只留末尾 4096 字节（B608，Unix 测试）；⑤读 stderr 的任务等 1 s 后中止（B609）；⑥`${名}` 命令展开后为空即拒绝（B610）。新增 I89（mcp.check），B606–B609 归它。
-  - 批 1 复审第 1 轮：T101、T102、T103、T105 通过；打回 9 项，修复：①属性测试的运行中写入改走 `merge_options`（agent a 有时不带模型配置项），I29 把 B598 归 V42、V42 结为已修；②仓库界只在没装 git 时取最近的 .git，各祖先 .git 的 exclude 文件按 ignore 的解析（.git 文件的 gitdir 与 commondir）逐个检查，不再为此调 git（B611，测试：装 git 时空 .git 下的文件夹照常套上级规则、没装 git 时仓库 exclude 为文件夹或 FIFO 即报错）；③桩加 `--fork-gate`，追问测试移到 `core/tests/followup.rs`，新增分叉停住 300 s 后失败的测试（去掉分叉时限时失败）；④`core/tests/session.rs` 回到 988 行；⑤I03、I25、V03、I43 的陈述与行号按现在的代码改；⑥到上限后只拒绝忽略文件是 FIFO 或设备的文件夹（B612），日志与 I23、V105 照实写；⑦每轮第一遍同步总设计划模式，同一轮后续遍才按刚回来的配置项跳过（B613，测试首轮带 `leave to build`）；⑧密钥另按 URL 的路径、查询、片段与用户名编码形式掩码（B614）；⑨检查通过即中止读 stderr 的任务（B615，Unix 测试按存活任务数核对）。
-  - 批 1 复审第 2 轮：T101–T106、T108、T109 通过；T107 打回 1 项：读 .git 指针文件（.git 文件、commondir）出错时返回 None。修复：只在 stat 得到不存在或无权限（walker 也打不开）时为 None，读取失败即报错并记 warn；Unix 测试在仓库上级放 worktree 指针、commondir 为 000，列表失败；改回吞错的变异测试仍过：未到上限时 `ignore_file` 先把该文件读到底已报错，`first_line` 的读错只在到上限后（`applies` 为假）起作用，那里只多打开文件夹，无法观测。Omarchy 全量（修复第 1 轮补丁）39 组 456 项全过。
-  - 批 1 结论：T101–T109（T104 除外）复审通过（T101–T105 第 1 轮，T106、T108、T109 第 2 轮，T107 第 3 轮），原条目由 [!] 改 [x]。
-  - 批 2 修复：T110：停用会让 skills.json 超过 1 MiB 时拒绝（报错说明先重新启用一些），problem 截到 1024 字符（B616）。T111：协议注释、PRD 132 与 agents.md 写明一次的年份 1971–9997、每隔 N 分钟 5–525600，TS 重新生成。T112：清理在开始删除的锁内重算名次（同一自动化未删除中的运行里更新的 ≥ 20 条，置顶的也算）、状态与自动化仍在，读自动化文件出错即保留并记错误（B617）；名单生成与删除之间的交错没有测试（Core 无可控的插入点），去掉名次判定时现有示例失败。T113：消息须为对象且 jsonrpc 为字符串 "2.0"（对象形式 `{"2.0": null}`、批量里的数组元素回 -32600，B618）；`ely ask` 的 HTTP 错误把 Core 的回复正文放在错误链下层，`ely mcp` 的日志只记外层说明，工具与请求失败都如此（B619）。T114：①等满 24 小时后不再直接卡住，先发出排队消息，没有才卡住（B620）；与 Goal 轮数上限同时到达时按第 2 轮已定的规则不记 goal_limit（Goal 本就不再续，与普通重试用尽一致）；②重置时刻在全文找：每个短语的每次出现、每个至少 10 位数字的 `|` 字段，取最晚的时刻（假设：多个读得出时取最晚，避免过早重试）（B621）；③测试读桩日志、桩读额度文件只把 NotFound 当没有，其他错误报出；④B118、I78 补 AUTH_REQUIRED 与 Goal 自身上限两个例外，I37 定位已是 307–321；⑤I12、V22 的 turn.rs 行号按现在的代码改。T116：①按 id 找 Worker 配置项再核对 Mode 类别（B622）；②③exp5-block.ps1 只按会话更新里该调用自己的 tool_call_id 与 INFO 行的 id 字段归属，nonce 只认该调用 content 与 raw_output 里的字符串（字符串先遮住再定位字段），去重区分大小写（B623，合成日志核对）。T117：①带 base 时 `git ls-files --others` 限 30 秒，超时结束 git 并报错（B624）；②外层仓库 exclude 已由批 1 的 walker_exclude 检查；④另查 ignore crate 自己的 `gitconfig_excludes_path`（B625）；Unix 测试 `core/tests/fifo_ignores.rs`；⑤规则（假设，与 I18 及 T60a 测试一致）：粘性 agent 上某模型的默认强度指从默认强度切到它时它显示的强度，不是新开会话时的强度；记录默认之前存下的旧会话换模型沿用 load 恢复的强度，无数据可判，记为局限。T119：①②开会话与中途切换在设完强度后核对模型仍是设强度前的那个，否则 config_rejected（B626）；agent 的选项列表已没有模型或强度时，热清除显式的模型或强度报错（B627）；③I18 属性测试只放过 thought_level/default 且目标模型无记录默认的冷态拒绝（B628）；桩加 `--level-resets-model` 与 `--empty-on`。各处变异都被抓住。
-  - 批 2 结论：T110、T111、T112、T113、T114、T116、T117、T119 复审第 1 轮通过，原条目由 [!] 改 [x]。已测：Windows core 40 组 440 通过，Omarchy 40 组 461 通过，两台 clippy 无新警告。
-  - 批 3 修复：T120：①角色名校验移进 `open_seat`，`set_swarm` 在打开任何线程前先校验全部角色名，有一个非角色名即拒绝、不建线程不写 session.json（B629，复审第 1 轮：合法角色在前时先建了它的线程，已改；测试用 `fine` 与 `Bad_Name` 两个新角色，去掉前置校验时失败）；②改名保存的回滚去掉不可达的原地恢复与兜底分支，删旧文件失败删新文件、改标记失败先写回旧文件再删新文件；③I04、I10、V01、V02、V26 行号按现在的代码改。T121：`docs/research.md` 表内 3 处 Core 定位改回 c23355f 时的路径（`acp/client.rs:571,584,596`、`files.rs:276-282`、`protocol.rs:776-794`），与文首一致。T122：(1) I52 单元属性的坏前页断言视图不变（变异：prepend 收下坏页最后一项再返回 false，被抓住）；(2) I56 改为旧协议 Core 立即尝试、本地轮次运行时 409 即 busy、30 s 后再试；(3) V108、V111 写明前页返回前已换 watch 只记 warn、读期间推送推进了末序号时 fill 从新末序号续读不断线。T123：3 项已修，只送复审。T124：①机器的 agents.list 失败后缓存的 agents 不再给出，直到再次成功（重挂的工作流页不再用旧列表、复制不可点，B630）；②已由 T125 修（B496），两条测试复核通过；③紧凑高度下错误与附件错误进一个滚动区，高度限在输入行之外剩下的部分（B631）；④紧凑审批的发送错误进请求的滚动区（B632）；⑤桌面预算按菜单 > 编辑中的排队项 > 错误（至少一行、滚动）> 其余的次序分，菜单在其余放不下时去标题（B633，720×480 复现 103 pt，修后 ≥ 120 pt）；⑥手机面板浮钮在输入区以上放不下时隐藏（B634）；⑦设置目录层的底色跟随层的 cover、内容单独淡出（B635；无头 `viewStyle` 不跟随动画值，测试读层的 cover 与 shown，接线由审查核对）。T125：①`spans` 逐位置找 `@路径`，跳过已被更长路径占用的匹配后从下一个位置接着找（B636，`@z @a @a @a` 例与随机对照，旧实现失败）；②文件引用集合变化也推进草稿代号（B637）；③清理会话时一并删除其代号（B638）；I63 属性测试模型同改。T128（V118、V119）：每个内存草稿记它最后写入或读出的存储键；发送只认存着这段文字的那个键，换机器后的第一次编辑把存储副本挪到当前机器（B639，I82 属性测试模型同改，两处变异都被抓住）。T129：①agents.list 失败后到成功前 `listedAgents` 为空，重试在途也是（B640）；②新增 `agentsMissing`（无在途且自上次失败或机器回来后没有成功的列表），自动化编辑器空菜单据此可按（B641）；③「继续」经 `actions.send` 发送，dir_busy 与其他失败显示在该会话的输入区（B642；App 接线无头测试触发不了，由审查核对，`actions.send` 的 dir_busy 由 `session/actions.test.ts` 覆盖）。I54 属性测试模型加「失败后未知」。
-  - 批 3 结论：T120（第 2 轮）、T121、T122、T123、T124、T125、T128、T129 复审通过，原条目由 [!] 改 [x]。T120 第 1 轮打回：合法角色在前时 set_swarm 先建了它的线程，改为打开前校验全部角色名。已测：Windows core 40 组全过（依赖 nsh 的组在 nsh 0.9 下）、clippy 无新警告；app `nsh test .` 755 项全过；Omarchy core 40 组 461 项全过。
-  - 批 4 修复：T130：第 3 轮已修三项（`lit` 管高亮层、逾期界限表述、`later` 超过 LATEST 即停）只送复审。T131：revision 加 Core 版本号（换了版本的 Core 拒绝旧 revision，页面重取），单元测试核对 revision 不等于只算字节的哈希；手改落在 Core 读完与写入之间仍被覆盖，编辑器不认 Core 的锁，没有跨进程的比较并交换，I85 记为已知限制（recommended option：不加文件锁）。T132：L1、L2 按顾问 (b) 记为已知限制（I86），不改（L1 需 Core 推送技能变化，超出本条）。T133：①`checked` 的枚举字段（错误类别、工具类别与状态、计划优先级与状态、媒体与附件类别、权限选项类别、状态）只收生成类型列出的值，表用 `Record<联合, 1>` 编译期与类型对齐，属性测试对每个枚举字段另试 constructor、__proto__、toString、bogus（B643，退回只查字符串时被抓住）；②读页时 id 等不可截字段超过一行的旧行在装得下一页时原样读出，装不下时页在它之前结束、单独读它报错（`fit_read`，B644）；③截短按各字段最短截法的长度预留，其余部分加最短截法恰为一行时截成恰好一行、多一字节即拒绝（B645，退回每字段 128 字节预留时被抓住；被截的事件因此恰好一行，4 MiB 的页连封装只放得下 3 个，`protocol/tests.rs` 的期望由 4 个改为 3 个）；④I87、V53 的数据范围按生成器改写（文本约 1.1–12 MB，列表约 1–20 MB）。T134：①撤销先记下 git 公共目录与 undo 提交（`Spot::undo`），`unmark` 在该目录、只在 ref 仍是该提交、文件夹仍解析到自身时删（B646）；②I21 分开两个窗口：恢复后、保存前停机可重做撤销，保存后、删 ref 前停机只留下无人提供的 ref；③新测试让撤销的保存失败（session.json 换成文件夹），核对撤销点仍在，把删 ref 挪到保存前即失败；另一测试核对 ref 被移动、文件夹换成链接（Unix）、文件夹里新建仓库同名 ref 三种情形，各去掉一项绑定即失败。T136：(2) `must` 只列固定文案与算出的内容；无头时每段 `must` 按 `spanStyle` 交给新 `ui/probe.fixture.tsx` 单独排一行量自然宽度，要求行数乘盒宽不短于它（规则文字单行、「User skills」限宽 40 的变异被抓住）；(3) 自动化行的规则与文件夹拆成两段，规则可折行、文件夹单行可截断（B647），`view.fixture` 加一条 agent 建、带错误标记、周一至周六 23:59 的行；(4) 时间轴刻度按提示文字记为键，窄时少画一个即算丢失（变异被抓住）；(1) Linux 真窗口仍信息不足（Hyprland 下 `setViewport` 不改尺寸）。T137：①已由 T138 的 B589、B596 修；②悬挂的轮询到达后 0.9–1.7 s 内下一次到达，把请求超时改为 2 s 时以 2015 ms 失败，I49 改写；③④已在提交前改，核对属实。T138：V75 的实例顺序：原生 `LoopbackForwarder` 带进程内递增的 `instance`，状态、resume 与登录快照下发，前端 `snapLands` 按实例号判新旧（B648），属性测试模型同改，按第一次收到判定的变异被抓住；Android 目标 `cargo check` 通过。
-  - 批 4 结论：T130、T131、T132、T133、T134、T136、T137、T138 第 1 轮复审通过，原条目由 [!] 改 [x]；T131 手改竞态、T132 L1/L2、T136 Linux 真窗口按已知限制记在 I85、I86、I70。Windows Core 40 组 444 通过，Omarchy 40 组 465 通过，两台 clippy 无新警告，app 756 项（失败 1 项为选择器，修后复测通过）。
-- [x] T139b [!] 收尾复审（用户 2026-12-18 指示）：T101–T139a 全部做完后、T140 之前，对此时仍标 [!] 的全部条目再给 3 轮修复与复审，每批 ≤ 8 条，尽量全部修复。
-  - 分批：此时标 [!] 的 74 条（T01–T97），按 TASKS.md 顺序每批 8 条：批 1 T01 T02 T04 T05 T06 T07 T08 T09；批 2 T10 T11 T12 T13 T15 T16 T17 T18；批 3 T19 T20 T21 T22 T23 T24 T25 T26；批 4 T27 T28 T29 T30 T31 T32 T33 T34；批 5 T35 T50d T51 T36 T38 T39 T40 T41；批 6 T54 T55 T58 T46 T59 T60a T60c T63a；批 7 T64 T67 T68 T69 T70 T71 T72 T74；批 8 T76 T77 T78 T79 T80 T81 T82 T83；批 9 T84 T85 T86 T87 T88 T89 T90 T92；批 10 T96 T97。
-  - 做法：各条原文下的遗留项已由复审批次 T116–T139（以及 T139a 对这些批次条目的复审）修过或记为已知限制，原条目未改标记。每批先按当前代码逐项核对原条目与对应批次条目写的遗留项，仍在的修，已修的给出处；复审通过的改 [x]；环境阻塞（缺账号、缺 ≥ 120 Hz 实体屏、缺 Workers Free 浏览器）不能在本机修的保留 [!] 并写明。
-  - 批 1 结论（第 1 轮）：T01、T04、T05、T06 的遗留已在 T116、T117 修，复审通过，改 [x]；T02（6 个 CLI 无账号）、T07（无 ≥ 120 Hz 实体屏）、T08（无 Workers Free 浏览器）、T09（无 Tailscale 账号）只剩环境阻塞，脚本遗留已在 T138、T139 修，保留 [!]。
-  - 批 2 结论（第 1 轮）：T10–T13、T15–T18 的遗留已在 T16、T55、T116、T117 修（T18 ①② 由 `files/tree.rs` `folders_readable` 逐级检查父目录覆盖），T17 的 Found 不含文件戳为已记限制，复审通过，改 [x]。
-  - 批 3 结论（第 1 轮）：T19、T21、T22 的遗留已在 T55、T114、T119、T120 与 T139a 批 3 修；T23、T25 在 T133 修；T24 的演示页已随 T77 删除；T26 在 T117、T27 修。T20：长命令起点按整秒比较记为已知限制（V45：Core 收到第一条更新时命令可能已启动，按毫秒会误判前台；后台运行由终点判出）；同一函数读 blocked.txt 的吞错改为 `blocked()`，读不出即报错（B649，单测撤回即失败）。复审通过，改 [x]。
-  - 批 4 结论（第 1 轮）：T28–T34 的遗留已在 T124、T133、T135 与 T139a 修（T30 的 FloatPanel 已随 T85 删除）。T27④（Omarchy 偶发「打开即读一页」，原信息不足）：加日志后单跑 30 次 3 败，打开时列表先经过顶部再到末尾，第 0 行 onLayout 时量到顶部、NSH 也报一次 approach；两轮假设无根因后问顾问 (c)，改为最后一行布局即打开完成，之前的 approach 不读，自发读只看首行为 work 或全部行已布局且高度和小于视口（B650）；Omarchy 打开 60/60、merged 20/20、tall 20/20，Windows app 756/756。顾问建议「approach 一律不丢」未全采纳：tall 场景 NSH 在打开时报 approach，不丢即误读（Omarchy 20 次 3 败）。复审通过，改 [x]。
-  - 批 5 结论（第 1 轮）：T35 T50d T51 T36 T38 T40 T41 的遗留已在 T56、T85、T120、T124、T138 与 T139a 修，复审通过，改 [x]；T39 的代码遗留已修，只剩无 Tailscale 账号未测官方控制面与应用内交互登录，保留 [!]（同 T09）。
-  - 批 6 结论（第 1 轮）：T54 T55 T58 T59 T60a T60c T63a 的遗留已在 T46、T55、T117、T120、T124 与 T139a 修，复审通过，改 [x]；T46 的两处假阳性已在 T139 修，只剩 Omarchy 虚拟机最高 74.99 Hz、无 ≥ 120 Hz 实体屏，保留 [!]。
-  - 批 7 结论（第 1 轮）：T67–T71 的遗留已在 T118 修，T74 在 T120 修。T72：T118 第 3 轮 4 项遗留（原写「归 T139a」，T139a 未含 T118）本批对代码核对后修：回退先查还原范围再移动撤销点（B651）；撤销中途失败且文件已变时记为部分，保留撤销点与 `undoable`、不告诉 agent（B652）；Core 数据目录里 HEAD 已跟踪的文件不论是否被忽略都不进检查点（B653）；I21 定位与测试、A63 重检说法同步，I08 定位核对为现行。四处变异各被对应测试抓住；Windows lib 236、session_rewind 18、session_props i21 3 过，Omarchy checkpoint 2、session_rewind 19 过。复审通过，七条改 [x]；T64 只剩手机与 macOS/Linux 真窗口实拍、真实 agent 中途换模型只测 codex，保留 [!]。
-  - 批 8 结论（第 1 轮）：T76 的遗留已在 T120 修，T77、T83 在 T124 修，T78–T82 在 T134 修（T81 另含 T139a 批 4 的撤销点绑定与本节批 7 的 B651–B653），复审通过，八条改 [x]。
-  - 批 9 结论（第 1 轮）：T84 的遗留已在 T124 修，T85、T86 在 T134 修，T87 在 T118 修（gh 部分无测试，测试机不装 gh），T88–T90、T92 在 T135（T89② 在 T123）修，复审通过，八条改 [x]。
-  - 批 10 结论（第 1 轮）：T96、T97 的第 3 轮修复由 T135 复审，T135 在 T139a 批 4 通过；复审通过，两条改 [x]。
-  - 本条结论：74 条中 67 条改 [x]，7 条仍是环境阻塞保留 [!]：T02（其余 CLI 无账号或 API key）、T07（120 Hz 屏）、T08（部署按钮要已登录 Cloudflare 的浏览器）、T09 与 T39（无 Tailscale 账号）、T46（120 Hz 屏）、T64（手机与 macOS/Linux 真窗口实拍、真实 agent 中途换模型只测 codex）。代码改动：批 1 `check.rs` 的 blocked.txt 读错（B649），批 4 Flow 打开读页（B650），批 7 回退与检查点（B651–B653）。
-- [x] T140 `docs/acceptance.md` 加 44–60，在最后一次代码修改之后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；Core 测试、`nsh test .`、`nsh package` 五个目标、`python scripts/invariants.py`；I71 的属性测试；agents.md 按本节同步。
-  - 实现：`core/tests/packaging.rs`（I71，8 个测试，按平台启用：release.yml 每个任务先跑 `packaging/nsh.sh` 再用 nsh、nsh.sh 的版本与 nsh.json 一致；nsh.sh 只解开校验和相符的下载（桩 curl/uname，对、错、资产下载失败、校验和下载失败）；manifest 任务只在发布有 APK 时写 Android 链接（Linux）；iOS 打包 10 个失败点 × 2 种原钥匙串列表都还原列表（Unix）；stop.nsh 只结束安装目录里的进程（Windows，复制 ely-stub 为目录内外的同名与异名程序）；iOS 图标无 alpha、声明无非豁免加密；应用声明代码用到的能力；文本文件为 LF、remote.py 固定主机密钥）。I71 测试格与结论（未证明）已改，invariants.py 0 错误。`docs/acceptance.md`：25–43 的 17 条由 [!] 改 [x]（T139b 复审通过），新增「0.1.3（44–60）」。agents.md 补 packaging.rs 一句。
-  - 复跑中修的测试问题：clippy 报 `packaging.rs` 的 `filter().last()`，改 `rfind`。`design.props.test.tsx` 真窗口按墙钟跑，Windows 一轮核对超过 1 分钟时「In 2m」变「In 1m」，报假重叠与「两轮时钟都变」；改为 `open` 给 `clock: {}` 手动时钟（Windows、macOS、iOS 模拟器实测接受），时钟文字中途变了不判重叠、整轮重跑至多 3 轮。T140 的 full.sh 用了 `hyprctl keyword`，新解析器拒绝，改 `hyprctl eval` 后重跑 Linux。
-  - 结果：见 `docs/acceptance.md`「0.1.3（44–60）」的复跑行与 58。Linux 真窗口 2/10 仍为 I69 结论已记的限制（Hyprland 上改尺寸不生效，句中 `@` 失败），58 保持 [!]；iOS 模拟器设计测试 8/10（验收 58 不列 iOS，iOS 构建会随 T141 上 TestFlight）。60（发布）待用户确认。
-  - 顾问终审（报告 ounuds64wwuabqf8oxsdvecx）：无回归、无未修反例；Linux 58 是未归因的已知限制，T141 前提「全量复跑全部通过」按字面不成立，须用户知情放行；表述 5 处已改（I70→I69、8/10→2/10 的原因、iOS 上 TestFlight、句中 `@` 合并说明、不变量结论如实写给用户）。未采纳「发版前在 Omarchy 手动核对」：本会话不能在 Omarchy 上手动操作真窗口，58 改写为「Linux 真窗口未经验证」。
-
-### 9.8 发布
-
-- [x] T141 发布 0.1.3：前提是 T101–T139a 每条为 [x] 或 [!]，T140 为 [x]（最后一次代码修改之后的全量复跑全部通过，没有未修的回归或反例）。步骤：writer 写更新说明（`packaging/notes/en.md`、`zh-CN.md`）→ 版本号 → `git tag -a v0.1.3` 并 `git push origin v0.1.3` 触发流水线（macOS、Windows、Linux、iOS TestFlight）→ Android 本地构建并上传到发布页 → 重跑 manifest → 按 PRD 验收 60 核对。
-  - 用户确认（2026-12-19）：「Release 0.1.3. I accept that Linux real windows are unverified and that iOS ships to TestFlight.」
-  - 结果：writer 写 `packaging/notes/` 的一句更新说明，另写发布页双语正文（报告 ud1omt70ho9pei7b3zmx8a0a，原样写入 `gh release edit`）；版本号 0.1.3（core、ely-app、ely-tailscale、nsh.json 与锁文件），提交 `5be32fd`，tag `v0.1.3`；流水线 50554501308 五个任务全部成功（ios 上传 TestFlight build 1，VALID）；本机 `packaging/android/package.ps1` 出 APK（签名证书与 0.1.2 相同）上传后重跑 manifest 成功；`latest.json` 0.1.3 含 windows、macos、android 三项，链接均 200；`releases/latest` 为 v0.1.3。验收 60 见 `docs/acceptance.md`。
-  - 未改：Android `versionCode` 仍为 1（0.1.2 同样为 1）。
-  - 用户 2026-12-18 指示：全部任务做完后先不发版；T139b 与 T140 完成后停在发布前，等用户确认再执行本条。
-
-## 10 用户问题、安全复查、体验与设计重做，发布 0.1.4（2026-12-20 用户目标）
-
-用户原话摘要：手机和电脑都有的 9 个问题（技能页显示 MCP、手机 prompt 不能滚动与大框套小框、Cloudflare 一键部署、颜色刺眼与强调色上的白字、几分钟后 `acp: Internal error: "send failed because receiver is gone"`、追问不能选模型、定时用组件库 WeekView（#0206）与 Countdown（#0210）、彻底清除大框套小框、侧栏文字未居中）；安全复查 6 条（配对设备等于本人、fsmonitor、回退删被忽略文件、自动化清理删续聊运行、推到不同名上游、MCP 掩码绕过）与次一级、遗留、环境、规则、体验各条；设计规则（无嵌套卡片与多余分割线、无标语副标题解释文字、苹果官网式极简、90/10、无渐变高饱和复杂阴影、标题粗深正文细浅、留白 1.5 倍、按意图显示次要控件、桌面多级菜单开启/关闭延时与安全三角区、以真实画面验收）；全部修复后发新版。
-
-假设（本节，查不到即取 recommended option）：
-
-- A89 远程设备分级（PRD 只写「等权限分级」；顾问 m1vpzutwa8g3ll6c71c4b59b）：分级不是沙箱，配对设备仍能让 agent 以本人身份跑命令；分级只保证 Ely 自己的持久配置不被远程改。只限本机回环的调用：`agents.update`、`agents.login`、`workflows.save/delete`、`mcp.save/check`、`automations.save/delete`、`link.get/set`；远程回 `forbidden`。另：一轮的提示词来自远程连接时，该会话经 `ely mcp` 调 `/api/automations` 的 create 与 delete 被拒（`Run.remote` 记最近一轮用户提示词来源，Goal 续发轮沿用；消息与排队项带来源，远程编辑排队项即标远程）。`auto` 模式、`session.rewind`、`session.git`、`skills.update`、`automations.run` 远程照常可用（远程本就能发提示词并自己批准）。手机端隐藏这些受限控件。
-- A90 每个 agent 的技能目录按用户原话：claude 读 `.claude/skills`，其余 agent 读 `.agents/skills`（用户主目录与会话文件夹两处）。按内置 claude 的 id 判定，不加声明字段（目录是 agent 自己的约定，不是能力）。`skills.list` 带 agent id；停用名单按目录（`claude`、`agents`）分别记；停用只作用于 Ely 的 `/` 菜单与 `use_skill`，不影响 agent 原生加载。问题 1 的根因：本机 `~/.agents/skills` 只有 `tripo-studio-mcp`，真实技能在 `~/.claude/skills`，Ely 只读前者。
-- A91 技能页顶部标签条每个已启用 agent 一个标签，列该 agent 的技能；MCP 保持独立设置页（用户抱怨的是技能页里出现 MCP 名字的条目）。
-- A92 Cloudflare 一键部署只在桌面端（本机 Core）：Core 内嵌 `hub-cloudflare/src` 与 `wrangler.jsonc`（`include_str!`），部署时写到 `<数据目录>/hub/`；wrangler 钉到 `hub-cloudflare/package.json` 的版本（`npx -y wrangler@<版本>`）；`wrangler login` 打开浏览器，等待可取消；`wrangler deploy` 后已有 `HUB_SECRET` 复用，没有才生成并 `wrangler secret put`；地址按 wrangler 的稳定输出取（先查文档）；凭 secret 取配对码并自行配对，写 `link.json`，连接页显示手机配对码。wrangler 的交互提问（多账号、首次 workers.dev 子域）在非交互下的失败原样报出；Windows 上不弹终端窗口；没有 `npx` 时报错原样显示。
-- A93 定时用组件库 `WeekView`（周视图）与 `Countdown`（倒计时），两者在钉住的组件库版本里（T171c 起为 crates.io 的 `ely-nsh-ui` 0.3.4；`app/src/.nsh/types/ely/ui.d.ts` 有类型）；`kit.ts` 增到 17 个组件。
-- A94 设计规则以用户本节原话为准，取代 A11 中与之冲突的部分：禁止纯黑（`#000`）；用户原话「新会话橙色的背景应该是白字和白图标」，强调色填充上的文字与图标为白色；强调色只用于核心操作与关键数据（90/10），无渐变、高饱和、复杂阴影；留白只放大间距与内边距到 1.5 倍，不放大控件高度，侧栏宽度、36pt 顶栏与手机 320 px 宽的约束不变，验收 58 的设计测试跟着改；次要操作在悬停、聚焦或操作时显示；多级菜单只在实际有自绘子菜单处实现，桌面右键是原生 `Menu.popup`。
-- A95 检查点性能：先量（给数字）再改；确实慢才改为每会话常驻私有索引（用前清遗留锁，损坏时重建，回退与检查点不并发用同一索引），改后重跑全部回退测试；量不出问题标不做。
-- A96 `mcp.json` 单个服务器与顶层的未知字段保留并原样写回，不再让主会话开不起来；未知字段不掩码（文件只本机可读，PRD 写明）。
-- A97 MCP 掩码：`mcp.save`/`mcp.check` 收到掩码时，只有该服务器除掩码项外的全部字段（`command`、`args`、`url`、`type`、`env`、`headers` 的非掩码项）都与原值相同才保留原密钥，否则回 `invalid`。`${名}` 展开不变（只本机能写配置，见 A89）。
-- A98 Core 自动跑的 git（检查点、文件树与 diff、`session.git` 的读）不执行仓库配置的命令：`core.fsmonitor=false`；仓库本地配置（`git config --local`）里的 filter 置空，全局 filter（如 git-lfs）不动；diff 带 `--no-textconv --no-ext-diff`。用户点的提交、推送照常跑 hooks、凭据助手与签名。
-- A99 推到不同名上游时推到 `origin/<本地分支名>` 并改设上游；git 栏推送前显示目标分支名。
-- A100 「侧栏中文字没有居中」：Windows 与 macOS 真窗口 2 倍放大量过，侧栏各行文字已垂直居中；读作新会话实心键的图标与文字未水平居中，改为居中（快捷键提示在右侧，不挤占居中）。默认主题 `orthographic` 以 `app/themes/orthographic.json` 为准（应用内选它时恢复 `nsh.json` 主题，色卡也取此文件），组件库其余主题不改。
-- A101 组件库 `WeekView` 按块的起止整点定小时范围，却把块画到至少一个控件高（桌面 32 pt ≈ 40 分钟，手机 44 pt ≈ 55 分钟，一小时 48 pt），半小时的块起点晚于整点若干分钟时伸出网格被截。应用内每个块至少一小时，范围随之包住整块。组件库在项目目录外，不改；23 点之后（手机 23:05、桌面 23:20 起）开始的运行块仍会伸出 24:00 被截，是组件库的范围上限所致，记为已知问题。
-
-任务（自上而下）：
-
-### 10.1 范围
-
-- [x] T142 PRD 与 agents.md：写入 A89–A99 的规则（远程分级不是沙箱、受限调用与远程提示词不能建自动化、每 agent 技能目录、一键部署、WeekView/Countdown、设计规则、检查点、mcp.json 未知字段、掩码、Core 自动 git、不同名上游），验收章节加 61 起的条目，手机相关的旧验收按 A89 同步。
-
-### 10.2 核心
-
-- [x] T143 测试环境与行数：依赖 NSH 版本的验收测试用 `.tmp/nsh` 里钉死的 0.9.0（版本不符即报错说明）；`app/locales/app.yml` 与 `app/src/net/mobile.tailscale.test.ts` 拆到 1000 行内。
-- [x] T144 几分钟后 `acp: Internal error: "send failed because receiver is gone"`（问题 5）：按 systematic-debugging 复现与定位，修根因，补日志与回归测试。
-- [x] T145 远程设备分级（安全 1，A89）：`server/call.rs` 一处判定受限调用；`Run` 记本轮提示词来源，远程来源的一轮里 `/api/automations` create 被拒；远程调用回 `forbidden` 并记日志；测试覆盖每个受限调用远程被拒、本机通过，远程提示词建自动化被拒。
-- [x] T146 Core 自动跑的 git 不执行仓库配置的命令（安全 2，A98）：测试 fsmonitor、本地 filter、textconv 三种都不执行，全局 filter 照常。
-- [x] T147 回退不删只是不再被忽略的文件（安全 3）：回退先按目标检查点放回 `.gitignore`，再把被其忽略、目标检查点之后才进索引的文件移出私有索引；撤销对称。测试覆盖删除 `.gitignore` 与改宽忽略规则两种。
-- [x] T148 推到不同名上游（安全 5，A99）：Core 推到 `origin/<本地分支名>` 并设上游，读 PR 用该名；git 栏推送前显示目标分支名。测试：`checkout -b feature origin/main` 后推送不动远端 `main`。
-- [!] T149 回退的并发与崩溃：回退进行中，包含、被包含文件夹里的会话不开新轮；撤销前比对回退后的工作区，有手动修改时拒绝并报出；回退中途崩溃后重启对账使 `Meta.undoable`/`partly` 与 undo ref 一致。
-  - 未解决（reviewer 第 3 轮）：`checkpoint.rs` `since()` 把要比对的普通文件路径以换行分隔交给 `hash-object --stdin-paths`；路径里含换行的未改文件会被拆成两个路径，哈希失败或错配，撤销被误拒。需逐路径或用能承载任意路径的方式传入。
-  - T171b 第 1 轮：每个路径按 C 风格加引号传入（`hash-object --stdin-paths` 会反引号；行首引号与行尾 CR 也因此保留），B655；`core/tests/rewind_races.rs` `an_undo_reads_paths_with_newlines_cr_and_quotes_whole`（Unix）。
-  - T171b 第 2 轮（第 1 轮打回：比对前把文件名按 UTF-8 有损转换，`x\xff` 与 `x\u{fffd}` 合成一项）：`since()` 按 git 给出的原始字节作键，读文件经 `files::path`（Unix 原样字节，Windows 要求 UTF-8），只在报出时转成文字；`an_undo_keeps_names_that_are_not_utf8_apart`（Linux）。
-  - T171b 第 3 轮（第 2 轮打回：报出仍有损，`x\xff` 报成另一文件的名；父路径成了文件时 `NotADirectory` 未当作不存在，撤销误拒；顾问 cvw3q71roesxtjiizhe3humj：根因成立，按需引号、列全类型矩阵、查子模块）：报出按 git `core.quotePath=false` 规则按需加引号（`shown`）；`NotFound | NotADirectory` 视为不存在；目录与 FIFO 等非文件记为存在（期望不存在或期望文件时都算改动）；子模块条目（160000）不比对，还原不动其目录（实测原代码对未改子模块永远拒绝撤销）。测试：`an_undo_checks_every_kind_of_entry`、`an_undo_over_a_fifo_is_refused`（Unix）、`a_name_shows_one_way`。
-  - 追加 3 轮后仍未通过（reviewer 追加第 3 轮）：目录换回文件的反向替换被误拒。检查点有 `f/b`，该轮删掉目录 `f` 写成普通文件 `f`；回退恢复 `f/b` 后不手改立即撤销，`f` 落入 `only` 且期望不存在，实际是回退恢复的父目录，被记为非文件，撤销报 `Changed(["f"])`。方向安全（拒绝，不覆盖）；需把「期望路径的父目录」与用户放的目录区分开。
-- [x] T150 检查点性能（A95）：先量，确实慢再改；改后重跑全部回退测试。
-  - 实测（Windows，2026-12-20）：2 万个小文件 + 200 MB 文件的仓库，每次新建私有索引 8.9 s（只 2 万小文件 8.6 s，耗时在逐个重算小文件），常驻索引 0.14 s；本仓库 0.40–0.46 s 对 0.15 s。确实慢，按 A95 改为常驻索引。
-- [x] T151 自动化清理只删没人碰过的运行（安全 4）：保留未读（`ended > seen`）、用户发过消息、置顶的运行；测试覆盖三种。
-- [x] T152 MCP 掩码与配置容错（安全 6，A96、A97）：测试覆盖改 url、改 env 非密钥项被拒，未知字段往返与主会话照常开。
-- [!] T153 调度器写盘失败可见：`automations.json` 写失败后调度停在原地（防重复）并把原因推给前端，自动化页显示（文案 writer）；写盘恢复后调度恢复。
-  - 已做：写盘失败（含运行失败原因的写盘）暂停并重试同一条记录，期间不开别的运行；暂停原因经独立的 `halted` 帧推送（不读列表），hello 带当前原因，自动化页显示，恢复后清除。
-  - 未解决（reviewer 第 3 轮）：`schedule.rs` `fire` 用开运行前取的时刻记 `last`；`open_run` 耗时超过规则间隔（最短 5 分钟）时，记下的下次时刻已过，恢复后立即再开同一自动化。需在开运行后取时刻，取时失败按待记录处理。
-  - T171b 第 1 轮：`fire` 记的上次运行改为开运行前的时刻加开运行所用时长（单调时钟，向上取整到毫秒），不再取第二次系统时刻，因此没有取时失败的分支；暂停后重试记录用同一时刻。`t112` 核对上次运行不早于运行会话的建立时刻（旧代码 3/3 失败）。
-  - T171b 第 2 轮（第 1 轮打回：单调时钟不计系统休眠，休眠跨过间隔时记录仍早于会话建立）：开运行后再取系统时刻记录；取时失败时以「未记录」暂停调度（`Halt::Record` 无时刻），重试时取时，取到即固定用它。
-  - T171b 第 3 轮（第 2 轮打回：暂停期间保存的新规则被旧记录关掉；时钟回拨后同一档期重开；顾问 an9npcdadjsnu27moiu7egp0）：待记录的运行带开运行时的规则版本 `since`，`ran` 只在版本未变时写，改规则或重新开启的保存让 `since` 严格递增（`max(now, 旧值 + 1)`）；记录时刻取 `max(判定到期时刻, 会话 created, 开完后的读数)`，定一次后重试沿用，取时失败先存下界、重试时第一次读到即定下。时钟被改时承诺不重开同一档期、可能漏；暂停中重启会再开该档（写入 I76）。测试 `a_run_opened_under_an_older_rule_is_not_recorded`。
-  - 追加 3 轮后仍未通过（reviewer 追加第 3 轮）：规则版本复用调度起点 `since`，`max(now, 旧值 + 1)` 会推后新规则的起点：同一毫秒内两次保存（如 08:59:59.999 改为每天 09:00）时起点成了 09:00:00.000，`next` 要求晚于起点，当天这一次漏跑；时钟回拨后重新开启，新规则从旧的未来时刻起算。需把版本与调度起点分开（单独的版本计数）。I76 的设置锁表述已按代码改正（写失败即释放锁、稍后重试），该改正未经复审。
-- [x] T154 每 agent 技能（问题 1 Core，A90）：`skills.list` 带 agent，按 agent 目录扫描；停用名单分目录；`/` 菜单、`use_skill` 与技能附件用会话 agent 的目录；重生成 TS 类型。
-- [x] T155 追问选模型（问题 6）：`followup.ask` 带可选模型与强度（同 agent 已启用模型），分叉副本按所选设定；追问面板加模型选择（与输入区同一选择器）。
-- [x] T156 遗留加固：写文件 fsync（文件与目录）；Windows 上令牌文件只授当前用户访问；拒绝 UNC 路径（会话文件夹、`dirs.list`）；拒绝 `http://` hub 地址（回环除外）；`release.yml` 的 checkout 设 `persist-credentials: false`。
-
-### 10.3 前端
-
-- [x] T157 设计基础（问题 4、9，A94）：主题去纯黑；强调色填充上白字白图标（新会话、自动化图标等）；强调色只留核心操作与关键数据；标题粗深、正文细浅；间距与内边距 1.5 倍；侧栏行文字垂直居中；验收 58 设计测试同步。Windows、macOS 真窗口逐处核对。
-- [x] T158 技能页（问题 1 前端，A91）：agent 标签条，各 agent 列各自技能与开关（文案 writer）。
-- [x] T159 定时用 WeekView 与 Countdown（问题 7，A93）：自动化页时间轴换为 `WeekView`，下次运行显示 `Countdown`。
-- [x] T160 去嵌套与解释文字（一）设置各页（问题 8）：去掉嵌套卡片、多余分割线、副标题与解释性描述，次要操作按意图显示；Windows、macOS 真窗口核对。
-- [x] T161 去嵌套与解释文字（二）输入区、对话流、停靠面板与审批卡；同上核对。
-- [x] T162 去嵌套与解释文字（三）侧栏、自动化页、首次引导、机器卡；同上核对。
-- [x] T163 去嵌套与解释文字（四）手机各页（问题 2）与手机输入区可滚动、光标跟随；手机端按 A89 隐藏受限控件；Android 模拟器与 iOS 模拟器核对。
-  - 输入区实测：当前构建里手机输入框在 Android 模拟器与 iOS 模拟器上都能用手指拖动滚动文字，打字时光标所在行留在可见区，在手机外壳里拖动不触发返回；没有截图无法复现用户所说的不能滚动，按「输入框可滚动、光标跟随」核对并加测试 `MobileShell.test.tsx` 的 T163（设备上解码拖动前后截图，要求输入框内画面整体下移若干像素行，光标移动不能使其通过；零距离拖动时测试失败）。
-  - 手机自动化编辑器按 A89 只留「立即运行」与「取消」，验收 58 的手机场景相应改查无字段、无保存。
-  - 手机设置保留 7 页（PRD 212、227）：Agent、工作流、MCP 只读，隐藏新增、保存、删除、检查与开关；手机自动化空页不显示「新建」说明，只留周视图的空行。
-  - 第 2 次打回后按 advisor 根因（报告 gi9rcfwfrob9ww19ipzifcm6）：A89 判定收成 `settings/controls.tsx` 的 `configurable` 一处，手机不渲染开关（不再只是禁用）；`settings/Restricted.test.tsx` 从 A89 的受限调用清单出发，在手机上按遍每个可按控件并核对无受限调用（把 `configurable` 改成真时 Agent、MCP、自动化三项失败）；周视图测试固定在当地正午，不再读墙钟。
-- [x] T164 桌面多级菜单：查出自绘子菜单；有则实现开启延时、关闭延时与安全三角区并按指针轨迹测试，没有则按 A94 标不适用。
-  - 核查结果：应用没有自绘子菜单。模型、强度与权限选择器（`composer/Picker.tsx`）是一层列表加分组标题；命令面板（`commands/Palette.tsx`）是一层；`/`·`@` 菜单（`composer/Suggest.tsx`）是一层；桌面右键是原生 `Menu.popup`（`tree/SessionTree.tsx`），只传一层条目、无 `submenu`。按 A94 标不适用，不新增子菜单。
-- [x] T165 工具行信息：编辑显示 +/- 行数，命令显示退出码与耗时（成功也显示），终端输出按文本渲染而非原始 JSON；先查事件里是否已有这些信息，缺的由 Core 补。
-  - 原未解决（已由 T171b 追加第 3 轮解决）：第 3 轮 reviewer 指出纯新增或纯删除也跑完整 Myers 搜索，1413 行以上的纯增删显示不出行数；已在提交前加「裁剪后一侧为空直接计数」并补测试，但这一改动未经复审。
-  - 追加第 1 轮（T171b）：计数前先去掉只出现在一侧的行（它们不可能在公共行里），再对剩下的行跑 Myers；整段重写（两侧无共同行）直接计数。被打回：重复行与逆序仍超限、每个文件各给一份预算。
-  - 追加第 2 轮：剩下的行乘积在预算内时用逐行表精确求最长公共行数，否则用 Myers；一次工具调用的全部文件共用 1,000,000 步预算，第一处超限即停。
-  - 第 2 轮被打回：计数随文件顺序变化、Myers 预算可变负、纯增删仍漏计。advisor（b）判断：有限步数内对任意输入求最小 diff 做不到，改定义；reviewer 动手前已接受该定义。
-  - 追加第 3 轮，计数的定义：行上的 +/- 等于打开后视图里标 `+`、`-` 的行数，永不缺省。一次工具调用一个判定：各文件在 DiffViewer 上限内（两侧合计 ≤ 5000 行且 (before+1)(after+1) ≤ 1,000,000 格）且这些文件裁掉两端相同行、去掉只在一侧出现的行后的格数之和 ≤ 1,000,000 时，上限内的文件用 DiffViewer 显示并按最小 diff 计（与组件库 `compare` 同一 LCS）；否则（单个文件超上限，或格数之和超出时这次调用的全部文件）显示裁剪后的一个 hunk，计其旧行数与新行数。
-- [x] T166 审批卡键盘操作：方向键选、Enter 确认、Esc 拒绝，焦点进卡。
-- [x] T167 输入区与排队细节：`/`、`@` 菜单无匹配时 Enter 照常发送；停止失败在界面报出（文案 writer）；编辑排队消息时这一轮结束，改过的内容保留。
-  - 假设（PRD 未写）：Core 在轮末照常发出原消息，不等编辑；正在编辑的消息离开队列时，改过且非空的文字放进该会话的草稿（草稿非空则空一行接在后面），没改过的不放；`@` 菜单在最新一次查询未回时仍接 Enter 与 Tab：上次结果里仍匹配新查询的行照 T125 可选，没有这样的行时不发送也不选；停止失败的原因只在发出停止时的那一轮仍在跑时显示（按会话的 `active` 判定，Core 每轮开始与结束都更新它），轮末、续轮或晚到的失败都不显示，输入区与审批卡共用这一条。
-- [x] T168 通知按自动化静音：自动化行一个静音开关（存本机设置），其运行不发通知（文案 writer）。
-  - 假设（PRD 未写）：静音键只在桌面显示（手机不发桌面通知），未静音时悬停或聚焦行才显示、已静音时常显；静音名单按机器与自动化 id 存在本机 `settings.notify.muted`，名单读出前不写，写失败回到存储里的名单并在行下报错；判定看会话的 `Meta.automation`，审批请求与轮次结束都不发；自动化删除后名单里的项留着不清。启动时名单读失败的，此后每条通知与每次静音前按序重读；仍读不出时照常发通知并记错误（宁可多发，不漏审批）。
-- [x] T169 git 栏草稿：提交说明与 PR 表单按会话保留，切换会话后回来还在。
-  - 假设（PRD 未写）：草稿只存在内存（应用运行期间），按机器与会话记，关掉停靠面板或换标签页再回来也在，重启应用后不在；切走后才完成的提交或建 PR 清掉该会话草稿里用过的部分。
-
-### 10.4 连接
-
-- [!] T170 Cloudflare 一键部署（问题 3，A92）：桌面连接页一个「部署」键，Core 跑 wrangler 登录与部署、复用或写入 secret、取地址、自行配对、显示手机配对码；进度与错误逐步显示（文案 writer）；用 wrangler 实测一次部署。
-  - 假设：worker 名固定为随包 `wrangler.jsonc` 的 `ely-hub`；hub 源码随 Core 编进二进制，部署时写到 `<数据目录>/hub/`，`HUB_SECRET` 存 `<数据目录>/hub/secret`（Core 原子写，只授当前用户），写入 Worker 成功后才存；本机存的 secret 被 hub 拒绝（403，另一台电脑换过）或本机没有而 worker 有时，生成新值并覆盖（旧 secret 不可读）。本机已配对同一 hub 且未吊销时再部署保留原配对与机器 id。取消在配对写入前有效，之后的取消找不到进行中的部署。部署状态（步骤、地址与手机配对码及到期时刻、失败原因）由 Core 持有，经 hello 与推送只给本机连接；离开设置页、断线重连都不丢，Core 进程重启后为空、部署键回来。wrangler 用 `hub-cloudflare/package.json` 钉的版本经 `npx -y` 运行；登录用 `wrangler login` 打开浏览器。
-  - 实测（2026-12-21，临时 worker `ely-hub-probe-t170`，用后删除）：取消、部署、复用 secret、取码与配对都通过（`core/examples/deploy_probe.rs`）。新 worker 首次部署有一次 wrangler 报 10007（worker 尚不存在），重跑即过；刚部署后取码与配对的偶发 HTTP 500（Cloudflare 1101）与刚换 secret 后的 403 是新版本与新 secret 传到边缘前的窗口：部署后取码在 90 秒内每 3 秒重试（5xx、网络错误，换 secret 后另含 403），之后原样报错；复测换 secret 后第一次 403、第二次取到码并配对成功。
-  - 第 3 轮复审未过，未解决：
-    1. 手机配对码在本机配对前签发，到期时刻却从配对完成起算 10 分钟（`core/src/link/mod.rs` 361–368、390–400）；本机配对重试较久时，页面与 hello 会在 hub 已拒绝该码后多显示至多重试时长。
-    2. 本机配对重试复用同一张一次性码（`mod.rs` 388、398；`hub-cloudflare/src/index.ts` 329–339）；hub 已消费该码而响应丢失时，下次重试回 401，部署以失败结束，本机没配上，需再点部署。
-    3. Core 接受部署后、启动回执送达前 WebSocket 断开：重连后恢复 done，但 `deployRefused` 仍为 connection closed，手机码与「部署失败」同时显示（`app/src/net/core.ts` 283–284、399–404，`ConnectionPage.tsx` 353）。
-    4. 部署成功后手动连接另一 hub 且 `link.set` 失败（如码已过期）时，原连接仍在，部署结果已被清掉，仍有效的手机码消失（`core/src/server/call.rs` 238–239）。
-  - 追加第 1 轮（T171b）：1. 手机码到期时刻在取码后立即算（`deploy` 返回到期时刻，清除定时器按它）；2. 本机配对移入 `deploy::pair_hub`，首次用部署时取到的码，每次重试另取新码；hub 已消费旧码而响应丢失时，旧码配出的机器条目留在 hub 上，可在配对页吊销；3. 前端收到 Core 持有的非空部署状态（hello 或推送）即清掉本次 `link.deploy` 的拒绝原因；重连后 Core 没有部署状态时拒绝原因照常显示；4. `link.set` 成功后才清部署结果，失败保留。被打回：刚换 secret 时配对重试遇 403 不再等；到期仍从读完响应起算；断线后重连 hello 带的是上次的部署也会清掉本次拒绝；取消在途丢失时「部署失败」与手机码并存。
-  - 追加第 2 轮：`pair_hub` 带 `fresh`，换 secret 后重取码遇 403 也重试；`issue_code` 在发请求前取时刻，到期 = 该时刻 + 分钟数；`DeployState` 各态带开始时刻 `started`，前端记下发出 `link.deploy` 时所见部署的 `started`，只有不同的部署才清掉拒绝；连接页按 `started` 与状态判定新部署，新状态到来时清掉取消失败。被打回：取消失败晚于部署结果到达时又显示「部署失败」；旧部署先放槽位与锁再发最终状态，可覆盖新部署的进度。advisor（b，报告 o6u8gf2z77nbi03wefg5t6ja）确认两处根因并补：锁要在槽位锁内放、断线造成的取消拒绝不算失败、到期定时器先于发布启动且按码认部署。
-  - 追加第 3 轮：Core 拆出 `claim`（槽位锁内占槽、取锁、发 running）与 `finish`（槽位锁内发最终状态、置空槽位、放锁，之后才起到期定时器，按 `started` 只清自己那次的 Done）；连接页的取消失败记下点取消时运行中部署的 `started`，只在当前仍是同一次运行时显示，断线等非 Core 拒绝只记日志。
-  - 追加 3 轮后仍未通过（reviewer 追加第 3 轮）：手动连接成功后的 `clear_deploy`（`core/src/server/call.rs` 的 `LinkSet`）在 `link.set` 放开 op 锁之后才跑；其间另一连接可启动部署，若立即失败（如缺 npx）发布 Failed，随后这次 `clear_deploy` 会把它清掉，页面与重连 hello 丢失失败原因。需让清除与 `link.set` 的成功在同一把 op 锁内完成，或只清 `started` 早于本次连接开始的部署。上轮的取消回执顺序与两次部署之间的发布顺序已通过。
-
-### 10.5 验收与发布
-
-- [x] T171 `docs/acceptance.md` 加本节验收，最后一次代码修改后全量复跑：Windows 本机、Mac（macOS 与 iOS 模拟器）、Omarchy（Linux）、Android 模拟器；真窗口逐页核对对齐、换行、留白与遮挡；advisor 终审。
-  - 复跑（`827ff6d`）：Omarchy 上 `acceptance_t45.rs` `acceptance_21_real_60s_disconnect_and_reconnect` 一次读到 29 条事件（应 30）：前端测试看到最后一轮的回答文字即退出，Core 测试随即读盘，此时该轮的收尾状态事件可能还没写；Core 在会话锁内先记状态事件再发布 `waiting`，所以读盘前等会话回到 `waiting`。
-  - 复跑（`827ff6d`）：Mac 上 `permit_props.rs` I40 的竞态检查报「too few races」（落进「仍列出却被拒」窗口 1 次，要 3 次；每例不变量都成立），全量复跑与单跑 3 次共 4 次失败 2 次（窗口 1、1、5、7）：步长折半下限 25 µs 宽于 Mac 上的该窗口，等待在窗口两侧来回跳；下限改 5 µs 后 Mac 5/5、Omarchy 3/3、Windows 3/3 通过（B659）。
-  - 发现（不在本次问题清单内，未改）：会话文件夹被外层仓库的 `.gitignore` 忽略时（如仓库里的 `.tmp/`），检查点的 `git add -A` 报错退出，这一轮没有改动视图与回退点（日志 `checkpoint failed`）。
-- [x] T171b 用户追加（2026-12-21「所有！再多审查3轮」）：T149、T153、T165、T170 四条 `[!]` 各再给至多 3 轮修复与复审，按编号顺序；每条通过即改为 `[x]`，第 3 轮仍不过保持 `[!]` 并更新未解决问题；之后重跑受影响平台、更新验收第 63、70、71、73 条。
-  - 假设：「所有」指本节全部 `[!]` 条目；已勾 `[x]` 的条目不重审。
-  - 结论：T165 改为 `[x]`；T149、T153、T170 第 3 轮仍不过，保持 `[!]`；受影响平台已在 T171 复跑，验收第 63、70、71、73 条已更新。
-- [x] T171c 用户追加（2026-12-21「update to the most recent ely nsh and nsh 0.10.1」）：NSH 由 0.9.0 升至 0.10.1（`packaging/nsh.sh`、`nsh.json` 的 `>=0.10, <0.11`），组件库由 git `ee01172d` 改为 crates.io `ely-nsh-ui`/`ely-nsh-base` 0.3.4（当前最新发布），`ely-app` 与 `ely-tailscale` 的 `nsh-core` 改为 crates.io 0.10.1（与组件库同源；0.10 起两份 `nsh-core` 编译即报错）；按 0.10.0 的 Breaking Changes 核对：未用 `Combobox`/`Slider` 的 ref，主题未设 `radius-<步>`/`text-<步>`，macOS 打包已带 `--sign`；全量测试与真窗口复核并入 T171。
-  - 升级后首跑（Windows、Mac、Omarchy 各 808 条）只差设计验收 58「automations beside the sidebar」：同一检查在 0.9.0 与 `cc8334e` 上也失败，7:25 前的各次运行都过、10:20 后都不过；根因是 fixture 在打开的自动化页下仍画输入卡片（App 打开该页时不画），且设计检查用真实时钟，上午晚些时候 WeekView 涨到 8 小时网格（330 高）后在 720×480 下放不下（B658）。修：fixture 只在页关闭时画输入卡片，设计检查把时钟钉在 11:00（周最高时）。
-  - 0.10.1 对 `tooltip` 传文字报警告（只收元素）：自动化行的两个标记改用 `settings/controls.tsx` 的 `tip`，停靠面板标签条的提示同用它。
-  - 修后 Windows 全量 808/808；0.10 在调试构建里报「a signal was written in an effect」（4534 次，不带出处），只是写法提示，行为测试全过，本条不改。
-  - 已测：Windows app 808/808；Core 经钉住 NSH 的 `acceptance`（5）、`acceptance_t44`（2）、`acceptance_t45`（4）、`acceptance_t46`（1）、`tailscale`（1）、`protocol`（22）与 `packaging`（6）全过；`nsh check` 三机通过。reviewer 第 2 轮 PASS（第 1 轮：PRD 与 A93 仍写「钉住的组件库提交」）。
-- [x] T171d 顾问终审（时刻 d，报告 ztpbkzb27trnzw9o91kqjo97）发布前三项：
-  - 协议升到 `VERSION = 4`：`skills.list`/`skills.update` 必带 `agent`，0.1.3 前端遇未知帧（`halted`）即断线；以往不兼容改动都升版本（T60b → 2、T107 → 3）。0.1.3 前端连 0.1.4 Core 在 hello 断开（不再半可用），0.1.4 桌面端遇旧 Core 照常替换；手机与电脑须一起更新，写进更新说明。
-  - 本机用 NSH 0.10.1 打 Windows 安装包：`packaging/windows/package.ps1` 成功，出安装程序与更新 zip（输出放 `.tmp`，用完删）。暂存目录里的 Core 以 `.tmp` 下的独立主目录跑 `ely up`：写出 core.json、`/api/machines` 回 200、扫到 npm 全局目录与各安装目录里的 agent（PATH 合并生效）、`/api/quit` 正常退出。
-  - 未做：装在 0.1.3 之上并启动界面。本机正运行用户的 0.1.3（Core 在 `AppData\Local\Programs\Ely`）；暂存的界面会读用户主目录的 core.json、连上用户的旧 Core、见协议 3 即断开，不会拉起自己的 Core（`realign` 只在可执行路径相同且版本不同时请求退出，暂存路径不同，版本仍是 0.1.3），所以不停掉用户的 Core 就测不到界面；覆盖安装到同一路径并替换旧 Core 要等 T172 升到 0.1.4，留到发布后的应用内更新 0.1.3 → 0.1.4 实测。
-  - 测试（`VERSION = 4` 之后）：Windows Core 44 组 490 通过、0 失败（11 忽略）；`nsh check` 通过；`nsh test .` 808/808。`core/src/protocol/mod.rs` 的 `#[ts(type = "4")]` 同步，生成的 `Frame.ts` 与 `samples.ts` 随之更新。
-  - 核实（不改）：会话文件夹被外层仓库忽略时检查点失败，0.1.3 起即如此（`build` 的 `add -A -- .` 与 `pathspec` 两版相同，git 对被忽略的路径报错退出），不是本节引入的回归。
-  - 假设：未登录状态下的一键部署（`wrangler login` 一步）要退出用户本机的 wrangler 登录，动用户账号状态，本次不做；手机真机接入也未做；两者记入更新说明之外的已知问题与交付的 `[!]` 清单。
-- [x] T172 发布 0.1.4：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
-  - 结果：writer 写 `packaging/notes/` 的一句更新说明与发布页双语正文（报告 yn3km9a102m2tyi5wvihq9oh，原样写入 `gh release edit`）；版本号 0.1.4（core、ely-app、ely-tailscale、nsh.json 与锁文件），提交 `f2e8248`，签名 tag `v0.1.4`；流水线 50853043951 五个任务全部成功（ios 上传 TestFlight build 1，VALID）；本机 `packaging/android/package.ps1` 出 APK（签名证书与 0.1.3 相同）上传后重跑 manifest 成功；`latest.json` 0.1.4 含 windows、macos、android 三项，链接都可下载；`releases/latest` 为 v0.1.4。验收 75 见 `docs/acceptance.md`。
-  - 未做：应用内更新 0.1.3 → 0.1.4 的实机核对（顾问终审第 3.7 条）；本机运行着用户的 0.1.3，更新由用户在「设置 → 外观 → 版本」触发。
-- [x] T173 手机空状态（用户 2026-12-21 截图）：连接中时侧栏顶部的「连接中」与下方「正在连接」重复，吊销时「设备已被吊销」与「设备配对已失效」重复；空状态块左对齐，「设置连接」键是贴底色的无边框键，看着缩进。
-  - 结果：空状态显示时不再显示侧栏顶部的连接状态行（`SessionTree.tsx` 的 `emptyShown`）；空状态块去掉 `SettingsGroup`，图标、标题与按钮居中，连接中的「设置连接」改为带细线边框的次要键。新增测试核对连接中只出现一处状态、标题与按钮中心对齐；吊销测试改为只出现一次。`nsh test .` 809/809；Android 模拟器真画面核对连接中与吊销两态居中、不重复。
-- [x] T174 发布 0.1.5（用户 2026-12-21 要求）：含 T173；协议仍为 4，与 0.1.4 互通；writer 写更新说明与发布页正文；版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
-  - 结果：writer 写 `packaging/notes/` 更新说明与发布页双语正文，原样写入；版本号 0.1.5（core、ely-app、ely-tailscale、nsh.json 与锁文件），签名 tag `v0.1.5`；流水线 50869342836 五个任务全部成功（ios 上传 TestFlight build 1，VALID）；本机 `packaging/android/package.ps1` 出 APK（签名证书 `a0dd3e56…64ba` 与 0.1.4 相同，versionName 0.1.5，versionCode 仍为 1）上传后重跑 manifest 成功；`latest.json` 0.1.5 含 windows、macos、android 三项，全部附件可下载；`releases/latest` 为 v0.1.5。
-- [!] T175 换掉旧 Core（用户 2026-12-21：MacBook Air 装 0.1.5 后显示「本机 Core 离线」，跑着的是 12-14 从 `~/.local/bin/ely` 起的旧 Core，协议 2，`core.json` 无版本与路径；用户要求装新版时就结束旧的并更新）：`realign` 改为版本与随包 Core 不同即替换，不再要求 `exe` 是随包路径；整段（读 `core.json`、问 `/api/quit`、找持锁进程、发信号、等锁、拉起并等新 Core 应答）在 `<数据目录>/realign.lock` 下做，各应用实例一次一个，`ensureStarted` 拿不到该锁时不另拉 Core；`/api/quit` 回 404/405（0.1.1 及更早没有该路由，`core.json` 也没有版本）时，macOS（`lsof -t`）与 Linux（`/proc/*/fd`）找打开 `core.lock` 的进程，真实可执行文件（macOS `lsof -d txt`，Linux `/proc/<pid>/exe`）名为 `ely` 且命令以 ` up` 结尾的发 SIGINT（旧 Core 按 Ctrl-C 正常退出），`ely link` 与别的程序跳过并记日志；Windows 上报错（安装程序 `stop.nsh` 停掉安装目录里的 Core）。`CoreFile.exe` 不再用，删去。
-  - 测试：`cargo test`（ely-app）Windows 8/8，macOS 与 Omarchy 各连跑 3 次 9/9（`stop_holder_interrupts_only_ely_up`：测试把自身二进制复制成 `ely` 与 `tail` 当替身 Core，`ely … up` 被中断退出，`ely … link` 与 `tail … /tmp/ely up` 仍在；macOS 上复制系统二进制会被直接杀掉，不能用 `/bin/sh` 或 `/bin/bash`）；`cargo check --target aarch64-apple-ios` 通过；Mac mini 端到端：隔离 HOME 下从 `~/.local/bin/ely` 起 v0.1.1 发布包里的 Core（协议 2，`core.json` 只有端口与令牌，与用户 Air 上的相同），同时打开两个本地打包的应用实例：一个日志 `interrupting Core … which has no /api/quit`、`replaced the running Core with the bundled one`，另一个等锁后见到 0.1.5、不动它、无报错；旧进程退出，只起了一个 0.1.5 Core（Core 日志两条 starting：0.1.1、0.1.5）。
-  - 决定：0.1.1 及更早的 Core 没有 `/api/quit`，说不出自己忙不忙；新界面与它协议不通、用不了它，按用户要求（装新版就结束旧的）照样中断，不套用忙时不替换的规则（该规则对有 `/api/quit` 的 Core 仍由 409 保证）。顾问时刻 (b)（报告 lva1wbuk3l31d5e2s01fs6t3）采纳：按真实可执行文件认进程、整段 realign 互斥、替身用可运行的二进制并等就绪。
-  - 假设：Windows 上命令行起的 0.1.1 及更早 Core 不处理（只见过安装目录里的，安装程序已停掉）；用户恰在 realign 期间手动 `ely up` 不防。
-  - 审查 3 轮未过（第 1 轮：手机编译、持锁判定、忙时规则、0.1.2 有 `/api/quit`；第 2 轮：按命令行文字认进程、404 与被停进程不绑定、测试就绪；第 3 轮：Linux 上原位替换后的 `/proc/<pid>/exe` 带 ` (deleted)`，新 Core 就绪判定走 `/api/machines`、配对 hub 时会等 hub 目录而超时）。第 3 轮两条已在其后修复：`executable` 去掉 ` (deleted)`（测试在 Linux 上原位替换替身 `ely`，未修时该测试失败、修后通过），就绪判定改为 `core.json` 是随包版本且其端口能连上；三台机器测试通过，未再过审。
-  - 用户追加（2026-12-21「For that !, review 2 more」）：再审 2 轮。第 4 轮 3 条已修：前端见到更新的协议也算别的版本（`Core.outdated` 改为 `Core.foreign`，`!==` 判定，测试覆盖低一版与高一版）；Linux 上 `/proc/<pid>/exe` 按字节去掉 ` (deleted)`，替身改放在名字含 0xff 字节的文件夹里（替身以 `arg0` 起，测试运行器才不因路径非 UTF-8 而退出），旧写法下该测试失败；启动时以 `core.lock` 有人持有判定 Core 在跑，不再用 `/api/machines` 的 400 ms 应答（删去 `is_core_listening`），realign 等旧 Core 放锁期间若 `core.json` 已是随包版本且端口能连上即算替换完成。测试：ely-app Windows 7/7，Omarchy 与 macOS 各 8 通过（1 忽略，Omarchy 连跑 3 次），iOS `cargo check` 通过；`nsh test .` 808/808。
-  - 第 5 轮（追加的最后一轮）未过，2 条已在其后修复、未再过审：离线 `ely link`（Tailscale 浏览器登录、Cloudflare 配对）持有 `core.lock` 时应用不拉 Core，登录放锁后也不再试，一直离线——`DesktopCore.ensureStarted` 改为异步，回 `none`/`held`/`spawned`，回 `held` 时前端每个 6 秒宽限期结束后再看一次，直到连上，拉起过 Core 后不再自动重试（新测试：held 两次后拉起、之后 60 秒不再调用；去掉重试即失败）；`docs/invariants.md` 的 I56 改为别的协议（更旧更新）都立即替换。测试：ely-app Windows 7/7，macOS 与 Omarchy 各 8 通过，iOS `cargo check` 无错误；`nsh check` 通过；`nsh test .` 809/809。
-  - 打标签前的本地打包实测（2026-12-22，提交 `0fc5b4f`，隔离的用户目录；为让应用读得到隔离目录，测试包比发布包多一项 `fs.read` 授权，Windows 上另换了 id 并关掉单实例，以免碰到用户正在用的 Ely）：Windows 与 Mac 上，没有 Core 时应用 2 秒内拉起随包的 0.1.6 并连上；跑着 v0.1.5 发布包的 Core 时，1–2 秒换成 0.1.6，旧 Core 退出，只剩一个 Core，应用连上。包里的界面是 Plex 与 Maple（截图）。
-
-顾问时刻 (a)（报告 m1vpzutwa8g3ll6c71c4b59b）采纳：测试环境与 ACP 故障提前；未提交改动按文件对应 T146（files/*）、T147（checkpoint.rs）、T148（git.rs）并连着做；检查点先量；去嵌套按区域拆 4 条且各带 macOS；技能页与定时页先于去嵌套；A89 改为不拦 auto/rewind/git、补远程提示词建自动化与手机隐藏；MCP 保持独立页；A92 补钉版本、复用 secret、交互失败、无终端窗口；本地 filter 只置空 `--local`。未采纳：无。
-- [x] T176 去掉解释性小标题（用户 2026-12-21「删除所有的解释性小标题……禁止标语、副标题、次级标签和解释性描述文字；用排版对齐和间距区分内容层级」，附截图）：Agent 行只在不可用时标出，去掉「主用与 Worker」「仅主用」；Antigravity 三个登录键同时显示「登录中」改为只有按下的那个显示（`AgentLogin` 收 `signing` 与 `loading`）；工作流页去掉「名称」「角色」「Prompt」标题与角色列头、窄屏格标签，「添加角色」移到角色行下；MCP 编辑区、Cloudflare 地址与配对码、自定义 agent 表单、自动化编辑区去掉字段标签（改为占位文字，读屏标签不变），去掉「不选则每天运行」；机器卡去掉「接入方式 · Core 状态」一行（状态点仍在，读屏照读）；技能页空状态与引导的「未检测到可用 agent」改为 writer 给的短句；其余解释句（自动化空状态、回退确认、MCP 两条提示、非 git 仓库、追问不可用）由 writer 改短。
-  - magpie 模型（同一条消息）：magpie 接上 Claude Code 时把模型写进 `~/.claude/settings.json` 的 `modelPicker.options`（另写 env 与 `model`），Codex 与 Antigravity 写各自的配置文件；本机 magpie 日志记 12-17 已与三者断开，截图来自 MacBook Air。实测：以临时 `CLAUDE_CONFIG_DIR`（含两条 `modelPicker`）跑 `agents_probe claude`，随包 Claude Code 2.1.347 与本机 2.1.353 都在模型目录里给出 `remote-magpie/...`；两者都不向 `ANTHROPIC_BASE_URL` 取 `/v1/models`。Ely 的模型目录按 CLI 文件戳缓存，magpie 改配置不改 CLI，缓存仍是旧目录，直到「刷新模型」或下一次会话把 agent 报的目录写回；新目录里的模型默认不启用，工作流与输入区只列已启用的。Air 上的实际状态（目录里有没有 magpie 模型、是否启用）信息不足，未改 Core。
-  - 已测：`nsh check` 通过；`nsh test .` 808/808；Windows 真窗口截图核对工作流、自定义 agent 表单、连接、MCP 编辑区与侧栏机器卡，设计验收 58 在 `--target windows` 通过；新测试核对同一 agent 两个应用内登录方法只有按下的显示「登录中」（改回旧写法即失败）。reviewer 第 2 轮 PASS（第 1 轮：另一窗口移除后重加同签名 agent 继承在途登录、模型抽屉重复「正在读取模型」、部署后「手机配对码」小标题、无用导入与键、注释与 agents.md 说法）。
-
-## 11 UI 审计修复，发布 0.1.6（2026-12-21 用户目标）
-
-用户目标原文为本节 PRD（P0 一眼可见的错、P1 层级、P2 干净度；手机端同改；修完发布 0.1.6）。每条桌面与手机都改（同一套 TSX；手机专有界面 `app/src/mobile/`、底部抽屉一并核对），每条完成时在手机目标上看一眼，T199 只做总核对。顾问时刻 (a) 报告 kcz4hys3lggprqox38z58fed，已采纳全部意见。
-
-- A102 「IBM Plex SC」取 IBM Plex Sans SC（IBM 官方 OFL 字体，含中文）；界面文字全部用它，代码、路径、快捷键用 Maple Mono NF CN（OFL）。字体文件放 `app/ext/ely-app/assets/fonts/`，经 `registry.assets` 随包，带 OFL 文本，只带界面用到的字重（`ui/tokens.ts`：400、500、700；等宽只有 400，等宽文字一律用 400）。核实（2026-12-21）：应用自己的文字（`Text`、`token("font-sans"|"font-mono")`）随主题 token 走，主题 `font-sans`/`font-mono` 改为二者即覆盖；组件库 0.3.4 的组件把族名写死（`ely_base::tokens::font`），应用里用到的只有 FolderPicker 的 `Button`、两处 `Dialog`、`Countdown`、`WeekView`，改组件库要在本仓库外发新版，不做，这几处由应用自己的文字替代或保留并在验收里写明。其余 9 套主题的字体也是 Inter/ELY Mono：应用切主题时换成这两个族再 `setTheme`。Plex 不含的字（表情等）仍回退系统字体，属正常。
+- A89 远程设备分级：分级不是沙箱，配对设备仍能让 agent 以本人身份跑命令；分级只保证 Ely 自己的持久配置不被远程改。只限本机回环的调用：`agents.update`、`agents.login`、`workflows.save/delete`、`mcp.save/check`、`automations.save/delete`、`link.get/set`、`link.deploy` 与它的取消；远程回 `forbidden`。另：一轮的提示词来自远程连接时，该会话经 `ely mcp` 调 `/api/automations` 的 create 与 delete 被拒（`Run.remote` 记最近一轮用户提示词来源，Goal 续发轮沿用；消息与排队项带来源，远程编辑排队项即标远程）。`auto` 模式、`session.rewind`、`session.git`、`skills.update`、`automations.run` 远程照常可用（远程本就能发提示词并自己批准）。手机端隐藏这些受限控件。
+- A94 设计规则（2026-12-20 用户原话）：禁止纯黑（`#000`）；用户原话「新会话橙色的背景应该是白字和白图标」，强调色填充上的文字与图标为白色；强调色只用于核心操作与关键数据（90/10），无渐变、高饱和、复杂阴影；留白只放大间距与内边距到 1.5 倍，不放大控件高度，侧栏宽度、36pt 顶栏与手机 320 px 宽的约束不变，验收 58 的设计测试跟着改；次要操作在悬停、聚焦或操作时显示；多级菜单只在实际有自绘子菜单处实现，桌面右键是原生 `Menu.popup`。
+- A95 检查点性能：量过确实慢，已改为每会话常驻私有索引：用前清遗留的锁，损坏时重建，回退与检查点不并发使用。
+- A102 字体：界面文字用 IBM Plex Sans SC（400、500、700），代码、路径、快捷键用 Maple Mono NF CN（只有 400），都随包；切换主题时族名由应用放回。例外：组件库把字体写死的组件（两处 `Dialog`、`Countdown`、`WeekView`）仍是它自己的字体，改组件库不在本仓库内。
 - A103 「agent 报的显示名」：ACP 模型配置项选项的 `name`，agent 用声明的显示名（如 Claude Code）；目录未加载时显示 id，加载后换名；同一 agent 两个模型显示名相同时，这两项显示 id。
 - A104 「每个画面最多一个橙色键」只指按钮：橙色实心只给该画面的主动作；开关开启态、选中标签、未读点不算。新会话、添加类、次要动作用次要样式；禁用键一律中性灰。
 - A105 机器「短名」：主机名取第一个 `.` 之前，去掉 `.local`，保持原大小写；IP 地址整串保留；两台机器短名相同时这两台显示全名。
 - A106 触屏没有悬停：版本号手机上只显示 x.y.z；技能描述点名字展开；快捷键页只在桌面；上下文环点按显示百分比。
-- A107 「通用页」现在没有：把「语言」页改为「通用」（语言、桌面通知、版本卡片），页数不变。
+- A107 「语言」页改为「通用」（语言、桌面通知、版本卡片），页数不变。
 
-- [x] T177 字体（A102）：随包 IBM Plex Sans SC 与 Maple Mono NF CN；主题与切换后的主题都用这两个族；用户气泡一套中文字体一个字重；设计测试断言没有文字用未随包的字重；Windows、macOS、Linux、Android、iOS 截图核对中文不再粗细交替；量 Windows 与 Android 冷启动时间前后对比，写进验收。
-  - 做法：主题文件的 `font-sans`/`font-mono` 改为两族；`AppThemes.keepFonts()`（异步，真窗口里模块同步调用时没有反应式运行时，读 token 会抛错）在主题换掉字体后放回，`prefs.ts` 的 `keepAppFonts` 在两个 token 变化时调；等宽文字去掉 500 字重（随包只有 400）。
-  - 截图（临时夹具，两条用户原话加 Markdown 与代码块）：Windows、macOS、Linux 真窗口与 Android、iOS 模拟器上用户气泡都是 IBM Plex Sans SC 500，笔画粗细一致；代码与行内代码是 Maple Mono NF CN。
-  - 冷启动（同一夹具，每轮新开 8 次，开窗到文字出现的中位数）：Windows 带字体 0.84 s、0.81 s，不带 0.64 s，多约 0.2 s；Android 模拟器带字体 8.9 s、4.1 s，不带 9.5 s，波动大于差别，量不出影响。
-  - 审查第 1 轮：Markdown 粗体默认 600、标题与粗体里的行内代码继承粗字重，都未随包；`ui/tokens.ts` 的 `markdown` 定为粗体 700、代码 400，主线程与追问共用，测试断言。第 2 轮 PASS。
-- [!] T178 等宽收窄：等宽只留代码、路径与快捷键；机器名正文半粗、正常大小写、短名（A105）；CONNECTED、COMMAND PALETTE、相对时间（21h、1w）、版本号改正文字体。
-  - 做法：等宽只剩代码与命令输出、文件路径、URL、MCP 目标、登录命令、快捷键；角色名、分支名、技能名、MCP 名、版本号、相对时间、PR 号、条数、增删行数、退出码、错误详情、配对码、工作流名与 Prompt 改正文字体。侧栏机器名正文 500 字重、原大小写，分区标题去掉等宽大写。机器短名 `shortNamed` 在两个机器列表出口处换名，侧栏、机器卡、自动化页、新会话与设置的机器选择都用它。组件库 `StatusDot` 把状态词写死成等宽大写，改用应用自己的 `StatusLabel`。命令面板标题「COMMAND PALETTE」随 T184 去掉；顶栏「ELY」是正文字体的品牌名，不动。
-  - 已测：`nsh check` 通过；全量 812 项中 8 项因断言大写状态词或等宽分区标题失败，改断言后所在 4 个文件全过；`shortNamed` 新测试；Windows 真窗口与 Android 模拟器截图核对侧栏，Windows 核对连接页。
-  - 审查第 1 轮 6 条已修：引导、侧栏连接状态、工作流、MCP、技能的状态词都用 `StatusLabel`；工具标题只在 agent 自己给的标题等于整条命令时等宽（`titleIsCommand`）；`/` 菜单的参数提示与技能名、录制快捷键的提示改正文字体；只有真正的 IPv4/IPv6 地址整串显示；去掉无用导入。全量 813/813。
-  - 审查第 2 轮 1 条：子串判定把 `echo "Run Core tests"` 旁的说明当成命令。顾问时刻 (b)（报告 mqjruv9ealy5p19tv29ayaxb）采纳：判定时丢了标题来源，改为 agent 的标题与整条命令相等才算。已知漏判，接受：agent 改写过的命令（标题 `python -m unittest`、命令 `& python -m unittest`）、截断或加前后缀的标题显示为正文字体；字面规则没法既收下它们又挡住说明文字。
-  - 审查第 3 轮未过，1 条：标题与命令都是 `cargo test\n` 且带 description 时，显示的是说明却判为命令（先去空白再判换行，与 `toolTitle` 不一致）。其后已修：按原始标题判换行，测试先失败后通过；未再过审。
-- [x] T179 模型名统一（A103）：设置页、输入区菜单与底部、工作流、追问、Worker 处一律用 agent 报的显示名，id 只进读屏标签。
-  - 做法：`composer/model.ts` 的 `modelName`（取 `AgentInfo.catalog` 里 agent 报的 `name`；目录没有该 id、名字为空或与同一 agent 的另一模型重名时用 id）与 `modelSpoken`（名称加 id，供读屏）；输入区菜单与底部、自动化编辑器、追问、工作流角色、Worker 列表、设置页模型抽屉都用它们。Worker 列表的 agent 也由 id 改为声明的显示名。`Picker` 加 `spoken`（菜单项的读屏标签与触发键的读屏值）。Core 与协议不改。
-  - 已测：`nsh check` 通过；全量 814/814（新测试覆盖重名、缺目录、空名，工作流、追问、输入区、Worker 列表断言显示名）；Windows 真窗口与 Android 模拟器截图核对输入区菜单与工作流页。
-  - 审查第 1 轮 4 条已修：工作流页与 Agent 页各存快照，慢探测的目录晚到不更新，改为直接读共享目录 `catalogs.agentCatalog`（响应式、按签名核对）；手机模型抽屉的名称、已停用模型的自动化触发键补上读屏 id；只有空白的名字按没有名字处理。全量 816/816。第 2 轮 PASS。
-- [x] T180 连接页：已连接时不显示登录键；账号用正文字号、灰色。
-  - 做法：Tailscale 已连接时整块登录区不渲染，账号改正文字号、常规字重、灰色。Cloudflare 的「Connect」与「Connected」同样矛盾：已连接时隐藏，改了地址或填了配对码才出现（换 hub 仍可用）。部署键不动（它还给手机配对码）。
-  - 已测：`nsh check` 通过；连接页 8/8、`MobileApp` 6/6、`MobileOnboarding` 11/11；全量 815/816，未过的一条是侧栏行宽测试在并行负载下超过 30 秒上限，单独重跑通过；Windows 真窗口与 Android 模拟器截图核对两种已连接状态。
-  - 审查第 1 轮 PASS。
-- [x] T181 非 git 仓库：一行灰字，只出现一次，删去解释。
-  - 做法：本轮改动区与文件页「改动」用灰色常规字重显示「不是 Git 仓库」，不带 Core 原文；底部 git 区在非 git 文件夹里不渲染，所以一个画面只出现一次。原文仍记日志。`git.none` 删去，`files.error.no_git` 的中文沿用它的写法（「Git」大写）。
-  - 假设：第一轮之前改动区显示「还没有轮次」，此时不提是否 git 仓库；第一轮开始后显示。
-  - 已测：`nsh check` 通过；GitBar 11/11、Dock 7/7、FilesPanel 6/6；全量 816/816；Windows 真窗口与 Android 模拟器截图核对。
-  - 审查第 1 轮 1 条已修：先收到 `no_git`、后来读到真正的 git 错误时，底部 git 区仍隐藏，错误看不见。现在其他错误会撤销该状态并显示，旧仓库状态在 `no_git` 时清掉；测试去掉修复即失败。全量 816/816。第 2 轮 PASS。
-- [x] T182 橙色只给一件事（A104）：新会话改为普通行加 + 图标；Add custom agent、Add server、New workflow 等添加类改次要键；不能按的键用中性灰；每个画面最多一个橙色键。
-  - 做法：强调色实心键只留——主画面的发送（审批时是第一个「允许一次」）、设置各页打开的表单的提交键、连接页的部署或登录、手机空状态的设置连接与重试、更新卡片的动作。新会话改为与自动化同样式的行；添加自定义 agent、添加服务器、新建工作流，以及排队编辑的保存、继续、git 提交、建 PR、追问、选文件夹的「打开」改次要键；新建自动化与某行编辑器同时开着时，只有新建的保存用强调色。`ActionKey`、`ComposerKey`、审批选项不能按时一律中性灰，不再是变暗的橙色。FolderPicker 不再用组件库的 `Button`，组件清单 17 → 16。
-  - 不算实心键（A104）：开关开启态、选中标签下划线、未读点、Windows 关闭键的悬停底色。
-  - 已测：新测试 `ui/accent.test.tsx` 逐画面数强调色按钮（侧栏 0，工作流、MCP、Agent 页平时 0、打开表单后 1，两个自动化编辑器同开 1，输入区旁边排队、继续、git、追问都不占）；Windows 真窗口与 Android 模拟器截图核对侧栏、工作流页，Windows 核对排队编辑。侧栏行宽测试（T135a）逐行量 252 行，耗时贴着 30 秒上限而时常超时，按运行与空闲拆成两半，断言不变。
-  - 审查第 1 轮 1 条已修：手机没有会话时，空状态的「新会话」键仍是强调色实心，且上方就有新会话行；改次要键，测试加手机空状态（去掉修复即失败）。复跑时「how long ago … every minute」两次在全量里超过 30 秒：单独跑与 HEAD 耗时相同，本机 CPU 满载，逐帧模拟 59 分钟太慢；改用 `clock.fastForward`，断言不变，35 秒降到 0.06 秒。同一负载下 HEAD 的全量也有 2 条属性测试以「JS stopped」中止。全量 823/823。第 2 轮 PASS。
-- [x] T183 侧栏：只有未读与运行中显示点，其余行不显示符号；去掉「3/3」类无说明数字。
-  - 做法：会话行前只有运行中的呼吸点，标题后只有未读圆点；待审批、等你输入、失败、计划就绪由行尾文字说明，其余状态只在读屏标签。行尾一律是状态文字或相对时间，去掉 Goal 计数（`formatProgress`、`statusVariant` 删去）。自动化行的条数同属没有说明的数字，只留在读屏标签。机器卡的状态点去掉，Core 连不上或重连时侧栏顶部已有文字提示，状态仍在读屏标签。
-  - 决定：用户要求去掉侧栏的「3/3」；Goal 的清单计数因此界面上不再显示，这一步与去掉机器卡状态点是我们定的，Core 照旧统计并用于续跑。
-  - 已测：`nsh check` 通过；全量 822/822；新测试在桌面与手机的三组会话上核对哪些行有点、没有「数字/数字」，给每行加记号即失败；Windows 真窗口与 iOS 模拟器截图核对。Android 模拟器当时系统服务在自行重启（`package` 服务不在），未截图，并入 T197。
-  - 审查第 1 轮 PASS。
-- [x] T184 命令面板：去掉斜线纹理、标题栏与圆点，只留输入框与列表，背后纯色半透明遮罩。
-  - 做法：命令面板由组件库 `Dialog`（斜线底、标题栏与圆点写死在里面）换成 NSH 自己的无外观 `Dialog`，只有输入框与列表，背后是背景色 75% 不透明的纯色遮罩；「命令面板」只作读屏名称。按遮罩、Esc 与再按一次快捷键都关闭，桌面专有（手机没有命令面板）。组件清单 16 → 17。
-  - 途中修掉：换窗体后列表引用比布局先到，视口高度为 0 时误滚一行、第一条命令看不见；布局前不滚，测试先失败后通过。
-  - 不在本条：删除会话与回退确认两个对话框仍是组件库 `Dialog`（用户只列了命令面板，A102）。
-  - 已测：`nsh check` 通过；全量 822/822；命令面板测试无头与 `--target windows` 各 4/4；Windows 真窗口深浅两色截图核对。
-  - 审查第 1 轮 PASS。
-- [x] T185 自动化页：没有自动化时只一行「暂无自动化」加 +（与 T182 同一样式）；有运行才显示周视图，去掉外框；不再重复「没有」，机器名不单独成行。
-  - 做法：没有自动化时整页只有「暂无自动化」一行，旁边一个 +（标题行的 + 此时不放，所以只有一个；手机上按 A89 没有 +，只有这一行）。周视图只在未来 7 天有计划运行时渲染，外框以 `style` 去掉；「未来 7 天没有计划运行。」文案删去。机器名不单独成行：多台机器时写在自动化行的文件夹后面，加载失败与调度暂停的提示写在句首。
-  - 未改：周视图星期行下那条粗线写死在组件库里（A102 同理，不在本仓库外改组件库），保留。
-  - 已测：`nsh check` 通过；全量 823/823；新测试核对空页（桌面与手机、两台机器）只有标题与这一行、多台机器时的机器名；Windows 真窗口与 iOS 模拟器截图核对两种状态。
-  - 审查第 1 轮 1 条已修：没有自动化的机器在加载失败或调度暂停后离线时，「是否为空」与「列出哪些机器」判断不一致，正文全空；改为只算一次要列出的机器（`listed`），页面与标题行的 + 都看它，测试覆盖两种离线（桌面与手机）。第 2 轮 PASS。
-- [!] T186 输入区：agent、模型、强度合成一个胶囊（「Claude Code · Opus 5.5 · High」），点开再分项设置；Goal 与 Swarm 收进同一个开关组；未选强度不显示占位「Level」；1440 宽不换行。
-  - 做法：新组件 `composer/Setup.tsx`：一个胶囊显示「agent · 模型 · 强度」，点开的面板里每项一行，沿用原有 `Picker`；选完一项面板不关，点外面、Esc、离线或换会话时关，前两种把焦点还给胶囊。未选强度时胶囊不写，面板里显示「默认」。模型显示由「Claude Code / Opus 5.5」改为「Claude Code · Opus 5.5」。Goal 与 Swarm 收进一个带细边框的开关组，各自的菜单不变。桌面这一行宽于 480 时不换行，名字过长则截短；更窄时与手机一样换行。
-  - 假设：权限模式也收进面板（用户说控件太多，只点名了 agent、模型、强度）；不是默认的「自动」时写在胶囊上，免得看不出处在询问或计划模式。工作流菜单只在 Swarm 开着时出现，位置不变。
-  - 途中修掉：窄手机上胶囊横滑到屏外一部分时，菜单可用宽度按屏外部分算，面板比屏幕宽；`menuSide` 的宽度不再超过窗口减两侧边距，各菜单同受益。
-  - 已测：`nsh check` 通过；全量 826/826；端到端（Windows，隔离的 Core）实跑通过 `acceptance_t44` 2/2、`acceptance_17`、`acceptance_8`；`t46_platform_desktop`（Windows、macOS）与 `t46_platform_mobile`（iOS、Android 模拟器）在 T198 通过；新测试核对 1440 宽、机器名与文件夹名很长时各控件同一行且不裁切，320 宽手机上面板不出屏；Windows 真窗口（1440×900）与 iOS 模拟器截图核对。Android 模拟器装不上测试 APK，未截图，并入 T197。
-  - 审查第 1 轮 1 条已修：新会话没有可选 agent（没有启用、加载中或加载失败）时，胶囊被禁用或只会重试，权限模式改不了，也看不见。现在只要有一项能改，胶囊就打开面板，重试改由面板里的 agent 那一行做；胶囊在没有 agent 时也写出非默认的权限模式。测试加这一情形（换回旧条件即失败）。
-  - 审查第 2 轮 1 条已修，只涉及端到端测试：胶囊一连上就可用，不再表示 agent 列表已到，6 处等待提前通过。顾问时刻 (b)（报告 wra8aawwqswz3gz3zt7fgy2f）采纳：只发消息的 4 个改等 `composer-send` 可用，要选 agent 的 2 个打开面板后等 `composer-agent` 可用。
-  - 审查第 3 轮未过，1 条，只涉及端到端测试：删掉开头等待后，Core 已连上而会话列表未到时，会按到仍禁用的 `new-dir`。其后已修：4 个测试按之前等 `new-dir` 本身可用，`acceptance_15`、`acceptance_17` 重跑通过；未再过审。产品代码自第 2 轮起没有问题。
-- 2026-12-22 用户改为并行：T187–T196 由 5 个开发 Worker 按文件分工，同一工作区，Lead 合并、跑全量、集中送审后提交（团队上限 8 个 Worker）。
-- [x] T187 工作流强度改为下拉，与模型一致。
-  - 做法：角色的强度用与模型相同的下拉，第一项「默认」，其后是该 agent 目录里的全部强度，不按模型过滤（目录只带当前模型的强度，按模型过滤会让别的模型设不了强度）；目录没有的已存强度照原值显示；只换模型强度不变，换 agent 时新目录有才保留；手机只读。
-  - 已知缺口：别的模型独有的强度不在菜单里，补全要改协议下发 `levels_by_model`，不做。模型不支持所选强度时由 agent 报错，同原来手打。
-- [x] T188 上下文用量：平时只显示圆环，悬停出百分比（手机点按，A106）。
-  - 做法：平时只有圆环；桌面悬停或键盘聚焦出提示，手机点按在圆环上方出百分比、再点收起；都是浮层，发送键不移位。
-- [x] T189 Agent 版本号只显示 x.y.z（桌面悬停显示原始字符串，A106）。
-  - 做法：`formatVersion` 取第一个 x.y.z，取不到照原样；桌面悬停与读屏标签是原始字符串。
-- [x] T190 没有 Worker 的会话不显示 Workers 标签。
-  - 做法：`panel/Tabs.tsx` 的 `panelTabs` 按会话有没有 Worker 决定标签，桌面与手机抽屉共用；停在 Workers 时没有了就到「本轮改动」；没有 Worker 时 Workers 命令不可用；空状态分支与文案删去。
-- [x] T191 文件树：普通文件夹在前，点开头的排后并变淡。
-  - 做法：前端每层按文件夹、点文件夹、文件、点文件排，旧版 Core 也有效；点开头的名字用次要灰。
-- [x] T192 技能页：只列名字与开关，描述悬停或展开时显示；去掉「User skills」小标题。
-  - 做法：每行只有名字与开关，点名字展开描述，桌面悬停也显示；不可用原因仍直接显示；用户技能一组没有标题。手机同样有开关（A89 允许远程 `skills.update`）。
-- [x] T193 快捷键页：未设快捷键的格留空，悬停时出「设置」。
-  - 做法：没设的格平时没有文字、边框、底色，悬停该行或键盘聚焦时出「设置」；读屏值仍是「未设置」。文案 writer：General/通用、Set/设置。
-- [x] T194 外观页（A107）：桌面通知与版本卡片移到通用页；主题卡改为随当前深浅的小色块，名字正常大小写。
-  - 做法：「语言」页改为「通用」，放语言、桌面通知、版本卡片，命令 id 不变，已存的快捷键不丢；主题卡改为小色块与正常大小写的名字，随当前深浅取色。「浅色下预览仍是深色」在旧代码里没有复现，新色块在 Windows 真窗口深浅两色下核对正确。
-  - 未改：侧栏机器卡的新版本提示点开仍是连接页，原来就是这样。
-- [x] T195 语言：每种语言用自己的写法（中文、English）。
-  - 做法：选项固定写「中文」「English」。途中修掉：系统语言是 `zh-Hans-*`（Apple 系统的简体中文）时，首次启动界面是英文而设置勾着「中文」，因为 NSH 的翻译只认 `zh-CN`；启动时按识别出的语言设定，测试覆盖 4 种写法。
-- [x] T196 会话标题右侧面板开关换成「右侧栏」图标。
-  - 做法：组件库没有右侧栏图标，`IconKey` 加 `panelRight`，用 `Canvas` 按库图标的规格画。
-  - T187–T196 合并后：`nsh check` 通过；全量 851/851；Windows 真窗口（深浅两色）、Android 与 iOS 模拟器截图核对。
-  - 合并审查第 1 轮 3 条已修：T192 手机误去掉技能开关，放回；T191 有改动的点文件置顶后不变淡，改为按文件名变淡；T187「默认」的菜单值会与控制字符的强度 id 相同，改用不可能是单个词的空格。各加测试。第 2 轮 PASS。
-- [x] T197 手机端总核对：上面各条在 Android 模拟器与 iOS 模拟器上生效，手机专有界面（`mobile/`、底部抽屉、WorkerStrip）同改。
-  - 已核对（Android 与 iOS 模拟器截图）：会话列表、设置目录、通用页、外观页、技能页（有开关）、Agent 页、工作流页（只读）、输入区胶囊与面板、上下文环点按、文件树、有与没有 Worker 的底部抽屉、自动化空页。Android 上「没有 Worker 的抽屉」没拍到（夹具测试在慢模拟器上超过 30 秒），iOS 与无头测试已覆盖。主题名在 320–430 宽上不截断。
-  - Android 模拟器此前系统服务反复被看门狗杀掉、装不上包，重启后恢复，T183、T186 欠的截图已补。
-  - 审查第 1 轮 PASS（与版本号、更新说明同审）。
-- [!] T198 `docs/acceptance.md` 加本节验收；最后一次代码修改后全量复跑 Windows、Mac（macOS 与 iOS 模拟器）、Omarchy、Android 模拟器；advisor 终审。
-  - 已查明：`acceptance_t46` 桌面真窗口那条的 `clipped` 为真，是 NSH 在非整数缩放的真窗口上把完整可见的视图也标为被裁（`ui/design.props.test.tsx` 早有同样说明），改为按位置判断；`flow` 重名改为取面板里的那个。Windows 上通过。
-  - 复跑查出并修掉的产品问题 1 处：换 Plex 后数字变宽，自动化编辑器的分钟框装不下 6 位数加光标（差 0.5 pt），宽度系数 0.62 → 0.64。
-  - 复跑查出的过期测试：吊销提示自 T173 起在空状态里，两个端到端测试还等旧位置；设计测试在真窗口上不认周视图自己的滚动区，也没先滚到屏外的编辑器。都已改。结果见 `docs/acceptance.md` 0.1.6 节。
-  - 审查第 1 轮 1 条已修：越出周视图一点的块被整个跳过，漏掉可见部分的重叠；改为只跳过完全看不见的，部分可见的按可见区域查。
-  - 审查第 2 轮 2 条已修，只涉及验收文档：拿到结果前写了「Windows 重跑通过」（其后补跑通过），`t46_platform_mobile` 与 `mobile-cloudflare` 的前置条件写混（前者其后在两个手机模拟器跑过）。顾问时刻 (b) 与终审 (d)（报告 re6iqsr7vsltbsrjq4hr3x13）采纳：整套结果与测试文件最后一次修改后的结果分开写明；清单无漏做，三个 [!] 不挡发布；打标签前先用最终提交在 Windows 与 Mac 本地打包实际启动，核对拉起随包 Core、换掉 0.1.5 的 Core、包里的字体。
-  - 审查第 3 轮未过，2 条，只涉及记录措辞（T183 与验收第 85 条对 Goal 计数的归因相反；上面一句与验收文档不符），其后已改，未再过审。代码部分第 2 轮已无意见。
-- [x] T199 发布 0.1.6（含 T175、T176 与本节）：writer 写更新说明，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
-  - 结果：打标签前按终审在 Windows 与 Mac 本地打包实测（见 T175）；安装包增量实测 20–30 MB，writer 改了更新说明里「约 40 MB」；签名 tag `v0.1.6`（`cc293e1`），流水线 50967761913 五个任务全部成功，TestFlight build 1 VALID，APK 上传后 `latest.json` 含三个平台，附件都可下载。见验收第 97 条。
-  - 审查第 1 轮 2 条已修：更新说明没写 0.1.1 及更早的 Core 会被直接中断，发布页已由 writer 补上，应用内提示随标签签名、留到下一版；dmg 大小两处不一致，统一为发布附件的数字。第 2 轮 PASS。
-  - 未验证：发布版 APK 在真 ARM 手机上的启动（模拟器跑不了，0.1.5 同样）；应用内更新 0.1.5 → 0.1.6。
-- [x] T200 长模型名看得全（用户 2026-12-22 截图，0.1.6 之后提出，手机与电脑都要）：菜单、胶囊里的模型名过长被截断，鼠标悬停应显示完整名称。
-  - 做法：`composer/Picker.tsx` 的 `cutName` 用离屏画布量名字的真实宽度，只在被截断时给桌面悬停提示，用在菜单行、下拉按钮与胶囊上；手机没有悬停，菜单里的名字换行显示全，菜单高度按实际内容算。共用同一个 `Picker`，追问、工作流、自动化、文件夹与机器菜单一起生效。
-  - 已测：新测试覆盖桌面三处悬停、装得下的名字没有提示，iOS 与 Android 上换行且每行都在菜单里；100 个 W 的名字在 320 宽、360/316/200 高下输入区面板都在窗口内，放不下时面板内滚动（临时测试，无头）；Windows 真窗口与 Android 模拟器截图核对；全量两次因本机 CPU 占满分别有 4 条、1 条脚本超时，涉及的 4 个文件单独重跑全过，与本条改动无关。
-  - 审查第 1 轮 2 条已修：手机上会话的当前模型被停用后不在菜单里，触发键又只有一行，看不到全名——输入区面板与工作流里的模型按钮在手机上换行（`Picker` 的 `wraps`），底部胶囊仍一行；量宽的离屏画布会保留每次调用，改为每次量之前整幅清掉。
-  - 审查第 2 轮 1 条已修：追问在固定高度的抽屉里，模型按钮换行会把输入框挤没，改回一行。顾问时刻 (b) 采纳：变高的按钮只放在能滚动的容器里（输入区面板、工作流页）。
-  - 假设：手机离线时胶囊按不开，截断的名字只有读屏能听全；追问里已停用的会话模型仍一行，全名在同一会话的输入区面板与读屏里。
-  - 审查第 3 轮 PASS。
-- [x] T201 发布 0.1.7（用户 2026-12-22「直接更新0.1.7」）：含 T200；协议仍为 4，与 0.1.6 互通；writer 写更新说明与发布页，说明旧 Core 的处理不再写错；版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
-  - 结果：签名 tag `v0.1.7`（`fcec006`），流水线 50980702784 五个任务全部成功，TestFlight build 1 VALID，APK 上传后 `latest.json` 含三个平台，10 个附件都可下载；发布的 AppImage 在 Linux 上启动并连上。见验收第 99 条。
-  - 未验证：发布版 APK 在真 ARM 手机上的启动；应用内更新到 0.1.7；Windows 与 macOS 的 0.1.7 包没有启动实测。
+## 0–8 发布 0.1.0–0.1.2（2026-12-10 至 12-16）
 
-## 12. 完全访问权限模式与 0.1.8（用户 2026-12-23）
+T00–T100 已完成，下面 7 条只差本机没有的环境：
 
-用户原话：主 agent 没有 bypass permissions，「应该有个完全访问的选项」，「无论我主 agent 选的 claude，codex，agy，pi，grok 都应该自动适配完全访问」，修复后上线 0.1.8。
+- [!] T02 10 个 CLI 的 ACP 握手与一轮：pi、omp、devin、grok、droid、kimi 没有账号或 API key。
+- [!] T07 长列表、系统栏图标与帧率实验：没有 ≥ 120 Hz 的实体屏，120 FPS 未测成。
+- [!] T08 部署按钮：要在已登录 Workers Free 账号的浏览器里点一次。
+- [!] T09 内嵌 Tailscale 实验：没有 Tailscale 账号，官方控制面与应用内登录未测。
+- [!] T39 Tailscale 助手与监管：同 T09。
+- [!] T46 性能验收：同 T07。
+- [!] T64 实拍与中途换模型：手机与 macOS、Linux 真窗口没有逐项实拍；真实 agent 中途换模型只测过 codex。
+
+## 9 自动化、MCP、技能、输入区、属性测试与复审，发布 0.1.3（2026-12-17）
+
+- [x] T101 六家对比（`docs/research.md`）与 PRD 扩充。
+- [x] T102 实验 10：MCP 服务器与技能文本块经 ACP 交给三个主力。
+- [x] T103 bug 目录与不变量 `docs/invariants.md`、核对脚本 `scripts/invariants.py`。
+- [x] T104 拆 Core 的大文件，不改行为。
+- [x] T105 属性测试：存储与会话。
+- [x] T106 属性测试：agent 声明、缓存、自检、权限、连接路由。
+- [x] T107 属性测试：协议、服务、文件、git、更新。
+- [x] T108 找文件 `files.find`。
+- [x] T109 MCP 配置：读写、变量展开、掩码，交给主会话；没有计划模式的 agent 切到 Worker 模式。
+- [x] T110 技能：发现、停用、作为附件发送。
+- [x] T111 自动化：规则、存储与下次时刻。
+- [x] T112 自动化：调度、运行、等文件夹空闲、保留 20 次。
+- [x] T113 `ely mcp`：给主 agent 的 4 个工具。
+- [x] T114 Goal 额度等待与重试说明。
+- [x] T115 累计花费显示在上下文用量提示里。
+- [x] T116 复审 T01 T05 T06 T10–T13 T15。
+- [x] T117 复审 T04 T17 T18 T20 T26 T55 T59 T60a。
+- [x] T118 复审 T16 T67–T72 T87。
+- [x] T119 属性测试：Goal、Swarm 与工作流文件。
+- [x] T120 复审 T19 T21 T22 T54 T60c T74 T76。
+- [x] T121 拆前端的大文件，不改行为。
+- [x] T122 属性测试：前端连接与会话模型。
+- [x] T123 属性测试：前端界面模型。
+- [x] T124 复审 T33 T35 T50d T58 T63a T77 T83 T84。
+- [x] T125 输入区 `@`：光标处触发，原位写入路径。
+- [x] T126 输入区 `/`：命令与技能。
+- [x] T127 发送键可选 Enter 或 Ctrl/⌘+Enter。
+- [x] T128 草稿落盘与恢复。
+- [x] T129 自动化页：列表、编辑、立即运行。
+- [x] T130 自动化页：运行列表与手机二级页（时间轴在 T159 换成周视图）。
+- [x] T131 MCP 设置页。已知限制（I85）：手改 `mcp.json` 恰好落在 Core 读完与写入之间时会被覆盖。
+- [x] T132 技能设置页。已知限制见 I86。
+- [x] T133 复审 T23 T25 T27–T32。
+- [x] T134 复审 T24 T78–T82 T85 T86。
+- [x] T135 复审 T34 T51 T88–T90 T92 T96 T97。
+- [x] T135a 侧栏改版与可调宽度。
+- [x] T136 新界面的设计属性测试。已知限制（I69、I70）：Linux 真窗口不接受改窗口尺寸，改尺寸与滚动在那里没有验证。
+- [x] T137 属性测试：隧道合帧、hub 编解码、配对、Tailscale 状态。
+- [x] T138 复审 T09 T36 T38–T41。
+- [x] T139 复审 T02 T07 T08 T46 T64。
+- [x] T139a 再审本节的 32 条 `[!]`，全部改为 `[x]`。
+- [x] T139b 再审 0.1.2 的 74 条 `[!]`：67 条改为 `[x]`，余下 7 条见上一节。
+- [x] T140 验收 44–60 与全平台复跑。
+- [x] T141 发布 0.1.3。
+
+## 10 用户问题、安全复查与设计重做，发布 0.1.4、0.1.5（2026-12-20）
+
+- [x] T142 PRD 写入远程分级、每 agent 技能目录、一键部署与设计规则。
+- [x] T143 测试改用钉住的 NSH；拆超过 1000 行的文件。
+- [x] T144 修几分钟后 `send failed because receiver is gone`。
+- [x] T145 远程设备分级（A89）。
+- [x] T146 Core 自动跑的 git 不执行仓库配置的命令。
+- [x] T147 回退不删只是不再被忽略的文件。
+- [x] T148 不同名上游时推到 `origin/<本地分支名>`。
+- [!] T149 回退的并发与崩溃。未解决：某一轮把目录换成同名文件，回退后不改就撤销会被误拒（只会拒绝，不会覆盖）。
+- [x] T150 检查点改用常驻私有索引（A95）。
+- [x] T151 自动化清理只删没人碰过的运行。
+- [x] T152 MCP 掩码只在其余字段没变时保留；未知字段原样写回。
+- [!] T153 调度写盘失败可见。未解决：规则版本与调度起点共用 `since`，同一毫秒内两次保存或时钟回拨后重新开启时，可能漏跑一次或从旧的未来时刻起算。
+- [x] T154 技能按 agent 的目录读取与停用。
+- [x] T155 追问可选模型与强度。
+- [x] T156 写文件 fsync、Windows 令牌只授当前用户、拒绝 UNC 路径与 `http://` hub、流水线不留凭据。
+- [x] T157 设计基础：去纯黑、强调色上用白字、留白。
+- [x] T158 技能页按 agent 分标签。
+- [x] T159 自动化页改用周视图与倒计时。
+- [x] T160 设置各页去嵌套与解释文字。
+- [x] T161 输入区、对话流、面板与审批卡同上。
+- [x] T162 侧栏、自动化页、首次引导与机器卡同上。
+- [x] T163 手机各页同上；手机输入区可滚动；隐藏受限控件。
+- [x] T164 桌面多级菜单：没有自绘子菜单，不适用。
+- [x] T165 工具行显示增删行数、退出码与耗时。
+- [x] T166 审批卡可用键盘操作。
+- [x] T167 菜单无匹配时 Enter 照常发送；停止失败可见；编辑排队消息不丢。
+- [x] T168 按自动化静音通知。
+- [x] T169 git 区草稿按会话保留。
+- [!] T170 Cloudflare 一键部署。未解决：手动连接成功后清除部署状态时已放开操作锁，其间别处启动又立即失败的部署，失败原因会被清掉。
+- [x] T171 验收 61–75 与全平台复跑。
+- [x] T171b T149、T153、T165、T170 再审 3 轮：T165 通过，其余三条见各条。
+- [x] T171c 升级到 NSH 0.10.1 与组件库 0.3.4。
+- [x] T171d 发布前终审的三项。
+- [x] T172 发布 0.1.4。
+- [x] T173 手机空状态不再重复提示。
+- [x] T174 发布 0.1.5。
+- [!] T175 应用替换旧 Core。第 5 轮的 2 条其后已修、未再过审。不处理：Windows 上命令行起的 0.1.1 及更早的 Core。
+- [x] T176 去掉解释性小标题。
+
+## 11 UI 审计修复，发布 0.1.6、0.1.7（2026-12-21）
+
+- [x] T177 随包字体（A102）。
+- [!] T178 等宽字体只留给代码、路径与快捷键。第 3 轮的 1 条其后已修、未再过审。
+- [x] T179 模型名统一用显示名（A103）。
+- [x] T180 已连接时不显示登录键。
+- [x] T181 非 git 仓库只显示一行灰字。
+- [x] T182 每个画面至多一个强调色实心键（A104）。
+- [x] T183 侧栏只在未读与运行中显示点。
+- [x] T184 命令面板只留输入框与列表。
+- [x] T185 没有自动化时只有一行；有计划运行才显示周视图。
+- [!] T186 agent、模型、强度与权限合成一个胶囊。第 3 轮的 1 条只涉及端到端测试，其后已修、未再过审。
+- [x] T187 工作流强度改为下拉。
+- [x] T188 上下文用量平时只有圆环。
+- [x] T189 agent 版本号只显示 x.y.z。
+- [x] T190 没有 Worker 时不显示 Worker 标签。
+- [x] T191 文件树把点开头的排后。
+- [x] T192 技能页只列名字与开关。
+- [x] T193 没设快捷键的格留空。
+- [x] T194 通知与版本卡片移到通用页（A107）；主题卡改为色块。
+- [x] T195 每种语言用自己的写法。
+- [x] T196 面板开关换成「右侧栏」图标。
+- [x] T197 手机端总核对。
+- [!] T198 验收 76–97 与全平台复跑。第 3 轮的 2 条只涉及记录措辞，其后已修、未再过审。
+- [x] T199 发布 0.1.6。未验证：发布版 APK 在真 ARM 手机上启动；应用内更新。
+- [x] T200 长模型名看得全。
+- [x] T201 发布 0.1.7。未验证：同 T199；Windows 与 macOS 的包没有启动实测。
+
+## 12 完全访问权限模式，发布 0.1.8（2026-12-23）
 
 - A108 完全访问（2026-12-22 本机实测，`agents_probe` 的 `MODES` 行与临时探针）：现在的「自动」只替用户批准请求，不切 agent 自己的模式。
   - 有完全访问模式的：claude `bypassPermissions`、codex `agent-full-access`、devin `bypass`（三者实测列出）；droid `auto-high`（「Auto-approves all actions」）、kimi `auto`（「Run unattended, including sensitive operations」；它的 `yolo` 遇敏感操作仍会问）取自安装包源码，两者未登录、未实测。
   - 没有的：agy、opencode、pi 全部批准后，写会话文件夹外的文件与联网都成功；omp 只有 `default`/`plan`；grok 未登录，读不到模式；安装包里认得 `bypassPermissions` 这个权限名，看不出是否作为会话模式列出，列出就用。它们的完全访问是批准全部请求，与「自动」相同。
   - 会话续接（`session/load`）后，codex、claude、devin 都留在上次设的模式；不记原模式的话，重启后从完全访问（或计划）切不回来。
-- [!] T202 权限模式加「完全访问」（`full`）：桌面与手机的输入区、桌面的自动化编辑器都有这一项（手机不能编辑自动化），对每个 agent 都显示；Core 在每轮开始时把主会话切到该 agent 的完全访问模式，没有这种模式的批准全部请求；切走时回到会话原来的模式，原模式存进 `session.json`，重启后也能回来。Worker 与追问不变，仍是只读规则；自检不变，不用完全访问模式。默认仍是「自动」。PRD「权限」、AGENTS.md 与验收同步。
-  - 做法：`acp/client` 的 `Home` 从只有计划推广为计划与完全访问，两者各自可空、各带所在通道（会话模式或 `mode` 类配置项）；`agents.rs` 的 `full_modes` 按 id 找，Kimi 用 `auto`；`Run.away` 在第一次切换前记下会话模式与配置项两处原来的值，写不下则这一轮失败；回来后不清，每个新进程在下一轮把 Ely 切过的处设回，被新模式直接覆盖的那处除外（`Agent.owed`）；原值已不再提供时留在 agent 报的当前模式并记 warn。顾问时刻 (a) 报告 i0xfzzfhscxojigxf9zbukst 全部采纳。
-  - 假设：协议仍为 4，0.1.7 的手机连 0.1.8 的 Core 时，完全访问的会话显示键名、不报错（实测 `t()` 缺键返回键名），0.1.8 的手机向 0.1.7 的 Core 选它会报切换失败。0.1.7 及更早的 Core 读不了 `full` 的会话与自动化，打开旧版桌面应用会换回旧 Core，写进更新说明。远程与自动化可选，不收紧（同 A89）。一轮进行中从完全访问改到「询问」，agent 自己的模式下一轮才切，已写进 PRD。
-  - 未改：「询问」不切 agent 的模式，agent 自己默认就是完全访问（Windows 本机 claude 的新会话即 `bypassPermissions`，Mac 上 codex 的新会话即 `agent-full-access`）时不会请求权限；升级前就停在计划模式的旧会话，原模式无从得知，仍用续接时报的模式。
-  - 用户 2026-12-23：胶囊上「就写完全访问」，不写 Full access。中文界面的菜单与胶囊写「完全访问」（用户定的字），英文界面仍是 Full access。
-  - 审查第 1 轮（ncpwsfv8zeyhe7tvmtknxjyw）5 条已修：计划与完全访问分属两个通道时漏掉一个；旧会话升级后没有把已知的原模式写盘；原模式与切换目标同名时离开不恢复；PRD 与本条两处记录。前三条同根：原模式只按一个通道记，且用「现在是什么模式」代替「Ely 切过没有」。新增 3 条测试。
-  - 审查第 2 轮（mcb3d3mouoxrk9dc9tzjet60）4 条已修：agent 自己换了默认模式被当成 Ely 切过；两处同时变化时只恢复一处；声明了主会话模式时经配置项离开计划丢了主模式；测试桩续接后配置项报的模式不对。顾问时刻 (b)（ftubuw9d3nol6pm5zid2lb3h）除一处外都采纳：前两条同根，「Ely 切过没有」是从 agent 的状态推断的，改为直接记录。没采用的是「回来后清掉记录」：真实 codex 回到原模式后再续接，仍报告 `agent-full-access`，清掉会让「询问」留在完全访问（实测复现，已加测试）。
-  - 假设：Ely 切过的会话以第一次切换前记下的原模式为准，之后 agent 自己换了默认模式，这些会话不跟着变。
-  - `[!]` 审查第 3 轮（最后一轮）未过，3 条已在其后修复、未再过审：重启后先「询问」再「计划」再「询问」时，配置项的原值取自续接时的旧值，会回到完全访问（改为第一次切换前两处一起记）；主模式只在配置项里时，离开完全访问丢了主模式（改为在任一处声明的主模式都重新应用）；文档写成每次续接都先设回、且与「全部采纳」矛盾。前两条各加一条测试，去掉修复即失败。内置 agent 没有遇到这两种情形的（要求目标模式分属两处且互为镜像）。
-- [x] T203 发布 0.1.8（含 T202）：writer 写更新说明与发布页，版本号，tag 触发流水线，核对五平台产物、`latest.json`、Android 上传、TestFlight。
-  - 结果：签名 tag `v0.1.8`（`81e0c8e`），流水线 51247124551 五个任务全部成功，TestFlight build 1 VALID，APK 上传后 `latest.json` 含三个平台，10 个附件都可下载；发布的 AppImage 在 Linux 上启动并连上。见验收第 101 条。
-  - 未验证：Windows 与 macOS 的 0.1.8 包没有启动实测；发布版 APK 在真 ARM 手机上的启动；应用内更新到 0.1.8。
+- [!] T202 权限模式加「完全访问」。第 3 轮的 3 条其后已修、未再过审。已知：「询问」不切 agent 自己的模式，agent 默认就是完全访问时不会请求权限；升级前停在计划模式的旧会话，原模式无从得知。
+- [x] T203 发布 0.1.8。未验证：同 T201。
 
-## 13. 对话流不再整轮折叠，长会话加载（用户 2026-12-23）
+## 13 对话流不再整轮折叠，长会话加载（2026-12-23）
 
-用户原话：「为什么现在所有东西全部挤在这个折叠里面？？？应该只有每一个tool call折叠啊」「我开了swarm模式但是advisor，reviewer，writer并没有调用啊」「桌面端也是所有消息都被折叠在一起了啊」「东西一多加载速度就超级慢」。
-
-- A109 对话流去掉一轮一个的工作组（推翻 T78 与 A55 的取法）：思考、文字、咨询直接显示，只有工具调用折叠成一行。Lody 把相邻的思考与工具并成组、文字在组外，一轮结束再整段折叠；T3 Code 与 Cindy 也在一轮结束后折叠；用户要的是只折叠工具调用，照用户的做。
+- A109 对话流去掉一轮一个的工作组（推翻 T78 的取法）：思考、文字、咨询直接显示，只有工具调用折叠成一行。Lody 把相邻的思考与工具并成组、文字在组外，一轮结束再整段折叠；T3 Code 与 Cindy 也在一轮结束后折叠；用户要的是只折叠工具调用，照用户的做。
 - A110 长会话加载，实测用户的会话（24,000 多条事件、264 MB）：
   - Worker 其实被调用了（查时有 84 条咨询记录，三个 Worker 线程都有内容）。手机点开 Worker 是空白页，因为要等主线程补齐才切过去，而运行中的主线程一直有新事件；用这份记录的到达时刻推算，弱网下中位要等 87 秒。
   - 对话流的第一行是工作组时会一直往前读到本轮开头，这一轮就是整个历史。
   - 264 MB 里约 227 MB 是工具结果里截图的 base64，界面从不显示图片；每次续读都从文件开头扫一遍，2.3 秒。
-- [!] T204 按 A109、A110 改对话流、Worker 打开与 Core 的线程存取，桌面与手机相同。
-  - 做法：`flow/model.ts` 的 `rows` 逐块成行；`Core.arrived` 只等在途的那一页；`store/fit.rs` 的 `lean` 在写入与读页时把超过 64 字节的图片、音频与文件 base64 换成注明字节数的短文；`store::read` 与 `read_before` 按字节二分找到游标所在行，任何位置读一页的代价相同。协议仍为 4。
-  - 假设：旧的线程文件不改写，读页时去掉图片字节；磁盘占用不变，新写入的不再含。
-  - 途中查出：打开时行的单元被复用且高度不变，就没有布局回调，列表不算已打开，滚到顶部也不读更早的页（Linux 加负载 160 次败 18 次，修后 160 次全过）。工具行等高后更容易遇到。
-  - `[!]` 审查第 3 轮（最后一轮）未过，4 条已在其后修复、未再过审：判断 base64 靠字符会误删文字（改为真的解码，自由文本里的 `blob` 不碰）；线程不存在的回答不放行等待者；I03 的证明没有写明旧超长行与并发追加两处前提。
+- [!] T204 对话流、Worker 打开与 Core 的线程存取（A109、A110）。第 3 轮的 4 条其后已修、未再过审。旧的线程文件不改写，读页时才去掉图片字节。
 
 ## 14. 全项目清理、提速、性质测试与不变量（用户 2026-12-23）
 
@@ -807,14 +205,24 @@
   - 「同一帧合成一次更新」不在前端做缓冲，归 T206 d 的本机合批：Core 一批事件本来就只更新一次。
   - 实测（Omarchy，应用真实引擎 release，`app/src/.e2e/flow_perf.test.tsx`，每来一个事件的中位耗时与含绘制的一帧）：200 条 0.61 → 0.49 ms、18.0 → 17.8 ms；4,000 条 2.63 → 0.55 ms、20.3 → 17.8 ms；100,000 条 38.07 → 0.60 ms、55.7 → 18.0 ms。10 万条合成同一次命令时 4.71（本条第 1 版）→ 0.26 ms。
   - 单个事件约快 63 倍，不到 100 倍：200 条时画一行也要约 0.5 ms，是下限。
+- A112 发布流水线（T209）：新版本等清单上传后才标为 latest；已有清单的发布，桌面附件不再替换。
+  - 已知限制：补 Android 链接时原地替换 `latest.json` 与签名，几秒内检查更新可能报错，不会装错包；替换中途失败时任务变红，重跑 manifest 即恢复。
+  - 用手动触发指定加入 `packaging/publish.sh` 之前的旧标签，会因缺脚本而失败；在 Actions 里直接重跑旧标签原有的运行，用的是旧流程，仍会替换那一版的桌面附件，不要这样做。没发过预发布版，`sort -V` 对 `-rc` 标签的排序不对。
+  - 留给用户选的另一种做法：等 APK 上传后才写一次清单，之后不再改。更干净，但桌面更新要等 Android 打包（0.1.8 约 3 小时）。
 - 假设：每条事件不逐条 fsync；用户消息与一轮结束时把线程文件落盘。
+- A113 启动只读线程末尾、跳过坏会话（T214，从 T206 c 拆出，重新计轮；过审前不发布，最后仍不过就退回整读）：
+  - 线程中间的坏行启动时不发现，读到那一页才报错。Worker 线程的末尾读两次，都只读末尾，接受。
+  - 0.1.8 及更早在「写失败后又开了新一轮」时留下的、没有结果的审批请求不再补结果；审批卡只认元数据，不会弹出来。
+  - 临时读不出的会话要到 Core 重启才回来。
+  - 0.1.8 的手机连新 Core、且被跳过的会话里有没发出的草稿时，手机会清掉该草稿；不改协议含义就没有办法避免。
 - 分工：同一工作区按文件归属并行，不建分支；Worker 不 commit，只跑自己改到的测试；共用文件（`TASKS.md`、`agents.md`、`docs/invariants.md`、`docs/acceptance.md`、`app/locales/`、`app/src/protocol/`）只由主 agent 改。
 - [!] T205 10 万条消息（A111）：`ThreadView`、`BlockCache` 与 `rows` 每个事件不再重走整个线程；视口以上只留 200 行，往上滚再读回。主 agent 在别的线程时把主栏滚到顶不再丢掉读页。测量脚本入库。第 3 轮只剩不变量清单里一处例数写错，已改，未再审；三处代码问题复审确认已修。没看真窗口与真机，归 T213。
-- [ ] T206 Core：a 坏的先修（子文件夹会话撤销回退、旧 `link.json` 的 http 地址、MCP 检查泄露密钥、未跟踪的链接让总 diff 失败、线程落盘、追问用旧模型、清单登记到内层会话、追问中退出、权限请求的终端输出截不短）；b 性能小改与去重；c 启动单遍读线程与跳过坏会话；d 动协议的（本机合批、列表分页、`Create.agent` 必填）排在 T205 之后。
+- [ ] T206 Core：a 坏的先修（子文件夹会话撤销回退、旧 `link.json` 的 http 地址、MCP 检查泄露密钥、未跟踪的链接让总 diff 失败、线程落盘、追问用旧模型、清单登记到内层会话、追问中退出、权限请求的终端输出截不短）；b 性能小改与去重；c 拆成 T214；d 动协议的（本机合批、列表分页、`Create.agent` 必填）排在 T205 之后。
 - [x] T207 界面（`App.tsx`、composer、panel、tree、mobile、session、chrome、tray）：审计 2 的 bug 与每次按键、每次推送的重算；低风险去重。侧栏换虚拟列表不在本条。没看真窗口与真机，归 T213。
 - [!] T208 设置、网络（`core.ts` 除外）、自动化、命令与原生扩展：审计 3 的 bug、多余请求与低风险去重。第 3 轮剩 1 条（一串改动里前一个成功、后一个被拒，补读也失败时，输入区仍用改动前的 agent）；其后已修未再审：过期标记改由改动本身留下，`changed.props.test.ts` 经 `createMachineRpc` 覆盖，7 个变异都抓到。没看真窗口与真机，归 T213。
-- [ ] T209 发布流水线、hub、tailnet、打包脚本的 bug；删上述实验脚本与过程文档；其后压缩 `TASKS.md`、改 PRD 过时句。`agents.md` 重写到约 8 KB 并改名 `AGENTS.md`，放在 T205–T208 之后。
+- [!] T209 发布流水线、hub、tailnet、打包脚本的 bug；删实验脚本与过程文档；压缩 `TASKS.md`、改 PRD 过时句；`agents.md` 重写到约 8 KB 并改名 `AGENTS.md`。第 3 轮剩的 5 条（读失败时的说法、两处丢失的断言、下载桩、没传完的 APK、旧标签重跑的说明）其后已修，未再审。真正写 GitHub 的步骤要到下次发版才验证。
 - [ ] T210 454 个没有性质测试的 bug：444 个归成 106 个生成器，按「覆盖数 ÷ 工作量」先做前 33 个（覆盖 238 个）；其余 10 个不适合性质测试，补别的测试或写明原因。
 - [ ] T211 不变量：63 条未证明的里 9 条整体证明或穷举，44 条证明能证明的部分，10 条写明只能测；28 条新找到的隐含不变量入表，有反例的随修复写测试。
 - [ ] T212 中风险合并（菜单与药丸、遮罩、`catalog` 两套请求、`config` 冷热两套流程），在对应性质测试之后做。
+- [ ] T214 启动只读线程末尾、跳过读不出的会话并告诉前端（A113），从 T206 c 拆出单独审。
 - [ ] T213 全平台复跑、前后对比、终审。

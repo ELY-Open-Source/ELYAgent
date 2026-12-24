@@ -17,9 +17,11 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$Prebuilt = Join-Path $Root "app\ext\ely-tailscale\prebuilt\android\jni\arm64-v8a\libtailscale.so"
-if (-not (Test-Path $Prebuilt)) {
-    throw "Missing $Prebuilt; run bash scripts/build-libtailscale.sh android first"
+$Ts = Join-Path $Root "app\ext\ely-tailscale"
+$Lib = Join-Path $Ts "prebuilt\android\libtailscale.aar"
+$Sources = @("$Ts\go\ely_bridge.go", "$Ts\go\ely_android.go", "$Root\scripts\build-libtailscale.sh")
+if (-not (Test-Path $Lib) -or (Get-Item $Sources | Where-Object LastWriteTime -gt (Get-Item $Lib).LastWriteTime)) {
+    throw "$Lib is missing or older than its sources; run bash scripts/build-libtailscale.sh android first"
 }
 
 $Args = @("package", "--target", "android", "--app-version", $Version)

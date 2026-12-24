@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -144,14 +143,11 @@ func (h *helper) handleMachines(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "login expired", http.StatusUnauthorized)
 		return
 	}
-	_, list, err := filterPeers(st, h.now())
+	list, err := filterPeers(st, h.now())
 	if err != nil {
 		log.Printf("tailnet: machines filter failed: %v", err)
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
-	}
-	if list == nil {
-		list = []machine{}
 	}
 	writeJSON(w, http.StatusOK, list)
 }
@@ -219,30 +215,12 @@ func (h *helper) handleOutboundTunnel(w http.ResponseWriter, r *http.Request) {
 }
 
 func lookupPeer(st *ipnstate.Status, id string, now time.Time) (peer *ipnstate.PeerStatus, exists bool, online bool) {
-	if st == nil || st.Self == nil || st.BackendState != "Running" || detectExpired(st, false, now) {
+	peers, err := elyPeers(st, now)
+	if err != nil {
 		return nil, false, false
 	}
-	selfLogin := selfLoginName(st)
-	selfID := peerNodeID(st.Self)
-	if selfLogin == "" || !strings.HasPrefix(id, "ely-") || id == selfID {
-		return nil, false, false
-	}
-	for _, p := range st.Peer {
-		if p == nil || p.ShareeNode || p.IsTagged() || p.Expired || len(p.TailscaleIPs) == 0 {
-			continue
-		}
-		if p.KeyExpiry != nil && !p.KeyExpiry.IsZero() && now.After(*p.KeyExpiry) {
-			continue
-		}
-		u, ok := st.User[p.UserID]
-		if !ok || strings.TrimSpace(u.LoginName) != selfLogin {
-			continue
-		}
-		if peerNodeID(p) == id {
-			return p, true, p.Online
-		}
-	}
-	return nil, false, false
+	peer, exists = peers[id]
+	return peer, exists, exists && peer.Online
 }
 
 type incomingPeer struct {
@@ -356,45 +334,36 @@ func (h *helper) handleIncomingTailnet(w http.ResponseWriter, r *http.Request) {
 func relayWS(parent context.Context, a, b *websocket.Conn) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	done := make(chan error, 2)
+	ended := make(chan struct{}, 2)
 	pipe := func(dst, src *websocket.Conn) {
+		defer func() { ended <- struct{}{} }()
 		for {
 			typ, data, err := src.Read(ctx)
 			if err != nil {
-				done <- err
 				return
 			}
 			if err := dst.Write(ctx, typ, data); err != nil {
-				done <- err
 				return
 			}
 		}
 	}
 	go pipe(b, a)
 	go pipe(a, b)
-	var err error
-	forced := false
+	left := 2
 	select {
-	case err = <-done:
-		forced = parent.Err() != nil
+	case <-ended:
+		left--
 	case <-parent.Done():
-		forced = true
-		_ = a.CloseNow()
-		_ = b.CloseNow()
-		err = <-done
+	}
+	if parent.Err() == nil {
+		// Before cancel, which cuts the end still being read; no peer reads the code.
+		_ = a.Close(websocket.StatusNormalClosure, "")
+		_ = b.Close(websocket.StatusNormalClosure, "")
 	}
 	cancel()
-	if forced {
-		_ = a.CloseNow()
-		_ = b.CloseNow()
-	} else {
-		code := websocket.StatusNormalClosure
-		var closeErr websocket.CloseError
-		if errors.As(err, &closeErr) && closeErr.Code != 0 && closeErr.Code != websocket.StatusNoStatusRcvd {
-			code = closeErr.Code
-		}
-		_ = a.Close(code, "")
-		_ = b.Close(code, "")
+	_ = a.CloseNow()
+	_ = b.CloseNow()
+	for range left {
+		<-ended
 	}
-	<-done
 }

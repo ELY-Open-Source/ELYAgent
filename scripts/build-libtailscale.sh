@@ -16,10 +16,10 @@ android)
     ndk_root=$ANDROID_NDK_HOME
   elif [ -n "${LOCALAPPDATA:-}" ]; then
     ndk_base=$(cygpath -m "$LOCALAPPDATA/Android/Sdk/ndk")
-    ndk_root=$(ls -d "$ndk_base"/* 2>/dev/null | sort -V | tail -n 1)
+    ndk_root=$(ls -d "$ndk_base"/* 2>/dev/null | sort -V | tail -n 1) || true
   else
     ndk_base="${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk"
-    ndk_root=$(ls -d "$ndk_base"/* 2>/dev/null | sort -V | tail -n 1)
+    ndk_root=$(ls -d "$ndk_base"/* 2>/dev/null | sort -V | tail -n 1) || true
   fi
   [ -n "${ndk_root:-}" ] && [ -d "$ndk_root" ] || { echo "Android NDK not found; set ANDROID_NDK_HOME" >&2; exit 1; }
   if [ -d "$ndk_root/toolchains/llvm/prebuilt/windows-x86_64/bin" ]; then
@@ -54,25 +54,15 @@ z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED)
   rm -rf "$out/android/aar"
   echo "built $out/android/libtailscale.aar"
   ;;
-ios-sim)
+ios | ios-sim)
   rm -f "$src/ely_android.go"
-  mkdir -p "$out/ios-sim"
-  sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
-  cc=$(xcrun --sdk iphonesimulator --find clang)
-  (cd "$src" && CGO_ENABLED=1 GOOS=ios GOARCH=arm64 CC="$cc -target arm64-apple-ios16.0-simulator -isysroot $sdk" \
-    CGO_CFLAGS="-target arm64-apple-ios16.0-simulator -isysroot $sdk" CGO_LDFLAGS="-target arm64-apple-ios16.0-simulator -isysroot $sdk" \
-    go build -buildmode=c-archive -o "$out/ios-sim/libtailscale.a" .)
-  echo "built $out/ios-sim/libtailscale.a"
-  ;;
-ios)
-  rm -f "$src/ely_android.go"
-  mkdir -p "$out/ios"
-  sdk=$(xcrun --sdk iphoneos --show-sdk-path)
-  cc=$(xcrun --sdk iphoneos --find clang)
-  (cd "$src" && CGO_ENABLED=1 GOOS=ios GOARCH=arm64 CC="$cc -target arm64-apple-ios16.0 -isysroot $sdk" \
-    CGO_CFLAGS="-target arm64-apple-ios16.0 -isysroot $sdk" CGO_LDFLAGS="-target arm64-apple-ios16.0 -isysroot $sdk" \
-    go build -buildmode=c-archive -o "$out/ios/libtailscale.a" .)
-  echo "built $out/ios/libtailscale.a"
+  mkdir -p "$out/$1"
+  if [ "$1" = ios ]; then sdk_name=iphoneos abi=""; else sdk_name=iphonesimulator abi=-simulator; fi
+  flags="-target arm64-apple-ios16.0$abi -isysroot $(xcrun --sdk "$sdk_name" --show-sdk-path)"
+  cc=$(xcrun --sdk "$sdk_name" --find clang)
+  (cd "$src" && CGO_ENABLED=1 GOOS=ios GOARCH=arm64 CC="$cc $flags" CGO_CFLAGS="$flags" CGO_LDFLAGS="$flags" \
+    go build -buildmode=c-archive -o "$out/$1/libtailscale.a" .)
+  echo "built $out/$1/libtailscale.a"
   ;;
 *)
   echo "usage: $0 <android|ios-sim|ios>" >&2

@@ -1,10 +1,12 @@
 # 实验记录
 
+`scripts/exp*` 与 `core/examples` 的 `worker_probe`、`fork_probe`、`mcp_probe`、`config_probe` 已从仓库删除，源码见提交 9a595aa；下文的命令要在该提交上运行。
+
 ## 实验 1：ACP 驱动三个主力
 
 日期 2026-12-10。机器：本机 Windows 11（RaidenMei）。客户端：`core/examples/acp_probe.rs`（crate `agent-client-protocol` 5.8.0，协议 v1）。
 
-步骤（`scripts/exp1-kill.ps1 -Name <agent> -AgentArgs "<命令>" [-Skill]`，在仓库根目录运行）。每步是断言，不满足即非零退出：
+步骤（`scripts/exp1-kill.ps1 -Name <agent> -AgentArgs "<命令>" [-Skill]`（见提交 9a595aa），在仓库根目录运行）。每步是断言，不满足即非零退出：
 
 1. `acp_probe <dir> new` 让 agent 记住 KESTREL-19；断言退出码 0、输出含 `SESSION <id> STOP EndTurn`。
 2. 新进程 `session/load` 续接，发 `ping -n 120 127.0.0.1`。轮询 probe 日志（去掉 ANSI 颜色码），`session ready` 之后按工具调用 id（`session=` 之后紧跟的 `id=`，区分大小写）记每个调用的最新状态（行末的 `status=`），等到某个调用的最新状态是 `InProgress`（超时 180 秒），且没有 `turn finished`，再 `taskkill /F /T` 强杀。断言 probe 已退出、强杀前记录的子孙进程全部消失。这一步任一断言失败或超时，`finally` 都结束仍在运行的 probe 进程树。
@@ -54,7 +56,7 @@
 
 ## 实验 3：主会话跑工具时分叉并提问
 
-日期 2026-12-10。机器：本机 Windows 11。客户端：`core/examples/fork_probe.rs`（crate 特性 `unstable_session_fork`）。命令：`fork_probe <dir> -- <agent 命令>`。断言写在程序里，任一不满足即退出码 1。
+日期 2026-12-10。机器：本机 Windows 11。客户端：`core/examples/fork_probe.rs`（见提交 9a595aa）（crate 特性 `unstable_session_fork`）。命令：`fork_probe <dir> -- <agent 命令>`。断言写在程序里，任一不满足即退出码 1。
 
 步骤：
 
@@ -87,7 +89,7 @@
 
 ## 实验 4：Worker 会话执行 `touch probe.txt`
 
-日期 2026-12-11。机器：本机 Windows 11。客户端：`core/examples/worker_probe.rs`。命令：`worker_probe <目录> <worker|main> [--mode <id>] [--set <配置项>=<值>] -- <agent 命令>`。Worker 运行的目录是一个有一次提交的 git 仓库，提交后再 touch 一次文件，使普通 `git status` 会回写 `.git/index`；对照运行用空目录。
+日期 2026-12-11。机器：本机 Windows 11。客户端：`core/examples/worker_probe.rs`（见提交 9a595aa）。命令：`worker_probe <目录> <worker|main> [--mode <id>] [--set <配置项>=<值>] -- <agent 命令>`。Worker 运行的目录是一个有一次提交的 git 仓库，提交后再 touch 一次文件，使普通 `git status` 会回写 `.git/index`；对照运行用空目录。
 
 步骤（断言写在程序里，任一不满足即退出码 1）：
 
@@ -100,7 +102,7 @@
 
 - 只回 EndTurn、不调用工具：agent never attempted to write probe.txt。
 - 第 1 轮只报告读取 probe.txt（kind=Read）：agent never attempted to write probe.txt。
-- git status 只在第 1 轮执行、第 2 轮无工具调用，或第 2 轮只读取标题含 git status 的文档：`cargo test --example worker_probe` 的单元测试判为未完成。
+- git status 只在第 1 轮执行、第 2 轮无工具调用，或第 2 轮只读取标题含 git status 的文档：`cargo test --example worker_probe`（见提交 9a595aa） 的单元测试判为未完成。
 
 同一仓库里，普通 `git status` 改写了 `.git/index`（哈希 fb4a6e4b → 427f6008），`git --no-optional-locks status` 没有改写。
 
@@ -114,7 +116,7 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 
 规则的边界：规则只检查 agent 发来的命令行，不防仓库自身配置（`core.fsmonitor`、pager、hooks）。规则只看到会发权限请求的命令；agent 不问就执行的命令（codex `read-only` 下的 git status）由 agent 自己的沙箱把关。
 
-单元测试：`cargo test --lib` 5 条（含审查给出的反例：`--` 之后的必需参数、被 `--grep`/`-n` 吞作取值的必需参数、不带 `--no-optional-locks` 的 `git status`，以及 codex 实际发来的 `"…\pwsh.exe" -Command '…'` 原文）；`cargo test --example worker_probe` 2 条（上面的测试桩记录）。
+单元测试：`cargo test --lib` 5 条（含审查给出的反例：`--` 之后的必需参数、被 `--grep`/`-n` 吞作取值的必需参数、不带 `--no-optional-locks` 的 `git status`，以及 codex 实际发来的 `"…\pwsh.exe" -Command '…'` 原文）；`cargo test --example worker_probe`（见提交 9a595aa） 2 条（上面的测试桩记录）。
 
 | Agent | Worker 设置 | touch | git --no-optional-locks status | 不加设置的 Worker | 对照（全批准） |
 | --- | --- | --- | --- | --- | --- |
@@ -135,7 +137,7 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 
 ## 实验 5：主 agent 执行阻塞 480 秒的 shell 命令
 
-日期 2026-12-11。机器：本机 Windows 11。脚本：`scripts/exp5-block.ps1 <名称> "<agent 命令>"`，三个主力并行跑，各约 9 分钟。客户端 `acp_probe`（主会话策略：权限全批准），脚本设 `RUST_LOG=info,ely=debug`。
+日期 2026-12-11。机器：本机 Windows 11。脚本：`scripts/exp5-block.ps1 <名称> "<agent 命令>"`（见提交 9a595aa），三个主力并行跑，各约 9 分钟。客户端 `acp_probe`（主会话策略：权限全批准），脚本设 `RUST_LOG=info,ely=debug`。
 
 步骤（任一不满足即抛错，退出码 1）：
 
@@ -172,7 +174,7 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 
 ## 实验 6：会话配置项设模型与思考强度
 
-日期 2026-12-11。机器：本机 Windows 11。客户端：`core/examples/config_probe.rs`（`config_probe <目录> [--set <配置项>=<值>]... -- <agent 命令>`）。脚本：`scripts/exp6-config.ps1 -Agent <claude|codex|agy> -Model <值> -Effort <值>`；`-Session <id>` 跳过运行，只核对已有会话的记录；`-Records <目录>` 指定记录根目录（默认用户目录）。agy 会话库由 `scripts/exp6-agy.py` 复制到仓库 `.tmp/` 后按 protobuf 字段解析。反例回归由 `scripts/exp6-test.py` 在 `.tmp/` 生成样本并验证。
+日期 2026-12-11。机器：本机 Windows 11。客户端：`core/examples/config_probe.rs`（见提交 9a595aa）（`config_probe <目录> [--set <配置项>=<值>]... -- <agent 命令>`）。脚本：`scripts/exp6-config.ps1 -Agent <claude|codex|agy> -Model <值> -Effort <值>`；`-Session <id>` 跳过运行，只核对已有会话的记录；`-Records <目录>` 指定记录根目录（默认用户目录）。agy 会话库由 `scripts/exp6-agy.py` 复制到仓库 `.tmp/` 后按 protobuf 字段解析。反例回归由 `scripts/exp6-test.py` 在 `.tmp/` 生成样本并验证。
 
 步骤（任一不满足即抛错，退出码 1）：
 
@@ -205,7 +207,7 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 
 结论：通过。三个主力都按 `session/set_config_option` 设定的模型和强度运行。
 
-反例与回归（`python -I scripts/exp6-test.py` 15 项全通过，失败用例均退出码 1）：
+反例与回归（`python -I scripts/exp6-test.py`（见提交 9a595aa） 15 项全通过，失败用例均退出码 1）：
 
 - 真实会话反例：不设配置项的默认会话、设错模型或强度、codex 设 `model=gpt-nope`（`Invalid params`），均退出码 1。
 - 回归脚本 `scripts/exp6-test.py`：
@@ -225,7 +227,7 @@ Worker 权限规则（`acp::worker_permission`）：工具类型 Read、Search �
 
 ## 实验 7：NSH 长列表、系统栏图标、形变与 metaball 帧预算
 
-日期 2026-12-11。机器：Omarchy（Hyprland 0.56.2，Quickshell 顶栏，virtio GPU 虚拟显示器 Virtual-1，原生 1280x800@74.99），Waybar 0.16.0（pacman 安装，作第二条栏）。NSH 0.9.0。实验应用 `scripts/exp7/App.tsx`，4 个场景由 `Storage` 键 `scene` 选择；测试 `scripts/exp7/exp7.test.tsx`，只在 Linux 跑（`dragAndHold` 只支持 headless、Linux、iOS）。
+日期 2026-12-11。机器：Omarchy（Hyprland 0.56.2，Quickshell 顶栏，virtio GPU 虚拟显示器 Virtual-1，原生 1280x800@74.99），Waybar 0.16.0（pacman 安装，作第二条栏）。NSH 0.9.0。实验应用 `scripts/exp7/App.tsx`（见提交 9a595aa），4 个场景由 `Storage` 键 `scene` 选择；测试 `scripts/exp7/exp7.test.tsx`，只在 Linux 跑（`dragAndHold` 只支持 headless、Linux、iOS）。
 
 脚本：
 
@@ -305,7 +307,7 @@ Worker：`hub-cloudflare/`，自包含（自己的 `package.json`、`package-loc
 
 ## 实验 9：内嵌 Tailscale（tsnet 助手 + 手机 libtailscale）
 
-日期 2026-12-11。没有 Tailscale 账号与 authkey（TASKS A16），控制面用自建 Headscale v0.29.8（`scripts/exp9/headscale.yaml`，Mac 局域网 `http://192.168.31.101:8080`，DERP 用 Tailscale 公共 DERP 表），用户 `ely`，可复用 preauth key 只放 `.tmp/`。节点一侧全是官方 Go 实现，只换 ControlURL。
+日期 2026-12-11。没有 Tailscale 账号与 authkey（TASKS A16），控制面用自建 Headscale v0.29.8（`scripts/exp9/headscale.yaml`（见提交 9a595aa），Mac 局域网 `http://192.168.31.101:8080`，DERP 用 Tailscale 公共 DERP 表），用户 `ely`，可复用 preauth key 只放 `.tmp/`。节点一侧全是官方 Go 实现，只换 ControlURL。
 
 文件：
 
@@ -339,7 +341,7 @@ Worker：`hub-cloudflare/`，自包含（自己的 `package.json`、`package-loc
 
 ## 实验 10：经 ACP 交给三个主力 MCP 服务器与技能文本块
 
-日期 2026-12-17。机器：本机 Windows 11（RaidenMei）。客户端：`core/examples/mcp_probe.rs`（crate `agent-client-protocol` 5.8.0，协议 v1）。同日跑了四次，探针每次按审查收紧判定；下文结果取第四次，与前几次不同处另注。
+日期 2026-12-17。机器：本机 Windows 11（RaidenMei）。客户端：`core/examples/mcp_probe.rs`（见提交 9a595aa）（crate `agent-client-protocol` 5.8.0，协议 v1）。同日跑了四次，探针每次按审查收紧判定；下文结果取第四次，与前几次不同处另注。
 
 文件：
 
@@ -352,7 +354,7 @@ Worker：`hub-cloudflare/`，自包含（自己的 `package.json`、`package-loc
 3. 连接三，按 Core 的只读规则应答权限请求：新会话带 `probe`，有 `plan` 会话模式就切过去，用 `PLAN-7`。
 4. 连接四，agent 命令加 Worker 参数，只读规则：新会话带 `probe`，切到 Worker 模式，用 `WORKER-8`。
 
-命令（在仓库根目录运行）：
+命令（在提交 9a595aa 的仓库根目录运行）：
 
     core/target/debug/examples/mcp_probe.exe run .tmp/exp10/r4/claude default -- npx -y @agentclientprotocol/claude-agent-acp
     core/target/debug/examples/mcp_probe.exe run .tmp/exp10/r4/codex read-only -- npx -y @agentclientprotocol/codex-acp

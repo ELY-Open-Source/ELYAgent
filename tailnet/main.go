@@ -30,16 +30,16 @@ import (
 )
 
 const (
-	defaultTailnetPort = 7710
-	maxWSBytes         = 8 << 20
-	maxConfigLineBytes = 64 * 1024
+	defaultTailnetPort    = 7710
+	maxWSBytes            = 8 << 20
+	maxConfigLineBytes    = 64 * 1024
 	statusTimeout         = 5 * time.Second
 	incomingCheckInterval = time.Second
 	incomingCheckTimeout  = 2 * time.Second
 	loginWaitTimeout      = 15 * time.Second
-	dialTimeout        = 10 * time.Second
-	shutdownTimeout    = 2 * time.Second
-	loggedInFile       = "logged_in"
+	dialTimeout           = 10 * time.Second
+	shutdownTimeout       = 2 * time.Second
+	loggedInFile          = "logged_in"
 )
 
 type config struct {
@@ -369,19 +369,19 @@ func detectExpired(st *ipnstate.Status, hadLogin bool, now time.Time) bool {
 	return false
 }
 
-func filterPeers(st *ipnstate.Status, now time.Time) (map[string]*ipnstate.PeerStatus, []machine, error) {
+// elyPeers maps the names of this login's other Ely machines to their nodes, online or not; of nodes sharing a name an online one wins.
+func elyPeers(st *ipnstate.Status, now time.Time) (map[string]*ipnstate.PeerStatus, error) {
 	if st == nil || st.Self == nil || st.BackendState != "Running" || detectExpired(st, false, now) {
-		return nil, nil, errors.New("tailscale node is not running")
+		return nil, errors.New("tailscale node is not running")
 	}
 	selfLogin := selfLoginName(st)
 	if selfLogin == "" {
-		return nil, nil, errors.New("tailscale node has no login name")
+		return nil, errors.New("tailscale node has no login name")
 	}
 	selfID := peerNodeID(st.Self)
 	byID := make(map[string]*ipnstate.PeerStatus)
-	var list []machine
 	for _, peer := range st.Peer {
-		if peer == nil || peer.ShareeNode || peer.IsTagged() || peer.Expired || !peer.Online || len(peer.TailscaleIPs) == 0 {
+		if peer == nil || peer.ShareeNode || peer.IsTagged() || peer.Expired || len(peer.TailscaleIPs) == 0 {
 			continue
 		}
 		if peer.KeyExpiry != nil && !peer.KeyExpiry.IsZero() && now.After(*peer.KeyExpiry) {
@@ -392,13 +392,26 @@ func filterPeers(st *ipnstate.Status, now time.Time) (map[string]*ipnstate.PeerS
 			continue
 		}
 		id := peerNodeID(peer)
-		if !strings.HasPrefix(id, "ely-") || id == selfID || id == "local" || !validMachineID(id) {
+		if !strings.HasPrefix(id, "ely-") || id == selfID || !validMachineID(id) {
 			continue
 		}
-		if _, dup := byID[id]; dup {
+		if known := byID[id]; known == nil || (peer.Online && !known.Online) {
+			byID[id] = peer
+		}
+	}
+	return byID, nil
+}
+
+func filterPeers(st *ipnstate.Status, now time.Time) ([]machine, error) {
+	peers, err := elyPeers(st, now)
+	if err != nil {
+		return nil, err
+	}
+	list := []machine{}
+	for id, peer := range peers {
+		if !peer.Online {
 			continue
 		}
-		byID[id] = peer
 		name := strings.TrimPrefix(id, "ely-")
 		if name == "" {
 			name = id
@@ -406,7 +419,7 @@ func filterPeers(st *ipnstate.Status, now time.Time) (map[string]*ipnstate.PeerS
 		list = append(list, machine{ID: id, Name: name, Online: true})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
-	return byID, list, nil
+	return list, nil
 }
 
 func authorized(r *http.Request, token string) bool {
@@ -595,13 +608,13 @@ func main() {
 		coreWSBase = fmt.Sprintf("ws://127.0.0.1:%d/api/tailnet", cfg.CorePort)
 	}
 	h := &helper{
-		rootCtx:     ctx,
-		cfg:         cfg,
-		client:      lc,
-		dial:        srv.Dial,
-		tracker:     tracker,
-		now:         time.Now,
-		coreWSBase:  coreWSBase,
+		rootCtx:    ctx,
+		cfg:        cfg,
+		client:     lc,
+		dial:       srv.Dial,
+		tracker:    tracker,
+		now:        time.Now,
+		coreWSBase: coreWSBase,
 	}
 
 	loopLn, err := net.Listen("tcp", "127.0.0.1:0")

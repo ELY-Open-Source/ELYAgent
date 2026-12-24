@@ -117,49 +117,209 @@ fn nsh_sh_unpacks_only_a_download_matching_its_checksum() {
     assert_eq!(seen, [("right", true, bin_dir, true), ("wrong", false, String::new(), false), ("asset-fails", false, String::new(), false), ("sum-fails", false, String::new(), false)]);
 }
 
-/// I71: the manifest job (on the Linux runner, whose bash expands an empty array under `set -u`) runs after the three desktop jobs only, signs what the release holds, links the APK only when it is on the release, and removes the key file.
-#[cfg(target_os = "linux")]
-#[test]
-fn the_manifest_job_links_the_apk_only_when_the_release_has_it() {
-    let flow = yaml(".github/workflows/release.yml");
-    assert_eq!(flow["jobs"]["manifest"]["needs"], serde_json::json!(["macos", "windows", "linux"]));
-    let script = job_lines(&flow["jobs"]["manifest"]).join("\n");
-    let mut seen = Vec::new();
-    for listed in [true, false] {
-        let root = workdir(if listed { "packaging-manifest-apk" } else { "packaging-manifest-none" });
-        let (bin, log) = (root.join("bin"), root.join("log"));
-        fs::create_dir_all(root.join("packaging")).unwrap();
-        fs::create_dir_all(root.join("packaging/notes")).unwrap();
-        fs::create_dir_all(&bin).unwrap();
-        common::write_exec(&root.join("packaging/nsh.sh"), &format!("#!/bin/sh\necho {}\n", bin.display()));
-        common::write_exec(
-            &bin.join("gh"),
-            r#"#!/bin/sh
-echo "gh $*" >> "$STUB_LOG"
+/// A stand-in for GitHub's releases: a folder per tag with its assets, `<tag>.starter` naming those whose upload broke off, and `latest` naming a tag. `gh` acts on it and logs its calls; a call holding the words `$STUB_FAIL` fails.
+#[cfg(unix)]
+const GH: &str = r#"#!/bin/bash
+echo "gh $*" >> "$STUB_HUB/log"
+[ -z "$STUB_FAIL" ] || [[ " $* " != *" $STUB_FAIL "* ]] || exit 1
+cd "$STUB_HUB" || exit 1
+listed() {
+  for f in "$1"/*; do
+    [ -e "$f" ] || continue
+    state=uploaded; grep -qxsF "${f##*/}" "$1.starter" && state=starter
+    printf '{"name":"%s","state":"%s","size":%d}\n' "${f##*/}" "$state" "$(wc -c < "$f")"
+  done | jq -s '{assets: .}'
+}
 case "$1 $2" in
-  "release download") dir="$9"; touch "$dir/Ely-1.2.3-windows-x86_64.zip" "$dir/Ely-1.2.3-macos-aarch64.tar.gz" ;;
-  "release view") echo Ely-1.2.3-windows-x86_64.zip; [ -n "$STUB_APK" ] && echo Ely-1.2.3-android.apk; true ;;
+  "release view") if [ "$3" = --json ]; then cat latest; else [ -d "$3" ] && { [ "$4" != --json ] || listed "$3" | jq -r "$7"; }; fi ;;
+  "release create") mkdir "$3" && { [[ " $* " == *" --latest=false "* ]] || echo "$3" > latest; } ;;
+  "release edit") [ -d "$3" ] && [ "$4" = --latest ] && echo "$3" > latest ;;
+  "release download")
+    at="$3"; shift 3; got=1
+    while [ "$1" = -p ]; do for f in "$at"/$2; do [ -e "$f" ] && cp "$f" "$OLDPWD/${!#}" && got=0; done; shift 2; done
+    exit $got ;;
+  "release upload") at="$PWD/$3"; cd "$OLDPWD" && [ "${!#}" = --clobber ] && cp "${@:4:$#-4}" "$at/" ;;
+  *) exit 1 ;;
 esac
-"#,
-        );
-        common::write_exec(&bin.join("nsh"), "#!/bin/bash\nk=; p=; for a in \"$@\"; do [ \"$p\" = --key ] && k=\"$a\"; p=\"$a\"; done\necho \"nsh $* key=$(cat \"$k\")\" >> \"$STUB_LOG\"\n");
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-        let mut run = Command::new("bash");
-        run.arg("-c").arg(&script).current_dir(&root).env("PATH", &path).env("HOME", &root).env("STUB_LOG", &log);
-        run.env("RELEASE_TAG", "v1.2.3").env("NSH_UPDATE_KEY", "secret").env("GITHUB_REPOSITORY", "o/r");
-        if listed {
-            run.env("STUB_APK", "1");
+"#;
+
+/// Logs its arguments and the key file's content, and writes what `nsh update-manifest` writes.
+#[cfg(unix)]
+const NSH: &str = r#"#!/bin/bash
+p=; for a in "$@"; do case "$p" in --key) key="$(cat "$a")" ;; -o) out="$a" ;; esac; p="$a"; done
+echo "nsh $* key=$key" | tee "$out/latest.json" "$out/latest.json.sig" "$out/notes.zh-CN.md" >> "$STUB_HUB/log"
+"#;
+
+/// Releases on the stand-in, and the runner folder its jobs work in.
+#[cfg(unix)]
+struct Hub {
+    root: PathBuf,
+}
+
+#[cfg(unix)]
+impl Hub {
+    /// v1.2.9 is out and the latest.
+    fn new(name: &str) -> Self {
+        let root = workdir(name);
+        let bin = root.join("bin");
+        for d in ["hub", "bin", "dist", "packaging/notes", "packaging/macos", "packaging/linux"] {
+            fs::create_dir_all(root.join(d)).unwrap();
         }
-        let out = run.output().unwrap();
-        let logged = fs::read_to_string(&log).unwrap_or_default();
-        let key_left = root.join(".tmp/manifest/update.secret").exists();
-        fs::remove_dir_all(&root).unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let signed = logged.lines().find(|l| l.starts_with("nsh update-manifest")).unwrap().to_owned();
-        seen.push((signed.contains("Ely-1.2.3-windows-x86_64.zip") && signed.contains("Ely-1.2.3-macos-aarch64.tar.gz"), signed.contains("key=secret"), signed.contains("--link android=https://github.com/o/r/releases/download/v1.2.3/Ely-1.2.3-android.apk"), key_left));
-        assert!(logged.lines().last().unwrap().starts_with("gh release upload v1.2.3"), "{logged}");
+        common::write_exec(&root.join("packaging/nsh.sh"), "#!/bin/bash\necho \"$HOME/bin\"\n");
+        common::copy_exec(&repo().join("packaging/publish.sh"), &root.join("packaging/publish.sh"));
+        let build = |files: &str| format!("#!/bin/bash\nv=\"${{RELEASE_TAG#v}}\"\nfor f in {files}; do echo new > \"dist/$f\"; done\n");
+        common::write_exec(&root.join("packaging/macos/package.sh"), &build("Ely-$v-macos-arm64.dmg Ely-$v-macos-aarch64.tar.gz"));
+        common::write_exec(&root.join("packaging/linux/package.sh"), &build("Ely-$v-linux-x86_64.AppImage ely_${v}_amd64.deb"));
+        common::write_exec(&bin.join("powershell.exe"), &build("Ely-$v-windows-x64-setup.exe Ely-$v-windows-x86_64.zip"));
+        common::write_exec(&bin.join("gh"), GH);
+        common::write_exec(&bin.join("nsh"), NSH);
+        let hub = Self { root };
+        hub.release("v1.2.9", &["latest.json"]);
+        fs::write(hub.root.join("hub/latest"), "v1.2.9\n").unwrap();
+        hub
     }
-    assert_eq!(seen, [(true, true, true, false), (true, true, false, false)]);
+
+    /// Puts a release of `tag` on the stand-in with its desktop files and `more`, all holding "old".
+    fn release(&self, tag: &str, more: &[&str]) {
+        let (at, v) = (self.root.join("hub").join(tag), &tag[1..]);
+        fs::create_dir_all(&at).unwrap();
+        let built = ["macos-arm64.dmg", "macos-aarch64.tar.gz", "windows-x64-setup.exe", "windows-x86_64.zip", "linux-x86_64.AppImage"].map(|f| format!("Ely-{v}-{f}"));
+        for f in built.into_iter().chain([format!("ely_{v}_amd64.deb")]).chain(more.iter().map(|f| f.to_string())) {
+            fs::write(at.join(f), "old").unwrap();
+        }
+    }
+
+    /// Runs a job's script for `tag`, `gh` calls holding the words `fail` failing: whether it succeeded, and its `gh` and `nsh` calls.
+    fn job(&self, job: &str, tag: &str, fail: &str) -> (bool, String) {
+        let log = self.root.join("hub/log");
+        fs::write(&log, "").unwrap();
+        let out = Command::new("bash")
+            .args(["-c", &job_lines(&yaml(".github/workflows/release.yml")["jobs"][job]).join("\n")])
+            .current_dir(&self.root)
+            .env("PATH", format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap()))
+            .env("HOME", &self.root)
+            .env("STUB_HUB", self.root.join("hub"))
+            .envs([("RELEASE_TAG", tag), ("NSH_UPDATE_KEY", "secret"), ("GITHUB_REPOSITORY", "o/r"), ("NOTARY_KEY_P8", ""), ("STUB_FAIL", fail)])
+            .output()
+            .unwrap();
+        assert!(!self.root.join(".tmp/manifest/update.secret").exists(), "{job} left the signing key");
+        assert!(out.status.success() || !fail.is_empty(), "{job} of {tag}: {}", String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), fs::read_to_string(log).unwrap())
+    }
+
+    /// The names of the assets of `tag` that a job uploaded.
+    fn new_assets(&self, tag: &str) -> Vec<String> {
+        let listed = fs::read_dir(self.root.join("hub").join(tag)).unwrap().map(|e| e.unwrap());
+        let mut names: Vec<String> = listed.filter(|e| fs::read_to_string(e.path()).unwrap() != "old").map(|e| e.file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    fn latest(&self) -> String {
+        fs::read_to_string(self.root.join("hub/latest")).unwrap().trim().to_owned()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Hub {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[cfg(unix)]
+const DESKTOP: [(&str, [&str; 2]); 3] = [
+    ("macos", ["Ely-1.2.10-macos-aarch64.tar.gz", "Ely-1.2.10-macos-arm64.dmg"]),
+    ("windows", ["Ely-1.2.10-windows-x64-setup.exe", "Ely-1.2.10-windows-x86_64.zip"]),
+    ("linux", ["Ely-1.2.10-linux-x86_64.AppImage", "ely_1.2.10_amd64.deb"]),
+];
+
+/// T209: whichever desktop job is first creates the release without making it the latest.
+#[cfg(unix)]
+#[test]
+fn a_desktop_job_creates_the_release_without_making_it_the_latest() {
+    for (job, files) in DESKTOP {
+        let hub = Hub::new(&format!("packaging-create-{job}"));
+        let (_, calls) = hub.job(job, "v1.2.10", "");
+        assert!(calls.lines().any(|l| l.starts_with("gh release create v1.2.10 ") && l.ends_with(" --latest=false")), "{job}: {calls}");
+        assert_eq!((hub.latest().as_str(), hub.new_assets("v1.2.10")), ("v1.2.9", files.map(str::to_owned).to_vec()), "{job}");
+    }
+}
+
+/// T209: a desktop job run again replaces its files only while the release has no manifest; one whose upload broke off is none.
+#[cfg(unix)]
+#[test]
+fn a_release_with_its_manifest_keeps_its_desktop_files() {
+    for (job, files) in DESKTOP {
+        for (n, (more, starter, want)) in [(vec![], "", files.to_vec()), (vec!["latest.json"], "", vec![]), (vec!["latest.json"], "latest.json", files.to_vec())].into_iter().enumerate() {
+            let hub = Hub::new(&format!("packaging-again-{job}-{n}"));
+            hub.release("v1.2.10", &more);
+            fs::write(hub.root.join("hub/v1.2.10.starter"), starter).unwrap();
+            let (_, calls) = hub.job(job, "v1.2.10", "");
+            assert_eq!(hub.new_assets("v1.2.10"), want, "{job} with {more:?}: {calls}");
+        }
+    }
+}
+
+/// T209: the manifest makes its release the latest only when no newer version is, and only once it is up, also when it is made again for the APK; it waits for the three desktop jobs, and runs go one at a time, so none changes the latest in between.
+#[cfg(unix)]
+#[test]
+fn the_manifest_makes_only_the_newest_version_the_latest() {
+    let flow = yaml(".github/workflows/release.yml");
+    assert_eq!(flow["concurrency"], serde_json::json!({ "group": "release", "queue": "max" }));
+    assert_eq!(flow["jobs"]["manifest"]["needs"], serde_json::json!(["macos", "windows", "linux"]));
+    let hub = Hub::new("packaging-latest");
+    hub.release("v1.2.10", &[]);
+    let (ok, calls) = hub.job("manifest", "v1.2.10", "release upload");
+    assert_eq!((ok, hub.latest().as_str()), (false, "v1.2.9"), "the manifest is not up: {calls}");
+    for tag in ["v1.2.10", "v1.2.9", "v1.2.10"] {
+        let (_, calls) = hub.job("manifest", tag, "");
+        assert_eq!((hub.latest().as_str(), hub.new_assets(tag)), ("v1.2.10", ["latest.json", "latest.json.sig", "notes.zh-CN.md"].map(str::to_owned).to_vec()), "{tag}: {calls}");
+    }
+}
+
+/// T209: a job that cannot read which release is the latest, or what a release holds, fails without replacing a file or changing the latest; a new tag may be left with an empty release, which the job run again fills.
+#[cfg(unix)]
+#[test]
+fn a_failed_read_of_the_releases_fails_the_job_and_replaces_nothing() {
+    for (job, field) in [("macos", "assets"), ("windows", "assets"), ("linux", "assets"), ("manifest", "assets"), ("manifest", "tagName")] {
+        let hub = Hub::new(&format!("packaging-read-{job}-{field}"));
+        hub.release("v1.2.10", &["latest.json"]);
+        let (ok, calls) = hub.job(job, "v1.2.10", &format!("--json {field}"));
+        assert!(!ok, "{job} succeeds without {field}: {calls}");
+        assert!(calls.contains(&format!("--json {field}")) && !calls.contains("release upload") && !calls.contains("release edit"), "{job} without {field}: {calls}");
+    }
+    for (job, files) in DESKTOP {
+        let hub = Hub::new(&format!("packaging-read-new-{job}"));
+        let (ok, calls) = hub.job(job, "v1.2.10", "--json assets");
+        assert!(!ok && calls.contains("release create") && !calls.contains("release upload"), "{job}: {calls}");
+        assert_eq!((hub.latest().as_str(), hub.new_assets("v1.2.10")), ("v1.2.9", vec![]), "{job}: {calls}");
+        let (_, calls) = hub.job(job, "v1.2.10", "");
+        assert!(!calls.contains("release create"), "{job} again: {calls}");
+        assert_eq!((hub.latest().as_str(), hub.new_assets("v1.2.10")), ("v1.2.9", files.map(str::to_owned).to_vec()), "{job} again: {calls}");
+    }
+}
+
+/// I71: the manifest is signed with the update key over the archives the release holds, and links the APK only when the release has all of it: listed as uploaded, and not empty.
+#[cfg(unix)]
+#[test]
+fn the_manifest_is_signed_with_the_key_and_links_only_an_apk_the_release_has() {
+    let link = "--link android=https://github.com/o/r/releases/download/v1.2.10/Ely-1.2.10-android.apk";
+    let apk = "Ely-1.2.10-android.apk";
+    for (n, (state, bytes)) in [("none", ""), ("uploaded", "apk"), ("uploaded", ""), ("starter", ""), ("starter", "apk")].into_iter().enumerate() {
+        let hub = Hub::new(&format!("packaging-sign-{n}"));
+        hub.release("v1.2.10", &[]);
+        if state != "none" {
+            fs::write(hub.root.join("hub/v1.2.10").join(apk), bytes).unwrap();
+        }
+        fs::write(hub.root.join("hub/v1.2.10.starter"), if state == "starter" { apk } else { "" }).unwrap();
+        let whole = (state, bytes) == ("uploaded", "apk");
+        let (_, calls) = hub.job("manifest", "v1.2.10", "");
+        let signed = calls.lines().find(|l| l.starts_with("nsh update-manifest ")).unwrap_or_else(|| panic!("nothing signed: {calls}"));
+        assert!(signed.ends_with(" key=secret"), "{signed}");
+        assert!(["Ely-1.2.10-windows-x86_64.zip", "Ely-1.2.10-macos-aarch64.tar.gz"].iter().all(|f| signed.contains(f)), "{signed}");
+        assert_eq!((signed.contains(link), signed.contains("--link")), (whole, whole), "{state}, {} bytes: {signed}", bytes.len());
+    }
 }
 
 /// Stub `security`, `nsh` and `uuidgen` for `packaging/ios/package.sh`; `$STUB_FAIL` names the step that fails.
@@ -231,6 +391,87 @@ fn ios_packaging_restores_the_keychain_list_whichever_step_fails() {
             assert!(left.is_empty(), "work left in .tmp: {left:?}; {case}");
         }
     }
+}
+
+/// T209: a libtailscale built before its Go sources last changed is built again, never packaged; a newer one is packaged as it is.
+#[cfg(unix)]
+#[test]
+fn packaging_rebuilds_a_libtailscale_older_than_its_sources() {
+    use std::time::{Duration, SystemTime};
+    let bridge = "app/ext/ely-tailscale/go/ely_bridge.go";
+    let android = "app/ext/ely-tailscale/go/ely_android.go";
+    let script = "scripts/build-libtailscale.sh";
+    let cases = [("ios", "app/ext/ely-tailscale/prebuilt/ios/libtailscale.a", vec![bridge, script]), ("android", "app/ext/ely-tailscale/prebuilt/android/libtailscale.aar", vec![bridge, android, script])];
+    for (os, lib, sources) in cases {
+        for touched in std::iter::once(None).chain(sources.iter().copied().map(Some)) {
+            let root = workdir(&format!("packaging-stale-{os}"));
+            let (bin, signing, log) = (root.join("bin"), root.join("signing"), root.join("log"));
+            let package = format!("packaging/{os}/package.sh");
+            for f in [bridge, android, lib, "app/ext/ely-tailscale/prebuilt/android/jni/arm64-v8a/libtailscale.so", "app/.nsh/out/Ely.apk", "signing/dist.key", "signing/dist.cer", "signing/ely-appstore.mobileprovision"] {
+                fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+                fs::write(root.join(f), "").unwrap();
+            }
+            for d in [bin.clone(), root.join("scripts"), root.join("packaging").join(os)] {
+                fs::create_dir_all(d).unwrap();
+            }
+            ios_stubs(&bin);
+            common::write_exec(&root.join(script), "#!/bin/sh\necho \"build $1\" >> \"$STUB_LOG\"\n");
+            common::copy_exec(&repo().join(&package), &root.join(&package));
+            let now = SystemTime::now();
+            let stamp = |f: &str, ago: u64| fs::File::open(root.join(f)).unwrap().set_modified(now - Duration::from_secs(ago)).unwrap();
+            for f in [bridge, android, script] {
+                stamp(f, 300);
+            }
+            stamp(lib, 200);
+            if let Some(f) = touched {
+                stamp(f, 100);
+            }
+            let out = Command::new("bash")
+                .arg(root.join(&package))
+                .arg("1.2.3")
+                .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+                .envs([("ELY_IOS_BUILD", "7"), ("ELY_IOS_UPLOAD", "0"), ("STUB_LIST", "/k"), ("STUB_FAIL", "none")])
+                .env("ELY_IOS_SIGNING", &signing)
+                .env("STUB_LOG", &log)
+                .output()
+                .unwrap();
+            let built = fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| *l == format!("build {os}")).count();
+            fs::remove_dir_all(&root).unwrap();
+            assert!(out.status.success(), "{os}, {touched:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(built, usize::from(touched.is_some()), "{os} with {touched:?} newer than the library");
+        }
+    }
+}
+
+/// T209: the Windows script for the APK refuses a libtailscale older than its sources, naming the build command.
+#[cfg(windows)]
+#[test]
+fn the_windows_apk_script_refuses_a_libtailscale_older_than_its_sources() {
+    use std::time::{Duration, SystemTime};
+    let root = workdir("packaging-stale-ps1");
+    let bridge = "app/ext/ely-tailscale/go/ely_bridge.go";
+    let lib = "app/ext/ely-tailscale/prebuilt/android/libtailscale.aar";
+    for f in [bridge, "app/ext/ely-tailscale/go/ely_android.go", "scripts/build-libtailscale.sh", lib, "app/ext/ely-tailscale/prebuilt/android/jni/arm64-v8a/libtailscale.so", "app/.nsh/out/Ely.apk", "bin/nsh.cmd", "packaging/android/package.ps1"] {
+        fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+        fs::write(root.join(f), "").unwrap();
+    }
+    fs::write(root.join("app/nsh.json"), r#"{"version":"1.2.3"}"#).unwrap();
+    fs::write(root.join("bin/nsh.cmd"), "@exit /b 0\r\n").unwrap();
+    fs::copy(repo().join("packaging/android/package.ps1"), root.join("packaging/android/package.ps1")).unwrap();
+    let script = root.join("packaging/android/package.ps1").display().to_string().trim_start_matches(r"\\?\").to_owned();
+    let mut seen = Vec::new();
+    for ago in [300, 0] {
+        let stamp = |f: &str, ago: u64| fs::File::options().write(true).open(root.join(f)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(ago)).unwrap();
+        stamp("app/ext/ely-tailscale/go/ely_android.go", 300);
+        stamp("scripts/build-libtailscale.sh", 300);
+        stamp(lib, 200);
+        stamp(bridge, ago);
+        let path = format!("{};{}", root.join("bin").display().to_string().trim_start_matches(r"\\?\"), std::env::var("PATH").unwrap());
+        let out = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &script]).env("PATH", path).env_remove("ELY_ANDROID_KEYSTORE").output().unwrap();
+        seen.push((out.status.success(), String::from_utf8_lossy(&out.stderr).contains("build-libtailscale.sh android")));
+    }
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(seen, [(true, false), (false, true)]);
 }
 
 /// I71: the installer's stop command ends Ely, Core and tailnet running inside the install folder only, and waits for them.

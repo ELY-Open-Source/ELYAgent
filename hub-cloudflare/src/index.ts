@@ -395,23 +395,13 @@ export class Hub extends DurableObject<Env> {
     }
     const machineId = principal.id;
     const renamed = cleanName(request.headers.get("x-ely-machine-name"));
-    const now = Date.now();
-    const seqRow = renamed && renamed !== principal.name
-      ? this.ctx.storage.sql
-          .exec<{ uplink_seq: number }>(
-            "UPDATE principals SET name = ?, last_seen_at = ?, uplink_seq = uplink_seq + 1 WHERE id = ? RETURNING uplink_seq",
-            renamed,
-            now,
-            machineId,
-          )
-          .one()
-      : this.ctx.storage.sql
-          .exec<{ uplink_seq: number }>(
-            "UPDATE principals SET last_seen_at = ?, uplink_seq = uplink_seq + 1 WHERE id = ? RETURNING uplink_seq",
-            now,
-            machineId,
-          )
-          .one();
+    const seqRow = this.ctx.storage.sql
+      .exec<{ uplink_seq: number }>(
+        "UPDATE principals SET name = ?, uplink_seq = uplink_seq + 1 WHERE id = ? RETURNING uplink_seq",
+        renamed ?? principal.name,
+        machineId,
+      )
+      .one();
 
     const connId = randomId("c");
     for (const stale of this.ctx.getWebSockets(`u:${machineId}`)) {
@@ -473,7 +463,6 @@ export class Hub extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ["client", `c:${connId}`, `m:${machineId}`, `p:${principal.id}`]);
     server.serializeAttachment(meta);
     this.metaCache.set(server, meta);
-    this.ctx.storage.sql.exec("UPDATE principals SET last_seen_at = ? WHERE id = ?", Date.now(), principal.id);
     console.log("hub: tunnel connected", { connId, machineId, principalId: principal.id, httpReqCount: this.httpReqCount });
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -600,24 +589,6 @@ export class Hub extends DurableObject<Env> {
 }
 
 async function parsePostForm(request: Request): Promise<URLSearchParams | null> {
-  const ctype = (request.headers.get("content-type") ?? "").toLowerCase();
-  if (ctype.includes("multipart/form-data")) {
-    const declared = request.headers.get("content-length");
-    if (declared !== null) {
-      const len = Number(declared);
-      if (!Number.isFinite(len) || len < 0 || len > MAX_BODY_BYTES) return null;
-    }
-    try {
-      const fd = await request.formData();
-      const params = new URLSearchParams();
-      fd.forEach((v, k) => {
-        if (typeof v === "string") params.append(k, v);
-      });
-      return params;
-    } catch {
-      return null;
-    }
-  }
   const raw = await readBoundedText(request, MAX_BODY_BYTES);
   if (raw === null) return null;
   return new URLSearchParams(raw);
