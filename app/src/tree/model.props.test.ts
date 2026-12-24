@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import { forAll, type Rng } from "../prop";
+import { tally } from "../tally";
 import type { Attention } from "../protocol/Attention";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
@@ -40,15 +41,25 @@ function reference(s: Session): string | null {
 }
 
 test("I64 property: a row shows the first state that holds in priority order, and unread means a turn ended after the one read", async () => {
+  const states = ["approval", "input", "running", "failed", "plan", "done", "nothing"] as const;
+  const seen = tally(...states, "one state shown over another", "unread", "read", "archived with something to do");
   await forAll(1000, (rng) => {
     const s = session(rng, "s");
     expect(rowState(s)).toBe(reference(s));
     expect(needsYou(s)).toBe(!s.archived && ["approval", "input", "failed", "plan"].includes(reference(s) ?? ""));
     expect(unread(s)).toBe((s.ended ?? 0) > (s.seen ?? 0));
+    const shown = rowState(s) ?? "nothing";
+    for (const state of states) seen.saw(state, shown === state);
+    seen.saw("one state shown over another", shown === "approval" && rowState({ ...s, permits: [] }) !== null);
+    seen.saw("unread", unread(s));
+    seen.saw("read", !unread(s));
+    seen.saw("archived with something to do", ["approval", "input", "failed", "plan"].includes(shown) && !needsYou(s));
   });
+  seen.all();
 });
 
 test("I64 property: sidebar rows have unique keys and rising places, each session sits in exactly one section or folder, the search folds case a code point at a time, and the lit row is listed", async () => {
+  const seen = tally("two machines", "a title found by its fold alone", "a session left out by the search", "one that needs the user", "one archived, open", "one archived, folded", "one in an open folder", "one in a folded folder", "a Worker's row lit", "a folded folder lit", "nothing lit");
   await forAll(400, (rng, log) => {
     const machines: Machine[] = [{ id: "m1", name: "M1", online: true }, { id: "m2", name: "M2", online: rng.bool() }].slice(0, rng.int(1, 2));
     const folded = new Map<string, string>();
@@ -74,16 +85,20 @@ test("I64 property: sidebar rows have unique keys and rising places, each sessio
     for (let i = 1; i < rows.length; i++) expect(rows[i].y > rows[i - 1].y).toBe(true);
     if (target !== null) expect(keys.includes(target)).toBe(true);
 
+    seen.saw("two machines", rows.filter((r) => r.kind === "machine").length === 2);
+    seen.saw("a Worker's row lit", target?.startsWith("worker:"));
+    seen.saw("a folded folder lit", target?.startsWith("folder:"));
+    seen.saw("nothing lit", target === null);
     let section: string | null = null;
     let folder: string | null = null;
-    const seen = new Map<string, string>();
+    const at = new Map<string, string>();
     for (const r of rows) {
       if (r.kind === "section") [section, folder] = [r.section, null];
       else if (r.kind === "folder") [section, folder] = [null, r.key];
       else if (r.kind === "session") {
         const own = `${r.machine.id}:${r.session.id}`;
-        expect(seen.has(own)).toBe(false);
-        seen.set(own, section ?? folder ?? "none");
+        expect(at.has(own)).toBe(false);
+        at.set(own, section ?? folder ?? "none");
         if (section === "inbox") expect(needsYou(r.session)).toBe(true);
         else if (section === "archived") expect(Boolean(r.session.archived)).toBe(true);
         else {
@@ -92,11 +107,23 @@ test("I64 property: sidebar rows have unique keys and rising places, each sessio
         }
       }
     }
+    const keysOf = (...args: Parameters<typeof sidebarRows>) => new Set(sidebarRows(...args).rows.map((r) => r.key));
+    const [unsearched, unfolded] = [keysOf(groups, selected, collapsed), keysOf(groups, selected, new Set(), query)];
     for (const { machine, s } of all) {
       const own = `${machine}:${s.id}`;
       const kept = folded.get(own)!.includes(q);
       const hidden = s.archived ? collapsed.has(SECTION_KEY.archived) : !needsYou(s) && collapsed.has(folderKey(machine, s.dir));
-      expect(seen.has(own)).toBe(kept && !hidden);
+      expect(at.has(own)).toBe(kept && !hidden);
+      const place = at.get(own);
+      const shut = !place && unfolded.has(`session:${own}`);
+      seen.saw("a title found by its fold alone", place && !s.title.includes(query));
+      seen.saw("a session left out by the search", !place && unsearched.has(`session:${own}`));
+      seen.saw("one that needs the user", place === "inbox");
+      seen.saw("one archived, open", place === "archived");
+      seen.saw("one archived, folded", shut && rows.some((r) => r.key === SECTION_KEY.archived) && s.archived);
+      seen.saw("one in an open folder", place?.startsWith("folder:"));
+      seen.saw("one in a folded folder", shut && rows.some((r) => r.key === folderKey(machine, s.dir)) && !s.archived);
     }
   });
+  seen.all();
 });

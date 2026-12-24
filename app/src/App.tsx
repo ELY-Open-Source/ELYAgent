@@ -30,6 +30,7 @@ import type { Session } from "./protocol/Session";
 import { createContinue, createMachineRpc, createSessionActions, listAgentsOf } from "./session/actions";
 import { newDraft, nextDraft } from "./session/draft";
 import { createFirstRun } from "./session/firstRun";
+import { dropGone } from "./session/gone";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
 import { folderName } from "./session/model";
 import { Onboarding } from "./session/Onboarding";
@@ -156,13 +157,8 @@ function App(props: { prefs: PrefsStore }) {
 
   effect(() => {
     for (const entry of machines()) {
-      const c = coreFor(entry.machine.id);
-      if (c && c.listed()) {
-        const liveIds = entry.sessions.map((s) => s.id);
-        followups.pruneMachine(entry.machine.id, liveIds);
-        const live = new Set(liveIds.map((s) => `${entry.machine.id}:${s}`));
-        composerState.prunePrefix(`${entry.machine.id}:`, live);
-      }
+      const core = coreFor(entry.machine.id);
+      if (core) dropGone(entry.machine.id, core, followups, composerState);
     }
   });
 
@@ -685,6 +681,7 @@ function App(props: { prefs: PrefsStore }) {
       deferFocus={settings.deferFocus}
       chromeOpacity={settings.treeOpacity}
       notice={notice}
+      skipped={() => machines().map(({ machine }) => ({ machine, sessions: coreFor(machine.id)?.skipped() ?? [], more: coreFor(machine.id)?.skippedMore() ?? 0 }))}
       emptyState={desktop ? undefined : mobileEmpty}
       controls={(c) => (tree = c)}
       automations={{ open: () => automations.open() || runOpen(), onOpen: openAutomations, unread: runUnread, running: runRunning, count: automations.count }}

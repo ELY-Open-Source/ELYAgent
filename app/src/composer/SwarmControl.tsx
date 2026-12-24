@@ -1,9 +1,7 @@
-import { cleanup, createAnimatedValue, effect, reduceMotion, setAccessibilityFocus, signal, untracked, View, type ViewRef } from "nsh";
+import { cleanup, View, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
 import { TogglePill } from "../settings/controls";
-import { crossFade, duration, slide } from "../ui/motion";
-import { dim } from "../ui/tokens";
-import { MenuPanel, menuSide, spotOf, type PickerItem } from "./Picker";
+import { createMenu, MenuPanel, type PickerItem } from "./Picker";
 
 export type SwarmControlProps = {
   sessionKey: () => string;
@@ -24,16 +22,6 @@ export type SwarmControlProps = {
 
 /** Swarm toggle pill: direct checkbox on drafts or when turning Swarm off; shared-bounds workflow chooser when enabling Swarm mid-session (with empty-catalog recovery). */
 export function SwarmControl(props: SwarmControlProps) {
-  const open = signal(false);
-  const closing = signal(false);
-  const box = signal({ width: 0, height: 0 });
-  const shell = createAnimatedValue(1);
-  const reveal = createAnimatedValue(1);
-  let trigger: ViewRef | undefined;
-  const { spot, locate, reposition, cancel: cancelLocate, dispose: disposeLocate } = spotOf(() => trigger);
-  let moves = 0;
-  let target = false;
-
   const chooseMode = () => props.locked() && !props.checked() && props.canEditExisting();
   const canOpen = () => chooseMode() && props.items().length > 0;
   const canRecover = () => chooseMode() && props.items().length === 0 && Boolean(props.onRefreshWorkflows) && (props.canRecover ? props.canRecover() : true);
@@ -45,93 +33,21 @@ export function SwarmControl(props: SwarmControlProps) {
     return !canOpen() && !canRecover();
   };
 
-  const restoreFocus = () => {
-    if (pillDisabled() || !trigger) return;
-    trigger.focus();
-    setAccessibilityFocus(trigger);
-  };
-
-  const resetClosed = () => {
-    ++moves;
-    cancelLocate();
-    target = false;
-    closing.set(false);
-    shell.set(1);
-    reveal.set(1);
-    open.set(false);
-  };
-
-  const setOpen = (next: boolean, refocus: boolean) => {
-    if (next && !canOpen()) return;
-    if (next === target) return;
-    target = next;
-    closing.set(!next && reduceMotion());
-    const id = ++moves;
-    if (next) props.onRefresh?.();
-    if (reduceMotion()) {
-      void crossFade(shell, () => id === moves, () => {
-        if (next && !canOpen()) {
-          target = false;
-          return;
-        }
-        closing.set(false);
-        reveal.set(1);
-        open.set(next);
-        if (!next && refocus) restoreFocus();
-      });
-      return;
-    }
-    shell.set(1);
-    if (next) {
-      reveal.set(0);
-      open.set(true);
-      void slide(reveal, 1, duration("sheet"));
-    } else {
-      closing.set(false);
-      open.set(false);
-      if (refocus) restoreFocus();
-    }
-  };
-
-  const onMenuPress = () => {
-    if (canRecover()) {
-      props.onRefreshWorkflows?.();
-      return;
-    }
-    if (!canOpen()) return;
-    void locate(() => {
-      if (canOpen()) setOpen(!target, true);
-    });
-  };
-
-  let lastKey = untracked(props.sessionKey);
-  effect(() => {
-    const nextKey = props.sessionKey();
-    const online = props.online ? props.online() : true;
-    const ok = canOpen();
-    if (nextKey !== lastKey) {
-      lastKey = nextKey;
-      resetClosed();
-      return;
-    }
-    if (!online) {
-      resetClosed();
-      return;
-    }
-    if (!ok) {
-      cancelLocate();
-      if (target) resetClosed();
-    }
+  const menu = createMenu({
+    canOpen,
+    onOpen: props.onRefresh,
+    onClosed: (focus) => {
+      if (!pillDisabled()) focus();
+    },
+    resetKey: props.sessionKey,
+    online: props.online,
   });
-  cleanup(() => {
-    props.triggerRef?.(undefined);
-    disposeLocate();
-    resetClosed();
-  });
+  const items = menu.hold(() => props.items());
+  cleanup(() => props.triggerRef?.(undefined));
 
   const choose = (workflow: string) => {
-    if (!target) return;
-    setOpen(false, true);
+    if (!menu.wanted()) return;
+    menu.close();
     props.onSessionSwarm(workflow);
   };
 
@@ -143,12 +59,11 @@ export function SwarmControl(props: SwarmControlProps) {
     if (!next && props.canEditExisting()) props.onSessionSwarm(null);
   };
 
-
   return (
     <View>
       <TogglePill
         ref={(r) => {
-          trigger = r;
+          menu.ref(r);
           props.triggerRef?.(r);
         }}
         testID="composer-swarm"
@@ -156,31 +71,13 @@ export function SwarmControl(props: SwarmControlProps) {
         checked={props.checked}
         disabled={pillDisabled}
         menuMode={menuMode}
-        expanded={open}
+        expanded={menu.open}
         onChange={onChange}
-        onMenuPress={onMenuPress}
-        onLayout={(e) => box.set(e.bounds.size)}
-        shellOpacity={() => (open() ? 0 : !pillDisabled() ? shell : shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }))}
+        onMenuPress={() => (canRecover() ? props.onRefreshWorkflows?.() : menu.toggle())}
+        onLayout={(e) => menu.box.set(e.bounds.size)}
+        shellOpacity={() => menu.pill(pillDisabled())}
       />
-      {open() ? (
-        <MenuPanel
-          testID="composer-swarm"
-          label={() => t("composer.workflow")}
-          items={props.items}
-          value={() => null}
-          anchor={trigger}
-          box={box}
-          side={() => menuSide(spot())}
-          onPosition={() => void reposition()}
-          shell={shell}
-          reveal={reveal}
-          placement="top"
-          showCheck={false}
-          closing={closing}
-          onChoose={choose}
-          onClose={() => setOpen(false, true)}
-        />
-      ) : null}
+      {menu.open() ? <MenuPanel testID="composer-swarm" label={() => t("composer.workflow")} items={items} value={() => null} menu={menu} placement="top" showCheck={false} onChoose={choose} /> : null}
     </View>
   );
 }

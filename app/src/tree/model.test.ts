@@ -2,7 +2,7 @@ import { effect, signal } from "nsh";
 import { expect, test } from "nsh/test";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
-import { ago, fallbackSelection, folderKey, isSelected, keepRows, openSession, readUpTo, SECTION_KEY, selectionExists, shortNamed, sidebarRows, rowFit, treeLine } from "./model";
+import { ago, entering, fallbackSelection, folderKey, isSelected, keepRows, openSession, readUpTo, SECTION_KEY, selectionExists, shortNamed, sidebarRows, rowFit, treeLine } from "./model";
 
 function makeSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -308,6 +308,9 @@ test("T207: keepRows keeps the object of every row whose content is the same and
   expect(kept.filter((r, i) => r !== was[i]).map((r) => r.key)).toEqual(["session:mac:s4"]);
   expect(kept.map((r) => ({ ...r, y: 0 }))).toEqual(next.map((r) => ({ ...r, y: 0 })));
   expect(keepRows(was, rows(list, false)).some((r) => was.includes(r))).toBe(false);
+  // A second folder of the same name changes the first one's label and nothing else of it.
+  const named = rows([...list, makeSession({ id: "z", dir: "/x/d0", active: 0 })]);
+  expect(keepRows(was, named).map((r) => ({ ...r, y: 0 }))).toEqual(named.map((r) => ({ ...r, y: 0 })));
 });
 
 test("T207: a push for another session does not run what reads the open one", () => {
@@ -322,4 +325,16 @@ test("T207: a push for another session does not run what reads the open one", ()
   expect(runs).toBe(1);
   list.set(list().map((s) => (s.id === "a" ? { ...s, title: "mine" } : s)));
   expect([runs, open()?.title]).toEqual([2, "mine"]);
+});
+
+test("T212: only rows a change brings in fade in, not those made as they scroll into view after it", async () => {
+  const added = signal<ReadonlySet<string>>(new Set());
+  const enters = entering(added);
+  await new Promise((next) => setTimeout(next, 0));
+  added.set(new Set(["a", "b"]));
+  expect([enters("a"), enters("old")]).toEqual([true, false]);
+  await new Promise((next) => setTimeout(next, 0));
+  expect(enters("b")).toBe(false);
+  added.set(new Set(["b"]));
+  expect(enters("b")).toBe(true);
 });

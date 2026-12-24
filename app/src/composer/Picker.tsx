@@ -374,37 +374,145 @@ export function MenuList(props: MenuListProps) {
   );
 }
 
+/** The open state of a menu that takes its button's place: it fades in with a settle, cross-fades under reduced motion, and closes at once when the session changes, the connection drops or it may no longer be open. */
+export function createMenu(props: {
+  canOpen: () => boolean;
+  onOpen?: () => void;
+  /** The user closed the menu; `focus` goes back to its button. */
+  onClosed: (focus: () => void) => void;
+  resetKey?: () => string;
+  online?: () => boolean;
+}) {
+  const open = signal(false);
+  const closing = signal(false);
+  const box = signal({ width: 0, height: 0 });
+  const shell = createAnimatedValue(1);
+  const reveal = createAnimatedValue(1);
+  let trigger: ViewRef | undefined;
+  const { spot, locate, reposition, cancel, dispose } = spotOf(() => trigger);
+  let moves = 0;
+  /** Target open state, updated ahead of reduced-motion cross-fade so rapid presses reverse immediately. */
+  let target = false;
+
+  const holds: ((on: boolean) => void)[] = [];
+  const fading = (on: boolean) => {
+    for (const hold of holds) hold(on);
+    closing.set(on);
+  };
+  const focus = () => {
+    if (!trigger) return;
+    trigger.focus();
+    setAccessibilityFocus(trigger);
+  };
+  const land = (next: boolean) => {
+    if (!next) fading(false);
+    open.set(next);
+    if (!next) props.onClosed(focus);
+  };
+
+  const setOpen = (next: boolean) => {
+    if (next === target || (next && !props.canOpen())) return;
+    target = next;
+    fading(!next && reduceMotion());
+    const id = ++moves;
+    if (next) props.onOpen?.();
+    if (reduceMotion()) {
+      void crossFade(shell, () => id === moves, () => {
+        reveal.set(1);
+        land(next);
+      });
+      return;
+    }
+    shell.set(1);
+    if (next) reveal.set(0);
+    land(next);
+    if (next) void slide(reveal, 1, duration("sheet"));
+  };
+
+  const drop = () => {
+    ++moves;
+    cancel();
+    target = false;
+    fading(false);
+    shell.set(1);
+    reveal.set(1);
+    open.set(false);
+  };
+
+  let lastKey = untracked(() => props.resetKey?.());
+  effect(() => {
+    const key = props.resetKey?.();
+    const online = props.online ? props.online() : true;
+    const ok = props.canOpen();
+    if (key !== lastKey || !online) {
+      lastKey = key;
+      drop();
+    } else if (!ok) {
+      cancel();
+      if (target) drop();
+    }
+  });
+  cleanup(() => {
+    dispose();
+    drop();
+  });
+
+  return {
+    open,
+    closing,
+    box,
+    shell,
+    reveal,
+    anchor: () => trigger,
+    ref: (el: ViewRef | undefined) => (trigger = el),
+    side: () => menuSide(spot()),
+    reposition: () => void reposition(),
+    /** `read`, kept as it was when the menu closed until its reduced-motion fade ends, so what changes meanwhile does not resize it. */
+    hold: <T,>(read: () => T) => {
+      const kept = signal<{ at: T } | null>(null);
+      holds.push((on) => kept.set(on ? { at: untracked(read) } : null));
+      return () => {
+        const held = kept();
+        return held ? held.at : read();
+      };
+    },
+    /** The menu is up, or on its way. */
+    wanted: () => target,
+    toggle: () =>
+      void locate(() => {
+        if (props.canOpen()) setOpen(!target);
+      }),
+    close: () => setOpen(false),
+    /** What the pill whose place the menu takes shows of itself. */
+    pill: (off: boolean) => (open() ? 0 : off ? shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }) : shell),
+  };
+}
+export type Menu = ReturnType<typeof createMenu>;
+
 export type MenuPanelProps = {
   testID: string;
   label: () => string;
   items: () => readonly PickerItem[];
   value: () => string | readonly string[] | null;
-  anchor: ViewRef | undefined;
-  box: () => { width: number; height: number };
-  side: () => ReturnType<typeof menuSide>;
-  /** The overlay was placed again: the trigger may have moved. */
-  onPosition: () => void;
-  shell: AnimatedValue;
-  reveal: AnimatedValue;
+  menu: Menu;
   placement: "top" | "bottom";
   showCheck?: boolean;
-  closing?: () => boolean;
   onChoose: (value: string) => void;
-  onClose: () => void;
 };
 
 /** Expanded menu overlay in place of its trigger: it fades in with a nudge from the trigger's side (A54). */
 export function MenuPanel(props: MenuPanelProps) {
+  const { menu } = props;
   return (
     <Overlay
-      anchor={props.anchor}
+      anchor={menu.anchor()}
       placement={props.placement}
-      align={props.side().align}
-      offset={-props.box().height}
+      align={menu.side().align}
+      offset={-menu.box().height}
       margin={MENU_MARGIN}
-      onPosition={props.onPosition}
-      onPressOutside={props.onClose}
-      onCancel={props.onClose}
+      onPosition={menu.reposition}
+      onPressOutside={menu.close}
+      onCancel={menu.close}
     >
       <View
         testID={`${props.testID}:menu`}
@@ -413,222 +521,137 @@ export function MenuPanel(props: MenuPanelProps) {
         class="bg-card"
         style={{
           overflow: "hidden",
-          minWidth: Math.min(Math.max(props.box().width, MIN_MENU_WIDTH), props.side().room),
-          maxWidth: props.side().room,
+          minWidth: Math.min(Math.max(menu.box().width, MIN_MENU_WIDTH), menu.side().room),
+          maxWidth: menu.side().room,
           borderWidth: 1,
           borderColor: hairline(),
           borderRadius: radius.panel,
-          opacity: reduceMotion() ? props.shell : props.reveal,
-          translate: reduceMotion() ? undefined : [0, nudge(props.reveal, props.placement === "top" ? NUDGE / 2 : -NUDGE / 2)],
-          pointerEvents: props.closing?.() ? "none" : "auto",
+          opacity: reduceMotion() ? menu.shell : menu.reveal,
+          translate: reduceMotion() ? undefined : [0, nudge(menu.reveal, props.placement === "top" ? NUDGE / 2 : -NUDGE / 2)],
+          pointerEvents: menu.closing() ? "none" : "auto",
         }}
       >
-        <MenuList testID={props.testID} items={props.items} value={props.value} maxHeight={() => MAX_MENU_HEIGHT} showCheck={props.showCheck} closing={props.closing} onChoose={props.onChoose} />
+        <MenuList testID={props.testID} items={props.items} value={props.value} maxHeight={() => MAX_MENU_HEIGHT} showCheck={props.showCheck} closing={menu.closing} onChoose={props.onChoose} />
       </View>
     </Overlay>
   );
 }
 
+/** The button of a menu: what is chosen on one line and a chevron, with the whole name as a tooltip while it is cut short. */
+export function MenuButton(props: {
+  ref: (el: ViewRef | undefined) => void;
+  testID: string;
+  label: string;
+  spoken?: string | null;
+  text: () => string;
+  muted: boolean;
+  open: boolean;
+  disabled: boolean;
+  wraps?: boolean;
+  maxWidth?: number;
+  onLayout?: (e: { bounds: { size: { width: number; height: number } } }) => void;
+  onPress: () => void;
+}) {
+  const name = cutName(props.text, () => type.smallStrong.weight);
+  return (
+    <View
+      ref={props.ref}
+      testID={props.testID}
+      role="button"
+      disabled={props.disabled}
+      focusable={!props.disabled}
+      accessibilityLabel={props.label}
+      accessibilityValue={props.spoken ? { text: props.spoken } : undefined}
+      accessibilityState={{ expanded: props.open, disabled: props.disabled }}
+      hoverStyle={props.disabled ? undefined : { backgroundColor: token("muted") }}
+      activeStyle={props.disabled ? undefined : { opacity: 0.78 }}
+      focusVisibleStyle={props.disabled ? undefined : { backgroundColor: token("muted") }}
+      tooltip={props.open ? undefined : name.tooltip()}
+      onLayout={props.onLayout}
+      onPress={props.onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space(1),
+        minHeight: space(8),
+        maxWidth: props.maxWidth ?? TRIGGER_WIDTH,
+        marginLeft: -space(2),
+        paddingHorizontal: space(2),
+        borderRadius: radius.control,
+        backgroundColor: props.open ? token("muted") : undefined,
+        opacity: props.disabled ? dim : 1,
+        ...tactile("background-color, opacity"),
+      }}
+    >
+      <Text
+        class={props.muted ? "text-muted-foreground" : "text-foreground"}
+        onLayout={name.onLayout}
+        style={{ flexShrink: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: props.wraps && !platform.desktop ? undefined : 1 }}
+      >
+        {props.text()}
+      </Text>
+      <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
+        <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+      </View>
+    </View>
+  );
+}
+
 /** Button that opens an opaque menu in its place: the menu fades in with a small settle, and cross-fades under reduced motion. */
 export function Picker(props: PickerProps) {
-  const open = signal(false);
-  const closing = signal(false);
-  /** Snapshot held during a reduced-motion closing fade-out (0–75 ms) so fast replies never shrink the fading menu or widen its trigger. */
-  const frozen = signal<{ items: readonly PickerItem[]; value: string | null; display: string } | null>(null);
-  const box = signal({ width: 0, height: 0 });
-  const shell = createAnimatedValue(1);
-  const reveal = createAnimatedValue(1);
-  let trigger: ViewRef | undefined;
-  const { spot, locate, reposition, cancel: cancelLocate, dispose: disposeLocate } = spotOf(() => trigger);
-  let moves = 0;
-  /** Target open state, updated ahead of reduced-motion cross-fade so rapid presses reverse immediately. */
-  let target = false;
-
   const present = () => (props.present ? props.present() : true);
   const canOpen = () => present() && !props.disabled() && props.items().length > 0;
   const canRecover = () => present() && !props.disabled() && props.items().length === 0 && Boolean(props.onEmptyPress) && (props.canRecover ? props.canRecover() : true);
   const canInteract = () => canOpen() || canRecover();
 
-  const restoreFocus = () => {
-    if (!present()) {
-      props.onVanish?.();
-      return;
-    }
-    if (props.disabled() || !trigger) return;
-    trigger.focus();
-    setAccessibilityFocus(trigger);
-  };
-
-  const setOpen = (next: boolean, refocus: boolean) => {
-    if (next && !canOpen()) return;
-    if (next === target) return;
-    target = next;
-    const fadeClose = !next && reduceMotion();
-    closing.set(fadeClose);
-    frozen.set(fadeClose ? { items: untracked(props.items), value: untracked(props.value), display: untracked(props.display) } : null);
-    const id = ++moves;
-    if (next) props.onOpen?.();
-    if (reduceMotion()) {
-      void crossFade(shell, () => id === moves, () => {
-        if (next && !canOpen()) {
-          target = false;
-          return;
-        }
-        closing.set(false);
-        frozen.set(null);
-        reveal.set(1);
-        open.set(next);
-        if (!next && refocus) restoreFocus();
-      });
-      return;
-    }
-    shell.set(1);
-    if (next) {
-      reveal.set(0);
-      open.set(true);
-      void slide(reveal, 1, duration("sheet"));
-    } else {
-      closing.set(false);
-      frozen.set(null);
-      open.set(false);
-      if (refocus) restoreFocus();
-    }
-  };
-
-  const toggle = () => {
-    if (canRecover()) {
-      props.onEmptyPress?.();
-      return;
-    }
-    void locate(() => {
-      if (canOpen()) setOpen(!target, true);
-    });
-  };
-
-  const closeImmediate = () => {
-    ++moves;
-    cancelLocate();
-    target = false;
-    closing.set(false);
-    frozen.set(null);
-    shell.set(1);
-    reveal.set(1);
-    open.set(false);
-  };
-
-  effect(() => {
-    const online = props.online ? props.online() : true;
-    const ok = canOpen();
-    if (!online) {
-      closeImmediate();
-      return;
-    }
-    if (!ok) {
-      cancelLocate();
-      if (target) closeImmediate();
-    }
+  const menu = createMenu({
+    canOpen,
+    onOpen: props.onOpen,
+    onClosed: (focus) => {
+      if (!present()) props.onVanish?.();
+      else if (!props.disabled()) focus();
+    },
+    resetKey: props.resetKey,
+    online: props.online,
   });
+  const { open } = menu;
 
-  if (props.resetKey) {
-    let prevKey = untracked(props.resetKey);
-    effect(() => {
-      const nextKey = props.resetKey!();
-      if (nextKey !== prevKey) {
-        prevKey = nextKey;
-        closeImmediate();
-      }
-    });
-  }
-  cleanup(() => {
-    disposeLocate();
-    closeImmediate();
-  });
+  const toggle = () => (canRecover() ? props.onEmptyPress?.() : menu.toggle());
 
   const choose = (value: string) => {
-    if (!target) return;
-    if (reduceMotion()) {
-      setOpen(false, true);
-      props.onSelect(value);
-      return;
-    }
+    if (!menu.wanted()) return;
+    if (reduceMotion()) menu.close();
     props.onSelect(value);
-    setOpen(false, true);
+    menu.close();
   };
 
-  const shownItems = () => frozen()?.items ?? props.items();
-  const shownValue = () => (frozen() ? frozen()!.value : props.value());
-  const shownDisplay = () => (frozen() ? frozen()!.display : props.display());
+  const shownItems = menu.hold(() => props.items());
+  const shownValue = menu.hold(() => props.value());
+  const shownDisplay = menu.hold(() => props.display());
   const current = () => shownDisplay() || props.empty();
   const muted = () => !shownDisplay();
-  const name = cutName(current, () => type.smallStrong.weight);
 
   return (
     <>
       {present() || open() ? (
         <View style={TRIGGER}>
-          <View
-            ref={(r) => (trigger = r)}
-            testID={props.testID}
-            role="button"
-            disabled={!canInteract()}
-            focusable={canInteract()}
-            accessibilityLabel={props.label()}
-            accessibilityValue={props.spoken?.() ? { text: props.spoken()! } : undefined}
-            accessibilityState={{ expanded: open(), disabled: !canInteract() }}
-            hoverStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
-            activeStyle={canInteract() ? { opacity: 0.78 } : undefined}
-            focusVisibleStyle={canInteract() ? { backgroundColor: token("muted") } : undefined}
-            tooltip={open() ? undefined : name.tooltip()}
-            onLayout={(e) => box.set(e.bounds.size)}
-            onPress={toggle}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: space(1),
-              minHeight: space(8),
-              maxWidth: TRIGGER_WIDTH,
-              marginLeft: -space(2),
-              paddingHorizontal: space(2),
-              borderRadius: radius.control,
-              opacity: open() ? 0 : canInteract() ? shell : shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }),
-              ...tactile("background-color, opacity"),
-            }}
-          >
-            <Text
-              class={muted() ? "text-muted-foreground" : "text-foreground"}
-              onLayout={name.onLayout}
-              style={{
-                flexShrink: 1,
-                minWidth: 0,
-                fontSize: type.small.size,
-                lineHeight: type.small.line,
-                fontWeight: type.smallStrong.weight,
-                numberOfLines: props.wraps && !platform.desktop ? undefined : 1,
-              }}
-            >
-              {current()}
-            </Text>
-            <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-              <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
-            </View>
+          <View style={{ opacity: open() ? 0 : menu.shell, ...tactile("opacity") }}>
+            <MenuButton
+              ref={menu.ref}
+              testID={props.testID}
+              label={props.label()}
+              spoken={props.spoken?.()}
+              text={current}
+              muted={muted()}
+              open={open()}
+              disabled={!canInteract()}
+              wraps={props.wraps}
+              onLayout={(e) => menu.box.set(e.bounds.size)}
+              onPress={toggle}
+            />
           </View>
           {open() ? (
-            <MenuPanel
-              testID={props.testID}
-              label={props.label}
-              items={shownItems}
-              value={shownValue}
-              anchor={trigger}
-              box={box}
-              side={() => menuSide(spot())}
-              onPosition={() => void reposition()}
-              shell={shell}
-              reveal={reveal}
-              placement={props.placement ?? "top"}
-              closing={closing}
-              onChoose={choose}
-              onClose={() => setOpen(false, true)}
-            />
+            <MenuPanel testID={props.testID} label={props.label} items={shownItems} value={shownValue} menu={menu} placement={props.placement ?? "top"} onChoose={choose} />
           ) : null}
         </View>
       ) : null}

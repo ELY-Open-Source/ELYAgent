@@ -170,10 +170,12 @@ test("a switch in flight keeps its row from opening and switching again; a run t
   await app.press("id:automations");
   await app.host.send("hold");
   await app.press("id:automation-toggle:a2");
-  await app.waitUntil(() => app.accessibility("id:automation-toggle:a2")!.disabled === true);
-  expect(app.accessibility("id:automation-row:a2")!.disabled).toBe(true);
+  await app.waitUntil(() => app.accessibility("id:automation-toggle:a2")!.busy === true);
+  expect(app.accessibility("id:automation-row:a2")!.busy).toBe(true);
+  await app.press("id:automation-row:a2");
+  expect(app.shows("id:automation-editor")).toBe(false);
   await app.host.send("release");
-  await app.waitUntil(() => app.accessibility("id:automation-toggle:a2")!.disabled === false);
+  await app.waitUntil(() => app.accessibility("id:automation-toggle:a2")!.busy === false);
   await app.press("id:automation-row:a1");
   await app.press("id:automation-run");
   await app.waitFor("id:automation-started");

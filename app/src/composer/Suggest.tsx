@@ -15,6 +15,7 @@ export type Trigger = { kind: "command" | "file"; query: string; start: number; 
 
 /** Where the text writes `paths`: a file as a whole `@path` word, a folder (ending in "/") as the start of one; longer paths claim their text first. */
 export function spans(text: string, paths: readonly string[]): { path: string; start: number; end: number }[] {
+  if (!paths.length) return [];
   const taken = new Uint8Array(text.length);
   const out: { path: string; start: number; end: number }[] = [];
   for (const p of [...new Set(paths)].sort((x, y) => y.length - x.length)) {
@@ -35,6 +36,16 @@ const run = (text: string, from: number) => {
   return from + re.exec(text)![0].length;
 };
 
+const BLOCK = 1024;
+/** Where the run of text without spaces that ends at `to` starts, looked for a block at a time: letter by letter, megabytes pasted without a space would hold up every key. */
+const runStart = (text: string, to: number) => {
+  for (let end = to; end > 0; end -= BLOCK) {
+    const words = text.slice(Math.max(0, end - BLOCK), end).split(/\s/);
+    if (words.length > 1) return end - words[words.length - 1].length;
+  }
+  return 0;
+};
+
 /** The menu's word at `caret`: a path the menu wrote (`paths`) with what follows it when the caret is in it, else an "@" word that starts the text or follows a space, else the text after a leading "/". */
 export function trigger(text: string, caret = text.length, paths: readonly string[] = []): Trigger | null {
   for (const s of spans(text, paths)) {
@@ -42,8 +53,7 @@ export function trigger(text: string, caret = text.length, paths: readonly strin
     const end = run(text, s.end);
     if (caret <= end) return { kind: "file", query: text.slice(s.start + 1, caret), start: s.start, end };
   }
-  let start = caret;
-  while (start > 0 && !/\s/.test(text[start - 1])) start--;
+  const start = runStart(text, caret);
   if (text[start] === "@" && start < caret) return { kind: "file", query: text.slice(start + 1, caret), start, end: run(text, caret) };
   return text.startsWith("/") ? { kind: "command", query: text.slice(1), start: 0, end: text.length } : null;
 }
@@ -51,7 +61,7 @@ export function trigger(text: string, caret = text.length, paths: readonly strin
 /** Whether the "/" menu opens on `query`: a word opens it on the commands and the skills (`skills` null when there are none to ask); a query with a space is a listed command's arguments, else the skills it names. */
 export function slashOpen(query: string, commands: readonly Command[], skills: SkillsState | null): boolean {
   if (!/\s/.test(query)) return commands.length > 0 || skills !== null;
-  const head = query.split(/\s/)[0];
+  const head = query.slice(0, query.search(/\s/));
   if (commands.some((c) => c.name === head)) return false;
   return Array.isArray(skills) && matchCommands(skills, query).length > 0;
 }
@@ -114,16 +124,18 @@ const DEBOUNCE = 120;
 /** The most rows a menu shows. */
 const ROWS = 8;
 
-const rank = (name: string, query: string) => {
+/** `lower` is `query` in lower case, taken once for a whole list: the query may be a long text that starts with "/". */
+const rank = (name: string, query: string, lower: string) => {
   if (name === query) return 0;
-  const at = name.toLowerCase().indexOf(query.toLowerCase());
+  const at = name.toLowerCase().indexOf(lower);
   return at < 0 ? -1 : at === 0 ? 1 : 2;
 };
 
 /** The commands or skills whose lower-cased name holds the lower-cased `query`: the one it spells first, then those it starts, in their order. */
 export function matchCommands<T extends { name: string }>(list: readonly T[], query: string): T[] {
+  const lower = query.toLowerCase();
   return list
-    .map((c) => ({ c, r: rank(c.name, query) }))
+    .map((c) => ({ c, r: rank(c.name, query, lower) }))
     .filter((m) => m.r >= 0)
     .sort((a, b) => a.r - b.r)
     .map((m) => m.c);

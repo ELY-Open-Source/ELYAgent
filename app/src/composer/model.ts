@@ -25,8 +25,11 @@ export const DEFAULT_LEVEL = "\u001f";
 /** Encodes an agent and optional model as a collision-free option value. */
 export const agentKey = (agent: string, model: string | null | undefined): string => `${agent}${SEP}${model ?? ""}`;
 
-/** Names for a catalog's models, reading the catalog once: the name the agent gives an id (A103); the id while the catalog lacks it or another model has the same name. */
+const named = new WeakMap<AgentCatalog, (id: string) => string>();
+/** Names for a catalog's models, each catalog read once however many are asked: the name the agent gives an id (A103); the id while the catalog lacks it or another model has the same name. */
 function modelNames(catalog: AgentCatalog | null | undefined): (id: string) => string {
+  const known = catalog && named.get(catalog);
+  if (known) return known;
   const names = new Map<string, string>();
   const holders = new Map<string, Set<string>>();
   for (const m of catalog?.models ?? []) {
@@ -34,10 +37,12 @@ function modelNames(catalog: AgentCatalog | null | undefined): (id: string) => s
     if (!names.has(m.id)) names.set(m.id, name);
     holders.set(name, (holders.get(name) ?? new Set()).add(m.id));
   }
-  return (id) => {
+  const nameOf = (id: string) => {
     const name = names.get(id);
     return name && holders.get(name)!.size === 1 ? name : id;
   };
+  if (catalog) named.set(catalog, nameOf);
+  return nameOf;
 }
 export const modelName = (catalog: AgentCatalog | null | undefined, id: string): string => modelNames(catalog)(id);
 

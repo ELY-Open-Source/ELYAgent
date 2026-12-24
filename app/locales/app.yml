@@ -14,6 +14,9 @@ conn.offline:
 conn.starting:
   en: "Starting local service"
   zh-CN: "正在启动本地服务"
+sessions.skipped:
+  en: "Unreadable sessions: %{count}"
+  zh-CN: "%{count} 个会话无法打开"
 conn.unreachable.desktop:
   en: "Local service unavailable"
   zh-CN: "本地服务未就绪"
@@ -521,6 +524,9 @@ panel.close:
 panel.mode.followup:
   en: "Follow-up"
   zh-CN: "追问"
+panel.followup.frame:
+  en: "Question exceeds 8 MB; shorten the text"
+  zh-CN: "问题超过 8 MB 上限，请精简文本"
 panel.mode.files:
   en: "Files"
   zh-CN: "文件"

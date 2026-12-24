@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, platform, signal, Storage, type KeyEvent, type StorageModule, type SubmitBehavior } from "nsh";
+import { batch, cleanup, effect, keymap, platform, signal, Storage, type KeyEvent, type StorageModule, type SubmitBehavior } from "nsh";
 import { failureText } from "../panel/files";
 
 /** Every command the palette lists, in its order; settings pages are `page:<tab>`, but General keeps `page:language`, the id saved keystrokes name. */
@@ -134,9 +134,11 @@ export function recordKey(e: KeyEvent): Recorded {
   return { keys };
 }
 
+type Table = Partial<Record<CommandId, string | null>>;
+
 /** The shortcut table: defaults with the user's changes over them, stored as `{ command: keystroke | null }`. */
 export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"> = Storage) {
-  const changes = signal<Partial<Record<CommandId, string | null>>>({});
+  const changes = signal<Table>({});
   const error = signal<string | null>(null);
   /** The command whose keystroke the settings page records now; the app's bindings rest meanwhile. */
   const recording = signal<CommandId | null>(null);
@@ -154,101 +156,179 @@ export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"
   };
   /** The command that holds the send key's keystroke. */
   const clash = () => COMMANDS.find((id) => keys(id) !== null && same(keys(id)!, stroke(send())));
-  /** After a read: a command stored with the send key's keystroke loses it, and that is reported. */
+  /** Once both are read: a command stored with the send key's keystroke loses it, in storage too, and that is reported. */
   const dropClash = () => {
     const id = clash();
     if (!id) return;
-    fail(`reading the shortcut of ${id}`, new Error(`${keys(id)} is the send key's`), saveSeq);
+    const why = new Error(`${keys(id)} is the send key's`);
     changes.set({ ...changes(), [id]: null });
+    saveTable();
+    fail(`reading the shortcut of ${id}`, why, saveSeq);
   };
 
-  void store.getItem(KEY).then(
+  /** What storage held, each once a read brought it: a refused read brings nothing, and a part no read brought is not written. */
+  const read: { table?: Table; send?: SendKey } = {};
+  /** One change of the user's: makes it, and tells which parts it touched and the command that lost its keystroke. */
+  type Change = () => { table: boolean; send: boolean; from: CommandId | null };
+  /** The changes made before reads brought both parts: they are made again over what the reads bring, so neither when nor in which order those land shows. */
+  let early: Change[] | null = [];
+  /** The reads that were refused, each run again with the user's next change. */
+  const refused = new Set<() => void>();
+  const save = (touched: { table: boolean; send: boolean }) => {
+    if (touched.table && read.table !== undefined) saveTable();
+    if (touched.send && read.send !== undefined) saveSend();
+  };
+  const landed = () =>
+    batch(() => {
+      const whole = read.table !== undefined && read.send !== undefined;
+      changes.set(read.table ?? {});
+      send.set(read.send ?? "enter");
+      if (whole) dropClash();
+      const made = early!.map((change) => change());
+      if (whole) early = null;
+      save({ table: made.some((m) => m.table), send: made.some((m) => m.send) });
+    });
+  const load = (key: string, bring: (raw: string | null) => void, fail: (e: unknown) => void) =>
+    void store.getItem(key).then(
+      (raw) => {
+        bring(raw);
+        landed();
+      },
+      (e: unknown) => {
+        fail(e);
+        refused.add(() => load(key, bring, fail));
+      },
+    );
+
+  const readTable = (raw: string | null): Table => {
+    if (raw === null) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${KEY} is not an object`);
+    const next: Table = {};
+    for (const [id, keys] of Object.entries(parsed)) {
+      try {
+        if (!(COMMANDS as readonly string[]).includes(id) || (keys !== null && typeof keys !== "string")) throw new Error(`${KEY} has ${id}: ${JSON.stringify(keys)}`);
+        if (keys !== null) keymap.label(keys);
+        next[id as CommandId] = keys;
+      } catch (e) {
+        fail(`reading the shortcut of ${id}`, e);
+      }
+    }
+    const owner = new Map<string, CommandId>();
+    for (const id of COMMANDS) {
+      const k = next[id];
+      if (k == null) continue;
+      const held = [...owner.keys()].find((o) => same(o, k));
+      if (held === undefined) owner.set(k, id);
+      else {
+        fail(`reading the shortcut of ${id}`, new Error(`${k} is ${owner.get(held)}'s`));
+        delete next[id];
+      }
+    }
+    for (const id of COMMANDS) {
+      const d = DEFAULT_KEYS[id];
+      if (!(id in next) && d !== null && [...owner.keys()].some((o) => same(o, d))) next[id] = null;
+    }
+    return next;
+  };
+  const failTable = (e: unknown) => fail("reading the shortcuts", e);
+  load(
+    KEY,
     (raw) => {
-      if (raw === null || saveSeq > 0) return;
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${KEY} is not an object`);
-      const next: Partial<Record<CommandId, string | null>> = {};
-      for (const [id, keys] of Object.entries(parsed)) {
-        try {
-          if (!(COMMANDS as readonly string[]).includes(id) || (keys !== null && typeof keys !== "string")) throw new Error(`${KEY} has ${id}: ${JSON.stringify(keys)}`);
-          if (keys !== null) keymap.label(keys);
-          next[id as CommandId] = keys;
-        } catch (e) {
-          fail(`reading the shortcut of ${id}`, e);
-        }
+      error.set(null);
+      read.table = {};
+      try {
+        read.table = readTable(raw);
+      } catch (e) {
+        failTable(e);
       }
-      const owner = new Map<string, CommandId>();
-      for (const id of COMMANDS) {
-        const k = next[id];
-        if (k == null) continue;
-        const held = [...owner.keys()].find((o) => same(o, k));
-        if (held === undefined) owner.set(k, id);
-        else {
-          fail(`reading the shortcut of ${id}`, new Error(`${k} is ${owner.get(held)}'s`));
-          delete next[id];
-        }
-      }
-      for (const id of COMMANDS) {
-        const d = DEFAULT_KEYS[id];
-        if (!(id in next) && d !== null && [...owner.keys()].some((o) => same(o, d))) next[id] = null;
-      }
-      changes.set(next);
-      dropClash();
     },
-    (e: unknown) => fail("reading the shortcuts", e),
-  ).catch((e: unknown) => fail("reading the shortcuts", e));
+    failTable,
+  );
 
   const failSend = (what: string, seq: number, e: unknown) => {
     console.error(`shortcuts: ${what} failed: ${e}`);
     if (seq === sendSeq) sendError.set(failureText(e));
   };
-  void store.getItem(SEND_KEY).then(
-    (raw) => {
-      if (raw === null || sendSeq > 0) return;
-      if (!(SEND_KEYS as readonly string[]).includes(raw)) throw new Error(`${SEND_KEY} is ${JSON.stringify(raw)}`);
-      send.set(raw as SendKey);
-      dropClash();
-    },
-    (e: unknown) => failSend("reading the send key", 0, e),
-  ).catch((e: unknown) => failSend("reading the send key", 0, e));
-
-  /** Chooses the send key; the command that had its keystroke loses it and is returned. */
-  const setSend = (next: SendKey): CommandId | null => {
-    const seq = ++sendSeq;
-    send.set(next);
-    sendError.set(null);
-    store.setItem(SEND_KEY, next).catch((e: unknown) => failSend("saving the send key", seq, e));
-    const from = clash();
-    if (from) save({ ...changes(), [from]: null });
-    return from ?? null;
+  const readSend = (raw: string | null): SendKey => {
+    if (raw === null) return "enter";
+    if (!(SEND_KEYS as readonly string[]).includes(raw)) throw new Error(`${SEND_KEY} is ${JSON.stringify(raw)}`);
+    return raw as SendKey;
   };
+  const failRead = (e: unknown) => failSend("reading the send key", 0, e);
+  load(
+    SEND_KEY,
+    (raw) => {
+      sendError.set(null);
+      read.send = "enter";
+      try {
+        read.send = readSend(raw);
+      } catch (e) {
+        failRead(e);
+      }
+    },
+    failRead,
+  );
 
   const keys = (id: CommandId): string | null => {
     const c = changes();
     return id in c ? c[id]! : DEFAULT_KEYS[id];
   };
 
-  const save = (next: Partial<Record<CommandId, string | null>>) => {
+  const saveTable = () => {
     const seq = ++saveSeq;
-    changes.set(next);
     error.set(null);
-    store.setItem(KEY, JSON.stringify(next)).catch((e: unknown) => fail("saving the shortcuts", e, seq));
+    store.setItem(KEY, JSON.stringify(changes())).catch((e: unknown) => fail("saving the shortcuts", e, seq));
+  };
+  const saveSend = () => {
+    const seq = ++sendSeq;
+    sendError.set(null);
+    store.setItem(SEND_KEY, send()).catch((e: unknown) => failSend("saving the send key", seq, e));
   };
 
-  /** Binds `id` to `next` (null clears it); the command that had `next` loses it and is returned; the send key, when it had it, goes back to Return. */
-  const assign = (id: CommandId, next: string | null): CommandId | null => {
-    const updated = { ...changes(), [id]: next };
-    const from = next === null ? undefined : COMMANDS.find((other) => other !== id && keys(other) !== null && same(keys(other)!, next));
-    if (from) updated[from] = null;
-    save(updated);
-    if (next !== null && send() === "mod-enter" && same(next, stroke("mod-enter"))) setSend("enter");
+  const takeSend = (next: SendKey): CommandId | null => {
+    send.set(next);
+    const from = clash();
+    if (from) changes.set({ ...changes(), [from]: null });
     return from ?? null;
   };
-
-  const reset = () => {
-    save({});
-    setSend("enter");
+  const takeKeys = (id: CommandId, next: string | null): CommandId | null => {
+    const from = next === null ? undefined : COMMANDS.find((other) => other !== id && keys(other) !== null && same(keys(other)!, next));
+    changes.set({ ...changes(), [id]: next, ...(from ? { [from]: null } : {}) });
+    const gave = next !== null && send() === "mod-enter" && same(next, stroke("mod-enter")) ? takeSend("enter") : null;
+    return from ?? gave;
   };
+  const takeDefaults = () => {
+    changes.set({});
+    send.set("enter");
+  };
+
+  const make = (change: Change): CommandId | null => {
+    const made = change();
+    early?.push(change);
+    save(made);
+    const again = [...refused];
+    refused.clear();
+    for (const run of again) run();
+    return made.from;
+  };
+
+  /** Chooses the send key; the command that had its keystroke loses it and is returned. */
+  const setSend = (next: SendKey): CommandId | null =>
+    make(() => {
+      const from = takeSend(next);
+      return { table: from !== null, send: true, from };
+    });
+
+  /** Binds `id` to `next` (null clears it); the command that had `next` loses it and is returned; the send key, when it had it, goes back to Return, which a command that had that loses. */
+  const assign = (id: CommandId, next: string | null): CommandId | null =>
+    make(() => {
+      const was = send();
+      const from = takeKeys(id, next);
+      return { table: true, send: send() !== was, from };
+    });
+
+  const reset = () => void make(() => (takeDefaults(), { table: true, send: true, from: null }));
 
   return { keys, assign, reset, error, recording, broken, send, setSend, sendError };
 }

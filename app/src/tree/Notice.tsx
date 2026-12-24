@@ -1,11 +1,14 @@
-import { Text, View, type JSX } from "nsh";
+import { signal, Text, token, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import type { IconGlyph } from "ely/ui";
 import type { ConnState } from "../net/core";
 import type { MobileConnState } from "../net/mobile";
+import type { Machine } from "../protocol/Machine";
+import type { SkippedSession } from "../protocol/SkippedSession";
 import { ActionKey, StatusLabel } from "../settings/controls";
 import { Icon, Spinner } from "../ui/kit";
-import { icon, space, type } from "../ui/tokens";
+import { tactile } from "../ui/motion";
+import { icon, radius, space, type } from "../ui/tokens";
 
 const WAITING = { connecting: "conn.connecting", reconnecting: "conn.reconnecting" } as const;
 
@@ -82,6 +85,58 @@ export function renderConnNotice(props: NoticeProps): JSX.Element | null {
     );
   }
   return <StatusLabel testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
+}
+
+/** The sessions a machine's Core could not open, and how many more it did not name. */
+export type SkippedOn = { machine: Machine; sessions: readonly SkippedSession[]; more: number };
+
+/** One gray line counting the sessions no machine could open, nothing when there are none; pressing it lists each one's short id and Core's reason under it. */
+export function SkippedNotice(props: { machines: () => readonly SkippedOn[] }) {
+  const open = signal(false);
+  const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
+  const count = () => props.machines().reduce((n, m) => n + m.sessions.length + m.more, 0);
+  const rows = () => props.machines().flatMap(({ machine, sessions }) => sessions.map((s) => ({ ...s, key: `${machine.id}:${s.id}`, name: props.machines().length > 1 ? `${machine.name} ` : "" })));
+  return (
+    <>
+      {count() > 0 ? (
+        <View style={{ gap: space(1), paddingHorizontal: space(2), paddingBottom: space(2) }}>
+          <View
+            testID="skipped"
+            role="button"
+            focusable
+            accessibilityLabel={t("sessions.skipped", { count: count() })}
+            accessibilityState={{ expanded: open() }}
+            hitSlop={8}
+            onPress={() => open.set(!open())}
+            activeStyle={{ opacity: 0.78 }}
+            focusVisibleStyle={{ backgroundColor: token("muted") }}
+            style={{ flexDirection: "row", alignItems: "center", gap: space(2), borderRadius: radius.control, ...tactile("background-color, opacity") }}
+          >
+            <Text class="text-muted-foreground" style={{ ...small, flex: 1, minWidth: 0 }}>
+              {t("sessions.skipped", { count: count() })}
+            </Text>
+            <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: open() ? "0deg" : "-90deg" }}>
+              <Icon glyph="chevronDown" size="small" variant="muted" label={null} />
+            </View>
+          </View>
+          {open() ? (
+            <View testID="skipped-list" style={{ gap: space(1) }}>
+              <Each of={rows()} key={(r) => r.key}>
+                {(row) => (
+                  <View testID={`skipped:${row().key}`} selectable>
+                    <Text class="text-muted-foreground" style={small}>
+                      {row().name}
+                      <Text style={{ fontFamily: token("font-mono") }}>{`${row().id.slice(0, 8)} ${row().reason}`}</Text>
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+    </>
+  );
 }
 
 /** Centered loading screen shown on mobile while saved connection credentials restore from storage. */

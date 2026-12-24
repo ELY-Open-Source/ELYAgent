@@ -1,9 +1,8 @@
-import { cleanup, createAnimatedValue, effect, Overlay, reduceMotion, Scroll, setAccessibilityFocus, signal, Text, token, untracked, View, type JSX, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, Overlay, reduceMotion, Scroll, setAccessibilityFocus, signal, Text, untracked, View, type JSX, type ViewRef } from "nsh";
 import { hairline } from "../settings/controls";
-import { Icon } from "../ui/kit";
-import { duration, fade, nudge, slide, tactile } from "../ui/motion";
-import { dim, icon, radius, row, space, type } from "../ui/tokens";
-import { cutName, MENU_MARGIN, menuSide, MIN_MENU_WIDTH, spotOf, TRIGGER } from "./Picker";
+import { duration, fade, nudge, slide } from "../ui/motion";
+import { radius, row, space, type } from "../ui/tokens";
+import { MENU_MARGIN, MenuButton, menuSide, MIN_MENU_WIDTH, spotOf, TRIGGER } from "./Picker";
 
 export type SetupProps = {
   testID: string;
@@ -46,7 +45,6 @@ export function Setup(props: SetupProps) {
   const shown = createAnimatedValue(1);
   let trigger: ViewRef | undefined;
   const { spot, locate, reposition, cancel, dispose } = spotOf(() => trigger);
-  const name = cutName(props.shown, () => type.smallStrong.weight);
   const focus = (el: ViewRef | undefined) => {
     if (!el) return;
     el.focus();
@@ -78,41 +76,18 @@ export function Setup(props: SetupProps) {
   cleanup(dispose);
   return (
     <View style={TRIGGER}>
-      <View
+      <MenuButton
         ref={(r) => (trigger = r)}
         testID={props.testID}
-        role="button"
+        label={props.label()}
+        spoken={props.spoken()}
+        text={props.shown}
+        muted={props.muted()}
+        open={open()}
         disabled={props.disabled()}
-        focusable={!props.disabled()}
-        accessibilityLabel={props.label()}
-        accessibilityValue={{ text: props.spoken() }}
-        accessibilityState={{ expanded: open(), disabled: props.disabled() }}
-        hoverStyle={props.disabled() ? undefined : { backgroundColor: token("muted") }}
-        activeStyle={props.disabled() ? undefined : { opacity: 0.78 }}
-        focusVisibleStyle={props.disabled() ? undefined : { backgroundColor: token("muted") }}
-        tooltip={open() ? undefined : name.tooltip()}
+        maxWidth={props.width() > 0 ? Math.min(WIDTH, props.width()) : WIDTH}
         onPress={press}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space(1),
-          minHeight: space(8),
-          maxWidth: props.width() > 0 ? Math.min(WIDTH, props.width()) : WIDTH,
-          marginLeft: -space(2),
-          paddingHorizontal: space(2),
-          borderRadius: radius.control,
-          backgroundColor: open() ? token("muted") : undefined,
-          opacity: props.disabled() ? dim : 1,
-          ...tactile("background-color, opacity"),
-        }}
-      >
-        <Text class={props.muted() ? "text-muted-foreground" : "text-foreground"} onLayout={name.onLayout} style={{ ...small, flexShrink: 1, minWidth: 0, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
-          {props.shown()}
-        </Text>
-        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-          <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
-        </View>
-      </View>
+      />
       {open() ? (
         <Overlay
           anchor={trigger}

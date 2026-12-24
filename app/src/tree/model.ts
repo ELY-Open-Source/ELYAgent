@@ -1,4 +1,4 @@
-import { computed } from "nsh";
+import { computed, effect, untracked } from "nsh";
 import type { Machine } from "../protocol/Machine";
 import type { Session } from "../protocol/Session";
 import type { Status } from "../protocol/Status";
@@ -52,6 +52,13 @@ export const folderKey = (machine: string, dir: string) => `folder:${machine}:${
 
 /** Case folding for the title search, a code point at a time with no locale: lower, upper, then lower, so `ς`, `σ` and `Σ` fold alike, and `ß`, `ẞ` and `ss`. */
 const fold = (text: string) => Array.from(text, (c) => c.toLowerCase().toUpperCase().toLowerCase()).join("");
+/** Each session's folded title: a push replaces the session's object, so a kept object's title is as it was. */
+const folds = new WeakMap<Session, string>();
+const foldedTitle = (session: Session) => {
+  let title = folds.get(session);
+  if (title === undefined) folds.set(session, (title = fold(session.title)));
+  return title;
+};
 
 const byActivity = (a: Session, b: Session) => b.active - a.active || b.created - a.created || a.id.localeCompare(b.id);
 const pinnedFirst = (a: Session, b: Session) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || byActivity(a, b);
@@ -100,13 +107,19 @@ export const SECTION_KEY = { inbox: "section:inbox", archived: "section:archived
 
 /** A machine's sessions by folder: newest activity first among folders, pinned then newest within each. */
 function folders(sessions: readonly Session[]): { dir: string; sessions: Session[] }[] {
-  const by = new Map<string, Session[]>();
-  for (const session of [...sessions].sort(byActivity)) {
-    const list = by.get(session.dir);
-    if (list) list.push(session);
-    else by.set(session.dir, [session]);
+  const by = new Map<string, { dir: string; newest: Session; sessions: Session[] }>();
+  for (const session of sessions) {
+    const folder = by.get(session.dir);
+    if (!folder) {
+      by.set(session.dir, { dir: session.dir, newest: session, sessions: [session] });
+      continue;
+    }
+    folder.sessions.push(session);
+    if (byActivity(session, folder.newest) < 0) folder.newest = session;
   }
-  return [...by].map(([dir, list]) => ({ dir, sessions: list.sort(pinnedFirst) }));
+  const list = [...by.values()].sort((a, b) => byActivity(a.newest, b.newest));
+  for (const folder of list) folder.sessions.sort(pinnedFirst);
+  return list;
 }
 
 /** The narrowest a session row's title gets while marks beside it give way. */
@@ -152,7 +165,7 @@ export function sidebarRows(
   const at = (pad: number) => ({ pad, y: y + pad });
   const pushSession = (machine: Machine, session: Session, folder: string | null = null) => {
     const own = `${machine.id}:${session.id}`;
-    push({ kind: "session", key: `session:${own}`, machine, session, folder, ...at(0) });
+    push({ kind: "session", key: `session:${own}`, machine, session, folder, pad: 0, y });
     if (selected?.machine !== machine.id || selected.session !== session.id) return;
     if (selected.thread === "main") target = `session:${own}`;
     for (const worker of session.workers ?? []) {
@@ -162,20 +175,28 @@ export function sidebarRows(
     }
   };
   const holds = (machine: Machine, list: readonly Session[]) => selected?.machine === machine.id && list.some((s) => s.id === selected.session);
-  const kept = groups.map(({ machine, sessions }) => ({ machine, sessions: q ? sessions.filter((s) => fold(s.title).includes(q)) : sessions }));
-  const flat = (pick: (s: Session) => boolean) =>
-    kept.flatMap(({ machine, sessions }) => sessions.filter(pick).map((session) => ({ machine, session }))).sort((a, b) => byActivity(a.session, b.session));
+  type Held = { machine: Machine; session: Session };
+  const [inbox, archived]: Held[][] = [[], []];
+  const kept = groups.map(({ machine, sessions }) => {
+    const rest: Session[] = [];
+    for (const session of sessions) {
+      if (q && !foldedTitle(session).includes(q)) continue;
+      if (session.archived) archived.push({ machine, session });
+      else if (needsYou(session)) inbox.push({ machine, session });
+      else if (!run(machine.id, session)) rest.push(session);
+    }
+    return { machine, sessions, rest };
+  });
+  for (const list of [inbox, archived]) list.sort((a, b) => byActivity(a.session, b.session));
 
-  const inbox = flat(needsYou);
   if (inbox.length) {
     push({ kind: "section", key: SECTION_KEY.inbox, section: "inbox", open: true, machine: inbox[0].machine, ...at(0) });
     for (const { machine, session } of inbox) pushSession(machine, session);
   }
-  for (const { machine, sessions } of kept) {
-    const rest = sessions.filter((s) => !s.archived && !needsYou(s) && !run(machine.id, s));
+  for (const { machine, sessions, rest } of kept) {
     if (q && !rest.length) continue;
     if (groups.length > 1) push({ kind: "machine", key: `machine:${machine.id}`, machine, ...at(rows.length ? MACHINE_GAP : 0) });
-    const label = folderLabels(groups.find((g) => g.machine.id === machine.id)!.sessions.map((s) => s.dir));
+    const label = folderLabels(sessions.map((s) => s.dir));
     for (const folder of folders(rest)) {
       const key = folderKey(machine.id, folder.dir);
       const open = !collapsed.has(key);
@@ -188,7 +209,6 @@ export function sidebarRows(
       for (const session of folder.sessions) pushSession(machine, session, key);
     }
   }
-  const archived = flat((s) => Boolean(s.archived));
   if (archived.length) {
     const open = !collapsed.has(SECTION_KEY.archived);
     push({ kind: "section", key: SECTION_KEY.archived, section: "archived", open, machine: archived[0].machine, ...at(rows.length ? MACHINE_GAP : 0) });
@@ -201,15 +221,31 @@ export function sidebarRows(
 }
 
 const sameMachine = (a: Machine, b: Machine) => a.id === b.id && a.name === b.name && a.online === b.online;
-const sameRow = (a: SidebarRow, b: SidebarRow) => (Object.keys(b) as (keyof SidebarRow)[]).every((k) => k === "y" || a[k] === b[k] || (k === "machine" && sameMachine(a.machine, b.machine)));
+/** What a row shows besides what its key says and its machine. */
+const SHOWN = ["pad", "session", "folder", "label", "open"] as const;
+type Shown = Partial<Record<(typeof SHOWN)[number], unknown>>;
+const sameRow = (a: SidebarRow, b: SidebarRow) => (a.machine === b.machine || sameMachine(a.machine, b.machine)) && SHOWN.every((k) => (a as Shown)[k] === (b as Shown)[k]);
 
 /** `next` with every row whose content did not change kept as `prev`'s object, so only changed rows render again; a kept row's `y` may be old. */
 export function keepRows(prev: readonly SidebarRow[], next: readonly SidebarRow[]): SidebarRow[] {
-  const by = new Map(prev.map((r) => [r.key, r]));
-  return next.map((r) => {
-    const was = by.get(r.key);
+  let by: Map<string, SidebarRow> | undefined;
+  return next.map((r, i) => {
+    const was = prev[i]?.key === r.key ? prev[i] : (by ??= new Map(prev.map((p) => [p.key, p]))).get(r.key);
     return was && sameRow(was, r) ? was : r;
   });
+}
+
+/** Whether a row being made is new to the list, so it fades in: one of the rows the latest change brought (`added`), made with that change and not scrolled into view later. */
+export function entering(added: () => ReadonlySet<string>): (key: string) => boolean {
+  let settled: ReadonlySet<string> | null = null;
+  effect(() => {
+    const now = added();
+    queueMicrotask(() => (settled = now));
+  });
+  return (key) => {
+    const now = untracked(added);
+    return now !== settled && now.has(key);
+  };
 }
 
 const MINUTE = 60_000;

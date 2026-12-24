@@ -101,7 +101,7 @@ test("I66 property: recording takes a keystroke only with a modifier or as F1-F2
   });
 });
 
-test("I81 send key property: reads and saves settle in any order; the shown key is the last chosen one, else the stored one, else enter; its error is the last choice's failed save, else the failed read; the table's saves never set or clear it, and its saves never set or clear the table's error", async () => {
+test("I81 send key property: reads and saves settle in any order; the shown key is the last chosen one, else the stored one, else enter; a read that is refused is asked for again with the next change and nothing is saved before one brings the stored value; its error is the last read's refusal until then, else the last save's failure, else the bad value's; the table's saves never set or clear it, and its saves never set or clear the table's error", async () => {
   await forAll(300, async (rng, log) => {
     const pending: { label: string; settle: (ok: boolean) => void }[] = [];
     const stored = rng.pick<string | null>([null, "enter", "mod-enter", "space"]);
@@ -118,9 +118,14 @@ test("I81 send key property: reads and saves settle in any order; the shown key 
     };
     const s = createShortcuts(store);
     let chosen: SendKey | null = null;
-    let chosenFailed = false;
+    let state = "out" as "out" | "ok" | "refused";
+    let [refused, saved, saveFailed] = [false, false, false];
     let lastSave: { label: string; settle: (ok: boolean) => void } | null = null;
-    let readFailed = false;
+    /** A change asks for a refused read again; a choice made once the value came is saved. */
+    const changed = (choice: boolean) => {
+      if (state === "refused") state = "out";
+      else if (state === "ok" && choice) [saved, saveFailed, lastSave] = [true, false, pending.findLast((p) => p.label !== "read")!];
+    };
     let read: SendKey | null = null;
     let tableFailed = false;
     for (let step = 0; step < 14; step++) {
@@ -134,27 +139,33 @@ test("I81 send key property: reads and saves settle in any order; the shown key 
         } else s.setSend(next);
         log.push(op === 1 ? `reset (table ${tableOk ? "ok" : "fails"})` : `choose ${next}`);
         chosen = next;
-        chosenFailed = false;
-        lastSave = pending[pending.length - 1];
+        changed(true);
       } else if (op === 2) {
         const id = rng.pick(COMMANDS);
         tableOk = rng.bool();
         log.push(`assign ${id} (${tableOk ? "ok" : "fails"})`);
         s.assign(id, rng.pick([null, "mod+k", "f2"]));
         tableFailed = !tableOk;
+        changed(false);
       } else if (pending.length) {
         const [p] = pending.splice(rng.int(0, pending.length - 1), 1);
         const ok = rng.bool();
         log.push(`${p.label} ${ok ? "ok" : "fails"}`);
         p.settle(ok);
         if (p.label === "read") {
-          if (!ok || stored === "space") readFailed = true;
-          else if (stored !== null) read = stored as SendKey;
-        } else if (p === lastSave && !ok) chosenFailed = true;
+          await tick();
+          if (!ok) [state, refused] = ["refused", true];
+          else {
+            state = "ok";
+            if (stored !== null && stored !== "space") read = stored as SendKey;
+            if (chosen !== null) changed(true);
+          }
+        } else if (p === lastSave && !ok) saveFailed = true;
       }
       await tick();
       expect(s.send()).toBe(chosen ?? read ?? "enter");
-      expect(s.sendError() !== null).toBe(chosen !== null ? chosenFailed : readFailed);
+      expect(s.sendError() !== null).toBe(state !== "ok" ? refused : saved ? saveFailed : stored === "space");
+      expect(pending.filter((p) => p.label === "read").length).toBe(state === "out" ? 1 : 0);
       expect(s.error() !== null).toBe(tableFailed);
     }
   });

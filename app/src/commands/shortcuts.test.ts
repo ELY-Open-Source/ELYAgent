@@ -96,3 +96,37 @@ test("T208: the send key and a command never share a keystroke: the one set last
     expect([late, stored.send(), stored.keys("pin"), stored.keys("search"), stored.error() !== null]).toEqual([late, "mod-enter", null, "mod+g", true]);
   }
 });
+
+/** A store over `saved` whose reads of the keys in `refuse` fail. */
+const refusing = (saved: Map<string, string>, refuse: Set<string>) => ({ getItem: async (k: string) => (refuse.has(k) ? Promise.reject(new Error("busy")) : (saved.get(k) ?? null)), setItem: async (k: string, v: string) => void saved.set(k, v) });
+
+test("T212: a refused read of the send key is not one of Return: a command stored with Return keeps it, in storage too, and the failure shows until a read again before the user's next change brings the key", async () => {
+  const [table, refuse] = [JSON.stringify({ pin: "enter" }), new Set(["settings.sendKey"])];
+  const saved = new Map([["settings.shortcuts", table], ["settings.sendKey", "mod-enter"]]);
+  const s = createShortcuts(refusing(saved, refuse));
+  await tick();
+  expect([s.keys("pin"), s.sendError() !== null, saved.get("settings.shortcuts")]).toEqual(["enter", true, table]);
+  s.setSend("enter");
+  await tick();
+  expect([s.send(), s.sendError() !== null, saved.get("settings.sendKey")]).toEqual(["enter", true, "mod-enter"]);
+  refuse.clear();
+  s.assign("new", "f3");
+  await tick();
+  expect([s.send(), s.sendError(), saved.get("settings.sendKey"), s.keys("new")]).toEqual(["enter", null, "enter", "f3"]);
+});
+
+test("T212: a refused read of the table is not an empty one: a change made meanwhile is not saved over it, the failure stays, and the next change reads the table again and lands on what it holds", async () => {
+  const [table, refuse] = [JSON.stringify({ archive: "alt+x" }), new Set(["settings.shortcuts"])];
+  const saved = new Map([["settings.shortcuts", table]]);
+  const s = createShortcuts(refusing(saved, refuse));
+  s.assign("pin", "f3");
+  await tick();
+  expect([s.keys("pin"), s.error() !== null, saved.get("settings.shortcuts")]).toEqual(["f3", true, table]);
+  s.assign("new", "f4");
+  await tick();
+  expect([s.keys("pin"), s.keys("new"), s.error() !== null, saved.get("settings.shortcuts")]).toEqual(["f3", "f4", true, table]);
+  refuse.clear();
+  s.assign("search", "f6");
+  await tick();
+  expect([s.keys("archive"), s.error(), JSON.parse(saved.get("settings.shortcuts")!)]).toEqual(["alt+x", null, { archive: "alt+x", pin: "f3", new: "f4", search: "f6" }]);
+});

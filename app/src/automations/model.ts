@@ -77,13 +77,11 @@ export function weekBlocks(entries: readonly AutomationEntry[], now: number): We
     const first = Math.max(next, now);
     if (a.rule.kind === "every") {
       const step = a.rule.minutes * 60_000;
-      const runs = [first];
-      for (let at = next + Math.max(1, Math.floor((now - next) / step) + 1) * step; at < end; at += step) runs.push(at);
-      for (let i = 0; i < runs.length; ) {
-        let j = i;
-        while (j + 1 < runs.length && midnight(runs[j + 1]) === midnight(runs[i])) j++;
-        block(a, runs[i], Math.max(runs[j], runs[i] + BLOCK));
-        i = j + 1;
+      const after = next + Math.max(1, Math.floor((now - next) / step) + 1) * step;
+      for (let day = dayOf(first); day < 7; day++) {
+        const [from, to] = [midnight(now, day), midnight(now, day + 1)];
+        const run = first >= from ? first : after + Math.max(0, Math.ceil((from - after) / step)) * step;
+        if (run < to) block(a, run, Math.max(after + (Math.ceil((to - after) / step) - 1) * step, run + BLOCK));
       }
       continue;
     }

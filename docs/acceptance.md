@@ -732,3 +732,25 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - `net/core.test.tsx` A110 穷举：在途的读有 8 种回答，后面排着 0、1、3 次读，其间有无推送，共 48 种，打开 Worker 都不等后面的读。`store/props.rs` `b662_only_base64_is_left_out`：只有解得开的 base64 被换掉，换行位置不限，改一个字符就原样保留。
 - 全量：Omarchy 在最终代码上 clippy 通过，Core 44 组全过，应用 857 过、1 跳过。Mac 在第 3 轮送审的代码上同样全过，其后的修复没有在 Mac 上重跑。Windows：clippy、类型检查、store 22 项与 `core`、`pages`、`core.sessions` 三个文件的测试通过；`Flow.test.tsx` 39 条里 8 条超时（CPU 被别的程序占满），没有跑全量。
 - `[!]` 原因：审查第 3 轮未过，4 条已在其后修复、未再过审，见 `TASKS.md` T204。
+
+### 103. 10 万条消息的对话流（T205，提交 `0567228`） — `[!]`
+
+- Omarchy、应用真实引擎 release、无头，`app/src/.e2e/flow_perf.test.tsx`：每来一个事件的中位耗时，200 条 0.61 → 0.49 ms，4,000 条 2.63 → 0.55 ms，100,000 条 38.07 → 0.60 ms；含绘制的一帧，100,000 条 55.7 → 18.0 ms。10 万条约快 63 倍；200 条时画一行也要约 0.5 ms，是下限，所以没有到 100 倍。
+- 性质测试 `flow/model.props`、`flow/paging.props` 与 `flow/small.props`：裁剪、续读、计划卡与改动卡。
+- 真窗口：Mac 上消息涌入时一直跟到最新一行、旧行会丢掉；iOS 模拟器同样，截图里最后一行完整可见。Windows、Android 与真机没看。
+- 全量：Mac 与 Omarchy 应用各 900 过、1 跳过。
+- `[!]` 原因：第 3 轮剩一处例数写错，其后已改、未再审，见 `TASKS.md` T205。
+
+### 104. 界面、设置与网络的审计修复（T207、T208，提交 `e7c1f3a`） — `[!]`
+
+- 每个修过的 bug 有性质测试，编号见 `docs/invariants.md`。全量：Omarchy 应用 926 过、1 跳过；手机端 Rust 扩展 16 过，Android 两个架构与 iOS 编译通过。
+- 真窗口：设计测试在 macOS 与 iOS 模拟器上各 11/11。iOS 上从 0.1.3 起失败的一条是模拟器的拼音输入法改了测试逐字输入的字，测试改为粘贴。
+- T207 第 3 轮过审。`[!]` 原因：T208 第 3 轮剩 1 条，其后已修、未再审，见 `TASKS.md` T208。
+- 未验证：Windows 真窗口、Android 模拟器与真机。
+
+### 105. 发布流水线、打包脚本与文档（T209，提交 `166a49d`） — `[!]`
+
+- `core/tests/packaging.rs`、`installer_props.rs`、`script_props.rs`：以桩工具空跑发布脚本、安装程序结束进程的命令与 iOS 打包，Mac、Omarchy 与 Windows 都过；hub 9/9（含模拟日），tailnet 全过。
+- 文档：`AGENTS.md` 51 → 约 8 KB，`TASKS.md` 351 → 约 30 KB；删去 `docs/tasks-history.md`、用完的实验脚本与线框图，内容在 git 历史（提交 9a595aa）。
+- 未验证：新流水线真正写 GitHub 的步骤，要到下次发版。
+- `[!]` 原因：第 3 轮剩 5 条，其后已修、未再审，见 `TASKS.md` T209。

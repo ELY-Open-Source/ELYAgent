@@ -20,7 +20,7 @@ import { columnPadX, content, lines, radius, row, space, type } from "../ui/toke
 import { agentChoices, agentKey, canSend, DEFAULT_LEVEL, draftPermission, formatAgentChoice, modelChoicesForAgent, offersPlan, PERMISSIONS, pickAgent, pickLevel, pickWorkflow, spokenAgentChoice, workflowChoices } from "./model";
 import { GoalControl } from "./GoalControl";
 import { Picker } from "./Picker";
-import { attachSize, Chips, fileChip, skillChip, FRAME, textSize, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
+import { attachSize, Chips, fileChip, skillChip, pastFrame, IMAGES, imageCount, pickImages, type Chip } from "./Attachments";
 import { ContextRing } from "./ContextRing";
 import { Queue } from "./Queue";
 import { mention, menuWord, slashOpen, Suggest, type Skills, type SkillsState } from "./Suggest";
@@ -298,7 +298,7 @@ export function Composer(props: ComposerProps) {
   const outgoing = (list: readonly Chip[]) => list.filter((c) => c.attach.kind !== "file" || !c.attach.path.endsWith("/"));
   const noImage = () => chips().some((c) => c.attach.kind === "image") && mainCaps()?.image === false;
   const attached = computed(() => attachSize(outgoing(chips())));
-  const overFrame = computed(() => attached() + textSize(text()) > FRAME);
+  const overFrame = computed(() => pastFrame(text(), attached()));
   const attachErrors = () => [
     ...(noImage() ? [t("composer.attach.no_image")] : []),
     ...(overFrame() ? [t("composer.attach.frame")] : []),
@@ -331,10 +331,10 @@ export function Composer(props: ComposerProps) {
     const d = dismissed();
     if (d && (d.key !== props.sessionKey() || d.text !== text() || menuWord(text(), cursor(), written(chips()), null)?.start !== d.start)) dismissed.set(null);
   });
-  const at = () => {
+  const at = computed(() => {
     const d = dismissed();
     return menuWord(text(), cursor(), written(chips()), d && d.key === props.sessionKey() ? d : null);
-  };
+  });
   /** The skills of the machine and folder `props.skills` names, asked when the text starts with "/" and again when that source changes; none while the source is null. */
   const skillState = signal<SkillsState>("loading");
   const skillSource = computed(() => (props.skills && text().startsWith("/") ? props.skills.source() : null));

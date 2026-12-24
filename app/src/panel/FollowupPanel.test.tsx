@@ -229,3 +229,29 @@ test("T207: the follow-up's picked model and level outlive a tab switch and a cl
   await app.press("id:followup-ask");
   await app.waitUntil(() => app.accessibility("id:last-pick")?.label === JSON.stringify({ model: "m2", level: "high" }));
 });
+
+test("T211: a question past one 8 MiB frame goes nowhere by the send key or Return, stays in the input and says why, as in the message input; one that fits is sent by either", async () => {
+  const app = await open("./Asks.props.fixture.tsx", { width: 440, height: 600, platform: "windows" });
+  await app.waitFor("id:followup-input");
+  const asked = () => JSON.parse(app.accessibility("id:asked")!.label!) as number[];
+  const held = () => (app.value("id:followup-input") ?? "").length;
+  const type = async (count: number) => {
+    await app.host.send("text", { unit: "文", count });
+    await app.waitUntil(() => held() === count);
+  };
+  const [over, fits] = [Math.ceil((8 * 1024 * 1024) / 3), Math.floor((8 * 1024 * 1024 - 8 * 1024) / 3)];
+  await app.type("id:followup-input", "x");
+  await type(over);
+  await app.keyboard.press("enter");
+  await app.press("id:followup-ask").catch(() => {});
+  await app.wait(50);
+  expect([asked(), held(), app.shows("id:followup-too-long")]).toEqual([[], over, true]);
+  await type(fits);
+  expect(app.shows("id:followup-too-long")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => asked().length === 1 && held() === 0);
+  await type(fits);
+  await app.press("id:followup-ask");
+  await app.waitUntil(() => asked().length === 2 && held() === 0);
+  expect(asked()).toEqual([fits, fits]);
+}, 60_000);

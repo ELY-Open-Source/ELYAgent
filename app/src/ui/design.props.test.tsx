@@ -446,7 +446,8 @@ test("T136: on a real window the @ menu opens for the word the caret sits in mid
   const run = await real();
   if (run === "headless") return;
   const app = await open("../composer/Extras.fixture.tsx", run === "desktop" ? { width: 720, height: 640 } : {});
-  await app.type("id:composer-input", "see @src later");
+  // Pasted: typed letters go through the device's input method, and a pinyin keyboard makes another word of "src".
+  await app.paste("id:composer-input", { text: "see @src later" });
   await app.waitUntil(() => !app.shows("id:composer-suggest:file"));
   for (let i = 0; i < " later".length; i++) await app.keyboard.press("left");
   await app.waitFor("id:suggest:src/main.rs");

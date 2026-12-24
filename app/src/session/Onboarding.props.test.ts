@@ -1,10 +1,13 @@
 import { expect, test } from "nsh/test";
 import { forAll } from "../prop";
+import { tally } from "../tally";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import { canEnableAgent } from "../settings/agents";
 import { agentStatus } from "./Onboarding";
 
 test("I67 property: an agent's first-run state is the first that holds of checking, needs sign-in (as the agents page offers it), unusable, off and ready, and ready ones are ones the composer can use", async () => {
+  const states = ["agents.checking", "onboard.agent.login", "agents.fit.unusable", "onboard.agent.off", "onboard.agent.ready"] as const;
+  const seen = tally(...states, "a login only the self-check tells of", "a ready one the composer can use");
   await forAll(2000, (rng, log) => {
     const stream = rng.pick([null, "pass", "fail"] as const);
     const info = {
@@ -31,5 +34,9 @@ test("I67 property: an agent's first-run state is the first that holds of checki
     const got = agentStatus(info).key;
     expect(got).toBe(holds.find(([, on]) => on)![0]);
     if (got === "onboard.agent.ready" && info.found) expect(canEnableAgent(info)).toBe(true);
+    for (const state of states) seen.saw(state, got === state);
+    seen.saw("a login only the self-check tells of", got === "onboard.agent.login" && !info.login);
+    seen.saw("a ready one the composer can use", got === "onboard.agent.ready" && canEnableAgent(info));
   });
+  seen.all();
 });

@@ -3,7 +3,7 @@ import { headAfter, NO_HEAD } from "../net/core";
 import { forAll, type Rng } from "../prop";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolFacts, toolView, trimAt, type Block, type Row } from "./model";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolFacts, toolTitle, toolView, trimAt, type Block, type Row } from "./model";
 
 /** A thread of random events: user messages open numbered turns (or none, as in old threads), a running status may open a retry turn. */
 function thread(rng: Rng, n: number): ThreadEvent[] {
@@ -238,3 +238,77 @@ test("T165 property: an edit's row counts the lines marked removed and added in 
     expect(toolFacts({ tool: tool([...files].reverse()), start: 0, end: 0 })).toEqual({ type: "diff", added, removed });
   });
 }, 120_000);
+
+test("I59 property: events added at the end leave every block they do not change the same object, so what is on screen is not built again", async () => {
+  let kept = 0;
+  await forAll(300, (rng, log) => {
+    const all = thread(rng, rng.int(2, 60));
+    const cache = new BlockCache();
+    let n = rng.int(1, all.length - 1);
+    let was = cache.update(all.slice(0, n));
+    while (n < all.length) {
+      n = rng.int(n + 1, Math.min(all.length, n + 4));
+      log.push(`to ${n}`);
+      const now = cache.update(all.slice(0, n));
+      const old = new Map(was.map((b) => [b.key, b]));
+      for (const b of now) {
+        const before = old.get(b.key);
+        if (!before || JSON.stringify(before) !== JSON.stringify(b)) continue;
+        kept++;
+        expect([b.key, before === b]).toEqual([b.key, true]);
+      }
+      expect(cache.update(all.slice(0, n)) === now).toBe(true);
+      was = now;
+    }
+  });
+  expect(kept > 1000).toBe(true);
+});
+
+test("I59 property: a tool call's title is one line: its own when it is one, else the first line with text of its description, of the title, or the fallback", async () => {
+  await forAll(1500, (rng, log) => {
+    const part = () => rng.pick(["", " ", "Run it", "  ls -la  ", "`x`", "\t"]);
+    const lines = () => Array.from({ length: rng.int(1, 4) }, part).join(rng.pick(["\n", "\r\n", "\r"]));
+    const title = rng.pick([null, undefined, lines(), lines(), part()]);
+    const description = rng.pick([undefined, 7, lines(), lines()]);
+    const input = rng.pick([null, "text", [1], { description }, { description }, { description }]);
+    log.push(JSON.stringify([title, input]));
+    const shown = toolTitle({ id: "t", title, input } as unknown as Tool, "Tool");
+    const first = (text: unknown) => (typeof text === "string" ? text.split(/\r\n|\r|\n/).map((l) => l.trim()).find((l) => l) : undefined);
+    const own = typeof title === "string" && !/[\r\n]/.test(title) ? title.trim() : "";
+    const said = input && typeof input === "object" && !Array.isArray(input) ? first((input as { description?: unknown }).description) : undefined;
+    expect(shown).toBe(own || said || first(title) || "Tool");
+    expect(/[\r\n]/.test(shown)).toBe(false);
+  });
+});
+
+test("I59 property: an opened tool call shows its terminal, else a string output, else its text blocks but for the description, else the output as JSON; other blocks never mix into it", async () => {
+  const seen = new Map<string, number>();
+  await forAll(2000, (rng, log) => {
+    const kind = rng.pick(["execute", "read", "search"] as const);
+    const description = rng.pick([null, "Lists the folder"]);
+    const texts = Array.from({ length: rng.int(0, 3) }, () => rng.pick(["Lists the folder", "one", "two\nlines"]));
+    const other = Array.from({ length: rng.int(0, 2) }, () => rng.pick([{ type: "content", content: { type: "image", data: "IMAGE" } }, { type: "terminal", terminalId: "TERMINAL" }, { type: "content", content: { type: "resource_link", uri: "LINK" } }]));
+    const content: unknown[] = [...texts.map((text) => ({ type: "content", content: { type: "text", text } })), ...other];
+    if (rng.bool()) content.reverse();
+    const output = rng.pick([null, null, "raw text", { duration: 3 }, { exit_code: 0 }, [1, 2], 5]);
+    const terminal = kind === "execute" ? rng.pick([null, null, "$ ls"]) : null;
+    const tool = { id: "t", kind, status: "completed", input: { command: "ls", ...(description ? { description } : {}) }, content, output, terminal } as unknown as Tool;
+    log.push(JSON.stringify([kind, content, output, terminal]));
+    const kept = content.flatMap((b) => {
+      const c = (b as { content?: { type?: string; text?: string } }).content;
+      return c?.type === "text" && c.text !== description ? [c.text!] : [];
+    });
+    const only = JSON.stringify(output) === '{"exit_code":0}';
+    const [from, want] = terminal ? ["terminal", terminal] : typeof output === "string" ? ["string", output] : kept.length ? ["blocks", kept.join("\n")] : output !== null && !only ? ["json", JSON.stringify(output, null, 2)] : ["none", null];
+    seen.set(from, (seen.get(from) ?? 0) + 1);
+    const view = toolView(tool);
+    if (kind !== "execute" && want === null) {
+      expect(view.type).toBe("raw");
+      return;
+    }
+    const text = view.type === "command" ? (view.output?.text ?? null) : view.type === "result" ? view.text.text : `a ${view.type} view`;
+    expect(text).toBe(want);
+    if (view.type === "command") expect(view.exit).toBe(only ? 0 : null);
+  });
+  expect([...seen.values()].every((n) => n > 50) && seen.size === 5).toBe(true);
+});

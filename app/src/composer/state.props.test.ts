@@ -1,6 +1,7 @@
 import { effect, signal } from "nsh";
 import { expect, test } from "nsh/test";
 import { forAll } from "../prop";
+import { tally } from "../tally";
 import { fileChip, type Chip } from "./Attachments";
 import { createComposerState, DRAFT_SAVE_MS, type ComposerState } from "./state";
 import { mention, trigger } from "./Suggest";
@@ -10,6 +11,7 @@ const FLAGS = ["Sending", "Stopping", "PendingConfig", "PendingQueue"] as const;
 const BOOLS = ["PendingGoal", "PendingSwarm"] as const;
 
 test("I63 property: drafts, in-flight locks, queue errors, attachments and photo picks stay with their machine and session; a stale token never clears a newer lock; pruning drops only the pruned sessions' drafts and picks", async () => {
+  const seen = tally("a stale token against a newer lock", "a draft pruned", "a draft kept as others go", "a photo pick pruned", "a clear for a draft that changed since", "a clear for a draft as it was", "a file reference no longer named");
   await forAll(400, (rng, log) => {
     const state = createComposerState();
     const call = state as unknown as Record<string, (...args: unknown[]) => unknown>;
@@ -43,12 +45,16 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
     const chips = new Map<string, Chip[]>();
     const picks: { key: string; live: boolean; handle: { live: () => boolean; end: () => void } }[] = [];
     for (let step = 0; step < 40; step++) {
+      const was = new Map(KEYS.map((key) => [key, { draft: state.draft(key), files: files(state.chips(key)) }]));
+      /** Situations this step may have reached, read off the state once it is held to the model. */
+      const met: [Parameters<typeof seen.saw>[0], () => unknown][] = [];
       const k = rng.pick(KEYS);
       const op = rng.int(0, 8);
       if (op === 0) {
         const v = rng.pick(["", "t0", "t1", "t2", "@a.txt"]);
         state.setDraft(k, v);
         write(k, v);
+        met.push(["a file reference no longer named", () => files(state.chips(k)) < was.get(k)!.files]);
         log.push(`draft ${k}=${v}`);
       } else if (op === 1) {
         if (rng.bool() || !gens.length) {
@@ -57,14 +63,24 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
           continue;
         }
         const g = rng.pick(gens);
+        const moved = state.draftGen(g.key) !== g.gen;
+        const before = was.get(g.key)!.draft;
+        met.push(["a clear for a draft as it was", () => before && state.draft(g.key) === ""]);
+        met.push(["a clear for a draft that changed since", () => before && moved && state.draft(g.key) === before]);
         state.clearDraftIf(g.key, g.gen);
         if ((versions.get(g.key) ?? 0) === g.version) write(g.key, "");
         log.push(`clearIf ${g.key} at ${g.version}`);
       } else if (op === 2) {
         const prefix = rng.pick(["m1:", "m2:", "new:"]);
         const keep = rng.bool() ? new Set(KEYS.filter(() => rng.bool())) : undefined;
+        const held = KEYS.filter((key) => was.get(key)!.draft);
+        const live = picks.filter((p) => p.handle.live());
         state.prunePrefix(prefix, keep);
         const dropped = (key: string) => key.startsWith(prefix) && !keep?.has(key);
+        const gone = () => held.some((key) => !state.draft(key));
+        met.push(["a draft pruned", gone]);
+        met.push(["a draft kept as others go", () => gone() && held.some((key) => key.startsWith(prefix) && state.draft(key))]);
+        met.push(["a photo pick pruned", () => live.some((p) => !p.handle.live())]);
         for (const key of [...drafts.keys()]) if (dropped(key)) drafts.delete(key);
         for (const key of [...chips.keys()]) if (dropped(key)) chips.delete(key);
         for (const key of [...versions.keys()]) if (dropped(key)) versions.delete(key);
@@ -81,6 +97,10 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
         const b = rng.pick(held);
         call[`end${f}`](k, b.tok);
         const model = (FLAGS as readonly string[]).includes(f) ? flags.get(f)! : bools.get(f)!;
+        met.push(["a stale token against a newer lock", () => {
+          const lock = (call[f.charAt(0).toLowerCase() + f.slice(1)]() as ReadonlyMap<string, number | { token: number }>).get(k);
+          return lock !== undefined && (typeof lock === "number" ? lock : lock.token) > b.tok;
+        }]);
         if (model.get(k)?.id === b.id) model.delete(k);
         log.push(`end${f} ${k} begin ${b.id}`);
       } else if (op === 5) {
@@ -120,13 +140,16 @@ test("I63 property: drafts, in-flight locks, queue errors, attachments and photo
         expect(state.chips(key)).toEqual(chips.get(key) ?? []);
       }
       for (const p of picks) expect(p.handle.live()).toBe(p.live);
+      for (const [name, reached] of met) seen.saw(name, reached());
     }
   });
+  seen.all();
 });
 
 const FILES = ["a", "ab", "a.b", "b"];
 
 test("I79 reference property: through typing, picks, deletions, pastes, replaced drafts and sends in flight, the references are exactly the files picked and written in the text ever since", async () => {
+  const seen = tally("a file picked", "a reference typed away", "a reference deleted", "a reference replaced", "words pasted at once", "a send lands on the draft it took", "a send lands after a change");
   await forAll(400, (rng, log) => {
     const state = createComposerState();
     const k = "m:s";
@@ -143,32 +166,40 @@ test("I79 reference property: through typing, picks, deletions, pastes, replaced
     const paths = () => state.chips(k).flatMap((c) => (c.attach.kind === "file" ? [c.attach.path] : []));
     for (let step = 0; step < 30; step++) {
       const text = state.draft(k);
+      const before = paths();
+      let met: [Parameters<typeof seen.saw>[0], () => unknown][] = [];
+      const fewer = () => paths().length < before.length;
       const op = rng.int(0, 5);
       if (op === 0) {
         const p = rng.pick(FILES);
         const base = `${text}${text && !/\s$/.test(text) ? " " : ""}@`;
         if (!paths().includes(p)) state.setChips(k, [...state.chips(k), fileChip(p)]);
         picked.add(p);
+        met = [["a file picked", () => !before.includes(p) && paths().includes(p)]];
         write(mention(base, trigger(base, base.length, paths())!, p).text);
         log.push(`pick ${p}`);
       } else if (op === 1) {
         const typed = Array.from({ length: rng.int(1, 6) }, () => rng.pick(["a", "b", ".", " ", "@", "@a", "@ab "])).join("");
         write(text + typed);
+        met = [["a reference typed away", fewer], ["words pasted at once", () => /\S\s+\S/.test(state.draft(k).slice(text.length))]];
         log.push(`type ${JSON.stringify(typed)}`);
       } else if (op === 2) {
         const a = rng.int(0, text.length);
         const b = rng.int(a, text.length);
         write(text.slice(0, a) + text.slice(b));
+        met = [["a reference deleted", fewer]];
         log.push(`delete ${a}-${b}`);
       } else if (op === 3) {
         const next = Array.from({ length: rng.int(0, 4) }, () => rng.pick(["x", "@a", "@b", "@a.b", "@ab"])).join(" ");
         write(next);
+        met = [["a reference replaced", fewer]];
         log.push(`replace ${JSON.stringify(next)}`);
       } else if (op === 4 || !sends.length) {
         sends.push({ gen: state.draftGen(k), version, ids: state.chips(k).map((c) => c.id) });
         log.push("send");
       } else {
         const s = sends.splice(rng.int(0, sends.length - 1), 1)[0];
+        met = [state.draftGen(k) === s.gen ? ["a send lands on the draft it took", () => text && state.draft(k) === ""] : ["a send lands after a change", () => text && state.draft(k) === text]];
         state.clearDraftIf(k, s.gen);
         if (s.version === version) {
           version++;
@@ -179,8 +210,10 @@ test("I79 reference property: through typing, picks, deletions, pastes, replaced
       }
       expect(new Set(paths())).toEqual(picked);
       expect(paths().length).toBe(picked.size);
+      for (const [name, reached] of met) seen.saw(name, reached());
     }
   });
+  seen.all();
 });
 
 /** Timers that run only when the test moves the time. */
@@ -199,7 +232,7 @@ function fakeTime() {
       d.run();
     }
   };
-  return { advance, drop: () => due.clear(), restore: () => ((globalThis.setTimeout = real.set), (globalThis.clearTimeout = real.clear)) };
+  return { advance, waiting: () => due.size, drop: () => due.clear(), restore: () => ((globalThis.setTimeout = real.set), (globalThis.clearTimeout = real.clear)) };
 }
 
 const settle = async () => {
@@ -207,17 +240,23 @@ const settle = async () => {
 };
 
 test("I82 draft property: memory, the stored drafts and what reaches storage follow the model through typing, sends that create a session, move away or fail, the new-session draft set aside and the machine changed, quits, crashes, unreadable keys and full session lists", async () => {
+  const seen = tally("typed before the read is in", "a key that cannot be read", "a send that creates a session", "a send of a listed session", "a send whose draft moved away", "a send that fails", "a stored draft written again while it is sent", "set aside while sending", "set aside", "the machine changed", "a quit with a change unsaved", "a crash with a change unsaved", "a list without a stored session");
   const time = fakeTime();
   try {
     await forAll(400, async (rng, log) => {
       const disk = new Map<string, string>([["other", "x"]]);
       for (const k of ["m:a", "m:b", "m:new", "n:new"]) if (rng.bool()) disk.set(`draft:${k}`, `old ${k}`);
       let broken: string | null = null;
+      /** The key whose read last failed. */
+      let refused: string | null = null;
       const reads = new Map<string, number>();
       const store = {
         getItem: async (k: string) => {
           reads.set(k, (reads.get(k) ?? 0) + 1);
-          if (k === broken) throw new Error("unreadable");
+          if (k === broken) {
+            refused = k;
+            throw new Error("unreadable");
+          }
           return disk.get(k) ?? null;
         },
         setItem: async (k: string, v: string) => void disk.set(k, v),
@@ -274,9 +313,12 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
           if (sk && !memory.has(key) && want.has(sk)) (memory.set(key, want.get(sk)!), origin.set(key, sk));
         }
       };
+      /** The machine the state last read, and the situations this step may have reached, read off the state and the disk once they are held to the model. */
+      let asked: string | null = null;
+      let met: [Parameters<typeof seen.saw>[0], () => unknown][] = [];
       let current: unknown = null;
       const open = () => {
-        const st = createComposerState({ store, machine: () => (view(), machine) });
+        const st = createComposerState({ store, machine: () => (view(), (asked = machine)) });
         current = st;
         effect(() => {
           view();
@@ -290,19 +332,29 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
         const listed = [...disk.keys()].filter((k) => k.startsWith("draft:"));
         for (const k of listed) known.add(k);
         reads.clear();
+        refused = null;
         state = open();
         moved();
         memory.clear();
         origin.clear();
         for (const [k, v] of disk) if (k.startsWith("draft:") && k !== broken) want.set(k, v);
+        let early: string | null = null;
+        let unread = false;
         if (broken) want.delete(broken);
         if (rng.bool()) {
-          const key = rng.pick(keys());
+          const key = (early = rng.pick(keys()));
           log.push(`early ${key}`);
+          unread = reads.size === 0;
           type(key, "early");
         }
         await settle();
         expect([...reads].sort()).toEqual(listed.map((k) => [k, 1]).sort());
+        seen.saw("a key that cannot be read", refused !== null && !keys().some((k) => home(k) === refused && state.draft(k)));
+        if (early) {
+          const at = home(early);
+          expect(state.draft(early)).toBe("early");
+          seen.saw("typed before the read is in", unread && at && at !== broken && reads.has(at));
+        }
         restored();
       };
       log.push(`start ${machine}`);
@@ -323,6 +375,8 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
           const o = origin.get(key);
           const held = o && want.get(o) === memory.get(key) ? o : null;
           const text = memory.get(key) ?? "";
+          const before = state.draft(key);
+          const kept = held !== null && disk.has(held);
           const n = held ? (writes.get(held) ?? 0) : 0;
           const gen = state.draftGen(key);
           const tok = state.beginSending(key);
@@ -338,6 +392,8 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
             log.push("set aside while sending");
             rev++;
             aside();
+            const apart = before && state.sending().has(key) && state.draft(key) === "";
+            met.push(["set aside while sending", () => apart]);
             if (rng.bool()) {
               const later = rng.pick(["later", text || "later"]);
               log.push(`type ${fresh()} ${JSON.stringify(later)}`);
@@ -355,12 +411,18 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
             log.push(`moved to ${machine}`);
             moved();
           }
-          if (outcome !== "fails") {
+          if (outcome === "fails") met.push(["a send that fails", () => before && state.draft(key) === before && !state.sending().has(key)]);
+          else {
+            met.push(["a stored draft written again while it is sent", () => kept && disk.has(held!)]);
+            met.push(["a send whose draft moved away", () => !ok && kept && !disk.has(held!) && home(key) !== held && state.draft(key) === before]);
             state.dropSent(key);
             if (held && (writes.get(held) ?? 0) === n) (want.delete(held), changed.delete(held), stored.delete(held));
           }
           if (ok) {
+            const full = state.draft(key);
             state.clearDraftIf(key, gen);
+            const cleared = full && state.draft(key) === "";
+            met.push([key.startsWith("new:") ? "a send that creates a session" : "a send of a listed session", () => cleared]);
             memory.delete(key);
           }
           if (created && late) aside();
@@ -368,10 +430,14 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
         } else if (op === 3) {
           machine = rng.pick(["m", "n", null]);
           log.push(`machine ${machine}`);
+          const from = asked;
+          met.push(["the machine changed", () => asked !== from && state.draft(fresh())]);
           moved();
         } else if (op === 4) {
           log.push("set aside");
           const old = fresh();
+          const before = state.draft(old);
+          met.push(["set aside", () => before && state.draft(old) === ""]);
           rev++;
           state.forget(old);
           memory.delete(old);
@@ -388,6 +454,8 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
         } else if (op === 6) {
           const live = new Set(["m:a", "m:b"].filter(() => rng.bool()));
           log.push(`listed ${[...live]}`);
+          const had = ["draft:m:a", "draft:m:b"].filter((k) => disk.has(k));
+          met.push(["a list without a stored session", () => had.some((k) => !disk.has(k))]);
           state.prunePrefix("m:", live);
           await settle();
           for (const k of ["m:a", "m:b"]) {
@@ -400,10 +468,16 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
         } else {
           const quit = op === 7;
           log.push(quit ? "quit" : "crash");
+          const waiting = time.waiting();
           if (quit) {
             await state.flushAll();
             due(true);
-          } else changed.clear();
+            const written = waiting > 0 && time.waiting() === 0;
+            met.push(["a quit with a change unsaved", () => written]);
+          } else {
+            changed.clear();
+            met.push(["a crash with a change unsaved", () => waiting]);
+          }
           time.drop();
           want.clear();
           for (const [k, v] of stored) want.set(k, v);
@@ -415,8 +489,11 @@ test("I82 draft property: memory, the stored drafts and what reaches storage fol
         for (const k of keys()) expect([k, state.draft(k)]).toEqual([k, memory.get(k) ?? ""]);
         expect([...disk].filter(([k]) => k.startsWith("draft:")).sort()).toEqual([...stored].sort());
         expect(disk.get("other")).toBe("x");
+        for (const [name, reached] of met) seen.saw(name, reached());
+        met = [];
       }
     });
+    seen.all();
   } finally {
     time.restore();
   }

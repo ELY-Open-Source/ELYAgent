@@ -120,7 +120,8 @@ export function AgentModelsDrawer(props: AgentModelsDrawerProps) {
                     testID={`agent-model-${props.id}-${untracked(model).id}`}
                     accessibilityLabel={modelSpoken(props.catalog(), model().id)}
                     checked={() => model().enabled}
-                    disabled={() => props.busy() || !props.isExpanded()}
+                    disabled={() => !props.isExpanded()}
+                    busy={props.busy}
                     onChange={(on) => props.onModel(untracked(model).id, on)}
                   />
                 ) : null}

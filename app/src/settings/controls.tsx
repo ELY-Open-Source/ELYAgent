@@ -291,6 +291,8 @@ export type ToggleSwitchProps = {
   testID?: string;
   checked: () => boolean;
   disabled?: () => boolean;
+  /** Its change is on the way: it takes no press and looks disabled, but keeps the focus, which NSH takes from a disabled view. */
+  busy?: () => boolean;
   accessibilityLabel: string;
   accessibilityHint?: string;
   onChange: (next: boolean) => void;
@@ -314,7 +316,8 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
     });
   });
 
-  const off = () => Boolean(props.disabled?.());
+  const disabled = () => Boolean(props.disabled?.());
+  const off = () => disabled() || Boolean(props.busy?.());
   const on = () => props.checked();
   const trackBg = () => (on() ? token("accent") : colorScheme() === "dark" ? token("background") : token("muted"));
   const knobBg = () => (on() ? token("accent-foreground") : colorScheme() === "dark" ? token("muted-foreground") : token("card"));
@@ -323,12 +326,12 @@ export function ToggleSwitch(props: ToggleSwitchProps) {
     <View
       testID={props.testID}
       role="switch"
-      focusable={!off()}
-      disabled={off()}
+      focusable={!disabled()}
+      disabled={disabled()}
       hitSlop={platform.desktop ? 4 : 10}
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={props.accessibilityHint}
-      accessibilityState={{ checked: on(), disabled: off() }}
+      accessibilityState={{ checked: on(), disabled: disabled(), busy: Boolean(props.busy?.()) }}
       onPress={() => {
         if (!off()) props.onChange(!on());
       }}
@@ -660,65 +663,66 @@ export function TogglePill(props: TogglePillProps) {
   const asMenu = () => Boolean(props.menuMode?.());
 
   return (
-    <View
-      ref={props.ref}
-      testID={props.testID}
-      role={asMenu() ? "button" : "checkbox"}
-      accessibilityLabel={props.label}
-      accessibilityState={asMenu() ? { expanded: Boolean(props.expanded?.()), disabled: off() } : { checked: on(), disabled: off() }}
-      disabled={off()}
-      focusable={!off()}
-      hitSlop={platform.desktop ? undefined : 4}
-      onLayout={props.onLayout}
-      onPress={() => {
-        if (off()) return;
-        if (asMenu()) props.onMenuPress?.();
-        else props.onChange(!on());
-      }}
-      activeStyle={!off() ? press() : undefined}
-      focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 1 }}
-      style={{
-        height: row.control,
-        justifyContent: "center",
-        borderRadius: radius.control,
-        opacity: props.shellOpacity ? props.shellOpacity() : off() ? dim : 1,
-        ...tactile("opacity, transform"),
-      }}
-    >
+    <View style={{ opacity: props.shellOpacity ? props.shellOpacity() : off() ? dim : 1, ...tactile("opacity") }}>
       <View
-        hoverStyle={!off() ? { backgroundColor: rowHover() } : undefined}
+        ref={props.ref}
+        testID={props.testID}
+        role={asMenu() ? "button" : "checkbox"}
+        accessibilityLabel={props.label}
+        accessibilityState={asMenu() ? { expanded: Boolean(props.expanded?.()), disabled: off() } : { checked: on(), disabled: off() }}
+        disabled={off()}
+        focusable={!off()}
+        hitSlop={platform.desktop ? undefined : 4}
+        onLayout={props.onLayout}
+        onPress={() => {
+          if (off()) return;
+          if (asMenu()) props.onMenuPress?.();
+          else props.onChange(!on());
+        }}
+        activeStyle={!off() ? press() : undefined}
+        focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 1 }}
         style={{
-          height: PILL_CHECK_H,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space(1),
-          paddingHorizontal: space(2),
+          height: row.control,
+          justifyContent: "center",
           borderRadius: radius.control,
-          ...tactile("background-color"),
+          ...tactile("opacity, transform"),
         }}
       >
         <View
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
+          hoverStyle={!off() ? { backgroundColor: rowHover() } : undefined}
           style={{
-            width: PILL_DOT,
-            height: PILL_DOT,
-            borderRadius: PILL_DOT / 2,
-            backgroundColor: on() ? token("accent") : token("ely-led-off"),
+            height: PILL_CHECK_H,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space(1),
+            paddingHorizontal: space(2),
+            borderRadius: radius.control,
             ...tactile("background-color"),
           }}
-        />
-        <Text
-          class={on() ? "text-foreground" : "text-muted-foreground"}
-          style={{
-            fontSize: type.small.size,
-            lineHeight: type.small.line,
-            fontWeight: on() ? type.smallStrong.weight : type.small.weight,
-            numberOfLines: 1,
-          }}
         >
-          {props.label}
-        </Text>
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={{
+              width: PILL_DOT,
+              height: PILL_DOT,
+              borderRadius: PILL_DOT / 2,
+              backgroundColor: on() ? token("accent") : token("ely-led-off"),
+              ...tactile("background-color"),
+            }}
+          />
+          <Text
+            class={on() ? "text-foreground" : "text-muted-foreground"}
+            style={{
+              fontSize: type.small.size,
+              lineHeight: type.small.line,
+              fontWeight: on() ? type.smallStrong.weight : type.small.weight,
+              numberOfLines: 1,
+            }}
+          >
+            {props.label}
+          </Text>
+        </View>
       </View>
     </View>
   );

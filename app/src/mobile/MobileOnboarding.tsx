@@ -23,6 +23,7 @@ import { BackKey } from "../session/BackKey";
 import { Icon } from "../ui/kit";
 import { duration, NUDGE, slide, tactile } from "../ui/motion";
 import { content, icon, space, type } from "../ui/tokens";
+import { across, FILL, Ground } from "./layers";
 import { createSwipeLayer } from "./MobileShell";
 
 type Method = "cloudflare" | "tailscale";
@@ -286,11 +287,7 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
       class="bg-background"
       onLayout={(e) => area.set(e.bounds.size)}
       style={{
-        position: "absolute",
-        top: 0,
-        right: 0,
-        bottom: 0,
-        left: 0,
+        ...FILL,
         zIndex: 40,
         opacity: exitCover,
         pointerEvents: completing() ? "none" : "auto",
@@ -311,11 +308,7 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
             pointerEvents: step() === null && wanted() === null && !completing() ? "auto" : "none",
             translate: [
               !reduceMotion() && detailSwipe.dragging()
-                ? detailSwipe.x.interpolate({
-                    inputRange: [0, width()],
-                    outputRange: [-NUDGE, 0],
-                    extrapolate: "clamp",
-                  })
+                ? across(detailSwipe.x, width(), -NUDGE, 0)
                 : 0,
               0,
             ],
@@ -412,30 +405,17 @@ export function MobileOnboarding(props: MobileOnboardingProps) {
             onPanStart={onDetailPanStart}
             onPanEnd={onDetailPanEnd}
             style={{
-              position: "absolute",
-              top: 0,
-              right: 0,
-              bottom: 0,
-              left: 0,
+              ...FILL,
               zIndex: 2,
               opacity: detailSwipe.cover,
               pointerEvents: completing() || detailSwipe.closing() || detailClosing() ? "none" : "auto",
               translate: [
-                detailSwipe.x.interpolate({
-                  inputRange: [0, width()],
-                  outputRange: [0, width()],
-                  extrapolate: "clamp",
-                }),
+                across(detailSwipe.x, width(), 0, width()),
                 0,
               ],
             }}
           >
-            <View
-              accessibilityElementsHidden={true}
-              importantForAccessibility="no-hide-descendants"
-              class="bg-background"
-              style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" }}
-            />
+            <Ground />
             <View
               testID="onboarding-edge"
               accessibilityElementsHidden={true}

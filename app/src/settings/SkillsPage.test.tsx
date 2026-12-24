@@ -18,6 +18,12 @@ const ready = async () => {
   return app;
 };
 
+/** The skill's switch takes a press: it is neither off nor waiting for Core. */
+const can = (app: App, path: string) => {
+  const at = app.accessibility(`id:skill-toggle:${path}`)!;
+  return !at.disabled && !at.busy;
+};
+
 test("skills group by source, the user's first and then each folder, with name, problem and switch; only a folder has a heading (T132, T192)", async () => {
   const app = await ready();
   const top = (id: string) => app.layout(`id:${id}`)!.y;
@@ -38,7 +44,7 @@ test("a switch reads the list again once Core answers; until then the row stays 
   await app.press(`id:skill-toggle:${APP_REVIEW}`);
   await app.wait(100);
   expect(on(app, APP_REVIEW)).toBe("true");
-  expect(app.enabled("id:skill-toggle:/work/api/.agents/skills/lint")).toBe(false);
+  expect(can(app, "/work/api/.agents/skills/lint")).toBe(false);
   await app.host.send("release");
   await app.waitUntil(() => on(app, USER_REVIEW) === "false");
   expect(on(app, APP_REVIEW)).toBe("false");
@@ -55,7 +61,7 @@ test("a failed switch says why on its row, through the list read after it, until
   await app.press(`id:skill-toggle:${LINT}`);
   await app.waitFor(`id:skill-error:${LINT}`);
   await app.waitUntil(() => log(app) === "log:list:local|switch:local:lint:false|list:local");
-  await app.waitUntil(() => app.enabled(`id:skill-toggle:${LINT}`));
+  await app.waitUntil(() => can(app, `${LINT}`));
   expect(app.count(`id:skill-error:${LINT} >> text:write skills.json: disk full`)).toBe(1);
   expect(app.count(`id:skill-error:${LINT} >> text:Request failed`)).toBe(1);
   expect(on(app, LINT)).toBe("true");
@@ -69,11 +75,11 @@ test("a failed list says why and leaves the switches off (T132)", async () => {
   await app.host.send("fail-list");
   await app.host.send("offline");
   expect(says(app, "skills-offline", "Machine offline")).toBe(true);
-  expect(app.enabled(`id:skill-toggle:${APP_REVIEW}`)).toBe(false);
+  expect(can(app, `${APP_REVIEW}`)).toBe(false);
   await app.host.send("online");
   await app.waitFor("id:skills-error");
   expect(app.count("id:skills-error >> text:read skills.json: denied")).toBe(1);
-  expect(app.enabled(`id:skill-toggle:${APP_REVIEW}`)).toBe(false);
+  expect(can(app, `${APP_REVIEW}`)).toBe(false);
 });
 
 test("coming back online reads the list again (T132)", async () => {
@@ -106,7 +112,7 @@ test("a switch that lands after the page moved to another machine changes nothin
   expect(on(app, "/home/far/.agents/skills/review")).toBe("true");
   await app.host.send("local");
   await app.waitFor(`id:skill:${APP_REVIEW}`);
-  await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+  await app.waitUntil(() => can(app, `${APP_REVIEW}`));
   expect(on(app, APP_REVIEW)).toBe("false");
 });
 
@@ -119,7 +125,7 @@ test("leaving the page or the machine while a switch is in flight and coming bac
     await app.host.send(back);
     await app.host.send("release");
     await app.waitUntil(() => log(app).endsWith("list:local") && log(app).indexOf("switch:local:review:false") < log(app).lastIndexOf("list:local"));
-    await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+    await app.waitUntil(() => can(app, `${APP_REVIEW}`));
     expect(on(app, APP_REVIEW)).toBe("false");
   }
 });
@@ -145,9 +151,9 @@ test("after a reconnect the switches wait for the new list (T132)", async () => 
   await app.host.send("offline");
   await app.host.send("online");
   await app.wait(100);
-  expect(app.enabled(`id:skill-toggle:${APP_REVIEW}`)).toBe(false);
+  expect(can(app, `${APP_REVIEW}`)).toBe(false);
   await app.host.send("release");
-  await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+  await app.waitUntil(() => can(app, `${APP_REVIEW}`));
   expect(on(app, APP_REVIEW)).toBe("true");
 });
 
@@ -191,7 +197,7 @@ test("a switch that fails after the page was left shows its reason on the row wh
     await app.host.send(back);
     await app.host.send("release");
     await app.waitFor(`id:skill-error:${APP_REVIEW}`);
-    await app.waitUntil(() => app.enabled(`id:skill-toggle:${APP_REVIEW}`));
+    await app.waitUntil(() => can(app, `${APP_REVIEW}`));
     expect(app.count(`id:skill-error:${APP_REVIEW} >> text:write skills.json: disk full`)).toBe(1);
     expect(on(app, APP_REVIEW)).toBe("true");
   }

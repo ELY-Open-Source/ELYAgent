@@ -15,6 +15,7 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
+import { FILL } from "../mobile/layers";
 import { hairline, IconKey } from "../settings/controls";
 import { Icon } from "../ui/kit";
 import { crossFade, duration, land, NUDGE, slide } from "../ui/motion";
@@ -263,7 +264,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
   const fabBottomPos = () => (props.fabBottom ? props.fabBottom() : bottomInset() + PANEL_MARGIN);
 
   return (
-    <View testID="bottom-drawer-host" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "box-none", zIndex: 20 }}>
+    <View testID="bottom-drawer-host" style={{ ...FILL, pointerEvents: "box-none", zIndex: 20 }}>
       <View
         style={{
           position: "absolute",
@@ -298,9 +299,9 @@ export function BottomDrawer(props: BottomDrawerProps) {
       {mounted() ? (
         <View
           testID="drawer-layer"
-          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: openTarget() ? "auto" : "box-only" }}
+          style={{ ...FILL, pointerEvents: openTarget() ? "auto" : "box-only" }}
         >
-          <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: reduceMotion() ? 1 : scrim }}>
+          <View style={{ ...FILL, opacity: reduceMotion() ? 1 : scrim }}>
             <View
               testID="drawer-backdrop"
               role="button"
@@ -308,11 +309,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
               onPress={closeDrawer}
               class="bg-foreground"
               style={{
-                position: "absolute",
-                top: 0,
-                right: 0,
-                bottom: 0,
-                left: 0,
+                ...FILL,
                 opacity: reduceMotion()
                   ? sheetShown.interpolate({ inputRange: [0, 1], outputRange: [0, 0.36], extrapolate: "clamp" })
                   : sheetY.interpolate({

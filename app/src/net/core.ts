@@ -15,6 +15,7 @@ import type { Request } from "../protocol/Request";
 import type { Media } from "../protocol/Media";
 import type { Permit } from "../protocol/Permit";
 import type { Session } from "../protocol/Session";
+import type { SkippedSession } from "../protocol/SkippedSession";
 import type { Status } from "../protocol/Status";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -267,6 +268,10 @@ export class Core {
   readonly automationsError = signal<string | null>(null);
   /** Why Core's automation scheduler is paused, from its hello and each automation push; null while it runs. */
   readonly automationsHalted = signal<string | null>(null);
+  /** The sessions Core could not open at startup, as its last hello gave them; none from a Core that does not say. */
+  readonly skipped = signal<readonly SkippedSession[]>([]);
+  /** How many more it could not open than that hello names. */
+  readonly skippedMore = signal(0);
   /** Where `link.deploy` stands as Core holds it, from its hello and pushes. */
   readonly deploy = signal<DeployState | null>(null);
   /** Whether this app's `link.deploy` call is out. */
@@ -285,7 +290,6 @@ export class Core {
   private current: ThreadView | null = null;
   /** Counts opens and leaves, so a read sent before one is ignored even when the same view is opened again. */
   private opened = 0;
-  /** The open count of the older-page read in flight. */
   /** Each thread's page read in flight, by the first event it reads before. */
   private reading = new Map<string, number>();
   private filling = new Map<string, Promise<boolean>>();
@@ -477,6 +481,11 @@ export class Core {
     return { session: this.confirmed.get(created.id) ?? created, live: true };
   }
 
+  /** The sessions that exist on this machine, those Core could not open among them; null until this connection has listed them, and while its hello leaves some unnamed. What is not here was deleted. */
+  present(): string[] | null {
+    return this.listed() && this.skippedMore() === 0 ? [...this.sessions(), ...this.skipped()].map((s) => s.id) : null;
+  }
+
   /** Takes the deploy Core holds; a deploy started after this app's last call supersedes its refusal, which may have lost only its reply. */
   private held(state: DeployState | null): void {
     this.deploy.set(state);
@@ -575,6 +584,8 @@ export class Core {
     switch (frame.type) {
       case "hello":
         this.foreign.set(frame.version !== VERSION);
+        this.skipped.set(frame.skipped ?? []);
+        this.skippedMore.set(frame.skipped_more ?? 0);
         this.automationsHalted.set(frame.halted ?? null);
         this.held(frame.deploy ?? null);
         if (frame.version !== VERSION) {
@@ -601,6 +612,7 @@ export class Core {
         if (frame.session === null) {
           this.deleted.add(frame.id);
           this.confirmed.delete(frame.id);
+          if (this.skipped().some((s) => s.id === frame.id)) this.skipped.set(this.skipped().filter((s) => s.id !== frame.id));
           if (this.synced) this.sessions.set([...this.confirmed.values()]);
         } else {
           this.applySession(frame.session);

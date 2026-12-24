@@ -1,10 +1,12 @@
 import { expect, open, test, type App } from "nsh/test";
 import { forAll } from "../prop";
+import { tally } from "../tally";
 
 const VIEW = { width: 1024, height: 900, platform: "windows" } as const;
 
 test("I65 property: after any save, rename, set default or delete the page lists what Core holds, the default included, also when the list read after it is lost; a refused change leaves the list and the draft and says so", async () => {
-  await forAll(12, async (rng, log) => {
+  const seen = tally("copy", "rename", "default", "delete", "copy refused", "rename refused", "default refused", "delete refused", "the list read after it is lost", "the default deleted");
+  await forAll(24, async (rng, log) => {
     const app = await open("./WorkflowsPage.fixture.tsx", VIEW);
     await app.waitFor("id:workflow-editor");
     // The built-in's writer uses an agent that is off, which no save takes.
@@ -25,7 +27,8 @@ test("I65 property: after any save, rename, set default or delete the page lists
       const name = rng.pick(names);
       await app.press(`id:workflow-item-${name}`);
       const before = label("id:core-list");
-      const op = rng.pick(["copy", "copy", "rename", "default", "delete"]);
+      const asked = label("id:restricted");
+      const op = rng.pick(["copy", "copy", "rename", "default", "default", "delete"] as const);
       const how = `${op} ${name}${lost ? " lost" : ""}${refused ? " refused" : ""}`;
       let keeps = name;
       if (op === "copy" || op === "rename") {
@@ -56,9 +59,19 @@ test("I65 property: after any save, rename, set default or delete the page lists
       expect([log.join(), app.count("id:workflow-form-error"), app.count("id:workflows-page-error")]).toEqual([log.join(), refused ? 1 : 0, lost && !refused ? 1 : 0]);
       const after = op === "delete" && !refused ? core.split(",").find((n) => n.endsWith("*"))!.replace("*", "") : keeps;
       expect([log.join(), app.value("id:workflow-name")]).toEqual([log.join(), after]);
+      const said = app.count("id:workflow-form-error") > 0;
+      const was = before.split(",").map((n) => n.replace("*", ""));
+      const added = names.some((n) => !was.includes(n));
+      const kept = app.count("id:workflow-cancel") ? "copy" : app.enabled("id:workflow-save") ? "rename" : "default";
+      const did = gone.length ? (added ? "rename" : "delete") : added ? "copy" : "default";
+      const kind = !said ? did : label("id:restricted").endsWith("delete") ? "delete" : kept;
+      seen.saw(said ? (`${kind} refused` as const) : kind, label("id:restricted") !== asked && said === (core === before));
+      seen.saw("the list read after it is lost", core !== before && app.count("id:workflows-page-error") > 0);
+      seen.saw("the default deleted", did === "delete" && gone.some((n) => before.split(",").includes(`${n}*`)));
     }
     app.dispose();
   });
+  seen.all();
 }, 120_000);
 
 test("I65: a change that Core answers after the page moved to another machine leaves that machine's page alone", async () => {

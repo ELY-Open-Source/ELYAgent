@@ -564,3 +564,30 @@ test("A110: arrived settles with the read under way, whatever its answer and how
     core.close();
   }
 }, 60_000);
+
+test("Unreadable sessions: the sessions Core could not open come with each hello, stay while the link is down, and are none from a Core that does not say", async () => {
+  const hellos = [{ skipped: [{ id: "a", reason: "bad json" }, { id: "b", reason: "gone" }] }, { skipped: [{ id: "b", reason: "gone" }], skipped_more: 7 }, {}];
+  let hang: (() => void) | null = null;
+  let dials = 0;
+  let redial: (() => void) | null = null;
+  const core = new Core(
+    async () => {
+      const queue = [JSON.stringify({ type: "hello", version: VERSION, ...hellos[dials++] })];
+      return { write: async () => {}, read: () => (queue.length ? Promise.resolve(queue.shift()!) : new Promise<null>((done) => (hang = () => done(null)))), close: () => {} };
+    },
+    () => new Promise<void>((done) => (redial = done)),
+  );
+  expect(core.skipped()).toEqual([]);
+  core.run();
+  for (const [i, [ids, more]] of ([[["a", "b"], 0], [["b"], 7], [[], 0]] as const).entries()) {
+    await until(() => dials === i + 1 && hang !== null);
+    expect([core.skipped().map((s) => s.id), core.skippedMore()]).toEqual([ids, more]);
+    hang!();
+    hang = null;
+    await until(() => redial !== null);
+    expect([core.state() === "open", core.skipped().map((s) => s.id), core.skippedMore()]).toEqual([false, ids, more]);
+    if (i < 2) redial!();
+    redial = null;
+  }
+  core.close();
+});

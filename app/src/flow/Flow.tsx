@@ -758,11 +758,23 @@ export function Flow(props: FlowProps) {
     const cell = cells.find((c) => c.key() === key);
     return (await cell?.ref?.measure())?.bounds.size.height ?? null;
   };
-  /** An older page's text joined into the row the viewport started in: that row has a new key and grew at its top, so scroll back to the text that was shown. */
-  const keep = async (head: Joined, offset: number, h0: number) => {
+  /** An older page's text joined into the first row, which has a new key and grew at its top, so scroll back to what was shown: `offset` into that row's old text, `h0` high, or into the first of `rows`, those from the viewport's start on; when a call begun on that page took it in, the next one left starts the viewport. */
+  const keep = async (head: Joined, rows: readonly string[], offset: number, h0: number | null) => {
     const at = span(head)[0];
     const k = items().findIndex((b) => b.type === head.type && span(b as Joined)[0] < at && span(b as Joined)[1] >= at);
     if (k < 0) return;
+    if (rows[0] !== head.key) {
+      const back = () => {
+        const index = new Map(items().map((b, i) => [b.key, i]));
+        const row = rows.find((key) => index.has(key));
+        if (row !== undefined) list?.scrollToIndex({ index: index.get(row)!, viewOffset: row === rows[0] ? -offset : 0, animated: false });
+      };
+      back();
+      // The joined row above has its real height by now.
+      await list?.measureScrollPosition();
+      return back();
+    }
+    if (h0 === null) return console.warn(`flow: row ${rows[0]} had no cell; position not kept`);
     list?.scrollToIndex({ index: k, viewOffset: -offset, animated: false });
     await list?.measureScrollPosition();
     const h1 = await height(items()[k].key);
@@ -789,16 +801,18 @@ export function Flow(props: FlowProps) {
         const first = props.events()[0]?.seq;
         let at: Awaited<ReturnType<ListRef["measureScrollPosition"]>> | undefined;
         let head: Joined | undefined;
+        let rows: string[] = [];
         let h0: number | null = null;
         // Measured once the page arrives, so a scroll made while it was on the way is what stays in place.
         await props.onOlder(async () => {
           at = await list?.measureScrollPosition();
           const first = items()[0];
           head = first?.type === "text" || first?.type === "thought" ? first : undefined;
-          h0 = at?.index === 0 && head ? await height(head.key) : null;
+          rows = at ? items().slice(at.index).map((b) => b.key) : [];
+          h0 = head && rows[0] === head.key ? await height(head.key) : null;
         });
         if (props.events()[0]?.seq === first) return;
-        if (at && h0 !== null && head) await keep(head, at.offset, h0);
+        if (at && head && rows.length > 0) await keep(head, rows, at.offset, h0);
       }
     } finally {
       reading = false;

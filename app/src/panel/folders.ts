@@ -2,6 +2,8 @@ import { computed, signal } from "nsh";
 import type { FileEntry } from "../protocol/FileEntry";
 import { buildVisibleTree, filesTargetKey, mergeFolder, parentOf, toFilesError, type FilesError, type FilesTarget } from "./files";
 
+const sameEntries = (a: readonly FileEntry[], b: readonly FileEntry[]) => a.length === b.length && a.every((e, i) => e.path === b[i].path && e.dir === b[i].dir && e.changed === b[i].changed);
+
 /** The Files tree of one session: its root and the expanded folders, each listed when first opened; `onTree` lists a folder, `null` the root. */
 export function createFolders(onTree: (target: FilesTarget, folder: string | null) => Promise<FileEntry[]>) {
   const entries = signal<FileEntry[]>([]);
@@ -9,7 +11,10 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
   const loaded = signal(false);
   const loading = signal(false);
   const error = signal<FilesError | null>(null);
-  const loadedDirs = new Set<string>();
+  /** The root's last listing: one that says the same again gives the same array, so its rows are not sorted again. */
+  let root: FileEntry[] = [];
+  /** Each folder listed since the root, with the folders in it. */
+  const loadedDirs = new Map<string, ReadonlySet<string>>();
   const failedDirs = new Set<string>();
   const loadingDirs = signal<ReadonlySet<string>>(new Set());
   const folderError = signal<{ folder: string; error: FilesError } | null>(null);
@@ -30,21 +35,29 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
     folderError.set(null);
   };
 
-  /** Lists every expanded folder that is listed but not loaded; drops expanded folders their loaded parent no longer has. */
-  const loadExpanded = (target: FilesTarget) => {
-    const dirs = new Set(entries().filter((e) => e.dir).map((e) => e.path));
-    const kept = new Set<string>();
-    const dropped = new Set<string>();
-    for (const folder of [...expanded()].sort((a, b) => a.length - b.length)) {
+  const knownDirs = () => new Set(entries().filter((e) => e.dir).map((e) => e.path));
+
+  /** Folds the expanded folders no longer there, those under them too, and clears the failure of one. */
+  const dropGone = () => {
+    const dirs = knownDirs();
+    /** The folder or one above it is not where a listing says what is there; one kept only for a changed file under it may be ignored instead, so its own listing must have failed too. */
+    const gone = (folder: string): boolean => {
       const parent = parentOf(folder);
-      if (dropped.has(parent) || (!dirs.has(folder) && (parent === "" || loadedDirs.has(parent)))) {
-        dropped.add(folder);
-        continue;
-      }
-      kept.add(folder);
-      if (dirs.has(folder) && !loadedDirs.has(folder) && !failedDirs.has(folder)) void loadFolder(target, folder);
-    }
-    if (dropped.size > 0) expanded.set(kept);
+      const missing = parent === "" ? !dirs.has(folder) : loadedDirs.get(parent)?.has(folder) === false && (!dirs.has(folder) || failedDirs.has(folder));
+      return missing || (parent !== "" && gone(parent));
+    };
+    const kept = new Set([...expanded()].filter((folder) => !gone(folder)));
+    if (kept.size === expanded().size) return;
+    expanded.set(kept);
+    const failed = folderError()?.folder;
+    if (failed !== undefined && !kept.has(failed)) folderError.set(null);
+  };
+
+  /** Lists every expanded folder that is there but not loaded. */
+  const loadExpanded = (target: FilesTarget) => {
+    dropGone();
+    const dirs = knownDirs();
+    for (const folder of expanded()) if (dirs.has(folder) && !loadedDirs.has(folder) && !failedDirs.has(folder)) void loadFolder(target, folder);
   };
 
   /** The folder's row is on screen: it and every folder above it are expanded. */
@@ -53,7 +66,8 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
     return parts.every((_, i) => expanded().has(parts.slice(0, i + 1).join("/")));
   };
 
-  const loadFolder = async (target: FilesTarget, folder: string) => {
+  /** Lists a folder; one the user `opened` shows its failure even when it is gone. */
+  const loadFolder = async (target: FilesTarget, folder: string, opened = false) => {
     const mine = req;
     if (loadingDirs().has(folder)) return;
     setLoading(folder, true);
@@ -62,12 +76,13 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
       const list = await onTree(target, folder);
       if (mine !== req) return;
       entries.set(mergeFolder(entries(), folder, list));
-      loadedDirs.add(folder);
+      loadedDirs.set(folder, new Set(list.filter((e) => e.dir).map((e) => e.path)));
       loadExpanded(target);
     } catch (err) {
       console.error(`files: listing ${folder} failed for ${filesTargetKey(target)}: ${err}`);
       if (mine !== req) return;
       failedDirs.add(folder);
+      if (!opened) dropGone();
       if (shown(folder)) folderError.set({ folder, error: toFilesError(err, "tree") });
       else if (expanded().has(folder)) {
         const next = new Set(expanded());
@@ -81,7 +96,8 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
 
   /** Lists the root again, then every expanded folder. */
   const load = async (target: FilesTarget) => {
-    const mine = ++req;
+    const mine = ++req; // the folder listings on their way are dropped, so none is waited for
+    loadingDirs.set(new Set());
     loading.set(true);
     error.set(null);
     folderError.set(null);
@@ -90,7 +106,8 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
       if (mine !== req) return;
       req++; // folder listings begun against the old root are dropped and listed again
       forgetFolders();
-      entries.set(list);
+      if (!sameEntries(root, list)) root = list;
+      entries.set(root);
       loaded.set(true);
       loading.set(false);
       loadExpanded(target);
@@ -112,7 +129,7 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
     } else {
       next.add(path);
       failedDirs.delete(path);
-      if (target && !loadedDirs.has(path)) void loadFolder(target, path);
+      if (target && !loadedDirs.has(path)) void loadFolder(target, path, true);
     }
     expanded.set(next);
   };
@@ -127,6 +144,7 @@ export function createFolders(onTree: (target: FilesTarget, folder: string | nul
   const reset = () => {
     req++;
     entries.set([]);
+    root = [];
     expanded.set(new Set());
     loaded.set(false);
     loading.set(false);

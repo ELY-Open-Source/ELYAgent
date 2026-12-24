@@ -94,6 +94,19 @@ test("a slash at the start lists the agent's commands; the arrows and Return pic
   await app.waitFor("id:composer-suggest:command");
 });
 
+test("T211: two commands of one name each keep a row of their own as the query narrows and widens (I80)", async () => {
+  const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { scenario: "twins" } });
+  await app.waitFor("id:composer-input");
+  const shown = () => ["Review the current changes", "The other one", "Summarize the conversation"].map((d) => app.count(`text:${d}`));
+  for (const [typed, want] of [["/", [1, 1, 1]], ["/re", [1, 1, 0]], ["/", [1, 1, 1]], ["/co", [0, 0, 1]], ["/r", [1, 1, 0]]] as const) {
+    await app.clear("id:composer-input");
+    await app.type("id:composer-input", typed);
+    await app.waitUntil(() => app.value("id:composer-input") === typed);
+    await app.wait(50);
+    expect([typed, shown()]).toEqual([typed, [...want]]);
+  }
+});
+
 test("with no matching row the / and @ menus leave Return to send what was typed", async () => {
   const app = await open("./Extras.fixture.tsx", { ...VIEW, storage: { sendKey: "enter" } });
   await app.waitFor("id:composer-input");

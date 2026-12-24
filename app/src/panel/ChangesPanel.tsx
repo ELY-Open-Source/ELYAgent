@@ -27,6 +27,8 @@ const small = { fontSize: type.small.size, lineHeight: type.small.line } as cons
 
 /** The latest turn's file changes against its checkpoint, read again when the turn changes, when it ends and on Refresh. */
 export function ChangesPanel(props: ChangesPanelProps) {
+  /** Read once: each read of an element prop makes the element anew. */
+  const git = props.git;
   const rows = signal<DiffRow[] | null>(null);
   const height = signal(0);
   const error = signal<FilesError | null>(null);
@@ -35,6 +37,8 @@ export function ChangesPanel(props: ChangesPanelProps) {
   let shown = "";
   let readFor = "";
   let req = 0;
+  /** The diff `rows` were made from: one read again unchanged leaves them as they are. */
+  let made = "";
   cleanup(() => req++);
 
   const load = async (target: FilesTarget, turn: number, at: string) => {
@@ -45,7 +49,8 @@ export function ChangesPanel(props: ChangesPanelProps) {
     try {
       const res = await props.onDiff(target, turn);
       if (id !== req) return;
-      rows.set(flattenDiffRows(parseUnifiedDiff(res.text)));
+      if (rows() === null || res.text !== made) rows.set(flattenDiffRows(parseUnifiedDiff(res.text)));
+      made = res.text;
     } catch (err) {
       console.error(`changes: diff of turn ${turn} failed for ${filesTargetKey(target)}: ${err}`);
       if (id !== req) return;
@@ -117,9 +122,9 @@ export function ChangesPanel(props: ChangesPanelProps) {
           </>
         )}
       </View>
-      {props.git ? (
+      {git ? (
         <Scroll testID="git-scroll" style={{ flexGrow: 0, flexShrink: 0, maxHeight: Math.max(row.control * 2, height() / 2) }}>
-          {props.git}
+          {git}
         </Scroll>
       ) : null}
     </View>

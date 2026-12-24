@@ -28,16 +28,17 @@ export class Rng {
 
 /** How long cases run before the engine gets a turn: it stops a call into JS after 2 s, however many cases that holds on a busy machine. */
 const SLICE_MS = 500;
-/** The engine's own timer, kept from before a test puts a clock of its own in its place. */
+/** The engine's own timer and clock, kept from before a test puts its own in their place; `performance` is there only without a window. */
 const later = globalThis.setTimeout;
+const now = Date.now.bind(Date);
 
 /** Runs `body` on `cases` seeded cases one after another; a failure names its seed and the steps it logged. */
 export async function forAll(cases: number, body: (rng: Rng, log: string[]) => void | Promise<void>): Promise<void> {
-  let since = performance.now();
+  let since = now();
   for (let seed = 1; seed <= cases; seed++) {
-    if (performance.now() - since > SLICE_MS) {
+    if (now() - since > SLICE_MS) {
       await new Promise((next) => later(next, 0));
-      since = performance.now();
+      since = now();
     }
     const log: string[] = [];
     try {

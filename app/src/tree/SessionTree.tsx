@@ -13,6 +13,7 @@ import {
   token,
   untracked,
   View,
+  windowSize,
   type AnimatedValue,
   type JSX,
   type Signal,
@@ -31,7 +32,8 @@ import { ContextMenu, Icon, Input, MenuItem } from "../ui/kit";
 import { Breath } from "../ui/running";
 import { duration, fade, press, slide, tactile } from "../ui/motion";
 import { dim, icon, row as rows, space, type } from "../ui/tokens";
-import { ago, canCreate as canCreateOn, isSelected, keepRows, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
+import { SkippedNotice, type SkippedOn } from "./Notice";
+import { ago, canCreate as canCreateOn, entering, isSelected, keepRows, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
 
 export type SessionTreeProps = {
   machines: () => readonly MachineSessions[];
@@ -56,6 +58,8 @@ export type SessionTreeProps = {
   deferFocus?: (fn: () => void) => boolean;
   chromeOpacity?: AnimatedValue;
   notice?: () => JSX.Element | null;
+  /** The sessions each machine's Core could not open, counted over the list, with which they scroll. */
+  skipped?: () => readonly SkippedOn[];
   /** Optional empty-state view shown inside the scrollable area when no rows are displayed and no search query is active. */
   emptyState?: () => JSX.Element | null;
   /** Hands the caller the search and rename the command palette runs. */
@@ -73,6 +77,8 @@ type Kind<K extends SidebarRow["kind"]> = Extract<SidebarRow, { kind: K }>;
 const R = space(1);
 const MINUTE = 60_000;
 const ROW_H = platform.desktop ? ROW : space(11);
+/** The list looks again which rows are in view each time it scrolls past this much. */
+const STEP = 8 * ROW_H;
 const CTRL_H = platform.desktop ? rows.control : space(11);
 const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
 const line = (height: number, pad = 0) =>
@@ -484,7 +490,33 @@ export function SessionTree(props: SessionTreeProps) {
   const shut = () => (query() ? folded : collapsed);
 
   const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H, props.run));
-  const rowsShown = computed<SidebarRow[]>((prev) => keepRows(prev ?? [], model().rows));
+  /** Where each row starts in the list, and the rows the latest change brought. */
+  const places = computed<{ at: ReadonlyMap<string, number>; added: ReadonlySet<string> }>((prev) => {
+    const at = new Map<string, number>();
+    const added = new Set<string>();
+    for (const r of model().rows) {
+      at.set(r.key, r.y - r.pad);
+      if (prev && !prev.at.has(r.key)) added.add(r.key);
+    }
+    return { at, added };
+  });
+  const tall = () => {
+    const last = model().rows.at(-1);
+    return last ? last.y + ROW_H : 0;
+  };
+  const view = signal({ top: 0, height: untracked(windowSize).height }, { equals: (a, b) => a.top === b.top && a.height === b.height });
+  /** How tall what scrolls above the rows is. */
+  const lead = signal(0);
+  /** The row that holds the keyboard focus stays while it is scrolled away, as one being renamed does. */
+  const focused = signal<string | null>(null);
+  /** The rows in view and a view's height either way. */
+  const rowsShown = computed<SidebarRow[]>((prev) => {
+    const { height } = view();
+    const top = Math.min(view().top - lead(), tall() - height);
+    const [low, high] = [top - height - ROW_H, top + 2 * height + STEP];
+    const [focus, rename] = [focused(), renaming()];
+    return keepRows(prev ?? [], model().rows.filter((r) => (r.y > low && r.y < high) || r.key === focus || r.key === rename));
+  });
   const stems = computed(() => treeLine(model().rows, model().target), { equals: (a, b) => a.size === b.size && [...a].every(([key, last]) => b.get(key) === last) });
   const spot = computed<Spot | null>(
     () => {
@@ -496,10 +528,12 @@ export function SessionTree(props: SessionTreeProps) {
     { equals: (a, b) => a?.key === b?.key && a?.y === b?.y },
   );
 
-  let shown = false;
-  effect(() => {
-    shown = true;
-  });
+  const enters = entering(() => places().added);
+  /** Calls `notice` once: each call makes the element anew. */
+  const noticeRow = () => {
+    const notice = emptyShown() ? null : props.notice?.();
+    return notice ? <View style={{ paddingHorizontal: space(2), opacity: listShown }}>{notice}</View> : null;
+  };
 
   const toggle = (key: string) => {
     if (locked()) return;
@@ -718,7 +752,7 @@ export function SessionTree(props: SessionTreeProps) {
           )}
         </View>
       </View>
-      {!emptyShown() && props.notice?.() ? <View style={{ paddingHorizontal: space(2), opacity: listShown }}>{props.notice()}</View> : null}
+      {noticeRow()}
       {updateError() !== null ? (
         <View testID="tree-update-error" selectable style={{ paddingHorizontal: space(2) }}>
           <Text class="text-destructive" style={{ ...small, fontWeight: type.small.weight }}>
@@ -726,16 +760,28 @@ export function SessionTree(props: SessionTreeProps) {
           </Text>
         </View>
       ) : null}
-      <Scroll testID="session-list" keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0, opacity: listShown }}>
-        <View testID="session-rows">
+      <Scroll
+        testID="session-list"
+        keyboardShouldPersistTaps="handled"
+        onLayout={(e) => view.set({ top: view().top, height: e.bounds.size.height })}
+        onScroll={(e) => view.set({ top: Math.floor(e.offset.y / STEP) * STEP, height: e.size.height })}
+        style={{ flex: 1, minHeight: 0, opacity: listShown }}
+      >
+        <View onLayout={(e) => lead.set(e.bounds.size.height)}>{!emptyShown() && props.skipped ? <SkippedNotice machines={props.skipped} /> : null}</View>
+        <View testID="session-rows" style={{ height: tall() }}>
           <Highlight testID="session-highlight" target={spot} />
           <Each of={rowsShown()} key={(r) => r.key}>
             {(row) => {
-              const seen = createAnimatedValue(shown ? 0 : 1);
-              if (shown) void (reduceMotion() ? fade(seen, 1) : slide(seen, 1, duration("sheet")));
-              const kind = untracked(() => row().kind);
+              const { key, kind } = untracked(row);
+              const enter = enters(key);
+              const seen = createAnimatedValue(enter ? 0 : 1);
+              if (enter) void (reduceMotion() ? fade(seen, 1) : slide(seen, 1, duration("sheet")));
               return (
-                <View style={{ opacity: seen }}>
+                <View
+                  onFocusIn={() => focused.set(key)}
+                  onFocusOut={() => focused() === key && focused.set(null)}
+                  style={{ position: "absolute", left: 0, right: 0, top: places().at.get(key) ?? 0, opacity: seen }}
+                >
                   {stems().has(row().key) ? (
                     <View
                       testID={`stem:${row().key}`}
@@ -759,6 +805,7 @@ export function SessionTree(props: SessionTreeProps) {
           </Each>
         </View>
         {emptyShown() ? props.emptyState!() : null}
+        {emptyShown() && props.skipped ? <SkippedNotice machines={props.skipped} /> : null}
       </Scroll>
       {props.footer?.()}
       </View>

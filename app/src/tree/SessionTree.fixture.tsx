@@ -4,12 +4,13 @@ import { DockPanel } from "../panel/DockPanel";
 import { DOCK, type PanelMode } from "../panel/model";
 import { IconKey } from "../settings/controls";
 import type { Session } from "../protocol/Session";
+import type { SkippedSession } from "../protocol/SkippedSession";
 import { DeleteDialog, type DeleteTarget } from "../session/DeleteDialog";
 import { escapeLayer } from "../ui/escape";
 import { Input } from "../ui/kit";
 import type { ConnState } from "../net/core";
 import { MachineCard } from "./MachineCard";
-import { renderMobileEmptyState } from "./Notice";
+import { renderConnNotice, renderMobileEmptyState } from "./Notice";
 import { SessionTree, type TreeControls } from "./SessionTree";
 import type { MachineSessions, ThreadSelection } from "./model";
 import { space, type } from "../ui/tokens";
@@ -146,6 +147,12 @@ function Fixture() {
   host.on<boolean>("card-listed", (v) => listed.set(v));
   const offer = signal<string | null>(null);
   const cardOpened = signal(0);
+  const skipped = signal<Record<string, SkippedSession[]>>({});
+  host.on<Record<string, SkippedSession[]>>("skipped", (v) => skipped.set(v));
+  const skippedMore = signal<Record<string, number>>({});
+  host.on<Record<string, number>>("skipped-more", (v) => skippedMore.set(v));
+  const down = signal(false);
+  host.on<boolean>("down", (v) => down.set(v));
   host.on("chrome", () => chrome.set(true));
   const grid = signal<Session[] | null>(null);
   host.on<Session[]>("grid", (list) => grid.set(list));
@@ -210,6 +217,8 @@ function Fixture() {
           settingsOpen={settings}
           controls={(c) => (controls = c)}
           newKey={chrome() ? newKey : undefined}
+          notice={() => (down() ? renderConnNotice({ desktop: true, state: "reconnecting", tailscaleExpired: false, onOpenConnection: () => {} }) : null)}
+          skipped={() => machines().map(({ machine }) => ({ machine, sessions: skipped()[machine.id] ?? [], more: skippedMore()[machine.id] ?? 0 }))}
           automations={chrome() ? { open: () => false, onOpen: () => {}, unread: () => false, running: () => false, count: () => 3 } : undefined}
           footer={chrome() ? () => <MachineCard name={() => "RaidenMei"} link={link} core={core} listed={listed} update={offer} onOpen={() => cardOpened.set(cardOpened() + 1)} /> : undefined}
         />

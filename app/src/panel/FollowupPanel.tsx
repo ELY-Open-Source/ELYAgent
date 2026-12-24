@@ -1,6 +1,7 @@
 import { computed, reduceMotion, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { sendKeys, type SendKey } from "../commands/shortcuts";
+import { pastFrame } from "../composer/Attachments";
 import { ComposerKey } from "../composer/Composer";
 import { DEFAULT_LEVEL, modelChoicesForAgent, modelName, modelSpoken } from "../composer/model";
 import { Picker } from "../composer/Picker";
@@ -125,7 +126,8 @@ export function FollowupPanel(props: FollowupPanelProps) {
   const draft = computed(() => props.store.draft(key()));
   const noFork = () => props.forkable() === false;
   const disabled = () => !props.online() || props.target() === null || noFork();
-  const canAsk = () => !disabled() && draft().trim().length > 0;
+  const tooLong = computed(() => pastFrame(draft(), 0));
+  const canAsk = () => !disabled() && !tooLong() && draft().trim().length > 0;
 
   const pick = () => props.store.pick(key());
   const setPick = (next: FollowupPick) => props.store.setPick(key(), next);
@@ -212,6 +214,11 @@ export function FollowupPanel(props: FollowupPanelProps) {
             />
           ) : null}
         </View>
+      ) : null}
+      {tooLong() ? (
+        <Text testID="followup-too-long" class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>
+          {t("panel.followup.frame")}
+        </Text>
       ) : null}
       <View testID="followup-bar" style={{ flexDirection: "row", alignItems: "flex-end", gap: space(2), flexShrink: 1, minHeight: 0 }}>
         <Input

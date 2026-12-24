@@ -89,6 +89,9 @@ test("two-level phone navigation keeps unselected Swarm Workers collapsed (A42),
   await app.waitFor("id:mobile-worker");
   await app.waitFor("text:thread:reviewer");
   expect(app.accessibility("id:mobile-worker >> id:thread-title")!.label).toBe("reviewer");
+  for (const layer of ["mobile-detail", "mobile-worker"]) {
+    expect([layer, Boolean(app.viewStyle(`id:${layer} >> id:ground`)!.backgroundColor), app.layout(`id:${layer} >> id:ground`)!.height]).toEqual([layer, true, app.layout("id:mobile-root")!.height]);
+  }
   // The Worker page has no drawer: Core pushes only the Worker thread there.
   expect(app.shows("id:panel-toggle")).toBe(false);
   expect(app.texts()).toContain("Ship phone UI");
@@ -370,6 +373,9 @@ test("left-edge swipe tracks real 1:1 AnimatedValue displacement, springs back o
   await app.wait(120);
   expect((await readOffsets(app)).detail).toBeGreaterThan(50);
   expect(app.shows("id:mobile-detail")).toBe(true);
+  // The strip of the list the drag uncovers takes no press.
+  const uncovered = { position: { x: 20, y: 10 } };
+  expect(await app.press("id:session:m1:s1", uncovered).then(() => "pressed", () => "takes none")).toBe("takes none");
   await app.drop();
   await app.wait(250);
   expect(app.shows("id:mobile-detail")).toBe(true);

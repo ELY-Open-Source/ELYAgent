@@ -323,7 +323,15 @@ export type Clip = { text: string; hidden: number; from: "head" | "tail" };
 export const CLIP_LINES = 200;
 export const CLIP_CHARS = 20_000;
 
-const lines = (text: string | null | undefined) => (text ? text.replace(/\r?\n$/, "").split(/\r\n|\n/) : []);
+/** The lines of `text`, ended by LF or CRLF; split at LF first, as splitting a megabyte by a pattern takes 50 times as long. */
+function lines(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const all = text.split("\n");
+  const last = all.length - 1;
+  for (let i = 0; i < last; i++) if (all[i].endsWith("\r")) all[i] = all[i].slice(0, -1);
+  if (last > 0 && all[last] === "") all.pop();
+  return all;
+}
 
 /** Clips `text` to its head, or to its tail where the end matters (a command's errors). */
 export function clip(text: string, from: "head" | "tail"): Clip {

@@ -22,10 +22,14 @@ function Fixture() {
     bump(k);
     return new Promise<T>((resolve, reject) => list.push({ resolve, reject }));
   };
+  /** How the last page open ended. */
+  const opened = signal("");
   const last = <T,>(list: T[]) => list[list.length - 1] ?? null;
   const open = (url: string) => {
     console.info(`fixture: open ${url}`);
-    return pend(opening, "opens");
+    const answer = pend(opening, "opens");
+    answer.then((r) => opened.set(r.opened ? "ok" : "refuse"), () => opened.set("throw"));
+    return answer;
   };
   host.on<string>("source", (kind) => {
     updates.set(
@@ -80,7 +84,7 @@ function Fixture() {
   };
   return (
     <View style={{ flex: 1 }}>
-      <Text testID="probe">{probe()}</Text>
+      <Text testID="probe" accessibilityLabel={`${probe()} opened:${opened()}`}>{probe()}</Text>
       {updates() ? <UpdateCard update={updates()!} /> : null}
     </View>
   );

@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { expect, open, test, type AccessibilityNode } from "nsh/test";
 import { forAll } from "../prop";
 import type { Session } from "../protocol/Session";
+import type { Status } from "../protocol/Status";
 import type { DeleteTarget } from "../session/DeleteDialog";
 import type { SettingsNav } from "../settings/SettingsNav";
 import { appCommands, type AppCommandDeps } from "./app";
@@ -11,7 +12,7 @@ const BOTH = [false, true];
 
 test("I66 property (every state): a command can run only while what it acts on is there: rename its row, the session's commands and panel tabs a session with settings closed, New session a machine to start on, Stop a running turn; what runs is its own action", () => {
   let states = 0;
-  for (const status of [null, "running", "idle", "stuck"] as const)
+  for (const status of [null, "running", "waiting", "stuck", "done"] as const satisfies readonly (Status | null)[])
     for (const online of BOTH)
       for (const inSettings of BOTH)
         for (const row of BOTH)
@@ -72,7 +73,7 @@ test("I66 property (every state): a command can run only while what it acts on i
                   expect([at, id, did]).toEqual([at, id, [action]]);
                 }
               }
-  expect(states).toBe(256);
+  expect(states).toBe((1 + 4) * 2 ** 6);
 });
 
 test("I66 property: the palette lists the commands that can run and match, never itself; the chosen one keeps its id over pushes and its row whole in view, Return runs it only if it can and still reads as chosen; shortcuts rest under a dialog, and a stored keystroke the system reserves is reported on its command alone", async () => {

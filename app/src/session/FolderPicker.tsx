@@ -1,13 +1,13 @@
 import { batch, cleanup, computed, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, type ListRef, type ViewRef } from "nsh";
 import { t } from "nsh/i18n";
-import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MENU_MARGIN, MenuList, menuSide, MIN_MENU_WIDTH, ROW_INSET, spotOf, TRIGGER, TRIGGER_WIDTH } from "../composer/Picker";
+import { ITEM_HEIGHT, MAX_MENU_HEIGHT, MENU_MARGIN, MenuButton, MenuList, menuSide, MIN_MENU_WIDTH, ROW_INSET, spotOf, TRIGGER } from "../composer/Picker";
 import { Failed } from "../net/core";
 import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
 import { ActionKey, hairline } from "../settings/controls";
 import { Icon, List, Spinner } from "../ui/kit";
 import { crossFade, duration, EASE, NUDGE, rise, slide, tactile } from "../ui/motion";
-import { dim, icon, radius, space, type } from "../ui/tokens";
+import { icon, radius, space, type } from "../ui/tokens";
 import { BackKey } from "./BackKey";
 import { dirsErrorKey, folderLabel, folderLabels, folderName, type DirsErrorKey } from "./model";
 
@@ -480,39 +480,19 @@ export function FolderPicker(props: FolderPickerProps) {
 
   return (
     <View style={TRIGGER}>
-      <View
-        ref={(r) => (trigger = r)}
-        testID={props.testID}
-        role="button"
-        disabled={!canOpen()}
-        focusable={canOpen()}
-        accessibilityLabel={t("new.dir")}
-        accessibilityValue={{ text: label() }}
-        accessibilityState={{ expanded: open(), disabled: !canOpen() }}
-        hoverStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
-        activeStyle={canOpen() ? { opacity: 0.78 } : undefined}
-        focusVisibleStyle={canOpen() ? { backgroundColor: token("muted") } : undefined}
-        onLayout={(e) => box.set(e.bounds.size)}
-        onPress={toggle}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space(1),
-          minHeight: space(8),
-          maxWidth: TRIGGER_WIDTH,
-          marginLeft: -space(2),
-          paddingHorizontal: space(2),
-          borderRadius: radius.control,
-          opacity: open() ? 0 : canOpen() ? shell : dim,
-          ...tactile("background-color, opacity"),
-        }}
-      >
-        <Text class={props.value() ? "text-foreground" : "text-muted-foreground"} style={{ flexShrink: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight, numberOfLines: 1 }}>
-          {label()}
-        </Text>
-        <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
-          <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
-        </View>
+      <View style={{ opacity: open() ? 0 : shell, ...tactile("opacity") }}>
+        <MenuButton
+          ref={(r) => (trigger = r)}
+          testID={props.testID}
+          label={t("new.dir")}
+          spoken={label()}
+          text={label}
+          muted={!props.value()}
+          open={open()}
+          disabled={!canOpen()}
+          onLayout={(e) => box.set(e.bounds.size)}
+          onPress={toggle}
+        />
       </View>
       {open() ? (
         <Overlay

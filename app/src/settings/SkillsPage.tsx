@@ -168,6 +168,8 @@ export function SkillsPage(props: SkillsPageProps) {
     const open = signal(false);
     const described = () => p.skill().description !== "";
     const expanded = computed(() => open() && described());
+    /** Told apart from the skill itself, so a list read again keeps the switch, and the focus on it. */
+    const usable = computed(() => !p.skill().problem);
     return (
       <View testID={`skill:${path}`}>
         <View
@@ -189,11 +191,12 @@ export function SkillsPage(props: SkillsPageProps) {
               {p.skill().name}
             </Text>
           </View>
-          {!p.skill().problem ? (
+          {usable() ? (
             <ToggleSwitch
               testID={`skill-toggle:${path}`}
               checked={() => p.skill().enabled}
-              disabled={() => !fresh()}
+              disabled={() => !isOnline() || listError() !== null}
+              busy={() => !fresh()}
               accessibilityLabel={t("skills.enabled", { name: p.skill().name })}
               onChange={(enabled) => {
                 const agent = want().agent;

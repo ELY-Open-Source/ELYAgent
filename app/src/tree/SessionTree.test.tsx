@@ -692,7 +692,8 @@ function rowGrid(running: boolean) {
 
 /** At 220, 221, 280 and 420 every row keeps its marks inside, its title at least 48, its PR number whole or gone, and its trail whole while a PR number or pin shows. */
 async function rowFitCheck(locale: string, running: boolean) {
-  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, locale, storage: { scenario: "single" } });
+  // Tall enough for the whole grid: rows far out of view are not made.
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, height: 4000, locale, storage: { scenario: "single" } });
   await app.waitFor("id:new-session");
   const grid = rowGrid(running);
   await app.host.send("grid", grid);

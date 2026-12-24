@@ -4,6 +4,7 @@ import type { DeployState } from "./DeployState";
 import type { Failure } from "./Failure";
 import type { Reply } from "./Reply";
 import type { Session } from "./Session";
+import type { SkippedSession } from "./SkippedSession";
 import type { ThreadEvent } from "./ThreadEvent";
 
 /**
@@ -17,4 +18,12 @@ halted?: string,
 /**
  * Where `link.deploy` stands; sent to this computer's connections only.
  */
-deploy?: DeployState, } | { "type": "reply", id: number, reply: Reply, } | { "type": "fail", id: number, error: Failure, } | { "type": "session", id: string, session: Session | null, } | { "type": "event", session: string, thread: string, event: ThreadEvent, } | { "type": "events", session: string, thread: string, events: Array<ThreadEvent>, } | { "type": "automations", automations: Array<AutomationEntry>, } | { "type": "halted", halted?: string, } | { "type": "deploy", deploy?: DeployState, };
+deploy?: DeployState, 
+/**
+ * Sessions this Core could not open when it started.
+ */
+skipped?: Array<SkippedSession>, 
+/**
+ * How many more sessions it could not open than `skipped` lists; absent when it lists all.
+ */
+skipped_more?: number, } | { "type": "reply", id: number, reply: Reply, } | { "type": "fail", id: number, error: Failure, } | { "type": "session", id: string, session: Session | null, } | { "type": "event", session: string, thread: string, event: ThreadEvent, } | { "type": "events", session: string, thread: string, events: Array<ThreadEvent>, } | { "type": "automations", automations: Array<AutomationEntry>, } | { "type": "halted", halted?: string, } | { "type": "deploy", deploy?: DeployState, };

@@ -59,7 +59,11 @@ export function AutomationsPage(props: AutomationsPageProps) {
   const busy = signal<string | null>(null);
 
   const online = (machine: string) => props.machines().some((m) => m.machine.id === machine && m.machine.online);
-  const several = () => props.machines().length > 1;
+  const several = computed(() => props.machines().length > 1);
+  /** Every machine's entries; the same ones again, as when only a session changed, draw nothing anew. */
+  const planned = computed(() => props.listed().flatMap((m) => props.entries(m.machine.id).map((entry) => ({ machine: m.machine.id, entry }))), {
+    equals: (a, b) => a.length === b.length && a.every((x, i) => x.machine === b[i].machine && x.entry === b[i].entry),
+  });
   const used = (machine: string) => () => usedDirectories(props.machines(), machine);
   const expand = (key: string | null, machine: string | null) => {
     open.set(key);
@@ -70,6 +74,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
     const a = () => p.entry().automation;
     const key = `${p.machine}:${untracked(() => a().id)}`;
     const expanded = computed(() => open() === key);
+    const live = computed(() => online(p.machine));
     /** The switch's save is in flight: the row neither opens nor switches again until it ends. */
     const flipping = signal(false);
     const hovered = signal(false);
@@ -104,11 +109,11 @@ export function AutomationsPage(props: AutomationsPageProps) {
           testID={`automation-row:${a().id}`}
           role="button"
           accessibilityLabel={a().name}
-          accessibilityState={{ expanded: expanded() }}
-          disabled={busy() !== null || flipping()}
+          accessibilityState={{ expanded: expanded(), busy: flipping() }}
+          disabled={busy() !== null}
           onMouseEnter={() => hovered.set(true)}
           onMouseLeave={() => hovered.set(false)}
-          onPress={() => expand(expanded() ? null : key, p.machine)}
+          onPress={() => flipping() || expand(expanded() ? null : key, p.machine)}
           hoverStyle={{ backgroundColor: rowHover() }}
           style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(3), paddingVertical: space(1), ...tactile("background-color") }}
         >
@@ -159,7 +164,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
               />
             </View>
           ) : null}
-          {configurable ? <ToggleSwitch testID={`automation-toggle:${a().id}`} checked={() => a().enabled} disabled={() => !online(p.machine) || flipping() || expanded()} accessibilityLabel={t("automations.enabled", { name: a().name })} onChange={flip} /> : null}
+          {configurable ? <ToggleSwitch testID={`automation-toggle:${a().id}`} checked={() => a().enabled} disabled={() => !live() || expanded()} busy={flipping} accessibilityLabel={t("automations.enabled", { name: a().name })} onChange={flip} /> : null}
         </View>
         {failed().get(key) ? (
           <Text testID={`automation-switch-error:${a().id}`} role="alert" class="text-destructive" style={{ ...small, paddingHorizontal: space(3) }}>
@@ -177,7 +182,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
             agentsMissing={() => props.agentsMissing(p.machine)}
             loadAgents={() => props.loadAgents(p.machine)}
             used={used(p.machine)}
-            online={() => online(p.machine)}
+            online={live}
             list={(path) => props.list(p.machine, path)}
             onSave={(next) => props.save(p.machine, next).then(clear)}
             onRun={() => props.run(p.machine, a().id)}
@@ -218,7 +223,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
     const fresh = () => unread(p.session());
     const when = () => runTime(p.session().created, now());
     const state = () => t(stateKey(p.session()));
-    const live = () => online(p.machine);
+    const live = computed(() => online(p.machine));
     return (
       <View
         testID={`automation-run:${id()}`}
@@ -272,7 +277,7 @@ export function AutomationsPage(props: AutomationsPageProps) {
   return (
     <Scroll testID="automations-page" keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0 }}>
       <View style={{ width: "100%", maxWidth: content, alignSelf: "center", paddingHorizontal: space(4), paddingVertical: space(4), gap: space(4) }}>
-        <Week entries={() => props.listed().flatMap((m) => props.entries(m.machine.id).map((entry) => ({ machine: m.machine.id, entry })))} now={now} onSelect={(machine, id) => expand(`${machine}:${id}`, machine)} />
+        <Week entries={planned} now={now} onSelect={(machine, id) => expand(`${machine}:${id}`, machine)} />
         {target() ? (
           <SettingsGroup testID="automation-new">
             <Editor

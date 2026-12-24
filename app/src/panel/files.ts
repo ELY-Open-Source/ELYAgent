@@ -130,16 +130,18 @@ function baseOf(path: string): string {
 
 const isHidden = (path: string): boolean => baseOf(path).startsWith(".");
 
-/** Builds visible tree rows: changed files pinned first (full relative path), then the collapsible hierarchy, each level its folders, dot folders, files and dot files. */
-export function buildVisibleTree(entries: readonly FileEntry[], expanded: ReadonlySet<string>): TreeRow[] {
-  const rows: TreeRow[] = [];
+/** The pinned rows of a tree and each folder's rows, all folded: sorted when a folder is first asked for and kept, as sorting a large one again for each fold would hold up the window. */
+type Tree = { pinned: readonly TreeRow[]; level: (folder: string, depth: number) => readonly TreeRow[] };
+
+function treeOf(entries: readonly FileEntry[]): Tree {
+  const pinned: TreeRow[] = [];
   const changedRoot = new Set<string>();
   const byPath = new Map<string, FileEntry>();
 
   for (const entry of entries) {
     byPath.set(entry.path, entry);
     if (!entry.dir && entry.changed) {
-      rows.push({
+      pinned.push({
         key: `c:${entry.path}`,
         path: entry.path,
         label: entry.path,
@@ -177,32 +179,35 @@ export function buildVisibleTree(entries: readonly FileEntry[], expanded: Readon
     bucket.push(entry);
   }
 
-  for (const list of children.values()) {
-    list.sort((a, b) => Number(b.dir) - Number(a.dir) || Number(isHidden(a.path)) - Number(isHidden(b.path)) || a.path.localeCompare(b.path));
-  }
+  const levels = new Map<string, readonly TreeRow[]>();
+  const level = (folder: string, depth: number) => {
+    let rows = levels.get(folder);
+    if (!rows) {
+      rows = (children.get(folder) ?? [])
+        .map((entry): TreeRow => ({ key: `t:${entry.path}`, path: entry.path, label: baseOf(entry.path), dir: entry.dir, changed: entry.changed, depth, expanded: false, pinned: false, hidden: isHidden(entry.path) }))
+        .sort((a, b) => Number(b.dir) - Number(a.dir) || Number(a.hidden) - Number(b.hidden) || a.path.localeCompare(b.path));
+      levels.set(folder, rows);
+    }
+    return rows;
+  };
+  return { pinned, level };
+}
 
+const trees = new WeakMap<readonly FileEntry[], Tree>();
+
+/** Builds visible tree rows: changed files pinned first (full relative path), then the collapsible hierarchy, each level its folders, dot folders, files and dot files. */
+export function buildVisibleTree(entries: readonly FileEntry[], expanded: ReadonlySet<string>): TreeRow[] {
+  let tree = trees.get(entries);
+  if (!tree) trees.set(entries, (tree = treeOf(entries)));
+  const { pinned, level } = tree;
+  const rows = [...pinned];
   const walk = (parent: string, depth: number) => {
-    const list = children.get(parent);
-    if (!list) return;
-    for (const entry of list) {
-      const isOpen = entry.dir && expanded.has(entry.path);
-      rows.push({
-        key: `t:${entry.path}`,
-        path: entry.path,
-        label: baseOf(entry.path),
-        dir: entry.dir,
-        changed: entry.changed,
-        depth,
-        expanded: isOpen,
-        pinned: false,
-        hidden: isHidden(entry.path),
-      });
-      if (isOpen) {
-        walk(entry.path, depth + 1);
-      }
+    for (const row of level(parent, depth)) {
+      const isOpen = row.dir && expanded.has(row.path);
+      rows.push(isOpen ? { ...row, expanded: true } : row);
+      if (isOpen) walk(row.path, depth + 1);
     }
   };
-
   walk("", 0);
   return rows;
 }

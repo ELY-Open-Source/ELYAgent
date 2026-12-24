@@ -18,7 +18,7 @@ import { FAB_SIZE, PANEL_MARGIN, type PanelMode } from "../panel/model";
 import type { SettingsNav, SettingsTab } from "../settings/SettingsNav";
 import { duration, fade, FADE, land, nearer, NUDGE, slide } from "../ui/motion";
 import { isCompactHeight, space } from "../ui/tokens";
-
+import { across, FILL, Ground, Scrim } from "./layers";
 
 /** Decides whether a horizontal swipe-back drag pops the screen or settles back, projecting release velocity 0.2 s ahead. */
 export function swipeBackDecision(x: number, velocityX: number, width: number): "pop" | "stay" {
@@ -249,7 +249,7 @@ export function MobileShell(props: MobileShellProps) {
   let wasDetailOpen = untracked(props.detailOpen);
   let wasWorkerOpen = untracked(() => props.detailOpen() && props.isWorker());
 
-  const width = () => area().width || 390;
+  const width = () => Math.max(1, area().width || 390);
   const kb = () => (props.keyboardHeight ? props.keyboardHeight() : keyboardFrame().height);
   const topPad = () => Math.max(0, insets().top);
   const leftPad = () => Math.max(0, insets().left);
@@ -433,11 +433,7 @@ export function MobileShell(props: MobileShellProps) {
         accessibilityElementsHidden={listCovered() && !activeTopDragging()}
         importantForAccessibility={listCovered() && !activeTopDragging() ? "no-hide-descendants" : "auto"}
         style={{
-          position: "absolute",
-          top: 0,
-          right: 0,
-          bottom: 0,
-          left: 0,
+          ...FILL,
           paddingTop: topPad() + space(2),
           paddingLeft: leftPad() + space(3),
           paddingRight: rightPad() + space(3),
@@ -445,11 +441,7 @@ export function MobileShell(props: MobileShellProps) {
           pointerEvents: listCovered() ? "none" : "auto",
           translate: [
             !reduceMotion() && activeTopDragging()
-              ? activeTopSwipeX().interpolate({
-                  inputRange: [0, Math.max(1, width())],
-                  outputRange: [-NUDGE, 0],
-                  extrapolate: "clamp",
-                })
+              ? across(activeTopSwipeX(), width(), -NUDGE, 0)
               : 0,
             0,
           ],
@@ -460,25 +452,7 @@ export function MobileShell(props: MobileShellProps) {
 
       {/* Subtle scrim revealed only while dragging a Level 2 screen back over Level 1. */}
       {activeTopDragging() ? (
-        <View
-          accessibilityElementsHidden={true}
-          importantForAccessibility="no-hide-descendants"
-          class="bg-foreground"
-          style={{
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-            zIndex: props.settings.open() ? 29 : 1,
-            pointerEvents: "none",
-            opacity: activeTopSwipeX().interpolate({
-              inputRange: [0, Math.max(1, width())],
-              outputRange: [0.16, 0],
-              extrapolate: "clamp",
-            }),
-          }}
-        />
+        <Scrim x={activeTopSwipeX()} width={width} zIndex={props.settings.open() ? 29 : 1} />
       ) : null}
 
       {/* Level 2: Main thread conversation or New-session Draft screen (stays mounted under Worker overlay). */}
@@ -492,36 +466,19 @@ export function MobileShell(props: MobileShellProps) {
           onPanStart={detailCanSwipe() ? detailSwipe.onStart : undefined}
           onPanEnd={detailCanSwipe() ? detailSwipe.onEnd : undefined}
           style={{
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
+            ...FILL,
             zIndex: 2,
             opacity: detailSwipe.cover,
             pointerEvents: props.settings.wanted() || props.isWorker() || detailSwipe.closing() ? "none" : "auto",
             translate: [
               !reduceMotion() && workerSwipe.dragging()
-                ? workerSwipe.x.interpolate({
-                    inputRange: [0, Math.max(1, width())],
-                    outputRange: [-NUDGE, 0],
-                    extrapolate: "clamp",
-                  })
-                : detailSwipe.x.interpolate({
-                    inputRange: [0, Math.max(1, width())],
-                    outputRange: [0, Math.max(1, width())],
-                    extrapolate: "clamp",
-                  }),
+                ? across(workerSwipe.x, width(), -NUDGE, 0)
+                : across(detailSwipe.x, width(), 0, width()),
               0,
             ],
           }}
         >
-          <View
-            accessibilityElementsHidden={true}
-            importantForAccessibility="no-hide-descendants"
-            class="bg-background"
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" }}
-          />
+          <Ground />
           <View
             class="flex-1"
             style={{
@@ -558,25 +515,7 @@ export function MobileShell(props: MobileShellProps) {
 
       {/* Scrim over main thread while dragging Worker overlay back. */}
       {props.detailOpen() && props.isWorker() && workerSwipe.dragging() ? (
-        <View
-          accessibilityElementsHidden={true}
-          importantForAccessibility="no-hide-descendants"
-          class="bg-foreground"
-          style={{
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-            zIndex: 3,
-            pointerEvents: "none",
-            opacity: workerSwipe.x.interpolate({
-              inputRange: [0, Math.max(1, width())],
-              outputRange: [0.16, 0],
-              extrapolate: "clamp",
-            }),
-          }}
-        />
+        <Scrim x={workerSwipe.x} width={width} zIndex={3} />
       ) : null}
 
       {/* Level 2B: Swarm Worker thread overlay over the mounted main thread for 1:1 continuous swipe-back reveal. */}
@@ -590,30 +529,17 @@ export function MobileShell(props: MobileShellProps) {
           onPanStart={workerCanSwipe() ? workerSwipe.onStart : undefined}
           onPanEnd={workerCanSwipe() ? workerSwipe.onEnd : undefined}
           style={{
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
+            ...FILL,
             zIndex: 4,
             opacity: workerSwipe.cover,
             pointerEvents: props.settings.wanted() || workerSwipe.closing() ? "none" : "auto",
             translate: [
-              workerSwipe.x.interpolate({
-                inputRange: [0, Math.max(1, width())],
-                outputRange: [0, Math.max(1, width())],
-                extrapolate: "clamp",
-              }),
+              across(workerSwipe.x, width(), 0, width()),
               0,
             ],
           }}
         >
-          <View
-            accessibilityElementsHidden={true}
-            importantForAccessibility="no-hide-descendants"
-            class="bg-background"
-            style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" }}
-          />
+          <Ground />
           <View
             class="flex-1"
             style={{
@@ -658,11 +584,7 @@ export function MobileShell(props: MobileShellProps) {
           onPanStart={dirCanSwipe() ? onSettingsDirPanStart : undefined}
           onPanEnd={dirCanSwipe() ? settingsDirSwipe.onEnd : undefined}
           style={{
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
+            ...FILL,
             zIndex: 30,
             paddingTop: topPad() + space(2),
             paddingLeft: leftPad() + space(3),
@@ -671,16 +593,8 @@ export function MobileShell(props: MobileShellProps) {
             pointerEvents: props.settings.wanted() && !dirCovered() && !settingsDirSwipe.closing() ? "auto" : "none",
             translate: [
               !reduceMotion() && settingsPageSwipe.dragging()
-                ? settingsPageSwipe.x.interpolate({
-                    inputRange: [0, Math.max(1, width())],
-                    outputRange: [-NUDGE, 0],
-                    extrapolate: "clamp",
-                  })
-                : settingsDirSwipe.x.interpolate({
-                    inputRange: [0, Math.max(1, width())],
-                    outputRange: [0, Math.max(1, width())],
-                    extrapolate: "clamp",
-                  }),
+                ? across(settingsPageSwipe.x, width(), -NUDGE, 0)
+                : across(settingsDirSwipe.x, width(), 0, width()),
               0,
             ],
           }}
@@ -691,11 +605,7 @@ export function MobileShell(props: MobileShellProps) {
             importantForAccessibility="no-hide-descendants"
             class="bg-background"
             style={{
-              position: "absolute",
-              top: 0,
-              right: 0,
-              bottom: 0,
-              left: 0,
+              ...FILL,
               opacity: settingsDirSwipe.dragging() ? settingsDirSwipe.cover : settingsPageSwipe.dragging() ? 1 : props.settings.navOpacity,
               pointerEvents: "none",
             }}
@@ -718,11 +628,7 @@ export function MobileShell(props: MobileShellProps) {
           onPanStart={settingsPageSwipe.onStart}
           onPanEnd={settingsPageSwipe.onEnd}
           style={{
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
+            ...FILL,
             zIndex: 32,
             paddingTop: topPad(),
             paddingLeft: leftPad(),
@@ -730,11 +636,7 @@ export function MobileShell(props: MobileShellProps) {
             paddingBottom: kb(),
             opacity: settingsPageSwipe.cover,
             translate: [
-              settingsPageSwipe.x.interpolate({
-                inputRange: [0, Math.max(1, width())],
-                outputRange: [0, Math.max(1, width())],
-                extrapolate: "clamp",
-              }),
+              across(settingsPageSwipe.x, width(), 0, width()),
               0,
             ],
           }}
@@ -742,7 +644,7 @@ export function MobileShell(props: MobileShellProps) {
           <View class="flex-1" style={{ minHeight: 0, paddingBottom: bottomPad(), opacity: settingsPageSwipe.shown }}>
             {props.settingsPage({ onBack: () => finishCloseSettingsPage(false) })}
           </View>
-          {settingsPageSwipe.closing() ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} /> : null}
+          {settingsPageSwipe.closing() ? <View style={{ ...FILL }} /> : null}
         </View>
       ) : null}
     </View>

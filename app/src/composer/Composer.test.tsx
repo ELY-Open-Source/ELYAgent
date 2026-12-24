@@ -65,7 +65,7 @@ test("reduced motion: menu opens, rapid double-press cancels opening, and select
   await app.clock!.runFor(200);
   expect(app.shows("id:composer-agent:menu")).toBe(false);
   await openSetup(app);
-  expect(app.viewStyle("id:composer-agent")!.opacity).toBe(1);
+  expect(app.viewStyle("id:composer-agent")!.effectiveOpacity).toBe(1);
 
   await openSetup(app);
   await app.press("id:composer-agent");
@@ -76,7 +76,7 @@ test("reduced motion: menu opens, rapid double-press cancels opening, and select
   await app.clock!.runFor(160);
   expect(app.shows("id:composer-agent:menu")).toBe(false);
   await openSetup(app);
-  expect(app.viewStyle("id:composer-agent")!.opacity).toBe(1);
+  expect(app.viewStyle("id:composer-agent")!.effectiveOpacity).toBe(1);
   expect(app.shows("text:OpenCode")).toBe(true);
   expect(app.shows("text:pick:opencode/")).toBe(true);
 });

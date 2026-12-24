@@ -334,8 +334,8 @@ export function McpPage(props: McpPageProps) {
           testID={`mcp-row:${name}`}
           role={configurable ? "button" : undefined}
           accessibilityLabel={name}
-          accessibilityState={{ expanded: editing() }}
-          disabled={busy() || !configurable}
+          accessibilityState={{ expanded: editing(), busy: busy() }}
+          disabled={!configurable}
           onPress={() => open(editing() ? null : { previous: name, name, json: serverJson(p.entry().server) })}
           hoverStyle={{ backgroundColor: rowHover() }}
           style={{ minHeight: row.control, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(4), paddingVertical: space(2), borderRadius: radius.panel, ...tactile("background-color") }}
@@ -384,7 +384,7 @@ export function McpPage(props: McpPageProps) {
               />
             </View>
           ) : null}
-          {configurable ? <ToggleSwitch testID={`mcp-toggle:${name}`} checked={on} disabled={() => off() || editing()} accessibilityLabel={t("mcp.enabled", { name })} onChange={flip} /> : null}
+          {configurable ? <ToggleSwitch testID={`mcp-toggle:${name}`} checked={on} disabled={() => !isOnline() || revision() === null || editing()} busy={busy} accessibilityLabel={t("mcp.enabled", { name })} onChange={flip} /> : null}
         </View>
         {editing() ? editor() : null}
       </View>

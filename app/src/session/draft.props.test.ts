@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { expect, test } from "nsh/test";
 import { forAll } from "../prop";
+import { tally } from "../tally";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Catalog as AgentCatalog } from "../protocol/Catalog";
 import type { Create } from "../protocol/Create";
@@ -23,6 +24,7 @@ const LEVELS = ["low", "high", "max"];
 const tick = () => new Promise((done) => setTimeout(done, 0));
 
 test("I62 property: a create reply lands only on the draft generation and machine that sent it, and the sent level always belongs to the chosen agent and model", async () => {
+  const seen = tally("a reply on its own draft", "a reply after the machine changed", "a reply after a reset", "a failure on its own draft", "a late failure", "a reply once the draft is no longer shown", "a level sent", "a level of another choice left out", "a level not offered left out");
   await forAll(300, async (rng, log) => {
     const online = { A: true, B: true };
     const machines = signal<MachineSessions[]>([]);
@@ -83,6 +85,9 @@ test("I62 property: a create reply lands only on the draft generation and machin
         const offered = c && (c.current === null || model === null || c.current === model) ? c.list : [];
         const own = d.levelAgent === agentId && d.levelModel === model;
         expect(req!.level ?? null).toBe(own && d.level && offered.includes(d.level) ? d.level : null);
+        seen.saw("a level sent", req!.level);
+        seen.saw("a level of another choice left out", !req!.level && d.level && !own && offered.includes(d.level));
+        seen.saw("a level not offered left out", !req!.level && d.level && own);
         sent.push({ rev: d.rev, settle, result, stale: false, done: false });
         expect(draft.busy()).toBe(true);
         log.push(`create on ${target!.id} rev ${d.rev}`);
@@ -108,6 +113,14 @@ test("I62 property: a create reply lands only on the draft generation and machin
         }
         if (ok) expect(out!.moved).toBe(s.stale);
         if (live) expect(draft.busy()).toBe(false);
+        const same = JSON.stringify(draft.current()) === before;
+        const left = out && !out.current && !out.moved;
+        seen.saw("a reply on its own draft", out?.current && !same);
+        seen.saw("a reply after the machine changed", out?.moved && same);
+        seen.saw("a reply after a reset", left && same && draft.current().rev !== s.rev);
+        seen.saw("a reply once the draft is no longer shown", left && draft.current().rev === s.rev);
+        seen.saw("a failure on its own draft", !out && !same && draft.current().error !== null);
+        seen.saw("a late failure", !out && same);
       } else if (op === 5) {
         drafting.set(!drafting());
         log.push(`drafting ${drafting()}`);
@@ -119,4 +132,5 @@ test("I62 property: a create reply lands only on the draft generation and machin
       expect(draft.busy()).toBe(pending);
     }
   });
+  seen.all();
 }, 120_000);

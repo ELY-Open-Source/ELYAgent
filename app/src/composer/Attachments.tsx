@@ -17,6 +17,8 @@ const ENVELOPE = 4096;
 
 /** The bytes of a frame that sends `text`, and those `chips` add to it; apart, so typing never measures the images again. */
 export const textSize = (text: string) => Buffer.byteLength(JSON.stringify(text)) + ENVELOPE;
+/** Whether a message of `text` beside `attached` bytes is past one frame; a text too short to be, at JSON's most of 6 bytes a character, is not measured. */
+export const pastFrame = (text: string, attached: number) => attached + ENVELOPE + 2 + 6 * text.length > FRAME && attached + textSize(text) > FRAME;
 export const attachSize = (chips: readonly Chip[]) => Buffer.byteLength(JSON.stringify(chips.map((c) => c.attach)));
 /** The most images one message carries. */
 export const IMAGES = 8;

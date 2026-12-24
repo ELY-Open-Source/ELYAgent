@@ -760,7 +760,14 @@ export const frames: Frame[] = [
       "state": "running",
       "started": 1,
       "step": "login"
-    }
+    },
+    "skipped": [
+      {
+        "id": "s",
+        "reason": "r"
+      }
+    ],
+    "skipped_more": 1
   },
   {
     "type": "fail",

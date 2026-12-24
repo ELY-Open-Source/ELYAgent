@@ -240,7 +240,8 @@ function AgentRow(props: AgentRowProps) {
       accessibilityLabel={displayName()}
       accessibilityHint={t("agents.enable")}
       checked={enabledOn}
-      disabled={() => props.busy() || (!enabledOn() && !enableAllowed())}
+      disabled={() => !enabledOn() && !enableAllowed()}
+      busy={props.busy}
       onChange={props.onEnable}
     />
   );

@@ -50,24 +50,33 @@ function newestRequests<T>(what: string, changed: () => void) {
   const failed = new Map<string, { seq: number; error: unknown }>();
   /** The newest request of `id` when its list last changed or may have: only a later one tells what the list is now. */
   const outdated = new Map<string, number>();
+  /** The number the last `cut` of `id` took: what has a lower one was read on a connection that ended. */
+  const ended = new Map<string, number>();
   const current = (id: string, seq: number) => seq > (outdated.get(id) ?? 0);
   /** Drops the kept value a change outdated, once the read after it came to nothing. */
   const unknown = (id: string) => {
     if (!outdated.delete(id) || !latest.delete(id)) return;
     console.warn(`app: the ${what} of ${id} are unknown until a read of them succeeds`);
   };
-  /** Runs `work`, a change to the list of `id`; it may have happened even when `work` fails. */
+  /** Runs `work`, a change to the list of `id`; it may have happened even when `work` fails, and once its connection ended no read on that one can tell. */
   const change = async <R>(id: string, work: () => Promise<R>): Promise<R> => {
     const mark = () => outdated.set(id, seqs.get(id) ?? 0);
+    const before = ended.get(id);
     mark();
     try {
       return await work();
     } finally {
       mark();
+      const [cutAt, kept] = [ended.get(id), latest.get(id)];
+      if (cutAt !== undefined && cutAt !== before && kept && kept.seq < cutAt) {
+        latest.delete(id);
+        console.warn(`app: the ${what} of ${id} are unknown, as the connection ended during a change`);
+        changed();
+      }
     }
   };
   /** The newest answer of `id` is a failure. */
-  const broken = (id: string) => (failed.get(id)?.seq ?? 0) > (latest.get(id)?.seq ?? 0);
+  const broken = (id: string) => failed.has(id);
   const overtaken = (id: string, seq: number): Promise<T> | null => {
     if (inFlight.get(id)?.seq === seq) inFlight.delete(id);
     if (seqs.get(id) === seq) return null;
@@ -75,7 +84,7 @@ function newestRequests<T>(what: string, changed: () => void) {
     const newer = inFlight.get(id);
     if (newer) return newer.promise;
     const [value, error] = [latest.get(id), failed.get(id)];
-    if (error && broken(id) && error.seq > seq) return Promise.reject(error.error);
+    if (error && error.seq > seq) return Promise.reject(error.error);
     return value && value.seq > seq ? Promise.resolve(value.value) : Promise.reject(new Error("machine offline"));
   };
   /** Asks, or with `share` joins the request in flight unless the list changed since; `land` makes the kept value of an answer. */
@@ -90,6 +99,7 @@ function newestRequests<T>(what: string, changed: () => void) {
         if (newer) return newer;
         const value = land(reply, seq);
         latest.set(id, { seq, value });
+        failed.delete(id);
         if (current(id, seq)) outdated.delete(id);
         changed();
         return value;
@@ -109,7 +119,9 @@ function newestRequests<T>(what: string, changed: () => void) {
   };
   /** Lets no request of `id` made so far land. */
   const cut = (id: string) => {
-    seqs.set(id, (seqs.get(id) ?? 0) + 1);
+    const seq = (seqs.get(id) ?? 0) + 1;
+    seqs.set(id, seq);
+    ended.set(id, seq);
     inFlight.delete(id);
     unknown(id);
   };

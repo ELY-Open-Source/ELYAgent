@@ -34,12 +34,12 @@ const COMMANDS = [
   { name: "compact", description: "Summarize the conversation" },
 ];
 
-/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`; `unlisted` makes the skills source null, as while a machine is offline), `create` a send from a new session that opens the next new session on machine `n`, `moved` one whose draft moved to machine `n` before the reply (it resolves false); host `new` opens the next new session. */
 /** How often the composer read a model's name and an attached image's bytes; host `count` shows both, host `counted` attaches the image and gives the agent 50 models. */
 const reads = { names: 0, bytes: 0 };
 const NAMED: AgentInfo[] = [{ ...agent("seeing", true), enabled: { on: true, models: Array.from({ length: 50 }, (_, i) => `m${i}`), manual: [] }, catalog: { current: null, levels: [], models: Array.from({ length: 50 }, (_, i) => ({ id: `m${i}`, get name() { return (reads.names++, `Model ${i}`); } })) } }];
 const COUNTED = { id: "counted", name: "a.png", attach: { kind: "image" as const, mime: "image/png", name: "a.png", get data() { return (reads.bytes++, "AAAA"); } } };
 
+/** A session on `seeing` (images) or `blind`; `draft` is a new session, `nofiles` fails the folder listing, `tight` is a 320×640 phone with its header over a 312 pt keyboard, `short` a 260 pt composer, `refuse` a send Core refuses, `two` a second session `m:t` (host `switch`) whose files differ and whose `m:s` lists after the first answer on host `answer`, `hold` a send that ends on host `release`, `skills-fail` a failed skills list, `skills-slow` one that answers on host `answer` for folder A (host `folder` moves to B, whose skill is `lint`; `unlisted` makes the skills source null, as while a machine is offline), `twins` an agent with two commands of one name, `create` a send from a new session that opens the next new session on machine `n`, `moved` one whose draft moved to machine `n` before the reply (it resolves false); host `new` opens the next new session. */
 function App() {
   const counted = signal(false);
   const count = signal("");
@@ -110,7 +110,7 @@ function App() {
         }}
         onGoal={() => {}}
         sendKey={sendKey}
-        commands={() => COMMANDS}
+        commands={() => (scenario() === "twins" ? [COMMANDS[0], { ...COMMANDS[0], description: "The other one" }, COMMANDS[1]] : COMMANDS)}
         skills={{
           source: folder,
           list: () => {

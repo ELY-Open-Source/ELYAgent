@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { setLocale, t } from "nsh/i18n";
 import { expect, test } from "nsh/test";
 import { forAll, type Rng } from "../prop";
+import { tally } from "../tally";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Agents } from "../protocol/Agents";
 import { CHECK_POLL_MS } from "../settings/AgentsPage";
@@ -23,6 +24,7 @@ const agent = (rng: Rng, id: string): AgentInfo =>
   }) as unknown as AgentInfo;
 
 test("I67 property: closing settings on the first run reads the new session's machine's agents again, probes those that asked for a login unless one is signing in, and reruns a failed self-check; a retry only reads the list (B287, B297, B564, B565)", async () => {
+  const seen = tally("an agent probed", "one signing in left alone", "a failed self-check run again", "a list that fails", "closed past the first run", "no machine", "a retry");
   await forAll(400, async (rng, log) => {
     const machine = signal<string | null>("a");
     const open = signal(true);
@@ -32,7 +34,10 @@ test("I67 property: closing settings on the first run reads the new session's ma
     const desktop = rng.int(0, 5) > 0;
     const calls: string[] = [];
     const failing = rng.int(0, 4) === 0;
-    const reply = (id: string) => (failing ? Promise.reject<Agents>(new Error("no")) : Promise.resolve({ agents: lists.get(id)!, catalog: null } as unknown as Agents));
+    /** Lists refused, and agents told to be signing in. */
+    let refused = 0;
+    const spared: string[] = [];
+    const reply = (id: string) => (failing ? (refused++, Promise.reject<Agents>(new Error("no"))) : Promise.resolve({ agents: lists.get(id)!, catalog: null } as unknown as Agents));
     const first = createFirstRun({
       desktop,
       machines: list,
@@ -41,7 +46,7 @@ test("I67 property: closing settings on the first run reads the new session's ma
       catalogs: {
         fetchAgents: (id, opts) => (calls.push(opts === true ? `check ${id}` : `list ${id}`), reply(id)),
         fetchAgentCatalog: (id, a, refresh) => (calls.push(`probe ${id} ${a} ${refresh}`), reply(id)),
-        isSigningIn: (_, a) => signing.has(a),
+        isSigningIn: (_, a) => signing.has(a) && spared.push(a) > 0,
         listedAgents: (id) => (id ? lists.get(id)! : null),
         agentsFailed: (id) => id === "b",
       },
@@ -58,6 +63,7 @@ test("I67 property: closing settings on the first run reads the new session's ma
       const shown = desktop && online && !used;
       log.push(`close on ${id} shown ${shown} failing ${failing} signing ${[...signing]} ${JSON.stringify(id && lists.get(id))}`);
       expect([first.shown(), first.agents(), first.failed()]).toEqual([shown, id ? lists.get(id)! : null, id === "b"]);
+      refused = spared.length = 0;
       open.set(false);
       await settle();
       const want: string[] = [];
@@ -67,17 +73,29 @@ test("I67 property: closing settings on the first run reads the new session's ma
         if (idle.some((a) => !a.builtin && a.checks?.stream?.result === "fail" && (a.caps?.auth.length ?? 0) > 0) || idle.some((a) => a.login && !a.builtin && a.checks?.stream?.result === "fail")) want.push(`check ${id}`);
         want.push(...idle.filter((a) => a.login).map((a) => `probe ${id} ${a.decl.id} true`));
       }
-      expect(calls.splice(0)).toEqual(want);
+      const got = calls.splice(0);
+      expect(got).toEqual(want);
+      seen.saw("an agent probed", got.some((c) => c.startsWith("probe ")));
+      seen.saw("one signing in left alone", first.agents()?.some((a) => a.login && spared.includes(a.decl.id) && !got.includes(`probe ${id} ${a.decl.id} true`)));
+      seen.saw("a failed self-check run again", got.some((c) => c.startsWith("check ")));
+      seen.saw("a list that fails", refused > 0 && got.length === 1);
+      seen.saw("closed past the first run", !first.shown() && first.agents() && !got.length);
+      seen.saw("no machine", first.shown() && !first.agents() && !got.length);
       if (id) {
         first.reload();
         await settle();
-        expect(calls.splice(0)).toEqual([`list ${id}`]);
+        const again = calls.splice(0);
+        expect(again).toEqual([`list ${id}`]);
+        seen.saw("a retry", again.length);
       }
     }
   });
+  seen.all();
 });
 
 test("I67 property: the card shows a failure before anything else, loads only while the agents are unknown, and is empty exactly when it would list none (B288, B292)", async () => {
+  const states = ["failed", "loading", "none", "listed"] as const;
+  const seen = tally(...states, "failed with agents known", "one being checked but not found");
   await forAll(1000, (rng, log) => {
     const agents = rng.int(0, 3) === 0 ? null : Array.from({ length: rng.int(0, 3) }, (_, i) => agent(rng, `a${i}`));
     const failed = rng.int(0, 3) === 0;
@@ -85,11 +103,16 @@ test("I67 property: the card shows a failure before anything else, loads only wh
     const card = cardAgents(agents, failed);
     expect(card.listed).toEqual((agents ?? []).filter((a) => a.found !== null || a.checking));
     expect(card.state).toBe(failed ? "failed" : agents === null ? "loading" : card.listed.length === 0 ? "none" : "listed");
+    for (const state of states) seen.saw(state, card.state === state);
+    seen.saw("failed with agents known", card.state === "failed" && card.listed.length);
+    seen.saw("one being checked but not found", card.state === "listed" && card.listed.some((a) => a.found === null));
   });
+  seen.all();
 });
 
 test("I67 property: while an agent is being checked the list is read again every CHECK_POLL_MS, and never once none is (B291)", async () => {
   const real = { set: globalThis.setInterval, clear: globalThis.clearInterval };
+  const seen = tally("read again while one is checked", "still while none is", "the checks end", "the checks begin");
   const timers = new Map<number, { every: number; next: number; run: () => void }>();
   let now = 0;
   let id = 0;
@@ -102,6 +125,7 @@ test("I67 property: while an agent is being checked the list is read again every
       let reads = 0;
       pollChecks(listed, () => reads++);
       for (let step = 0; step < 12; step++) {
+        const [was, from] = [timers.size, now];
         listed.set(Array.from({ length: rng.int(0, 3) }, (_, i) => agent(rng, `a${i}`)));
         const checking = listed().some((a) => a.checking);
         const ticks = rng.int(0, 3);
@@ -113,8 +137,13 @@ test("I67 property: while an agent is being checked the list is read again every
         }
         expect(reads).toBe(checking ? ticks : 0);
         expect(timers.size).toBe(checking ? 1 : 0);
+        seen.saw("the checks begin", !was && timers.size);
+        seen.saw("the checks end", was && !timers.size);
+        seen.saw("read again while one is checked", reads);
+        seen.saw("still while none is", !timers.size && now > from && !reads);
       }
     });
+    seen.all();
   } finally {
     globalThis.setInterval = real.set;
     globalThis.clearInterval = real.clear;
