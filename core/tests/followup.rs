@@ -5,8 +5,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ely::agents::{Decl, Found, Params, Settings};
-use ely::session::{New, SessionError, Sessions};
-use ely::store::Status;
+use ely::check::{ITEMS, Outcome};
+use ely::protocol::{ErrorKind, Followup, Role};
+use ely::session::{New, SessionError, Sessions, Swarm};
+use ely::store::{self, Kind, Status};
 use common::{STUB, idle, workdir};
 
 fn stub(id: &str, args: &[&str]) -> Decl {
@@ -238,6 +240,81 @@ async fn a_level_that_shows_the_fork_off_the_sessions_model_fails_the_followup()
             None => assert!(got.as_ref().is_err_and(|e| e.contains("m2")), "{what}: {got:?}"),
         }
     }
+}
+
+/// The errors of the turn `text` started, the session's last, once it ended stuck.
+async fn turn_errors(sessions: &Sessions, id: &str, text: &str) -> Vec<(String, Option<ErrorKind>)> {
+    while sessions.meta(id).unwrap().status == Status::Running {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sessions.meta(id).unwrap().status, Status::Stuck);
+    let events: Vec<Kind> = store::read(&sessions.thread_path(id, "main").unwrap(), 0, usize::MAX).unwrap().into_iter().map(|e| e.kind).collect();
+    let at = events.iter().rposition(|k| matches!(k, Kind::User { text: t, .. } if t == text)).unwrap();
+    events[at..].iter().filter_map(|k| if let Kind::Error { message, kind } = k { Some((message.clone(), *kind)) } else { None }).collect()
+}
+
+/// T218: when an enabled model is not in the agent's list, or two there match it, a turn, a follow-up and a consult that ask for it fail saying the agent does not offer it, and the agent keeps the model it was on and never gets the prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_the_agent_does_not_offer_is_named_and_none_is_set() {
+    for model in ["fable", "opus"] {
+        let root = workdir(&format!("session-not-offered-{model}"));
+        let (project, kept, log) = (root.join("project"), root.join("kept"), root.join("prompts.log"));
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&kept).unwrap();
+        let args = ["--fork", "--config-models", "m1,opus-a,opus-b", "--load", kept.to_str().unwrap(), "--log", log.to_str().unwrap()];
+        // The stub gives its forks no modes, so a follow-up's agent names none and a Worker's needs one.
+        let worker = Decl { worker: Params { args: Vec::new(), mode: Some("read-only".into()) }, ..stub("worker", &args) };
+        // A consult is taken only while the main turn runs.
+        let mut settings = enabled(vec![stub("cfg", &[&args[..], &["--delay", "2"]].concat()), worker.clone()]);
+        settings.set_checks(&worker, ITEMS.into_iter().map(|i| (i, Outcome::Pass)).collect());
+        for agent in ["cfg", "worker"] {
+            settings.add_model(agent, model).unwrap();
+            settings.set_model(agent, model, true, &[]).unwrap();
+        }
+        let sessions = Sessions::open(&root.join("sessions"), settings).unwrap();
+        let advisor = Role { name: "advisor".into(), agent: "worker".into(), model: Some(model.into()), level: None };
+        let swarm = Swarm { workflow: "wf".into(), workers: vec![advisor], prompt: "A\n".into() };
+        let id = sessions.create(New { swarm: Some(swarm), ..new(&project, "cfg", "first") }).unwrap().id;
+        let want = format!("model {model} is not offered by this agent");
+        let ticket = "0".repeat(32);
+        sessions.ask(None, &project, "advisor", &ticket, "asked".into()).unwrap();
+        assert_eq!(sessions.wait(&ticket, Duration::from_secs(30)).await.map(drop).map_err(|e| e.to_string()), Err(format!("Worker advisor failed: {want}")));
+        while sessions.meta(&id).unwrap().status == Status::Running {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let ask = Followup { session: id.clone(), question: "asked".into(), earlier: Vec::new(), model: Some(model.into()), level: None };
+        assert_eq!(sessions.queue_followup(ask).unwrap().await.map(|a| a.text).map_err(|e| e.to_string()), Err(want.clone()));
+        sessions.set_config(&id, Some(model.into()), None, None).unwrap();
+        sessions.send(&id, "asked".into(), Vec::new(), false).unwrap();
+        assert_eq!(turn_errors(&sessions, &id, "asked").await, [(want, Some(ErrorKind::ConfigRejected))]);
+        // The stub keeps what each session was last set to, whatever the value, also a fork's once it is set.
+        let set: Vec<String> = fs::read_dir(&kept).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "cfg")).map(|p| fs::read_to_string(p).unwrap()).collect();
+        assert_eq!(set, ["m1\nmedium\n"; 2], "the main session and the Worker's, as they opened");
+        let prompts = fs::read_to_string(&log).unwrap();
+        assert!(prompts.contains("start stub: ") && !prompts.contains("asked"), "{prompts}");
+        sessions.delete(&id).await.unwrap();
+        idle(&sessions).await;
+        drop(sessions);
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// T218: when the agent took a model and then leaves it, the turn still fails with the model it reports after the set.
+#[tokio::test]
+async fn a_model_the_agent_leaves_keeps_the_error_with_what_it_reports() {
+    let root = workdir("session-model-left");
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut settings = enabled(vec![stub("cfg", &["--config-models", "m1,m2", "--level-resets-model"])]);
+    settings.add_model("cfg", "m2").unwrap();
+    settings.set_model("cfg", "m2", true, &[]).unwrap();
+    let sessions = Sessions::open(&root.join("sessions"), settings).unwrap();
+    let id = sessions.create(New { model: Some("m2".into()), level: Some("high".into()), ..new(&project, "cfg", "first") }).unwrap().id;
+    assert_eq!(turn_errors(&sessions, &id, "first").await, [("model: agent reports Some(\"m1\") after set m2".to_owned(), Some(ErrorKind::ConfigRejected))]);
+    sessions.delete(&id).await.unwrap();
+    idle(&sessions).await;
+    drop(sessions);
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// T206 (R3), exhaustive over the session's model (picked or the agent's default) × whether the agent drifted off the level during the turn × the model a fork opens on × when the fork shows its model (from the start, only in replies, never) × whether setting a level moves it to another × what the follow-up picks: an answer never comes from a fork that showed another model than the wanted one, and a fork that shows its model and stays where it is set always answers there.

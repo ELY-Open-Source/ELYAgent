@@ -150,10 +150,7 @@ async fn apply_one(
     };
     let resolved = if category == SessionConfigOptionCategory::Model {
         let Some(matched) = resolve_model(option, value) else {
-            return (
-                Err(AcpError::ConfigRejected { id: option.id.to_string(), value: value.to_owned(), current: acp::event::current(option) }),
-                config,
-            );
+            return (Err(AcpError::ModelNotOffered(value.to_owned())), config);
         };
         if matched != value {
             info!(session = %session_id, requested = %value, resolved = %matched, "model resolved by unique match");

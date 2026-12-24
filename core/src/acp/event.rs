@@ -316,6 +316,8 @@ pub enum AcpError {
     ModeMissing(String),
     WorkerModeRequired,
     ConfigRejected { id: String, value: String, current: Option<String> },
+    /// The requested model is in the agent's list neither by its id nor as the only match, so it was never set.
+    ModelNotOffered(String),
     UnknownSession(String),
     SessionExists(String),
     ModeLocked(String),
@@ -358,6 +360,7 @@ impl fmt::Display for AcpError {
             Self::ModeMissing(m) => write!(f, "agent does not offer session mode {m}"),
             Self::WorkerModeRequired => write!(f, "agent has switchable modes but no Worker mode was given"),
             Self::ConfigRejected { id, value, current } => write!(f, "{id}: agent reports {current:?} after set {value}"),
+            Self::ModelNotOffered(model) => write!(f, "model {model} is not offered by this agent"),
             Self::UnknownSession(s) => write!(f, "session {s} is not open on this connection"),
             Self::SessionExists(s) => write!(f, "session {s} is already open on this connection"),
             Self::ModeLocked(id) => write!(f, "{id} holds the Worker mode of a read-only session"),

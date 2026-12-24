@@ -194,7 +194,7 @@ impl From<&AcpError> for ErrorKind {
             AcpError::NoFork => Self::NoFork,
             AcpError::ModeMissing(_) => Self::ModeMissing,
             AcpError::WorkerModeRequired => Self::WorkerModeRequired,
-            AcpError::ConfigRejected { .. } => Self::ConfigRejected,
+            AcpError::ConfigRejected { .. } | AcpError::ModelNotOffered(_) => Self::ConfigRejected,
             AcpError::UnknownSession(_) | AcpError::SessionExists(_) => Self::AcpSession,
             AcpError::ModeLocked(_) => Self::ModeLocked,
             AcpError::ModeLost(_) => Self::ModeLost,
