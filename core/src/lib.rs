@@ -1,3 +1,5 @@
+#![warn(clippy::disallowed_methods)]
+
 pub mod acp;
 pub mod agents;
 pub mod agents_cache;
@@ -20,6 +22,7 @@ pub mod remote;
 pub mod server;
 pub mod session;
 pub mod skills;
+pub mod start;
 pub mod store;
 pub mod text;
 pub mod up;
@@ -48,7 +51,7 @@ pub(crate) fn write_script(path: &std::path::Path, body: &str) {
     #[cfg(unix)]
     {
         use std::io::Write;
-        let mut sh = std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut sh = crate::start::spawn(std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(std::process::Stdio::piped())).unwrap();
         sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
         assert!(sh.wait().unwrap().success(), "cannot write {}", path.display());
     }

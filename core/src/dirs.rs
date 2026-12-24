@@ -270,7 +270,7 @@ mod tests {
                     Entry::Broken => std::os::unix::fs::symlink(root.join("gone"), &at).unwrap(),
                     #[cfg(windows)]
                     Entry::FolderLink => {
-                        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&at).arg(&target).output().unwrap();
+                        let made = crate::start::output(std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&at).arg(&target)).unwrap();
                         assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stderr));
                     }
                     #[cfg(windows)]

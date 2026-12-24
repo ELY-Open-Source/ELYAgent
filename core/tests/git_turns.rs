@@ -41,7 +41,7 @@ async fn call(port: u16, method: &str, params: Value) -> Value {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }

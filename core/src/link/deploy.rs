@@ -79,7 +79,7 @@ async fn run(hub: &Path, args: &[&str], input: Option<&str>, envs: &[(&str, &Pat
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
     info!(?args, "deploy: running wrangler");
-    let mut child = cmd.spawn().map_err(|e| fail(ErrorKind::MissingExecutable, text::ERR_DEPLOY_NPX.replace("{error}", &format!("{}: {e}", npx.display()))))?;
+    let mut child = crate::start::spawn_async(&mut cmd).map_err(|e| fail(ErrorKind::MissingExecutable, text::ERR_DEPLOY_NPX.replace("{error}", &format!("{}: {e}", npx.display()))))?;
     let pid = child.id().ok_or_else(|| fail(ErrorKind::Io, "wrangler exited before it was tracked".to_owned()))?;
     #[cfg(windows)]
     let _tree = crate::job::adopt(child.raw_handle().ok_or_else(|| fail(ErrorKind::Io, "wrangler has no process handle".to_owned()))?, pid).map_err(|e| fail(ErrorKind::Io, e))?;

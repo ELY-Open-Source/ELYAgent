@@ -112,3 +112,14 @@ fn i72_tests_write_in_the_repository_and_clean_up_or_fail() {
     assert!(files.len() > 100 && cleanups > 200, "read {} files with {cleanups} cleanups", files.len());
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// I24 (B736): clippy is told to refuse every way to start a process but `src/start.rs`, in the library and its unit tests.
+#[test]
+fn i24_clippy_refuses_processes_started_past_start() {
+    let read = |file: &str| fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+    let refused = read("clippy.toml");
+    for path in ["std", "tokio"].iter().flat_map(|of| ["spawn", "output", "status"].map(|way| format!("{{ path = \"{of}::process::Command::{way}\""))) {
+        assert!(refused.lines().any(|l| l.trim_start().starts_with(&path)), "{path}");
+    }
+    assert_eq!(read("src/lib.rs").lines().next(), Some("#![warn(clippy::disallowed_methods)]"));
+}

@@ -64,7 +64,7 @@ pub fn write_exec(path: &Path, body: &str) {
     #[cfg(unix)]
     {
         use std::io::Write;
-        let mut sh = std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut sh = ely::start::spawn(std::process::Command::new("sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(std::process::Stdio::piped())).unwrap();
         sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
         assert!(sh.wait().unwrap().success(), "cannot write {}", path.display());
     }
@@ -86,7 +86,7 @@ pub fn nsh() -> PathBuf {
     let script = fs::read_to_string(repo.join("packaging").join("nsh.sh")).unwrap();
     let pinned = script.lines().find_map(|l| l.strip_prefix("version=\"v")?.strip_suffix('"')).expect("packaging/nsh.sh pins no version");
     let exe = repo.join(".tmp").join("nsh").join("nsh").join("bin").join(if cfg!(windows) { "nsh.exe" } else { "nsh" });
-    let out = std::process::Command::new(&exe).arg("--version").output().unwrap_or_else(|e| panic!("pinned NSH {pinned} not runnable at {}: {e}; run `bash packaging/nsh.sh`", exe.display()));
+    let out = ely::start::output(std::process::Command::new(&exe).arg("--version")).unwrap_or_else(|e| panic!("pinned NSH {pinned} not runnable at {}: {e}; run `bash packaging/nsh.sh`", exe.display()));
     let found = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(found.starts_with(&format!("nsh {pinned} ")), "{} is `{}`, not NSH {pinned}; run `bash packaging/nsh.sh`", exe.display(), found.trim());
     exe

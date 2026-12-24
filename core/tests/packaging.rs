@@ -553,7 +553,7 @@ fn the_app_declares_the_capabilities_its_code_uses() {
         }
     }
     let spawn = read("core/src/link/tailscale.rs");
-    let (flag, start) = (spawn.find("cmd.creation_flags(CREATE_NO_WINDOW);").unwrap(), spawn.find("let mut child = cmd.spawn()").unwrap());
+    let (flag, start) = (spawn.find("cmd.creation_flags(CREATE_NO_WINDOW);").unwrap(), spawn.find("start::spawn_async(&mut cmd)").unwrap());
     assert!(flag < start && spawn[..flag].rfind("#[cfg(windows)]").is_some_and(|c| c > spawn[..flag].rfind("Command::new(bin)").unwrap()));
 }
 

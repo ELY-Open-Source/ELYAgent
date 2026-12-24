@@ -21,6 +21,7 @@
 - 同一文件夹同时只跑一个会话；回退与 git 写操作还要避开包含它和被它包含的文件夹。
 - 只有主 agent 能改文件。Worker 与追问只读，不交给它们 MCP 服务器。追问副本报的模型或强度与主会话不同时先设回，设不成则这次追问失败。
 - Core 自动跑的 git 经 `files/git.rs`，不执行仓库与子模块自己配置的命令，也不跑 hooks（新加的 git 调用别绕开 `guard`）；用户点的提交与推送走 `run_user`，照常跑 hooks 与签名。
+- Core 起进程只经 `start.rs` 的入口（macOS 上一次只起一个，否则 agent 会继承别人的管道，Core 一直等它退出）；锁内不等待。直接 `spawn` 会被 clippy 拦下，流水线不跑 clippy，提交前在本地跑。
 - 远程连接（hub、tailnet）不能做的调用只在 `server/call.rs` 一处拒绝，前端只看 `configurable`。
 - `ely ask` 与 `ely tasks` 带 `ELY_SESSION`，Core 只认该会话；没有时才取最近的上级文件夹。
 - 切到计划或完全访问模式前，先把 agent 原来的模式写进 `Run.away`；写不下这一轮就失败。

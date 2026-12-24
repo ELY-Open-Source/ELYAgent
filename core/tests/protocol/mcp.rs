@@ -20,7 +20,7 @@ struct Mcp {
 impl Mcp {
     fn start(home: &Path, session: &str) -> Self {
         let log = fs::File::create(home.join(format!("mcp-{session}.log"))).unwrap();
-        let mut child = Command::new(ELY).arg("mcp").env("HOME", home).env("USERPROFILE", home).env("ELY_SESSION", session).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log).spawn().unwrap();
+        let mut child = ely::start::spawn(Command::new(ELY).arg("mcp").env("HOME", home).env("USERPROFILE", home).env("ELY_SESSION", session).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log)).unwrap();
         let (stdin, stdout) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
         Self { child, stdin, stdout, next: 0 }
     }
@@ -156,7 +156,7 @@ async fn t113_ely_mcp_manages_the_folder_automations_and_loads_skills() {
     let mut stray = Mcp::start(&root, "0123456789abcdef0123456789abcdef");
     let stray_list = stray.ask("tools/list", json!({}));
     stray.close();
-    let unset = Command::new(ELY).arg("mcp").env_remove("ELY_SESSION").env("HOME", &root).env("USERPROFILE", &root).stdin(Stdio::null()).output().unwrap();
+    let unset = ely::start::output(Command::new(ELY).arg("mcp").env_remove("ELY_SESSION").env("HOME", &root).env("USERPROFILE", &root).stdin(Stdio::null())).unwrap();
     sessions_until(&mut client, |l| l.iter().all(|m| m["status"] != "running")).await;
     drop(client);
     fs::remove_dir_all(&root).unwrap();

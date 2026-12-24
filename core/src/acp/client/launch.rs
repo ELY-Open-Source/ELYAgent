@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use agent_client_protocol::{AcpAgent, AcpAgentConfig, LineDirection};
+use agent_client_protocol::{AcpAgent, AcpAgentConfig, Channel, Client, ConnectTo, ConnectionDriver, Error, LineDirection, Role};
 use tracing::{debug, info, warn};
 
 use crate::acp::event::AcpError;
@@ -44,6 +44,19 @@ pub(super) fn prepend_path(dir: &Path, existing: Option<&OsStr>) -> Option<Strin
 pub(super) fn is_npx(program: &str) -> bool {
     let stem = std::path::Path::new(program).file_stem().and_then(|s| s.to_str()).unwrap_or(program);
     stem.eq_ignore_ascii_case("npx")
+}
+
+/// An agent whose process is started as every other of Core's; a connection starts it through `into_channel_and_future`.
+pub(super) struct Launch(pub(super) AcpAgent);
+
+impl ConnectTo<Client> for Launch {
+    async fn connect_to(self, client: impl ConnectTo<<Client as Role>::Counterpart>) -> Result<(), Error> {
+        ConnectTo::<Client>::connect_to(self.0, client).await
+    }
+
+    fn into_channel_and_future(self) -> (Channel, Option<ConnectionDriver>) {
+        crate::start::alone(|| ConnectTo::<Client>::into_channel_and_future(self.0))
+    }
 }
 
 pub fn spawn(command: &[String]) -> Result<AcpAgent, AcpError> {

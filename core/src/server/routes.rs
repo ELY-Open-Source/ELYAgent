@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,11 +9,11 @@ use axum::extract::{ConnectInfo, FromRequest, Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::serve::ListenerExt;
+use axum::serve::{Listener, ListenerExt};
 use axum::{Json, Router};
 use tokio::net::{TcpListener, TcpStream};
 use serde::de::DeserializeOwned;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use super::conn::{Peer, connection, run_connection};
 use super::{Core, lock};
@@ -35,7 +36,32 @@ pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()
         .route("/api/quit", post(quit))
         .with_state(core)
         .into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener.tap_io(send_at_once), app).await
+    axum::serve(Direct(listener).tap_io(send_at_once), app).await
+}
+
+/// Accepts each connection with `start::alone`, so that no agent holds it; a failed accept is tried again as axum's own listener does.
+struct Direct(TcpListener);
+
+impl Listener for Direct {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        loop {
+            match std::future::poll_fn(|cx| crate::start::alone(|| self.0.poll_accept(cx))).await {
+                Ok(accepted) => return accepted,
+                Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset) => {}
+                Err(e) => {
+                    error!(error = %e, "cannot accept a connection; trying again in 1 s");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
 }
 
 /// Turns off Nagle's delay, which holds a small frame back until the one before it is acknowledged; a socket that refuses is served all the same.
@@ -283,13 +309,11 @@ mod tests {
     /// T215: a connection as `serve` accepts it sends at once, and still tells who called.
     #[tokio::test]
     async fn an_accepted_connection_sends_at_once() {
-        use axum::serve::Listener;
-
         let bound = || TcpListener::bind("127.0.0.1:0");
         let mut plain = bound().await.unwrap();
         let _client = TcpStream::connect(plain.local_addr().unwrap()).await.unwrap();
         assert!(!Listener::accept(&mut plain).await.0.nodelay().unwrap(), "the system already sends at once");
-        let mut tapped = bound().await.unwrap().tap_io(send_at_once);
+        let mut tapped = Direct(bound().await.unwrap()).tap_io(send_at_once);
         let client = TcpStream::connect(Listener::local_addr(&tapped).unwrap()).await.unwrap();
         let (socket, peer) = tapped.accept().await;
         assert!(socket.nodelay().unwrap());

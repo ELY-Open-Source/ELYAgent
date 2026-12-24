@@ -59,7 +59,7 @@ fn kill(agent: &Path) -> Result<(), String> {
     let out = if cfg!(windows) {
         Command::new("taskkill").args(["/F", "/IM"]).arg(agent.file_name().unwrap()).output()
     } else {
-        Command::new("pkill").args(["-9", "-f"]).arg(agent).output()
+        ely::start::output(Command::new("pkill").args(["-9", "-f"]).arg(agent))
     };
     let out = out.map_err(|e| format!("run the kill command: {e}"))?;
     if !out.status.success() {

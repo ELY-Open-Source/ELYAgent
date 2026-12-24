@@ -166,7 +166,7 @@ mod tests {
         super::write_file(&path, b"{}").unwrap();
         super::write_file(&path, b"{\"x\":1}").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"x\":1}");
-        let run = |cmd: &str, args: &[&str]| String::from_utf8(std::process::Command::new(cmd).args(args).output().unwrap().stdout).unwrap();
+        let run = |cmd: &str, args: &[&str]| String::from_utf8(crate::start::output(std::process::Command::new(cmd).args(args)).unwrap().stdout).unwrap();
         let user = run("whoami", &[]).trim().to_lowercase();
         let acl = run("icacls", &[path.to_str().unwrap()]).to_lowercase();
         let aces: Vec<&str> = acl.lines().filter(|l| l.contains(":(")).collect();

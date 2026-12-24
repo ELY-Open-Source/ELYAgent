@@ -359,7 +359,7 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 
 ### 50. 20,000 个文件里 `@` 找得到；句中触发；文件夹只写文字 — `[x]`
 
-- `core/src/files/tests.rs` `find_answers_within_two_seconds_in_a_repository_of_20000_files`；`app/src/composer/Extras.test.tsx`「an @ word lists the session's files, …」「a folder is offered too, and picking it writes @folder/ as text only …」；`app/src/composer/state.props.test.ts`「I79 reference property: …」；`app/src/ui/design.props.test.tsx`「T136: on a real window the @ menu opens for the word the caret sits in mid-sentence, …」（Linux 真窗口见 58）。
+- `core/src/files/tests.rs` `find_does_not_slow_down_faster_than_the_files_grow`（原来断言 2 万个文件 2 秒内，忙时偶发失败，T213 改成比两种规模的用时）；`app/src/composer/Extras.test.tsx`「an @ word lists the session's files, …」「a folder is offered too, and picking it writes @folder/ as text only …」；`app/src/composer/state.props.test.ts`「I79 reference property: …」；`app/src/ui/design.props.test.tsx`「T136: on a real window the @ menu opens for the word the caret sits in mid-sentence, …」（Linux 真窗口见 58）。
 
 ### 51. 新会话 `/` 列出最近会话的命令与技能；Core 重启后仍在 — `[x]`
 
@@ -820,3 +820,25 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - 全量：a 应用在 Omarchy 与 Mac 各 1042 过、0 失败；b 与第 110 条同一份（Omarchy，691 过、0 失败）。
 - 手机宽 320 时中英两句都换行、不越界（无头）。
 - 未验证：真窗口与真机上这两句提示、Windows、真实 agent。
+
+### 112. macOS 上 Core 不再因 agent 继承管道而卡死（T219，随本条提交） — `[x]`
+
+- 原因：macOS 上建管道与设「不继承」是两步，agent 恰好在中间启动就会带走 git 的输出管道，Core 一直等到那个 agent 退出。Core 起进程现在只经 `start.rs`，在 macOS 上一次只起一个；接入本机连接用同一把锁；先监听端口再续自检（B736，V151、V153、V159）。
+- 复现与守护：`core/tests/start_races.rs` 在 Mac 上去掉锁 4 次全失败，定稿连跑 20 遍全过。绕开 `start.rs` 直接起进程由 clippy 拦下，发布流水线不跑 clippy。
+- 第 3 轮过审；其后补了审查指出的两处测试小缺口，未再审。
+- 全量（与 T220 a、d 同一份，树 `b96927538cda`）：Omarchy 上 Core 704 过、0 失败、13 跳过；Mac 697 过、0 失败、13 跳过，全程没有挂住；两台 clippy 无错。
+- 已知限制：Core 向外建连有同类缝隙，最多让对端晚一点看到断开（V160）。先监听再自检的次序没有测试守。
+- 未验证：真实 agent、真实应用。
+
+### 113. 回退与撤销不丢文件，自动化不漏跑，部署失败原因不丢（T220，b、c 提交 `8151bf6`，a、d 随本条提交，e 未完） — `[!]`
+
+- a、d：回退、重试与撤销动文件前先查，会删掉或改写没有检查点收着的内容就整次拒绝，一个文件都不动，并列出路径（B737、B740–B743；V152）。没动过文件的撤销不再被误拒。
+- b：同一毫秒两次保存或时钟回拨后不再漏跑（B738）。c：手动连接成功不再清掉别处刚失败的部署的原因（B739）。
+- b、c 的全量（Omarchy）：693 过、2 失败，两条都是测试的问题，修后单独重跑通过；Mac 上只跑过 b 的相关测试。
+- a、d 定稿：两份回退测试在 Omarchy 连跑 3 遍、Mac 1 遍全过。Windows 上最后跑的是第 3 轮送审版（10 条全过），其后 3 条修改没在 Windows 上跑过。
+- 全量（与第 112 条同一份）：Omarchy 704 过、Mac 697 过，都是 0 失败、13 跳过，clippy 无错；Windows 的 clippy 在两份测试里有 2 处报错，修改随 e 提交。
+- 用时：2 万个文件时，平常的回退测不出差别，撤销约多 80–95 ms。
+- 仍会丢文件、在修（e）：Windows 上的目录联接（V161）、`core.ignoreStat=true`（V162）、`ignore = all` 的子模块位置（V163）。三处在 `cc4e073` 与 v0.1.8 里就有，修好前不发版。
+- 已知限制：V155–V158。
+- 未验证：真实应用里点回退与撤销。
+- `[!]` 原因：a、d 第 3 轮剩 3 条，其后已修、逐条实跑，未再审。

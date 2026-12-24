@@ -1,5 +1,5 @@
 //! I23: which folders the bounded walk opens, watched through inotify; Linux only.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -31,9 +31,9 @@ impl Watch {
         }
     }
 
-    /// The watched folders opened so far; an event with a name is about something in the folder, not the folder.
-    fn opened(&self) -> BTreeSet<PathBuf> {
-        let (mut seen, mut buf) = (BTreeSet::new(), vec![0u8; 64 << 10]);
+    /// How often each watched folder was opened so far, which is exact below another watched one, whose own event keeps two opens apart; an event with a name is about something in the folder, not the folder.
+    fn opened(&self) -> BTreeMap<PathBuf, usize> {
+        let (mut seen, mut buf) = (BTreeMap::new(), vec![0u8; 64 << 10]);
         loop {
             // SAFETY: the buffer is as long as said.
             let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
@@ -48,7 +48,7 @@ impl Watch {
                 let (wd, mask, len) = (field(0) as i32, field(1), field(3) as usize);
                 assert_eq!(mask & libc::IN_Q_OVERFLOW, 0, "events were lost");
                 if len == 0 && mask & libc::IN_OPEN != 0 {
-                    seen.insert(self.dirs[&wd].clone());
+                    *seen.entry(self.dirs[&wd].clone()).or_default() += 1;
                 }
                 at += 16 + len;
             }
@@ -122,11 +122,11 @@ fn i23_a_walk_past_its_limit_opens_no_more_folders() {
         // A walk that reaches a broken ignore file within its limit fails; only one that stopped tells of its stop.
         if let Ok((entries, true)) = &got {
             let listed: BTreeSet<PathBuf> = entries.iter().filter(|e| e.dir).map(|e| dir.join(&e.path)).chain([dir.clone()]).collect();
-            let more: Vec<_> = opened.difference(&listed).collect();
+            let more: Vec<_> = opened.keys().filter(|d| !listed.contains(*d)).collect();
             assert!(more.len() <= 1 + fifos, "{folders:?}, limit {cap}: also opened {more:?}");
             met = [true, dirs.len() > listed.len() + fifos + 5, fifos > 0];
         }
-        assert!(opened.contains(&dir), "{folders:?}, limit {cap}: not even the root was seen opened");
+        assert!(opened.contains_key(&dir), "{folders:?}, limit {cap}: not even the root was seen opened");
         std::fs::remove_dir_all(&dir).unwrap();
         met
     };
@@ -149,4 +149,18 @@ fn i23_a_walk_past_its_limit_opens_no_more_folders() {
     let met = met.into_inner();
     println!("random walks that stopped {}, with more than five folders left {}, past a FIFO in the tree {}", met[0], met[1], met[2]);
     assert!(met.iter().all(|n| *n > 0), "{met:?}");
+}
+
+/// I23: a walk within its limit opens each folder below the root once, whether it holds nothing, a file, a folder or an ignore file; with a diff base git opens them too, which is not counted here.
+#[test]
+fn i23_a_walk_within_its_limit_opens_each_folder_once() {
+    let root = crate::repo_tmp("files-walk-once");
+    let dirs = make(&root, &[Holds::Nothing, Holds::File, Holds::Folder, Holds::IgnoreFile].repeat(5));
+    let watch = Watch::new(&dirs);
+    let got = listing(&root, None, 1000);
+    let opened = watch.opened();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(got, Ok((_, false))), "{got:?}");
+    let wrong: Vec<_> = dirs[1..].iter().map(|d| (d, opened.get(d))).filter(|(_, n)| *n != Some(&1)).collect();
+    assert!(dirs.len() == 26 && wrong.is_empty(), "{} folders, opened other than once: {wrong:?}", dirs.len());
 }

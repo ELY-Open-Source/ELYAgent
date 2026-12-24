@@ -62,8 +62,9 @@ async fn serve(home: &Path, dir: &Path, path: OsString) -> anyhow::Result<()> {
         warn!("PATH is empty; no agent will be found");
     }
     let core = server::Core::open(home, dir, token, path)?;
-    core.resume_checks().await;
+    // Before the checks, which start agents: none may hold the socket Core listens on.
     let listener = core.listen(dir).await?;
+    core.resume_checks().await;
     let live_path = dir.join("core.live.lock");
     let _live_lock = tokio::task::spawn_blocking(move || {
         let file = link::open_lock(&live_path)?;

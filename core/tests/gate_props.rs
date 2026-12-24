@@ -53,7 +53,7 @@ async fn settled(sessions: &Sessions, id: &str) {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+    let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
@@ -372,8 +372,8 @@ struct Offer {
     point: bool,
 }
 
-/// Follows `steps` with a live session beside a model of the rewind on offer; counts the calls refused as not on offer, for a lost undo point and for files edited since.
-fn follow(steps: Vec<Step>) -> [usize; 3] {
+/// Follows `steps` with a live session beside a model of the rewind on offer; counts the calls refused as not on offer, for a lost undo point, for files edited since, and for ones only the user has.
+fn follow(steps: Vec<Step>) -> [usize; 4] {
     let run = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     run.block_on(async move {
         let root = case("gate-rewind");
@@ -399,7 +399,7 @@ fn follow(steps: Vec<Step>) -> [usize; 3] {
         let undo = format!("refs/ely/{id}/undo");
         let mut offer: Option<Offer> = None;
         let mut told = None;
-        let mut met = [0; 3];
+        let mut met = [0; 4];
         for (n, step) in steps.into_iter().enumerate() {
             let now = files(&project);
             let point = || git(&project, &["for-each-ref", "--format=%(objectname)", &undo]).trim().to_owned();
@@ -498,6 +498,16 @@ fn follow(steps: Vec<Step>) -> [usize; 3] {
                         break 'call;
                     }
                     let goal = goal.unwrap();
+                    // One half done looks for no change, yet writes over nothing that neither of its two sides has.
+                    if let Some(o) = offer.as_ref().filter(|o| o.partly && turn.is_none_or(|k| k == o.turn && o.point)) {
+                        let sides = [&o.was, &before[o.turn as usize - 1]];
+                        let lost: Vec<String> = now.iter().filter(|(f, text)| sides.iter().all(|s| s[*f] != **text)).map(|(f, _)| f.to_str().unwrap().replace('\\', "/")).collect();
+                        if !lost.is_empty() {
+                            assert!(matches!(&r, Err(SessionError::Files(FilesError::WouldDelete(p))) if *p == lost) && same && point() == had, "step {n} {step:?}: {r:?} for {lost:?}");
+                            met[3] += 1;
+                            break 'call;
+                        }
+                    }
                     // What must happen follows from the fault and the files alone, never from what Core says of it.
                     let again = turn.is_some_and(|k| offer.as_ref().is_some_and(|o| o.turn == k && o.partly && o.point));
                     // git may write a held file anew that holds the right text already, and fail: either end is right then.
@@ -551,11 +561,11 @@ proptest! {
     }
 }
 
-/// I21: the same model over the orders random steps seldom give: another turn's rewind failing before its undo point stays, over one left half done; a half done rewind or undo tried again; an offer whose point is gone; each of the three refusals.
+/// I21: the same model over the orders random steps seldom give: another turn's rewind failing before its undo point stays, over one left half done; a half done rewind or undo tried again; an offer whose point is gone; each of the four refusals.
 #[test]
 fn i21_rewinds_over_a_half_done_one_keep_its_offer() {
     use Step::{Edit, Lose, Reopen, Rewind, Turn, Undo};
-    let mut met = [0; 3];
+    let mut met = [0; 4];
     for steps in [
         vec![Edit, Rewind(0, Fault::None), Rewind(0, Fault::None), Edit, Undo(Fault::None), Turn, Undo(Fault::None), Turn],
         vec![Turn, Edit, Rewind(0, Fault::File), Rewind(1, Fault::Point), Undo(Fault::None)],
@@ -564,6 +574,7 @@ fn i21_rewinds_over_a_half_done_one_keep_its_offer() {
         vec![Edit, Rewind(0, Fault::File), Rewind(0, Fault::File), Reopen, Undo(Fault::File), Undo(Fault::None), Undo(Fault::None)],
         vec![Edit, Rewind(0, Fault::None), Lose, Undo(Fault::None), Undo(Fault::None)],
         vec![Edit, Rewind(0, Fault::None), Edit, Undo(Fault::None), Turn],
+        vec![Edit, Rewind(0, Fault::File), Edit, Undo(Fault::None), Rewind(0, Fault::None), Turn],
         vec![Edit, Rewind(0, Fault::None), Turn, Edit, Rewind(1, Fault::None), Undo(Fault::Point), Turn, Turn],
     ] {
         follow(steps).iter().zip(&mut met).for_each(|(n, all)| *all += n);

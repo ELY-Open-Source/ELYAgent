@@ -32,13 +32,13 @@ async fn call(ws: &mut Ws, id: u64, method: &str, params: Value) -> Value {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
 /// The commit `main` is at in `dir`.
 fn head(dir: &Path) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(["rev-parse", "main"]).output().unwrap();
+    let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(["rev-parse", "main"])).unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }

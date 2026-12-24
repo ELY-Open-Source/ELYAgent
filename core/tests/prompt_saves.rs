@@ -22,7 +22,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 const WAIT: Duration = Duration::from_secs(30);
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+    let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -212,7 +212,7 @@ impl<S: tracing::Subscriber> Layer<S> for Reaper {
         // Hands the worker's other tasks over, or with one worker the connection could never end meanwhile.
         tokio::task::block_in_place(|| {
             let (tool, args) = if cfg!(windows) { ("taskkill", vec!["/F".to_owned(), "/PID".to_owned(), pid.to_string()]) } else { ("kill", vec!["-9".to_owned(), pid.to_string()]) };
-            let killed = Command::new(tool).args(args).output().is_ok_and(|out| out.status.success());
+            let killed = ely::start::output(Command::new(tool).args(args)).is_ok_and(|out| out.status.success());
             DOOMED.lock().unwrap().killed = killed;
             // What came of it is asserted by the test: a panic here would only fail the turn, as the lost prompt does.
             let start = Instant::now();

@@ -356,14 +356,7 @@ async fn old_turn_ely_tasks_after_mid_turn_goal_reenable_cannot_complete_new_goa
     client.prompted(&sid).await;
     client.ok("session.goal", json!({"session": &sid, "on": false})).await;
     client.ok("session.goal", json!({"session": &sid, "on": true})).await;
-    let out = Command::new(ELY)
-        .env_remove("ELY_SESSION")
-        .args(["tasks", "OLD.md"])
-        .current_dir(&work)
-        .env("HOME", &dir)
-        .env("USERPROFILE", &dir)
-        .output()
-        .unwrap();
+    let out = ely::start::output(Command::new(ELY).env_remove("ELY_SESSION").args(["tasks", "OLD.md"]).current_dir(&work).env("HOME", &dir).env("USERPROFILE", &dir)).unwrap();
     assert!(!out.status.success(), "old turn must not register checklist for newly enabled Goal: {out:?}");
     client.wait_status(&sid, "stuck").await;
     let texts = client.texts(&sid).await;
@@ -413,7 +406,7 @@ async fn goal_off_before_the_prompt_goes_out_drops_the_brief_and_refuses_tasks()
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     client.ok("session.goal", json!({"session": &sid, "on": false})).await;
-    let out = Command::new(ELY).env_remove("ELY_SESSION").args(["tasks", "T.md"]).current_dir(&work).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+    let out = ely::start::output(Command::new(ELY).env_remove("ELY_SESSION").args(["tasks", "T.md"]).current_dir(&work).env("HOME", &dir).env("USERPROFILE", &dir)).unwrap();
     fs::write(gate.join("release"), "").unwrap();
     client.wait_status(&sid, "waiting").await;
     let texts = client.texts(&sid).await;
@@ -841,7 +834,7 @@ async fn a_checklist_goes_to_the_session_whose_agent_registers_it() {
         assert!(start.elapsed() < Duration::from_secs(50), "the outer session never ended");
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let late = Command::new(ELY).env("ELY_SESSION", &outer).args(["tasks", "../TASKS.md"]).current_dir(&sub).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+    let late = ely::start::output(Command::new(ELY).env("ELY_SESSION", &outer).args(["tasks", "../TASKS.md"]).current_dir(&sub).env("HOME", &dir).env("USERPROFILE", &dir)).unwrap();
     let after = client.ok("sessions.list", json!({})).await["sessions"].as_array().unwrap().iter().find(|s| s["id"] == inner.as_str()).unwrap().clone();
     stop_core(client, handle, weak).await;
     fs::remove_dir_all(&dir).unwrap();

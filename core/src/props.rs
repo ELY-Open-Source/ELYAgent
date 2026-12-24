@@ -18,7 +18,7 @@ fn link(target: &Path, at: &Path) {
     #[cfg(windows)]
     {
         let plain = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(plain(at)).arg(plain(target)).output().unwrap();
+        let out = crate::start::output(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(plain(at)).arg(plain(target))).unwrap();
         assert!(out.status.success(), "mklink /J: {}", String::from_utf8_lossy(&out.stderr));
     }
     #[cfg(unix)]

@@ -27,7 +27,7 @@ exec REAL "$@"
 "#;
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+    let out = ely::start::output(Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
@@ -196,7 +196,7 @@ fn case(root: &Path, id: usize, work: &str, n: usize) -> Result<Option<End>, Str
         return Err(what(&format!("files changed {}, undo point changed {}", after != now, point != had)));
     }
     if work == "a rewind over one" && ends != End::Nothing {
-        first = now;
+        first = now.clone();
     }
     // A rewind that set no undo point changed nothing and has nothing to undo.
     if point.is_empty() {
@@ -207,6 +207,14 @@ fn case(root: &Path, id: usize, work: &str, n: usize) -> Result<Option<End>, Str
         if !matches!(again, Ok(None)) || !bench.dir.join("build/out.bin").exists() {
             return Err(what(&format!("the retry after it gave {again:?}, the build is there {}", bench.dir.join("build/out.bin").exists())));
         }
+    }
+    if work == "a rewind over one" && ends == End::Nothing {
+        // The next turn's edit is in no checkpoint, so the undo before it waits until that is gone.
+        let refused = format!("{:?}", spot.undo(false).err());
+        if refused != "Some(WouldDelete([\"a.txt\"]))" || files(&bench.dir) != now {
+            return Err(what(&format!("the undo over an edit gave {refused}")));
+        }
+        fs::write(bench.dir.join("a.txt"), "1").unwrap();
     }
     if !(work == "an undo" && ends == End::Done) {
         let undone = spot.undo(false).map(|(partly, _)| partly);

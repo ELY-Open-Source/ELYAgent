@@ -234,7 +234,7 @@ impl From<&FilesError> for ErrorKind {
             FilesError::NoCheckpoint(_) => Self::NoCheckpoint,
             FilesError::Git(_) => Self::Git,
             FilesError::Io(_) => Self::Io,
-            FilesError::Changed(_) => Self::Invalid,
+            FilesError::Changed(_) | FilesError::WouldDelete(_) => Self::Invalid,
         }
     }
 }

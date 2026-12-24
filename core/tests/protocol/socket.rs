@@ -280,7 +280,8 @@ async fn the_desktop_app_connects_with_no_setup() {
     let cfg = ely::home::data_dir(&root);
     fs::copy(cfg.join("core.json"), cfg.join("e2e.json")).unwrap();
     let home_dir = root.to_str().unwrap().trim_start_matches(r"\\?\");
-    let run = nsh.env("HOME", home_dir).env("USERPROFILE", home_dir).env("CARGO_HOME", cargo).env("RUSTUP_HOME", rustup).output().await.unwrap();
+    nsh.env("HOME", home_dir).env("USERPROFILE", home_dir).env("CARGO_HOME", cargo).env("RUSTUP_HOME", rustup).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let run = ely::start::spawn_async(&mut nsh).unwrap().wait_with_output().await.unwrap();
     let out = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "nsh test failed:\n{out}");
     let list = client.ok("sessions.list", json!({})).await["sessions"].clone();

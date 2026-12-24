@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
 
 use tracing::{error, info, warn};
@@ -37,6 +38,9 @@ fn text(out: Vec<u8>) -> Result<String, FilesError> {
 const INDEX: &str = "checkpoint.index";
 /// The tree mode of a submodule; a restore leaves its folder as it is, so an undo neither writes nor checks it.
 const GITLINK: &str = "160000";
+
+/// Files by their path, each with its mode and hash.
+type Files = BTreeMap<Vec<u8>, (String, String)>;
 
 /// A private index lock, or a `checkpoint.<name>.index[.lock]` of older versions: left by killed work, removed before the next.
 fn stale(name: &str) -> bool {
@@ -248,21 +252,30 @@ impl Spot<'_> {
             let target = self.need(name)?;
             let now = self.commit(index, Some(&target))?;
             let (wanted, held) = (self.tree(&target)?, self.tree(&now)?);
+            // The commit beside the target that keeps its ref, when `now` gets none.
+            let mut other = None;
             let old = if name == UNDO {
                 let parent = text(self.git(&["rev-parse", "--verify", "--quiet", &format!("{target}^1")], &[0, 1], None)?)?;
                 let tracked = if parent.is_empty() { target.clone() } else { parent };
                 self.load(index, &tracked)?;
+                other = Some(tracked);
                 None
             } else {
                 match (retry, self.find(UNDO)?) {
                     (true, Some(undo)) => {
                         self.load(index, &undo)?;
+                        other = Some(undo);
                         None
                     }
                     (_, old) => Some(old),
                 }
             };
             let restore = wanted != held && self.touches(index, &target)?;
+            let lost = if restore { self.lost(&target, &now, other.as_deref())? } else { Vec::new() };
+            if !lost.is_empty() {
+                info!(dir = %self.dir.display(), session = %self.session, checkpoint = name, files = lost.len(), "restore refused: it would take what no checkpoint holds");
+                return Err(FilesError::WouldDelete(lost));
+            }
             if old.is_some() {
                 self.mark(UNDO, &now)?;
             }
@@ -279,7 +292,7 @@ impl Spot<'_> {
                     return match old {
                         Some(old) => self.unwind(index, &target, &held, old, e),
                         None if name != UNDO => Ok(Some(Partly(e))),
-                        None => match self.changed(index, &target, &held) {
+                        None => match self.changed(index, &target, &held).and_then(|c| Ok(c || self.took(&target, other.as_deref())?)) {
                             Ok(false) => Err(e),
                             Ok(true) => Ok(Some(Partly(e))),
                             Err(r) => {
@@ -323,29 +336,23 @@ impl Spot<'_> {
         self.find(UNDO)
     }
 
-    /// Paths an undo writes or deletes whose files differ from what the finished rewind left: the restored checkpoint's file, or the `undo` file of one kept as ignored, or none.
-    fn since(&self, undo: &str) -> Result<Vec<String>, FilesError> {
-        let restored = text(self.git(&["rev-parse", "--verify", "--quiet", &format!("{undo}^1")], &[0, 1], None)?)?;
-        let restored = if restored.is_empty() { undo.to_owned() } else { restored };
-        let blobs = |tree: &str| -> Result<BTreeMap<Vec<u8>, (String, String)>, FilesError> {
-            let out = self.git(&["ls-tree", "-r", "-z", tree, "--", "."], &[0], None)?;
-            Ok(out.split(|b| *b == 0).filter_map(|line| {
-                let tab = line.iter().position(|b| *b == b'\t')?;
-                let head = String::from_utf8_lossy(&line[..tab]);
-                let mut head = head.split(' ');
-                let mode = head.next()?.to_owned();
-                let hash = head.nth(1)?.to_owned();
-                (mode != GITLINK).then(|| (line[tab + 1..].to_vec(), (mode, hash)))
-            }).collect())
-        };
-        let (was, held) = (blobs(&restored)?, blobs(undo)?);
-        let only: Vec<&Vec<u8>> = held.keys().filter(|p| !was.contains_key(*p)).collect();
-        let input: Vec<u8> = only.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
-        let ignored = self.indexed(|index| self.git_input(&["check-ignore", "--no-index", "-z", "--stdin"], &[0, 1], index, &input))?;
-        let kept: BTreeSet<&[u8]> = ignored.split(|b| *b == 0).filter(|p| !p.is_empty()).collect();
-        let expected = |path: &Vec<u8>| was.get(path).or_else(|| kept.contains(path.as_slice()).then(|| &held[path]));
-        let (mut files, mut actual) = (Vec::new(), BTreeMap::new());
-        for name in was.keys().chain(only.iter().copied()) {
+    /// The mode and hash of each file of `tree` by its path, submodules left out.
+    fn listed(&self, tree: &str) -> Result<Files, FilesError> {
+        let out = self.git(&["ls-tree", "-r", "-z", tree, "--", "."], &[0], None)?;
+        Ok(out.split(|b| *b == 0).filter_map(|line| {
+            let tab = line.iter().position(|b| *b == b'\t')?;
+            let head = String::from_utf8_lossy(&line[..tab]);
+            let mut head = head.split(' ');
+            let mode = head.next()?.to_owned();
+            let hash = head.nth(1)?.to_owned();
+            (mode != GITLINK).then(|| (line[tab + 1..].to_vec(), (mode, hash)))
+        }).collect())
+    }
+
+    /// The mode and hash git would record for each of `names` that is a file or link now; `recorded` gives the mode known of one, for systems that keep none.
+    fn on_disk<'a>(&self, names: impl Iterator<Item = &'a Vec<u8>>, recorded: impl Fn(&Vec<u8>) -> Option<&'a str>) -> Result<Files, FilesError> {
+        let (mut files, mut found) = (Vec::new(), Files::new());
+        for name in names {
             let file = self.dir.join(path(name)?);
             let meta = match fs::symlink_metadata(&file) {
                 Ok(m) => m,
@@ -355,11 +362,17 @@ impl Spot<'_> {
             if meta.file_type().is_symlink() {
                 let target = fs::read_link(&file).map_err(|e| FilesError::Io(format!("read link {}: {e}", file.display())))?;
                 let hash = self.indexed(|index| self.git_input(&["hash-object", "--stdin"], &[0], index, &link_text(&target)))?;
-                actual.insert(name, ("120000".to_owned(), String::from_utf8_lossy(&hash).trim().to_owned()));
+                found.insert(name.clone(), ("120000".to_owned(), String::from_utf8_lossy(&hash).trim().to_owned()));
             } else if meta.is_file() {
-                files.push((name, file_mode(&meta, expected(name).map(|(mode, _)| mode.as_str()))));
-            } else {
-                actual.insert(name, ("not a file".to_owned(), String::new()));
+                files.push((name.clone(), file_mode(&meta, recorded(name))));
+            }
+        }
+        // Where core.filemode is off git goes by the mode it knows; only a mode that differs costs the question.
+        #[cfg(unix)]
+        {
+            let known = |name: &Vec<u8>| recorded(name).filter(|m| *m == "100755").unwrap_or("100644");
+            if files.iter().any(|(name, mode)| mode != known(name)) && text(self.git(&["config", "--type=bool", "--get", "core.filemode"], &[0, 1], None)?)? == "false" {
+                files.iter_mut().for_each(|(name, mode)| *mode = known(name).to_owned());
             }
         }
         // hash-object reads the paths on its stdin from the top of the work tree, not from the folder it runs in.
@@ -367,8 +380,102 @@ impl Spot<'_> {
         let prefix = prefix.strip_suffix(b"\n").unwrap_or(&prefix);
         let input: Vec<u8> = files.iter().flat_map(|(p, _)| quoted(&[prefix, p.as_slice()].concat())).collect();
         let hashes = self.indexed(|index| self.git_input(&["-c", "core.autocrlf=false", "hash-object", "--stdin-paths"], &[0], index, &input))?;
-        actual.extend(files.into_iter().zip(String::from_utf8_lossy(&hashes).lines()).map(|((name, mode), hash)| (name, (mode, hash.to_owned()))));
-        let mut changed: Vec<String> = was.keys().chain(only.iter().copied()).filter(|name| actual.get(name) != expected(name)).map(|name| shown(name)).collect();
+        found.extend(files.into_iter().zip(String::from_utf8_lossy(&hashes).lines()).map(|((name, mode), hash)| (name, (mode, hash.to_owned()))));
+        Ok(found)
+    }
+
+    /// A folder above `name` is a link now, so what is found there is not the session folder's own, and git refuses to look.
+    fn behind_link(&self, name: &[u8]) -> bool {
+        path(name).is_ok_and(|p| Path::new(&p).ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && fs::symlink_metadata(self.dir.join(a)).is_ok_and(|m| m.is_symlink())))
+    }
+
+    /// Adds to `out` what lies at `at`, if anything, and is no `known` file: a folder with files but no known one whole, else what is unknown in it.
+    fn unknown(&self, at: PathBuf, known: &BTreeSet<PathBuf>, out: &mut BTreeSet<PathBuf>) -> Result<(), FilesError> {
+        let full = self.dir.join(&at);
+        let fail = |e: io::Error| FilesError::Io(format!("read {}: {e}", full.display()));
+        match fs::symlink_metadata(&full) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => {
+                out.extend((!known.contains(&at)).then_some(at));
+                return Ok(());
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(()),
+            Err(e) => return Err(fail(e)),
+        }
+        let part = known.range::<PathBuf, _>((Excluded(&at), Unbounded)).next().is_some_and(|k| k.starts_with(&at));
+        for entry in fs::read_dir(&full).map_err(fail)? {
+            let mut inside = BTreeSet::new();
+            self.unknown(at.join(entry.map_err(fail)?.file_name()), known, &mut inside)?;
+            if !part && !inside.is_empty() {
+                out.insert(at);
+                return Ok(());
+            }
+            out.append(&mut inside);
+        }
+        Ok(())
+    }
+
+    /// What a restore of `target` over the files of `now` would delete or overwrite for good: `now` itself keeps what it holds unless `other` is given, the only commit then that keeps its ref beside `target`.
+    fn lost(&self, target: &str, now: &str, other: Option<&str>) -> Result<Vec<String>, FilesError> {
+        let gone = self.git(&["diff-tree", "-r", "-z", "--no-renames", "--diff-filter=DT", "--relative", target, now, "--", "."], &[0], None)?;
+        let (mut gone, mut ways) = (gone.split(|b| *b == 0), BTreeSet::new());
+        while let (Some(kinds), Some(file)) = (gone.next(), gone.next()) {
+            let file = PathBuf::from(path(file)?);
+            // Whatever lies at a path the restore makes, or above it, makes way, but a folder above it or where a submodule goes, which git leaves as it is.
+            let own = !kinds.starts_with(format!(":{GITLINK}").as_bytes());
+            let blocks = |at: &&Path| !at.as_os_str().is_empty() && fs::symlink_metadata(self.dir.join(at)).is_ok_and(|m| !m.is_dir() || (own && *at == file));
+            ways.extend(file.ancestors().filter(blocks).last().map(Path::to_owned));
+        }
+        if ways.is_empty() && other.is_none() {
+            return Ok(Vec::new());
+        }
+        let (mut held, mut lost) = (self.listed(now)?, BTreeSet::new());
+        if let Some(other) = other {
+            let (put, kept) = (self.listed(target)?, self.listed(other)?);
+            // Ignored now, so `now` has it not.
+            let hidden = self.on_disk(kept.keys().filter(|p| !held.contains_key(*p) && !self.behind_link(p)), |p| kept.get(p).map(|(mode, _)| mode.as_str()))?;
+            held.extend(hidden);
+            let stays = |p: &Vec<u8>, file: &(String, String)| put.get(p) == Some(file) || kept.get(p) == Some(file);
+            for p in held.iter().filter(|(p, file)| !stays(p, file) && (put.contains_key(*p) || kept.contains_key(*p))).map(|(p, _)| p) {
+                lost.insert(PathBuf::from(path(p)?));
+            }
+            held.retain(|p, file| stays(p, file));
+        }
+        let known = held.keys().map(|p| path(p).map(PathBuf::from)).collect::<Result<BTreeSet<_>, _>>()?;
+        ways.into_iter().try_for_each(|way| self.unknown(way, &known, &mut lost))?;
+        Ok(lost.iter().filter(|p| !p.ancestors().skip(1).any(|a| lost.contains(a))).map(|p| shown(&link_text(p))).collect())
+    }
+
+    /// Paths an undo writes or deletes whose files differ from what the finished rewind left: the restored checkpoint's file, or the `undo` file of one kept as ignored, or none.
+    fn since(&self, undo: &str) -> Result<Vec<String>, FilesError> {
+        let restored = text(self.git(&["rev-parse", "--verify", "--quiet", &format!("{undo}^1")], &[0, 1], None)?)?;
+        let restored = if restored.is_empty() { undo.to_owned() } else { restored };
+        let (was, held) = (self.listed(&restored)?, self.listed(undo)?);
+        // A file and a folder cannot share a name: what one side has under a file of the restored one, or a file in its folder's place, the rewind took away.
+        let under = |path: &[u8]| (0..path.len()).any(|i| path[i] == b'/' && was.contains_key(&path[..i]));
+        let over = |path: &[u8]| was.range([path, b"/"].concat()..).next().is_some_and(|(p, _)| p.starts_with(&[path, b"/"].concat()));
+        let only: Vec<&Vec<u8>> = held.keys().filter(|p| !was.contains_key(*p) && !under(p) && !self.behind_link(p)).collect();
+        let input: Vec<u8> = only.iter().flat_map(|p| p.iter().copied().chain([0])).collect();
+        let ignored = self.indexed(|index| self.git_input(&["check-ignore", "--no-index", "-z", "--stdin"], &[0, 1], index, &input))?;
+        let kept: BTreeSet<&[u8]> = ignored.split(|b| *b == 0).filter(|p| !p.is_empty()).collect();
+        // The rewind put every .gitignore as the restored checkpoint has it, ignored or not.
+        let rules = |path: &[u8]| path.rsplit(|b| *b == b'/').next() == Some(b".gitignore".as_slice());
+        let expected = |path: &Vec<u8>| was.get(path).or_else(|| (kept.contains(path.as_slice()) && !over(path) && !rules(path)).then(|| &held[path]));
+        let actual = self.on_disk(was.keys().chain(only.iter().copied()), |p| expected(p).map(|(mode, _)| mode.as_str()))?;
+        let known = was.keys().map(|p| path(p).map(PathBuf::from)).collect::<Result<BTreeSet<_>, _>>()?;
+        let mut changed = Vec::new();
+        for name in was.keys().chain(only.iter().copied()) {
+            // Where the undo writes a file, a folder is as the rewind left it while it holds the restored files alone.
+            let mut new = BTreeSet::new();
+            if !was.contains_key(name) && !actual.contains_key(name) {
+                self.unknown(path(name)?.into(), &known, &mut new)?;
+            }
+            // What the undo brings back anyway, as a file the rewind could not delete, is no change.
+            let there = actual.get(name);
+            if (there != expected(name) && (there.is_none() || there != held.get(name))) || !new.is_empty() {
+                changed.push(shown(name));
+            }
+        }
         changed.sort();
         Ok(changed)
     }
@@ -381,6 +488,17 @@ impl Spot<'_> {
     /// The files no longer match `held`, the tree they had before a restore that failed.
     fn changed(&self, index: &Path, target: &str, held: &str) -> Result<bool, FilesError> {
         Ok(self.tree(&self.commit(index, Some(target))?)? != held)
+    }
+
+    /// A file of `other`, the files a rewind left, that `target` has not is off the disk: a failed undo deleted it, though `changed` misses one ignored now.
+    fn took(&self, target: &str, other: Option<&str>) -> Result<bool, FilesError> {
+        let (put, left) = (self.listed(target)?, other.map(|o| self.listed(o)).transpose()?.unwrap_or_default());
+        for p in left.keys().filter(|p| !put.contains_key(*p)) {
+            if !fs::symlink_metadata(self.dir.join(path(p)?)).is_ok_and(|m| !m.is_dir()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// After a failed restore: puts the previous `undo` back and fails when the files still match `held`, else keeps the new `undo` so the files can come back.
@@ -463,7 +581,7 @@ fn file_mode(meta: &fs::Metadata, recorded: Option<&str>) -> String {
     #[cfg(unix)]
     {
         let _ = recorded;
-        let exec = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        let exec = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0;
         if exec { "100755" } else { "100644" }.to_owned()
     }
     #[cfg(not(unix))]
@@ -528,7 +646,7 @@ pub(crate) mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(dir).output().unwrap();
+        let out = crate::start::output(Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(dir)).unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }

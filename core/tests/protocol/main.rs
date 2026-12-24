@@ -193,17 +193,15 @@ fn session_push(id: &str, status: Option<&str>) -> impl Fn(&Value) -> bool {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let local = std::process::Command::new("git").args(["rev-parse", "--local-env-vars"]).output().unwrap().stdout;
+    let local = ely::start::output(std::process::Command::new("git").args(["rev-parse", "--local-env-vars"])).unwrap().stdout;
     let mut cmd = std::process::Command::new("git");
     for name in String::from_utf8(local).unwrap().lines() {
         cmd.env_remove(name);
     }
-    let out = cmd
-        .args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=no-hooks"])
+    cmd.args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "core.autocrlf=false", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=no-hooks"])
         .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+        .current_dir(dir);
+    let out = ely::start::output(&mut cmd).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -230,17 +228,16 @@ async fn post(port: u16, path: &str, token: Option<&str>, body: &Value) -> (u16,
 /// Runs `ely <args>` with `home` as home directory in `dir`; blocks a runtime thread, so callers use the multi-thread runtime.
 fn ely(home: &Path, dir: &Path, args: &[&str], stdin: &str) -> (bool, String, String) {
     use std::io::Write;
-    let mut child = std::process::Command::new(ELY)
-        .env_remove("ELY_SESSION")
+    let mut cmd = std::process::Command::new(ELY);
+    cmd.env_remove("ELY_SESSION")
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .current_dir(dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(std::process::Stdio::piped());
+    let mut child = ely::start::spawn(&mut cmd).unwrap();
     child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())

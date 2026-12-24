@@ -26,7 +26,7 @@ mod props;
 mod tests;
 
 pub use launch::{SESSION_ENV, spawn};
-use launch::spawn_for;
+use launch::{Launch, spawn_for};
 use routing::{ask, cancelled, notify, usable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,7 +310,7 @@ impl Connection {
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
-                .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
+                .connect_with(Launch(agent), async move |cx: ConnectionTo<Agent>| {
                     if ready_tx.send(cx).is_err() {
                         return Ok(());
                     }

@@ -114,7 +114,7 @@ fn changed_paths_behind_links_or_swapped_between_file_and_folder_are_not_backfil
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, dir.join("src")).unwrap();
     #[cfg(windows)]
-    assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dir.join("src")).arg(&outside).output().unwrap().status.success());
+    assert!(crate::start::output(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dir.join("src")).arg(&outside)).unwrap().status.success());
     fs::remove_file(dir.join("edited.txt")).unwrap();
     fs::create_dir(dir.join("edited.txt")).unwrap();
     fs::write(dir.join("edited.txt/new.txt"), "new\n").unwrap();
@@ -414,7 +414,7 @@ fn unreadable_subdirectory_and_its_changed_files_are_omitted_from_tree() {
                 }
                 #[cfg(windows)]
                 {
-                    let _ = Command::new("icacls").arg(p).arg("/reset").output();
+                    let _ = crate::start::output(Command::new("icacls").arg(p).arg("/reset"));
                 }
             }
         }
@@ -458,7 +458,7 @@ fn unreadable_subdirectory_and_its_changed_files_are_omitted_from_tree() {
     #[cfg(windows)]
     {
         for p in &targets {
-            let out = Command::new("icacls").arg(p).args(["/deny", "*S-1-1-0:(R)"]).output().unwrap();
+            let out = crate::start::output(Command::new("icacls").arg(p).args(["/deny", "*S-1-1-0:(R)"])).unwrap();
             assert!(out.status.success(), "icacls deny failed: {}", String::from_utf8_lossy(&out.stderr));
             assert!(fs::read_dir(p).is_err(), "locked directory should be unreadable");
         }
@@ -480,34 +480,37 @@ fn unreadable_subdirectory_and_its_changed_files_are_omitted_from_tree() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// T108: in a git repository of 20,000 files (2,000 changed), one find walks, ranks and answers in under 2 s on a debug build.
+/// I23 (T108): in a git repository a fifth of whose files changed, ten times the files take find at most 15 times as long, the least of three alternating runs each; every answer has all the matches it may, the changed files first.
 #[test]
-fn find_answers_within_two_seconds_in_a_repository_of_20000_files() {
-    let dir = repo("files-find-20k");
-    for d in 0..200 {
-        let folder = dir.join(format!("pkg{d:03}"));
-        fs::create_dir(&folder).unwrap();
-        for f in 0..100 {
-            fs::write(folder.join(format!("mod{f:02}.rs")), "").unwrap();
+fn find_does_not_slow_down_faster_than_the_files_grow() {
+    let repos = [10, 100].map(|folders| {
+        let dir = repo(&format!("files-find-{folders}"));
+        let write = |folders: usize, text: &str| (0..folders * 100).for_each(|n| fs::write(dir.join(format!("pkg{:03}/mod{:02}.rs", n / 100, n % 100)), text).unwrap());
+        (0..folders).for_each(|d| fs::create_dir(dir.join(format!("pkg{d:03}"))).unwrap());
+        write(folders, "");
+        git_ok(&dir, &["add", "-A"]);
+        git_ok(&dir, &["commit", "-qm", "base"]);
+        write(folders / 5, "x");
+        (base(&dir).unwrap(), dir)
+    });
+    let mut least = [std::time::Duration::MAX; 2];
+    let mut found = Vec::new();
+    for _ in 0..3 {
+        for ((base, dir), least) in repos.iter().zip(&mut least) {
+            let start = std::time::Instant::now();
+            found.push(find(dir, base.as_deref(), "mod07"));
+            *least = start.elapsed().min(*least);
         }
     }
-    git_ok(&dir, &["add", "-A"]);
-    git_ok(&dir, &["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "commit.gpgSign=false", "commit", "-qm", "base"]);
-    let base = base(&dir).unwrap();
-    for d in 0..20 {
-        for f in 0..100 {
-            fs::write(dir.join(format!("pkg{d:03}/mod{f:02}.rs")), "x").unwrap();
-        }
+    repos.iter().for_each(|(_, dir)| fs::remove_dir_all(dir).unwrap());
+    let times = least[1].as_secs_f64() / least[0].as_secs_f64();
+    println!("find took {:?} over 1,000 files and {:?} over 10,000, {times:.1} times as long", least[0], least[1]);
+    for (n, found) in found.into_iter().enumerate() {
+        let (found, all, changed) = (found.unwrap(), [10, 50][n % 2], [2, 20][n % 2]);
+        assert!(!found.truncated && found.entries.len() == all, "{found:?}");
+        assert!(found.entries.iter().enumerate().all(|(i, e)| e.changed == (i < changed) && e.path.ends_with("/mod07.rs")), "changed name matches first: {:?}", found.entries);
     }
-    let start = std::time::Instant::now();
-    let found = find(&dir, base.as_deref(), "mod07");
-    let took = start.elapsed();
-    fs::remove_dir_all(&dir).unwrap();
-    let found = found.unwrap();
-    println!("find over 20,000 files took {took:?}");
-    assert!(!found.truncated && found.entries.len() == 50, "{found:?}");
-    assert!(found.entries.iter().take(20).all(|e| e.changed && e.path.ends_with("/mod07.rs")), "changed name matches first: {:?}", &found.entries[..20]);
-    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    assert!(times < 15.0, "{least:?}: {times:.1} times as long");
 }
 
 /// T108: a folder past the walk limit is not opened, so a broken ignore file in it does not fail a walk that already stopped.
@@ -589,7 +592,7 @@ fn a_fifo_exclude_file_fails_before_git_reads_it() {
     let info = dir.join(".git/info");
     fs::create_dir_all(&info).unwrap();
     let _ = fs::remove_file(info.join("exclude"));
-    let made = std::process::Command::new("mkfifo").arg(info.join("exclude")).output().unwrap();
+    let made = crate::start::output(std::process::Command::new("mkfifo").arg(info.join("exclude"))).unwrap();
     assert!(made.status.success(), "mkfifo: {}", String::from_utf8_lossy(&made.stderr));
     let (tx, rx) = std::sync::mpsc::channel();
     let walked = dir.clone();
@@ -652,7 +655,7 @@ fn an_unreadable_git_pointer_file_fails_the_listing() {
 fn a_fifo_ignore_file_inside_the_limit_fails_without_blocking() {
     let dir = tmp("files-fifo-inside");
     fs::create_dir_all(dir.join("a/b")).unwrap();
-    let made = std::process::Command::new("mkfifo").arg(dir.join("a/b/.gitignore")).output().unwrap();
+    let made = crate::start::output(std::process::Command::new("mkfifo").arg(dir.join("a/b/.gitignore"))).unwrap();
     assert!(made.status.success(), "mkfifo: {}", String::from_utf8_lossy(&made.stderr));
     let (tx, rx) = std::sync::mpsc::channel();
     let walked = dir.clone();
@@ -672,7 +675,7 @@ fn a_fifo_ignore_file_inside_the_limit_fails_without_blocking() {
 fn a_fifo_ignore_file_past_the_limit_does_not_block() {
     let dir = tmp("files-find-fifo");
     fs::create_dir_all(dir.join("a/b")).unwrap();
-    let made = std::process::Command::new("mkfifo").arg(dir.join("a/b/.gitignore")).output().unwrap();
+    let made = crate::start::output(std::process::Command::new("mkfifo").arg(dir.join("a/b/.gitignore"))).unwrap();
     assert!(made.status.success(), "mkfifo: {}", String::from_utf8_lossy(&made.stderr));
     let (tx, rx) = std::sync::mpsc::channel();
     let walked = dir.clone();
@@ -703,7 +706,7 @@ fn an_unreadable_folder_at_the_limit_is_left_out_and_not_counted_twice() {
     }
     #[cfg(windows)]
     {
-        let out = Command::new("icacls").arg(&locked).args(["/deny", "*S-1-1-0:(R)"]).output().unwrap();
+        let out = crate::start::output(Command::new("icacls").arg(&locked).args(["/deny", "*S-1-1-0:(R)"])).unwrap();
         assert!(out.status.success(), "icacls deny failed: {}", String::from_utf8_lossy(&out.stderr));
     }
     let unreadable = fs::read_dir(&locked).is_err();
@@ -715,7 +718,7 @@ fn an_unreadable_folder_at_the_limit_is_left_out_and_not_counted_twice() {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     }
     #[cfg(windows)]
-    let reset = Command::new("icacls").arg(&locked).arg("/reset").output().unwrap();
+    let reset = crate::start::output(Command::new("icacls").arg(&locked).arg("/reset")).unwrap();
     fs::remove_dir_all(&dir).unwrap();
     #[cfg(windows)]
     assert!(reset.status.success(), "icacls reset failed: {}", String::from_utf8_lossy(&reset.stderr));

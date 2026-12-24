@@ -15,11 +15,11 @@ fn i24_a_missing_git_is_told_apart_from_a_failing_one() {
     std::fs::create_dir(&none).unwrap();
     std::fs::write(repo.join("new.txt"), "new\n").unwrap();
     for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "ely"], &["config", "user.email", "ely@test"], &["config", "commit.gpgSign", "false"], &["config", "core.hooksPath", "no-hooks"], &["commit", "-q", "--allow-empty", "-m", "base"]] {
-        assert!(Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success(), "{args:?}");
+        assert!(crate::start::output(Command::new("git").arg("-C").arg(&repo).args(args)).unwrap().status.success(), "{args:?}");
     }
     let mut said = Vec::new();
     for path in [none.into_os_string(), std::env::var_os("PATH").unwrap()] {
-        let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", "files::spawns::asks_git", "--ignored", "--nocapture"]).env("PATH", path).env("ELY_ASKS_GIT", &repo).output().unwrap();
+        let out = crate::start::output(Command::new(std::env::current_exe().unwrap()).args(["--exact", "files::spawns::asks_git", "--ignored", "--nocapture"]).env("PATH", path).env("ELY_ASKS_GIT", &repo)).unwrap();
         said.push((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))));
     }
     std::fs::remove_dir_all(&root).unwrap();

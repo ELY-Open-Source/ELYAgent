@@ -230,7 +230,7 @@ fn gh(dir: &Path, args: &[&str]) -> Result<Vec<u8>, FilesError> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let line = args.join(" ");
-    let out = cmd.output().map_err(|e| match e.kind() {
+    let out = crate::start::output(&mut cmd).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => FilesError::Git("gh is not installed".to_owned()),
         _ => FilesError::Git(format!("run gh {line}: {e}")),
     })?;
@@ -385,7 +385,7 @@ mod tests {
         sh(&repo, &["push", "-q", "-u", "origin", "main"]);
         crate::write_script(&bin.join("gh"), "#!/bin/sh\necho \"$@\" >> \"$0.log\"\ncase \"$2\" in create) printf '\\377\\n' ;; *) printf '[]' ;; esac\n");
         let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
-        let out = Command::new(std::env::current_exe().unwrap()).args(["--exact", "git::tests::pr_child", "--ignored", "--nocapture"]).env("PATH", path).env("ELY_PR_REPO", &repo).output().unwrap();
+        let out = crate::start::output(Command::new(std::env::current_exe().unwrap()).args(["--exact", "git::tests::pr_child", "--ignored", "--nocapture"]).env("PATH", path).env("ELY_PR_REPO", &repo)).unwrap();
         let log = fs::read_to_string(bin.join("gh.log")).unwrap_or_default();
         fs::remove_dir_all(&root).unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

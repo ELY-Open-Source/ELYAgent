@@ -18,6 +18,9 @@ name = "ely-tailnet-stub"
 path = "tests/stub/tailnet.rs"
 test = false
 
+[lints.clippy]
+disallowed_methods = "allow"
+
 [dependencies]
 agent-client-protocol = { version = "5.8.0", features = ["process", "stdio", "unstable_end_turn_token_usage", "unstable_session_fork"] }
 anyhow = "1"

@@ -252,7 +252,7 @@ async fn i18_a_clear_without_a_known_model_needs_the_only_level() {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
+    let out = ely::start::output(std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "commit.gpgSign=false"]).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 

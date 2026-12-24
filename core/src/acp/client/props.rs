@@ -578,7 +578,7 @@ fn i38_a_workers_cmd_runs_no_git_of_its_folder() {
             for (name, value) in config["env"].as_object().unwrap() {
                 cmd.env(name, value.as_str().unwrap());
             }
-            let said = String::from_utf8_lossy(&cmd.output().unwrap().stdout).into_owned();
+            let said = String::from_utf8_lossy(&crate::start::output(&mut cmd).unwrap().stdout).into_owned();
             assert_eq!(said.starts_with("git version"), worker, "git.{ending}, worker {worker}: {said:?}");
             runs += 1;
         }

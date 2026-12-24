@@ -67,7 +67,7 @@ async fn stub_delays_replies_and_honours_cancel() {
 
 #[test]
 fn stub_rejects_crash_on_zero() {
-    let out = std::process::Command::new(STUB).args(["--crash-on", "0"]).output().unwrap();
+    let out = ely::start::output(std::process::Command::new(STUB).args(["--crash-on", "0"])).unwrap();
     assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
 }
 

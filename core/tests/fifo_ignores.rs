@@ -28,7 +28,7 @@ fn fifo_ignore_files_fail_the_listing_instead_of_holding_it() {
     fs::remove_file(dir.join("walker.ignore")).unwrap();
     let plain = ely::files::tree(&repo, None, None).map(|e| e.len());
     sh(&repo, "mkfifo sub/.gitignore && touch sub/b.txt");
-    let base = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap().stdout).unwrap();
+    let base = String::from_utf8(ely::start::output(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo)).unwrap().stdout).unwrap();
     let t0 = Instant::now();
     let held = ely::files::tree(&repo, Some(base.trim()), None);
     let took = t0.elapsed();

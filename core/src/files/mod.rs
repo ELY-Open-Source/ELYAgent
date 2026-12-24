@@ -50,10 +50,16 @@ pub enum FilesError {
     Io(String),
     /// Files changed since the last rewind; an undo would overwrite them.
     Changed(Vec<String>),
+    /// Files no checkpoint holds lie where a rewind or its undo puts others; it would delete them.
+    WouldDelete(Vec<String>),
 }
 
 impl fmt::Display for FilesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let few = |paths: &[String]| {
+            let more = paths.len().saturating_sub(10);
+            (paths[..paths.len() - more].join(", "), if more > 0 { format!(" (and {more} more)") } else { String::new() })
+        };
         match self {
             Self::NotFound(p) => write!(f, "{p} does not exist"),
             Self::Outside(p) => write!(f, "{p} is outside the session directory"),
@@ -66,11 +72,12 @@ impl fmt::Display for FilesError {
             Self::Git(m) => write!(f, "git: {m}"),
             Self::Io(m) => f.write_str(m),
             Self::Changed(paths) => {
-                let shown: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();
-                let more = paths.len().saturating_sub(shown.len());
-                write!(f, "{} changed since the rewind; undo would overwrite them", shown.join(", "))?;
-                if more > 0 { write!(f, " (and {more} more)")?; }
-                Ok(())
+                let (shown, more) = few(paths);
+                write!(f, "{shown} changed since the rewind; undo would overwrite them{more}")
+            }
+            Self::WouldDelete(paths) => {
+                let (shown, more) = few(paths);
+                write!(f, "continuing would delete unsaved {shown}{more}; nothing changed, move them away and try again")
             }
         }
     }

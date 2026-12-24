@@ -9,6 +9,7 @@ use tracing::{debug, info, warn};
 use super::{FilesError, io as io_error, pinned};
 use crate::checkpoint::{link_text, shown};
 use crate::server::PAGE_BYTES;
+use crate::start;
 
 /// Variables that point git at another repository, index or object store (`git rev-parse --local-env-vars`).
 pub(crate) const LOCAL_ENV: [&str; 15] = [
@@ -45,7 +46,7 @@ where
 {
     let args: Vec<S> = args.into_iter().collect();
     let guard = guard(dir, &args, env)?;
-    command(dir, args, env, Some(&guard)).stdin(Stdio::null()).output()
+    start::output(command(dir, args, env, Some(&guard)).stdin(Stdio::null()))
 }
 
 /// The settings that keep git from starting what the config names: every filter of the repository's own config, and for a command that looks into submodules of theirs, emptied; every hook set in any config turned off.
@@ -72,7 +73,7 @@ fn guard<S: AsRef<OsStr>>(dir: &Path, args: &[S], env: &[(&str, &OsStr)]) -> io:
 /// Adds the `filter.<name>` of the config of the repository at `dir`, or the one the options `at` name, its worktree's config and their includes, and the `hook.<name>` of any config.
 fn named_commands(dir: &Path, at: &[&OsStr], named: &mut BTreeSet<String>) -> io::Result<()> {
     let list = ["config", "--show-scope", "--name-only", "-z", "--get-regexp", r"^(filter|hook)\."].map(OsStr::new);
-    let out = command(dir, at.iter().chain(&list), &[], Some(&[])).stdin(Stdio::null()).output()?;
+    let out = start::output(command(dir, at.iter().chain(&list), &[], Some(&[])).stdin(Stdio::null()))?;
     match out.status.code() {
         Some(0) => {}
         Some(1) => return Ok(()),
@@ -92,7 +93,7 @@ fn named_commands(dir: &Path, at: &[&OsStr], named: &mut BTreeSet<String>) -> io
 
 /// `named_commands` of every repository checked out as a submodule at any depth in the repository of `dir`; git runs `status` in each with its own config.
 fn submodule_commands(dir: &Path, env: &[(&str, &OsStr)], seen: &mut HashSet<PathBuf>, named: &mut BTreeSet<String>) -> io::Result<()> {
-    let out = command(dir, ["ls-files", "--stage", "-z", "--", ":/"], env, Some(&[])).stdin(Stdio::null()).output()?;
+    let out = start::output(command(dir, ["ls-files", "--stage", "-z", "--", ":/"], env, Some(&[])).stdin(Stdio::null()))?;
     if !out.status.success() {
         debug!(dir = %dir.display(), stderr = %String::from_utf8_lossy(&out.stderr).trim(), "no index to look for submodules in");
         return Ok(());
@@ -111,7 +112,7 @@ fn submodule_commands(dir: &Path, env: &[(&str, &OsStr)], seen: &mut HashSet<Pat
 /// Runs git in `dir` as the user's own commit or push: hooks, credential helpers, signing and the repository's filters run.
 pub(crate) fn run_user(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<Vec<u8>, FilesError> {
     let line = args.join(" ");
-    let out = command(dir, args, env, None).stdin(Stdio::null()).output().map_err(|e| not_run(dir, &line, e))?;
+    let out = start::output(command(dir, args, env, None).stdin(Stdio::null())).map_err(|e| not_run(dir, &line, e))?;
     if !out.status.success() {
         return Err(FilesError::Git(format!("git {line} exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
     }
@@ -170,7 +171,7 @@ pub(crate) fn run_input_env(dir: &Path, args: &[&str], ok: &[i32], env: &[(&str,
     let line = args.join(" ");
     let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
     let guard = guard(dir, args, env).map_err(|e| not_run(dir, &line, e))?;
-    let mut child = command(dir, args, env, Some(&guard)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, &line, e))?;
+    let mut child = start::spawn(command(dir, args, env, Some(&guard)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e| not_run(dir, &line, e))?;
     let mut stdin = child.stdin.take().ok_or_else(|| FilesError::Git(format!("git {line} has no stdin")))?;
     let (out, written) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
@@ -272,7 +273,7 @@ pub(super) fn untracked(dir: &Path) -> Result<Vec<OsString>, FilesError> {
     let line = "ls-files --others --exclude-standard -z";
     let fail = |e: io::Error| FilesError::Git(format!("run git {line}: {e}"));
     let guard = guard::<&str>(dir, &[], &[]).map_err(|e| not_run(dir, line, e))?;
-    let mut child = command(dir, line.split(' '), &[], Some(&guard)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_run(dir, line, e))?;
+    let mut child = start::spawn(command(dir, line.split(' '), &[], Some(&guard)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).map_err(|e| not_run(dir, line, e))?;
     let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else { return Err(fail(io::Error::other("no output pipes"))) };
     let deadline = std::time::Instant::now() + UNTRACKED;
     let (status, out, err) = std::thread::scope(|scope| {

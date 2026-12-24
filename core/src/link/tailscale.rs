@@ -159,7 +159,7 @@ pub(crate) async fn spawn_helper(bin: &Path, state_dir: &Path, hostname: &str, c
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd.spawn().with_context(|| format!("spawn {}", bin.display()))?;
+    let mut child = crate::start::spawn_async(&mut cmd).with_context(|| format!("spawn {}", bin.display()))?;
     let mut stdin = child.stdin.take().context("missing ely-tailnet stdin")?;
     let stdout = child.stdout.take().context("missing ely-tailnet stdout")?;
     if let Some(stderr) = child.stderr.take() {

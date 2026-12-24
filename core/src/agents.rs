@@ -116,7 +116,7 @@ async fn version(path: &Path, limit: Duration) -> Result<String, String> {
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED).kill_on_drop(true);
     }
     #[cfg_attr(windows, allow(unused_mut))]
-    let mut child = cmd.spawn().map_err(|e| format!("--version: {e}"))?;
+    let mut child = crate::start::spawn_async(&mut cmd).map_err(|e| format!("--version: {e}"))?;
     let pid = child.id().ok_or("--version exited before it was tracked")?;
     #[cfg(windows)]
     let _tree = crate::job::adopt(child.raw_handle().ok_or("--version has no process handle")?, pid)?;

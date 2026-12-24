@@ -204,7 +204,7 @@ fn probe_login_shell_path(data_dir: &Path, warnings: &mut Vec<String>) -> Option
         .stderr(Stdio::null())
         .process_group(0);
 
-    let mut child = match cmd.spawn() {
+    let mut child = match crate::start::spawn(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             warnings.push(format!("login shell PATH probe failed to spawn ({}): {e}", Path::new(&shell).display()));

@@ -1,0 +1,9 @@
+# Allowed in Cargo.toml and refused in src/lib.rs, so for the library and its unit tests.
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "take start::spawn" },
+    { path = "std::process::Command::output", reason = "take start::output" },
+    { path = "std::process::Command::status", reason = "take start::output" },
+    { path = "tokio::process::Command::spawn", reason = "take start::spawn_async" },
+    { path = "tokio::process::Command::output", reason = "take start::spawn_async" },
+    { path = "tokio::process::Command::status", reason = "take start::spawn_async" },
+]

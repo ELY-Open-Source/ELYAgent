@@ -25,7 +25,7 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=no-hooks", "-c", "core.autocrlf=false", "-c", "protocol.file.allow=always"]).args(args).output().unwrap();
+    let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=no-hooks", "-c", "core.autocrlf=false", "-c", "protocol.file.allow=always"]).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -358,7 +358,7 @@ fn i22_every_call_refuses_a_session_folder_that_became_a_link() {
     git(&real, &["commit", "-qm", "base"]);
     let base = files::base(&real).unwrap();
     fs::write(real.join("in/a.txt"), "b\n").unwrap();
-    let head = || Command::new("git").arg("-C").arg(&real).args(["rev-parse", "HEAD"]).output().unwrap().stdout;
+    let head = || ely::start::output(Command::new("git").arg("-C").arg(&real).args(["rev-parse", "HEAD"])).unwrap().stdout;
     let before = head();
     link(&real, &home.join("moved"));
     let mut all = Vec::new();

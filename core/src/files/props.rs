@@ -31,7 +31,7 @@ fn fixture(name: &str) -> (PathBuf, PathBuf) {
     }
     #[cfg(windows)]
     for (link, target) in [(dir.join("lo"), &out), (dir.join("li"), &dir.join("a"))] {
-        let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&link).arg(target).output().unwrap();
+        let made = crate::start::output(std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&link).arg(target)).unwrap();
         assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stderr));
     }
     (base, dir)

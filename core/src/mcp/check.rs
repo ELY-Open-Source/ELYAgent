@@ -250,7 +250,7 @@ pub(super) async fn stdio(server: &McpServer, limit: Duration, secrets: &[String
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
+    let mut child = crate::start::spawn_async(&mut cmd).map_err(|e| format!("{}: {e}", program.display()))?;
     let pid = child.id().ok_or("the server exited before it was tracked")?;
     #[cfg(windows)]
     let tree = crate::job::adopt(child.raw_handle().ok_or("the server has no process handle")?, pid)?;

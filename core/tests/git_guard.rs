@@ -14,7 +14,7 @@ use ely::protocol::GitAction;
 
 fn git(dir: &Path, args: &[&str]) -> bool {
     let user = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false", "-c", "protocol.file.allow=always"];
-    Command::new("git").arg("-C").arg(dir).args(user).args(args).output().unwrap().status.success()
+    ely::start::output(Command::new("git").arg("-C").arg(dir).args(user).args(args)).unwrap().status.success()
 }
 
 fn set(dir: &Path, file: &Path, key: &str, value: &str) {
@@ -130,11 +130,13 @@ fn cores_own_git_starts_no_command_of_the_repository() {
     let whole = Spot { dir: &top, home: &whole_home, session: "t", exclude: None };
     check("a checkpoint with the submodule in it", &mut || drop(whole.take("1").unwrap()));
     assert!(git(&top.join("sub"), &["-c", "filter.sub.clean=", "-c", "filter.deep.clean=", "commit", "-qam", "moved"]));
-    let at = || String::from_utf8(Command::new("git").arg("-C").arg(top.join("sub")).args(["rev-parse", "HEAD"]).output().unwrap().stdout).unwrap();
+    let at = || String::from_utf8(ely::start::output(Command::new("git").arg("-C").arg(top.join("sub")).args(["rev-parse", "HEAD"])).unwrap().stdout).unwrap();
     let (moved, mut wrong) = (at(), None);
     clear();
-    check("a rewind", &mut || wrong = spot.rewind("1", false).unwrap());
-    check("an undo", &mut || spot.unmark(&spot.undo(false).unwrap().1).unwrap());
+    check("a rewind and its undo", &mut || {
+        wrong = spot.rewind("1", false).unwrap();
+        spot.unmark(&spot.undo(true).unwrap().1).unwrap();
+    });
     check("a rewind with the submodule in it", &mut || drop(whole.rewind("1", false).unwrap()));
     let stayed = at() == moved;
 
@@ -211,7 +213,7 @@ fn a_linked_worktree_starts_no_hook_of_either_worktree() {
     fs::remove_dir_all(&root).unwrap();
     assert!(started.is_empty(), "{started:#?}");
     assert_eq!(removed, 1);
-    let hooks = Command::new("git").args(["hook", "list", "reference-transaction"]).output().unwrap();
+    let hooks = ely::start::output(Command::new("git").args(["hook", "list", "reference-transaction"])).unwrap();
     if hooks.status.code() != Some(129) {
         assert!(["main-reference-transaction", "linked-reference-transaction"].iter().all(|n| theirs.contains(*n)), "a person's git started only {theirs:?}");
     }
@@ -274,7 +276,7 @@ fn a_command_that_appears_between_two_of_cores_git_commands_is_not_started() {
         return;
     };
     // Git before 2.54 knows no hooks in the config.
-    let hooks = Command::new("git").args(["hook", "list", "reference-transaction"]).output().unwrap().status.code() != Some(129);
+    let hooks = ely::start::output(Command::new("git").args(["hook", "list", "reference-transaction"])).unwrap().status.code() != Some(129);
     let mut wrong = Vec::new();
     for case in CASES {
         let base = root.join(case.replace(' ', "-"));
