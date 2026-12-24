@@ -29,8 +29,10 @@ const PAIR_MAX_BYTES: usize = 64 * 1024;
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(15);
-/// An uplink up this long resets the reconnect backoff; one closed sooner keeps backing off (another Core replacing it).
-const UPLINK_STABLE: Duration = Duration::from_secs(30);
+/// Bytes a second of the slowest uplink a full page must still get through.
+const SLOWEST: f64 = 64.0 * 1024.0;
+/// An uplink or tailnet helper up this long resets the backoff; one that ended sooner keeps backing off (another Core replacing it, a helper that crashes once started).
+pub(super) const STABLE: Duration = Duration::from_secs(30);
 const MACHINE_NAME_HEADER: &str = "x-ely-machine-name";
 
 /// Normalizes a user-typed 8-character pairing code (case-insensitive, ignores spaces and dashes).
@@ -206,20 +208,53 @@ struct DeferredEvent {
     ack: oneshot::Sender<()>,
 }
 
-async fn ws_send<S>(ws_tx: &mut S, msg: WsMsg, machine_id: &str, action: &str) -> bool
-where
-    S: SinkExt<WsMsg, Error = WsError> + Unpin,
-{
-    match timeout(PONG_TIMEOUT, ws_tx.send(msg)).await {
-        Ok(Ok(())) => true,
-        Ok(Err(e)) => {
-            warn!(machine = %machine_id, action, error = %e, "cloudflare uplink write failed");
-            false
+/// The time `bytes` get to reach the hub and be answered: PONG_TIMEOUT more than an uplink of SLOWEST takes for them.
+fn allowed(bytes: usize) -> Duration {
+    PONG_TIMEOUT + Duration::from_secs_f64(bytes as f64 / SLOWEST)
+}
+
+/// The writing half of an uplink.
+struct Wire<'a, S> {
+    tx: S,
+    machine: &'a str,
+    /// Bytes that no answered ping has followed, so they may still be on their way with the next answer behind them.
+    unanswered: usize,
+    /// Those of them written after the last ping, which its answer says nothing about.
+    after_ping: usize,
+}
+
+impl<S: SinkExt<WsMsg, Error = WsError> + Unpin> Wire<'_, S> {
+    async fn send(&mut self, msg: WsMsg, action: &str) -> bool {
+        let bytes = msg.len();
+        self.unanswered += bytes;
+        self.after_ping += bytes;
+        match timeout(allowed(bytes), self.tx.send(msg)).await {
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
+                warn!(machine = %self.machine, action, error = %e, "cloudflare uplink write failed");
+                false
+            }
+            Err(_) => {
+                warn!(machine = %self.machine, action, bytes, "cloudflare uplink write timed out");
+                false
+            }
         }
-        Err(_) => {
-            warn!(machine = %machine_id, action, "cloudflare uplink write timed out");
-            false
-        }
+    }
+
+    async fn ping(&mut self, action: &str) -> bool {
+        let sent = self.send(WsMsg::Text("ping".into()), action).await;
+        self.after_ping = 0;
+        sent
+    }
+
+    /// The last ping was answered.
+    fn answered(&mut self) {
+        self.unanswered = self.after_ping;
+    }
+
+    /// Whether a ping sent at `at` should have been answered by now.
+    fn overdue(&self, at: Instant) -> bool {
+        at.elapsed() >= allowed(self.unanswered)
     }
 }
 
@@ -308,7 +343,7 @@ pub(crate) async fn run_uplink(
             info!(machine = %machine_id, revoked, "cloudflare uplink stopped");
             return;
         }
-        if up.elapsed() >= UPLINK_STABLE {
+        if up.elapsed() >= STABLE {
             attempt = 0;
         } else {
             warn!(machine = %machine_id, lasted = ?up.elapsed(), attempt, "cloudflare uplink closed soon after connecting; backing off");
@@ -327,7 +362,8 @@ async fn drive_uplink(
     machine_id: &str,
     stop_rx: &mut watch::Receiver<bool>,
 ) -> bool {
-    let (mut ws_tx, mut ws_rx) = stream.split();
+    let (tx, mut ws_rx) = stream.split();
+    let mut wire = Wire { tx, machine: machine_id, unanswered: 0, after_ping: 0 };
     let (out_tx, mut out_rx) = mpsc::channel::<UplinkOut>(256);
     let mut tunnels: HashMap<String, (u64, mpsc::Sender<TunnelIn>)> = HashMap::new();
     let mut thread_next_at: HashMap<(String, String), Instant> = HashMap::new();
@@ -336,7 +372,7 @@ async fn drive_uplink(
     let mut revoked = false;
 
     // Initial auto-response ping confirms keepalive path with 0 DO wakeups.
-    if !ws_send(&mut ws_tx, WsMsg::Text("ping".into()), machine_id, "initial ping").await {
+    if !wire.ping("initial ping").await {
         return false;
     }
     let mut awaiting_pong = Some(Instant::now());
@@ -349,7 +385,7 @@ async fn drive_uplink(
             _ = stop_rx.changed() => break,
             msg = ws_rx.next() => match msg {
                 Some(Ok(WsMsg::Ping(data))) => {
-                    if !ws_send(&mut ws_tx, WsMsg::Pong(data), machine_id, "pong").await {
+                    if !wire.send(WsMsg::Pong(data), "pong").await {
                         break;
                     }
                 }
@@ -362,7 +398,10 @@ async fn drive_uplink(
                     break;
                 }
                 Some(Ok(raw @ (WsMsg::Text(_) | WsMsg::Binary(_)))) => match decode_hub_frame(&raw) {
-                    Some(HubFrame::Pong) => awaiting_pong = None,
+                    Some(HubFrame::Pong) => {
+                        awaiting_pong = None;
+                        wire.answered();
+                    }
                     Some(HubFrame::Open(conn_id)) => {
                         let generation = next_gen;
                         next_gen += 1;
@@ -379,7 +418,7 @@ async fn drive_uplink(
                         {
                             warn!(machine = %machine_id, %conn_id, "remote tunnel inbox overflowed; closing tunnel");
                             tunnels.remove(&conn_id);
-                            if !ws_send(&mut ws_tx, WsMsg::Text(encode_close(&conn_id).into()), machine_id, "overflow close").await {
+                            if !wire.send(WsMsg::Text(encode_close(&conn_id).into()), "overflow close").await {
                                 break;
                             }
                         }
@@ -390,7 +429,7 @@ async fn drive_uplink(
                         {
                             warn!(machine = %machine_id, %conn_id, "remote tunnel inbox overflowed on binary frame; closing tunnel");
                             tunnels.remove(&conn_id);
-                            if !ws_send(&mut ws_tx, WsMsg::Text(encode_close(&conn_id).into()), machine_id, "binary overflow close").await {
+                            if !wire.send(WsMsg::Text(encode_close(&conn_id).into()), "binary overflow close").await {
                                 break;
                             }
                         }
@@ -410,7 +449,7 @@ async fn drive_uplink(
             Some(out) = out_rx.recv() => match out {
                 UplinkOut::Text { conn_id, generation, text } => {
                     if tunnels.get(&conn_id).is_some_and(|(g, _)| *g == generation)
-                        && !ws_send(&mut ws_tx, WsMsg::Text(encode_text(&conn_id, &text).into()), machine_id, "tunnel text").await
+                        && !wire.send(WsMsg::Text(encode_text(&conn_id, &text).into()), "tunnel text").await
                     {
                         break;
                     }
@@ -423,7 +462,7 @@ async fn drive_uplink(
                     let ready = deferred.get(&thread).is_none_or(VecDeque::is_empty)
                         && thread_next_at.get(&thread).is_none_or(|&t| t <= now);
                     if ready {
-                        if !ws_send(&mut ws_tx, WsMsg::Text(encode_text(&conn_id, &text).into()), machine_id, "tunnel event").await {
+                        if !wire.send(WsMsg::Text(encode_text(&conn_id, &text).into()), "tunnel event").await {
                             break;
                         }
                         let after = Instant::now();
@@ -437,7 +476,7 @@ async fn drive_uplink(
                 UplinkOut::Closed { conn_id, generation } => {
                     if tunnels.get(&conn_id).is_some_and(|(g, _)| *g == generation) {
                         tunnels.remove(&conn_id);
-                        if !ws_send(&mut ws_tx, WsMsg::Text(encode_close(&conn_id).into()), machine_id, "tunnel close").await {
+                        if !wire.send(WsMsg::Text(encode_close(&conn_id).into()), "tunnel close").await {
                             break;
                         }
                     }
@@ -449,18 +488,18 @@ async fn drive_uplink(
                     None => std::future::pending().await,
                 }
             }, if next_due.is_some() => {
-                if !flush_due_events(&mut ws_tx, &tunnels, &mut deferred, &mut thread_next_at, machine_id).await {
+                if !flush_due_events(&mut wire, &tunnels, &mut deferred, &mut thread_next_at).await {
                     break;
                 }
             }
             _ = ping_tick.tick() => {
                 if let Some(sent_at) = awaiting_pong {
-                    if sent_at.elapsed() >= PONG_TIMEOUT {
+                    if wire.overdue(sent_at) {
                         warn!(machine = %machine_id, "cloudflare uplink pong timed out; reconnecting");
                         break;
                     }
                 } else {
-                    if !ws_send(&mut ws_tx, WsMsg::Text("ping".into()), machine_id, "keepalive ping").await {
+                    if !wire.ping("keepalive ping").await {
                         break;
                     }
                     awaiting_pong = Some(Instant::now());
@@ -469,7 +508,7 @@ async fn drive_uplink(
         }
     }
     tunnels.clear();
-    match timeout(Duration::from_secs(2), ws_tx.send(WsMsg::Close(None))).await {
+    match timeout(Duration::from_secs(2), wire.tx.send(WsMsg::Close(None))).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => debug!(machine = %machine_id, error = %e, "cloudflare uplink teardown close failed"),
         Err(_) => debug!(machine = %machine_id, "cloudflare uplink teardown close timed out"),
@@ -478,11 +517,10 @@ async fn drive_uplink(
 }
 
 async fn flush_due_events<S>(
-    ws_tx: &mut S,
+    wire: &mut Wire<'_, S>,
     tunnels: &HashMap<String, (u64, mpsc::Sender<TunnelIn>)>,
     deferred: &mut HashMap<(String, String), VecDeque<DeferredEvent>>,
     thread_next_at: &mut HashMap<(String, String), Instant>,
-    machine_id: &str,
 ) -> bool
 where
     S: SinkExt<WsMsg, Error = WsError> + Unpin,
@@ -500,7 +538,7 @@ where
                 if tunnels.get(&ev.conn_id).is_none_or(|(g, _)| *g != ev.generation) || ev.ack.is_closed() {
                     continue;
                 }
-                if !ws_send(ws_tx, WsMsg::Text(encode_text(&ev.conn_id, &ev.text).into()), machine_id, "deferred event").await {
+                if !wire.send(WsMsg::Text(encode_text(&ev.conn_id, &ev.text).into()), "deferred event").await {
                     return false;
                 }
                 thread_next_at.insert(key.clone(), Instant::now() + COALESCE_WINDOW);
@@ -519,4 +557,58 @@ where
     let after = Instant::now();
     thread_next_at.retain(|k, t| *t > after || deferred.contains_key(k));
     true
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    /// A page of a thread at its largest, tunnel header included.
+    const PAGE: usize = (4 << 20) + 80;
+
+    /// An uplink that carries `rate` bytes a second.
+    fn wire(rate: f64) -> Wire<'static, impl SinkExt<WsMsg, Error = WsError> + Unpin> {
+        let tx = Box::pin(futures_util::sink::unfold((), move |(), msg: WsMsg| async move {
+            tokio::time::sleep(Duration::from_secs_f64(msg.len() as f64 / rate)).await;
+            Ok(())
+        }));
+        Wire { tx, machine: "m", unanswered: 0, after_ping: 0 }
+    }
+
+    fn text(bytes: usize) -> WsMsg {
+        WsMsg::Text("x".repeat(bytes).into())
+    }
+
+    /// I95: a full page gets through any uplink of 64 KiB/s or more, and its slowness never counts as a missing pong; a dead uplink fails a small frame after 15 s and a full page within 80 s.
+    #[tokio::test(start_paused = true)]
+    async fn i95_a_page_gets_through_a_slow_uplink_and_a_dead_one_is_given_up() {
+        for rate in [64.0, 100.0, 280.0, 5000.0] {
+            let mut wire = wire(rate * 1024.0);
+            assert!(wire.ping("ping").await);
+            let pinged = Instant::now();
+            assert!(wire.send(text(PAGE), "page").await, "a page is cut off at {rate} KiB/s");
+            assert!(!wire.overdue(pinged), "the pong behind a page is missed at {rate} KiB/s");
+            // The answer to the first ping says nothing of the page after it, which a socket's buffer may still hold.
+            wire.answered();
+            assert!(wire.ping("next").await);
+            let (next, page) = (Instant::now(), Duration::from_secs_f64(PAGE as f64 / (rate * 1024.0)));
+            tokio::time::sleep(page).await;
+            assert!(!wire.overdue(next), "the page before a ping is forgotten at {rate} KiB/s");
+            wire.answered();
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            assert!(wire.overdue(next) && wire.unanswered == 0, "an answered ping leaves nothing to wait for");
+        }
+        for (bytes, least, most) in [(4, 15, 16), (PAGE, 60, 80)] {
+            let mut wire = wire(1e-9);
+            let start = Instant::now();
+            assert!(!wire.send(text(bytes), "dead").await);
+            let took = start.elapsed().as_secs();
+            assert!((least..most).contains(&took), "{bytes} bytes: given up after {took} s");
+        }
+        let mut wire = wire(1024.0);
+        assert!(wire.ping("alone").await);
+        let pinged = Instant::now();
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert!(wire.overdue(pinged), "a ping alone is answered within 15 s");
+    }
 }

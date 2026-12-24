@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
-use ely::agents::{self, Settings};
+use ely::agents::Settings;
 use ely::protocol::FollowupTurn;
 use ely::session::{Meta, New, Permission, Sessions};
 use ely::store::{self, Kind, Status};
@@ -77,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
     let model = rest.first().cloned();
     let mut settings = Settings::load(&ely::home::data_dir(&ely::home::home()?))?;
     let path = std::env::var_os("PATH").context("PATH unset")?;
-    let found = agents::scan(&settings.decls(), &path).await?;
+    let found = Arc::new(ely::agents_cache::ScanCache::new()).scan(&settings.decls(), &path, true).await?;
     settings.set_agent(agent, true, &found)?;
     let sessions: Arc<Sessions> = Sessions::open(&data.join("sessions"), settings)?;
     let s = sessions.create(New { attach: Vec::new(), dir: work.clone(), agent: agent.clone(), model, level: None, text: prompt(0), swarm: None, goal: false, permission: Permission::Auto, automation: None, remote: false })?;

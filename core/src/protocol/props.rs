@@ -158,23 +158,29 @@ proptest! {
         prop_assert_eq!(&sent["method"], &json!(method));
     }
 
-    /// I42: a reply over the limit becomes a too_large fail with the same id that fits; any other frame, or a reply within the limit, is sent as is.
+    /// I42: a reply over the limit becomes a too_large fail with the same id that fits; a fail over it keeps its id and kind and carries its first 1000 characters and how much was cut, which fits; any other frame, or one within the limit, is sent as is. Limits start where 1000 characters of 6 bytes each fit, as they do in Core's.
     #[test]
-    fn i42_encode_keeps_frames_within_the_limit_or_fails_the_reply(id in any::<u64>(), len in 0usize..6000, limit in 128usize..4096, reply in any::<bool>()) {
-        let text = "x".repeat(len);
+    fn i42_encode_keeps_frames_within_the_limit_or_fails_the_reply(id in any::<u64>(), unit in prop::sample::select(vec!["x", "é", "字", "\u{1}"]), len in 0usize..12_000, limit in 6200usize..12_000, reply in any::<bool>()) {
+        let text = unit.repeat(len);
         let frame = if reply {
-            Frame::Reply { id, reply: Reply::FilesRead(FileText { text }) }
+            Frame::Reply { id, reply: Reply::FilesRead(FileText { text: text.clone() }) }
         } else {
-            Frame::Fail { id, error: Failure { kind: ErrorKind::Io, message: text } }
+            Frame::Fail { id, error: Failure { kind: ErrorKind::Io, message: text.clone() } }
         };
         let whole = serde_json::to_string(&frame).unwrap();
         let sent = encode_frame(&frame, limit).unwrap();
-        if reply && whole.len() > limit {
-            let fail: Value = serde_json::from_str(&sent).unwrap();
-            prop_assert_eq!((&fail["type"], &fail["id"], &fail["error"]["kind"]), (&json!("fail"), &json!(id), &json!("too_large")));
-            prop_assert!(sent.len() <= limit, "{sent}");
-        } else {
+        if whole.len() <= limit {
             prop_assert_eq!(sent, whole);
+            return Ok(());
+        }
+        prop_assert!(sent.len() <= limit, "{} > {limit}", sent.len());
+        let fail: Value = serde_json::from_str(&sent).unwrap();
+        prop_assert_eq!((&fail["type"], &fail["id"]), (&json!("fail"), &json!(id)));
+        if reply {
+            prop_assert_eq!(&fail["error"]["kind"], &json!("too_large"));
+        } else {
+            let cut = format!("{}…[cut {} bytes]", unit.repeat(1000), unit.len() * (len - 1000));
+            prop_assert_eq!(&fail["error"], &json!({"kind": "io", "message": cut}));
         }
     }
 
@@ -244,7 +250,7 @@ fn i41_generated_types_accept_core_json() {
     let workflow: Workflow = de(json!({"name": "w", "roles": [{"name": "r", "agent": "a", "model": "m", "level": "l"}], "prompt": "p", "default": true, "builtin": false}));
     let automation = AutomationEntry { automation: de(json!({"id": "i", "name": "n", "prompt": "p", "dir": "/d", "agent": "a", "rule": {"kind": "every", "minutes": 5}, "enabled": true})), next: Some(1), later: None, error: None };
     let mut frames = vec![
-        Frame::Hello { version: VERSION, halted: Some("h".into()), deploy: Some(DeployState::Running { started: 1, step: DeployStep::Login }) },
+        Frame::Hello { version: VERSION, halted: Some("h".into()), deploy: Some(DeployState::Running { started: 1, step: DeployStep::Login }), skipped: vec![crate::session::Skipped { id: "s".into(), reason: "r".into() }], skipped_more: 1 },
         Frame::Fail { id: 0, error: Failure { kind: ErrorKind::BadRequest, message: "m".into() } },
         Frame::Session { id: "s".into(), session: Some(Box::new(full.clone())) },
         Frame::Session { id: "s".into(), session: None },

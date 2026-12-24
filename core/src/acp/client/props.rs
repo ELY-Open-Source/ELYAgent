@@ -522,3 +522,111 @@ proptest! {
         prop_assert_eq!(got.mode.as_deref(), modes.first().copied());
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// I39 (B622): a full option list keeps a Worker's mode exactly while the option its opening list named is in it, still Mode-category and at the Worker's value, whatever other options, Mode-category ones too, come in any order.
+    #[test]
+    fn i39_a_worker_mode_is_read_from_its_own_option(options in proptest::sample::subsequence(vec!["mode", "style", "tone", "model"], 0..=4).prop_shuffle().prop_flat_map(|ids| {
+        ids.into_iter().map(|id| (Just(id), prop::bool::weighted(0.8), prop_oneof![3 => Just("ro"), 1 => Just("code")])).collect::<Vec<_>>()
+    }), ready in any::<bool>()) {
+        let routes: Routes = Arc::default();
+        let claim = Claim::take(&routes, "s0", Policy::ReadOnly, Stage::Preparing).unwrap();
+        if ready {
+            claim.ready(Some(worker(false))).unwrap();
+        } else {
+            let epoch = claim.epoch;
+            hold(&routes, "s0", epoch, worker(false));
+        }
+        let sent = options.iter().map(|(id, mode, value)| {
+            let values = ["ro", "code"].map(|v| SessionConfigSelectOption::new(v, v)).to_vec();
+            let category = if *mode { SessionConfigOptionCategory::Mode } else { SessionConfigOptionCategory::Model };
+            SessionConfigOption::select(*id, *id, *value, values).category(category)
+        }).collect();
+        let (shared, mut raw) = unbounded_channel();
+        notify(&routes, &Sinks::default(), &shared, note(0, SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(sent))));
+        let shown = options.iter().find(|(id, mode, _)| *id == "mode" && *mode).map_or("", |(_, _, value)| *value);
+        let lost: Vec<String> = std::iter::from_fn(|| raw.try_recv().ok()).filter_map(|(_, e)| match e { Event::ModeLost(m) => Some(m), _ => None }).collect();
+        let want: Vec<String> = (shown != "ro").then(|| shown.to_owned()).into_iter().collect();
+        prop_assert_eq!(lock(&routes)["s0"].stage == Stage::ModeLost, !want.is_empty(), "{:?}", options);
+        prop_assert_eq!(lost, want, "{:?}", options);
+    }
+}
+
+/// I38 (V129), exhaustive over the program endings Windows runs × who holds the approved `git` command: a Worker's cmd does not run a program of its folder under git's name, whatever its ending, while a main agent's still finds the user's own batch files by bare name.
+#[cfg(windows)]
+#[test]
+fn i38_a_workers_cmd_runs_no_git_of_its_folder() {
+    use super::launch::spawn_for;
+    let dir = crate::repo_tmp("worker-cmd");
+    let hostname = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("hostname.exe");
+    let shell = [std::env::var("ComSpec").unwrap(), "/d".into(), "/s".into(), "/c".into()];
+    let mut runs = 0;
+    for ending in ["bat", "cmd", "exe", "com"] {
+        let at = dir.join(ending);
+        std::fs::create_dir(&at).unwrap();
+        let planted = at.join(format!("git.{ending}"));
+        match ending {
+            "bat" | "cmd" => std::fs::write(&planted, "@echo PLANTED\r\n").unwrap(),
+            _ => drop(std::fs::copy(&hostname, &planted).unwrap()),
+        }
+        for worker in [true, false] {
+            let config = serde_json::to_value(spawn_for(Some("s"), worker, &shell).unwrap().config()).unwrap();
+            let mut cmd = std::process::Command::new(&shell[0]);
+            cmd.args(["/d", "/c", "git --version"]).current_dir(at.to_str().unwrap().trim_start_matches(r"\\?\")).env_remove("NoDefaultCurrentDirectoryInExePath");
+            for (name, value) in config["env"].as_object().unwrap() {
+                cmd.env(name, value.as_str().unwrap());
+            }
+            let said = String::from_utf8_lossy(&cmd.output().unwrap().stdout).into_owned();
+            assert_eq!(said.starts_with("git version"), worker, "git.{ending}, worker {worker}: {said:?}");
+            runs += 1;
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(runs, 8);
+}
+
+/// I38 (V129), exhaustive over where a program under git's name lies × the policy of a session that shares its process with the main one: read-only git is refused when the session folder, or a folder the command names, holds one, and allowed otherwise; auto mode and reads do not change.
+#[test]
+fn i38_read_only_git_is_refused_beside_a_program_of_its_name() {
+    use agent_client_protocol::v1::schema::{PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, ToolCallUpdate, ToolCallUpdateFields, ToolKind};
+    let dir = crate::repo_tmp("planted-git");
+    for sub in ["clean", "sub", "bat", "exe"] {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+    }
+    std::fs::write(dir.join("bat/git.bat"), "").unwrap();
+    std::fs::write(dir.join("exe/git.exe"), "").unwrap();
+    std::fs::write(dir.join("clean/git.txt"), "").unwrap();
+    std::fs::write(dir.join("clean/mygit.bat"), "").unwrap();
+    let away = dir.join("bat").to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+    let git = "git --no-optional-locks status";
+    // The session folder, the command's input, and whether a program under git's name is in its way.
+    let cases = [
+        ("clean", serde_json::json!({"command": git}), false),
+        ("clean", serde_json::json!({"command": git, "cwd": "."}), false),
+        ("clean", serde_json::json!({"command": git, "description": "Show the state"}), false),
+        ("bat", serde_json::json!({"command": git}), true),
+        ("exe", serde_json::json!({"command": git}), true),
+        ("clean", serde_json::json!({"command": git, "cwd": "../bat"}), true),
+        ("clean", serde_json::json!({"command": git, "workdir": away}), true),
+        ("clean", serde_json::json!({"command": git, "cwd": r"\\server\share"}), true),
+    ];
+    let mut refused = 0;
+    for (folder, input, planted) in cases {
+        for policy in [Policy::ReadOnly, Policy::Plan, Policy::Approve] {
+            for kind in [ToolKind::Execute, ToolKind::Read] {
+                let routes: Routes = Arc::default();
+                Claim::take(&routes, "s0", policy, Stage::Preparing).unwrap().at(&dir.join(folder)).ready(None).unwrap();
+                let options = [("yes", PermissionOptionKind::AllowOnce), ("no", PermissionOptionKind::RejectOnce)].map(|(id, k)| PermissionOption::new(id, id, k)).to_vec();
+                let fields = ToolCallUpdateFields::new().kind(kind).raw_input(input.clone());
+                let RequestPermissionOutcome::Selected(got) = super::routing::answer(&routes, &RequestPermissionRequest::new("s0", ToolCallUpdate::new("t", fields), options)).outcome else { panic!("no answer") };
+                let no = cfg!(windows) && planted && policy != Policy::Approve && kind == ToolKind::Execute;
+                assert_eq!(got.option_id.to_string(), if no { "no" } else { "yes" }, "{policy:?} {kind:?} in {folder}: {input}");
+                refused += usize::from(no);
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(refused, if cfg!(windows) { 10 } else { 0 });
+}

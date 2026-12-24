@@ -6,7 +6,7 @@ use ts_rs::TS;
 use crate::agents::Decl;
 use crate::session::Permission;
 
-/// The 38 requests.
+/// Every request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params")]
 #[ts(export)]

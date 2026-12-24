@@ -6,7 +6,7 @@ mod coalesce;
 mod deploy;
 mod tailscale;
 pub use cli::{cli_cloudflare, cli_cloudflare_in};
-pub(crate) use cli::{live_link_set_call, open_lock};
+pub(crate) use cli::{live_link_set_call, offline, open_lock};
 pub use cloudflare::{HubFrame, decode_hub_frame, encode_binary, encode_close, encode_text, normalize_code, pair_cloudflare, uplink_url, valid_conn_id};
 pub(crate) use coalesce::{EventCoalescer, PushError};
 pub use deploy::{Deployed, HUB_NAME, deploy_hub, issue_code, pair_hub, settled};
@@ -18,7 +18,7 @@ use std::fs;
 use std::io::ErrorKind as IoErrorKind;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -31,7 +31,7 @@ use tracing::{error, info, warn};
 use crate::protocol::{DeployState, DeployStep, ErrorKind, Failure, Link, LinkChoice, LinkVia};
 use crate::remote::{HttpRemote, MAX_WS_BYTES, normalize_base, valid_machine_id};
 use crate::server::{self, Core};
-use crate::{home, text};
+use crate::{home, lock, text};
 
 /// Coalescing interval per watched thread over Cloudflare uplink (at most 4 frames/s/thread).
 pub const COALESCE_WINDOW: Duration = Duration::from_millis(250);
@@ -134,6 +134,8 @@ pub(crate) enum UplinkOut {
 
 struct LinkState {
     saved: Option<SavedLink>,
+    /// Why the pairing in `link.json` is not used, until another one replaces it.
+    unusable: Option<String>,
     online: Arc<AtomicBool>,
     revoked: Arc<AtomicBool>,
     expired: Arc<AtomicBool>,
@@ -152,12 +154,20 @@ pub(crate) struct LinkManager {
 }
 
 impl LinkManager {
-    pub(crate) fn open(dir: &Path) -> anyhow::Result<Self> {
-        let saved = SavedLink::load(dir)?;
-        Ok(Self {
+    /// Reads the saved link; one that cannot be used is left on disk and out of use, so Core still starts.
+    pub(crate) fn open(dir: &Path) -> Self {
+        let (saved, unusable) = match SavedLink::load(dir) {
+            Ok(saved) => (saved, None),
+            Err(e) => {
+                error!(error = %format!("{e:#}"), "the saved remote link cannot be used; Core starts without it");
+                (None, Some(format!("{e:#}")))
+            }
+        };
+        Self {
             op: Arc::new(tokio::sync::Mutex::new(())),
             state: Mutex::new(LinkState {
                 saved,
+                unusable,
                 online: Arc::new(AtomicBool::new(false)),
                 revoked: Arc::new(AtomicBool::new(false)),
                 expired: Arc::new(AtomicBool::new(false)),
@@ -167,18 +177,21 @@ impl LinkManager {
                 task: None,
             }),
             deploying: Mutex::new(None),
-        })
+        }
     }
 
-    pub(crate) fn get(&self) -> Link {
+    pub(crate) fn get(&self) -> Result<Link, Failure> {
         let s = lock(&self.state);
+        if let Some(why) = &s.unusable {
+            return Err(Failure { kind: ErrorKind::Invalid, message: why.clone() });
+        }
         let ts_login = s.ts.as_ref().map(|t| lock(&t.login).clone()).unwrap_or_default();
-        Link {
+        Ok(Link {
             via: s.saved.as_ref().map(|saved| saved.to_via(&ts_login)),
             online: s.online.load(Ordering::Relaxed),
             revoked: s.revoked.load(Ordering::Relaxed),
             expired: s.expired.load(Ordering::Relaxed),
-        }
+        })
     }
 
     pub(crate) fn start(&self, core: &Arc<Core>, dir: &Path, name: &str) {
@@ -557,6 +570,7 @@ impl LinkManager {
         }
         s.ts_remote_port = None;
         s.saved = Some(saved);
+        s.unusable = None;
         s.online = online.clone();
         s.revoked = revoked.clone();
         s.expired = expired;
@@ -585,6 +599,7 @@ impl LinkManager {
         }
         s.ts_remote_port = None;
         s.saved = Some(SavedLink::Tailscale);
+        s.unusable = None;
         s.online = rt.online.clone();
         s.revoked = revoked;
         s.expired = rt.expired.clone();
@@ -659,10 +674,6 @@ pub(crate) async fn wait_backoff(attempt: &mut usize, stop_rx: &mut watch::Recei
     }
 }
 
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 #[cfg(test)]
 mod props;
 
@@ -675,7 +686,7 @@ mod tests {
     async fn stale_revoke_does_not_clear_replacement_remote_binding() {
         let dir = crate::repo_tmp("unit-link-revoke");
         let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
-        let mgr = LinkManager::open(&dir).unwrap();
+        let mgr = LinkManager::open(&dir);
         let first = SavedLink::Cloudflare { url: "http://127.0.0.1:1".into(), id: "m_old1".into(), token: "tok1".into() };
         let second = SavedLink::Cloudflare { url: "http://127.0.0.1:1".into(), id: "m_new2".into(), token: "tok2".into() };
         let (s1, t1) = mgr.activate_cloudflare(&core, first.clone(), cloudflare::build_remote(&first).unwrap());
@@ -689,13 +700,13 @@ mod tests {
         // Stale revocation from the replaced binding must leave the new remote and status intact.
         mgr.mark_revoked(&core, &old_flag);
         assert!(core.has_remote());
-        assert!(!mgr.get().revoked);
+        assert!(!mgr.get().unwrap().revoked);
 
         // Revocation matching the current binding clears remote and marks revoked=true.
         mgr.mark_revoked(&core, &new_flag);
         assert!(!core.has_remote());
-        assert!(mgr.get().revoked);
-        assert!(!mgr.get().online);
+        assert!(mgr.get().unwrap().revoked);
+        assert!(!mgr.get().unwrap().online);
 
         mgr.stop(&core);
         drop(mgr);
@@ -758,7 +769,7 @@ mod tests {
     async fn a_status_for_a_replaced_helper_token_is_dropped() {
         let dir = crate::repo_tmp("unit-link-stale-token");
         let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
-        let mgr = LinkManager::open(&dir).unwrap();
+        let mgr = LinkManager::open(&dir);
         for (port, token) in [(5000, "old"), (5001, "new"), (5000, "new")] {
             let rt = TailscaleRuntime::new();
             lock(&mgr.state).online = rt.online.clone();
@@ -782,7 +793,7 @@ mod tests {
     async fn a_supervisor_racing_stop_installs_nothing() {
         let dir = crate::repo_tmp("unit-link-stop-race");
         let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
-        let mgr = LinkManager::open(&dir).unwrap();
+        let mgr = LinkManager::open(&dir);
         let rt = TailscaleRuntime::new();
         {
             let mut s = lock(&mgr.state);
@@ -796,10 +807,34 @@ mod tests {
         let st = HelperStatus { online: true, expired: false, login: "a@example.com".into() };
         mgr.update_tailscale_status(&core, &rt, st, 5000, "restarted");
         assert!(!core.has_remote(), "a status from the stopped supervisor reinstalled the remote");
-        assert!(!mgr.get().online);
+        assert!(!mgr.get().unwrap().online);
         assert_eq!(mgr.authorize_tailnet(&core, "restarted", "a@example.com", None).err(), Some(axum::http::StatusCode::UNAUTHORIZED));
         drop(mgr);
         drop(core);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// T206: a `link.json` Core cannot use, such as the LAN `http://` address 0.1.3 saved, stops the link and not Core: `link.get` says why, the file stays as it is, and pairing again replaces it.
+    #[tokio::test]
+    async fn an_unusable_saved_link_is_reported_and_core_still_starts() {
+        let cloudflare = |url: &str, token: &str| serde_json::json!({"via": "cloudflare", "url": url, "id": "m1", "token": token}).to_string();
+        let cases = [(cloudflare("http://192.168.1.5:8787", "t"), "must use https://"), (cloudflare("https://h.example", " "), "invalid credentials"), ("{".to_owned(), "parse")];
+        for (i, (body, why)) in cases.into_iter().enumerate() {
+            let dir = crate::repo_tmp(&format!("unit-link-unusable-{i}"));
+            fs::write(dir.join("link.json"), &body).unwrap();
+            let core = Core::open(&dir, &dir, "tok".into(), OsString::new()).unwrap();
+            core.start_link();
+            let shown = core.link_home().0.get();
+            let (kept, remote) = (fs::read_to_string(dir.join("link.json")).unwrap(), core.has_remote());
+            let next = SavedLink::Cloudflare { url: "http://127.0.0.1:9".into(), id: "m2".into(), token: "t".into() };
+            core.link_home().0.commit(&core, &dir, next).await.unwrap();
+            let again = core.link_home().0.get();
+            core.stop_link();
+            drop(core);
+            fs::remove_dir_all(&dir).unwrap();
+            assert!(matches!(&shown, Err(f) if f.kind == ErrorKind::Invalid && f.message.contains(why)), "{body}: {shown:?}");
+            assert_eq!((kept, remote), (body, false));
+            assert!(matches!(&again, Ok(l) if l.via.is_some()), "{again:?}");
+        }
     }
 }

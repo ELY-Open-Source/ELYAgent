@@ -1,4 +1,4 @@
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -130,16 +130,18 @@ proptest! {
                 Op::Reopen => {
                     drop(thread.take());
                     thread = Some(Thread::open(&path).unwrap());
+                    thread.as_mut().unwrap().drop_cut().unwrap();
                 }
                 Op::Crash(kinds, cut) => {
                     drop(thread.take());
                     let bytes = lines(model.len() as u64 + 1, &kinds);
                     let cut = cut.index(bytes.len());
-                    OpenOptions::new().append(true).open(&path).unwrap().write_all(&bytes[..cut]).unwrap();
+                    fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&bytes[..cut]).unwrap();
                     let complete = bytes[..cut].iter().filter(|&&b| b == b'\n').count();
                     model.extend(kinds.into_iter().take(complete));
                     reads_match(&path, &model)?;
                     thread = Some(Thread::open(&path).unwrap());
+                    thread.as_mut().unwrap().drop_cut().unwrap();
                 }
             }
             reads_match(&path, &model)?;
@@ -172,6 +174,8 @@ proptest! {
             prop_assert_eq!(read_before(&copy, None, usize::MAX).unwrap(), forward);
             let mut thread = Thread::open(&copy).unwrap();
             prop_assert_eq!(thread.next_seq(), complete as u64 + 1);
+            prop_assert_eq!(fs::metadata(&copy).unwrap().len(), cut as u64, "opening leaves the cut line");
+            thread.drop_cut().unwrap();
             prop_assert_eq!(fs::metadata(&copy).unwrap().len(), complete.checked_sub(1).map_or(0, |i| ends[i]) as u64);
             thread.append(Kind::Text { text: "after".into() }).unwrap();
             drop(thread);
@@ -346,7 +350,7 @@ fn huge() -> impl Strategy<Value = Kind> {
 /// The event without its display fields: what a cut must leave as it was.
 fn bones(kind: &Kind) -> Value {
     let mut value = serde_json::to_value(kind).unwrap();
-    for at in ["/text", "/files", "/uri", "/name", "/title", "/input", "/output", "/content", "/steps", "/role", "/message", "/tool/title", "/tool/input", "/tool/output", "/tool/content"] {
+    for at in ["/text", "/files", "/uri", "/name", "/title", "/input", "/output", "/content", "/steps", "/role", "/message", "/tool/title", "/tool/input", "/tool/output", "/tool/content", "/tool/terminal"] {
         if let Some(field) = value.pointer_mut(at) {
             *field = Value::Null;
         }
@@ -461,5 +465,150 @@ proptest! {
         prop_assert_eq!(through(&plain), format!("[cut {} bytes]", plain.len()));
         prop_assert_eq!(through(&wrapped), format!("[cut {} bytes]", wrapped.len()));
         prop_assert_eq!(through(&other), other);
+    }
+}
+
+proptest! {
+    #![proptest_config(config(48))]
+
+    /// T206: a batch is synced to disk once when it holds a user message or a turn's end, and not at all otherwise.
+    #[test]
+    fn a_batch_is_synced_once_when_it_holds_a_user_message_or_a_turn_end(batches in prop::collection::vec(prop::collection::vec(kind(), 0..5), 1..12)) {
+        let dir = case_dir("prop-store-sync");
+        let mut thread = Thread::open(&dir.join("t.jsonl")).unwrap();
+        for batch in batches {
+            let due = batch.iter().any(|k| match k {
+                Kind::User { .. } => true,
+                Kind::Status { status, .. } => *status != Status::Running,
+                _ => false,
+            });
+            let before = thread.syncs;
+            thread.append_all(batch).unwrap();
+            prop_assert_eq!(thread.syncs - before, usize::from(due));
+        }
+        drop(thread);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// T206, exhaustive over the display fields of a tool call: one of them over a line is cut to fit, in a tool event and in a permission request alike.
+#[test]
+fn every_display_field_of_a_tool_is_cut_wherever_the_tool_is() {
+    let long = "x".repeat(2 * EVENT_BYTES);
+    let blocks = json!([{"type": "content", "content": {"type": "text", "text": long}}]);
+    for (field, value) in [("title", json!(long)), ("input", json!(long)), ("output", json!(long)), ("terminal", json!(long)), ("content", blocks)] {
+        let mut tool = json!({"id": "t"});
+        tool[field] = value;
+        let tool: Tool = serde_json::from_value(tool).unwrap();
+        for kind in [Kind::Tool(tool.clone()), Kind::Permission { id: "p".into(), tool: Some(Box::new(tool.clone())), options: Vec::new(), outcome: None }] {
+            let cut = fit(Event { seq: 1, at: 1, kind: kind.clone() });
+            let cut = cut.unwrap_or_else(|e| panic!("{field} of {}: {e:#}", if matches!(kind, Kind::Tool(_)) { "a tool" } else { "a permission request" }));
+            assert!(serde_json::to_vec(&cut).unwrap().len() < EVENT_BYTES, "{field}");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// I01, I03 (B398, B662): a page either way holds exactly its seqs; it fails when one of its own lines is damaged, or when it reaches the start of a file that does not start at seq 1, and never for damage in a line outside it.
+    #[test]
+    fn i01_a_page_checks_its_own_lines_and_where_the_file_starts(
+        first in prop_oneof![3 => Just(1u64), 1 => 2u64..6],
+        sizes in prop::collection::vec(prop_oneof![12 => 0usize..300, 1 => Just(CHUNK as usize)], 1..40),
+        damaged in prop::collection::vec(any::<Index>(), 0..4),
+        (cursor, limit, back) in (prop::option::weighted(0.8, prop_oneof![0u64..8, 0u64..48]), 0usize..12, any::<bool>()),
+    ) {
+        let last = first + sizes.len() as u64 - 1;
+        let bad: Vec<u64> = damaged.iter().map(|i| first + i.index(sizes.len()) as u64).collect();
+        let body: String = (first..).zip(&sizes).map(|(seq, n)| match bad.contains(&seq) {
+            true => format!("{{\"seq\":{seq},{}\n", "#".repeat(*n)),
+            false => format!("{}\n", serde_json::to_string(&Event { seq, at: 1, kind: Kind::Text { text: "a".repeat(*n) } }).unwrap()),
+        }).collect();
+        let dir = case_dir("prop-store-page");
+        let path = dir.join("t.jsonl");
+        fs::write(&path, body).unwrap();
+        let after = cursor.unwrap_or(0);
+        let got = if back { read_before(&path, cursor, limit) } else { read(&path, after, limit) };
+        fs::remove_dir_all(&dir).unwrap();
+        let (from, to) = if back {
+            let to = cursor.map_or(last, |c| last.min(c.saturating_sub(1)));
+            ((to + 1).saturating_sub(limit as u64).max(1), to)
+        } else {
+            (after + 1, last.min(after + limit as u64))
+        };
+        let wrong = from <= to && (first > 1 && from <= first || (from..=to).any(|s| bad.contains(&s)));
+        match got {
+            Ok(events) => {
+                prop_assert!(!wrong, "{}..={} of {}..={} with {:?} damaged was read", from, to, first, last, bad);
+                prop_assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), (from..=to).collect::<Vec<_>>());
+            }
+            Err(e) => prop_assert!(wrong, "{}..={} of {}..={} with {:?} damaged: {:#}", from, to, first, last, bad, e),
+        }
+    }
+}
+
+/// The value of display field `field` at its shortest cut, spelled out from the rule: a marker, a note, or one note item.
+fn shortest(field: &str, value: &Value) -> Value {
+    let bytes = |v: &Value| serde_json::to_vec(v).unwrap().len();
+    let cut = match field {
+        "title" | "terminal" => json!(format!("…[cut {} bytes]", value.as_str().unwrap().len())),
+        "content" => {
+            let items = value.as_array().unwrap();
+            let gone: usize = items.iter().map(|i| bytes(i) + 1).sum();
+            json!([{"type": "content", "content": {"type": "text", "text": format!("[cut {} items, {gone} bytes]", items.len())}}])
+        }
+        _ => json!(format!("[cut {} bytes]", bytes(value))),
+    };
+    if bytes(&cut) < bytes(value) { cut } else { value.clone() }
+}
+
+proptest! {
+    #![proptest_config(config(16))]
+
+    /// I87 (B644, B645): whatever display fields a tool call or permission request has, it is written when its ids and options with each field at its shortest cut take at most a line, and refused one byte over; a refused row is still read whole on a page it fits.
+    #[test]
+    fn i87_an_event_is_refused_exactly_when_its_shortest_cut_passes_a_line(
+        fields in prop::collection::vec(prop::option::of(prop_oneof![1 => 0usize..12, 2 => 100_000usize..300_000]), 5),
+        permission in any::<bool>(),
+        over in -40i64..40,
+    ) {
+        let mut tool = json!({"id": "t"});
+        for (name, n) in ["title", "input", "output", "content", "terminal"].iter().zip(&fields) {
+            let Some(n) = n else { continue };
+            tool[*name] = match *name {
+                "content" => Value::Array((0..n % 4).map(|_| json!({"type": "content", "content": {"type": "text", "text": "é\"".repeat(n / 3)}})).collect()),
+                _ => json!("é\"".repeat(n / 3)),
+            };
+        }
+        let event = |tool: &Value, pad: usize| {
+            let tool = |id: String| serde_json::from_value::<Tool>(tool.clone()).map(|t| Tool { id, ..t }).unwrap();
+            let kind = match permission {
+                true => Kind::Permission { id: "p".into(), tool: Some(Box::new(tool("t".into()))), options: vec![Permit { id: "o".into(), name: "n".repeat(pad), kind: PermissionOptionKind::AllowOnce }], outcome: None },
+                false => Kind::Tool(tool("i".repeat(pad))),
+            };
+            Event { seq: 1, at: 1, kind }
+        };
+        let line = |e: &Event| serde_json::to_vec(e).unwrap().len() + 1;
+        let mut least = tool.clone();
+        for (name, value) in tool.as_object().unwrap().iter().filter(|(k, _)| *k != "id") {
+            least[name] = shortest(name, value);
+        }
+        let pad = (EVENT_BYTES as i64 + over) as usize - line(&event(&least, 0));
+        let whole = event(&tool, pad);
+        let before = line(&whole);
+        match fit(whole.clone()) {
+            Ok(cut) => {
+                prop_assert!(over <= 0, "written {} bytes over", over);
+                prop_assert!(line(&cut) <= EVENT_BYTES);
+                prop_assert!(before > EVENT_BYTES || cut == whole);
+                prop_assert_eq!(fit_read(whole, before).unwrap(), cut);
+            }
+            Err(e) => {
+                prop_assert!(over > 0, "refused {} bytes under: {:#}", -over, e);
+                prop_assert!(fit_read(whole.clone(), before - 1).is_err());
+                prop_assert_eq!(fit_read(whole.clone(), before).unwrap(), whole);
+            }
+        }
     }
 }

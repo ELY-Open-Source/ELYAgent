@@ -96,9 +96,7 @@ pub fn shipped(id: &str) -> Option<Checks> {
 
 /// A new empty directory `<data>/checks/<agent>-<random>` for one run.
 pub fn workdir(data: &Path, agent: &str) -> anyhow::Result<std::path::PathBuf> {
-    let mut bytes = [0u8; 4];
-    getrandom::fill(&mut bytes).context("random check directory name")?;
-    let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let name = crate::random_hex::<4>().context("random check directory name")?;
     let dir = data.join("checks").join(format!("{agent}-{name}"));
     fs::create_dir_all(dir.parent().unwrap_or(data)).with_context(|| dir.display().to_string())?;
     fs::create_dir(&dir).with_context(|| dir.display().to_string())?;
@@ -321,9 +319,7 @@ async fn close(conn: Connection) {
 }
 
 fn nonce() -> Result<String, String> {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    crate::random_hex::<8>().map_err(|e| e.to_string())
 }
 
 /// Capabilities from the first `initialize` of a self-check and how its session step ended.

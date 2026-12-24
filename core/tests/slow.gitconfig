@@ -1,6 +1,8 @@
 [include]
 	path = ~/.gitconfig
 [filter "slow"]
-	clean = sleep 2; cat
-[filter "lag"]
-	smudge = cat; sleep 3
+	clean = "sleep 2; cat"
+[filter "hold"]
+	clean = "touch .git/held; until [ -e .git/go ]; do sleep 0.1; done; cat"
+[filter "hold-out"]
+	smudge = "touch .git/held; until [ -e .git/go ]; do sleep 0.1; done; cat"

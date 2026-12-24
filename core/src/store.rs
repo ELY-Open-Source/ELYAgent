@@ -15,6 +15,8 @@ use crate::protocol::ErrorKind;
 
 /// Bytes read per step when looking back for a line break.
 const CHUNK: u64 = 64 * 1024;
+/// Core refuses counts from here on in what it reads back, as the app holds them as floating point numbers; adding to one below never overflows.
+pub(crate) const COUNTED: u64 = 1 << 53;
 /// Bytes that hold a line's `{"seq":` and any u64 after it.
 const HEAD: u64 = 32;
 
@@ -199,15 +201,19 @@ pub struct Thread {
     path: PathBuf,
     file: File,
     len: u64,
+    /// The file goes on past `len` with a line cut by a crash, until `drop_cut`.
+    cut: bool,
     next: u64,
     broken: bool,
     _claim: Claim,
     #[cfg(test)]
     refuse: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    pub(crate) syncs: usize,
 }
 
 impl Thread {
-    /// Opens or creates a thread; a last line without a newline is a write cut by a crash and is dropped.
+    /// Opens or creates a thread, checking its last event and that the line before has the seq before; neither a byte nor the access of a file that was there changes: a last line without a newline, a write cut by a crash, stays until `drop_cut`.
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -215,14 +221,21 @@ impl Thread {
         let mut claim = Claim::path(path)?;
         let mut file = open_regular(path, true)?;
         claim.add(identity(&file, path)?, path)?;
-        #[cfg(unix)]
-        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .with_context(|| format!("chmod 600 {}", path.display()))?;
-        let (count, len) = scan(&mut file, path, 1, |_| true)?;
+        let len = complete(&mut file, path, None)?;
+        let count = match last_line(&mut file, path, len)? {
+            Some((start, seq)) => {
+                let before = last_line(&mut file, path, start)?.map_or(0, |(_, seq)| seq);
+                ensure!(seq < COUNTED, "{}: seq {seq} of the last line is past what Core counts to", path.display());
+                ensure!(before.checked_add(1) == Some(seq), "{}: seq {seq} of the last line breaks the sequence after {before}", path.display());
+                file.seek(SeekFrom::Start(start)).with_context(|| format!("seek {}", path.display()))?;
+                scan(&mut file, path, seq, |_| false)?;
+                seq
+            }
+            None => 0,
+        };
         let total = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
         if total > len {
-            warn!(path = %path.display(), kept = len, dropped = total - len, "dropping incomplete last line");
-            file.set_len(len).with_context(|| format!("truncate {}", path.display()))?;
+            warn!(path = %path.display(), kept = len, cut = total - len, "incomplete last line");
         }
         file.seek(SeekFrom::Start(len)).with_context(|| format!("seek {}", path.display()))?;
         info!(path = %path.display(), events = count, "thread opened");
@@ -230,12 +243,27 @@ impl Thread {
             path: path.to_owned(),
             file,
             len,
+            cut: total > len,
             next: count + 1,
             broken: false,
             _claim: claim,
             #[cfg(test)]
             refuse: None,
+            #[cfg(test)]
+            syncs: 0,
         })
+    }
+
+    /// Takes the thread over once its whole session is accepted: only the user can read it from then on, and the line a crash cut goes, which must happen before anything reads the file beside this writer: from then on the file only grows, as readers assume.
+    pub fn drop_cut(&mut self) -> anyhow::Result<()> {
+        #[cfg(unix)]
+        self.file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600)).with_context(|| format!("chmod 600 {}", self.path.display()))?;
+        if self.cut {
+            self.file.set_len(self.len).with_context(|| format!("truncate {}", self.path.display()))?;
+            self.cut = false;
+            info!(path = %self.path.display(), len = self.len, "incomplete last line dropped");
+        }
+        Ok(())
     }
 
     pub fn next_seq(&self) -> u64 {
@@ -247,14 +275,24 @@ impl Thread {
         events.pop().context("no event appended")
     }
 
-    /// Appends all events in one write; on failure none of them stays in the file.
+    fn sync(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        {
+            self.syncs += 1;
+        }
+        self.file.sync_data()
+    }
+
+    /// Appends all events in one write, on disk before it returns when they hold a user message or a turn's end; on failure none of them stays in the file.
     pub fn append_all(&mut self, kinds: Vec<Kind>) -> anyhow::Result<Vec<Event>> {
         ensure!(!self.broken, "thread {} must be reopened after a failed rollback", self.path.display());
+        ensure!(!self.cut, "thread {} still ends in a line cut by a crash", self.path.display());
         #[cfg(test)]
         if let Some(run) = self.refuse.take() {
             run();
             anyhow::bail!("append to {} refused by the test", self.path.display());
         }
+        let durable = kinds.iter().any(|k| matches!(k, Kind::User { .. }) || matches!(k, Kind::Status { status, .. } if *status != Status::Running));
         let at = SystemTime::now().duration_since(UNIX_EPOCH).context("system clock before 1970")?.as_millis();
         let at = u64::try_from(at).context("timestamp overflow")?;
         let events = kinds.into_iter().zip(self.next..).map(|(kind, seq)| fit(Event { seq, at, kind })).collect::<anyhow::Result<Vec<_>>>()?;
@@ -263,7 +301,7 @@ impl Thread {
             serde_json::to_writer(&mut lines, event).context("encode event")?;
             lines.push(b'\n');
         }
-        if let Err(e) = self.file.write_all(&lines) {
+        if let Err(e) = self.file.write_all(&lines).and_then(|()| if durable { self.sync() } else { Ok(()) }) {
             if let Err(r) = self.file.set_len(self.len).and_then(|()| self.file.seek(SeekFrom::Start(self.len))) {
                 self.broken = true;
                 return Err(anyhow!("append to {}: {e}; roll back failed: {r}", self.path.display()));
@@ -288,11 +326,7 @@ pub fn read(path: &Path, after: u64, limit: usize) -> anyhow::Result<Vec<Event>>
 pub fn read_before(path: &Path, before: Option<u64>, limit: usize) -> anyhow::Result<Vec<Event>> {
     let mut file = open_regular(path, false)?;
     let end = complete(&mut file, path, None)?;
-    if end == 0 {
-        return Ok(Vec::new());
-    }
-    let last = complete(&mut file, path, Some(end - 1))?;
-    let last = seq_at(&mut file, path, last)?;
+    let Some((_, last)) = last_line(&mut file, path, end)? else { return Ok(Vec::new()) };
     let to = before.map_or(last, |b| last.min(b.saturating_sub(1)));
     let limit = limit.min(usize::try_from(to).unwrap_or(usize::MAX));
     page(&mut file, path, to - limit as u64 + 1, limit, end)
@@ -337,6 +371,15 @@ fn complete(file: &mut File, path: &Path, to: Option<u64>) -> anyhow::Result<u64
     Ok(0)
 }
 
+/// Where the line ending at `end` starts, and its seq; None at the start of the file.
+fn last_line(file: &mut File, path: &Path, end: u64) -> anyhow::Result<Option<(u64, u64)>> {
+    if end == 0 {
+        return Ok(None);
+    }
+    let start = complete(file, path, Some(end - 1))?;
+    Ok(Some((start, seq_at(file, path, start)?)))
+}
+
 /// Halves the bytes before `end` to the start of the first line whose seq is `seq` or more; seqs only grow along the file, so few other lines are looked at, and only at their seq.
 fn find(file: &mut File, path: &Path, seq: u64, end: u64) -> anyhow::Result<Option<u64>> {
     let (mut low, mut high, mut found) = (0, end, None);
@@ -379,7 +422,7 @@ fn scan(file: &mut File, path: &Path, first: u64, mut keep: impl FnMut(Event) ->
         if n == 0 || line.last() != Some(&b'\n') {
             return Ok((count, len));
         }
-        let seq = first + count;
+        let seq = first.checked_add(count).with_context(|| format!("{}: a line follows seq {}", path.display(), u64::MAX))?;
         let event: Event = serde_json::from_slice(&line).with_context(|| format!("{}:{seq}: bad event", path.display()))?;
         ensure!(event.seq == seq, "{}:{seq}: seq {} breaks the sequence", path.display(), event.seq);
         count += 1;
@@ -580,6 +623,7 @@ mod tests {
         drop(file);
         let unseen = read(&path, 0, 200).unwrap();
         let mut thread = Thread::open(&path).unwrap();
+        thread.drop_cut().unwrap();
         let second = thread.append(Kind::Text { text: "b".into() }).unwrap();
         let events = read(&path, 0, 200).unwrap();
         let body = fs::read_to_string(&path).unwrap();
@@ -601,8 +645,74 @@ mod tests {
         let errors = [Thread::open(&bad).err(), read(&bad, 0, 200).err(), Thread::open(&gap).err(), read(&gap, 0, 200).err()];
         fs::remove_dir_all(&dir).unwrap();
         let errors: Vec<String> = errors.into_iter().map(|e| format!("{:#}", e.unwrap())).collect();
-        assert!(errors[0].contains("bad.jsonl:2: bad event") && errors[1].contains("bad.jsonl:2: bad event"), "{errors:?}");
-        assert!(errors[2].contains("gap.jsonl:2: seq 3") && errors[3].contains("gap.jsonl:2: seq 3"), "{errors:?}");
+        assert!(errors[0].contains("bad.jsonl: bad event at byte 42") && errors[1].contains("bad.jsonl:2: bad event"), "{errors:?}");
+        assert!(errors[2].contains("gap.jsonl: seq 3 of the last line breaks the sequence after 1") && errors[3].contains("gap.jsonl:2: seq 3"), "{errors:?}");
+    }
+
+    /// T214: a thread is opened for writing only when its last complete line is an event whose seq follows the line before it, or is 1 as the only line; opening changes nothing, and a cut line is refused by an append until `drop_cut` took it, and nothing else, away.
+    #[test]
+    fn opening_checks_the_last_event_and_changes_nothing() {
+        let dir = crate::repo_tmp("store-last");
+        let path = dir.join("t.jsonl");
+        let line = |seq: u64, body: &str| format!("{{\"seq\":{seq},\"at\":1,{body}}}\n");
+        let text = r#""type":"text","text":"a""#;
+        let mut wrong = Vec::new();
+        for n in 0..4u64 {
+            let head: String = (1..=n).map(|seq| line(seq, text)).collect();
+            for last in 0..6u64 {
+                for (body, sound) in [(text, true), (r#""type":"text""#, false), (r#""type":"from_a_later_core""#, false)] {
+                    for cut in ["", "{\"seq\":9,\"cu"] {
+                        let whole = format!("{head}{}", line(last, body));
+                        let file = format!("{whole}{cut}");
+                        fs::write(&path, &file).unwrap();
+                        let thread = Thread::open(&path);
+                        let good = sound && last == n + 1;
+                        if thread.is_ok() != good || fs::read_to_string(&path).unwrap() != file {
+                            wrong.push(format!("{n} lines, then {last} {body} {cut}: {:?}", thread.as_ref().err()));
+                        }
+                        if let (true, Ok(mut thread)) = (good, thread) {
+                            let early = thread.append(Kind::Text { text: "b".into() });
+                            if early.is_ok() != cut.is_empty() || !cut.is_empty() && fs::read_to_string(&path).unwrap() != file {
+                                wrong.push(format!("{n} lines and {cut:?}: an append before the cut line is dropped gave {early:?}"));
+                            }
+                            thread.drop_cut().unwrap();
+                            if !cut.is_empty() {
+                                if fs::read_to_string(&path).unwrap() != whole {
+                                    wrong.push(format!("{n} lines and {cut:?}: dropping it left {:?}", fs::read_to_string(&path).unwrap()));
+                                }
+                                thread.append(Kind::Text { text: "b".into() }).unwrap();
+                            }
+                            let now = fs::read_to_string(&path).unwrap();
+                            if !now.starts_with(&whole) || now.lines().count() as u64 != n + 2 || read(&path, 0, 99).unwrap().len() as u64 != n + 2 {
+                                wrong.push(format!("{n} lines and {cut:?}, appended: {now}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// T214: a thread whose last seq is past what Core counts to is refused, and no read of one overflows.
+    #[test]
+    fn seqs_past_what_core_counts_to_are_refused() {
+        let dir = crate::repo_tmp("store-far");
+        let path = dir.join("t.jsonl");
+        for (last, sound) in [(COUNTED - 1, true), (COUNTED, false), (u64::MAX - 1, false), (u64::MAX, false)] {
+            let line = |seq: u64| format!("{{\"seq\":{seq},\"at\":1,\"type\":\"status\",\"status\":\"waiting\"}}\n");
+            fs::write(&path, line(last - 1) + &line(last)).unwrap();
+            let opened = Thread::open(&path);
+            assert_eq!(opened.is_ok(), sound, "{last}: {:?}", opened.err());
+            for body in [line(last - 1) + &line(last), line(last) + &line(1), line(last)] {
+                fs::write(&path, body).unwrap();
+                for at in [0, last - 2, last - 1, last] {
+                    drop((read(&path, at, 9), read_before(&path, Some(at), 9), read_before(&path, None, 1)));
+                }
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -690,10 +800,13 @@ mod tests {
         let (fresh, old) = (dir.join("t.jsonl"), dir.join("old.jsonl"));
         fs::write(&old, "").unwrap();
         fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         Thread::open(&fresh).unwrap();
-        Thread::open(&old).unwrap();
-        let modes = [&fresh, &old].map(|p| fs::metadata(p).unwrap().permissions().mode() & 0o777);
+        let mut thread = Thread::open(&old).unwrap();
+        let opened = [mode(&fresh), mode(&old)];
+        thread.drop_cut().unwrap();
+        let taken = mode(&old);
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(modes, [0o600, 0o600]);
+        assert_eq!((opened, taken), ([0o600, 0o644], 0o600), "a thread that was there keeps its access until it is taken over");
     }
 }

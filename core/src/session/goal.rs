@@ -73,7 +73,8 @@ impl fmt::Display for TasksError {
 impl std::error::Error for TasksError {}
 
 /// Which Goal instructions still have to reach the agent in a turn that ends normally.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Brief {
     #[default]
     None,
@@ -92,43 +93,6 @@ impl Brief {
             Self::Start => Some(BRIEF),
             Self::Replace => Some(REPLACE_BRIEF),
         }
-    }
-}
-
-impl Serialize for Brief {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::None => serializer.serialize_str("none"),
-            Self::Start => serializer.serialize_str("start"),
-            Self::Replace => serializer.serialize_str("replace"),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Brief {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl serde::de::Visitor<'_> for Visitor {
-            type Value = Brief;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a boolean or one of \"none\", \"start\", \"replace\"")
-            }
-
-            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                Ok(if v { Brief::Start } else { Brief::None })
-            }
-
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                match v {
-                    "none" => Ok(Brief::None),
-                    "start" => Ok(Brief::Start),
-                    "replace" => Ok(Brief::Replace),
-                    other => Err(E::unknown_variant(other, &["none", "start", "replace"])),
-                }
-            }
-        }
-        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -202,7 +166,7 @@ pub struct Run {
     /// HEAD at the last count, to tell new commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// The running turn's messages, sent again if it fails before the agent opened a session.
+    /// The running turn's messages, sent again when a retry follows its failure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<Message>,
     /// Starting seq in `main.jsonl` where `pending` User events begin; None when already recorded or empty.
@@ -566,9 +530,9 @@ impl Sessions {
         Ok(updated)
     }
 
-    /// Registers the checklist at `path` (relative to `cwd`) for the Goal session running in `cwd`, with its counts and HEAD as the baseline.
-    pub fn register(&self, cwd: &Path, path: &Path) -> Result<(PathBuf, Progress), TasksError> {
-        let id = self.owner(cwd).map_err(|e| match e {
+    /// Registers the checklist at `path` (relative to `cwd`) for the Goal session `find_owner` gives, with its counts and HEAD as the baseline.
+    pub fn register(&self, session: Option<&str>, cwd: &Path, path: &Path) -> Result<(PathBuf, Progress), TasksError> {
+        let id = self.owner(session, cwd).map_err(|e| match e {
             AskError::NoSession(p) => TasksError::NoSession(p),
             other => TasksError::Read(other.to_string()),
         })?;
@@ -626,9 +590,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brief_serde_roundtrips_and_accepts_legacy_booleans() {
-        assert_eq!(serde_json::from_str::<Run>(r#"{"brief":true}"#).unwrap().brief, Brief::Start);
-        assert_eq!(serde_json::from_str::<Run>(r#"{"brief":false}"#).unwrap().brief, Brief::None);
+    fn brief_serde_roundtrips() {
         assert_eq!(serde_json::from_str::<Run>(r#"{}"#).unwrap().brief, Brief::None);
         assert_eq!(serde_json::from_str::<Run>(r#"{"brief":"none"}"#).unwrap().brief, Brief::None);
         assert_eq!(serde_json::from_str::<Run>(r#"{"brief":"start"}"#).unwrap().brief, Brief::Start);

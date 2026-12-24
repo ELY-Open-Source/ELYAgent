@@ -21,6 +21,9 @@ const MARGIN: Duration = Duration::from_secs(10);
 pub struct AskRequest {
     /// Made by the command, so after a lost acknowledgement it can still ask Core whether the consult was queued.
     pub ticket: String,
+    /// The session whose agent runs the command, from `ELY_SESSION`; without it the folder decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub cwd: PathBuf,
     pub role: String,
     pub message: String,
@@ -35,6 +38,9 @@ pub struct WaitRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TasksRequest {
+    /// The session whose agent runs the command, from `ELY_SESSION`; without it the folder decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub cwd: PathBuf,
     /// As given on the command line; relative paths start at `cwd`.
     pub path: PathBuf,
@@ -126,9 +132,9 @@ impl From<Result<(), AskError>> for AskReply {
 }
 
 #[derive(Deserialize)]
-struct CoreFile {
-    port: u16,
-    token: String,
+pub(crate) struct CoreFile {
+    pub(crate) port: u16,
+    pub(crate) token: String,
 }
 
 /// How one request ended.
@@ -147,7 +153,7 @@ pub fn ask(role: &str) -> anyhow::Result<()> {
     let core = core()?;
     let cwd = std::env::current_dir().context("current directory")?;
     let ticket = new_id()?;
-    let body = serde_json::to_string(&AskRequest { ticket: ticket.clone(), cwd, role: role.to_owned(), message })?;
+    let body = serde_json::to_string(&AskRequest { ticket: ticket.clone(), session: session(), cwd, role: role.to_owned(), message })?;
     match post(&core, "/api/ask", &body, deadline - MARGIN)? {
         Sent::Answer(AskReply::Accepted) => {}
         Sent::Answer(AskReply::Error(e) | AskReply::NoTicket(e)) => bail!(e),
@@ -171,7 +177,7 @@ pub fn tasks(path: &std::path::Path) -> anyhow::Result<()> {
     let deadline = Instant::now() + BLOCK;
     let core = core()?;
     let cwd = std::env::current_dir().context("current directory")?;
-    let body = serde_json::to_string(&TasksRequest { cwd, path: path.to_owned() })?;
+    let body = serde_json::to_string(&TasksRequest { session: session(), cwd, path: path.to_owned() })?;
     match post(&core, "/api/tasks", &body, deadline)? {
         Sent::Answer(TasksReply::Registered { path, open, done, failed }) => {
             let line = text::TASKS_REGISTERED.replace("{path}", &path.display().to_string());
@@ -181,6 +187,11 @@ pub fn tasks(path: &std::path::Path) -> anyhow::Result<()> {
         Sent::Answer(TasksReply::Error(e)) => bail!(e),
         Sent::Unanswered { error, .. } => Err(error),
     }
+}
+
+/// The session this command's agent works for.
+fn session() -> Option<String> {
+    std::env::var(crate::acp::SESSION_ENV).ok()
 }
 
 fn wait_until(core: &CoreFile, ticket: &str, deadline: Instant) -> anyhow::Result<Sent> {
@@ -228,6 +239,32 @@ pub(crate) fn request<T: DeserializeOwned>(path: &str, body: &impl Serialize) ->
         Sent::Answer(answer) => Ok(answer),
         Sent::Unanswered { error, .. } => Err(error),
     }
+}
+
+/// An answer from Core with another status than 200: its status line, which the caller reads.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Core answered {}", self.0)
+    }
+}
+
+/// `e` as a log keeps it: its top line, or for a refused request the status code alone, as the rest of that line is whatever answered.
+pub(crate) fn logged(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<Refused>() {
+        Some(Refused(line)) => match code(line).and_then(|c| c.parse::<u16>().ok()) {
+            Some(code) => format!("Core answered {code}"),
+            None => "Core answered without a status code".to_owned(),
+        },
+        None => e.to_string(),
+    }
+}
+
+/// The status code's place in a status line.
+fn code(line: &str) -> Option<&str> {
+    line.split_whitespace().nth(1)
 }
 
 fn core() -> anyhow::Result<CoreFile> {
@@ -284,8 +321,8 @@ fn post<T: DeserializeOwned>(core: &CoreFile, path: &str, body: &str, deadline: 
         return Ok(Sent::Unanswered { timed_out: false, error: anyhow::anyhow!("{response:?}").context("incomplete answer from Core") });
     };
     let status = head.lines().next().unwrap_or_default();
-    if status.split_whitespace().nth(1) != Some("200") {
-        return Err(anyhow::anyhow!("{body}").context(format!("Core answered {status}")));
+    if code(status) != Some("200") {
+        return Err(anyhow::anyhow!("{body}").context(Refused(status.to_owned())));
     }
     Ok(match serde_json::from_str(body) {
         Ok(answer) => Sent::Answer(answer),
@@ -299,7 +336,7 @@ mod tests {
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
-    use super::{CoreFile, Sent, post};
+    use super::{CoreFile, Sent, logged, post};
 
     /// Answers one request with `answer` and returns the port.
     fn core(answer: &'static str) -> u16 {
@@ -314,22 +351,25 @@ mod tests {
         port
     }
 
-    /// T139a review (T113): a refused or unreadable answer keeps Core's body out of the error's top line, which `ely mcp` logs, and in its chain, which the agent gets.
+    /// T139a review (T113): a refused or unreadable answer keeps Core's body and all of its status line but the code out of what `ely mcp` logs, and in the error's chain, which the agent gets.
     #[test]
     fn t139a_an_answer_body_stays_below_the_top_of_the_error() {
         let ask = |answer: &'static str| {
             let file = CoreFile { port: core(answer), token: "t".to_owned() };
             match post::<serde_json::Value>(&file, "/api/skills", "{}", Instant::now() + Duration::from_secs(10)) {
-                Err(e) | Ok(Sent::Unanswered { error: e, .. }) => (format!("{e}"), format!("{e:#}")),
+                Err(e) | Ok(Sent::Unanswered { error: e, .. }) => (logged(&e), format!("{e:#}")),
                 Ok(Sent::Answer(a)) => panic!("{a}"),
             }
         };
         let refused = ask("HTTP/1.1 422 Unprocessable\r\nConnection: close\r\n\r\nSECRET-REFUSED");
         let garbled = ask("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nSECRET-GARBLED");
         let cut = ask("HTTP/1.1 200 OK SECRET-CUT");
-        for (top, chain) in [&refused, &garbled, &cut] {
+        let named = ask("HTTP/1.1 500 SECRET-REASON\r\nConnection: close\r\n\r\nbody");
+        let codeless = ask("HTTP/1.1 SECRET-STATUS\r\nConnection: close\r\n\r\nbody");
+        for (top, chain) in [&refused, &garbled, &cut, &named, &codeless] {
             assert!(!top.contains("SECRET") && chain.contains("SECRET"), "{top} / {chain}");
         }
-        assert_eq!(refused.0, "Core answered HTTP/1.1 422 Unprocessable");
+        assert_eq!((refused.0.as_str(), named.0.as_str(), codeless.0.as_str()), ("Core answered 422", "Core answered 500", "Core answered without a status code"));
+        assert_eq!(named.1, "Core answered HTTP/1.1 500 SECRET-REASON: body", "the caller reads the whole line");
     }
 }

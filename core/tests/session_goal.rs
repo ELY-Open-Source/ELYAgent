@@ -357,6 +357,7 @@ async fn old_turn_ely_tasks_after_mid_turn_goal_reenable_cannot_complete_new_goa
     client.ok("session.goal", json!({"session": &sid, "on": false})).await;
     client.ok("session.goal", json!({"session": &sid, "on": true})).await;
     let out = Command::new(ELY)
+        .env_remove("ELY_SESSION")
         .args(["tasks", "OLD.md"])
         .current_dir(&work)
         .env("HOME", &dir)
@@ -412,7 +413,7 @@ async fn goal_off_before_the_prompt_goes_out_drops_the_brief_and_refuses_tasks()
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     client.ok("session.goal", json!({"session": &sid, "on": false})).await;
-    let out = Command::new(ELY).args(["tasks", "T.md"]).current_dir(&work).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+    let out = Command::new(ELY).env_remove("ELY_SESSION").args(["tasks", "T.md"]).current_dir(&work).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
     fs::write(gate.join("release"), "").unwrap();
     client.wait_status(&sid, "waiting").await;
     let texts = client.texts(&sid).await;
@@ -811,4 +812,41 @@ async fn t114_goal_waits_out_a_usage_limit_across_a_restart_and_retries_behind_t
     let note = include_str!("../src/retry.md").trim_end();
     assert!(texts.first().is_some_and(|t| t.starts_with(&format!("stub: {note}\n\nbuild it"))), "the retry sends the turn again behind the note: {texts:?}");
     assert!(texts.get(1).is_some_and(|t| t.starts_with("stub: later")), "the queued message goes after the retry: {texts:?}");
+}
+
+/// T206: `ely tasks` run by a session's agent inside a folder where another Goal session runs registers the checklist with the agent's own session; one whose session no longer runs registers it nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checklist_goes_to_the_session_whose_agent_registers_it() {
+    let dir = workdir("goal-nested");
+    let (data, work) = (dir.join("data"), dir.join("work"));
+    let sub = work.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let script = dir.join(if cfg!(windows) { "tasks.cmd" } else { "tasks.sh" });
+    let body = if cfg!(windows) { format!("@cd sub && \"{ELY}\" tasks ..\\TASKS.md\r\n") } else { format!("#!/bin/sh\ncd sub && exec '{ELY}' tasks ../TASKS.md\n") };
+    common::write_exec(&script, &body);
+    seed_agent(&data, stub_decl("slow", vec!["--ack".into(), "--slow".into(), "60".into()]));
+    seed_agent(&data, stub_decl("outer", vec!["--tasks".into(), script.to_string_lossy().into_owned(), "--home".into(), dir.to_string_lossy().into_owned()]));
+    let (port, handle, weak) = start_core(&dir).await;
+    let mut client = Client::connect(port).await;
+    let inner = client.ok("session.create", json!({"dir": &sub, "agent": "slow", "text": "SLOW inner", "goal": true})).await["id"].as_str().unwrap().to_owned();
+    client.prompted(&inner).await;
+    let outer = client.ok("session.create", json!({"dir": &work, "agent": "outer", "text": "go", "goal": true})).await["id"].as_str().unwrap().to_owned();
+    let start = Instant::now();
+    let (own, other) = loop {
+        let all = client.ok("sessions.list", json!({})).await["sessions"].clone();
+        let of = |id: &str| all.as_array().unwrap().iter().find(|s| s["id"] == id).unwrap().clone();
+        if of(&outer)["status"] != "running" {
+            break (of(&outer), of(&inner));
+        }
+        assert!(start.elapsed() < Duration::from_secs(50), "the outer session never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let late = Command::new(ELY).env("ELY_SESSION", &outer).args(["tasks", "../TASKS.md"]).current_dir(&sub).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+    let after = client.ok("sessions.list", json!({})).await["sessions"].as_array().unwrap().iter().find(|s| s["id"] == inner.as_str()).unwrap().clone();
+    stop_core(client, handle, weak).await;
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!((&other["status"], &after["status"]), (&json!("running"), &json!("running")), "the inner session runs throughout");
+    assert!(own["tasks"].as_str().is_some_and(|t| t.ends_with("TASKS.md")) && own["status"] == "done", "{own}");
+    assert!(other["tasks"].is_null() && after["tasks"].is_null(), "registered with the inner session: {after}");
+    assert!(!late.status.success(), "{late:?}");
 }

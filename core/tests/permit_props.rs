@@ -185,7 +185,7 @@ fn i40_a_permission_request_ends_once_whatever_races_it() {
     fs::remove_dir_all(&root).unwrap();
 }
 
-/// Answers `allow` without pause from `wait` after the session lists the request until accepted or the turn ends; also tells whether an answer was refused while the request was still listed.
+/// Answers `allow` without pause from `wait` after the session lists the request until accepted or the turn ends; also tells whether one was refused while its request was still listed, as the refusal itself says: it found the request without an agent and ended it, or could not hand the answer over.
 fn hammer(sessions: &Sessions, id: &str, wait: Duration) -> Result<(bool, bool), String> {
     let start = Instant::now();
     let mut hit = false;
@@ -197,10 +197,10 @@ fn hammer(sessions: &Sessions, id: &str, wait: Duration) -> Result<(bool, bool),
             if at.elapsed() < wait {
                 continue;
             }
-            if sessions.permit(id, ask, "allow").is_ok() {
-                return Ok((true, hit));
+            match sessions.permit(id, ask, "allow") {
+                Ok(_) => return Ok((true, hit)),
+                Err(e) => hit |= ["its agent no longer waits", "answer not sent"].iter().any(|why| e.to_string().contains(why)),
             }
-            hit |= sessions.list().into_iter().any(|m| m.id == id && m.permits.contains(ask));
         } else if meta.status != Status::Running {
             return Ok((false, hit));
         }

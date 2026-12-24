@@ -268,3 +268,45 @@ fn frame(f: Option<HubFrame>) -> Value {
         Some(HubFrame::Binary { conn_id, data }) => json!({ "kind": "binary", "connId": conn_id, "data": data.iter().map(|b| format!("{b:02x}")).collect::<String>() }),
     }
 }
+
+/// I36 (B093), exhaustive over who holds each lock and whether an old core.json lies there: `ely link` works offline while no Core holds core.lock, asks the Core only while a ready one holds core.live.lock, and else reports busy without reading core.json.
+#[test]
+fn i36_ely_link_asks_only_a_ready_core() {
+    use super::cli::{cli_cloudflare_in, offline, open_lock};
+    let root = crate::repo_tmp("link-locks");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for core in [false, true] {
+        for live in ["free", "another ely link", "ready Core"] {
+            for old in [false, true] {
+                let case = format!("core.lock held: {core}, core.live.lock: {live}, old core.json: {old}");
+                // A folder per case: a process another test starts meanwhile may still hold the last case's locks.
+                let dir = root.join(format!("{core} {live} {old}"));
+                std::fs::create_dir(&dir).unwrap();
+                if old {
+                    std::fs::write(dir.join("core.json"), "not for you").unwrap();
+                }
+                let (a, b) = (open_lock(&dir.join("core.lock")).unwrap(), open_lock(&dir.join("core.live.lock")).unwrap());
+                if core {
+                    a.try_lock().unwrap();
+                }
+                match live {
+                    "free" => {}
+                    "ready Core" => b.try_lock().unwrap(),
+                    _ => b.try_lock_shared().unwrap(),
+                }
+                let got = offline(&dir).map(|held| held.is_some()).map_err(|e| format!("{e:#}"));
+                let want = match (core, live) {
+                    (false, _) => Ok(true),
+                    (true, "ready Core") => Ok(false),
+                    _ => Err(crate::text::ERR_LINK_BUSY.to_owned()),
+                };
+                assert_eq!(got, want, "{case}");
+                if core && live != "ready Core" {
+                    let said = runtime.block_on(cli_cloudflare_in(&dir, "https://hub.example", "ABCD2345", "m")).unwrap_err();
+                    assert_eq!(format!("{said:#}"), crate::text::ERR_LINK_BUSY, "{case}");
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

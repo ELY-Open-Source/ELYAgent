@@ -518,9 +518,9 @@ proptest! {
     }
 }
 
-/// I42 (B387): a session.json whose session JSON is over META_BYTES even after its commands are cut is refused at load, naming the file.
+/// I42 (B387): a session.json whose session JSON is over META_BYTES even after its commands are cut is skipped at load, naming the file.
 #[test]
-fn a_session_over_the_metadata_limit_is_refused_at_load() {
+fn a_session_over_the_metadata_limit_is_skipped_at_load() {
     let root = case_dir("prop-meta-load");
     let id = format!("{:032x}", 1);
     let home = root.join(&id);
@@ -528,9 +528,9 @@ fn a_session_over_the_metadata_limit_is_refused_at_load() {
     Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Text { text: "reply".into() }]).unwrap();
     let body = json!({"id": id, "dir": root, "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1, "level": "l".repeat(super::META_BYTES)});
     fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
-    let opened = Sessions::open(&root, Settings::default()).map(|_| ());
+    let skipped = Sessions::open(&root, Settings::default()).unwrap().skipped().to_vec();
     fs::remove_dir_all(&root).unwrap();
-    assert!(opened.as_ref().is_err_and(|e| e.to_string().contains(META)), "{opened:?}");
+    assert!(skipped.len() == 1 && skipped[0].reason.contains(META), "{skipped:?}");
 }
 
 /// T70 (V-T118): a start whose thread append fails after session.json took the message, and whose restore fails too, keeps the message's images for the restart.
@@ -562,6 +562,54 @@ async fn a_failed_start_that_cannot_be_put_back_keeps_its_images() {
     assert!(got.as_ref().is_err_and(|e| e.to_string().contains("attachments are kept")), "{got:?}");
     assert_eq!(kept.len(), 1, "the image session.json lists was removed");
     assert_eq!(taken["pending"][0]["files"].as_array().map(Vec::len), Some(1), "{taken}");
+}
+
+/// T214: ending the waiting permission requests is one write: when the thread refuses it every request stays listed and none is recorded; an answer to a listed request no agent waits on then fails and takes it off the list, also while a stop waits for the turn to end, and ending the rest works later.
+#[tokio::test]
+async fn permission_requests_whose_end_is_not_recorded_stay_listed_until_answered() {
+    for stopping in [false, true] {
+        let root = case_dir("prop-close-asks");
+        let id = format!("{:032x}", 1);
+        let home = root.join(&id);
+        fs::create_dir(&home).unwrap();
+        let asked = |id: &str| Kind::Permission { id: id.into(), tool: None, options: Vec::new(), outcome: None };
+        Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Status { status: Status::Waiting, turn: None }]).unwrap();
+        let body = json!({"id": id, "dir": canonical(&root).unwrap(), "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1});
+        fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
+        let sessions = Sessions::open(&root, Settings::default()).unwrap();
+        let all = ["p1", "p2", "p3"];
+        let refused = {
+            let mut live = sessions.lock();
+            let s = live.get_mut(&id).unwrap();
+            s.thread.append_all(all.map(asked).to_vec()).unwrap();
+            s.meta.permits = all.map(str::to_owned).to_vec();
+            s.stopping = stopping;
+            s.thread.refuse_next(|| {});
+            s.close_asks(store::Resolution::Cancelled).is_err()
+        };
+        let listed = sessions.meta(&id).unwrap().permits;
+        let ended = || store::read(&home.join(MAIN), 0, 100).unwrap().into_iter().filter_map(|e| match e.kind {
+            Kind::Permission { id, outcome: Some(store::Resolution::Cancelled), .. } => Some(id),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let before = ended();
+        let answered = sessions.permit(&id, "p2", "allow").map(drop);
+        let unknown = sessions.permit(&id, "p9", "allow").map(drop);
+        let after = (sessions.meta(&id).unwrap().permits, ended());
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(home.join(META)).unwrap()).unwrap();
+        sessions.lock().get_mut(&id).unwrap().close_asks(store::Resolution::Cancelled).unwrap();
+        let rest = (sessions.meta(&id).unwrap().permits, ended());
+        drop(sessions);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(refused);
+        assert_eq!((listed, before), (all.map(str::to_owned).to_vec(), Vec::new()));
+        for got in [&answered, &unknown] {
+            assert!(got.as_ref().is_err_and(|e| e.to_string().contains("no pending permission request")), "{got:?}");
+        }
+        assert_eq!(after, (vec!["p1".to_owned(), "p3".to_owned()], vec!["p2".to_owned()]));
+        assert_eq!(saved["permits"], json!(["p1", "p3"]));
+        assert_eq!(rest, (Vec::new(), vec!["p2".to_owned(), "p1".to_owned(), "p3".to_owned()]));
+    }
 }
 
 /// T69 (V-T118): an answer the agent took but the thread failed to record is recorded as chosen by the restart, not rejected.
@@ -816,5 +864,85 @@ proptest! {
             }
         }
         prop_assert_eq!(got, want, "{:?}", body);
+    }
+}
+
+/// A running Goal session of three open items in `dir`, with `limit` turns.
+fn goal_in(dir: &Path, limit: Option<u32>) -> super::Live {
+    fs::create_dir_all(dir).unwrap();
+    let list = dir.join("TASKS.md");
+    checklist(&list, 3, 0);
+    let limit = limit.map(|turns| json!({"turns": turns}));
+    let meta = serde_json::from_value(json!({
+        "id": "g", "dir": dir, "agent": "stub", "title": "t", "status": "running", "goal": true, "limit": limit, "tasks": list,
+        "created": 1, "active": 1, "rev": 1,
+    })).unwrap();
+    let (notes, _) = tokio::sync::broadcast::channel(16);
+    super::Live::new(meta, Thread::open(&dir.join(MAIN)).unwrap(), Default::default(), notes, Default::default())
+}
+
+proptest! {
+    #![proptest_config(config(16))]
+
+    /// I12 (B171): a Goal turn that ended without EndTurn counts toward the no-progress limit as one with it does, so a Goal that moves nothing is stuck after its 3rd turn however its turns end, and none of them waits like a failed one.
+    #[test]
+    fn i12_turns_without_end_turn_count_toward_the_limit(turns in prop::collection::vec((any::<bool>(), prop::bool::weighted(0.25)), 1..8)) {
+        use super::goal::see;
+        let dir = case_dir("i12-ends");
+        let mut live = goal_in(&dir, None);
+        let (mut open, mut idle) = (3u32, 0);
+        for (i, (completed, tick)) in turns.iter().enumerate() {
+            if *tick && open > 0 {
+                open -= 1;
+                checklist(&dir.join("TASKS.md"), open, 3 - open);
+                idle = 0;
+            } else {
+                idle += 1;
+            }
+            let seen = Some(see(&live.meta, live.registered));
+            let next = live.next(Status::Waiting, seen, [*completed, false], None);
+            let want = if open == 0 { Status::Done } else if idle == 3 { Status::Stuck } else { Status::Waiting };
+            prop_assert_eq!(next.status, want, "turn {} of {:?}", i, turns);
+            prop_assert_eq!(next.start.map(|(_, wait, _)| wait.as_secs()), (want == Status::Waiting).then_some(0), "turn {} of {:?}", i, turns);
+            if want != Status::Waiting {
+                break;
+            }
+        }
+        drop(live);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+proptest! {
+    #![proptest_config(config(128))]
+
+    /// I12 (B203): a turn held back at the Goal's limit ends stuck with the reason it was held for, whatever the limit or Goal becomes before the turn ends; messages queued meanwhile go next.
+    #[test]
+    fn i12_a_held_turn_keeps_the_reason_it_was_held_for(turns in 1u32..20, edit in 0..5, failed in any::<bool>(), queued in prop::collection::vec("[a-z]{1,4}", 0..3)) {
+        use super::goal::Origin;
+        let dir = case_dir("i12-held");
+        let mut live = goal_in(&dir, Some(turns));
+        live.meta.run.goal_turns = turns;
+        live.limited = live.over(1);
+        let reason = live.limited.clone().unwrap();
+        match edit {
+            0 => {}
+            1 => live.meta.limit = None,
+            2 => live.meta.limit = Some(crate::protocol::GoalLimit { turns: Some(turns + 5), tokens: None }),
+            3 => live.meta.limit = Some(crate::protocol::GoalLimit { turns: None, tokens: Some(1_000) }),
+            _ => live.meta.goal = false,
+        }
+        live.meta.queue = queued.iter().enumerate().map(|(i, text)| super::queue::Queued { id: i.to_string(), text: text.clone(), files: Vec::new(), remote: false }).collect();
+        let next = live.next(if failed { Status::Stuck } else { Status::Waiting }, None, [false, false], None);
+        let start = next.start.map(|(messages, wait, origin)| (messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>(), wait.as_secs(), origin));
+        drop(live);
+        let noted: Vec<_> = store::read(&dir.join(MAIN), 0, 100).unwrap().into_iter().filter_map(|e| match e.kind { Kind::Error { message, kind } => Some((message, kind)), _ => None }).collect();
+        fs::remove_dir_all(&dir).unwrap();
+        prop_assert_eq!(noted, vec![(reason, Some(crate::protocol::ErrorKind::GoalLimit))]);
+        if queued.is_empty() {
+            prop_assert_eq!((next.status, start), (Status::Stuck, None));
+        } else {
+            prop_assert_eq!(start, Some((queued, 0, Origin::User)));
+        }
     }
 }

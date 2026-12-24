@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, HeaderValue};
 use tracing::debug;
 
 use crate::link::{LinkError, PAIR_TIMEOUT, SavedLink, normalize_code, pair_cloudflare, tailscale};
+use crate::ask::CoreFile;
 use crate::protocol::{Call, ErrorKind, Failure, LinkChoice, Request, VERSION};
 use crate::remote::normalize_base;
 use crate::{home, text};
@@ -24,12 +25,6 @@ use crate::{home, text};
 const CLI_TIMEOUT: Duration = Duration::from_secs(35);
 const _: () = assert!(CLI_TIMEOUT.as_secs() > PAIR_TIMEOUT.as_secs());
 const _: () = assert!(CLI_TIMEOUT.as_secs() > tailscale::HELPER_START_TIMEOUT.as_secs() + tailscale::HELPER_LOGIN_TIMEOUT.as_secs());
-
-#[derive(Deserialize)]
-struct CoreFile {
-    port: u16,
-    token: String,
-}
 
 #[derive(Deserialize)]
 pub(crate) struct LinkSetResult {
@@ -71,36 +66,34 @@ pub async fn cli_cloudflare_in(dir: &Path, raw_url: &str, raw_code: &str, hostna
     let base = normalize_base(raw_url).map_err(|_| LinkError::BadUrl(raw_url.trim().to_owned()).into_cli_error())?;
     let code = normalize_code(raw_code).ok_or_else(|| LinkError::BadCode.into_cli_error())?;
 
+    if let Some(_held) = offline(dir)? {
+        let saved = pair_cloudflare(&base, &code, hostname).await.map_err(LinkError::into_cli_error)?;
+        saved.save(dir)?;
+        let SavedLink::Cloudflare { url, id, .. } = saved else {
+            bail!("unexpected saved link variant");
+        };
+        return Ok(text::LINK_CLOUDFLARE_SAVED.replace("{url}", &url).replace("{id}", &id));
+    }
+    let reply = live_link_set_call(dir, Call::LinkSet(LinkChoice::Cloudflare { url: base.clone(), code })).await?;
+    let id = reply.id.ok_or_else(|| anyhow::anyhow!("Core reply missing machine id"))?;
+    Ok(text::LINK_CLOUDFLARE_OK.replace("{url}", &base).replace("{id}", &id))
+}
+
+/// `core.lock`, held, while no Core runs; None when a live Core holds it, and an error while one starts or another `ely link` runs.
+pub(crate) fn offline(dir: &Path) -> anyhow::Result<Option<File>> {
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let lock_path = dir.join("core.lock");
     let lock_file = open_lock(&lock_path).with_context(|| lock_path.display().to_string())?;
     match lock_file.try_lock() {
-        Ok(()) => {
-            let saved = pair_cloudflare(&base, &code, hostname).await.map_err(LinkError::into_cli_error)?;
-            saved.save(dir)?;
-            let SavedLink::Cloudflare { url, id, .. } = saved else {
-                bail!("unexpected saved link variant");
-            };
-            Ok(text::LINK_CLOUDFLARE_SAVED.replace("{url}", &url).replace("{id}", &id))
-        }
-        Err(TryLockError::WouldBlock) => {
-            drop(lock_file);
-            let live_path = dir.join("core.live.lock");
-            let live_file = open_lock(&live_path).with_context(|| live_path.display().to_string())?;
-            let core_ready = match live_file.try_lock_shared() {
-                Ok(()) => false,
-                Err(TryLockError::WouldBlock) => true,
-                Err(TryLockError::Error(e)) => return Err(e).with_context(|| live_path.display().to_string()),
-            };
-            drop(live_file);
-            if !core_ready {
-                bail!(text::ERR_LINK_BUSY);
-            }
-            let reply = live_link_set_call(dir, Call::LinkSet(LinkChoice::Cloudflare { url: base.clone(), code })).await?;
-            let id = reply.id.ok_or_else(|| anyhow::anyhow!("Core reply missing machine id"))?;
-            Ok(text::LINK_CLOUDFLARE_OK.replace("{url}", &base).replace("{id}", &id))
-        }
-        Err(TryLockError::Error(e)) => Err(e).with_context(|| lock_path.display().to_string()),
+        Ok(()) => return Ok(Some(lock_file)),
+        Err(TryLockError::WouldBlock) => drop(lock_file),
+        Err(TryLockError::Error(e)) => return Err(e).with_context(|| lock_path.display().to_string()),
+    }
+    let live_path = dir.join("core.live.lock");
+    match open_lock(&live_path).with_context(|| live_path.display().to_string())?.try_lock_shared() {
+        Ok(()) => bail!(text::ERR_LINK_BUSY),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e).with_context(|| live_path.display().to_string()),
     }
 }
 

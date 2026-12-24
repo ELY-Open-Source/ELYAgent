@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
     let cwd = std::path::absolute(PathBuf::from(args.next().context(USAGE)?))?;
     let ids: Vec<String> = args.collect();
     let decls = agents::builtin();
-    let found = agents::scan(&decls, &std::env::var_os("PATH").context("PATH is not set")?).await?;
+    let found = std::sync::Arc::new(ely::agents_cache::ScanCache::new()).scan(&decls, &std::env::var_os("PATH").context("PATH is not set")?, true).await?;
     for f in &found {
         println!("FOUND {} {} {:?}", f.id, f.path.display(), f.version);
     }
@@ -53,6 +53,5 @@ async fn main() -> anyhow::Result<()> {
         settings.set_model(id, &current, true, &catalog.models)?;
         refresh(decl, &cwd, &catalog).await?;
     }
-    println!("SELECTABLE {:?}", settings.selectable(&found));
     Ok(())
 }

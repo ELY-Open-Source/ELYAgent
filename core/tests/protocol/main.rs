@@ -226,6 +226,7 @@ async fn post(port: u16, path: &str, token: Option<&str>, body: &Value) -> (u16,
 fn ely(home: &Path, dir: &Path, args: &[&str], stdin: &str) -> (bool, String, String) {
     use std::io::Write;
     let mut child = std::process::Command::new(ELY)
+        .env_remove("ELY_SESSION")
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home)

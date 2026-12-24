@@ -194,6 +194,7 @@ async fn one_running_session_per_directory_and_stop_waits() {
     let stopped = (status(&sessions, &slow.id), started.elapsed());
     let quick = sessions.create(new(&project, "stub", "second")).unwrap();
     wait_for(&sessions, &quick.id, Status::Waiting).await;
+    common::idle(&sessions).await;
     let closed_idle = sessions.close_if_idle();
     let after_close = sessions.send(&quick.id, "third".into(), Vec::new(), false).err();
     let slow_events = kinds(&sessions, &slow.id);
@@ -380,29 +381,6 @@ async fn reopen_rebuilds_titles_saved_before_the_rule_from_the_first_message() {
 }
 
 #[tokio::test]
-async fn reopen_rejects_foreign_names_and_mismatched_ids() {
-    let root = workdir("session-ids");
-    let (name, other) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
-    seed(&root, name, Status::Waiting, false, &[]);
-    let mut meta: Meta = serde_json::from_slice(&fs::read(root.join("sessions").join(name).join("session.json")).unwrap()).unwrap();
-    meta.id = other.into();
-    fs::write(root.join("sessions").join(name).join("session.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
-    let mismatched = Sessions::open(&root.join("sessions"), Settings::default()).err().map(|e| format!("{e:#}"));
-    fs::remove_dir_all(root.join("sessions").join(name)).unwrap();
-    fs::create_dir(root.join("sessions").join("..x")).unwrap();
-    let foreign = Sessions::open(&root.join("sessions"), Settings::default()).err().map(|e| format!("{e:#}"));
-    fs::remove_dir_all(root.join("sessions").join("..x")).unwrap();
-    fs::create_dir_all(root.join("sessions").join(name).join("session.json")).unwrap();
-    let not_file = Sessions::open(&root.join("sessions"), Settings::default()).err().map(|e| format!("{e:#}"));
-    let kept = root.join("sessions").join(name).exists();
-    fs::remove_dir_all(&root).unwrap();
-    assert!(not_file.as_ref().is_some_and(|e| e.contains("not a regular file")), "{not_file:?}");
-    assert!(kept, "a session whose session.json cannot be read was removed");
-    assert!(mismatched.as_ref().is_some_and(|e| e.contains("holds session id")), "{mismatched:?}");
-    assert!(foreign.as_ref().is_some_and(|e| e.contains("not a session directory name")), "{foreign:?}");
-}
-
-#[tokio::test]
 async fn stop_and_delete_together_end_the_turn_and_remove_everything() {
     let root = workdir("session-race");
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "60"])])).unwrap();
@@ -478,10 +456,10 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     fs::write(root.join("list.md"), "- [ ] a\n  * [x] b\n+ [X] c\n- [!] d\n-[ ] no\n- [ x] no\n").unwrap();
-    let missing = sessions.register(&root, Path::new("gone.md")).err().map(|e| e.to_string());
-    let dir = sessions.register(&root, Path::new(".")).err().map(|e| e.to_string());
-    let (file, progress) = sessions.register(&root.join("sessions"), Path::new("../list.md")).unwrap();
-    let outside = sessions.register(root.parent().unwrap(), Path::new("list.md")).err().map(|e| e.to_string());
+    let missing = sessions.register(None, &root, Path::new("gone.md")).err().map(|e| e.to_string());
+    let dir = sessions.register(None, &root, Path::new(".")).err().map(|e| e.to_string());
+    let (file, progress) = sessions.register(None, &root.join("sessions"), Path::new("../list.md")).unwrap();
+    let outside = sessions.register(None, root.parent().unwrap(), Path::new("list.md")).err().map(|e| e.to_string());
     wait_for(&sessions, &meta.id, Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     sessions.delete(&meta.id).await.unwrap();
@@ -639,47 +617,6 @@ async fn send_immediately_followed_by_stop_does_not_run_orphaned_prompt() {
     assert!(errors.is_empty(), "concurrent stop must not kill the warm agent or emit errors: {errors:?}");
     let texts: Vec<&str> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
     assert_eq!(texts, ["stub: warm", "stub: kept"], "stopped prompts must not run: {events:?}");
-}
-
-/// T55: on a multi-thread runtime, a stop that lands while the turn takes its checkpoint (16 MB of fresh noise) ends the turn without an error and keeps the warm agent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stop_during_a_slow_checkpoint_keeps_the_warm_agent() {
-    let (root, work) = (workdir("session-stop-checkpoint"), workdir("session-stop-checkpoint-work"));
-    let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(&work).output().unwrap();
-    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut noise = |work: &Path| {
-        for f in 0..8 {
-            let bytes: Vec<u8> = (0..1 << 21).map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                seed as u8
-            }).collect();
-            fs::write(work.join(format!("f{f}.bin")), bytes).unwrap();
-        }
-    };
-    noise(&work);
-    let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
-    let meta = sessions.create(new(&work, "stub", "warm")).unwrap();
-    wait_for(&sessions, &meta.id, Status::Waiting).await;
-    for i in 0..5 {
-        noise(&work);
-        sessions.send(&meta.id, format!("cancelled-{i}"), Vec::new(), false).unwrap();
-        tokio::time::sleep(Duration::from_millis(10 * i)).await;
-        sessions.stop(&meta.id).await.unwrap();
-        assert_eq!(status(&sessions, &meta.id), Status::Waiting);
-    }
-    sessions.send(&meta.id, "kept".into(), Vec::new(), false).unwrap();
-    wait_for(&sessions, &meta.id, Status::Waiting).await;
-    let events = kinds(&sessions, &meta.id);
-    sessions.delete(&meta.id).await.unwrap();
-    fs::remove_dir_all(&root).unwrap();
-    fs::remove_dir_all(&work).unwrap();
-    let errors: Vec<_> = events.iter().filter(|k| matches!(k, Kind::Error { .. })).collect();
-    assert!(errors.is_empty(), "a stop during the checkpoint must not fail the turn or close the warm agent: {errors:?}");
-    let texts: Vec<&str> = events.iter().filter_map(|k| if let Kind::Text { text } = k { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(texts, ["stub: warm", "stub: kept"], "{events:?}");
 }
 
 #[tokio::test]

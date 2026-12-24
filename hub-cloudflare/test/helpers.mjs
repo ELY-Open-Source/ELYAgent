@@ -40,7 +40,11 @@ function resolveRepoTmp() {
   return real;
 }
 
+/** Whether a temp dir may be named after `prefix`: only letters, digits, `_` and `-`, so no name leads elsewhere. */
+export const isTempPrefix = (prefix) => typeof prefix === "string" && /^[A-Za-z0-9_-]+$/.test(prefix);
+
 export function makeTempDir(prefix) {
+  if (!isTempPrefix(prefix)) throw new Error(`not a temp dir's name: ${JSON.stringify(prefix)}`);
   const tmpReal = resolveRepoTmp();
   const dir = fs.mkdtempSync(path.join(tmpReal, prefix));
   const dirReal = fs.realpathSync(dir);

@@ -189,8 +189,8 @@ async fn ask(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<Socke
         Ok(r) => r,
         Err(e) => return e,
     };
-    info!(%peer, role = %r.role, ticket = %r.ticket, cwd = %r.cwd.display(), "ely ask");
-    Json(AskReply::from(core.sessions.ask(&r.cwd, &r.role, &r.ticket, r.message))).into_response()
+    info!(%peer, session = ?r.session, role = %r.role, ticket = %r.ticket, cwd = %r.cwd.display(), "ely ask");
+    Json(AskReply::from(core.sessions.ask(r.session.as_deref(), &r.cwd, &r.role, &r.ticket, r.message))).into_response()
 }
 
 async fn wait(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -207,9 +207,9 @@ async fn tasks(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<Soc
         Ok(r) => r,
         Err(e) => return e,
     };
-    info!(%peer, path = %r.path.display(), cwd = %r.cwd.display(), "ely tasks");
+    info!(%peer, session = ?r.session, path = %r.path.display(), cwd = %r.cwd.display(), "ely tasks");
     let sessions = core.sessions.clone();
-    let reply = tokio::task::spawn_blocking(move || sessions.register(&r.cwd, &r.path)).await;
+    let reply = tokio::task::spawn_blocking(move || sessions.register(r.session.as_deref(), &r.cwd, &r.path)).await;
     let reply = match reply {
         Ok(Ok((path, p))) => TasksReply::Registered { path, open: p.open, done: p.done, failed: p.failed },
         Ok(Err(e)) => TasksReply::Error(e.to_string()),

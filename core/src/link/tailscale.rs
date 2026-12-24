@@ -1,6 +1,5 @@
 //! Supervision, HTTP control, and CLI flow for the bundled Go `ely-tailnet` tsnet helper.
 
-use std::fs::{self, TryLockError};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,7 +16,9 @@ use tokio::sync::watch;
 use tokio::time::{Instant, interval, sleep, timeout};
 use tracing::{debug, info, warn};
 
-use crate::link::{SavedLink, live_link_set_call, lock, open_lock, wait_backoff};
+use crate::link::cloudflare::STABLE;
+use crate::link::{SavedLink, live_link_set_call, offline, wait_backoff};
+use crate::lock;
 use crate::protocol::{Call, ErrorKind, Failure, LinkChoice};
 use crate::server::Core;
 use crate::{home, text};
@@ -103,9 +104,7 @@ pub fn helper_binary() -> Option<PathBuf> {
 }
 
 fn generate_helper_token() -> anyhow::Result<String> {
-    let mut raw = [0u8; 32];
-    getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!("generate helper token: {e}"))?;
-    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
+    crate::random_hex::<32>().map_err(|e| anyhow::anyhow!("generate helper token: {e}"))
 }
 
 fn helper_port_env() -> u16 {
@@ -298,12 +297,10 @@ pub(crate) async fn run_tailnet(mut sup: Supervisor) {
             break;
         }
         let mut helper = if let Some(h) = sup.initial.take() {
-            attempt = 0;
             h
         } else {
             match spawn_helper(&sup.bin, &state_dir, &sup.hostname, sup.core.listen_port()).await {
                 Ok(h) => {
-                    attempt = 0;
                     info!(port = h.port, "ely-tailnet helper started");
                     h
                 }
@@ -324,6 +321,7 @@ pub(crate) async fn run_tailnet(mut sup: Supervisor) {
 
         let mut poll = interval(STATUS_POLL_INTERVAL);
         let mut status_failures = 0u32;
+        let up = Instant::now();
         let stopped = loop {
             tokio::select! {
                 biased;
@@ -356,6 +354,9 @@ pub(crate) async fn run_tailnet(mut sup: Supervisor) {
             info!("ely-tailnet supervisor stopped");
             return;
         }
+        if up.elapsed() >= STABLE {
+            attempt = 0;
+        }
         if !wait_backoff(&mut attempt, &mut sup.stop_rx).await {
             return;
         }
@@ -376,33 +377,14 @@ pub fn cli_tailscale() -> anyhow::Result<()> {
 
 /// Uses `core.lock` + `core.live.lock` to route `ely link tailscale` to offline helper sign-in or live Core `link.set`.
 pub async fn cli_tailscale_in(dir: &Path, hostname: &str) -> anyhow::Result<String> {
-    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    let lock_path = dir.join("core.lock");
-    let lock_file = open_lock(&lock_path).with_context(|| lock_path.display().to_string())?;
-    match lock_file.try_lock() {
-        Ok(()) => cli_tailscale_offline(dir, hostname).await,
-        Err(TryLockError::WouldBlock) => {
-            drop(lock_file);
-            let live_path = dir.join("core.live.lock");
-            let live_file = open_lock(&live_path).with_context(|| live_path.display().to_string())?;
-            let core_ready = match live_file.try_lock_shared() {
-                Ok(()) => false,
-                Err(TryLockError::WouldBlock) => true,
-                Err(TryLockError::Error(e)) => return Err(e).with_context(|| live_path.display().to_string()),
-            };
-            drop(live_file);
-            if !core_ready {
-                bail!(text::ERR_LINK_BUSY);
-            }
-            let reply = live_link_set_call(dir, Call::LinkSet(LinkChoice::Tailscale)).await?;
-            if let Some(url) = reply.login {
-                Ok(text::LINK_TAILSCALE_LOGIN.replace("{url}", &url))
-            } else {
-                Ok(text::LINK_TAILSCALE_OK.to_owned())
-            }
-        }
-        Err(TryLockError::Error(e)) => Err(e).with_context(|| lock_path.display().to_string()),
+    if let Some(_held) = offline(dir)? {
+        return cli_tailscale_offline(dir, hostname).await;
     }
+    let reply = live_link_set_call(dir, Call::LinkSet(LinkChoice::Tailscale)).await?;
+    Ok(match reply.login {
+        Some(url) => text::LINK_TAILSCALE_LOGIN.replace("{url}", &url),
+        None => text::LINK_TAILSCALE_OK.to_owned(),
+    })
 }
 
 async fn cli_tailscale_offline(dir: &Path, hostname: &str) -> anyhow::Result<String> {

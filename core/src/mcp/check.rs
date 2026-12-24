@@ -1,5 +1,6 @@
 //! The settings page's server check: MCP `initialize`, `notifications/initialized` and `tools/list` over stdio, streamable http or legacy sse.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -20,7 +21,7 @@ const PROTOCOL: &str = "2025-06-18";
 /// The tail of a stdio server's stderr kept for its error.
 const STDERR_TAIL: usize = 4096;
 
-/// Checks the saved server `name` while the file is still at `base`, and returns its tool names; the error is the server's own, its env and header values masked.
+/// Checks the saved server `name` while the file is still at `base`, and returns its tool names; the error is the server's own, its env and header values and every filled-in variable masked.
 pub async fn check(dir: &Path, name: &str, base: &str) -> Result<Vec<String>, McpError> {
     let (servers, now) = read(dir)?;
     if now != base {
@@ -28,12 +29,24 @@ pub async fn check(dir: &Path, name: &str, base: &str) -> Result<Vec<String>, Mc
         return Err(McpError::Changed);
     }
     let server = servers.servers.get(name).ok_or_else(|| McpError::NotFound(name.to_owned()))?;
-    let server = resolve(server, &|n| std::env::var(n).ok()).map_err(McpError::Check)?;
-    info!(server = %name, kind = ?kind(&server), "MCP check");
-    let tools = match kind(&server) {
-        McpKind::Stdio => stdio(&server, TIMEOUT).await,
-        McpKind::Http => within(http(&server)).await,
-        McpKind::Sse => within(sse(&server)).await,
+    let (server, secrets) = prepared(server, &|n| std::env::var(n).ok()).map_err(McpError::Check)?;
+    probe(name, &server, &secrets).await
+}
+
+/// `server` with its variables filled in, and what no log or reply may show of it.
+pub(super) fn prepared(server: &McpServer, var: &dyn Fn(&str) -> Option<String>) -> Result<(McpServer, Vec<String>), String> {
+    let filled = RefCell::new(Vec::new());
+    let server = resolve(server, &|n| var(n).inspect(|v| filled.borrow_mut().push(v.clone())))?;
+    let secrets = secrets(&server, &filled.into_inner());
+    Ok((server, secrets))
+}
+
+pub(super) async fn probe(name: &str, server: &McpServer, secrets: &[String]) -> Result<Vec<String>, McpError> {
+    info!(server = %name, kind = ?kind(server), "MCP check");
+    let tools = match kind(server) {
+        McpKind::Stdio => stdio(server, TIMEOUT, secrets).await,
+        McpKind::Http => within(http(server, secrets)).await,
+        McpKind::Sse => within(sse(server, secrets)).await,
     };
     match tools {
         Ok(tools) => {
@@ -41,15 +54,15 @@ pub async fn check(dir: &Path, name: &str, base: &str) -> Result<Vec<String>, Mc
             Ok(tools)
         }
         Err(e) => {
-            let e = masked(&e, 0, &secrets(&server));
+            let e = masked(&e, 0, secrets);
             warn!(server = %name, error = %e, "MCP check failed");
             Err(McpError::Check(e))
         }
     }
 }
 
-/// Each env and header value as written, trimmed, JSON-escaped and as a URL's path, query, fragment or user name holds it, longest first.
-pub(super) fn secrets(server: &McpServer) -> Vec<String> {
+/// Each env and header value and each variable value in `filled` as written, trimmed, JSON-escaped and as each part of a URL holds it, longest first; a variable that may span parts of the server's URL covers that URL too.
+pub(super) fn secrets(server: &McpServer, filled: &[String]) -> Vec<String> {
     let escaped = |s: &str| {
         let quoted = Value::from(s).to_string();
         quoted[1..quoted.len() - 1].to_owned()
@@ -61,14 +74,19 @@ pub(super) fn secrets(server: &McpServer) -> Vec<String> {
         u.set_query(Some(s));
         u.set_fragment(Some(s));
         let user = u.set_username(s).map_or_else(|()| String::new(), |()| u.username().to_owned());
-        [path, u.query().unwrap_or_default().to_owned(), u.fragment().unwrap_or_default().to_owned(), user]
+        let host = u.set_host(Some(s)).map_or_else(|_| String::new(), |()| u.host_str().unwrap_or_default().to_owned());
+        [path, u.query().unwrap_or_default().to_owned(), u.fragment().unwrap_or_default().to_owned(), user, host]
     };
+    let whole = server.url.as_deref().filter(|_| filled.iter().any(|v| v.contains(['/', '\\', '?', '#', '@', ':']))).and_then(|u| url::Url::parse(u).ok());
+    let parts = whole.iter().flat_map(|u| [u.as_str(), u.path().trim_matches('/'), u.query().unwrap_or_default(), u.fragment().unwrap_or_default(), u.host_str().unwrap_or_default(), u.username(), u.password().unwrap_or_default()]);
     let mut forms: Vec<String> = server
         .env
         .values()
         .chain(server.headers.values())
+        .chain(filled)
         .flat_map(|v| [v.as_str(), v.trim()])
         .flat_map(|v| [vec![v.to_owned(), escaped(v)], in_url(v).to_vec()].concat())
+        .chain(parts.map(str::to_owned))
         .filter(|f| !f.is_empty())
         .collect();
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
@@ -220,7 +238,7 @@ fn answer(message: &Value, id: u64) -> Option<Result<Value, String>> {
 }
 
 /// Runs the handshake for at most `limit`; a failure, a timeout included, carries the tail of the server's stderr.
-pub(super) async fn stdio(server: &McpServer, limit: Duration) -> Result<Vec<String>, String> {
+pub(super) async fn stdio(server: &McpServer, limit: Duration, secrets: &[String]) -> Result<Vec<String>, String> {
     let command = server.command.as_deref().unwrap_or_default();
     let program = which::which(command).map_err(|e| format!("{command}: {e}"))?;
     let mut cmd = tokio::process::Command::new(&program);
@@ -238,7 +256,6 @@ pub(super) async fn stdio(server: &McpServer, limit: Duration) -> Result<Vec<Str
     let tree = crate::job::adopt(child.raw_handle().ok_or("the server has no process handle")?, pid)?;
     #[cfg(unix)]
     let tree = crate::agents::Group(Some(pid));
-    let secrets = secrets(server);
     let keep = STDERR_TAIL + secrets.first().map_or(0, String::len);
     let (input, output) = (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?);
     let tail = Arc::new(Mutex::new(Vec::new()));
@@ -257,7 +274,7 @@ pub(super) async fn stdio(server: &McpServer, limit: Duration) -> Result<Vec<Str
         }
     });
     let mut link = Link::Stdio { input, lines: BufReader::new(output).lines() };
-    let e = match tokio::time::timeout(limit, handshake(&mut link, &secrets)).await {
+    let e = match tokio::time::timeout(limit, handshake(&mut link, secrets)).await {
         Ok(Ok(tools)) => {
             drained.abort();
             return Ok(tools);
@@ -274,7 +291,7 @@ pub(super) async fn stdio(server: &McpServer, limit: Duration) -> Result<Vec<Str
     let bytes = tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let text = String::from_utf8_lossy(&bytes);
     let skip = (text.len().saturating_sub(STDERR_TAIL)..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
-    let stderr = masked(&text, skip, &secrets).trim().to_owned();
+    let stderr = masked(&text, skip, secrets).trim().to_owned();
     Err(if stderr.is_empty() { e } else { format!("{e}\n{stderr}") })
 }
 
@@ -296,13 +313,13 @@ async fn failed(response: reqwest::Response) -> String {
 }
 
 /// Streamable HTTP: one POST per message, the answer as JSON or as SSE `data:` lines.
-async fn http(server: &McpServer) -> Result<Vec<String>, String> {
+async fn http(server: &McpServer, secrets: &[String]) -> Result<Vec<String>, String> {
     let (client, headers) = client(server)?;
-    handshake(&mut Link::Http { client, headers, url: server.url.clone().unwrap_or_default(), session: None, agreed: None }, &secrets(server)).await
+    handshake(&mut Link::Http { client, headers, url: server.url.clone().unwrap_or_default(), session: None, agreed: None }, secrets).await
 }
 
 /// Legacy SSE: a GET stream whose `endpoint` event names where to POST; answers come back on the stream.
-async fn sse(server: &McpServer) -> Result<Vec<String>, String> {
+async fn sse(server: &McpServer, secrets: &[String]) -> Result<Vec<String>, String> {
     let url = server.url.clone().unwrap_or_default();
     let (client, headers) = client(server)?;
     let response = client.get(&url).headers(headers.clone()).header("Accept", "text/event-stream").send().await.map_err(|e| format!("GET {url}: {e}"))?;
@@ -322,9 +339,8 @@ async fn sse(server: &McpServer) -> Result<Vec<String>, String> {
     if endpoint.origin() != base.origin() {
         return Err(format!("the endpoint {endpoint} is on another origin than {url}; its headers are not sent there"));
     }
-    let secrets = secrets(server);
-    debug!(endpoint = %masked(endpoint.as_str(), 0, &secrets), "MCP sse endpoint");
-    handshake(&mut Link::Sse { client, headers, url, endpoint, events }, &secrets).await
+    debug!(endpoint = %masked(endpoint.as_str(), 0, secrets), "MCP sse endpoint");
+    handshake(&mut Link::Sse { client, headers, url, endpoint, events }, secrets).await
 }
 
 /// Server-sent events read from a response: each event's name (`message` when unnamed) and its data lines joined.

@@ -105,7 +105,7 @@ Ely Core 是每台机器上的常驻守护进程，随登录启动，与前端�
 - 只靠权限规则不够：有的 agent 默认模式不发权限请求就执行命令。Worker 参数先把 agent 切到会发请求或只读的模式：Claude Code 用会话模式 `default`，Codex 用会话模式 `read-only`，OpenCode 用会话模式 `plan`（`mode` 类配置项），Antigravity 用会话模式 `default` 加启动参数 `--sandbox`。agent 有可切换的会话模式而 Worker 参数没给模式时，Core 不开 Worker 会话，也不开追问。agent 自带只读沙箱时，Worker 参数同时打开它，内置与用户添加的 agent 都一样。
 - agent 自带的沙箱不算独立屏障：Antigravity 在沙箱拦下写入后会申请绕过沙箱，拒绝仍靠 Worker 规则。
 - 规则只检查 agent 发来的命令，不防仓库自身的配置（如 `core.fsmonitor`、hooks）。
-- Core 自己自动跑的 git（每轮检查点、回退、文件树与 diff、git 区读状态）不执行仓库配置的命令：关闭 `core.fsmonitor`，置空仓库本地配置里的 filter（全局 filter 如 git-lfs 照常），diff 不用 textconv 与外部 diff。用户在 git 区点的提交与推送照常跑 hooks、凭据助手与签名。
+- Core 自己自动跑的 git（每轮检查点、回退、文件树与 diff、git 区读状态）不执行仓库配置的命令：关闭 `core.fsmonitor` 与全部 hooks，置空仓库、它的 worktree 与各层子模块配置里的 filter（全局 filter 如 git-lfs 照常），diff 不用 textconv 与外部 diff。用户在 git 区点的提交与推送照常跑 hooks、凭据助手与签名。
 - agent 自己从配置读到的 MCP 服务器（如项目的 `.mcp.json`）不经 Core，Core 撤不掉；它们在 Worker 与追问里的调用是否经权限请求，未测（实验 10 只测了 Core 交的服务器）。
 - Codex 在 Worker 下（会话模式 `read-only`）的权限请求被拒后：codex-acp 2.13.0 整个回合以 Cancelled 结束，回答被截断（实验 4）；2.16.0 回合以 EndTurn 结束，接着回答（实验 10）。Core 把不是 EndTurn 的结束原样记为错误事件。
 
@@ -369,7 +369,7 @@ writer: agy gemini-4-neon medium
 **用户问题、安全复查与设计（2026-12-20）**
 
 61. 远程连接调用 `agents.update`、`agents.login`、`workflows.save`、`workflows.delete`、`mcp.save`、`mcp.check`、`automations.save`、`automations.delete`、`link.get`、`link.set`、`link.deploy`、`link.deploy.cancel` 回 forbidden，本机回环通过；提示词来自远程连接的一轮里 agent 经 `automation_create` 建、`automation_delete` 删自动化被拒，本机发的一轮照常可建。
-62. 会话文件夹的仓库配置了 `core.fsmonitor`、本地 filter 与 textconv 时，检查点、回退、文件树、diff 与 git 区读状态都不执行它们；全局 filter 照常。
+62. 会话文件夹的仓库配置了 `core.fsmonitor`、hooks、本地 filter 与 textconv 时，检查点、回退、文件树、diff 与 git 区读状态都不执行它们；全局 filter 照常。
 63. 一轮删除 `.gitignore` 或放宽忽略规则后回退：此前被忽略的文件仍在，`.gitignore` 回到该轮开始前，该轮的改动撤掉；撤销后回到回退前。回退进行中，包含或被包含文件夹里的会话不开新轮；回退后手动改过文件时撤销被拒并报出；回退中途 Core 被杀，重启后可撤销状态与 undo ref 一致。
 64. `checkout -b feature origin/main` 后在 git 区推送：远端 `main` 不动，远端出现 `feature` 并设为上游；推送前 git 区显示目标分支名。
 65. 自动化第 21 次运行结束后，第 1 次运行未读、或用户在其中发过消息时保留。

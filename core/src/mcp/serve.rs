@@ -7,16 +7,20 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use tracing::{error, info};
 
-use crate::ask::{AutomationReply, AutomationRequest, SkillReply, SkillRequest, request};
+use crate::ask::{AutomationReply, AutomationRequest, SkillReply, SkillRequest, logged, request};
 
 const TOOLS: &str = include_str!("tools.json");
 
 /// Protocol versions this server speaks; a client asking for another gets the first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// JSON-RPC's code for a method this server does not have.
+const UNKNOWN_METHOD: i64 = -32601;
+const UNKNOWN_TOOL: &str = "unknown tool";
+
 /// Answers JSON-RPC messages on stdin, one message or batch per line, until stdin closes.
 pub fn serve() -> anyhow::Result<()> {
-    let session = std::env::var("ELY_SESSION").context("ELY_SESSION is not set; Core starts ely mcp for a main session")?;
+    let session = std::env::var(crate::acp::SESSION_ENV).context("ELY_SESSION is not set; Core starts ely mcp for a main session")?;
     info!(%session, "ely mcp started");
     let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout().lock());
     let mut line = Vec::new();
@@ -89,16 +93,18 @@ fn answer(session: &str, message: &Value) -> Option<Value> {
         }
         "ping" => Ok(json!({})),
         "tools/list" => tools(session).map(|tools| json!({"tools": tools})).map_err(|e| {
-            error!(%session, error = %e, "ely mcp tools/list failed");
+            error!(%session, error = logged(&e), "ely mcp tools/list failed");
             (-32603, format!("{e:#}"))
         }),
         "tools/call" => Ok(call(session, &params)),
-        method => Err((-32601, format!("method not found: {method}"))),
+        method => Err((UNKNOWN_METHOD, format!("method not found: {method}"))),
     };
     Some(match result {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, why)) => {
-            error!(%session, code, method = %request.method, "ely mcp request failed");
+            // An unknown method is text the agent wrote, which the log leaves out.
+            let method = if code == UNKNOWN_METHOD { "unknown" } else { request.method.as_str() };
+            error!(%session, code, method, "ely mcp request failed");
             fail(id, code, why)
         }
     })
@@ -109,8 +115,8 @@ fn tools(session: &str) -> anyhow::Result<Value> {
     let spec: Value = serde_json::from_str(TOOLS).context("tools.json")?;
     let skills = match request::<SkillReply>("/api/skills", &SkillRequest { session: session.to_owned(), name: None })? {
         SkillReply::Listed(skills) => skills,
-        SkillReply::Error(e) => anyhow::bail!(e),
-        other => anyhow::bail!("unexpected answer from Core to the skill list: {other:?}"),
+        SkillReply::Error(e) => return Err(anyhow::anyhow!(e).context("Core refused the skill list")),
+        other => return Err(anyhow::anyhow!("{other:?}").context("unexpected answer from Core to the skill list")),
     };
     let list = match skills.is_empty() {
         true => spec["no_skills"].as_str().context("tools.json no_skills")?.to_owned(),
@@ -124,7 +130,7 @@ fn tools(session: &str) -> anyhow::Result<Value> {
     Ok(tools)
 }
 
-/// Runs one tool; a refusal or failure is a tool result with `isError`, so the agent reads why; the log keeps only the outer error, as argument errors may quote a prompt.
+/// Runs one tool; a refusal or failure is a tool result with `isError`, so the agent reads why; the log keeps only the outer error, as what lies under it may quote a prompt or Core.
 fn call(session: &str, params: &Value) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -134,7 +140,8 @@ fn call(session: &str, params: &Value) -> Value {
             (text, false)
         }
         Err(e) => {
-            error!(%session, tool = name, error = %e, "ely mcp tool failed; the reason went to the agent");
+            let tool = if e.to_string() == UNKNOWN_TOOL { "unknown" } else { name };
+            error!(%session, tool, error = logged(&e), "ely mcp tool failed; the reason went to the agent");
             (format!("{e:#}"), true)
         }
     };
@@ -146,31 +153,31 @@ fn skill_name(args: &Value) -> anyhow::Result<&str> {
 }
 
 fn run(session: &str, name: &str, mut args: Value) -> anyhow::Result<String> {
+    // The name comes first, as the log keeps that of a tool here and of no other.
+    let automation = match name {
+        "automation_create" => Some("create"),
+        "automation_list" => Some("list"),
+        "automation_delete" => Some("delete"),
+        "use_skill" => None,
+        _ => return Err(anyhow::anyhow!("{name:?}").context(UNKNOWN_TOOL)),
+    };
     let object = args.as_object_mut().context("arguments are not an object")?;
     object.insert("session".to_owned(), Value::String(session.to_owned()));
-    let automations = |op: &str, mut args: Value| -> anyhow::Result<String> {
-        args["op"] = Value::String(op.to_owned());
+    if let Some(op) = automation {
+        object.insert("op".to_owned(), Value::String(op.to_owned()));
         let r: AutomationRequest = serde_json::from_value(args).context("arguments")?;
-        match request::<AutomationReply>("/api/automations", &r)? {
+        return match request::<AutomationReply>("/api/automations", &r)? {
             AutomationReply::Error(e) => Err(anyhow::anyhow!(e).context("Core refused the automation request")),
             AutomationReply::Saved(entry) => Ok(serde_json::to_string_pretty(&entry)?),
             AutomationReply::Listed(entries) => Ok(serde_json::to_string_pretty(&entries)?),
             AutomationReply::Deleted(id) => Ok(json!({"deleted": id}).to_string()),
-        }
-    };
-    match name {
-        "automation_create" => automations("create", args),
-        "automation_list" => automations("list", args),
-        "automation_delete" => automations("delete", args),
-        "use_skill" => {
-            skill_name(&args)?;
-            let r: SkillRequest = serde_json::from_value(args).context("arguments")?;
-            match request::<SkillReply>("/api/skills", &r)? {
-                SkillReply::Skill { name, dir, body } => Ok(serde_json::to_string_pretty(&json!({"name": name, "dir": dir, "body": body}))?),
-                SkillReply::Error(e) => Err(anyhow::anyhow!(e).context("Core refused the skill request")),
-                other => Err(anyhow::anyhow!("{other:?}").context("unexpected answer from Core to use_skill")),
-            }
-        }
-        _ => anyhow::bail!("unknown tool {name:?}"),
+        };
+    }
+    skill_name(&args)?;
+    let r: SkillRequest = serde_json::from_value(args).context("arguments")?;
+    match request::<SkillReply>("/api/skills", &r)? {
+        SkillReply::Skill { name, dir, body } => Ok(serde_json::to_string_pretty(&json!({"name": name, "dir": dir, "body": body}))?),
+        SkillReply::Error(e) => Err(anyhow::anyhow!(e).context("Core refused the skill request")),
+        other => Err(anyhow::anyhow!("{other:?}").context("unexpected answer from Core to use_skill")),
     }
 }

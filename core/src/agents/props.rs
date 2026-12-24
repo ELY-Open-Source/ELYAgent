@@ -212,7 +212,7 @@ fn tree(dir: &Path, depth: usize) -> PathBuf {
     dir.join(if cfg!(windows) { "level1.cmd" } else { "level1" })
 }
 
-/// I33: a `--version` probe that times out or is cancelled after its whole tree started ends every process of it, at depths 1 to 3; descendants that leave the process group themselves (Unix) are out of scope, as agents.md states.
+/// I33: a `--version` probe that times out or is cancelled after its whole tree started ends every process of it, at depths 1 to 3; descendants that leave the process group themselves (Unix) are out of scope, as AGENTS.md states.
 #[tokio::test]
 async fn i33_timeouts_and_cancels_end_the_whole_tree_at_any_depth() {
     let mut runs = tokio::task::JoinSet::new();
@@ -251,5 +251,40 @@ fn i28_builtin_declarations_pass_the_rules() {
         check_decl(&d).unwrap();
         assert!(!s.custom.iter().any(|c| c.id == d.id), "built-in id {} repeats", d.id);
         s.custom.push(d);
+    }
+}
+
+/// I33 (B391), exhaustive over how a `--version` probe ends × how deep the processes it left with closed pipes go: one that gave no version leaves none of them, and one that did leaves them alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn i33_a_probe_without_a_version_leaves_no_process() {
+    let ends = [("echo 1.2.3", true), ("echo 1.2.3 >&2", true), ("echo 1.2.3; exit 3", false), ("exit 0", false), ("echo; echo '  '", false), ("echo 1.2.3; kill -TERM $$", false), ("exit 127", false)];
+    let mut runs = tokio::task::JoinSet::new();
+    for (n, (end, version_given)) in ends.into_iter().enumerate() {
+        for depth in 1..=3usize {
+            runs.spawn(async move {
+                let dir = case_dir(&format!("prop-probe-{n}-{depth}"));
+                let here = dir.display();
+                let mut child = format!("touch '{here}/started'; sleep 2; touch '{here}/marker'");
+                for _ in 1..depth {
+                    child = format!("({child}) & wait");
+                }
+                let top = dir.join("agent");
+                crate::write_script(&top, &format!("#!/bin/sh\n({child}) >/dev/null 2>&1 </dev/null &\nwhile [ ! -e '{here}/started' ]; do sleep 0.02; done\n{end}\n"));
+                let got = version(&top, Duration::from_secs(30)).await;
+                let started = dir.join("started").exists();
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                let left = dir.join("marker").exists();
+                std::fs::remove_dir_all(&dir).unwrap();
+                (end, depth, version_given, got, started, left)
+            });
+        }
+    }
+    let ended = runs.join_all().await;
+    assert_eq!((ended.len(), ended.iter().filter(|e| e.2).count()), (21, 6));
+    for (end, depth, version_given, got, started, left) in ended {
+        assert!(started, "`{end}` ended before its child started");
+        assert_eq!(got.as_deref().ok(), version_given.then_some("1.2.3"), "`{end}`: {got:?}");
+        assert_eq!(left, version_given, "`{end}`, {depth} deep: its child went on: {left}");
     }
 }

@@ -14,6 +14,7 @@ use ely::agents::{Decl, Found, Params, Settings};
 use ely::protocol::QueueAction;
 use ely::session::{Meta, New, Note, Permission, SessionError, Sessions};
 use ely::store::{self, Kind, Status};
+use futures_util::poll;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use common::{STUB, idle, workdir};
@@ -90,14 +91,38 @@ fn repo(dir: &Path) {
     git(dir, &["commit", "-q", "-m", "init"]);
 }
 
-/// A repository whose `big.slow` takes 2 s to hash through the clean filter of `slow.gitconfig`, a global config, as Core's own git blanks a repository's filters; a checkpoint hashes it again only once it changed.
-fn slow(dir: &Path) {
+/// A repository whose `big.held` git hashes through the clean filter `hold` of `slow.gitconfig`, a global config, as Core's own git blanks a repository's filters: hashing it writes `.git/held` and waits for `.git/go`, here now.
+fn holding(dir: &Path) {
     unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/slow.gitconfig")) };
     repo(dir);
-    fs::write(dir.join(".gitattributes"), "*.slow filter=slow\n").unwrap();
-    fs::write(dir.join("big.slow"), "x").unwrap();
+    fs::write(dir.join(".git/go"), "").unwrap();
+    fs::write(dir.join(".gitattributes"), "*.held filter=hold\n").unwrap();
+    fs::write(dir.join("big.held"), "x").unwrap();
     git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", "slow"]);
+    git(dir, &["commit", "-q", "-m", "held"]);
+}
+
+/// Lets git go on when dropped, so a test that fails meanwhile still ends.
+struct Held<'a>(&'a Path);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0.join(".git/go"), "");
+    }
+}
+
+/// Changes `big.held`, so the next checkpoint or rewind waits until what this returns is dropped.
+#[must_use]
+fn hold<'a>(dir: &'a Path, text: &str) -> Held<'a> {
+    for gate in ["go", "held"] {
+        fs::remove_file(dir.join(".git").join(gate)).unwrap();
+    }
+    fs::write(dir.join("big.held"), text).unwrap();
+    Held(dir)
+}
+
+async fn waits(dir: &Path) {
+    until("git hashes big.held", || dir.join(".git/held").exists()).await;
 }
 
 /// Whether the agent logged the start of the prompt that asks to touch `name`.
@@ -396,14 +421,14 @@ proptest! {
     }
 }
 
-/// I21 (V04, V10), over stop and a delete that then fails: a turn of a cold session ended while its checkpoint waits behind a slow diff still takes it before the stop or delete returns, private indexes killed gits left are gone, and the rewind before it stays undoable, as its prompt never reached the agent.
+/// I21 (V04, V10), over stop and a delete that then fails: a turn of a cold session ended while its checkpoint waits behind a diff held in git still takes it before the stop or delete returns, private indexes killed gits left are gone, and the rewind before it stays undoable, as its prompt never reached the agent.
 #[tokio::test(flavor = "multi_thread")]
 async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
     let mut wrong = Vec::new();
     for delete in [false, true] {
         let root = case("props-waiting-checkpoint");
         let project = root.join("repo");
-        slow(&project);
+        holding(&project);
         let data = root.join("data").join("sessions");
         let sessions = open(&data, &[("stub", &[])]);
         let id = sessions.create(new(&project, "stub", "hi", Permission::Auto)).unwrap().id;
@@ -417,13 +442,19 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
         for left in ["checkpoint.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
             fs::write(data.join(&id).join(left), "").unwrap();
         }
-        fs::write(project.join("big.slow"), "changed").unwrap();
+        let held = hold(&project, "changed");
         let (s, owned) = (sessions.clone(), id.clone());
         let diff = tokio::spawn(async move { s.turn_diff(&owned, 1).await.map(drop) });
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        waits(&project).await;
         sessions.send(&id, "next".into(), Vec::new(), false).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let ended = match delete {
+        let behind = !diff.is_finished();
+        // Let go only once the stop or delete is under way.
+        let go = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(held);
+        };
+        let end = async { match delete {
             false => sessions.stop(&id).await,
             true => {
                 let release = inject(Fault::Refs, &data.join(&id), &project, &id);
@@ -434,14 +465,17 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
                     Err(_) => Ok(()),
                 }
             }
-        };
+        } };
+        let (ended, ()) = tokio::join!(end, go);
         let names = refs(&project, &id);
         let first = sessions.turn_diff(&id, 1).await.map(drop);
         let left: Vec<String> = fs::read_dir(data.join(&id)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.") && n != "checkpoint.index").collect();
         let undoable = meta(&sessions, &id).undoable;
+        let edited = matches!(sessions.rewind(&id, None).await, Err(SessionError::Files(ely::files::FilesError::Changed(p))) if p == ["big.held"]);
+        fs::write(project.join("big.held"), "x").unwrap();
         let undone = sessions.rewind(&id, None).await.map(|()| project.join("u.txt").exists());
-        if ended.is_err() || !names.contains(&"2".to_owned()) || first.is_err() || !left.is_empty() || undoable != Some(1) || !matches!(undone, Ok(true)) {
-            wrong.push(format!("delete {delete}: ended {ended:?}, refs {names:?}, turn 1 diff {first:?}, private indexes {left:?}, undoable {undoable:?}, undo brought u.txt back {undone:?}"));
+        if !behind || !edited || ended.is_err() || !names.contains(&"2".to_owned()) || first.is_err() || !left.is_empty() || undoable != Some(1) || !matches!(undone, Ok(true)) {
+            wrong.push(format!("delete {delete}: behind the diff {behind}, undo over the edited big.held refused {edited}, ended {ended:?}, refs {names:?}, turn 1 diff {first:?}, private indexes {left:?}, undoable {undoable:?}, undo brought u.txt back {undone:?}"));
         }
         diff.await.unwrap().unwrap();
         sessions.delete(&id).await.unwrap();
@@ -456,7 +490,7 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
 async fn i21_a_checkpoint_failing_while_its_turn_stops_leaves_only_that_turn_without_a_ref() {
     let root = workdir("props-failed-checkpoint");
     let project = root.join("repo");
-    slow(&project);
+    holding(&project);
     let data = root.join("data").join("sessions");
     let sessions = open(&data, &[("stub", &[])]);
     let id = sessions.create(new(&project, "stub", "hi", Permission::Auto)).unwrap().id;
@@ -466,11 +500,13 @@ async fn i21_a_checkpoint_failing_while_its_turn_stops_leaves_only_that_turn_wit
     let lock = project.join(".git").join("refs").join("ely").join(&id).join("2.lock");
     fs::write(&lock, "").unwrap();
     let sessions = open(&data, &[("stub", &[])]);
+    let held = hold(&project, "changed");
     sessions.send(&id, "next".into(), Vec::new(), false).unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let started = Instant::now();
-    sessions.stop(&id).await.unwrap();
-    let stopped = started.elapsed();
+    waits(&project).await;
+    let mut stop = Box::pin(sessions.stop(&id));
+    assert!(poll!(&mut stop).is_pending(), "the stop waits for the checkpoint");
+    drop(held);
+    stop.await.unwrap();
     let names = refs(&project, &id);
     let diffs = [sessions.turn_diff(&id, 1).await.map(drop), sessions.turn_diff(&id, 2).await.map(drop)];
     fs::remove_file(&lock).unwrap();
@@ -480,7 +516,6 @@ async fn i21_a_checkpoint_failing_while_its_turn_stops_leaves_only_that_turn_wit
     sessions.delete(&id).await.unwrap();
     drop(sessions);
     fs::remove_dir_all(&root).unwrap();
-    assert!(stopped < Duration::from_secs(10), "stop took {stopped:?}");
     assert_eq!(names, ["1"], "refs after the failed checkpoint");
     assert!(diffs.iter().all(|d| matches!(d, Err(SessionError::Files(ely::files::FilesError::NoCheckpoint(_))))), "{diffs:?}");
     assert_eq!(m.run.turns, 3);
@@ -540,7 +575,7 @@ async fn i08_nested_folders_refuse_rewinds_and_git_writes() {
 async fn i07_close_waits_for_rewinds_deletes_and_git_calls_and_then_refuses_them() {
     let root = workdir("props-close");
     let project = root.join("repo");
-    slow(&project);
+    holding(&project);
     let inside = root.join("data").join("inside");
     fs::create_dir_all(&inside).unwrap();
     let sessions = open(&root.join("data").join("sessions"), &[("stub", &["--touch"]), ("linger", &["--linger", "5"])]);
@@ -554,19 +589,21 @@ async fn i07_close_waits_for_rewinds_deletes_and_git_calls_and_then_refuses_them
     }
     let [other, gone, lingering, kept] = <[String; 4]>::try_from(more).unwrap();
     let task = |f: fn(Arc<Sessions>, String) -> tokio::task::JoinHandle<Result<(), SessionError>>| f(sessions.clone(), id.clone());
-    fs::write(project.join("big.slow"), "changed").unwrap();
+    let held = hold(&project, "changed");
     let rewinding = task(|s, id| tokio::spawn(async move { s.rewind(&id, Some(1)).await }));
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    waits(&project).await;
     let during_rewind = sessions.close_if_idle();
+    drop(held);
     rewinding.await.unwrap().unwrap();
-    fs::write(project.join("big.slow"), "changed again").unwrap();
+    let held = hold(&project, "changed again");
     let diff = task(|s, id| tokio::spawn(async move { s.turn_diff(&id, 1).await.map(drop) }));
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let deleting = task(|s, id| tokio::spawn(async move { s.delete(&id).await }));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    waits(&project).await;
+    let mut deleting = Box::pin(sessions.delete(&id));
+    assert!(poll!(&mut deleting).is_pending(), "the delete waits for the diff");
     let during_delete = sessions.close_if_idle();
+    drop(held);
     diff.await.unwrap().unwrap();
-    deleting.await.unwrap().unwrap();
+    deleting.await.unwrap();
     let held = sessions.git_check(&other, false).unwrap();
     let during_git = sessions.close_if_idle();
     drop(held);
@@ -811,7 +848,7 @@ proptest! {
             for (i, (role, slow)) in asks.iter().enumerate() {
                 let ticket = format!("{i:032x}");
                 let message = format!("{}q{i}r{role}", if *slow { "SLOW " } else { "" });
-                sessions.ask(&project, roles[*role], &ticket, message).unwrap();
+                sessions.ask(None, &project, roles[*role], &ticket, message).unwrap();
                 tickets.push(ticket);
             }
             for (i, ticket) in tickets.iter().enumerate() {
@@ -894,7 +931,7 @@ proptest! {
             let (mut on, mut generation, mut wrong) = (start, 0u32, Vec::new());
             for t in &connecting {
                 wrong.extend(switch(&sessions, &id, *t, &mut on, &mut generation).err());
-                wrong.extend(sessions.register(&project, Path::new("T.md")).ok().map(|_| "ely tasks registered before the prompt went out".to_owned()));
+                wrong.extend(sessions.register(None, &project, Path::new("T.md")).ok().map(|_| "ely tasks registered before the prompt went out".to_owned()));
             }
             let (sent_on, sent) = (on, generation);
             fs::write(gate.join("release"), "").unwrap();
@@ -902,7 +939,7 @@ proptest! {
             for t in &running {
                 wrong.extend(switch(&sessions, &id, *t, &mut on, &mut generation).err());
             }
-            let registered = sessions.register(&project, Path::new("T.md")).is_ok();
+            let registered = sessions.register(None, &project, Path::new("T.md")).is_ok();
             let want = if on { Status::Stuck } else { Status::Waiting };
             until("the session settles", || meta(&sessions, &id).status == want && !kinds(&sessions, &id).is_empty()).await;
             tokio::time::sleep(Duration::from_millis(300)).await;

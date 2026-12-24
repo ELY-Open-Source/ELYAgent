@@ -5,8 +5,11 @@ use crate::store::Kind;
 fn hello_type_carries_the_version() {
     let decl = Frame::decl(&ts_rs::Config::from_env());
     assert!(decl.contains(&format!("\"type\": \"hello\", version: {VERSION}, ")), "{decl}");
-    assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION, halted: None, deploy: None }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION}));
-    assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION, halted: Some("x".into()), deploy: None }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION, "halted": "x"}));
+    assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION, halted: None, deploy: None, skipped: Vec::new(), skipped_more: 0 }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION}));
+    assert_eq!(serde_json::to_value(Frame::Hello { version: VERSION, halted: Some("x".into()), deploy: None, skipped: Vec::new(), skipped_more: 0 }).unwrap(), serde_json::json!({"type": "hello", "version": VERSION, "halted": "x"}));
+    let skipped = Frame::Hello { version: VERSION, halted: None, deploy: None, skipped: vec![crate::session::Skipped { id: "s".into(), reason: "r".into() }], skipped_more: 2 };
+    assert_eq!(serde_json::to_value(skipped).unwrap(), serde_json::json!({"type": "hello", "version": VERSION, "skipped": [{"id": "s", "reason": "r"}], "skipped_more": 2}));
+    assert!(decl.contains("skipped?: ") && decl.contains("skipped_more?: "), "{decl}");
 }
 
 #[test]
@@ -47,4 +50,20 @@ fn encode_turns_an_oversized_reply_into_too_large() {
     assert!(encoded.len() <= crate::server::PAGE_BYTES, "encoded fail must fit in the frame limit");
     let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!((&parsed["type"], &parsed["id"], &parsed["error"]["kind"]), (&serde_json::json!("fail"), &serde_json::json!(9), &serde_json::json!("too_large")));
+}
+
+/// I98: a failure that quotes a huge id fits the frame: its message is cut, its id and kind stay.
+#[test]
+fn a_huge_failure_is_cut_to_the_frame() {
+    for quoted in ["x", "\u{1}", "\u{1f600}"] {
+        let message = format!("unknown agent {}", quoted.repeat(5 << 20));
+        let frame = Frame::Fail { id: 9, error: Failure { kind: ErrorKind::UnknownAgent, message: message.clone() } };
+        let encoded = encode_frame(&frame, crate::server::PAGE_BYTES).unwrap();
+        assert!(encoded.len() <= crate::server::PAGE_BYTES, "{} bytes", encoded.len());
+        let sent: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!((&sent["type"], &sent["id"], &sent["error"]["kind"]), (&serde_json::json!("fail"), &serde_json::json!(9), &serde_json::json!("unknown_agent")));
+        let cut = sent["error"]["message"].as_str().unwrap();
+        let (kept, note) = cut.split_once('…').unwrap();
+        assert!(message.starts_with(kept) && kept.starts_with("unknown agent ") && note.starts_with("[cut "), "{cut}");
+    }
 }

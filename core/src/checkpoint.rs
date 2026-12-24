@@ -1,4 +1,4 @@
-//! Per-turn checkpoints of a session directory as commits under hidden refs `refs/ely/<session>/<turn>`, taken through a private index made afresh for each piece of work.
+//! Per-turn checkpoints of a session directory as commits under hidden refs `refs/ely/<session>/<turn>`, taken through a private index kept between them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -100,7 +100,28 @@ impl Spot<'_> {
         Ok(())
     }
 
-    /// Records the files under the directory now as a commit through the private index `index` started from `from` (HEAD when None), with `from` as its parent: its files are recorded even if ignored now, other ignored files are not, and Core's data directory never is; the user's index, HEAD and branches stay as they are.
+    /// Adds the commits of submodules `.gitmodules` sets `ignore = all` for, which `add -A` passes over whatever other config says; only that file can, so nothing runs without it.
+    fn add_ignored_submodules(&self, index: &Path) -> Result<(), FilesError> {
+        let Some(top) = self.dir.ancestors().find(|d| fs::symlink_metadata(d.join(".git")).is_ok()) else { return Ok(()) };
+        if !fs::symlink_metadata(top.join(".gitmodules")).is_ok_and(|m| m.is_file()) {
+            return Ok(());
+        }
+        let listed = self.git(&["ls-files", "--stage", "-z", "--", "."], &[0], Some(index))?;
+        let links = listed.split(|b| *b == 0).filter(|e| e.starts_with(b"160000 ")).filter_map(|e| e.splitn(2, |b| *b == b'\t').nth(1));
+        let mut paths = Vec::new();
+        for link in links {
+            let link = path(link)?;
+            if self.dir.join(&link).join(".git").exists() {
+                paths.extend([b":(literal)", link.as_encoded_bytes(), b"\0"].concat());
+            }
+        }
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.git_input(&["add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], &[0], index, &paths).map(drop)
+    }
+
+    /// Records the files under the directory now as a commit through the private index `index` started from `from` (HEAD when None), with `from` as its parent and never a commit made before: its files are recorded even if ignored now, other ignored files are not, and Core's data directory never is; the user's index, HEAD and branches stay as they are.
     fn commit(&self, index: &Path, from: Option<&str>) -> Result<String, FilesError> {
         let start = match from {
             Some(commit) => commit.to_owned(),
@@ -122,11 +143,14 @@ impl Spot<'_> {
         let mut add = vec!["-c", "core.autocrlf=false", "add", "-A", "--"];
         add.extend(spec.iter().map(String::as_str));
         self.git(&add, &[0], Some(index))?;
+        self.add_ignored_submodules(index)?;
         if let Some(p) = &self.exclude {
             self.git(&["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", &format!(":(literal){p}")], &[0], Some(index))?;
         }
         let tree = text(self.git(&["write-tree"], &[0], Some(index))?)?;
-        let mut commit = vec!["commit-tree", "--no-gpg-sign", &tree, "-m", "ely checkpoint"];
+        // Without a word of its own, a commit of the same files, parent and second is the same commit, and a new undo point could not be told from the old.
+        let message = format!("ely checkpoint {}", crate::random_hex::<8>().map_err(|e| FilesError::Io(format!("name a checkpoint: {e}")))?);
+        let mut commit = vec!["commit-tree", "--no-gpg-sign", &tree, "-m", &message];
         if let Some(parent) = from {
             commit.extend(["-p", parent]);
         }
@@ -338,7 +362,10 @@ impl Spot<'_> {
                 actual.insert(name, ("not a file".to_owned(), String::new()));
             }
         }
-        let input: Vec<u8> = files.iter().flat_map(|(p, _)| quoted(p)).collect();
+        // hash-object reads the paths on its stdin from the top of the work tree, not from the folder it runs in.
+        let prefix = self.git(&["rev-parse", "--show-prefix"], &[0], None)?;
+        let prefix = prefix.strip_suffix(b"\n").unwrap_or(&prefix);
+        let input: Vec<u8> = files.iter().flat_map(|(p, _)| quoted(&[prefix, p.as_slice()].concat())).collect();
         let hashes = self.indexed(|index| self.git_input(&["-c", "core.autocrlf=false", "hash-object", "--stdin-paths"], &[0], index, &input))?;
         actual.extend(files.into_iter().zip(String::from_utf8_lossy(&hashes).lines()).map(|((name, mode), hash)| (name, (mode, hash.to_owned()))));
         let mut changed: Vec<String> = was.keys().chain(only.iter().copied()).filter(|name| actual.get(name) != expected(name)).map(|name| shown(name)).collect();
@@ -385,7 +412,7 @@ impl Spot<'_> {
 }
 
 /// The bytes git stores for a symbolic link to `target`.
-fn link_text(target: &Path) -> Vec<u8> {
+pub(crate) fn link_text(target: &Path) -> Vec<u8> {
     #[cfg(unix)]
     return std::os::unix::ffi::OsStrExt::as_bytes(target.as_os_str()).to_vec();
     #[cfg(not(unix))]
@@ -393,7 +420,7 @@ fn link_text(target: &Path) -> Vec<u8> {
 }
 
 /// `name` for people: as is, or quoted like git with `core.quotePath=false` when it holds a quote, a backslash, a control byte or bytes that are not UTF-8, so each name shows one way.
-fn shown(name: &[u8]) -> String {
+pub(crate) fn shown(name: &[u8]) -> String {
     let plain = |c: char| c != '"' && c != '\\' && !c.is_ascii_control();
     if let Ok(text) = std::str::from_utf8(name)
         && text.chars().all(plain)
@@ -603,5 +630,46 @@ pub(crate) mod tests {
         assert!(first.is_none() && again.is_none(), "{first:?} {again:?}");
         assert_eq!(after, (true, "deps/\n.env\n".to_owned(), "1".to_owned()), "rewind: .env kept, the rules back, the turn's edit gone");
         assert_eq!(retried, (true, true), "a retried rewind keeps them too");
+    }
+
+    /// T206: in a folder at any depth of the repository an undo is refused for exactly the files edited since the rewind, whatever a file of the same name at the top holds.
+    #[test]
+    fn an_undo_reads_the_session_folders_own_files() {
+        for (i, folder) in ["", "sub", "s p/深/it's"].into_iter().enumerate() {
+            let twins: &[Option<&str>] = if folder.is_empty() { &[None] } else { &[None, Some("1"), Some("2"), Some("edited")] };
+            for &twin in twins {
+                for edited in [false, true] {
+                    let (root, top, home) = repo(&format!("checkpoint-folder-{i}-{}-{edited}", twin.unwrap_or("none")));
+                    let dir = if folder.is_empty() { top.clone() } else { top.join(folder) };
+                    fs::create_dir_all(&dir).unwrap();
+                    if !folder.is_empty() {
+                        match twin {
+                            Some(body) => fs::write(top.join("a.txt"), body).unwrap(),
+                            None => fs::remove_file(top.join("a.txt")).unwrap(),
+                        }
+                    }
+                    fs::write(dir.join("a.txt"), "1").unwrap();
+                    git(&top, &["add", "-A"]);
+                    git(&top, &["commit", "-q", "-m", "init"]);
+                    let dir = crate::session::canonical(&dir).unwrap();
+                    let spot = Spot { dir: &dir, home: &home, session: "s", exclude: None };
+                    spot.take("1").unwrap();
+                    fs::write(dir.join("a.txt"), "2").unwrap();
+                    let rewound = spot.rewind("1", false).map(|partly| partly.is_none());
+                    if edited {
+                        fs::write(dir.join("a.txt"), "edited").unwrap();
+                    }
+                    let undone = spot.undo(true).map(|(partly, _)| partly.is_none());
+                    let left = fs::read_to_string(dir.join("a.txt")).unwrap();
+                    fs::remove_dir_all(&root).unwrap();
+                    let at = format!("{folder:?}, {twin:?} at the top, edited {edited}: {undone:?}");
+                    assert!(matches!(rewound, Ok(true)), "{at}: {rewound:?}");
+                    match edited {
+                        true => assert!(matches!(&undone, Err(FilesError::Changed(files)) if files == &["a.txt"]) && left == "edited", "{at}, left {left}"),
+                        false => assert!(matches!(undone, Ok(true)) && left == "2", "{at}, left {left}"),
+                    }
+                }
+            }
+        }
     }
 }

@@ -6,15 +6,18 @@ pub mod tree;
 #[allow(dead_code)]
 pub const STUB: &str = env!("CARGO_BIN_EXE_ely-stub");
 
-/// A new, empty `<repo>/.tmp/<name>-<pid>` directory; it must not exist yet and must resolve inside `.tmp`.
+/// A new, empty `<repo>/.tmp/<name>-<pid>` directory that resolves inside `.tmp`; numbered when an earlier run whose process had this number left one.
 pub fn workdir(name: &str) -> PathBuf {
     let repo = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap();
     let tmp = repo.join(".tmp");
     fs::create_dir_all(&tmp).unwrap();
     let tmp = fs::canonicalize(&tmp).unwrap();
     assert!(tmp.starts_with(&repo) && tmp != repo, ".tmp resolves outside the repo: {}", tmp.display());
-    let dir = tmp.join(format!("{name}-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let base = format!("{name}-{}", std::process::id());
+    let dir = (0..).map(|n| if n == 0 { tmp.join(&base) } else { tmp.join(format!("{base}-{n}")) }).find(|dir| match fs::create_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        made => made.map(|()| true).unwrap(),
+    }).unwrap();
     let dir = fs::canonicalize(&dir).unwrap();
     assert_eq!(dir.parent(), Some(tmp.as_path()), "workdir resolves outside .tmp: {}", dir.display());
     dir

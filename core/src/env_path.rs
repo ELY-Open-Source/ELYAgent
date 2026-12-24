@@ -72,7 +72,8 @@ fn apply_to_process(path: &OsStr) {
     }
 }
 
-fn path_env_key() -> OsString {
+/// The process's own spelling of PATH.
+pub(crate) fn path_env_key() -> OsString {
     #[cfg(windows)]
     {
         std::env::vars_os()

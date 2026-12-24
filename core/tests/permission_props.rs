@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
-use ely::acp::{command, worker_permission};
+use ely::acp::{Cmd, parse, worker_permission};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use serde_json::{Value, json};
@@ -245,7 +245,10 @@ fn expected(input: &Value, shell: &str) -> (Vec<String>, bool) {
     {
         *text = cmd_unescape(text);
     }
-    let words = command(&passed).unwrap().split_whitespace().skip(1).map(str::to_owned).collect();
+    let words = match parse(&passed).unwrap() {
+        Cmd::Shell(text) => text.split_whitespace().skip(1).map(str::to_owned).collect(),
+        Cmd::Argv(words) => words.into_iter().skip(1).collect(),
+    };
     let first = match input.get("command").or_else(|| input.get("CommandLine")).unwrap() {
         Value::String(text) => text.split_whitespace().next().map(str::to_owned),
         Value::Array(parts) => parts[0].as_str().map(str::to_owned),

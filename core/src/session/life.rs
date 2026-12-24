@@ -9,7 +9,7 @@ use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
 use super::disk::{META, save};
-use super::{Live, Meta, Note, SessionError, Sessions, TITLE_MAX, close};
+use super::{Live, Meta, Note, SessionError, Sessions, TITLE_MAX, Working, close};
 use crate::acp::AcpError;
 use crate::protocol::{Pr, Update};
 use crate::store::Status;
@@ -65,10 +65,9 @@ impl Sessions {
         }
         let Some(link) = self.lock().get(&id).map(|s| s.link.clone()) else { return };
         let held = link.lock().await;
-        let agent = self.lock().get_mut(&id).filter(|s| s.turn.is_none() && !s.deleting && !s.asking && s.asks.is_empty()).and_then(|s| s.agent.take());
+        let agent = self.lock().get_mut(&id).filter(|s| s.turn.is_none() && !s.deleting && !s.asking && s.asks.is_empty()).and_then(|s| s.agent.clone());
         if let Some(agent) = agent {
-            agent.conn.stop();
-            close(&agent).await;
+            self.end_agent(&id, &agent).await;
             info!(session = %id, %automation, "automation run's agent ended after its turn");
         }
         drop(held);
@@ -105,7 +104,7 @@ impl Sessions {
     }
 
     /// Names the session from its first turn in a read-only fork; the title stays on any failure and after a rename.
-    pub(super) async fn retitle(self: Arc<Self>, id: String) {
+    pub(super) async fn retitle(self: Arc<Self>, id: String, _working: Working) {
         let answer = match self.followup(&id, TITLE_PROMPT.to_owned(), Vec::new()).await {
             Ok(answer) => answer.text,
             Err(SessionError::Agent(e)) if matches!(e.downcast_ref(), Some(AcpError::NoFork)) => return info!(session = %id, "agent cannot fork; title kept"),

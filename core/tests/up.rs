@@ -23,7 +23,7 @@ fn checked_home(name: &str) -> PathBuf {
     fs::create_dir_all(&tmp).unwrap();
     let tmp = fs::canonicalize(&tmp).unwrap();
     assert!(tmp.starts_with(&repo) && tmp != repo, ".tmp resolves outside the repo: {}", tmp.display());
-    tmp.join(format!("test-home-{name}"))
+    tmp.join(format!("test-home-{name}-{}", std::process::id()))
 }
 
 fn fresh_home(name: &str) -> PathBuf {
@@ -86,8 +86,13 @@ fn up_listens_on_loopback_with_token_logs_autostart_and_stops_on_quit() {
     let _run_key = RunKey;
     let dir = home.join(".config/ely");
     plant_stale_files(&home);
+    // Named like one of Core's temporary files, but the user's: a start deletes nothing.
+    let own = dir.join("notes.2026.12.tmp");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&own, "mine").unwrap();
     let mut core = Core(ely(&home).arg("up").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let info = wait_core_file(&dir.join("core.json"), &mut core);
+    assert_eq!(fs::read_to_string(&own).unwrap(), "mine");
     let port = info["port"].as_u64().unwrap() as u16;
     let token = info["token"].as_str().unwrap();
     assert_eq!(token.len(), 64);

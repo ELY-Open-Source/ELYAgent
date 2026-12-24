@@ -16,12 +16,13 @@ use tokio::sync::{Semaphore, watch};
 use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
+use super::load::last_status;
 use super::{Agent, Live, Meta, Note, SessionError, Sessions, SwarmNotice, canonical, close, new_id, open_session, prompt_file, remove_prompt_file, unrouted, valid_id};
 use crate::acp::{self, AcpError, Connection, Modes, Policy};
 use crate::check::Fit;
 use crate::home;
 use crate::protocol::Role;
-use crate::store::{self, Kind, Status, Thread};
+use crate::store::{Kind, Status, Thread};
 use crate::text;
 use crate::workflow::WorkflowError;
 
@@ -123,27 +124,28 @@ pub(super) fn thread_file(role: &str) -> String {
     format!("{role}.jsonl")
 }
 
-/// Opens one Worker's thread in `home` once `role` is a role name; a thread left running by a previous Core is marked waiting.
-pub(super) fn open_seat(home: &Path, role: &str) -> anyhow::Result<Seat> {
+/// The thread file of `role` in `home` once `role` is a role name.
+pub(super) fn seat_path(home: &Path, role: &str) -> anyhow::Result<PathBuf> {
     ensure!(crate::workflow::word(role), "Worker role {role:?} in {} is not a role name", home.display());
-    let path = home.join(thread_file(role));
-    let mut thread = Thread::open(&path)?;
-    let last = store::read(&path, 0, usize::MAX)?.into_iter().rev().find_map(|e| match e.kind {
-        Kind::Status { status, .. } => Some(status),
-        _ => None,
-    });
-    if last == Some(Status::Running) {
-        thread.append(Kind::Status { status: Status::Waiting, turn: None })?;
-        info!(thread = %path.display(), "Worker thread running in the last Core marked waiting");
-    }
-    Ok(Seat { thread, agent: None, pending: VecDeque::new(), running: false })
+    Ok(home.join(thread_file(role)))
 }
 
-/// Opens each Worker's thread in `home`; a thread left running by a previous Core is marked waiting.
-pub(super) fn seats(home: &Path, workers: &[Worker]) -> anyhow::Result<HashMap<String, Seat>> {
+/// Opens the thread of each of `roles` in `home`, all of them before any is written, then drops their cut lines and marks a thread left running by a previous Core waiting. A role added to a running session goes through here too: only a role without a seat is opened and only threads with a seat are read, so its file has a reader only if it had a seat before, and then its cut line went when that seat was opened.
+pub(super) fn seats<'a>(home: &Path, roles: impl IntoIterator<Item = &'a Role>) -> anyhow::Result<HashMap<String, Seat>> {
+    let mut opened = Vec::new();
+    for role in roles {
+        let path = seat_path(home, &role.name)?;
+        let thread = Thread::open(&path)?;
+        opened.push((role.name.clone(), thread, last_status(&path)? == Some(Status::Running)));
+    }
     let mut seats = HashMap::new();
-    for w in workers {
-        seats.insert(w.role.name.clone(), open_seat(home, &w.role.name)?);
+    for (role, mut thread, running) in opened {
+        thread.drop_cut()?;
+        if running {
+            thread.append(Kind::Status { status: Status::Waiting, turn: None })?;
+            info!(home = %home.display(), %role, "Worker thread running in the last Core marked waiting");
+        }
+        seats.insert(role, Seat { thread, agent: None, pending: VecDeque::new(), running: false });
     }
     Ok(seats)
 }
@@ -156,7 +158,11 @@ fn read_prompt_bytes(path: &Path) -> Result<Option<Vec<u8>>, SessionError> {
     }
 }
 
-fn find_owner(live: &HashMap<String, Live>, dir: &Path) -> Option<String> {
+/// The running session a command from an agent belongs to: `session` when the agent's environment names one, however folders nest, else the nearest one holding `dir`.
+fn find_owner(live: &HashMap<String, Live>, session: Option<&str>, dir: &Path) -> Option<String> {
+    if let Some(id) = session {
+        return live.get(id).filter(|s| !s.deleting && s.meta.status == Status::Running).map(|s| s.meta.id.clone());
+    }
     dir.ancestors()
         .find_map(|at| live.values().find(|s| !s.deleting && s.meta.status == Status::Running && s.meta.dir == at))
         .map(|s| s.meta.id.clone())
@@ -186,22 +192,22 @@ impl Live {
 }
 
 impl Sessions {
-    /// The running session whose directory is `cwd` or its nearest ancestor holding one.
-    pub(super) fn owner(&self, cwd: &Path) -> Result<String, AskError> {
+    /// The running session `find_owner` gives for a command run in `cwd`.
+    pub(super) fn owner(&self, session: Option<&str>, cwd: &Path) -> Result<String, AskError> {
         let dir = canonical(cwd).map_err(|_| AskError::NoSession(cwd.to_owned()))?;
         let live = self.lock();
-        find_owner(&live, &dir).ok_or(AskError::NoSession(dir))
+        find_owner(&live, session, &dir).ok_or(AskError::NoSession(dir))
     }
 
-    /// Registers `ticket` and queues a consult of `role` in the session running in `cwd` under one live lock; the reply is read with `wait`.
-    pub fn ask(self: &Arc<Self>, cwd: &Path, role: &str, ticket: &str, message: String) -> Result<(), AskError> {
+    /// Registers `ticket` and queues a consult of `role` in the session `find_owner` gives under one live lock; the reply is read with `wait`.
+    pub fn ask(self: &Arc<Self>, session: Option<&str>, cwd: &Path, role: &str, ticket: &str, message: String) -> Result<(), AskError> {
         if !valid_id(ticket) {
             return Err(AskError::BadTicket(ticket.to_owned()));
         }
         let dir = canonical(cwd).map_err(|_| AskError::NoSession(cwd.to_owned()))?;
         let (done, rx) = watch::channel(None);
         let mut live = self.lock();
-        let id = find_owner(&live, &dir).ok_or(AskError::NoSession(dir))?;
+        let id = find_owner(&live, session, &dir).ok_or(AskError::NoSession(dir))?;
         let s = live.get_mut(&id).expect("owner found under the same live lock");
         if s.seats.is_empty() {
             return Err(AskError::NotSwarm(id));
@@ -447,7 +453,7 @@ impl Sessions {
             };
             let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
             let (tx, raw) = unbounded_channel();
-            let conn = Connection::start(&decl.command, &decl.worker.args, tx).await?;
+            let conn = Connection::start_for(Some(id), true, &decl.command, &decl.worker.args, tx).await?;
             let mode = decl.worker.mode.as_deref();
             let (res, options) = open_session(&conn, (&meta.dir, worker.acp.as_deref()), Policy::ReadOnly, Modes { main: mode, ..Modes::default() }, [&worker.role.model, &worker.role.level], (None, &BTreeMap::new()), Vec::new()).await;
             self.record_catalog(decl.clone(), cat_ctx, options, false, None);
@@ -586,13 +592,7 @@ impl Sessions {
                     if let Some(r) = next.workers.iter().find(|r| !crate::workflow::word(&r.name)) {
                         return Err(SessionError::Store(anyhow!("Worker role {:?} for {} is not a role name", r.name, home.display())));
                     }
-                    let mut added_seats = HashMap::new();
-                    for r in &next.workers {
-                        if !s.seats.contains_key(&r.name) {
-                            let seat = open_seat(&home, &r.name).map_err(SessionError::Store)?;
-                            added_seats.insert(r.name.clone(), seat);
-                        }
-                    }
+                    let mut added_seats = seats(&home, next.workers.iter().filter(|r| !s.seats.contains_key(&r.name))).map_err(SessionError::Store)?;
                     let mut changed_roles = HashSet::new();
                     let next_workers: Vec<Worker> = next
                         .workers

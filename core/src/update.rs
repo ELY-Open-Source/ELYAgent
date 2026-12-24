@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use tracing::{info, warn};
 
-use crate::protocol::{ErrorKind, Failure, Release};
+use crate::protocol::{ErrorKind, Failure, Release, fail};
 
 const LATEST: &str = "https://api.github.com/repos/ELY-Open-Source/ELYAgent/releases/latest";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -59,10 +59,6 @@ fn parse(version: &str) -> Result<(u64, u64, u64), Failure> {
         return Err(bad());
     }
     Ok(triple)
-}
-
-fn fail(kind: ErrorKind, message: String) -> Failure {
-    Failure { kind, message }
 }
 
 #[cfg(test)]

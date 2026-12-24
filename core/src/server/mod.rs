@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, header};
 use tokio::net::TcpListener;
@@ -17,7 +17,8 @@ use tracing::{error, info};
 use crate::agents::Settings;
 use crate::agents_cache::{CatalogCache, ScanCache};
 use crate::link::{HelperStatus, LinkManager, TailscaleRuntime};
-use crate::protocol::{DeployState, ErrorKind, Failure, LOCAL, Machine};
+use crate::lock;
+use crate::protocol::{DeployState, ErrorKind, Failure, LOCAL, Machine, fail as failure};
 use crate::remote::Remote;
 use crate::session::Sessions;
 use crate::{home, text};
@@ -98,7 +99,7 @@ impl Core {
         let scan_cache = Arc::new(ScanCache::new());
         let catalog_cache = CatalogCache::load(dir);
         sessions.set_caches(path.clone(), scan_cache.clone(), catalog_cache.clone());
-        let link = LinkManager::open(dir)?;
+        let link = LinkManager::open(dir);
         let name = gethostname::gethostname().to_string_lossy().into_owned();
         let (remote_epoch, _) = watch::channel(0u64);
         Ok(Arc::new(Self {
@@ -195,7 +196,7 @@ impl Core {
     }
 
     #[cfg(test)]
-    pub(crate) fn deploy_lock(&self) -> MutexGuard<'_, Option<DeployState>> {
+    pub(crate) fn deploy_lock(&self) -> std::sync::MutexGuard<'_, Option<DeployState>> {
         lock(&self.deploy)
     }
 
@@ -237,10 +238,6 @@ impl Core {
 
 }
 
-fn failure(kind: ErrorKind, message: String) -> Failure {
-    Failure { kind, message }
-}
-
 /// Runs a request's file or process work on the blocking pool; a panic there fails the request.
 async fn blocking<T: Send + 'static>(method: &'static str, work: impl FnOnce() -> Result<T, Failure> + Send + 'static) -> Result<T, Failure> {
     tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
@@ -252,10 +249,6 @@ async fn blocking<T: Send + 'static>(method: &'static str, work: impl FnOnce() -
 /// Compares in time independent of where the first difference is.
 pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Now as Unix milliseconds.

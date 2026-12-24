@@ -2,13 +2,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{Semaphore, broadcast, oneshot, watch};
@@ -31,6 +30,7 @@ mod followup;
 mod goal;
 mod life;
 mod limit;
+mod load;
 #[cfg(test)]
 mod props;
 mod queue;
@@ -43,9 +43,10 @@ use config::{AppliedConfig, open_session};
 
 pub use disk::meta_bytes;
 pub(crate) use disk::{canonical, new_id, now, valid_id};
-use disk::{MAIN, META, PROMPT, Stored, discard, init_home, prompt_file, prune_prompts, reconcile_pending, remove_prompt_file, save, valid_prompt_file};
+use disk::{MAIN, PROMPT, discard, init_home, prompt_file, remove_prompt_file, save};
 pub use goal::{Brief, Progress, Run, SwarmNotice, TasksError};
 pub use life::Attention;
+pub use load::{SKIPPED_BYTES, Skipped};
 pub use queue::Queued;
 pub use rewind::Rewound;
 use goal::Origin;
@@ -60,6 +61,8 @@ pub const META_BYTES: usize = LIST_PAGE_BYTES;
 /// Name of the main thread in the protocol; Worker threads are named by their role.
 pub const MAIN_THREAD: &str = "main";
 const NOTES: usize = 4096;
+/// Least time between two metadata pushes made only for context usage.
+const USAGE_EVERY: Duration = Duration::from_secs(1);
 const TITLE_CHARS: usize = 30;
 /// Longest title in characters, from the first message or `session.update`.
 const TITLE_MAX: usize = 200;
@@ -286,6 +289,8 @@ struct Agent {
     home: acp::Home,
     switched: Mutex<Option<acp::Switch>>,
     owed: Mutex<Vec<acp::Switch>>,
+    /// The task taking in this agent's usage, commands and permission requests.
+    metadata: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Agent {
@@ -299,7 +304,7 @@ impl Agent {
         home: acp::Home,
     ) -> Self {
         let owed = Mutex::new(home.away.iter().filter(|a| a.switched).map(|a| a.back.clone()).collect());
-        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity, home, switched: Mutex::default(), owed }
+        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity, home, switched: Mutex::default(), owed, metadata: Mutex::default() }
     }
 
     /// The agent's own mode for plan or full access, when `permission` is one of them and the agent offers it.
@@ -336,6 +341,8 @@ struct Live {
     started: u64,
     /// Number of the last turn that ended; stop and delete wait on it.
     ended: watch::Sender<u64>,
+    /// Number of the last turn whose own checkpoint work is over, however it went; the limit of a stop counts from there.
+    prepared: watch::Sender<u64>,
     deleting: bool,
     notes: broadcast::Sender<Note>,
     rev: Arc<AtomicU64>,
@@ -391,6 +398,8 @@ struct Live {
     git: Arc<tokio::sync::Mutex<()>>,
     /// A `session.git` write is under way; no turn or rewind starts here or in a folder that overlaps meanwhile.
     git_writing: Arc<AtomicBool>,
+    /// The context usage changed since the last metadata push.
+    usage_owed: bool,
 }
 
 impl Live {
@@ -422,10 +431,12 @@ impl Live {
             checkpoints: Arc::default(),
             git: Arc::default(),
             git_writing: Arc::default(),
+            usage_owed: false,
             agent: None,
             turn: None,
             started: 0,
             ended: watch::Sender::new(0),
+            prepared: watch::Sender::new(0),
             deleting: false,
             notes,
             rev,
@@ -449,6 +460,7 @@ impl Live {
     }
 
     fn publish_meta(&mut self) {
+        self.usage_owed = false;
         self.meta.rev = self.rev.fetch_add(1, Ordering::Relaxed);
         self.notes.send(Note::Session { id: self.meta.id.clone(), meta: Some(Box::new(self.meta.clone())) }).ok();
     }
@@ -472,16 +484,33 @@ impl Live {
         save(root, meta)
     }
 
-    /// Cancels the agent's waiting permission requests, records their end and clears them; the caller saves the metadata.
+    /// Cancels the agent's waiting permission requests, records their end in one write and clears them; when that fails all stay listed. The caller saves the metadata.
     pub(super) fn close_asks(&mut self, outcome: store::Resolution) -> anyhow::Result<()> {
         if let Some(agent) = &self.agent {
             agent.conn.drop_asks(&agent.session, None);
         }
-        for id in std::mem::take(&mut self.meta.permits) {
-            info!(session = %self.meta.id, %id, ?outcome, "permission request closed");
-            self.record(Kind::Permission { id, tool: None, options: Vec::new(), outcome: Some(outcome.clone()) })?;
+        let ids = self.meta.permits.clone();
+        self.end_asks(&ids, outcome)
+    }
+
+    /// Records the end of the listed requests `ids` in one write, then takes them off the list.
+    pub(super) fn end_asks(&mut self, ids: &[String], outcome: store::Resolution) -> anyhow::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
         }
+        let events = self.thread.append_all(ids.iter().map(|id| Kind::Permission { id: id.clone(), tool: None, options: Vec::new(), outcome: Some(outcome.clone()) }).collect())?;
+        info!(session = %self.meta.id, ?ids, ?outcome, "permission requests closed");
+        self.publish(events);
+        self.meta.permits.retain(|p| !ids.contains(p));
         Ok(())
+    }
+
+    /// Takes the agent off the session once `Sessions::end_agent` ended it, first pushing a context usage it reported that no push has shown.
+    pub(super) fn take_agent(&mut self) -> Option<Arc<Agent>> {
+        if self.usage_owed {
+            self.publish_meta();
+        }
+        self.agent.take()
     }
 
     /// Saves the new status before recording it, so the metadata never claims less than the thread shows.
@@ -527,7 +556,7 @@ impl Live {
     }
 }
 
-/// Counts one delete or `session.git` call as under way until dropped; Core does not close while any is.
+/// Counts one delete, `session.git` call or title being generated as under way until dropped; Core does not close while any is.
 #[derive(Debug)]
 pub struct Working(Arc<AtomicUsize>);
 
@@ -562,6 +591,8 @@ pub struct Sessions {
     /// Checked each time an agent starts, so a turn never runs an agent or model the settings no longer allow.
     settings: Mutex<Settings>,
     live: Mutex<HashMap<String, Live>>,
+    /// Sessions not opened at startup, as many as a hello carries, and how many more there are.
+    skipped: (Vec<Skipped>, u64),
     notes: broadcast::Sender<Note>,
     /// Consults asked with `ely ask`, by ticket.
     tickets: Mutex<HashMap<String, swarm::Ticket>>,
@@ -571,23 +602,8 @@ pub struct Sessions {
     rev: Arc<AtomicU64>,
     /// Set once Core agreed to stop; no turn starts after it.
     closing: AtomicBool,
-    /// Deletes and `session.git` calls under way, also after their session left `live`.
+    /// Deletes, `session.git` calls and titles under way, also after their session left `live`.
     working: Arc<AtomicUsize>,
-}
-
-/// Ids of permission requests in the thread with no recorded end, in order.
-fn unanswered(events: &[store::Event]) -> Vec<String> {
-    let mut open: Vec<String> = Vec::new();
-    for e in events {
-        if let Kind::Permission { id, outcome, .. } = &e.kind {
-            match outcome {
-                None if !open.contains(id) => open.push(id.clone()),
-                None => {}
-                Some(_) => open.retain(|o| o != id),
-            }
-        }
-    }
-    open
 }
 
 /// The leading commands whose JSON array fits COMMANDS_BYTES; the rest are dropped with a warning.
@@ -611,19 +627,11 @@ fn title(text: &str) -> String {
     first.chars().take(TITLE_MAX).collect::<String>().trim_end().to_owned()
 }
 
-/// The seq of the last turn end among a thread's `(seq, status)`: the first status after the last Running, as a later one (a Goal switch, a restart's alignment after that end) ends no turn; with no Running, the last status.
-fn turn_end(statuses: &[(u64, Status)]) -> Option<u64> {
-    match statuses.iter().rposition(|(_, s)| *s == Status::Running) {
-        Some(start) => statuses.get(start + 1).map(|(seq, _)| *seq),
-        None => statuses.last().map(|(seq, _)| *seq),
-    }
-}
-
 impl Sessions {
-    /// Loads every session under `root`; running sessions of a previous Core become waiting.
+    /// Loads every session under `root`; running sessions of a previous Core become waiting, and one that cannot be read is skipped.
     pub fn open(root: &Path, settings: Settings) -> anyhow::Result<Arc<Self>> {
         fs::create_dir_all(root).with_context(|| format!("create {}", root.display()))?;
-        let mut live = HashMap::new();
+        let (mut live, mut skipped) = (HashMap::new(), Vec::new());
         let notes = broadcast::Sender::new(NOTES);
         let rev = Arc::new(AtomicU64::new(1));
         for entry in fs::read_dir(root).with_context(|| format!("list {}", root.display()))? {
@@ -634,126 +642,23 @@ impl Sessions {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            ensure!(valid_id(&name), "{} is not a session directory name", dir.display());
-            let meta_path = dir.join(META);
-            match fs::symlink_metadata(&meta_path) {
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    discard(&dir)?;
-                    warn!(dir = %dir.display(), "session directory without session.json removed");
-                    continue;
-                }
-                Err(e) => return Err(e).with_context(|| format!("stat {}", meta_path.display())),
-                Ok(m) => ensure!(m.is_file(), "{} is not a regular file", meta_path.display()),
-            }
-            let body = fs::read(&meta_path).with_context(|| format!("read {}", meta_path.display()))?;
-            let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&body).with_context(|| format!("parse {}", meta_path.display()))?;
-            meta.run = run;
-            meta.commands = cap_commands(&meta.id, std::mem::take(&mut meta.commands));
-            let size = meta_bytes(&meta).context("encode session")?;
-            ensure!(size <= META_BYTES, "{} holds {size} bytes of session metadata, over {META_BYTES}", meta_path.display());
-            if let Some(pf) = meta.run.prompt_file.as_deref() {
-                ensure!(valid_prompt_file(pf), "{} holds invalid prompt_file {:?}", dir.display(), pf);
-            }
-            if meta.workflow.is_some() && !meta.run.had_swarm && meta.run.swarm_notice.is_none() {
-                if meta.acp.is_some() {
-                    meta.run.had_swarm = true;
-                } else {
-                    meta.run.swarm_notice = SwarmNotice::Workflow;
-                }
-            }
-            meta.rev = rev.fetch_add(1, Ordering::Relaxed);
-            ensure!(meta.id == name, "{} holds session id {}", dir.display(), meta.id);
-            let mut thread = Thread::open(&dir.join(MAIN))?;
-            let mut events = store::read(&dir.join(MAIN), 0, usize::MAX)?;
-            reconcile_pending(&mut thread, &meta, &mut events)?;
-            if !meta.run.renamed && !meta.run.titled {
-                let first = events.iter().find_map(|e| match &e.kind {
-                    Kind::User { text, .. } => Some(text.as_str()),
-                    _ => None,
-                });
-                meta.title = title(first.unwrap_or(&meta.title));
-            }
-            if events.is_empty() {
-                drop(thread);
-                discard(&dir)?;
-                warn!(dir = %dir.display(), "session without any event removed");
+            if !valid_id(&name) {
+                warn!(path = %dir.display(), "not a session directory; skipped");
                 continue;
             }
-            rewind::settle(root, root.parent().unwrap_or(root), &mut meta)?;
-            prune_prompts(&dir, prompt_file(&meta));
-            let last = events.iter().rev().find_map(|e| match e.kind {
-                Kind::Status { status, .. } => Some(status),
-                _ => None,
-            });
-            let seats = swarm::seats(&dir, &meta.workers)?;
-            let mut session = Live::new(meta, thread, seats, notes.clone(), rev.clone());
-            for id in unanswered(&events) {
-                let outcome = match session.meta.run.chosen.get(&id) {
-                    Some(option) => store::Resolution::Chosen(option.clone()),
-                    None => store::Resolution::Rejected,
-                };
-                info!(session = %name, permission = %id, ?outcome, "permission request of the last Core closed");
-                session.record(Kind::Permission { id, tool: None, options: Vec::new(), outcome: Some(outcome) })?;
-            }
-            if !session.meta.permits.is_empty() || !session.meta.run.chosen.is_empty() {
-                session.meta.permits.clear();
-                session.meta.run.chosen.clear();
-                save(root, &session.meta)?;
-            }
-            let mut statuses: Vec<(u64, Status)> = events.iter().filter_map(|e| if let Kind::Status { status, .. } = e.kind { Some((e.seq, status)) } else { None }).collect();
-            let last_end = turn_end(&statuses);
-            let started = events.iter().rev().find_map(|e| match e.kind {
-                Kind::Status { status: Status::Running, turn: Some(t) } if t == session.meta.run.turns => Some(e.seq),
-                _ => None,
-            });
-            let this_turn = started.or(session.meta.run.pending_seq).or(session.meta.ended.map(|e| e + 1));
-            match (session.meta.status, last) {
-                (Status::Running, Some(end)) if end != Status::Running && this_turn.is_some_and(|t| last_end >= Some(t)) => {
-                    session.meta.status = end;
-                    session.meta.retry_at = None;
-                    session.meta.run.pending_seq = None;
-                    session.meta.attention = life::after_restart(end, &session.meta);
-                    save(root, &session.meta)?;
-                    info!(session = %name, status = ?end, attention = ?session.meta.attention, "turn end the thread holds taken over by session.json");
-                }
-                (Status::Running, _) => {
-                    session.meta.run.resume_at = session.meta.retry_at.take().filter(|_| session.meta.goal);
-                    session.meta.run.pending_seq = None;
-                    session.meta.run.resume = session.meta.goal;
-                    session.meta.attention = (!session.meta.run.resume).then_some(Attention::Input);
-                    if started.is_none() && session.meta.run.turns > 0 {
-                        statuses.push((session.thread.next_seq(), Status::Running));
-                        session.record(Kind::Status { status: Status::Running, turn: Some(session.meta.run.turns) })?;
-                        info!(session = %name, turn = session.meta.run.turns, "start of the turn the last Core ran recorded");
-                    }
-                    statuses.push((session.thread.next_seq(), Status::Waiting));
-                    session.set_status(root, Status::Waiting)?;
-                    info!(session = %name, goal = session.meta.goal, resume = session.meta.run.resume, "running session from the last Core marked waiting");
-                }
-                (status, last) => {
-                    if session.meta.retry_at.is_some() {
-                        session.meta.retry_at = None;
-                        save(root, &session.meta)?;
-                    }
-                    if last.is_some_and(|s| s != status) {
-                        statuses.push((session.thread.next_seq(), status));
-                        session.record(Kind::Status { status, turn: None })?;
-                        info!(session = %name, ?status, "thread status aligned with session.json");
-                    }
+            match load::load(root, &name, &notes, &rev) {
+                Ok(Some(session)) => drop(live.insert(name, session)),
+                Ok(None) => {}
+                Err(e) => {
+                    error!(session = %name, error = %format!("{e:#}"), "session not opened; its files are left as they are");
+                    skipped.push(Skipped::new(name, &e));
                 }
             }
-            let ended = turn_end(&statuses);
-            if ended != session.meta.ended || session.meta.seen.is_none() {
-                session.meta.seen = session.meta.seen.or(ended).or(Some(0));
-                session.meta.ended = ended;
-                save(root, &session.meta)?;
-                info!(session = %name, ?ended, seen = ?session.meta.seen, "last turn end taken from the thread");
-            }
-            live.insert(name, session);
         }
-        info!(root = %root.display(), sessions = live.len(), "sessions loaded");
+        skipped.sort_by(|a, b| a.id.cmp(&b.id));
+        info!(root = %root.display(), sessions = live.len(), skipped = skipped.len(), "sessions loaded");
         let data = root.parent().with_context(|| format!("{} has no parent directory", root.display()))?.to_owned();
-        Ok(Arc::new(Self { root: root.to_owned(), data, home: Mutex::default(), settings: Mutex::new(settings), live: Mutex::new(live), notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
+        Ok(Arc::new(Self { root: root.to_owned(), data, home: Mutex::default(), settings: Mutex::new(settings), live: Mutex::new(live), skipped: load::cap(skipped)?, notes, tickets: Mutex::default(), caches: Mutex::default(), rev, closing: AtomicBool::new(false), working: Arc::default() }))
     }
 
     /// Sets the home whose `.claude/skills` and `.agents/skills` hold the user's skills.
@@ -786,10 +691,10 @@ impl Sessions {
         self.notes.send(note).ok();
     }
 
-    /// Stops new turns, rewinds, deletes and `session.git` calls and returns true unless a session runs a turn, waits to retry one, rewinds, or has a running or queued Worker, or a delete or `session.git` call is under way; checked and set under one live lock.
+    /// Stops new turns, follow-ups, rewinds, deletes and `session.git` calls and returns true unless a session runs a turn, waits to retry one, rewinds, or has a running or queued follow-up or Worker, or a delete, `session.git` call or title is under way; checked and set under one live lock.
     pub fn close_if_idle(&self) -> bool {
         let live = self.lock();
-        let busy = |s: &Live| s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || s.seats.values().any(swarm::Seat::busy);
+        let busy = |s: &Live| s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || s.asking || !s.asks.is_empty() || s.seats.values().any(swarm::Seat::busy);
         if self.working.load(Ordering::SeqCst) > 0 || live.values().any(busy) {
             return false;
         }
@@ -797,10 +702,20 @@ impl Sessions {
         true
     }
 
-    /// Counts a delete or `session.git` call as under way; called under the live lock after the closing check, so close_if_idle sees it.
+    /// Counts a delete, `session.git` call or title as under way; called under the live lock while Core is not closing, so close_if_idle sees it.
     fn work(&self) -> Working {
         self.working.fetch_add(1, Ordering::SeqCst);
         Working(self.working.clone())
+    }
+
+    /// The first sessions not opened at startup, in id order, up to SKIPPED_BYTES of JSON.
+    pub fn skipped(&self) -> &[Skipped] {
+        &self.skipped.0
+    }
+
+    /// How many more were not opened than `skipped` holds.
+    pub fn skipped_more(&self) -> u64 {
+        self.skipped.1
     }
 
     /// Sessions in id order.
@@ -934,6 +849,25 @@ fn busy(live: &HashMap<String, Live>, dir: &Path, id: &str, nested: bool) -> Res
     match live.values().find(|s| s.meta.id != id && blocks(s)) {
         Some(other) => Err(SessionError::DirBusy { dir: other.meta.dir.clone(), session: other.meta.id.clone() }),
         None => Ok(()),
+    }
+}
+
+impl Sessions {
+    /// Ends the session's `agent` and takes it off once every report it had sent is taken in; called with the session's `link` held, so no turn or follow-up takes the ending agent, and without the live lock, which the reports need.
+    async fn end_agent(&self, id: &str, agent: &Arc<Agent>) {
+        agent.conn.stop();
+        close(agent).await;
+        // The task ends once the channel closes, which this makes sure of even if the connection's own end did not.
+        agent.conn.undeliver(&agent.session);
+        let task = agent.metadata.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = task
+            && let Err(e) = task.await
+        {
+            error!(session = %id, error = %e, "agent metadata task failed; its last reports may be lost");
+        }
+        if let Some(s) = self.lock().get_mut(id).filter(|s| s.agent.as_ref().is_some_and(|a| Arc::ptr_eq(a, agent))) {
+            s.take_agent();
+        }
     }
 }
 

@@ -84,6 +84,8 @@ async fn t112_due_automations_run_once_wait_for_a_busy_folder_and_record_failure
     client.ok("automations.delete", json!({"id": A})).await;
     let kept_runs = client.ok("sessions.list", json!({})).await["sessions"].as_array().unwrap().clone();
     let (_, orphan) = post(port, "/api/automations", Some(TOKEN), &json!({"op": "create", "session": a["id"], "name": "copy", "prompt": "p", "rule": {"kind": "every", "minutes": 5}})).await;
+    // Core still runs; a session at work would write in the folder while it is deleted.
+    sessions_until(&mut client, |l| l.iter().all(|m| m["status"] != "running")).await;
     drop(client);
     fs::remove_dir_all(&root).unwrap();
 

@@ -108,6 +108,15 @@ struct Script {
     /// Declare image and resource prompts, an `ely-login` authenticate method and an `ely-terminal` terminal login; send a `review` command after `session/new`, a thought, a two-step plan, 120/1000 context usage and an image link before each reply, and 240/1000 usage 200 ms after it.
     #[arg(long)]
     rich: bool,
+    /// Before each reply, report context usage 1 to N of 1000 times the prompt's number, each twice.
+    #[arg(long, default_value_t = 0)]
+    usage: u64,
+    /// Wait this many milliseconds after each `--usage` report.
+    #[arg(long, default_value_t = 0)]
+    usage_gap: u64,
+    /// Before each reply, offer the same N slash commands.
+    #[arg(long, default_value_t = 0)]
+    commands: usize,
     /// Append `[cfg: <model>/<level>]` to each reply when `--config-models` is set.
     #[arg(long)]
     report_config: bool,
@@ -186,6 +195,24 @@ struct Script {
     /// Setting `thought_level` also moves the model back to the first one.
     #[arg(long)]
     level_resets_model: bool,
+    /// A fork starts on the first model and its default level instead of its session's.
+    #[arg(long)]
+    fork_defaults: bool,
+    /// With `--mode-option`, a fork offers the `mode` option too, on `default`.
+    #[arg(long)]
+    fork_mode: bool,
+    /// A fork's opening options leave the model out; replies to `session/set_config_option` show it.
+    #[arg(long)]
+    fork_hides_model: bool,
+    /// Replies to `session/set_config_option` of a fork leave the model out too.
+    #[arg(long, requires = "fork_hides_model")]
+    fork_never_shows_model: bool,
+    /// A fork starts on this model and its default level instead of its session's.
+    #[arg(long)]
+    fork_on: Option<String>,
+    /// Setting `thought_level` in a fork moves it to the other of two models.
+    #[arg(long)]
+    fork_level_moves: bool,
     /// After answering the Nth prompt, send a `ConfigOptionUpdate` with no options.
     #[arg(long)]
     empty_on: Option<u32>,
@@ -320,6 +347,8 @@ async fn main() -> Result<(), Error> {
     let cfg_models = if script.models_after_set.is_empty() { script.config_models.clone() } else { script.models_after_set.clone() };
     let (new_levels_only, load_levels_only, cfg_levels_only, fork_levels_only) = (script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone(), script.levels_only.clone());
     let (cfg_load, new_load, sticky_level, mode_resets_model, level_resets_model) = (script.load.clone(), script.load.clone(), script.sticky_level, script.mode_resets_model, script.level_resets_model);
+    let (fork_defaults, fork_mode, fork_hides_model, fork_on) = (script.fork_defaults, script.fork_mode, script.fork_hides_model, script.fork_on.clone());
+    let (fork_never_shows_model, fork_level_moves) = (script.fork_never_shows_model, script.fork_level_moves);
     let (rich, mcp_caps) = (script.rich, script.mcp_caps);
     let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
     let (new_gate, fork_gate) = (script.new_gate.clone(), script.fork_gate.clone());
@@ -551,6 +580,7 @@ async fn main() -> Result<(), Error> {
                     if slow_config > 0 {
                         tokio::time::sleep(Duration::from_secs(slow_config)).await;
                     }
+                    let forked = cfg_state.forks.lock().unwrap_or_else(|e| e.into_inner()).contains(&sid);
                     let (opts, cur_m, cur_l) = {
                         let mut map = cfg_state.configs.lock().unwrap_or_else(|e| e.into_inner());
                         let first = if cfg_levels_only.is_some() { String::new() } else { first_model_id(&cfg_models) };
@@ -574,6 +604,9 @@ async fn main() -> Result<(), Error> {
                                     return responder.respond_with_error(Error::invalid_params().data(format!("unsupported thought_level: {val}")));
                                 }
                                 entry.1 = val;
+                                if fork_level_moves && forked && let Some(other) = cfg_models.iter().map(|m| m.split(':').next().unwrap_or(m)).find(|m| *m != entry.0) {
+                                    entry.0 = other.to_owned();
+                                }
                                 if level_resets_model {
                                     entry.0 = first.clone();
                                 }
@@ -595,6 +628,7 @@ async fn main() -> Result<(), Error> {
                             }
                         }
                         let mut opts = stub_config(&cfg_models, cfg_levels_only.as_deref(), &entry.0, &entry.1);
+                        opts.retain(|o| !(fork_never_shows_model && forked && o.id.to_string() == "model"));
                         if let Some(moved) = &cfg_mode_option {
                             let mut modes = cfg_state.modes.lock().unwrap_or_else(|e| e.into_inner());
                             if request.config_id.to_string() != "mode" && !mode_resets_model {
@@ -635,8 +669,15 @@ async fn main() -> Result<(), Error> {
                 info!(main = %request.session_id, fork = %id, "session forked");
                 let mut resp = ForkSessionResponse::new(id.clone());
                 let mut configs = fork_state.configs.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((model, level)) = configs.get(&request.session_id.to_string()).cloned() {
-                    resp = resp.config_options(stub_config(&fork_models, fork_levels_only.as_deref(), &model, &level));
+                if let Some((mut model, mut level)) = configs.get(&request.session_id.to_string()).cloned() {
+                    if fork_defaults || fork_on.is_some() {
+                        model = fork_on.clone().unwrap_or_else(|| first_model_id(&fork_models));
+                        level = model_levels(&fork_models, &model).0;
+                    }
+                    let mut options = stub_config(&fork_models, fork_levels_only.as_deref(), &model, &level);
+                    options.extend(fork_mode.then(|| mode_option("default")));
+                    options.retain(|o| !fork_hides_model || o.id.to_string() != "model");
+                    resp = resp.config_options(options);
                     configs.insert(id, (model, level));
                 }
                 drop(configs);

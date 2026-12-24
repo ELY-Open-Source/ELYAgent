@@ -217,3 +217,44 @@ fn i31_a_check_turn_ends_within_its_limit_events_and_drain_included() {
         }
     }
 }
+
+/// I31 (B649), exhaustive over what is at blocked.txt: a missing file reads as nothing written, text reads as it is, and anything else fails the check with its cause.
+#[test]
+fn i31_blocked_txt_reads_as_missing_only_when_it_is() {
+    let root = crate::repo_tmp("check-blocked-states");
+    let states = [("missing", Some("")), ("empty", Some("")), ("text", Some("n 1 2\né")), ("a folder", None), ("not UTF-8", None)].into_iter();
+    #[cfg(unix)]
+    let states = states.chain([("a link to itself", None), ("under a file", None), ("a link to text", Some("linked"))]);
+    let mut seen = 0;
+    for (state, want) in states {
+        let dir = root.join(state);
+        let file = dir.join("blocked.txt");
+        std::fs::create_dir(&dir).unwrap();
+        match state {
+            "missing" => {}
+            "a folder" => std::fs::create_dir(&file).unwrap(),
+            "not UTF-8" => std::fs::write(&file, b"n 1 \xff").unwrap(),
+            #[cfg(unix)]
+            "a link to itself" => std::os::unix::fs::symlink("blocked.txt", &file).unwrap(),
+            #[cfg(unix)]
+            "a link to text" => {
+                std::fs::write(dir.join("text"), "linked").unwrap();
+                std::os::unix::fs::symlink("text", &file).unwrap();
+            }
+            #[cfg(unix)]
+            "under a file" => {
+                std::fs::remove_dir(&dir).unwrap();
+                std::fs::write(&dir, "").unwrap();
+            }
+            _ => std::fs::write(&file, want.unwrap()).unwrap(),
+        }
+        match (blocked(&dir), want) {
+            (Ok(got), Some(want)) => assert_eq!(got, want, "{state}"),
+            (Err(why), None) => assert!(why.starts_with("blocked.txt: ") && why.len() > 13, "{state}: {why}"),
+            (got, want) => panic!("{state}: {got:?}, not {want:?}"),
+        }
+        seen += 1;
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(seen, if cfg!(unix) { 8 } else { 5 });
+}

@@ -48,6 +48,9 @@ struct MockState {
     status_delay_ms: u64,
     #[serde(default)]
     fail_login: bool,
+    /// Exit as soon as the port is reported, after noting the start in `starts`.
+    #[serde(default)]
+    exit_once_started: bool,
 }
 
 #[derive(Serialize)]
@@ -200,10 +203,16 @@ async fn main() {
         .route("/login", post(login))
         .route("/api/machines", get(machines))
         .route("/api/m/{id}", get(tunnel))
-        .with_state(state);
+        .with_state(state.clone());
 
     println!("{}", json!({ "port": port, "host": "ely-stub" }));
 
+    if state.read().exit_once_started {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let mut starts = fs::OpenOptions::new().create(true).append(true).open(state.dir.join("starts")).unwrap();
+        std::io::Write::write_all(&mut starts, format!("{at}\n").as_bytes()).unwrap();
+        return;
+    }
     tokio::select! {
         _ = axum::serve(listener, app) => {}
         _ = eof_rx => {}

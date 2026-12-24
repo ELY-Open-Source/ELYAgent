@@ -6,6 +6,9 @@ use tracing::{debug, info, warn};
 
 use crate::acp::event::AcpError;
 
+/// Names the Ely session a process works for.
+pub const SESSION_ENV: &str = "ELY_SESSION";
+
 /// Directory holding the running `ely` binary, if present beside the current executable.
 fn ely_bin_dir() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
@@ -38,26 +41,20 @@ pub(super) fn prepend_path(dir: &Path, existing: Option<&OsStr>) -> Option<Strin
     }
 }
 
-fn path_env_key() -> String {
-    #[cfg(windows)]
-    {
-        std::env::vars_os()
-            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-            .and_then(|(k, _)| k.into_string().ok())
-            .unwrap_or_else(|| "PATH".to_owned())
-    }
-    #[cfg(not(windows))]
-    {
-        "PATH".to_owned()
-    }
-}
-
 pub(super) fn is_npx(program: &str) -> bool {
     let stem = std::path::Path::new(program).file_stem().and_then(|s| s.to_str()).unwrap_or(program);
     stem.eq_ignore_ascii_case("npx")
 }
 
 pub fn spawn(command: &[String]) -> Result<AcpAgent, AcpError> {
+    spawn_for(None, false, command)
+}
+
+/// Keeps cmd, and programs that look one up as cmd does, from running a program of the current folder that is named without a path.
+const PATH_ONLY: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// `spawn` with `ELY_SESSION` naming the Ely session the agent works for, which the `ely` commands its shell runs send to Core. On Windows a `worker`, whose read-only git commands are approved by their name, runs no `git.bat` of the folder it reads; other agents keep cmd's own lookup, since the user's batch files may call one another by bare name.
+pub(super) fn spawn_for(session: Option<&str>, worker: bool, command: &[String]) -> Result<AcpAgent, AcpError> {
     let (program, args) = command.split_first().ok_or_else(|| AcpError::NotFound(String::new()))?;
     let resolved = which::which(program).map_err(|e| {
         warn!(%program, error = %e, "agent executable not resolved");
@@ -68,10 +65,16 @@ pub fn spawn(command: &[String]) -> Result<AcpAgent, AcpError> {
     if is_npx(program) {
         config = config.env("npm_config_prefer_offline", "true");
     }
+    if let Some(id) = session {
+        config = config.env(SESSION_ENV, id);
+    }
+    if cfg!(windows) && worker {
+        config = config.env(PATH_ONLY, "1");
+    }
     if let Some(dir) = ely_bin_dir()
         && let Some(path) = prepend_path(&dir, std::env::var_os("PATH").as_deref())
     {
-        config = config.env(path_env_key(), path);
+        config = config.env(crate::env_path::path_env_key().to_string_lossy(), path);
     }
     let agent = AcpAgent::new(config);
     Ok(agent.with_debug(|line, direction| {

@@ -6,7 +6,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "check": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 test/props.test.mjs test/hub.test.mjs test/day.test.mjs"
+    "test": "node --test --test-concurrency=1 test/props.test.mjs test/hub.test.mjs test/limits.test.mjs test/day.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261209.1",

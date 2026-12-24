@@ -232,7 +232,7 @@ async fn t109_a_stdio_server_that_never_answers_times_out_with_its_stderr() {
     crate::write_script(&script, body);
     let server = McpServer { command: Some(script.display().to_string()), ..McpServer::default() };
     let start = std::time::Instant::now();
-    let failed = check::stdio(&server, std::time::Duration::from_secs(2)).await;
+    let failed = check::stdio(&server, std::time::Duration::from_secs(2), &check::secrets(&server, &[])).await;
     let took = start.elapsed();
     fs::remove_dir_all(&d).unwrap();
     assert!(matches!(&failed, Err(m) if m.contains("no answer within 2 s") && m.contains("waiting-on-stderr")), "{failed:?}");
@@ -242,7 +242,7 @@ async fn t109_a_stdio_server_that_never_answers_times_out_with_its_stderr() {
 #[test]
 fn t109_masking_covers_every_form_and_a_cut_tail() {
     let server = McpServer { env: BTreeMap::from([("K".into(), " a\"b ".into())]), headers: BTreeMap::from([("H".into(), "tok".into())]), ..McpServer::default() };
-    let forms = check::secrets(&server);
+    let forms = check::secrets(&server, &[]);
     assert_eq!(check::masked("x a\"b y", 0, &forms), "x••••••y", "the value as written, spaces included");
     assert_eq!(check::masked(r#"{"m":"a\"b"}"#, 0, &forms), r#"{"m":"••••••"}"#);
     assert_eq!(check::masked("toktok-tok", 0, &forms), "••••••-••••••");
@@ -264,7 +264,7 @@ fn t109_overlapping_secrets_are_masked_and_a_blank_command_is_refused() {
 #[test]
 fn t139a_a_secret_inside_a_url_is_masked() {
     let server = McpServer { url: Some("http://h/sse".into()), headers: BTreeMap::from([("Authorization".into(), "Bearer abc123".into())]), ..McpServer::default() };
-    let secrets = check::secrets(&server);
+    let secrets = check::secrets(&server, &[]);
     let base = url::Url::parse("http://h/sse").unwrap();
     for echoed in ["/messages?token=Bearer abc123", "/Bearer abc123/m", "/m#Bearer abc123", "//Bearer abc123@h/m"] {
         let joined = base.join(echoed).unwrap();
@@ -289,7 +289,7 @@ async fn t139a_a_passed_check_stops_reading_stderr() {
     let server = McpServer { command: Some(script.display().to_string()), ..McpServer::default() };
     let metrics = tokio::runtime::Handle::current().metrics();
     let before = metrics.num_alive_tasks();
-    let passed = check::stdio(&server, std::time::Duration::from_secs(10)).await;
+    let passed = check::stdio(&server, std::time::Duration::from_secs(10), &[]).await;
     let start = std::time::Instant::now();
     while metrics.num_alive_tasks() > before && start.elapsed() < std::time::Duration::from_secs(2) {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -308,7 +308,7 @@ async fn t109_a_failed_check_shows_only_the_last_4096_bytes_of_stderr() {
     let script = d.join("loud.sh");
     crate::write_script(&script, "#!/bin/sh\nhead -c 4100 /dev/zero | tr '\\0' x >&2\nprintf END >&2\nsleep 30\n");
     let server = McpServer { command: Some(script.display().to_string()), env: BTreeMap::from([("K".into(), "0123456789".into())]), ..McpServer::default() };
-    let failed = check::stdio(&server, std::time::Duration::from_secs(2)).await;
+    let failed = check::stdio(&server, std::time::Duration::from_secs(2), &check::secrets(&server, &[])).await;
     fs::remove_dir_all(&d).unwrap();
     let stderr = failed.as_ref().err().and_then(|m| m.split_once('\n')).map(|(_, tail)| tail.to_owned()).unwrap_or_default();
     assert!(stderr.len() == 4096 && stderr.ends_with("END"), "{} bytes: {failed:?}", stderr.len());
@@ -352,4 +352,83 @@ fn t131_a_save_on_a_revision_the_file_has_left_is_refused() {
     let mut bytes_only = std::hash::DefaultHasher::new();
     std::hash::Hasher::write(&mut bytes_only, b"");
     assert_ne!(empty, format!("{:016x}", std::hash::Hasher::finish(&bytes_only)), "the revision carries Core's version, so a save from a page another Core build listed is refused");
+}
+
+/// Where a server can name a variable: its transport and the field with `${K}` in it.
+const PLACES: [(&str, &str); 12] = [
+    ("command", "${K}"),
+    ("args", "--key=${K}"),
+    ("env", "Bearer ${K}"),
+    ("headers", "Bearer ${K}"),
+    ("url", "http://h/mcp?key=${K}"),
+    ("url", "http://h/a/${K}/mcp"),
+    ("url", "http://h/mcp#${K}"),
+    ("url", "http://${K}@h/mcp"),
+    ("url", "http://u:${K}@h/mcp"),
+    ("url", "http://${K}.example/mcp"),
+    ("url", "http://${K}"),
+    ("url", "${K}"),
+];
+
+fn naming(field: &str, text: &str) -> McpServer {
+    let (text, one) = (text.to_owned(), |v: &str| BTreeMap::from([("X".to_owned(), v.to_owned())]));
+    let http = McpServer { kind: Some(McpKind::Http), url: Some("http://h/mcp".to_owned()), ..McpServer::default() };
+    let stdio = McpServer { command: Some("c".to_owned()), ..McpServer::default() };
+    match field {
+        "command" => McpServer { command: Some(text), ..stdio },
+        "args" => McpServer { args: vec![text], ..stdio },
+        "env" => McpServer { env: one(&text), ..stdio },
+        "headers" => McpServer { headers: one(&text), ..http },
+        _ => McpServer { url: Some(text), ..http },
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// T206: wherever a server names a variable, its value shows in no text that holds the filled-in server, as written, as JSON or as a URL parser writes it.
+    #[test]
+    fn a_variables_value_is_masked_from_every_field(place in prop::sample::select(PLACES.to_vec()), before in "[ -~é]{0,6}", after in "[ -~é]{0,6}") {
+        let whole = place.1 == "${K}" && place.0 == "url";
+        let value = if whole { format!("http://h/{before}?k=zQ9x7{after}") } else { format!("{before}zQ9x7{after}") };
+        let prepared = check::prepared(&naming(place.0, place.1), &|_| Some(value.clone()));
+        prop_assume!(prepared.is_ok());
+        let (server, secrets) = prepared.unwrap();
+        let mut texts: Vec<String> = [&server.command, &server.url].into_iter().flatten().chain(&server.args).chain(server.env.values()).chain(server.headers.values()).cloned().collect();
+        texts.extend(texts.clone().iter().map(|t| serde_json::to_string(t).unwrap()));
+        if let Some(url) = server.url.as_deref().and_then(|u| url::Url::parse(u).ok()) {
+            texts.push(format!("error sending request for url ({url})"));
+            texts.push(format!("GET {}", &url[url::Position::BeforePath..url::Position::AfterQuery]));
+        }
+        for text in texts {
+            let shown = check::masked(&text, 0, &secrets);
+            prop_assert!(!shown.to_lowercase().contains("zq9x7"), "{:?} in {:?}: {} shown as {}", value, place, text, shown);
+        }
+    }
+}
+
+/// T206: a server that refuses with the request it got and a command that repeats its arguments give the page no variable's value.
+#[tokio::test]
+async fn a_check_returns_no_variable_a_server_echoes() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = vec![0; 8192];
+            let n = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..n]).into_owned();
+            let line = request.lines().next().unwrap_or_default().to_owned();
+            stream.write_all(format!("HTTP/1.1 500 No\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}", line.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let http = McpServer { kind: Some(McpKind::Http), url: Some(format!("http://127.0.0.1:{port}/mcp?key=${{K}}")), ..McpServer::default() };
+    let git = McpServer { command: Some("git".to_owned()), args: vec!["${K}".to_owned()], ..McpServer::default() };
+    let mut shown = Vec::new();
+    for server in [http, git] {
+        let (server, secrets) = check::prepared(&server, &|_| Some("zQ9 x7".to_owned())).unwrap();
+        shown.push(check::probe("s", &server, &secrets).await.unwrap_err().to_string());
+    }
+    assert!(shown[0].contains("HTTP 500") && shown[1].contains("not a git command"), "{shown:?}");
+    assert!(shown.iter().all(|s| s.contains(MASK) && !s.contains("zQ9")), "{shown:?}");
 }

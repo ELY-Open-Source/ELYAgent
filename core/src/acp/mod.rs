@@ -2,9 +2,9 @@ mod client;
 pub mod event;
 mod permission;
 
-pub use client::{Away, Connection, Home, Modes, PLAN, Policy, Session, Switch, Turn, spawn};
+pub use client::{Away, Connection, Home, Modes, PLAN, Policy, SESSION_ENV, Session, Switch, Turn, spawn};
 pub use event::{AcpError, Ask, Auth, Caps, Choice, Command, Event, Media, Part, Permit, Step, Tool};
-pub use permission::{Cmd, approve, command, git_status, parse, worker_permission};
+pub use permission::{Cmd, approve, parse, worker_permission};
 
 use std::time::Duration;
 

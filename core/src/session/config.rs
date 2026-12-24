@@ -168,23 +168,60 @@ async fn apply_one(
     }
 }
 
-/// Sets a follow-up fork to `model`, then `level`; a level that moves the picked model off fails the follow-up.
-pub(super) async fn pick(conn: &Connection, fork: &str, mut config: Vec<SessionConfigOption>, model: Option<&str>, level: Option<&str>) -> Result<(), AcpError> {
-    if let Some(model) = model {
-        let (set, next) = apply_one(conn, fork, config, SessionConfigOptionCategory::Model, model).await;
+/// The model a follow-up without a pick runs on: the session's own, else the agent's default as recorded or, unrecorded, as the main agent last showed it.
+fn session_model(applied: &AppliedConfig, model: &Option<String>) -> Option<String> {
+    model.clone().or_else(|| applied.default_model.clone()).or_else(|| current_of(&applied.options, SessionConfigOptionCategory::Model))
+}
+
+/// Refuses a fork that shows another model than `want`, named as `resolve_model` takes it; one that shows none passes.
+fn shown(config: &[SessionConfigOption], want: Option<&str>) -> Result<(), AcpError> {
+    let Some((option, want)) = acp::event::option(config, SessionConfigOptionCategory::Model).zip(want) else { return Ok(()) };
+    kept(config, Some(&resolve_model(option, want).unwrap_or_else(|| want.to_owned())))
+}
+
+/// Sets a follow-up fork, which reports `options`, to what the main agent, last set to `applied`, runs on, then to the session's `model` and `level` when the main agent waits for its next turn to take them, then to the `picked` model and level. Fails when a setting is refused or the fork, after any step, shows another model than the one it should be on.
+pub(super) async fn follow(conn: &Connection, fork: &str, applied: AppliedConfig, options: Vec<SessionConfigOption>, [model, level]: [Option<String>; 2], picked: [Option<&str>; 2]) -> Result<(), AcpError> {
+    let want = session_model(&applied, &model);
+    let mut config = options;
+    if !applied.dirty {
+        for category in [SessionConfigOptionCategory::Model, SessionConfigOptionCategory::ThoughtLevel] {
+            let (now, main) = (current_of(&config, category.clone()), current_of(&applied.options, category.clone()));
+            if let (Some(now), Some(main)) = (now, main)
+                && now != main
+            {
+                info!(%fork, ?category, %now, %main, "follow-up fork opened off the main session's option; setting it");
+                config = set_shown(conn, fork, config, category, &main).await?;
+            }
+        }
+    }
+    if applied.dirty || applied.model != model || applied.level != level {
+        let (set, next) = reconfigure(conn, fork, &AppliedConfig { options: config, ..applied }, [&model, &level]).await;
         set?;
         config = next;
+        info!(%fork, ?model, ?level, "follow-up fork set to the session's model and level");
+    }
+    shown(&config, want.as_deref())?;
+    let [model, level] = picked;
+    if let Some(model) = model {
+        config = set_shown(conn, fork, config, SessionConfigOptionCategory::Model, model).await?;
     }
     if let Some(level) = level {
-        let picked = model.and_then(|_| current_of(&config, SessionConfigOptionCategory::Model));
-        let (set, next) = apply_one(conn, fork, config, SessionConfigOptionCategory::ThoughtLevel, level).await;
-        set?;
-        kept(&next, picked.as_deref())?;
+        config = set_shown(conn, fork, config, SessionConfigOptionCategory::ThoughtLevel, level).await?;
+        shown(&config, model.or(want.as_deref()))?;
     }
     if model.is_some() || level.is_some() {
         info!(%fork, ?model, ?level, "follow-up fork set to the picked model and level");
     }
     Ok(())
+}
+
+/// Sets one option of a fork; its model, once shown, must not vanish from the answer.
+async fn set_shown(conn: &Connection, fork: &str, config: Vec<SessionConfigOption>, category: SessionConfigOptionCategory, value: &str) -> Result<Vec<SessionConfigOption>, AcpError> {
+    let on = current_of(&config, SessionConfigOptionCategory::Model).filter(|_| category != SessionConfigOptionCategory::Model);
+    let (set, next) = apply_one(conn, fork, config, category, value).await;
+    set?;
+    kept(&next, on.as_deref())?;
+    Ok(next)
 }
 
 /// Resumes `acp` or opens a new session in `dir`, applying model and level (restoring the saved default model and levels on cold clears) and returning the latest config options seen.
@@ -511,12 +548,24 @@ impl Sessions {
         Ok(s.meta.clone())
     }
 
-    /// Answers the agent with the user's choice for a waiting permission request, then records it in the thread; when that record fails, session.json keeps the choice for a restart to record.
+    /// Answers the agent with the user's choice for a waiting permission request, then records it in the thread; when that record fails, session.json keeps the choice for a restart to record. A listed request the agent no longer waits on, left when its end could not be recorded, is ended now and the answer refused.
     pub fn permit(&self, id: &str, ask: &str, option: &str) -> Result<Meta, SessionError> {
         let mut live = self.lock();
         let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-        let agent = s.agent.clone().filter(|_| !s.stopping && s.meta.permits.iter().any(|p| p == ask));
-        let agent = agent.ok_or_else(|| SessionError::Agent(AcpError::NoPermit(format!("{ask} with option {option}")).into()))?;
+        let listed = s.meta.permits.iter().any(|p| p == ask);
+        let Some(agent) = s.agent.clone().filter(|a| listed && a.conn.waits(&a.session, ask)) else {
+            let mut why = format!("{ask} with option {option}");
+            if listed {
+                why.push_str("; its agent no longer waits");
+                warn!(session = %id, permission = %ask, "no agent waits on a listed permission request; ending it");
+                s.end_asks(&[ask.to_owned()], Resolution::Cancelled).map_err(SessionError::Store)?;
+                if let Err(e) = s.save_meta(&self.root, &s.meta, false) {
+                    error!(session = %id, permission = %ask, error = %format!("{e:#}"), "cannot save the ended permission request");
+                }
+                s.publish_meta();
+            }
+            return Err(SessionError::Agent(AcpError::NoPermit(why).into()));
+        };
         let chosen = Kind::Permission { id: ask.to_owned(), tool: None, options: Vec::new(), outcome: Some(Resolution::Chosen(option.to_owned())) };
         let recorded = agent.conn.permit(&agent.session, ask, option, || s.record(chosen)).map_err(|e| SessionError::Agent(e.into()))?;
         let mut meta = s.meta.clone();
@@ -615,7 +664,7 @@ impl Sessions {
             let decl = self.usable(&meta)?;
             let cat_ctx = cat_ctx.filter(|_| decl_hint.as_ref() == Some(&decl));
             let (tx, raw) = unbounded_channel();
-            let conn = Connection::start(&decl.command, &decl.main.args, tx).await?;
+            let conn = Connection::start_for(Some(id), false, &decl.command, &decl.main.args, tx).await?;
             let modes = Modes { main: decl.main.mode.as_deref(), plan: decl.worker.mode.as_deref(), full: full_modes(&decl.id), away: if meta.acp.is_some() { &meta.run.away } else { &[] } };
             let (http, sse) = conn.mcp();
             let servers = crate::mcp::for_session(&self.data, id, http, sse).map_err(|e| anyhow!("{e}"))?;
@@ -651,7 +700,7 @@ impl Sessions {
         match self.keep(id, epoch, &agent) {
             Ok(true) => {
                 info!(session = %id, acp = %agent.session, "agent connected");
-                tokio::spawn(Sessions::metadata(Arc::downgrade(self), Arc::downgrade(&agent), id.to_owned(), from_meta));
+                *agent.metadata.lock().unwrap_or_else(|e| e.into_inner()) = Some(tokio::spawn(Sessions::metadata(Arc::downgrade(self), Arc::downgrade(&agent), id.to_owned(), from_meta)));
                 Ok(agent)
             }
             Ok(false) => {

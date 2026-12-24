@@ -79,7 +79,7 @@ async fn t109_t113_main_sessions_get_ely_mcp_and_the_enabled_servers_the_agent_t
     let sessions = Sessions::open(&root.join("sessions"), settings(&agents)).unwrap();
     let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "worker".into(), model: None, level: None }], prompt: "P\n".into() };
     let main = sessions.create(new(&a, "caps", Some(swarm))).unwrap();
-    sessions.ask(&a, "helper", "0123456789abcdef0123456789abcdef", "work".into()).unwrap();
+    sessions.ask(None, &a, "helper", "0123456789abcdef0123456789abcdef", "work".into()).unwrap();
     waiting(&sessions, &main.id).await;
     sessions.followup(&main.id, "why?".into(), Vec::new()).await.unwrap();
     let plain = sessions.create(new(&b, "plain", None)).unwrap();

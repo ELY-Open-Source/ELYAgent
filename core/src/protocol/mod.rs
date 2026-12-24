@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::session::Meta;
+use crate::session::{Meta, Skipped};
 use crate::store::Event;
 
 mod call;
@@ -56,6 +56,14 @@ pub enum Frame {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         deploy: Option<DeployState>,
+        /// Sessions this Core could not open when it started.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<Skipped>>", optional)]
+        skipped: Vec<Skipped>,
+        /// How many more sessions it could not open than `skipped` lists; absent when it lists all.
+        #[serde(skip_serializing_if = "is_zero")]
+        #[ts(as = "Option<u64>", optional)]
+        skipped_more: u64,
     },
     Reply { id: u64, reply: Reply },
     /// `id` is 0 when the request had no readable id.
@@ -82,7 +90,19 @@ pub enum Frame {
     },
 }
 
-/// Encodes a frame; any reply larger than `page_bytes` becomes `too_large` so the WebSocket stays open.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A failure's message as the log keeps it, and as a frame it would not fit carries it: its first 1000 characters and how much was cut.
+pub(crate) fn cut_message(message: &str) -> std::borrow::Cow<'_, str> {
+    match message.char_indices().nth(1000) {
+        Some((at, _)) => format!("{}…[cut {} bytes]", &message[..at], message.len() - at).into(),
+        None => message.into(),
+    }
+}
+
+/// Encodes a frame; any reply larger than `page_bytes` becomes `too_large`, and a failure larger than that has its message cut, so the WebSocket stays open.
 pub(crate) fn encode_frame(frame: &Frame, page_bytes: usize) -> Result<String, serde_json::Error> {
     let text = serde_json::to_string(frame)?;
     if let Frame::Reply { id, .. } = frame
@@ -91,6 +111,12 @@ pub(crate) fn encode_frame(frame: &Frame, page_bytes: usize) -> Result<String, s
         tracing::warn!(id, bytes = text.len(), limit = page_bytes, "reply exceeds frame limit");
         let fail = Frame::Fail { id: *id, error: Failure { kind: ErrorKind::TooLarge, message: format!("reply is {} bytes; the limit is {page_bytes}", text.len()) } };
         return serde_json::to_string(&fail);
+    }
+    if let Frame::Fail { id, error: Failure { kind, message } } = frame
+        && text.len() > page_bytes
+    {
+        tracing::warn!(id, bytes = text.len(), limit = page_bytes, "failure exceeds frame limit");
+        return serde_json::to_string(&Frame::Fail { id: *id, error: Failure { kind: *kind, message: cut_message(message).into_owned() } });
     }
     Ok(text)
 }

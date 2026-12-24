@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ConfigOptionUpdate, ContentBlock, CurrentModeUpdate, ContentChunk, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
+    AvailableCommand, AvailableCommandsUpdate, ConfigOptionUpdate, ContentBlock, CurrentModeUpdate, ContentChunk, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink, SessionNotification,
     Cost, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
 };
@@ -130,6 +130,16 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
     }
     if script.rich {
         rich(&prompt, &cx)?;
+    }
+    if script.commands > 0 {
+        let commands = (0..script.commands).map(|i| AvailableCommand::new(format!("command-{i}"), "d".repeat(400))).collect();
+        cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(commands))))?;
+    }
+    for used in (1..=script.usage).flat_map(|n| [n, n]) {
+        cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::UsageUpdate(UsageUpdate::new(used, 1000 * u64::from(prompt_n)))))?;
+        if script.usage_gap > 0 {
+            tokio::time::sleep(Duration::from_millis(script.usage_gap)).await;
+        }
     }
     let mut text = reply(&prompt);
     if let Some(ely) = &script.ask {

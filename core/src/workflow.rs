@@ -99,25 +99,23 @@ fn check(w: &Workflow) -> Result<(), WorkflowError> {
 
 /// Every role's agent is declared; main may not be unusable and Workers must have passed the self-check for Worker use.
 pub fn check_agents(w: &Workflow, settings: &Settings) -> Result<(), WorkflowError> {
-    for r in &w.roles {
-        if !settings.decls().iter().any(|d| d.id == r.agent) {
-            return Err(invalid(&w.name, format!("role {}: no agent {}", r.name, r.agent)));
-        }
-        match (r.name == MAIN, settings.fit(&r.agent)) {
-            (true, Fit::Unusable) => return Err(invalid(&w.name, format!("role {}: agent {} failed its self-check", r.name, r.agent))),
-            (false, fit) if fit != Fit::Worker => return Err(WorkflowError::NotWorker { role: r.name.clone(), agent: r.agent.clone() }),
-            _ => {}
+    if let Some(main) = w.roles.iter().find(|r| r.name == MAIN) {
+        declared(w, main, settings)?;
+        if settings.fit(&main.agent) == Fit::Unusable {
+            return Err(invalid(&w.name, format!("role {}: agent {} failed its self-check", main.name, main.agent)));
         }
     }
-    Ok(())
+    check_worker_agents(w, settings)
+}
+
+fn declared(w: &Workflow, r: &Role, settings: &Settings) -> Result<(), WorkflowError> {
+    if settings.decls().iter().any(|d| d.id == r.agent) { Ok(()) } else { Err(invalid(&w.name, format!("role {}: no agent {}", r.name, r.agent))) }
 }
 
 /// Checks only Worker roles (ignoring `main`, which mid-session `session.swarm` leaves unchanged).
 pub fn check_worker_agents(w: &Workflow, settings: &Settings) -> Result<(), WorkflowError> {
     for r in w.roles.iter().filter(|r| r.name != MAIN) {
-        if !settings.decls().iter().any(|d| d.id == r.agent) {
-            return Err(invalid(&w.name, format!("role {}: no agent {}", r.name, r.agent)));
-        }
+        declared(w, r, settings)?;
         if settings.fit(&r.agent) != Fit::Worker {
             return Err(WorkflowError::NotWorker { role: r.name.clone(), agent: r.agent.clone() });
         }
@@ -275,7 +273,7 @@ fn undo(error: WorkflowError, step: &str, done: std::io::Result<()>) -> Workflow
     }
 }
 
-/// Writes `w`, renamed from `previous` when given, then moves the default mark to `w` only when the default is renamed (`set_default` sets it; `w.default` is ignored); a failed step undoes the earlier ones. Built-in `ely` may be edited in place but never renamed or overwritten from another name. Agents are checked by the caller.
+/// Writes `w`, renamed from `previous` when given, then moves the default mark to `w` only when the default is renamed (`set_default` sets it; `w.default` is ignored), and first clears a mark left by a deleted workflow of the same name, for good; a failed later step undoes the earlier ones. Built-in `ely` may be edited in place but never renamed or overwritten from another name. Agents are checked by the caller.
 pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), WorkflowError> {
     named(&w.name)?;
     if let Some(p) = previous {
@@ -315,6 +313,11 @@ pub fn save(dir: &Path, previous: Option<&str>, mut w: Workflow) -> Result<(), W
         return Err(WorkflowError::Exists(w.name.clone()));
     }
     fs::create_dir_all(dir).map_err(|e| io(e, dir))?;
+    // Cleared before the write and never put back: it names nothing, so the default stays what it was, while a write can fail after its file landed, which the mark would then make the default.
+    if previous != Some(&w.name) && before.as_ref() == Some(&w.name) {
+        info!(workflow = %w.name, "removing the default mark of a deleted workflow before its name is used again");
+        mark(dir, BUILTIN)?;
+    }
     let new = path(dir, &w.name);
     home::write_file(&new, render(&w).as_bytes()).map_err(|e| io(e, &new))?;
     if let Some((old, text)) = &renamed {
@@ -523,6 +526,39 @@ mod tests {
         assert!(get(&dir, BUILTIN).unwrap().default);
         assert!(matches!(set_default(&dir, "missing"), Err(WorkflowError::NotFound(_))));
         fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    /// B700: a save that fails, new or renaming, leaves the workflows and the default as they were, and a file of that name found afterwards is not the default either, as when the write failed after its file landed; nor is a new workflow of that name.
+    #[test]
+    fn a_failed_save_never_makes_a_deleted_defaults_name_the_default() {
+        for previous in [None, Some("bar")] {
+            let home = crate::repo_tmp("workflows-stale-mark");
+            let dir = home.join("workflows");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(DEFAULT), "foo\n").unwrap();
+            save(&dir, None, flow("bar", &[("w", "codex")], false)).unwrap();
+            let listed = || list(&dir).unwrap();
+            let before = listed();
+            #[cfg(unix)]
+            let linked = std::os::unix::fs::symlink("nowhere", path(&dir, "foo"));
+            #[cfg(windows)]
+            let linked = std::os::windows::fs::symlink_file("nowhere", path(&dir, "foo"));
+            let failed = linked.inspect_err(|e| eprintln!("no links here: {e}")).is_ok().then(|| save(&dir, previous, flow("foo", &[("w", "codex")], false)));
+            if failed.is_some() {
+                fs::remove_file(path(&dir, "foo")).unwrap();
+            }
+            let after = listed();
+            if failed.is_some() {
+                fs::write(path(&dir, "foo"), render(&flow("foo", &[("w", "codex")], false))).unwrap();
+            } else {
+                save(&dir, previous, flow("foo", &[("w", "codex")], false)).unwrap();
+            }
+            let default = listed().into_iter().find(|w| w.default).unwrap().name;
+            fs::remove_dir_all(&home).unwrap();
+            assert!(failed.is_none_or(|r| matches!(r, Err(WorkflowError::Io(_)))), "from {previous:?}");
+            assert_eq!(after, before, "from {previous:?}");
+            assert_eq!(default, BUILTIN, "from {previous:?}");
+        }
     }
 
     fn field() -> impl proptest::strategy::Strategy<Value = String> {

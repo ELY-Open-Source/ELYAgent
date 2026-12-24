@@ -155,3 +155,98 @@ async fn t112_a_run_ends_its_agent_after_its_turn_and_only_the_newest_20_runs_st
     assert!(late_alive, "a run whose automation was deleted while it ran keeps its agent");
     assert_eq!(after_delete, 24, "a deleted automation's runs are no longer pruned, after a run that was running or a new message to an old one");
 }
+
+/// T206 (R2): the last usage an automation run's agent reports, held back since the push before it, reaches the frontends though the run then ends its agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_usage_of_a_run_is_pushed_before_its_agent_ends() {
+    let root = workdir("session-automation-usage");
+    let (project, gate) = (root.join("project"), root.join("gate"));
+    for d in [&project, &gate] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    // The stub reports 120 before its answer and 240 after 200 ms, while the fork that names the run waits at the gate; its prompt, the second, ends without a title, whose push would show the usage.
+    let sessions = open(&root, &["--rich", "--fork", "--fork-gate", gate.to_str().unwrap(), "--cancel-on", "2"]);
+    let auto = saved(&root, &project);
+    let mut notes = sessions.subscribe();
+    let id = sessions.create(new(&project, "first", Some(auto.as_str()))).unwrap().id;
+    let start = Instant::now();
+    while sessions.meta(&id).unwrap().context.is_none_or(|c| c.used != 240) {
+        assert!(start.elapsed() < WAIT, "the late usage never arrived");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    std::fs::write(gate.join("release"), "").unwrap();
+    let run = sessions.meta(&id).unwrap();
+    while alive(pid(&run)) {
+        assert!(start.elapsed() < WAIT, "the run's agent never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    idle(&sessions).await;
+    let mut shown = None;
+    while let Ok(note) = notes.try_recv() {
+        if let ely::session::Note::Session { meta: Some(m), .. } = note {
+            shown = m.context.map(|c| c.used);
+        }
+    }
+    drop(sessions);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(shown, Some(240), "the last push holds the last usage");
+}
+
+/// T206 (R3): usage reports still waiting to be taken in when a run's turn ends are taken in before its agent is let go: 24,000 of them arrive just before the end while other work keeps holding the sessions' lock, which the run's own end needs far fewer times than they do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn usage_already_received_is_taken_in_before_a_run_ends_its_agent() {
+    let root = workdir("session-automation-queued");
+    let (project, state) = (root.join("project"), root.join("state"));
+    for d in [&project, &state] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for n in 0..60 {
+        let id = format!("{n:032x}");
+        let home = root.join("data/sessions").join(&id);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("main.jsonl"), "{\"seq\":1,\"at\":1,\"type\":\"status\",\"status\":\"waiting\"}\n").unwrap();
+        let commands: Vec<_> = (0..500).map(|i| serde_json::json!({"name": format!("c{i}"), "description": "d"})).collect();
+        std::fs::write(home.join("session.json"), serde_json::json!({"id": id, "dir": root, "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1, "seen": 1, "ended": 1, "commands": commands}).to_string()).unwrap();
+    }
+    let sessions = open(&root, &["--load", state.to_str().unwrap(), "--usage", "12000"]);
+    let auto = saved(&root, &project);
+    let id = sessions.create(new(&project, "first", Some(auto.as_str()))).unwrap().id;
+    let first = settled(&sessions, &id).await;
+    let start = Instant::now();
+    while alive(pid(&first)) {
+        assert!(start.elapsed() < WAIT, "the first turn's agent never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    idle(&sessions).await;
+    let mut notes = sessions.subscribe();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let holders: Vec<_> = (0..2).map(|_| {
+        let (sessions, stop) = (sessions.clone(), stop.clone());
+        std::thread::spawn(move || while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            drop(sessions.list());
+        })
+    }).collect();
+    sessions.send(&id, "second".into(), Vec::new(), false).unwrap();
+    let second = settled(&sessions, &id).await;
+    while alive(pid(&second)) {
+        assert!(start.elapsed() < WAIT * 2, "the run's agent never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for h in holders {
+        h.join().unwrap();
+    }
+    idle(&sessions).await;
+    let kept = sessions.meta(&id).unwrap().context.map(|c| c.used);
+    let mut shown = None;
+    while let Ok(note) = notes.try_recv() {
+        if let ely::session::Note::Session { id: of, meta: Some(m) } = note
+            && of == id
+        {
+            shown = m.context.map(|c| c.used);
+        }
+    }
+    drop(sessions);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!((kept, shown), (Some(12_000), Some(12_000)), "the last usage received, kept and pushed");
+}

@@ -14,7 +14,7 @@ use tracing::{debug, error, info, warn};
 
 use super::{Core, PAGE_BYTES, Reading, Watch, failure};
 use crate::link::{COALESCE_WINDOW, EventCoalescer, PushError, TunnelIn, UplinkOut};
-use crate::protocol::{Call, ErrorKind, Failure, Frame, Reply, Request, ThreadRead, VERSION, encode_frame};
+use crate::protocol::{Call, ErrorKind, Failure, Frame, Reply, Request, ThreadRead, VERSION, cut_message, encode_frame};
 use crate::session::Note;
 
 /// Pushes held while a read runs; more means the frontend is not keeping up, as with a lagging receiver.
@@ -116,7 +116,7 @@ pub(super) async fn run_connection(
     let mut notes = core.sessions.subscribe();
     let mut watch: Watch = None;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut out = vec![Frame::Hello { version: VERSION, halted: core.halted(), deploy: if loopback { core.deploy_state() } else { None } }];
+    let mut out = vec![Frame::Hello { version: VERSION, halted: core.halted(), deploy: if loopback { core.deploy_state() } else { None }, skipped: core.sessions.skipped().to_vec(), skipped_more: core.sessions.skipped_more() }];
     let (mut reads, mut reading, mut held) = (VecDeque::<(u64, ThreadRead)>::new(), None::<Reading>, Vec::new());
     let mut coalescer = EventCoalescer::new(coalesce);
     let mut event_in_flight: Option<oneshot::Receiver<()>> = None;
@@ -340,14 +340,14 @@ fn answer(id: u64, method: &str, result: Result<Reply, Failure>) -> Frame {
             Frame::Reply { id, reply }
         }
         Err(error) => {
-            warn!(id, method, kind = ?error.kind, message = %error.message, "request failed");
+            warn!(id, method, kind = ?error.kind, message = %cut_message(&error.message), "request failed");
             Frame::Fail { id, error }
         }
     }
 }
 
 fn fail(id: u64, error: Failure) -> Frame {
-    warn!(id, kind = ?error.kind, message = %error.message, "request refused");
+    warn!(id, kind = ?error.kind, message = %cut_message(&error.message), "request refused");
     Frame::Fail { id, error }
 }
 
@@ -355,6 +355,37 @@ fn fail(id: u64, error: Failure) -> Frame {
 mod tests {
     use super::*;
     use crate::store::{Event, Kind};
+
+    /// Everything logged while `run` runs on this thread.
+    fn logged(run: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let to = sink.clone();
+        tracing::subscriber::with_default(tracing_subscriber::fmt().with_ansi(false).with_writer(move || to.clone()).finish(), run);
+        let bytes = sink.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// I98: the log keeps no more of a huge failure than the frame that is sent.
+    #[test]
+    fn a_huge_failure_is_logged_cut() {
+        for (len, whole) in [(900, true), (5 << 20, false)] {
+            let error = failure(ErrorKind::UnknownAgent, format!("unknown agent {}", "x".repeat(len)));
+            for log in [logged(|| drop(answer(1, "agents.login", Err(error.clone())))), logged(|| drop(fail(1, error.clone())))] {
+                assert!(log.contains("unknown agent xxx") && log.len() < 1500, "{} bytes", log.len());
+                assert_eq!(log.contains(&error.message), whole);
+            }
+        }
+    }
 
     fn ev(session: &str, thread: &str) -> Note {
         Note::Event {

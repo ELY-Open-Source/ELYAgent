@@ -20,12 +20,12 @@
 - `session.json` 是会话是否存在的唯一凭据：建会话最后写它，删会话最先删它。
 - 同一文件夹同时只跑一个会话；回退与 git 写操作还要避开包含它和被它包含的文件夹。
 - 只有主 agent 能改文件。Worker 与追问只读，不交给它们 MCP 服务器。追问副本报的模型或强度与主会话不同时先设回，设不成则这次追问失败。
-- Core 自动跑的 git 经 `files/git.rs`，不执行仓库自己配置的命令；用户点的提交与推送走 `run_user`，照常跑 hooks 与签名。
+- Core 自动跑的 git 经 `files/git.rs`，不执行仓库与子模块自己配置的命令，也不跑 hooks（新加的 git 调用别绕开 `guard`）；用户点的提交与推送走 `run_user`，照常跑 hooks 与签名。
 - 远程连接（hub、tailnet）不能做的调用只在 `server/call.rs` 一处拒绝，前端只看 `configurable`。
 - `ely ask` 与 `ely tasks` 带 `ELY_SESSION`，Core 只认该会话；没有时才取最近的上级文件夹。
 - 切到计划或完全访问模式前，先把 agent 原来的模式写进 `Run.away`；写不下这一轮就失败。
 - `/api/quit` 在有轮次、Worker、追问（在途或排队）、没存好的首轮标题、回退、删除或 git 操作时回 409；加新的后台工作要计进 `close_if_idle`。
-- 启动时每条线程只从末尾读到最后一轮（`session/load.rs`）。读不出的会话跳过、文件不动，经 hello 的 `skipped` 告诉前端。
+- 启动时每条线程只从末尾读到最后一轮（`session/load.rs`）。读不出的会话跳过、文件不动，经 hello 的 `skipped` 与 `skipped_more` 告诉前端。
 - 坏的 `link.json` 不拦启动：停用、留在原处，由 `link.get` 报原因。
 - MCP 的密钥（字面值与 `${名}` 展开的值）不能出现在回复、错误与日志里；检查通过时的工具名照原样显示。
 - 协议 `VERSION` 是 4，新旧应用与 Core 会混用：只加可选字段，不改已有字段的含义。旧版本写下的文件也要读得进来。
@@ -49,7 +49,7 @@
 - Rust 只用 huacnlee cargo（`cargo -V` 含 `huacnlee/cargo`）。NSH 用钉住的版本：`bash packaging/nsh.sh` 装进 `.tmp/nsh`，不用全局的。`nsh-core` 须与组件库同版本，两份会编译失败。
 - Core：在 `core/` 下 `cargo test`、`cargo clippy`。它同时重新生成 `app/src/protocol/` 与 `hub-cloudflare/test/corpus.json`，两处都入库，改协议后一并提交。
 - 前端：在 `app/` 下 `nsh check`、`nsh test .`（一次只收一个路径）；真窗口加 `--target windows|macos|linux|ios|android`。`src/.e2e/` 多数由 `core/tests/acceptance*.rs` 起隔离的 Core 来跑，单独跑会被守卫拒绝，免得动到日常用的 Core。
-- tailnet：`go vet ./...`、`go test ./...`。hub：`npm run check`、`npm test`；其中的模拟日测试在 CPU 占满时会失败，要在空闲时跑。
+- tailnet：`go vet ./...`、`go test ./...`。hub：`npm run check`、`npm test`；CPU 占满时 wrangler 起不来、模拟日超时，要在空闲的机器上跑。
 - 修 bug 先写会失败的测试；属性测试放 `props.rs` 或 `*.props.test.ts(x)`。改了测试名或不变量后跑 `python -B scripts/invariants.py`。
 - 测试的临时目录只用 `common::workdir`（在 `.tmp/` 下）。桩 agent 是 `core/tests/stub/agent/`，参数看它的 `main.rs`。
 - 真实 agent 的检查在 `core/examples/`；内置 agent 的自检结果 `core/support.json` 由 `check_probe` 生成，不手改。
@@ -63,7 +63,7 @@
 - 任务清单 `TASKS.md` 自上而下，不跳项；技术栈或约定变了同步这份文件。
 - 用户可见文案由 writer 提供，原样写入。
 - 手写文件 ≤ 1000 行（工具生成的不计）；注释 ≤ 1 行；无 dead code；错误不吞，关键路径留日志。
-- 只在本仓库目录内创建、修改、删除文件；仓库外只读；临时文件放 `.tmp/`（不入库），用完删。
+- 只在本仓库目录内创建、修改、删除文件；仓库外只读；临时文件放 `.tmp/`（不入库），用完删。`.tmp/` 是几个 agent 共用的：各用带自己标记的新目录，只删自己建的，删前先列内容。
 
 ## 机器
 

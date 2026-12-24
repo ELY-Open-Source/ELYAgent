@@ -136,6 +136,9 @@ fn update() -> impl Strategy<Value = (Value, Want)> {
             v["rawOutput"] = o.clone();
         }
         let tool = Tool { id, title, kind: kind.map(|k| k.1), status: status.map(|s| s.1), input, output, content: None, terminal: None, exit: None };
+        if (&tool.title, tool.kind, tool.status, &tool.input, &tool.output) == (&None, None, None, &None, &None) {
+            return (v, Want::Drop);
+        }
         (v, Want::Tool(ToolOut { tool, new: false }))
     });
     let priority = select(vec![("high", PlanEntryPriority::High), ("medium", PlanEntryPriority::Medium), ("low", PlanEntryPriority::Low)]);
@@ -185,6 +188,49 @@ fn code() -> impl Strategy<Value = ErrorCode> {
 
 fn words() -> impl Strategy<Value = String> {
     prop_oneof![2 => text(), 1 => select(LOGIN_MESSAGES.to_vec()).prop_map(|m| format!("error: {m} first")), 1 => Just("Please log".to_owned()), 1 => select(LIMIT_MESSAGES.to_vec()).prop_map(|m| m.to_uppercase()), 1 => Just("rate limited".to_owned())]
+}
+
+proptest! {
+    #![proptest_config(config(32))]
+
+    /// T206: calls end as they would with every update kept, and an update is dropped exactly when it carries nothing but its id; every one of the 256 sets of fields appears in each case, so each single field, an empty content list among them, is shown to keep one.
+    #[test]
+    fn only_updates_that_say_nothing_are_dropped(sets in Just((0..=u8::MAX).collect::<Vec<u8>>()).prop_shuffle(), ids in vec(0u8..60, 256)) {
+        let updates: Vec<(u8, u8)> = ids.into_iter().zip(sets).collect();
+        let wire: Vec<Value> = updates.iter().map(|(id, set)| {
+            let mut v = json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("t{id}")});
+            let mut extra = serde_json::Map::new();
+            let fields = [("title", json!("T")), ("kind", json!("read")), ("status", json!("completed")), ("rawInput", json!({"a": 1})), ("rawOutput", json!("")), ("content", json!([])), ("terminal_output_delta", json!({"terminal_id": "x", "data": "out"})), ("terminal_exit", json!({"terminal_id": "x", "exit_code": 0}))];
+            for (i, (key, value)) in fields.into_iter().enumerate() {
+                if set & (1 << i) != 0 && i < 6 {
+                    v[key] = value;
+                } else if set & (1 << i) != 0 {
+                    extra.insert(key.to_owned(), value);
+                }
+            }
+            if !extra.is_empty() {
+                v["_meta"] = Value::Object(extra);
+            }
+            v
+        }).collect();
+        let parsed: Vec<SessionUpdate> = serde_json::from_value(Value::Array(wire)).unwrap();
+        let every: Vec<Tool> = parsed.iter().map(|u| if let SessionUpdate::ToolCallUpdate(u) = u { crate::acp::event::tool_update(u.clone()) } else { unreachable!() }).collect();
+        let kept: Vec<Tool> = parsed.into_iter().filter_map(map).map(|e| if let Event::Tool(t) = e { t } else { unreachable!() }).collect();
+        let fold = |tools: &[Tool]| {
+            let mut calls = std::collections::BTreeMap::<String, (Value, Vec<String>)>::new();
+            for t in tools {
+                let v = serde_json::to_value(t).unwrap();
+                let set = v.as_object().unwrap();
+                let call = calls.entry(t.id.clone()).or_insert_with(|| (json!({}), Vec::new()));
+                call.1.extend(t.terminal.clone());
+                call.0.as_object_mut().unwrap().extend(set.clone());
+            }
+            calls.retain(|_, (fields, _)| fields.as_object().unwrap().len() > 1);
+            calls
+        };
+        prop_assert_eq!(fold(&kept), fold(&every));
+        prop_assert_eq!(kept.len(), updates.iter().filter(|(_, set)| *set != 0).count());
+    }
 }
 
 proptest! {

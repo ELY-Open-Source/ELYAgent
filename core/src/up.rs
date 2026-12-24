@@ -57,9 +57,7 @@ fn start(home: &Path, dir: &Path, path: OsString) -> anyhow::Result<()> {
 }
 
 async fn serve(home: &Path, dir: &Path, path: OsString) -> anyhow::Result<()> {
-    let mut token = [0u8; 32];
-    getrandom::fill(&mut token)?;
-    let token: String = token.iter().map(|b| format!("{b:02x}")).collect();
+    let token = crate::random_hex::<32>()?;
     if path.is_empty() {
         warn!("PATH is empty; no agent will be found");
     }

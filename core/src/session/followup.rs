@@ -1,6 +1,7 @@
 //! Follow-up questions: each is answered in a read-only fork of the main session, one at a time per session.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use agent_client_protocol::v1::schema::StopReason;
 use anyhow::anyhow;
@@ -37,6 +38,9 @@ impl Sessions {
             let mut live = self.lock();
             let id = ask.session.clone();
             let s = live.get_mut(&id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.clone()))?;
+            if self.closing.load(Ordering::SeqCst) {
+                return Err(SessionError::Closing);
+            }
             if ask.model.is_some() {
                 self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&s.meta.agent, ask.model.as_deref()).map_err(|e| SessionError::Agent(e.into()))?;
             }
@@ -102,11 +106,14 @@ impl Sessions {
                 return Err(SessionError::Agent(anyhow!("the agent did not start within {} s", acp::OPEN.as_secs())));
             }
         };
+        let wanted = self.lock().get(id).map(|s| [s.meta.model.clone(), s.meta.level.clone()]).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
+        let applied = agent.applied.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let fork = acp::within(acp::OPEN, "session/fork", agent.conn.fork(&agent.session, &meta.dir, agent.worker.as_deref())).await.map_err(|e| SessionError::Agent(e.into()))?;
         let (tx, mut events) = unbounded_channel();
         agent.conn.deliver(&fork.id, tx);
         let _delivery = Delivery { conn: &agent.conn, fork: fork.id.clone() };
-        super::config::pick(&agent.conn, &fork.id, fork.config, ask.model.as_deref(), ask.level.as_deref()).await.map_err(|e| SessionError::Agent(e.into()))?;
+        let picked = [ask.model.as_deref(), ask.level.as_deref()];
+        super::config::follow(&agent.conn, &fork.id, applied, fork.config, wanted, picked).await.map_err(|e| SessionError::Agent(e.into()))?;
         let protocol::Followup { question, earlier, .. } = ask;
         let asked = prompt(&earlier, &question);
         let prompt = agent.conn.prompt(&fork.id, &asked);

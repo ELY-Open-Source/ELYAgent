@@ -7,6 +7,7 @@ use agent_client_protocol::v1::schema::StopReason;
 use anyhow::{Context, anyhow, bail};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 use super::attach::{self, Message};
@@ -15,7 +16,7 @@ use super::disk::{now, prompt_file, save};
 use super::goal::{self, Origin, SwarmNotice};
 use super::life::{self, Attention};
 use super::swarm::Worker;
-use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, Rewound, SessionError, Sessions, Window, busy, close};
+use super::{Agent, CANCEL_WAIT, Live, Meta, Permission, Rewound, SessionError, Sessions, USAGE_EVERY, Window, busy};
 use crate::acp::{self, AcpError};
 use crate::protocol;
 use crate::store::{Attached, Kind, Resolution, Status};
@@ -189,9 +190,9 @@ impl Sessions {
         self.halt(id, None).await
     }
 
-    /// Cancels the turn running now, or only turn `only` while it still runs, and waits for it to end; after CANCEL_WAIT it is aborted. Holds no state across awaits.
+    /// Cancels the turn running now, or only turn `only` while it still runs, and waits for it to end; past CANCEL_WAIT, counted from the end of its checkpoint, which no abort cuts short, it is aborted. Holds no state across awaits.
     pub(super) async fn halt(&self, id: &str, only: Option<u64>) -> Result<(), SessionError> {
-        let (n, mut ended) = {
+        let (n, mut ended, mut prepared) = {
             let mut live = self.lock();
             let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
             if let Some(n) = only
@@ -234,8 +235,12 @@ impl Sessions {
                     info!(session = %id, turn = n, "turn aborted before its agent was ready");
                 }
             }
-            (*n, session.ended.subscribe())
+            (*n, session.ended.subscribe(), session.prepared.subscribe())
         };
+        tokio::select! {
+            _ = ended.wait_for(|e| *e >= n) => {}
+            _ = prepared.wait_for(|p| *p >= n) => {}
+        }
         if tokio::time::timeout(CANCEL_WAIT, ended.wait_for(|e| *e >= n)).await.is_err() {
             warn!(session = %id, turn = n, "turn did not end after cancel; aborting it");
             if let Some((m, abort)) = self.lock().get(id).and_then(|s| s.turn.as_ref())
@@ -295,7 +300,7 @@ impl Sessions {
                 if aborted {
                     info!(session = %id, turn = n, "turn aborted");
                 }
-                let agent = close_agent.then(|| s.agent.take()).flatten();
+                let agent = s.agent.clone().filter(|_| close_agent);
                 if let Some(agent) = &agent {
                     agent.conn.stop();
                 }
@@ -303,7 +308,7 @@ impl Sessions {
             })
         };
         if let Some(agent) = agent {
-            close(&agent).await;
+            self.end_agent(&id, &agent).await;
         }
         self.finish(&id, n, status, ended, limit).await;
     }
@@ -365,10 +370,10 @@ impl Sessions {
         }
     }
 
-    /// Names the session after its first turn, or else retires an automation run that nothing follows; a title's follow-up retires the run when it ends.
+    /// Names the session after its first turn, or else retires an automation run that nothing follows; a title's follow-up retires the run when it ends. Called under the live lock that ended the turn, so Core never looks idle before the title is saved.
     fn settle(self: &Arc<Self>, id: &str, automation: Option<String>, title: bool) {
         match automation {
-            _ if title => drop(tokio::spawn(self.clone().retitle(id.to_owned()))),
+            _ if title => drop(tokio::spawn(self.clone().retitle(id.to_owned(), self.work()))),
             Some(automation) => drop(tokio::spawn(self.clone().retire(id.to_owned(), automation))),
             None => {}
         }
@@ -397,10 +402,7 @@ impl Sessions {
         match kept {
             Some(agent) if agent.conn.ended() => {
                 warn!(session = %id, acp = %agent.session, "agent connection ended since its last use; resuming the session in a new agent");
-                if let Some(s) = self.lock().get_mut(id) {
-                    s.agent = None;
-                }
-                close(&agent).await;
+                self.end_agent(id, &agent).await;
                 self.connect(id, cancel, epoch).await
             }
             Some(agent) => Ok(agent),
@@ -420,6 +422,9 @@ impl Sessions {
             return Ok(TurnEnd::default());
         }
         self.checkpoint(id, prompt_meta.number).await;
+        if let Some(s) = self.lock().get(id) {
+            s.prepared.send_replace(n);
+        }
         let agent = match self.agent(id).await {
             Ok(agent) => agent,
             Err(e) if self.turn_cancelled(id, n) => {
@@ -487,10 +492,11 @@ impl Sessions {
             };
             let body = compose_prompt(preface.as_deref(), &text, &notes);
             let rx = agent.conn.start_prompt(&agent.session, &body, parts)?;
-            s.meta.run.goal_turns += 1;
-            let counted = s.meta.clone();
-            if let Err(e) = s.save_meta(&self.root, &counted, false) {
-                error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal turn count");
+            if s.meta.goal {
+                s.meta.run.goal_turns += 1;
+                if let Err(e) = s.save_meta(&self.root, &s.meta, false) {
+                    error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal turn count");
+                }
             }
             s.planned = s.meta.permission == Permission::Plan;
             let told = prompt_meta.rewound.is_some() && s.meta.run.rewound == prompt_meta.rewound;
@@ -525,10 +531,11 @@ impl Sessions {
                     if let Some(usage) = &turn.usage {
                         let mut live = self.lock();
                         let session = live.get_mut(id).ok_or_else(|| anyhow!("session {id} removed during its turn"))?;
-                        session.meta.run.goal_tokens += usage.total_tokens;
-                        let counted = session.meta.clone();
-                        if let Err(e) = session.save_meta(&self.root, &counted, false) {
-                            error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal token count");
+                        if session.meta.goal {
+                            session.meta.run.goal_tokens = session.meta.run.goal_tokens.saturating_add(usage.total_tokens);
+                            if let Err(e) = session.save_meta(&self.root, &session.meta, false) {
+                                error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal token count");
+                            }
                         }
                         session.record(Kind::Usage { tokens: usage.total_tokens }).context("record turn usage")?;
                     }
@@ -595,20 +602,36 @@ impl Sessions {
 
     /// Applies the kept agent's command list and context usage on arrival, idle or not; ends once that agent is no longer the session's.
     pub(super) async fn metadata(sessions: Weak<Self>, agent: Weak<Agent>, id: String, mut from: UnboundedReceiver<acp::Event>) {
-        while let Some(event) = from.recv().await {
+        // When a usage update last pushed, and when the one held back since goes out.
+        let (mut pushed, mut due) = (None::<Instant>, None::<Instant>);
+        loop {
+            let event = tokio::select! {
+                biased;
+                () = async { tokio::time::sleep_until(due.unwrap_or_else(Instant::now)).await }, if due.is_some() => None,
+                event = from.recv() => match event {
+                    Some(event) => Some(event),
+                    None => break,
+                },
+            };
             let Some(this) = sessions.upgrade() else {
                 debug!(session = %id, "sessions dropped; metadata task ends");
                 return;
             };
+            let Some(event) = event else {
+                (pushed, due) = (Some(Instant::now()), None);
+                this.push_usage(&id, &agent);
+                continue;
+            };
             let applied = match event {
-                acp::Event::Usage { used, size, cost } => this.update_meta(&id, &agent, false, |meta| {
-                    let cost = cost.map(|(amount, unit)| super::Cost { amount, unit }).or_else(|| meta.context.take().and_then(|c| c.cost));
-                    meta.context = Some(Window { used, size, cost });
-                }),
+                acp::Event::Usage { used, size, cost } => {
+                    let current = this.note_usage(&id, &agent, used, size, cost.map(|(amount, unit)| super::Cost { amount, unit }));
+                    due = due.or_else(|| Some(pushed.map_or_else(Instant::now, |at| at + USAGE_EVERY)));
+                    Ok(current)
+                }
                 acp::Event::Commands(commands) => {
                     info!(session = %id, count = commands.len(), "agent commands");
                     let commands = super::cap_commands(&id, commands);
-                    this.update_meta(&id, &agent, true, |meta| meta.commands = commands)
+                    this.set_commands(&id, &agent, commands)
                 }
                 acp::Event::Permission(ask) => this.asked(&id, &agent, ask),
                 other => {
@@ -626,6 +649,7 @@ impl Sessions {
             }
         }
         let Some(this) = sessions.upgrade() else { return };
+        this.push_usage(&id, &agent);
         let mut live = this.lock();
         let Some(s) = live.get_mut(&id).filter(|s| !s.meta.permits.is_empty() && s.agent.as_ref().is_some_and(|a| Arc::as_ptr(a) == agent.as_ptr())) else { return };
         info!(session = %id, count = s.meta.permits.len(), "agent connection ended; waiting permission requests cancelled");
@@ -639,17 +663,41 @@ impl Sessions {
         s.publish_meta();
     }
 
-    /// Changes the session's metadata if `agent` is still its agent, saves it when `save` is set, and pushes it; false when the agent is not current.
-    fn update_meta(&self, id: &str, agent: &Weak<Agent>, save: bool, change: impl FnOnce(&mut Meta)) -> anyhow::Result<bool> {
+    /// The session while `agent` is still its agent.
+    fn of<'a>(live: &'a mut HashMap<String, Live>, id: &str, agent: &Weak<Agent>) -> Option<&'a mut Live> {
+        live.get_mut(id).filter(|s| s.agent.as_ref().is_some_and(|a| Arc::as_ptr(a) == agent.as_ptr()))
+    }
+
+    /// Takes a context usage report, to be pushed by the next metadata push or `push_usage`; false when the agent is not current.
+    fn note_usage(&self, id: &str, agent: &Weak<Agent>, used: u64, size: u64, cost: Option<super::Cost>) -> bool {
         let mut live = self.lock();
-        let Some(session) = live.get_mut(id).filter(|s| s.agent.as_ref().is_some_and(|a| Arc::as_ptr(a) == agent.as_ptr())) else { return Ok(false) };
-        let mut meta = session.meta.clone();
-        change(&mut meta);
-        if save {
-            session.save_meta(&self.root, &meta, false).context("save agent metadata")?;
+        let Some(s) = Self::of(&mut live, id, agent) else { return false };
+        let cost = cost.or_else(|| s.meta.context.as_ref().and_then(|c| c.cost.clone()));
+        let window = Some(Window { used, size, cost });
+        if s.meta.context != window {
+            s.meta.context = window;
+            s.usage_owed = true;
         }
-        session.meta = meta;
-        session.publish_meta();
+        true
+    }
+
+    /// Pushes the session's metadata if its context usage changed since the last push.
+    fn push_usage(&self, id: &str, agent: &Weak<Agent>) {
+        if let Some(s) = Self::of(&mut self.lock(), id, agent).filter(|s| s.usage_owed) {
+            s.publish_meta();
+        }
+    }
+
+    /// Saves and pushes the agent's command list if it changed; false when the agent is not current.
+    fn set_commands(&self, id: &str, agent: &Weak<Agent>, commands: Vec<acp::Command>) -> anyhow::Result<bool> {
+        let mut live = self.lock();
+        let Some(s) = Self::of(&mut live, id, agent) else { return Ok(false) };
+        if s.meta.commands != commands {
+            let meta = Meta { commands, ..s.meta.clone() };
+            s.save_meta(&self.root, &meta, false).context("save agent commands")?;
+            s.meta = meta;
+            s.publish_meta();
+        }
         Ok(true)
     }
 
@@ -669,7 +717,8 @@ impl Sessions {
         }
         if !waits {
             info!(session = %id, permission = %ask.id, "permission request ended before it was listed");
-            session.record(Kind::Permission { id: ask.id, tool: None, options: Vec::new(), outcome: Some(Resolution::Cancelled) }).context("record ended permission request")?;
+            session.meta.permits.push(ask.id.clone());
+            session.end_asks(&[ask.id], Resolution::Cancelled).context("record ended permission request")?;
             return Ok(true);
         }
         let mut meta = session.meta.clone();
@@ -677,7 +726,8 @@ impl Sessions {
         if let Err(e) = session.save_meta(&self.root, &meta, false) {
             error!(session = %id, permission = %ask.id, error = %format!("{e:#}"), "cannot save the waiting permission request; the agent gets Cancelled");
             current.conn.drop_asks(&current.session, Some(&ask.id));
-            session.record(Kind::Permission { id: ask.id, tool: None, options: Vec::new(), outcome: Some(Resolution::Cancelled) }).context("record unsaved permission request")?;
+            session.meta = meta;
+            session.end_asks(&[ask.id], Resolution::Cancelled).context("record unsaved permission request")?;
             return Err(e.context("save waiting permission request"));
         }
         session.meta = meta;

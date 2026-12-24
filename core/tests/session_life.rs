@@ -531,7 +531,7 @@ async fn a_worker_agent_that_exits_between_consults_is_resumed_by_the_next_one()
     let swarm = Swarm { workflow: "wf".into(), workers: vec![Role { name: "helper".into(), agent: "helper".into(), model: None, level: None }], prompt: "P\n".into() };
     let id = sessions.create(New { agent: "main".to_owned(), swarm: Some(swarm), ..new(&work, "go") }).unwrap().id;
     let (t1, t2) = ("abcdefabcdefabcdefabcdefabcdef01", "abcdefabcdefabcdefabcdefabcdef02");
-    sessions.ask(&work, "helper", t1, "first".into()).unwrap();
+    sessions.ask(None, &work, "helper", t1, "first".into()).unwrap();
     let first = sessions.wait(t1, Duration::from_secs(30)).await;
     let acp = sessions.list().into_iter().find(|m| m.id == id).unwrap().workers[0].acp.clone().expect("Worker ACP session");
     let worker = acp.split('-').nth(1).and_then(|p| p.parse::<u32>().ok()).expect("stub pid");
@@ -540,7 +540,7 @@ async fn a_worker_agent_that_exits_between_consults_is_resumed_by_the_next_one()
         assert!(start.elapsed() < Duration::from_secs(30), "the Worker stub never exited");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    sessions.ask(&work, "helper", t2, "second".into()).unwrap();
+    sessions.ask(None, &work, "helper", t2, "second".into()).unwrap();
     let second = sessions.wait(t2, Duration::from_secs(30)).await;
     sessions.stop(&id).await.unwrap();
     idle(&sessions).await;

@@ -269,7 +269,7 @@ pub fn resolve(server: &McpServer, var: &dyn Fn(&str) -> Option<String>) -> Resu
 pub fn for_session(dir: &Path, session: &str, http: bool, sse: bool) -> Result<Vec<AcpServer>, McpError> {
     let servers = load(dir).inspect_err(|e| error!(error = %e, "mcp.json unreadable; the session does not start"))?;
     let exe = std::env::current_exe().map_err(|e| McpError::Io(format!("cannot find Core's own executable for ely mcp: {e}")))?;
-    let mut out = vec![AcpServer::Stdio(McpServerStdio::new(OWN, exe).args(vec!["mcp".to_owned()]).env(vec![EnvVariable::new("ELY_SESSION", session)]))];
+    let mut out = vec![AcpServer::Stdio(McpServerStdio::new(OWN, exe).args(vec!["mcp".to_owned()]).env(vec![EnvVariable::new(crate::acp::SESSION_ENV, session)]))];
     for (name, server) in &servers.servers {
         if server.disabled {
             continue;

@@ -7,9 +7,10 @@ use std::process::Command;
 use ely::checkpoint::Spot;
 use common::workdir;
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
 }
 
 /// How many times the clean filter ran while taking checkpoint `name`, read from the git trace.
@@ -45,8 +46,10 @@ fn a_checkpoint_hashes_only_files_changed_since_the_last() {
     let locked = hashed(&spot, &trace, "3");
     fs::write(home.join("checkpoint.index"), "not an index").unwrap();
     let rebuilt = hashed(&spot, &trace, "4");
+    let kept = git(&dir, &["show", "refs/ely/s/4:big.slow"]);
     let left: Vec<String> = fs::read_dir(&home).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     fs::remove_dir_all(&root).unwrap();
     assert_eq!((first, second, locked, rebuilt), (1, 0, 0, 1), "big.slow is hashed by the first checkpoint and after the rebuild only");
+    assert_eq!(kept, "big\n", "the checkpoint holds the file as the filter gives it");
     assert_eq!(left, ["checkpoint.index"]);
 }

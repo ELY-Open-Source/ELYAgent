@@ -228,7 +228,7 @@ impl Core {
                 blocking("workflows.delete", move || workflow::delete(&dir, &n.name).map_err(Failure::from)).await?;
                 Ok(Reply::WorkflowsDelete)
             }
-            Call::LinkGet => Ok(Reply::LinkGet(self.link.get())),
+            Call::LinkGet => self.link.get().map(Reply::LinkGet),
             Call::LinkDeploy => self.link.start_deploy(self).map(|()| Reply::LinkDeploy),
             Call::LinkDeployCancel => {
                 self.link.cancel_deploy();

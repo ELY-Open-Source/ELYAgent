@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use ignore::WalkBuilder;
 use tracing::{debug, info, warn};
 
-use super::git::{paths, run, untracked, work_tree};
+use super::git::{SUBMODULES, paths, run, untracked, work_tree};
 use super::read::resolve;
 use super::{FilesError, io, pinned};
 use crate::protocol::{FileEntry, FileMatches};
@@ -254,7 +254,7 @@ fn walk(dir: &Path, base: Option<&str>, folder: Option<&str>, cap: usize) -> Res
     ignore_files(dir, in_repo, repo_rules)?;
     let changed: Vec<OsString> = match base.filter(|_| in_repo) {
         Some(base) => {
-            let mut changed = paths(run(dir, ["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv", base, "--"], &[0])?)?;
+            let mut changed = paths(run(dir, ["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv", SUBMODULES, base, "--"], &[0])?)?;
             changed.extend(untracked(dir)?);
             changed
         }

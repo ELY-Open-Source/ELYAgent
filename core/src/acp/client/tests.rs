@@ -30,7 +30,7 @@ fn chosen(routes: &Routes, session: &str) -> String {
 
 fn put(routes: &Routes, id: &str, policy: Policy, stage: Stage, worker: Option<Worker>) {
     let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
-    lock(routes).insert(id.into(), Route { epoch, policy, stage, worker, left_plan: false });
+    lock(routes).insert(id.into(), Route { epoch, policy, stage, dir: None, worker, left_plan: false });
 }
 
 fn note(sid: &str, update: SessionUpdate) -> SessionNotification {

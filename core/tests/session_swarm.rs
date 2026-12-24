@@ -367,7 +367,7 @@ async fn a_swarm_switch_keeps_ready_replies_and_off_drops_them() {
     let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm("A\n")), goal: false, permission: Default::default(), automation: None, remote: false };
     let id = sessions.create(new).unwrap().id;
     let ticket = "abcdefabcdefabcdefabcdefabcdef01";
-    sessions.ask(&work, "helper", ticket, "SLOW hello".into()).unwrap();
+    sessions.ask(None, &work, "helper", ticket, "SLOW hello".into()).unwrap();
     sessions.stop(&id).await.unwrap();
     assert!(matches!(sessions.wait(ticket, WAIT).await, Ok(ely::session::Asked::Reply(_))));
     let start = Instant::now();
@@ -402,7 +402,7 @@ async fn a_consult_survives_a_delete_abandoned_while_its_worker_starts() {
     let new = New { attach: Vec::new(), dir: work.clone(), agent: "slow-main".into(), model: None, level: None, text: "go".into(), swarm: Some(swarm), goal: false, permission: Default::default(), automation: None, remote: false };
     let id = sessions.create(new).unwrap().id;
     let ticket = "abcdefabcdefabcdefabcdefabcdef02";
-    sessions.ask(&work, "helper", ticket, "hello".into()).unwrap();
+    sessions.ask(None, &work, "helper", ticket, "hello".into()).unwrap();
     let start = Instant::now();
     let prompted = || ely::store::read(&sessions.thread_path(&id, "main").unwrap(), 0, 100).unwrap().iter().any(|e| e.kind == Kind::Text { text: "stub: started".into() });
     while !gate.join("new").exists() || !prompted() {
@@ -462,7 +462,7 @@ async fn a_consult_survives_a_delete_that_writes_session_json_back() {
     }
     fs::write(refs.join("1.lock"), "").unwrap();
     let ticket = "abcdefabcdefabcdefabcdefabcdef03";
-    sessions.ask(&work, "helper", ticket, "hello".into()).unwrap();
+    sessions.ask(None, &work, "helper", ticket, "hello".into()).unwrap();
     while !gate.join("new").exists() {
         assert!(start.elapsed() < WAIT, "the Worker never opened its session");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -533,13 +533,13 @@ async fn a_worker_role_in_session_json_must_be_a_role_name() {
     fs::write(&meta, text.replace("\"helper\"", &format!("\"{long}\""))).unwrap();
     let kept = Sessions::open(&root, settings.clone()).map(|s| s.list().iter().any(|m| m.id == id));
     fs::write(&meta, text.replace("\"helper\"", "\"../escape\"")).unwrap();
-    let reopened = Sessions::open(&root, settings).map(drop);
+    let reopened = Sessions::open(&root, settings).unwrap().skipped().to_vec();
     let escaped = dir.join("sessions").join("escape.jsonl").exists();
     fs::remove_dir_all(&dir).unwrap();
     assert!(refused.is_err_and(|e| format!("{e:?}").contains("not a role name")) && !made, "set_swarm checks role names before making a thread");
     assert!(text.contains("\"helper\"") && !text.contains("Bad_Name"), "the refused switch leaves session.json: {text}");
     assert!(matches!(kept, Ok(true)), "a 65-character role an older Core accepted still opens: {kept:?}");
-    assert!(reopened.is_err_and(|e| format!("{e:#}").contains("not a role name")));
+    assert!(reopened.len() == 1 && reopened[0].reason.contains("not a role name"), "{reopened:?}");
     assert!(!escaped, "a thread file was made outside the session home");
 }
 
@@ -609,7 +609,7 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
         })
         .unwrap();
     let ticket = "0123456789abcdef0123456789abcdef";
-    sessions.ask(&w3, "helper", ticket, "SLOW work".into()).unwrap();
+    sessions.ask(None, &w3, "helper", ticket, "SLOW work".into()).unwrap();
     sessions.stop(&m_wk.id).await.unwrap();
     // Main is Waiting (`turn.is_none()`), yet Worker `helper` is still running its 2 s turn.
     let err = sessions.set_swarm(&m_wk.id, None).await.unwrap_err();
@@ -652,6 +652,8 @@ async fn mid_session_swarm_admission_rejects_running_main_retry_wait_and_running
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     sessions.set_swarm(&m_persist.id, None).await.unwrap();
+    // The first turn's title is a follow-up, which Core waits for.
+    idle(&sessions).await;
     assert!(sessions.close_if_idle(), "Core stayed open with every session idle");
     idle(&sessions).await;
     drop(sessions);
@@ -811,7 +813,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
         let last = main_texts(&sessions, &m_sc.id).pop().unwrap();
         assert!(last.contains("PROMPT-SC"), "agent self-cancel must not clear pending Swarm notice: {last}");
         // Idle `ask` must fail with NoSession (single-lock owner check).
-        assert!(matches!(sessions.ask(&w1, "helper", "abcdef0123456789abcdef0123456789", "late".into()), Err(ely::session::AskError::NoSession(_))));
+        assert!(matches!(sessions.ask(None, &w1, "helper", "abcdef0123456789abcdef0123456789", "late".into()), Err(ely::session::AskError::NoSession(_))));
         sessions.delete(&m_sc.id).await.unwrap();
     }
 
@@ -838,7 +840,7 @@ async fn swarm_prompt_crash_recovery_stopped_delivery_and_agent_self_cancel_keep
             .to_string(),
         )
         .unwrap();
-        assert!(Sessions::open(&bad_root, settings.clone()).is_err(), "mismatched session id must fail open");
+        assert_eq!(Sessions::open(&bad_root, settings.clone()).unwrap().skipped().len(), 1, "a mismatched session id is skipped");
         assert!(snap.is_file(), "Sessions::open must never delete prompt snapshots before verifying session id and writer lock");
     }
 

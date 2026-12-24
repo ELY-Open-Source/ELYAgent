@@ -51,7 +51,7 @@ async fn settled(sessions: &Sessions, id: &str) {
     }
 }
 
-/// T149: while a session rewinds, a session in a folder inside its folder starts no turn; the global smudge filter `lag` of `slow.gitconfig` holds the rewind open.
+/// T149: while a session rewinds, a session in a folder inside its folder starts no turn; the global smudge filter `hold-out` of `slow.gitconfig` holds the rewind while it writes `a.txt`.
 #[tokio::test]
 async fn a_rewind_holds_off_turns_in_a_folder_inside_it() {
     let root = workdir("rewind-busy");
@@ -59,7 +59,7 @@ async fn a_rewind_holds_off_turns_in_a_folder_inside_it() {
     fs::create_dir_all(project.join("sub")).unwrap();
     unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/slow.gitconfig")) };
     git(&project, &["init", "-q"]);
-    fs::write(project.join(".gitattributes"), "a.txt filter=lag\n").unwrap();
+    fs::write(project.join(".gitattributes"), "a.txt filter=hold-out\n").unwrap();
     fs::write(project.join("a.txt"), "v1\n").unwrap();
     fs::write(project.join("sub").join("keep.txt"), "k\n").unwrap();
     git(&project, &["add", "-A"]);
@@ -76,13 +76,18 @@ async fn a_rewind_holds_off_turns_in_a_folder_inside_it() {
         let id = outer.id.clone();
         tokio::spawn(async move { sessions.rewind(&id, Some(1)).await })
     };
-    let meta = data.join(&outer.id).join("session.json");
     let start = Instant::now();
-    while !fs::read_to_string(&meta).unwrap().contains("\"restoring\"") {
-        assert!(start.elapsed() < Duration::from_secs(10), "the rewind never started");
+    while !project.join(".git/held").exists() {
+        if start.elapsed() > Duration::from_secs(30) {
+            // Lets a rewind that comes late go on, so the failed test ends.
+            fs::write(project.join(".git/go"), "").unwrap();
+            panic!("the rewind never wrote a.txt");
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let during = sessions.send(&inner.id, "during".into(), Vec::new(), false);
+    let open = !rewinding.is_finished();
+    fs::write(project.join(".git/go"), "").unwrap();
     let rewound = rewinding.await.unwrap();
     let after = sessions.send(&inner.id, "after".into(), Vec::new(), false);
     settled(&sessions, &inner.id).await;
@@ -91,6 +96,7 @@ async fn a_rewind_holds_off_turns_in_a_folder_inside_it() {
         sessions.delete(id).await.unwrap();
     }
     fs::remove_dir_all(&root).unwrap();
+    assert!(open, "the rewind was over before the message");
     assert!(matches!(during, Err(SessionError::DirBusy { .. })), "{during:?}");
     assert!(rewound.is_ok(), "{rewound:?}");
     assert!(after.is_ok(), "{after:?}");

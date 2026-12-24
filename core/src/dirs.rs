@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use tracing::warn;
 
 use crate::home;
-use crate::protocol::{Dir, Dirs, ErrorKind, Failure};
+use crate::protocol::{Dir, Dirs, ErrorKind, Failure, fail};
 use crate::server::{ENVELOPE, PAGE_BYTES};
 use crate::session::canonical;
 
@@ -107,10 +107,6 @@ fn reach_fail(path: &Path, e: &io::Error) -> Failure {
 
 fn io_fail(path: &Path, e: &io::Error) -> Failure {
     fail(ErrorKind::Io, format!("{}: {e}", path.display()))
-}
-
-fn fail(kind: ErrorKind, message: String) -> Failure {
-    Failure { kind, message }
 }
 
 #[cfg(test)]

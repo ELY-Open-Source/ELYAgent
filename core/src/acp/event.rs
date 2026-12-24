@@ -185,9 +185,16 @@ pub fn map(update: SessionUpdate) -> Option<Event> {
             terminal: terminal(c.meta.as_ref()),
             exit: exit(c.meta.as_ref()),
         })),
-        SessionUpdate::ToolCallUpdate(u) => Some(Event::Tool(tool_update(u))),
+        SessionUpdate::ToolCallUpdate(u) => Some(tool_update(u)).filter(|t| !t.is_empty()).map(Event::Tool),
         SessionUpdate::ConfigOptionUpdate(u) => Some(Event::Config(u.config_options)),
         _ => None,
+    }
+}
+
+impl Tool {
+    /// The update names a call and says nothing new about it.
+    fn is_empty(&self) -> bool {
+        matches!(self, Self { id: _, title: None, kind: None, status: None, input: None, output: None, content: None, terminal: None, exit: None })
     }
 }
 

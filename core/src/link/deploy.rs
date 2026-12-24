@@ -9,7 +9,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::protocol::{DeployStep, ErrorKind, Failure};
+use crate::protocol::{DeployStep, ErrorKind, Failure, fail};
 use crate::remote::normalize_base;
 use crate::{home, text};
 
@@ -27,10 +27,6 @@ const OUTPUT_TAIL: usize = 2000;
 /// How long a just deployed hub or just set secret may take to reach the edge.
 const SETTLE: Duration = Duration::from_secs(90);
 const SETTLE_EVERY: Duration = Duration::from_secs(3);
-
-fn fail(kind: ErrorKind, message: String) -> Failure {
-    Failure { kind, message }
-}
 
 /// The wrangler version `hub-cloudflare/package.json` pins.
 fn wrangler() -> Result<String, Failure> {
@@ -191,9 +187,7 @@ pub async fn deploy_hub(hub: &Path, name: &str, mut cancel: watch::Receiver<bool
     if local.is_some() && !remote {
         info!("deploy: the hub holds no HUB_SECRET; replacing the saved one");
     }
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| fail(ErrorKind::Io, format!("generate hub secret: {e}")))?;
-    let secret = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let secret = crate::random_hex::<32>().map_err(|e| fail(ErrorKind::Io, format!("generate hub secret: {e}")))?;
     must(hub, &["secret", "put", "HUB_SECRET", "--name", name], Some(&secret), &[], &mut cancel).await?;
     home::write_file(&saved, secret.as_bytes()).map_err(|e| io("save hub secret", e))?;
     info!("deploy: HUB_SECRET set");

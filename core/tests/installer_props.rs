@@ -97,6 +97,43 @@ fn i71_the_installer_goes_on_only_when_nothing_runs() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// I71 (V133), exhaustive over whether the install folder and the running Ely are named through a folder link: the installer stops the Ely of its folder by whichever path it was started, and not one beside it; its command stays within the 1024 characters NSIS keeps.
+#[test]
+fn i71_the_installer_stops_an_ely_started_through_a_folder_link() {
+    let nsis = fs::read_to_string(repo("packaging/windows/stop.nsh")).unwrap();
+    assert!(nsis.split('`').nth(1).unwrap().replace("$$", "$").len() < 1000, "NSIS cuts the command");
+    let root = plain(&common::workdir("installer-link"));
+    fs::create_dir(root.join("real")).unwrap();
+    for (at, to) in [("link", "real"), ("chain", "link")] {
+        let native = |p: &str| root.join(p).display().to_string().replace('/', "\\");
+        let made = Command::new("cmd").args(["/c", "mklink", "/J", &native(at), &native(to)]).output().unwrap();
+        assert!(made.status.success(), "mklink: {}", String::from_utf8_lossy(&made.stderr));
+    }
+    let names = ["real", "link", "chain"];
+    std::thread::scope(|s| {
+        for (i, installed) in names.iter().enumerate() {
+            for (j, started) in names.iter().enumerate() {
+                let root = &root;
+                s.spawn(move || {
+                    // Each pair has a folder of its own under the same real parent.
+                    let own = format!("Ely {i}{j}");
+                    let parent = root.join(installed);
+                    let exe = |folder: &str| root.join(started).join(folder).join("Ely.exe");
+                    let mut running = start(&[exe(&own), exe(&format!("{own}2"))]);
+                    let out = stop(&parent.join(&own).display().to_string(), "");
+                    let gone = end(&mut running);
+                    assert!(out.status.success(), "{installed}, started by {started}: {}", String::from_utf8_lossy(&out.stderr));
+                    assert_eq!(gone, [true, false], "installed in {installed}, started by {started}: {}", String::from_utf8_lossy(&out.stdout));
+                });
+            }
+        }
+    });
+    for link in ["link", "chain"] {
+        fs::remove_dir(root.join(link)).unwrap();
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
 /// Makes what makensis makes, taking a relative path from the script's folder as it does; the first program it writes must run.
 const MAKENSIS: &str = r#"
 $nsi = Split-Path $args[-1]

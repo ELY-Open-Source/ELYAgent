@@ -28,8 +28,21 @@ fn exe_text(exe: std::io::Result<PathBuf>) -> Option<String> {
     exe.into_os_string().into_string().inspect_err(|p| tracing::warn!(path = ?p, "core.json written without the executable path: it is not UTF-8")).ok()
 }
 
-/// Writes an owner-only temporary file unique to this call, syncs it, then renames it over `path` durably.
+/// Where a write to `path` goes: the file its links lead to, so they stay; an error when they lead to no file.
+fn target(path: &Path) -> std::io::Result<PathBuf> {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        return Ok(path.to_owned());
+    }
+    let to = fs::canonicalize(path).map_err(|e| std::io::Error::new(e.kind(), format!("follow the link {}: {e}", path.display())))?;
+    match fs::metadata(&to)?.is_file() {
+        true => Ok(to),
+        false => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("the link {} leads to {}, which is not a file", path.display(), to.display()))),
+    }
+}
+
+/// Writes an owner-only temporary file unique to this call beside the file `path` names or links to, syncs it, then renames it over that file durably.
 pub fn write_file(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let path = &target(path)?;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -160,6 +173,54 @@ mod tests {
         assert_eq!(aces.len(), 1, "{acl}");
         assert!(aces[0].contains(&format!("{user}:(f)")), "{acl}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Links `at` to `to`; false where this user may not make links (Windows without developer mode).
+    fn link(to: &str, at: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(to, at).map(|()| true).unwrap();
+        #[cfg(windows)]
+        match to.ends_with('/') {
+            true => std::os::windows::fs::symlink_dir(to.trim_end_matches('/').replace('/', "\\"), at),
+            false => std::os::windows::fs::symlink_file(to.replace('/', "\\"), at),
+        }
+        .inspect_err(|e| eprintln!("no links here: {e}"))
+        .is_ok()
+    }
+
+    /// I97: a file behind links, relative ones too, is rewritten where it lies and the links stay; a link to nothing, to itself or to a folder is an error that changes nothing.
+    #[test]
+    fn a_linked_file_is_written_where_it_lies() {
+        let dir = crate::repo_tmp("home-links");
+        let (data, dots) = (dir.join("data"), dir.join("dots"));
+        for d in [&data, &dots, &dots.join("folder")] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(dots.join("mcp.json"), "old").unwrap();
+        let path = data.join("mcp.json");
+        if !link("../dots/mcp.json", &dots.join("again.json")) || !link("../dots/again.json", &path) {
+            return std::fs::remove_dir_all(&dir).unwrap();
+        }
+        super::write_file(&path, b"new").unwrap();
+        for at in [&path, &dots.join("again.json")] {
+            assert!(std::fs::symlink_metadata(at).unwrap().is_symlink(), "{} stays a link", at.display());
+        }
+        assert_eq!(std::fs::read_to_string(dots.join("mcp.json")).unwrap(), "new");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dots.join("mcp.json")).unwrap().permissions()) & 0o777, 0o600);
+        for (name, to) in [("none", "../dots/none"), ("loop", "loop"), ("folder", "../dots/folder/")] {
+            assert!(link(to, &data.join(name)));
+            assert!(super::write_file(&data.join(name), b"x").is_err(), "a link to {to}");
+            assert!(std::fs::symlink_metadata(data.join(name)).unwrap().is_symlink(), "{name} stays a link");
+        }
+        let names = |d: &std::path::Path| {
+            let mut all: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            all.sort();
+            all
+        };
+        let left = (names(&data), names(&dots));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, (["folder", "loop", "mcp.json", "none"].map(str::to_owned).to_vec(), ["again.json", "folder", "mcp.json"].map(str::to_owned).to_vec()));
     }
 
     /// I36 (V48): an executable path that is not UTF-8 is recorded as null instead of panicking.

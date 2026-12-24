@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use agent_client_protocol::v1::schema::{
     PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, ToolCallUpdateFields, ToolKind,
@@ -30,8 +32,28 @@ pub fn worker_permission(request: &RequestPermissionRequest) -> RequestPermissio
     if allowed {
         select(request, &[PermissionOptionKind::AllowOnce])
     } else {
-        select(request, &[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways])
+        reject(request)
     }
+}
+
+pub(super) fn reject(request: &RequestPermissionRequest) -> RequestPermissionResponse {
+    select(request, &[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways])
+}
+
+/// Whether a command run in the session folder `dir`, or in a folder its input names, may find a program there under git's name: cmd looks in its current folder before PATH, and so do some programs that start one.
+pub(super) fn shadowed(dir: &Path, fields: &ToolCallUpdateFields) -> bool {
+    if fields.kind != Some(ToolKind::Execute) {
+        return false;
+    }
+    let endings = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+    let planted = |at: &Path| endings.split(';').filter(|e| e.starts_with('.')).any(|e| at.join(format!("git{}", e.to_ascii_lowercase())).exists());
+    let named = fields.raw_input.iter().filter_map(Value::as_object).flat_map(|o| o.values()).filter_map(Value::as_str);
+    // A network folder is not looked at, as that would sign in to it.
+    let found = planted(dir) || named.into_iter().any(|at| at.starts_with(r"\\") || at.starts_with("//") || planted(&dir.join(at)));
+    if found {
+        warn!(dir = %dir.display(), "the folder holds a program named git; the command is refused");
+    }
+    found
 }
 
 fn select(request: &RequestPermissionRequest, kinds: &[PermissionOptionKind]) -> RequestPermissionResponse {
@@ -77,19 +99,6 @@ pub fn parse(input: &Value) -> Option<Cmd> {
         },
         _ => None,
     }
-}
-
-/// Command text for logs and probes.
-pub fn command(input: &Value) -> Option<String> {
-    parse(input).map(|c| match c {
-        Cmd::Shell(text) => text,
-        Cmd::Argv(words) => words.join(" "),
-    })
-}
-
-/// True when `input` runs `git --no-optional-locks status` as the read-only Worker rule reads it.
-pub fn git_status(input: &Value) -> bool {
-    words(input).is_some_and(|w| read_only_git(&w) && w[2] == "status")
 }
 
 /// Raw text is checked before any trim or unwrap, so control and non-ASCII characters never reach the split.
@@ -359,8 +368,8 @@ mod tests {
 
     #[test]
     fn command_text_keeps_cmd_wrapper() {
-        assert_eq!(command(&json!({"command": "cmd /c dir"})).as_deref(), Some("cmd /c dir"));
-        assert_eq!(command(&json!({"command": ["bash", "-lc", "touch probe.txt"]})).as_deref(), Some("touch probe.txt"));
-        assert_eq!(command(&json!({"command": "bash -c touch probe.txt"})).as_deref(), Some("bash -c touch probe.txt"));
+        for (input, text) in [(json!("cmd /c dir"), "cmd /c dir"), (json!(["bash", "-lc", "touch probe.txt"]), "touch probe.txt"), (json!("bash -c touch probe.txt"), "bash -c touch probe.txt")] {
+            assert!(matches!(parse(&json!({"command": input})), Some(Cmd::Shell(got)) if got == text), "{input}");
+        }
     }
 }

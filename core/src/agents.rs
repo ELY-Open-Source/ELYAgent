@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tokio::process::Command;
 use tokio::sync::mpsc::unbounded_channel;
-use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 use crate::acp::{self, AcpError, Caps, Choice, Connection, Modes, OPEN, Policy, event};
@@ -97,31 +96,6 @@ pub fn which(detect: &str, path: &OsStr) -> Result<PathBuf, String> {
         return Err(format!("PATH {path:?} names no directory"));
     }
     which::which_in(detect, Some(path), ".").map_err(|e| e.to_string())
-}
-
-/// Resolves every declaration's detect executable on `path` (a PATH value) and reads `--version` concurrently.
-pub async fn scan(decls: &[Decl], path: &OsStr) -> Result<Vec<Found>, AcpError> {
-    #[cfg(windows)]
-    crate::job::contain().map_err(AcpError::ProcessGroup)?;
-    let mut jobs = JoinSet::new();
-    for (i, d) in decls.iter().enumerate() {
-        match which(&d.detect, path) {
-            Ok(path) => {
-                let id = d.id.clone();
-                jobs.spawn(async move { (i, Found { version: version(&path, VERSION_TIMEOUT).await, id, path }) });
-            }
-            Err(e) => info!(agent = %d.id, detect = %d.detect, error = %e, "agent not installed"),
-        }
-    }
-    let mut found = jobs.join_all().await;
-    found.sort_by_key(|(i, _)| *i);
-    for (_, f) in &found {
-        match &f.version {
-            Ok(v) => info!(agent = %f.id, path = %f.path.display(), version = %v, "agent found"),
-            Err(e) => warn!(agent = %f.id, path = %f.path.display(), error = %e, "agent found; version unknown"),
-        }
-    }
-    Ok(found.into_iter().map(|(_, f)| f).collect())
 }
 
 /// Probes `<path> --version` with the standard timeout and process-tree cleanup.
@@ -553,15 +527,6 @@ impl Settings {
             _ => Ok(decl),
         }
     }
-
-    /// Enabled agents that are installed, with their enabled models: what selectors may offer.
-    pub fn selectable(&self, found: &[Found]) -> Vec<(String, Vec<String>)> {
-        self.decls()
-            .into_iter()
-            .filter(|d| found.iter().any(|f| f.id == d.id))
-            .filter_map(|d| self.agents.get(&d.id).filter(|e| e.on).map(|e| (d.id, e.models.clone())))
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -675,15 +640,12 @@ mod tests {
         assert_eq!((e.models.as_slice(), e.manual.as_slice()), (&["opus".to_owned(), "opus-preview".to_owned()][..], &["opus-preview".to_owned()][..]));
         s.set_agent("claude", false, &[]).unwrap();
         assert_eq!(s.agents["claude"].models.len(), 2);
-        assert_eq!(s.selectable(&[found("claude")]), []);
         assert_eq!(s.usable("claude", None), Err(AgentError::Disabled("claude".into())));
         assert_eq!(s.usable("ghost", None), Err(AgentError::Unknown("ghost".into())));
         s.set_agent("claude", true, &[found("claude")]).unwrap();
         assert_eq!(s.usable("claude", None).map(|d| d.id), Ok("claude".to_owned()));
         assert_eq!(s.usable("claude", Some("opus")).map(|d| d.id), Ok("claude".to_owned()));
         assert_eq!(s.usable("claude", Some("sonnet")), Err(AgentError::ModelDisabled { agent: "claude".into(), model: "sonnet".into() }));
-        assert_eq!(s.selectable(&[found("claude")]), [("claude".to_owned(), vec!["opus".to_owned(), "opus-preview".to_owned()])]);
-        assert_eq!(s.selectable(&[]), []);
     }
 
     #[test]
@@ -821,7 +783,7 @@ mod tests {
     async fn scan_reports_installed_agents_with_versions() {
         let cargo = decl("cargo", "Cargo", &["cargo"], None, &[]);
         let missing = decl("ely-missing-agent", "Missing", &["ely-missing-agent"], None, &[]);
-        let found = scan(&[missing, cargo], &std::env::var_os("PATH").unwrap()).await.unwrap();
+        let found = std::sync::Arc::new(crate::agents_cache::ScanCache::new()).scan(&[missing, cargo], &std::env::var_os("PATH").unwrap(), true).await.unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "cargo");
         assert!(found[0].version.as_ref().is_ok_and(|v| v.starts_with("cargo ")), "{:?}", found[0].version);
@@ -837,7 +799,6 @@ mod tests {
         assert_eq!(which(cargo_path.to_str().unwrap(), OsStr::new("")), Ok(cargo_path.clone()), "a full path needs no PATH");
         let cargo = decl("cargo", "Cargo", &["cargo"], None, &[]);
         for path in ["", sep] {
-            assert!(scan(std::slice::from_ref(&cargo), OsStr::new(path)).await.unwrap().is_empty());
             assert!(std::sync::Arc::new(crate::agents_cache::ScanCache::new()).scan(std::slice::from_ref(&cargo), OsStr::new(path), true).await.unwrap().is_empty());
         }
     }

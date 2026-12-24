@@ -16,7 +16,7 @@ impl Connection {
         let request = NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(servers);
         let (r, claim) = self.ordered(request, move |r| Claim::take(&routes, &r.session_id.to_string(), policy, Stage::Preparing)).await?;
         let claim = claim.ok_or_else(|| AcpError::SessionExists(r.session_id.to_string()))?;
-        self.ready(claim, "new", policy, r.modes, r.config_options, modes).await
+        self.ready(claim.at(cwd), "new", policy, r.modes, r.config_options, modes).await
     }
 
     /// Resumes a session; history the agent replays during load is not forwarded.
@@ -28,7 +28,7 @@ impl Connection {
         let (routes, sid, epoch) = (self.routes.clone(), id.to_owned(), claim.epoch);
         let request = LoadSessionRequest::new(id.to_owned(), cwd.to_path_buf()).mcp_servers(servers);
         let (r, ()) = self.ordered(request, move |_| advance(&routes, &sid, epoch)).await?;
-        self.ready(claim, "load", policy, r.modes, r.config_options, modes).await
+        self.ready(claim.at(cwd), "load", policy, r.modes, r.config_options, modes).await
     }
 
     /// Forks a Ready session for a follow-up; the copy always runs under read-only rules.
@@ -43,7 +43,7 @@ impl Connection {
         let fork = r.session_id.to_string();
         let claim = claim.ok_or_else(|| AcpError::SessionExists(fork.clone()))?;
         info!(main = %id, fork = %fork, "forked");
-        self.ready(claim, "fork", Policy::ReadOnly, r.modes, r.config_options, Modes { main: mode, ..Modes::default() }).await
+        self.ready(claim.at(cwd), "fork", Policy::ReadOnly, r.modes, r.config_options, Modes { main: mode, ..Modes::default() }).await
     }
 
     /// Read-only sessions on an agent with switchable modes must name their Worker mode.

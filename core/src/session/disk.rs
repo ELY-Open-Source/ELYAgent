@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use super::{META_BYTES, Meta, Permission, Run, SessionError, swarm};
 use crate::home;
@@ -37,7 +37,7 @@ pub(super) fn init_home(root: &Path, meta: &Meta, prompt: Option<&str>) -> Resul
             Some(p) => home::write_file(&home.join(PROMPT), p.as_bytes()).with_context(|| format!("write {}", home.join(PROMPT).display())).map(|()| thread),
             None => Ok(thread),
         })
-        .and_then(|thread| swarm::seats(&home, &meta.workers).map(|seats| (thread, seats)))
+        .and_then(|thread| swarm::seats(&home, meta.workers.iter().map(|w| &w.role)).map(|seats| (thread, seats)))
         .and_then(|made| save(root, meta).map(|()| made));
     made.map_err(|e| {
         if let Err(r) = discard(&home) {
@@ -115,7 +115,9 @@ pub(super) fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
     let path = root.join(&meta.id).join(META);
     fits(meta)?;
     let body = serde_json::to_vec_pretty(&Stored { meta, run: meta.run.clone() }).context("encode session")?;
-    home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))
+    home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))?;
+    debug!(session = %meta.id, bytes = body.len(), "session saved");
+    Ok(())
 }
 
 /// The resolved directory; on Windows a plain drive path drops the `\\?\` prefix agents may not accept, and network paths are refused.
@@ -210,9 +212,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 /// 16 random bytes in hex; session ids and `ely ask` tickets.
 pub(crate) fn new_id() -> anyhow::Result<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).context("random session id")?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    crate::random_hex::<16>().context("random session id")
 }
 
 pub(crate) fn now() -> anyhow::Result<u64> {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+use crate::lock;
 use super::event::{self, AcpError, Auth, Caps, Choice, Event, Part, Terminal};
 
 mod launch;
@@ -24,7 +25,8 @@ mod props;
 #[cfg(test)]
 mod tests;
 
-pub use launch::spawn;
+pub use launch::{SESSION_ENV, spawn};
+use launch::spawn_for;
 use routing::{ask, cancelled, notify, usable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +152,8 @@ struct Route {
     epoch: u64,
     policy: Policy,
     stage: Stage,
+    /// The folder the session works in, once it is open.
+    dir: Option<std::path::PathBuf>,
     worker: Option<Worker>,
     /// In plan mode the agent asked to switch modes during the current prompt and was refused.
     left_plan: bool,
@@ -193,8 +197,16 @@ impl Claim {
             return None;
         }
         let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
-        map.insert(id.to_owned(), Route { epoch, policy, stage, worker: None, left_plan: false });
+        map.insert(id.to_owned(), Route { epoch, policy, stage, dir: None, worker: None, left_plan: false });
         Some(Self { routes: routes.clone(), id: id.to_owned(), epoch, armed: true })
+    }
+
+    /// Notes the folder the session works in.
+    fn at(self, dir: &std::path::Path) -> Self {
+        if let Some(route) = lock(&self.routes).get_mut(&self.id).filter(|r| r.epoch == self.epoch) {
+            route.dir = Some(dir.to_owned());
+        }
+        self
     }
 
     /// Marks the route Ready, or refuses when the Worker mode was lost while Preparing; the refused route goes with the claim.
@@ -261,17 +273,18 @@ fn auth(method: &AuthMethod) -> Option<Auth> {
     Some(Auth { id: id.to_string(), name: name.clone(), terminal })
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Connection {
     /// Spawns `command` plus `args`, initializes ACP, and forwards live events as (session id, event), or to the session's own receiver once `deliver` set one; both keep the agent's order relative to responses.
     pub async fn start(command: &[String], args: &[String], events: UnboundedSender<(String, Event)>) -> Result<Self, AcpError> {
+        Self::start_for(None, false, command, args, events).await
+    }
+
+    /// `start` for an agent of the Ely session `session`, its main one or a `worker`.
+    pub async fn start_for(session: Option<&str>, worker: bool, command: &[String], args: &[String], events: UnboundedSender<(String, Event)>) -> Result<Self, AcpError> {
         #[cfg(windows)]
         crate::job::contain().map_err(AcpError::ProcessGroup)?;
         let argv: Vec<String> = command.iter().chain(args).cloned().collect();
-        let agent = spawn(&argv)?;
+        let agent = spawn_for(session, worker, &argv)?;
         let routes: Routes = Arc::default();
         let sinks: Sinks = Arc::default();
         let asks: Asks = Arc::default();
@@ -332,7 +345,7 @@ impl Connection {
 
     /// Sends the session's later events to `to` instead of the shared channel.
     pub fn deliver(&self, session: &str, to: UnboundedSender<Event>) {
-        self.sinks.lock().unwrap_or_else(PoisonError::into_inner).insert(session.to_owned(), Sink { events: to, meta: None });
+        lock(&self.sinks).insert(session.to_owned(), Sink { events: to, meta: None });
     }
 
     /// Moves the session's events already on the shared channel to `to` (commands and usage to `meta` if set), then routes its later events the same way; the sinks lock keeps the agent's order.
@@ -342,7 +355,7 @@ impl Connection {
 
     /// Stops delivering the session's events to its own receiver.
     pub fn undeliver(&self, session: &str) {
-        self.sinks.lock().unwrap_or_else(PoisonError::into_inner).remove(session);
+        lock(&self.sinks).remove(session);
     }
 
     pub fn can_load(&self) -> bool {
@@ -487,7 +500,7 @@ impl Connection {
 
     /// Starts ending the connection: requests still waiting fail, the agent gets stdin EOF, then is terminated if it lingers.
     pub fn stop(&self) {
-        if let Some(stop) = self.stop.lock().unwrap_or_else(PoisonError::into_inner).take()
+        if let Some(stop) = lock(&self.stop).take()
             && stop.send(()).is_err()
         {
             debug!("connection already ended");
@@ -502,7 +515,7 @@ impl Connection {
     /// Stops the connection and waits for the agent to exit; a second call returns at once.
     pub async fn close(&self) -> Result<(), AcpError> {
         self.stop();
-        let task = self.task.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let task = lock(&self.task).take();
         match task {
             Some(task) => task.await.map_err(|e| AcpError::Agent(e.to_string()))?,
             None => Ok(()),

@@ -83,6 +83,10 @@ pub struct Failure {
     pub message: String,
 }
 
+pub(crate) fn fail(kind: ErrorKind, message: String) -> Failure {
+    Failure { kind, message }
+}
+
 impl From<SessionError> for Failure {
     fn from(e: SessionError) -> Self {
         let kind = match &e {

@@ -802,3 +802,130 @@ fn a_repository_filter_and_textconv_never_run_but_a_global_filter_does() {
     assert!(!dir.join("conv-ran").exists(), "Core's git ran the repository's textconv");
     assert!(dir.join("global-ran").exists(), "a filter from the user's global config still runs");
 }
+
+/// T206: an untracked link to a folder shows as git itself shows the link once added, and does not fail the diff of the files beside it.
+#[test]
+fn an_untracked_link_to_a_folder_is_diffed_as_git_does() {
+    let dir = repo("files-dir-link");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    fs::create_dir(dir.join("深 dir")).unwrap();
+    for link in ["plain", "with space", "深", "src/inner"] {
+        for (n, target) in [("1", "src"), ("2", "深 dir")] {
+            let (at, to) = (dir.join(format!("{link}{n}")), Path::new(if link.contains('/') { ".." } else { "." }).join(target));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(to, at).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(to, at).unwrap();
+        }
+    }
+    fs::write(dir.join("beside.txt"), "beside\n").unwrap();
+    let ours = diff(&dir, base.as_deref());
+    git_ok(&dir, &["-c", "core.symlinks=true", "add", "-A"]);
+    let theirs = git(&dir, ["-c", "core.quotePath=false", "diff", "--cached", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base.as_deref().unwrap()]).unwrap().stdout;
+    fs::remove_dir_all(&dir).unwrap();
+    let files = |text: &str| {
+        let mut files: Vec<String> = text.split("diff --git ").skip(1).map(|f| f.lines().filter(|l| !l.starts_with("index ")).collect::<Vec<_>>().join("\n")).collect();
+        files.sort();
+        files
+    };
+    let (ours, theirs) = (files(&ours.unwrap()), files(&String::from_utf8(theirs).unwrap()));
+    assert_eq!(theirs.len(), 9, "{theirs:?}");
+    assert_eq!(ours, theirs);
+}
+
+/// T206 (R1): a link target holding line breaks, one at its end or only one included, shows as git shows it once added.
+#[cfg(unix)]
+#[test]
+fn a_folder_link_whose_target_holds_line_breaks_is_diffed_as_git_does() {
+    let dir = repo("files-dir-link-lines");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    let names: Vec<String> = ["a", "b"].iter().flat_map(|a| ["", "\n", "\n\n", "\r\n", "\nz", "\nz\n"].map(|b| format!("{a}{b}"))).chain(["\n".to_owned(), "\n\nz".to_owned()]).collect();
+    for (i, name) in names.iter().enumerate() {
+        fs::create_dir(dir.join(name)).unwrap();
+        std::os::unix::fs::symlink(name, dir.join(format!("link{i:02}"))).unwrap();
+    }
+    let ours = diff(&dir, base.as_deref());
+    git_ok(&dir, &["add", "-A"]);
+    let theirs = git(&dir, ["diff", "--cached", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base.as_deref().unwrap()]).unwrap().stdout;
+    fs::remove_dir_all(&dir).unwrap();
+    let plain = |text: String| text.split_inclusive('\n').filter(|l| !l.starts_with("index ")).collect::<String>();
+    assert_eq!(plain(ours.unwrap()), plain(String::from_utf8(theirs).unwrap()));
+}
+
+/// T206 (R1): the size limit holds when what passes it is a link to a folder, last or among nothing but such links.
+#[test]
+fn links_to_folders_count_toward_the_diff_limit() {
+    let link = |to: &Path, at: &Path| {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(to, at).unwrap();
+    };
+    let dir = repo("files-dir-link-limit");
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let base = base(&dir).unwrap();
+    let mut size = PAGE_BYTES - 1000;
+    fs::write(dir.join("a.txt"), "x".repeat(size)).unwrap();
+    size += PAGE_BYTES - diff(&dir, base.as_deref()).unwrap().len();
+    fs::write(dir.join("a.txt"), "x".repeat(size)).unwrap();
+    let full = diff(&dir, base.as_deref()).map(|d| d.len());
+    link(Path::new("src"), &dir.join("z"));
+    let over = diff(&dir, base.as_deref()).map(|d| d.len());
+    fs::remove_file(dir.join("a.txt")).unwrap();
+    #[cfg(unix)]
+    for i in 0..PAGE_BYTES / 900 {
+        link(Path::new(&format!("{}src", "./".repeat(450))), &dir.join(format!("l{i}")));
+    }
+    #[cfg(unix)]
+    let only_links = diff(&dir, base.as_deref()).map(|d| d.len());
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(full, Ok(PAGE_BYTES)), "{full:?}");
+    assert!(matches!(over, Err(FilesError::TooLarge { .. })), "{over:?}");
+    #[cfg(unix)]
+    assert!(matches!(only_links, Err(FilesError::TooLarge { .. })), "{only_links:?}");
+}
+
+/// T206: an untracked file inside a submodule leaves the submodule out of the diff, as git's default does; a changed tracked file or another commit shows it.
+#[test]
+fn a_submodule_shows_only_when_its_commit_or_tracked_files_changed() {
+    let (dir, sub) = (repo("files-submodule"), repo("files-submodule-from"));
+    for d in [&dir, &sub] {
+        git_ok(d, &["add", "-A"]);
+        git_ok(d, &["commit", "-qm", "init"]);
+    }
+    git_ok(&dir, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub.to_str().unwrap(), "sub"]);
+    git_ok(&dir, &["commit", "-qam", "sub"]);
+    let base = base(&dir).unwrap();
+    let shows = || diff(&dir, base.as_deref()).unwrap().contains("+Subproject commit ");
+    fs::write(dir.join("sub/new.txt"), "new\n").unwrap();
+    let untracked = shows();
+    fs::write(dir.join("sub/edited.txt"), "two\n").unwrap();
+    let edited = shows();
+    git_ok(&dir.join("sub"), &["commit", "-qam", "moved"]);
+    let moved = shows();
+    for d in [&dir, &sub] {
+        fs::remove_dir_all(d).unwrap();
+    }
+    assert_eq!((untracked, edited, moved), (false, true, true));
+}
+
+/// V106: a session folder the repository around it ignores has no diff base, so the app offers no rewind there; one that holds a tracked file keeps it.
+#[test]
+fn a_folder_ignored_by_the_repository_around_it_has_no_base() {
+    let dir = repo("files-ignored-base");
+    fs::create_dir_all(dir.join("gone/deep")).unwrap();
+    fs::write(dir.join(".gitignore"), "out/\ngone/\n").unwrap();
+    git_ok(&dir, &["add", "-A"]);
+    git_ok(&dir, &["commit", "-qm", "init"]);
+    let has = [".", "src", "out", "gone", "gone/deep"].map(|sub| base(&canonical(&dir.join(sub)).unwrap()).unwrap().is_some());
+    git_ok(&dir.join("gone/deep"), &["init", "-q"]);
+    let own = base(&dir.join("gone/deep")).unwrap().is_some();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(has, [true, true, true, false, false]);
+    assert!(own, "a repository of its own inside an ignored folder is not ignored");
+}

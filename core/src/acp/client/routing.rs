@@ -102,12 +102,13 @@ pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(Stri
     if lock(routes).get(&sid).map(|r| (r.policy, r.stage)) != Some((Policy::Ask, Stage::Ready)) {
         return reply(answer(routes, request));
     }
-    let mut bytes = [0u8; 16];
-    if let Err(e) = getrandom::fill(&mut bytes) {
-        error!(session = %sid, error = %e, "no random id for a permission request; cancelled");
-        return reply(cancelled());
-    }
-    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let id = match crate::random_hex::<16>() {
+        Ok(id) => id,
+        Err(e) => {
+            error!(session = %sid, error = %e, "no random id for a permission request; cancelled");
+            return reply(cancelled());
+        }
+    };
     let options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind }).collect();
     lock(asks).insert(id.clone(), Pending { session: sid.clone(), options: options.iter().map(|o| o.id.clone()).collect(), reply });
     info!(session = %sid, %id, tool = %request.tool_call.tool_call_id, options = options.len(), "permission forwarded");
@@ -147,13 +148,16 @@ pub(super) fn answer(routes: &Routes, request: &RequestPermissionRequest) -> Req
             info!(session = %request.session_id, "the agent asked to leave plan mode; refused, the plan is ready");
             r.left_plan = true;
         }
-        (r.policy, r.stage)
+        (r.policy, r.stage, r.dir.clone())
     });
     match route {
-        Some((Policy::Approve, Stage::Ready)) => permission::approve(request),
-        Some((policy, stage)) => {
+        Some((Policy::Approve, Stage::Ready, _)) => permission::approve(request),
+        Some((policy, stage, dir)) => {
             if policy == Policy::Approve {
                 info!(session = %request.session_id, ?stage, "permission before session ready; read-only rules apply");
+            }
+            if cfg!(windows) && dir.is_some_and(|dir| permission::shadowed(&dir, &request.tool_call.fields)) {
+                return permission::reject(request);
             }
             permission::worker_permission(request)
         }

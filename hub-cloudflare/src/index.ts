@@ -316,6 +316,8 @@ export class Hub extends DurableObject<Env> {
     | { ok: false; status: 401 | 429; error: string }
   > {
     this.httpReqCount++;
+    // Hashed first: an await between counting the failures and noting one would let requests sent at once pass the limit.
+    const codeHash = await sha256Hex(code);
     const now = Date.now();
     this.ctx.storage.sql.exec("DELETE FROM pair_failures WHERE at < ?", now - PAIR_WINDOW_MS);
     const failures = this.ctx.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pair_failures").one().n;
@@ -324,7 +326,6 @@ export class Hub extends DurableObject<Env> {
       return { ok: false, status: 429, error: "rate_limited" };
     }
 
-    const codeHash = await sha256Hex(code);
     const consumed = this.ctx.storage.sql.exec(
       "UPDATE pairing_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
       now,
