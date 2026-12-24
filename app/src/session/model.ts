@@ -1,6 +1,10 @@
+import { t } from "nsh/i18n";
+import { modelName } from "../composer/model";
+import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Attach } from "../protocol/Attach";
 import type { Create } from "../protocol/Create";
 import type { ErrorKind } from "../protocol/ErrorKind";
+import type { Failure } from "../protocol/Failure";
 import type { Machine } from "../protocol/Machine";
 import type { Permission } from "../protocol/Permission";
 import type { MachineSessions } from "../tree/model";
@@ -105,6 +109,20 @@ export function createErrorKey(kind: ErrorKind | null | undefined): CreateErrorK
 export function classifyCreateError(kind: ErrorKind | null | undefined, message?: string | null): CreateError {
   if (kind === "needs_login" && message?.trim()) return { raw: message.trim() };
   return { key: createErrorKey(kind) };
+}
+
+/** Core's sentences for a Worker role it refuses; names and ids hold no space. `role_refusals_name_the_role_and_its_model_or_agent` in core/tests/protocol/swarm.rs holds Core to them. */
+const REFUSED_AGENTS = [/^workflow [^ \n]+: role ([^ \n]+): no agent ([^ \n]+)$/, /^role ([^ \n]+): agent ([^ \n]+) (?:has not passed the self-check for Worker use|is not enabled)$/];
+const REFUSED_MODEL = /^role ([^ \n]+): model ([^ \n]+) of agent ([^ \n]+) is not enabled$/;
+
+/** Which role's model or agent Core refused, as it says itself, by the names `agents` gives them or else by id; null when it refused no role. */
+export function refusedRole(failure: Failure | null, agents: readonly AgentInfo[] | null): string | null {
+  const said = failure?.message ?? "";
+  const info = (id: string) => agents?.find((a) => a.decl.id === id);
+  const model = REFUSED_MODEL.exec(said);
+  if (model) return t("new.error.role_model", { role: model[1], model: modelName(info(model[3])?.catalog, model[2]) });
+  const agent = REFUSED_AGENTS[0].exec(said) ?? REFUSED_AGENTS[1].exec(said);
+  return agent && t("new.error.role_agent", { role: agent[1], agent: info(agent[2])?.decl.name ?? agent[2] });
 }
 
 /** Builds a `session.create` payload preserving both directory and message whitespace; null when required fields are blank. */

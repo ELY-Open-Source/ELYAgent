@@ -186,6 +186,7 @@ function Fixture() {
     selected,
     coreFor: (m) => (m && online() && (machineOnline()[m] ?? true) ? fakeCore : null),
     onDraftGoal: (on) => draft.set({ ...draft(), goal: on }),
+    listedAgents: () => null,
   });
 
   Storage.getItem("limit").then((v) => {

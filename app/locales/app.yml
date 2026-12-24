@@ -503,6 +503,12 @@ new.error.agent_disabled:
 new.error.model_disabled:
   en: "Selected model is disabled"
   zh-CN: "所选模型已停用"
+new.error.role_model:
+  en: "Model %{model} for role %{role} is disabled"
+  zh-CN: "角色 %{role} 的模型 %{model} 已停用"
+new.error.role_agent:
+  en: "Agent %{agent} for role %{role} is unavailable"
+  zh-CN: "角色 %{role} 的 agent %{agent} 不可用"
 new.error.unusable:
   en: "Selected agent is unusable"
   zh-CN: "所选 agent 不可用"

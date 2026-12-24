@@ -25,7 +25,7 @@ test("I63 property: Continue goes out only online with no send, Continue or chan
         );
       },
     } as unknown as Core;
-    const actions = createSessionActions({ selected, coreFor: () => core, onDraftGoal: () => {} });
+    const actions = createSessionActions({ selected, coreFor: () => core, onDraftGoal: () => {}, listedAgents: () => null });
     const { canContinue, resume } = createContinue({ selected, online, state, send: actions.send });
     const held = new Map<string, { lock: (typeof LOCKS)[number]; tok: number }>();
     const going = new Set<string>();

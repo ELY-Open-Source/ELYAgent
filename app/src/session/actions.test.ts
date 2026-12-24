@@ -32,6 +32,7 @@ test("createSessionActions sends session.config, keeps a failure on its own sess
     selected: sel,
     coreFor: () => (online ? fakeCore : null),
     onDraftGoal: () => {},
+    listedAgents: () => null,
   });
 
   await actions.updateConfig("sonnet", null);
@@ -109,6 +110,7 @@ test("createSessionActions sends session.goal with optional replace and scopes g
     selected: sel,
     coreFor: () => (online ? fakeCore : null),
     onDraftGoal: (on) => draftGoals.push(on),
+    listedAgents: () => null,
   });
 
   // Draft delegates directly to onDraftGoal without RPC.
@@ -172,6 +174,7 @@ test("createSessionActions sends session.swarm, distinguishes running/worker bus
     selected: sel,
     coreFor: () => (online ? fakeCore : null),
     onDraftGoal: () => {},
+    listedAgents: () => null,
   });
 
   await actions.switchSwarm("ely");
@@ -210,7 +213,7 @@ test("a refused session.send shows Core's reason on that session, carries the at
       return refuse ? Promise.reject(new Failed({ kind: "bad_request", message: "image signature does not match image/png" })) : Promise.resolve();
     },
   } as unknown as Core;
-  const actions = createSessionActions({ selected: sel, coreFor: () => fakeCore, onDraftGoal: () => {} });
+  const actions = createSessionActions({ selected: sel, coreFor: () => fakeCore, onDraftGoal: () => {}, listedAgents: () => null });
   const attach = [{ kind: "file" as const, path: "a.rs" }];
   let thrown: unknown = null;
   await actions.send("look", attach).catch((e) => (thrown = e));
@@ -236,7 +239,7 @@ test("a send refused because the folder is busy is marked dirBusy on its session
   const sel = signal<ThreadSelection | null>({ machine: "local", session: "s1", thread: "main" });
   let refuse: Error | null = new Failed({ kind: "dir_busy", message: "busy" });
   const fakeCore = { call: () => (refuse ? Promise.reject(refuse) : Promise.resolve()) } as unknown as Core;
-  const actions = createSessionActions({ selected: sel, coreFor: () => fakeCore, onDraftGoal: () => {} });
+  const actions = createSessionActions({ selected: sel, coreFor: () => fakeCore, onDraftGoal: () => {}, listedAgents: () => null });
   await actions.send("go", []).catch(() => {});
   expect(actions.dirBusy()).toBe(true);
   sel.set({ machine: "local", session: "s2", thread: "main" });

@@ -21,6 +21,7 @@ import type { McpSave } from "../protocol/McpSave";
 import type { WorkflowSave } from "../protocol/WorkflowSave";
 import type { Update } from "../protocol/Update";
 import type { ThreadSelection } from "../tree/model";
+import { refusedRole } from "./model";
 
 type ContinueLocks = Pick<ComposerState, "sending" | "pendingConfig" | "pendingGoal" | "pendingSwarm" | "beginSending" | "endSending">;
 type MachineCatalogs = ReturnType<typeof machineCatalogs>;
@@ -29,6 +30,7 @@ export type SessionActionsDeps = {
   selected: () => ThreadSelection | null;
   coreFor: (machineId: string | null | undefined) => Core | null;
   onDraftGoal: (on: boolean) => void;
+  listedAgents: MachineCatalogs["listedAgents"];
 };
 
 /** Encapsulates mid-session config/Goal/Swarm mutations and their per-session inline composer errors, each kept on its session until that session's next action. */
@@ -53,7 +55,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
   };
 
   /** One change of the selected session: clears its error, and a failure is logged, kept on that session as `said` puts it and thrown. */
-  const change = async (method: string, said: (e: unknown) => string, run: (core: Core, session: string) => Promise<unknown>) => {
+  const change = async (method: string, said: (e: unknown, machine: string) => string, run: (core: Core, session: string) => Promise<unknown>) => {
     const current = deps.selected();
     if (!current) return;
     const key = filesTargetKey(current);
@@ -64,7 +66,7 @@ export function createSessionActions(deps: SessionActionsDeps) {
       await run(target, current.session);
     } catch (e) {
       console.error(`app: ${method} failed for ${key}: ${e}`);
-      setError(key, said(e), method === "session.send" && e instanceof Failed && e.failure.kind === "dir_busy");
+      setError(key, said(e, current.machine), method === "session.send" && e instanceof Failed && e.failure.kind === "dir_busy");
       throw e;
     }
   };
@@ -80,7 +82,14 @@ export function createSessionActions(deps: SessionActionsDeps) {
     await change("session.goal", () => t("composer.error.goal_failed"), (core, session) => core.call("session.goal", { session, on, ...(replace ? { replace: true } : {}), ...(limit ? { limit } : {}) }));
   };
   const switchSwarm = (workflow: string | null) =>
-    change("session.swarm", (e) => t(e instanceof Failed && e.failure.kind === "running" ? "composer.error.swarm_busy" : "composer.error.swarm_failed"), (core, session) => core.call("session.swarm", { session, workflow }));
+    change(
+      "session.swarm",
+      (e, machine) => {
+        const failure = e instanceof Failed ? e.failure : null;
+        return refusedRole(failure, deps.listedAgents(machine)) ?? t(failure?.kind === "running" ? "composer.error.swarm_busy" : "composer.error.swarm_failed");
+      },
+      (core, session) => core.call("session.swarm", { session, workflow }),
+    );
 
   return {
     error: () => errors().get(filesTargetKey(deps.selected()))?.text ?? null,

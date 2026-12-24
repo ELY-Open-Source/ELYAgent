@@ -16,7 +16,7 @@ test("I63 property: a refused send, setting, Goal or Swarm change shows on its o
     const core = {
       call: (_: string, p: { session: string }) => new Promise<void>((done, fail) => calls.push({ session: p.session, settle: (why) => (why === null ? done() : fail(new Failed({ kind: "agent", message: why }))) })),
     } as unknown as Core;
-    const actions = createSessionActions({ selected, coreFor: () => core, onDraftGoal: () => {} });
+    const actions = createSessionActions({ selected, coreFor: () => core, onDraftGoal: () => {}, listedAgents: () => null });
     /** What each session shows: null for nothing, a send's reason, or true for a failure told in general words. */
     const shown = new Map<string, string | true>();
     const kinds = new Map<object, "send" | "config" | "permission" | "goal" | "swarm">();

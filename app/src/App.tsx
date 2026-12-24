@@ -434,6 +434,7 @@ function App(props: { prefs: PrefsStore }) {
     selected,
     coreFor,
     onDraftGoal: (on) => draft.goal(on),
+    listedAgents: catalogs.listedAgents,
   });
   const { canContinue, resume } = createContinue({ selected, online, state: composerState, send: actions.send });
 

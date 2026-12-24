@@ -185,6 +185,43 @@ async fn a_slow_worker_is_waited_for_through_pending_and_ely_wait() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// T218: the app reads the role and its model or agent out of these sentences (`refusedRole` in app/src/session/model.ts); a refusal of the main agent or its model names no role.
+#[tokio::test(flavor = "multi_thread")]
+async fn role_refusals_name_the_role_and_its_model_or_agent() {
+    let root = workdir("protocol-role-refusals");
+    let (idle, fresh) = (root.join("idle"), root.join("fresh"));
+    fs::create_dir(&idle).unwrap();
+    fs::create_dir(&fresh).unwrap();
+    let (_port, mut client) = swarm(&root, 1).await;
+    let session = client.ok("session.create", json!({"dir": idle, "agent": "main", "text": "hello"})).await["id"].clone();
+    waiting(&mut client, session.as_str().unwrap(), WAIT).await;
+    let off = json!({"id": "off", "name": "Off", "detect": STUB, "command": [STUB, "--load", root.join("state"), "--touch"]});
+    client.ok("agents.update", json!({"op": "add", "decl": off})).await;
+    assert_eq!(checked(&mut client, "off").await["fit"], "worker");
+    let files = root.join("data/workflows");
+    fs::create_dir_all(&files).unwrap();
+    for (name, agent, kind, message) in [
+        ("undeclared", "ghost", "invalid", "workflow undeclared: role dev: no agent ghost"),
+        ("unchecked", "pi", "not_worker", "role dev: agent pi has not passed the self-check for Worker use"),
+        ("off", "off", "agent_disabled", "role dev: agent off is not enabled"),
+        ("model", "quick x/m:9[1m]", "model_disabled", "role dev: model x/m:9[1m] of agent quick is not enabled"),
+    ] {
+        fs::write(files.join(format!("{name}.md")), format!("---\ntester: quick\ndev: {agent}\n---\n")).unwrap();
+        for (method, params) in [
+            ("session.create", json!({"dir": fresh, "agent": "main", "workflow": name, "text": "x"})),
+            ("session.swarm", json!({"session": session, "workflow": name})),
+        ] {
+            assert_eq!(client.call(method, Some(params)).await["error"], json!({"kind": kind, "message": message}), "{method} {name}");
+        }
+    }
+    for (agent, model, message) in [("main", Some("m9"), "model m9 of agent main is not enabled"), ("off", None, "agent off is not enabled")] {
+        let refused = client.call("session.create", Some(json!({"dir": fresh, "agent": agent, "model": model, "workflow": "off", "text": "x"}))).await;
+        assert_eq!(refused["error"]["message"], message);
+    }
+    client.ok("session.delete", json!({"session": session})).await;
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn workflow_default_only_preserves_edits_and_save_checks_usable_under_lock() {
     let root = workdir("protocol-workflow-default-only");

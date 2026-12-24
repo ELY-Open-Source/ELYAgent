@@ -10,7 +10,7 @@ import type { Permission } from "../protocol/Permission";
 import type { Session } from "../protocol/Session";
 import type { ComposerState } from "../composer/state";
 import type { MachineSessions } from "../tree/model";
-import { classifyCreateError, createRequest, pickMachine, usedDirectories } from "./model";
+import { classifyCreateError, createRequest, pickMachine, refusedRole, usedDirectories } from "./model";
 
 export type Draft = {
   machine: string | null;
@@ -151,7 +151,7 @@ export function newDraft(machines: () => readonly MachineSessions[], drafting: (
       if (waiting()) {
         const failure = e instanceof Failed ? e.failure : null;
         const said = classifyCreateError(failure?.kind ?? null, failure?.message ?? null);
-        state.set({ ...state(), error: "raw" in said ? said.raw : t(said.key), dirBusy: failure?.kind === "dir_busy" });
+        state.set({ ...state(), error: refusedRole(failure, catalog.agents) ?? ("raw" in said ? said.raw : t(said.key)), dirBusy: failure?.kind === "dir_busy" });
       }
       throw e;
     } finally {
