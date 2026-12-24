@@ -5,7 +5,7 @@ import type { Workflow } from "../protocol/Workflow";
 
 export const BUILTIN_WORKFLOW = "ely";
 /** Older workflow files name the session's own agent `main`; the composer picks it now, so the editor leaves it out. */
-export const MAIN_ROLE = "main";
+const MAIN_ROLE = "main";
 export const MAX_WORKERS = 8;
 /** Sentinel value for the "Default" model option; Core rejects "-" as a real model name so it never collides. */
 export const DEFAULT_MODEL_VALUE = "-";
@@ -43,11 +43,11 @@ export type WorkflowErrorKey =
   | "workflows.error.invalid"
   | "workflows.error.failed";
 
-export function isValidWord(text: string): boolean {
+function isValidWord(text: string): boolean {
   return text.length > 0 && text.length <= 249 && WORD_RE.test(text);
 }
 
-export function isValidWorkflowName(name: string): boolean {
+function isValidWorkflowName(name: string): boolean {
   return name.length > 0 && name.length <= 64 && isValidWord(name);
 }
 

@@ -23,7 +23,7 @@ export const nshSource = (): AppSource => ({
   onQuit: installOnQuit,
 });
 
-export type Offer = { version: string; notes: string | null; install: boolean; url: string };
+type Offer = { version: string; notes: string | null; install: boolean; url: string };
 export type UpdateState =
   | { kind: "checking" }
   | { kind: "latest" }

@@ -15,7 +15,7 @@ const TAILSCALE_POLL_MS = 5_000;
 const REVOKE_CHECK_THROTTLE_MS = 2_000;
 const VALID_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
-export type MobileSavedLink =
+type MobileSavedLink =
   | {
       via: "cloudflare";
       url: string;

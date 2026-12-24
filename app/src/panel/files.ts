@@ -9,9 +9,9 @@ export type FilesTarget = {
 
 export type FilesSubView = "tree" | "diff";
 
-export type FilesErrorContext = "tree" | "read" | "diff";
+type FilesErrorContext = "tree" | "read" | "diff";
 
-export type FilesErrorKey =
+type FilesErrorKey =
   | "files.error.not_found"
   | "files.error.outside_dir"
   | "files.error.not_file"
@@ -46,7 +46,7 @@ export type FileLine = {
   text: string;
 };
 
-export type DiffLine = {
+type DiffLine = {
   key: string;
   sign: "+" | "-" | " " | "@" | "\\";
   text: string;

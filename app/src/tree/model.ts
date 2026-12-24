@@ -64,7 +64,7 @@ const byActivity = (a: Session, b: Session) => b.active - a.active || b.created 
 const pinnedFirst = (a: Session, b: Session) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || byActivity(a, b);
 
 /** What a session row shows, by priority: an approval waits, input waits, a turn runs, it failed, a plan is ready, it is done. */
-export type RowState = "approval" | "input" | "running" | "failed" | "plan" | "done";
+type RowState = "approval" | "input" | "running" | "failed" | "plan" | "done";
 
 export function rowState(session: Session): RowState | null {
   if (session.permits?.length) return "approval";
@@ -263,7 +263,7 @@ export function ago(active: number, now: number) {
   return { key: "time.ago.weeks", n: Math.floor(gone / WEEK) } as const;
 }
 
-export const STATUS_KEY = {
+const STATUS_KEY = {
   running: "status.running",
   waiting: "status.waiting",
   stuck: "status.stuck",

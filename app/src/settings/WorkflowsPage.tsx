@@ -27,7 +27,7 @@ const CELL_H = platform.desktop ? row.control : space(10);
 const PROMPT_MIN = platform.desktop ? 140 : 120;
 const PROMPT_MAX = platform.desktop ? 320 : 200;
 
-export type WorkflowMutationResult = {
+type WorkflowMutationResult = {
   workflows: Workflow[] | null;
   listError?: unknown;
 };

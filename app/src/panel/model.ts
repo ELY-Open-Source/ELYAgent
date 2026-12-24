@@ -31,7 +31,7 @@ export const dockWidth = (want: number, row: number): number => Math.min(dockMax
 
 export type DrawerDetent = "expanded" | "half" | "closed";
 
-export type DrawerGeometry = {
+type DrawerGeometry = {
   expandedHeight: number;
   halfHeight: number;
   halfY: number;

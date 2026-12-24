@@ -5,7 +5,7 @@ import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Followup } from "../protocol/Followup";
 import type { FollowupTurn } from "../protocol/FollowupTurn";
 
-export type FollowupRequest = (question: string, earlier: FollowupTurn[]) => Promise<Answer>;
+type FollowupRequest = (question: string, earlier: FollowupTurn[]) => Promise<Answer>;
 
 /** The model and level a follow-up asks on; null keeps the session's. */
 export type FollowupPick = { model: string | null; level: string | null };
@@ -23,7 +23,7 @@ export function fitTurns(params: Omit<Followup, "earlier">, earlier: readonly Fo
   return earlier.slice(start);
 }
 
-export type FollowupErrorKey =
+type FollowupErrorKey =
   | "followup.unavailable.no_fork"
   | "followup.unavailable.worker_mode"
   | "flow.stuck.needs_login"
@@ -34,7 +34,7 @@ export type FollowupErrorKey =
   | "new.error.unusable"
   | "followup.error.failed";
 
-export type FollowupError = {
+type FollowupError = {
   key: FollowupErrorKey;
   raw: string | null;
   unavailable: boolean;

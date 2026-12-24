@@ -41,7 +41,7 @@ export function columnPadX(viewportWidth: number): number {
 }
 
 /** Available phone height below which header + 3-line input + wrapped composer controls no longer fit without compacting. */
-export const COMPACT_COMPOSER_HEIGHT =
+const COMPACT_COMPOSER_HEIGHT =
   space(15) + type.body.line * 3 + row.control * 4 + space(12) + space(13);
 
 export function isCompactHeight(availableHeight: number): boolean {

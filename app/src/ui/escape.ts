@@ -1,7 +1,7 @@
 import { cleanup, Keyboard, keymap, signal, untracked } from "nsh";
 
 /** A layer Escape closes: `text` when it also closes from a text field, `own` when its own field has the focus, `modal` when it is a dialog over the app. */
-export type EscapeLayer = { close: () => void; text: boolean; own?: () => boolean; modal?: boolean };
+type EscapeLayer = { close: () => void; text: boolean; own?: () => boolean; modal?: boolean };
 
 /** The open layers, oldest first: each joins as it opens and never moves, so Escape follows the order they opened in. */
 const open: EscapeLayer[] = [];

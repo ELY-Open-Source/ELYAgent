@@ -34,7 +34,7 @@ export function askTitle(tool: Tool, fallback: string): string {
 }
 
 /** How the answer to one request stands: on its way, and the failure of the last one. */
-export type Answered = { pending: boolean; failure: string | null };
+type Answered = { pending: boolean; failure: string | null };
 
 /** Answers by key, held by the card's owner so one on its way and its failure outlive the card when the user moves to another session and back. */
 export function answers() {

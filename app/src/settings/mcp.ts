@@ -5,7 +5,7 @@ import type { McpServer } from "../protocol/McpServer";
 import type { McpServers } from "../protocol/McpServers";
 import { trimSpace } from "./workflows";
 
-export type McpErrorKey = "mcp.error.json" | "mcp.error.shape" | "mcp.error.name" | "mcp.error.duplicate" | "mcp.error.not_found" | "mcp.error.changed" | "mcp.error.failed";
+type McpErrorKey = "mcp.error.json" | "mcp.error.shape" | "mcp.error.name" | "mcp.error.duplicate" | "mcp.error.not_found" | "mcp.error.changed" | "mcp.error.failed";
 /** A form or page error: the key, the name it names, and Core's own text when it has one. */
 export type McpProblem = { key: McpErrorKey; name?: string; detail?: string };
 

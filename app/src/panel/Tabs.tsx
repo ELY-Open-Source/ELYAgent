@@ -12,7 +12,7 @@ export const LABEL = { changes: "panel.mode.changes", files: "panel.mode.files",
 /** The narrowest tab that shows its name beside its icon; narrower tabs show the icon and the name as a tooltip. */
 const LABEL_MIN = 76;
 
-export const tabLabel = (mode: PanelMode): string => t(LABEL[mode]);
+const tabLabel = (mode: PanelMode): string => t(LABEL[mode]);
 
 const WITHOUT_WORKERS = PANEL_MODES.filter((mode) => mode !== "workers");
 

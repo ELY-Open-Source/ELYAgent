@@ -10,7 +10,7 @@ import { duration, fade, nudge, slide } from "../ui/motion";
 import { row, space, type } from "../ui/tokens";
 
 /** What the text asks a menu for: an "@" word that starts the text or follows a space and reaches the caret, else a text that starts with "/", all of it after the slash being the query; the word runs from `start` to `end`. */
-export type Trigger = { kind: "command" | "file"; query: string; start: number; end: number };
+type Trigger = { kind: "command" | "file"; query: string; start: number; end: number };
 
 
 /** Where the text writes `paths`: a file as a whole `@path` word, a folder (ending in "/") as the start of one; longer paths claim their text first. */

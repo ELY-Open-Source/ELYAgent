@@ -17,7 +17,7 @@ const NO_WORKFLOWS: readonly Workflow[] = [];
 const catalogKey = (machineId: string, agentId: string) => `${machineId}\u001f${agentId}`;
 
 /** A listed agent with the fields a handshake sets (login, caps, catalog) taken from a probe that applied later; switches, models and checks stay the list's. */
-export const handshake = (listed: AgentInfo, probe: AgentInfo): AgentInfo => ({ ...listed, login: probe.login, caps: probe.caps, catalog: probe.catalog });
+const handshake = (listed: AgentInfo, probe: AgentInfo): AgentInfo => ({ ...listed, login: probe.login, caps: probe.caps, catalog: probe.catalog });
 
 /** Fingerprint of an agent's declaration and installed CLI so recreated or upgraded agents invalidate cached catalogs. */
 export function agentSignature(info: AgentInfo): string {

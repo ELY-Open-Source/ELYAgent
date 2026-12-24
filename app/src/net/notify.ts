@@ -4,7 +4,7 @@ import { failureText } from "../panel/files";
 import type { Session } from "../protocol/Session";
 import type { MachineSessions, ThreadSelection } from "../tree/model";
 
-export type NotifyKind = "approval" | "input" | "failed" | "plan" | "done";
+type NotifyKind = "approval" | "input" | "failed" | "plan" | "done";
 
 const KEY = "settings.notify";
 const MUTED = "settings.notify.muted";
@@ -23,7 +23,7 @@ export function notifyKind(prev: Mark | undefined, next: Session): NotifyKind | 
 }
 
 /** An automation in the muted list: its machine and id. */
-export const muteKey = (machine: string, automation: string): string => JSON.stringify([machine, automation]);
+const muteKey = (machine: string, automation: string): string => JSON.stringify([machine, automation]);
 
 export const notifyId = (sel: { machine: string; session: string }): string => `${PREFIX}${JSON.stringify([sel.machine, sel.session])}`;
 

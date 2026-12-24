@@ -49,11 +49,11 @@ type MenuRow =
   | { kind: "item"; key: string; item: PickerItem; index: number; gap: boolean };
 
 export const MIN_MENU_WIDTH = 220;
-export const MAX_MENU_WIDTH = 360;
+const MAX_MENU_WIDTH = 360;
 /** The room a menu keeps from the window's edges. */
 export const MENU_MARGIN = space(3);
 /** A menu button's page x and width. */
-export type Spot = { x: number; width: number };
+type Spot = { x: number; width: number };
 /** A menu grows from its button's left edge, or from its right edge when the right lacks the widest menu and the left has more room; `room` keeps it inside the window, also from a button scrolled partly out of it, which NSH 0.9.0's Windows host does not do across. */
 export function menuSide(at: Spot) {
   const right = windowSize().width - MENU_MARGIN - at.x;
@@ -95,7 +95,7 @@ export const MAX_MENU_HEIGHT = 320;
 /** A menu button's slot in its row: it shrinks only when the button has a line to itself and still does not fit. */
 export const TRIGGER = { flexShrink: 1, minWidth: 0 } as const;
 /** The widest a menu button gets; a longer name ends in an ellipsis. */
-export const TRIGGER_WIDTH = 240;
+const TRIGGER_WIDTH = 240;
 const GROUP_HEIGHT = platform.desktop ? space(6) : space(7);
 export const ITEM_HEIGHT = platform.desktop ? row.text : space(9);
 /** Space before a menu row's mark and after its label. */
@@ -113,7 +113,7 @@ function fullWidth(text: string, weight: number): number {
 }
 
 /** A one-line name's full text as a desktop tooltip while its box cuts it short: `onLayout` goes on the text, `tooltip` on what the pointer rests on (T200). */
-export function cutName(text: () => string, weight: () => number) {
+function cutName(text: () => string, weight: () => number) {
   const width = signal(0);
   const cut = computed(() => platform.desktop && width() > 0 && fullWidth(text(), weight()) > width() + 0.5);
   return { onLayout: (e: { bounds: { size: { width: number } } }) => width.set(e.bounds.size.width), tooltip: () => (cut() ? <View style={{ maxWidth: windowSize().width - 2 * MENU_MARGIN }}>{tip(text())}</View> : undefined) };
@@ -487,7 +487,7 @@ export function createMenu(props: {
     pill: (off: boolean) => (open() ? 0 : off ? shell.interpolate({ inputRange: [0, 1], outputRange: [0, dim] }) : shell),
   };
 }
-export type Menu = ReturnType<typeof createMenu>;
+type Menu = ReturnType<typeof createMenu>;
 
 export type MenuPanelProps = {
   testID: string;

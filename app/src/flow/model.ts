@@ -6,7 +6,7 @@ import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
 
-export type ToolKind = NonNullable<Tool["kind"]>;
+type ToolKind = NonNullable<Tool["kind"]>;
 
 /** One block of the flow; `key` stays the same as events stream into it, `first`/`last` (`from`/`to` for text) are the seqs of its first and latest events; a tool's `start` and `end` are their times. */
 export type Block =
@@ -25,11 +25,11 @@ export type Changes = { type: "changes"; key: string; turn: number; settled: boo
 /** A row of the flow: a block, or a finished turn's file changes. */
 export type Row = Block | Changes;
 
-export type StuckKey = "flow.stuck.no_progress" | "flow.stuck.goal_limit" | "flow.stuck.needs_login" | "flow.stuck.mode_lost" | "flow.stuck.failed";
+type StuckKey = "flow.stuck.no_progress" | "flow.stuck.goal_limit" | "flow.stuck.needs_login" | "flow.stuck.mode_lost" | "flow.stuck.failed";
 /** Why a stuck session stopped: a copy key, and the raw detail when the key alone does not say it. */
-export type Stuck = { key: StuckKey; detail: string | null };
+type Stuck = { key: StuckKey; detail: string | null };
 /** What an error row says: a stuck reason's copy, or the generic one with the raw detail. */
-export type Reason = { key: StuckKey | "flow.error.failed"; detail: string | null };
+type Reason = { key: StuckKey | "flow.error.failed"; detail: string | null };
 export type Took = { key: "time.seconds"; values: { s: number } } | { key: "time.minutes"; values: { m: number; s: number } };
 
 /** The message the Continue button sends, the same one Goal sends on its own. */
@@ -357,7 +357,7 @@ export function clip(text: string, from: "head" | "tail"): Clip {
 }
 
 /** A file diff: its two sides as lines, or as marked text past `DIFF_LINES` lines or `DIFF_CELLS` comparison cells, or when its call's diffs together take more (`sides`). */
-export type Diff = { path: string; before: string[]; after: string[] } | { path: string; text: Clip };
+type Diff = { path: string; before: string[]; after: string[] } | { path: string; text: Clip };
 
 /** The most cells `DiffViewer`'s line-by-line comparison may take, (before + 1) × (after + 1) at 4 bytes each. */
 export const DIFF_CELLS = 1_000_000;
@@ -366,7 +366,7 @@ export const DIFF_CELLS = 1_000_000;
 export const DIFF_LINES = 5000;
 
 /** How an opened tool call shows: a command with its output and exit code, file diffs, a read or search result, or its raw input and output. */
-export type ToolView =
+type ToolView =
   | { type: "command"; command: Clip; output: Clip | null; exit: number | null }
   | { type: "diff"; diffs: Diff[]; output: Clip | null }
   | { type: "result"; path: string | null; text: Clip }

@@ -7,7 +7,7 @@ import type { Params } from "../protocol/Params";
 import type { Terminal } from "../protocol/Terminal";
 import { trimSpace } from "./workflows";
 
-export type AgentErrorKey =
+type AgentErrorKey =
   | "agents.error.duplicate"
   | "agents.error.invalid"
   | "agents.error.not_installed"
@@ -21,7 +21,7 @@ export type AgentErrorDisplay = {
   raw: string | null;
 };
 
-export type ModelRow = {
+type ModelRow = {
   id: string;
   name: string;
   enabled: boolean;

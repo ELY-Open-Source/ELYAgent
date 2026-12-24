@@ -97,7 +97,7 @@ const NAMED: Record<string, string> = {
 const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "OS", "AltGraph"]);
 
 /** What a key press means while a shortcut records: a keystroke, cancel, clear, a press to wait past (a lone modifier), or why it cannot be one. */
-export type Recorded = { keys: string } | { cancel: true } | { clear: true } | { wait: true } | { error: "modifier" } | { error: "reserved"; keys: string };
+type Recorded = { keys: string } | { cancel: true } | { clear: true } | { wait: true } | { error: "modifier" } | { error: "reserved"; keys: string };
 
 /** Reads a key press as NSH keystroke text: the key from its US-layout position, `mod` for Command on Apple platforms and Control elsewhere. */
 export function recordKey(e: KeyEvent): Recorded {

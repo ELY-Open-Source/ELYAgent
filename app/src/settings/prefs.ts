@@ -6,8 +6,8 @@ import { setLocale } from "nsh/i18n";
 
 export type AppLanguage = "zh-CN" | "en";
 export type WindowBackdrop = Backdrop;
-export type ThemeErrorKey = "settings.appearance.failed";
-export type StorageErrorKey = "settings.save.failed" | "settings.load.failed";
+type ThemeErrorKey = "settings.appearance.failed";
+type StorageErrorKey = "settings.save.failed" | "settings.load.failed";
 
 export const OMARCHY_THEME = "omarchy";
 /** The theme `nsh.json` builds in (`themes/orthographic.json`, A94); choosing it restores that, not the library's copy. */
@@ -55,7 +55,7 @@ export function allowedBackdrops(os: string): readonly WindowBackdrop[] {
   }
 }
 
-export function defaultBackdropFor(os: string): WindowBackdrop {
+function defaultBackdropFor(os: string): WindowBackdrop {
   return os === "windows" || os === "macos" || os === "linux" ? "window" : "none";
 }
 

@@ -32,7 +32,7 @@ type Method = "cloudflare" | "tailscale";
 const MINUTE_MS = 60_000;
 
 /** A deploy Core runs for this computer; Core holds its step and outcome, so they outlive this page and its connection. */
-export type DeployControl = {
+type DeployControl = {
   start: () => void;
   cancel: () => Promise<void>;
   state: () => DeployState | null;

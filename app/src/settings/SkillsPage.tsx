@@ -30,7 +30,7 @@ export type SkillsPageProps = {
 };
 
 /** One source of skills: the user's own (`folder` null) or a session folder's. */
-export type SkillGroup = { folder: string | null; skills: SkillEntry[] };
+type SkillGroup = { folder: string | null; skills: SkillEntry[] };
 
 /** The skills by source: the user's first, then each folder in path order; each keeps Core's order. */
 export function skillGroups(skills: SkillEntry[]): SkillGroup[] {

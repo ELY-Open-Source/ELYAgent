@@ -3,7 +3,7 @@ import { fileChip, type Chip } from "./Attachments";
 import { mentioned } from "./Suggest";
 
 /** Where drafts outlive the app (A78): `draft:<machine>:<session>`, a new session's as `draft:<machine>:new`. */
-export type DraftStore = Pick<StorageModule, "getItem" | "setItem" | "removeItem" | "keys">;
+type DraftStore = Pick<StorageModule, "getItem" | "setItem" | "removeItem" | "keys">;
 export const DRAFT_SAVE_MS = 400;
 
 export type ComposerState = {
@@ -63,7 +63,7 @@ export type ComposerState = {
 /** A queued message being edited: its text now and when the edit began. */
 export type QueueEdit = { id: string; text: string; was: string };
 
-export type StopError = { message: string; at: number | null };
+type StopError = { message: string; at: number | null };
 
 /** A draft as stored: its text and the files the "@" menu wrote in it; images are never stored. */
 type Stored = { text: string; files: readonly string[] };

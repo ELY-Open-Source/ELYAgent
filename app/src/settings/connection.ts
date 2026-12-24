@@ -6,7 +6,7 @@ const LOOPBACK_RE = /^(localhost|127(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}|\[::1\])(:
 const IPV6_HOST_RE = /^\[[0-9a-fA-F:]+\](?::(\d+))?$/;
 const HOST_PORT_RE = /^[^:\s]+(?::(\d+))?$/;
 
-export type LinkErrorKey =
+type LinkErrorKey =
   | "connection.error.url"
   | "connection.error.code"
   | "connection.error.invalid_code"

@@ -5,7 +5,7 @@ import type { Machine } from "../protocol/Machine";
 import type { Permission } from "../protocol/Permission";
 import type { MachineSessions } from "../tree/model";
 
-export type CreateErrorKey =
+type CreateErrorKey =
   | "new.error.not_dir"
   | "new.error.dir_busy"
   | "new.error.agent_disabled"
@@ -95,7 +95,7 @@ export function dirsErrorKey(kind: ErrorKind | null): DirsErrorKey {
 }
 
 /** What a failed `session.create` says: copy by error kind, or a login error in the agent's own words. */
-export type CreateError = { key: CreateErrorKey } | { raw: string };
+type CreateError = { key: CreateErrorKey } | { raw: string };
 
 export function createErrorKey(kind: ErrorKind | null | undefined): CreateErrorKey {
   return (kind && ERROR_KEYS[kind]) || "new.error.failed";

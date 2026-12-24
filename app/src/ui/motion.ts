@@ -11,7 +11,7 @@ const PROJECT = 0.2;
 /** The farthest a state change moves its content, in points. */
 export const NUDGE = 8;
 /** The scale content enters from and leaves to. */
-export const SETTLE = 0.98;
+const SETTLE = 0.98;
 
 export function duration(kind: keyof typeof PHONE): number {
   return platform.desktop ? DESKTOP[kind] : PHONE[kind];
