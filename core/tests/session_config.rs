@@ -140,6 +140,7 @@ struct Client {
     ws: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     next: u64,
     pushes: Vec<Value>,
+    joined: std::collections::VecDeque<Value>,
 }
 
 impl Client {
@@ -147,16 +148,20 @@ impl Client {
         let mut req = format!("ws://127.0.0.1:{port}/api/m/local").into_client_request().unwrap();
         req.headers_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
         let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-        let mut client = Self { ws, next: 0, pushes: Vec::new() };
+        let mut client = Self { ws, next: 0, pushes: Vec::new(), joined: Default::default() };
         assert_eq!(client.frame().await, json!({"type": "hello", "version": ely::protocol::VERSION}));
         client
     }
 
+    /// The next frame; events pushed together are given one by one, as single pushes.
     async fn frame(&mut self) -> Value {
         loop {
+            if let Some(frame) = self.joined.pop_front() {
+                return frame;
+            }
             let msg = tokio::time::timeout(WAIT, self.ws.next()).await.expect("frame in time").expect("socket open").unwrap();
             if let Message::Text(text) = msg {
-                return serde_json::from_str(&text).unwrap();
+                self.joined.extend(common::singles(serde_json::from_str(&text).unwrap()));
             }
         }
     }
@@ -190,9 +195,15 @@ impl Client {
     async fn send_and_wait(&mut self, session: &str, text: &str, want: &str) {
         self.pushes.clear();
         self.ok("session.send", json!({"session": session, "text": text})).await;
-        self.wait_status(session, "running").await;
-        // Drop any stale pre-turn Session pushes (e.g. from session.config) that arrived ahead of `running`.
-        self.pushes.clear();
+        // Drops the pushes up to `running`, stale ones of before the turn; what follows stays, as a short turn may end before the reply to its send.
+        let running = loop {
+            if let Some(i) = self.pushes.iter().position(|f| f["type"] == "session" && f["id"] == session && f["session"]["status"] == "running") {
+                break i;
+            }
+            let frame = self.frame().await;
+            self.pushes.push(frame);
+        };
+        self.pushes.drain(..=running);
         self.wait_status(session, want).await;
     }
 

@@ -3,6 +3,16 @@ use std::path::{Path, PathBuf};
 
 pub mod tree;
 
+/// A frame of the app's protocol as single pushes: events pushed together one by one, in order.
+#[allow(dead_code)]
+pub fn singles(mut frame: serde_json::Value) -> Vec<serde_json::Value> {
+    if frame["type"] != "events" {
+        return vec![frame];
+    }
+    let events = frame["events"].take();
+    events.as_array().unwrap().iter().map(|e| serde_json::json!({"type": "event", "session": frame["session"], "thread": frame["thread"], "event": e})).collect()
+}
+
 #[allow(dead_code)]
 pub const STUB: &str = env!("CARGO_BIN_EXE_ely-stub");
 

@@ -40,6 +40,19 @@ fn fit_caps_a_page_by_bytes_and_cuts_each_event_to_a_line() {
     assert_eq!(seqs(fit_page((1..=200).map(|seq| big(seq, 0)).collect(), true, cap, env).unwrap()).len(), 200);
 }
 
+/// I87: an old line of 4,193,900 bytes, nearly all of them an id that cannot be cut, is still read, and its reply fits the frame.
+#[test]
+fn an_old_line_that_fills_a_page_is_still_read() {
+    let line = |len: usize| Event { seq: 1, at: 1, kind: Kind::Permission { id: "p".repeat(len), tool: None, options: Vec::new(), outcome: None } };
+    let bare = serde_json::to_vec(&line(0)).unwrap().len();
+    let old = line(4_193_900 - bare);
+    assert_eq!(serde_json::to_vec(&old).unwrap().len(), 4_193_900);
+    let page = fit_page(vec![old.clone()], false, crate::server::PAGE_BYTES, crate::server::ENVELOPE).unwrap();
+    assert!(page == [old], "the line was changed");
+    let reply = Frame::Reply { id: u64::MAX, reply: Reply::ThreadRead(page) };
+    assert!(serde_json::to_vec(&reply).unwrap().len() <= crate::server::PAGE_BYTES);
+}
+
 #[test]
 fn encode_turns_an_oversized_reply_into_too_large() {
     let entries: Vec<FileEntry> = (0..60_000)

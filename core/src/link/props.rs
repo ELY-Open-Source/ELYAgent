@@ -2,13 +2,13 @@ use std::time::Duration;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
-use proptest::test_runner::{RngAlgorithm, TestRng};
+use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 
 use super::cloudflare::{HubFrame, decode_hub_frame, encode_binary, encode_close, encode_text, hub_name, normalize_code, uplink_url};
 use super::coalesce::{EventCoalescer, PushError};
-use super::{COALESCE_WINDOW, SavedLink};
+use super::SavedLink;
 use crate::protocol::Frame;
 use crate::session::Note;
 use crate::store::{Event, Kind};
@@ -72,30 +72,50 @@ proptest! {
     }
 }
 
+/// As specified: what a batch counts for its envelope, the size of a page and of the whole queue.
+const ROOM: usize = 512;
+const PAGE: usize = 4 << 20;
+const QUEUE: usize = 16 << 20;
+
 #[derive(Debug, Clone)]
 enum Step {
     Push { watched: bool, size: usize },
+    /// A push of the watched session and an answer.
+    Other,
     /// A watched event sized to end this many bytes past the open batch's page.
     Fill(i64),
+    /// A watched event sized to end this many bytes past the queue's limit, when less than a page is free.
+    Cap(i64),
     Wait(u64),
 }
 
+/// Small events at any pace; or a few events at the edge of a page; or events of 2 to 3 MB up to the queue's limit. Only the last two are large.
 fn steps() -> impl Strategy<Value = Vec<Step>> {
-    let size = prop_oneof![5 => 1usize..2000, 2 => 1usize..3_000_000, 1 => 3_000_000usize..4_200_000];
-    vec(prop_oneof![3 => size.prop_map(|size| Step::Push { watched: true, size }), 1 => (1usize..2000).prop_map(|size| Step::Push { watched: false, size }), 2 => (-300i64..300).prop_map(Step::Fill), 2 => (0u64..700).prop_map(Step::Wait)], 1..40)
+    let small = || prop_oneof![3 => (1usize..2000).prop_map(|size| Step::Push { watched: true, size }), 1 => (1usize..2000).prop_map(|size| Step::Push { watched: false, size }), 1 => Just(Step::Other), 2 => (0u64..700).prop_map(Step::Wait)];
+    let paged = vec(prop_oneof![1 => small(), 1 => (-600i64..600).prop_map(Step::Fill)], 2..8);
+    let large = vec((2_100_000usize..3_100_000).prop_map(|size| Step::Push { watched: true, size }), 5..7);
+    let capped = (large, vec(prop_oneof![1 => small(), 2 => (-600i64..600).prop_map(Step::Cap)], 1..6)).prop_map(|(large, rest)| [large, rest].concat());
+    prop_oneof![8 => vec(small(), 1..40), 2 => paged, 1 => capped]
 }
 
-/// The coalescer as specified: batches of one thread's events, each counting 256 bytes of envelope, a new batch when one more event would pass a 4 MiB page, at most 16 MiB queued.
+/// The coalescer as specified: batches of one thread's events, each counting `ROOM` bytes of envelope, a new batch when one more event would pass a 4 MiB page, at most 16 MiB queued.
 #[derive(Default)]
 struct Model {
     batches: std::collections::VecDeque<(usize, Vec<u64>)>,
 }
 
 impl Model {
+    fn queued(&self) -> usize {
+        self.batches.iter().map(|b| b.0).sum()
+    }
+
+    fn fits(&self, bytes: usize) -> bool {
+        self.batches.back().is_some_and(|b| b.0 + bytes <= PAGE)
+    }
+
     fn push(&mut self, seq: u64, bytes: usize) -> bool {
-        let queued: usize = self.batches.iter().map(|b| b.0).sum();
-        let fits = self.batches.back().is_some_and(|b| b.0 + bytes <= 4 << 20);
-        if queued + bytes + if fits { 0 } else { 256 } > 16 << 20 {
+        let fits = self.fits(bytes);
+        if self.queued() + bytes + if fits { 0 } else { ROOM } > QUEUE {
             return false;
         }
         match self.batches.back_mut() {
@@ -103,24 +123,35 @@ impl Model {
                 b.0 += bytes;
                 b.1.push(seq);
             }
-            _ => self.batches.push_back((256 + bytes, vec![seq])),
+            _ => self.batches.push_back((ROOM + bytes, vec![seq])),
         }
         true
     }
 }
 
 /// Flushes `c` as the uplink does until `until`, checking each frame against the model's next batch and recording its send time.
-async fn drain(c: &mut EventCoalescer, model: &mut Model, until: tokio::time::Instant, times: &mut Vec<tokio::time::Instant>) {
+async fn drain(c: &mut EventCoalescer, model: &mut Model, until: tokio::time::Instant, times: &mut Vec<tokio::time::Instant>, met: &Met) {
     loop {
         tokio::select! {
             biased;
             _ = c.wait_flush(), if c.armed() => {
                 if let Some((_, _, frame)) = c.flush() {
                     let now = tokio::time::Instant::now();
-                    let bytes = serde_json::to_vec(&frame).unwrap().len();
-                    let got = seqs(frame);
-                    assert!(bytes <= (4 << 20) + 256 || got.len() == 1, "a batch of {} events is {bytes} bytes", got.len());
-                    assert_eq!(Some(got), model.batches.pop_front().map(|b| b.1), "a frame other than the model's next batch");
+                    let got = seqs(&frame);
+                    let (bytes, want) = model.batches.pop_front().expect("a batch the model has");
+                    assert_eq!(got, want, "a frame other than the model's next batch");
+                    // Encoding megabytes is slow, so of the larger frames those at the edge of a page and every fourth are.
+                    if bytes < 100_000 || bytes.abs_diff(PAGE) < 1300 || times.len().is_multiple_of(4) {
+                        let sent = serde_json::to_vec(&frame).unwrap().len();
+                        assert!(sent <= PAGE || got.len() == 1, "a frame of {} events is {sent} bytes", got.len());
+                        if got.len() > 1 {
+                            // The names around the events, and a comma after each but the last.
+                            let bare = Frame::Events { session: "s".into(), thread: "main".into(), events: Vec::new() };
+                            assert_eq!(sent, bytes - ROOM + serde_json::to_vec(&bare).unwrap().len() - 1, "the bytes of a frame of {} events", got.len());
+                        }
+                        met[7].set(met[7].get() + usize::from(sent.abs_diff(PAGE) < 1300));
+                        met[8].set(met[8].get() + usize::from(sent > 100_000 && sent.abs_diff(PAGE) >= 1300));
+                    }
                     times.push(now);
                     c.mark_sent(now);
                 }
@@ -130,7 +161,7 @@ async fn drain(c: &mut EventCoalescer, model: &mut Model, until: tokio::time::In
     }
 }
 
-fn seqs(frame: Frame) -> Vec<u64> {
+fn seqs(frame: &Frame) -> Vec<u64> {
     match frame {
         Frame::Event { event, .. } => vec![event.seq],
         Frame::Events { events, .. } => events.iter().map(|e| e.seq).collect(),
@@ -138,54 +169,94 @@ fn seqs(frame: Frame) -> Vec<u64> {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+fn text(seq: u64, size: usize) -> Event {
+    Event { seq, at: seq, kind: Kind::Text { text: "a".repeat(size) } }
+}
 
-    /// I47: on a paused clock, the coalescer accepts exactly the watched events the model accepts (16 MiB queued at most), sends the model's batches in order, none lost, frames at least 250 ms apart, every frame at most a page unless one event is larger.
-    #[test]
-    fn i47_coalescer_paces_keeps_order_and_caps(steps in steps()) {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
-        rt.block_on(async {
-            let watch = Some(("s".to_owned(), "main".to_owned()));
-            let mut c = EventCoalescer::new(Some(COALESCE_WINDOW));
-            let (mut seq, mut model, mut times) = (0u64, Model::default(), Vec::new());
-            let mut out = Vec::new();
-            for step in &steps {
-                let (watched, size) = match step {
-                    Step::Push { watched, size } => (*watched, *size),
-                    Step::Fill(past) => {
-                        let open = model.batches.back().map_or(256, |b| b.0) as i64;
-                        let empty = serde_json::to_vec(&Event { seq: seq + 1, at: seq + 1, kind: Kind::Text { text: String::new() } }).unwrap().len() as i64 + 1;
-                        (true, ((4 << 20) - open + past - empty).max(1) as usize)
-                    }
-                    Step::Wait(ms) => {
-                        let until = tokio::time::Instant::now() + Duration::from_millis(*ms);
-                        drain(&mut c, &mut model, until, &mut times).await;
-                        continue;
-                    }
-                };
-                seq += 1;
-                let thread = if watched { "main" } else { "other" };
-                let event = Event { seq, at: seq, kind: Kind::Text { text: "a".repeat(size) } };
-                let bytes = serde_json::to_vec(&event).unwrap().len() + 1;
-                let want = watched && model.push(seq, bytes);
-                match c.push(Note::Event { session: "s".into(), thread: thread.into(), event: Box::new(event) }, watch.as_ref(), &mut out) {
-                    Ok(()) => assert!(want || !watched, "took {seq} ({bytes} bytes) past the 16 MiB cap"),
-                    Err(PushError::Overflow { bytes: over, limit }) => assert!(watched && !want && over > limit && limit == 16 << 20, "refused {seq} ({bytes} bytes): {over} of {limit}"),
-                    Err(e) => panic!("{e:?}"),
+/// What the cases met: an event refused, one taken within 600 bytes of the queue's limit, one that ended a page within 600 bytes of its end, one that began a new batch for less than 600 bytes too many, one larger than a page, frames that waited for the window, other frames that passed queued events, frames within 1,300 bytes of a page encoded, other large frames encoded.
+type Met = [std::cell::Cell<usize>; 9];
+
+async fn paces(steps: &[Step], met: &Met) {
+    let count = |i: usize, on: bool| met[i].set(met[i].get() + usize::from(on));
+    let watch = Some(("s".to_owned(), "main".to_owned()));
+    let mut c = EventCoalescer::uplink();
+    let (mut seq, mut model, mut times) = (0u64, Model::default(), Vec::new());
+    let mut out = Vec::new();
+    for step in steps {
+        let empty = serde_json::to_vec(&text(seq + 1, 0)).unwrap().len() + 1;
+        let sized = |bytes: i64| (true, (bytes - empty as i64).max(1) as usize);
+        let (watched, size) = match step {
+            Step::Push { watched, size } => (*watched, *size),
+            Step::Other => {
+                count(6, c.has_pending());
+                let queued = model.queued();
+                c.push(Note::Session { id: "s".into(), meta: None }, watch.as_ref(), &mut out).unwrap();
+                assert_eq!(std::mem::take(&mut out), [Frame::Session { id: "s".into(), session: None }], "with {queued} bytes queued");
+                c.send(Frame::Halted { halted: None }, &mut out);
+                assert_eq!(std::mem::take(&mut out), [Frame::Halted { halted: None }], "with {queued} bytes queued");
+                continue;
+            }
+            Step::Fill(past) => sized((PAGE - model.batches.back().map_or(ROOM, |b| b.0.min(PAGE))) as i64 + past),
+            Step::Cap(past) => {
+                let free = QUEUE - model.queued();
+                if free > PAGE {
+                    continue;
                 }
-                assert!(out.is_empty(), "an event bypassed the window");
+                let room = if model.fits((free as i64 + past).max(0) as usize) { 0 } else { ROOM as i64 };
+                sized(free as i64 - room + past)
             }
-            while c.has_pending() {
-                let until = tokio::time::Instant::now() + Duration::from_secs(1);
-                drain(&mut c, &mut model, until, &mut times).await;
+            Step::Wait(ms) => {
+                let until = tokio::time::Instant::now() + Duration::from_millis(*ms);
+                drain(&mut c, &mut model, until, &mut times, met).await;
+                continue;
             }
-            assert!(model.batches.is_empty(), "lost {:?}", model.batches);
-            for pair in times.windows(2) {
-                assert!(pair[1] - pair[0] >= Duration::from_millis(250), "frames {:?} apart", pair[1] - pair[0]);
-            }
-        });
+        };
+        seq += 1;
+        // No letter of the text is escaped, so its length is its bytes.
+        let bytes = empty + size;
+        let open = model.batches.back().map(|b| b.0 + bytes);
+        let want = watched && model.push(seq, bytes);
+        if watched {
+            count(0, !want);
+            count(1, want && QUEUE - model.queued() < 600);
+            count(2, want && open.is_some_and(|b| b <= PAGE && PAGE - b < 600));
+            count(3, want && open.is_some_and(|b| b > PAGE && b - PAGE < 600));
+            count(4, want && bytes > PAGE);
+        }
+        let thread = if watched { "main" } else { "other" };
+        match c.push(Note::Event { session: "s".into(), thread: thread.into(), event: Box::new(text(seq, size)) }, watch.as_ref(), &mut out) {
+            Ok(()) => assert!(want || !watched, "took {seq} ({bytes} bytes) past the 16 MiB cap"),
+            Err(PushError::Overflow { bytes: over, limit }) => assert!(watched && !want && over > limit && limit == QUEUE, "refused {seq} ({bytes} bytes): {over} of {limit}"),
+            Err(e) => panic!("{e:?}"),
+        }
+        assert!(out.is_empty(), "an event bypassed the window");
     }
+    while c.has_pending() {
+        let until = tokio::time::Instant::now() + Duration::from_secs(1);
+        drain(&mut c, &mut model, until, &mut times, met).await;
+    }
+    assert!(model.batches.is_empty(), "lost {:?}", model.batches);
+    for pair in times.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_millis(250), "frames {:?} apart", pair[1] - pair[0]);
+        count(5, pair[1] - pair[0] == Duration::from_millis(250));
+    }
+}
+
+/// I47: on a paused clock, the coalescer of the uplink accepts exactly the watched events the model accepts (16 MiB queued at most), sends the model's batches in order, none lost, frames at least 250 ms apart, every frame encoded (the small ones, those at the edge of a page and every fourth) at most a page unless it is one event, and passes every other frame on at once, ahead of the events queued.
+#[test]
+fn i47_coalescer_paces_keeps_order_and_caps() {
+    let met = Met::default();
+    let config = ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let checked = runner.run(&steps(), |steps| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+        rt.block_on(paces(&steps, &met));
+        Ok(())
+    });
+    checked.unwrap_or_else(|e| panic!("{e}"));
+    let met = met.map(|n| n.get());
+    println!("refused {}, up to the limit {}, a page filled {}, a page passed {}, larger than a page {}, frames held to the window {}, other frames ahead of events {}, encoded at the edge of a page {}, other large ones encoded {}", met[0], met[1], met[2], met[3], met[4], met[5], met[6], met[7], met[8]);
+    assert!(met.iter().all(|n| *n > 0), "{met:?}");
 }
 
 /// A seeded corpus of uplink frames and pairing codes, each with what Rust makes of it, that `hub-cloudflare/test/props.test.mjs` decodes with the hub's TypeScript and compares (I46, I51).
@@ -309,4 +380,175 @@ fn i36_ely_link_asks_only_a_ready_core() {
         }
     }
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// What the link is, as the model has it: nothing, or the activation of that number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Used {
+    Nothing,
+    Cloudflare(usize),
+    Tailscale(usize),
+}
+
+/// A Tailscale activation: its runtime, and its helper's port and token now, with the ones before.
+struct Helper {
+    rt: super::TailscaleRuntime,
+    now: Option<(u16, String)>,
+    before: Vec<(u16, String)>,
+}
+
+/// I48, I49 (B095, B100, B583, B590), 1500 seeded runs of 30 steps, each pairing, signing in, stopping or having a task of a present, replaced or stopped link report a revocation, a helper's status, its loss or its restart: only the link in use changes whether a remote backend is installed, whether `link.get` shows it online or revoked which helper token `/api/tailnet` takes and which one the backend sends; a status read before its helper's restart changes nothing.
+#[tokio::test]
+async fn i48_only_the_link_in_use_changes_what_is_installed() {
+    use std::sync::atomic::Ordering;
+    use super::{HelperStatus, LinkManager, abort_task, cloudflare, lock};
+    let dir = crate::repo_tmp("link-model");
+    let core = crate::server::Core::open(&dir, &dir, "tok".into(), std::ffi::OsString::new()).unwrap();
+    // Two helpers' ports: each answers with an empty directory and keeps the token it was sent.
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let mut ports = Vec::new();
+    for _ in 0..2 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        ports.push(listener.local_addr().unwrap().port());
+        let sent = sent.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut head, mut chunk) = (Vec::new(), [0u8; 1024]);
+                while !head.ends_with(b"\r\n\r\n") {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "the request was cut");
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                *lock(&sent) = head.lines().find_map(|l| l.strip_prefix("authorization: Bearer ")).unwrap_or("none").to_owned();
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]").await.unwrap();
+            }
+        });
+    }
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut pick = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    let mut seen = std::collections::BTreeMap::<&str, usize>::new();
+    for run in 0..1500 {
+        let mgr = LinkManager::open(&dir);
+        core.set_remote(None);
+        let (mut flags, mut helpers, mut steps) = (Vec::new(), Vec::<Helper>::new(), Vec::new());
+        // The link in use, whether its remote is installed, whether it is revoked, the token whose remote is installed.
+        let (mut used, mut installed, mut revoked) = (Used::Nothing, false, false);
+        for step in 0..30 {
+            let mut say = |what: &'static str| {
+                steps.push(what);
+                *seen.entry(what).or_insert(0) += 1;
+            };
+            let action = loop {
+                let action = pick(14);
+                if match action { 0..=2 => true, 3 | 4 => !flags.is_empty(), 7..=12 => helpers.iter().any(|h| h.now.is_some()), _ => !helpers.is_empty() } {
+                    break action;
+                }
+            };
+            match action {
+                0 => {
+                    say("pair");
+                    let saved = SavedLink::Cloudflare { url: "http://127.0.0.1:1".into(), id: format!("m_{step}"), token: "t".into() };
+                    let (stop, task) = mgr.activate_cloudflare(&core, saved.clone(), cloudflare::build_remote(&saved).unwrap());
+                    abort_task(stop, task);
+                    flags.push(lock(&mgr.state).revoked.clone());
+                    (used, installed, revoked) = (Used::Cloudflare(flags.len() - 1), true, false);
+                }
+                1 => {
+                    say("sign in");
+                    let (stop, task) = mgr.activate_tailscale(&core, &dir, "m", dir.join("none"), None, None);
+                    abort_task(stop, task);
+                    let rt = lock(&mgr.state).ts.clone().unwrap();
+                    helpers.push(Helper { rt, now: None, before: Vec::new() });
+                    (used, installed, revoked) = (Used::Tailscale(helpers.len() - 1), false, false);
+                }
+                2 => {
+                    say("stop");
+                    mgr.stop(&core);
+                    // The stopped link is still the saved one, but none of its tasks speaks for it.
+                    (used, installed, revoked) = (Used::Nothing, false, false);
+                }
+                3 | 4 => {
+                    let of = if pick(2) == 0 { flags.len() - 1 } else { pick(flags.len()) };
+                    mgr.mark_revoked(&core, &flags[of]);
+                    if used == Used::Cloudflare(of) {
+                        say("the link in use is revoked");
+                        (installed, revoked) = (false, true);
+                    } else {
+                        say("a replaced link is revoked");
+                    }
+                }
+                5 | 6 => {
+                    say("a helper starts again");
+                    let of = if pick(3) > 0 { helpers.len() - 1 } else { pick(helpers.len()) };
+                    mgr.clear_tailscale_runtime(&core, &helpers[of].rt);
+                    let h = &mut helpers[of];
+                    h.before.extend(h.now.take());
+                    let new = (ports[pick(2)], format!("token {step}"));
+                    h.rt.helper_port.store(new.0, Ordering::Release);
+                    *lock(&h.rt.helper_token) = Some(new.1.clone());
+                    h.now = Some(new);
+                    installed &= used != Used::Tailscale(of);
+                }
+                7..=12 => {
+                    let up: Vec<usize> = (0..helpers.len()).filter(|n| helpers[*n].now.is_some()).collect();
+                    let of = if pick(3) > 0 { up[up.len() - 1] } else { up[pick(up.len())] };
+                    let h = &helpers[of];
+                    let now = h.now.clone().unwrap();
+                    let old = h.before.last().cloned().filter(|_| pick(3) == 0);
+                    let (port, token) = old.clone().unwrap_or(now);
+                    let online = pick(3) > 0;
+                    mgr.update_tailscale_status(&core, &h.rt, HelperStatus { online, expired: false, login: "a@b".into() }, port, &token);
+                    match (used == Used::Tailscale(of), old.is_some()) {
+                        (true, false) => {
+                            say(if online { "the helper in use is online" } else { "the helper in use is offline" });
+                            installed = online;
+                        }
+                        (true, true) => {
+                            say("a status of the helper before the restart");
+                            if online && installed && Some(port) == h.now.as_ref().map(|n| n.0) {
+                                say("one that says online at the port in use");
+                            }
+                        }
+                        (false, _) => say("a status of a replaced helper"),
+                    }
+                }
+                _ => {
+                    say("a helper is lost");
+                    let of = pick(helpers.len());
+                    mgr.mark_tailscale_offline(&core, &helpers[of].rt);
+                    installed &= used != Used::Tailscale(of);
+                }
+            }
+            let at = format!("run {run}, {steps:?}");
+            assert_eq!(core.has_remote(), installed, "{at}: remote backend");
+            let shown = mgr.get().unwrap();
+            assert_eq!((shown.revoked, shown.online), (revoked, installed && matches!(used, Used::Tailscale(_))), "{at}: link.get");
+            if let (Used::Tailscale(n), true, 5..=13) = (used, installed, action) {
+                core.backend().unwrap().machines().await.unwrap();
+                assert_eq!(Some(&*lock(&sent)), helpers[n].now.as_ref().map(|now| &now.1), "{at}: the token the backend sends");
+                *seen.entry("the backend's token is checked").or_insert(0) += 1;
+            }
+            for (n, h) in helpers.iter().enumerate() {
+                for (token, present) in h.before.iter().map(|b| (&b.1, false)).chain(h.now.iter().map(|b| (&b.1, true))) {
+                    let taken = mgr.authorize_tailnet(&core, token, "a@b", None).is_ok();
+                    assert_eq!(taken, present && installed && used == Used::Tailscale(n), "{at}: helper {n}'s {token}");
+                }
+            }
+        }
+    }
+    drop(core);
+    std::fs::remove_dir_all(&dir).unwrap();
+    println!("{seen:#?}");
+    let checks = ["one that says online at the port in use", "the backend's token is checked"];
+    assert_eq!(seen.iter().filter(|(what, _)| !checks.contains(what)).map(|(_, n)| n).sum::<usize>(), 1500 * 30, "a step did nothing");
+    assert_eq!(seen.len(), 13, "{seen:#?}");
+    assert!(seen.values().all(|n| *n > 50), "{seen:#?}");
 }

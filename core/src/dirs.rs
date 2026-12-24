@@ -159,6 +159,12 @@ mod tests {
             unlisted: None,
         };
         assert_eq!(capped(listed(100)).unwrap(), listed(100));
+        // The longest listing whose reply still fits: one folder more does not.
+        let full = capped(listed(9822)).unwrap();
+        assert_eq!(full, listed(9822));
+        let reply = crate::protocol::Frame::Reply { id: u64::MAX, reply: crate::protocol::Reply::DirsList(full) };
+        assert!(serde_json::to_vec(&reply).unwrap().len() <= PAGE_BYTES);
+        assert_eq!(capped(listed(9823)).unwrap().unlisted, Some(ErrorKind::TooLarge));
         let big = capped(listed(20_000)).unwrap();
         assert_eq!((big.path.as_str(), big.parent.as_deref(), big.dirs.len(), big.unlisted), ("/big", Some("/"), 0, Some(ErrorKind::TooLarge)));
     }

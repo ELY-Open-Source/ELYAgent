@@ -85,20 +85,25 @@ struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     next: u64,
     pushes: Vec<Value>,
+    joined: std::collections::VecDeque<Value>,
 }
 
 impl Client {
     async fn connect(port: u16) -> Self {
-        let mut client = Self { ws: open(port, "local", Some(TOKEN)).await.unwrap(), next: 0, pushes: Vec::new() };
+        let mut client = Self { ws: open(port, "local", Some(TOKEN)).await.unwrap(), next: 0, pushes: Vec::new(), joined: Default::default() };
         assert_eq!(client.frame().await, json!({"type": "hello", "version": ely::protocol::VERSION}));
         client
     }
 
+    /// The next frame; events pushed together are given one by one, as single pushes.
     async fn frame(&mut self) -> Value {
         loop {
+            if let Some(frame) = self.joined.pop_front() {
+                return frame;
+            }
             let message = tokio::time::timeout(WAIT, self.ws.next()).await.expect("frame in time").expect("socket open").unwrap();
             if let Message::Text(text) = message {
-                return serde_json::from_str(&text).unwrap();
+                self.joined.extend(common::singles(serde_json::from_str(&text).unwrap()));
             }
         }
     }

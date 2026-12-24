@@ -201,6 +201,11 @@ impl Core {
     }
 
     #[cfg(test)]
+    pub(crate) fn backend(&self) -> Option<Arc<dyn Remote>> {
+        lock(&self.remote).backend.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_remote(&self) -> bool {
         lock(&self.remote).backend.is_some()
     }

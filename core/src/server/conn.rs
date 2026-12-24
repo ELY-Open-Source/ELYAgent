@@ -3,17 +3,16 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 use super::{Core, PAGE_BYTES, Reading, Watch, failure};
-use crate::link::{COALESCE_WINDOW, EventCoalescer, PushError, TunnelIn, UplinkOut};
+use crate::link::{EventCoalescer, PushError, TunnelIn, UplinkOut};
 use crate::protocol::{Call, ErrorKind, Failure, Frame, Reply, Request, ThreadRead, VERSION, cut_message, encode_frame};
 use crate::session::Note;
 
@@ -84,13 +83,15 @@ pub(crate) async fn serve_tunnel(
     tx: mpsc::Sender<UplinkOut>,
 ) {
     let label = format!("uplink:{conn_id}");
-    run_connection(core, Peer::Tunnel { conn_id: conn_id.clone(), generation, rx, tx: tx.clone() }, label, false, Some(COALESCE_WINDOW), None).await;
+    let notes = core.sessions.subscribe();
+    run_connection(core, notes, Peer::Tunnel { conn_id: conn_id.clone(), generation, rx, tx: tx.clone() }, label, false, EventCoalescer::uplink(), None).await;
     let _ = tx.send(UplinkOut::Closed { conn_id, generation }).await;
 }
 
 /// Runs thread.read one at a time in order, since each moves the watch, and holds pushes until its reply is out; every other request runs in its own task so a slow stop holds up nothing.
 pub(super) async fn connection(core: Arc<Core>, socket: WebSocket, peer: SocketAddr) {
-    run_connection(core, Peer::Ws(Box::new(socket)), peer.to_string(), true, None, None).await;
+    let notes = core.sessions.subscribe();
+    run_connection(core, notes, Peer::Ws(Box::new(socket)), peer.to_string(), true, EventCoalescer::direct(), None).await;
 }
 
 /// Only session metadata changes and events for the active or previous watched thread need to be buffered during an in-flight `thread.read`.
@@ -106,19 +107,18 @@ fn relevant_while_reading(note: &Note, watch: &Watch, previous: &Watch) -> bool 
 
 pub(super) async fn run_connection(
     core: Arc<Core>,
+    mut notes: broadcast::Receiver<Note>,
     mut peer: Peer,
     label: String,
     loopback: bool,
-    coalesce: Option<Duration>,
+    mut coalescer: EventCoalescer,
     mut close_on: Option<watch::Receiver<u64>>,
 ) {
     info!(peer = %label, loopback, "frontend connected");
-    let mut notes = core.sessions.subscribe();
     let mut watch: Watch = None;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut out = vec![Frame::Hello { version: VERSION, halted: core.halted(), deploy: if loopback { core.deploy_state() } else { None }, skipped: core.sessions.skipped().to_vec(), skipped_more: core.sessions.skipped_more() }];
     let (mut reads, mut reading, mut held) = (VecDeque::<(u64, ThreadRead)>::new(), None::<Reading>, Vec::new());
-    let mut coalescer = EventCoalescer::new(coalesce);
     let mut event_in_flight: Option<oneshot::Receiver<()>> = None;
     'connection: loop {
         for frame in out.drain(..) {
@@ -146,17 +146,21 @@ pub(super) async fn run_connection(
                 break 'connection;
             }
         }
+        // A read just asked waits for a batch already due, which it would hold back.
+        if reading.is_none() && !reads.is_empty() && coalescer.drain_due(&mut out) {
+            continue;
+        }
         if reading.is_none()
             && let Some((id, r)) = reads.pop_front()
         {
             if r.unwatch == Some(true) {
                 if r.after.is_some() || r.before.is_some() {
-                    out.push(answer(id, "thread.read", Err(failure(ErrorKind::BadRequest, "thread.read unwatch does not take after or before".to_owned()))));
+                    coalescer.send(answer(id, "thread.read", Err(failure(ErrorKind::BadRequest, "thread.read unwatch does not take after or before".to_owned()))), &mut out);
                 } else {
                     watch = None;
                     coalescer.clear();
                     event_in_flight = None;
-                    out.push(answer(id, "thread.read", Ok(Reply::ThreadRead(Vec::new()))));
+                    coalescer.send(answer(id, "thread.read", Ok(Reply::ThreadRead(Vec::new()))), &mut out);
                 }
                 continue;
             }
@@ -170,7 +174,7 @@ pub(super) async fn run_connection(
                         coalescer.clear();
                         event_in_flight = None;
                     }
-                    out.push(answer(id, "thread.read", Err(error)));
+                    coalescer.send(answer(id, "thread.read", Err(error)), &mut out);
                     continue;
                 }
             }
@@ -183,9 +187,9 @@ pub(super) async fn run_connection(
             }
             message = peer.recv() => match message {
                 PeerMsg::Text(text) => match parse(&text) {
-                    Err((id, error)) => out.push(fail(id, error)),
+                    Err((id, error)) => coalescer.send(fail(id, error), &mut out),
                     Ok(Request { id, call: Call::ThreadRead(r) }) => reads.push_back((id, r)),
-                    Ok(Request { id, call: Call::SessionUpdate(u) }) => out.push(answer(id, "session.update", core.update_session(u))),
+                    Ok(Request { id, call: Call::SessionUpdate(u) }) => coalescer.send(answer(id, "session.update", core.update_session(u)), &mut out),
                     Ok(Request { id, call: Call::FollowupAsk(f) }) => {
                         let (answered, tx) = (core.followup(f), tx.clone());
                         tokio::spawn(async move {
@@ -204,7 +208,7 @@ pub(super) async fn run_connection(
                         });
                     }
                 },
-                PeerMsg::Binary => out.push(Frame::Fail { id: 0, error: failure(ErrorKind::BadRequest, "frames are JSON text".to_owned()) }),
+                PeerMsg::Binary => coalescer.send(Frame::Fail { id: 0, error: failure(ErrorKind::BadRequest, "frames are JSON text".to_owned()) }, &mut out),
                 PeerMsg::Ignore => {}
                 PeerMsg::Closed => break,
                 PeerMsg::Err(e) => {
@@ -212,7 +216,7 @@ pub(super) async fn run_connection(
                     break;
                 }
             },
-            Some(frame) = rx.recv() => out.push(frame),
+            Some(frame) = rx.recv() => coalescer.send(frame, &mut out),
             done = async {
                 match reading.as_mut() {
                     Some(r) => (&mut r.task).await,
@@ -229,7 +233,7 @@ pub(super) async fn run_connection(
                     event_in_flight = None;
                 }
                 coalescer.retain_watch(watch.as_ref());
-                out.push(answer(id, "thread.read", page.map(Reply::ThreadRead)));
+                coalescer.send(answer(id, "thread.read", page.map(Reply::ThreadRead)), &mut out);
                 for note in held.drain(..) {
                     if !push_note(&mut coalescer, note, watch.as_ref(), &mut out, &label) {
                         break 'connection;
@@ -350,6 +354,9 @@ fn fail(id: u64, error: Failure) -> Frame {
     warn!(id, kind = ?error.kind, message = %cut_message(&error.message), "request refused");
     Frame::Fail { id, error }
 }
+
+#[cfg(test)]
+mod props;
 
 #[cfg(test)]
 mod tests {

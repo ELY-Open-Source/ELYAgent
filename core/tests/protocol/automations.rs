@@ -154,7 +154,7 @@ async fn unrecorded(name: &str, missing: bool) -> (Vec<Value>, Value, Vec<Value>
     writable(&data, false);
     client.ok("session.create", json!({"dir": other, "agent": "runner", "text": "wake"})).await;
     let paused = client.push(|f| f["type"] == "halted").await;
-    let mut late = Client { ws: crate::open(port, "local", Some(TOKEN)).await.unwrap(), next: 0, pushes: Vec::new() };
+    let mut late = Client { ws: crate::open(port, "local", Some(TOKEN)).await.unwrap(), next: 0, pushes: Vec::new(), joined: Default::default() };
     let hello = late.frame().await;
     writable(&data, true);
     fs::write(&file, b"{").unwrap();

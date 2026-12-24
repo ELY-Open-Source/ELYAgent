@@ -72,7 +72,7 @@ pub enum Frame {
     Session { id: String, session: Option<Box<Meta>> },
     /// Push: a new event of the thread this connection last read; it may repeat events that read returned.
     Event { session: String, thread: String, event: Event },
-    /// Push: coalesced batch of new events of the watched thread (used over Cloudflare uplink at <= 4 frames/s).
+    /// Push: new events of the watched thread, joined: those of 8 ms on this computer and over Tailscale, at most 4 frames a second over Cloudflare.
     Events { session: String, thread: String, events: Vec<Event> },
     /// Push: the automation list changed, by a person or an agent.
     Automations { automations: Vec<AutomationEntry> },
