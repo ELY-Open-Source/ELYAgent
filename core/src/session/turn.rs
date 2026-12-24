@@ -102,13 +102,13 @@ impl Sessions {
         let session = live.get_mut(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let before = session.meta.clone();
         let active = now().map_err(SessionError::Store)?;
-        let retry_at = (!delay.is_zero()).then(|| active + delay.as_millis() as u64);
+        let retry_at = (!delay.is_zero()).then(|| active.saturating_add(delay.as_millis() as u64));
         let mut meta = Meta { status: Status::Running, retry_at, active, ..before.clone() };
         (meta.run.pending, meta.run.resume, meta.run.resume_at) = (messages.clone(), false, None);
         meta.queue.retain(|q| !take.contains(&q.id));
         meta.attention = None;
         meta.run.stopped = false;
-        meta.run.turns += 1;
+        meta.run.turns = meta.run.turns.checked_add(1).ok_or_else(|| SessionError::Invalid(format!("session {id} has no turn number left; its thread can still be read")))?;
         let number = meta.run.turns;
         meta.run.pending_seq = match origin {
             Origin::Retry => None,
@@ -493,7 +493,7 @@ impl Sessions {
             let body = compose_prompt(preface.as_deref(), &text, &notes);
             let rx = agent.conn.start_prompt(&agent.session, &body, parts)?;
             if s.meta.goal {
-                s.meta.run.goal_turns += 1;
+                s.meta.run.goal_turns = s.meta.run.goal_turns.saturating_add(1);
                 if let Err(e) = s.save_meta(&self.root, &s.meta, false) {
                     error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal turn count");
                 }

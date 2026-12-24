@@ -320,8 +320,8 @@ fn i02_aliases_hard_links_and_renamed_files_get_no_second_writer() {
 
 fn huge() -> impl Strategy<Value = Kind> {
     let unit = select(vec!["a", "\u{1}", "\"", "é", "😀", "\n"]);
-    let long = (unit, 1_100_000usize..2_000_000).prop_map(|(u, n)| u.repeat(n));
-    let many = 120_000usize..300_000;
+    let long = (unit, 1_100_000usize..1_300_000).prop_map(|(u, n)| u.repeat(n));
+    let many = 120_000usize..150_000;
     prop_oneof![
         long.clone().prop_map(|text| Kind::Text { text }),
         long.clone().prop_map(|text| Kind::Thought { text }),

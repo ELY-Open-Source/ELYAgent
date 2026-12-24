@@ -146,12 +146,6 @@ fn read_meta(home: &Path, name: &str) -> anyhow::Result<Option<Meta>> {
     meta.commands = cap_commands(&meta.id, std::mem::take(&mut meta.commands));
     let size = meta_bytes(&meta).context("encode session")?;
     ensure!(size <= META_BYTES, "{} holds {size} bytes of session metadata, over {META_BYTES}", path.display());
-    let run = &meta.run;
-    let far = [("ended", meta.ended), ("seen", meta.seen), ("undoable", meta.undoable), ("retry_at", meta.retry_at), ("pending_seq", run.pending_seq), ("resume_at", run.resume_at), ("limited", run.limited), ("turns", Some(run.turns))];
-    let small = [("idle", run.idle), ("failures", run.failures), ("goal_turns", run.goal_turns)];
-    for (field, value, limit) in far.into_iter().filter_map(|(f, v)| Some((f, v?, store::COUNTED))).chain(small.map(|(f, v)| (f, v.into(), 1 << 31))) {
-        ensure!(value < limit, "{} holds {field} {value}, past what Core counts to", path.display());
-    }
     if let Some(pf) = meta.run.prompt_file.as_deref() {
         ensure!(valid_prompt_file(pf), "{} holds invalid prompt_file {:?}", home.display(), pf);
     }
@@ -218,7 +212,7 @@ fn settle(root: &Path, session: &mut Live, events: &[Event]) -> anyhow::Result<(
         Kind::Status { status: Status::Running, turn: Some(t) } if t == session.meta.run.turns => Some(e.seq),
         _ => None,
     });
-    let this_turn = started.or(session.meta.run.pending_seq).or(session.meta.ended.map(|e| e + 1));
+    let this_turn = started.or(session.meta.run.pending_seq).or(session.meta.ended.map(|e| e.saturating_add(1)));
     match (session.meta.status, statuses.last().map(|(_, s)| *s)) {
         (Status::Running, Some(end)) if end != Status::Running && this_turn.is_some_and(|t| last_end >= Some(t)) => {
             session.meta.status = end;
@@ -266,7 +260,12 @@ fn settle(root: &Path, session: &mut Live, events: &[Event]) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
+    use super::super::attach::Message;
+    use super::super::{Cost, Permission, Queued, Window};
+    use super::super::goal::{Brief, Progress, Run, SwarmNotice};
     use super::*;
+    use crate::protocol;
+    use crate::store::{Attached, AttachedKind};
     use proptest::prelude::*;
     use serde_json::json;
 
@@ -294,6 +293,81 @@ mod tests {
             });
         }
         kinds
+    }
+
+    /// T214: `tests/session.json`, whose every number `load_numbers.rs` puts in a session, holds every field session.json has, each number at its largest: a new field does not compile here until it is given.
+    #[test]
+    fn the_sample_of_session_json_has_every_field() {
+        let some = |s: &str| Some(s.to_owned());
+        let file = Attached { kind: AttachedKind::File, name: "TASKS.md".into(), mime: some("text/markdown"), path: "TASKS.md".into(), size: u64::MAX };
+        let run = Run {
+            stopped: true,
+            renamed: true,
+            remote: true,
+            replied: true,
+            titled: true,
+            brief: Brief::Start,
+            swarm_notice: SwarmNotice::Workflow,
+            had_swarm: true,
+            prompt_file: some("prompt.md"),
+            idle: u32::MAX,
+            goal_turns: u32::MAX,
+            goal_tokens: u64::MAX,
+            failures: u32::MAX,
+            limited: Some(u64::MAX),
+            resume_at: Some(u64::MAX),
+            away: serde_json::from_value(json!([{"mode": "m", "via": "session_mode", "switched": true}])).unwrap(),
+            head: some("h"),
+            pending: vec![Message { text: "again".into(), files: vec![file.clone()], remote: true }],
+            pending_seq: Some(u64::MAX),
+            resume: true,
+            turns: u64::MAX,
+            git_dir: Some("g".into()),
+            old_git_dirs: vec!["g".into()],
+            chosen: [("p".to_owned(), "allow".to_owned())].into(),
+            rewound: Some(rewind::Rewound::Turn(u64::MAX)),
+            restoring: Some(rewind::Restoring { turn: Some(u64::MAX), undo: some("c") }),
+            default_model: some("m"),
+            default_levels: [("m".to_owned(), some("l"))].into(),
+        };
+        let meta = Meta {
+            id: "s".into(),
+            dir: "d".into(),
+            agent: "a".into(),
+            model: some("m"),
+            level: some("l"),
+            title: "t".into(),
+            status: Status::Waiting,
+            acp: some("x"),
+            base: some("b"),
+            workflow: some("w"),
+            workers: vec![swarm::Worker { role: protocol::Role { name: "r".into(), agent: "a".into(), model: some("m"), level: some("l") }, acp: some("x") }],
+            goal: true,
+            tasks: Some("TASKS.md".into()),
+            progress: Some(Progress { open: u32::MAX, done: u32::MAX, failed: u32::MAX }),
+            limit: Some(protocol::GoalLimit { turns: Some(u32::MAX), tokens: Some(u64::MAX) }),
+            run: Run::default(),
+            created: u64::MAX,
+            active: u64::MAX,
+            rev: u64::MAX,
+            commands: vec![crate::acp::Command { name: "n".into(), description: "d".into(), hint: some("h") }],
+            context: Some(Window { used: u64::MAX, size: u64::MAX, cost: Some(Cost { amount: f64::MAX, unit: "USD".into() }) }),
+            retry_at: Some(u64::MAX),
+            permission: Permission::Ask,
+            permits: vec!["p".into()],
+            queue: vec![Queued { id: "q".into(), text: "next".into(), files: vec![file], remote: true }],
+            pinned: true,
+            archived: true,
+            seen: Some(u64::MAX),
+            ended: Some(u64::MAX),
+            attention: Some(Attention::Input),
+            undoable: Some(u64::MAX),
+            partly: true,
+            pr: Some(protocol::Pr { number: u64::MAX, state: protocol::PrState::Open, url: "u".into() }),
+            automation: some("o"),
+        };
+        let sample: serde_json::Value = serde_json::from_str(include_str!("../../tests/session.json")).unwrap();
+        assert_eq!(serde_json::to_value(Stored { meta, run }).unwrap(), sample);
     }
 
     proptest! {
@@ -398,63 +472,6 @@ mod tests {
         }
     }
 
-    /// T214, exhaustive over the numbers Core adds to: a session whose session.json holds one past what Core counts to is skipped with its files as they were, never opened or wrapped, and one just below opens and, when it was running, resumes; the session beside it opens either way.
-    #[tokio::test]
-    async fn a_number_core_cannot_count_on_from_skips_only_its_session() {
-        let (big, small) = (store::COUNTED, 1u64 << 31);
-        let fields = [("ended", big), ("seen", big), ("undoable", big), ("retry_at", big), ("pending_seq", big), ("resume_at", big), ("limited", big), ("turns", big), ("idle", small), ("failures", small), ("goal_turns", small)];
-        let mut wrong = Vec::new();
-        for (field, limit) in fields {
-            let largest = if limit == big { u64::MAX } else { u64::from(u32::MAX) };
-            for value in [limit - 1, limit, largest - 1, largest] {
-                for (status, resume) in [("waiting", false), ("running", false), ("waiting", true)] {
-                    let root = crate::repo_tmp("load-numbers");
-                    let [bad, good] = [1, 2].map(|n| format!("{n:032x}"));
-                    for name in [&bad, &good] {
-                        let dir = root.join("sessions").join(name);
-                        fs::create_dir_all(&dir).unwrap();
-                        let thread = "{\"seq\":1,\"at\":1,\"type\":\"user\",\"text\":\"m\"}\n{\"seq\":2,\"at\":1,\"type\":\"status\",\"status\":\"waiting\"}\n";
-                        fs::write(dir.join(MAIN), thread).unwrap();
-                        let mut body = json!({"id": name, "dir": root.join(name), "agent": "none", "title": "m", "status": "waiting", "created": 1, "active": 1});
-                        if name == &bad {
-                            (body["status"], body["goal"], body["resume"], body[field]) = (json!(status), json!(true), json!(resume), json!(value));
-                        }
-                        fs::write(dir.join(META), body.to_string()).unwrap();
-                    }
-                    let files = || [MAIN, META].map(|f| fs::read(root.join("sessions").join(&bad).join(f)).unwrap());
-                    let before = files();
-                    let opened = tokio::spawn({
-                        let root = root.clone();
-                        async move { super::super::Sessions::open(&root.join("sessions"), Default::default()).unwrap() }
-                    });
-                    let what = format!("{field} {value}, {status}, resume {resume}");
-                    let Ok(sessions) = opened.await else {
-                        wrong.push(format!("{what}: no session opens"));
-                        fs::remove_dir_all(&root).unwrap();
-                        continue;
-                    };
-                    let skipped = sessions.skipped().iter().any(|s| s.id == bad && s.reason.contains(field));
-                    let listed: Vec<String> = sessions.list().into_iter().map(|m| m.id).collect();
-                    if skipped != (value >= limit) || listed.contains(&bad) == skipped || !listed.contains(&good) || skipped && files() != before {
-                        wrong.push(format!("{what}: skipped {skipped}, listed {listed:?}"));
-                    }
-                    let resumed = tokio::spawn({
-                        let sessions = sessions.clone();
-                        async move { sessions.resume() }
-                    });
-                    if resumed.await.is_err() {
-                        wrong.push(format!("{what}: resuming panicked"));
-                    } else if !skipped {
-                        sessions.stop(&bad).await.unwrap();
-                    }
-                    drop(sessions);
-                    fs::remove_dir_all(&root).unwrap();
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
-    }
-
     /// T206: a long idle thread costs its first and last steps: lines between them that hold no event do not matter.
     #[test]
     fn startup_reads_only_the_ends_of_a_long_thread() {
@@ -525,14 +542,17 @@ mod tests {
         }
     }
 
-    /// T214: a session whose Workers cannot all be opened is skipped with every file as it was, its access included, for each thing that stops one: a repeated name, the main thread's name, a file that may not be written, one that is no thread. Only a Worker file that was missing may be left behind, empty, when a later Worker stops the session.
+    /// T214: a session whose threads cannot all be opened is skipped with every file as it was, its access included, for each thing that stops one: a Worker's repeated name or the main thread's, a file that may not be written, one that is no thread, a seq no file of its length can hold in a Worker's or the main thread. Only a Worker file that was missing may be left behind, empty, when a later Worker stops the session.
     #[test]
-    fn a_session_with_a_worker_that_cannot_open_keeps_its_files() {
+    fn a_session_with_a_thread_that_cannot_open_keeps_its_files() {
         let running = "{\"seq\":1,\"at\":1,\"type\":\"status\",\"status\":\"running\"}\n";
         let cut = format!("{running}{{\"seq\":2,\"cut");
         let restarted = format!("{running}{}", running.replace("running", "waiting"));
+        let far = running.replace(":1,\"at", &format!(":{},\"at", u64::MAX - 1)) + &running.replace(":1,\"at", &format!(":{},\"at", u64::MAX));
         type Case<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)], &'a str, &'a [&'a str]);
-        let cases: [Case<'_>; 6] = [
+        let cases: [Case<'_>; 8] = [
+            ("impossible seq", &["fine", "odd"], &[("fine", &cut), ("odd", &far)], "can hold", &[]),
+            ("main's impossible seq", &["fine"], &[("fine", &cut), ("main", &far)], "can hold", &[]),
             ("twice", &["fine", "fine"], &[("fine", &cut)], "the thread file of another", &[]),
             ("main", &["fine", "main"], &[("fine", &cut)], "the thread file of another", &[]),
             ("read-only", &["fine", "locked"], &[("fine", &cut), ("locked", &cut)], "locked.jsonl", &[]),

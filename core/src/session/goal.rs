@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::attach::{self, Message};
-use super::{AskError, Live, Meta, Rewound, Sessions, canonical, limit};
+use super::{AskError, Attention, Live, Meta, Rewound, Sessions, canonical, limit};
 use crate::files;
 use crate::protocol::{ErrorKind, GoalLimit};
 use crate::store::{self, Kind, Status};
@@ -49,7 +49,7 @@ pub struct Progress {
 
 impl Progress {
     fn settled(&self) -> u32 {
-        self.done + self.failed
+        self.done.saturating_add(self.failed)
     }
 }
 
@@ -284,7 +284,7 @@ impl Live {
         let limit = self.meta.limit.filter(|_| self.meta.goal)?;
         let run = &self.meta.run;
         match (limit.turns, limit.tokens) {
-            (Some(turns), _) if run.goal_turns + more > turns => Some(format!("Goal limit of {turns} turns reached")),
+            (Some(turns), _) if run.goal_turns.checked_add(more).is_none_or(|n| n > turns) => Some(format!("Goal limit of {turns} turns reached")),
             (_, Some(tokens)) if run.goal_tokens >= tokens => Some(format!("Goal limit of {tokens} tokens reached ({} used)", run.goal_tokens)),
             _ => None,
         }
@@ -335,7 +335,7 @@ impl Live {
             return Next { status, start: None };
         }
         if failed {
-            self.meta.run.failures += 1;
+            self.meta.run.failures = self.meta.run.failures.saturating_add(1);
             return match RETRIES.get(self.meta.run.failures as usize - 1) {
                 Some(wait) => {
                     info!(session = %id, retry = self.meta.run.failures, wait_s = wait.as_secs(), "Goal retries the failed turn");
@@ -384,7 +384,7 @@ impl Live {
             info!(session = %id, progress = ?now, "Goal checklist has no open item; done");
             return Next { status: Status::Done, start: None };
         }
-        self.meta.run.idle = if progressed { 0 } else { self.meta.run.idle + 1 };
+        self.meta.run.idle = if progressed { 0 } else { self.meta.run.idle.saturating_add(1) };
         info!(session = %id, progress = ?now, progressed, idle = self.meta.run.idle, "Goal turn counted");
         if self.meta.run.idle >= IDLE_LIMIT {
             self.note(format!("no progress in {IDLE_LIMIT} turns in a row"), Some(ErrorKind::NoProgress));
@@ -400,7 +400,7 @@ impl Live {
         let now = Timestamp::now();
         let now_ms = now.as_millisecond().max(0) as u64;
         let since = *self.meta.run.limited.get_or_insert(now_ms);
-        let end = since + LIMIT_SPAN.as_millis() as u64;
+        let end = since.saturating_add(LIMIT_SPAN.as_millis() as u64);
         if now_ms >= end {
             warn!(session = %id, since, "Goal waited out usage limits for 24 hours; it stops after any queued messages");
             self.meta.run.limited = None;
@@ -579,7 +579,17 @@ impl Sessions {
             let delay = Duration::from_millis(retry_at.unwrap_or(0).saturating_sub(Timestamp::now().as_millisecond().max(0) as u64));
             match self.start(&mut live, &id, messages, delay, origin, &[]) {
                 Ok(()) => info!(session = %id, wait_s = delay.as_secs(), "Goal session resumed after a Core restart"),
-                Err(e) => error!(session = %id, error = %e, "cannot resume the Goal session"),
+                Err(e) => {
+                    error!(session = %id, error = %e, "cannot resume the Goal session");
+                    if let Some(s) = live.get_mut(&id).filter(|s| s.meta.run.turns == u64::MAX) {
+                        s.note(e.to_string(), None);
+                        s.meta.run.resume = false;
+                        s.meta.attention = Some(Attention::Failed);
+                        if let Err(e) = s.set_status(&self.root, Status::Stuck) {
+                            error!(session = %id, error = %format!("{e:#}"), "cannot save that the Goal session has no turn number left");
+                        }
+                    }
+                }
             }
         }
     }
@@ -588,6 +598,25 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T214: a turn delayed by the longest wait there is starts and waits until the largest time.
+    #[tokio::test]
+    async fn a_turn_after_the_longest_delay_waits() {
+        let root = crate::repo_tmp("goal-delay");
+        let id = format!("{:032x}", 1);
+        let home = root.join("sessions").join(&id);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("main.jsonl"), "{\"seq\":1,\"at\":1,\"type\":\"status\",\"status\":\"waiting\"}\n").unwrap();
+        std::fs::write(home.join("session.json"), serde_json::json!({"id": id, "dir": root, "agent": "none", "title": "t", "status": "waiting", "created": 1, "active": 1}).to_string()).unwrap();
+        let sessions = Sessions::open(&root.join("sessions"), Default::default()).unwrap();
+        let started = sessions.start(&mut sessions.lock(), &id, vec![Message::from("m")], Duration::from_millis(u64::MAX), Origin::Goal, &[]);
+        let at = sessions.list()[0].retry_at;
+        sessions.stop(&id).await.unwrap();
+        drop(sessions);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(started.is_ok(), "{started:?}");
+        assert_eq!(at, Some(u64::MAX));
+    }
 
     #[test]
     fn brief_serde_roundtrips() {

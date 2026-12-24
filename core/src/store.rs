@@ -15,8 +15,6 @@ use crate::protocol::ErrorKind;
 
 /// Bytes read per step when looking back for a line break.
 const CHUNK: u64 = 64 * 1024;
-/// Core refuses counts from here on in what it reads back, as the app holds them as floating point numbers; adding to one below never overflows.
-pub(crate) const COUNTED: u64 = 1 << 53;
 /// Bytes that hold a line's `{"seq":` and any u64 after it.
 const HEAD: u64 = 32;
 
@@ -225,7 +223,6 @@ impl Thread {
         let count = match last_line(&mut file, path, len)? {
             Some((start, seq)) => {
                 let before = last_line(&mut file, path, start)?.map_or(0, |(_, seq)| seq);
-                ensure!(seq < COUNTED, "{}: seq {seq} of the last line is past what Core counts to", path.display());
                 ensure!(before.checked_add(1) == Some(seq), "{}: seq {seq} of the last line breaks the sequence after {before}", path.display());
                 file.seek(SeekFrom::Start(start)).with_context(|| format!("seek {}", path.display()))?;
                 scan(&mut file, path, seq, |_| false)?;
@@ -403,13 +400,16 @@ fn find(file: &mut File, path: &Path, seq: u64, end: u64) -> anyhow::Result<Opti
     Ok(found)
 }
 
-/// The seq of the line at `start`; every event is written with it first.
+/// The seq of the line at `start`; every event is written with it first. One above the file's length is refused, as every event before it takes a byte or more: so a seq Core goes on from never nears the largest.
 fn seq_at(file: &mut File, path: &Path, start: u64) -> anyhow::Result<u64> {
     let mut head = Vec::new();
     file.seek(SeekFrom::Start(start)).and_then(|_| Read::by_ref(file).take(HEAD).read_to_end(&mut head)).with_context(|| format!("read {}", path.display()))?;
     let digits = head.strip_prefix(br#"{"seq":"#).unwrap_or_default();
     let len = digits.iter().position(|b| !b.is_ascii_digit()).unwrap_or(0);
-    std::str::from_utf8(&digits[..len]).ok().and_then(|d| d.parse().ok()).with_context(|| format!("{}: bad event at byte {start}", path.display()))
+    let seq = std::str::from_utf8(&digits[..len]).ok().and_then(|d| d.parse().ok()).with_context(|| format!("{}: bad event at byte {start}", path.display()))?;
+    let bytes = file.metadata().with_context(|| format!("stat {}", path.display()))?.len();
+    ensure!(seq <= bytes, "{}: seq {seq} at byte {start} is more than the file's {bytes} bytes can hold", path.display());
+    Ok(seq)
 }
 
 /// Feeds complete lines from the file's position, the first of which must have seq `first`, to `keep` until it returns false; returns the event count and byte length read.
@@ -422,7 +422,7 @@ fn scan(file: &mut File, path: &Path, first: u64, mut keep: impl FnMut(Event) ->
         if n == 0 || line.last() != Some(&b'\n') {
             return Ok((count, len));
         }
-        let seq = first.checked_add(count).with_context(|| format!("{}: a line follows seq {}", path.display(), u64::MAX))?;
+        let seq = first + count;
         let event: Event = serde_json::from_slice(&line).with_context(|| format!("{}:{seq}: bad event", path.display()))?;
         ensure!(event.seq == seq, "{}:{seq}: seq {} breaks the sequence", path.display(), event.seq);
         count += 1;
@@ -695,23 +695,34 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// T214: a thread whose last seq is past what Core counts to is refused, and no read of one overflows.
+    /// T214, exhaustive over lengths around the last seq: a thread opens and goes on when its last seq is at most its length in bytes, and is refused, by a read from the end too, when it is more, its file as it was; the largest seqs are among those; a page after the largest cursor and one of no events are empty.
     #[test]
-    fn seqs_past_what_core_counts_to_are_refused() {
+    fn a_seq_above_the_length_of_the_file_is_refused() {
         let dir = crate::repo_tmp("store-far");
         let path = dir.join("t.jsonl");
-        for (last, sound) in [(COUNTED - 1, true), (COUNTED, false), (u64::MAX - 1, false), (u64::MAX, false)] {
-            let line = |seq: u64| format!("{{\"seq\":{seq},\"at\":1,\"type\":\"status\",\"status\":\"waiting\"}}\n");
-            fs::write(&path, line(last - 1) + &line(last)).unwrap();
-            let opened = Thread::open(&path);
-            assert_eq!(opened.is_ok(), sound, "{last}: {:?}", opened.err());
-            for body in [line(last - 1) + &line(last), line(last) + &line(1), line(last)] {
-                fs::write(&path, body).unwrap();
-                for at in [0, last - 2, last - 1, last] {
-                    drop((read(&path, at, 9), read_before(&path, Some(at), 9), read_before(&path, None, 1)));
+        let text = |seq: u64, n: usize| format!("{{\"seq\":{seq},\"at\":1,\"type\":\"text\",\"text\":\"{}\"}}\n", "a".repeat(n));
+        let of = |last: u64, bytes: usize| {
+            let end = text(last - 1, 0) + &text(last, 0);
+            text(1, bytes - text(1, 0).len() - end.len()) + &end
+        };
+        for (last, bytes) in [(999, 1000), (1000, 1000), (1001, 1000), (1002, 1000), (u64::MAX - 1, 1000), (u64::MAX, 1000)] {
+            let body = of(last, bytes);
+            assert_eq!(body.len(), bytes);
+            fs::write(&path, &body).unwrap();
+            let (thread, tail) = (Thread::open(&path), read_before(&path, None, 2));
+            assert_eq!(fs::read_to_string(&path).unwrap(), body, "{last}");
+            if last > bytes as u64 {
+                for e in [thread.err(), tail.err()] {
+                    assert!(e.as_ref().is_some_and(|e| e.to_string().contains("can hold")), "{last}: {e:?}");
                 }
+            } else {
+                assert_eq!(thread.unwrap().append(Kind::Text { text: "b".into() }).unwrap().seq, last + 1);
+                assert_eq!(read(&path, last - 1, 9).unwrap().iter().map(|e| e.seq).collect::<Vec<_>>(), [last, last + 1]);
+                assert_eq!(Thread::open(&path).unwrap().next_seq(), last + 2);
             }
         }
+        fs::write(&path, of(1000, 1000)).unwrap();
+        assert_eq!((read(&path, u64::MAX, 9).unwrap(), read_before(&path, None, 0).unwrap()), (Vec::new(), Vec::new()));
         fs::remove_dir_all(&dir).unwrap();
     }
 

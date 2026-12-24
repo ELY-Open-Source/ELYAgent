@@ -126,6 +126,9 @@ struct Script {
     /// Ask permission for an execute tool call before answering each `session/set_config_option`.
     #[arg(long)]
     ask_on_config: bool,
+    /// Fail each prompt with Authentication required, as an agent whose login ended after it opened the session.
+    #[arg(long)]
+    login_prompt: bool,
     /// While this file exists, fail each prompt with an internal error whose data is the file's text, as an agent at its usage limit does.
     #[arg(long)]
     limit_file: Option<PathBuf>,
@@ -159,7 +162,7 @@ struct Script {
     /// Accepted for built-in Worker compatibility (e.g. `agy --sandbox`).
     #[arg(long)]
     sandbox: bool,
-    /// Append `start <reply>` to this file when a prompt arrives and `end <reply>` just before it is answered.
+    /// Append `start <reply>` to this file when a prompt arrives and `end <reply>` just before it is answered, or `crash <n>` or `limit <n>` when the Nth fails by script.
     #[arg(long)]
     log: Option<PathBuf>,
     /// Seconds to stay alive after stdin closes.
@@ -689,13 +692,18 @@ async fn main() -> Result<(), Error> {
             async move |prompt: PromptRequest, responder, cx: ConnectionTo<Client>| {
                 let n = prompt_state.prompts.fetch_add(1, Ordering::Relaxed) + 1;
                 if script.crash_on == Some(n) {
+                    log(&script, &format!("crash {n}"))?;
                     warn!(prompt = n, code = CRASH, "scripted crash");
                     std::process::exit(CRASH);
+                }
+                if script.login_prompt {
+                    return responder.respond_with_error(Error::auth_required());
                 }
                 if let Some(limit) = &script.limit_file {
                     match std::fs::read_to_string(limit) {
                         Ok(why) => {
                             warn!(prompt = n, %why, "scripted usage limit");
+                            log(&script, &format!("limit {n}"))?;
                             return responder.respond_with_error(Error::internal_error().data(why));
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

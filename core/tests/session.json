@@ -1,0 +1,145 @@
+{
+  "id": "s",
+  "dir": "d",
+  "agent": "a",
+  "model": "m",
+  "level": "l",
+  "title": "t",
+  "status": "waiting",
+  "acp": "x",
+  "base": "b",
+  "workflow": "w",
+  "workers": [
+    {
+      "role": {
+        "name": "r",
+        "agent": "a",
+        "model": "m",
+        "level": "l"
+      },
+      "acp": "x"
+    }
+  ],
+  "goal": true,
+  "tasks": "TASKS.md",
+  "progress": {
+    "open": 4294967295,
+    "done": 4294967295,
+    "failed": 4294967295
+  },
+  "limit": {
+    "turns": 4294967295,
+    "tokens": 18446744073709551615
+  },
+  "created": 18446744073709551615,
+  "active": 18446744073709551615,
+  "rev": 18446744073709551615,
+  "commands": [
+    {
+      "name": "n",
+      "description": "d",
+      "hint": "h"
+    }
+  ],
+  "context": {
+    "used": 18446744073709551615,
+    "size": 18446744073709551615,
+    "cost": {
+      "amount": 1.7976931348623157e+308,
+      "unit": "USD"
+    }
+  },
+  "retry_at": 18446744073709551615,
+  "permission": "ask",
+  "permits": [
+    "p"
+  ],
+  "queue": [
+    {
+      "id": "q",
+      "text": "next",
+      "files": [
+        {
+          "kind": "file",
+          "name": "TASKS.md",
+          "mime": "text/markdown",
+          "path": "TASKS.md",
+          "size": 18446744073709551615
+        }
+      ],
+      "remote": true
+    }
+  ],
+  "pinned": true,
+  "archived": true,
+  "seen": 18446744073709551615,
+  "ended": 18446744073709551615,
+  "attention": "input",
+  "undoable": 18446744073709551615,
+  "partly": true,
+  "pr": {
+    "number": 18446744073709551615,
+    "state": "open",
+    "url": "u"
+  },
+  "automation": "o",
+  "stopped": true,
+  "renamed": true,
+  "remote": true,
+  "replied": true,
+  "titled": true,
+  "brief": "start",
+  "swarm_notice": "workflow",
+  "had_swarm": true,
+  "prompt_file": "prompt.md",
+  "idle": 4294967295,
+  "goal_turns": 4294967295,
+  "goal_tokens": 18446744073709551615,
+  "failures": 4294967295,
+  "limited": 18446744073709551615,
+  "resume_at": 18446744073709551615,
+  "away": [
+    {
+      "mode": "m",
+      "via": "session_mode",
+      "switched": true
+    }
+  ],
+  "head": "h",
+  "pending": [
+    {
+      "text": "again",
+      "files": [
+        {
+          "kind": "file",
+          "name": "TASKS.md",
+          "mime": "text/markdown",
+          "path": "TASKS.md",
+          "size": 18446744073709551615
+        }
+      ],
+      "remote": true
+    }
+  ],
+  "pending_seq": 18446744073709551615,
+  "resume": true,
+  "turns": 18446744073709551615,
+  "git_dir": "g",
+  "old_git_dirs": [
+    "g"
+  ],
+  "chosen": {
+    "p": "allow"
+  },
+  "rewound": {
+    "turn": 18446744073709551615
+  },
+  "restoring": {
+    "turn": 18446744073709551615,
+    "undo": "c"
+  },
+  "default_model": "m",
+  "default_levels": {
+    "m": "l"
+  }
+}
