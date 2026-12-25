@@ -314,9 +314,6 @@ panel.worker.running:
 panel.worker.waiting:
   en: "Waiting"
   zh-CN: "排队中"
-flow.timeline:
-  en: "Turn timeline"
-  zh-CN: "轮次刻度"
 flow.usage.input:
   en: "Input %{n}"
   zh-CN: "输入 %{n}"
