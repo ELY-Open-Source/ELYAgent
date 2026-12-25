@@ -36,20 +36,28 @@ fn a_checkpoint_hashes_only_files_changed_since_the_last() {
     git(&dir, &["init", "-q"]);
     fs::write(dir.join(".gitattributes"), "*.slow filter=slow\n").unwrap();
     fs::write(dir.join("big.slow"), "big\n").unwrap();
+    fs::write(dir.join("a.txt"), "committed").unwrap();
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "init"]);
     let spot = Spot { dir: &dir, home: &home, session: "s", exclude: None };
     let first = hashed(&spot, &trace, "1");
     fs::write(dir.join("a.txt"), "a\n").unwrap();
     let second = hashed(&spot, &trace, "2");
-    fs::write(home.join("checkpoint.index.lock"), "").unwrap();
+    fs::write(home.join("checkpoint.2.index.lock"), "").unwrap();
     let locked = hashed(&spot, &trace, "3");
-    fs::write(home.join("checkpoint.index"), "not an index").unwrap();
+    fs::write(home.join("checkpoint.2.index"), "not an index").unwrap();
     let rebuilt = hashed(&spot, &trace, "4");
     let kept = git(&dir, &["show", "refs/ely/s/4:big.slow"]);
+    // A file changed before every one of these.
+    let edits: Vec<(usize, String)> = (5..9).map(|n| {
+        fs::write(dir.join("a.txt"), format!("edit {n}")).unwrap();
+        let count = hashed(&spot, &trace, &n.to_string());
+        (count, git(&dir, &["show", &format!("refs/ely/s/{n}:a.txt")]))
+    }).collect();
     let left: Vec<String> = fs::read_dir(&home).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     fs::remove_dir_all(&root).unwrap();
     assert_eq!((first, second, locked, rebuilt), (1, 0, 0, 1), "big.slow is hashed by the first checkpoint and after the rebuild only");
+    assert_eq!(edits, (5..9).map(|n| (0, format!("edit {n}"))).collect::<Vec<_>>(), "B750: a.txt edited again and again costs big.slow no hash");
     assert_eq!(kept, "big\n", "the checkpoint holds the file as the filter gives it");
-    assert_eq!(left, ["checkpoint.index"]);
+    assert_eq!(left, ["checkpoint.2.index"]);
 }

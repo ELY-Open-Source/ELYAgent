@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::workdir;
+use common::{link, workdir};
 use ely::files::{self, FilesError};
 use ely::protocol::GitAction;
 use proptest::prelude::*;
@@ -27,18 +27,6 @@ fn folder(name: &str) -> PathBuf {
 fn git(dir: &Path, args: &[&str]) {
     let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=ely", "-c", "user.email=ely@test", "-c", "commit.gpgSign=false", "-c", "core.hooksPath=no-hooks", "-c", "core.autocrlf=false", "-c", "protocol.file.allow=always"]).args(args)).unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
-
-/// `at` as a link to the folder `to`: a junction on Windows.
-fn link(to: &Path, at: &Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(to, at).unwrap();
-    #[cfg(windows)]
-    {
-        let native = |p: &Path| p.to_str().unwrap().replace('/', "\\");
-        let made = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(native(at)).arg(native(to)).output().unwrap();
-        assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stderr));
-    }
 }
 
 fn unlink(at: &Path) {

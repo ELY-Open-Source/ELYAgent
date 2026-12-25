@@ -110,3 +110,87 @@ pub fn alive(pid: u32) -> bool {
         std::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(std::process::Stdio::null()).status().unwrap().success()
     }
 }
+
+/// `at` as a link to the folder `to`: a junction on Windows.
+#[allow(dead_code)]
+pub fn link(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        let native = |p: &Path| p.to_str().unwrap().replace('/', "\\");
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(native(at)).arg(native(to)).output().unwrap();
+        assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stderr));
+    }
+}
+
+/// A path in the form sessions store: resolved, without the Windows `\\?\` prefix.
+#[allow(dead_code)]
+pub fn plain(path: &Path) -> PathBuf {
+    PathBuf::from(fs::canonicalize(path).unwrap().to_str().unwrap().trim_start_matches(r"\\?\"))
+}
+
+/// What lies in `dir`: each file by its path with its text, each repository's `.git` by its path alone.
+#[allow(dead_code)]
+pub fn lying(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    whole(dir).into_iter().filter(|(name, _)| !name.ends_with('/')).collect()
+}
+
+/// The same with each folder, by its path and a `/`.
+#[allow(dead_code)]
+pub fn whole(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let (mut out, mut stack) = (std::collections::BTreeMap::new(), vec![dir.to_owned()]);
+    while let Some(at) = stack.pop() {
+        for path in fs::read_dir(at).unwrap().map(|e| e.unwrap().path()) {
+            let name = path.strip_prefix(dir).unwrap().to_str().unwrap().replace('\\', "/");
+            match () {
+                _ if path.is_symlink() => drop(out.insert(name, format!("link to {}", fs::read_link(&path).unwrap().display()))),
+                _ if name == ".git" => {}
+                _ if name.ends_with(".git") => drop(out.insert(name, String::new())),
+                _ if path.is_dir() => {
+                    out.insert(name + "/", String::new());
+                    stack.push(path);
+                }
+                _ => drop(out.insert(name, String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned())),
+            }
+        }
+    }
+    out
+}
+
+/// Folders git can take nothing out of while this lives.
+#[allow(dead_code)]
+pub struct Stuck {
+    #[cfg(unix)]
+    folders: Vec<PathBuf>,
+    #[cfg(windows)]
+    _files: Vec<fs::File>,
+}
+
+#[allow(dead_code)]
+impl Stuck {
+    pub fn new(folders: Vec<PathBuf>) -> Self {
+        #[cfg(unix)]
+        folders.iter().for_each(|d| allow(d, 0o555));
+        #[cfg(unix)]
+        return Self { folders };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let files = folders.iter().flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().path())).filter(|p| p.is_file());
+            Self { _files: files.map(|p| fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap()).collect() }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        self.folders.iter().filter(|d| d.is_dir()).for_each(|d| allow(d, 0o755));
+    }
+}
+
+#[cfg(unix)]
+fn allow(at: &Path, mode: u32) {
+    fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+}

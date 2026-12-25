@@ -242,7 +242,7 @@ test("T211: a folder gone from the root takes every folder under it off the open
   expect([...tree.expanded()]).toEqual([]);
 });
 
-test("I60 exhaustive: over every order of up to 6 openings and foldings of a folder and of the one in it that holds a changed file, refreshes, that one removed and made again, and answers of any listing still out, once every call is answered a failure shows only for a folder its parent lists or the user opened since the last refresh, and after one more refresh the inner folder is open only while it is there, and listed", async () => {
+test("I60 exhaustive: over every order of up to 6 openings and foldings of a folder and of the one in it that holds a changed file, refreshes, that one removed and made again, and answers of any listing still out, once every call is answered a failure shows only for a folder its parent lists or the user opened since the last refresh, and after one more refresh with the outer folder open the inner one is open only while it is there, and listed", async () => {
   let [cases, hidden] = [0, 0];
   const dir = (path: string): FileEntry => ({ path, dir: true, changed: false });
   /** Replays `ops`; gives how many listings are out after them. */

@@ -10,7 +10,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::workdir;
+use common::{Stuck, workdir};
 use ely::checkpoint::Spot;
 use ely::files::FilesError;
 use proptest::prelude::*;
@@ -397,7 +397,7 @@ fn disk(dir: &Path, modes: bool) -> Disk {
             #[cfg(unix)]
             let run = modes && std::os::unix::fs::PermissionsExt::mode(&kind.permissions()) & 0o100 != 0;
             #[cfg(windows)]
-            let run = false && modes;
+            let (run, _) = (false, modes);
             if name == ".git" {
                 continue;
             }
@@ -409,6 +409,20 @@ fn disk(dir: &Path, modes: bool) -> Disk {
                 stack.push(path);
             } else {
                 out.insert(name, Lies::File(fs::read_to_string(&path).unwrap(), run));
+            }
+        }
+    }
+    out
+}
+
+/// The folders in `dir`, empty ones too, but those of repositories' own data.
+fn folders(dir: &Path) -> BTreeSet<PathBuf> {
+    let (mut out, mut stack) = (BTreeSet::new(), vec![dir.to_owned()]);
+    while let Some(d) = stack.pop() {
+        for path in fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()) {
+            if path.is_dir() && !path.is_symlink() && !path.ends_with(".git") {
+                out.insert(path.clone());
+                stack.push(path);
             }
         }
     }
@@ -488,36 +502,6 @@ impl<'a> Held<'a> {
     }
 }
 
-/// Folders git can take nothing out of while this lives.
-struct Stuck {
-    #[cfg(unix)]
-    folders: Vec<PathBuf>,
-    #[cfg(windows)]
-    _files: Vec<fs::File>,
-}
-
-impl Stuck {
-    fn new(folders: Vec<PathBuf>) -> Self {
-        #[cfg(unix)]
-        folders.iter().for_each(|d| mode(d, 0o555));
-        #[cfg(unix)]
-        return Self { folders };
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            let files = folders.iter().flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().path())).filter(|p| p.is_file());
-            Self { _files: files.map(|p| fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap()).collect() }
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Stuck {
-    fn drop(&mut self) {
-        self.folders.iter().filter(|d| d.is_dir()).for_each(|d| mode(d, 0o755));
-    }
-}
-
 #[cfg(unix)]
 fn mode(at: &Path, mode: u32) {
     fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
@@ -557,14 +541,16 @@ struct Kept {
     program_taken: AtomicUsize,
     rules_back: AtomicUsize,
     modes_off: AtomicUsize,
+    blind: AtomicUsize,
+    same_tree: AtomicUsize,
 }
 
-/// `force`: ignored files are committed too; without `modes`, core.filemode is off.
-fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) -> Result<(), String> {
+/// `force`: ignored files are committed too; without `modes`, core.filemode is off; with `blind`, core.ignoreStat is on.
+fn obey([force, modes, blind]: [bool; 3], acts: &[Act], repository: &Path, met: &Kept) -> Result<(), String> {
     static N: AtomicUsize = AtomicUsize::new(0);
     let root = plain(&workdir(&format!("props-rule-{}", N.fetch_add(1, Ordering::Relaxed))));
     let (dir, home) = (root.join("top"), root.join("home"));
-    for d in [&dir, &home, &root.join("away")] {
+    for d in [&dir, &home, &root.join("away"), &root.join("fresh")] {
         fs::create_dir(d).unwrap();
     }
     git(&dir, &["init", "-q"]);
@@ -633,11 +619,14 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
     if !modes {
         git(&dir, &["config", "core.filemode", "false"]);
     }
+    if blind {
+        git(&dir, &["config", "core.ignoreStat", "true"]);
+    }
     let held = Held::new(&dir, modes);
     // The turn on offer and whether it is part way, and what the last rewind or undo left.
     let (mut turns, mut offer, mut left) = (0usize, None::<(usize, bool)>, Disk::new());
     for (n, act) in acts.iter().enumerate() {
-        let at = |what: String| format!("force {force}, modes {modes}, act {n} of {acts:?}: {what}");
+        let at = |what: String| format!("force {force}, modes {modes}, blind {blind}, act {n} of {acts:?}: {what}");
         let (turn, bits) = match *act {
             Act::Put(spot, what) => {
                 put(spot, what, n + 1);
@@ -645,6 +634,16 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
             }
             Act::Take => {
                 spot.take(&(turns + 1).to_string()).map_err(|e| at(format!("the checkpoint: {e}")))?;
+                // The checkpoint has the tree a new index gives; checkpoint_speed shows that the index is kept.
+                let fresh = Spot { dir: &dir, home: &root.join("fresh"), session: "s", exclude: None };
+                fresh.take("fresh").map_err(|e| at(format!("the checkpoint afresh: {e}")))?;
+                let trees = git(&dir, &["rev-parse", &format!("refs/ely/s/{}^{{tree}}", turns + 1), "refs/ely/s/fresh^{tree}"]);
+                git(&dir, &["update-ref", "-d", "refs/ely/s/fresh"]);
+                fs::remove_file(root.join("fresh/checkpoint.2.index")).map_err(|e| at(format!("the new index: {e}")))?;
+                if trees.lines().next() != trees.lines().nth(1) {
+                    return Err(at(format!("a new index gives another tree: {trees}")));
+                }
+                saw(&met.same_tree, turns > 0);
                 (turns, offer) = (turns + 1, None);
                 continue;
             }
@@ -655,7 +654,7 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
         let half = offer.is_some_and(|o| o.1);
         let retry = turn.is_some() && turn == offer.map(|o| o.0);
         let own = turn.is_some() && !retry;
-        let (before, points) = (disk(&dir, modes), refs());
+        let (before, points, empty) = (disk(&dir, modes), refs(), folders(&dir));
         // The commit of a point and its parent, "" where there is none.
         let point = |name: &str| points.lines().find_map(|l| l.strip_prefix(&format!("refs/ely/s/{name} "))?.split_once(' ')).unwrap_or_default();
         let target = point(&turn.map_or("undo".to_owned(), |k| k.to_string())).0;
@@ -706,7 +705,7 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
                 if partly.is_some() {
                     let undo = refs().lines().find_map(|l| Some(l.strip_prefix("refs/ely/s/undo ")?.split(' ').next()?.to_owned())).unwrap();
                     if !faulted(&all(if turn.is_none() { other } else { &undo })) {
-                        return Err(at("failed part way of its own accord".into()));
+                        return Err(at(format!("failed part way of its own accord: {partly:?}")));
                     }
                     // Some of it is the target's by now and some still is not.
                     let there = |p: &str| after.get(p).is_some_and(|w| held.holds(target, p, w));
@@ -714,6 +713,8 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
                     offer = Some((turn.unwrap_or_else(|| offer.unwrap().0), true));
                 } else {
                     saw(&met.rewound, own);
+                    let edited = |(p, w): (&String, &Lies)| matches!(w, Lies::File(..)) && matches!(after.get(p), Some(Lies::File(..))) && after.get(p) != Some(w);
+                    saw(&met.blind, blind && own && before.iter().any(edited));
                     saw(&met.retried, retry);
                     saw(&met.undone, turn.is_none() && !half && !untouched);
                     let calm = turn.is_none() && !half && untouched;
@@ -727,7 +728,7 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
                 left = after;
             }
             Err(e @ (FilesError::WouldDelete(_) | FilesError::Changed(_))) => {
-                if after != before || refs() != points {
+                if after != before || refs() != points || folders(&dir) != empty {
                     return Err(at(format!("{e}, yet {before:?} became {after:?}")));
                 }
                 let (names, since) = match &e {
@@ -772,7 +773,7 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
             }
             Err(e) => {
                 // Git failed on a stuck folder before it changed anything.
-                if after != before || refs() != points || !faulted(&if own { recorded() } else { all(other) }) {
+                if after != before || refs() != points || folders(&dir) != empty || !faulted(&if own { recorded() } else { all(other) }) {
                     return Err(at(format!("{e}, among {before:?}, now {after:?}")));
                 }
             }
@@ -782,7 +783,7 @@ fn obey([force, modes]: [bool; 2], acts: &[Act], repository: &Path, met: &Kept) 
     Ok(())
 }
 
-/// I21 property (B740): whatever turns and the user leave, also after a rewind or undo that git could end only in part, what a rewind, another try of one or an undo takes off the disk is still held, as the same kind of thing at the same path, by a commit with a ref, or it is refused, names what is not and lies in the way, or what changed since, and moves nothing; where nothing was touched since and all is held, neither an undo nor another try is refused.
+/// I21 property (B740): whatever turns and the user leave, also after a rewind or undo that git could end only in part, what a rewind, another try of one or an undo takes off the disk is still held, as the same kind of thing at the same path, by a commit with a ref, or it is refused, names what is not and lies in the way, or what changed since, and moves nothing; a checkpoint has the tree a new index gives; where nothing was touched since and all is held, neither an undo nor another try is refused.
 #[test]
 fn i21_what_a_rewind_takes_away_can_be_found_again() {
     use Act::{Put, Rewind, Take, Undo};
@@ -799,25 +800,30 @@ fn i21_what_a_rewind_takes_away_can_be_found_again() {
     let met = Kept { sticks, ..Kept::default() };
     const K: usize = 1 << 6;
     for (repo, acts) in [
-        ([false, true], vec![Take, Put(3, 8), Rewind(0, 0), Undo(0)]),
-        ([false, true], vec![Take, Put(3, 6), Rewind(0, 0)]),
-        ([false, true], vec![Take, Put(3, 4), Rewind(0, 0)]),
-        ([false, true], vec![Take, Put(3, 2), Rewind(0, 0), Put(5, 1), Undo(0)]),
-        ([false, true], vec![Take, Put(5, 3), Rewind(0, 0), Put(3, 1), Undo(0)]),
-        ([false, true], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Rewind(0, 0), Undo(0)]),
-        ([false, true], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Undo(0)]),
-        ([false, true], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Put(3, 1), Rewind(0, 0)]),
-        ([false, true], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Put(3, 1), Undo(0)]),
-        ([true, true], vec![Take, Put(3, 1), Put(6, 1), Rewind(0, K), Undo(K), Undo(0)]),
-        ([false, true], vec![Take, Put(3, 1), Put(6, 1), Rewind(0, K), Put(3, 9), Undo(0)]),
-        ([false, true], vec![Take, Put(3, 1), Put(6, 1), Rewind(0, K), Put(3, 10), Rewind(0, 0)]),
+        ([false, true, false], vec![Take, Put(3, 8), Rewind(0, 0), Undo(0)]),
+        ([false, true, false], vec![Take, Put(3, 6), Rewind(0, 0)]),
+        ([false, true, false], vec![Take, Put(3, 4), Rewind(0, 0)]),
+        ([false, true, false], vec![Take, Put(3, 2), Rewind(0, 0), Put(5, 1), Undo(0)]),
+        ([false, true, false], vec![Take, Put(5, 3), Rewind(0, 0), Put(3, 1), Undo(0)]),
+        ([false, true, false], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Rewind(0, 0), Undo(0)]),
+        ([false, true, false], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Undo(0)]),
+        ([false, true, false], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Put(3, 1), Rewind(0, 0)]),
+        ([false, true, false], vec![Take, Put(3, 8), Put(6, 1), Rewind(0, K), Put(3, 1), Undo(0)]),
+        ([true, true, false], vec![Take, Put(3, 1), Put(6, 1), Rewind(0, K), Undo(K), Undo(0)]),
+        ([false, true, false], vec![Take, Put(3, 1), Put(6, 1), Rewind(0, K), Put(3, 9), Undo(0)]),
+        ([false, true, false], vec![Take, Put(3, 1), Put(6, 1), Rewind(0, K), Put(3, 10), Rewind(0, 0)]),
         // A file git could not delete stays though the rewind ends well; then a link where the turn had a folder.
-        ([false, true], vec![Take, Put(5, 8), Rewind(0, 1 << 5), Undo(0)]),
-        ([false, true], vec![Take, Put(5, 8), Rewind(0, 0), Put(5, 3), Undo(0)]),
+        ([false, true, false], vec![Take, Put(5, 8), Rewind(0, 1 << 5), Undo(0)]),
+        ([false, true, false], vec![Take, Put(5, 8), Rewind(0, 0), Put(5, 3), Undo(0)]),
         // An undo that fails once it took a file the rules ignore now is part way.
-        ([false, true], vec![Put(0, 2), Take, Put(3, 0), Put(6, 1), Rewind(0, 0), Undo(K), Undo(0)]),
-        ([false, true], vec![Put(0, 4), Take, Put(0, 0), Put(5, 11), Rewind(0, 0), Undo(0)]),
-        ([false, false], vec![Put(1, 9), Take, Put(5, 1), Rewind(0, 0), Undo(0)]),
+        ([false, true, false], vec![Put(0, 2), Take, Put(3, 0), Put(6, 1), Rewind(0, 0), Undo(K), Undo(0)]),
+        ([false, true, false], vec![Put(0, 4), Take, Put(0, 0), Put(5, 11), Rewind(0, 0), Undo(0)]),
+        // Another try where a link took a folder's place.
+        ([false, true, false], vec![Take, Put(5, 8), Put(6, 1), Rewind(0, K), Put(5, 3), Rewind(0, 0), Undo(0)]),
+        ([false, false, false], vec![Put(1, 9), Take, Put(5, 1), Rewind(0, 0), Undo(0)]),
+        // Under core.ignoreStat a turn edits a file the checkpoint before it has.
+        ([false, true, true], vec![Take, Put(1, 1), Rewind(0, 0), Undo(0)]),
+        ([false, true, false], vec![Take, Put(1, 1), Take, Put(1, 1), Put(3, 8), Take, Put(1, 1), Take]),
     ] {
         obey(repo, &acts, &repository, &met).unwrap_or_else(|e| panic!("{e}"));
     }
@@ -835,7 +841,7 @@ fn i21_what_a_rewind_takes_away_can_be_found_again() {
     let acts = prop::collection::vec(prop_oneof![2 => prop::collection::vec(act, 2..7), 2 => half, 1 => calm], 1..4).prop_map(|rounds| rounds.concat());
     std::thread::scope(|s| {
         for seed in 0..6u8 {
-            let (met, repository, acts) = (&met, &repository, (any::<[bool; 2]>(), acts.clone()));
+            let (met, repository, acts) = (&met, &repository, (any::<[bool; 3]>(), acts.clone()));
             s.spawn(move || {
                 // Starting git costs far more on Windows.
                 let config = Config { cases: if cfg!(windows) { 5 } else { 20 }, failure_persistence: None, max_shrink_iters: 300, ..Config::default() };
@@ -850,7 +856,7 @@ fn i21_what_a_rewind_takes_away_can_be_found_again() {
     fs::remove_dir_all(&shared).unwrap();
     let stuck = [("ended in part", &met.half), ("tried again", &met.retried), ("undone after that", &met.undone_half), ("another try refused", &met.refused_retry), ("an undo refused", &met.refused_undo)];
     let kinds = [("a link taken yet held", &met.link_taken), ("a program taken yet held", &met.program_taken), ("undone untouched with modes off", &met.modes_off)];
-    let always = [("rewound", &met.rewound), ("undone after other work", &met.undone), ("undone untouched", &met.undone_untouched), ("a rewind refused", &met.refused_rewind), ("changed since", &met.changed), ("taken yet held", &met.taken_yet_held), ("an ignored file spared", &met.ignored_spared), ("a repository spared", &met.repository_spared), ("an ignored .gitignore undone untouched", &met.rules_back)];
+    let always = [("rewound", &met.rewound), ("undone after other work", &met.undone), ("undone untouched", &met.undone_untouched), ("a rewind refused", &met.refused_rewind), ("changed since", &met.changed), ("taken yet held", &met.taken_yet_held), ("an ignored file spared", &met.ignored_spared), ("a repository spared", &met.repository_spared), ("an ignored .gitignore undone untouched", &met.rules_back), ("an edit rewound with ignoreStat on", &met.blind), ("a later checkpoint with the tree a new index gives", &met.same_tree)];
     let met: Vec<_> = always.into_iter().chain(stuck.into_iter().filter(|_| sticks)).chain(kinds.into_iter().filter(|_| cfg!(unix))).map(|(what, n)| (what, n.load(Ordering::Relaxed))).collect();
     println!("{met:?}");
     assert!(met.iter().all(|(_, n)| *n > 0), "{met:?}");

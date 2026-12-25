@@ -359,7 +359,7 @@ proptest! {
                 match cp.clone() {
                     Cp::Touch | Cp::Lock | Cp::Stopped => {
                         if matches!(cp, Cp::Lock) {
-                            for left in ["checkpoint.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
+                            for left in ["checkpoint.index", "checkpoint.2.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
                                 fs::write(root.join("data").join("sessions").join(&id).join(left), "").unwrap();
                             }
                         }
@@ -410,7 +410,7 @@ proptest! {
                     sessions.turn_diff(&id, k).await.unwrap();
                 }
                 let home = fs::read_dir(root.join("data").join("sessions").join(&id)).unwrap();
-                let left: Vec<String> = home.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.") && n != "checkpoint.index").collect();
+                let left: Vec<String> = home.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.") && n != "checkpoint.2.index").collect();
                 assert!(left.is_empty(), "private indexes left after {cp:?}: {left:?}");
             }
             sessions.delete(&id).await.unwrap();
@@ -439,7 +439,7 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
         let sessions = open(&data, &[("stub", &[])]);
         sessions.rewind(&id, Some(1)).await.unwrap();
         assert!(!project.join("u.txt").exists(), "the rewind kept u.txt");
-        for left in ["checkpoint.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
+        for left in ["checkpoint.index", "checkpoint.2.index.lock", "checkpoint.dead.index", "checkpoint.dead.index.lock"] {
             fs::write(data.join(&id).join(left), "").unwrap();
         }
         let held = hold(&project, "changed");
@@ -469,7 +469,7 @@ async fn i21_a_turn_ended_while_its_checkpoint_waits_still_takes_it() {
         let (ended, ()) = tokio::join!(end, go);
         let names = refs(&project, &id);
         let first = sessions.turn_diff(&id, 1).await.map(drop);
-        let left: Vec<String> = fs::read_dir(data.join(&id)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.") && n != "checkpoint.index").collect();
+        let left: Vec<String> = fs::read_dir(data.join(&id)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("checkpoint.") && n != "checkpoint.2.index").collect();
         let undoable = meta(&sessions, &id).undoable;
         let edited = matches!(sessions.rewind(&id, None).await, Err(SessionError::Files(ely::files::FilesError::Changed(p))) if p == ["big.held"]);
         fs::write(project.join("big.held"), "x").unwrap();

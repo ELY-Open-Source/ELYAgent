@@ -10,7 +10,7 @@
   - `automations/`、`mcp/`、`skills.rs`、`workflow.rs` 四种配置；`server/` 回环 HTTP、协议分发与自动化调度；`protocol/` 协议类型；`remote.rs`、`link/` 远程接入与一键部署。
 - `app/`：NSH 应用（TSX），一套代码出五个平台。`src/` 下按界面分目录，`net/` 是 Core 客户端，`ui/` 是组件入口、尺寸与动效，`protocol/` 是生成的类型；`ext/ely-app` 是应用自己的原生扩展（拉起与替换 Core、主题色卡、字体），`ext/ely-tailscale` 是手机端内嵌的 Tailscale。
 - `tailnet/`：Go，随 Core 分发的 Tailscale 助手 `ely-tailnet`。
-- `hub-cloudflare/`：TypeScript Worker，自包含；四个源文件与 `wrangler.jsonc` 编进 Core，供一键部署。
+- `hub-cloudflare/`：TypeScript Worker，自包含；四个源文件、`wrangler.jsonc` 与 `package.json` 编进 Core，供一键部署。
 - `packaging/`、`.github/workflows/release.yml`：安装包与发布。`scripts/`：远程执行、手机端 Tailscale 构建、不变量核对。
 
 ## Core 的约定
@@ -35,14 +35,14 @@
 
 ## 前端的约定
 
-- 组件只从 `ui/kit.ts` 引，至多 20 个；尺寸取 `ui/tokens.ts`，动效取 `ui/motion.ts`（只有淡入与 ≤ 8 px 位移，A54），触感控件取 `settings/controls.tsx`。返回键用 `session/BackKey.tsx`，拖动调宽用 `chrome/Grip.tsx`。
+- 组件只从 `ui/kit.ts` 引，至多 20 个；尺寸取 `ui/tokens.ts`，动效取 `ui/motion.ts`（只有淡入、≤ 8 px 位移与 0.98–1 缩放，A54），触感控件取 `settings/controls.tsx`。返回键用 `session/BackKey.tsx`，拖动调宽用 `chrome/Grip.tsx`。
 - 每个画面至多一个强调色实心键（A104）。等宽字体只给代码、路径与快捷键。字重只有 400、500、700，等宽只有 400（A102）。不加副标题与解释文字。
 - 桌面与手机同改；手机没有悬停（A106），宽 320 也要放得下。
 - `ThreadView` 的事件数组原地增长，不能把它的引用当快照。对话流只留视口以上约 200 行，往上滚再读回（A111）。运行中的线程一直有新事件，不要等它「补齐」，用 `Core.arrived`。
 - 草稿只经 `composer/state.ts` 的 `setDraft` 改；模型名只经 `composer/model.ts` 的 `modelName` 显示，id 只进读屏标签。
 - 发送键与命令不共用按键，改动经 `commands/shortcuts.ts`。
 - 手机端读目录时只有 401 算设备被吊销，其余照常重试。
-- 桌面启动即查一次更新；Linux 经本机 Core 查，iOS 没有更新卡片。
+- 桌面与 Android 启动即查一次更新；Linux 经本机 Core 查，iOS 没有更新卡片。
 - 文案在 `app/locales/*.yml`，中英两套，经 `t()` 取。
 
 ## 构建与测试
@@ -71,4 +71,5 @@
 - 本机 Windows（RaidenMei）：windows target、Android 模拟器。
 - Mac：`python scripts/remote.py mac exec "<命令>"`，macos 与 iOS 模拟器。
 - Omarchy：`python scripts/remote.py omarchy exec "<命令>"`，linux。
+- Omarchy 连不上时，Linux 的测试在本机 WSL 的 `Ubuntu-26.04` 上跑（cargo 已是 huacnlee 版）：放在那边自己的目录里，另需 node 与 `jq`。
 - 网关主机、用户、端口与密码取自环境变量 `ELY_REMOTE_HOST`、`ELY_REMOTE_USER`、`ELY_REMOTE_PORT_MAC`、`ELY_REMOTE_PORT_OMARCHY`、`ELY_REMOTE_PASS`，不入库。

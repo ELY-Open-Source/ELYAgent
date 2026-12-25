@@ -120,7 +120,7 @@ pub(crate) fn run_user(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Res
     Ok(out.stdout)
 }
 
-/// Git in `dir`; Core's own runs have a `guard`, no hooks and leave submodules' checkouts alone. A guard's keys go in as variables, as `-c` cuts a name at its first `=`.
+/// Git in `dir`; Core's own runs have a `guard`, no hooks, look at every file whatever core.ignoreStat says and leave submodules' checkouts alone. A guard's keys go in as variables, as `-c` cuts a name at its first `=`.
 fn command<I, S>(dir: &Path, args: I, env: &[(&str, &OsStr)], guard: Option<&[(String, &str)]>) -> Command
 where
     I: IntoIterator<Item = S>,
@@ -129,7 +129,7 @@ where
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).arg("--no-optional-locks").arg("--no-lazy-fetch").args(["-c", "core.fsmonitor=false"]);
     if guard.is_some() {
-        cmd.args(["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"]);
+        cmd.args(["-c", "core.hooksPath=/dev/null", "-c", "core.ignoreStat=false", "-c", "submodule.recurse=false"]);
     }
     cmd.args(args).env("LC_ALL", "C").env("LANGUAGE", "C");
     for name in LOCAL_ENV {

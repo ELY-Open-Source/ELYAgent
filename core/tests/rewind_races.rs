@@ -10,7 +10,7 @@ use ely::checkpoint::Spot;
 use ely::files::FilesError;
 use ely::session::{New, Permission, SessionError, Sessions};
 use ely::store::Status;
-use common::{STUB, workdir};
+use common::{STUB, lying, plain, whole, workdir};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = ely::start::output(Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args)).unwrap();
@@ -323,29 +323,6 @@ async fn an_undo_over_a_fifo_is_refused() {
     assert!(refused(&undo, &["f"]), "{undo:?}");
 }
 
-/// A path in the form sessions store: resolved, without the Windows `\\?\` prefix.
-fn plain(path: &Path) -> PathBuf {
-    PathBuf::from(fs::canonicalize(path).unwrap().to_str().unwrap().trim_start_matches(r"\\?\"))
-}
-
-/// What lies in `dir` beside its `.gitignore`: each file by its path with its text, and each repository's `.git` by its path alone.
-fn lying(dir: &Path) -> std::collections::BTreeMap<String, String> {
-    let (mut out, mut stack) = (std::collections::BTreeMap::new(), vec![dir.to_owned()]);
-    while let Some(at) = stack.pop() {
-        for path in fs::read_dir(at).unwrap().map(|e| e.unwrap().path()) {
-            let name = path.strip_prefix(dir).unwrap().to_str().unwrap().replace('\\', "/");
-            match () {
-                _ if path.is_symlink() => drop(out.insert(name, format!("link to {}", fs::read_link(&path).unwrap().display()))),
-                _ if name == ".git" => {}
-                _ if name.ends_with(".git") => drop(out.insert(name, String::new())),
-                _ if path.is_dir() => stack.push(path),
-                _ => drop(out.insert(name, String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned())),
-            }
-        }
-    }
-    out
-}
-
 /// The undo is refused for `paths`, which no checkpoint holds, in the words the user reads.
 fn blocked(done: &Result<(), SessionError>, paths: &[&str]) -> bool {
     let said = format!("continuing would delete unsaved {}; nothing changed, move them away and try again", paths.join(", "));
@@ -442,10 +419,10 @@ async fn i21_a_rewind_deletes_nothing_no_checkpoint_holds() {
                 if turn.is_none() {
                     hand(&dir);
                 }
-                let (before, offer) = (lying(&dir), offered(&sessions, &id, &top));
+                let (before, offer) = (whole(&dir), offered(&sessions, &id, &top));
                 let mut done = sessions.rewind(&id, turn).await;
                 if !names.is_empty() {
-                    if !(blocked(&done, names) && lying(&dir) == before && offered(&sessions, &id, &top) == offer) {
+                    if !(blocked(&done, names) && whole(&dir) == before && offered(&sessions, &id, &top) == offer) {
                         wrong.push(format!("{case}: {turn:?} {done:?} left {:?}, {:?} for {offer:?}", lying(&dir), offered(&sessions, &id, &top)));
                     }
                     for name in *names {
@@ -579,6 +556,7 @@ fn i21_an_untouched_undo_is_not_taken_for_a_change() {
     }
     type Case = (&'static str, &'static [&'static str], bool, Hand, Hand, &'static [&'static str]);
     // How the repository is set, whether the checkpoint has sub/.gitignore, the turn, what the user does after its rewind and what the undo names.
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut cases: Vec<Case> = vec![
         ("rules", &[], false, rules, |_| {}, &[]),
         ("rules, others put there", &[], false, rules, |d| fs::write(d.join("sub/.gitignore"), "own").unwrap(), &["sub/.gitignore"]),
@@ -635,14 +613,14 @@ fn i21_an_untouched_undo_is_not_taken_for_a_change() {
             let turned = lying(&dir);
             assert!(spot.rewind("1", false).unwrap().is_none(), "{case}");
             hand(&dir);
-            let left = lying(&dir);
+            let left = whole(&dir);
             let undo = spot.undo(true).map(|(partly, _)| partly);
             if names.is_empty() {
                 assert!(matches!(undo, Ok(None)), "{case}: {:?}", undo.err());
                 assert_eq!(lying(&dir), turned, "{case}");
             } else {
                 assert!(matches!(&undo, Err(FilesError::Changed(p)) if p == names), "{case}: {:?}", undo.err());
-                assert_eq!(lying(&dir), left, "{case}");
+                assert_eq!(whole(&dir), left, "{case}");
             }
             fs::remove_dir_all(&root).unwrap();
         }
@@ -720,19 +698,19 @@ fn i21_an_undo_tells_a_swapped_folder_from_a_changed_one() {
             assert!(spot.rewind("1", false).unwrap().is_none(), "{case}");
             assert_eq!(lying(&dir), first, "{case}: the rewind");
             hand(&dir);
-            let left = lying(&dir);
+            let left = whole(&dir);
             let undo = spot.undo(true);
             if names.is_empty() {
                 assert!(matches!(undo, Ok((None, _))), "{case}: {:?}", undo.err());
                 assert_eq!(lying(&dir), turned, "{case}");
             } else {
                 assert!(matches!(&undo, Err(FilesError::Changed(p)) if p == names), "{case}: {:?}", undo.err());
-                assert_eq!(lying(&dir), left, "{case}");
+                assert_eq!(whole(&dir), left, "{case}");
                 // An undo that does not look for changes, as after a rewind that failed part way, still deletes no file of the user's own.
                 let forced = spot.undo(false);
                 let after = lying(&dir);
                 assert!(matches!(forced, Ok((None, _)) | Err(FilesError::WouldDelete(_))), "{case}, unchecked: {:?}", forced.err());
-                let mut own = left.iter().filter(|(p, t)| first.get(*p) != Some(t) && turned.get(*p) != Some(t));
+                let mut own = left.iter().filter(|(p, t)| !p.ends_with('/') && first.get(*p) != Some(t) && turned.get(*p) != Some(t));
                 assert!(own.all(|(p, t)| after.get(p) == Some(t)), "{case}, unchecked: {:?} left {after:?}", forced.err());
             }
             fs::remove_dir_all(&root).unwrap();

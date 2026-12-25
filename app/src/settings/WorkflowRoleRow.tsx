@@ -1,4 +1,4 @@
-import { computed, platform, signal, Text, token, View } from "nsh";
+import { computed, platform, signal, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { modelName, modelSpoken, pickLevel } from "../composer/model";
 import { Picker, type PickerItem } from "../composer/Picker";

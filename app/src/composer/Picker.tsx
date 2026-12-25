@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, effect, keymap, OffscreenCanvas, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type AnimatedValue, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, createAnimatedValue, effect, keymap, OffscreenCanvas, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import { hairline, tip } from "../settings/controls";
 import { Icon, List } from "../ui/kit";
 import { crossFade, duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
