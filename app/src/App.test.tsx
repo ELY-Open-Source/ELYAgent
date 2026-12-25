@@ -61,16 +61,17 @@ test("closing the window hides it while keeping the tray icon and app alive; a r
   expect(trays[trays.length - 1]).not.toBeNull();
 });
 
-/** The main column stacks the title, the thread and the input card, the card at the bottom, centered and at most 720 wide. */
+/** The main column stacks the title, the thread, the input card and its line at the bottom, centered and at most 820 wide. */
 function expectColumn(app: Awaited<ReturnType<typeof open>>) {
   const thread = app.layout("id:thread")!;
   const header = app.layout("id:thread-header")!;
   const card = app.layout("id:composer-card")!;
   expect([header.x, header.y, header.width]).toEqual([thread.x, thread.y, thread.width]);
   expect(card.y).toBeGreaterThan(header.y + header.height);
-  expect(card.width).toBe(Math.min(720, thread.width - 32));
+  expect(card.width).toBe(Math.min(820, thread.width - 32));
   expect(card.x + card.width / 2).toBe(thread.x + thread.width / 2);
-  expect(thread.y + thread.height - (card.y + card.height)).toBe(16);
+  const line = app.layout("id:composer-status")!;
+  expect([line.x, line.width, line.y >= card.y + card.height, thread.y + thread.height - (line.y + line.height)]).toEqual([card.x, card.width, true, 8]);
 }
 
 test("the main column stacks the title, the thread and the input card, before and after Settings hides it", async () => {
@@ -242,3 +243,54 @@ for (const [os, want] of [["android", 1], ["ios", 0], ["windows", 1]] as const)
     await app.wait(100);
     expect(checks).toBe(want);
   });
+
+test("T224: Ctrl+B folds the sidebar away, and the search command brings it back with its field", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
+  await app.waitFor("id:sidebar");
+  await app.keyboard.press("ctrl+b");
+  await app.waitUntil(() => !app.shows("id:sidebar"));
+  await app.keyboard.press("ctrl+f");
+  await app.waitFor("id:search-input");
+  await app.keyboard.press("x");
+  await app.waitUntil(() => app.value("id:search-input") === "x");
+});
+
+test("T224: Back and Forward go through the pages of Settings and Automations by key and by the window bar's keys, whichever is open, and rest at the ends", async () => {
+  const app = await open("./App.tsx", { width: 1200, height: 800, platform: "windows", modules: NO_CORE });
+  await app.waitFor("id:sidebar");
+  const can = () => ["back", "forward"].map((k) => app.enabled(`id:history-${k}`));
+  expect(can()).toEqual([false, false]);
+  await app.press("id:automations");
+  await app.waitFor("id:automations-page");
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-page-appearance");
+  await app.press("id:settings-tab-general");
+  await app.waitFor("id:settings-page-general");
+  expect(can()).toEqual([true, false]);
+  await app.keyboard.press("alt+left");
+  await app.waitFor("id:settings-page-appearance");
+  await app.press("id:history-back");
+  await app.waitUntil(() => app.shows("id:automations-page"));
+  expect(can()).toEqual([false, true]);
+  await app.press("id:history-forward");
+  await app.waitFor("id:settings-page-appearance");
+  await app.keyboard.press("alt+right");
+  await app.waitFor("id:settings-page-general");
+});
+
+test("T224: Appearance sets how wide the conversation gets while its own page keeps 720, and the choice is there after a restart", async () => {
+  for (const [stored, width] of [[undefined, 820], ["narrow", 700], ["wide", 1040], ["full", null], ["junk", 820]] as const) {
+    const app = await open("./App.tsx", { width: 1700, height: 800, platform: "windows", modules: NO_CORE, storage: stored ? { "settings.width": stored } : {} });
+    await app.waitFor("id:composer-card");
+    const main = app.layout("id:thread")!.width;
+    await app.waitUntil(() => app.layout("id:composer-card")!.width === (width ?? main - 48));
+  }
+  const app = await open("./App.tsx", { width: 1700, height: 800, platform: "windows", modules: NO_CORE });
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-width-narrow");
+  expect(app.accessibility("id:settings-width-default")!.selected).toBe(true);
+  await app.press("id:settings-width-narrow");
+  expect(app.layout("id:settings-page-appearance")!.width).toBe(720);
+  await app.press("id:settings-close");
+  await app.waitUntil(() => app.layout("id:composer-card")?.width === 700);
+});

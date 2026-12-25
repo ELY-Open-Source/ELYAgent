@@ -25,13 +25,14 @@ import type { Updates } from "../net/update";
 import type { Machine } from "../protocol/Machine";
 import { Icon } from "../ui/kit";
 import { crossFade, duration, NUDGE, nudge, press, slide, tactile } from "../ui/motion";
+import { CHAT_WIDTHS, chatWidth } from "../ui/chatWidth";
 import { content, icon, radius, row as rows, space, type } from "../ui/tokens";
 import { BackdropCard } from "./BackdropCard";
 import { UpdateCard } from "./UpdateCard";
 import { ShortcutsPage } from "./ShortcutsPage";
-import { hairline, rowFocus, rowHover, SettingsGroup, SettingsRow, ToggleSwitch } from "./controls";
+import { hairline, rowFocus, rowHover, SegmentedPill, SettingsGroup, SettingsRow, ToggleSwitch } from "./controls";
 import { OMARCHY_THEME, themeLabel, type AppLanguage, type PrefsStore } from "./prefs";
-import { box, HALF_FADE, lit, R, SETTINGS_TABS, TAB_LABEL_KEY, type SettingsTab } from "./SettingsNav";
+import { box, HALF_FADE, lit, ofMachine, R, SETTINGS_TABS, TAB_LABEL_KEY, type SettingsTab } from "./SettingsNav";
 
 const PAD = platform.desktop ? space(4) : space(6);
 const SECTION_GAP = platform.desktop ? space(4) : space(6);
@@ -170,6 +171,8 @@ export type SettingsPaneProps = {
   translucent?: () => boolean;
   /** Optional back handler on phone Level 2 settings pages, rendering a back arrow beside the title. */
   onBack?: () => void;
+  /** Hears whose settings the pages show; null once they are gone. */
+  onMachine?: (id: string | null) => void;
   /** Slots filled by Connection, Agents, and Workflows pages. */
   connection?: () => JSX.Element | null;
   agents?: (machineId: () => string | null) => JSX.Element | null;
@@ -245,13 +248,16 @@ export function SettingsPane(props: SettingsPaneProps) {
     return list.find((m) => m.online)?.id ?? list[0]?.id ?? null;
   });
 
+  effect(() => props.onMachine?.(targetMachineId()));
+  cleanup(() => props.onMachine?.(null));
+
   const targetMachineName = computed(() => {
     const id = targetMachineId();
     return props.machines().find((m) => m.id === id)?.name ?? "";
   });
 
   const machineItems = computed(() => props.machines().map((m) => ({ value: m.id, label: m.name })));
-  const needsMachine = computed(() => shownTab() === "agents" || shownTab() === "workflows" || shownTab() === "mcp" || shownTab() === "skills");
+  const needsMachine = computed(() => ofMachine(shownTab()));
   const showMachine = computed(() => needsMachine() && props.machines().length > 1);
   const stackMachine = computed(() => !platform.desktop || headerWidth() < 420);
   const inlineMachineMax = computed(() => Math.min(240, Math.max(120, Math.floor(headerWidth() * 0.42))));
@@ -366,6 +372,18 @@ export function SettingsPane(props: SettingsPaneProps) {
             {shownTab() === "appearance" ? (
               <View testID="settings-appearance" style={{ gap: SECTION_GAP }}>
                 <BackdropCard prefs={props.prefs} />
+
+                {platform.desktop ? (
+                  <SettingsGroup>
+                    <SettingsRow testID="settings-width" label={t("settings.width")}>
+                      <SegmentedPill
+                        items={CHAT_WIDTHS.map((id) => ({ id, testID: `settings-width-${id}`, label: () => t(`settings.width.${id}`) }))}
+                        value={chatWidth}
+                        onChange={(next) => void props.prefs.setWidth(next)}
+                      />
+                    </SettingsRow>
+                  </SettingsGroup>
+                ) : null}
 
                 {props.prefs.omarchy ? (
                   <SettingsGroup>

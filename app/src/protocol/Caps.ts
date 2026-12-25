@@ -9,4 +9,8 @@ export type Caps = { resume: boolean, fork: boolean, image: boolean, resource: b
 /**
  * None when read before Core recorded MCP transports, which marks nothing.
  */
-http?: boolean, sse?: boolean, modes: Array<Choice>, auth: Array<Auth>, };
+http?: boolean, sse?: boolean, 
+/**
+ * A message can join the running turn (`session.queue` `steer`); None when read before Core recorded it.
+ */
+steer?: boolean, modes: Array<Choice>, auth: Array<Auth>, };

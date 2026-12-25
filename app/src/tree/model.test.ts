@@ -211,7 +211,7 @@ test("fallbackSelection falls back from a removed Worker thread to its live main
   expect(fallbackSelection(groups, { machine: "mac", session: "gone", thread: "writer" })).toBeNull();
 });
 
-test("sidebarRows puts sessions that need the user on top, pinned ones first in their folder, archived ones in a collapsible section at the bottom", () => {
+test("sidebarRows puts sessions that need the user on top, the running ones next, pinned ones first in their folder, archived ones in a collapsible section at the bottom", () => {
   const sessions = [
     makeSession({ id: "old", dir: "/a", active: 10 }),
     makeSession({ id: "pin", dir: "/a", active: 5, pinned: true }),
@@ -226,7 +226,7 @@ test("sidebarRows puts sessions that need the user on top, pinned ones first in 
     SECTION_KEY.inbox,
     "session:mac:plan",
     "session:mac:ask",
-    folderKey("mac", "/b"),
+    SECTION_KEY.running,
     "session:mac:run",
     folderKey("mac", "/a"),
     "session:mac:pin",

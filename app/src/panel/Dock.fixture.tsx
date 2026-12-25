@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { host, mount, signal, Text, View } from "nsh";
 import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Worker } from "../protocol/Worker";
@@ -58,6 +58,9 @@ function Fixture() {
   /** The dock's own tab state again, for the underline's place, which a layout does not tell. */
   const probe = panelTabs({ mode, onMode: () => {}, hasWorkers: () => workers().length > 0 });
   const pill = signal("");
+  host.on<Worker["state"][]>("states", (list) => workers.set(WORKERS.map((w, i) => ({ ...w, state: list[i] ?? undefined }))));
+  const counts = signal<Partial<Record<PanelMode, number>>>({});
+  host.on<Partial<Record<PanelMode, number>>>("counts", (v) => counts.set(v));
 
   const onDiff = async (_: unknown, n: number) => {
     reads.set([...reads(), `${n}:${running()}`]);
@@ -89,6 +92,7 @@ function Fixture() {
             mode={mode}
             onMode={(m) => mode.set(m)}
             hasWorkers={() => workers().length > 0}
+            counts={(m) => counts()[m] ?? 0}
             width={() => dockWidth(want(), row())}
             max={() => dockMax(row())}
             onWidth={(w) => want.set(dockWidth(w, row()))}

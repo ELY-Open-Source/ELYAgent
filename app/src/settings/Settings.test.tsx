@@ -17,13 +17,13 @@ test("settings sidebar stacks back button, title, and 5 vertical pages with liqu
   expect(title.x).toBeGreaterThan(back.x);
   expect(title.y).toBeLessThan(app.layout("id:settings-tab-connection")!.y);
 
-  // All 5 directory items stack vertically inside the sidebar (28 px each, no horizontal tab bar).
+  // The directory stacks in the sidebar, 28 px a row; a gap sets the pages about the app apart from those about the machine.
   const rects = TABS.map((tab) => app.layout(`id:settings-tab-${tab}`)!);
   for (let i = 0; i < rects.length; i++) {
     expect(rects[i].height).toBe(28);
     expect(rects[i].x).toBe(rects[0].x);
     expect(rects[i].x + rects[i].width).toBeLessThanOrEqual(sidebar.x + sidebar.width);
-    if (i > 0) expect(rects[i].y).toBe(rects[i - 1].y + 28);
+    if (i > 0) expect(rects[i].y).toBe(rects[i - 1].y + 28 + (TABS[i] === "appearance" ? 16 : 0));
   }
   expect(app.layout("id:settings-screen")!.x).toBeGreaterThanOrEqual(sidebar.x + sidebar.width);
   expect(app.shows("id:settings-tab-pill")).toBe(true);

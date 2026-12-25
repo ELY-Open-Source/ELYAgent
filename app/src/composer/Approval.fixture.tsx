@@ -1,4 +1,4 @@
-import { host, mount, signal, Storage, Text, View } from "nsh";
+import { computed, effect, host, mount, signal, Storage, Text, View } from "nsh";
 import type { SendKey } from "../commands/shortcuts";
 import { Failed } from "../net/core";
 import type { AgentInfo } from "../protocol/AgentInfo";
@@ -66,6 +66,12 @@ function App() {
   const agents = signal(AGENTS);
   const key = signal("m:s");
   const state = createComposerState();
+  const covered = signal(false);
+  host.on<boolean>("cover", (on) => covered.set(on));
+  const room = signal(640);
+  host.on<number>("room", (h) => room.set(h));
+  const queue = signal<{ id: string; text: string; at: number }[]>([]);
+  host.on("queue", () => queue.set([{ id: "q1", text: "run it", at: 1 }]));
   Storage.getItem("scenario").then((v) => {
     scenario.set(v ?? "");
     if (v === "asks" || v === "refuse" || v === "refuse-tight") asks.set(ASKS);
@@ -74,9 +80,19 @@ function App() {
   const sendKey = signal<SendKey | null>(null);
   Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
   host.on("ask", () => asks.set(ASKS));
+  host.on<Ask[]>("asks", (list) => asks.set(list));
   const locked = () => scenario() !== "draft";
   const answers = answerLog();
-  const choose = (id: string, option: string) => {
+  /** How long the request answered last had stood first, in milliseconds. */
+  const took = signal(-1);
+  let since = 0;
+  const first = computed(() => asks()[0]?.id);
+  effect(() => {
+    if (first() !== undefined) since = Date.now();
+  });
+  const choose = (id: string, option: string, given?: unknown) => {
+    took.set(Date.now() - since);
+    if (given) return (did.set(`gave:${id}:${option}:${JSON.stringify(given)}`), asks.set(asks().filter((a) => a.id !== id)), Promise.resolve());
     if ((scenario() === "refuse" || scenario() === "refuse-tight") && id === "a1") did.set(`tried:${id}:${option}`);
     if ((scenario() === "refuse" || scenario() === "refuse-tight") && id === "a1") return new Promise((_, fail) => setTimeout(() => fail(new Failed({ kind: "agent", message: "no pending permission request" })), 1500));
     did.set(`chose:${id}:${option}`);
@@ -86,17 +102,24 @@ function App() {
   return (
     <View style={{ flex: 1, justifyContent: "flex-end", gap: space(2), paddingBottom: scenario() === "refuse-tight" ? 220 : 0 }}>
       <Text testID="did">{did() || "-"}</Text>
-      <View testID="modal" role="button" onPress={() => modal.set(true)} style={{ height: space(6) }} />
-      {modal() ? <Modal onClose={() => modal.set(false)} /> : null}
-      <View testID="other-session" role="button" onPress={() => key.set("m:t")} style={{ height: space(6) }} />
-      <View testID="first-session" role="button" onPress={() => key.set("m:s")} style={{ height: space(6) }} />
-      <View testID="give-caps" role="button" onPress={() => agents.set(AGENTS.map((a) => ({ ...a, caps: CAPS })))} style={{ height: space(6) }} />
-      <View testID="no-agents" role="button" onPress={() => agents.set([])} style={{ height: space(6) }} />
+      <Text testID="took">{`took:${took()}`}</Text>
+      {scenario() === "bare" ? null : (
+        <>
+          <View testID="modal" role="button" onPress={() => modal.set(true)} style={{ height: space(6) }} />
+          {modal() ? <Modal onClose={() => modal.set(false)} /> : null}
+          <View testID="other-session" role="button" onPress={() => key.set("m:t")} style={{ height: space(6) }} />
+          <View testID="first-session" role="button" onPress={() => key.set("m:s")} style={{ height: space(6) }} />
+          <View testID="give-caps" role="button" onPress={() => agents.set(AGENTS.map((a) => ({ ...a, caps: CAPS })))} style={{ height: space(6) }} />
+          <View testID="no-agents" role="button" onPress={() => agents.set([])} style={{ height: space(6) }} />
+        </>
+      )}
       <Composer
         sessionKey={key}
         state={state}
         compact={() => scenario() === "refuse-tight"}
-        height={() => (scenario() === "refuse-tight" ? 110 : 640)}
+        height={() => (scenario() === "refuse-tight" ? 110 : room())}
+        queue={queue}
+        onQueue={() => Promise.resolve()}
         locked={locked}
         status={() => (locked() ? status() : null)}
         goal={() => false}
@@ -109,7 +132,12 @@ function App() {
         online={() => true}
         onSend={(text) => Promise.resolve(did.set(`sent:${text}`))}
         sendKey={sendKey}
-        onStop={() => Promise.resolve()}
+        onStop={() => {
+          did.set("stopped");
+          status.set("waiting");
+          asks.set([]);
+          return Promise.resolve();
+        }}
         onGoal={() => {}}
         onConfig={() => Promise.resolve()}
         permission={permission}
@@ -120,22 +148,22 @@ function App() {
           return Promise.resolve();
         }}
         asking={() => asks().length > 0}
-        approval={(room, compact, badges) => (
+        approval={(room, compact, badges, stop, beside) => (
           <Approval
             asks={asks}
             room={room}
             compact={compact}
             badges={badges}
+            alone={beside.alone}
+            writing={beside.writing}
+            covered={covered}
             online={() => true}
             running={() => status() === "running"}
             answered={(id) => answers.of(`${key()}\n${id}`)}
-            onChoose={(id, option) => answers.track(`${key()}\n${id}`, () => choose(id, option))}
-            onStop={() => {
-              did.set("stopped");
-              status.set("waiting");
-              asks.set([]);
-              return Promise.resolve();
-            }}
+            form={(id) => answers.form(`${key()}\n${id}`)}
+            onForm={(id, form) => answers.fill(`${key()}\n${id}`, form)}
+            onChoose={(id, option, given) => answers.track(`${key()}\n${id}`, () => choose(id, option, given))}
+            onStop={stop.halt}
           />
         )}
       />

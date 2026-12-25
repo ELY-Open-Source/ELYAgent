@@ -8,6 +8,7 @@ import { PrefsStore } from "../settings/prefs";
 import { IconKey } from "../settings/controls";
 import { space } from "../ui/tokens";
 import { DesktopLayout } from "./DesktopLayout";
+import { createFold } from "./fold";
 
 function Fixture() {
   const prefs = new PrefsStore();
@@ -26,11 +27,19 @@ function Fixture() {
   const state = createComposerState();
   host.on("chips", () => state.setChips("m:s", ["a.png", "b.png"].map((name) => ({ id: name, name, attach: { kind: "image", mime: "image/png", data: "iVBORw0KGgo=", name } }))));
   const queue = Array.from({ length: 10 }, (_, i) => ({ id: `q${i}`, text: `queued message ${i}` }));
+  const fold = createFold(prefs, open);
+  /** Every width the thread's row was laid out at. */
+  const widths: number[] = [];
+  const laid = signal("");
+  host.on("widths", () => laid.set(widths.splice(0).join()));
+  host.on("restore", () => void prefs.restore());
+  host.on("settings-close", () => settings.close());
   return (
     <DesktopLayout
       prefs={prefs}
       settings={settings}
-      onRow={(w) => row.set(w)}
+      fold={fold}
+      onRow={(w) => (widths.push(w), row.set(w))}
       panelOver={() => dockOver(row())}
       onHide={() => {}}
       sessionTree={() => <View testID="tree" class="flex-1" />}
@@ -85,7 +94,7 @@ function Fixture() {
           <View testID="composer" style={{ height: 80 }} />
         )
       }
-      dialog={() => <View />}
+      dialog={() => <Text testID="widths" accessibilityLabel={laid() || "none"} style={{ position: "absolute" }}>{" "}</Text>}
     />
   );
 }

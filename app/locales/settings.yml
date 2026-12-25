@@ -602,3 +602,18 @@ skills.problem:
 skills.error.failed:
   en: "Request failed"
   zh-CN: "请求失败"
+settings.width:
+  en: "Content width"
+  zh-CN: "内容宽度"
+settings.width.narrow:
+  en: "Narrow"
+  zh-CN: "窄"
+settings.width.default:
+  en: "Default"
+  zh-CN: "默认"
+settings.width.wide:
+  en: "Wide"
+  zh-CN: "宽"
+settings.width.full:
+  en: "Full"
+  zh-CN: "全宽"

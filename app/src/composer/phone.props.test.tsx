@@ -57,6 +57,11 @@ test("I69 property: at any phone size, keyboard, draft, queue and error, the inp
     const bottom = height - keyboard;
     const need = ask ? ["approval-stop", "approval"] : ["composer-input", "composer-send", "composer-stop"];
     for (const id of need) whole(app, at, id, top, bottom, width);
+    if (ask) {
+      // The input stays under the request where both fit whole; a request never shrinks to a strip for it.
+      if (app.count("id:composer-input")) for (const id of ["composer-input", "composer-send"]) whole(app, at, id, top, bottom, width);
+      if (!tight) expect([at, "the request's height", app.layout("id:approval")!.height >= 120]).toEqual([at, "the request's height", true]);
+    }
     if (!ask) {
       expect([at, "input height", app.layout("id:composer-input")!.height >= 16]).toEqual([at, "input height", true]);
       if (error) {
@@ -163,3 +168,32 @@ test("I69 property: at any width the conversation and the input card share one l
   }
   seen.all();
 }, 120_000);
+
+test("T227: a request in a window too short for it and the input card takes the card's place, whole and with its options in reach; in a taller one both stand whole", async () => {
+  const app = await open("./Tight.props.fixture.tsx", { width: 900, height: 700, platform: "windows", host: {}, clock: {} });
+  for (const [height, both] of [[700, true], [500, true], [400, true], [340, false], [320, false]] as const) {
+    await app.setViewport(900, height);
+    await app.host.send("show", { keyboard: 0, queue: 0, failure: null, asks: [{ id: "a", request: { tool: { id: "t", title: "Run a build", kind: "execute", input: { command: "cargo build" } }, options: ["o0", "o1"].map((id) => ({ id, name: id, kind: "allow_once" })) } }] });
+    await app.waitFor("id:approval-option:o0");
+    await app.clock!.runFor(400);
+    expect([height, app.count("id:composer-input") > 0]).toEqual([height, both]);
+    for (const id of ["approval", "approval-option:o0", ...(both ? ["composer-input", "composer-send"] : ["approval-stop"])]) whole(app, String(height), id, 56, height, 900);
+    expect([height, app.layout("id:approval-body")!.height >= 28]).toEqual([height, true]);
+  }
+});
+
+test("T227: beside a failed send's note a long request, whole itself, takes less than half a line from the input card until it takes its place", async () => {
+  const app = await open("./Tight.props.fixture.tsx", { width: 320, height: 700, platform: "ios", host: {}, clock: {} });
+  const cards: number[] = [];
+  let gone = 0;
+  for (let height = 340; height <= 560; height += 10) {
+    await app.setViewport(320, height);
+    await app.host.send("show", { keyboard: 0, queue: 0, failure: null, note: "Failed to send", asks: [{ id: "a", request: { tool: { id: "t", title: "Run a build", kind: "execute", input: { command: "cargo build && ".repeat(60) } }, options: Array.from({ length: 6 }, (_, i) => ({ id: `o${i}`, name: `Option ${i}`, kind: "allow_once" })) } }] });
+    await app.waitFor("id:approval-option:o0");
+    await app.clock!.runFor(400);
+    for (const id of ["composer-error", "approval"]) whole(app, String(height), id, 56, height, 320);
+    if (app.count("id:composer-card")) cards.push(Math.round(app.layout("id:composer-card")!.height));
+    else gone++;
+  }
+  expect([gone > 3, cards.length > 8, Math.max(...cards) - Math.min(...cards) < 11]).toEqual([true, true, true]);
+});

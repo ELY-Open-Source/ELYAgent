@@ -224,6 +224,7 @@ export type MobileShellProps = {
   workerFlow: () => JSX.Element | null;
   /** The open session has Workers: the drawer then has a Workers tab. */
   hasWorkers: () => boolean;
+  counts?: (mode: PanelMode) => number;
   /** Renders each BottomDrawer tab's body. */
   panel: (mode: PanelMode) => JSX.Element | null;
   /** Renders Settings Level 1 directory (`SettingsSidebar`). */
@@ -569,6 +570,7 @@ export function MobileShell(props: MobileShellProps) {
           onControl={(c) => (drawerCtrl = c)}
           onOpenChange={(open) => drawerOpen.set(open)}
           hasWorkers={props.hasWorkers}
+          counts={props.counts}
           body={props.panel}
         />
       ) : null}

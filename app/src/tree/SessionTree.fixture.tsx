@@ -12,7 +12,7 @@ import type { ConnState } from "../net/core";
 import { MachineCard } from "./MachineCard";
 import { renderConnNotice, renderMobileEmptyState } from "./Notice";
 import { SessionTree, type TreeControls } from "./SessionTree";
-import type { MachineSessions, ThreadSelection } from "./model";
+import type { MachineSessions, ThreadSelection, TreeView } from "./model";
 import { space, type } from "../ui/tokens";
 
 const START = Date.now();
@@ -41,7 +41,7 @@ const SINGLE: MachineSessions[] = [
       session({
         id: "swarm",
         title: "123456789012345678901234567890",
-        status: "running",
+        status: "waiting",
         goal: true,
         progress: { open: 26, done: 12, failed: 2 },
         workers: [
@@ -71,7 +71,7 @@ const MULTI: MachineSessions[] = [
         id: "a",
         dir: "/Users/dev/pay",
         title: "Payment callback refactor",
-        status: "running",
+        status: "waiting",
         goal: true,
         progress: { open: 9, done: 3, failed: 0 },
         workers: [{ role: { name: "reviewer", agent: "codex" } }],
@@ -138,6 +138,9 @@ function Fixture() {
   const removed = signal<ReadonlySet<string>>(new Set());
   const deleteTarget = signal<DeleteTarget | null>(null);
   const failDelete = signal(false);
+  /** The sessions no change or deletion takes. */
+  const refused = signal<string[]>([]);
+  host.on<string[]>("refuse", (ids) => refused.set(ids));
   const deletedLog = signal("none");
   host.on("bump", () => bumped.set(true));
   const chrome = signal(false);
@@ -164,6 +167,11 @@ function Fixture() {
   const probe = signal("");
   host.on<string>("probe", (v) => probe.set(v));
   const newKey = signal("Ctrl+N");
+  const numbered = signal(false);
+  const view = signal<TreeView>("folders");
+  host.on<boolean>("numbered", (v) => numbered.set(v));
+  const taken = signal(0);
+  host.on<number>("taken", (n) => taken.set(n));
   const side = signal(280);
   host.on<string>("new-key", (v) => newKey.set(v));
   host.on<number>("side", (v) => side.set(v));
@@ -177,6 +185,7 @@ function Fixture() {
   host.on("ctl-search", () => controls?.search());
   host.on("ctl-rename", () => controls?.rename("local", "pinme"));
   host.on("ctl-shows", () => shows.set(`shows:${controls?.shows("local", "pinme")}`));
+  host.on("run-goal", () => inbox.set(inbox().map((s) => (s.id === "goal" ? { ...s, status: "running" as const, permits: [] } : s))));
   host.on("touch-pinme", () => inbox.set(inbox().map((s) => (s.id === "pinme" ? { ...s, rev: s.rev + 1 } : s))));
   const filterRemoved = (list: MachineSessions[]): MachineSessions[] =>
     list.map((m) => ({ ...m, sessions: m.sessions.filter((s) => !removed().has(`${m.machine.id}:${s.id}`)) }));
@@ -187,7 +196,7 @@ function Fixture() {
       mode() === "multi" ? MULTI : mode() === "all-offline" ? ALL_OFFLINE : mode() === "inbox" ? [{ machine: { id: "local", name: "RaidenMei", online: true }, sessions: inbox() }] : single(),
     );
   const confirmDelete = async (target: DeleteTarget) => {
-    if (failDelete()) throw new Error("delete failed");
+    if (failDelete() || refused().includes(target.session.id)) throw new Error("delete failed");
     const key = `${target.machine}:${target.session.id}`;
     const next = new Set(removed());
     next.add(key);
@@ -209,12 +218,16 @@ function Fixture() {
           onDelete={platform.desktop ? (target) => deleteTarget.set(target) : undefined}
           onUpdate={async (target, change) => {
             updates.set([...updates(), `${target.session}:${JSON.stringify(change)}`]);
+            if (refused().includes(target.session)) throw new Error("machine offline");
             if (change.title === "boom") throw new Error("a title has 1 to 80 characters, not 0");
             inbox.set(inbox().map((s) => (s.id === target.session ? { ...s, ...change } : s)));
           }}
           emptyState={platform.desktop ? undefined : () => renderMobileEmptyState({ state: "open", onlineCount: 1, onOpenConnection: () => {}, onRetry: () => {}, onNewSession: () => created.set({ count: created().count + 1, at: "none" }) })}
           onSettings={() => settings.set(!settings())}
           settingsOpen={settings}
+          numbered={numbered}
+          view={{ now: view, set: (v) => view.set(v) }}
+          taken={(n) => n === taken()}
           controls={(c) => (controls = c)}
           newKey={chrome() ? newKey : undefined}
           notice={() => (down() ? renderConnNotice({ desktop: true, state: "reconnecting", tailscaleExpired: false, onOpenConnection: () => {} }) : null)}

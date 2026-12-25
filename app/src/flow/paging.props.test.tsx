@@ -138,6 +138,9 @@ test("I59: when an older page takes in the call the viewport starts at, begun on
     await app.host.send("open", { events, page: 100, online: true, status: "waiting" });
     await app.waitUntil(() => inView(app, "text:line 300"));
     await app.wait(100);
+    // Two calls fold into a line, which is opened so the viewport can start at a call in it.
+    for (let i = 0; first === "another" && i < 100 && !inView(app, "id:calls:tool:201"); i++) await app.wheel("id:flow", { y: -200 }).catch(() => {});
+    if (first === "another") await app.press("id:calls:tool:201");
     for (let i = 0; i < 100 && !(app.count(row) && app.layout(row)!.y >= app.layout("id:flow")!.y); i++) await app.wheel("id:flow", { y: -200 }).catch(() => {});
     const [top, at] = [app.layout("id:flow")!.y, app.layout(row)!];
     await app.scroll("id:flow", at.y - top + 4);

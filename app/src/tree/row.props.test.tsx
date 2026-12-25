@@ -31,6 +31,7 @@ test("I64 I70 property: at any sidebar width and for titles of any length and sc
     await app.host.send("width", width);
     const sessions = Array.from({ length: 8 }, (_, i) => session(rng, `s${i}`));
     await app.host.send("sessions", sessions);
+    if (app.shows("id:section:more")) await app.press("id:section:more");
     for (const s of sessions) {
       const state = stateOf(s);
       const unread = (s.ended ?? 0) > (s.seen ?? 0);

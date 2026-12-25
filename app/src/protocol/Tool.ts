@@ -16,4 +16,8 @@ terminal?: string | null,
 /**
  * The command's exit code, when its terminal reports one.
  */
-exit?: number | null, };
+exit?: number | null, 
+/**
+ * The tool call of the subagent this one was made by.
+ */
+parent?: string, };

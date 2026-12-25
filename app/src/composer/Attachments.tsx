@@ -1,4 +1,6 @@
 import { Picker, Scroll, Text, View } from "nsh";
+import { readFile, stat } from "fs/promises";
+import { fileURLToPath } from "url";
 import { t } from "nsh/i18n";
 import type { Attach } from "../protocol/Attach";
 import { IconKey } from "../settings/controls";
@@ -9,7 +11,7 @@ import { radius, row, space, type } from "../ui/tokens";
 export type Chip = { id: string; attach: Attach; name: string; url?: string };
 
 /** Core's limit on one image, decoded. */
-const LIMIT = 5 * 1024 * 1024;
+export const LIMIT = 5 * 1024 * 1024;
 /** Core's limit on one WebSocket message (`MAX_WS_BYTES`); a send or create frame must stay under it. */
 export const FRAME = 8 * 1024 * 1024;
 /** Room for the frame's field names, id, method, session or folder and options around the text and attachments. */
@@ -33,14 +35,19 @@ export const fileChip = (path: string): Chip => ({ id: `f${++seq}`, attach: { ki
 export const skillChip = (name: string): Chip => ({ id: `k${++seq}`, attach: { kind: "skill", name }, name });
 
 /** Shows the photo picker for the images `have` leaves room for and reads each; one too large, past the frame with `text`, or unreadable is reported by name. `live` says whether the session is still there once the picker returns. */
-export async function pickImages(text: string, have: readonly Chip[], live: () => boolean, add: (chip: Chip) => void, fail: (message: string) => void) {
-  const picked = await Picker.pickImages({ multiple: true, limit: IMAGES - imageCount(have), maxDimension: 2048 });
+export async function pickImages(text: string, have: () => readonly Chip[], live: () => boolean, add: (chip: Chip) => void, fail: (message: string) => void) {
+  const picked = await Picker.pickImages({ multiple: true, limit: IMAGES - imageCount(have()), maxDimension: 2048 });
   if (!live()) {
     console.error(`composer: ${picked.length} picked images dropped, their session is gone`);
     return;
   }
-  const kept = [...have];
-  for (const { file } of picked) {
+  await addImages(picked.map((p) => p.file), text, have, live, add, fail);
+}
+
+/** Reads each image and adds it, `have` telling what is attached by then; one too many, too large, past the frame with `text`, or unreadable is reported by name. */
+export async function addImages(files: readonly File[], text: string, have: () => readonly Chip[], live: () => boolean, add: (chip: Chip) => void, fail: (message: string) => void) {
+  for (const file of files) {
+    if (imageCount(have()) >= IMAGES) return fail(t("composer.attach.count", { n: IMAGES }));
     if (file.size > LIMIT) {
       console.error(`composer: image ${file.name} is ${file.size} bytes`);
       fail(t("composer.attach.too_large", { name: file.name }));
@@ -52,6 +59,8 @@ export async function pickImages(text: string, have: readonly Chip[], live: () =
         console.error(`composer: picked image ${file.name} dropped, its session is gone`);
         return;
       }
+      const kept = have();
+      if (imageCount(kept) >= IMAGES) return fail(t("composer.attach.count", { n: IMAGES }));
       const chip: Chip = { id: `i${++seq}`, attach: { kind: "image", mime: file.type, data, name: file.name }, name: file.name };
       const size = textSize(text) + attachSize([...kept, chip]);
       if (size > FRAME) {
@@ -59,13 +68,44 @@ export async function pickImages(text: string, have: readonly Chip[], live: () =
         fail(t("composer.attach.total", { name: file.name }));
         continue;
       }
-      kept.push(chip);
       add({ ...chip, url: URL.createObjectURL(file) });
     } catch (e) {
       console.error(`composer: reading image ${file.name} failed: ${e}`);
       fail(t("composer.attach.failed", { name: file.name }));
     }
   }
+}
+
+const TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+
+/** The part of `path` under `dir`, with forward slashes; null outside it. `fold`: case tells no two paths apart, as on Windows. */
+export function within(dir: string, path: string, fold: boolean): string | null {
+  const plain = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const [d, p] = [plain(dir), plain(path)];
+  const same = (s: string) => (fold ? s.toLowerCase() : s);
+  return same(p).startsWith(`${same(d)}/`) ? p.slice(d.length + 1) : null;
+}
+
+/** Files of this computer the user pasted or dropped, by URL: images to attach, and the paths under `dir`, a folder's ending in "/", to name in the text; any other is reported. */
+export async function localFiles(uris: readonly string[], dir: string | null, fold: boolean, fail: (message: string) => void): Promise<{ images: File[]; paths: string[] }> {
+  const [images, paths]: [File[], string[]] = [[], []];
+  for (const uri of uris) {
+    const path = fileURLToPath(uri);
+    const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+    try {
+      const at = await stat(path);
+      const mime = at.isDirectory() ? undefined : TYPES[name.split(".").at(-1)!.toLowerCase()];
+      const inside = dir === null ? null : within(dir, path, fold);
+      if (mime && at.size > LIMIT) fail(t("composer.attach.too_large", { name }));
+      else if (mime) images.push(new File([await readFile(path)], name, { type: mime }));
+      else if (inside !== null) paths.push(at.isDirectory() ? `${inside}/` : inside);
+      else fail(t("composer.attach.outside", { name }));
+    } catch (e) {
+      console.error(`composer: reading ${path} failed: ${e}`);
+      fail(t("composer.attach.failed", { name }));
+    }
+  }
+  return { images, paths };
 }
 
 /** The attachments over the input: a thumbnail or a file mark, the name, and a remove key. */

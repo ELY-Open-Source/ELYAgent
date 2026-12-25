@@ -6,3 +6,10 @@ export async function openSetup(app: App): Promise<void> {
   await app.press("id:composer-setup");
   await app.waitFor("id:composer-setup:panel");
 }
+
+/** Closes it, so it no longer covers what stands above it. */
+export async function closeSetup(app: App): Promise<void> {
+  if (app.count("id:composer-setup:panel") === 0) return;
+  await app.press("id:composer-setup");
+  await app.waitUntil(() => app.count("id:composer-setup:panel") === 0);
+}

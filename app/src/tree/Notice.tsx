@@ -14,7 +14,7 @@ const WAITING = { connecting: "conn.connecting", reconnecting: "conn.reconnectin
 
 export type NoticeProps =
   | { desktop: false; state: MobileConnState; onOpenConnection: () => void }
-  | { desktop: true; state: ConnState; starting?: boolean; tailscaleExpired: boolean; onOpenConnection: () => void; onRetry?: () => void };
+  | { desktop: true; state: ConnState; starting?: boolean; stuck?: boolean; tailscaleExpired: boolean; onOpenConnection: () => void; onRetry?: () => void };
 
 export type MobileEmptyProps = {
   state: MobileConnState;
@@ -53,17 +53,17 @@ export function renderConnNotice(props: NoticeProps): JSX.Element | null {
     return <StatusLabel testID="conn" label={t(WAITING[state])} variant="busy" />;
   }
   const state = props.state;
-  if (state === "unreachable") {
-    if (props.starting) {
+  if (state === "unreachable" || (props.stuck && state !== "open")) {
+    if (props.starting && !props.stuck) {
       return <StatusLabel testID="conn" label={t("conn.starting")} variant="busy" />;
     }
     return (
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
         <Text testID="conn" class="text-muted-foreground" style={{ flex: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line }}>
-          {t("conn.unreachable.desktop")}
+          {t(props.stuck ? "core.start.held" : "conn.unreachable.desktop")}
         </Text>
         {props.onRetry ? (
-          <ActionKey testID="conn-retry" label={t("conn.retry")} variant="subtle" onPress={props.onRetry} />
+          <ActionKey testID="conn-retry" label={t(props.stuck ? "core.start.retry" : "conn.retry")} variant="subtle" onPress={props.onRetry} />
         ) : null}
       </View>
     );

@@ -3,6 +3,8 @@ import type { Attached } from "./Attached";
 import type { ErrorKind } from "./ErrorKind";
 import type { Media } from "./Media";
 import type { Permit } from "./Permit";
+import type { Question } from "./Question";
+import type { QuestionAnswer } from "./QuestionAnswer";
 import type { Resolution } from "./Resolution";
 import type { Status } from "./Status";
 import type { Step } from "./Step";
@@ -14,9 +16,21 @@ export type ThreadEvent = { seq: number,
  */
 at: number, } & ({ "type": "user", text: string, files?: Array<Attached>, 
 /**
- * The number of the turn it started; absent in threads written before checkpoints.
+ * The number of the turn it started or, sent into a running turn, joined; absent in threads written before checkpoints.
  */
-turn?: number, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage", tokens: number, } | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, outcome?: Resolution, } | { "type": "status", status: Status, 
+turn?: number, 
+/**
+ * Sent into the running turn `turn`, so it starts none.
+ */
+joined?: boolean, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage", tokens: number, } | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, 
+/**
+ * The questions of an agent's form; its `options` then hold only what declines it.
+ */
+questions?: Array<Question>, 
+/**
+ * The answers a form ended with, those to secret questions left out.
+ */
+answers?: Array<QuestionAnswer>, outcome?: Resolution, } | { "type": "status", status: Status, 
 /**
  * The number of the turn a `running` status starts; absent on other statuses and in threads written before it.
  */

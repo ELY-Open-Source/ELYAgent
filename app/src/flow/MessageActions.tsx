@@ -7,6 +7,13 @@ import { tactile } from "../ui/motion";
 import { Dialog } from "../ui/kit";
 import { space, type } from "../ui/tokens";
 
+/** Space between a block, its actions and a rewind's note; on the desktop the actions take none. */
+export const NOTE_GAP = platform.desktop ? 0 : space(1);
+/** The space between rows, where the actions stand on the desktop, taking none of it. */
+const REACH = space(4);
+export const reach = platform.desktop ? { paddingBottom: REACH, marginBottom: -REACH } : null;
+const row = { flexDirection: "row", alignItems: "center", gap: space(1), ...(platform.desktop ? ({ position: "absolute", bottom: 0, height: REACH } as const) : null) } as const;
+
 export type MessageActionsProps = {
   id: string;
   text: () => string;
@@ -34,8 +41,8 @@ const small = { fontSize: type.small.size, lineHeight: type.small.line, fontWeig
 /** Core's words for a failed call, after the app's own line. */
 const raw = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** Copy, edit and resend, and rewind files under a user message, with the rewind's confirmation and the undo after it. */
-export function MessageActions(props: MessageActionsProps) {
+/** Puts a message's text on the clipboard and says for a moment how it went. */
+function copier(id: string, text: () => string) {
   const copied = signal<"copied" | "failed" | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(timer));
@@ -43,15 +50,48 @@ export function MessageActions(props: MessageActionsProps) {
     clearTimeout(timer);
     let got: "copied" | "failed";
     try {
-      got = (await Clipboard.writeText(props.text())) === "failed" ? "failed" : "copied";
+      got = (await Clipboard.writeText(text())) === "failed" ? "failed" : "copied";
     } catch (err) {
-      console.error(`flow: copying message ${props.id} failed: ${err}`);
+      console.error(`flow: copying message ${id} failed: ${err}`);
       got = "failed";
     }
-    if (got === "failed") console.error(`flow: the clipboard refused message ${props.id}`);
+    if (got === "failed") console.error(`flow: the clipboard refused message ${id}`);
     copied.set(got);
     timer = setTimeout(() => copied.set(null), COPIED_MS);
   };
+  return { copied, copy };
+}
+
+function CopiedNote(props: { id: string; copied: () => "copied" | "failed" | null }) {
+  return (
+    <>
+      {props.copied() ? (
+        <Text testID={`copied:${props.id}`} accessibilityLiveRegion="polite" class={props.copied() === "failed" ? "text-destructive" : "text-muted-foreground"} style={small}>
+          {t(props.copied() === "failed" ? "flow.message.copy_failed" : "flow.message.copied")}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+/** Under a finished turn's answer: copy, and when it ended. */
+export function AnswerActions(props: { id: string; text: () => string; at: () => string; hovered: () => boolean }) {
+  const { copied, copy } = copier(props.id, props.text);
+  const shown = () => !platform.desktop || props.hovered() || copied() !== null;
+  return (
+    <View testID={`actions:${props.id}`} focusWithinStyle={{ opacity: 1 }} style={{ ...row, left: 0, marginLeft: platform.desktop ? -space(1) : -space(2), opacity: shown() ? 1 : 0, ...tactile("opacity") }}>
+      <IconKey testID={`copy:${props.id}`} small={platform.desktop} glyph={copied() === "copied" ? "check" : "copy"} label={t("flow.answer.copy")} onPress={() => void copy()} />
+      <Text testID={`at:${props.id}`} class="text-muted-foreground" style={{ ...small, fontVariant: ["tabular-nums"] }}>
+        {props.at()}
+      </Text>
+      <CopiedNote id={props.id} copied={copied} />
+    </View>
+  );
+}
+
+/** Copy, edit and resend, and rewind files under a user message, with the rewind's confirmation and the undo after it. */
+export function MessageActions(props: MessageActionsProps) {
+  const { copied, copy } = copier(props.id, () => props.text());
 
   const asking = signal(false);
   const busy = signal(false);
@@ -63,21 +103,17 @@ export function MessageActions(props: MessageActionsProps) {
   });
   let cancelRef: ViewRef | undefined;
   const close = () => {
-    if (busy()) return;
-    asking.set(false);
+    if (!busy()) asking.set(false);
   };
   effect(() => {
     if (!asking()) return;
+    untracked(() => error.set(null));
     escapeLayer({ close, text: true, modal: true });
     if (cancelRef) {
       cancelRef.focus();
       setAccessibilityFocus(cancelRef);
     }
   });
-  const ask = () => {
-    error.set(null);
-    asking.set(true);
-  };
   const rewind = async () => {
     const turn = props.turn();
     if (turn === null || !props.onRewind || busy()) return;
@@ -109,23 +145,19 @@ export function MessageActions(props: MessageActionsProps) {
   const canRewind = () => props.turn() !== null && props.onRewind !== undefined && props.rewindable();
   const shown = () => !platform.desktop || props.hovered() || copied() !== null;
   return (
-    <View style={{ alignSelf: "flex-end", alignItems: "flex-end", gap: space(1) }}>
+    <>
       <View
         testID={`actions:${props.id}`}
         focusWithinStyle={{ opacity: 1 }}
-        style={{ flexDirection: "row", alignItems: "center", gap: space(1), opacity: shown() ? 1 : 0, ...tactile("opacity") }}
+        style={{ ...row, right: 0, opacity: shown() ? 1 : 0, ...tactile("opacity") }}
       >
-        {copied() ? (
-          <Text testID={`copied:${props.id}`} accessibilityLiveRegion="polite" class={copied() === "failed" ? "text-destructive" : "text-muted-foreground"} style={small}>
-            {t(copied() === "failed" ? "flow.message.copy_failed" : "flow.message.copied")}
-          </Text>
-        ) : null}
-        <IconKey testID={`copy:${props.id}`} glyph={copied() === "copied" ? "check" : "copy"} label={t("flow.message.copy")} onPress={() => void copy()} />
-        {props.onEdit ? <IconKey testID={`edit:${props.id}`} glyph="edit" label={t("flow.message.edit")} onPress={() => props.onEdit?.(props.text())} /> : null}
-        {canRewind() ? <IconKey testID={`rewind:${props.id}`} glyph="turnBack" label={t("flow.message.rewind")} disabled={!props.online()} onPress={ask} /> : null}
+        <CopiedNote id={props.id} copied={copied} />
+        <IconKey testID={`copy:${props.id}`} small={platform.desktop} glyph={copied() === "copied" ? "check" : "copy"} label={t("flow.message.copy")} onPress={() => void copy()} />
+        {props.onEdit ? <IconKey testID={`edit:${props.id}`} small={platform.desktop} glyph="edit" label={t("flow.message.edit")} onPress={() => props.onEdit?.(props.text())} /> : null}
+        {canRewind() ? <IconKey testID={`rewind:${props.id}`} small={platform.desktop} glyph="turnBack" label={t("flow.message.rewind")} disabled={!props.online()} onPress={() => asking.set(true)} /> : null}
       </View>
       {props.rewound() ? (
-        <View testID={`rewound:${props.id}`} style={{ alignItems: "flex-end", gap: space(1) }}>
+        <View testID={`rewound:${props.id}`} style={{ alignItems: "flex-end", gap: space(1), marginTop: space(1) - NOTE_GAP }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
             <Text class="text-muted-foreground" style={small}>
               {t(props.partly?.() ? "flow.rewound.partial" : "flow.rewound")}
@@ -181,6 +213,6 @@ export function MessageActions(props: MessageActionsProps) {
           </View>
         </View>
       </Dialog>
-    </View>
+    </>
   );
 }

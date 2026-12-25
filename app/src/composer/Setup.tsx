@@ -1,8 +1,9 @@
 import { cleanup, createAnimatedValue, effect, Overlay, reduceMotion, Scroll, setAccessibilityFocus, signal, Text, untracked, View, type JSX, type ViewRef } from "nsh";
 import { hairline } from "../settings/controls";
-import { duration, fade, nudge, slide } from "../ui/motion";
+import { menuUp } from "../ui/escape";
+import { duration, fade, slide } from "../ui/motion";
 import { radius, row, space, type } from "../ui/tokens";
-import { MENU_MARGIN, MenuButton, menuSide, MIN_MENU_WIDTH, spotOf, TRIGGER } from "./Picker";
+import { GROW, LEAVE, MENU_MARGIN, MenuButton, menuSide, MIN_MENU_WIDTH, spotOf, TRIGGER } from "./Picker";
 
 export type SetupProps = {
   testID: string;
@@ -41,6 +42,9 @@ export function SetupRow(props: { label: string; children: JSX.Element }) {
 /** The agent, model, level and any other setting as one button (T186); pressing it opens a panel that sets each on its own and stays open between them. */
 export function Setup(props: SetupProps) {
   const open = signal(false);
+  /** On its way out: it takes no press, and a press on its button brings it back. */
+  const closing = signal(false);
+  let moves = 0;
   const room = signal(0);
   const shown = createAnimatedValue(1);
   let trigger: ViewRef | undefined;
@@ -53,15 +57,24 @@ export function Setup(props: SetupProps) {
   const close = (refocus: boolean) => {
     cancel();
     if (!untracked(open)) return;
-    open.set(false);
-    if (refocus && !props.disabled()) focus(trigger);
+    const id = ++moves;
+    const gone = () => {
+      closing.set(false);
+      open.set(false);
+      if (refocus && !props.disabled()) focus(trigger);
+    };
+    if (!refocus) return gone();
+    closing.set(true);
+    void (reduceMotion() ? fade(shown, 0) : slide(shown, 0, LEAVE)).then(() => id === moves && gone());
   };
   const press = () => {
-    if (open()) return close(true);
+    if (open() && !closing()) return close(true);
     void locate(() => {
       if (props.disabled()) return;
       props.onOpen?.();
-      shown.set(0);
+      ++moves;
+      if (!open()) shown.set(0);
+      closing.set(false);
       open.set(true);
       void (reduceMotion() ? fade(shown, 1) : slide(shown, 1, duration("sheet")));
     });
@@ -74,6 +87,9 @@ export function Setup(props: SetupProps) {
     key = next;
   });
   cleanup(dispose);
+  effect(() => {
+    if (open()) menuUp();
+  });
   return (
     <View style={TRIGGER}>
       <MenuButton
@@ -117,7 +133,9 @@ export function Setup(props: SetupProps) {
               borderColor: hairline(),
               borderRadius: radius.panel,
               opacity: shown,
-              translate: reduceMotion() ? undefined : [0, nudge(shown)],
+              scale: reduceMotion() ? undefined : shown.interpolate({ inputRange: [0, 1], outputRange: [GROW, 1] }),
+              transformOrigin: `${menuSide(spot()).align === "end" ? "right" : "left"} bottom`,
+              pointerEvents: closing() ? "none" : "auto",
             }}
           >
             <Scroll style={{ maxHeight: room() || undefined }} contentStyle={{ paddingVertical: space(2), paddingHorizontal: space(3) }}>

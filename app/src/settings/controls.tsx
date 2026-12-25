@@ -13,6 +13,7 @@ import {
   View,
   type AnimatedNode,
   type JSX,
+  type PressEvent,
   type ViewRef,
   type ViewStyle,
 } from "nsh";
@@ -139,7 +140,9 @@ export type ActionKeyProps = {
   icon?: IconGlyph;
   disabled?: boolean;
   insideCard?: boolean;
-  onPress: () => void;
+  onPress: (e: PressEvent) => void;
+  onPressDown?: (e: PressEvent) => void;
+  onPressUp?: () => void;
 };
 
 /** Tactile action button; `primary` is the one accent key of its screen (A104), and a disabled key is neutral gray whatever its look. */
@@ -184,8 +187,10 @@ export function ActionKey(props: ActionKeyProps) {
       accessibilityState={{ disabled: off() }}
       onMouseEnter={() => pointerOver.set(true)}
       onMouseLeave={() => pointerOver.set(false)}
-      onPress={() => {
-        if (!off()) props.onPress();
+      onPressDown={(e) => props.onPressDown?.(e)}
+      onPressUp={() => props.onPressUp?.()}
+      onPress={(e) => {
+        if (!off()) props.onPress(e);
       }}
       activeStyle={off() ? undefined : press()}
       focusVisibleStyle={{ outlineWidth: 2, outlineStyle: "solid", outlineColor: token("ring"), outlineOffset: 2 }}
@@ -226,18 +231,20 @@ export function ActionKey(props: ActionKeyProps) {
 
 export type IconKeyProps = {
   testID?: string;
-  glyph: IconGlyph | "panelRight";
+  glyph: IconGlyph | "panelLeft" | "panelRight" | "arrowLeft";
   label: string;
   focusable?: boolean;
   disabled?: boolean;
+  /** 24 by 16 pt instead of 32 by 32, to stand between rows. */
+  small?: boolean;
   onPress: () => void;
 };
 
-/** The right sidebar, which the library has no glyph for, drawn as its small ones are: round 1.5 pt strokes on a 24 pt grid at 16 pt. */
-function PanelRightGlyph() {
+/** A sidebar on either side, which the library has no glyph for, drawn as its small ones are: round 1.5 pt strokes on a 24 pt grid at 16 pt. */
+function PanelGlyph(props: { side: "left" | "right" }) {
   return (
     <Canvas
-      testID="glyph-panel-right"
+      testID={`glyph-panel-${props.side}`}
       style={{ width: 16, height: 16, flexShrink: 0 }}
       draw={(cx, size) => {
         const scale = size.width / 24;
@@ -246,7 +253,7 @@ function PanelRightGlyph() {
         cx.lineCap = "round";
         cx.lineJoin = "round";
         cx.strokeStyle = token("muted-foreground");
-        cx.stroke(new Path2D("M4 5H20V19H4ZM15 5V19"));
+        cx.stroke(new Path2D(props.side === "right" ? "M4 5H20V19H4ZM15 5V19" : "M4 5H20V19H4ZM9 5V19"));
       }}
     />
   );
@@ -272,8 +279,8 @@ export function IconKey(props: IconKeyProps) {
       focusVisibleStyle={{ backgroundColor: rowFocus() }}
       class="text-muted-foreground"
       style={{
-        width: space(8),
-        height: space(8),
+        width: space(props.small ? 6 : 8),
+        height: space(props.small ? 4 : 8),
         alignItems: "center",
         justifyContent: "center",
         borderRadius: radius.control,
@@ -282,7 +289,11 @@ export function IconKey(props: IconKeyProps) {
         ...tactile("background-color, opacity, transform"),
       }}
     >
-      {props.glyph === "panelRight" ? <PanelRightGlyph /> : <Icon glyph={props.glyph} size="small" variant="current" label={null} />}
+      {props.glyph === "panelLeft" || props.glyph === "panelRight" ? <PanelGlyph side={props.glyph === "panelLeft" ? "left" : "right"} /> : (
+        <View style={{ rotate: props.glyph === "arrowLeft" ? "180deg" : "0deg" }}>
+          <Icon glyph={props.glyph === "arrowLeft" ? "arrowRight" : props.glyph} size="small" variant="current" label={null} />
+        </View>
+      )}
     </View>
   );
 }

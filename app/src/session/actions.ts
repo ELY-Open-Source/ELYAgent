@@ -13,6 +13,7 @@ import type { FollowupTurn } from "../protocol/FollowupTurn";
 import type { GitAction } from "../protocol/GitAction";
 import type { GoalLimit } from "../protocol/GoalLimit";
 import type { Permission } from "../protocol/Permission";
+import type { QuestionAnswer } from "../protocol/QuestionAnswer";
 import type { QueueAction } from "../protocol/QueueAction";
 import type { SkillEntry } from "../protocol/SkillEntry";
 import type { SkillSwitch } from "../protocol/SkillSwitch";
@@ -170,8 +171,8 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     diffFiles: (target: FilesTarget) => Promise.resolve().then(() => requireCore(target.machine).call("files.diff", { session: target.session })),
     queue: (target: FilesTarget, id: string, action: QueueAction) =>
       Promise.resolve().then(() => requireCore(target.machine).call("session.queue", { session: target.session, id, action })),
-    permit: (target: FilesTarget, id: string, option: string) =>
-      Promise.resolve().then(() => requireCore(target.machine).call("session.permit", { session: target.session, id, option })),
+    permit: (target: FilesTarget, id: string, option: string, answers?: QuestionAnswer[]) =>
+      Promise.resolve().then(() => requireCore(target.machine).call("session.permit", { session: target.session, id, option, ...(answers ? { answers } : {}) })),
     rewind: (target: FilesTarget, turn?: number) =>
       Promise.resolve().then(() => requireCore(target.machine).call("session.rewind", turn === undefined ? { session: target.session } : { session: target.session, turn })),
     update: (target: FilesTarget, change: Omit<Update, "session">) =>

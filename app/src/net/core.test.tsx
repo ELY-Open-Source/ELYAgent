@@ -1,6 +1,8 @@
 import { effect } from "nsh";
 import { expect, test } from "nsh/test";
-import { checked, Core, type Link, VERSION } from "./core";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
+import { Core, type Link, VERSION } from "./core";
+import { checked } from "./shapes";
 import { FakeCore, FakeLink, OUTAGE, SESSION, until } from "./core.fake";
 import { frames } from "../protocol/samples";
 
@@ -281,7 +283,17 @@ test("T133 T23①: a page or push with a malformed event drops the link and leav
 });
 
 test("T133 T23① property: checked takes every event Core writes and refuses each field set to null, a wrong scalar, [null] or, for an enum, a name it does not list", () => {
-  const events = frames.flatMap((f) => (f.type === "events" ? f.events : f.type === "reply" && f.reply.method === "thread.read" ? f.reply.result : []));
+  /** Fields an event of Core's samples may lack. */
+  const more: ThreadEvent[] = [
+    { seq: 1, at: 1, type: "user", text: "t", turn: 1, joined: true },
+    { seq: 2, at: 1, type: "tool", id: "t", title: "t", terminal: "o", exit: 1, parent: "p" },
+    {
+      seq: 3, at: 1, type: "permission", id: "p", options: [{ id: "o", name: "n", kind: "allow_once", scope: "session" }],
+      questions: [{ id: "q", kind: "single", header: "h", text: "t", options: [{ value: "v", label: "l", description: "d" }], custom: true, required: true, secret: true }],
+    },
+    { seq: 4, at: 1, type: "permission", id: "p", answers: [{ id: "q", picked: ["v"], text: "t" }], outcome: { chosen: "accept" } },
+  ];
+  const events = more.concat(frames.flatMap((f) => (f.type === "events" ? f.events : f.type === "reply" && f.reply.method === "thread.read" ? f.reply.result : [])));
   expect(new Set(events.map((e) => e.type)).size).toBe(11);
   checked(events);
   const free = (p: string[]) => {
@@ -290,11 +302,11 @@ test("T133 T23① property: checked takes every event Core writes and refuses ea
   };
   const nullable = (type: string, p: string[]) => {
     const k = p.join(".");
-    return (type === "media" && ["mime", "uri", "name"].includes(k)) || /^files\.\d+\.mime$/.test(k) || /^(tool\.)?title$/.test(k) || /^(tool\.)?content\.\d+\.oldText$/.test(k);
+    return (type === "media" && ["mime", "uri", "name"].includes(k)) || /^files\.\d+\.mime$/.test(k) || /^(tool\.)?(title|terminal|exit)$/.test(k) || /^(tool\.)?content\.\d+\.oldText$/.test(k);
   };
   const paths = (v: unknown, at: string[] = []): string[][] =>
     v && typeof v === "object" ? Object.entries(v).flatMap(([k, c]) => [[...at, k], ...paths(c, [...at, k])]) : [];
-  const named = (p: string[]) => p[0] !== "content" && p[1] !== "content" && ["type", "kind", "status", "priority"].includes(p[p.length - 1]);
+  const named = (p: string[]) => p[0] !== "content" && p[1] !== "content" && ["type", "kind", "status", "priority", "scope"].includes(p[p.length - 1]);
   let refused = 0;
   let unlisted = 0;
   for (const e of events) {

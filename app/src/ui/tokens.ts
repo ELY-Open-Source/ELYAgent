@@ -31,7 +31,7 @@ export const row = { text: 28, control: 32 } as const;
 /** The input card's and the follow-up field's height in lines: 2 when empty, 8 before it scrolls. */
 export const lines = { min: 2, max: 8 } as const;
 
-/** The width the conversation and its input card share, centered in the main column. */
+/** The widest a page of settings, automations or onboarding gets, centered; the conversation has its own (`chatWidth`). */
 export const content = 720;
 
 /** Horizontal padding shared by ThreadHeader, WorkerStrip, Flow, and Composer so every width aligns; 1.5 times the 4 px grid's usual (A94). */

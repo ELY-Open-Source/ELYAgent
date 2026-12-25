@@ -3,23 +3,19 @@ import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { connect } from "websocket";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
-import type { AttachedKind } from "../protocol/AttachedKind";
 import type { Create } from "../protocol/Create";
 import type { DeployState } from "../protocol/DeployState";
-import type { ErrorKind } from "../protocol/ErrorKind";
 import type { Failure } from "../protocol/Failure";
 import type { Frame } from "../protocol/Frame";
 import type { Machine } from "../protocol/Machine";
 import type { Reply } from "../protocol/Reply";
 import type { Request } from "../protocol/Request";
-import type { Media } from "../protocol/Media";
-import type { Permit } from "../protocol/Permit";
 import type { Session } from "../protocol/Session";
 import type { SkippedSession } from "../protocol/SkippedSession";
 import type { Status } from "../protocol/Status";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import type { Tool } from "../protocol/Tool";
+import { checked, contiguous } from "./shapes";
 
 /** One text connection to a Core; `read` gives null once it closes. */
 export type Link = { write(data: string): Promise<void>; read(): Promise<string | Uint8Array | null>; close(): unknown };
@@ -48,80 +44,55 @@ export class Failed extends Error {
   }
 }
 
-type Fields = Record<string, unknown>;
-type Check = (v: unknown) => boolean;
-const str: Check = (v) => typeof v === "string";
-const num: Check = (v) => typeof v === "number" && Number.isFinite(v);
-const any: Check = () => true;
-const opt = (c: Check): Check => (v) => v === undefined || c(v);
-const nil = (c: Check): Check => (v) => v === undefined || v === null || c(v);
-/** One of the values a generated union lists; the record keeps the list equal to the type. */
-const one = <T extends string>(values: Record<T, 1>): Check => (v) => typeof v === "string" && Object.prototype.hasOwnProperty.call(values, v);
-const ERROR_KINDS = one<ErrorKind>({
-  bad_request: 1, unavailable: 1, forbidden: 1, invalid_code: 1, rate_limited: 1, upstream: 1, session_not_found: 1, thread_not_found: 1, not_dir: 1,
-  dir_busy: 1, running: 1, no_progress: 1, goal_limit: 1, unknown_agent: 1, workflow_not_found: 1, mcp_not_found: 1, mcp_check: 1, mcp_changed: 1,
-  skill_not_found: 1, automation_not_found: 1, not_worker: 1, builtin: 1, duplicate: 1, invalid: 1, not_installed: 1, agent_disabled: 1,
-  unknown_model: 1, model_disabled: 1, unusable: 1, needs_login: 1, missing_executable: 1, no_load: 1, no_fork: 1, mode_missing: 1,
-  worker_mode_required: 1, config_rejected: 1, acp_session: 1, mode_locked: 1, mode_lost: 1, process_group: 1, agent: 1, store: 1, file_not_found: 1,
-  outside_dir: 1, not_file: 1, too_large: 1, not_text: 1, control_chars: 1, no_git: 1, no_checkpoint: 1, git: 1, io: 1, cancelled: 1
-});
-const list = (c: Check): Check => (v) => Array.isArray(v) && v.every(c);
-const obj = (fields: Record<string, Check>): Check => (v) =>
-  !!v && typeof v === "object" && !Array.isArray(v) && Object.entries(fields).every(([k, c]) => c((v as Fields)[k]));
-const block: Check = (v) => obj({ type: str })(v) && ((v as Fields).type !== "diff" || obj({ path: str, oldText: nil(str), newText: str })(v));
-const TOOL_KINDS = one<NonNullable<Tool["kind"]>>({ read: 1, edit: 1, delete: 1, move: 1, search: 1, execute: 1, think: 1, fetch: 1, switch_mode: 1, other: 1 });
-const TOOL_STATUSES = one<NonNullable<Tool["status"]>>({ pending: 1, in_progress: 1, completed: 1, failed: 1 });
-const tool = { id: str, title: nil(str), kind: opt(TOOL_KINDS), status: opt(TOOL_STATUSES), input: any, output: any, content: opt(list(block)) };
-const resolution: Check = (v) => v === "cancelled" || v === "rejected" || obj({ chosen: str })(v);
-/** Every field the flow and the approval card read, by event type, as the generated types declare them, enums to their listed values. */
-const SHAPES: Record<string, Check> = {
-  user: obj({ text: str, files: opt(list(obj({ kind: one<AttachedKind>({ image: 1, file: 1, skill: 1 }), name: str, mime: nil(str), path: str, size: num }))), turn: opt(num) }),
-  text: obj({ text: str }),
-  thought: obj({ text: str }),
-  media: obj({ kind: one<Media["kind"]>({ image: 1, audio: 1, resource: 1, resource_link: 1 }), mime: nil(str), uri: nil(str), name: nil(str) }),
-  tool: obj(tool),
-  plan: obj({ steps: list(obj({ content: str, priority: one<Step["priority"]>({ high: 1, medium: 1, low: 1 }), status: one<Step["status"]>({ pending: 1, in_progress: 1, completed: 1 }) })) }),
-  usage: obj({ tokens: num }),
-  consult: obj({ role: str, ms: num }),
-  permission: obj({ id: str, tool: opt(obj(tool)), options: opt(list(obj({ id: str, name: str, kind: one<Permit["kind"]>({ allow_once: 1, allow_always: 1, reject_once: 1, reject_always: 1 }) }))), outcome: opt(resolution) }),
-  status: obj({ status: one<Status>({ running: 1, waiting: 1, stuck: 1, done: 1 }), turn: opt(num) }),
-  error: obj({ message: str, kind: opt(ERROR_KINDS) }),
-};
-
-/** The events of a frame or page as sent, refused unless each has a positive integer seq, a time, a known type and that type's fields. */
-export function checked(events: unknown): ThreadEvent[] {
-  if (!Array.isArray(events)) throw new Error("events are not an array");
-  for (const e of events as Array<Fields | null>) {
-    const shape = e && typeof e.type === "string" && Object.prototype.hasOwnProperty.call(SHAPES, e.type) ? SHAPES[e.type] : undefined;
-    if (!e || !Number.isSafeInteger(e.seq) || (e.seq as number) < 1 || !num(e.at) || !shape?.(e)) {
-      throw new Error(`malformed event ${JSON.stringify(e)?.slice(0, 200)}`);
-    }
-  }
-  return events as ThreadEvent[];
-}
-
-/** A page read from Core holds consecutive sequence numbers. */
-const contiguous = (events: readonly ThreadEvent[]) => events.every((e, i) => i === 0 || e.seq === events[i - 1].seq + 1);
-
 /** What a view still knows of the events before its first: the turn they end in, whether that turn called a tool, its plan with the seq it began at, and the last status; null when unknown. */
 export type Head = { turn: number | null; called: boolean; plan: { first: number; last: number; steps: readonly Step[] } | null; status: Status | null };
 export const NO_HEAD: Head = { turn: null, called: false, plan: null, status: null };
 
-const opens = (e: ThreadEvent, turn: number | null) => e.type === "user" || (e.type === "status" && e.status === "running" && e.turn !== undefined && e.turn !== turn);
+/** The event begins a turn other than `turn`: a user's message, unless it joined the turn that ran, or the running status of a retry. */
+export const opens = (e: ThreadEvent, turn: number | null) => (e.type === "user" && !e.joined) || (e.type === "status" && e.status === "running" && e.turn !== undefined && e.turn !== turn);
 
-/** The event names a tool call, as the one that starts it does. */
-const begins = (e: ThreadEvent) => (e.type === "tool" ? e : e.type === "permission" ? e.tool : null)?.title != null;
+/** The event names a tool call, as the one that starts it does; a form only has one for apps that know no forms. */
+const begins = (e: ThreadEvent) => (e.type === "tool" ? e : e.type === "permission" && !e.questions ? e.tool : null)?.title != null;
 
 /** The head left by `events` that follow `head`. */
 export function headAfter(head: Head, events: readonly ThreadEvent[]): Head {
   let { turn, called, plan, status } = head;
   for (const e of events) {
     if (opens(e, turn)) [turn, called, plan] = [(e as { turn?: number }).turn ?? null, false, null];
+    if (e.type === "user") turn ??= e.turn ?? null;
     if (e.type === "status") status = e.status;
     if (begins(e)) called = true;
     if (e.type === "plan") plan = { first: plan?.first ?? e.seq, last: e.seq, steps: e.steps };
   }
   return { turn, called, plan, status };
+}
+
+/** The steps of a plan let go between its turn's first and last: what it said is no longer known. */
+const FORGOTTEN: Step[] = [];
+
+/** Adds to `told` what tells the head after any of `events`, which follow `head`: users' messages without their text, each turn's first call, statuses, and each turn's first and last plan, those between them told only by one that is `FORGOTTEN`. */
+function tell(told: ThreadEvent[], head: Head, events: readonly ThreadEvent[]): void {
+  let { turn, called } = head;
+  const plan = (before: number) => {
+    const i = told.findLastIndex((m, i) => i < before && (m.type === "plan" || opens(m, null)));
+    return told[i]?.type === "plan" ? i : -1;
+  };
+  for (const e of events) {
+    const { seq, at } = e;
+    if (opens(e, turn)) [turn, called] = [(e as { turn?: number }).turn ?? null, false];
+    if (begins(e) && !called) {
+      called = true;
+      told.push({ seq, at, type: "tool", id: "", title: "" });
+    } else if (e.type === "user") told.push({ seq, at, type: "user", text: "", turn: e.turn, joined: e.joined });
+    else if (e.type === "status") told.push(e);
+    else if (e.type === "plan") {
+      const last = plan(told.length);
+      const before = last > 0 ? plan(last) : -1;
+      if (before >= 0 && (told[before] as typeof e).steps === FORGOTTEN) told.splice(last, 1);
+      else if (before >= 0) told[last] = { ...(told[last] as typeof e), steps: FORGOTTEN };
+      told.push(e);
+    }
+  }
 }
 
 /** The number of the last turn among `events`: a user message's, or a running status's when a turn restarted without one. */
@@ -147,6 +118,14 @@ export class ThreadView {
   readonly turn = signal<number | null>(null);
   /** What came before `events`, set with them. */
   head: Head = NO_HEAD;
+  /** What `tell` keeps of the events seen without a gap, those from the seq `from` to `to`, and the head after them. */
+  private told: { from: number; to: number; events: ThreadEvent[]; head: Head } | null = null;
+  /** A jump let go of the thread's end, which was not read again since. */
+  behind = false;
+  /** Counts what changes where the view stands: jumps, asked or called off, and starting again; a jump ends once another came. */
+  moves = 0;
+  /** The place last asked for; null for the thread's end. */
+  asked: number | null = null;
   /** True once the view holds the thread's first event. */
   readonly complete = signal(false);
   /** Counts the times the view let go of its events to start again from the newest page. */
@@ -186,25 +165,49 @@ export class ThreadView {
 
   /** Starts again from `page`, the newest one, as a view just opened does. */
   restart(page: ThreadEvent[]): void {
+    this.moves++;
     batch(() => {
-      [this.list, this.head] = [[], NO_HEAD];
       this.turn.set(null);
-      this.append(true, page);
+      this.jump(page);
+      this.behind = false;
       this.restarts.set(this.restarts() + 1);
     });
+  }
+
+  /** Holds `page`, from anywhere in the thread, instead of its events; those after it are read on from there. */
+  jump(page: ThreadEvent[]): void {
+    batch(() => {
+      this.note(this.list);
+      this.place(page[0].seq);
+      this.list = [];
+      this.behind = true;
+      this.append(true, page);
+    });
+  }
+
+  /** Takes in those of `events` that follow the ones seen. */
+  private note(events: readonly ThreadEvent[]): void {
+    if (!events.length) return;
+    const first = events[0].seq;
+    this.told ??= { from: first, to: first - 1, events: [], head: NO_HEAD };
+    const fresh = events.slice(Math.max(0, this.told.to + 1 - first));
+    tell(this.told.events, this.told.head, fresh);
+    this.told.head = headAfter(this.told.head, fresh);
+    this.told.to += fresh.length;
+  }
+
+  /** Sets the head of a view that begins at `seq`, from what was seen before it; away from that nothing is known. */
+  private place(seq: number): void {
+    if (this.told && (seq < this.told.from || seq > this.told.to + 1)) this.told = null;
+    const head = headAfter(NO_HEAD, this.told?.events.filter((e) => e.seq < seq) ?? []);
+    this.head = head.plan?.steps === FORGOTTEN ? { ...head, plan: null } : head;
   }
 
   /** Puts a page read before the first event in front; false when it leaves a gap or does not end right before it. */
   prepend(events: ThreadEvent[]): boolean {
     const first = this.first();
     if (first === null || !events.length || events[events.length - 1].seq !== first - 1 || !contiguous(events)) return false;
-    const opened = events.some((e) => opens(e, null));
-    this.head = {
-      turn: opened ? null : this.head.turn,
-      called: !opened && !events.some(begins) && this.head.called,
-      plan: opened || events.some((e) => e.type === "plan") ? null : this.head.plan,
-      status: events.some((e) => e.type === "status") ? null : this.head.status,
-    };
+    this.place(events[0].seq);
     batch(() => {
       if (events[0].seq === 1) this.complete.set(true);
       if (this.turn() === null) this.turn.set(latestTurn(events));
@@ -221,7 +224,9 @@ export class ThreadView {
     const gone = events.slice(0, cut);
     const answered = new Set(events.flatMap((e) => (e.type === "permission" && e.outcome ? [e.id] : [])));
     if (gone.some((e) => e.type === "permission" && !answered.has(e.id))) return false;
-    this.head = headAfter(this.head, gone);
+    this.note(gone);
+    if (this.told!.to === seq - 1) this.head = this.told!.head;
+    else this.place(seq);
     batch(() => {
       this.complete.set(false);
       this.hold(events.slice(cut));
@@ -242,6 +247,12 @@ export class ThreadView {
   last(): number | null {
     const events = this.events();
     return events.length ? events[events.length - 1].seq : null;
+  }
+
+  /** The event `seq` is in the view. */
+  holds(seq: number): boolean {
+    const first = this.first();
+    return first !== null && first <= seq && seq <= this.last()!;
   }
 
   /** Appends the events that continue the sequence; false when one leaves a gap. */
@@ -267,7 +278,7 @@ export class ThreadView {
     if (!fresh.length) return;
     batch(() => {
       if (empty) this.complete.set(fresh[0].seq === 1);
-      this.turn.set(latestTurn(fresh) ?? this.turn());
+      this.turn.set(Math.max(latestTurn(fresh) ?? 0, this.turn() ?? 0) || null);
       for (const event of fresh) this.list.push(event);
       this.hold(this.list);
     });
@@ -333,9 +344,9 @@ export class Core {
   private wakes = new WeakMap<Link, () => void>();
 
   constructor(
-    private readonly dial: Dial,
+    readonly dial: Dial,
     private readonly pause: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
-    private readonly quiet = QUIET,
+    readonly quiet = QUIET,
   ) {}
 
   /** Connects and reconnects until `close`, waiting 0.5–8 s (up to 60 s while `away`) before each attempt after one that failed or closed before its resync finished. */
@@ -501,6 +512,7 @@ export class Core {
         if (this.reading.get(key) === first) this.reading.delete(key);
         if (beside && this.opened === opened && this.current) void this.fill(this.current);
       }
+      if (view.first() !== first) return void console.info(`core: ${key} moved on while the page before ${first} was read; dropped`);
       if (!view.prepend(page)) throw new Error(`a page before ${first} left a gap or did not end right before it`);
     } catch (e) {
       if (this.opened !== opened) {
@@ -512,6 +524,27 @@ export class Core {
         if (link) this.drop(link);
       }
     }
+  }
+
+  /** Brings the event `seq` of the open thread into its view: when not held the view starts again there, and the rest is read on after it. False when it could not or another jump came after it; null only calls off the one on its way. */
+  async jump(view: ThreadView, seq: number | null): Promise<boolean> {
+    const move = ++view.moves;
+    view.asked = seq;
+    if (seq === null) return false;
+    if (view.holds(seq)) return true;
+    if (this.current !== view || this.state() !== "open") return false;
+    const opened = this.opened;
+    try {
+      const page = checked(await this.call("thread.read", { session: view.session, thread: view.thread, after: seq - 1 }));
+      if (this.opened !== opened || view.moves !== move) return false;
+      if (page[0]?.seq !== seq || !contiguous(page)) throw new Error("the page does not start there");
+      if (!view.holds(seq)) view.jump(page);
+    } catch (e) {
+      console.error(`core: jumping to ${seq} in ${view.session}/${view.thread} failed: ${e}`);
+      return false;
+    }
+    void this.fill(view);
+    return true;
   }
 
   /** Creates a session while respecting concurrent delete or newer pushes so a deleted session is never re-inserted. */
@@ -783,10 +816,12 @@ export class Core {
           const ended = view.thread === "main" ? (this.confirmed.get(view.session)?.ended ?? 0) : 0;
           const far: boolean = !jumped && from !== null && last !== null && Math.max(last, ended) - from > FAR && atEnd();
           jumped ||= far;
+          const moves = view.moves;
           const page = checked(await this.call("thread.read", { session: view.session, thread: view.thread, after: far ? null : last }));
           const jump = far && page.length > 0 && page[0].seq > last! + 1;
           if (this.opened !== opened) return true;
-          if (jump && !atEnd()) {
+          // A place asked for since stays, even one so near what is held that the list takes itself to be at its end.
+          if (jump && (!atEnd() || (view.moves !== moves && view.asked !== null))) {
             this.land(key);
             continue;
           }
@@ -794,7 +829,10 @@ export class Core {
           if (jump) view.restart(page);
           const continuous = view.page(page);
           this.land(key);
-          if (!page.length && continuous) return true;
+          if (!page.length && continuous) {
+            view.behind = false;
+            return true;
+          }
         } catch (e) {
           if (this.opened !== opened) {
             console.warn(`core: reading ${key} failed after it was left: ${e}`);

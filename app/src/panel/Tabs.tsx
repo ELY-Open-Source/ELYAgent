@@ -4,13 +4,13 @@ import type { IconGlyph } from "ely/ui";
 import { rowFocus, rowHover, tip } from "../settings/controls";
 import { Icon } from "../ui/kit";
 import { duration, fade, NUDGE, slide, tactile } from "../ui/motion";
+import { textWidth } from "../tree/model";
 import { icon, radius, space, type } from "../ui/tokens";
 import { CONTROL, PANEL_MODES, type PanelMode } from "./model";
 
 const GLYPH: Record<PanelMode, IconGlyph> = { changes: "edit", files: "file", workers: "grid", followup: "chat" };
 export const LABEL = { changes: "panel.mode.changes", files: "panel.mode.files", workers: "panel.mode.workers", followup: "panel.mode.followup" } as const;
-/** The narrowest tab that shows its name beside its icon; narrower tabs show the icon and the name as a tooltip. */
-const LABEL_MIN = 76;
+const countText = (n: number) => (n > 99 ? "99+" : n > 0 ? String(n) : "");
 
 const tabLabel = (mode: PanelMode): string => t(LABEL[mode]);
 
@@ -62,10 +62,18 @@ export function TabBar(props: {
   width: () => number;
   pill: AnimatedValue;
   focusable: () => boolean;
+  /** What a tab has to tell, shown after its name when above 0. */
+  counts?: (mode: PanelMode) => number;
   tabRef?: (mode: PanelMode, ref: ViewRef | undefined) => void;
 }) {
   const tab = () => Math.max(CONTROL, Math.floor(props.width() / props.modes().length));
-  const named = () => tab() >= LABEL_MIN;
+  /** What a tab takes to show its icon, name and count whole. */
+  const need = (m: PanelMode) => {
+    const count = countText(props.counts?.(m) ?? 0);
+    return icon.box + space(1) + textWidth(tabLabel(m)) + (count ? space(1) + textWidth(count) : 0);
+  };
+  /** The names show while every tab has room for its own; else the icons alone, with the names as tooltips. */
+  const named = () => props.modes().every((m) => need(m) <= tab());
   return (
     <View testID="panel-tabs" role="tablist" style={{ position: "relative", flexDirection: "row", alignItems: "center", width: tab() * props.modes().length, height: CONTROL }}>
       <View
@@ -83,6 +91,8 @@ export function TabBar(props: {
       />
       {PANEL_MODES.map((mode) => {
         const on = () => props.mode() === mode;
+        const n = () => props.counts?.(mode) ?? 0;
+        const label = () => (n() > 0 ? `${tabLabel(mode)}, ${n()}` : tabLabel(mode));
         return (
           <>
             {props.modes().includes(mode) ? (
@@ -91,9 +101,9 @@ export function TabBar(props: {
                 testID={`panel-tab-${mode}`}
                 role="tab"
                 focusable={props.focusable()}
-                accessibilityLabel={tabLabel(mode)}
+                accessibilityLabel={label()}
                 accessibilityState={{ selected: on() }}
-                tooltip={named() ? undefined : tip(tabLabel(mode))}
+                tooltip={named() ? undefined : tip(label())}
                 hoverStyle={on() ? undefined : { backgroundColor: rowHover() }}
                 activeStyle={{ opacity: 0.78 }}
                 focusVisibleStyle={{ backgroundColor: rowFocus() }}
@@ -115,6 +125,7 @@ export function TabBar(props: {
                 </View>
                 {named() ? (
                   <Text
+                    testID={`panel-name-${mode}`}
                     class={on() ? "text-foreground" : "text-muted-foreground"}
                     style={{
                       flexShrink: 1,
@@ -126,6 +137,11 @@ export function TabBar(props: {
                     }}
                   >
                     {tabLabel(mode)}
+                  </Text>
+                ) : null}
+                {n() > 0 ? (
+                  <Text testID={`panel-count-${mode}`} class="text-muted-foreground" style={{ flexShrink: 0, fontSize: type.small.size, lineHeight: type.small.line, fontVariant: ["tabular-nums"], numberOfLines: 1 }}>
+                    {countText(n())}
                   </Text>
                 ) : null}
               </View>

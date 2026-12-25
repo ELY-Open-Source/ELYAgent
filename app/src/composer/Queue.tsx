@@ -6,13 +6,16 @@ import type { Queued } from "../protocol/Queued";
 import { ActionKey, hairline, IconKey } from "../settings/controls";
 import { Input } from "../ui/kit";
 import { duration, fade, nudge, slide, tactile } from "../ui/motion";
-import { content, lines, radius, row, space, type } from "../ui/tokens";
+import { chatColumn } from "../ui/chatWidth";
+import { lines, radius, row, space, type } from "../ui/tokens";
 import type { QueueEdit } from "./state";
 
 export type QueueProps = {
   items: () => readonly Queued[];
   running: () => boolean;
   online: () => boolean;
+  /** The agent takes a message into its running turn. */
+  steers: () => boolean;
   /** Starts a change; the caller keeps the session's one change in flight and its error, so both outlive the cards. */
   onAction: (id: string, action: QueueAction) => void;
   /** True while a change of this session's queue is on its way. */
@@ -47,8 +50,7 @@ export function Queue(props: QueueProps) {
       testID="queue"
       class="bg-card"
       style={{
-        width: "100%",
-        maxWidth: content,
+        ...chatColumn(),
         borderWidth: 1,
         borderColor: hairline(),
         borderRadius: radius.panel,
@@ -126,6 +128,7 @@ export function Queue(props: QueueProps) {
                   />
                   <IconKey testID={`queue-edit:${id}`} glyph="edit" label={t("queue.edit")} disabled={off() || editing() !== null} onPress={() => props.onEditing({ id, text: item().text, was: item().text })} />
                   <IconKey testID={`queue-remove:${id}`} glyph="trash" label={t("queue.remove")} disabled={off()} onPress={() => act(id, { kind: "cancel" })} />
+                  {props.running() && props.steers() ? <ActionKey testID={`queue-steer:${id}`} label={t("composer.queue.steer")} insideCard disabled={off()} onPress={() => act(id, { kind: "steer" })} /> : null}
                   <ActionKey
                     testID={`queue-send:${id}`}
                     label={t(props.running() ? "queue.stop_send" : "queue.send_now")}

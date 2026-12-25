@@ -6,6 +6,7 @@ test("I63 property: over switches between two sessions that both wait on the use
   const seen = tally("left with an answer on its way", "left with a stop on its way", "back on a request whose answer is on its way", "one free while the other session's waits", "a refusal lands in the other session", "two failures at once", "a failed request answered again");
   await forAll(80, async (rng, log) => {
     const app = await open("./Answers.props.fixture.tsx", { width: 700, height: 800, platform: "windows", clock: {} });
+    await app.clock!.runFor(600);
     let session = "s";
     let online = true;
     let made = 3;
@@ -78,6 +79,8 @@ test("I63 property: over switches between two sessions that both wait on the use
         await app.host.send("ask", fresh);
       }
       if (!asks[session].length) card = null;
+      // A request just shown takes no answer yet.
+      await app.clock!.runFor(600);
       const now = onScreen();
       expect(now === null).toBe(asks[session].length === 0);
       if (now === null) continue;

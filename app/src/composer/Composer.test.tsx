@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { openSetup } from "./openSetup";
+import { closeSetup, openSetup } from "./openSetup";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
 
@@ -91,6 +91,7 @@ test("checking Swarm adds a workflow dropdown defaulting to the default workflow
   await app.type("id:composer-input", "first prompt");
   expect(app.accessibility("id:composer-send")!.disabled).toBe(true);
 
+  await closeSetup(app);
   await app.press("role:checkbox[Goal]");
   await app.press("role:checkbox[Swarm]");
   await app.waitFor("id:composer-workflow");
@@ -98,6 +99,7 @@ test("checking Swarm adds a workflow dropdown defaulting to the default workflow
   expect(app.shows("id:composer-agent")).toBe(true);
   expect(app.shows("text:ely")).toBe(true);
 
+  await closeSetup(app);
   await app.press("id:composer-workflow");
   await app.waitFor("id:composer-workflow:menu");
   await app.press("id:composer-workflow:item:0");
@@ -205,9 +207,8 @@ test("Send and Stop take the keyboard: Tab reaches them past disabled controls, 
   await app.waitFor("id:composer-stop");
   expect(app.accessibility("id:composer-input")!.label).toBe("Message");
 
-  // From the input, Tab goes to Model, Goal, Stop, then Send; locked Swarm takes no Tab stop.
+  // From the input, Tab goes to Goal, Stop, then Send; locked Swarm takes no Tab stop.
   await app.type("id:composer-input", "by Enter");
-  await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
@@ -219,12 +220,10 @@ test("Send and Stop take the keyboard: Tab reaches them past disabled controls, 
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
-  await app.keyboard.press("tab");
   await app.keyboard.press("space");
   await app.waitFor('text:sent:s1:"by Space"');
 
   await app.type("id:composer-input", "x");
-  await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("enter");
@@ -298,6 +297,7 @@ test("cached thinking levels show a Level picker only for matching cached models
   await app.press("id:composer-agent:item:0");
   await openSetup(app);
   await app.waitFor("id:composer-level");
+  await closeSetup(app);
   await app.press("role:checkbox[Swarm]");
   await app.waitFor("id:composer-workflow");
   await openSetup(app);
@@ -368,6 +368,7 @@ test("empty Agent/Workflow pickers stay disabled unless failed, then recover onl
   await app.keyboard.press("escape");
 
   // Switching to Swarm while workflows failed lets Workflow picker recover ONLY workflows.
+  await closeSetup(app);
   await app.press("role:checkbox[Swarm]");
   await app.waitFor("id:composer-workflow");
   expect(app.accessibility("id:composer-workflow")!.disabled).toBe(false);

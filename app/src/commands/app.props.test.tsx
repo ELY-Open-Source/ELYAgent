@@ -29,8 +29,7 @@ test("I66 property (every state): a command can run only while what it acts on i
                   online: () => online,
                   canContinue: () => canContinue,
                   dockOpen: () => flagged,
-                  dockMode: () => "files",
-                  setDock: (open: boolean, mode: string) => void did.push(`dock ${open} ${mode}`),
+                  setDock: (open: boolean, mode?: string) => void did.push(`dock ${open} ${mode ?? "its tab"}`),
                   settings: { wanted: () => inSettings, select: (tab) => void did.push(`page ${tab}`), show: (tab) => void did.push(`page ${tab}`) } as SettingsNav,
                   toggleSettings: () => void did.push("settings"),
                   canCreate: () => canCreate,
@@ -46,6 +45,9 @@ test("I66 property (every state): a command can run only while what it acts on i
                     update: (at: { machine: string; session: string }, change: object) => void did.push(`update ${at.machine}/${at.session} ${JSON.stringify(change)}`),
                   }),
                   palette: signal(false),
+                  recent: { others: () => (row ? [{}] : []), step: (by: number) => void did.push(`step ${by}`) },
+                  history: { can: (by: number) => (by < 0 ? row : canCreate), step: (by: number) => void did.push(`history ${by}`) },
+                  toggleSidebar: flagged ? () => void did.push("sidebar") : undefined,
                 } as unknown as AppCommandDeps;
                 const commands = appCommands(deps);
                 const at = `${status} online=${online} settings=${inSettings} row=${row} create=${canCreate} continue=${canContinue} flagged=${flagged}`;
@@ -54,7 +56,12 @@ test("I66 property (every state): a command can run only while what it acts on i
                 const rule: Partial<Record<CommandId, [boolean, string]>> = {
                   new: [canCreate, "new"],
                   search: [!inSettings, "search"],
-                  panel: [there, `dock ${!flagged} files`],
+                  next_session: [row, "step 1"],
+                  previous_session: [row, "step -1"],
+                  back: [row, "history -1"],
+                  forward: [canCreate, "history 1"],
+                  sidebar: [flagged && !inSettings, "sidebar"],
+                  panel: [there, `dock ${!flagged} its tab`],
                   changes: [there, "dock true changes"],
                   files: [there, "dock true files"],
                   workers: [there && flagged, "dock true workers"],

@@ -99,3 +99,38 @@ test("T208: once the running Core is settled as current, session updates are not
   await app.host.send("reads");
   expect([app.texts().find((x) => x.startsWith("reads:")), realigns]).toEqual([before, 1]);
 });
+
+test("T225: another process holding Core's place for 30 s with no Core answering is told; a retry starts the 30 s again, and a Core that answers or a place that comes free ends it", async () => {
+  let answer = "held";
+  let calls = 0;
+  const app = await open("./desktopCore.fixture.tsx", { platform: "windows", clock: {}, modules: { "ely/app": { "DesktopCore.ensureStarted": () => (calls++, answer), "DesktopCore.realign": () => "current" } } });
+  // The place is held and what holds it takes connections, but never says hello.
+  await app.host.send("state", "connecting");
+  await app.host.send("retry");
+  await app.waitUntil(() => calls === 2);
+  const pass = async (s: number) => {
+    for (let i = 0; i < s; i++) await app.clock!.fastForward(1_000);
+  };
+  const stuck = () => app.shows("text:stuck:true");
+  await pass(29);
+  expect(stuck()).toBe(false);
+  await pass(1);
+  expect(stuck()).toBe(true);
+  await pass(20);
+  expect(stuck()).toBe(true);
+  await app.host.send("retry");
+  expect(stuck()).toBe(false);
+  await pass(30);
+  expect(stuck()).toBe(true);
+  await app.host.send("state", "open");
+  expect(stuck()).toBe(false);
+  await app.host.send("state", "unreachable");
+  await app.host.send("retry");
+  await pass(31);
+  expect(stuck()).toBe(true);
+  answer = "spawned";
+  await pass(7);
+  expect(stuck()).toBe(false);
+  await pass(60);
+  expect(stuck()).toBe(false);
+});

@@ -1,8 +1,11 @@
-import { batch, cleanup, computed, createAnimatedValue, effect, keymap, lifecycle, mount, platform, reduceMotion, signal, Storage, untracked, View } from "nsh";
+import { batch, cleanup, computed, createAnimatedValue, effect, keymap, Keyboard, lifecycle, mount, platform, reduceMotion, signal, Storage, untracked, View } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { createAutomations } from "./automations/view";
 import { DesktopLayout } from "./chrome/DesktopLayout";
+import { createFold } from "./chrome/fold";
+import { createDock } from "./chrome/dock";
+import { createHistory, type Place } from "./chrome/history";
 import { createSettingsDoor } from "./chrome/settingsDoor";
 import { WINDOW_BAR_H } from "./chrome/WindowBar";
 import type { Attach } from "./protocol/Attach";
@@ -10,6 +13,7 @@ import { caret } from "./composer/Composer";
 import { createComposerState } from "./composer/state";
 import { createSessionComposer } from "./composer/SessionComposer";
 import { Flow } from "./flow/Flow";
+import { quoted } from "./flow/model";
 import { MobileOnboarding } from "./mobile/MobileOnboarding";
 import { MobileShell } from "./mobile/MobileShell";
 import { WorkerStrip } from "./mobile/WorkerStrip";
@@ -24,7 +28,8 @@ import { connectMobileMachines } from "./net/mobile";
 import { DockPanel } from "./panel/DockPanel";
 import { createSessionPanel } from "./panel/SessionPanel";
 import { FollowupStore } from "./panel/followup";
-import { DOCK, dockMax, dockOver, dockWidth, type PanelMode } from "./panel/model";
+import { createChanged } from "./panel/changed";
+import { dockMax, dockOver, dockWidth, workerState, type PanelMode } from "./panel/model";
 import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import { createContinue, createMachineRpc, createSessionActions, listAgentsOf } from "./session/actions";
@@ -40,9 +45,11 @@ import { ConnectionPage } from "./settings/ConnectionPage";
 import { IconKey } from "./settings/controls";
 import { keepAppFonts, PrefsStore, windowLook } from "./settings/prefs";
 import { SettingsPane } from "./settings/Settings";
-import { SettingsSidebar, type SettingsTab } from "./settings/SettingsNav";
+import { ofMachine, SettingsSidebar, type SettingsTab } from "./settings/SettingsNav";
 import { appCommands } from "./commands/app";
+import { modHeld } from "./commands/jump";
 import { bindCommands, CommandPalette } from "./commands/Palette";
+import { createRecent } from "./commands/recent";
 import { createShortcuts } from "./commands/shortcuts";
 import { McpPage } from "./settings/McpPage";
 import { SkillsPage } from "./settings/SkillsPage";
@@ -83,9 +90,8 @@ function App(props: { prefs: PrefsStore }) {
   const mainView = signal<ThreadView | null>(null);
   /** The selection whose thread Core pushes now; a Worker's starts once the main thread's reads end. */
   const watching = signal<NavState | null>(null);
-  const dockOpen = signal(false);
-  const dockMode = signal<PanelMode>("changes");
-  const dockWant = signal<number>(DOCK.initial);
+  const dockOpen = () => prefs.dock().open;
+  const dockMode = () => prefs.dock().mode;
   const threadRow = signal(0);
   const detailOpen = signal(false);
   const onboardingReady = signal(desktop);
@@ -102,7 +108,7 @@ function App(props: { prefs: PrefsStore }) {
     composerState.prunePrefix(`${id}:`);
     automations.dropMachine(id);
     rpc.dropMachine(id);
-    if (deleteTarget()?.machine === id) deleteTarget.set(null);
+    if (deleteTarget()?.machine === id && !deleteTarget()!.listed) deleteTarget.set(null);
   };
   const desktopConn = desktop ? connectMachines(onDropMachine) : null;
   const desktopLauncher = desktopConn ? useDesktopCoreLauncher(desktopConn.local) : null;
@@ -306,14 +312,16 @@ function App(props: { prefs: PrefsStore }) {
     const cur = selected();
     return cur !== null && cur.thread !== "main";
   });
+  const dockShown = () => dockOpen() && !isDraft() && !automations.open();
+  const fold = createFold(prefs, dockShown);
+  /** What the panel's tabs have to tell: the files the latest turn changed, once read, and the Workers at work. */
+  const counts = (mode: PanelMode) =>
+    mode === "changes" ? changed.of(selected(), mainView()?.turn() ?? null) : mode === "workers" ? (session()?.workers ?? []).filter((w) => workerState(w, online()) === "running").length : 0;
   const hasWorkers = () => isWorker() || (session()?.workers?.length ?? 0) > 0;
   if (desktop) {
     effect(() => {
       if (!isWorker()) return;
-      batch(() => {
-        dockOpen.set(true);
-        dockMode.set("workers");
-      });
+      void prefs.setDock({ open: true, mode: "workers" });
     });
   }
 
@@ -328,12 +336,24 @@ function App(props: { prefs: PrefsStore }) {
       composerState.setDraft(`${sel.machine}:${sel.session}`, text);
       input.focus();
     },
+    onQuote: (text: string) => {
+      void composerState.append(`${sel.machine}:${sel.session}`, (draft) => quoted(draft, text));
+      input.focus();
+    },
     onRewind: (turn: number) => rpc.rewind(sel, turn).then(() => undefined),
     onUndo: () => rpc.rewind(sel).then(() => undefined),
     checkpoints: () => session()?.base != null,
     rewound: () => session()?.undoable ?? null,
     partly: () => session()?.partly === true,
   });
+
+  /** Goes to an event of the main thread, null for its latest; what is not read yet is only read once an open Worker gives the pushes back, and then its page closes. */
+  const jumpMain = (sel: ThreadSelection, main: ThreadView, seq: number | null) => {
+    const s = session();
+    const latest = () => !main.behind && s?.status !== "running" && (s?.ended ?? 0) <= (main.last() ?? 0);
+    if (isWorker() && !(seq === null ? latest() : main.holds(seq))) handleWorkerBack();
+    return coreFor(sel.machine)?.jump(main, seq) ?? Promise.resolve(false);
+  };
 
   const mainFlow = () => {
     const current = mainView();
@@ -346,7 +366,7 @@ function App(props: { prefs: PrefsStore }) {
         status={() => session()?.status ?? null}
         retryAt={() => session()?.retry_at ?? null}
         onOpen={(role) => openConsult(sel, role)}
-        turnDiff={(turn) => rpc.turnDiff(sel, turn).then((r) => r.text)}
+        turnDiff={(turn) => changed.read(sel, turn).then((r) => r.text)}
         online={online}
         canContinue={canContinue}
         onContinue={resume}
@@ -355,6 +375,9 @@ function App(props: { prefs: PrefsStore }) {
         head={() => current.head}
         onTrim={(seq) => coreFor(sel.machine)?.trim(current, seq)}
         readers={current.readers}
+        readTurns={(after) => coreFor(sel.machine)?.call("thread.turns", { session: sel.session, thread: "main", after }) ?? Promise.reject(new Error(`machine ${sel.machine} is gone`))}
+        onJump={(seq) => jumpMain(sel, current, seq)}
+        behind={() => current.behind}
         {...messageActions(sel)}
       />
     );
@@ -370,7 +393,8 @@ function App(props: { prefs: PrefsStore }) {
         events={current.events}
         status={() => null}
         onOpen={() => {}}
-        online={online}
+        // Core reads only the thread it watches, which this one becomes once the main thread's page arrived.
+        online={() => online() && watching() === nav()}
         onContinue={resume}
         onOlder={(ready) => coreFor(sel.machine)?.older(current, ready) ?? Promise.resolve()}
         more={() => !current.complete()}
@@ -418,6 +442,7 @@ function App(props: { prefs: PrefsStore }) {
   };
 
   const rpc = createMachineRpc(coreFor, catalogs);
+  const changed = createChanged(rpc.turnDiff);
 
   const { localOnline, tailscaleExpired, via, syncLinkStatus } = createLinkStatus(desktopConn, refreshMachines);
   let deployedTo: string | null = null;
@@ -452,6 +477,7 @@ function App(props: { prefs: PrefsStore }) {
           desktop: true,
           state: desktopConn!.local.state(),
           starting: desktopLauncher?.starting(),
+          stuck: desktopLauncher?.stuck(),
           tailscaleExpired: tailscaleExpired(),
           onOpenConnection: openConnectionSettings,
           onRetry: desktopLauncher?.retry,
@@ -497,7 +523,7 @@ function App(props: { prefs: PrefsStore }) {
       onBack={onBack}
       trailing={() =>
         !desktop || isDraft() ? null : (
-          <IconKey testID="panel-toggle" glyph="panelRight" label={t(dockOpen() ? "panel.close" : "panel.open")} onPress={() => setDock(!dockOpen(), dockMode())} />
+          <IconKey testID="panel-toggle" glyph="panelRight" label={t(dockOpen() ? "panel.close" : "panel.open")} onPress={() => dock.set(!dockOpen())} />
         )
       }
     />
@@ -520,13 +546,7 @@ function App(props: { prefs: PrefsStore }) {
   );
 
   /** Closing the dock, or leaving its Workers tab, returns the watch to the main thread. */
-  const setDock = (open: boolean, mode: PanelMode) => {
-    if (isWorker() && (!open || mode !== "workers")) handleWorkerBack();
-    batch(() => {
-      dockOpen.set(open);
-      dockMode.set(mode);
-    });
-  };
+  const dock = createDock(prefs, { open: isWorker, leave: () => handleWorkerBack() });
 
   const shortcuts = desktop ? createShortcuts() : null;
   const sendKey = () => shortcuts?.send() ?? null;
@@ -540,7 +560,7 @@ function App(props: { prefs: PrefsStore }) {
     online,
     coreFor,
     catalogs,
-    rpc,
+    rpc: { ...rpc, turnDiff: changed.read },
     followups,
     pick,
     onWorkerBack: handleWorkerBack,
@@ -571,6 +591,7 @@ function App(props: { prefs: PrefsStore }) {
     mainMachine: () => mainNav()?.selection.machine ?? null,
     isDraft,
     isWorker,
+    covered: () => settings.wanted() || automations.open(),
     watched: () => watching() === nav(),
     online,
     activeMachineId,
@@ -690,9 +711,12 @@ function App(props: { prefs: PrefsStore }) {
       notice={notice}
       skipped={() => machines().map(({ machine }) => ({ machine, sessions: coreFor(machine.id)?.skipped() ?? [], more: coreFor(machine.id)?.skippedMore() ?? 0 }))}
       emptyState={desktop ? undefined : mobileEmpty}
-      controls={(c) => (tree = c)}
+      controls={(c) => (tree = { ...c, search: () => (fold.reveal(), c.search()), rename: (machine, id) => (fold.reveal(), c.rename(machine, id)) })}
+      numbered={mod.held}
+      taken={(n) => shortcuts?.holder(`mod+${n}`) !== undefined}
       automations={{ open: () => automations.open() || runOpen(), onOpen: openAutomations, unread: runUnread, running: runRunning, count: automations.count }}
       run={automations.isRun}
+      view={{ now: prefs.tree, set: (v) => void prefs.setTree(v) }}
       newKey={shortcuts ? () => (shortcuts.keys("new") === null ? null : keymap.label(shortcuts.keys("new")!)) : undefined}
       footer={desktopConn ? renderMachineCard : undefined}
     />
@@ -700,8 +724,34 @@ function App(props: { prefs: PrefsStore }) {
 
   const paletteOpen = signal(false);
   let tree: TreeControls | undefined;
-  const commands = appCommands({ selected, session, online, canContinue, dockOpen, dockMode, setDock, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, openAutomations, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen });
-  if (shortcuts) bindCommands(commands, shortcuts);
+  const recent = createRecent({ machines, selected, isRun: automations.isRun, open: pickFromTree, settled: input.focus });
+  /** Steps between sessions with the focus in no field, which would keep Ctrl's release from the app; it goes to the input where the steps end. */
+  const stepping = (by: 1 | -1) => {
+    Keyboard.dismiss();
+    if (shortcuts?.keys(by > 0 ? "next_session" : "previous_session")?.startsWith("ctrl+")) mod.hold();
+    recent.step(by);
+  };
+  const mod = modHeld(() => mainWindow()?.state()?.focused !== false);
+  effect(() => {
+    if (!mod.control()) recent.settle();
+  });
+  /** Whose settings the open page shows. */
+  const paneMachine = signal<string | null>(null);
+  const history = createHistory({
+    here: () => {
+      const sel = selected();
+      if (settings.wanted()) return { at: "settings", tab: settings.tab(), machine: ofMachine(settings.tab()) ? (settingsMachine() ?? paneMachine()) : null };
+      return automations.open() ? { at: "automations" } : sel && { at: "session", machine: sel.machine, session: sel.session };
+    },
+    can: (p: Place) => (p.at === "settings" ? !p.machine || machines().some((m) => m.machine.id === p.machine) : p.at !== "session" || (machineOnline(p.machine) && selectionExists(machines(), { ...p, thread: "main" }))),
+    go: (p: Place) => (p.at === "settings" ? openPage(p.tab, p.machine) : p.at === "automations" ? openAutomations() : pickFromTree({ machine: p.machine, session: p.session, thread: "main" })),
+  });
+  const commands = appCommands({ history, recent: { others: recent.others, step: stepping }, selected, session, online, canContinue, dockOpen, setDock: dock.set, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, openAutomations, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen, toggleSidebar: desktop ? fold.toggle : undefined });
+  if (shortcuts)
+    bindCommands(commands, shortcuts, (n) => {
+      const to = settings.wanted() ? undefined : tree?.jumps()[n - 1];
+      if (to) pickFromTree(to);
+    });
 
   if (!desktop) {
     return (
@@ -742,6 +792,7 @@ function App(props: { prefs: PrefsStore }) {
                   workerHeader={({ onBack }) => renderWorkerHeader(onBack)}
                   workerFlow={workerFlow}
                   hasWorkers={hasWorkers}
+                  counts={counts}
                   panel={renderPanel}
                   settingsDir={({ onOpenPage }) => (
                     <SettingsSidebar
@@ -786,9 +837,12 @@ function App(props: { prefs: PrefsStore }) {
   }
 
   return (
+    <View style={{ flex: 1 }} onKeyDown={mod.onKeyDown} onKeyUp={mod.onKeyUp}>
     <DesktopLayout
       prefs={prefs}
       settings={settings}
+      fold={fold}
+      history={history}
       onRow={(width) => threadRow.set(width)}
       panelOver={() => dockOver(threadRow())}
       onHide={() => window?.hide()}
@@ -808,6 +862,7 @@ function App(props: { prefs: PrefsStore }) {
           machines={() => machines().map((m) => m.machine)}
           tab={settings.tab}
           machine={settingsMachine}
+          onMachine={(id) => paneMachine.set(id)}
           paneOpacity={settings.navOpacity}
           translucent={translucent}
           connection={renderConnection}
@@ -823,16 +878,17 @@ function App(props: { prefs: PrefsStore }) {
       header={() => (automations.open() ? automations.header() : renderMainHeader())}
       flow={() => (automations.open() ? automations.page() : mainFlow())}
       panel={() =>
-        automations.open() || isDraft() || !dockOpen() ? null : (
+        !dockShown() ? null : (
           <DockPanel
             mode={dockMode}
-            onMode={(mode) => setDock(true, mode)}
+            onMode={(mode) => dock.set(undefined, mode)}
             hasWorkers={hasWorkers}
-            width={() => dockWidth(dockWant(), threadRow())}
+            counts={counts}
+            width={() => dockWidth(prefs.dock().width, threadRow())}
             max={() => dockMax(threadRow())}
-            onWidth={(want) => dockWant.set(dockWidth(want, threadRow()))}
+            onWidth={(want) => void prefs.setDock({ width: dockWidth(want, threadRow()) })}
             body={renderPanel}
-            onClose={() => setDock(false, dockMode())}
+            onClose={() => dock.set(false)}
           />
         )
       }
@@ -840,10 +896,11 @@ function App(props: { prefs: PrefsStore }) {
       dialog={() => (
         <>
           <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />
-          <CommandPalette open={paletteOpen} commands={commands} shortcuts={shortcuts!} onClose={() => paletteOpen.set(false)} />
+          <CommandPalette open={paletteOpen} commands={commands} shortcuts={shortcuts!} sessions={{ recent: recent.others, find: recent.find, open: (machine, session) => pickFromTree({ machine, session, thread: "main" }) }} onClose={() => paletteOpen.set(false)} />
         </>
       )}
     />
+    </View>
   );
 }
 

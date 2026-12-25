@@ -209,10 +209,12 @@ test("T205: pages read back are dropped again on scrolling down, without a new e
 test("T205: the changes of a dropped turn are let go, and read again once its page is back", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "turns" } });
   await app.waitUntil(() => held(app)[0] > 100);
-  const turn = 10 + (held(app)[0] - 3) / 2;
-  const reads = () => app.texts().find((x) => x.startsWith("reads:"))!.slice(6).split(",").filter((x) => Number(x) === Math.floor(turn)).length;
+  const read = () => app.texts().find((x) => x.startsWith("reads:"))!.slice(6).split(",").map(Number);
+  // The last turn dropped after its read.
+  const turn = read().findLast((x) => x <= 10 + (held(app)[0] - 3) / 2)!;
+  const reads = () => read().filter((x) => x === turn).length;
   expect(reads()).toBe(1);
-  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -2000 });
+  for (let i = 0; i < 160 && reads() < 2; i++) await app.wheel("id:flow", { y: -2000 });
   await app.waitUntil(() => reads() === 2);
 });
 
@@ -287,6 +289,7 @@ test("T133 T27①: a thread read to its start that reaches the top while Core is
 
 test("multi-line tool titles prefer input.description or the first non-empty line and show tool-kind icons", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "sanitized" } });
+  await app.press("text:Ran 1 command · Searched 1 time");
   await app.waitFor("id:tool:m1");
   expect(app.accessibility("id:tool:m1")!.label).toBe("Run Core lint and tests");
   expect(app.shows("text:Run Core lint and tests")).toBe(true);
@@ -301,12 +304,18 @@ test("A109: only tool calls fold: thoughts, text and replies show, each call is 
     const app = await open("./Flow.fixture.tsx", { ...view, storage: { scenario: "work" } });
     await app.waitFor("id:tool:w4");
     for (const text of ["Plan the change", "Editing now.", "Done, tests pass."]) expect([text, app.shows(`text:${text}`)]).toEqual([text, true]);
+    const line = "calls:tool:6";
+    expect(app.accessibility(`id:${line}`)).toMatchObject({ expanded: false, label: "Edited 1 file · Ran 1 command · 1 failed" });
+    expect(app.shows("id:tool:w2") || app.shows("id:tool:w3")).toBe(false);
+    await app.press(`id:${line}`);
+    await app.waitFor("id:tool:w3");
     for (const id of ["w1", "w2", "w3", "w4"]) expect([id, app.accessibility(`id:tool:${id}`)!.expanded]).toEqual([id, false]);
-    const tops = ["id:thought:2", "id:tool:w1", "id:text:text:5", "id:tool:w2", "id:tool:w3", "id:text:text:8", "id:tool:w4", "id:working"].map((at) => app.layout(at)!.y);
+    const tops = ["id:thought:2", "id:tool:w1", "id:text:text:5", `id:${line}`, "id:tool:w2", "id:tool:w3", "id:text:text:8", "id:tool:w4", "id:working"].map((at) => app.layout(at)!.y);
     expect(tops).toEqual([...tops].sort((a, b) => a - b));
     expect(app.shows("id:failed:w3")).toBe(true);
     expect(app.shows("id:running:w4 >> text:cargo test")).toBe(true);
-    expect(app.shows("id:working >> text:Working")).toBe(true);
+    expect(app.texts().some((x) => /^Working · \d+s$/.test(x))).toBe(true);
+    expect(app.shows("id:worked:text:8 >> text:Worked for 1m 12s")).toBe(true);
   }
 });
 
@@ -323,13 +332,19 @@ test("a call left running when its turn got stuck does not glow", async () => {
   expect(app.shows("id:working")).toBe(false);
 });
 
-test("A110: a page inside a long turn fills the window and reads no older page on its own, though the turn starts far above", async () => {
+test("A110 A119: in a long turn of calls the pages above are read only until the lines they fold into fill the window or the thread starts, and an opened line shows its calls and reads nothing", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "turn" } });
-  await app.waitFor("id:tool:call600");
+  await app.waitFor("text:Do it all");
   await app.wait(500);
-  expect(app.shows("text:older:0")).toBe(true);
-  for (let i = 0; i < 40 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -1000 });
-  expect(app.shows("text:older:1")).toBe(true);
+  expect(app.shows("text:older:3")).toBe(true);
+  expect(app.shows("id:tool:call600")).toBe(false);
+  const y = app.layout("text:Read 90 files")!.y;
+  await app.press("text:Read 90 files");
+  await app.waitFor("id:tool:call512");
+  await app.wait(500);
+  // The window still held every line, so the content first grows upward to fill it, then the pressed line stays in view.
+  expect(app.layout("text:Read 90 files")!.y <= y).toBe(true);
+  expect(app.shows("text:older:3")).toBe(true);
 });
 
 test("a tool call opened by hand stays open when its start arrives in an older page", async () => {
@@ -346,6 +361,7 @@ test("a tool call opened by hand stays open when its start arrives in an older p
 
 test("an opened call shows by kind: a command with its output and exit code, a real diff, a search result; a failed edit adds its output", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "kinds" } });
+  await app.press("text:Ran 3 commands · Edited 2 files · Searched 1 time · Read 1 file");
   /** Opens one call, checks it, and closes it again, so each row stays in the window. */
   const opened = async (id: string, ready: string, check: () => void) => {
     await app.waitFor(`id:tool:${id}`);
@@ -384,6 +400,7 @@ test("an opened call shows by kind: a command with its output and exit code, a r
 
 test("T165 a tool row tells a command's exit code and time, also on success, and an edit's line counts; terminal output reads as text", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "kinds" } });
+  await app.press("text:Ran 3 commands · Edited 2 files · Searched 1 time · Read 1 file");
   await app.waitFor("id:tool:k7");
   expect(app.shows("id:tool-facts:k1") && app.texts().includes("Exit code 2 · 0s")).toBe(true);
   expect(app.shows("id:tool-facts:k2") && app.texts().includes("+1 -0")).toBe(true);
@@ -603,4 +620,42 @@ test("lost replies settle from Core's published state: a rewind cannot be confir
   await race.waitFor("text:did:rewind 1");
   await race.wait(300);
   expect(race.shows("id:rewound:user:1")).toBe(false);
+});
+
+test("T226: scrolled away from its end the flow offers the way back, says when something new came, and goes there; a finished answer copies its text and tells when it ended", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "work" }, height: 300 });
+  await app.waitFor("id:working");
+  await app.wait(300);
+  expect(app.count("id:flow-latest")).toBe(0);
+  await app.wheel("id:flow", { y: -200 });
+  await app.waitFor("id:flow-latest");
+  expect(app.accessibility("id:flow-latest")!.label).toBe("Jump to latest");
+  await app.press("id:grow");
+  await app.waitFor("id:flow-latest-new");
+  expect(app.accessibility("id:flow-latest")!.label).toBe("Jump to latest, new content");
+  await app.press("id:flow-latest");
+  await app.waitUntil(() => app.count("id:flow-latest") === 0);
+  const answer = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "work" } });
+  await answer.waitFor("id:at:text:8");
+  expect(answer.count("id:at:text:5")).toBe(0);
+  await answer.press("id:copy:text:8");
+  await answer.waitFor("id:copied:text:8");
+});
+
+test("on the desktop the actions under a message and an answer stand in the space between rows: it is as wide as any other, and nothing moves when they show", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "closed" } });
+  await app.waitFor("id:changes:7");
+  const bottom = (what: string) => app.layout(what)!.y + app.layout(what)!.height;
+  const gaps = () => [app.layout("id:tool:e")!.y - bottom("text:Ship it"), app.layout("id:block:changes:7")!.y - bottom("id:text:text:3")];
+  const was = gaps();
+  const y = app.layout("id:block:changes:7")!.y;
+  await app.hover("text:Ship it");
+  await app.wait(200);
+  await app.hover("id:text:text:3");
+  await app.wait(200);
+  expect([gaps(), app.layout("id:block:changes:7")!.y]).toEqual([was, y]);
+  // 16 below the bubble, whose own padding is 8, and below the answer.
+  expect(was).toEqual([24, 16]);
+  const [row, text, next] = ["id:actions:text:3", "id:text:text:3", "id:block:changes:7"].map((k) => app.layout(k)!);
+  expect([row.height, row.y >= text.y + text.height, row.y + row.height <= next.y]).toEqual([16, true, true]);
 });

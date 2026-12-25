@@ -257,12 +257,6 @@ flow.worked:
 flow.quote:
   en: "Quote"
   zh-CN: "引用"
-flow.regenerate:
-  en: "Regenerate"
-  zh-CN: "重新生成"
-flow.regenerate.confirm:
-  en: "Undo files changed in this turn and regenerate?"
-  zh-CN: "将撤销本轮的文件修改并重新生成？"
 flow.latest:
   en: "Jump to latest"
   zh-CN: "回到最新"
@@ -275,9 +269,6 @@ flow.answer.copy:
 composer.drop:
   en: "Drop to attach"
   zh-CN: "松开以添加"
-composer.attach.unsupported:
-  en: "Only images or files in the session folder are supported"
-  zh-CN: "仅支持图片或会话文件夹内的文件"
 composer.question.custom:
   en: "Type your own"
   zh-CN: "自行输入"
@@ -323,3 +314,6 @@ panel.worker.running:
 panel.worker.waiting:
   en: "Waiting"
   zh-CN: "排队中"
+flow.timeline:
+  en: "Turn timeline"
+  zh-CN: "轮次刻度"

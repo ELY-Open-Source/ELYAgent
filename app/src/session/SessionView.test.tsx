@@ -236,13 +236,13 @@ test("a Worker's latest reply shows two clicks after the app opens: its session,
 });
 
 test("the header reads folder / title, a draft's New session and a Worker's back key; the conversation and the input card share one centered column with Send at the row's end", async () => {
-  const app = await open("./SessionView.fixture.tsx", VIEW);
+  const app = await open("./SessionView.fixture.tsx", { ...VIEW, width: 1200 });
   await app.waitFor("id:new-dir");
   expect(app.accessibility("id:thread-title")!.label).toBe("New session");
   expect(app.shows("id:thread-folder")).toBe(false);
   const column = app.layout("id:thread")!;
   const card = app.layout("id:composer-card")!;
-  expect(card.width).toBe(720);
+  expect(card.width).toBe(820);
   expect(card.x - column.x).toBe((column.width - card.width) / 2);
   const send = app.layout("id:composer-send")!;
   expect(card.x + card.width - (send.x + send.width)).toBe(1 + 12);
@@ -279,12 +279,13 @@ test("a 1440 pt window keeps the row under a new session's input on one line, wi
   await app.host.send("dir", "/work/customer-portal-redesign-2026-migration-staging");
   await app.waitFor("id:new-dir >> text:customer-portal-redesign-2026-migration-staging");
   const line = app.layout("id:new-machine")!.y;
-  for (const id of ["new-dir", "composer-setup", "composer-goal", "composer-swarm"]) expect([id, app.layout(`id:${id}`)!.y, app.layout(`id:${id}`)!.clipped]).toEqual([id, line, false]);
+  for (const id of ["new-dir", "composer-goal", "composer-swarm"]) expect([id, app.layout(`id:${id}`)!.y, app.layout(`id:${id}`)!.clipped]).toEqual([id, line, false]);
   expect(app.shows("id:composer-setup >> text:Claude Code · opus")).toBe(true);
+  expect(app.layout("id:composer-setup")!.y).toBeGreaterThanOrEqual(app.layout("id:composer-card")!.y + app.layout("id:composer-card")!.height);
 });
 
-test("in the narrowest window the row under the input wraps a line at a time instead of covering Send, menus and the folder browser grow from their button, take the roomier side and follow the button to another line, and a long folder name ends in an ellipsis", async () => {
-  const app = await open("./SessionView.fixture.tsx", { ...VIEW, width: 720 });
+test("in the narrowest and a short window the row under the input wraps a line at a time instead of covering Send, menus and the folder browser grow from their button, take the roomier side and follow the button to another line, and a long folder name ends in an ellipsis", async () => {
+  const app = await open("./SessionView.fixture.tsx", { ...VIEW, width: 720, height: 500 });
   await app.waitFor("id:new-dir");
   const card = app.layout("id:composer-card")!;
   const send = app.layout("id:composer-send")!;

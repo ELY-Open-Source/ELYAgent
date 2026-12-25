@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { headAfter, NO_HEAD } from "../net/core";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, rows, stuckReason, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView } from "./model";
+import { answered, BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, isOpener, quoted, recap, rows, stuckReason, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView } from "./model";
 
 let seq = 0;
 const ev = (event: Record<string, unknown>) => ({ seq: ++seq, at: 0, ...event }) as ThreadEvent;
@@ -382,4 +382,66 @@ test("a named event of a call that has not ended goes into its row, whatever tur
     const last = list.findLast((b) => b.type === "tool");
     expect(last).toMatchObject({ tool: { id: "g", title: "Run it", status: "completed", output: "out" }, last: 5 });
   }
+});
+
+test("a message that joined the running turn begins none: it offers no rewind, the turn keeps its calls and has one changes card, also when its start was dropped", () => {
+  const thread = [
+    { type: "user", text: "go", turn: 3 },
+    { type: "tool", id: "a", title: "Edit", kind: "edit", status: "in_progress" },
+    { type: "user", text: "use tabs", turn: 3, joined: true },
+    { type: "tool", id: "a", status: "completed" },
+    { type: "text", text: "Done." },
+    { type: "status", status: "waiting" },
+    { type: "user", text: "next", turn: 4 },
+  ].map((e, i) => ({ seq: i + 1, at: 0, ...e }) as ThreadEvent);
+  const of = (from: number) => {
+    const head = headAfter(NO_HEAD, thread.slice(0, from));
+    return rows(blocks(thread.slice(from), head), [], head).map((r) => (r.type === "user" ? `${r.text} ${r.joined ? "joined" : r.turn}` : r.key));
+  };
+  expect(of(0)).toEqual(["go 3", "tool:2", "use tabs joined", "text:5", "changes:3", "next 4"]);
+  expect(of(4)).toEqual(["text:5", "changes:3", "next 4"]);
+  // A page that begins inside the turn knows its number from the message, and takes it for no start.
+  const page = blocks(thread.slice(2));
+  expect(rows(page).map((r) => r.key)).toEqual(["user:3", "text:5", "changes:3", "user:7"].filter((k) => k !== "changes:3"));
+  expect(page.filter(isOpener).map((b) => b.key)).toEqual(["user:7"]);
+});
+
+test("an agent's form shows once it ended: the labels picked and words written by question, none for one passed over, and nothing while it waits", () => {
+  const questions = [
+    { id: "db", kind: "single", header: "Database", text: "Which one?", options: [{ value: "pg", label: "Postgres" }] },
+    { id: "why", kind: "text", text: "Why?" },
+    { id: "key", kind: "text", text: "Key?", secret: true },
+  ];
+  const ask = { seq: 1, at: 0, type: "permission", id: "f", options: [{ id: "decline", name: "Skip", kind: "reject_once" }], tool: { id: "", title: "Which one?", kind: "other" }, questions } as unknown as ThreadEvent;
+  const end = (more: object) => ({ seq: 2, at: 0, type: "permission", id: "f", ...more }) as unknown as ThreadEvent;
+  const shown = (events: ThreadEvent[]) => rows(blocks(events)).map((r) => (r.type === "asked" ? [r.key, r.ended, answered(r)] : r));
+  expect(shown([ask])).toEqual([]);
+  const said = { outcome: { chosen: "accept" }, answers: [{ id: "db", picked: ["pg"], text: "16" }, { id: "why", text: "known" }] };
+  expect(shown([ask, end(said)])).toEqual([["asked:1", "answered", "Database: Postgres, 16\nWhy?: known"]]);
+  expect(shown([end(said)])).toEqual([["asked:2", "answered", "pg, 16\nknown"]]);
+  expect(shown([ask, end({ outcome: { chosen: "decline" } })])).toEqual([["asked:1", "skipped", ""]]);
+  expect(shown([ask, end({ outcome: "cancelled" })])).toEqual([["asked:1", "skipped", ""]]);
+});
+
+test("an ended form keeps each question in full on a line of its own, with its answer or, skipped, stopped or left out, without; the short name stands in only for a question without words", () => {
+  const questions = [
+    { id: "db", kind: "single", header: "Database", text: "Which one?", options: [{ value: "pg", label: "Postgres" }] },
+    { id: "why", kind: "text", header: "Why", text: "Say why,\n in short" },
+    { id: "bare", kind: "text", header: "Note", text: " " },
+    { id: "zh", kind: "text", text: "叫什么？" },
+  ];
+  const kept = (more: object, asked = true) => {
+    const events = [{ seq: 1, at: 0, type: "permission", id: "f", options: [], questions }, { seq: 2, at: 0, type: "permission", id: "f", ...more }] as unknown as ThreadEvent[];
+    return rows(blocks(asked ? events : events.slice(1))).map((r) => (r.type === "asked" ? [r.ended, recap(r).split("\n")] : r));
+  };
+  const all = { outcome: { chosen: "accept" }, answers: [{ id: "db", picked: ["pg"], text: "16" }, { id: "why", text: "known" }, { id: "bare", text: "none" }, { id: "zh", text: "艾达" }] };
+  expect(kept(all)).toEqual([["answered", ["Which one? Postgres, 16", "Say why, in short: known", "Note: none", "叫什么？ 艾达"]]]);
+  expect(kept({ outcome: { chosen: "accept" }, answers: [{ id: "why", text: "known" }] })).toEqual([["answered", ["Which one?", "Say why, in short: known", "Note", "叫什么？"]]]);
+  for (const outcome of [{ chosen: "decline" }, "cancelled"]) expect(kept({ outcome })).toEqual([["skipped", ["Which one?", "Say why, in short", "Note", "叫什么？"]]]);
+  expect(kept(all, false)).toEqual([["answered", ["pg, 16", "known", "none", "艾达"]]]);
+});
+
+test("a quote goes under what the draft holds, each line marked, with room to write below", () => {
+  expect(quoted("", "one\n\ntwo\n")).toBe("> one\n>\n> two\n\n");
+  expect(quoted("mine \n", "x")).toBe("mine\n\n> x\n\n");
 });

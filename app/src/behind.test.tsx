@@ -125,6 +125,7 @@ for (const [name, at, running, reopened] of [
     await app.wait(300);
     await pump(() => true);
     expect([reads.length < 25, app.shows("text:Run the tests")]).toEqual([true, true]);
+    await app.waitUntil(() => app.enabled("id:approval-option:yes"));
     await app.press("id:approval-option:yes");
     await pump(() => permitted.length > 0 && app.count("id:approval") === 0);
     expect(permitted).toEqual([{ session: "s", id: "ask", option: "yes" }]);
@@ -183,3 +184,59 @@ for (const to of ["the main thread", "a new session"]) {
     expect(app.count("id:tool:a")).toBe(0);
   }, 60_000);
 }
+
+test("B759: a Worker's thread with no row to show, left for the main thread while an older page is read and opened again once it landed, has the pages above read until a row shows", async () => {
+  const coder = Array.from({ length: 1_200 }, (_, i) => ({ seq: i + 1, at: 0, ...(i ? { type: "tool", id: "a", terminal: "x\n" } : { type: "text", text: "looked into it" }) }) as unknown as ThreadEvent);
+  const { app, asks, step } = await whole(undefined, false, undefined, coder);
+  const older = () => asks.filter((a) => a === "coder older").length;
+  await app.press("id:worker:local:s:coder");
+  for (let i = 0; i < 200 && !asks.includes("coder"); i++) await step();
+  expect(older()).toBe(0);
+  await app.press("id:session:local:s");
+  for (let i = 0; i < 40; i++) await step();
+  expect([older(), app.count("text:looked into it")]).toEqual([1, 0]);
+  await app.press("id:worker:local:s:coder");
+  for (let i = 0; i < 200 && app.count("text:looked into it") === 0; i++) await step();
+  expect([older(), app.count("text:looked into it")]).toEqual([5, 1]);
+}, 60_000);
+
+test("T227: with settings or the automations page over the session its request takes no key; back at the session it does", async () => {
+  const thread = [event(1), event(2), ask(3)];
+  const { app, permitted, pump } = await whole(thread, true, "text:line 2");
+  const live = () => app.accessibility("id:approval-option:yes")?.selected === true;
+  await app.waitUntil(live);
+  for (const [name, over, back] of [["settings", "id:open-settings", "id:settings-close"], ["automations", "id:automations", "id:session:local:s"]]) {
+    await app.press(over);
+    await pump(() => true);
+    await app.wait(700);
+    for (const key of ["1", "enter"]) await app.keyboard.press(key);
+    await pump(() => true);
+    expect([name, permitted.length]).toEqual([name, 0]);
+    await app.press(back);
+    await pump(live);
+  }
+  await app.keyboard.press("1");
+  await pump(() => permitted.length > 0);
+  expect(permitted).toEqual([{ session: "s", id: "ask", option: "yes" }]);
+}, 60_000);
+
+test("T227: at the end of a conversation its last line stays whole in view as the input grows to its most and is emptied, and as a request comes above it", async () => {
+  const { app, thread, pump, push } = await whole();
+  const heights = new Set<number>();
+  for (let i = 0; i < 10; i++) {
+    await app.type("id:composer-input", "line\n");
+    await app.wait(60);
+    heights.add(app.layout("id:composer-input")!.height);
+    expect([i, inView(app, "text:line 300")]).toEqual([i, true]);
+  }
+  expect(heights.size > 4).toBe(true);
+  await app.clear("id:composer-input");
+  await app.wait(300);
+  expect(inView(app, "text:line 300")).toBe(true);
+  thread.push(ask(301));
+  await push(ask(301));
+  await app.host.send("cut", "local");
+  await pump(() => app.count("id:approval-option:yes") > 0);
+  await app.wait(300);
+  expect(inView(app, "id:flow >> text:Run the tests")).toBe(true);
+}, 60_000);

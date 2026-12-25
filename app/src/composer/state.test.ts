@@ -69,3 +69,24 @@ test("T207: what prunes drafts when the session lists change does not run again 
   for (const text of ["a", "ab", "abc"]) state.setDraft("m:s", text);
   expect([runs, state.draft("m:s")]).toEqual([1, "abc"]);
 });
+
+test("words quoted before the stored drafts are read go under the stored draft, files included, and are stored with it; into the session they were quoted in, whichever is open; and nowhere once it is gone", async () => {
+  const disk = new Map<string, string>([["draft:m:s", "\u001f" + JSON.stringify({ text: "see @a", files: ["a"] })], ["draft:m:t", "other"], ["draft:m:gone", "old"]]);
+  let open!: () => void;
+  const gate = new Promise<void>((done) => (open = done));
+  const store = { getItem: async (k: string) => disk.get(k) ?? null, setItem: async (k: string, v: string) => void disk.set(k, v), removeItem: async (k: string) => void disk.delete(k), keys: async () => (await gate, [...disk.keys()]) };
+  const state = createComposerState({ store, machine: () => "m" });
+  const add = (draft: string) => `${draft} > q`;
+  const all = [state.append("m:s", add), state.append("m:s", add), state.append("m:gone", add)];
+  state.restore("m:t");
+  expect([state.draft("m:s"), state.picking("m:s")]).toEqual(["", true]);
+  state.prunePrefix("m:", new Set(["m:s", "m:t"]));
+  open();
+  await Promise.all(all);
+  state.restore("m:t");
+  expect([state.draft("m:s"), state.chips("m:s").map((c) => c.name), state.draft("m:t"), state.draft("m:gone"), state.picking("m:s")]).toEqual(["see @a > q > q", ["a"], "other", "", false]);
+  await state.flushAll();
+  expect(["draft:m:s", "draft:m:t", "draft:m:gone"].map((k) => disk.get(k))).toEqual(["\u001f" + JSON.stringify({ text: "see @a > q > q", files: ["a"] }), "other", undefined]);
+  await state.append("m:s", add);
+  expect(state.draft("m:s")).toBe("see @a > q > q > q");
+});

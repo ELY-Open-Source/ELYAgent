@@ -16,14 +16,14 @@ test("mod+k opens the palette, typing filters, arrows and Return run a command, 
   expect(app.viewStyle("id:palette-backdrop")!.backgroundColor).toMatch(/^#[0-9a-f]{6}bf$/);
   await app.keyboard.press("mod+n");
   expect(app.texts()).toContain("ran:");
-  await app.type("id:palette-field", "Run p");
+  await app.type("id:palette-field", "Run pa");
   await app.waitUntil(() => app.count("id:palette:new") === 0);
-  expect(app.count("id:palette:pin")).toBe(1);
+  expect(app.count("id:palette:pin")).toBe(0);
   expect(app.accessibility("id:palette:page:connection")!.label).toBe("Run page:connection");
   expect(app.accessibility("id:palette:panel")!.selected).toBe(true);
   await app.keyboard.press("down");
   await app.keyboard.press("enter");
-  await app.waitFor("text:ran:pin");
+  await app.waitFor("text:ran:page:connection");
   expect(app.count("id:palette-field")).toBe(0);
   await app.keyboard.press("mod+k");
   await app.waitFor("id:palette-field");
@@ -53,7 +53,7 @@ test("the chosen command stays chosen when a push changes the rows, Return then 
   expect(app.accessibility("id:palette:new")!.selected).toBe(true);
   expect(app.shows("id:palette:new")).toBe(true);
   await app.clear("id:palette-field");
-  for (let i = 0; i < 9; i++) await app.keyboard.press("down");
+  for (let i = 0; i < 14; i++) await app.keyboard.press("down");
   expect(app.accessibility("id:palette:stop")!.selected).toBe(true);
   await app.host.send("push-running");
   await app.waitUntil(() => app.count("id:palette:stop") === 0);

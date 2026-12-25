@@ -4,7 +4,7 @@ import { Approval, type Ask } from "./Approval";
 import { Composer } from "./Composer";
 import { createComposerState } from "./state";
 
-type Shown = { keyboard: number; asks: Ask[]; failure: string | null; queue: number };
+type Shown = { keyboard: number; asks: Ask[]; failure: string | null; queue: number; note?: string };
 const HEADER = 56;
 
 /** A phone thread's column over a keyboard: a header and the composer with an approval standing in for its card; host `show` sets what it holds. */
@@ -19,6 +19,7 @@ function Fixture() {
       <Composer
         sessionKey={() => "m:s"}
         state={state}
+        error={() => shown().note ?? null}
         compact={() => shown().keyboard > 0 && isCompactHeight(room())}
         height={() => room() - HEADER}
         locked={() => true}
@@ -37,8 +38,8 @@ function Fixture() {
         queue={() => Array.from({ length: shown().queue }, (_, i) => ({ id: `q${i}`, text: `queued ${i}` }))}
         onQueue={() => Promise.resolve()}
         asking={() => shown().asks.length > 0}
-        approval={(height, compact, badges) => (
-          <Approval asks={() => shown().asks} room={height} compact={compact} badges={badges} online={() => true} running={() => true} answered={() => ({ pending: false, failure: shown().failure })} onChoose={() => Promise.resolve()} onStop={() => Promise.resolve()} />
+        approval={(height, compact, badges, _stop, beside) => (
+          <Approval asks={() => shown().asks} room={height} compact={compact} badges={badges} alone={beside.alone} writing={beside.writing} online={() => true} running={() => true} answered={() => ({ pending: false, failure: shown().failure })} onChoose={() => Promise.resolve()} onStop={() => Promise.resolve()} />
         )}
       />
     </View>

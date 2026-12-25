@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { openSetup } from "./openSetup";
+import { closeSetup, openSetup } from "./openSetup";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
 
@@ -19,6 +19,7 @@ test("running session keeps same-agent model picker live while locking Swarm, sh
   await app.waitFor('text:sent:s1:"queue while running"');
 
   // Existing running session with Goal ON opens the Goal menu: Replace is disabled while running, Turn off works.
+  await closeSetup(app);
   await app.press("id:composer-goal");
   await app.waitFor("id:composer-goal:menu");
   expect(app.accessibility("id:composer-goal:item:0")!.label).toBe("Replace Goal");
@@ -327,6 +328,7 @@ test("existing session opens Swarm workflow chooser directly, allows re-selectin
   expect(app.accessibility("id:composer-swarm")!.disabled).toBe(false);
 
   // Non-Swarm existing session opens the workflow chooser directly (can pick "fast" even when default "ely" is unusable) and keeps Model + Level pickers visible.
+  await closeSetup(app);
   await app.press("id:composer-swarm");
   await app.waitFor("id:composer-swarm:menu");
   await app.press("id:composer-swarm:item:0");
@@ -339,6 +341,7 @@ test("existing session opens Swarm workflow chooser directly, allows re-selectin
   expect(app.accessibility("role:checkbox[Swarm]")!.checked).toBe("true");
 
   // Re-selecting the active workflow ("fast") still sends session.swarm so Core can apply disk edits while preserving unchanged Worker seats.
+  await closeSetup(app);
   await app.press("id:composer-workflow");
   await app.waitFor("id:composer-workflow:menu");
   expect(app.accessibility("id:composer-workflow:item:2")!.label).toBe("Turn off Swarm");
@@ -460,6 +463,7 @@ test("reduced motion preserves 75+75ms closing cross-fade on pending existing-se
   await goal.waitFor("id:composer-goal");
   goal.clock!.pause();
   await goal.press("id:btn-hold-goal");
+  await closeSetup(goal);
   await goal.press("id:composer-goal");
   await goal.clock!.runFor(160);
   expect(goal.shows("id:composer-goal:menu")).toBe(true);

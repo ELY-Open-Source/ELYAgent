@@ -1,5 +1,6 @@
 import { host, mount, signal, Storage, Text, View } from "nsh";
 import { Failed } from "../net/core";
+import type { AgentInfo } from "../protocol/AgentInfo";
 import type { QueueAction } from "../protocol/QueueAction";
 import type { Queued } from "../protocol/Queued";
 import type { Status } from "../protocol/Status";
@@ -14,6 +15,9 @@ const QUEUE: Queued[] = [
   { id: "q2", text: "Then run the tests", files: [{ kind: "image", name: "shot.png", mime: "image/png" } as never, { kind: "file", name: "a.rs" } as never] },
   { id: "q3", text: "And open a PR" },
 ];
+
+/** The session's agent, one that takes a message into its running turn. */
+const STEERING: AgentInfo = { decl: { id: "claude", name: "Claude", detect: "claude", command: ["claude"] }, builtin: true, found: null, enabled: { on: true, models: [], manual: [] }, checks: null, fit: "worker", checking: false, login: false, caps: { resume: true, fork: true, image: false, resource: false, steer: true, modes: [], auth: [] } };
 
 function App() {
   const scenario = signal("");
@@ -30,6 +34,7 @@ function App() {
   host.on("next", () => active.set(active() + 1));
   const tight = signal(false);
   host.on("tight", () => tight.set(true));
+  host.on<string>("gone", (id) => queue.set(queue().filter((q) => q.id !== id)));
   const refuse = () => Promise.reject(new Failed({ kind: "bad_request", message: "the turn already ended" }));
   const stop = () =>
     scenario() === "stopfail-slow" ? new Promise((done) => setTimeout(done, 300)).then(refuse) : scenario().startsWith("stopfail") ? refuse() : Promise.resolve();
@@ -40,7 +45,14 @@ function App() {
     queue.set(v === "both" || v === "stopfail-ask" ? [...QUEUE, ...more(1)] : v === "keyboard" ? [...QUEUE, ...more(4)] : QUEUE);
     if (v === "idle") status.set("waiting");
   });
-  const onQueue = (id: string, action: QueueAction) => {
+  const onQueue = (id: string, action: QueueAction): Promise<{ queue?: Queued[] } | void> => {
+    if (action.kind === "steer") {
+      did.set(`steer:${id}`);
+      if (scenario() === "steer-refused") return Promise.reject(new Failed({ kind: "invalid", message: "no running turn that takes a message" }));
+      // Core tells of a message the agent did not take only by the queue it answers with.
+      if (scenario() !== "steer-kept") queue.set(queue().filter((q) => q.id !== id));
+      return Promise.resolve({ queue: queue() });
+    }
     if (scenario() === "vanish") {
       queue.set([]);
       return Promise.reject(new Failed({ kind: "bad_request", message: `no queued message ${id}` }));
@@ -78,7 +90,7 @@ function App() {
         agent={() => "claude"}
         model={() => null}
         workflow={() => null}
-        agents={() => []}
+        agents={() => (scenario().startsWith("steer") ? [STEERING] : [])}
         workflows={() => []}
         online={() => true}
         onSend={(text) => Promise.resolve(did.set(`sent:${text}`))}
@@ -90,12 +102,14 @@ function App() {
         queue={queue}
         onQueue={onQueue}
         asking={() => scenario() === "both" || scenario() === "stopfail-ask"}
-        approval={(room, compact, badges, halt) => (
+        approval={(room, compact, badges, halt, beside) => (
           <Approval
             asks={() => [{ id: "a", request: { tool: { id: "t", title: "Run a build", kind: "execute", input: { command: Array.from({ length: 30 }, (_, i) => `step ${i}`).join("\n") } }, options: [{ id: "y", name: "Allow", kind: "allow_once" }] } }]}
             room={room}
             compact={compact}
             badges={badges}
+            alone={beside.alone}
+            writing={beside.writing}
             online={() => true}
             running={() => true}
             answered={() => ({ pending: false, failure: null })}

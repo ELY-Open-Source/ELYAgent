@@ -1,5 +1,6 @@
 import { host, mount, reduceMotion, signal, Text, View } from "nsh";
 import { DesktopLayout } from "../chrome/DesktopLayout";
+import { createFold } from "../chrome/fold";
 import { PrefsStore } from "./prefs";
 import { SettingsPane } from "./Settings";
 import { createSettingsNav, SettingsSidebar, type SettingsTab } from "./SettingsNav";
@@ -35,12 +36,14 @@ function Fixture() {
   });
   const slot = (tab: string) => (id: () => string | null) => <Text testID={`slot-${tab}`} accessibilityLabel={id() ?? "none"}>{tab}</Text>;
   const state = () => JSON.stringify({ wanted: settings.wanted(), tab: settings.tab(), still: reduceMotion() });
+  const fold = createFold(prefs, () => false);
   return (
     <View class="flex-1">
       <Text testID="nav-state" accessibilityLabel={state()}>state</Text>
       <DesktopLayout
         prefs={prefs}
         settings={settings}
+        fold={fold}
         onRow={() => {}}
         panelOver={() => false}
         onHide={() => {}}

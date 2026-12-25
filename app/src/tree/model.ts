@@ -39,9 +39,10 @@ type RowBase = {
   y: number;
 };
 
-/** A row of the sidebar list: a section's head (Needs attention, Archived), a machine's name (with more than one machine), a folder, a session, or a Worker of the selected session. */
+/** A row of the sidebar list: a section's head (Needs attention, Running, a time's, Archived), the line that stands for `n` more that need attention, a machine's name (with more than one machine), a folder, a session, or a Worker of the selected session. */
 export type SidebarRow =
-  | (RowBase & { kind: "section"; section: "inbox" | "archived"; open: boolean })
+  | (RowBase & { kind: "section"; section: Section; open: boolean; folds: boolean })
+  | (RowBase & { kind: "more"; n: number })
   | (RowBase & { kind: "machine" })
   | (RowBase & { kind: "folder"; dir: string; label: string; open: boolean })
   | (RowBase & { kind: "session"; session: Session; folder: string | null })
@@ -103,7 +104,45 @@ export function readUpTo(at: { session: Session; thread: string; pushedMain: boo
   return ended;
 }
 
-export const SECTION_KEY = { inbox: "section:inbox", archived: "section:archived" } as const;
+export const SECTION_KEY = { inbox: "section:inbox", running: "section:running", today: "section:today", yesterday: "section:yesterday", week: "section:week", older: "section:older", archived: "section:archived" } as const;
+type Section = keyof typeof SECTION_KEY;
+/** Collapsed while Needs attention shows only its first `NEEDS_SHOWN`. */
+export const MORE_KEY = "section:more";
+const NEEDS_SHOWN = 3;
+
+/** How the sessions that neither need the user nor run nor are archived are grouped. */
+export const TREE_VIEWS = ["folders", "time"] as const;
+export type TreeView = (typeof TREE_VIEWS)[number];
+const TIMES = ["today", "yesterday", "week", "older"] as const;
+/** When today, yesterday and the 7 days before today start, by the local calendar, so a day the clocks change is one day too. */
+export function dayStarts(now: number): readonly number[] {
+  const d = new Date(now);
+  return [0, 1, 7].map((back) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime());
+}
+
+type Place = "inbox" | "running" | "archived" | "folder";
+/** Where a session's row belongs as it is now; none for a run of an automation that needs nothing. An offline machine's sessions are not known to run. */
+function placeOf(machine: Machine, session: Session, run: boolean): Place | null {
+  if (session.archived) return "archived";
+  if (needsYou(session)) return "inbox";
+  if (run) return null;
+  return rowState(session) === "running" && machine.online ? "running" : "folder";
+}
+
+/** The open session and the place its row keeps. */
+export type Held = { own: string; place: Place };
+
+/** The open session stays where it was when it was opened, so the row being read does not jump as its turns start and end; it still moves up once it needs the user, with the archive, and out of Running once its machine is offline. */
+export function hold(prev: Held | null, groups: readonly MachineSessions[], selected: ThreadSelection | null, run: (machine: string, session: Session) => boolean = () => false): Held | null {
+  const group = groups.find((g) => g.machine.id === selected?.machine);
+  const session = group?.sessions.find((s) => s.id === selected!.session);
+  if (!group || !session) return null;
+  const own = `${group.machine.id}:${session.id}`;
+  const place = placeOf(group.machine, session, run(group.machine.id, session));
+  if (place === null) return null;
+  const stays = prev?.own === own && prev.place !== "archived" && place !== "archived" && place !== "inbox" && (prev.place !== "running" || group.machine.online);
+  return stays ? prev : { own, place };
+}
 
 /** A machine's sessions by folder: newest activity first among folders, pinned then newest within each. */
 function folders(sessions: readonly Session[]): { dir: string; sessions: Session[] }[] {
@@ -126,7 +165,7 @@ function folders(sessions: readonly Session[]): { dir: string; sessions: Session
 export const TITLE_MIN = 48;
 
 /** A small text's width by its characters: wide (CJK) ones a full em, others the mono advance. */
-const textWidth = (text: string) => [...text].reduce((w, c) => w + (/[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(c) ? type.small.size : type.small.size * 0.6), 0);
+export const textWidth = (text: string) => [...text].reduce((w, c) => w + (/[\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(c) ? type.small.size : type.small.size * 0.6), 0);
 
 /** Which marks a session row of `width` shows beside a title of at least TITLE_MIN: the PR number gives way first, then the pin; the trail is cut last. */
 export function rowFit(width: number, marks: { pr: string | null; pinned: boolean; trail: string }): { pr: boolean; pinned: boolean } {
@@ -145,7 +184,7 @@ export function treeLine(rows: readonly SidebarRow[], target: string | null): Re
   return new Map(inside.map((r, i) => [r.key, i === inside.length - 1]));
 }
 
-/** The rows of the sidebar list, each at its place, and the key of the row the selection lights: the selected thread's row, or its folder's or section's while that is collapsed. Sessions that need the user sit in Needs attention on top, archived ones in Archived at the bottom (collapsed until opened), the rest in their folders. A query keeps the sessions whose title holds it in any case, with their folders and machines. */
+/** The rows of the sidebar list, each at its place, how many need the user and where their section ends (`needs`), and the key of the row the selection lights: the selected thread's row, or its folder's or section's while that is collapsed. Sessions that need the user sit in Needs attention on top, its first few unless opened or the selected one lies further down, then those running, archived ones in Archived at the bottom (collapsed until opened), the rest in their folders, or with `days` (`dayStarts`) by when they were last active, all machines together. A query keeps the sessions whose title holds it in any case, with their folders and machines. */
 export function sidebarRows(
   groups: readonly MachineSessions[],
   selected: ThreadSelection | null,
@@ -153,6 +192,8 @@ export function sidebarRows(
   query = "",
   rowHeight: number = ROW,
   run: (machine: string, session: Session) => boolean = () => false,
+  held: Held | null = null,
+  days: readonly number[] | null = null,
 ) {
   const q = fold(query);
   const rows: SidebarRow[] = [];
@@ -175,25 +216,49 @@ export function sidebarRows(
     }
   };
   const holds = (machine: Machine, list: readonly Session[]) => selected?.machine === machine.id && list.some((s) => s.id === selected.session);
-  type Held = { machine: Machine; session: Session };
-  const [inbox, archived]: Held[][] = [[], []];
+  type Item = { machine: Machine; session: Session };
+  const [inbox, running, archived]: Item[][] = [[], [], []];
   const kept = groups.map(({ machine, sessions }) => {
     const rest: Session[] = [];
     for (const session of sessions) {
       if (q && !foldedTitle(session).includes(q)) continue;
-      if (session.archived) archived.push({ machine, session });
-      else if (needsYou(session)) inbox.push({ machine, session });
-      else if (!run(machine.id, session)) rest.push(session);
+      const place = held?.own === `${machine.id}:${session.id}` ? held.place : placeOf(machine, session, run(machine.id, session));
+      if (place === "folder") rest.push(session);
+      else if (place !== null) ({ inbox, running, archived })[place].push({ machine, session });
     }
     return { machine, sessions, rest };
   });
-  for (const list of [inbox, archived]) list.sort((a, b) => byActivity(a.session, b.session));
+  for (const list of [inbox, running, archived]) list.sort((a, b) => byActivity(a.session, b.session));
 
+  let needs = { n: 0, end: 0 };
   if (inbox.length) {
-    push({ kind: "section", key: SECTION_KEY.inbox, section: "inbox", open: true, machine: inbox[0].machine, ...at(0) });
-    for (const { machine, session } of inbox) pushSession(machine, session);
+    const folds = inbox.length > NEEDS_SHOWN;
+    const open = !folds || !collapsed.has(MORE_KEY) || inbox.slice(NEEDS_SHOWN).some(({ machine, session }) => holds(machine, [session]));
+    push({ kind: "section", key: SECTION_KEY.inbox, section: "inbox", open, folds, machine: inbox[0].machine, ...at(0) });
+    for (const { machine, session } of open ? inbox : inbox.slice(0, NEEDS_SHOWN)) pushSession(machine, session);
+    if (!open) push({ kind: "more", key: MORE_KEY, n: inbox.length - NEEDS_SHOWN, machine: inbox[0].machine, ...at(0) });
+    needs = { n: inbox.filter(({ session }) => needsYou(session)).length, end: y };
   }
-  for (const { machine, sessions, rest } of kept) {
+  if (running.length) {
+    push({ kind: "section", key: SECTION_KEY.running, section: "running", open: true, folds: false, machine: running[0].machine, ...at(rows.length ? FOLDER_GAP : 0) });
+    for (const { machine, session } of running) pushSession(machine, session);
+  }
+  /** A section that folds its sessions away; folded, it stands for the selected one. */
+  const pushFolding = (section: Section, items: readonly Item[], pad: number) => {
+    if (!items.length) return;
+    const key = SECTION_KEY[section];
+    const open = !collapsed.has(key);
+    push({ kind: "section", key, section, open, folds: true, machine: items[0].machine, ...at(rows.length ? pad : 0) });
+    for (const { machine, session } of items) {
+      if (open) pushSession(machine, session);
+      else if (holds(machine, [session])) target = key;
+    }
+  };
+  if (days) {
+    const all = kept.flatMap(({ machine, rest }) => rest.map((session) => ({ machine, session }))).sort((a, b) => pinnedFirst(a.session, b.session));
+    TIMES.forEach((time, i) => pushFolding(time, all.filter(({ session: { active } }) => active >= (days[i] ?? -Infinity) && (i === 0 || active < days[i - 1])), FOLDER_GAP));
+  }
+  for (const { machine, sessions, rest } of days ? [] : kept) {
     if (q && !rest.length) continue;
     if (groups.length > 1) push({ kind: "machine", key: `machine:${machine.id}`, machine, ...at(rows.length ? MACHINE_GAP : 0) });
     const label = folderLabels(sessions.map((s) => s.dir));
@@ -209,20 +274,13 @@ export function sidebarRows(
       for (const session of folder.sessions) pushSession(machine, session, key);
     }
   }
-  if (archived.length) {
-    const open = !collapsed.has(SECTION_KEY.archived);
-    push({ kind: "section", key: SECTION_KEY.archived, section: "archived", open, machine: archived[0].machine, ...at(rows.length ? MACHINE_GAP : 0) });
-    for (const { machine, session } of archived) {
-      if (open) pushSession(machine, session);
-      else if (holds(machine, [session])) target = SECTION_KEY.archived;
-    }
-  }
-  return { rows, target };
+  pushFolding("archived", archived, MACHINE_GAP);
+  return { rows, target, needs };
 }
 
 const sameMachine = (a: Machine, b: Machine) => a.id === b.id && a.name === b.name && a.online === b.online;
 /** What a row shows besides what its key says and its machine. */
-const SHOWN = ["pad", "session", "folder", "label", "open"] as const;
+const SHOWN = ["pad", "session", "folder", "label", "open", "folds", "n"] as const;
 type Shown = Partial<Record<(typeof SHOWN)[number], unknown>>;
 const sameRow = (a: SidebarRow, b: SidebarRow) => (a.machine === b.machine || sameMachine(a.machine, b.machine)) && SHOWN.every((k) => (a as Shown)[k] === (b as Shown)[k]);
 

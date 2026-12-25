@@ -1,6 +1,8 @@
 import type { IconGlyph } from "ely/ui";
-import { type Head, NO_HEAD } from "../net/core";
+import { type Head, NO_HEAD, opens } from "../net/core";
 import type { ErrorKind } from "../protocol/ErrorKind";
+import type { Question } from "../protocol/Question";
+import type { QuestionAnswer } from "../protocol/QuestionAnswer";
 import type { Status } from "../protocol/Status";
 import type { Step } from "../protocol/Step";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
@@ -8,9 +10,10 @@ import type { Tool } from "../protocol/Tool";
 
 type ToolKind = NonNullable<Tool["kind"]>;
 
-/** One block of the flow; `key` stays the same as events stream into it, `first`/`last` (`from`/`to` for text) are the seqs of its first and latest events; a tool's `start` and `end` are their times; `called` marks a turn that took up a call begun in an earlier one. */
+/** One block of the flow; `key` stays the same as events stream into it, `first`/`last` (`from`/`to` for text) are the seqs of its first and latest events; a tool's `start` and `end` are their times; `called` marks a turn that took up a call begun in an earlier one, `joined` a message sent into the turn that ran, which begins none. */
 export type Block =
-  | { type: "user"; key: string; text: string; turn: number | null; called?: true }
+  | { type: "user"; key: string; text: string; turn: number | null; called?: true; joined?: true }
+  | { type: "asked"; key: string; questions: readonly Question[]; answers: readonly QuestionAnswer[]; ended: "answered" | "skipped" | null; first: number; last: number }
   | { type: "retry"; key: string; turn: number; called?: true }
   | { type: "text"; key: string; text: string; from: number; to: number }
   | { type: "thought"; key: string; text: string; first: number; last: number }
@@ -32,6 +35,9 @@ type Stuck = { key: StuckKey; detail: string | null };
 type Reason = { key: StuckKey | "flow.error.failed"; detail: string | null };
 export type Took = { key: "time.seconds"; values: { s: number } } | { key: "time.minutes"; values: { m: number; s: number } };
 
+/** `draft` with `text` quoted at its end, and room to write below. */
+export const quoted = (draft: string, text: string): string => `${draft.trimEnd() ? `${draft.trimEnd()}\n\n` : ""}${text.trim().split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}\n\n`;
+
 /** The message the Continue button sends, the same one Goal sends on its own. */
 export const CONTINUE = "Continue";
 
@@ -45,16 +51,52 @@ const STUCK: Partial<Record<ErrorKind, StuckKey>> = {
 /** The kind of chunk the last block is still taking: text or thought chunks in a row join. */
 type Joining = "text" | "thought" | null;
 
-/** What appending carries between events: the last tool call of each id, where the current turn's blocks start, the chunk kind being joined, the turn's number and the last status. */
-type State = { tools: Map<string, number>; since: number; joining: Joining; turn: number | null; status: Status | null };
-const begin = (head: Head): State => ({ tools: new Map(), since: 0, joining: null, turn: head.turn, status: head.status });
+/** What appending carries between events: the last tool call and form of each id, where the current turn's blocks start, the chunk kind being joined, the turn's number and the last status. */
+type State = { tools: Map<string, number>; forms: Map<string, number>; since: number; joining: Joining; turn: number | null; status: Status | null };
+const begin = (head: Head): State => ({ tools: new Map(), forms: new Map(), since: 0, joining: null, turn: head.turn, status: head.status });
 /** The blocks a list starts with: the plan of the turn its events begin in. */
 const planned = ({ plan }: Head): Block[] => (plan ? [{ type: "plan", key: `plan:${plan.first}`, ...plan }] : []);
 
 /** The statuses a call ends with; its id then named in a later turn is a new call. */
-const ENDED: ReadonlySet<Tool["status"]> = new Set(["completed", "failed"] as const);
+export const ENDED: ReadonlySet<Tool["status"]> = new Set(["completed", "failed"] as const);
 
 const callOf = ({ seq: _seq, at: _at, type: _type, ...tool }: Extract<ThreadEvent, { type: "tool" }>): Tool => tool;
+
+/** Keeps an agent's form as one block from its request to its end; an end whose request is not here shows the answers it has. */
+function form(out: Block[], forms: Map<string, number>, event: Extract<ThreadEvent, { type: "permission" }>): void {
+  const ended = event.outcome ? (typeof event.outcome === "object" && event.outcome.chosen === "accept" ? "answered" : "skipped") : null;
+  const at = forms.get(event.id);
+  if (event.questions && !event.outcome) {
+    forms.set(event.id, out.length);
+    out.push({ type: "asked", key: `asked:${event.seq}`, questions: event.questions, answers: [], ended, first: event.seq, last: event.seq });
+  } else if (at !== undefined) out[at] = { ...(out[at] as Extract<Block, { type: "asked" }>), answers: event.answers ?? [], ended, last: event.seq };
+  else if (event.answers?.length) out.push({ type: "asked", key: `asked:${event.seq}`, questions: [], answers: event.answers, ended, first: event.seq, last: event.seq });
+}
+
+/** The labels picked and words written in one answer. */
+const said = (a: QuestionAnswer, q?: Question) => [...(a.picked ?? []).map((v) => q?.options?.find((o) => o.value === v)?.label ?? v), ...(a.text ? [a.text] : [])].join(", ");
+
+/** What the user answered, a line for each question answered: the question's short name, and the labels picked and words written. */
+export function answered({ questions, answers }: Pick<Extract<Block, { type: "asked" }>, "questions" | "answers">): string {
+  return answers
+    .map((a) => {
+      const q = questions.find((q) => q.id === a.id);
+      return q ? `${q.header ?? q.text}: ${said(a, q)}` : said(a);
+    })
+    .join("\n");
+}
+
+/** An ended form as the conversation keeps it, a line for each question, answered or not: the question in full, or its short name when it has no words, then the answer; only the answers when the questions are on a page not read. */
+export function recap({ questions, answers }: Pick<Extract<Block, { type: "asked" }>, "questions" | "answers">): string {
+  if (!questions.length) return answers.map((a) => said(a)).join("\n");
+  return questions
+    .map((q) => {
+      const name = q.text.trim().replace(/\s*\n\s*/g, " ") || (q.header ?? "");
+      const a = answers.find((a) => a.id === q.id);
+      return a ? `${name}${/[?？:：]$/.test(name) ? "" : ":"} ${said(a, q)}` : name;
+    })
+    .join("\n");
+}
 
 function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[], start: number): void {
   const tools = state.tools;
@@ -63,10 +105,15 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
     const event = events[i];
     switch (event.type) {
       case "user":
+        joining = null;
+        if (!opens(event, state.turn)) {
+          state.turn ??= event.turn ?? null;
+          out.push({ type: "user", key: `user:${event.seq}`, text: event.text, turn: event.turn ?? null, joined: true });
+          break;
+        }
         out.push({ type: "user", key: `user:${event.seq}`, text: event.text, turn: event.turn ?? null });
         state.since = out.length;
         state.turn = event.turn ?? null;
-        joining = null;
         break;
       case "text": {
         const last = out[out.length - 1];
@@ -85,8 +132,9 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
       case "permission":
       case "tool": {
         joining = null;
+        if (event.type === "permission") form(out, state.forms, event);
         // An agent names a call as it starts, or asks for permission by name first; an update without a title whose call is not here began before these events.
-        const update = event.type === "tool" ? callOf(event) : event.tool;
+        const update = event.type === "tool" ? callOf(event) : state.forms.has(event.id) ? undefined : event.tool;
         const at = update ? tools.get(update.id) : undefined;
         const was = at === undefined ? undefined : (out[at] as Extract<Block, { type: "tool" }>);
         const earlier = at !== undefined && at < state.since;
@@ -106,7 +154,7 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
         break;
       case "plan": {
         let at = out.length - 1;
-        while (at >= 0 && out[at].type !== "user" && out[at].type !== "retry" && out[at].type !== "plan") at--;
+        while (at >= 0 && !isOpener(out[at]) && out[at].type !== "plan") at--;
         const was = out[at];
         if (was?.type === "plan") out[at] = { ...was, steps: event.steps, last: event.seq };
         else out.push({ type: "plan", key: `plan:${event.seq}`, steps: event.steps, first: event.seq, last: event.seq });
@@ -167,21 +215,40 @@ export class BlockCache {
 }
 
 /** The seq a block starts at, which its key ends with. */
-const startSeq = (b: Block): number => Number(b.key.slice(b.key.indexOf(":") + 1));
+export const startSeq = (b: Block): number => Number(b.key.slice(b.key.indexOf(":") + 1));
 type Opener = Extract<Block, { type: "user" | "retry" }>;
-const isOpener = (b: Block): b is Opener => b.type === "user" || b.type === "retry";
+/** The row begins a turn. */
+export const isOpener = (b: Row): b is Opener => (b.type === "user" && !b.joined) || b.type === "retry";
 
-/** The seq to drop the events of `list` before, so that row `k` of the rows shown for it and all below stay as they are: no call loses its start, nor one still running, whose updates are to come. Null when no block can go. A plan is shown before its place in the list and a changes row has none, so the nearest row at or above `k` that shows a block in its place decides. */
+/** The last seq of each call that started others and of all made under it, at any depth. */
+function endsOf(list: readonly Block[]): Map<Block, number> {
+  const latest = new Map<string, Extract<Block, { type: "tool" }>>();
+  const starter = new Map<Block, Block>();
+  const ends = new Map<Block, number>();
+  for (const b of list) {
+    if (b.type !== "tool") continue;
+    const parent = b.tool.parent ? latest.get(b.tool.parent) : undefined;
+    latest.set(b.tool.id, b);
+    if (!parent) continue;
+    starter.set(b, parent);
+    for (let up: Block | undefined = parent; up; up = starter.get(up)) ends.set(up, Math.max(ends.get(up) ?? (up as typeof parent).last, b.last));
+  }
+  return ends;
+}
+
+/** The seq to drop the events of `list` before, so that row `k` of the rows shown for it and all below stay as they are: no call loses its start, nor the one that started it, nor one still running, whose updates are to come. Null when no block can go. A plan is shown before its place in the list and a changes row has none, so the nearest row at or above `k` that shows a block in its place decides. */
 export function trimAt(list: readonly Block[], shown: readonly Row[], k: number): number | null {
   const first = shown.findLast((r, i) => i <= k && r.type !== "plan" && r.type !== "changes") as Block | undefined;
   if (!first) return null;
   const current = list.findLastIndex(isOpener);
+  const ends = endsOf(list);
   let reach = 0;
   let seq: number | null = null;
   for (const [i, b] of list.entries()) {
     if (startSeq(b) > startSeq(first)) break;
     if (i > 0 && b.type !== "plan" && startSeq(b) > reach) seq = startSeq(b);
-    if (b.type === "tool") reach = Math.max(reach, i > current && !ENDED.has(b.tool.status) ? Infinity : b.last);
+    if (b.type === "tool") reach = Math.max(reach, i > current && !ENDED.has(b.tool.status) ? Infinity : ends.get(b) ?? b.last);
+    if (b.type === "asked") reach = Math.max(reach, b.ended ? b.last : Infinity);
   }
   return seq;
 }
@@ -204,13 +271,14 @@ export function rows(list: readonly Block[], before: readonly Row[] = [], { turn
     for (; stop < list.length && !isOpener(list[stop]); stop++) {
       const b = list[stop];
       if (b.type === "plan") plan = b;
-      else out.push(b);
+      else if (b.type !== "asked" || b.ended) out.push(b);
       if (b.type === "tool") called = true;
+      if (b.type === "user") turn ??= b.turn;
       if (b.type === "tool" || b.type === "thought") upTo = b.first;
     }
     if (plan) {
       let at = out.length;
-      while (at > 0 && !isOpener(out[at - 1] as Block) && out[at - 1].type !== "changes" && startSeq(out[at - 1] as Block) > upTo) at--;
+      while (at > 0 && !isOpener(out[at - 1]) && out[at - 1].type !== "changes" && startSeq(out[at - 1] as Block) > upTo) at--;
       out.splice(at, 0, plan);
     }
     if (turn !== null && called) {

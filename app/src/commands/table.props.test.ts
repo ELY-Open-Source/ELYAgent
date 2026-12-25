@@ -9,7 +9,7 @@ test("I66 exhaustive: on each desktop system every pair of commands stored with 
   for (const os of ["windows", "linux", "macos"] as const) {
     const app = await open("./Table.props.fixture.tsx", { width: 400, height: 300, platform: os });
     await app.waitUntil(() => Boolean(app.accessibility("id:found")!.label), { timeout: 60_000 });
-    expect(JSON.parse(app.accessibility("id:found")!.label!)).toEqual({ os, pairs: 276, assigned: 24 * 13, wrong: [] });
+    expect(JSON.parse(app.accessibility("id:found")!.label!)).toEqual({ os, pairs: 406, assigned: 29 * 18, wrong: [] });
     app.dispose();
   }
 }, 120_000);

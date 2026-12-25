@@ -171,3 +171,36 @@ test("I53: a machine an older helper listed without a login counts as another on
   await app.clock!.runFor(500);
   expect([app.shows("text:A-text of main"), app.value("id:composer-input")]).toEqual([true, "half a thought"]);
 });
+
+test("T224: Back to a page of Settings shows it for the machine it was on, though Settings closed meanwhile; once that machine is gone the page is passed over, never shown for another", async () => {
+  const { app, answer, change } = await whole("offline");
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-screen");
+  await app.press("id:settings-tab-agents");
+  await answer();
+  await app.press("id:settings-machine-select");
+  await app.waitFor("id:settings-machine-select:menu");
+  await app.press("id:settings-machine-select:item:1");
+  await answer();
+  await app.waitFor("text:A-agent");
+  await app.press("id:settings-close");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  await app.press(`id:session:${WORK}:s`);
+  await answer();
+  await app.keyboard.press("alt+left");
+  await app.waitFor("id:settings-screen");
+  await app.clock!.runFor(500);
+  await answer();
+  expect([app.shows("text:A-agent"), app.shows("text:L-agent")]).toEqual([true, false]);
+  await app.press("id:settings-close");
+  await app.waitUntil(() => !app.shows("id:settings-screen"));
+  await app.press("id:new-session");
+  await app.clock!.runFor(100);
+  app.clock!.pause();
+  await change();
+  await app.press("id:history-back");
+  await app.clock!.runFor(500);
+  await answer();
+  // The page seen before it, which is of no machine.
+  expect([app.shows("id:settings-page-agents"), app.shows("id:settings-page-appearance")]).toEqual([false, true]);
+});

@@ -5,6 +5,8 @@ import type { At } from "./Menus.props.fixture";
 
 /** Half a cross-fade: under reduced motion a menu comes and goes this long after it is asked to. */
 const SWAP = 75;
+/** With motion a menu is up at once and goes this long after it is asked to. */
+const LEAVE = 120;
 const MENUS = {
   pick: { id: "pick", item: 1, chosen: "pick two", opened: "pick open", retry: "pick retry" },
   goal: { id: "composer-goal", item: 1, chosen: "goal false", opened: null, retry: null },
@@ -44,8 +46,8 @@ for (const reducedMotion of [false, true]) {
       const ask = (up: boolean) => {
         target = up;
         if (up && m.opened) calls.push(m.opened);
-        if (reducedMotion) swap = { at: now + SWAP, up };
-        else [shown, focused] = [up, !up];
+        if (reducedMotion || !up) swap = { at: now + (reducedMotion ? SWAP : LEAVE), up };
+        else [shown, focused, swap] = [true, false, null];
       };
       const drop = () => ([target, shown, swap] = [false, false, null]);
       const run = async (ms: number) => {
@@ -129,3 +131,44 @@ for (const reducedMotion of [false, true]) {
     seen.all();
   });
 }
+
+test("T228: a menu closed and, while it leaves, dropped by a session switch, then opened again stays up: the first way out does not take the new one down", async () => {
+  for (const id of ["pick", "composer-goal", "composer-swarm"]) {
+    const app = await open("./Menus.props.fixture.tsx", { width: 1000, height: 700, platform: "windows", host: {}, clock: {} });
+    app.clock!.pause();
+    await app.press(`id:${id}`);
+    await app.clock!.runFor(300);
+    await app.keyboard.press("escape");
+    await app.clock!.runFor(40);
+    expect([id, "leaving", app.shows(`id:${id}:menu`)]).toEqual([id, "leaving", true]);
+    await app.host.send("at", { key: "b", online: true, off: false, full: true });
+    expect([id, "dropped", app.shows(`id:${id}:menu`)]).toEqual([id, "dropped", false]);
+    await app.press(`id:${id}`);
+    await app.clock!.runFor(300);
+    expect([id, "open again", app.shows(`id:${id}:menu`)]).toEqual([id, "open again", true]);
+  }
+});
+
+test("T228: a menu dropped by a session switch while it leaves does not then put the focus on its button", async () => {
+  for (const id of ["pick", "composer-goal", "composer-swarm"]) {
+    const app = await open("./Menus.props.fixture.tsx", { width: 1000, height: 700, platform: "windows", host: {}, clock: {} });
+    app.clock!.pause();
+    const focused = async () => {
+      await app.keyboard.press("enter");
+      await app.clock!.runFor(300);
+      return app.shows(`id:${id}:menu`);
+    };
+    await app.press(`id:${id}`);
+    await app.clock!.runFor(300);
+    await app.keyboard.press("escape");
+    await app.clock!.runFor(40);
+    await app.host.send("at", { key: "b", online: true, off: false, full: true });
+    await app.clock!.runFor(300);
+    expect([id, "dropped", await focused()]).toEqual([id, "dropped", false]);
+    await app.press(`id:${id}`);
+    await app.clock!.runFor(300);
+    await app.keyboard.press("escape");
+    await app.clock!.runFor(300);
+    expect([id, "closed", await focused()]).toEqual([id, "closed", true]);
+  }
+});

@@ -1,4 +1,4 @@
-import { host, mount, signal, Storage, Text, View } from "nsh";
+import { host, mount, signal, Storage, Text, View, type InputRef } from "nsh";
 import type { AgentInfo } from "../protocol/AgentInfo";
 import type { Attach } from "../protocol/Attach";
 import type { FileEntry } from "../protocol/FileEntry";
@@ -34,6 +34,8 @@ const COMMANDS = [
   { name: "compact", description: "Summarize the conversation" },
 ];
 
+const SENT = [{ seq: 5, text: "first" }, { seq: 9, text: "second\nline two" }, { seq: 12, text: "third" }];
+
 /** How often the composer read a model's name and an attached image's bytes; host `count` shows both, host `counted` attaches the image and gives the agent 50 models. */
 const reads = { names: 0, bytes: 0 };
 const NAMED: AgentInfo[] = [{ ...agent("seeing", true), enabled: { on: true, models: Array.from({ length: 50 }, (_, i) => `m${i}`), manual: [] }, catalog: { current: null, levels: [], models: Array.from({ length: 50 }, (_, i) => ({ id: `m${i}`, get name() { return (reads.names++, `Model ${i}`); } })) } }];
@@ -48,7 +50,22 @@ function App() {
   const lists = signal(0);
   const asked = signal("");
   const machine = signal("m");
-  const state = createComposerState({ store: Storage, machine });
+  /** With `held-store` stored, the stored drafts are read once host `load` says so. */
+  let load = () => {};
+  const asleep = new Promise<void>((done) => (load = done));
+  host.on("load", () => load());
+  const state = createComposerState({ store: { getItem: (k) => Storage.getItem(k), setItem: (k, v) => Storage.setItem(k, v), removeItem: (k) => Storage.removeItem(k), keys: async () => (await Storage.getItem("held-store") ? await asleep : undefined, Storage.keys()) }, machine });
+  /** Host `hold-read` keeps every image read waiting, `read` lets them all go. */
+  let read = () => {};
+  host.on("hold-read", () => {
+    const gate = new Promise<void>((done) => (read = done));
+    const real = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      await gate;
+      return real.call(this);
+    };
+  });
+  host.on("read", () => read());
   const key = signal("m:s");
   host.on("counted", () => (scenario.set("draft"), counted.set(true), state.setChips(key(), [COUNTED])));
   host.on("count", () => count.set(`names:${reads.names} bytes:${reads.bytes}`));
@@ -69,6 +86,17 @@ function App() {
   host.on("unlisted", () => folder.set(null));
   host.on("answer", () => answer());
   Storage.getItem("scenario").then((v) => scenario.set(v ?? ""));
+  let input: InputRef | undefined;
+  host.on<number>("caret", (at) => input!.setSelection(at));
+  const older = signal(false);
+  host.on("older", () => older.set(true));
+  const dir = signal<string | null>(null);
+  const away = signal(false);
+  const branch = signal<string | null>("feature/relay-backoff");
+  host.on<string | null>("branch", (name) => branch.set(name));
+  Storage.getItem("dir").then((v) => dir.set(v));
+  host.on<string>("dir", (path) => dir.set(path));
+  Storage.getItem("away").then((v) => away.set(v !== null));
   const sendKey = signal<SendKey | null>(null);
   Storage.getItem("sendKey").then((v) => sendKey.set(v as SendKey | null));
   const show = (text: string, attach: Attach[]) =>
@@ -96,7 +124,7 @@ function App() {
         goal={() => false}
         swarm={() => false}
         agent={() => (scenario() === "blind" ? "blind" : "seeing")}
-        model={() => "m"}
+        model={() => (scenario().startsWith("long-model") ? "a-model-with-a-rather-long-name-1m" : "m")}
         workflow={() => null}
         agents={() => (counted() ? NAMED : [agent("seeing", true), agent("blind", false)])}
         workflows={() => []}
@@ -110,6 +138,7 @@ function App() {
         }}
         onGoal={() => {}}
         sendKey={sendKey}
+        inputRef={(r) => (input = r)}
         commands={() => (scenario() === "twins" ? [COMMANDS[0], { ...COMMANDS[0], description: "The other one" }, COMMANDS[1]] : COMMANDS)}
         skills={{
           source: folder,
@@ -119,7 +148,10 @@ function App() {
             return scenario() === "skills-slow" && folder() === "A" ? new Promise((done) => (answer = () => done(list))) : Promise.resolve(list);
           },
         }}
-        context={() => (scenario() === "full" ? { used: 190_000, size: 200_000 } : scenario() === "priced" ? { used: 84_000, size: 200_000, cost: { amount: 1.25, unit: "USD" } } : { used: 84_000, size: 200_000 })}
+        place={() => (dir() === null ? null : { dir: dir()!, local: !away() })}
+        branch={() => (dir() === null ? null : branch())}
+        sent={() => (older() ? [{ seq: 1, text: "zeroth" }, { seq: 2, text: "nearly" }, ...SENT] : SENT)}
+        context={() => (scenario() === "full" || scenario() === "full-draft" || scenario() === "long-model-full" ? { used: 190_000, size: 200_000 } : scenario() === "priced" ? { used: 84_000, size: 200_000, cost: { amount: 1.25, unit: "USD" } } : { used: 84_000, size: 200_000 })}
         files={(query) => {
           lists.set(lists() + 1);
           asked.set(query);

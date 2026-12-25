@@ -1,7 +1,8 @@
 import { cleanup, computed, createAnimatedValue, effect, keymap, OffscreenCanvas, Overlay, platform, reduceMotion, setAccessibilityFocus, signal, Text, token, untracked, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import { hairline, tip } from "../settings/controls";
+import { menuUp } from "../ui/escape";
 import { Icon, List } from "../ui/kit";
-import { crossFade, duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
+import { crossFade, duration, slide, tactile } from "../ui/motion";
 import { dim, icon, radius, row, space, type } from "../ui/tokens";
 
 export type PickerItem = {
@@ -374,7 +375,11 @@ export function MenuList(props: MenuListProps) {
   );
 }
 
-/** The open state of a menu that takes its button's place: it fades in with a settle, cross-fades under reduced motion, and closes at once when the session changes, the connection drops or it may no longer be open. */
+/** A menu's way out, in milliseconds, and the scale it grows from and goes back to at its button. */
+export const LEAVE = 120;
+export const GROW = 0.96;
+
+/** The open state of a menu that takes its button's place: it grows from its button and goes back to it, turning around where it is when asked to; it cross-fades under reduced motion, and closes at once when the session changes, the connection drops or it may no longer be open. */
 export function createMenu(props: {
   canOpen: () => boolean;
   onOpen?: () => void;
@@ -413,7 +418,7 @@ export function createMenu(props: {
   const setOpen = (next: boolean) => {
     if (next === target || (next && !props.canOpen())) return;
     target = next;
-    fading(!next && reduceMotion());
+    fading(!next);
     const id = ++moves;
     if (next) props.onOpen?.();
     if (reduceMotion()) {
@@ -424,9 +429,10 @@ export function createMenu(props: {
       return;
     }
     shell.set(1);
-    if (next) reveal.set(0);
-    land(next);
-    if (next) void slide(reveal, 1, duration("sheet"));
+    if (!next) return void slide(reveal, 0, LEAVE).then(() => id === moves && land(false));
+    if (!open()) reveal.set(0);
+    land(true);
+    void slide(reveal, 1, duration("sheet"));
   };
 
   const drop = () => {
@@ -467,7 +473,7 @@ export function createMenu(props: {
     ref: (el: ViewRef | undefined) => (trigger = el),
     side: () => menuSide(spot()),
     reposition: () => void reposition(),
-    /** `read`, kept as it was when the menu closed until its reduced-motion fade ends, so what changes meanwhile does not resize it. */
+    /** `read`, kept as it was when the menu closed until it is gone, so what changes meanwhile does not resize it. */
     hold: <T,>(read: () => T) => {
       const kept = signal<{ at: T } | null>(null);
       holds.push((on) => kept.set(on ? { at: untracked(read) } : null));
@@ -500,9 +506,10 @@ export type MenuPanelProps = {
   onChoose: (value: string) => void;
 };
 
-/** Expanded menu overlay in place of its trigger: it fades in with a nudge from the trigger's side (A54). */
+/** Expanded menu overlay in place of its trigger, growing from the trigger's corner (A54). */
 export function MenuPanel(props: MenuPanelProps) {
   const { menu } = props;
+  menuUp();
   return (
     <Overlay
       anchor={menu.anchor()}
@@ -527,7 +534,8 @@ export function MenuPanel(props: MenuPanelProps) {
           borderColor: hairline(),
           borderRadius: radius.panel,
           opacity: reduceMotion() ? menu.shell : menu.reveal,
-          translate: reduceMotion() ? undefined : [0, nudge(menu.reveal, props.placement === "top" ? NUDGE / 2 : -NUDGE / 2)],
+          scale: reduceMotion() ? undefined : menu.reveal.interpolate({ inputRange: [0, 1], outputRange: [GROW, 1] }),
+          transformOrigin: `${menu.side().align === "end" ? "right" : "left"} ${props.placement === "top" ? "bottom" : "top"}`,
           pointerEvents: menu.closing() ? "none" : "auto",
         }}
       >
@@ -597,7 +605,7 @@ export function MenuButton(props: {
   );
 }
 
-/** Button that opens an opaque menu in its place: the menu fades in with a small settle, and cross-fades under reduced motion. */
+/** Button that opens an opaque menu in its place: the menu grows from it, and cross-fades under reduced motion. */
 export function Picker(props: PickerProps) {
   const present = () => (props.present ? props.present() : true);
   const canOpen = () => present() && !props.disabled() && props.items().length > 0;
@@ -620,9 +628,8 @@ export function Picker(props: PickerProps) {
 
   const choose = (value: string) => {
     if (!menu.wanted()) return;
-    if (reduceMotion()) menu.close();
-    props.onSelect(value);
     menu.close();
+    props.onSelect(value);
   };
 
   const shownItems = menu.hold(() => props.items());

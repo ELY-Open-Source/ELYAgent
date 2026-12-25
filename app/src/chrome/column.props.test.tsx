@@ -18,7 +18,7 @@ test("I69 property: in any desktop window, sidebar and dock width, header, conve
   const app = await open("./Column.props.fixture.tsx", { width: 1000, height: 700, platform: "windows", host: {}, clock: {} });
   await app.waitFor("id:composer-input");
   let turn = 0;
-  const seen = tally("the dock beside", "the dock under the header", "the dock held to its widest", "the queue listed", "the queue folded", "files listed", "files folded", "the menu", "an edited message", "an error", "a sidebar that gives way");
+  const seen = tally("the dock beside", "the dock under the header", "the dock held to its widest", "the queue listed", "the queue folded", "files listed", "files folded", "the menu", "an edited message", "an error", "a sidebar that gives way", "the sidebar folded away for the dock");
   await forAll(40, async (rng, log) => {
     const c = FIRST[turn++] ?? { width: rng.int(720, 1600), height: rng.bool() ? rng.int(480, 640) : rng.int(480, 1000), lines: rng.pick([0, 1, 3, 12]), queue: rng.pick([0, 1, 10]), error: rng.pick([0, 0, 1, 2, 12]), chips: rng.pick([0, 0, 2, 12]), edit: rng.bool(), menu: rng.int(0, 2) === 0 };
     const sidebar = rng.int(220, 420);
@@ -41,6 +41,10 @@ test("I69 property: in any desktop window, sidebar and dock width, header, conve
     if (c.menu) await app.waitFor("id:suggest:src/m0.rs");
     if (dock !== null) await app.press("id:panel-toggle");
     await app.clock!.runFor(600);
+    const folded = !app.shows("id:sidebar");
+    if (folded && rng.bool()) await app.press("id:sidebar-toggle");
+    await app.clock!.runFor(600);
+    seen.saw("the sidebar folded away for the dock", folded && dock !== null && !app.shows("id:sidebar"));
     const box = (id: string) => app.layout(`id:${id}`);
     const [header, flow, composer, row] = [box("header")!, box("flow")!, box("composer")!, box("thread-row")!];
     same(`stacked ${show(header)} ${show(flow)} ${show(composer)}`, [flow.y - (header.y + header.height), composer.y - (flow.y + flow.height), flow.x - header.x, composer.x - header.x, flow.width - header.width, composer.width - header.width], [0, 0, 0, 0, 0, 0]);
@@ -86,7 +90,7 @@ test("I69 property: in any desktop window, sidebar and dock width, header, conve
     seen.saw("the menu", app.shows("id:suggest:src/m0.rs"));
     seen.saw("an edited message", app.shows("id:queue-input:q0"));
     seen.saw("an error", app.shows("id:composer-error"));
-    seen.saw("a sidebar that gives way", box("sidebar")!.width < Number(app.accessibility("id:tree")!.label));
+    seen.saw("a sidebar that gives way", app.shows("id:sidebar") && box("sidebar")!.width < Number(app.accessibility("id:tree")!.label));
     seen.saw("the queue listed", app.shows("id:queue-list"));
     seen.saw("the queue folded", app.shows("id:composer-queue-count"));
     seen.saw("files listed", app.shows("id:composer-attachments"));
@@ -106,7 +110,7 @@ test("I69 property: at any window width and for any names, the row's buttons are
     const shape = async () => {
       const [width, machine, folder] = [turn++ === 0 ? 720 : rng.int(720, 1500), name(rng), dir(rng)];
       log.push(`${width} wide, machine ${machine.length}, folder ${folder.length}`);
-      await app.setViewport(width, 720);
+      await app.setViewport(width, 500);
       await app.host.send("rename", machine);
       await app.host.send("dir", folder);
       await app.clock!.runFor(400);

@@ -31,6 +31,7 @@ function Fixture() {
     <View>
       <Text testID="probe">{`reconnects:${reconnects()}`}</Text>
       <Text>{`reads:${shownReads()}`}</Text>
+      <Text>{`stuck:${launcher.stuck()}`}</Text>
     </View>
   );
 }

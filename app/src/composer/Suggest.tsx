@@ -5,6 +5,7 @@ import type { FileEntry } from "../protocol/FileEntry";
 import type { FileMatches } from "../protocol/FileMatches";
 import type { SkillEntry } from "../protocol/SkillEntry";
 import { hairline, rowFocus, rowHover } from "../settings/controls";
+import { menuUp } from "../ui/escape";
 import { Spinner } from "../ui/kit";
 import { duration, fade, nudge, slide } from "../ui/motion";
 import { row, space, type } from "../ui/tokens";
@@ -188,6 +189,7 @@ export function Suggest(props: {
   /** On a tight screen, or a desktop window too short for the heading, the menu drops its heading. */
   compact: () => boolean;
 }) {
+  menuUp();
   const kind = untracked(() => props.trigger().kind);
   const listed = signal<{ entries: readonly FileEntry[] } | "loading" | "failed">(kind === "file" ? "loading" : { entries: [] });
   let asked = 0;

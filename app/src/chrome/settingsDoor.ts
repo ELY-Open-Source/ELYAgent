@@ -17,7 +17,11 @@ export function createSettingsDoor(deps: { desktop: boolean; machine: () => stri
     settingsMachine.set(null);
     settings.close(restoreFocus ? refocus : undefined, immediate);
   };
-  const openPage = (tab: SettingsTab) => (settings.wanted() ? settings.select(tab) : settings.show(tab));
+  const openPage = (tab: SettingsTab, machine: string | null = null) => {
+    if (machine !== null) settingsMachine.set(machine);
+    if (settings.wanted()) settings.select(tab);
+    else settings.show(tab);
+  };
   const openConnectionSettings = () => {
     openPage("connection");
     if (!deps.desktop) settingsPageOpen.set(true);

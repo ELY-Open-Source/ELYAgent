@@ -2,10 +2,10 @@ import { expect, test } from "nsh/test";
 import { headAfter, NO_HEAD } from "../net/core";
 import { forAll } from "../prop";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
-import { BlockCache, blocks, rows, trimAt, type Row } from "./model";
+import { BlockCache, blocks, isOpener, rows, trimAt, type Row } from "./model";
 
 /** What a thread is made of, one symbol each; a turn's number is how many the thread has opened by then. */
-const SYMBOLS = ["user", "retry", "text", "thought", "tool-open", "tool-done", "plan", "running"] as const;
+const SYMBOLS = ["user", "retry", "text", "thought", "tool-open", "tool-done", "plan", "running", "joined"] as const;
 const LENGTH = 5;
 
 function thread(code: number): ThreadEvent[] {
@@ -23,6 +23,7 @@ function thread(code: number): ThreadEvent[] {
       "tool-open": () => ({ type: "tool", id: "x", ...(called ? {} : { title: "Edit" }), kind: "edit", status: "pending" }),
       "tool-done": () => ({ type: "tool", id: "x", status: "completed" }),
       plan: () => ({ type: "plan", steps: [{ content: `p${seq}`, status: "pending" }] }),
+      joined: () => ({ type: "user", text: "j", joined: true, ...(turn ? { turn } : {}) }),
       running: () => ({ type: "status", status: "running", ...(turn ? { turn } : {}) }),
     }[kind]();
     called = kind === "tool-open" || (called && kind !== "user" && kind !== "retry");
@@ -38,7 +39,7 @@ function changesOf(list: readonly Row[]): [number, string][] {
   for (const r of list) {
     if (r.type === "tool") tools.push(r.first);
     else if (r.type === "changes") out.push(...tools.map((t): [number, string] => [t, r.key]));
-    else if (r.type === "user" || r.type === "retry") tools = [];
+    else if (isOpener(r)) tools = [];
   }
   return out;
 }
@@ -74,7 +75,7 @@ test("I59 exhaustive: in every thread of up to 5 events, however it is split in 
       expect([k, left.slice(left.length - (shown.length - k))]).toEqual([k, shown.slice(k)]);
     });
   });
-  // 8 kinds of event in 1 to 5 places, each thread met once.
-  expect([code, seen.size]).toEqual([37_448, 8 + 64 + 512 + 4_096 + 32_768]);
+  // 9 kinds of event in 1 to 5 places, each thread met once.
+  expect([code, seen.size]).toEqual([66_429, 9 + 81 + 729 + 6_561 + 59_049]);
   expect(cuts > 1000).toBe(true);
 }, 300_000);

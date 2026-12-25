@@ -10,12 +10,18 @@ export type ComposerState = {
   draft: (key: string) => string;
   /** Puts the stored draft of `key` back when `key` has none in memory and no send holds it. */
   restore: (key: string) => void;
+  /** The stored drafts are read: before that a change to a draft would take the place of the stored one. */
+  loaded: () => boolean;
+  /** Settles once they are. */
+  whenLoaded: Promise<void>;
   /** Drops the text of `key` from memory only; its stored draft stays. */
   forget: (key: string) => void;
   /** Writes every draft change still waiting for its 400 ms. */
   flushAll: () => Promise<void>;
   /** Sets the draft and drops each file or folder the "@" menu wrote that it no longer names, so a reference deleted from the text never comes back. */
   setDraft: (key: string, value: string) => void;
+  /** Rewrites the draft `key` once what is stored of it is read, so that nothing stored is lost; not when the draft is gone by then. */
+  append: (key: string, make: (draft: string) => string) => Promise<void>;
   /** Changes with each new draft text or set of file references; `clearDraftIf` clears the draft in memory only while it is unchanged. */
   draftGen: (key: string) => number;
   clearDraftIf: (key: string, gen: number) => void;
@@ -56,8 +62,10 @@ export type ComposerState = {
   /** Why images were not added, in order, until the next pick or send. */
   chipErrors: (key: string) => readonly string[];
   setChipErrors: (key: string, next: readonly string[]) => void;
-  /** Starts a photo pick for `key`: `live` turns false once the key is pruned, and `end` forgets the pick. */
-  beginPick: (key: string) => { live: () => boolean; end: () => void };
+  /** Starts a photo pick for `key`, which follows its draft to the one that takes over its attachments (`renew`): `live` turns false once the key is pruned, and `end` forgets the pick. */
+  beginPick: (key: string) => { key: () => string; live: () => boolean; end: () => void };
+  /** Images or files are being read for `key`: a send now would leave them to the next message. */
+  picking: (key: string) => boolean;
 };
 
 /** A queued message being edited: its text now and when the edit began. */
@@ -95,7 +103,9 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
   const stopErrors = signal<ReadonlyMap<string, StopError>>(new Map());
   const chips = signal<ReadonlyMap<string, readonly Chip[]>>(new Map());
   const chipErrors = signal<ReadonlyMap<string, readonly string[]>>(new Map());
-  const picks = new Map<string, Set<{ dead: boolean }>>();
+  const picks = new Map<string, Set<{ key: string; dead: boolean }>>();
+  const pickRev = signal(0);
+  const picksMoved = () => untracked(() => pickRev.set(pickRev() + 1));
   const saved = new Map<string, Stored>();
   const savedRev = signal(0);
   /** Writes per stored draft since start. */
@@ -107,7 +117,8 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
   const held = new Map<string, { sk: string; n: number }>();
   /** Where each draft in memory was last stored or read from: a new-session draft keeps its stored copy on the machine it was typed on until the next edit moves it. */
   const origin = new Map<string, string>();
-  let loaded = false;
+  const loaded = signal(!persist);
+  let read = Promise.resolve();
   const home = (key: string) => {
     if (!key.startsWith("new:")) return `draft:${key}`;
     const m = persist?.machine();
@@ -134,7 +145,7 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     }
   };
   if (persist) {
-    void (async () => {
+    read = (async () => {
       for (const sk of await persist.store.keys()) {
         if (!sk.startsWith("draft:")) continue;
         if (!touched.has(sk)) known.add(sk);
@@ -144,7 +155,7 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     })()
       .catch((e: unknown) => console.error(`composer: listing drafts failed: ${e}`))
       .finally(() => {
-        loaded = true;
+        loaded.set(true);
         for (const [prefix, live] of lists) sweep(prefix, live);
         savedRev.set(savedRev() + 1);
       });
@@ -248,12 +259,13 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
   const prunePrefix = (prefix: string, keep?: ReadonlySet<string>) => {
     if (persist && keep) {
       lists.set(prefix, keep);
-      if (loaded) sweep(prefix, keep);
+      if (untracked(loaded)) sweep(prefix, keep);
     }
     const drop = (key: string) => key.startsWith(prefix) && (!keep || !keep.has(key));
     for (const key of untracked(chips).keys()) if (drop(key)) putChips(key, []);
     for (const key of untracked(chipErrors).keys()) if (drop(key)) put(chipErrors, key, null);
     for (const [key, list] of picks) if (drop(key)) for (const p of list) p.dead = true;
+    picksMoved();
     for (const key of [...gens.keys()]) if (drop(key)) gens.delete(key);
     for (const key of [...origin.keys()]) if (drop(key)) origin.delete(key);
     for (const key of untracked(drafts).keys()) if (drop(key)) put(drafts, key, null);
@@ -264,17 +276,54 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     const at = from && origin.get(from.key);
     /** The draft's text is stored on another machine now: a cleared or sent text leaves its place in `origin` but nothing there. */
     const apart = from && at && at !== sk && saved.get(at)?.text === (untracked(drafts).get(from.key) ?? "");
-    const list = from && !apart && sk === `draft:${from.machine}:new` && !untracked(sending.held).has(from.key) ? untracked(chips).get(from.key) : undefined;
-    if (from && list) {
-      put(chips, from.key, null);
-      put(chips, to, list);
+    if (from && !apart && sk === `draft:${from.machine}:new` && !untracked(sending.held).has(from.key)) {
+      const list = untracked(chips).get(from.key);
+      if (list) {
+        put(chips, from.key, null);
+        put(chips, to, list);
+      }
+      const reading = picks.get(from.key);
+      if (reading && from.key !== to) {
+        picks.delete(from.key);
+        for (const p of reading) p.key = to;
+        picks.set(to, new Set([...(picks.get(to) ?? []), ...reading]));
+      }
     }
     prunePrefix("new:", new Set([to]));
   };
 
+  const beginPick: ComposerState["beginPick"] = (key) => {
+    const p = { key, dead: false };
+    const list = picks.get(key) ?? new Set();
+    picks.set(key, list.add(p));
+    picksMoved();
+    return {
+      key: () => p.key,
+      live: () => !p.dead,
+      end: () => {
+        const list = picks.get(p.key);
+        list?.delete(p);
+        if (!list?.size) picks.delete(p.key);
+        picksMoved();
+      },
+    };
+  };
+  const append: ComposerState["append"] = async (key, make) => {
+    const pick = beginPick(key);
+    try {
+      await read;
+      if (!pick.live()) return void console.error(`composer: what was to go into the draft of ${key} is not added, the draft is gone`);
+      restore(pick.key());
+      setDraft(pick.key(), make(untracked(drafts).get(pick.key()) ?? ""));
+    } finally {
+      pick.end();
+    }
+  };
   return {
     draft: (key) => drafts().get(key) ?? "",
     restore,
+    loaded,
+    whenLoaded: read,
     forget: (key) =>
       untracked(() => {
         origin.delete(key);
@@ -323,17 +372,11 @@ export function createComposerState(persist?: { store: DraftStore; machine: () =
     setChips,
     chipErrors: (key) => chipErrors().get(key) ?? [],
     setChipErrors: (key, next) => put(chipErrors, key, next.length ? next : null),
-    beginPick: (key) => {
-      const p = { dead: false };
-      const list = picks.get(key) ?? new Set();
-      picks.set(key, list.add(p));
-      return {
-        live: () => !p.dead,
-        end: () => {
-          list.delete(p);
-          if (!list.size) picks.delete(key);
-        },
-      };
+    append,
+    beginPick,
+    picking: (key) => {
+      pickRev();
+      return [...(picks.get(key) ?? [])].some((p) => !p.dead);
     },
   };
 }

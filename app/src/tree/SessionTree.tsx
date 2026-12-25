@@ -16,6 +16,8 @@ import {
   windowSize,
   type AnimatedValue,
   type JSX,
+  type PressEvent,
+  type ScrollRef,
   type Signal,
   type ViewRef,
 } from "nsh";
@@ -23,17 +25,23 @@ import { Menu, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { failureText } from "../panel/files";
 import { PR_STATE_KEY } from "../panel/GitBar";
+import { workerState } from "../panel/model";
 import type { Session } from "../protocol/Session";
+import type { DeleteTarget } from "../session/DeleteDialog";
 import type { Update } from "../protocol/Update";
-import { hairline } from "../settings/controls";
+import { hairline, IconKey } from "../settings/controls";
+import { jumps } from "../commands/jump";
 import { escapeLayer } from "../ui/escape";
 import { Highlight, type Spot } from "../ui/highlight";
 import { ContextMenu, Icon, Input, MenuItem } from "../ui/kit";
 import { Breath } from "../ui/running";
 import { duration, fade, press, slide, tactile } from "../ui/motion";
-import { dim, icon, row as rows, space, type } from "../ui/tokens";
+import { dim, icon, space, type } from "../ui/tokens";
+import { createPicked, PickedBar } from "./picked";
+import { body, box, CTRL_H, FolderRow, line, lit, MachineRow, MoreRow, NeedsPill, R, ROW_H, SectionRow, small, wash, type Kind } from "./Rows";
+import { Swipe } from "./Swipe";
 import { SkippedNotice, type SkippedOn } from "./Notice";
-import { ago, canCreate as canCreateOn, entering, isSelected, keepRows, ROW, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, rowFit, TITLE_MIN, treeLine, unread, type MachineSessions, type SidebarRow, type ThreadSelection } from "./model";
+import { ago, canCreate as canCreateOn, dayStarts, entering, hold, isSelected, keepRows, MORE_KEY, rowState, SECTION_KEY, sidebarRows, STATE_KEY, stateKey, rowFit, TITLE_MIN, treeLine, unread, type Held, type MachineSessions, type SidebarRow, type ThreadSelection, type TreeView } from "./model";
 
 export type SessionTreeProps = {
   machines: () => readonly MachineSessions[];
@@ -46,9 +54,11 @@ export type SessionTreeProps = {
   /** The New session shortcut's label, shown on the key. */
   newKey?: () => string | null;
   /** Desktop session delete trigger (hover or keyboard focus); opens confirmation in the caller. */
-  onDelete?: (target: { machine: string; session: Session }) => void;
+  onDelete?: (target: DeleteTarget) => void;
   /** Pins, renames or archives a session; a rejection shows Core's reason over the list. */
   onUpdate?: (target: { machine: string; session: string }, change: Omit<Update, "session">) => Promise<void>;
+  /** How the sessions are grouped, and the key beside the search that turns it. */
+  view?: { now: () => TreeView; set: (next: TreeView) => void };
   onSettings?: () => void;
   /** Settings is open over this sidebar: the tree locks and fades out with it. */
   settingsOpen?: () => boolean;
@@ -67,136 +77,23 @@ export type SessionTreeProps = {
   automations?: { open: () => boolean; onOpen: () => void; unread: () => boolean; running: () => boolean; count: () => number };
   /** The machine card under the list. */
   footer?: () => JSX.Element | null;
+  /** While true the first sessions show the digits that open them (`TreeControls.jumps`) where their rows end. */
+  numbered?: () => boolean;
+  /** A command of the user's has this digit, so it opens no session. */
+  taken?: (n: number) => boolean;
   /** Runs of automations stay out of folder groups. */
   run?: (machine: string, session: Session) => boolean;
 };
 
-type Kind<K extends SidebarRow["kind"]> = Extract<SidebarRow, { kind: K }>;
-
-const R = space(1);
 const MINUTE = 60_000;
-const ROW_H = platform.desktop ? ROW : space(11);
 /** The list looks again which rows are in view each time it scrolls past this much. */
 const STEP = 8 * ROW_H;
-const CTRL_H = platform.desktop ? rows.control : space(11);
-const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
-const line = (height: number, pad = 0) =>
-  ({ height, marginTop: pad, flexDirection: "row", alignItems: "center", gap: space(2), paddingHorizontal: space(2), borderRadius: R }) as const;
-/** A hovered row's fill: half the selection's, so a hovered row never reads as the selected one. */
-const wash = () => `${token("muted").slice(0, 7)}80`;
-const lit = () => token("muted");
-const body = { fontSize: type.body.size, lineHeight: type.body.line } as const;
-const small = { fontSize: type.small.size, lineHeight: type.small.line } as const;
 /** The tree line's x: the folder chevron's middle. */
 const STEM = space(2) + icon.box / 2;
 
 function since(active: number, now: number): string {
   const was = ago(active, now);
   return was.key === "time.ago.now" ? t(was.key) : t(was.key, { n: was.n });
-}
-
-function MachineRow(props: { row: () => Kind<"machine"> }) {
-  const machine = () => props.row().machine;
-  return (
-    <View
-      testID={`machine:${machine().id}`}
-      role="header"
-      accessibilityLabel={machine().online ? machine().name : `${machine().name}, ${t("conn.offline")}`}
-      style={{ ...line(ROW_H, props.row().pad), opacity: machine().online ? 1 : dim }}
-    >
-      <Text class="text-foreground" style={{ ...body, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.bodyStrong.weight }}>
-        {machine().name}
-      </Text>
-    </View>
-  );
-}
-
-const SECTION_LABEL = { inbox: "tree.inbox", archived: "tree.archived" } as const;
-
-/** The head of Needs attention, or of Archived, which folds and unfolds its sessions. */
-function SectionRow(props: { row: () => Kind<"section">; onToggle: (key: string) => void }) {
-  const label = () => t(SECTION_LABEL[props.row().section]);
-  const archived = () => props.row().section === "archived";
-  return (
-    <View
-      testID={props.row().key}
-      role={archived() ? "button" : "header"}
-      accessibilityLabel={label()}
-      accessibilityState={archived() ? { expanded: props.row().open } : undefined}
-      focusable={archived()}
-      onPress={archived() ? () => props.onToggle(props.row().key) : undefined}
-      hoverStyle={archived() ? { backgroundColor: wash() } : undefined}
-      activeStyle={archived() ? { opacity: 0.78 } : undefined}
-      focusVisibleStyle={{ backgroundColor: lit() }}
-      style={{ ...line(ROW_H, props.row().pad), ...tactile("background-color, opacity") }}
-    >
-      <View style={{ ...box, rotate: archived() && !props.row().open ? "-90deg" : "0deg", opacity: archived() ? 1 : 0 }}>
-        <Icon glyph="chevronDown" size="small" variant="muted" />
-      </View>
-      <Text class="text-muted-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
-        {label()}
-      </Text>
-    </View>
-  );
-}
-
-type FolderProps = {
-  row: () => Kind<"folder">;
-  onToggle: (key: string) => void;
-  onNew: (at: { machine: string; dir: string }) => void;
-};
-
-function FolderRow(props: FolderProps) {
-  const key = () => props.row().key;
-  const online = () => props.row().machine.online;
-  const near = signal(false);
-  const inside = signal(false);
-  const plus = () => (platform.desktop ? near() || inside() : online());
-  return (
-    <View
-      testID={key()}
-      onMouseEnter={() => near.set(true)}
-      onMouseLeave={() => near.set(false)}
-      onFocusIn={() => inside.set(true)}
-      onFocusOut={() => inside.set(false)}
-      hoverStyle={online() ? { backgroundColor: wash() } : undefined}
-      style={{ ...line(ROW_H, props.row().pad), paddingHorizontal: 0, gap: 0, opacity: online() ? 1 : dim, ...tactile("background-color, opacity") }}
-    >
-      <View
-        testID={`${key()}:toggle`}
-        role="button"
-        accessibilityLabel={props.row().label}
-        accessibilityState={{ expanded: props.row().open, disabled: !online() }}
-        disabled={!online()}
-        focusable={online()}
-        onPress={() => props.onToggle(key())}
-        activeStyle={online() ? { opacity: 0.78 } : undefined}
-        focusVisibleStyle={{ backgroundColor: lit() }}
-        style={{ ...line(ROW_H), flex: 1, minWidth: 0, ...tactile("background-color, opacity") }}
-      >
-        <View style={{ ...box, rotate: props.row().open ? "0deg" : "-90deg" }}>
-          <Icon glyph="chevronDown" size="small" variant="muted" />
-        </View>
-        <Text class="text-muted-foreground" style={{ ...small, flex: 1, minWidth: 0, numberOfLines: 1, fontWeight: type.smallStrong.weight }}>
-          {props.row().label}
-        </Text>
-      </View>
-      <View
-        testID={`${key()}:new`}
-        role="button"
-        accessibilityLabel={t("tree.folder.new", { folder: props.row().label })}
-        disabled={!online()}
-        focusable={online()}
-        hitSlop={platform.desktop ? undefined : 10}
-        onPress={() => props.onNew({ machine: props.row().machine.id, dir: props.row().dir })}
-        activeStyle={online() ? press() : undefined}
-        focusVisibleStyle={{ backgroundColor: lit() }}
-        style={{ ...box, marginRight: space(2), borderRadius: R, opacity: plus() ? 1 : 0, ...tactile("background-color, opacity, transform") }}
-      >
-        <Icon glyph="plus" size="small" variant="muted" />
-      </View>
-    </View>
-  );
 }
 
 type ThreadProps = {
@@ -209,6 +106,8 @@ type Change = Omit<Update, "session">;
 /** What the command palette runs in the sidebar: open the search, rename a row in place, pin or archive with errors shown over the list. */
 export type TreeControls = {
   search: () => void;
+  /** The list's first sessions from the top, which Ctrl/Cmd and a digit open. */
+  jumps: () => ThreadSelection[];
   /** Whether the session's row is on the list now, and the list takes changes: renaming needs the row. */
   shows: (machine: string, session: string) => boolean;
   rename: (machine: string, session: string) => void;
@@ -220,7 +119,15 @@ function SessionRow(
     row: () => Kind<"session">;
     now: () => number;
     renaming: Signal<string | null>;
-    onDelete?: (target: { machine: string; session: Session }) => void;
+    /** The digit that opens this session, while the digits show. */
+    digit: (own: string) => number | null;
+    /** On a phone, the row whose keys a drag left bared. */
+    swiped: Signal<string | null>;
+    /** Whether the row is one of several picked, and what a press on it and its menu then do. */
+    picked: (own: string) => boolean;
+    onPick: (own: string, e: PressEvent) => boolean;
+    pickedActions: () => { label: string; run: () => void }[];
+    onDelete?: (target: DeleteTarget) => void;
     onUpdate?: (target: { machine: string; session: string }, change: Change) => void;
   },
 ) {
@@ -238,7 +145,8 @@ function SessionRow(
   };
   const stateText = () => t(stateKey(session()));
   const when = () => since(session().active, props.now());
-  const trail = () => flag() ?? when();
+  const digit = computed(() => props.digit(id()));
+  const trail = () => (digit() !== null ? String(digit()) : (flag() ?? when()));
   const fresh = () => unread(session()) && !chosen();
   const near = signal(false);
   const inside = signal(false);
@@ -248,6 +156,7 @@ function SessionRow(
   const width = signal(0);
   const prText = () => (session().pr ? t("git.pr.number", { n: session().pr!.number }) : null);
   const fit = computed(() => rowFit(width(), { pr: prText(), pinned: Boolean(session().pinned), trail: trail() }));
+  const picked = computed(() => props.picked(id()));
   const editing = computed(() => props.renaming() === key());
   const draft = signal("");
   const label = () => {
@@ -318,12 +227,12 @@ function SessionRow(
         desktopAvailable
           ? (e) => {
               if (!menus()) return;
-              void Menu.popup(actions().map((a) => ({ label: a.label, onSelect: a.run })), e.pagePosition);
+              void Menu.popup((picked() ? props.pickedActions() : actions()).map((a) => ({ label: a.label, onSelect: a.run })), e.pagePosition);
             }
           : undefined
       }
-      hoverStyle={online() ? { backgroundColor: wash() } : undefined}
-      style={{ ...line(ROW_H), paddingHorizontal: 0, gap: 0, position: "relative", opacity: online() ? 1 : dim, ...tactile("background-color, opacity") }}
+      hoverStyle={online() && !picked() ? { backgroundColor: wash() } : undefined}
+      style={{ ...line(ROW_H), ...(picked() ? { backgroundColor: lit() } : null), paddingHorizontal: 0, gap: 0, position: "relative", opacity: online() ? 1 : dim, ...tactile("background-color, opacity") }}
     >
       <View
         testID={`session:${id()}`}
@@ -331,8 +240,8 @@ function SessionRow(
         disabled={!online()}
         focusable={online() && !editing()}
         accessibilityLabel={label()}
-        accessibilityState={{ disabled: !online(), selected: chosen() }}
-        onPress={editing() ? undefined : () => props.onSelect({ machine: machine().id, session: session().id, thread: "main" })}
+        accessibilityState={{ disabled: !online(), selected: chosen() || picked() }}
+        onPress={editing() ? undefined : (e) => props.swiped() !== null ? props.swiped.set(null) : !props.onPick(id(), e) && props.onSelect({ machine: machine().id, session: session().id, thread: "main" })}
         onLongPress={!desktopAvailable && menus() ? () => held.set(true) : undefined}
         activeStyle={online() ? { opacity: 0.78 } : undefined}
         focusVisibleStyle={{ backgroundColor: lit() }}
@@ -340,9 +249,13 @@ function SessionRow(
         style={{ ...line(ROW_H), flex: 1, minWidth: 0, ...tactile("background-color, opacity") }}
       >
         <View accessibilityElementsHidden={true} importantForAccessibility="no-hide-descendants" style={box}>
-          <View style={{ marginLeft: space(2) }}>
-            {online() && state() === "running" ? <Breath testID={`breath:${id()}`} /> : null}
-          </View>
+          {picked() ? (
+            <View testID={`picked:${id()}`} class="text-foreground" style={box}>
+              <Icon glyph="check" size="small" variant="current" label={null} />
+            </View>
+          ) : (
+            <View style={{ marginLeft: space(2) }}>{online() && state() === "running" ? <Breath testID={`breath:${id()}`} /> : null}</View>
+          )}
         </View>
         <View testID={`title:${id()}`} style={{ flex: 1, minWidth: TITLE_MIN, overflow: "hidden", flexDirection: "row", alignItems: "center", gap: space(1) }}>
           {title()}
@@ -366,7 +279,7 @@ function SessionRow(
         ) : null}
         <Text
           testID={`trail:${id()}`}
-          class={flag() !== null ? "text-foreground" : "text-muted-foreground"}
+          class={flag() !== null || digit() !== null ? "text-foreground" : "text-muted-foreground"}
           style={{
             ...small,
             flexShrink: 1,
@@ -422,7 +335,11 @@ function SessionRow(
       disabled={!menus()}
       open={held()}
       onOpenChange={(e) => held.set(e.open)}
-      trigger={row}
+      trigger={
+        <Swipe id={id()} own={key()} swiped={props.swiped} enabled={() => menus() && !editing() && !held()} actions={() => actions().filter((a) => a.id === "pin" || a.id === "archive")}>
+          {row}
+        </Swipe>
+      }
       popupClass="bg-card"
       grabber
     >
@@ -443,6 +360,8 @@ function WorkerRow(props: ThreadProps & { row: () => Kind<"worker"> }) {
   const session = () => props.row().session;
   const online = () => machine().online;
   const chosen = computed(() => props.lit() && isSelected(props.selected(), machine().id, session().id, role()));
+  /** What it does now; an offline machine's Workers are not known to. */
+  const state = () => workerState(session().workers?.find((w) => w.role.name === role()), online());
   const text = () => (
     <Text
       class={chosen() && online() ? "text-foreground" : "text-muted-foreground"}
@@ -457,7 +376,7 @@ function WorkerRow(props: ThreadProps & { row: () => Kind<"worker"> }) {
       role="button"
       disabled={!online()}
       focusable={online()}
-      accessibilityLabel={online() ? role() : `${role()}, ${t("conn.offline")}`}
+      accessibilityLabel={[role(), ...(state() ? [t(`panel.worker.${state()!}`)] : []), ...(online() ? [] : [t("conn.offline")])].join(", ")}
       accessibilityState={{ disabled: !online(), selected: chosen() }}
       onPress={() => props.onSelect({ machine: machine().id, session: session().id, thread: role() })}
       hoverStyle={{ backgroundColor: wash() }}
@@ -468,13 +387,19 @@ function WorkerRow(props: ThreadProps & { row: () => Kind<"worker"> }) {
       <View testID={`worker-title:${machine().id}:${session().id}:${role()}`} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
         {text()}
       </View>
+      {state() === "running" ? <Breath testID={`worker-breath:${machine().id}:${session().id}:${role()}`} /> : null}
+      {state() === "waiting" ? (
+        <Text class="text-muted-foreground" style={{ ...small, flexShrink: 0, numberOfLines: 1 }}>
+          {t("panel.worker.waiting")}
+        </Text>
+      ) : null}
     </View>
   );
 }
 
 /** The sidebar: New session and Search on top, the sessions of each machine by folder in between, Settings at the bottom; the selection's fill flows between rows. */
 export function SessionTree(props: SessionTreeProps) {
-  const collapsed = signal<ReadonlySet<string>>(new Set([SECTION_KEY.archived]));
+  const collapsed = signal<ReadonlySet<string>>(new Set([SECTION_KEY.archived, SECTION_KEY.older, MORE_KEY]));
   const renaming = signal<string | null>(null);
   const updateError = signal<string | null>(null);
   const now = signal(Date.now());
@@ -488,7 +413,11 @@ export function SessionTree(props: SessionTreeProps) {
   const folded = signal<ReadonlySet<string>>(new Set());
   const shut = () => (query() ? folded : collapsed);
 
-  const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H, props.run));
+  const held = computed<Held | null>((prev) => hold(prev ?? null, props.machines(), props.selected(), props.run), { equals: (a, b) => a?.own === b?.own && a?.place === b?.place });
+  const byTime = () => props.view?.now() === "time";
+  const days = computed(() => (byTime() ? dayStarts(now()) : null), { equals: (a, b) => a?.[0] === b?.[0] });
+  const model = computed(() => sidebarRows(props.machines(), props.selected(), shut()(), query(), ROW_H, props.run, held(), days()));
+  const digits = computed(() => (props.numbered?.() ? new Map<string, number>(jumps(model().rows).flatMap((s, i) => (props.taken?.(i + 1) ? [] : [[`${s.machine}:${s.session}`, i + 1] as const]))) : null));
   /** Where each row starts in the list, and the rows the latest change brought. */
   const places = computed<{ at: ReadonlyMap<string, number>; added: ReadonlySet<string> }>((prev) => {
     const at = new Map<string, number>();
@@ -506,6 +435,10 @@ export function SessionTree(props: SessionTreeProps) {
   const view = signal({ top: 0, height: untracked(windowSize).height }, { equals: (a, b) => a.top === b.top && a.height === b.height });
   /** How tall what scrolls above the rows is. */
   const lead = signal(0);
+  const scrolled = signal(0);
+  let list: ScrollRef | undefined;
+  /** The sessions that need the user are all above the view. */
+  const passed = computed(() => model().needs.n > 0 && scrolled() >= lead() + model().needs.end);
   /** The row that holds the keyboard focus stays while it is scrolled away, as one being renamed does. */
   const focused = signal<string | null>(null);
   /** The rows in view and a view's height either way. */
@@ -613,7 +546,7 @@ export function SessionTree(props: SessionTreeProps) {
     if (!locked()) props.onNew(at);
   };
   const remove = props.onDelete
-    ? (target: { machine: string; session: Session }) => {
+    ? (target: DeleteTarget) => {
         if (!locked()) props.onDelete?.(target);
       }
     : undefined;
@@ -629,9 +562,24 @@ export function SessionTree(props: SessionTreeProps) {
     : undefined;
   props.controls?.({
     search,
+    jumps: () => jumps(model().rows),
     shows: (machine, session) => !locked() && model().rows.some((r) => r.key === `session:${machine}:${session}`),
     rename: (machine, session) => renaming.set(`session:${machine}:${session}`),
     update: (target, change) => update?.(target, change),
+  });
+  const picked = createPicked({
+    rows: () => model().rows,
+    open: () => (props.selected() ? `${props.selected()!.machine}:${props.selected()!.session}` : null),
+    locked,
+    online: (id) => props.machines().some((m) => m.machine.id === id && m.machine.online),
+    update: props.onUpdate,
+    onError: (reason) => updateError.set(reason),
+    onDelete: remove,
+  });
+  const swiped = signal<string | null>(null);
+  effect(() => {
+    const key = swiped();
+    if (key !== null && !model().rows.some((r) => r.key === key)) swiped.set(null);
   });
   const threadProps = { selected: props.selected, lit: () => props.lit?.() ?? true, onSelect: pick };
 
@@ -707,6 +655,7 @@ export function SessionTree(props: SessionTreeProps) {
             {props.automations.unread() ? <View testID="automations-unread" class="bg-accent" style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0 }} /> : null}
           </View>
         ) : null}
+        <View>
         <View
           ref={(r) => (searchRow = r)}
           testID="search"
@@ -717,7 +666,7 @@ export function SessionTree(props: SessionTreeProps) {
           hoverStyle={searching() ? undefined : { backgroundColor: wash() }}
           activeStyle={searching() ? undefined : { backgroundColor: lit() }}
           focusVisibleStyle={{ backgroundColor: lit() }}
-          style={{ ...line(CTRL_H), opacity: searchShown, ...tactile("background-color") }}
+          style={{ ...line(CTRL_H), ...(props.view && !searching() ? { paddingRight: space(10) } : null), opacity: searchShown, ...tactile("background-color") }}
         >
           <View
             testID="search-frame"
@@ -749,6 +698,12 @@ export function SessionTree(props: SessionTreeProps) {
             </Text>
           )}
         </View>
+        {props.view && !searching() ? (
+          <View style={{ position: "absolute", right: 0, top: (CTRL_H - space(8)) / 2, opacity: newShown }}>
+            <IconKey testID="tree-view" glyph={byTime() ? "folder" : "menu"} label={t(byTime() ? "tree.view.folders" : "tree.view.time")} onPress={() => props.view!.set(byTime() ? "folders" : "time")} />
+          </View>
+        ) : null}
+        </View>
       </View>
       {noticeRow()}
       {updateError() !== null ? (
@@ -758,11 +713,17 @@ export function SessionTree(props: SessionTreeProps) {
           </Text>
         </View>
       ) : null}
+      <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
       <Scroll
+        ref={(r) => (list = r)}
         testID="session-list"
         keyboardShouldPersistTaps="handled"
         onLayout={(e) => view.set({ top: view().top, height: e.bounds.size.height })}
-        onScroll={(e) => view.set({ top: Math.floor(e.offset.y / STEP) * STEP, height: e.size.height })}
+        onScroll={(e) => {
+          if (e.offset.y !== scrolled()) swiped.set(null);
+          scrolled.set(e.offset.y);
+          view.set({ top: Math.floor(e.offset.y / STEP) * STEP, height: e.size.height });
+        }}
         style={{ flex: 1, minHeight: 0, opacity: listShown }}
       >
         <View onLayout={(e) => lead.set(e.bounds.size.height)}>{!emptyShown() && props.skipped ? <SkippedNotice machines={props.skipped} /> : null}</View>
@@ -788,12 +749,14 @@ export function SessionTree(props: SessionTreeProps) {
                   ) : null}
                   {kind === "section" ? (
                     <SectionRow row={row as () => Kind<"section">} onToggle={toggle} />
+                  ) : kind === "more" ? (
+                    <MoreRow row={row as () => Kind<"more">} onToggle={toggle} />
                   ) : kind === "machine" ? (
                     <MachineRow row={row as () => Kind<"machine">} />
                   ) : kind === "folder" ? (
                     <FolderRow row={row as () => Kind<"folder">} onToggle={toggle} onNew={create} />
                   ) : kind === "session" ? (
-                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} renaming={renaming} onDelete={remove} onUpdate={update} />
+                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} renaming={renaming} digit={(own) => digits()?.get(own) ?? null} swiped={swiped} picked={picked.has} onPick={(own, e) => desktopAvailable && picked.press(own, e)} pickedActions={picked.actions} onDelete={remove} onUpdate={update} />
                   ) : (
                     <WorkerRow {...threadProps} row={row as () => Kind<"worker">} />
                   )}
@@ -805,6 +768,9 @@ export function SessionTree(props: SessionTreeProps) {
         {emptyShown() ? props.emptyState!() : null}
         {emptyShown() && props.skipped ? <SkippedNotice machines={props.skipped} /> : null}
       </Scroll>
+      {passed() ? <NeedsPill n={() => model().needs.n} onPress={() => list?.scrollTo({ y: lead(), animated: !reduceMotion() })} /> : null}
+      </View>
+      {picked.some() ? <PickedBar n={() => picked.list().length} busy={picked.busy} actions={picked.actions} onClear={picked.clear} /> : null}
       {props.footer?.()}
       </View>
       {props.onSettings ? (

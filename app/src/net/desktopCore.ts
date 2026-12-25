@@ -4,10 +4,20 @@ import type { Core } from "./core";
 
 const START_GRACE_MS = 6_000;
 const REALIGN_RETRY_MS = 30_000;
+/** How long another process may hold Core's place without a Core answering before the user is told. */
+const HELD_MS = 30_000;
 
 /** Auto-starts the bundled `ely` Core daemon on desktop, tracks its brief startup window before showing retry, and once per run replaces a running Core of another version, wherever it came from, with the bundled one, also when that Core speaks an older protocol, trying again every 30 s while Core reports a session or Worker running. */
 export function useDesktopCoreLauncher(localCore: Core) {
   const starting = signal(false);
+  /** Another process has held Core's place for `HELD_MS` and no Core answers. */
+  const stuck = signal(false);
+  let heldTimer: ReturnType<typeof setTimeout> | undefined;
+  const freed = () => {
+    clearTimeout(heldTimer);
+    heldTimer = undefined;
+    stuck.set(false);
+  };
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const clearTimer = () => {
@@ -35,6 +45,11 @@ export function useDesktopCoreLauncher(localCore: Core) {
       .then(
         (found) => {
           held = found === "held";
+          if (!held || localCore.state() === "open") freed();
+          else heldTimer ??= setTimeout(() => {
+            console.warn(`app: another process has held Core's place for ${HELD_MS / 1000} s and no Core answers`);
+            stuck.set(true);
+          }, HELD_MS);
           const started = found !== "none";
           if (started && localCore.state() !== "open") grace();
           if (redial || started) localCore.reconnect();
@@ -83,10 +98,12 @@ export function useDesktopCoreLauncher(localCore: Core) {
     if (localCore.state() === "open") {
       clearTimer();
       starting.set(false);
+      freed();
     }
   });
   cleanup(() => {
     clearTimer();
+    clearTimeout(heldTimer);
     if (again !== null) clearTimeout(again);
   });
 
@@ -94,6 +111,10 @@ export function useDesktopCoreLauncher(localCore: Core) {
 
   return {
     starting,
-    retry: () => launch(true),
+    stuck,
+    retry: () => {
+      freed();
+      launch(true);
+    },
   };
 }

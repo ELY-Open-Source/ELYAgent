@@ -94,3 +94,20 @@ test("T207: the next draft takes over images and skills only on the machine thei
     expect([name, state.draft(key()), state.chips(key()).map((c) => c.name)]).toEqual([name, text, chips]);
   }
 });
+
+test("T227: what is being read for the new session stays with it as it moves to another machine, and goes with its attachments to the draft that takes them over; a draft that is gone takes it along", async () => {
+  const machines = signal(["a", "b"].map((id) => ({ machine: { id, name: id, online: true }, sessions: [] })));
+  const draft = newDraft(machines as never, () => true);
+  const state = createComposerState({ store: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, keys: async () => [] }, machine: () => draft.machine()?.id ?? null });
+  const key = () => `new:${draft.current().rev}`;
+  draft.seed("a", "/a");
+  const pick = state.beginPick(key());
+  draft.choose("b");
+  expect([pick.live(), pick.key() === key(), state.picking(key())]).toEqual([true, true, true]);
+  const was = key();
+  nextDraft(draft, state, { machine: "b", dir: "/b" }, true);
+  expect([key() !== was, pick.live(), pick.key() === key(), state.picking(key()), state.picking(was)]).toEqual([true, true, true, true, false]);
+  nextDraft(draft, state, { machine: "a", dir: "/a" }, true);
+  expect([pick.live(), state.picking(key())]).toEqual([false, false]);
+  pick.end();
+});

@@ -15,12 +15,14 @@ export function costText(cost: Cost): string {
 /** The tooltips of macOS follow only the pointer, so the ring opens the hint itself when the keyboard reaches it. */
 const macos = platform.os === "macos";
 
+/** Nearly full: the ring warns, and the key that compacts the context shows. */
+export const full = (window: Window) => window.used / Math.max(1, window.size) >= 0.9;
+
 /** The share of the agent's context window in use, as a ring that turns to the warning color past 90%; hover or keyboard focus shows the percent, the tokens and the cost the agent reports, a tap on a phone the percent (A106). */
 export function ContextRing(props: { window: () => Window }) {
   const open = signal(false);
   const share = () => Math.min(1, props.window().used / Math.max(1, props.window().size));
   const percent = () => Math.round(share() * 100);
-  const full = () => share() >= 0.9;
   const lines = () => {
     const cost = props.window().cost;
     const usage = t("composer.context", { percent: percent(), used: props.window().used.toLocaleString(), size: props.window().size.toLocaleString() });
@@ -60,7 +62,7 @@ export function ContextRing(props: { window: () => Window }) {
           cx.beginPath();
           cx.arc(c.x, c.y, r, 0, Math.PI * 2);
           cx.stroke();
-          cx.strokeStyle = token(full() ? "destructive" : "foreground");
+          cx.strokeStyle = token(full(props.window()) ? "destructive" : "foreground");
           cx.lineCap = "round";
           cx.beginPath();
           cx.arc(c.x, c.y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * share());

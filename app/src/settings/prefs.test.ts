@@ -6,6 +6,7 @@ import {
   APP_THEME,
   DEFAULT_OPACITY,
   normalizeBackdrop,
+  normalizeDock,
   normalizeLanguage,
   normalizeOpacity,
   normalizeSidebar,
@@ -515,4 +516,57 @@ test("A94: choosing the built-in theme after another restores the app's own pale
   expect(store.theme()).toBe(APP_THEME);
   expect(token("accent")).toBe(own);
   expect(token("accent-foreground").toLowerCase().startsWith("#ffffff")).toBe(true);
+});
+
+test("T224: the docked panel comes back open, on its tab and as wide as it was left; what is changed while restoring stays and the rest is what was stored, on screen and in storage, and junk is ignored", async () => {
+  const shut = { open: false, mode: "changes", width: 420 };
+  const made = (storage: PrefsStorage) => new PrefsStore({ storage, themes: fakeThemes({ omarchy: false }).themes, currentLocale: () => "en", setLocale: () => {}, os: "windows" });
+  const mem = memStorage();
+  const first = made(mem.storage);
+  await first.restore();
+  expect(first.dock()).toEqual(shut);
+  await first.setDock({ open: true, mode: "files" });
+  await first.setDock({ width: 512 });
+  const again = made(mem.storage);
+  await again.restore();
+  expect(again.dock()).toEqual({ open: true, mode: "files", width: 512 });
+
+  const stored = { open: true, mode: "files", width: 512 };
+  const changes = { open: false, mode: "followup", width: 300 } as const;
+  for (const fields of [["open"], ["mode"], ["width"], ["open", "mode"], ["open", "width"], ["mode", "width"], ["open", "mode", "width"]] as const) {
+    const mem = memStorage({ "settings.dock": JSON.stringify(stored) });
+    mem.hold();
+    const late = made(mem.storage);
+    const restoring = late.restore();
+    const want: Record<string, unknown> = { ...stored };
+    for (const f of fields) {
+      void late.setDock({ [f]: changes[f] });
+      want[f] = changes[f];
+    }
+    mem.release();
+    await restoring;
+    expect([fields, late.dock(), JSON.parse(mem.data.get("settings.dock")!)]).toEqual([fields, want, want]);
+  }
+
+  for (const junk of [null, "", "{", "3", "null", "[]", '{"open":1,"mode":"files","width":300}', '{"open":true,"mode":"nope","width":300}', '{"open":true,"mode":"files","width":"x"}', '{"open":true,"mode":"files"}'])
+    expect([junk, normalizeDock(junk)]).toEqual([junk, null]);
+  expect(normalizeDock('{"open":true,"mode":"files","width":10.4}')).toEqual({ open: true, mode: "files", width: 240 });
+});
+
+test("T223: how the sidebar groups its sessions comes back after a restart; a choice made while restoring stays and junk is ignored", async () => {
+  const start = async (stored: string | null, early?: "folders" | "time") => {
+    const saved = new Map(stored === null ? [] : [["settings.tree", stored]]);
+    const store = new PrefsStore({ storage: { getItem: async (k) => saved.get(k) ?? null, setItem: async (k, v) => void saved.set(k, v) }, os: "windows", currentLocale: () => "en", setLocale: () => {}, themes: { list: () => [{ id: "orthographic", name: "O", zh: "O" }], set: async () => {}, follow: () => false, hook: () => false } });
+    const restoring = store.restore();
+    if (early) await store.setTree(early);
+    await restoring;
+    return { store, saved };
+  };
+  expect((await start(null)).store.tree()).toBe("folders");
+  expect((await start("junk")).store.tree()).toBe("folders");
+  expect((await start("time")).store.tree()).toBe("time");
+  expect((await start("time", "folders")).store.tree()).toBe("folders");
+  const { store, saved } = await start(null);
+  await store.setTree("time");
+  expect((await start(saved.get("settings.tree")!)).store.tree()).toBe("time");
 });

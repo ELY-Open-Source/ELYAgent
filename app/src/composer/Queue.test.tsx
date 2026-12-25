@@ -225,16 +225,16 @@ test("a stop that fails after its turn gave way to the next one shows nothing (T
   expect(app.shows("id:stop-error")).toBe(false);
 });
 
-test("the approval card's Stop and the input's Stop share one error for the turn (T167)", async () => {
-  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "stopfail-ask" } });
-  await app.waitFor("id:approval-stop");
-  await app.press("id:approval-stop");
-  await app.waitFor("id:approval-stop-error");
+test("a failed stop while a request waits shows once, over the cards, for the turn (T167)", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, height: 1000, storage: { scenario: "stopfail-ask" } });
+  await app.waitFor("id:approval");
+  await app.press("id:composer-stop");
+  await app.waitFor("id:stop-error");
   expect(app.shows("text:Failed to stop: the turn already ended")).toBe(true);
-  expect(app.shows("id:stop-error")).toBe(false);
+  expect(app.shows("id:approval-stop-error")).toBe(false);
   await app.press("id:other-session");
   await app.press("id:other-session");
-  await app.waitFor("id:approval-stop-error");
+  await app.waitFor("id:stop-error");
 });
 
 test("on a compact height a failed stop takes the notes slot over an open queued edit (T167)", async () => {
@@ -280,4 +280,27 @@ test("T207: a queued message sent while its saved edit is on its way does not co
   await refused.type("id:queue-input:q1", " now");
   await refused.press("id:queue-save:q1");
   await refused.waitUntil(() => refused.value("id:composer-input") === "Also update the README now");
+});
+
+test("T229: with an agent that takes a message into its running turn a queued one can be steered in; one it does not take stays queued and says so while it is; idle, or with another agent, there is no such key", async () => {
+  const app = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario: "steer" } });
+  await app.waitFor("id:queue-steer:q1");
+  await app.press("id:queue-steer:q1");
+  await app.waitFor("text:steer:q1");
+  await app.waitUntil(() => app.count("id:queue-item:q1") === 0);
+  await app.host.send("idle");
+  await app.waitUntil(() => app.count("id:queue-steer:q2") === 0);
+  for (const scenario of ["steer-refused", "steer-kept"]) {
+    const refused = await open("./Queue.fixture.tsx", { ...VIEW, storage: { scenario } });
+    await refused.waitFor("id:queue-steer:q1");
+    await refused.press("id:queue-steer:q1");
+    await refused.waitFor("id:queue-error");
+    expect([scenario, refused.count("id:queue-item:q1"), refused.accessibility("id:queue-error")!.name]).toEqual([scenario, 1, "Failed to update queue\nAgent is busy; message remains queued"]);
+    // Sent after the turn, it is no longer queued, nor said to be.
+    await refused.host.send("gone", "q1");
+    await refused.waitUntil(() => refused.count("id:queue-error") === 0);
+  }
+  const plain = await open("./Queue.fixture.tsx", VIEW);
+  await plain.waitFor("id:queue-send:q1");
+  expect(plain.count("id:queue-steer:q1")).toBe(0);
 });

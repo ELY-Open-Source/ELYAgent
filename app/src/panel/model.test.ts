@@ -3,7 +3,7 @@ import { DOCK, dockMax, dockOver, dockWidth, drawerDetent, drawerGeometry } from
 
 test("the dock keeps its width between its narrowest and half the row, and a narrow row still gets the narrowest", () => {
   expect([dockMax(920), dockMax(1600), dockMax(700), dockMax(400)]).toEqual([460, 800, 300, DOCK.min]);
-  expect([dockWidth(DOCK.initial, 920), dockWidth(900, 920), dockWidth(100, 920), dockWidth(333.6, 920)]).toEqual([360, 460, 240, 334]);
+  expect([dockWidth(DOCK.initial, 920), dockWidth(900, 920), dockWidth(100, 920), dockWidth(333.6, 920)]).toEqual([420, 460, 240, 334]);
   // Beside the dock the thread keeps 400; a row under 640 (the 720 window leaves 440) takes the dock over the thread at 240.
   expect([dockOver(640), dockOver(639), dockOver(440)]).toEqual([false, true, true]);
   expect([dockWidth(DOCK.initial, 640), dockWidth(DOCK.initial, 440)]).toEqual([240, 240]);

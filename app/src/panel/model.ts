@@ -1,7 +1,10 @@
+import type { Worker } from "../protocol/Worker";
 import { platform } from "nsh";
 import { space } from "../ui/tokens";
 
 export type PanelMode = "changes" | "files" | "workers" | "followup";
+/** The docked panel as the user left it. */
+export type Dock = { open: boolean; mode: PanelMode; width: number };
 export const PANEL_MODES: readonly PanelMode[] = ["changes", "files", "workers", "followup"];
 
 export const PANEL_MARGIN = platform.desktop ? space(4) : space(5);
@@ -18,7 +21,7 @@ export const FILES_GAP = platform.desktop ? space(2) : space(3);
 export const FILE_ROW_PAD = platform.desktop ? space(1) : space(2);
 
 /** The docked panel's first width, its narrowest, one keyboard step, and the narrowest thread column beside it. */
-export const DOCK = { initial: 360, min: 240, step: 32, thread: 400 } as const;
+export const DOCK = { initial: 420, min: 240, step: 32, thread: 400 } as const;
 
 /** The widest dock: half the row it shares with the thread and no more than leaves the thread its narrowest, never under its own narrowest. */
 export const dockMax = (row: number): number => Math.max(DOCK.min, Math.min(Math.floor(row / 2), row - DOCK.thread));
@@ -66,3 +69,6 @@ export function drawerDetent(y: number, velocityY: number, halfY: number, closed
   if (dExp <= dHalf) return "expanded";
   return "half";
 }
+
+/** What a Worker does now, null while idle; an offline machine's Workers are not known to. */
+export const workerState = (w: Worker | undefined, online: boolean) => (online && w?.state) || null;

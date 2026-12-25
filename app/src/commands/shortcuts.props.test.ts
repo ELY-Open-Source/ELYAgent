@@ -36,6 +36,8 @@ test("I66 property: after load and after every assign no two commands share a ke
     for (const id of COMMANDS) {
       if (!(id in stored)) continue;
       const k = stored[id];
+      // The panel tab's default from before digits went to sessions: it moves to the new one.
+      if (id === "changes" && k === "mod+1") continue;
       if (k !== null && (typeof k !== "string" || k === "bad+++")) bad = true;
       else if (k !== null && held.has(label(k))) bad = true;
       else {

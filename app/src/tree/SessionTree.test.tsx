@@ -20,7 +20,7 @@ test("sessions sit under their folders, newest first; same-named folders show th
   expect(order.map((id) => app.layout(`id:${id}`)!.y - top)).toEqual([0, 28, 56, 92, 120, 156, 184]);
   expect(order.map((id) => app.layout(`id:${id}`)!.height)).toEqual([28, 28, 28, 28, 28, 28, 28]);
 
-  expect(app.accessibility("id:session:local:swarm")!.label).toBe("Running, 123456789012345678901234567890, now");
+  expect(app.accessibility("id:session:local:swarm")!.label).toBe("Waiting, 123456789012345678901234567890, now");
   expect(app.accessibility("id:session:local:older")!.label).toBe("Waiting, Login timeout fix, now");
   expect(app.accessibility("id:session:local:done-goal-off")!.label).toBe("Done, Upgrade toolchain, 3h");
   expect(app.accessibility("id:session:local:dup")!.label).toBe("Waiting, Pay sandbox, 2d");
@@ -322,8 +322,8 @@ test("a folder's ＋ shows on hover or keyboard focus and starts a session in th
   await app.hover("id:sel");
   await app.waitUntil(() => app.viewStyle(`id:${TOOLS}:new`)!.opacity === 0);
   expect(app.viewStyle(`id:${PAY}:new`)!.opacity).toBe(0);
-  // New session, Search, then the first folder.
-  for (let i = 0; i < 3; i++) await app.keyboard.press("tab");
+  // New session, Search, the grouping key, then the first folder.
+  for (let i = 0; i < 4; i++) await app.keyboard.press("tab");
   await app.waitUntil(() => app.viewStyle(`id:${PAY}:new`)!.opacity === 1);
   expect(app.viewStyle(`id:${TOOLS}:new`)!.opacity).toBe(0);
 });
@@ -372,8 +372,8 @@ test("New session is disabled when every machine is offline; Settings sits at th
 test("a row with the keyboard focus keeps it while another session's activity moves above it", async () => {
   const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
   await app.waitFor("id:session:local:swarm");
-  // New session, Search, the folder, its ＋, then the first session.
-  for (let i = 0; i < 5; i++) await app.keyboard.press("tab");
+  // New session, Search, the grouping key, the folder, its ＋, then the first session.
+  for (let i = 0; i < 6; i++) await app.keyboard.press("tab");
   await app.host.send("bump");
   await app.waitUntil(() => app.layout("id:session:local:older")!.y < app.layout("id:session:local:swarm")!.y);
   await app.keyboard.press("enter");
@@ -411,7 +411,7 @@ test("desktop session row reveals delete on hover or keyboard focus, confirms de
   expect(app.viewStyle("id:trail:local:older")!.opacity).toBe(1);
 
   // Keyboard Tab onto the first session reveals delete; next Tab + Enter opens modal with Cancel focused.
-  for (let i = 0; i < 5; i++) await app.keyboard.press("tab");
+  for (let i = 0; i < 6; i++) await app.keyboard.press("tab");
   await app.waitUntil(() => app.viewStyle("id:session-delete:local:swarm")!.opacity === 1);
   await app.keyboard.press("tab");
   await app.keyboard.press("enter");
@@ -495,9 +495,10 @@ test("Needs attention holds approval and plan sessions on top with their state; 
 
 test("only a running row has a mark before its title and only an unread one a dot after it; no row shows a bare count (T183)", async () => {
   for (const view of [SIZE, { width: 390, height: 844, platform: "ios" } as const]) {
-    for (const [scenario, running, unread] of [["single", ["local:swarm"], []], ["inbox", [], ["local:fresh"]], ["multi", ["mac:a"], []]] as const) {
+    for (const [scenario, running, unread] of [["single", [], []], ["inbox", ["local:goal"], ["local:fresh"]], ["multi", [], []]] as const) {
       const app = await open("./SessionTree.fixture.tsx", { ...view, storage: { scenario } });
       await app.waitFor(scenario === "multi" ? "id:session:mac:a" : scenario === "inbox" ? "id:session:local:fresh" : "id:session:local:swarm");
+      if (scenario === "inbox") await app.host.send("run-goal");
       const [marked, dotted, rows]: [string[], string[], string[]] = [[], [], []];
       const walk = (n: LayoutTreeNode) => {
         const id = /^session:(.+)$/.exec(n.testID ?? "")?.[1];
@@ -710,6 +711,7 @@ async function rowFitCheck(locale: string, running: boolean) {
   await app.waitFor("id:new-session");
   const grid = rowGrid(running);
   await app.host.send("grid", grid);
+  await app.press("id:section:more");
   await app.waitFor(`id:session:local:${grid[grid.length - 1].id}`);
   const natural = new Map<string, number>();
   const label = new Map<string, { width: number; height: number }>();
@@ -769,4 +771,59 @@ test("T207: a push for one session and the pointer over one row render that row,
   await app.hover("id:session:local:c7");
   await app.waitUntil(() => app.viewStyle("id:session-delete:local:c7")!.opacity === 1);
   expect(await reads()).toBeLessThan(40);
+});
+
+test("T223: Needs attention lists three until its line or head is pressed; scrolled past, its count floats over the list and brings it back, on a phone too; held digits stand in for the first nine rows' ages", async () => {
+  const at = Date.now();
+  const made = (id: string, over: object) => ({ id, dir: "/work/pay", agent: "claude", title: id, status: "waiting", goal: false, created: at, active: at, rev: 1, ...over });
+  const grid = [
+    ...Array.from({ length: 5 }, (_, i) => made(`ask${i}`, { permits: ["p"], active: at - i * 1000 })),
+    made("busy", { status: "running" }),
+    ...Array.from({ length: 40 }, (_, i) => made(`old${i}`, { active: at - 60_000 * (i + 2) })),
+  ];
+  for (const view of [SIZE, { width: 390, height: 844, platform: "ios" as const }]) {
+    const app = await open("./SessionTree.fixture.tsx", { ...view, storage: { scenario: "single" } });
+    await app.host.send("grid", grid);
+    await app.waitFor("id:section:more");
+    const list = app.layout("id:session-list")!;
+    const trail = (id: string) => app.accessibility(`id:trail:local:${id}`)?.name;
+    const y = (id: string) => app.layout(`id:${id}`)!.y;
+    expect(["ask0", "ask2", "ask3"].map((id) => app.shows(`id:session:local:${id}`))).toEqual([true, true, false]);
+    expect(app.shows("text:2 more")).toBe(true);
+    expect([y("session:local:ask2") < y("section:more"), y("section:more") < y("section:running"), y("section:running") < y("session:local:busy"), y("session:local:busy") < y("folder:local:/work/pay")]).toEqual([true, true, true, true]);
+    await app.press("id:section:more");
+    await app.waitFor("id:session:local:ask4");
+    expect(app.shows("id:section:more")).toBe(false);
+    await app.press("id:section:inbox");
+    await app.waitFor("id:section:more");
+
+    expect(app.shows("id:needs-pill")).toBe(false);
+    await app.wheel("id:session-list", { y: 500 });
+    await app.waitFor("id:needs-pill");
+    expect(app.accessibility("id:needs-pill")!.label).toBe("5 need attention");
+    const pill = app.layout("id:needs-pill")!;
+    expect([pill.y >= list.y, pill.x >= list.x, pill.x + pill.width <= list.x + list.width]).toEqual([true, true, true]);
+    await app.press("id:needs-pill");
+    await app.waitUntil(() => !app.shows("id:needs-pill") && Math.abs(y("section:inbox") - list.y) < 1);
+
+    await app.host.send("numbered", true);
+    await app.waitUntil(() => trail("ask0") === "1");
+    expect(["ask2", "busy", "old0", "old4", "old5"].map(trail)).toEqual(["3", "4", "5", "9", "7m"]);
+    await app.host.send("taken", 5);
+    await app.waitUntil(() => trail("old0") === "2m");
+    expect(["busy", "old1"].map(trail)).toEqual(["4", "6"]);
+    await app.host.send("numbered", false);
+    await app.waitUntil(() => trail("ask0") === "Approval");
+  }
+});
+
+test("T223: under the open session a running Worker breathes, one waiting its turn says so, an idle one shows nothing; all read it out", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  const at = Date.now();
+  const worker = (name: string, state?: string) => ({ role: { name, agent: "claude" }, state });
+  await app.host.send("grid", [{ id: "s", dir: "/w/a", agent: "claude", title: "Swarm", status: "running", goal: false, created: at, active: at, rev: 1, workers: [worker("dev", "running"), worker("reviewer", "waiting"), worker("tester")] }]);
+  await app.press("id:session:local:s");
+  await app.waitFor("id:worker:local:s:dev");
+  expect(["dev", "reviewer", "tester"].map((w) => app.accessibility(`id:worker:local:s:${w}`)!.label)).toEqual(["dev, Running", "reviewer, Waiting", "tester"]);
+  expect(["dev", "reviewer", "tester"].map((w) => [app.count(`id:worker-breath:local:s:${w}`), app.shows(`id:worker:local:s:${w} >> text:Waiting`)])).toEqual([[1, false], [0, true], [0, false]]);
 });

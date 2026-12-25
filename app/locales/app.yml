@@ -794,3 +794,42 @@ session.export.done:
 session.export.failed:
   en: "Export failed"
   zh-CN: "导出失败"
+history.back:
+  en: "Back"
+  zh-CN: "后退"
+history.forward:
+  en: "Forward"
+  zh-CN: "前进"
+tree.view.folders:
+  en: "Sort by folder"
+  zh-CN: "按文件夹排列"
+tree.view.time:
+  en: "Sort by time"
+  zh-CN: "按时间排列"
+tree.time.today:
+  en: "Today"
+  zh-CN: "今天"
+tree.time.yesterday:
+  en: "Yesterday"
+  zh-CN: "昨天"
+tree.time.week:
+  en: "Previous 7 days"
+  zh-CN: "前 7 天"
+tree.time.older:
+  en: "Older"
+  zh-CN: "更早"
+tree.selected.one:
+  en: "%{n} session selected"
+  zh-CN: "已选 %{n} 个会话"
+tree.selected.other:
+  en: "%{n} sessions selected"
+  zh-CN: "已选 %{n} 个会话"
+tree.delete.many.one:
+  en: "Delete %{n} session?"
+  zh-CN: "删除这 %{n} 个会话？"
+tree.delete.many.other:
+  en: "Delete %{n} sessions?"
+  zh-CN: "删除这 %{n} 个会话？"
+tree.delete.many.confirm:
+  en: "Conversations and checkpoints will be deleted and cannot be undone"
+  zh-CN: "将删除所选会话的对话与检查点，无法恢复"

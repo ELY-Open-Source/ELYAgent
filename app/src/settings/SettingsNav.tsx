@@ -37,6 +37,9 @@ const TAB_GLYPH: Record<SettingsTab, IconGlyph> = {
 export const R = space(1);
 export const HALF_FADE = 75;
 const NAV_ROW = platform.desktop ? rows.text : space(11);
+/** The first page about the app rather than the machine: a gap sets those apart. */
+const APP_PAGES: SettingsTab = "appearance";
+const GROUP_GAP = space(4);
 export const box = { width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" } as const;
 const wash = () => `${token("muted").slice(0, 7)}80`;
 export const lit = () => token("muted");
@@ -170,6 +173,9 @@ export function createSettingsNav(options?: { open?: boolean; tab?: SettingsTab;
   };
 }
 
+/** The pages that show one machine's settings. */
+export const ofMachine = (tab: SettingsTab) => tab === "agents" || tab === "workflows" || tab === "mcp" || tab === "skills";
+
 export type SettingsSidebarProps = {
   /** False while fading out on close so focus and input stop while Highlight keeps running. */
   active: () => boolean;
@@ -194,7 +200,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     () => {
       const current = props.tab();
       const idx = SETTINGS_TABS.indexOf(current);
-      return { key: current, y: Math.max(0, idx) * NAV_ROW, h: NAV_ROW };
+      return { key: current, y: Math.max(0, idx) * NAV_ROW + (idx >= SETTINGS_TABS.indexOf(APP_PAGES) ? GROUP_GAP : 0), h: NAV_ROW };
     },
     { equals: (a, b) => a.key === b.key && a.y === b.y && a.h === b.h },
   );
@@ -290,6 +296,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
               class={selected() || props.showSelection === false ? "text-foreground" : "text-muted-foreground"}
               style={{
                 height: NAV_ROW,
+                marginTop: item === APP_PAGES ? GROUP_GAP : 0,
                 flexDirection: "row",
                 alignItems: "center",
                 gap: space(2),

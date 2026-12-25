@@ -13,6 +13,7 @@ export type DockPanelProps = {
   onMode: (mode: PanelMode) => void;
   /** The session has Workers, or one's thread is open: only then is there a Workers tab. */
   hasWorkers?: () => boolean;
+  counts?: (mode: PanelMode) => number;
   /** The width now, already kept between `DOCK.min` and `max`. */
   width: () => number;
   max: () => number;
@@ -39,7 +40,7 @@ export function DockPanel(props: DockPanelProps) {
       style={{ width: props.width(), borderLeftWidth: 1, borderLeftColor: hairline(), position: "relative", opacity: shown, translate: [offset, 0] }}
     >
       <View testID="panel-header" style={{ paddingHorizontal: PAD, paddingVertical: space(2), borderBottomWidth: 1, borderBottomColor: hairline() }}>
-        <TabBar modes={tabs.modes} mode={tabs.mode} onSelect={props.onMode} width={() => props.width() - 1 - PAD * 2} pill={tabs.pill} focusable={() => true} />
+        <TabBar modes={tabs.modes} mode={tabs.mode} onSelect={props.onMode} width={() => props.width() - 1 - PAD * 2} pill={tabs.pill} focusable={() => true} counts={props.counts} />
       </View>
       <View testID="panel-body" class="flex-1" style={{ minHeight: 0, padding: PAD, opacity: tabs.shown, translate: [tabs.shift, 0] }}>
         {props.body(tabs.mode())}

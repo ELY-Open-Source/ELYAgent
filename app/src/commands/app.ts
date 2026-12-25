@@ -1,5 +1,6 @@
 import type { Signal } from "nsh";
 import { t } from "nsh/i18n";
+import type { History } from "../chrome/history";
 import type { PanelMode } from "../panel/model";
 import { LABEL as PANEL_LABEL } from "../panel/Tabs";
 import type { Session } from "../protocol/Session";
@@ -7,7 +8,9 @@ import type { DeleteTarget } from "../session/DeleteDialog";
 import { TAB_LABEL_KEY, type SettingsNav, type SettingsTab } from "../settings/SettingsNav";
 import type { ThreadSelection } from "../tree/model";
 import type { TreeControls } from "../tree/SessionTree";
+import { menuOpen } from "../ui/escape";
 import type { Command, Commands } from "./Palette";
+import type { Recent } from "./recent";
 
 export type AppCommandDeps = {
   selected: () => ThreadSelection | null;
@@ -15,8 +18,7 @@ export type AppCommandDeps = {
   online: () => boolean;
   canContinue: () => boolean;
   dockOpen: () => boolean;
-  dockMode: () => PanelMode;
-  setDock: (open: boolean, mode: PanelMode) => void;
+  setDock: (open: boolean, mode?: PanelMode) => void;
   settings: SettingsNav;
   toggleSettings: () => void;
   canCreate: () => boolean;
@@ -27,6 +29,10 @@ export type AppCommandDeps = {
   deleteTarget: Signal<DeleteTarget | null>;
   tree: () => TreeControls | undefined;
   palette: Signal<boolean>;
+  recent: Pick<Recent, "others" | "step">;
+  history: History;
+  /** Folds the sidebar away or brings it back. */
+  toggleSidebar?: () => void;
 };
 
 /** The app's commands: what each is called now, when it can run, and the existing action it runs. */
@@ -50,8 +56,13 @@ export function appCommands(d: AppCommandDeps): Commands {
     new: { label: () => t("session.new"), can: d.canCreate, run: () => d.startNewSession(null) },
     automations: { label: () => t("automations.title"), can: () => true, run: d.openAutomations },
     search: { label: () => t("tree.search"), can: () => !d.settings.wanted(), run: () => d.tree()?.search() },
+    next_session: { label: () => t("command.next_session"), can: () => !menuOpen() && d.recent.others().length > 0, run: () => d.recent.step(1) },
+    previous_session: { label: () => t("command.previous_session"), can: () => !menuOpen() && d.recent.others().length > 0, run: () => d.recent.step(-1) },
+    back: { label: () => t("history.back"), can: () => !menuOpen() && d.history.can(-1), run: () => d.history.step(-1) },
+    forward: { label: () => t("history.forward"), can: () => !menuOpen() && d.history.can(1), run: () => d.history.step(1) },
+    sidebar: { label: () => t("command.sidebar"), can: () => d.toggleSidebar !== undefined && !d.settings.wanted(), run: () => d.toggleSidebar?.() },
     settings: { label: () => t("settings.title"), can: () => true, run: d.toggleSettings },
-    panel: { label: () => t(d.dockOpen() ? "panel.close" : "panel.open"), can: hasSession, run: () => d.setDock(!d.dockOpen(), d.dockMode()) },
+    panel: { label: () => t(d.dockOpen() ? "panel.close" : "panel.open"), can: hasSession, run: () => d.setDock(!d.dockOpen()) },
     changes: dockTab("changes"),
     files: dockTab("files"),
     workers: { ...dockTab("workers"), can: () => hasSession() && (d.session()?.workers?.length ?? 0) > 0 },

@@ -19,7 +19,7 @@
 - 数据目录（`~/.config/ely`）里整份改写的文件只经 `home::write_file`：原子、落盘、只有当前用户可读。
 - `session.json` 是会话是否存在的唯一凭据：建会话最后写它，删会话最先删它。
 - 同一文件夹同时只跑一个会话；回退与 git 写操作还要避开包含它和被它包含的文件夹。
-- 只有主 agent 能改文件。Worker 与追问只读，不交给它们 MCP 服务器。追问副本报的模型或强度与主会话不同时先设回，设不成则这次追问失败。
+- 只有主 agent 能改文件。Worker 与追问只读，不交给它们 MCP 服务器。追问副本报的模型或强度与主会话不同时先设回，设不成则这次追问失败。agent 的提问（`acp/form.rs`）只给主会话，保密的答案不进线程与日志。
 - Core 自动跑的 git 经 `files/git.rs`，不执行仓库与子模块自己配置的命令，也不跑 hooks（新加的 git 调用别绕开 `guard`）；用户点的提交与推送走 `run_user`，照常跑 hooks 与签名。
 - Core 起进程只经 `start.rs` 的入口（macOS 上一次只起一个，否则 agent 会继承别人的管道，Core 一直等它退出）；锁内不等待。直接 `spawn` 会被 clippy 拦下，流水线不跑 clippy，提交前在本地跑。
 - 远程连接（hub、tailnet）不能做的调用只在 `server/call.rs` 一处拒绝，前端只看 `configurable`。
@@ -68,7 +68,7 @@
 
 ## 机器
 
-- 本机 Windows（RaidenMei）：windows target、Android 模拟器。
+- 本机 Windows（RaidenMei）：windows target、Android 模拟器。本机 USB 上接着别的项目在用的真机：不启动、不重启任何 adb 服务，换端口也不行（会把手机从日常的 5037 上抢走），也不跑会拉起 adb 的 android target，除非用户点名。
 - Mac：`python scripts/remote.py mac exec "<命令>"`，macos 与 iOS 模拟器。
 - Omarchy：`python scripts/remote.py omarchy exec "<命令>"`，linux。
 - Omarchy 连不上时，Linux 的测试在本机 WSL 的 `Ubuntu-26.04` 上跑（cargo 已是 huacnlee 版）：放在那边自己的目录里，另需 node 与 `jq`。

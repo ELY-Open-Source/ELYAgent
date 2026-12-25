@@ -1,4 +1,4 @@
-import { colorScheme, platform, signal, token, View, effect, reduceMotion, type JSX, type ViewStyle } from "nsh";
+import { cleanup, colorScheme, createAnimatedValue, effect, platform, reduceMotion, signal, token, untracked, View, type JSX, type ViewStyle } from "nsh";
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { hairline } from "../settings/controls";
@@ -6,7 +6,9 @@ import { SIDEBAR, windowLook, withOpacity, type PrefsStore } from "../settings/p
 import type { createSettingsNav } from "../settings/SettingsNav";
 import { space } from "../ui/tokens";
 import { DOCK } from "../panel/model";
-import { nudge } from "../ui/motion";
+import { duration, fade, nudge, slide } from "../ui/motion";
+import type { Fold } from "./fold";
+import type { History } from "./history";
 import { Grip } from "./Grip";
 import { WindowBar } from "./WindowBar";
 
@@ -18,6 +20,8 @@ const FLOW_MIN = space(30);
 type DesktopLayoutProps = {
   prefs: PrefsStore;
   settings: ReturnType<typeof createSettingsNav>;
+  fold: Fold;
+  history?: History;
   /** The width the thread and the docked panel share. */
   onRow: (width: number) => void;
   /** The panel lies over the thread's right side below its header, instead of beside it. */
@@ -36,7 +40,7 @@ type DesktopLayoutProps = {
 
 /** The desktop window: bar, sidebar with the session tree or settings directory, and the thread with its docked panel or the settings page. */
 export function DesktopLayout(props: DesktopLayoutProps) {
-  const { prefs, settings } = props;
+  const { prefs, settings, fold } = props;
   const headerHeight = signal(0);
   const columnHeight = signal(0);
   if (desktopAvailable) {
@@ -54,19 +58,45 @@ export function DesktopLayout(props: DesktopLayoutProps) {
     settings.open()
       ? { flex: 1, minHeight: 0, zIndex: 2, ...(settings.wanted() ? null : { pointerEvents: "none" as const }) }
       : { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 0, pointerEvents: "none" };
-  const mainWidth = signal(0);
-  /** The widest the sidebar may be now: its range's top, less whatever the thread needs in this window. */
-  const most = () => (mainWidth() > 0 ? Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, mainWidth() - THREAD)) : SIDEBAR.max);
+  const mainWidth = fold.room;
+  /** Whether the sidebar has its room. The columns are laid out once a change: it fades out before it gives the room up and in once it has it, and at once under Settings' own fades. */
+  const laid = signal(untracked(() => fold.shown() || settings.open()));
+  const sidebarShown = createAnimatedValue(untracked(laid) ? 1 : 0);
+  let moves = 0;
+  let paged = untracked(settings.open);
+  effect(() => {
+    const on = fold.shown() || settings.open();
+    const page = settings.open();
+    untracked(() => {
+      const swapped = page !== paged;
+      paged = page;
+      const id = ++moves;
+      if (swapped) {
+        laid.set(on);
+        return sidebarShown.set(on ? 1 : 0);
+      }
+      const go = () => (reduceMotion() ? fade(sidebarShown, Number(on)) : slide(sidebarShown, Number(on), duration("indicator")));
+      if (on) {
+        laid.set(true);
+        void go();
+      } else void go().then(() => id === moves && laid.set(false));
+    });
+  });
+  cleanup(() => ++moves);
+  /** The widest the sidebar may be now: its range's top, less whatever the thread and an open panel need in this window. */
+  const most = () => (mainWidth() > 0 ? Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, mainWidth() - THREAD - (fold.docked() ? DOCK.min : 0))) : SIDEBAR.max);
   const width = () => Math.min(prefs.sidebar(), most());
   const resize = (want: number) => void prefs.setSidebar(Math.min(want, most()));
   return (
     <View class="flex-1" style={{ backgroundColor: rootBg() }}>
-      <WindowBar onClose={props.onHide} translucent={translucent} />
+      <WindowBar onClose={props.onHide} translucent={translucent} sidebar={{ can: () => !settings.wanted(), toggle: fold.toggle }} history={props.history} />
       <View testID="main" class="flex-1 flex-row" style={{ minHeight: 0 }} onLayout={(e) => mainWidth.set(e.bounds.size.width)}>
       <View
         testID="sidebar"
         style={{
           width: width(),
+          display: laid() ? "flex" : "none",
+          opacity: sidebarShown,
           position: "relative",
           zIndex: 3,
           paddingHorizontal: space(2),

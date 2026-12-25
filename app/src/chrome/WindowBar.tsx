@@ -2,8 +2,9 @@ import { colorScheme, effect, platform, signal, Text, token, View, type WindowCo
 import { currentWindow, type WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { IconGlyph } from "ely/ui";
-import { hairline } from "../settings/controls";
+import { hairline, IconKey } from "../settings/controls";
 import { Icon } from "../ui/kit";
+import type { History } from "./history";
 import { tactile } from "../ui/motion";
 import { space, type } from "../ui/tokens";
 
@@ -18,6 +19,10 @@ export type WindowBarProps = {
   onClose: () => void;
   /** Optional window ref override for isolated tests; defaults to `currentWindow()`. */
   win?: WindowRef;
+  /** The key that folds the sidebar away and brings it back. */
+  sidebar?: { can: () => boolean; toggle: () => void };
+  /** The keys that go back and forward through the places seen. */
+  history?: History;
   /** True while desktop window backdrop blur is active so the parent translucent canvas shows through. */
   translucent?: () => boolean;
 };
@@ -117,6 +122,13 @@ export function WindowBar(props: WindowBarProps) {
           paddingRight: padRight(),
         }}
       >
+        {props.sidebar ? <IconKey testID="sidebar-toggle" glyph="panelLeft" label={t("command.sidebar")} disabled={!props.sidebar.can()} onPress={props.sidebar.toggle} /> : null}
+        {props.history ? (
+          <View style={{ flexDirection: "row" }}>
+            <IconKey testID="history-back" glyph="arrowLeft" label={t("history.back")} disabled={!props.history.can(-1)} onPress={() => props.history!.step(-1)} />
+            <IconKey testID="history-forward" glyph="arrowRight" label={t("history.forward")} disabled={!props.history.can(1)} onPress={() => props.history!.step(1)} />
+          </View>
+        ) : null}
         <View
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"

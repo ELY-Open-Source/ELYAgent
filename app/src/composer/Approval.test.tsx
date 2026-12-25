@@ -1,9 +1,18 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 import { openSetup } from "./openSetup";
 import { draftPermission, offersPlan } from "./model";
-import { answers, askDetail, askTitle, asksFrom } from "./Approval";
+import { answers, askDetail, askDiff, askTitle, asksFrom } from "./Approval";
 
 const VIEW = { width: 960, height: 640, platform: "windows" } as const;
+
+/** The request answers to the keys now: its picked option holds the focus. */
+const live = (app: App, option: string) => app.waitUntil(() => app.accessibility(`id:approval-option:${option}`)?.selected === true);
+
+/** Presses a key of the request once it can be: a request just shown takes no answer. */
+const tap = async (app: App, what: string) => {
+  await app.waitUntil(() => app.enabled(what));
+  await app.press(what);
+};
 
 test("the permission picker sets a draft's mode and an open session's mode, showing the chosen name", async () => {
   for (const scenario of ["draft", "session"]) {
@@ -23,11 +32,11 @@ test("the permission picker sets a draft's mode and an open session's mode, show
   }
 });
 
-test("pending requests replace the input card, step 1/N, answer by the agent's option text staying at the next request, and give the input back once stop cancels the rest", async () => {
+test("pending requests show above the input card, step 1/N, answer by the agent's option text staying at the next request, and leave once stop cancels the rest", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
   await app.waitFor("id:approval");
-  expect(app.shows("id:composer-card")).toBe(false);
-  expect(app.shows("id:composer-setup")).toBe(false);
+  expect([app.shows("id:composer-card"), app.shows("id:approval-stop")]).toEqual([true, false]);
+  expect(app.layout("id:approval")!.y + app.layout("id:approval")!.height).toBeLessThanOrEqual(app.layout("id:composer-card")!.y);
   expect(app.shows("text:Needs your response")).toBe(true);
   expect(app.shows("text:1/4")).toBe(true);
   expect(app.shows("text:touch notes.txt")).toBe(true);
@@ -43,7 +52,7 @@ test("pending requests replace the input card, step 1/N, answer by the agent's o
   expect(app.shows('text:{\n  "command": "rm -rf build && cargo build --release --target x86_64-pc-windows-msvc",\n  "cwd": "/repo/app"\n}')).toBe(true);
   expect(app.shows("text:Yes, and don't ask again for rm -rf build in this folder for the rest of this conversation")).toBe(true);
   expect(app.shows("id:approval-body")).toBe(true);
-  await app.press("id:approval-option:l2");
+  await tap(app, "id:approval-option:l2");
   await app.waitFor("text:chose:a4:l2");
   await app.waitFor("text:3/3");
   expect(app.shows("id:approval-loading")).toBe(true);
@@ -53,32 +62,31 @@ test("pending requests replace the input card, step 1/N, answer by the agent's o
   await app.waitFor("text:2/3");
   expect(app.shows("text:Tool request")).toBe(true);
 
-  await app.press("id:approval-option:blue");
+  await tap(app, "id:approval-option:blue");
   await app.waitFor("text:chose:a2:blue");
   await app.waitFor("text:2/2");
   expect(app.shows("id:approval-loading")).toBe(true);
   await app.press("id:approval-prev");
   await app.waitFor("text:1/2");
-  await app.press("id:approval-option:yes");
+  await tap(app, "id:approval-option:yes");
   await app.waitFor("text:chose:a1:yes");
   expect(app.shows("id:approval-prev")).toBe(false);
   expect(app.shows("id:approval-loading")).toBe(true);
 
-  await app.press("id:approval-stop");
+  await app.press("id:composer-stop");
   await app.waitFor("text:stopped");
-  await app.waitFor("id:composer-card");
   expect(app.shows("id:approval")).toBe(false);
 });
 
 test("a refused answer stays on its own request: shown there with Core's message, kept when another request is answered", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
   await app.waitFor("id:approval");
-  await app.press("id:approval-option:no");
+  await tap(app, "id:approval-option:no");
   await app.press("id:approval-next");
   await app.waitFor("text:2/4");
   await app.waitUntil(() => app.enabled("id:approval-option:blue"));
   expect(app.shows("id:approval-error")).toBe(false);
-  await app.press("id:approval-option:blue");
+  await tap(app, "id:approval-option:blue");
   await app.waitFor("text:chose:a2:blue");
   await app.press("id:approval-prev");
   await app.waitFor("text:1/3");
@@ -89,17 +97,17 @@ test("a refused answer stays on its own request: shown there with Core's message
 test("another session's card is answerable while an answer in the first is still on its way", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
   await app.waitFor("id:approval");
-  await app.press("id:approval-option:no");
+  await tap(app, "id:approval-option:no");
   expect(app.enabled("id:approval-option:yes")).toBe(false);
   await app.press("id:other-session");
   await app.waitUntil(() => app.enabled("id:approval-option:yes"));
-  expect(app.enabled("id:approval-stop")).toBe(true);
+  expect(app.enabled("id:composer-stop")).toBe(true);
 });
 
 test("T134 T82②: a refused answer that lands after the user moved to another session shows there only on its own session's card", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
   await app.waitFor("id:approval");
-  await app.press("id:approval-option:no");
+  await tap(app, "id:approval-option:no");
   await app.press("id:other-session");
   await app.wait(1800);
   expect(app.shows("id:approval-error")).toBe(false);
@@ -111,7 +119,7 @@ test("T134 T82②: a refused answer that lands after the user moved to another s
 test("T134 T82③: an answer on its way keeps the card's choices off after the user moves to another session and back", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
   await app.waitFor("id:approval");
-  await app.press("id:approval-option:no");
+  await tap(app, "id:approval-option:no");
   await app.press("id:other-session");
   await app.press("id:first-session");
   await app.waitFor("id:approval-option:no");
@@ -247,20 +255,24 @@ test("asksFrom keeps Core's order, takes each unanswered request event, and leav
   ]);
 });
 
-test("with Ctrl+Return set, a request that replaces the focused input card leaves no binding: Ctrl+Return sends nothing (T127)", async () => {
+test("a request that comes while the user writes leaves the caret, the text and the send key alone, and its number keys rest until the input is left", async () => {
   const app = await open("./Approval.fixture.tsx", { width: 960, height: 640, platform: "windows", storage: { sendKey: "mod-enter" } });
   await app.waitFor("id:composer-input");
   await app.type("id:composer-input", "hi");
+  await app.wait(100);
   await app.host.send("ask");
-  await app.waitUntil(() => !app.shows("id:composer-input"));
-  await app.keyboard.press("mod+enter");
+  await app.waitFor("id:approval");
+  await app.wait(300);
+  await app.keyboard.press("1");
   expect(app.shows("text:-")).toBe(true);
+  await app.keyboard.press("mod+enter");
+  await app.waitUntil(() => app.texts().some((x) => x.startsWith("sent:hi")));
 });
 
 test("T139a T124④: on a landscape phone a refused answer's error scrolls with the request and the keys row keeps its place", async () => {
   const app = await open("./Approval.fixture.tsx", { width: 844, height: 390, platform: "android", storage: { scenario: "refuse-tight" } });
   await app.waitFor("id:approval-keys");
-  await app.press("id:approval-option:no");
+  await tap(app, "id:approval-option:no");
   await app.waitFor("id:approval-error");
   await app.wait(100);
   const body = app.layout("id:approval-body")!;
@@ -271,34 +283,35 @@ test("T139a T124④: on a landscape phone a refused answer's error scrolls with 
 
 test("T166 the keyboard answers a request: the arrows move from the agent's allow option and stop at the ends, Return answers, Escape rejects where the agent offers a rejection", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
-  await app.waitFor("id:approval-option:yes");
+  await live(app, "yes");
   for (const key of ["down", "down", "down", "up"]) await app.keyboard.press(key);
   await app.keyboard.press("enter");
   await app.waitFor("text:chose:a1:always");
-  await app.waitFor("id:approval-option:blue");
+  await live(app, "blue");
   await app.keyboard.press("enter");
   await app.waitFor("text:chose:a2:blue");
-  await app.waitFor("id:approval-option:l1");
+  await live(app, "l1");
   await app.keyboard.press("right");
   await app.keyboard.press("enter");
   await app.waitFor("text:chose:a4:l2");
   const again = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
-  await again.waitFor("id:approval-option:yes");
+  await live(again, "yes");
   await again.keyboard.press("escape");
   await again.waitFor("text:chose:a1:no");
   const focused = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "asks" } });
-  await focused.waitFor("id:approval-option:yes");
+  await live(focused, "yes");
   await focused.keyboard.press("space");
   await focused.waitFor("text:chose:a1:yes");
 });
 
 test("T166 the keys rest while an answer is on its way and under a dialog", async () => {
   const app = await open("./Approval.fixture.tsx", { ...VIEW, storage: { scenario: "refuse" } });
-  await app.waitFor("id:approval-option:yes");
+  await live(app, "yes");
   await app.keyboard.press("escape");
   await app.waitFor("text:tried:a1:no");
   await app.keyboard.press("down");
   await app.waitFor("id:approval-error");
+  await app.wait(600);
   await app.keyboard.press("enter");
   await app.waitFor("text:tried:a1:yes");
 
@@ -310,6 +323,7 @@ test("T166 the keys rest while an answer is on its way and under a dialog", asyn
   await under.keyboard.press("escape");
   await under.waitUntil(() => !under.shows("id:modal-open"));
   expect(under.shows("text:-")).toBe(true);
+  await live(under, "yes");
   await under.keyboard.press("enter");
   await under.waitFor("text:chose:a1:yes");
 });
@@ -321,4 +335,120 @@ test("T166 a phone answers by touch: its keys and back button leave the request"
   await phone.keyboard.press("escape");
   await phone.wait(300);
   expect(phone.shows("id:approval-option:yes")).toBe(true);
+});
+
+test("T227: the options stand under what the agent would do, one a row, numbered 1 to 9 in the agent's order, on a desktop and a phone, and a number key picks its option at once", async () => {
+  for (const platform of ["windows", "ios"] as const) {
+    const app = await open("./Approval.fixture.tsx", { width: platform === "ios" ? 390 : 960, height: 844, platform, storage: { scenario: "asks" } });
+    await app.waitFor("id:approval-option:yes");
+    const [detail, yes, always, no] = ["approval-tool", "approval-option:yes", "approval-option:always", "approval-option:no"].map((id) => app.layout(`id:${id}`)!);
+    expect([platform, detail.y + detail.height <= yes.y, yes.y < always.y, always.y < no.y, yes.x === always.x && always.x === no.x]).toEqual([platform, true, true, true, true]);
+    for (const [n, id] of [["1", "yes"], ["2", "always"], ["3", "no"]]) expect([platform, n, app.count(`id:approval-option:${id} >> text:${n}`)]).toEqual([platform, n, 1]);
+    if (platform === "ios") continue;
+    await live(app, "yes");
+    await app.keyboard.press("2");
+    await app.waitFor("text:chose:a1:always");
+  }
+});
+
+test("T227: a request takes the keys from an empty input untouched for a second, not from one just emptied", async () => {
+  const app = await open("./Approval.fixture.tsx", VIEW);
+  await app.type("id:composer-input", "a");
+  await app.clear("id:composer-input");
+  await app.host.send("ask");
+  await app.waitFor("id:approval-option:yes");
+  await app.wait(600);
+  await app.keyboard.press("2");
+  expect([app.shows("text:-"), app.value("id:composer-input")]).toEqual([true, "2"]);
+  await app.clear("id:composer-input");
+  await live(app, "yes");
+  await app.keyboard.press("3");
+  await app.waitFor("text:chose:a1:no");
+});
+
+test("T227: for half a second after a request takes the keys, and after each next one does, number keys, Return and Space answer nothing", async () => {
+  const app = await open("./Approval.fixture.tsx", { ...VIEW, clock: {} });
+  await app.host.send("ask");
+  for (const [key, was, then] of [["1", "-", "chose:a1:yes"], ["enter", "chose:a1:yes", "chose:a2:blue"], ["space", "chose:a2:blue", "chose:a4:l1"]]) {
+    for (let i = 0; app.shows(`text:${was}`) && i < 40; i++) {
+      await app.clock!.runFor(50);
+      await app.keyboard.press(key);
+    }
+    const took = Number(app.texts().find((x) => x.startsWith("took:"))!.slice(5));
+    expect([key, app.shows(`text:${then}`), took >= 500, took <= 800]).toEqual([key, true, true, true]);
+  }
+});
+
+test("T227: a queued message being edited keeps every key from a request, before its field is entered, while it is and once it is left, until an arrow turns to the request", async () => {
+  const app = await open("./Approval.fixture.tsx", VIEW);
+  await app.host.send("queue");
+  await app.waitFor("id:queue-edit:q1");
+  await app.press("id:queue-edit:q1");
+  await app.waitFor("id:queue-input:q1");
+  await app.host.send("ask");
+  await app.waitFor("id:approval-option:yes");
+  await app.wait(600);
+  await app.keyboard.press("2");
+  expect(app.shows("text:1/4")).toBe(true);
+  await app.type("id:queue-input:q1", " ");
+  await app.wait(1200);
+  await app.keyboard.press("2");
+  expect([app.shows("text:1/4"), app.value("id:queue-input:q1")]).toEqual([true, "run it 2"]);
+  // Leaving the field is not yet turning to the request, which an arrow is.
+  await app.keyboard.press("escape");
+  await app.wait(1200);
+  await app.keyboard.press("2");
+  expect(app.shows("text:1/4")).toBe(true);
+  await app.keyboard.press("down");
+  await live(app, "yes");
+  await app.keyboard.press("2");
+  await app.waitFor("text:1/3");
+  await app.waitUntil(() => app.count("text:chose:a1:always") === 1);
+});
+
+test("T227: a request that takes the place of an input with words in it answers to no key until an arrow turns to it", async () => {
+  const app = await open("./Approval.fixture.tsx", VIEW);
+  await app.host.send("room", 200);
+  await app.type("id:composer-input", "words");
+  await app.host.send("ask");
+  await app.waitFor("id:approval-option:yes");
+  expect(app.count("id:composer-input")).toBe(0);
+  await app.wait(1800);
+  for (const key of ["2", "enter", "space"]) await app.keyboard.press(key);
+  expect(app.shows("text:-")).toBe(true);
+  await app.keyboard.press("down");
+  await app.keyboard.press("2");
+  expect(app.shows("text:-")).toBe(true);
+  await live(app, "yes");
+  await app.keyboard.press("2");
+  await app.waitFor("text:chose:a1:always");
+  const pressed = await open("./Approval.fixture.tsx", VIEW);
+  await pressed.host.send("room", 200);
+  await pressed.type("id:composer-input", "words");
+  await pressed.host.send("ask");
+  await pressed.waitFor("id:approval-option:yes");
+  // Escape leaves the input that is not there: it rejects nothing.
+  await pressed.keyboard.press("escape");
+  await live(pressed, "yes");
+  expect(pressed.shows("text:-")).toBe(true);
+});
+
+test("T227: under another page a request takes no key and no focus; back at the session it does", async () => {
+  const app = await open("./Approval.fixture.tsx", VIEW);
+  await app.host.send("ask");
+  await live(app, "yes");
+  await app.host.send("cover", true);
+  await app.wait(700);
+  for (const key of ["1", "down", "enter", "space", "escape"]) await app.keyboard.press(key);
+  expect([app.shows("text:-"), app.accessibility("id:approval-option:yes")?.selected ?? false]).toEqual([true, false]);
+  await app.host.send("cover", false);
+  await live(app, "yes");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:chose:a1:yes");
+});
+
+test("T227: a request to edit shows its diffs, a removed and an added line marked; one without diffs shows none", () => {
+  const edit = { id: "e", title: "Edit a.ts", kind: "edit" as const, content: [{ type: "content", content: { type: "text", text: "why" } }, { type: "diff", path: "a.ts", oldText: "one", newText: "two" }] };
+  expect(askDiff(edit)).toEqual({ text: "a.ts\n- one\n+ two", hidden: 0, from: "head" });
+  expect(askDiff({ id: "r", title: "Run", kind: "execute" })).toBe(null);
 });

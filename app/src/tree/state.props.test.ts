@@ -20,7 +20,7 @@ test("I64 exhaustive: over every status, attention, request and archive mark, a 
           const needs = !archived && [0, 1, 3, 4].includes(first);
           expect([at, needsYou(s)]).toEqual([at, needs]);
           const kinds = sidebarRows([{ machine: { id: "m", name: "M", online: true }, sessions: [s] }], null, new Set()).rows.map((r) => (r.kind === "section" ? r.key : r.kind));
-          expect([at, kinds]).toEqual([at, [archived ? SECTION_KEY.archived : needs ? SECTION_KEY.inbox : "folder", "session"]]);
+          expect([at, kinds]).toEqual([at, [archived ? SECTION_KEY.archived : needs ? SECTION_KEY.inbox : first === 2 ? SECTION_KEY.running : "folder", "session"]]);
         }
   expect(cases).toBe(4 * (4 + 2) * 4 * 3);
   for (const ended of [undefined, 0, 1, 2]) for (const seen of [undefined, 0, 1, 2]) expect(unread({ ended, seen } as Session)).toBe((ended ?? 0) > (seen ?? 0));

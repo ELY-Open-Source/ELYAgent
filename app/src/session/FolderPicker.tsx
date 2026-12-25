@@ -5,6 +5,7 @@ import { Failed } from "../net/core";
 import type { Dir } from "../protocol/Dir";
 import type { Dirs } from "../protocol/Dirs";
 import { ActionKey, hairline } from "../settings/controls";
+import { menuUp } from "../ui/escape";
 import { Icon, List, Spinner } from "../ui/kit";
 import { crossFade, duration, EASE, NUDGE, rise, slide, tactile } from "../ui/motion";
 import { icon, radius, space, type } from "../ui/tokens";
@@ -307,6 +308,9 @@ export function FolderPicker(props: FolderPickerProps) {
     });
   });
   cleanup(disposeLocate);
+  effect(() => {
+    if (open()) menuUp();
+  });
 
   const choose = (value: string) => {
     if (value !== BROWSE) {

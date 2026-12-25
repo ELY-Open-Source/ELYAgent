@@ -3,7 +3,7 @@ import { headAfter, NO_HEAD } from "../net/core";
 import { forAll, type Rng } from "../prop";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolFacts, toolTitle, toolView, trimAt, type Block, type Row } from "./model";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, isOpener, rows, toolFacts, toolTitle, toolView, trimAt, type Block, type Row } from "./model";
 
 /** A thread of random events: user messages open numbered turns (or none, as in old threads), a running status may open a retry turn; a call's first event has a title, or a request for permission with one comes first; its updates have none, also those that come in a later turn. */
 function thread(rng: Rng, n: number): ThreadEvent[] {
@@ -11,14 +11,19 @@ function thread(rng: Rng, n: number): ThreadEvent[] {
   const numbered = rng.int(0, 3) > 0;
   let turn = 0;
   let now: number | null = null;
+  let asking: string | null = null;
   const called = new Set<string>();
   const ever = new Set<string>();
   const requested = new Set<string>();
   for (let seq = 1; seq <= n; seq++) {
     const at = seq * 10;
-    const kind = rng.int(0, 9);
+    const kind = rng.int(0, 10);
     let e: Record<string, unknown>;
-    if (kind === 0) e = { type: "user", text: `u${seq}`, ...(numbered ? { turn: ++turn } : {}) };
+    if (kind === 0 && numbered && now === turn && rng.bool()) e = { type: "user", text: `joined ${seq}`, turn, joined: true };
+    else if (kind === 10) {
+      e = asking ? { type: "permission", id: asking, outcome: rng.pick([{ chosen: "accept" }, "cancelled"]), answers: [{ id: "q", text: "yes" }] } : { type: "permission", id: `f${seq}`, options: [], tool: { id: "", title: "sure?" }, questions: [{ id: "q", kind: "text", text: "sure?" }] };
+      asking = asking ? null : `f${seq}`;
+    } else if (kind === 0) e = { type: "user", text: `u${seq}`, ...(numbered ? { turn: ++turn } : {}) };
     else if (kind <= 2) e = { type: "text", text: rng.pick(["a", " ", "b\n"]) };
     else if (kind === 3) e = { type: "thought", text: "t" };
     else if (kind <= 5) {
@@ -36,7 +41,7 @@ function thread(rng: Rng, n: number): ThreadEvent[] {
     else if (kind === 7) e = { type: "plan", steps: [{ content: `p${seq}`, status: "pending" }] };
     else if (kind === 8) e = rng.bool() || !numbered ? { type: "status", status: "done" } : { type: "status", status: "running", turn: rng.bool() ? turn : ++turn };
     else e = { type: "error", message: "boom" };
-    if (e.type === "user" || (e.status === "running" && e.turn !== now)) {
+    if ((e.type === "user" && !e.joined) || (e.status === "running" && e.turn !== now)) {
       now = (e.turn as number | undefined) ?? null;
       called.clear();
     }
@@ -142,8 +147,8 @@ test("I59 property: a call's row holds the title, kind, status and input its too
     const calls: { first: number; turn: number; asked: boolean; tool: Record<string, unknown> }[] = [];
     let [turn, number] = [0, null as number | null];
     for (const e of all) {
-      if (e.type === "user" || (e.type === "status" && e.status === "running" && e.turn !== undefined && e.turn !== number)) [turn, number] = [turn + 1, e.turn ?? null];
-      const said = e.type === "tool" ? { id: e.id, title: e.title, kind: e.kind, status: e.status, input: e.input } : e.type === "permission" ? { ...e.tool! } : null;
+      if ((e.type === "user" && !e.joined) || (e.type === "status" && e.status === "running" && e.turn !== undefined && e.turn !== number)) [turn, number] = [turn + 1, e.turn ?? null];
+      const said = e.type === "tool" ? { id: e.id, title: e.title, kind: e.kind, status: e.status, input: e.input } : e.type === "permission" && e.tool && !e.questions ? { ...e.tool } : null;
       if (!said) continue;
       const was = calls.findLast((c) => c.tool.id === said.id);
       const ended = was?.tool.status === "completed" || was?.tool.status === "failed";
@@ -189,7 +194,7 @@ function changesOf(list: readonly Row[]): Map<number, string> {
   for (const r of list) {
     if (r.type === "tool") tools.push(r.last);
     else if (r.type === "changes") for (const k of tools) out.set(k, r.key);
-    else if (r.type === "user" || r.type === "retry") tools = [];
+    else if (isOpener(r)) tools = [];
   }
   return out;
 }
@@ -204,12 +209,14 @@ test("I59 property: a tool call in a page shows its turn's changes row with the 
     const page = changesOf(rows(list));
     const first = new Map(list.flatMap((b) => (b.type === "tool" ? [[b.last, b.first] as const] : [])));
     const whole = changesOf(rows(blocks(all)));
+    /** A message that joined the turn after the call at `from`, with no start of a turn between. */
+    const joins = (e: ThreadEvent, from: number) => e.type === "user" && e.joined && !events.some((x) => x.seq > from && x.seq < e.seq && ((x.type === "user" && !x.joined) || (x.type === "status" && x.status === "running")));
     /** Calls the page cuts in two: what it holds of one may show by itself, in another turn. */
     const split = new Set(blocks(all).flatMap((b) => (b.type === "tool" && b.first < events[0].seq ? [b.last] : [])));
     for (const [tool, key] of whole) {
       if (!first.has(tool) || split.has(tool)) continue;
       const turn = Number(key.slice("changes:".length));
-      const numbered = events.some((e) => e.seq < first.get(tool)! && (e.type === "user" || (e.type === "status" && e.status === "running")) && e.turn === turn);
+      const numbered = events.some((e) => (e.seq < first.get(tool)! || joins(e, first.get(tool)!)) && (e.type === "user" || (e.type === "status" && e.status === "running")) && e.turn === turn);
       expect([tool, page.get(tool)]).toEqual([tool, numbered ? key : undefined]);
     }
     for (const tool of page.keys()) if (!split.has(tool)) expect([tool, whole.has(tool)]).toEqual([tool, true]);
@@ -221,12 +228,12 @@ test("I59 property: every block is a row of its own, once and in the order it st
     const list = blocks(thread(rng, rng.int(1, 60)));
     const out = rows(list).filter((r) => r.type !== "changes");
     const seqOf = (key: string) => Number(key.split(":").at(-1));
-    expect(out.map(keyOf).sort()).toEqual(list.map(keyOf).sort());
+    expect(out.map(keyOf).sort()).toEqual(list.filter((b) => b.type !== "asked" || b.ended).map(keyOf).sort());
     const plain = out.filter((r) => r.type !== "plan").map((r) => seqOf(r.key));
     expect(plain).toEqual([...plain].sort((a, b) => a - b));
     out.forEach((r, i) => {
       if (r.type !== "plan") return;
-      const end = out.findIndex((x, k) => k > i && (x.type === "user" || x.type === "retry"));
+      const end = out.findIndex((x, k) => k > i && isOpener(x));
       expect(out.slice(i + 1, end < 0 ? undefined : end).some((x) => x.type === "tool" || x.type === "thought")).toBe(false);
     });
   });

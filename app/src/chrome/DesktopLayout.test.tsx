@@ -1,17 +1,20 @@
 import { expect, open, test } from "nsh/test";
 
-test("a wide row keeps the dock beside the thread; a narrow one lays it over the thread below the header, the toggle still pressable", async () => {
+test("a wide row keeps the dock beside the thread; a narrow one folds the sidebar away for it, and with the sidebar brought back lays it over the thread below the header, the toggle still pressable", async () => {
   const wide = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows" });
   expect(wide.shows("id:panel-toggle >> id:glyph-panel-right")).toBe(true);
   await wide.press("id:panel-toggle");
   await wide.waitFor("id:dock-panel");
   const row = wide.layout("id:thread-row")!;
-  expect(wide.layout("id:dock-panel")!.width).toBe(360);
-  expect(wide.layout("id:flow")!.width).toBe(row.width - 360);
+  expect(wide.layout("id:dock-panel")!.width).toBe(420);
+  expect(wide.layout("id:flow")!.width).toBe(row.width - 420);
 
   const narrow = await open("./DesktopLayout.fixture.tsx", { width: 720, height: 600, platform: "windows" });
   await narrow.press("id:panel-toggle");
   await narrow.waitFor("id:dock-panel");
+  await narrow.waitUntil(() => !narrow.shows("id:sidebar") && narrow.layout("id:flow")!.width === 400 && narrow.layout("id:dock-panel")!.width === 320);
+  await narrow.press("id:sidebar-toggle");
+  await narrow.waitUntil(() => narrow.shows("id:sidebar") && narrow.layout("id:dock-panel")!.width === 240);
   const thread = narrow.layout("id:thread-row")!;
   const header = narrow.layout("id:header")!;
   const dock = narrow.layout("id:dock-panel")!;
@@ -134,4 +137,48 @@ test("T207: in a 720x480 window, where the pickers take two lines,, an edited qu
   const two = app.layout("id:composer-controls")!;
   expect(two.height).toBe(32);
   expect(app.layout("id:flow")!.height).toBeGreaterThanOrEqual(120);
+});
+
+test("T224: the sidebar's key and the panel give and take its room in one layout each; Settings shows its pages in it even when it is folded away, and the choice outlives the app", async () => {
+  const app = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows", clock: {} });
+  const row = () => app.layout("id:thread-row")!.width;
+  const widths = async () => {
+    await app.host.send("widths");
+    await app.clock!.runFor(20);
+    return app.accessibility("id:widths")!.label;
+  };
+  await app.waitFor("id:sidebar");
+  expect(app.accessibility("id:sidebar-toggle")!.label).toBe("Toggle sidebar");
+  expect(app.shows("id:sidebar-toggle >> id:glyph-panel-left")).toBe(true);
+  await app.clock!.runFor(400);
+  await widths();
+  expect(row()).toBe(920);
+
+  await app.press("id:sidebar-toggle");
+  await app.clock!.runFor(400);
+  expect([row(), app.shows("id:sidebar"), await widths()]).toEqual([1200, false, "1200"]);
+  await app.press("id:sidebar-toggle");
+  await app.clock!.runFor(400);
+  expect([row(), app.viewStyle("id:sidebar")!.opacity, await widths()]).toEqual([920, 1, "920"]);
+
+  await app.press("id:sidebar-toggle");
+  await app.clock!.runFor(400);
+  await app.host.send("pages", ["general"]);
+  await app.clock!.runFor(600);
+  expect([app.shows("id:sidebar"), app.enabled("id:sidebar-toggle")]).toEqual([true, false]);
+  await app.host.send("settings-close");
+  await app.clock!.runFor(600);
+  expect([app.shows("id:sidebar"), row(), app.enabled("id:sidebar-toggle")]).toEqual([false, 1200, true]);
+
+  // Between 860 and what all three want, the sidebar narrows so that the panel stays beside the thread.
+  const tight = await open("./DesktopLayout.fixture.tsx", { width: 900, height: 600, platform: "windows" });
+  await tight.press("id:panel-toggle");
+  await tight.waitFor("id:dock-panel");
+  await tight.waitUntil(() => tight.layout("id:sidebar")!.width === 260);
+  expect([tight.layout("id:flow")!.width, tight.layout("id:dock-panel")!.width]).toEqual([400, 240]);
+
+  const again = await open("./DesktopLayout.fixture.tsx", { width: 1200, height: 600, platform: "windows", storage: { "settings.sidebar.shown": "off" }, clock: {} });
+  await again.host.send("restore");
+  await again.clock!.runFor(400);
+  expect([again.shows("id:sidebar"), again.layout("id:thread-row")!.width]).toEqual([false, 1200]);
 });

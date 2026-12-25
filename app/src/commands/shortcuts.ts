@@ -7,7 +7,12 @@ export const COMMANDS = [
   "new",
   "automations",
   "search",
+  "next_session",
+  "previous_session",
+  "back",
+  "forward",
   "settings",
+  "sidebar",
   "panel",
   "changes",
   "files",
@@ -35,12 +40,17 @@ export const DEFAULT_KEYS: Readonly<Record<CommandId, string | null>> = {
   new: "mod+n",
   automations: null,
   search: "mod+f",
+  next_session: "ctrl+tab",
+  previous_session: "ctrl+shift+tab",
+  back: platform.os === "macos" ? "mod+[" : "alt+left",
+  forward: platform.os === "macos" ? "mod+]" : "alt+right",
   settings: "mod+,",
+  sidebar: "mod+b",
   panel: "mod+j",
-  changes: "mod+1",
-  files: "mod+2",
-  workers: "mod+3",
-  followup: "mod+4",
+  changes: "mod+alt+1",
+  files: "mod+alt+2",
+  workers: "mod+alt+3",
+  followup: "mod+alt+4",
   stop: "mod+.",
   continue: null,
   rename: "f2",
@@ -57,7 +67,12 @@ export const DEFAULT_KEYS: Readonly<Record<CommandId, string | null>> = {
   "page:shortcuts": null,
 };
 
+/** The panel tabs' defaults before digits went to the sidebar's sessions. */
+const OLD_TABS: Partial<Record<CommandId, string>> = { changes: "mod+1", files: "mod+2", workers: "mod+3", followup: "mod+4" };
+
 const KEY = "settings.shortcuts";
+/** In the stored table: a tab holding its old default got it from the user since. */
+const JUMP = "jump";
 const SEND_KEY = "settings.sendKey";
 /** The keys that send a message: Return, or Control / Command with Return. */
 export type SendKey = "enter" | "mod-enter";
@@ -154,8 +169,9 @@ export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"
     console.error(`shortcuts: ${what} failed: ${e}`);
     if (seq === saveSeq) error.set(failureText(e));
   };
-  /** The command that holds the send key's keystroke. */
-  const clash = () => COMMANDS.find((id) => keys(id) !== null && same(keys(id)!, stroke(send())));
+  /** The command that holds a keystroke; the send key's is `clash`. */
+  const holder = (stroke: string, but?: CommandId) => COMMANDS.find((id) => id !== but && keys(id) !== null && same(keys(id)!, stroke));
+  const clash = () => holder(stroke(send()));
   /** Once both are read: a command stored with the send key's keystroke loses it, in storage too, and that is reported. */
   const dropClash = () => {
     const id = clash();
@@ -205,7 +221,10 @@ export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`${KEY} is not an object`);
     const next: Table = {};
-    for (const [id, keys] of Object.entries(parsed)) {
+    const { [JUMP]: jump, ...entries } = parsed as Record<string, unknown>;
+    for (const [id, keys] of Object.entries(entries)) {
+      const old = OLD_TABS[id as CommandId];
+      if (!jump && old && keys === old) continue;
       try {
         if (!(COMMANDS as readonly string[]).includes(id) || (keys !== null && typeof keys !== "string")) throw new Error(`${KEY} has ${id}: ${JSON.stringify(keys)}`);
         if (keys !== null) keymap.label(keys);
@@ -278,7 +297,9 @@ export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"
   const saveTable = () => {
     const seq = ++saveSeq;
     error.set(null);
-    store.setItem(KEY, JSON.stringify(changes())).catch((e: unknown) => fail("saving the shortcuts", e, seq));
+    const own = changes();
+    const chosen = COMMANDS.some((id) => OLD_TABS[id] !== undefined && own[id] === OLD_TABS[id]);
+    store.setItem(KEY, JSON.stringify(chosen ? { ...own, [JUMP]: true } : own)).catch((e: unknown) => fail("saving the shortcuts", e, seq));
   };
   const saveSend = () => {
     const seq = ++sendSeq;
@@ -293,7 +314,7 @@ export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"
     return from ?? null;
   };
   const takeKeys = (id: CommandId, next: string | null): CommandId | null => {
-    const from = next === null ? undefined : COMMANDS.find((other) => other !== id && keys(other) !== null && same(keys(other)!, next));
+    const from = next === null ? undefined : holder(next, id);
     changes.set({ ...changes(), [id]: next, ...(from ? { [from]: null } : {}) });
     const gave = next !== null && send() === "mod-enter" && same(next, stroke("mod-enter")) ? takeSend("enter") : null;
     return from ?? gave;
@@ -330,7 +351,7 @@ export function createShortcuts(store: Pick<StorageModule, "getItem" | "setItem"
 
   const reset = () => void make(() => (takeDefaults(), { table: true, send: true, from: null }));
 
-  return { keys, assign, reset, error, recording, broken, send, setSend, sendError };
+  return { keys, holder, assign, reset, error, recording, broken, send, setSend, sendError };
 }
 
 export type Shortcuts = ReturnType<typeof createShortcuts>;

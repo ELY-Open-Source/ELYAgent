@@ -1,18 +1,20 @@
 import { expect, open, test } from "nsh/test";
 import { latestTurn } from "../net/core";
+import type { Worker } from "../protocol/Worker";
+import { workerState } from "./model";
 
 const VIEW = { width: 920, height: 640, platform: "windows" } as const;
 
-test("the dock spans the row's height at 360, its left edge drags or steps it between 240 and half the row, and Escape closes it", async () => {
+test("the dock spans the row's height at 420, its left edge drags or steps it between 240 and half the row, and Escape closes it", async () => {
   const app = await open("./Dock.fixture.tsx", VIEW);
   await app.waitFor("id:dock-panel");
   const row = app.layout("id:row")!;
   const dock = app.layout("id:dock-panel")!;
-  expect([dock.width, dock.height, dock.x + dock.width]).toEqual([360, row.height, row.x + row.width]);
+  expect([dock.width, dock.height, dock.x + dock.width]).toEqual([420, row.height, row.x + row.width]);
   expect(app.accessibility("id:panel-resize")!.label).toBe("Resize panel");
 
-  await app.drag("id:panel-resize", { x: -60 });
-  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 420);
+  await app.drag("id:panel-resize", { x: 60 });
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 360);
   await app.drag("id:panel-resize", { x: -400 });
   await app.waitUntil(() => app.layout("id:dock-panel")!.width === row.width / 2);
   await app.drag("id:panel-resize", { x: 600 });
@@ -132,7 +134,7 @@ test("T190: the Workers tab is there only with Workers; losing them on it opens 
     await app.waitFor(`text:pill:${tabs().indexOf(mode)}`);
     const tab = app.layout(`id:panel-tab-${mode}`)!;
     const bar = app.layout("id:panel-tabs")!;
-    expect(tab.width).toBe(Math.floor((360 - 1 - 24) / count));
+    expect(tab.width).toBe(Math.floor((420 - 1 - 24) / count));
     expect([bar.width, tab.x - bar.x]).toEqual([tab.width * count, tab.width * tabs().indexOf(mode)]);
     expect(app.accessibility(`id:panel-tab-${mode}`)!.selected).toBe(true);
   };
@@ -178,4 +180,75 @@ test("the git area under the changes takes at most half the panel and scrolls wi
   expect(git.height).toBeLessThanOrEqual(panel.height / 2 + 1);
   expect(git.height).toBeGreaterThan(panel.height / 2 - 2);
   expect(app.layout("id:changes-turn")!.y).toBeLessThan(git.y);
+});
+
+test("T224: a tab tells its count after its name, whole beside it or beside the icon alone, 99+ at most and nothing for 0, and reads it out", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.waitFor("id:dock-panel");
+  expect(app.count("id:panel-count-changes")).toBe(0);
+  await app.host.send("counts", { changes: 12, workers: 2, files: 0, followup: 100 });
+  const told = (m: string) => app.accessibility(`id:panel-count-${m}`)?.name;
+  await app.waitUntil(() => told("changes") === "12");
+  const inside = () => ["changes", "workers", "followup"].map((m) => {
+    const [tab, n] = [app.layout(`id:panel-tab-${m}`)!, app.layout(`id:panel-count-${m}`)!];
+    return !n.clipped && n.x >= tab.x && n.x + n.width <= tab.x + tab.width;
+  });
+  expect(inside()).toEqual([true, true, true]);
+  expect([app.count("id:panel-count-files"), told("followup")]).toEqual([0, "99+"]);
+  expect(["changes", "files", "workers"].map((m) => app.accessibility(`id:panel-tab-${m}`)!.label)).toEqual(["Changes, 12", "Files", "Workers, 2"]);
+  await app.drag("id:panel-resize", { x: 600 });
+  await app.waitUntil(() => app.layout("id:dock-panel")!.width === 240);
+  expect([app.shows("text:Changes"), ...inside()]).toEqual([false, true, true, true]);
+});
+
+test("T223: a Worker's row says whether it runs or waits its turn, an idle one nothing, and reads it out", async () => {
+  const app = await open("./Dock.fixture.tsx", VIEW);
+  await app.press("id:panel-tab-workers");
+  await app.waitFor("id:worker-open:reviewer");
+  expect(app.count("id:worker-state:reviewer")).toBe(0);
+  await app.host.send("states", ["running", "waiting"]);
+  await app.waitFor("id:worker-state:reviewer");
+  expect(["reviewer", "writer", "migration-compatibility-reviewer-1"].map((w) => app.accessibility(`id:worker-open:${w}`)!.label)).toEqual(["reviewer, Running", "writer, Waiting", "migration-compatibility-reviewer-1"]);
+  expect([app.shows("id:worker-state:reviewer >> text:Running"), app.shows("id:worker-state:writer >> text:Waiting"), app.count("id:worker-state:migration-compatibility-reviewer-1")]).toEqual([true, true, 0]);
+  const [row, state] = [app.layout("id:worker-open:reviewer")!, app.layout("id:worker-state:reviewer")!];
+  expect(!state.clipped && state.x + state.width <= row.x + row.width).toBe(true);
+  // Offline, what they do is not known.
+  await app.press("id:toggle-online");
+  await app.waitUntil(() => app.count("id:worker-state:reviewer") === 0);
+  expect([app.count("id:worker-state:writer"), app.accessibility("id:worker-open:reviewer")!.label]).toEqual([0, "reviewer"]);
+});
+
+test("T223: what a Worker does is told only of one the session has, whose machine is online (every state)", () => {
+  for (const online of [false, true])
+    for (const state of [undefined, "running", "waiting"] as const)
+      expect([online, state, workerState({ role: {}, state } as Worker, online)]).toEqual([online, state, online && state ? state : null]);
+  expect(workerState(undefined, true)).toBe(null);
+});
+
+test("T224: a tab's name is whole or not there at any width of the panel, in either language, with counts and without", async () => {
+  for (const locale of ["en-US", "zh-CN"]) {
+    const app = await open("./Dock.fixture.tsx", { ...VIEW, width: 1100, locale });
+    await app.waitFor("id:dock-panel");
+    await app.drag("id:panel-resize", { x: -400 });
+    const names = ["changes", "files", "workers", "followup"];
+    const wide = names.map((m) => app.layout(`id:panel-name-${m}`)!.width);
+    expect([locale, app.shows(locale === "en-US" ? "text:Changes" : "text:本轮改动")]).toEqual([locale, true]);
+    let shown = 0;
+    for (const counts of [{}, { changes: 2 }, { changes: 100, workers: 1 }]) {
+      await app.host.send("counts", counts);
+      for (let step = 0; step < 32; step++) {
+        const at = names.map((m) => app.layout(`id:panel-name-${m}`)?.width ?? null);
+        const dock = app.layout("id:dock-panel")!.width;
+        // Layout rounds a box's edges, so its width may read one less.
+        const whole = at.every((w) => w === null) || at.every((w, i) => w !== null && w >= wide[i] - 1);
+        expect([locale, counts, dock, at, whole]).toEqual([locale, counts, dock, at, true]);
+        shown += Number(at[0] !== null);
+        await app.drag("id:panel-resize", { x: 10 });
+      }
+      expect(app.layout("id:dock-panel")!.width).toBe(240);
+      expect(app.count("id:panel-name-changes")).toBe(0);
+      await app.drag("id:panel-resize", { x: -400 });
+    }
+    expect(shown).toBeGreaterThan(20);
+  }
 });

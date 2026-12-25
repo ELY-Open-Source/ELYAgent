@@ -9,16 +9,21 @@ import { space, type } from "../ui/tokens";
 export type DeleteTarget = {
   machine: string;
   session: Session;
+  /** Those deleted with it, when several were picked. */
+  also?: readonly { machine: string; session: Session }[];
+  /** For picked ones, whether a session is on the list now: only what the user can see is deleted. */
+  listed?: (machine: string, session: string) => boolean;
 };
 
 export type DeleteDialogProps = {
   target: () => DeleteTarget | null;
   online: (machineId: string) => boolean;
+  /** Deletes one session. */
   onConfirm: (target: DeleteTarget) => Promise<void>;
   onClose: () => void;
 };
 
-/** Modal confirmation dialog for deleting a desktop session: guards in-flight requests, keeps Escape scoped to the modal, and surfaces failures without swallowing them. */
+/** Modal confirmation dialog for deleting desktop sessions, one after another, of which those that fail stay to be tried again: guards in-flight requests, keeps Escape scoped to the modal, and surfaces failures without swallowing them. */
 export function DeleteDialog(props: DeleteDialogProps) {
   const busy = signal(false);
   const error = signal<string | null>(null);
@@ -26,25 +31,44 @@ export function DeleteDialog(props: DeleteDialogProps) {
   let lastKey: string | null = null;
   let seq = 0;
 
-  const isOpen = computed(() => props.target() !== null);
-  const targetOnline = () => {
+  /** The sessions of `target` already deleted, and the picked ones that left the list or went offline while the dialog asked, which do not come back. */
+  const gone = signal<ReadonlySet<string>>(new Set());
+  const own = (d: { machine: string; session: Session }) => `${d.machine}:${d.session.id}`;
+  const all = () => {
     const cur = props.target();
-    return cur !== null && props.online(cur.machine);
+    return cur ? [{ machine: cur.machine, session: cur.session }, ...(cur.also ?? [])] : [];
   };
+  /** One that failed stays, offline too, while it is listed. */
+  const stands = (d: { machine: string; session: Session }) => {
+    const listed = props.target()?.listed;
+    return busy() || !listed || (listed(d.machine, d.session.id) && (error() !== null || props.online(d.machine)));
+  };
+  const left = () => all().filter((d) => !gone().has(own(d)) && stands(d));
+  const isOpen = computed(() => props.target() !== null);
+  const targetOnline = () => left().some((d) => props.online(d.machine));
 
   effect(() => {
-    const cur = props.target();
-    const key = cur ? `${cur.machine}:${cur.session.id}` : null;
+    const key = props.target() ? all().map(own).join() : null;
     if (key === lastKey) return;
     lastKey = key;
     ++seq;
     untracked(() => {
       busy.set(false);
       error.set(null);
+      gone.set(new Set());
       if (key && cancelRef) {
         cancelRef.focus();
         setAccessibilityFocus(cancelRef);
       }
+    });
+  });
+
+  effect(() => {
+    const lost = all().filter((d) => !gone().has(own(d)) && !stands(d));
+    if (lost.length === 0) return;
+    untracked(() => {
+      gone.set(new Set([...gone(), ...lost.map(own)]));
+      if (left().length === 0) props.onClose();
     });
   });
 
@@ -59,28 +83,31 @@ export function DeleteDialog(props: DeleteDialogProps) {
   });
 
   const submit = async () => {
-    const cur = props.target();
-    if (!cur || busy() || !props.online(cur.machine)) return;
+    const list = left();
+    if (busy() || !targetOnline()) return;
     const run = ++seq;
     busy.set(true);
     error.set(null);
-    try {
-      await props.onConfirm(cur);
-      if (run !== seq) return;
-      busy.set(false);
-      props.onClose();
-    } catch (e) {
-      console.error(`app: session.delete failed for ${cur.machine}:${cur.session.id}: ${e}`);
-      if (run !== seq) return;
-      error.set(t("session.delete.failed"));
-      busy.set(false);
+    for (const one of list) {
+      try {
+        if (!props.online(one.machine)) throw new Error("machine offline");
+        await props.onConfirm(one);
+        if (run !== seq) return;
+        gone.set(new Set([...gone(), own(one)]));
+      } catch (e) {
+        console.error(`app: session.delete failed for ${own(one)}: ${e}`);
+        if (run !== seq) return;
+        error.set(t("session.delete.failed"));
+      }
     }
+    busy.set(false);
+    if (error() === null) props.onClose();
   };
 
   return (
     <Dialog
       open={isOpen()}
-      title={t("session.delete.title")}
+      title={all().length > 1 ? t(left().length === 1 ? "tree.delete.many.one" : "tree.delete.many.other", { n: left().length }) : t("session.delete.title")}
       variant="destructive"
       size="small"
       onClose={dismiss}
@@ -92,10 +119,10 @@ export function DeleteDialog(props: DeleteDialogProps) {
           style={{
             fontSize: type.body.size,
             lineHeight: type.body.line,
-            fontWeight: type.bodyStrong.weight,
+            fontWeight: all().length > 1 ? type.body.weight : type.bodyStrong.weight,
           }}
         >
-          {props.target()?.session.title ?? ""}
+          {all().length <= 1 ? (props.target()?.session.title ?? "") : error() && !busy() ? left().map((d) => d.session.title).join("\n") : t("tree.delete.many.confirm")}
         </Text>
         {error() ? (
           <Text

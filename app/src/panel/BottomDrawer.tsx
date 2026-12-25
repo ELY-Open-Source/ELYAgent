@@ -41,6 +41,7 @@ export type BottomDrawerProps = {
   onOpenChange?: (open: boolean) => void;
   /** The session has Workers: only then is there a Workers tab. */
   hasWorkers: () => boolean;
+  counts?: (mode: PanelMode) => number;
   /** The body of each tab. */
   body: (mode: PanelMode) => JSX.Element | null;
   /** Optional soft-keyboard height override (defaults to `keyboardFrame().height`). */
@@ -372,7 +373,7 @@ export function BottomDrawer(props: BottomDrawerProps) {
               </View>
 
               <View testID="panel-header" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space(2) }}>
-                <TabBar
+                <TabBar counts={props.counts}
                   modes={tabs.modes}
                   mode={tabs.mode}
                   onSelect={selectMode}

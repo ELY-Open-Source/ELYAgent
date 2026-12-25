@@ -61,7 +61,7 @@ const WORK: ThreadEvent[] = [
   at({ type: "text", text: "Done, tests pass.", at: 72_000 }),
   at({ type: "user", text: "Again", at: 80_000 }),
   at({ type: "tool", id: "w4", title: "cargo test", kind: "execute", status: "in_progress", at: 81_000 }),
-].map((e, i) => ({ ...e, seq: i + 1 }));
+].map((e, i) => ({ ...e, seq: i + 1, at: Date.now() - 85_000 + e.at }));
 
 /** One turn of 600 calls, far more than a page. */
 const TURN: ThreadEvent[] = [{ type: "user", text: "Do it all" }, ...Array.from({ length: 600 }, (_, i) => ({ type: "tool", id: `call${i + 1}`, title: `Read ${i + 1}.rs`, kind: "read", status: "completed" }))].map((e, i) => ({ ...e, seq: i + 1, at: 0 }) as ThreadEvent);
@@ -167,8 +167,10 @@ const RETRY: ThreadEvent[] = [
 ];
 
 /** Turn 1 changed three files, turn 2 none, turn 3 ran outside git, turn 4's diff is too large, and turns 7 and 8 changed a file each; with `drop` the first read fails to write before Core is seen gone, with `early` turn 7's next checkpoint is missing at first, and with `slow` that answer takes 400 ms. */
-const turnDiff = (turn: number): Promise<string> => {
+const turnDiff = async (turn: number): Promise<string> => {
   reads.set([...reads(), turn]);
+  // Core answers in calls of its own, never hundreds of reads in one.
+  if (reads().length % 50 === 0) await new Promise((next) => setTimeout(next, 0));
   if (queued) {
     const wait = queued;
     queued = null;
@@ -224,6 +226,15 @@ const PAGES: Record<string, { all: ThreadEvent[]; page: number }> = {
   split: { all: SPLIT, page: 3 },
   turn: { all: TURN, page: 200 },
 };
+
+/** A finished turn that ends in an answer and its changes. */
+const CLOSED: ThreadEvent[] =
+  [
+    { type: "user", text: "Ship it", turn: 7 },
+    { type: "tool", id: "e", title: "Edit", kind: "edit", status: "completed" },
+    { type: "text", text: "Shipped." },
+    { type: "status", status: "waiting" },
+  ].map((e, i) => ({ ...e, seq: i + 1, at: i * 1_000 }) as ThreadEvent);
 
 /** One finished turn of two messages for the message actions; the scenario's suffix picks how Core answers. */
 seq = 0;
@@ -285,6 +296,10 @@ function Fixture() {
     } else if (v === "timeline-running") {
       events.set(TIMELINE.slice(0, 5));
       status.set("running");
+    } else if (v === "closed") {
+      actions.set("git");
+      events.set(CLOSED);
+      status.set("waiting");
     } else if (v?.startsWith("actions")) {
       actions.set(v === "actions" ? "git" : (v.slice("actions-".length) as ReturnType<typeof actions>));
       events.set(ACTIONS);
@@ -353,6 +368,7 @@ function Fixture() {
       <View class="flex-1">
         <Flow events={events} status={status} retryAt={retryAt} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} head={() => head} onTrim={trim}
           turnDiff={turnDiff}
+          onQuote={(text) => did.set([...did(), `quote ${text}`])}
           onEdit={(text) => did.set([...did(), `edit ${text}`])}
           onRewind={async (turn) => {
             if (actions() === "refuse") throw new Failed({ kind: "running", message: "session s1 is running" });

@@ -93,9 +93,11 @@ test("A104: beside the composer's Send nothing else takes the accent: not a queu
   expect([followup.enabled("id:followup-ask"), accentKeys(followup)]).toEqual([true, []]);
 });
 
-test("A104: an approval has one accent key, the first option that allows once", async () => {
+test("A104: an approval has no accent key; beside it the input card keeps the one it has", async () => {
   const app = await open("../composer/Approval.fixture.tsx", VIEW);
   await app.host.send("ask");
-  await app.waitUntil(() => accentKeys(app).length > 0);
-  expect(accentKeys(app).length).toBe(1);
+  await app.waitFor("id:approval");
+  expect(accentKeys(app)).toEqual([]);
+  await app.type("id:composer-input", "go on");
+  expect(accentKeys(app)).toEqual(["composer-send"]);
 });

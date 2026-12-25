@@ -370,7 +370,7 @@ export function FilesPanel(props: FilesPanelProps) {
     <View testID="files-panel" class="flex-1" style={{ minHeight: 0, gap: FILES_GAP }}>
       {openPath() !== null ? (
         <View testID="files-viewer-bar" style={{ flexDirection: "row", alignItems: "center", gap: space(2) }}>
-          <IconKey testID="files-back" glyph="previous" label={t("files.back")} onPress={closeFile} />
+          <IconKey testID="files-back" glyph="arrowLeft" label={t("files.back")} onPress={closeFile} />
           <Text
             testID="files-viewer-path"
             class="text-foreground"

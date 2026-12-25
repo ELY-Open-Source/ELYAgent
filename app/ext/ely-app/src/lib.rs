@@ -1,4 +1,5 @@
 //! The app's crate: links `ely-ui` / `ely-tailscale`, auto-starts bundled Core on desktop, and exposes `ely-base` theme swatches via `ely/app`.
+mod fonts;
 mod core_launcher;
 
 use nsh_core::prelude::*;
@@ -119,7 +120,7 @@ impl DesktopCore {
 
 #[native_module("ely/app")]
 fn native(registry: &mut Registry) {
-    registry.assets(nsh_core::element::assets!());
+    fonts::register(registry);
     registry.module::<AppThemes>();
     registry.module::<DesktopCore>();
 }

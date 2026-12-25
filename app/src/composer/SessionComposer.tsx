@@ -1,10 +1,11 @@
-import { computed, effect, untracked, type InputRef, type JSX } from "nsh";
+import { cleanup, computed, effect, signal, untracked, type InputRef, type JSX } from "nsh";
 import type { SendKey } from "../commands/shortcuts";
 import type { machineCatalogs } from "../net/catalog";
 import type { Core, ThreadView } from "../net/core";
 import type { Attach } from "../protocol/Attach";
 import type { Dirs } from "../protocol/Dirs";
 import type { Session } from "../protocol/Session";
+import { CONTINUE } from "../flow/model";
 import { filesTargetKey } from "../panel/files";
 import type { createMachineRpc, createSessionActions } from "../session/actions";
 import type { newDraft } from "../session/draft";
@@ -24,6 +25,8 @@ export type SessionComposerDeps = {
   mainMachine: () => string | null;
   isDraft: () => boolean;
   isWorker: () => boolean;
+  /** Another page stands over the session. */
+  covered: () => boolean;
   /** Whether Core pushes the selected thread now. */
   watched: () => boolean;
   online: () => boolean;
@@ -76,6 +79,23 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
     });
   }
 
+  /** The branch checked out in the open session's folder, read as it opens and as each of its turns starts and ends. */
+  const branch = signal<{ at: string; name: string | null } | null>(null);
+  const branchOf = computed(() => {
+    const sel = selected();
+    return sel && session()?.base != null && online() ? `${filesTargetKey(sel)}\n${session()!.status}` : null;
+  });
+  effect(() => {
+    if (branchOf() === null) return;
+    const sel = untracked(selected)!;
+    let live = true;
+    cleanup(() => (live = false));
+    rpc.git(sel, { kind: "status" }).then(
+      (s) => void (live && branch.set({ at: filesTargetKey(sel), name: s?.branch ?? null })),
+      (e) => console.warn(`composer: reading the branch of ${sel.session} failed: ${e}`),
+    );
+  });
+
   return (compact, height) => (
     <Composer
       sessionKey={() => {
@@ -123,6 +143,15 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
           return rpc.listSkills(machine, agent, cur ? (session()?.dir ?? null) : draft.current().dir || null);
         },
       }}
+      place={() => (selected() && session() ? { dir: session()!.dir, local: selected()!.machine === "local" } : null)}
+      branch={() => (selected() && branch()?.at === filesTargetKey(selected()) ? branch()!.name : null)}
+      sent={() => {
+        const sel = selected();
+        const main = deps.mainView();
+        if (!sel || !main || deps.mainMachine() !== sel.machine || main.session !== sel.session) return [];
+        const said = main.events().flatMap((e) => (e.type === "user" && e.text && e.text !== CONTINUE ? [{ seq: e.seq, text: e.text }] : []));
+        return said.filter((m, i) => m.text !== said[i + 1]?.text);
+      }}
       context={() => (selected() ? (session()?.context ?? null) : null)}
       files={(query) => {
         const cur = selected();
@@ -140,8 +169,11 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       }}
       asking={() => asks().length > 0}
       height={height}
-      approval={(room, compact, badges, stop) => (
+      approval={(room, compact, badges, stop, beside) => (
         <Approval
+          alone={beside.alone}
+          writing={beside.writing}
+          covered={deps.covered}
           asks={asks}
           room={room}
           compact={compact}
@@ -149,9 +181,11 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
           online={online}
           running={() => session()?.status === "running"}
           answered={(id) => answers.of(`${filesTargetKey(selected())}\n${id}`)}
-          onChoose={(id, option) => {
+          form={(id) => answers.form(`${filesTargetKey(selected())}\n${id}`)}
+          onForm={(id, form) => answers.fill(`${filesTargetKey(selected())}\n${id}`, form)}
+          onChoose={(id, option, given) => {
             const sel = selected();
-            return sel ? answers.track(`${filesTargetKey(sel)}\n${id}`, () => rpc.permit(sel, id, option)) : Promise.reject(new Error("no session selected"));
+            return sel ? answers.track(`${filesTargetKey(sel)}\n${id}`, () => rpc.permit(sel, id, option, given)) : Promise.reject(new Error("no session selected"));
           }}
           onStop={stop.halt}
           stopError={stop.error}

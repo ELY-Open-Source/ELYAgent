@@ -7,6 +7,7 @@ import { IconKey } from "../settings/controls";
 import { createSettingsNav } from "../settings/SettingsNav";
 import { PrefsStore } from "../settings/prefs";
 import { DesktopLayout } from "./DesktopLayout";
+import { createFold } from "./fold";
 
 type Shown = { sidebar: number; dock: number; queue: number; error: number; chips: number; long: boolean };
 
@@ -26,10 +27,12 @@ function Fixture() {
     state.setChips("m:s", Array.from({ length: next.chips }, (_, i) => ({ id: `c${i}`, name: `a${i}.png`, attach: { kind: "image" as const, mime: "image/png", data: "iVBORw0KGgo=", name: `a${i}.png` } })));
   });
   const long = () => shown().long;
+  const fold = createFold(prefs, open);
   return (
     <DesktopLayout
       prefs={prefs}
       settings={settings}
+      fold={fold}
       onRow={(w) => row.set(w)}
       panelOver={() => dockOver(row())}
       onHide={() => {}}

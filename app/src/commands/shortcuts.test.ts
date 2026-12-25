@@ -130,3 +130,25 @@ test("T212: a refused read of the table is not an empty one: a change made meanw
   await tick();
   expect([s.keys("archive"), s.error(), JSON.parse(saved.get("settings.shortcuts")!)]).toEqual(["alt+x", null, { archive: "alt+x", pin: "f3", new: "f4", search: "f6" }]);
 });
+
+test("T225: the panel tabs move to Ctrl/Cmd+Alt+digit; a stored old default moves with them, a key of the user's own stays, and one chosen since is kept", async () => {
+  const load = async (stored: object) => {
+    const m = memory();
+    m.saved.set("settings.shortcuts", JSON.stringify(stored));
+    const s = createShortcuts(m.store);
+    await tick();
+    return { m, s };
+  };
+  const tabs = (s: ReturnType<typeof createShortcuts>) => (["changes", "files", "workers", "followup"] as const).map((id) => s.keys(id));
+  const now = ["mod+alt+1", "mod+alt+2", "mod+alt+3", "mod+alt+4"];
+  expect(tabs((await load({})).s)).toEqual(now);
+  expect(tabs((await load({ changes: "mod+1", files: "mod+2" })).s)).toEqual(now);
+  expect(tabs((await load({ changes: "mod+2", files: "mod+1", workers: "f6", followup: null })).s)).toEqual(["mod+2", "mod+1", "f6", null]);
+  const { m, s } = await load({ pin: "mod+3", workers: null });
+  expect([s.keys("pin"), s.keys("workers"), s.error()]).toEqual(["mod+3", null, null]);
+  s.assign("changes", "mod+1");
+  await tick();
+  const again = createShortcuts(m.store);
+  await tick();
+  expect([again.keys("changes"), again.keys("pin"), again.error()]).toEqual(["mod+1", "mod+3", null]);
+});

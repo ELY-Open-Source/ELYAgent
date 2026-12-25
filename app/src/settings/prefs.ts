@@ -3,6 +3,9 @@ import { Themes, type ThemeInfo } from "ely/ui";
 import { effect, locale, platform, setTheme, signal, Storage, token, untracked, type StorageModule } from "nsh";
 import type { Backdrop } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
+import { TREE_VIEWS, type TreeView } from "../tree/model";
+import { CHAT_WIDTHS, chatWidth, type ChatWidth } from "../ui/chatWidth";
+import { DOCK, PANEL_MODES, type Dock } from "../panel/model";
 
 export type AppLanguage = "zh-CN" | "en";
 export type WindowBackdrop = Backdrop;
@@ -22,6 +25,10 @@ const KEY_LANGUAGE = "settings.language";
 const KEY_BACKDROP = "settings.backdrop";
 const KEY_OPACITY = "settings.opacity";
 const KEY_SIDEBAR = "settings.sidebar";
+const KEY_SIDEBAR_SHOWN = "settings.sidebar.shown";
+const KEY_WIDTH = "settings.width";
+const KEY_TREE = "settings.tree";
+const KEY_DOCK = "settings.dock";
 /** The desktop sidebar's width: its default, range and arrow-key step. */
 export const SIDEBAR = { initial: 280, min: 220, max: 420, step: 20 } as const;
 
@@ -79,6 +86,19 @@ export function normalizeSidebar(raw: string | number | null | undefined): numbe
   return Math.max(SIDEBAR.min, Math.min(SIDEBAR.max, Math.round(n)));
 }
 
+/** A stored docked panel; null when it is not one, its width kept from the narrowest up as a window may be any size. */
+export function normalizeDock(raw: string | null | undefined): Dock | null {
+  let was: Partial<Dock> | null;
+  try {
+    was = JSON.parse(raw ?? "null");
+  } catch (e) {
+    console.warn(`prefs: the stored panel is unreadable: ${e}`);
+    return null;
+  }
+  if (typeof was?.open !== "boolean" || !PANEL_MODES.includes(was.mode!) || !Number.isFinite(was.width)) return null;
+  return { open: was.open, mode: was.mode!, width: Math.max(DOCK.min, Math.round(was.width!)) };
+}
+
 /** Applies a 0..100 opacity percentage to a #rrggbb or #rrggbbaa hex color string. */
 export function withOpacity(color: string, percent: number): string {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
@@ -119,6 +139,9 @@ export class PrefsStore {
   readonly backdrop: () => WindowBackdrop;
   readonly opacity: () => number;
   readonly sidebar: () => number;
+  readonly sidebarShown: () => boolean;
+  readonly tree: () => TreeView;
+  readonly dock: () => Dock;
   readonly restored: () => boolean;
   readonly themeError: () => ThemeErrorKey | null;
   readonly storageError: () => StorageErrorKey | null;
@@ -132,6 +155,9 @@ export class PrefsStore {
   private readonly _backdrop;
   private readonly _opacity;
   private readonly _sidebar;
+  private readonly _sidebarShown;
+  private readonly _tree;
+  private readonly _dock;
   private readonly _restored;
   private readonly _themeError;
   private readonly _storageError;
@@ -141,6 +167,11 @@ export class PrefsStore {
   private backdropRev = 0;
   private opacityRev = 0;
   private sidebarRev = 0;
+  private sidebarShownRev = 0;
+  /** What was changed of the panel before the stored one was read. */
+  private dockEarly: Partial<Dock> | null = {};
+  private widthRev = 0;
+  private treeRev = 0;
   private themeTail: Promise<void> = Promise.resolve();
   private readonly unsaved = new Set<string>();
   private loadFailed = false;
@@ -175,6 +206,9 @@ export class PrefsStore {
     this._backdrop = signal<WindowBackdrop>(defaultBackdropFor(this.os));
     this._opacity = signal<number>(DEFAULT_OPACITY);
     this._sidebar = signal<number>(SIDEBAR.initial);
+    this._sidebarShown = signal(true);
+    this._tree = signal<TreeView>("folders");
+    this._dock = signal<Dock>({ open: false, mode: "changes", width: DOCK.initial });
     this._restored = signal(false);
     this._themeError = signal<ThemeErrorKey | null>(null);
     this._storageError = signal<StorageErrorKey | null>(null);
@@ -185,12 +219,15 @@ export class PrefsStore {
     this.backdrop = this._backdrop;
     this.opacity = this._opacity;
     this.sidebar = this._sidebar;
+    this.sidebarShown = this._sidebarShown;
+    this.tree = this._tree;
+    this.dock = this._dock;
     this.restored = this._restored;
     this.themeError = this._themeError;
     this.storageError = this._storageError;
   }
 
-  /** Restores saved theme, Omarchy hook, backdrop, opacity, sidebar width and language; skips any field the user already changed while loading. */
+  /** Restores saved theme, Omarchy hook, backdrop, opacity, sidebar width, whether it shows and how it groups, docked panel, conversation width and language; skips any field the user already changed while loading. */
   async restore(): Promise<void> {
     let savedTheme: string | null = null;
     let savedHook: string | null = null;
@@ -198,20 +235,29 @@ export class PrefsStore {
     let savedBackdrop: string | null = null;
     let savedOpacity: string | null = null;
     let savedSidebar: string | null = null;
+    let savedDock: string | null = null;
+    let savedShown: string | null = null;
+    let savedWidth: string | null = null;
+    let savedTree: string | null = null;
     try {
-      [savedTheme, savedHook, savedLang, savedBackdrop, savedOpacity, savedSidebar] = await Promise.all([
+      [savedTheme, savedHook, savedLang, savedBackdrop, savedOpacity, savedSidebar, savedDock, savedShown, savedWidth, savedTree] = await Promise.all([
         this.storage.getItem(KEY_THEME),
         this.storage.getItem(KEY_HOOK),
         this.storage.getItem(KEY_LANGUAGE),
         this.storage.getItem(KEY_BACKDROP),
         this.storage.getItem(KEY_OPACITY),
         this.storage.getItem(KEY_SIDEBAR),
+        this.storage.getItem(KEY_DOCK),
+        this.storage.getItem(KEY_SIDEBAR_SHOWN),
+        this.storage.getItem(KEY_WIDTH),
+        this.storage.getItem(KEY_TREE),
       ]);
     } catch (e) {
       console.error(`prefs: restore failed: ${e}`);
       this.loadFailed = true;
       this.showStorageError();
       this._restored.set(true);
+      void this.mergeDock(null);
       return;
     }
 
@@ -237,6 +283,16 @@ export class PrefsStore {
       const width = normalizeSidebar(savedSidebar);
       if (width !== null) this._sidebar.set(width);
     }
+
+    if (this.sidebarShownRev === 0) this._sidebarShown.set(savedShown !== "off");
+
+    const width = CHAT_WIDTHS.find((w) => w === savedWidth);
+    if (this.widthRev === 0 && width) chatWidth.set(width);
+
+    const tree = TREE_VIEWS.find((v) => v === savedTree);
+    if (this.treeRev === 0 && tree) this._tree.set(tree);
+
+    void this.mergeDock(normalizeDock(savedDock));
 
     this._restored.set(true);
 
@@ -398,6 +454,44 @@ export class PrefsStore {
     this.sidebarRev += 1;
     this._sidebar.set(normalized);
     await this.save(KEY_SIDEBAR, String(normalized));
+  }
+
+  /** Sets how wide the conversation may get and persists it. */
+  async setWidth(next: ChatWidth): Promise<void> {
+    this.widthRev += 1;
+    chatWidth.set(next);
+    await this.save(KEY_WIDTH, next);
+  }
+
+  /** Sets how the sidebar groups its sessions and persists it. */
+  async setTree(next: TreeView): Promise<void> {
+    this.treeRev += 1;
+    this._tree.set(next);
+    await this.save(KEY_TREE, next);
+  }
+
+  /** Folds the desktop sidebar away or brings it back and persists that. */
+  async setSidebarShown(on: boolean): Promise<void> {
+    this.sidebarShownRev += 1;
+    this._sidebarShown.set(on);
+    await this.save(KEY_SIDEBAR_SHOWN, on ? "on" : "off");
+  }
+
+  /** Opens, closes, turns or widens the docked panel and persists it as it is then. */
+  async setDock(change: Partial<Dock>): Promise<void> {
+    const next = { ...untracked(this._dock), ...change };
+    this._dock.set(next);
+    // Until the stored panel is read, what was not changed here is not known, so it is written with that.
+    if (this.dockEarly) Object.assign(this.dockEarly, change);
+    else await this.save(KEY_DOCK, JSON.stringify(next));
+  }
+
+  /** Lays the changes made before the read over what it brought and stores them together. */
+  private async mergeDock(stored: Dock | null): Promise<void> {
+    const early = this.dockEarly ?? {};
+    this.dockEarly = null;
+    if (stored) this._dock.set({ ...stored, ...early });
+    if (Object.keys(early).length > 0) await this.save(KEY_DOCK, JSON.stringify(untracked(this._dock)));
   }
 
   private async save(key: string, value: string): Promise<void> {
