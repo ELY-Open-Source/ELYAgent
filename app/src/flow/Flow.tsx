@@ -222,7 +222,7 @@ export function Flow(props: FlowProps) {
   });
   /** The rows shown, with calls in a row folded and each finished turn's time. */
   const laidOut = computed(() => {
-    return folds.lay(rows(), { events: props.events(), running: running(), ...toggles.asked() }, shownDelta);
+    return folds.lay(rows(), { events: props.events(), running: running(), turn: props.head?.().turn, ...toggles.asked() }, shownDelta);
   });
   const items = computed(() => laidOut().lines);
   const answers = computed(() => laidOut().answers);
@@ -657,7 +657,7 @@ export function Flow(props: FlowProps) {
                 />
               ) : null}
               {kind() === "calls" ? <CallsBlock line={block as () => Calls} onToggle={() => void hold(block().key, () => toggles.toggleLine(block() as Calls, (block() as Calls).calls.flatMap((c) => subs(inside(), c))))} /> : null}
-              {kind() === "worked" ? <WorkedRow line={block as () => Worked} /> : null}
+              {kind() === "worked" ? <WorkedRow line={block as () => Worked} toggles={toggles} onToggle={() => void hold(block().key, () => (toggles.open().has(block().key) ? toggles.set("open", block().key, false) : toggles.opened(block().key)))} /> : null}
               {kind() === "retry" && index() > 0 ? <View testID={block().key} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: 1, backgroundColor: token("border") }} /> : null}
               {kind() === "retry" && inLive(index()) && props.retryAt?.() != null ? <RetryWait at={props.retryAt!()!} /> : null}
               {kind() === "plan" ? <PlanCard block={block as BlockOf<"plan">} live={() => inLive(index())} /> : null}

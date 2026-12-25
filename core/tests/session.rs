@@ -10,7 +10,7 @@ use ely::agents::{Decl, Found, Params, Settings};
 use ely::protocol::{ErrorKind, FollowupTurn};
 use ely::session::{Meta, New, Progress, Run, SessionError, Sessions};
 use ely::text;
-use ely::store::{self, Kind, Status, Thread};
+use ely::store::{self, Kind, Status, Thread, Usage};
 use common::{STUB, idle, workdir};
 
 fn stub(id: &str, args: &[&str]) -> Decl {
@@ -61,6 +61,11 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// What the stub reports for a reply of `n` bytes.
+fn reported(n: u64) -> Kind {
+    Kind::Usage(Usage { tokens: n, input: Some(0), output: Some(n), ..Usage::default() })
+}
+
 #[tokio::test]
 async fn one_message_runs_one_turn_without_workers_then_waits() {
     let root = workdir("session-one");
@@ -84,7 +89,7 @@ async fn one_message_runs_one_turn_without_workers_then_waits() {
             Kind::User { text: "hi".into(), files: Vec::new(), turn: Some(1), joined: false, item: None },
             Kind::Status { status: Status::Running, turn: Some(1) },
             Kind::Text { text: "stub: hi".into() },
-            Kind::Usage { tokens: 8 },
+            reported(8),
             Kind::Status { status: Status::Waiting, turn: None },
         ]
     );
@@ -136,7 +141,7 @@ async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_an
     assert_eq!(json[2]["text"], "stub: thinking");
     assert_eq!(json[3]["steps"], serde_json::json!([{"content": "read", "priority": "high", "status": "completed"}, {"content": "reply", "priority": "medium", "status": "in_progress"}]));
     assert_eq!(json[4], serde_json::json!({"type": "media", "kind": "resource_link", "mime": "image/png", "uri": "file:///shot.png", "name": "shot.png"}));
-    assert_eq!(json[6], serde_json::json!({"type": "usage", "tokens": "stub: hi".len()}));
+    assert_eq!(json[6], serde_json::json!({"type": "usage", "tokens": "stub: hi".len(), "input": 0, "output": "stub: hi".len()}));
     assert_eq!(idle.commands.iter().map(|c| (c.name.as_str(), c.description.as_str())).collect::<Vec<_>>(), [("review", "Review changes")]);
     assert_eq!(idle.context.as_ref().map(|c| (c.used, c.size)), Some((240, 1000)));
     assert_eq!(idle.context.and_then(|c| c.cost).map(|c| (c.amount, c.unit)), Some((0.5, "USD".to_owned())), "a later update without a cost keeps the cumulative one");
@@ -252,7 +257,7 @@ async fn followup_answers_from_a_fork_while_the_main_turn_runs() {
     assert_eq!(running, Status::Running, "the main turn was interrupted");
     assert_eq!(second.text, "stub: Earlier follow-up questions and answers:\n\nQuestion: first?\nAnswer: stub: first?\n\nQuestion: second?");
     assert_eq!(during, before, "the follow-up added events to the main thread");
-    let finished = [Kind::Text { text: "stub: long".into() }, Kind::Usage { tokens: 10 }, Kind::Status { status: Status::Waiting, turn: None }];
+    let finished = [Kind::Text { text: "stub: long".into() }, reported(10), Kind::Status { status: Status::Waiting, turn: None }];
     assert_eq!(after, [before.as_slice(), &finished].concat(), "the main turn did not finish on its own");
     assert!(matches!(&no_fork, Some(SessionError::Agent(e)) if ErrorKind::of(e) == Some(ErrorKind::NoFork)), "{no_fork:?}");
     assert!(matches!(missing, Some(SessionError::NotFound(_))), "{missing:?}");
@@ -477,12 +482,12 @@ async fn messages_sent_during_a_turn_go_out_together_when_it_ends_and_tasks_regi
             Kind::User { text: "first".into(), files: Vec::new(), turn: Some(1), joined: false, item: None },
             running(1),
             Kind::Text { text: "stub: first".into() },
-            Kind::Usage { tokens: 11 },
+            reported(11),
             Kind::User { text: "second".into(), files: Vec::new(), turn: Some(2), joined: false, item: None },
             Kind::User { text: "third".into(), files: Vec::new(), turn: Some(2), joined: false, item: None },
             running(2),
             Kind::Text { text: "stub: second\n\nthird".into() },
-            Kind::Usage { tokens: 19 },
+            reported(19),
             Kind::Status { status: Status::Waiting, turn: None },
         ]
     );

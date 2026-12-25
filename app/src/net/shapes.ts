@@ -56,7 +56,7 @@ const SHAPES: Record<ThreadEvent["type"], Check> = {
   media: event<"media">({ kind: one<Media["kind"]>({ image: 1, audio: 1, resource: 1, resource_link: 1 }), mime: nil(str), uri: nil(str), name: nil(str) }),
   tool: obj(tool),
   plan: event<"plan">({ steps: list(all<Step>({ content: str, priority: one<Step["priority"]>({ high: 1, medium: 1, low: 1 }), status: one<Step["status"]>({ pending: 1, in_progress: 1, completed: 1 }) })) }),
-  usage: event<"usage">({ tokens: num }),
+  usage: event<"usage">({ tokens: num, input: opt(num), output: opt(num), thought: opt(num), cached_read: opt(num), cached_write: opt(num) }),
   consult: event<"consult">({ role: str, ms: num }),
   permission: event<"permission">({ id: str, tool: opt(obj(tool)), options: opt(list(permit)), questions: opt(list(question)), answers: opt(list(answer)), outcome: opt(resolution) }),
   status: event<"status">({ status: one<Status>({ running: 1, waiting: 1, stuck: 1, done: 1 }), turn: opt(num) }),

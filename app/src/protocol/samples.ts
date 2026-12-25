@@ -951,264 +951,84 @@ export const frames: Frame[] = [
         "seq": 2,
         "at": 1,
         "type": "usage",
-        "tokens": 11087804265959053479
+        "tokens": 11087804265959053479,
+        "input": 16502917043037335856,
+        "output": 11772021201972798932,
+        "cached_read": 13155648077725804318,
+        "cached_write": 2199555126387122381
       },
       {
         "seq": 3,
         "at": 1,
-        "type": "status",
-        "status": "waiting"
+        "type": "consult",
+        "role": "\r}\\}",
+        "ms": 6800599227225613315
       },
       {
         "seq": 4,
         "at": 1,
-        "type": "error",
-        "message": "Ⱥ𞓫𝄗𜼱*",
-        "kind": "too_large"
+        "type": "status",
+        "status": "stuck",
+        "turn": 11301679648269485561
       },
       {
         "seq": 5,
         "at": 1,
+        "type": "media",
+        "kind": "image",
+        "name": ""
+      },
+      {
+        "seq": 6,
+        "at": 1,
         "type": "permission",
         "id": "",
         "tool": {
-          "id": "\"}{\r",
-          "title": "\\8",
-          "kind": "search",
-          "input": "}}\\\t",
-          "output": "'ù?𝕆�e"
+          "id": "I4{ᡃῘ𐃅𐭂\\",
+          "title": "𞀦=%𞄬",
+          "kind": "move",
+          "status": "failed",
+          "output": {
+            "a": [
+              1,
+              "b",
+              null,
+              true
+            ]
+          }
         },
         "options": [
           {
             "id": "",
             "name": "",
-            "kind": "allow_once"
+            "kind": "reject_once"
           },
           {
-            "id": "",
-            "name": "𐼰&",
+            "id": " \\{",
+            "name": "𐩴𑴈Ѩéண",
             "kind": "allow_once"
           }
         ]
-      },
-      {
-        "seq": 6,
-        "at": 1,
-        "type": "text",
-        "text": ",l₳"
       },
       {
         "seq": 7,
         "at": 1,
-        "type": "thought",
-        "text": "BB"
+        "type": "consult",
+        "role": "",
+        "ms": 14697701651150014608
       },
       {
         "seq": 8,
-        "at": 1,
-        "type": "error",
-        "message": "",
-        "kind": "bad_request"
-      },
-      {
-        "seq": 9,
-        "at": 1,
-        "type": "text",
-        "text": "1�𑓗"
-      },
-      {
-        "seq": 10,
-        "at": 1,
-        "type": "thought",
-        "text": "\\\""
-      },
-      {
-        "seq": 11,
-        "at": 1,
-        "type": "status",
-        "status": "stuck",
-        "turn": 9888351434629892796
-      },
-      {
-        "seq": 12,
-        "at": 1,
-        "type": "consult",
-        "role": "ௌ",
-        "ms": 16936454729553997422
-      },
-      {
-        "seq": 13,
-        "at": 1,
-        "type": "user",
-        "text": "",
-        "files": [
-          {
-            "kind": "image",
-            "name": "",
-            "mime": "𐔲¥A🢵jோ",
-            "path": "",
-            "size": 18155257312376237107
-          },
-          {
-            "kind": "file",
-            "name": "\"ৌ\\ា",
-            "mime": "/X.🕴)ે*;",
-            "path": "/�=🠆{ⴭÐ𞹇",
-            "size": 3876755634908885935
-          }
-        ]
-      },
-      {
-        "seq": 14,
-        "at": 1,
-        "type": "tool",
-        "id": "",
-        "status": "failed",
-        "input": -6415781574523016791,
-        "output": ""
-      },
-      {
-        "seq": 15,
-        "at": 1,
-        "type": "text",
-        "text": "\n\"}\t"
-      },
-      {
-        "seq": 16,
-        "at": 1,
-        "type": "user",
-        "text": "*vㄧ\"\"",
-        "files": [
-          {
-            "kind": "image",
-            "name": "",
-            "mime": "",
-            "path": " \t",
-            "size": 10072031264070730415
-          }
-        ]
-      },
-      {
-        "seq": 17,
-        "at": 1,
-        "type": "tool",
-        "id": "𑍳¥Ѩ*",
-        "kind": "think",
-        "status": "failed"
-      },
-      {
-        "seq": 18,
-        "at": 1,
-        "type": "tool",
-        "id": "n",
-        "kind": "edit",
-        "input": "*꧰$",
-        "output": -8303456031171888080
-      },
-      {
-        "seq": 19,
-        "at": 1,
-        "type": "user",
-        "text": "ਫ਼",
-        "files": [
-          {
-            "kind": "image",
-            "name": "*ȺR",
-            "mime": "🕴𛄲𑼡𑏇`",
-            "path": "",
-            "size": 9660078125356804737
-          },
-          {
-            "kind": "file",
-            "name": "",
-            "mime": "",
-            "path": "&𑤁",
-            "size": 11725971334869122988
-          }
-        ]
-      },
-      {
-        "seq": 20,
-        "at": 1,
-        "type": "permission",
-        "id": "",
-        "options": [
-          {
-            "id": "'Fੑ𞅎🕴ᨰ",
-            "name": "?`'",
-            "kind": "reject_always"
-          }
-        ],
-        "outcome": "rejected"
-      },
-      {
-        "seq": 21,
-        "at": 1,
-        "type": "plan",
-        "steps": []
-      },
-      {
-        "seq": 22,
-        "at": 1,
-        "type": "user",
-        "text": "",
-        "files": [
-          {
-            "kind": "file",
-            "name": "",
-            "path": "ⶬ",
-            "size": 6437199038218683237
-          }
-        ]
-      },
-      {
-        "seq": 23,
-        "at": 1,
-        "type": "error",
-        "message": "",
-        "kind": "too_large"
-      },
-      {
-        "seq": 24,
-        "at": 1,
-        "type": "usage",
-        "tokens": 2068368632484823190
-      },
-      {
-        "seq": 25,
-        "at": 1,
-        "type": "tool",
-        "id": "",
-        "title": "ໆ\" ",
-        "kind": "search",
-        "status": "in_progress",
-        "content": []
-      },
-      {
-        "seq": 26,
-        "at": 1,
-        "type": "consult",
-        "role": "",
-        "ms": 17291374729333255789
-      },
-      {
-        "seq": 27,
-        "at": 1,
-        "type": "usage",
-        "tokens": 1980075123629225194
-      },
-      {
-        "seq": 28,
         "at": 1,
         "type": "status",
         "status": "stuck"
       },
       {
-        "seq": 29,
+        "seq": 9,
         "at": 1,
         "type": "tool",
-        "id": ".\\",
-        "title": "DXѨৢ\\|",
+        "id": "இK\\ළË{",
+        "title": "rȺ𑥑<🕴ⴭ'{",
         "input": {
           "a": [
             1,
@@ -1227,95 +1047,269 @@ export const frames: Frame[] = [
         }
       },
       {
-        "seq": 30,
+        "seq": 10,
+        "at": 1,
+        "type": "user",
+        "text": "/]¥᠗ⷓຄ",
+        "turn": 9930411382219502243
+      },
+      {
+        "seq": 11,
+        "at": 1,
+        "type": "plan",
+        "steps": []
+      },
+      {
+        "seq": 12,
+        "at": 1,
+        "type": "media",
+        "kind": "audio",
+        "uri": "{࡚எ}<࿁/",
+        "name": "Ἐ𑴈"
+      },
+      {
+        "seq": 13,
+        "at": 1,
+        "type": "usage",
+        "tokens": 11792172387748736123,
+        "input": 17950233509744504806,
+        "thought": 18273963013343559844
+      },
+      {
+        "seq": 14,
+        "at": 1,
+        "type": "user",
+        "text": "",
+        "turn": 18339866239422253497
+      },
+      {
+        "seq": 15,
         "at": 1,
         "type": "text",
         "text": ""
+      },
+      {
+        "seq": 16,
+        "at": 1,
+        "type": "plan",
+        "steps": []
+      },
+      {
+        "seq": 17,
+        "at": 1,
+        "type": "error",
+        "message": "Zᨩ&C",
+        "kind": "goal_limit"
+      },
+      {
+        "seq": 18,
+        "at": 1,
+        "type": "error",
+        "message": "2"
+      },
+      {
+        "seq": 19,
+        "at": 1,
+        "type": "text",
+        "text": ""
+      },
+      {
+        "seq": 20,
+        "at": 1,
+        "type": "text",
+        "text": "."
+      },
+      {
+        "seq": 21,
+        "at": 1,
+        "type": "plan",
+        "steps": []
+      },
+      {
+        "seq": 22,
+        "at": 1,
+        "type": "permission",
+        "id": "\"\\",
+        "options": [
+          {
+            "id": "",
+            "name": "",
+            "kind": "allow_once"
+          }
+        ],
+        "outcome": "rejected"
+      },
+      {
+        "seq": 23,
+        "at": 1,
+        "type": "permission",
+        "id": "",
+        "options": [
+          {
+            "id": "\"\n",
+            "name": "{^A𞹝4𞟫",
+            "kind": "allow_always"
+          },
+          {
+            "id": "JM𐀱W 𑅀{",
+            "name": "{SჍἡ🕴zঐ&",
+            "kind": "reject_always"
+          }
+        ],
+        "outcome": "rejected"
+      },
+      {
+        "seq": 24,
+        "at": 1,
+        "type": "consult",
+        "role": ".Ѩ",
+        "ms": 16953305542929308620
+      },
+      {
+        "seq": 25,
+        "at": 1,
+        "type": "usage",
+        "tokens": 10444232810346826657,
+        "output": 11031749128952675286,
+        "thought": 10420187712659949255,
+        "cached_read": 12831143920106831250
+      },
+      {
+        "seq": 26,
+        "at": 1,
+        "type": "user",
+        "text": "'๏",
+        "files": [
+          {
+            "kind": "file",
+            "name": "𑜎𝚾{",
+            "mime": "\"\r\t",
+            "path": "&:",
+            "size": 1475152889875474788
+          }
+        ]
+      },
+      {
+        "seq": 27,
+        "at": 1,
+        "type": "consult",
+        "role": "",
+        "ms": 12104312464081628095
+      },
+      {
+        "seq": 28,
+        "at": 1,
+        "type": "permission",
+        "id": "",
+        "tool": {
+          "id": "/𑏒𘴆?Q�:T",
+          "title": "",
+          "kind": "think",
+          "input": {
+            "a": [
+              1,
+              "b",
+              null,
+              true
+            ]
+          },
+          "output": -4630756122141806541,
+          "content": []
+        },
+        "options": [
+          {
+            "id": "",
+            "name": "Tῼ¥ᡀ୕ῴ2",
+            "kind": "allow_once"
+          }
+        ]
+      },
+      {
+        "seq": 29,
+        "at": 1,
+        "type": "usage",
+        "tokens": 9568710545856821488,
+        "input": 7814299437222162899,
+        "output": 9626099397474412050,
+        "thought": 6115609020543825829,
+        "cached_read": 2661390050306445865
+      },
+      {
+        "seq": 30,
+        "at": 1,
+        "type": "text",
+        "text": "5/⑂?N🃮"
       },
       {
         "seq": 31,
         "at": 1,
-        "type": "thought",
-        "text": "𑤕?/3}$"
+        "type": "usage",
+        "tokens": 7834118575855137052,
+        "thought": 18167129032250328775,
+        "cached_read": 3962919352195236475
       },
       {
         "seq": 32,
         "at": 1,
-        "type": "thought",
-        "text": "`>Fd\"RᩨȺ"
+        "type": "media",
+        "kind": "resource_link"
       },
       {
         "seq": 33,
         "at": 1,
-        "type": "usage",
-        "tokens": 13625308545090440580
+        "type": "consult",
+        "role": "",
+        "ms": 7049786485901157736
       },
       {
         "seq": 34,
         "at": 1,
-        "type": "media",
-        "kind": "resource",
-        "mime": "𞹨]%𐞄"
+        "type": "tool",
+        "id": "𐽎𑤖tEೡ$\"",
+        "input": -6210748938614304152,
+        "output": ""
       },
       {
         "seq": 35,
         "at": 1,
-        "type": "text",
-        "text": ""
+        "type": "thought",
+        "text": ":"
       },
       {
         "seq": 36,
         "at": 1,
-        "type": "status",
-        "status": "running"
+        "type": "consult",
+        "role": "",
+        "ms": 13319190634667968457
       },
       {
         "seq": 37,
         "at": 1,
-        "type": "status",
-        "status": "running",
-        "turn": 17132218083068524001
+        "type": "plan",
+        "steps": [
+          {
+            "content": "𞹬",
+            "priority": "high",
+            "status": "in_progress"
+          }
+        ]
       },
       {
         "seq": 38,
-        "at": 1,
-        "type": "usage",
-        "tokens": 12391593691916258059
-      },
-      {
-        "seq": 39,
-        "at": 1,
-        "type": "usage",
-        "tokens": 10865033077887811544
-      },
-      {
-        "seq": 40,
-        "at": 1,
-        "type": "thought",
-        "text": ""
-      },
-      {
-        "seq": 41,
-        "at": 1,
-        "type": "thought",
-        "text": ""
-      },
-      {
-        "seq": 42,
         "at": 1,
         "type": "user",
         "text": "\\\r \\",
         "turn": 8129680752341370111
       },
       {
-        "seq": 43,
+        "seq": 39,
         "at": 1,
         "type": "consult",
         "role": "Ⴧ",
         "ms": 4015000465660440904
       },
       {
-        "seq": 44,
+        "seq": 40,
         "at": 1,
         "type": "user",
         "text": "=<𛅤ₔ'/%Ⴭ",
@@ -1330,39 +1324,39 @@ export const frames: Frame[] = [
         "turn": 16821398016283415331
       },
       {
-        "seq": 45,
+        "seq": 41,
         "at": 1,
         "type": "error",
         "message": "{\\",
         "kind": "running"
       },
       {
-        "seq": 46,
+        "seq": 42,
         "at": 1,
         "type": "plan",
         "steps": []
       },
       {
-        "seq": 47,
+        "seq": 43,
         "at": 1,
         "type": "text",
         "text": ""
       },
       {
-        "seq": 48,
+        "seq": 44,
         "at": 1,
         "type": "media",
         "kind": "image",
         "mime": "]7&$ժ𑚵O"
       },
       {
-        "seq": 49,
+        "seq": 45,
         "at": 1,
         "type": "error",
         "message": "ַ𑽅':/ᵌѨ\\"
       },
       {
-        "seq": 50,
+        "seq": 46,
         "at": 1,
         "type": "user",
         "text": "𑴼𞹺�",
@@ -1371,7 +1365,7 @@ export const frames: Frame[] = [
         "item": "i6453845556000618630"
       },
       {
-        "seq": 51,
+        "seq": 47,
         "at": 1,
         "type": "tool",
         "id": "\r}",
@@ -1379,7 +1373,7 @@ export const frames: Frame[] = [
         "status": "completed"
       },
       {
-        "seq": 52,
+        "seq": 48,
         "at": 1,
         "type": "user",
         "text": "{\t\n\"",
@@ -1401,117 +1395,163 @@ export const frames: Frame[] = [
         ]
       },
       {
-        "seq": 53,
+        "seq": 49,
         "at": 1,
         "type": "usage",
-        "tokens": 6446970190498342998
+        "tokens": 6446970190498342998,
+        "input": 3302395953630130790,
+        "thought": 5924293893845111494
+      },
+      {
+        "seq": 50,
+        "at": 1,
+        "type": "text",
+        "text": "/C𐀊'0໑<"
+      },
+      {
+        "seq": 51,
+        "at": 1,
+        "type": "consult",
+        "role": "",
+        "ms": 656122486599586728
+      },
+      {
+        "seq": 52,
+        "at": 1,
+        "type": "plan",
+        "steps": [
+          {
+            "content": "",
+            "priority": "medium",
+            "status": "pending"
+          },
+          {
+            "content": " ",
+            "priority": "high",
+            "status": "completed"
+          }
+        ]
+      },
+      {
+        "seq": 53,
+        "at": 1,
+        "type": "text",
+        "text": "Q$𑇨ௗ"
       },
       {
         "seq": 54,
         "at": 1,
-        "type": "error",
-        "message": ":*p"
+        "type": "plan",
+        "steps": [
+          {
+            "content": "𐧞ilR/%ݨ",
+            "priority": "high",
+            "status": "pending"
+          },
+          {
+            "content": "៱ದ/",
+            "priority": "medium",
+            "status": "in_progress"
+          }
+        ]
       },
       {
         "seq": 55,
         "at": 1,
-        "type": "user",
-        "text": "F`༑",
-        "files": [
-          {
-            "kind": "image",
-            "name": "\r{",
-            "path": "",
-            "size": 14494156496641077845
-          },
-          {
-            "kind": "file",
-            "name": "bt𑶐",
-            "mime": "\"\t",
-            "path": "",
-            "size": 7066740940054801253
-          }
-        ]
+        "type": "status",
+        "status": "waiting"
       },
       {
         "seq": 56,
         "at": 1,
-        "type": "consult",
-        "role": "",
-        "ms": 18320002281477738550
+        "type": "plan",
+        "steps": [
+          {
+            "content": "",
+            "priority": "high",
+            "status": "completed"
+          }
+        ]
       },
       {
         "seq": 57,
         "at": 1,
-        "type": "tool",
-        "id": "ଇ¥&%𐠙",
-        "status": "completed",
-        "input": "{\\\\",
-        "output": -5171281150495389565,
-        "content": []
+        "type": "plan",
+        "steps": []
       },
       {
         "seq": 58,
         "at": 1,
-        "type": "error",
-        "message": "",
-        "kind": "goal_limit"
+        "type": "thought",
+        "text": ":ලꧥ&"
       },
       {
         "seq": 59,
         "at": 1,
-        "type": "status",
-        "status": "done",
-        "turn": 7389157808249432362
+        "type": "user",
+        "text": "𞀘'𛃟j{",
+        "files": [
+          {
+            "kind": "image",
+            "name": "äz🕴ￊ",
+            "mime": "",
+            "path": "Rꬍ𒒼",
+            "size": 9568886146708843874
+          },
+          {
+            "kind": "file",
+            "name": "",
+            "mime": "🕴𝒚'$ꧏȺs`",
+            "path": "𞸹{nMU!M:",
+            "size": 11740072819833643157
+          }
+        ],
+        "turn": 17560619960591226229
       },
       {
         "seq": 60,
         "at": 1,
-        "type": "status",
-        "status": "stuck",
-        "turn": 6933035709101534850
+        "type": "permission",
+        "id": "",
+        "tool": {
+          "id": "",
+          "input": "#'🕴🪏𫓱ஃ",
+          "content": []
+        },
+        "outcome": "cancelled"
       },
       {
         "seq": 61,
         "at": 1,
-        "type": "error",
-        "message": "\\",
-        "kind": "running"
+        "type": "permission",
+        "id": " \t{",
+        "options": [
+          {
+            "id": "=Ô4ዀO𑵳",
+            "name": "",
+            "kind": "allow_once"
+          }
+        ]
       },
       {
         "seq": 62,
         "at": 1,
-        "type": "media",
-        "kind": "resource",
-        "mime": "",
-        "name": "\t"
+        "type": "status",
+        "status": "running",
+        "turn": 10681041231959443748
       },
       {
         "seq": 63,
         "at": 1,
-        "type": "text",
-        "text": "?𞹂=`"
+        "type": "status",
+        "status": "done",
+        "turn": 15084001584813659849
       },
       {
         "seq": 64,
         "at": 1,
-        "type": "user",
-        "text": "𑏗𑏘",
-        "files": [
-          {
-            "kind": "image",
-            "name": "",
-            "path": "",
-            "size": 15123013662199693497
-          },
-          {
-            "kind": "image",
-            "name": "}{",
-            "mime": "\"",
-            "path": "",
-            "size": 582021536691981112
-          }
-        ]
+        "type": "text",
+        "text": "𝃏=ᾐ݄"
       },
       {
         "seq": 65,
@@ -1723,7 +1763,11 @@ export const frames: Frame[] = [
       "seq": 2,
       "at": 1,
       "type": "usage",
-      "tokens": 11087804265959053479
+      "tokens": 11087804265959053479,
+      "input": 16502917043037335856,
+      "output": 11772021201972798932,
+      "cached_read": 13155648077725804318,
+      "cached_write": 2199555126387122381
     }
   },
   {
@@ -2154,7 +2198,11 @@ export const frames: Frame[] = [
           "seq": 2,
           "at": 1,
           "type": "usage",
-          "tokens": 11087804265959053479
+          "tokens": 11087804265959053479,
+          "input": 16502917043037335856,
+          "output": 11772021201972798932,
+          "cached_read": 13155648077725804318,
+          "cached_write": 2199555126387122381
         }
       ]
     }

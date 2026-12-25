@@ -109,7 +109,7 @@ mod tests {
         match i % 3 {
             0 => Kind::Text { text: r#"","type":"user""#.into() },
             1 => serde_json::from_value(json!({"type": "tool", "id": "t", "input": {"a": 1, "type": "user"}})).unwrap(),
-            _ => Kind::Usage { tokens: 1 },
+            _ => serde_json::from_value(json!({"type": "usage", "tokens": 1})).unwrap(),
         }
     }
 

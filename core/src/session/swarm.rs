@@ -386,7 +386,7 @@ impl Sessions {
             self.worker_event(id, role, &agent, event, &mut reply)?;
         }
         if let Some(usage) = &turn.usage {
-            self.seat_record(id, role, vec![Kind::Usage { tokens: usage.total_tokens }])?;
+            self.seat_record(id, role, vec![Kind::Usage(usage.into())])?;
         }
         if turn.stop_reason != StopReason::EndTurn {
             bail!(AcpError::Agent(format!("the Worker ended with {:?} instead of a reply", turn.stop_reason)));

@@ -59,6 +59,7 @@ const WORK: ThreadEvent[] = [
   at({ type: "tool", id: "w2", title: "Edit pay.rs", kind: "edit", status: "completed", at: 5_000 }),
   at({ type: "tool", id: "w3", title: "cargo build", kind: "execute", status: "failed", at: 8_000 }),
   at({ type: "text", text: "Done, tests pass.", at: 72_000 }),
+  at({ type: "usage", tokens: 1_249_754, input: 12, cached_read: 968_957, cached_write: 267_011, output: 13_774, thought: 0, at: 72_000 }),
   at({ type: "user", text: "Again", at: 80_000 }),
   at({ type: "tool", id: "w4", title: "cargo test", kind: "execute", status: "in_progress", at: 81_000 }),
 ].map((e, i) => ({ ...e, seq: i + 1, at: Date.now() - 85_000 + e.at }));

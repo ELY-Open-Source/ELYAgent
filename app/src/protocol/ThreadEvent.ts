@@ -9,6 +9,7 @@ import type { Resolution } from "./Resolution";
 import type { Status } from "./Status";
 import type { Step } from "./Step";
 import type { Tool } from "./Tool";
+import type { Usage } from "./Usage";
 
 export type ThreadEvent = { seq: number, 
 /**
@@ -26,7 +27,7 @@ joined?: boolean,
 /**
  * The queue id of a message that joined a turn, by which a restart tells whether it was written.
  */
-item?: string, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage", tokens: number, } | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, 
+item?: string, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage" } & Usage | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, 
 /**
  * The questions of an agent's form; its `options` then hold only what declines it.
  */

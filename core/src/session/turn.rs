@@ -542,7 +542,7 @@ impl Sessions {
                                 error!(session = %id, error = %format!("{e:#}"), "cannot save the Goal token count");
                             }
                         }
-                        session.record(Kind::Usage { tokens: usage.total_tokens }).context("record turn usage")?;
+                        session.record(Kind::Usage(usage.into())).context("record turn usage")?;
                     }
                     let completed = turn.stop_reason == StopReason::EndTurn;
                     let plan_ready = turn.left_plan && turn.stop_reason == StopReason::Cancelled && !self.turn_cancelled(id, n);

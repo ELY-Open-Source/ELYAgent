@@ -1,4 +1,4 @@
-import { cleanup, computed, createAnimatedValue, platform, reduceMotion, signal, Text, token, View } from "nsh";
+import { cleanup, computed, createAnimatedValue, platform, reduceMotion, signal, Text, token, untracked, View } from "nsh";
 import { t } from "nsh/i18n";
 import { toFilesError, type DiffFile, type FilesError } from "../panel/files";
 import type { Step } from "../protocol/Step";
@@ -8,9 +8,9 @@ import { Icon } from "../ui/kit";
 import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { Breath, Shimmer } from "../ui/running";
 import { dim, icon, radius, space, type } from "../ui/tokens";
-import { FADE, mono, Panel, PART_GAP, ROW_HEIGHT, said, small, type BlockOf } from "./Calls";
+import { FADE, mono, Panel, PART_GAP, ROW_HEIGHT, said, small, type BlockOf, type Toggles } from "./Calls";
 import { clip, duration as took, stuckReason, type Changes } from "./model";
-import type { Worked } from "./lines";
+import { USED, type Worked } from "./lines";
 
 /** Space between the thread's blocks. */
 export const BLOCK_GAP = platform.desktop ? space(4) : space(5);
@@ -112,16 +112,53 @@ export function Working(props: { thinking: () => boolean; since: () => number | 
   );
 }
 
-/** A finished turn's time on a rule, between its work and its answer. */
-export function WorkedRow(props: { line: () => Worked }) {
+/** The tokens a turn used, one count after another. */
+function UsedCounts(props: { line: () => Worked; toggles: Toggles }) {
+  const fresh = props.toggles.takeFresh(untracked(props.line).key);
+  const shown = createAnimatedValue(fresh ? 0 : 1);
+  if (fresh) void (reduceMotion() ? shown.timing(1, { duration: FADE }) : slide(shown, 1, duration("sheet")));
+  return (
+    <View testID={`used:${props.line().key}`} selectable style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", columnGap: space(4), opacity: shown }}>
+      {USED.flatMap((k) => {
+        const n = props.line().used?.[k];
+        return n === undefined ? [] : [<Text class="text-muted-foreground" style={{ ...small, fontVariant: ["tabular-nums"] }}>{t(`flow.usage.${k}`, { n: n.toLocaleString() })}</Text>];
+      })}
+    </View>
+  );
+}
+
+/** A finished turn's time on a rule, between its work and its answer; a press lists the tokens it used, where the agent told them apart. */
+export function WorkedRow(props: { line: () => Worked; toggles: Toggles; onToggle: () => void }) {
+  const has = () => props.line().used !== null;
+  const open = () => has() && props.toggles.open().has(props.line().key);
   const rule = () => <View style={{ flex: 1, height: 1, backgroundColor: token("border") }} />;
   return (
-    <View testID={props.line().key} style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT }}>
-      {rule()}
-      <Text class="text-muted-foreground" style={small}>
-        {t("flow.worked", { t: said(took(props.line().ms)) })}
-      </Text>
-      {rule()}
+    <View testID={props.line().key}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT }}>
+        {rule()}
+        <View
+          testID={has() ? `use:${props.line().key}` : undefined}
+          role={has() ? "button" : undefined}
+          accessibilityState={has() ? { expanded: open() } : undefined}
+          focusable={has()}
+          onPress={has() ? props.onToggle : undefined}
+          hitSlop={platform.desktop ? undefined : 6}
+          hoverStyle={has() ? { backgroundColor: rowHover() } : undefined}
+          focusVisibleStyle={{ backgroundColor: rowFocus() }}
+          style={{ flexDirection: "row", alignItems: "center", gap: space(1), borderRadius: radius.control, paddingHorizontal: has() ? space(1) : 0 }}
+        >
+          <Text class="text-muted-foreground" style={small}>
+            {t("flow.worked", { t: said(took(props.line().ms)) })}
+          </Text>
+          {has() ? (
+            <View style={{ rotate: open() ? "0deg" : "-90deg" }}>
+              <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
+            </View>
+          ) : null}
+        </View>
+        {rule()}
+      </View>
+      {open() ? <UsedCounts line={props.line} toggles={props.toggles} /> : null}
     </View>
   );
 }

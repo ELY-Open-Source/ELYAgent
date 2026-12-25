@@ -5,7 +5,7 @@ import type { ThreadEvent } from "../protocol/ThreadEvent";
 import { tally as counts } from "../tally";
 import { Toggles } from "./Calls";
 import { Arrivals } from "./Entry";
-import { type Call, type Calls, type Now, failures, flat, Lines, seqAt, SPAN, tally, timeOf, under } from "./lines";
+import { type Call, type Calls, type Line, type Now, failures, flat, Lines, seqAt, SPAN, tally, timeOf, under } from "./lines";
 import { BlockCache, blocks, ENDED, RowCache, isOpener, rows, startSeq, trimAt, type Block, type Row } from "./model";
 
 /** A thread mostly of calls, some run at the same time and end later, with replies, thoughts, plans and new turns between; its first seq is `from`. */
@@ -36,6 +36,25 @@ function thread(rng: Rng, n: number, from: number): ThreadEvent[] {
   return out;
 }
 
+/** `events` with times, each turn ended with its usage, and in half the threads without the turns' numbers, as an older Core and a Worker's thread have them. */
+function told(rng: Rng, events: ThreadEvent[]): ThreadEvent[] {
+  const numbered = rng.bool();
+  const out: Record<string, unknown>[] = [];
+  const end = () => out.push({ type: "usage", tokens: 9, input: out.length }, { type: "status", status: "waiting" });
+  for (const e of events) {
+    if (out.length && e.type === "user" && !e.joined) end();
+    out.push(numbered ? e : { ...e, turn: undefined });
+  }
+  end();
+  return out.map((e, i) => ({ ...e, seq: events[0].seq + i, at: (events[0].seq + i) * 700 }) as ThreadEvent);
+}
+
+/** The times `lines` remembers, shown or not. */
+function remembered(lines: Lines): string[] {
+  const { kept, aside } = lines as unknown as { kept: Map<string, Line>; aside?: Line | null };
+  return [...kept.values(), ...(aside ? [aside] : [])].flatMap((l) => (l.type === "worked" ? [JSON.stringify([l.key, l.start, l.ms, l.used])] : [])).sort();
+}
+
 const CLOSED = { state: 0, details: 0, pinned: () => [], opened: () => false, keep: () => {}, apart: () => false, shows: () => false } satisfies Partial<Now>;
 const failed = (calls: readonly Call[]) => calls.filter((c) => c.tool.status === "failed").length;
 const isCalls = (l: { type: string }): l is Calls => l.type === "calls";
@@ -43,7 +62,7 @@ const isCalls = (l: { type: string }): l is Calls => l.type === "calls";
 test("A119 property: folding loses, doubles and reorders nothing, folds two calls or more and never one that runs, and a line the user opened stays open under the same key through new events, older pages and dropped rows", async () => {
   const met = { folded: 0, "running kept out": 0, "apart kept out": 0, "opened, then a page above": 0, "opened, then dropped above": 0, "opened, then grown": 0, "time kept once its start was dropped": 0, "split by the span": 0 };
   await forAll(1500, (rng, log) => {
-    const all = thread(rng, rng.int(2, 90), rng.pick([1, SPAN - 20]));
+    const all = told(rng, thread(rng, rng.int(2, 90), rng.pick([1, SPAN - 20])));
     let [lo, hi] = [rng.int(0, all.length - 1), 0];
     hi = rng.int(lo + 1, all.length);
     let head = headAfter(NO_HEAD, all.slice(0, lo));
@@ -61,7 +80,7 @@ test("A119 property: folding loses, doubles and reorders nothing, folds two call
       const running = hi < all.length || rng.bool();
       log.push(`${["append", "page", "drop", "same"][op]} ${lo}-${hi}${running ? " running" : ""}`);
       const list = rows(blocks(events, head), [], head);
-      const now = { events, running, ...toggles.asked(), shows: () => false };
+      const now = { events, running, turn: head.turn, ...toggles.asked(), shows: () => false };
       const { lines, under, home: places } = folds.lay(list, now);
       const home = places();
       expect(new Set(lines.map((l) => l.key)).size).toBe(lines.length);
@@ -162,6 +181,37 @@ test("a finished turn's time runs from its message to its last event, stands bef
   expect(timeOf([], 1)).toBe(null);
 });
 
+/** What laying `steps` out one after another remembers after each, going on from the last and starting over. */
+function bothWays(all: ThreadEvent[], steps: readonly [from: number, to: number, running: boolean][]) {
+  const [cache, drawing, quick, full] = [new BlockCache(), new RowCache(), new Lines(), new Lines()];
+  return steps.map(([from, to, running]) => {
+    const head = headAfter(NO_HEAD, all.slice(0, from - 1));
+    const events = all.slice(from - 1, to);
+    const now = { events, running, turn: head.turn, ...CLOSED };
+    const drawn = drawing.update(cache.update(events, head), cache.grown, head);
+    const a = quick.lay(drawn, now, drawing.delta);
+    (full as unknown as { prior: null }).prior = null;
+    const b = full.lay(drawn, now);
+    const times = (l: typeof a) => l.lines.flatMap((x) => (x.type === "worked" ? [[x.key, x.ms, x.used?.tokens ?? null]] : []));
+    return { shown: times(a), over: times(b), kept: remembered(quick), keptOver: remembered(full) };
+  });
+}
+const every2s = (list: object[]) => list.map((e, i) => ({ seq: i + 1, at: (i + 1) * 2_000, ...e }) as ThreadEvent);
+
+test("T229: the usage read while a turn's time does not show is there once it shows again, its start dropped meanwhile", () => {
+  const all = every2s([{ type: "user", text: "u", turn: 1 }, { type: "status", status: "running", turn: 1 }, { type: "tool", id: "a", title: "a", status: "completed" }, { type: "text", text: "t" }, { type: "usage", tokens: 4, input: 2 }, { type: "status", status: "waiting" }, { type: "user", text: "late", turn: 1, joined: true }, { type: "user", text: "v", turn: 2 }, { type: "status", status: "running", turn: 2 }]);
+  const steps = bothWays(all, [[1, 4, false], [1, 4, true], [1, 6, true], [7, 9, true]]);
+  for (const s of steps) expect([s.shown, s.kept]).toEqual([s.over, s.keptOver]);
+  expect(steps[3].shown).toEqual([["worked:1", 12_000, 4]]);
+});
+
+test("T229: a thread without turn numbers remembers no time but the one that shows once its turn has gone on", () => {
+  const all = every2s([{ type: "user", text: "u" }, { type: "tool", id: "a", title: "a", status: "completed" }, { type: "text", text: "t" }, { type: "usage", tokens: 4, input: 2 }, { type: "status", status: "waiting" }]);
+  const steps = bothWays(all, [[1, 2, false], [1, 2, true], [1, 3, true], [1, 5, false]]);
+  for (const s of steps) expect([s.shown, s.kept]).toEqual([s.over, s.keptOver]);
+  expect([steps[3].shown, steps[3].kept.length]).toEqual([[["worked:text:3", 8_000, 4]], 1]);
+});
+
 test("T226 property: a row comes in at most once and only when its first event is new at the end the reader follows; opening, pages, rereads, dropped rows and catching up bring in none", async () => {
   const met = { played: 0, "page above": 0, dropped: 0, reread: 0, "not followed": 0, "caught up": 0, "drawn too late": 0 };
   await forAll(1500, (rng, log) => {
@@ -219,10 +269,10 @@ test("a subagent's calls show under the call that started it once that is open, 
   expect(of(2, [])).toEqual({ keys: ["tool:3", "text:4", "calls:tool:5"], a: "tool:3", c: "calls:tool:5" });
 });
 
-test("A119 property: going on from where nothing changed lays out what starting over does, as events stream in, turns start and end, rows are dropped and read back and lines and calls are opened and closed; rows can be dropped down to the same event, and no more is kept than of the rows held", async () => {
-  const seen = counts("rows were dropped", "rows were read back", "a call read back holds one that holds others", "some rows could go", "went on", "went on in a thread with subagents", "went on from the start of a turn", "went on past an open line", "went on in a run longer than a span", "started over");
+test("A119 property: going on from where nothing changed lays out what starting over does, as events stream in, turns start and end, rows are dropped and read back and lines and calls are opened and closed; rows can be dropped down to the same event, and no more is kept than of the rows held, a time not shown only of the turn that runs", async () => {
+  const seen = counts("rows were dropped", "rows were read back", "a call read back holds one that holds others", "some rows could go", "went on", "went on in a thread with subagents", "went on from the start of a turn", "went on past an open line", "went on in a run longer than a span", "started over", "a time not shown while its turn is taken to run", "the same in a thread without turn numbers", "went on from inside its turn meanwhile");
   await forAll(200, (rng, log) => {
-    const all = rng.bool() ? family(rng, 4) : thread(rng, rng.int(20, 170), rng.pick([1, SPAN - 60]));
+    const all = told(rng, rng.bool() ? family(rng, 4) : thread(rng, rng.int(20, 170), rng.pick([1, SPAN - 60])));
     const cache = new BlockCache();
     const drawing = new RowCache();
     const [quick, full] = [new Lines(), new Lines()];
@@ -242,7 +292,7 @@ test("A119 property: going on from where nothing changed lays out what starting 
       const list = cache.update(events, head);
       drawn = drawing.update(list, cache.grown, head);
       const running = rng.int(0, 15) > 0;
-      const now = { events, running, ...toggles.asked() };
+      const now = { events, running, turn: head.turn, ...toggles.asked() };
       const a = quick.lay(drawn, now, drawing.delta);
       (full as unknown as { prior: null }).prior = null;
       const b = full.lay(drawn, now);
@@ -250,6 +300,12 @@ test("A119 property: going on from where nothing changed lays out what starting 
       log.push(`${lo}-${hi} ${running} from ${from?.row}`);
       const plain = (l: typeof a) => JSON.stringify([l.lines, l.latest, [...l.answers], [...l.under].sort(), [...l.below].sort(), [...l.home()].sort()]);
       expect(plain(a) === plain(b)).toBe(true);
+      expect(remembered(quick)).toEqual(remembered(full));
+      const beside = remembered(quick).length - a.lines.filter((l) => l.type === "worked").length;
+      expect(beside >= 0 && beside <= (running ? 1 : 0)).toBe(true);
+      seen.saw("a time not shown while its turn is taken to run", beside && head.turn !== null);
+      seen.saw("went on from inside its turn meanwhile", beside && from && from.row > drawn.findLastIndex(isOpener) + 1);
+      seen.saw("the same in a thread without turn numbers", beside && !events.some((e) => e.type === "user" && e.turn !== undefined) && head.turn === null);
       const at = rng.int(0, drawn.length - 1);
       const cut = (l: typeof a) => trimAt(list, drawn, flat(drawn, l.lines, l.home().get(drawn[at]?.key) ?? 0));
       expect(cut(a)).toBe(cut(b));

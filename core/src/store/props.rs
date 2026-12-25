@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use agent_client_protocol::v1::schema::{PermissionOptionKind, PlanEntryPriority, PlanEntryStatus, ToolCallStatus, ToolKind};
+use agent_client_protocol::v1::schema::{PermissionOptionKind, PlanEntryPriority, PlanEntryStatus, PromptResponse, ToolCallStatus, ToolKind};
 use proptest::prelude::*;
 use proptest::sample::{Index, select};
 use serde_json::{Value, json};
@@ -59,7 +59,7 @@ pub(crate) fn kind() -> impl Strategy<Value = Kind> {
         media.prop_map(Kind::Media),
         tool().prop_map(Kind::Tool),
         prop::collection::vec(step, 0..3).prop_map(|steps| Kind::Plan { steps }),
-        any::<u64>().prop_map(|tokens| Kind::Usage { tokens }),
+        (any::<u64>(), prop::array::uniform5(proptest::option::of(any::<u64>()))).prop_map(|(tokens, [input, output, thought, cached_read, cached_write])| Kind::Usage(Usage { tokens, input, output, thought, cached_read, cached_write })),
         (text(), any::<u64>()).prop_map(|(role, ms)| Kind::Consult { role, ms }),
         (text(), proptest::option::of(tool().prop_map(Box::new)), prop::collection::vec(permit, 0..3), proptest::option::of(outcome))
             .prop_map(|(id, tool, options, outcome)| Kind::Permission { id, tool, options, questions: Vec::new(), answers: Vec::new(), outcome }),
@@ -610,5 +610,34 @@ proptest! {
                 prop_assert_eq!(fit_read(whole.clone(), before).unwrap(), whole);
             }
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(config(64))]
+
+    /// T229: a turn's usage as the agent sends it, each of its six counts of any size or missing, is written with exactly the counts sent and read back the same, its total the agent's; one without a total, input or output is none to ACP, and a line of a total alone still reads.
+    #[test]
+    fn t229_a_turns_usage_is_kept_as_reported(counts in prop::array::uniform6(prop::option::weighted(0.8, prop_oneof![Just(0), Just(u64::MAX), any::<u64>()]))) {
+        const SENT: [&str; 6] = ["totalTokens", "inputTokens", "outputTokens", "thoughtTokens", "cachedReadTokens", "cachedWriteTokens"];
+        const KEPT: [&str; 6] = ["tokens", "input", "output", "thought", "cached_read", "cached_write"];
+        let named = |names: [&str; 6]| names.iter().zip(counts).filter_map(|(k, n)| Some(((*k).to_owned(), json!(n?)))).collect::<serde_json::Map<_, _>>();
+        let reply: PromptResponse = serde_json::from_value(json!({"stopReason": "end_turn", "usage": named(SENT)})).unwrap();
+        prop_assert_eq!(reply.usage.is_some(), counts[..3].iter().all(Option::is_some));
+        let dir = case_dir("usage");
+        let path = dir.join("main.jsonl");
+        if let Some(usage) = &reply.usage {
+            let written = Thread::open(&path).unwrap().append(Kind::Usage(usage.into())).unwrap();
+            let line: serde_json::Value = serde_json::from_str(fs::read_to_string(&path).unwrap().trim_end()).unwrap();
+            let mut want = named(KEPT);
+            want.extend([("seq".to_owned(), json!(1)), ("at".to_owned(), json!(written.at)), ("type".to_owned(), json!("usage"))]);
+            prop_assert_eq!(line, serde_json::Value::Object(want));
+            prop_assert_eq!(read(&path, 0, 8).unwrap(), vec![written]);
+        }
+        if let Some(tokens) = counts[0] {
+            let old: Event = serde_json::from_value(json!({"seq": 1, "at": 1, "type": "usage", "tokens": tokens})).unwrap();
+            prop_assert_eq!(old.kind, Kind::Usage(Usage { tokens, ..Usage::default() }));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

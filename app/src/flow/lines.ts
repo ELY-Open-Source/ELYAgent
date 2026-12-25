@@ -5,8 +5,9 @@ import { type Block, ENDED, isOpener, type Row, startSeq } from "./model";
 export type Call = Extract<Block, { type: "tool" }>;
 /** Tool calls in a row as one line (A119); while `open`, the calls follow it as rows of their own. `live` while the run they belong to goes on, `failed` how many failed, those of their subagents too. */
 export type Calls = { type: "calls"; key: string; calls: readonly Call[]; open: boolean; live: boolean; failed: number };
-/** How long a finished turn took, before its closing answer. */
-export type Worked = { type: "worked"; key: string; ms: number };
+type Used = Extract<ThreadEvent, { type: "usage" }>;
+/** How long a finished turn took from `start`, before its closing answer, and the tokens its agent told apart. */
+export type Worked = { type: "worked"; key: string; start: number; ms: number; used: Used | null };
 /** What the list shows: the thread's rows with calls in a row folded and each finished turn's time. */
 export type Line = Row | Calls | Worked;
 
@@ -14,6 +15,8 @@ export type Line = Row | Calls | Worked;
 export const SPAN = 128;
 /** A turn shorter than this shows no time. */
 const SHORT = 1000;
+
+type Opener = Extract<Block, { type: "user" | "retry" }>;
 
 /** The first of `events` at or past `seq`. */
 function find(events: readonly ThreadEvent[], seq: number): number {
@@ -28,6 +31,19 @@ function find(events: readonly ThreadEvent[], seq: number): number {
 
 /** When the event `seq` happened, or the first one held after it. */
 export const timeOf = (events: readonly ThreadEvent[], seq: number): number | null => events[find(events, seq)]?.at ?? null;
+
+/** The usage a turn ended with, if its agent told more than the total; Core writes it after all the agent did. */
+function usedIn(events: readonly ThreadEvent[], from: number, to: number): Used | null {
+  for (let i = to - 1; i >= from; i--) {
+    const e = events[i];
+    if (e.type === "usage") return USED.some((k) => k !== "tokens" && e[k] !== undefined) ? e : null;
+    if (e.type === "text" || e.type === "thought" || e.type === "tool") return null;
+  }
+  return null;
+}
+
+/** The counts of a usage in the order they are listed: the total is the input, the cache's two and the output, of which the thought is a part. */
+export const USED = ["input", "cached_read", "cached_write", "output", "thought", "tokens"] as const;
 
 export type Laid = {
   lines: Line[];
@@ -49,6 +65,8 @@ export type Now = {
   events: readonly ThreadEvent[];
   /** The latest turn runs. */
   running: boolean;
+  /** The number of the turn the events begin in, if known. */
+  turn?: number | null;
   /** Another value whenever a line was opened or closed. */
   state: unknown;
   /** Another value whenever `shows` may answer differently. */
@@ -177,6 +195,8 @@ class Nest {
 export class Lines {
   private names = new Map<string, string>();
   private kept = new Map<string, Calls | Worked>();
+  /** The time of the last turn once shown, while the turn is taken to run: the session may run before the events of its next turn come. */
+  private aside: Worked | null = null;
   private prior: { all: readonly Row[]; rows: readonly Row[]; now: Now; turns: Mark[]; marks: Mark[]; laid: Laid } | null = null;
   /** Null until a subagent's call comes. */
   private nest: Nest | null = null;
@@ -230,6 +250,17 @@ export class Lines {
         kept.delete(key);
       }
     }
+    if (this.aside) wasKept.set(this.aside.key, this.aside);
+    /** The time of the turn that `opener` begins, or with its start dropped goes on from what was read while it was held; `last` is its last row but its tail, its events end before `to`, and unless `fresh` it is told only of a turn whose time was shown. */
+    const timed = (opener: Opener | null, last: Row | null, to: number, fresh: boolean): Worked | null => {
+      const key = `worked:${(opener ? opener.turn : now.turn) ?? last?.key}`;
+      const was = wasKept.get(key) as Worked | undefined;
+      if (!fresh && !was) return null;
+      const from = opener ? find(now.events, startSeq(opener)) : 0;
+      const start = (opener ? now.events[from]?.at : was?.start) ?? 0;
+      const ms = (now.events[to - 1]?.at ?? 0) - start;
+      return ms < SHORT ? null : { type: "worked", key, start, ms, used: usedIn(now.events, from, to) ?? was?.used ?? null };
+    };
     const list = (c: Call) => void (listed.now().has(c.key) || listed.own().add(c.key));
     const same = <T extends Calls | Worked>(line: T, equal: (was: T) => boolean): T => {
       const was = wasKept.get(line.key) as T | undefined;
@@ -285,7 +316,8 @@ export class Lines {
       }
     };
     for (let i = at?.row ?? 0; i < rows.length; ) {
-      const opener = isOpener(rows[i]) ? (rows[i] as Block) : null;
+      const first = rows[i];
+      const opener = isOpener(first) ? first : null;
       if (opener) {
         if (turns.at(-1)?.row !== i) turns.push({ row: i, line: lines.length });
         lines.push(rows[i++]);
@@ -299,17 +331,8 @@ export class Lines {
       const last = tail > i ? rows[tail - 1] : null;
       const answer = !live && last?.type === "text" ? last : null;
       if (answer) answers.own().set(answer.key, timeOf(now.events, answer.to) ?? 0);
-      let worked: Worked | null = null;
-      const mark = `worked:${last?.key}`;
-      // A turn whose start was dropped keeps the time read while it was held.
-      if (!opener && !live) worked = (wasKept.get(mark) as Worked | undefined) ?? null;
-      if (worked) kept.set(mark, worked);
-      if (opener && !live && rows.slice(i, stop).some((r) => r.type === "tool")) {
-        const from = find(now.events, startSeq(opener));
-        const to = stop < rows.length ? find(now.events, startSeq(rows[stop] as Block)) : now.events.length;
-        const ms = (now.events[to - 1]?.at ?? 0) - (now.events[from]?.at ?? 0);
-        if (ms >= SHORT) worked = same({ type: "worked", key: mark, ms }, (w) => w.ms === ms);
-      }
+      const time = live ? null : timed(opener, last, stop < rows.length ? find(now.events, startSeq(rows[stop] as Block)) : now.events.length, opener !== null && rows.slice(i, stop).some((r) => r.type === "tool"));
+      const worked = time && same(time, (w) => w.start === time.start && w.ms === time.ms && w.used === time.used);
       const before = answer ? tail - 1 : tail;
       for (let k = i; k < stop; ) {
         if (worked && k === before) lines.push(worked);
@@ -331,6 +354,14 @@ export class Lines {
     for (let i = Math.max(1, at?.line ?? 1); i < lines.length; i++) if (lines[i - 1].type === "user" || answers.now().has(lines[i - 1].key)) below.own().add(lines[i].key);
     this.names = names;
     this.kept = kept;
+    this.aside = null;
+    if (now.running && rows.length) {
+      // Gone on from inside the turn, its start is a row laid out before.
+      const begin = turns.at(-1)?.row ?? -1;
+      let k = rows.length - 1;
+      while (k > begin && isTail(rows[k])) k--;
+      this.aside = timed(begin < 0 ? null : (rows[begin] as Opener), k > begin ? rows[k] : null, now.events.length, false);
+    }
     if (prior && lines.length === prior.laid.lines.length && lines.every((l, i) => i < at.line || l === prior.laid.lines[i])) lines = prior.laid.lines;
     const laid: Laid = { lines, latest: turns.at(-1)?.line ?? -1, answers: answers.done(), under: listed.done(), below: below.done(), inside, home: once(() => places(lines, inside)) };
     this.prior = { all, rows, now, turns, marks, laid };

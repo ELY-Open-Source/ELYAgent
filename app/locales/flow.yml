@@ -317,3 +317,21 @@ panel.worker.waiting:
 flow.timeline:
   en: "Turn timeline"
   zh-CN: "轮次刻度"
+flow.usage.input:
+  en: "Input %{n}"
+  zh-CN: "输入 %{n}"
+flow.usage.cached_read:
+  en: "Cache read %{n}"
+  zh-CN: "缓存读取 %{n}"
+flow.usage.cached_write:
+  en: "Cache write %{n}"
+  zh-CN: "缓存写入 %{n}"
+flow.usage.output:
+  en: "Output %{n}"
+  zh-CN: "输出 %{n}"
+flow.usage.thought:
+  en: "Incl. thinking %{n}"
+  zh-CN: "含思考 %{n}"
+flow.usage.tokens:
+  en: "Total %{n}"
+  zh-CN: "合计 %{n}"

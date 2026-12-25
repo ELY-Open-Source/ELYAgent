@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use agent_client_protocol::v1::schema;
 use anyhow::{Context, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -56,6 +57,34 @@ pub enum Resolution {
     Rejected,
 }
 
+/// The tokens an agent reported for one turn, `tokens` in all; what it did not report, or a line written before it was kept, is left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Usage {
+    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output: Option<u64>,
+    /// Part of `output`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thought: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cached_read: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cached_write: Option<u64>,
+}
+
+impl From<&schema::Usage> for Usage {
+    fn from(u: &schema::Usage) -> Self {
+        Self { tokens: u.total_tokens, input: Some(u.input_tokens), output: Some(u.output_tokens), thought: u.thought_tokens, cached_read: u.cached_read_tokens, cached_write: u.cached_write_tokens }
+    }
+}
+
 /// The 11 thread event types of the PRD.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -84,7 +113,7 @@ pub enum Kind {
     /// The agent's whole plan as of this event; each event replaces the last.
     Plan { steps: Vec<Step> },
     /// Tokens the agent reported for the turn that just ended.
-    Usage { tokens: u64 },
+    Usage(Usage),
     Consult { role: String, ms: u64 },
     /// A permission request forwarded to the user (no `outcome`), then its end under the same id.
     Permission {
