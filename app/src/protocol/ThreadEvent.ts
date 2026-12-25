@@ -22,7 +22,11 @@ turn?: number,
 /**
  * Sent into the running turn `turn`, so it starts none.
  */
-joined?: boolean, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage", tokens: number, } | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, 
+joined?: boolean, 
+/**
+ * The queue id of a message that joined a turn, by which a restart tells whether it was written.
+ */
+item?: string, } | { "type": "text", text: string, } | { "type": "thought", text: string, } | { "type": "media" } & Media | { "type": "tool" } & Tool | { "type": "plan", steps: Array<Step>, } | { "type": "usage", tokens: number, } | { "type": "consult", role: string, ms: number, } | { "type": "permission", id: string, tool?: Tool, options?: Array<Permit>, 
 /**
  * The questions of an agent's form; its `options` then hold only what declines it.
  */

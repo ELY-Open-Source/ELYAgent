@@ -559,7 +559,7 @@ impl Sessions {
     }
 
     /// Answers the agent with the user's choice for a waiting permission request, then records it in the thread; when that record fails, session.json keeps the choice for a restart to record. A listed request the agent no longer waits on, left when its end could not be recorded, is ended now and the answer refused.
-    pub fn permit(&self, id: &str, ask: &str, option: &str) -> Result<Meta, SessionError> {
+    pub fn permit(&self, id: &str, ask: &str, option: &str, answers: &[acp::QuestionAnswer]) -> Result<Meta, SessionError> {
         let mut live = self.lock();
         let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
         let listed = s.meta.permits.iter().any(|p| p == ask);
@@ -576,8 +576,8 @@ impl Sessions {
             }
             return Err(SessionError::Agent(AcpError::NoPermit(why).into()));
         };
-        let chosen = Kind::Permission { id: ask.to_owned(), tool: None, options: Vec::new(), outcome: Some(Resolution::Chosen(option.to_owned())) };
-        let recorded = agent.conn.permit(&agent.session, ask, option, || s.record(chosen)).map_err(|e| SessionError::Agent(e.into()))?;
+        let chosen = |answers| Kind::Permission { id: ask.to_owned(), tool: None, options: Vec::new(), questions: Vec::new(), answers, outcome: Some(Resolution::Chosen(option.to_owned())) };
+        let recorded = agent.conn.permit(&agent.session, ask, option, answers, |kept| s.record(chosen(kept))).map_err(|e| SessionError::Agent(e.into()))?;
         let mut meta = s.meta.clone();
         meta.permits.retain(|p| p != ask);
         if recorded.is_err() {

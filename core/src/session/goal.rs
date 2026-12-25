@@ -113,6 +113,15 @@ impl SwarmNotice {
     }
 }
 
+/// A message the agent took into turn `turn`, by its queue id `item`; its line in the thread, if written, has a seq of at least `seq`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Joined {
+    pub item: String,
+    pub message: Message,
+    pub turn: u64,
+    pub seq: u64,
+}
+
 /// Goal and Swarm runtime state kept in session.json, never sent to the app.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Run {
@@ -169,6 +178,9 @@ pub struct Run {
     /// The running turn's messages, sent again when a retry follows its failure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<Message>,
+    /// Messages the agent took into a running turn that the thread may not hold yet; a restart writes those it lacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<Joined>,
     /// Starting seq in `main.jsonl` where `pending` User events begin; None when already recorded or empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_seq: Option<u64>,
@@ -494,7 +506,8 @@ impl Sessions {
             meta.retry_at = None;
         }
         let dropped = match cancel_delay && replace {
-            true => std::mem::take(&mut meta.queue),
+            // One offered to the agent stays until its offer is settled: the agent may have it.
+            true => meta.queue.extract_if(.., |q| !s.offering(&q.id)).collect(),
             false => Vec::new(),
         };
         if reset_status {
@@ -516,7 +529,11 @@ impl Sessions {
         info!(session = %id, on, replace, reset_status, cancel_delay, "Goal switched");
         if cancel_delay && let Some((n, abort)) = &s.turn {
             s.stopping = true;
-            s.go.extend(s.meta.queue.iter().map(|q| q.id.clone()));
+            // What a replaced Goal keeps was meant for the old one, so it waits for the user, even if turning that one off just before had it go out.
+            match replace {
+                true => s.go.clear(),
+                false => s.go.extend(s.meta.queue.iter().map(|q| q.id.clone())),
+            }
             if !dropped.is_empty() {
                 info!(session = %id, dropped = dropped.len(), "Goal replace drops messages queued during retry wait");
                 attach::discard(&self.root.join(id), &dropped.into_iter().map(attach::Message::from).collect::<Vec<_>>());

@@ -88,14 +88,14 @@ async fn ask_mode_forwards_requests_and_the_users_choice_decides() {
     let ask = waiting.permits[0].clone();
     assert!(ask.len() == 32 && ask.bytes().all(|b| b.is_ascii_hexdigit()), "random id {ask}");
     let asked = kinds(&sessions, &meta.id);
-    let bad = sessions.permit(&meta.id, &ask, "nope");
-    let unknown = sessions.permit(&meta.id, "p0", "allow");
-    let after_allow = sessions.permit(&meta.id, &ask, "allow").unwrap();
+    let bad = sessions.permit(&meta.id, &ask, "nope", &[]);
+    let unknown = sessions.permit(&meta.id, "p0", "allow", &[]);
+    let after_allow = sessions.permit(&meta.id, &ask, "allow", &[]).unwrap();
     let done = meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let allowed = project.join("a.txt").is_file();
     sessions.send(&meta.id, "then `touch b.txt`".into(), Vec::new(), false).unwrap();
     let second = meta_once(&sessions, &meta.id, |m| !m.permits.is_empty()).await.permits[0].clone();
-    sessions.permit(&meta.id, &second, "reject").unwrap();
+    sessions.permit(&meta.id, &second, "reject", &[]).unwrap();
     meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
     let rejected = project.join("b.txt").exists();
@@ -103,11 +103,11 @@ async fn ask_mode_forwards_requests_and_the_users_choice_decides() {
     sessions.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
     let options = vec![
-        Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce },
-        Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce },
+        Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce, scope: None },
+        Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce, scope: None },
     ];
     assert!(
-        matches!(asked.last(), Some(Kind::Permission { id, tool: Some(tool), options: o, outcome: None }) if *id == ask && tool.id == "touch" && *o == options),
+        matches!(asked.last(), Some(Kind::Permission { id, tool: Some(tool), options: o, outcome: None, .. }) if *id == ask && tool.id == "touch" && *o == options),
         "{asked:?}"
     );
     assert!(matches!(bad, Err(SessionError::Agent(_))), "an option the agent did not offer is refused: {bad:?}");
@@ -136,7 +136,7 @@ async fn stop_cancels_a_waiting_request_and_a_restart_rejects_one() {
     sessions.stop(&meta.id).await.unwrap();
     let stopped = meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let events = kinds(&sessions, &meta.id);
-    let after_stop = sessions.permit(&meta.id, &waiting, "allow");
+    let after_stop = sessions.permit(&meta.id, &waiting, "allow", &[]);
     let late = root.join("late").join("sessions").join(&meta.id);
     fs::create_dir_all(&late).unwrap();
     fs::copy(to.join("session.json"), late.join("session.json")).unwrap();
@@ -195,7 +195,7 @@ async fn a_request_during_the_opening_config_is_answered_by_rules_and_later_ones
     let meta = sessions.create(New { model: Some("m2".into()), ..new(&project, "`touch f.txt`", Permission::Ask) }).unwrap();
     let ask = meta_once(&sessions, &meta.id, |m| !m.permits.is_empty()).await.permits[0].clone();
     let asked = kinds(&sessions, &meta.id);
-    sessions.permit(&meta.id, &ask, "allow").unwrap();
+    sessions.permit(&meta.id, &ask, "allow", &[]).unwrap();
     meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let made = project.join("f.txt").is_file();
     sessions.delete(&meta.id).await.unwrap();
@@ -226,7 +226,7 @@ async fn a_permission_change_while_the_agent_starts_applies_when_it_is_kept() {
     fs::write(gate.join("release-m2"), b"1").unwrap();
     let ask = meta_once(&sessions, &meta.id, |m| !m.permits.is_empty()).await.permits[0].clone();
     let early = project.join("g.txt").exists();
-    sessions.permit(&meta.id, &ask, "reject").unwrap();
+    sessions.permit(&meta.id, &ask, "reject", &[]).unwrap();
     meta_once(&sessions, &meta.id, |m| m.status == Status::Waiting).await;
     let made = project.join("g.txt").exists();
     sessions.delete(&meta.id).await.unwrap();

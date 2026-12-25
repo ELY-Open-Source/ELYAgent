@@ -6,7 +6,7 @@ use crate::acp::Caps;
 use crate::agents::{Catalog, Decl, Enabled, Found};
 use crate::check::{Checks, Fit};
 use crate::session::Meta;
-use crate::store::Event;
+use crate::store::{Event, Turns};
 
 /// The result of each request, tagged with its method.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -44,6 +44,8 @@ pub enum Reply {
     DirsList(Dirs),
     #[serde(rename = "thread.read")]
     ThreadRead(Vec<Event>),
+    #[serde(rename = "thread.turns")]
+    ThreadTurns(Turns),
     #[serde(rename = "followup.ask")]
     FollowupAsk(Answer),
     #[serde(rename = "files.tree")]

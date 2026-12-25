@@ -751,7 +751,7 @@ async fn i09_a_closed_permission_request_is_published_at_once() {
         let mark = published.lock().unwrap().0.len();
         match answer {
             "stop" => sessions.stop(&id).await.unwrap(),
-            option => drop(sessions.permit(&id, &ask, option).unwrap()),
+            option => drop(sessions.permit(&id, &ask, option, &[]).unwrap()),
         }
         settled(&sessions, &id).await;
         caught_up(&sessions, &id, &published).await;

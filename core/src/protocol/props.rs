@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use ts_rs::TS;
 
 use super::*;
-use crate::store::Kind;
+use crate::store::{Asked, Kind, Turns};
 
 fn config(cases: u32) -> ProptestConfig {
     ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() }
@@ -37,6 +37,7 @@ fn corpus() -> Vec<Value> {
         ("session.swarm", json!({"session": "s", "workflow": null})),
         ("session.swarm", json!({"session": "s", "workflow": "w"})),
         ("session.permit", json!({"session": "s", "id": "i", "option": "o"})),
+        ("session.permit", json!({"session": "s", "id": "i", "option": "accept", "answers": [{"id": "a", "picked": ["x"], "text": "t"}, {"id": "b"}]})),
         ("session.rewind", json!({"session": "s"})),
         ("session.rewind", json!({"session": "s", "turn": 2})),
         ("session.update", json!({"session": "s"})),
@@ -45,6 +46,7 @@ fn corpus() -> Vec<Value> {
         ("session.queue", json!({"session": "s", "id": "q", "action": {"kind": "move", "to": 1}})),
         ("session.queue", json!({"session": "s", "id": "q", "action": {"kind": "cancel"}})),
         ("session.queue", json!({"session": "s", "id": "q", "action": {"kind": "send"}})),
+        ("session.queue", json!({"session": "s", "id": "q", "action": {"kind": "steer"}})),
         ("session.git", json!({"session": "s", "action": {"kind": "status"}})),
         ("session.git", json!({"session": "s", "action": {"kind": "commit", "message": "m", "branch": "main"}})),
         ("session.git", json!({"session": "s", "action": {"kind": "push", "branch": "main"}})),
@@ -58,6 +60,8 @@ fn corpus() -> Vec<Value> {
         ("followup.ask", json!({"session": "s", "question": "q", "model": "m", "level": "high"})),
         ("files.tree", json!({"session": "s"})),
         ("files.tree", json!({"session": "s", "path": "p"})),
+        ("thread.turns", json!({"session": "s", "thread": "main"})),
+        ("thread.turns", json!({"session": "s", "thread": "main", "after": 1})),
         ("files.find", json!({"session": "s", "query": "f"})),
         ("files.read", json!({"session": "s", "path": "p"})),
         ("files.diff", json!({"session": "s"})),
@@ -127,7 +131,7 @@ fn i41_the_corpus_parses_and_names_every_method_of_the_ts_call_type() {
         named.insert(parsed.call.method().to_owned());
     }
     assert_eq!(named, ts_methods());
-    assert_eq!(named.len(), 40);
+    assert_eq!(named.len(), 41);
 }
 
 proptest! {
@@ -220,6 +224,7 @@ fn i41_generated_types_accept_core_json() {
         { let mut t = tool.clone(); t["type"] = json!("tool"); t },
         json!({"type": "plan", "steps": [{"content": "c", "priority": "high", "status": "pending"}]}),
         json!({"type": "permission", "id": "p", "tool": tool, "options": [{"id": "o", "name": "O", "kind": "allow_once"}], "outcome": {"chosen": "o"}}),
+        json!({"type": "user", "text": "u", "turn": 1, "joined": true, "item": "q"}),
         json!({"type": "status", "status": "running", "turn": 1}),
         json!({"type": "error", "message": "m", "kind": "needs_login"}),
     ].into_iter().map(de).collect();
@@ -281,6 +286,7 @@ fn i41_generated_types_accept_core_json() {
         Reply::SessionGit(Some(GitState { branch: Some("b".into()), upstream: None, ahead: 1, changed: 2, pr: Some(Pr { number: 1, state: PrState::Merged, url: "u".into() }), pr_error: None })),
         Reply::DirsList(Dirs { path: "p".into(), parent: None, dirs: vec![Dir { name: "n".into(), path: "p".into() }], unlisted: Some(ErrorKind::TooLarge) }),
         Reply::ThreadRead(events[..2].to_vec()),
+        Reply::ThreadTurns(Turns { turns: vec![Asked { seq: 1, at: 2, turn: Some(1), text: "t".into() }, Asked { seq: 3, at: 4, turn: None, text: String::new() }], more: true }),
         Reply::FollowupAsk(Answer { text: "t".into(), tokens: None }),
         Reply::FollowupAsk(Answer { text: "t".into(), tokens: Some(3) }),
         Reply::FilesTree(vec![FileEntry { path: "p".into(), dir: true, changed: false }]),

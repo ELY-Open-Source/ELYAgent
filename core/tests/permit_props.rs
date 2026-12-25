@@ -108,7 +108,7 @@ async fn case(sessions: &Arc<Sessions>, project: &Path, agent: &Path, acts: &[(A
                     std::hint::spin_loop();
                 }
                 match act {
-                    Act::Permit(option) => Ok(Some(sessions.permit(&id, &ask, option).is_ok())),
+                    Act::Permit(option) => Ok(Some(sessions.permit(&id, &ask, option, &[]).is_ok())),
                     Act::Stop => handle.block_on(sessions.stop(&id)).map(|()| None).map_err(|e| format!("stop: {e}")),
                     Act::Kill => kill(&agent).map(|()| None),
                 }
@@ -197,7 +197,7 @@ fn hammer(sessions: &Sessions, id: &str, wait: Duration) -> Result<(bool, bool),
             if at.elapsed() < wait {
                 continue;
             }
-            match sessions.permit(id, ask, "allow") {
+            match sessions.permit(id, ask, "allow", &[]) {
                 Ok(_) => return Ok((true, hit)),
                 Err(e) => hit |= ["its agent no longer waits", "answer not sent"].iter().any(|why| e.to_string().contains(why)),
             }
@@ -290,7 +290,7 @@ fn i42_a_permission_request_past_the_metadata_limit_is_cancelled() {
                 largest = largest.max(size(&meta));
                 if let Some(ask) = meta.permits.first() {
                     listed_at = Some(size(&meta));
-                    sessions.permit(&id, ask, "reject").map_err(|e| format!("reject: {e}"))?;
+                    sessions.permit(&id, ask, "reject", &[]).map_err(|e| format!("reject: {e}"))?;
                 }
                 if meta.ended.is_some() && meta.status != Status::Running && meta.permits.is_empty() {
                     break meta;

@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock, ImageContent, InitializeRequest, InitializeResponse, PromptRequest, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SessionConfigOption, SessionConfigOptionCategory, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
+    AuthCapabilities, AuthMethod, AuthenticateRequest, CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest, CreateElicitationResponse, ElicitationCapabilities, ElicitationFormCapabilities, ImageContent, InitializeRequest, InitializeResponse, PromptRequest, RequestPermissionRequest, RequestPermissionResponse, ResourceLink, SessionConfigOption, SessionConfigOptionCategory, SessionNotification, SessionUpdate, StopReason, TextContent, Usage,
 };
-use agent_client_protocol::{Agent, Client, JsonRpcRequest};
+use agent_client_protocol::{Agent, Client, JsonRpcRequest, UntypedMessage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -15,7 +15,8 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::lock;
-use super::event::{self, AcpError, Auth, Caps, Choice, Event, Part, Terminal};
+use super::event::{self, AcpError, Auth, Caps, Choice, Event, Part, QuestionAnswer, Terminal};
+use super::form::Form;
 
 mod launch;
 mod routing;
@@ -27,7 +28,7 @@ mod tests;
 
 pub use launch::{SESSION_ENV, spawn};
 use launch::{Launch, spawn_for};
-use routing::{ask, cancelled, notify, usable};
+use routing::{ask, form, notify, usable, watch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
@@ -138,12 +139,20 @@ pub const PLAN: &str = "plan";
 
 /// Hands an answer to the connection; fails once the connection can no longer send.
 type Answer = Box<dyn FnOnce(RequestPermissionResponse) -> Result<(), agent_client_protocol::Error> + Send>;
+/// `Answer` for a form; an error tells the agent the user never saw it.
+type FormAnswer = Box<dyn FnOnce(Result<CreateElicitationResponse, agent_client_protocol::Error>) -> Result<(), agent_client_protocol::Error> + Send>;
 
-/// A forwarded permission request: its session, the option ids the agent offered, and how its answer is sent.
+enum Reply {
+    Permit(Answer),
+    Form(Form, FormAnswer),
+}
+
+/// A forwarded request: its session, the option ids it takes, how its answer is sent, and what tells `watch` it ended.
 struct Pending {
     session: String,
     options: Vec<String>,
-    reply: Answer,
+    reply: Reply,
+    _open: oneshot::Sender<()>,
 }
 
 type Asks = Arc<Mutex<HashMap<String, Pending>>>;
@@ -172,7 +181,7 @@ struct Sink {
 impl Sink {
     fn send(&self, sid: &str, event: Event) {
         let to = match (&event, &self.meta) {
-            (Event::Usage { .. } | Event::Commands(_) | Event::Permission(_), Some(meta)) => meta,
+            (Event::Usage { .. } | Event::Commands(_) | Event::Permission(_) | Event::Withdrawn(_), Some(meta)) => meta,
             _ => &self.events,
         };
         if to.send(event).is_err() {
@@ -252,6 +261,15 @@ pub struct Connection {
     task: Mutex<Option<JoinHandle<Result<(), AcpError>>>>,
 }
 
+fn blocks(text: &str, parts: Vec<Part>) -> Vec<ContentBlock> {
+    let parts = parts.into_iter().map(|p| match p {
+        Part::Image { mime, data } => ContentBlock::Image(ImageContent::new(data, mime)),
+        Part::Link { name, uri } => ContentBlock::ResourceLink(ResourceLink::new(name, uri)),
+        Part::Text(text) => ContentBlock::Text(TextContent::new(text)),
+    });
+    std::iter::once(ContentBlock::Text(TextContent::new(text))).chain(parts).collect()
+}
+
 fn log_update(n: &SessionNotification) {
     debug!(session = %n.session_id, update = ?n.update, "session update");
     match &n.update {
@@ -289,6 +307,7 @@ impl Connection {
         let sinks: Sinks = Arc::default();
         let asks: Asks = Arc::default();
         let (notify_routes, permit_routes, notify_sinks, permit_sinks, permit_asks, permit_events) = (routes.clone(), routes.clone(), sinks.clone(), sinks.clone(), asks.clone(), events.clone());
+        let (form_sinks, form_asks) = (sinks.clone(), asks.clone());
         let (ready_tx, ready_rx) = oneshot::channel();
         let (stop, stop_rx) = oneshot::channel::<()>();
         let (end_sinks, end_asks) = (sinks.clone(), asks.clone());
@@ -305,8 +324,18 @@ impl Connection {
                     agent_client_protocol::on_receive_notification!(),
                 )
                 .on_receive_request(
-                    async move |request: RequestPermissionRequest, responder, _cx| {
-                        ask(&permit_routes, &permit_sinks, &permit_events, &permit_asks, &request, Box::new(move |response| responder.respond(response)))
+                    async move |request: RequestPermissionRequest, responder, cx| {
+                        let gone = responder.cancellation();
+                        let open = ask(&permit_routes, &permit_sinks, &permit_events, &permit_asks, &request, Box::new(move |response| responder.respond(response)))?;
+                        open.map_or(Ok(()), |open| cx.spawn(watch(permit_sinks.clone(), permit_asks.clone(), gone, open)))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |request: CreateElicitationRequest, responder, cx| {
+                        let gone = responder.cancellation();
+                        let open = form(&form_sinks, &form_asks, &request, Box::new(move |response| responder.respond_with_result(response)))?;
+                        open.map_or(Ok(()), |open| cx.spawn(watch(form_sinks.clone(), form_asks.clone(), gone, open)))
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
@@ -337,7 +366,8 @@ impl Connection {
             }
         };
         let output = serde_json::Map::from_iter([("terminal_output_delta".to_owned(), serde_json::Value::Bool(true))]);
-        let client = ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true)).meta(output);
+        let forms = (!worker).then(|| ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
+        let client = ClientCapabilities::new().auth(AuthCapabilities::new().terminal(true)).elicitation(forms).meta(output);
         let init = cx.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(client)).block_task().await.map_err(AcpError::from_acp)?;
         info!(agent = ?init.agent_info, load = init.agent_capabilities.load_session, fork = init.agent_capabilities.session_capabilities.fork.is_some(), "initialized");
         Ok(Self { cx, init, routes, sinks, asks, stop: Mutex::new(Some(stop)), task: Mutex::new(Some(task)) })
@@ -375,7 +405,7 @@ impl Connection {
         let prompt = &self.init.agent_capabilities.prompt_capabilities;
         let auth = self.init.auth_methods.iter().filter_map(auth).collect();
         let (http, sse) = self.mcp();
-        Caps { resume: self.can_load(), fork: self.can_fork(), image: prompt.image, resource: prompt.embedded_context, http: Some(http), sse: Some(sse), modes, auth }
+        Caps { resume: self.can_load(), fork: self.can_fork(), image: prompt.image, resource: prompt.embedded_context, http: Some(http), sse: Some(sse), steer: Some(self.steers()), modes, auth }
     }
 
     /// Whether the agent takes MCP servers over http and over sse, from `initialize`.
@@ -415,13 +445,7 @@ impl Connection {
     /// Enqueues a prompt synchronously so callers holding a lock can order it against `cancel`, returning a receiver for the turn result.
     pub fn start_prompt(&self, session: &str, text: &str, parts: Vec<Part>) -> Result<oneshot::Receiver<Result<Turn, AcpError>>, AcpError> {
         usable(&self.routes, session, false)?;
-        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
-        blocks.extend(parts.into_iter().map(|p| match p {
-            Part::Image { mime, data } => ContentBlock::Image(ImageContent::new(data, mime)),
-            Part::Link { name, uri } => ContentBlock::ResourceLink(ResourceLink::new(name, uri)),
-            Part::Text(text) => ContentBlock::Text(TextContent::new(text)),
-        }));
-        let request = PromptRequest::new(session.to_owned(), blocks);
+        let request = PromptRequest::new(session.to_owned(), blocks(text, parts));
         let (tx, rx) = oneshot::channel();
         let sid = session.to_owned();
         if let Some(r) = lock(&self.routes).get_mut(session) {
@@ -443,6 +467,26 @@ impl Connection {
         Ok(rx)
     }
 
+    /// Whether the agent takes messages into a running prompt (`_session/steering`).
+    pub fn steers(&self) -> bool {
+        self.init.meta.as_ref().and_then(|m| m.get("steering")?.get("supported")?.as_bool()) == Some(true)
+    }
+
+    /// Offers `text` to the running prompt, enqueued synchronously as `start_prompt` is; `on` hears whether the agent took it, in the agent's order, and is dropped unheard when the connection ends.
+    pub fn start_steer(&self, session: &str, text: &str, parts: Vec<Part>, on: impl FnOnce(Result<bool, AcpError>) + Send + 'static) -> Result<(), AcpError> {
+        usable(&self.routes, session, false)?;
+        let params = serde_json::json!({ "sessionId": session, "prompt": blocks(text, parts), "_meta": { "steering": { "idleBehavior": "promptRequired" } } });
+        let request = UntypedMessage { method: "_session/steering".to_owned(), params };
+        let sid = session.to_owned();
+        let handler = move |r: Result<serde_json::Value, agent_client_protocol::Error>| {
+            info!(session = %sid, answer = ?r, "message offered to the running prompt");
+            on(r.map(|r| r["outcome"] == "injected").map_err(AcpError::from_acp));
+            std::future::ready(Ok(()))
+        };
+        self.cx.prepare_request(request).on_receiving_result(handler).map_err(AcpError::from_acp)?;
+        Ok(())
+    }
+
     pub async fn prompt(&self, session: &str, text: &str) -> Result<Turn, AcpError> {
         let rx = self.start_prompt(session, text, Vec::new())?;
         rx.await.map_err(|_| AcpError::Agent("connection closed before response".into()))?
@@ -455,7 +499,7 @@ impl Connection {
         self.cx.send_notification(CancelNotification::new(session.to_owned())).map_err(AcpError::from_acp)
     }
 
-    /// Answers the forwarded permission requests of `session` still waiting, or only request `only`, with Cancelled.
+    /// Answers the forwarded requests of `session` still waiting, or only request `only`, with Cancelled.
     pub fn drop_asks(&self, session: &str, only: Option<&str>) {
         let waiting: Vec<(String, Pending)> = {
             let mut asks = lock(&self.asks);
@@ -464,7 +508,7 @@ impl Connection {
         };
         for (id, pending) in waiting {
             info!(%session, %id, "waiting permission request cancelled");
-            if let Err(e) = (pending.reply)(cancelled()) {
+            if let Err(e) = pending.reply.cancel() {
                 debug!(%session, %id, error = %e, "cancelled permission request already ended");
             }
         }
@@ -475,9 +519,9 @@ impl Connection {
         lock(&self.asks).get(id).is_some_and(|p| p.session == session)
     }
 
-    /// Sends one of the agent's options for a forwarded request of `session`, then runs `record`, both while the request is held so a closing connection cannot clear it in between; an answer the connection cannot take is not recorded.
-    pub fn permit<E>(&self, session: &str, id: &str, option: &str, record: impl FnOnce() -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
-        routing::permit(&self.asks, session, id, option, record)
+    /// Sends one of the options of a forwarded request of `session`, a form's with `answers`, then runs `record` with the answers to keep, both while the request is held so a closing connection cannot clear it in between; an answer the connection cannot take is not recorded.
+    pub fn permit<E>(&self, session: &str, id: &str, option: &str, answers: &[QuestionAnswer], record: impl FnOnce(Vec<QuestionAnswer>) -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
+        routing::permit(&self.asks, session, id, option, answers, record)
     }
 
     /// Changes how the session's later permission requests are answered.

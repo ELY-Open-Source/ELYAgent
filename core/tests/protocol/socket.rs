@@ -216,6 +216,10 @@ async fn sessions_threads_and_agents_over_the_socket() {
     assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "main", "after": 1, "before": 3}))).await, "bad_request");
     assert_eq!(client.fails("thread.read", Some(json!({"session": id, "thread": "reviewer"}))).await, "thread_not_found");
     assert_eq!(types(&client.ok("thread.read", read.clone()).await).len(), 5, "a failed read of another thread drops the watch (V55); reading main again restores it");
+    let turns = client.ok("thread.turns", read.clone()).await;
+    assert_eq!((&turns["turns"][0]["seq"], &turns["turns"][0]["text"], &turns["turns"][1], &turns["more"]), (&json!(1), &json!("hello there"), &json!(null), &json!(false)));
+    assert_eq!(client.ok("thread.turns", json!({"session": id, "thread": "main", "after": 1})).await["turns"], json!([]));
+    assert_eq!(client.fails("thread.turns", Some(json!({"session": id, "thread": "reviewer"}))).await, "thread_not_found");
     fs::write(project.join("made.txt"), "made\n").unwrap();
     let tree = client.ok("files.tree", json!({"session": id})).await;
     assert_eq!(tree, json!([{"path": "made.txt", "dir": false, "changed": true}, {"path": "kept.txt", "dir": false, "changed": false}]));

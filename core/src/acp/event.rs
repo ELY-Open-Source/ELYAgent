@@ -36,6 +36,8 @@ pub enum Event {
     ModeLost(String),
     /// A permission request forwarded to the user; `Connection::permit` answers it.
     Permission(Ask),
+    /// The agent took back the forwarded request with this id.
+    Withdrawn(String),
 }
 
 /// A permission request waiting for the user: the tool call it is for and the agent's options.
@@ -44,6 +46,8 @@ pub struct Ask {
     pub id: String,
     pub tool: Tool,
     pub options: Vec<Permit>,
+    /// The questions of a form, empty for a permission request.
+    pub questions: Vec<Question>,
 }
 
 /// One option the agent offers for a permission request.
@@ -53,6 +57,75 @@ pub struct Permit {
     pub name: String,
     #[ts(type = "\"allow_once\" | \"allow_always\" | \"reject_once\" | \"reject_always\"")]
     pub kind: PermissionOptionKind,
+    /// Set on the option Ely adds: it allows this kind of request for the rest of the session and tells the agent only this once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<Scope>,
+}
+
+/// How far an option Ely adds reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(rename = "PermitScope")]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Session,
+}
+
+/// One question of an agent's form: `single` and `multi` pick from `options`, `text` has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Question {
+    pub id: String,
+    pub kind: QuestionKind,
+    /// A short name for the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub header: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<QuestionOption>>", optional)]
+    pub options: Vec<QuestionOption>,
+    /// The user may write words of their own, instead of an option or beside it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub custom: bool,
+    /// The form cannot be sent without an answer to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub required: bool,
+    /// Its answer is not shown as it is typed and never recorded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub secret: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionKind {
+    Single,
+    Multi,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QuestionOption {
+    /// What `QuestionAnswer.picked` names it by.
+    pub value: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
+/// The user's answer to the question `id`: the options picked, and words of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct QuestionAnswer {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub picked: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
 }
 
 /// One tool call or an update to it; None fields are unchanged since the last event.
@@ -81,6 +154,10 @@ pub struct Tool {
     /// The command's exit code, when its terminal reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i64>,
+    /// The tool call of the subagent this one was made by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent: Option<String>,
 }
 
 /// A non-text block of the agent's reply: its type and where it points, never its bytes.
@@ -184,6 +261,7 @@ pub fn map(update: SessionUpdate) -> Option<Event> {
             content: Some(c.content),
             terminal: terminal(c.meta.as_ref()),
             exit: exit(c.meta.as_ref()),
+            parent: parent(c.meta.as_ref()),
         })),
         SessionUpdate::ToolCallUpdate(u) => Some(tool_update(u)).filter(|t| !t.is_empty()).map(Event::Tool),
         SessionUpdate::ConfigOptionUpdate(u) => Some(Event::Config(u.config_options)),
@@ -194,7 +272,7 @@ pub fn map(update: SessionUpdate) -> Option<Event> {
 impl Tool {
     /// The update names a call and says nothing new about it.
     fn is_empty(&self) -> bool {
-        matches!(self, Self { id: _, title: None, kind: None, status: None, input: None, output: None, content: None, terminal: None, exit: None })
+        matches!(self, Self { id: _, title: None, kind: None, status: None, input: None, output: None, content: None, terminal: None, exit: None, parent: _ })
     }
 }
 
@@ -209,12 +287,18 @@ pub fn tool_update(u: ToolCallUpdate) -> Tool {
         content: u.fields.content,
         terminal: terminal(u.meta.as_ref()),
         exit: exit(u.meta.as_ref()),
+        parent: parent(u.meta.as_ref()),
     }
 }
 
 /// The output chunk an agent sends under `_meta.terminal_output_delta`, the channel Ely declares in `initialize`.
 fn terminal(meta: Option<&Meta>) -> Option<String> {
     meta?.get("terminal_output_delta")?.get("data")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The tool call a subagent's call belongs to, under `_meta.claudeCode.parentToolUseId`.
+fn parent(meta: Option<&Meta>) -> Option<String> {
+    meta?.get("claudeCode")?.get("parentToolUseId")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
 /// The exit code under `_meta.terminal_exit`.
@@ -264,6 +348,10 @@ pub struct Caps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sse: Option<bool>,
+    /// A message can join the running turn (`session.queue` `steer`); None when read before Core recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub steer: Option<bool>,
     pub modes: Vec<Choice>,
     pub auth: Vec<Auth>,
 }

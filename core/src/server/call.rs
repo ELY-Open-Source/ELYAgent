@@ -73,7 +73,7 @@ impl Core {
                 let meta = self.sessions.set_config(&c.session, c.model, c.level, c.permission)?;
                 Ok(Reply::SessionConfig(Box::new(meta)))
             }
-            Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option)?))),
+            Call::SessionPermit(g) => Ok(Reply::SessionPermit(Box::new(self.sessions.permit(&g.session, &g.id, &g.option, &g.answers)?))),
             Call::SessionUpdate(u) => self.update_session(u),
             Call::SessionQueue(q) => Ok(Reply::SessionQueue(Box::new(self.sessions.queue(&q.session, &q.id, q.action, !loopback).await?))),
             Call::SessionGit(g) => {
@@ -110,6 +110,10 @@ impl Core {
                 Ok(Reply::SessionDelete)
             }
             Call::ThreadRead(_) => unreachable!("thread.read is answered in order on its connection"),
+            Call::ThreadTurns(t) => {
+                let path = self.sessions.thread_path(&t.session, &t.thread)?;
+                blocking("thread.turns", move || store::turns(&path, t.after.unwrap_or(0)).map_err(Failure::from)).await.map(Reply::ThreadTurns)
+            }
             Call::AgentsList(a) => self.agents(a.catalog, a.refresh.unwrap_or(false)).await.map(Reply::AgentsList),
             Call::AgentsUpdate(change) => self.update(change).await.map(|()| Reply::AgentsUpdate),
             Call::AgentsLogin(l) => {

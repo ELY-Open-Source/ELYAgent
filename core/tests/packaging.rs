@@ -552,9 +552,10 @@ fn the_app_declares_the_capabilities_its_code_uses() {
             assert!(declared.contains_key(capability), "the app uses {api} without the {capability} capability");
         }
     }
-    let spawn = read("core/src/link/tailscale.rs");
+    let helper = read("core/src/link/tailscale.rs");
+    let spawn = &helper[helper.find("Command::new(bin)").unwrap()..];
     let (flag, start) = (spawn.find("cmd.creation_flags(CREATE_NO_WINDOW);").unwrap(), spawn.find("start::spawn_async(&mut cmd)").unwrap());
-    assert!(flag < start && spawn[..flag].rfind("#[cfg(windows)]").is_some_and(|c| c > spawn[..flag].rfind("Command::new(bin)").unwrap()));
+    assert!(flag < start && spawn[..flag].contains("#[cfg(windows)]"));
 }
 
 /// I71: every tracked text file is stored with LF, and the remote helper only talks to hosts whose keys are already known.

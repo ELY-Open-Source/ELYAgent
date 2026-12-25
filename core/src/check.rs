@@ -303,7 +303,7 @@ fn take(event: Event, turned: &mut Turned, config: &mut Vec<SessionConfigOption>
             }
         }
         Event::Config(options) => *config = options,
-        Event::Thought(_) | Event::Media(_) | Event::Plan(_) | Event::Usage { .. } | Event::Commands(_) => {}
+        Event::Thought(_) | Event::Media(_) | Event::Plan(_) | Event::Usage { .. } | Event::Commands(_) | Event::Withdrawn(_) => {}
         Event::Permission(ask) => warn!(id = %ask.id, "self-check session forwarded a permission request"),
         Event::ModeLost(mode) => {
             warn!(%mode, "check session left its Worker mode");

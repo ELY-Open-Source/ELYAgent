@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use tracing::{debug, info, warn};
 
-use crate::acp::{Media, Permit, Step, Tool};
+use crate::acp::{Media, Permit, Question, QuestionAnswer, Step, Tool};
 use crate::protocol::ErrorKind;
 
 /// Bytes read per step when looking back for a line break.
@@ -64,10 +64,18 @@ pub enum Kind {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<Attached>,
-        /// The number of the turn it started; absent in threads written before checkpoints.
+        /// The number of the turn it started or, sent into a running turn, joined; absent in threads written before checkpoints.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         turn: Option<u64>,
+        /// Sent into the running turn `turn`, so it starts none.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        joined: bool,
+        /// The queue id of a message that joined a turn, by which a restart tells whether it was written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        item: Option<String>,
     },
     Text { text: String },
     Thought { text: String },
@@ -86,6 +94,14 @@ pub enum Kind {
         tool: Option<Box<Tool>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         options: Vec<Permit>,
+        /// The questions of an agent's form; its `options` then hold only what declines it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<Question>>", optional)]
+        questions: Vec<Question>,
+        /// The answers a form ended with, those to secret questions left out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<QuestionAnswer>>", optional)]
+        answers: Vec<QuestionAnswer>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         outcome: Option<Resolution>,
@@ -434,6 +450,8 @@ fn scan(file: &mut File, path: &Path, first: u64, mut keep: impl FnMut(Event) ->
 }
 
 mod fit;
+mod turns;
+pub use turns::{Asked, Turns, turns};
 pub use fit::EVENT_BYTES;
 pub(crate) use fit::{fit, fit_read};
 
@@ -465,9 +483,10 @@ mod tests {
             content: None,
             terminal: None,
             exit: None,
+            parent: None,
         };
         vec![
-            Kind::User { text: "go".into(), files: Vec::new(), turn: None },
+            Kind::User { text: "go".into(), files: Vec::new(), turn: None, joined: false, item: None },
             Kind::Text { text: "**ok**".into() },
             Kind::Tool(tool),
             Kind::Consult { role: "reviewer".into(), ms: 1500 },
@@ -591,7 +610,7 @@ mod tests {
             ],
         }))
         .unwrap();
-        let kinds = [Kind::Tool(tool.clone()), Kind::Permission { id: "p".into(), tool: Some(Box::new(tool)), options: Vec::new(), outcome: None }];
+        let kinds = [Kind::Tool(tool.clone()), Kind::Permission { id: "p".into(), tool: Some(Box::new(tool)), options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: None }];
         let appended = Thread::open(&path).unwrap().append_all(kinds.to_vec()).unwrap();
         let stored = read(&path, 0, 200).unwrap();
         let raw: String = kinds.into_iter().zip(1..).map(|(kind, seq)| serde_json::to_string(&Event { seq, at: appended[0].at, kind }).unwrap() + "\n").collect();
@@ -616,7 +635,7 @@ mod tests {
         let dir = crate::repo_tmp("store-cut");
         let path = dir.join("t.jsonl");
         let mut thread = Thread::open(&path).unwrap();
-        thread.append(Kind::User { text: "a".into(), files: Vec::new(), turn: None }).unwrap();
+        thread.append(Kind::User { text: "a".into(), files: Vec::new(), turn: None, joined: false, item: None }).unwrap();
         drop(thread);
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(format!(r#"{{"seq":2,"at":1,"type":"text","text":"{}"#, "x".repeat(200)).as_bytes()).unwrap();

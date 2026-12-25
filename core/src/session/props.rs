@@ -303,7 +303,7 @@ fn disk() -> impl Strategy<Value = Disk> {
 
 fn before_kind(k: u8) -> Kind {
     match k {
-        0 => Kind::User { text: "old".into(), files: Vec::new(), turn: None },
+        0 => Kind::User { text: "old".into(), files: Vec::new(), turn: None, joined: false, item: None },
         1 => Kind::Text { text: "reply".into() },
         2 => Kind::Status { status: Status::Running, turn: None },
         _ => Kind::Status { status: Status::Waiting, turn: None },
@@ -318,7 +318,7 @@ fn lay(root: &Path, id: &str, disk: &Disk) -> (u64, u64, Option<u64>) {
     let mut kinds: Vec<Kind> = disk.before.iter().map(|&k| before_kind(k)).collect();
     let pending_seq = kinds.len() as u64 + 1;
     let written = disk.written.index(disk.pending + 1);
-    kinds.extend((0..written).map(|i| Kind::User { text: format!("p{i}"), files: Vec::new(), turn: None }));
+    kinds.extend((0..written).map(|i| Kind::User { text: format!("p{i}"), files: Vec::new(), turn: None, joined: false, item: None }));
     if written == disk.pending && disk.started {
         kinds.push(Kind::Status { status: Status::Running, turn: disk.numbered.then_some(1) });
         kinds.extend(disk.end.map(|status| Kind::Status { status, turn: None }));
@@ -572,7 +572,7 @@ async fn permission_requests_whose_end_is_not_recorded_stay_listed_until_answere
         let id = format!("{:032x}", 1);
         let home = root.join(&id);
         fs::create_dir(&home).unwrap();
-        let asked = |id: &str| Kind::Permission { id: id.into(), tool: None, options: Vec::new(), outcome: None };
+        let asked = |id: &str| Kind::Permission { id: id.into(), tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: None };
         Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Status { status: Status::Waiting, turn: None }]).unwrap();
         let body = json!({"id": id, "dir": canonical(&root).unwrap(), "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1});
         fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
@@ -593,8 +593,8 @@ async fn permission_requests_whose_end_is_not_recorded_stay_listed_until_answere
             _ => None,
         }).collect::<Vec<_>>();
         let before = ended();
-        let answered = sessions.permit(&id, "p2", "allow").map(drop);
-        let unknown = sessions.permit(&id, "p9", "allow").map(drop);
+        let answered = sessions.permit(&id, "p2", "allow", &[]).map(drop);
+        let unknown = sessions.permit(&id, "p9", "allow", &[]).map(drop);
         let after = (sessions.meta(&id).unwrap().permits, ended());
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(home.join(META)).unwrap()).unwrap();
         sessions.lock().get_mut(&id).unwrap().close_asks(store::Resolution::Cancelled).unwrap();
@@ -619,7 +619,7 @@ fn a_restart_records_an_answer_the_thread_missed_as_chosen() {
     let id = format!("{:032x}", 1);
     let home = root.join(&id);
     fs::create_dir(&home).unwrap();
-    let asked = |id: &str| Kind::Permission { id: id.into(), tool: None, options: Vec::new(), outcome: None };
+    let asked = |id: &str| Kind::Permission { id: id.into(), tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: None };
     Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Status { status: Status::Waiting, turn: None }, asked("p1"), asked("p2")]).unwrap();
     let body = json!({"id": id, "dir": canonical(&root).unwrap(), "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1, "permits": ["p2"], "chosen": {"p1": "allow"}});
     fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();

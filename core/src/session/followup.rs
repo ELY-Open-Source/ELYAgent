@@ -169,7 +169,7 @@ fn forked(id: &str, fork: &str, conn: &Connection, event: acp::Event, text: &mut
     match event {
         acp::Event::Text(t) => text.push_str(&t),
         acp::Event::Tool(tool) => debug!(session = %id, %fork, ?tool, "follow-up tool call"),
-        acp::Event::Config(_) | acp::Event::Thought(_) | acp::Event::Media(_) | acp::Event::Plan(_) | acp::Event::Usage { .. } | acp::Event::Commands(_) => {
+        acp::Event::Config(_) | acp::Event::Thought(_) | acp::Event::Media(_) | acp::Event::Plan(_) | acp::Event::Usage { .. } | acp::Event::Commands(_) | acp::Event::Withdrawn(_) => {
             debug!(session = %id, %fork, "follow-up update not part of the answer")
         }
         acp::Event::Permission(ask) => {

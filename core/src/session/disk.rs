@@ -1,6 +1,6 @@
 //! Session directory layout, metadata persistence, path canonicalization, and id helpers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
 
+use super::goal::Joined;
 use super::{META_BYTES, Meta, Permission, Run, SessionError, swarm};
 use crate::home;
 use crate::store::{self, Kind, Status, Thread};
@@ -47,6 +48,34 @@ pub(super) fn init_home(root: &Path, meta: &Meta, prompt: Option<&str>) -> Resul
     })
 }
 
+/// Appends the messages the agent took into a turn that the thread lacks; `session.json` is then saved without them.
+pub(super) fn reconcile_joined(root: &Path, thread: &mut Thread, meta: &mut Meta, events: &mut Vec<store::Event>) -> anyhow::Result<()> {
+    if meta.run.joined.is_empty() {
+        return Ok(());
+    }
+    let path = root.join(&meta.id).join(MAIN);
+    // The end of the thread may have been lost, so a line written on open can lie before the seq first noted.
+    let from = meta.run.joined.iter().map(|j| j.seq).fold(thread.next_seq(), u64::min);
+    let (mut written, mut after) = (HashSet::new(), from.saturating_sub(1));
+    loop {
+        let page = store::read(&path, after, 128)?;
+        let Some(last) = page.last() else { break };
+        after = last.seq;
+        written.extend(page.into_iter().filter_map(|e| if let Kind::User { item, .. } = e.kind { item } else { None }));
+    }
+    let missing: Vec<Joined> = meta.run.joined.iter().filter(|j| !written.contains(&j.item)).cloned().collect();
+    if !missing.is_empty() {
+        // Saved before the append, so an open cut off after it looks far enough back.
+        meta.run.joined.iter_mut().for_each(|j| j.seq = from);
+        save(root, meta)?;
+        info!(session = %meta.id, from, count = missing.len(), "messages taken into a turn written to the thread on open");
+        let users = missing.into_iter().map(|j| Kind::User { text: j.message.text, files: j.message.files, turn: Some(j.turn), joined: true, item: Some(j.item) });
+        events.extend(thread.append_all(users.collect())?);
+    }
+    meta.run.joined.clear();
+    save(root, meta)
+}
+
 /// Appends any `pending` User events starting at `pending_seq` that did not reach `main.jsonl` before a crash.
 pub(super) fn reconcile_pending(thread: &mut Thread, meta: &Meta, events: &mut Vec<store::Event>) -> anyhow::Result<()> {
     let Some(start_seq) = meta.run.pending_seq else { return Ok(()) };
@@ -55,12 +84,12 @@ pub(super) fn reconcile_pending(thread: &mut Thread, meta: &Meta, events: &mut V
     }
     let present = events
         .iter()
-        .filter(|e| e.seq >= start_seq && matches!(e.kind, Kind::User { .. }))
+        .filter(|e| e.seq >= start_seq && matches!(e.kind, Kind::User { turn, .. } if turn.is_none_or(|t| t == meta.run.turns)))
         .count();
     if present >= meta.run.pending.len() {
         return Ok(());
     }
-    let missing: Vec<Kind> = meta.run.pending[present..].iter().cloned().map(|m| Kind::User { text: m.text, files: m.files, turn: (meta.run.turns > 0).then_some(meta.run.turns) }).collect();
+    let missing: Vec<Kind> = meta.run.pending[present..].iter().cloned().map(|m| Kind::User { text: m.text, files: m.files, turn: (meta.run.turns > 0).then_some(meta.run.turns), joined: false, item: None }).collect();
     let appended = thread.append_all(missing)?;
     info!(session = %meta.id, start_seq, present, added = appended.len(), "reconciled unwritten pending user messages on open");
     events.extend(appended);
@@ -318,13 +347,13 @@ mod tests {
         let m1 = sample_meta(id, &root, Status::Running, Run { pending: vec!["first".into()], pending_seq: Some(1), ..Run::default() });
         reconcile_pending(&mut t1, &m1, &mut e1).unwrap();
         assert_eq!(e1.len(), 1);
-        assert_eq!(e1[0].kind, Kind::User { text: "first".into(), files: Vec::new(), turn: None });
+        assert_eq!(e1[0].kind, Kind::User { text: "first".into(), files: Vec::new(), turn: None, joined: false, item: None });
         drop(t1);
 
         // 2. Complete: thread already has all pending Users + Status -> appends nothing.
         let p2 = root.join("t2.jsonl");
         let mut t2 = Thread::open(&p2).unwrap();
-        let mut e2 = t2.append_all(vec![Kind::User { text: "a".into(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running, turn: None }]).unwrap();
+        let mut e2 = t2.append_all(vec![Kind::User { text: "a".into(), files: Vec::new(), turn: None, joined: false, item: None }, Kind::Status { status: Status::Running, turn: None }]).unwrap();
         let m2 = sample_meta(id, &root, Status::Running, Run { pending: vec!["a".into()], pending_seq: Some(1), ..Run::default() });
         reconcile_pending(&mut t2, &m2, &mut e2).unwrap();
         assert_eq!(e2.len(), 2, "must not duplicate already-recorded User");
@@ -334,22 +363,22 @@ mod tests {
         let p3 = root.join("t3.jsonl");
         let mut t3 = Thread::open(&p3).unwrap();
         let mut e3 = t3.append_all(vec![
-            Kind::User { text: "old".into(), files: Vec::new(), turn: None },
+            Kind::User { text: "old".into(), files: Vec::new(), turn: None, joined: false, item: None },
             Kind::Status { status: Status::Running, turn: None },
             Kind::Text { text: "ok".into() },
-            Kind::User { text: "b".into(), files: Vec::new(), turn: None },
+            Kind::User { text: "b".into(), files: Vec::new(), turn: None, joined: false, item: None },
         ]).unwrap();
         let m3 = sample_meta(id, &root, Status::Running, Run { pending: vec!["b".into(), "c".into()], pending_seq: Some(4), ..Run::default() });
         reconcile_pending(&mut t3, &m3, &mut e3).unwrap();
         let kinds3: Vec<Kind> = e3.iter().map(|e| e.kind.clone()).collect();
-        assert_eq!(kinds3.last(), Some(&Kind::User { text: "c".into(), files: Vec::new(), turn: None }));
+        assert_eq!(kinds3.last(), Some(&Kind::User { text: "c".into(), files: Vec::new(), turn: None, joined: false, item: None }));
         assert_eq!(e3.len(), 5, "must append only the second missing pending message");
         drop(t3);
 
         // 4. Retry: pending_seq is None -> appends nothing even when pending is non-empty.
         let p4 = root.join("t4.jsonl");
         let mut t4 = Thread::open(&p4).unwrap();
-        let mut e4 = t4.append_all(vec![Kind::User { text: "old".into(), files: Vec::new(), turn: None }]).unwrap();
+        let mut e4 = t4.append_all(vec![Kind::User { text: "old".into(), files: Vec::new(), turn: None, joined: false, item: None }]).unwrap();
         let m4 = sample_meta(id, &root, Status::Running, Run { pending: vec!["old".into()], pending_seq: None, ..Run::default() });
         reconcile_pending(&mut t4, &m4, &mut e4).unwrap();
         assert_eq!(e4.len(), 1, "Retry (pending_seq: None) must not append User");
@@ -376,5 +405,36 @@ mod tests {
         assert!(!root.join(orphan).exists());
         assert!(root.join(dir_trap).is_dir());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The disk lost the line before a taken message's noted seq, so the message is written below it; a Core cut off right after that write leaves what it had saved by then, and the next open still finds the line.
+    #[test]
+    fn a_message_written_below_its_noted_seq_is_found_again() {
+        let root = crate::repo_tmp("joined-below");
+        let id = format!("{:032x}", 1);
+        let home = root.join(&id);
+        fs::create_dir(&home).unwrap();
+        let body = serde_json::json!({"id": id, "dir": root, "agent": "a", "title": "t", "status": "waiting", "created": 1, "active": 1, "turns": 1,
+            "joined": [{"item": "i", "message": "look", "turn": 1, "seq": 3}]});
+        Thread::open(&home.join(MAIN)).unwrap().append(Kind::User { text: "go".into(), files: Vec::new(), turn: Some(1), joined: false, item: None }).unwrap();
+        fs::write(home.join(META), body.to_string()).unwrap();
+        let open = |refuse: bool| {
+            let Stored { mut meta, run } = serde_json::from_slice::<Stored<Meta>>(&fs::read(home.join(META)).unwrap()).unwrap();
+            meta.run = run;
+            let mut thread = Thread::open(&home.join(MAIN)).unwrap();
+            if refuse {
+                thread.refuse_next(|| {});
+            }
+            reconcile_joined(&root, &mut thread, &mut meta, &mut Vec::new()).is_ok()
+        };
+        let refused = !open(true);
+        let left = fs::read(home.join(META)).unwrap();
+        let first = open(false);
+        fs::write(home.join(META), left).unwrap();
+        let second = open(false);
+        let seqs: Vec<u64> = store::read(&home.join(MAIN), 0, 100).unwrap().into_iter().filter(|e| matches!(&e.kind, Kind::User { item: Some(i), .. } if i == "i")).map(|e| e.seq).collect();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(refused && first && second);
+        assert_eq!(seqs, [2]);
     }
 }

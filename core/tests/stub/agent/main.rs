@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use agent_client_protocol::v1::schema::{
     ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
-use agent_client_protocol::{Agent, Client, Error, Stdio};
+use agent_client_protocol::{Agent, Client, Error, Stdio, UntypedMessage};
 use clap::Parser;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
@@ -216,6 +216,12 @@ struct Script {
     /// Declare `mcpCapabilities.http` and `.sse` in `initialize`.
     #[arg(long)]
     mcp_caps: bool,
+    /// Declare `_session/steering` and answer it with this outcome; `injected` also ends the prompt's `--delay` or `--slow` wait 500 ms later, and its reply lists what joined.
+    #[arg(long)]
+    steer: Option<String>,
+    /// Directory: declares `_session/steering`; the Nth prompt ends once `end-N` exists there (early when it holds `max`, failed when `fail`), the Nth steer writes `steer-N` and is answered with the outcome `answer-N` then holds, and `heard` gets one JSON line per prompt and per message taken.
+    #[arg(long, conflicts_with = "steer")]
+    gate: Option<PathBuf>,
     /// Run as a stdio MCP server instead of an ACP agent (see `mcp.rs`).
     #[arg(long)]
     mcp_serve: bool,
@@ -238,6 +244,11 @@ struct State {
     task_sessions: Mutex<HashSet<String>>,
     /// Session mode last set per session.
     modes: Mutex<HashMap<String, String>>,
+    /// The client shows forms, as its `initialize` says.
+    forms: AtomicBool,
+    /// What `_session/steering` put into the running prompt, and the signal that it did.
+    joined: Mutex<Vec<String>>,
+    joining: Notify,
 }
 
 impl State {
@@ -283,6 +294,23 @@ fn read_optional_file(path: &Path) -> Result<String, Error> {
         Err(e) => {
             error!(path = %path.display(), error = %e, "failed to read state file");
             Err(Error::internal_error().data(format!("read {}: {e}", path.display())))
+        }
+    }
+}
+
+/// Appends `{<how>: <text>}` to `heard` in the gate directory.
+fn heard(gate: &Path, how: &str, text: &str) -> Result<(), Error> {
+    let bad = |e: std::io::Error| Error::internal_error().data(e.to_string());
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(gate.join("heard")).map_err(bad)?;
+    std::io::Write::write_all(&mut file, format!("{}\n", serde_json::json!({ how: text })).as_bytes()).map_err(bad)
+}
+
+/// What the file `name` in the gate directory holds, once it is there and not empty.
+async fn held(gate: &Path, name: &str) -> String {
+    loop {
+        match std::fs::read_to_string(gate.join(name)) {
+            Ok(body) if !body.is_empty() => return body,
+            _ => tokio::time::sleep(Duration::from_millis(5)).await,
         }
     }
 }
@@ -336,8 +364,8 @@ async fn main() -> Result<(), Error> {
     }
     let linger = Duration::from_secs(script.linger);
     let state = Arc::new(State { pid: script.pid.unwrap_or_else(std::process::id), ..State::default() });
-    let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state, mode_state) =
-        (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
+    let (new_state, load_state, fork_state, cfg_state, prompt_state, cancel_state, mode_state, init_state, steer_state) =
+        (state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state.clone(), state);
     let (fork, login, load, can_load, hang_init, hang_once) =
         (script.fork, script.login, script.load.clone(), script.load.is_some(), script.hang_init, script.hang_once.clone());
     let (new_models, load_models, fork_models) = (script.config_models.clone(), script.config_models.clone(), script.config_models.clone());
@@ -355,12 +383,15 @@ async fn main() -> Result<(), Error> {
     let (set_kept, cfg_kept) = (kept_modes.clone(), kept_modes.clone());
     let ask_on_config = script.ask_on_config;
     let (new_mode_option, load_mode_option, cfg_mode_option) = (script.mode_option.is_some(), script.mode_option.is_some(), script.mode_option.clone());
+    let (steer, steers) = (script.steer.clone(), script.steer.is_some() || script.gate.is_some());
+    let (steer_gate, offers) = (script.gate.clone(), Arc::new(AtomicU32::new(0)));
     let config_gate = script.config_gate.clone();
     let ended = Agent
         .v1()
         .name("ely-stub")
         .on_receive_request(
             async move |init: InitializeRequest, responder, cx: ConnectionTo<Client>| {
+                init_state.forms.store(init.client_capabilities.elicitation.as_ref().is_some_and(|e| e.form.is_some()), Ordering::Relaxed);
                 let should_hang = hang_init
                     || hang_once.as_ref().is_some_and(|p| std::fs::OpenOptions::new().write(true).create_new(true).open(p).is_ok());
                 if should_hang {
@@ -378,7 +409,8 @@ async fn main() -> Result<(), Error> {
                 if mcp_caps {
                     capabilities = capabilities.mcp_capabilities(McpCapabilities::new().http(true).sse(true));
                 }
-                let mut response = InitializeResponse::new(init.protocol_version);
+                let steering = steers.then(|| serde_json::Map::from_iter([("steering".to_owned(), serde_json::json!({ "supported": true }))]));
+                let mut response = InitializeResponse::new(init.protocol_version).meta(steering);
                 if rich {
                     capabilities = capabilities.prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true));
                     let mut methods = vec![AuthMethod::Agent(AuthMethodAgent::new("ely-login", "Log in"))];
@@ -702,6 +734,9 @@ async fn main() -> Result<(), Error> {
                 let signal = prompt_state.cancel_signal(&prompt.session_id.to_string());
                 let text = prompt::reply(&prompt);
                 log(&script, &format!("start {text}"))?;
+                if let Some(gate) = &script.gate {
+                    heard(gate, "prompt", &text)?;
+                }
                 let (script, state, connection) = (script.clone(), prompt_state.clone(), cx.clone());
                 cx.spawn(async move {
                     let answered = answer(script.clone(), state, prompt, n, signal, connection).await;
@@ -715,6 +750,36 @@ async fn main() -> Result<(), Error> {
                     }
                     responder.respond_with_result(answered)
                 })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: UntypedMessage, responder, cx: ConnectionTo<Client>| {
+                if let Some(gate) = steer_gate.clone().filter(|_| request.method == "_session/steering") {
+                    let prompt: PromptRequest = serde_json::from_value(request.params).map_err(|e| Error::invalid_params().data(e.to_string()))?;
+                    let (text, n) = (prompt::reply(&prompt), offers.fetch_add(1, Ordering::Relaxed) + 1);
+                    return cx.spawn(async move {
+                        let bad = |e: std::io::Error| Error::internal_error().data(e.to_string());
+                        std::fs::write(gate.join(format!("steer-{n}")), &text).map_err(bad)?;
+                        let outcome = held(&gate, &format!("answer-{n}")).await;
+                        if outcome == "injected" {
+                            heard(&gate, "took", &text)?;
+                        }
+                        responder.respond(serde_json::json!({ "outcome": outcome }))
+                    });
+                }
+                let Some(outcome) = steer.as_ref().filter(|_| request.method == "_session/steering") else {
+                    return responder.respond_with_error(Error::method_not_found());
+                };
+                if outcome == "injected" {
+                    let prompt: PromptRequest = serde_json::from_value(request.params).map_err(|e| Error::invalid_params().data(e.to_string()))?;
+                    steer_state.joined.lock().unwrap_or_else(|e| e.into_inner()).push(prompt::reply(&prompt));
+                }
+                responder.respond(serde_json::json!({ "outcome": outcome }))?;
+                if outcome == "injected" {
+                    steer_state.joining.notify_one();
+                }
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )

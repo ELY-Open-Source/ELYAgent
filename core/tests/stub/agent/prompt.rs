@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommand, AvailableCommandsUpdate, ConfigOptionUpdate, ContentBlock, CurrentModeUpdate, ContentChunk, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
+    AvailableCommand, AvailableCommandsUpdate, ConfigOptionUpdate, ContentBlock, CreateElicitationRequest, CurrentModeUpdate, ContentChunk, PermissionOption, PermissionOptionKind, Plan, PlanEntry, PlanEntryPriority,
     PlanEntryStatus, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResourceLink, SessionNotification,
     Cost, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage, UsageUpdate,
 };
@@ -79,6 +79,32 @@ async fn exit_plan(prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<
     Ok(allowed)
 }
 
+/// Sends the form written as `` `form <json>` `` in the prompt and returns the client's answer as JSON; `` `withdraw` `` takes the form back after 300 ms, `` `linger` `` works on 2 s after its answer, and a client without forms gets none.
+async fn form(state: &State, prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<Option<String>, Error> {
+    let text = reply(prompt);
+    let Some(json) = text.split("`form ").nth(1).and_then(|rest| rest.split('`').next()) else { return Ok(None) };
+    if !state.forms.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(Some("no forms".to_owned()));
+    }
+    let bad = |e: serde_json::Error| Error::internal_error().data(e.to_string());
+    let mut value: serde_json::Value = serde_json::from_str(json).map_err(bad)?;
+    value["sessionId"] = prompt.session_id.to_string().into();
+    let request: CreateElicitationRequest = serde_json::from_value(value).map_err(bad)?;
+    let sent = cx.send_request(request);
+    if text.contains("`withdraw`") {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sent.cancel()?;
+    }
+    let answer = match sent.block_task().await {
+        Ok(response) => serde_json::to_string(&response).map_err(bad)?,
+        Err(e) => format!("error {}", i32::from(e.code)),
+    };
+    if text.contains("`linger`") {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    Ok(Some(answer))
+}
+
 /// Streams a thought, a plan, a context usage update and an image link, the updates Core maps besides text and tools.
 fn rich(prompt: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(), Error> {
     let sid = prompt.session_id.clone();
@@ -105,12 +131,29 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
         let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new("stub: started")));
         cx.send_notification(SessionNotification::new(prompt.session_id.clone(), SessionUpdate::AgentMessageChunk(chunk)))?;
     }
-    tokio::select! {
-        () = tokio::time::sleep(Duration::from_secs(delay)) => {}
+    let how = tokio::select! {
+        how = async {
+            match &script.gate {
+                Some(gate) => crate::held(gate, &format!("end-{prompt_n}")).await,
+                None => {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    String::new()
+                }
+            }
+        } => how,
+        () = state.joining.notified() => {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            String::new()
+        }
         () = signal.notified(), if !script.ignore_cancel => {
             info!(%session, "prompt cancelled");
             return Ok(PromptResponse::new(StopReason::Cancelled));
         }
+    };
+    match how.as_str() {
+        "max" => return Ok(PromptResponse::new(StopReason::MaxTurnRequests)),
+        "fail" => return Err(Error::internal_error().data("scripted failure")),
+        _ => {}
     }
     state.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
     if script.cancel_on == Some(prompt_n) || script.cancel_from.is_some_and(|from| prompt_n >= from) {
@@ -142,6 +185,12 @@ pub(super) async fn answer(script: Script, state: Arc<State>, prompt: PromptRequ
         }
     }
     let mut text = reply(&prompt);
+    if let Some(answer) = form(&state, &prompt, &cx).await? {
+        text = format!("stub: form {answer}");
+    }
+    for joined in state.joined.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        text.push_str(&format!(" [joined {joined}]"));
+    }
     if let Some(ely) = &script.ask {
         text.push_str(&consult(&script, &state, &prompt, ely).await);
     }

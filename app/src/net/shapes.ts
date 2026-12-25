@@ -50,7 +50,7 @@ const answer = all<QuestionAnswer>({ id: str, picked: opt(list(str)), text: opt(
 const resolution: Check = (v) => v === "cancelled" || v === "rejected" || obj({ chosen: str })(v);
 /** Every field the flow and the approval card read, by event type, as the generated types declare them, enums to their listed values. */
 const SHAPES: Record<ThreadEvent["type"], Check> = {
-  user: event<"user">({ text: str, files: opt(list(all<Attached>({ kind: one<AttachedKind>({ image: 1, file: 1, skill: 1 }), name: str, mime: nil(str), path: str, size: num }))), turn: opt(num), joined: opt(bool) }),
+  user: event<"user">({ text: str, files: opt(list(all<Attached>({ kind: one<AttachedKind>({ image: 1, file: 1, skill: 1 }), name: str, mime: nil(str), path: str, size: num }))), turn: opt(num), joined: opt(bool), item: opt(str) }),
   text: event<"text">({ text: str }),
   thought: event<"thought">({ text: str }),
   media: event<"media">({ kind: one<Media["kind"]>({ image: 1, audio: 1, resource: 1, resource_link: 1 }), mime: nil(str), uri: nil(str), name: nil(str) }),

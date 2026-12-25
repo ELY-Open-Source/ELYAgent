@@ -285,7 +285,7 @@ test("T133 T23①: a page or push with a malformed event drops the link and leav
 test("T133 T23① property: checked takes every event Core writes and refuses each field set to null, a wrong scalar, [null] or, for an enum, a name it does not list", () => {
   /** Fields an event of Core's samples may lack. */
   const more: ThreadEvent[] = [
-    { seq: 1, at: 1, type: "user", text: "t", turn: 1, joined: true },
+    { seq: 1, at: 1, type: "user", text: "t", turn: 1, joined: true, item: "i" },
     { seq: 2, at: 1, type: "tool", id: "t", title: "t", terminal: "o", exit: 1, parent: "p" },
     {
       seq: 3, at: 1, type: "permission", id: "p", options: [{ id: "o", name: "n", kind: "allow_once", scope: "session" }],

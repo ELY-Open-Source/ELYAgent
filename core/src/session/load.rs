@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 use tracing::{info, warn};
 use ts_rs::TS;
 
-use super::disk::{MAIN, META, Stored, discard, prompt_file, prune_prompts, reconcile_pending, save, valid_prompt_file};
+use super::disk::{MAIN, META, Stored, discard, prompt_file, prune_prompts, reconcile_joined, reconcile_pending, save, valid_prompt_file};
 use super::{Attention, Live, META_BYTES, Meta, Note, cap_commands, life, meta_bytes, rewind, swarm, title};
 use crate::store::{self, Event, Kind, Resolution, Status, Thread};
 
@@ -172,6 +172,7 @@ pub(super) fn load(root: &Path, name: &str, notes: &broadcast::Sender<Note>, rev
     let mut thread = Thread::open(&path)?;
     let seats = swarm::seats(&dir, meta.workers.iter().map(|w| &w.role))?;
     thread.drop_cut()?;
+    reconcile_joined(root, &mut thread, &mut meta, &mut events)?;
     reconcile_pending(&mut thread, &meta, &mut events)?;
     if !named {
         let added = events.iter().find_map(|e| if let Kind::User { text, .. } = &e.kind { Some(text) } else { None });
@@ -199,7 +200,7 @@ fn settle(root: &Path, session: &mut Live, events: &[Event]) -> anyhow::Result<(
             None => Resolution::Rejected,
         };
         info!(session = %name, permission = %id, ?outcome, "permission request of the last Core closed");
-        session.record(Kind::Permission { id, tool: None, options: Vec::new(), outcome: Some(outcome) })?;
+        session.record(Kind::Permission { id, tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: Some(outcome) })?;
     }
     if !session.meta.permits.is_empty() || !session.meta.run.chosen.is_empty() {
         session.meta.permits.clear();
@@ -262,7 +263,7 @@ fn settle(root: &Path, session: &mut Live, events: &[Event]) -> anyhow::Result<(
 mod tests {
     use super::super::attach::Message;
     use super::super::{Cost, Permission, Queued, Window};
-    use super::super::goal::{Brief, Progress, Run, SwarmNotice};
+    use super::super::goal::{Brief, Joined, Progress, Run, SwarmNotice};
     use super::*;
     use crate::protocol;
     use crate::store::{Attached, AttachedKind};
@@ -282,13 +283,13 @@ mod tests {
         for (i, &(kind, fill)) in picks.iter().enumerate() {
             kinds.extend((0..fill).map(|_| Kind::Text { text: "reply".into() }));
             kinds.push(match kind {
-                0 => Kind::User { text: format!("m{i}"), files: Vec::new(), turn: None },
+                0 => Kind::User { text: format!("m{i}"), files: Vec::new(), turn: None, joined: false, item: None },
                 1 => Kind::Status { status: Status::Running, turn: Some(i as u64) },
                 2 => Kind::Status { status: Status::Waiting, turn: None },
-                3 if !open.is_empty() => Kind::Permission { id: open.remove(0), tool: None, options: Vec::new(), outcome: Some(Resolution::Cancelled) },
+                3 if !open.is_empty() => Kind::Permission { id: open.remove(0), tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: Some(Resolution::Cancelled) },
                 _ => {
                     open.push(format!("p{i}"));
-                    Kind::Permission { id: format!("p{i}"), tool: None, options: Vec::new(), outcome: None }
+                    Kind::Permission { id: format!("p{i}"), tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: None }
                 }
             });
         }
@@ -319,6 +320,7 @@ mod tests {
             away: serde_json::from_value(json!([{"mode": "m", "via": "session_mode", "switched": true}])).unwrap(),
             head: some("h"),
             pending: vec![Message { text: "again".into(), files: vec![file.clone()], remote: true }],
+            joined: vec![Joined { item: "i".into(), message: Message::from("m"), turn: u64::MAX, seq: u64::MAX }],
             pending_seq: Some(u64::MAX),
             resume: true,
             turns: u64::MAX,
@@ -341,7 +343,7 @@ mod tests {
             acp: some("x"),
             base: some("b"),
             workflow: some("w"),
-            workers: vec![swarm::Worker { role: protocol::Role { name: "r".into(), agent: "a".into(), model: some("m"), level: some("l") }, acp: some("x") }],
+            workers: vec![swarm::Worker { role: protocol::Role { name: "r".into(), agent: "a".into(), model: some("m"), level: some("l") }, acp: some("x"), state: None }],
             goal: true,
             tasks: Some("TASKS.md".into()),
             progress: Some(Progress { open: u32::MAX, done: u32::MAX, failed: u32::MAX }),
@@ -451,9 +453,9 @@ mod tests {
             fs::create_dir(&home).unwrap();
             let status = |status, turn| Kind::Status { status, turn };
             let mut kinds = vec![
-                Kind::User { text: "one".into(), files: Vec::new(), turn: Some(1) },
+                Kind::User { text: "one".into(), files: Vec::new(), turn: Some(1), joined: false, item: None },
                 status(Status::Running, Some(1)),
-                Kind::Permission { id: "lost".into(), tool: None, options: Vec::new(), outcome: None },
+                Kind::Permission { id: "lost".into(), tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: None },
                 status(Status::Waiting, None),
                 status(Status::Running, Some(2)),
             ];

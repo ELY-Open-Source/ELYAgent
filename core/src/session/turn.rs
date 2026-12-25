@@ -23,6 +23,8 @@ use crate::store::{Attached, Kind, Resolution, Status};
 
 /// Rounds of setting the model, thought level and mode before a prompt; an agent that undoes them past this fails the turn.
 const SYNC_TRIES: u32 = 8;
+/// How long a form waits for the user before it is declined.
+const ANSWER_WITHIN: Duration = Duration::from_secs(600);
 
 /// Snapshot of the Swarm notice and prompt details carried by a single started turn; the Goal brief is read when the prompt goes out.
 struct TurnPrompt {
@@ -75,7 +77,6 @@ impl Sessions {
         let result = (|| {
             let mut live = self.lock();
             let s = live.get_mut(id).filter(|s| !s.deleting).ok_or_else(|| SessionError::NotFound(id.to_owned()))?;
-            s.meta.run.replied |= s.meta.automation.is_some();
             if s.meta.status == Status::Running {
                 return s.enqueue(&self.root, message.clone());
             }
@@ -116,6 +117,8 @@ impl Sessions {
         };
         if origin == Origin::User {
             (meta.run.idle, meta.run.failures, meta.run.limited) = (0, 0, None);
+            // The first turn is the automation's own.
+            meta.run.replied |= meta.automation.is_some() && before.run.turns > 0;
         }
         if origin != Origin::Goal {
             meta.run.remote = messages.iter().any(|m| m.remote);
@@ -135,7 +138,7 @@ impl Sessions {
         };
         let mut kinds: Vec<Kind> = match origin {
             Origin::Retry => Vec::new(),
-            _ => messages.into_iter().map(|m| Kind::User { text: m.text, files: m.files, turn: Some(number) }).collect(),
+            _ => messages.into_iter().map(|m| Kind::User { text: m.text, files: m.files, turn: Some(number), joined: false, item: None }).collect(),
         };
         kinds.push(Kind::Status { status: Status::Running, turn: Some(number) });
         let events = match session.thread.append_all(kinds) {
@@ -348,7 +351,9 @@ impl Sessions {
         self.resume_asks(id, session);
         self.drop_tickets(id, true);
         let Some((messages, delay, origin)) = next.start else {
-            let attention = life::after_turn(next.status, stopped, completed || plan, session.planned, &session.meta);
+            let left = |queued| life::after_turn(next.status, stopped, completed || plan, session.planned, queued);
+            let attention = left(!session.meta.queue.is_empty());
+            session.rest = left(false);
             session.meta.run.stopped = stopped;
             session.end(&self.root, next.status, attention);
             return self.settle(id, session.meta.automation.clone(), title);
@@ -633,7 +638,13 @@ impl Sessions {
                     let commands = super::cap_commands(&id, commands);
                     this.set_commands(&id, &agent, commands)
                 }
-                acp::Event::Permission(ask) => this.asked(&id, &agent, ask),
+                acp::Event::Permission(ask) => {
+                    if !ask.questions.is_empty() {
+                        tokio::spawn(Self::expire(sessions.clone(), id.clone(), ask.id.clone()));
+                    }
+                    this.asked(&id, &agent, ask)
+                }
+                acp::Event::Withdrawn(ask) => this.withdrawn(&id, &agent, &ask),
                 other => {
                     warn!(session = %id, ?other, "non-metadata event on the metadata channel");
                     continue;
@@ -701,6 +712,32 @@ impl Sessions {
         Ok(true)
     }
 
+    /// Declines a form nobody answered in time, so an unattended session goes on.
+    async fn expire(sessions: Weak<Self>, id: String, ask: String) {
+        tokio::time::sleep(ANSWER_WITHIN).await;
+        let Some(this) = sessions.upgrade() else { return };
+        if !this.lock().get(&id).is_some_and(|s| s.meta.permits.contains(&ask)) {
+            return;
+        }
+        match this.permit(&id, &ask, "decline", &[]) {
+            Ok(_) => info!(session = %id, %ask, "form unanswered in time; declined"),
+            Err(e) => warn!(session = %id, %ask, error = %e, "unanswered form not declined"),
+        }
+    }
+
+    /// Ends a listed request the agent took back; false when the agent is not current.
+    fn withdrawn(&self, id: &str, agent: &Weak<Agent>, ask: &str) -> anyhow::Result<bool> {
+        let mut live = self.lock();
+        let Some(s) = Self::of(&mut live, id, agent) else { return Ok(false) };
+        if s.meta.permits.iter().any(|p| p == ask) {
+            s.end_asks(&[ask.to_owned()], Resolution::Cancelled).context("record a withdrawn request")?;
+            let saved = s.save_meta(&self.root, &s.meta, false).context("save a withdrawn request");
+            s.publish_meta();
+            saved?;
+        }
+        Ok(true)
+    }
+
     /// Records a forwarded permission request before listing it as waiting; one the agent no longer waits on is recorded as cancelled at once.
     fn asked(&self, id: &str, agent: &Weak<Agent>, ask: acp::Ask) -> anyhow::Result<bool> {
         let mut live = self.lock();
@@ -709,8 +746,13 @@ impl Sessions {
         if session.stopping {
             current.conn.drop_asks(&current.session, Some(&ask.id));
         }
+        if !ask.questions.is_empty() && session.meta.automation.is_some() && !session.meta.run.replied {
+            info!(session = %id, permission = %ask.id, "form in an automation run nobody has joined; declined");
+            current.conn.permit(&current.session, &ask.id, "decline", &[], |_| anyhow::Ok(()))??;
+            return Ok(true);
+        }
         let waits = current.conn.waits(&current.session, &ask.id);
-        if let Err(e) = session.record(Kind::Permission { id: ask.id.clone(), tool: Some(Box::new(ask.tool)), options: ask.options, outcome: None }) {
+        if let Err(e) = session.record(Kind::Permission { id: ask.id.clone(), tool: Some(Box::new(ask.tool)), options: ask.options, questions: ask.questions, answers: Vec::new(), outcome: None }) {
             error!(session = %id, permission = %ask.id, error = %format!("{e:#}"), "cannot record a permission request; the agent gets Cancelled");
             current.conn.drop_asks(&current.session, Some(&ask.id));
             return Err(e.context("record permission request"));
@@ -743,7 +785,7 @@ impl Sessions {
             acp::Event::Media(media) => Kind::Media(media),
             acp::Event::Plan(steps) => Kind::Plan { steps },
             acp::Event::Tool(tool) => Kind::Tool(tool),
-            acp::Event::Usage { .. } | acp::Event::Commands(_) | acp::Event::Permission(_) => bail!("session {id}: a metadata event bypassed metadata()"),
+            acp::Event::Usage { .. } | acp::Event::Commands(_) | acp::Event::Permission(_) | acp::Event::Withdrawn(_) => bail!("session {id}: a metadata event bypassed metadata()"),
             acp::Event::Config(options) => {
                 debug!(session = %id, "config update");
                 agent.update_options(options);

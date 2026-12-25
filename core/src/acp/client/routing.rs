@@ -1,12 +1,14 @@
+use agent_client_protocol::RequestCancellation;
 use agent_client_protocol::v1::schema::{
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory, SessionNotification,
-    SessionUpdate, ToolKind,
+    CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction, ElicitationMode, ElicitationScope, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionCategory, SessionNotification,
+    SessionUpdate, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
-use super::{Answer, Asks, Pending, Policy, Routes, Sink, Sinks, Stage, Worker, lock};
-use crate::acp::event::{self, AcpError, Ask, Event, Permit};
+use super::{Answer, Asks, Form, FormAnswer, Pending, Policy, Reply, Routes, Sink, Sinks, Stage, Worker, lock};
+use crate::acp::event::{self, AcpError, Ask, Event, Permit, QuestionAnswer};
 use crate::acp::permission;
 
 pub(super) fn route(routes: &Routes, n: &SessionNotification) -> bool {
@@ -96,50 +98,133 @@ pub(super) fn hold(routes: &Routes, id: &str, epoch: u64, worker: Worker) {
     }
 }
 
-/// Forwards the request of a Ready `Ask` session to its receiver, or to the shared channel until `adopt` sets one; other requests are answered by rules.
-pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(String, Event)>, asks: &Asks, request: &RequestPermissionRequest, reply: Answer) -> Result<(), agent_client_protocol::Error> {
-    let sid = request.session_id.to_string();
-    if lock(routes).get(&sid).map(|r| (r.policy, r.stage)) != Some((Policy::Ask, Stage::Ready)) {
-        return reply(answer(routes, request));
-    }
+/// The options a form takes in `session.permit`.
+const ACCEPT: &str = "accept";
+const DECLINE: &str = "decline";
+
+/// A request now waiting on the user: its session and id, and what ends once it is answered.
+pub(super) struct Open {
+    session: String,
+    id: String,
+    ended: oneshot::Receiver<()>,
+}
+
+/// Lists a request as waiting; gives the reply back when there is no random id for it.
+fn open(asks: &Asks, session: &str, options: Vec<String>, reply: Reply) -> Result<Open, Reply> {
     let id = match crate::random_hex::<16>() {
         Ok(id) => id,
         Err(e) => {
-            error!(session = %sid, error = %e, "no random id for a permission request; cancelled");
-            return reply(cancelled());
+            error!(%session, error = %e, "no random id for a request to the user; cancelled");
+            return Err(reply);
         }
     };
-    let options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind }).collect();
-    lock(asks).insert(id.clone(), Pending { session: sid.clone(), options: options.iter().map(|o| o.id.clone()).collect(), reply });
-    info!(session = %sid, %id, tool = %request.tool_call.tool_call_id, options = options.len(), "permission forwarded");
-    let event = Event::Permission(Ask { id, tool: event::tool_update(request.tool_call.clone()), options });
+    let (_open, ended) = oneshot::channel();
+    lock(asks).insert(id.clone(), Pending { session: session.to_owned(), options, reply, _open });
+    Ok(Open { session: session.to_owned(), id, ended })
+}
+
+/// Ends a waiting request the agent takes back, and tells its session.
+pub(super) async fn watch(sinks: Sinks, asks: Asks, gone: RequestCancellation, open: Open) -> Result<(), agent_client_protocol::Error> {
+    let Open { session, id, ended } = open;
+    tokio::select! {
+        () = gone.cancelled() => {}
+        _ = ended => return Ok(()),
+    }
+    let Some(pending) = lock(&asks).remove(&id) else { return Ok(()) };
+    info!(%session, %id, "the agent took its request back");
+    if let Err(e) = pending.reply.cancel() {
+        debug!(%session, %id, error = %e, "withdrawn request already ended");
+    }
+    if let Some(sink) = lock(&sinks).get(&session) {
+        sink.send(&session, Event::Withdrawn(id));
+    }
+    Ok(())
+}
+
+/// Forwards a form of a session whose requests reach the user, in any permission mode; a Worker's or follow-up's is declined, and one Ely cannot show is refused as such.
+pub(super) fn form(sinks: &Sinks, asks: &Asks, request: &CreateElicitationRequest, reply: FormAnswer) -> Result<Option<Open>, agent_client_protocol::Error> {
+    let refuse = |reply: FormAnswer, why: &str| {
+        warn!(%why, "form refused");
+        reply(Err(agent_client_protocol::Error::invalid_params().data(why.to_owned()))).map(|()| None)
+    };
+    let ElicitationMode::Form(mode) = &request.mode else { return refuse(reply, "not a form") };
+    let ElicitationScope::Session(scope) = &mode.scope else { return refuse(reply, "a form of no session") };
+    let sid = scope.session_id.to_string();
+    let sinks = lock(sinks);
+    let Some(sink) = sinks.get(&sid).filter(|s| s.meta.is_some()) else {
+        info!(session = %sid, "form of a session no user answers; declined");
+        return reply(Ok(CreateElicitationResponse::new(ElicitationAction::Decline))).map(|()| None);
+    };
+    let Some(form) = Form::read(&mode.requested_schema, &request.message) else { return refuse(reply, "a field of a type this client has no input for") };
+    let questions = form.questions.clone();
+    let open = match open(asks, &sid, vec![ACCEPT.to_owned(), DECLINE.to_owned()], Reply::Form(form, reply)) {
+        Ok(open) => open,
+        Err(reply) => return reply.cancel().map(|()| None),
+    };
+    info!(session = %sid, id = %open.id, questions = questions.len(), "form forwarded");
+    // An app that knows no questions shows the message with a way to decline.
+    let call = scope.tool_call_id.as_ref().map(ToString::to_string).unwrap_or_default();
+    let tool = event::tool_update(ToolCallUpdate::new(call, ToolCallUpdateFields::new().title(request.message.clone())));
+    let options = vec![Permit { id: DECLINE.to_owned(), name: "Skip".to_owned(), kind: PermissionOptionKind::RejectOnce, scope: None }];
+    sink.send(&sid, Event::Permission(Ask { id: open.id.clone(), tool, options, questions }));
+    Ok(Some(open))
+}
+
+/// Forwards the request of a Ready `Ask` session to its receiver, or to the shared channel until `adopt` sets one; other requests are answered by rules.
+pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(String, Event)>, asks: &Asks, request: &RequestPermissionRequest, reply: Answer) -> Result<Option<Open>, agent_client_protocol::Error> {
+    let sid = request.session_id.to_string();
+    if lock(routes).get(&sid).map(|r| (r.policy, r.stage)) != Some((Policy::Ask, Stage::Ready)) {
+        return reply(answer(routes, request)).map(|()| None);
+    }
+    let options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind, scope: None }).collect();
+    let open = match open(asks, &sid, options.iter().map(|o| o.id.clone()).collect(), Reply::Permit(reply)) {
+        Ok(open) => open,
+        Err(reply) => return reply.cancel().map(|()| None),
+    };
+    info!(session = %sid, id = %open.id, tool = %request.tool_call.tool_call_id, options = options.len(), "permission forwarded");
+    let event = Event::Permission(Ask { id: open.id.clone(), tool: event::tool_update(request.tool_call.clone()), options, questions: Vec::new() });
     let sinks = lock(sinks);
     match sinks.get(&sid) {
         Some(sink) => sink.send(&sid, event),
         None if shared.send((sid.clone(), event)).is_err() => warn!(session = %sid, "event receiver dropped"),
         None => {}
     }
-    Ok(())
+    Ok(Some(open))
 }
 
-/// Sends one of the agent's options for a forwarded request of `session`, then runs `record`, both under the asks lock; an answer the connection cannot take is not recorded.
-pub(super) fn permit<E>(asks: &Asks, session: &str, id: &str, option: &str, record: impl FnOnce() -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
+/// Sends one of the options of a forwarded request of `session`, a form's with `answers`, then runs `record` with the answers to keep, both under the asks lock; an answer the connection cannot take is not recorded, and one the form does not take leaves it waiting.
+pub(super) fn permit<E>(asks: &Asks, session: &str, id: &str, option: &str, answers: &[QuestionAnswer], record: impl FnOnce(Vec<QuestionAnswer>) -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
     let mut asks = lock(asks);
-    if !asks.get(id).is_some_and(|p| p.session == session && p.options.iter().any(|o| o == option)) {
+    let Some(waiting) = asks.get(id).filter(|p| p.session == session && p.options.iter().any(|o| o == option)) else {
         return Err(AcpError::NoPermit(format!("{id} with option {option}")));
-    }
+    };
+    let (action, kept) = match &waiting.reply {
+        Reply::Form(form, _) if option == ACCEPT => {
+            let content = form.content(answers).map_err(|why| AcpError::NoPermit(format!("{id} with these answers: {why}")))?;
+            (ElicitationAction::Accept(ElicitationAcceptAction::new().content(content)), form.kept(answers))
+        }
+        _ => (ElicitationAction::Decline, Vec::new()),
+    };
     let pending = asks.remove(id).ok_or_else(|| AcpError::NoPermit(id.to_owned()))?;
-    let response = RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())));
-    if let Err(e) = (pending.reply)(response) {
+    let sent = match pending.reply {
+        Reply::Permit(send) => send(RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())))),
+        Reply::Form(_, send) => send(Ok(CreateElicitationResponse::new(action))),
+    };
+    if let Err(e) = sent {
         error!(%session, %id, %option, error = %e, "permission answer not sent: the connection is closing");
         return Err(AcpError::Agent(format!("permission answer not sent: {e}")));
     }
     info!(%session, %id, %option, "permission answered by the user");
-    Ok(record())
+    Ok(record(kept))
 }
 
-pub(super) fn cancelled() -> RequestPermissionResponse {
-    RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)
+impl Reply {
+    pub(super) fn cancel(self) -> Result<(), agent_client_protocol::Error> {
+        match self {
+            Self::Permit(send) => send(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)),
+            Self::Form(_, send) => send(Ok(CreateElicitationResponse::new(ElicitationAction::Cancel))),
+        }
+    }
 }
 
 pub(super) fn answer(routes: &Routes, request: &RequestPermissionRequest) -> RequestPermissionResponse {

@@ -46,6 +46,9 @@ pub enum Call {
     /// Also makes this thread the one whose new events are pushed to this connection.
     #[serde(rename = "thread.read")]
     ThreadRead(ThreadRead),
+    /// The thread's user messages, by page; moves no watch.
+    #[serde(rename = "thread.turns")]
+    ThreadTurns(ThreadTurns),
     #[serde(rename = "followup.ask")]
     FollowupAsk(Followup),
     #[serde(rename = "files.tree")]
@@ -131,6 +134,7 @@ impl Call {
             Self::SessionGit(_) => "session.git",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
+            Self::ThreadTurns(_) => "thread.turns",
             Self::FollowupAsk(_) => "followup.ask",
             Self::FilesTree(_) => "files.tree",
             Self::FilesFind(_) => "files.find",
@@ -255,7 +259,7 @@ pub struct QueueEdit {
     pub action: QueueAction,
 }
 
-/// `send` sends the message now: alone at once when idle, or after stopping the running turn.
+/// `send` sends the message now: alone at once when idle, or after stopping the running turn. `steer` puts it into the running turn of an agent with `Caps.steer`; one the agent does not take stays queued.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QueueAction {
@@ -263,6 +267,7 @@ pub enum QueueAction {
     Move { to: u32 },
     Cancel,
     Send,
+    Steer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -323,7 +328,11 @@ pub struct DiffTarget {
 pub struct Grant {
     pub session: String,
     pub id: String,
+    /// For a form, `accept` with `answers`, or `decline`.
     pub option: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::acp::QuestionAnswer>>", optional)]
+    pub answers: Vec<crate::acp::QuestionAnswer>,
 }
 
 /// Enables, switches, or disables Swarm on an existing idle session; `workflow: null` turns Swarm off.
@@ -366,6 +375,16 @@ pub struct Target {
 pub struct FilesQuery {
     pub session: String,
     pub query: String,
+}
+
+/// Up to 1000 user messages, from the first or after `after`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadTurns {
+    pub session: String,
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after: Option<u64>,
 }
 
 /// Up to 200 events: after `after`, before `before`, the latest ones when neither is given, or `unwatch: true` to clear the watch.

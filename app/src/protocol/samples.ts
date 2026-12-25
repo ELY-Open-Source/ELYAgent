@@ -1352,7 +1352,8 @@ export const frames: Frame[] = [
         "type": "user",
         "text": "𑴼𞹺�",
         "turn": 6453845556000618630,
-        "joined": true
+        "joined": true,
+        "item": "i6453845556000618630"
       },
       {
         "seq": 51,
@@ -1609,7 +1610,8 @@ export const frames: Frame[] = [
         "type": "user",
         "text": "u",
         "turn": 1,
-        "joined": true
+        "joined": true,
+        "item": "q"
       },
       {
         "seq": 71,

@@ -368,6 +368,11 @@ struct Live {
     /// Queue ids a `session.queue` send-now waits on, and those of them a started turn took.
     sending: HashSet<String>,
     sent: HashSet<String>,
+    /// Queued messages offered to a running turn whose outcome is open, and the number of the last offer.
+    offers: Vec<queue::Offer>,
+    offered: u64,
+    /// The attention the last turn's end leaves once no message is queued.
+    rest: Option<Attention>,
     /// The running turn's prompt went out in plan mode.
     planned: bool,
     /// Why the running Goal turn was held back at its limit before its prompt went out.
@@ -416,6 +421,9 @@ impl Live {
             go: Vec::new(),
             sending: HashSet::new(),
             sent: HashSet::new(),
+            offers: Vec::new(),
+            offered: 0,
+            rest: None,
             planned: false,
             limited: None,
             due: Vec::new(),
@@ -498,7 +506,7 @@ impl Live {
         if ids.is_empty() {
             return Ok(());
         }
-        let events = self.thread.append_all(ids.iter().map(|id| Kind::Permission { id: id.clone(), tool: None, options: Vec::new(), outcome: Some(outcome.clone()) }).collect())?;
+        let events = self.thread.append_all(ids.iter().map(|id| Kind::Permission { id: id.clone(), tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: Some(outcome.clone()) }).collect())?;
         info!(session = %self.meta.id, ?ids, ?outcome, "permission requests closed");
         self.publish(events);
         self.meta.permits.retain(|p| !ids.contains(p));
@@ -694,7 +702,7 @@ impl Sessions {
     /// Stops new turns, follow-ups, rewinds, deletes and `session.git` calls and returns true unless a session runs a turn, waits to retry one, rewinds, or has a running or queued follow-up or Worker, or a delete, `session.git` call or title is under way; checked and set under one live lock.
     pub fn close_if_idle(&self) -> bool {
         let live = self.lock();
-        let busy = |s: &Live| s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || s.asking || !s.asks.is_empty() || s.seats.values().any(swarm::Seat::busy);
+        let busy = |s: &Live| s.turn.is_some() || s.meta.status == Status::Running || s.rewinding || !s.offers.is_empty() || s.asking || !s.asks.is_empty() || s.seats.values().any(swarm::Seat::busy);
         if self.working.load(Ordering::SeqCst) > 0 || live.values().any(busy) {
             return false;
         }
@@ -786,7 +794,7 @@ impl Sessions {
             acp: None,
             base,
             workflow: new.swarm.as_ref().map(|s| s.workflow.clone()),
-            workers: new.swarm.iter().flat_map(|s| &s.workers).map(|role| Worker { role: role.clone(), acp: None }).collect(),
+            workers: new.swarm.iter().flat_map(|s| &s.workers).map(|role| Worker { role: role.clone(), acp: None, state: None }).collect(),
             goal: new.goal,
             permission: new.permission,
             permits: Vec::new(),

@@ -29,13 +29,13 @@ pub enum Attention {
     Done,
 }
 
-/// The attention a turn leaves: stopped with queued messages or ended early asks for input, a clean end with an empty queue is done (plan ready when its prompt went out in plan mode).
-pub(super) fn after_turn(status: Status, stopped: bool, completed: bool, planned: bool, meta: &Meta) -> Option<Attention> {
+/// The attention a turn leaves: stopped with queued messages or ended early asks for input, `queued` says whether messages wait; a clean end with an empty queue is done (plan ready when its prompt went out in plan mode).
+pub(super) fn after_turn(status: Status, stopped: bool, completed: bool, planned: bool, queued: bool) -> Option<Attention> {
     match status {
         Status::Stuck => Some(Attention::Failed),
         Status::Done => Some(Attention::Done),
-        _ if stopped => (!meta.queue.is_empty()).then_some(Attention::Input),
-        _ if !completed || !meta.queue.is_empty() => Some(Attention::Input),
+        _ if stopped => queued.then_some(Attention::Input),
+        _ if !completed || queued => Some(Attention::Input),
         _ if planned => Some(Attention::Plan),
         _ => Some(Attention::Done),
     }

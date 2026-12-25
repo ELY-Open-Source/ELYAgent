@@ -42,6 +42,17 @@ pub struct Worker {
     pub role: Role,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<String>,
+    /// Whether a consult of it runs or waits its turn; absent when neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state: Option<WorkerState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerState {
+    Running,
+    Waiting,
 }
 
 /// What a Swarm session is created from: the workflow's name, its Worker roles and the prompt sent before the first message.
@@ -322,7 +333,7 @@ impl Sessions {
     async fn consulted(&self, id: &str, role: &str, message: String) -> anyhow::Result<String> {
         let slots = self.lock().get(id).map(|s| s.slots.clone()).with_context(|| format!("session {id} removed"))?;
         let _slot = slots.acquire_owned().await.context("Worker slots closed")?;
-        self.seat_record(id, role, vec![Kind::User { text: message.clone(), files: Vec::new(), turn: None }, Kind::Status { status: Status::Running, turn: None }])?;
+        self.seat_record(id, role, vec![Kind::User { text: message.clone(), files: Vec::new(), turn: None, joined: false, item: None }, Kind::Status { status: Status::Running, turn: None }])?;
         let reply = self.worker_turn(id, role, &message).await;
         let status = match &reply {
             Ok(_) => Status::Waiting,
@@ -394,7 +405,7 @@ impl Sessions {
             acp::Event::Thought(text) => Kind::Thought { text },
             acp::Event::Media(media) => Kind::Media(media),
             acp::Event::Plan(steps) => Kind::Plan { steps },
-            acp::Event::Config(_) | acp::Event::Usage { .. } | acp::Event::Commands(_) => {
+            acp::Event::Config(_) | acp::Event::Usage { .. } | acp::Event::Commands(_) | acp::Event::Withdrawn(_) => {
                 debug!(session = %id, %role, "Worker config, usage or command update");
                 return Ok(());
             }
@@ -607,7 +618,7 @@ impl Sessions {
                                 }
                                 None => None,
                             };
-                            Worker { role, acp }
+                            Worker { role, acp, state: None }
                         })
                         .collect();
                     let next_file = format!("prompt.{}.md", new_id().map_err(SessionError::Store)?);

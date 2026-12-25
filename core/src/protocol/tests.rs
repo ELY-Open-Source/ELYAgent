@@ -43,7 +43,7 @@ fn fit_caps_a_page_by_bytes_and_cuts_each_event_to_a_line() {
 /// I87: an old line of 4,193,900 bytes, nearly all of them an id that cannot be cut, is still read, and its reply fits the frame.
 #[test]
 fn an_old_line_that_fills_a_page_is_still_read() {
-    let line = |len: usize| Event { seq: 1, at: 1, kind: Kind::Permission { id: "p".repeat(len), tool: None, options: Vec::new(), outcome: None } };
+    let line = |len: usize| Event { seq: 1, at: 1, kind: Kind::Permission { id: "p".repeat(len), tool: None, options: Vec::new(), questions: Vec::new(), answers: Vec::new(), outcome: None } };
     let bare = serde_json::to_vec(&line(0)).unwrap().len();
     let old = line(4_193_900 - bare);
     assert_eq!(serde_json::to_vec(&old).unwrap().len(), 4_193_900);

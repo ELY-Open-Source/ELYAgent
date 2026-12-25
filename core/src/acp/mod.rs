@@ -1,9 +1,10 @@
 mod client;
 pub mod event;
+mod form;
 mod permission;
 
 pub use client::{Away, Connection, Home, Modes, PLAN, Policy, SESSION_ENV, Session, Switch, Turn, spawn};
-pub use event::{AcpError, Ask, Auth, Caps, Choice, Command, Event, Media, Part, Permit, Step, Tool};
+pub use event::{AcpError, Ask, Auth, Caps, Choice, Command, Event, Media, Part, Permit, Question, QuestionAnswer, QuestionKind, QuestionOption, Scope, Step, Tool};
 pub use permission::{Cmd, approve, parse, worker_permission};
 
 use std::time::Duration;
