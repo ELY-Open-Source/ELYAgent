@@ -199,6 +199,25 @@ fn lists_take_the_first_tap_while_the_keyboard_is_open() {
     assert_eq!(without, [("mobile/MobileOnboarding.tsx", 0)]);
 }
 
+/// B764: on macOS the system rewrites what is typed into an NSH input that leaves its corrections on.
+#[test]
+fn every_text_input_turns_off_the_systems_corrections_on_desktop() {
+    let (mut own, mut others) = (0, Vec::new());
+    for (file, source) in sources() {
+        if file == "ui/Input.tsx" {
+            own = source.matches("<Plain {...props} autoCorrect={!platform.desktop} />").count();
+            continue;
+        }
+        let base = source.lines().any(|l| l.contains("from \"nsh/base\"") && names(l).any(|n| n == "Input"));
+        if base || names(&source).any(|n| n == "autoCorrect") {
+            others.push(file);
+        }
+    }
+    let kit = fs::read_to_string(app().join("ui/kit.ts")).unwrap();
+    assert!(kit.contains("export { Input } from \"./Input\";"), "{kit}");
+    assert_eq!((own, others), (1, Vec::<String>::new()));
+}
+
 /// `source` with its comments blanked, at the same length.
 fn uncommented(source: &str) -> String {
     let mut out = source.as_bytes().to_vec();
