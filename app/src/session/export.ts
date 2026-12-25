@@ -128,8 +128,7 @@ export class Transcript {
 
 /** A file name every system takes, from a session's title: no reserved marks, names or ends, and short enough. */
 export function fileName(title: string): string {
-  // biome-ignore lint: control characters are what is removed
-  const name = title.replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, " ").replace(/\s+/g, " ").replace(/^[. ]+/, "");
+  const name = title.replace(/[\p{Cc}<>:"/\\|?*]/gu, " ").replace(/\s+/g, " ").replace(/^[. ]+/, "");
   const cut = [...name].slice(0, 60).join("").replace(/[. ]+$/, "") || "session";
   return `${/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(cut) ? `_${cut}` : cut}.md`;
 }
