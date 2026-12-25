@@ -964,3 +964,11 @@ Windows 真窗口实拍（2026-12-16，`nsh test --target windows`，临时测�
 - WSL（与每轮用量合成的树，机器满载）：`nsh check`、clippy 无错。前端全量 1274 条，1265 过、7 失败、2 跳过；失败的 7 份逐份单独重跑全过。Core 全量 95 组，752 过、3 失败：`config_steps` 与 `session` 各一条超时，`tailscale` 一条是测试自己没来得及回话；同一棵树在 Mac 上，这三份各跑 3 遍全过。
 - Mac：单独的 Core 全量没有跑。Windows：Core 与前端都没有跑。
 - 未验证：真的 Cloudflare hub 与 Tailscale、手机真机。
+
+### 125. 发布 0.1.9（T233）
+
+- 标签 `v0.1.9`（6e1792e5）。macOS 与 iOS 由流水线在签名机上打，Windows 与 Android 在本机打，Linux 在 WSL 打；清单由只签清单的流水线（`packaged`）签，上传 APK 后重签一次。
+- 发布页有五个平台中 iOS 以外的全部安装包；从应用查更新的地址下载 `latest.json`：版本 0.1.9，Windows 与 macOS 的 sha256 与发布页一致，Android 链接能下载。TestFlight 的 0.1.9 构建状态为 VALID。
+- Windows：打包用的源码与标签的 853 个文件逐个相同，自带的 Core 是 0.1.9；没有启动过这个包。Android：签名证书与 0.1.8 相同，处理器同为 arm64-v8a 与 armeabi-v7a；没有在手机上装过。Linux：AppImage 隔离启动成功，deb 只拆开核对过。
+- macOS：签名、公证、隔离启动通过；用同一个更新器库从 0.1.8 更新到 0.1.9，签名、版本、Core 的替换与旧会话都对。应用里的两次点击与它自己的重启没有走到。
+- 0.1.8 启动时不查更新，要打开「设置 → 通用」才会看到新版；启动时查一次从 0.1.9 起才有。
