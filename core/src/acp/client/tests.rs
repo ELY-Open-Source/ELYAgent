@@ -30,7 +30,7 @@ fn chosen(routes: &Routes, session: &str) -> String {
 
 fn put(routes: &Routes, id: &str, policy: Policy, stage: Stage, worker: Option<Worker>) {
     let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
-    lock(routes).insert(id.into(), Route { epoch, policy, stage, dir: None, worker, left_plan: false });
+    lock(routes).insert(id.into(), Route { epoch, policy, allowed: Vec::new(), stage, dir: None, worker, left_plan: false });
 }
 
 fn note(sid: &str, update: SessionUpdate) -> SessionNotification {
@@ -255,5 +255,34 @@ fn prepend_path_adds_ely_dir_once() {
     assert_eq!(prepend_path(dir, Some(OsStr::new(&joined))), None);
     if cfg!(windows) {
         assert_eq!(prepend_path(Path::new(r"c:\ELY\BIN"), Some(OsStr::new(&joined))), None);
+    }
+}
+
+/// What is allowed for the session covers that kind of that session only.
+#[test]
+fn what_is_allowed_for_a_session_covers_only_its_own_kind() {
+    use agent_client_protocol::v1::schema::{PermissionOption, PermissionOptionKind, RequestPermissionOutcome, ToolCallLocation, ToolCallUpdate, ToolCallUpdateFields};
+    let routes = Routes::default();
+    for id in ["mine", "other"] {
+        put(&routes, id, Policy::Ask, Stage::Ready, None);
+    }
+    for route in lock(&routes).values_mut() {
+        route.dir = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    }
+    lock(&routes).get_mut("mine").unwrap().allowed = vec![Cover { kind: ToolKind::Read, items: Vec::new() }];
+    let (events, _seen) = tokio::sync::mpsc::unbounded_channel();
+    for (id, kind, asked) in [("mine", ToolKind::Read, false), ("mine", ToolKind::Edit, true), ("other", ToolKind::Read, true)] {
+        let once = PermissionOption::new("once", "Allow", PermissionOptionKind::AllowOnce);
+        let request = RequestPermissionRequest::new(id, ToolCallUpdate::new("t", ToolCallUpdateFields::new().kind(kind).locations(vec![ToolCallLocation::new("a")])), vec![once]);
+        let told = Arc::new(Mutex::new(None));
+        let to = told.clone();
+        let open = super::routing::ask(&routes, &Sinks::default(), &events, &Asks::default(), &request, Box::new(move |r| {
+            *lock(&to) = Some(r.outcome);
+            Ok(())
+        }))
+        .unwrap();
+        assert_eq!(open.is_some(), asked, "{id} {kind:?}");
+        let once = matches!(&*lock(&told), Some(RequestPermissionOutcome::Selected(s)) if s.option_id.to_string() == "once");
+        assert_eq!(once, !asked, "{id} {kind:?}");
     }
 }

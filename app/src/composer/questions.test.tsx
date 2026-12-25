@@ -1,4 +1,5 @@
 import { expect, open, test, type App } from "nsh/test";
+import { checked } from "../net/shapes";
 import { forAll } from "../prop";
 import type { Question } from "../protocol/Question";
 import type { Ask } from "./Approval";
@@ -147,13 +148,59 @@ test("T229: a phone numbers a question's options and the user's own words too", 
   expect(["1", "2", "3"].map((d) => app.shows(`text:${d}`))).toEqual([true, true, true]);
 });
 
-test("T229: the option Ely adds for the rest of the session has Ely's words and answers with its own id", async () => {
+/** A request with the option Ely adds for the rest of the session between the agent's own. */
+const permit = (kind: string, covers?: string[]) => ({
+  id: "p",
+  request: { tool: { id: "t", title: "do it", kind }, options: [{ id: "once", name: "Allow", kind: "allow_once" }, { id: "ely:session", name: "raw", kind: "allow_always", scope: "session", ...(covers ? { covers } : {}) }, { id: "no", name: "Reject", kind: "reject_once" }] },
+});
+const SESSION = "id:approval-option:ely:session";
+
+test("T229: without a list the session option says it covers this folder only, and answers with its own id", async () => {
   const app = await open("./Approval.fixture.tsx", VIEW);
-  await app.host.send("asks", [{ id: "p", request: { tool: { id: "t", title: "ls", kind: "execute" }, options: [{ id: "once", name: "Allow", kind: "allow_once" }, { id: "ely:session", name: "raw", kind: "allow_always", scope: "session" }] } }]);
-  await app.waitFor("text:Allow for session");
-  expect(app.shows("text:raw")).toBe(false);
-  await tap(app, "id:approval-option:ely:session");
+  await app.host.send("asks", [permit("edit")]);
+  await app.waitFor("text:Allow for session in this folder");
+  expect([app.shows("text:raw"), app.accessibility(SESSION)?.label]).toEqual([false, "Allow for session in this folder"]);
+  await tap(app, SESSION);
   await app.waitFor("text:chose:p:ely:session");
+});
+
+test("T229: the session option names what it covers, commands in the code font and a host in the text's", async () => {
+  const app = await open("./Approval.fixture.tsx", VIEW);
+  const font = (what: string) => app.spanStyle(`${SESSION} >> text:${what}`).fontFamily;
+  await app.host.send("asks", [permit("execute", ["cargo test", "git status"])]);
+  await app.waitFor("text:Allow for session: cargo test, git status");
+  expect(app.accessibility(SESSION)?.label).toBe("Allow for session: cargo test, git status");
+  const plain = font("Allow for session");
+  expect([font("cargo test") === plain, font("git status") === font("cargo test")]).toEqual([false, true]);
+  await app.host.send("asks", [permit("fetch", ["docs.rs"])]);
+  await app.waitFor("text:Allow for session: docs.rs");
+  expect(font("docs.rs")).toBe(plain);
+});
+
+for (const [platform, height] of [["windows", 700], ["ios", 700]] as const)
+  test(`T229: 320 wide on ${platform} a long list wraps whole inside its option, and the numbers and other options keep their places`, async () => {
+    const app = await open("./Approval.fixture.tsx", { width: 320, height, platform });
+    const at = (id: string) => app.layout(`id:approval-option:${id}`)!;
+    const number = (n: number) => app.layout(`text:${n}`)!;
+    await app.host.send("asks", [permit("execute", ["ls"])]);
+    await app.waitFor("text:Allow for session: ls");
+    const short = [at("once").height, at("no").height, number(1).x, number(2).x, number(2).width, number(3).x];
+    const line = at("ely:session").height;
+    const many = ["cargo test", "git status", "npm run", "docker compose", `./${"long-script-name-".repeat(4)}.sh`, "kubectl get"];
+    await app.host.send("asks", [permit("execute", many)]);
+    const said = `Allow for session: ${many.join(", ")}`;
+    await app.waitFor(`text:${said}`);
+    expect([at("once").height, at("no").height, number(1).x, number(2).x, number(2).width, number(3).x]).toEqual(short);
+    const [row, words, card] = [at("ely:session"), app.layout(`text:${said}`)!, app.layout("id:approval")!];
+    expect([row.height > line * 2, words.y >= row.y, words.y + words.height <= row.y + row.height, words.x + words.width <= row.x + row.width]).toEqual([true, true, true, true]);
+    expect([row.x + row.width <= card.x + card.width, at("no").y >= row.y + row.height, card.x + card.width <= 320]).toEqual([true, true, true]);
+    expect(app.accessibility(SESSION)?.label).toBe(said);
+  });
+
+test("T229: what the session option covers must be a list of names", () => {
+  const event = (covers: unknown) => [{ seq: 1, at: 1, type: "permission", id: "p", options: [{ id: "o", name: "n", kind: "allow_always", scope: "session", covers }] }] as never;
+  for (const good of [undefined, [], ["git status"]]) checked(event(good));
+  for (const bad of [null, "git", [1], [null], {}]) expect(() => checked(event(bad))).toThrow();
 });
 
 test("T229: questions whose ids are names every object has are answered like any other", () => {

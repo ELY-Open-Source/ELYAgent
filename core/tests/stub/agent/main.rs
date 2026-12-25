@@ -171,6 +171,9 @@ struct Script {
     /// Directory: `session/new` writes `new` there and answers once `release` exists.
     #[arg(long)]
     new_gate: Option<PathBuf>,
+    /// Directory: `session/load` writes its process id to `load` there and answers once `release` exists.
+    #[arg(long)]
+    load_gate: Option<PathBuf>,
     /// Directory: `session/fork` writes `fork` there and answers once `release` exists.
     #[arg(long)]
     fork_gate: Option<PathBuf>,
@@ -376,7 +379,7 @@ async fn main() -> Result<(), Error> {
     let (fork_never_shows_model, fork_level_moves) = (script.fork_never_shows_model, script.fork_level_moves);
     let (rich, mcp_caps) = (script.rich, script.mcp_caps);
     let (login_file, auth_file, auth_gate) = (script.login_file.clone(), script.login_file.clone(), script.auth_gate.clone());
-    let (new_gate, fork_gate) = (script.new_gate.clone(), script.fork_gate.clone());
+    let (new_gate, load_gate, fork_gate) = (script.new_gate.clone(), script.load_gate.clone(), script.fork_gate.clone());
     let (new_log, load_log, fork_log) = (script.mcp_log.clone(), script.mcp_log.clone(), script.mcp_log.clone());
     let (new_modes, load_modes) = (script.modes.clone(), script.modes.clone());
     let kept_modes = script.load.clone().filter(|_| script.keep_mode);
@@ -500,6 +503,14 @@ async fn main() -> Result<(), Error> {
                 };
                 if let Err(e) = mcp::record(load_log.as_deref(), "load", &request.mcp_servers) {
                     return responder.respond_with_error(e);
+                }
+                if let Some(gate) = &load_gate {
+                    if let Err(e) = std::fs::write(gate.join("load"), std::process::id().to_string()) {
+                        return responder.respond_with_error(Error::internal_error().data(e.to_string()));
+                    }
+                    while !gate.join("release").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
                 }
                 let id = request.session_id.to_string();
                 let earlier = match read_optional_file(&dir.join(&id)) {

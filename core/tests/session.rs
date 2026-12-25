@@ -112,7 +112,7 @@ async fn meta_once(sessions: &Sessions, id: &str, done: impl Fn(&Meta) -> bool) 
 }
 
 #[tokio::test]
-async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_and_reset_with_a_new_agent() {
+async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_and_outlive_the_agent_process() {
     let root = workdir("session-rich");
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
@@ -146,8 +146,8 @@ async fn thoughts_plans_media_usage_and_commands_reach_the_thread_and_session_an
     assert_eq!(idle.context.as_ref().map(|c| (c.used, c.size)), Some((240, 1000)));
     assert_eq!(idle.context.and_then(|c| c.cost).map(|c| (c.amount, c.unit)), Some((0.5, "USD".to_owned())), "a later update without a cost keeps the cumulative one");
     assert_eq!(saved["commands"][0]["name"], "review", "commands are saved with the session");
-    assert_eq!((fresh.commands.len(), fresh.context), (0, None), "the new agent kept the old agent's commands or context");
-    assert!(resaved.get("commands").is_none() && resaved.get("context").is_none(), "{resaved}");
+    assert_eq!((fresh.commands.len(), fresh.context.map(|c| c.used)), (1, Some(240)), "the process that resumed the session has reported none of its own");
+    assert_eq!((&resaved["commands"], &resaved["context"]["used"]), (&saved["commands"], &serde_json::json!(240)));
 }
 
 /// Acceptance 51: after a Core restart a session lists the commands its agent offered before, until a new agent connects.
@@ -309,6 +309,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         title: "t".into(),
         status,
         retry_at: None,
+        limit_wait: false,
         commands: Vec::new(),
         offers: None,
         context: None,
@@ -513,7 +514,7 @@ async fn goal_without_progress_is_stuck_after_the_third_turn() {
 }
 
 #[tokio::test]
-async fn a_restarted_core_continues_running_goal_sessions_only() {
+async fn a_restarted_core_continues_a_running_session_of_three_hours_ago_only_under_goal() {
     let root = workdir("session-goal-restart");
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
@@ -521,6 +522,15 @@ async fn a_restarted_core_continues_running_goal_sessions_only() {
     let begun = [Kind::User { text: "t".into(), files: Vec::new(), turn: None, joined: false, item: None }, Kind::Status { status: Status::Running, turn: None }, Kind::Text { text: "half".into() }];
     seed(&root, goal_id, Status::Running, true, &begun);
     seed(&root, plain, Status::Running, false, &begun);
+    for id in [goal_id, plain] {
+        let thread = root.join("sessions").join(id).join("main.jsonl");
+        let aged = fs::read_to_string(&thread).unwrap().lines().map(|l| {
+            let mut line: serde_json::Value = serde_json::from_str(l).unwrap();
+            line["at"] = (line["at"].as_u64().unwrap() - 3 * 3_600_000).into();
+            format!("{line}\n")
+        }).collect::<String>();
+        fs::write(&thread, aged).unwrap();
+    }
     let agents = || enabled(vec![stub("stub", &["--load", state.to_str().unwrap()])]);
     drop(Sessions::open(&root.join("sessions"), agents()).unwrap());
     let marked = fs::read_to_string(root.join("sessions").join(goal_id).join("session.json")).unwrap();
@@ -810,9 +820,9 @@ async fn an_agent_whose_session_cannot_be_saved_is_not_kept() {
     assert!(texts == ["stub: second"] && events.iter().all(|k| !matches!(k, Kind::Error { message, .. } if !message.contains("session.json"))), "{events:?}");
 }
 
-/// T55: the session.json a real `start()` saved, with the thread cut back to before its messages (a crash between the two writes), reopens with the message written back once and the session waiting.
+/// T55: the session.json a real `start()` saved, with the thread cut back to before its messages (a crash between the two writes), reopens with the message back in the queue and the session waiting.
 #[tokio::test]
-async fn reopen_from_a_real_start_with_its_thread_cut_short_writes_the_message_back() {
+async fn reopen_from_a_real_start_with_its_thread_cut_short_queues_the_message() {
     let (root, work) = (workdir("session-start-cut"), workdir("session-start-cut-work"));
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "1"])])).unwrap();
     let meta = sessions.create(new(&work, "slow", "first")).unwrap();
@@ -828,13 +838,14 @@ async fn reopen_from_a_real_start_with_its_thread_cut_short_writes_the_message_b
     fs::OpenOptions::new().write(true).open(&thread).unwrap().set_len(cut).unwrap();
     let reopened = Sessions::open(&root.join("sessions"), enabled(vec![stub("slow", &["--delay", "1"])])).unwrap();
     let (events, after) = (kinds(&reopened, &meta.id), status(&reopened, &meta.id));
+    let queued: Vec<String> = reopened.list()[0].queue.iter().map(|q| q.text.clone()).collect();
     let seqs: Vec<u64> = store::read(&thread, 0, 1000).unwrap().into_iter().map(|e| e.seq).collect();
     reopened.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
     fs::remove_dir_all(&work).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
     assert!(saved["pending"] == serde_json::json!(["second"]) && saved["pending_seq"].is_u64(), "start() saved its commit point: {saved}");
-    assert_eq!(users(&events), ["first", "second"], "{events:?}");
+    assert_eq!((users(&events), queued), (vec!["first"], vec!["second".to_owned()]), "{events:?}");
     assert_eq!((after, events.last()), (Status::Waiting, Some(&Kind::Status { status: Status::Waiting, turn: None })));
     assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
 }
@@ -861,17 +872,22 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
         fs::write(&path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
     };
 
-    // 1. First-turn crash after session.json save before main.jsonl append (empty thread): must NOT be deleted.
+    // 1. First-turn crash after session.json save before main.jsonl append (empty thread): must NOT be deleted; the message waits in the queue.
     seed(&root, id_first, Status::Running, false, &[]);
     patch(id_first, &d_first, serde_json::json!({ "pending": ["first"], "pending_seq": 1 }));
 
-    // 2. Queued Goal turn B crash after save(pending=["B"], pending_seq=4, idle=0) before append_all: reconciles B and runs full 3 idle turns.
+    // 2. Queued Goal turn B crash within append_all, B written and the start not (pending=["B"], pending_seq=4, idle=0): runs B once and full 3 idle turns.
     seed(
         &root,
         id_queued,
         Status::Running,
         true,
-        &[Kind::User { text: "A".into(), files: Vec::new(), turn: None, joined: false, item: None }, Kind::Status { status: Status::Running, turn: None }, Kind::Text { text: "stub: A".into() }],
+        &[
+            Kind::User { text: "A".into(), files: Vec::new(), turn: None, joined: false, item: None },
+            Kind::Status { status: Status::Running, turn: None },
+            Kind::Text { text: "stub: A".into() },
+            Kind::User { text: "B".into(), files: Vec::new(), turn: None, joined: false, item: None },
+        ],
     );
     patch(id_queued, &d_queued, serde_json::json!({ "pending": ["B"], "pending_seq": 4, "idle": 0, "failures": 0 }));
 
@@ -902,7 +918,8 @@ async fn reopen_reconciles_first_turn_queued_partial_and_retry_crashes() {
 
     let sessions = Sessions::open(&root.join("sessions"), enabled(vec![stub("stub", &[])])).unwrap();
     let first_events = kinds(&sessions, id_first);
-    assert_eq!(first_events, [Kind::User { text: "first".into(), files: Vec::new(), turn: None, joined: false, item: None }, Kind::Status { status: Status::Waiting, turn: None }]);
+    let first_queue: Vec<String> = sessions.list().into_iter().find(|m| m.id == id_first).unwrap().queue.into_iter().map(|q| q.text).collect();
+    assert_eq!((first_events, first_queue), (Vec::new(), vec!["first".to_owned()]));
     assert_eq!(status(&sessions, id_first), Status::Waiting);
 
     let partial_events = kinds(&sessions, id_partial);

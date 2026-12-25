@@ -48,7 +48,7 @@ pub(crate) fn kind() -> impl Strategy<Value = Kind> {
     let step = (text(), select(vec![PlanEntryPriority::High, PlanEntryPriority::Medium, PlanEntryPriority::Low]), select(vec![PlanEntryStatus::Pending, PlanEntryStatus::InProgress, PlanEntryStatus::Completed]))
         .prop_map(|(content, priority, status)| Step { content, priority, status });
     let permit = (text(), text(), select(vec![PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways, PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways]))
-        .prop_map(|(id, name, kind)| Permit { id, name, kind, scope: None });
+        .prop_map(|(id, name, kind)| Permit { id, name, kind, scope: None, covers: Vec::new() });
     let outcome = prop_oneof![text().prop_map(Resolution::Chosen), Just(Resolution::Cancelled), Just(Resolution::Rejected)];
     let status = select(vec![Status::Running, Status::Waiting, Status::Stuck, Status::Done]);
     let error = select(vec![ErrorKind::BadRequest, ErrorKind::DirBusy, ErrorKind::Running, ErrorKind::GoalLimit, ErrorKind::NeedsLogin, ErrorKind::TooLarge]);
@@ -335,7 +335,7 @@ fn huge() -> impl Strategy<Value = Kind> {
         many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: None, status: None, input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), content: None, terminal: None, exit: None, parent: None })),
         many.clone().prop_map(|n| Kind::Tool(Tool { id: "t".into(), title: None, kind: Some(ToolKind::Read), status: Some(ToolCallStatus::Completed), input: None, output: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!([0]))).collect())), content: None, terminal: None, exit: None, parent: None })),
         many.clone().prop_map(|n| {
-            let options = vec![Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce, scope: None }, Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce, scope: None }];
+            let options = vec![Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce, scope: None, covers: Vec::new() }, Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce, scope: None, covers: Vec::new() }];
             Kind::Permission { id: "p".into(), tool: Some(Box::new(Tool { id: "t".into(), title: Some("run".into()), kind: Some(ToolKind::Execute), status: Some(ToolCallStatus::Pending), input: Some(Value::Object((0..n).map(|i| (format!("key{i:06}"), json!(1))).collect())), output: None, content: None, terminal: None, exit: None, parent: None })), options, questions: Vec::new(), answers: Vec::new(), outcome: None }
         }),
         long.clone().prop_map(|text| {
@@ -584,7 +584,7 @@ proptest! {
         let event = |tool: &Value, pad: usize| {
             let tool = |id: String| serde_json::from_value::<Tool>(tool.clone()).map(|t| Tool { id, ..t }).unwrap();
             let kind = match permission {
-                true => Kind::Permission { id: "p".into(), tool: Some(Box::new(tool("t".into()))), options: vec![Permit { id: "o".into(), name: "n".repeat(pad), kind: PermissionOptionKind::AllowOnce, scope: None }], questions: Vec::new(), answers: Vec::new(), outcome: None },
+                true => Kind::Permission { id: "p".into(), tool: Some(Box::new(tool("t".into()))), options: vec![Permit { id: "o".into(), name: "n".repeat(pad), kind: PermissionOptionKind::AllowOnce, scope: None, covers: Vec::new() }], questions: Vec::new(), answers: Vec::new(), outcome: None },
                 false => Kind::Tool(tool("i".repeat(pad))),
             };
             Event { seq: 1, at: 1, kind }

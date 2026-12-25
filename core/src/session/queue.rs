@@ -9,6 +9,7 @@ use ts_rs::TS;
 use super::attach::{self, Message};
 use super::disk::new_id;
 use super::goal::{Joined, Origin};
+use super::turn::restore;
 use super::{Agent, Attention, Live, Meta, SessionError, Sessions};
 use crate::acp::AcpError;
 use crate::files::FilesError;
@@ -71,7 +72,9 @@ impl Live {
         meta.queue.push(item.clone());
         meta.run.replied |= meta.automation.is_some();
         fits(&meta.queue)?;
-        self.save_meta(root, &meta, false).map_err(SessionError::Store)?;
+        if let Err(e) = self.save_meta(root, &meta, false) {
+            return Err(SessionError::Store(restore(&self.meta.id, self.save_meta(root, &self.meta, false), e)));
+        }
         self.meta = meta;
         if self.stopping {
             self.go.push(item.id.clone());

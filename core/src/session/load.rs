@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 use tracing::{info, warn};
 use ts_rs::TS;
 
-use super::disk::{MAIN, META, Stored, discard, prompt_file, prune_prompts, reconcile_joined, reconcile_pending, save, valid_prompt_file};
+use super::disk::{MAIN, META, Stored, discard, now, prompt_file, prune_prompts, reconcile_joined, reconcile_pending, save, valid_prompt_file};
 use super::{Attention, Live, META_BYTES, Meta, Note, cap_commands, life, meta_bytes, rewind, swarm, title};
 use crate::store::{self, Event, Kind, Resolution, Status, Thread};
 
@@ -74,12 +74,16 @@ pub(super) fn last_status(path: &Path) -> anyhow::Result<Option<Status>> {
     Ok(last)
 }
 
+/// What `tail` keeps, and the seq and time of the thread's newest event.
+type Tail = (Vec<Event>, Option<(u64, u64)>);
+
 /// The user messages, statuses and permission requests of the thread's last turn, and of what came before it back to the pending messages and every request session.json lists.
-fn tail(path: &Path, meta: &Meta) -> anyhow::Result<Vec<Event>> {
+fn tail(path: &Path, meta: &Meta) -> anyhow::Result<Tail> {
     let mut asked: HashSet<&str> = meta.permits.iter().chain(meta.run.chosen.keys()).map(String::as_str).collect();
     let pending = meta.run.pending_seq.unwrap_or(u64::MAX);
-    let (mut pages, mut started) = (Vec::new(), false);
+    let (mut pages, mut started, mut last) = (Vec::new(), false, None);
     back(path, |mut page| {
+        last = last.or(page.last().map(|e| (e.seq, e.at)));
         let reached = page.first().is_some_and(|e| e.seq <= pending);
         page.retain(|e| matches!(e.kind, Kind::User { .. } | Kind::Status { .. } | Kind::Permission { .. }));
         for e in &page {
@@ -92,7 +96,7 @@ fn tail(path: &Path, meta: &Meta) -> anyhow::Result<Vec<Event>> {
         pages.push(page);
         !(started && reached && asked.is_empty())
     })?;
-    Ok(pages.into_iter().rev().flatten().collect())
+    Ok((pages.into_iter().rev().flatten().collect(), last))
 }
 
 fn first_message(path: &Path) -> anyhow::Result<Option<String>> {
@@ -165,20 +169,31 @@ pub(super) fn load(root: &Path, name: &str, notes: &broadcast::Sender<Note>, rev
         return Ok(None);
     };
     meta.rev = rev.fetch_add(1, Ordering::Relaxed);
+    // No consult outlives the Core that ran it.
+    meta.workers.iter_mut().for_each(|w| w.state = None);
     let path = dir.join(MAIN);
-    let mut events = tail(&path, &meta)?;
+    let (mut events, last) = tail(&path, &meta)?;
     let named = meta.run.renamed || meta.run.titled;
     let first = if named { None } else { first_message(&path)? };
     let mut thread = Thread::open(&path)?;
     let seats = swarm::seats(&dir, meta.workers.iter().map(|w| &w.role))?;
     thread.drop_cut()?;
+    if meta.status == Status::Running && meta.unsend(thread.next_seq())? {
+        save(root, &meta)?;
+        warn!(session = %meta.id, queued = meta.queue.len(), "messages saved but never written to the thread put back in the queue");
+    }
+    if meta.status == Status::Running && meta.run.cut_at.is_none() {
+        // Saved before Core writes a line of its own, which would look like the turn's.
+        meta.run.cut_at = Some(meta.cut(&events, last));
+        save(root, &meta)?;
+    }
     reconcile_joined(root, &mut thread, &mut meta, &mut events)?;
     reconcile_pending(&mut thread, &meta, &mut events)?;
     if !named {
         let added = events.iter().find_map(|e| if let Kind::User { text, .. } = &e.kind { Some(text) } else { None });
         meta.title = title(first.as_ref().or(added).unwrap_or(&meta.title));
     }
-    if thread.next_seq() == 1 {
+    if thread.next_seq() == 1 && meta.queue.is_empty() {
         drop((thread, seats));
         discard(&dir)?;
         warn!(dir = %dir.display(), "session without any event removed");
@@ -191,9 +206,10 @@ pub(super) fn load(root: &Path, name: &str, notes: &broadcast::Sender<Note>, rev
     Ok(Some(session))
 }
 
-/// Closes the requests the last Core left open and makes the thread and session.json agree on how its last turn ended.
+/// Closes the requests the last Core left open and makes the thread and session.json agree on how its last turn ended; one cut off is marked to go on when `Meta::goes_on` says so.
 fn settle(root: &Path, session: &mut Live, events: &[Event]) -> anyhow::Result<()> {
     let name = session.meta.id.clone();
+    let now = now()?;
     for id in unanswered(events) {
         let outcome = match session.meta.run.chosen.get(&id) {
             Some(option) => Resolution::Chosen(option.clone()),
@@ -217,16 +233,21 @@ fn settle(root: &Path, session: &mut Live, events: &[Event]) -> anyhow::Result<(
     match (session.meta.status, statuses.last().map(|(_, s)| *s)) {
         (Status::Running, Some(end)) if end != Status::Running && this_turn.is_some_and(|t| last_end >= Some(t)) => {
             session.meta.status = end;
-            session.meta.retry_at = None;
+            (session.meta.retry_at, session.meta.limit_wait) = (None, false);
             session.meta.run.pending_seq = None;
             session.meta.attention = life::after_restart(end, &session.meta);
             save(root, &session.meta)?;
             info!(session = %name, status = ?end, attention = ?session.meta.attention, "turn end the thread holds taken over by session.json");
         }
         (Status::Running, _) => {
-            session.meta.run.resume_at = session.meta.retry_at.take().filter(|_| session.meta.goal);
+            let retry_at = session.meta.retry_at.take();
+            session.meta.limit_wait = false;
+            session.meta.run.resume_at = retry_at;
+            session.meta.run.resume = session.meta.goes_on(now);
+            if !session.meta.run.resume {
+                session.meta.run.resume_at = None;
+            }
             session.meta.run.pending_seq = None;
-            session.meta.run.resume = session.meta.goal;
             session.meta.attention = (!session.meta.run.resume).then_some(Attention::Input);
             if started.is_none() && session.meta.run.turns > 0 {
                 statuses.push((session.thread.next_seq(), Status::Running));
@@ -238,8 +259,14 @@ fn settle(root: &Path, session: &mut Live, events: &[Event]) -> anyhow::Result<(
             info!(session = %name, goal = session.meta.goal, resume = session.meta.run.resume, "running session from the last Core marked waiting");
         }
         (status, last) => {
-            if session.meta.retry_at.is_some() {
-                session.meta.retry_at = None;
+            // Marked by a Core that ended before it could go on.
+            let stale = session.meta.run.resume && !session.meta.goes_on(now);
+            if stale {
+                session.meta.run.resume = false;
+                session.meta.attention = Some(Attention::Input);
+            }
+            if stale || session.meta.retry_at.is_some() {
+                (session.meta.retry_at, session.meta.limit_wait) = (None, false);
                 save(root, &session.meta)?;
             }
             if last.is_some_and(|s| s != status) {
@@ -317,12 +344,17 @@ mod tests {
             failures: u32::MAX,
             limited: Some(u64::MAX),
             resume_at: Some(u64::MAX),
+            allowed: serde_json::from_value(json!([{"kind": "execute", "items": ["ls"]}])).unwrap(),
             away: serde_json::from_value(json!([{"mode": "m", "via": "session_mode", "switched": true}])).unwrap(),
             head: some("h"),
             pending: vec![Message { text: "again".into(), files: vec![file.clone()], remote: true }],
             joined: vec![Joined { item: "i".into(), message: Message::from("m"), turn: u64::MAX, seq: u64::MAX }],
             pending_seq: Some(u64::MAX),
             resume: true,
+            resumes: u32::MAX,
+            cut_at: Some(u64::MAX),
+            due: Some(u64::MAX),
+            own: true,
             turns: u64::MAX,
             git_dir: Some("g".into()),
             old_git_dirs: vec!["g".into()],
@@ -356,6 +388,7 @@ mod tests {
             offers: None,
             context: Some(Window { used: u64::MAX, size: u64::MAX, cost: Some(Cost { amount: f64::MAX, unit: "USD".into() }) }),
             retry_at: Some(u64::MAX),
+            limit_wait: true,
             permission: Permission::Ask,
             permits: vec!["p".into()],
             queue: vec![Queued { id: "q".into(), text: "next".into(), files: vec![file], remote: true }],
@@ -427,7 +460,8 @@ mod tests {
             let at = |id: &str| all.iter().find(|e| matches!(&e.kind, Kind::Permission { id: p, .. } if p == id)).unwrap().seq;
             let known: Vec<&String> = asked.iter().enumerate().filter(|(i, a)| at(a) < turn || !unlisted[*i]).map(|(_, a)| a).collect();
             let listed = if chosen { json!({"pending_seq": pending, "chosen": known.iter().map(|a| (a.as_str(), "yes")).collect::<std::collections::BTreeMap<_, _>>()}) } else { json!({"pending_seq": pending, "permits": known}) };
-            let end = tail(&path, &meta(listed)).unwrap();
+            let (end, last) = tail(&path, &meta(listed)).unwrap();
+            prop_assert_eq!(last, all.last().map(|e| (e.seq, e.at)));
             let first = first_message(&path).unwrap();
             let last = last_status(&path).unwrap();
             drop(thread);

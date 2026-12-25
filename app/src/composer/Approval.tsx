@@ -345,7 +345,8 @@ export function Approval(props: ApprovalProps) {
               <OptionRow
                 testID={`approval-option:${option().id}`}
                 role="button"
-                label={option().scope === "session" ? t("composer.permit.session") : option().name}
+                label={optionLabel(option())}
+                words={request.tool?.kind === "execute" ? commandWords(option()) : undefined}
                 number={!compact() && index() < 9 ? index() + 1 : null}
                 aim={keyed() && gate.keys() && sel() === option().id}
                 off={off()}
@@ -391,6 +392,16 @@ export function Approval(props: ApprovalProps) {
       {current()?.request ? null : failure()}
     </View>
   );
+}
+
+/** The option Ely adds says what it covers: programs, a host, or without a list the session's folder; the agent's own keep their names. */
+const optionLabel = (o: Permit) => (o.scope !== "session" ? o.name : o.covers?.length ? t("composer.permit.session.covers", { what: o.covers.join(", ") }) : t("composer.permit.session.files"));
+
+/** The same words with the programs in the code font. */
+function commandWords(o: Permit): JSX.Element | undefined {
+  if (o.scope !== "session" || !o.covers?.length) return undefined;
+  const [before, after] = t("composer.permit.session.covers", { what: "\n" }).split("\n");
+  return [before, ...o.covers.flatMap((c, i) => [i ? ", " : "", <Text style={{ fontFamily: token("font-mono") }}>{c}</Text>]), after];
 }
 
 /** One of the card's keys: the focus coming to it turns the user to the request, from an answer being written too. */

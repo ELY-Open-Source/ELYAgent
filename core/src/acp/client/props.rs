@@ -458,7 +458,7 @@ proptest! {
             lock(&to).push(option);
             Ok(())
         });
-        lock(&asks).insert("r".into(), Pending { session: "s".into(), options: vec!["o0".into(), "o1".into()], reply: super::Reply::Permit(reply), _open: tokio::sync::oneshot::channel().0 });
+        lock(&asks).insert("r".into(), Pending { session: "s".into(), options: vec!["o0".into(), "o1".into()], reply: super::Reply::Permit(reply, None), _open: tokio::sync::oneshot::channel().0 });
         let (mut listed, mut want) = (true, Vec::new());
         for step in steps {
             match step {
@@ -468,7 +468,7 @@ proptest! {
                     let taken = listed && own && k < 2;
                     let sends = taken && !shut.load(Ordering::SeqCst);
                     let mut ran = false;
-                    let got = permit(&asks, session, "r", &option, &[], |_| {
+                    let got = permit(&Routes::default(), &asks, session, "r", &option, &[], |_| {
                         ran = true;
                         if lock(&sent).last() != Some(&option) { Err("recorded before sent") } else if recorded { Ok(()) } else { Err("record failed") }
                     });

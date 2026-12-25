@@ -41,7 +41,7 @@ const block: Check = (v) => obj({ type: str })(v) && ((v as Fields).type !== "di
 const TOOL_KINDS = one<NonNullable<Tool["kind"]>>({ read: 1, edit: 1, delete: 1, move: 1, search: 1, execute: 1, think: 1, fetch: 1, switch_mode: 1, other: 1 });
 const TOOL_STATUSES = one<NonNullable<Tool["status"]>>({ pending: 1, in_progress: 1, completed: 1, failed: 1 });
 const tool: Record<keyof Tool, Check> = { id: str, title: nil(str), kind: opt(TOOL_KINDS), status: opt(TOOL_STATUSES), input: any, output: any, content: opt(list(block)), terminal: nil(str), exit: nil(num), parent: opt(str) };
-const permit = all<Permit>({ id: str, name: str, kind: one<Permit["kind"]>({ allow_once: 1, allow_always: 1, reject_once: 1, reject_always: 1 }), scope: opt(one<PermitScope>({ session: 1 })) });
+const permit = all<Permit>({ id: str, name: str, kind: one<Permit["kind"]>({ allow_once: 1, allow_always: 1, reject_once: 1, reject_always: 1 }), scope: opt(one<PermitScope>({ session: 1 })), covers: opt(list(str)) });
 const question = all<Question>({
   id: str, kind: one<QuestionKind>({ single: 1, multi: 1, text: 1 }), header: opt(str), text: str, custom: opt(bool), required: opt(bool), secret: opt(bool),
   options: opt(list(all<QuestionOption>({ value: str, label: str, description: opt(str) }))),

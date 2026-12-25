@@ -26,6 +26,7 @@ use crate::store::{self, Kind, Status, Thread};
 
 mod attach;
 mod config;
+mod cut;
 mod disk;
 mod followup;
 mod goal;
@@ -36,6 +37,8 @@ mod load;
 mod props;
 mod queue;
 mod rewind;
+#[cfg(test)]
+mod send_props;
 mod swarm;
 mod turn;
 
@@ -51,7 +54,7 @@ pub use load::{SKIPPED_BYTES, Skipped};
 pub use queue::Queued;
 pub use rewind::Rewound;
 use goal::Origin;
-pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker};
+pub use swarm::{AskError, Asked, BLOCK, Swarm, Worker, WorkerState};
 
 /// Bytes of session JSON one `sessions.list` page holds beyond its first session.
 pub const LIST_PAGE_BYTES: usize = 1 << 20;
@@ -130,6 +133,10 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retry_at: Option<u64>,
+    /// `retry_at` is when the agent's usage limit ends, not a retry of a failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub limit_wait: bool,
     #[serde(default, skip_serializing_if = "Permission::is_auto")]
     pub permission: Permission,
     /// Ids of forwarded permission requests waiting for `session.permit`.
@@ -238,7 +245,8 @@ pub struct New {
     pub swarm: Option<Swarm>,
     pub goal: bool,
     pub permission: Permission,
-    pub automation: Option<String>,
+    /// The automation it is a run of, and the scheduled time it was opened for.
+    pub automation: Option<(String, Option<u64>)>,
     /// The first message came over a remote connection.
     pub remote: bool,
 }
@@ -312,6 +320,8 @@ struct Agent {
     owed: Mutex<Vec<acp::Switch>>,
     /// The task taking in this agent's usage, commands and permission requests.
     metadata: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// When this agent started, or its last turn, follow-up or consult ended.
+    used: Mutex<tokio::time::Instant>,
 }
 
 impl Agent {
@@ -325,7 +335,16 @@ impl Agent {
         home: acp::Home,
     ) -> Self {
         let owed = Mutex::new(home.away.iter().filter(|a| a.switched).map(|a| a.back.clone()).collect());
-        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity, home, switched: Mutex::default(), owed, metadata: Mutex::default() }
+        Self { conn, session, events: tokio::sync::Mutex::new(events), worker, applied: Mutex::new(applied), catalog_identity, home, switched: Mutex::default(), owed, metadata: Mutex::default(), used: Mutex::new(tokio::time::Instant::now()) }
+    }
+
+    fn touch(&self) {
+        *self.used.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+    }
+
+    /// Whether it may end: unused for long, and able to take its session up again.
+    fn rested(&self) -> bool {
+        self.conn.can_load() && self.used.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= life::REST_AFTER
     }
 
     /// The agent's own mode for plan or full access, when `permission` is one of them and the agent offers it.
@@ -502,7 +521,7 @@ impl Live {
         if self.stopping || stopping_now {
             let mut disk = meta.clone();
             disk.status = Status::Waiting;
-            disk.retry_at = None;
+            (disk.retry_at, disk.limit_wait) = (None, false);
             disk.run.pending.clear();
             disk.run.pending_seq = None;
             disk.run.resume = false;
@@ -545,7 +564,8 @@ impl Live {
     /// Saves the new status before recording it, so the metadata never claims less than the thread shows.
     fn set_status(&mut self, root: &Path, status: Status) -> anyhow::Result<()> {
         let retry_at = self.meta.retry_at.filter(|_| status == Status::Running);
-        let meta = Meta { status, retry_at, active: now()?, ..self.meta.clone() };
+        let limit_wait = self.meta.limit_wait && retry_at.is_some();
+        let meta = Meta { status, retry_at, limit_wait, active: now()?, ..self.meta.clone() };
         save(root, &meta)?;
         self.meta = meta;
         self.publish_meta();
@@ -556,7 +576,7 @@ impl Live {
     fn end(&mut self, root: &Path, status: Status, attention: Option<Attention>) {
         let id = self.meta.id.clone();
         self.meta.status = status;
-        self.meta.retry_at = None;
+        (self.meta.retry_at, self.meta.limit_wait) = (None, false);
         self.meta.attention = attention;
         let before = self.meta.ended;
         self.meta.ended = Some(self.thread.next_seq());
@@ -809,6 +829,7 @@ impl Sessions {
         let at = now().map_err(SessionError::Store)?;
         let mut live = self.lock();
         busy(&live, &dir, &id, false)?;
+        let (automation, due) = new.automation.map_or((None, None), |(id, due)| (Some(id), due));
         let meta = Meta {
             id: id.clone(),
             dir,
@@ -818,6 +839,7 @@ impl Sessions {
             title: title(&new.text),
             status: Status::Waiting,
             retry_at: None,
+            limit_wait: false,
             commands: Vec::new(),
             offers: None,
             context: None,
@@ -837,7 +859,7 @@ impl Sessions {
             undoable: None,
             partly: false,
             pr: None,
-            automation: new.automation,
+            automation,
             tasks: None,
             progress: None,
             limit: None,
@@ -845,6 +867,7 @@ impl Sessions {
                 brief: if new.goal { Brief::Start } else { Brief::None },
                 swarm_notice: if new.swarm.is_some() { SwarmNotice::Workflow } else { SwarmNotice::None },
                 prompt_file: new.swarm.as_ref().map(|_| PROMPT.to_owned()),
+                due,
                 ..Run::default()
             },
             created: at,

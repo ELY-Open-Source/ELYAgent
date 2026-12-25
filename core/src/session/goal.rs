@@ -29,9 +29,9 @@ pub const REPLACE_BRIEF: &str = include_str!("../goal_replace.md");
 /// Put before the messages of a retried turn.
 pub const RETRY: &str = include_str!("../retry.md");
 /// Waits before each retry after a failed turn; then the session is stuck.
-const RETRIES: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(300), Duration::from_secs(900)];
+pub(super) const RETRIES: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(300), Duration::from_secs(900)];
 /// How long Goal waits out usage limits in a row before the session is stuck.
-const LIMIT_SPAN: Duration = Duration::from_secs(24 * 3600);
+pub(super) const LIMIT_SPAN: Duration = Duration::from_secs(24 * 3600);
 /// The wait after a usage limit whose reset time cannot be read.
 const LIMIT_RETRY: Duration = Duration::from_secs(30 * 60);
 /// The shortest wait after a usage limit, so a reset already past does not retry at once.
@@ -163,12 +163,15 @@ pub struct Run {
     /// Failed turns in a row, each followed by a retry.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures: u32,
-    /// Unix milliseconds of the first usage-limit failure in a row; Goal waits out limits for 24 hours from it.
+    /// Unix milliseconds of the first usage-limit failure in a row; the session waits out limits for 24 hours from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited: Option<u64>,
     /// Unix milliseconds the retry wait of the last Core ends at; `resume` waits until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_at: Option<u64>,
+    /// What the user allowed for the rest of the session; a change of permission mode takes them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<crate::acp::Cover>,
     /// What each place of this ACP session held before Ely first switched it to plan or full access; kept after the return, since a resumed codex session reports full access even then.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub away: Vec<crate::acp::Away>,
@@ -178,15 +181,27 @@ pub struct Run {
     /// The running turn's messages, sent again when a retry follows its failure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<Message>,
+    /// `pending` is Core's own Continue, not something the user wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
     /// Messages the agent took into a running turn that the thread may not hold yet; a restart writes those it lacks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<Joined>,
     /// Starting seq in `main.jsonl` where `pending` User events begin; None when already recorded or empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_seq: Option<u64>,
-    /// A Goal session the last Core left running; `resume` continues it.
+    /// A turn the last Core left running; `resume` continues it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume: bool,
+    /// Restarts that continued this turn without Goal; `Meta::begin` counts them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resumes: u32,
+    /// Unix milliseconds the running turn was cut off at, set by the first Core that finds it so; later ones go by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_at: Option<u64>,
+    /// The scheduled time of the automation this session was opened for; none for a run the user asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<u64>,
     /// Turns started so far; the next turn's checkpoint and user events take the next number.
     #[serde(default, skip_serializing_if = "is_zero_turns")]
     pub turns: u64,
@@ -324,7 +339,7 @@ impl Live {
             }
             self.meta.run.swarm_notice = SwarmNotice::None;
         }
-        let expired = match limit.filter(|_| failed && !stopped && self.meta.goal) {
+        let expired = match limit.filter(|_| failed && !stopped) {
             Some((error, arrived)) => match self.wait_limit(error, arrived, status) {
                 Some(next) => return next,
                 None => true,
@@ -411,10 +426,12 @@ impl Live {
         let id = self.meta.id.clone();
         let now = Timestamp::now();
         let now_ms = now.as_millisecond().max(0) as u64;
-        let since = *self.meta.run.limited.get_or_insert(now_ms);
+        // A clock set back since would add to the day.
+        let since = self.meta.run.limited.map_or(now_ms, |s| s.min(now_ms));
+        self.meta.run.limited = Some(since);
         let end = since.saturating_add(LIMIT_SPAN.as_millis() as u64);
         if now_ms >= end {
-            warn!(session = %id, since, "Goal waited out usage limits for 24 hours; it stops after any queued messages");
+            warn!(session = %id, since, "waited out usage limits for 24 hours; the session stops after any queued messages");
             self.meta.run.limited = None;
             self.meta.run.failures = 0;
             return None;
@@ -426,7 +443,7 @@ impl Live {
             None => now_ms + LIMIT_RETRY.as_millis() as u64,
         }
         .min(end);
-        info!(session = %id, reset = ?reset, wait_s = (at - now_ms) / 1000, since, "Goal waits out a usage limit");
+        info!(session = %id, reset = ?reset, wait_s = (at - now_ms) / 1000, since, "waits out a usage limit");
         let (messages, origin) = self.again();
         Some(Next { status, start: Some((messages, Duration::from_millis(at - now_ms), origin)) })
     }
@@ -482,7 +499,8 @@ impl Sessions {
             },
             idle: 0,
             failures: 0,
-            limited: None,
+            // A wait that goes on keeps the day it counts from.
+            limited: s.meta.run.limited.filter(|_| s.delayed && !cancel_delay),
             goal_turns: if on { 0 } else { s.meta.run.goal_turns },
             goal_tokens: if on { 0 } else { s.meta.run.goal_tokens },
             head: None,
@@ -503,7 +521,7 @@ impl Sessions {
             meta.progress = None;
         }
         if cancel_delay {
-            meta.retry_at = None;
+            (meta.retry_at, meta.limit_wait) = (None, false);
         }
         let dropped = match cancel_delay && replace {
             // One offered to the agent stays until its offer is settled: the agent may have it.
@@ -512,7 +530,7 @@ impl Sessions {
         };
         if reset_status {
             meta.status = Status::Waiting;
-            meta.retry_at = None;
+            (meta.retry_at, meta.limit_wait) = (None, false);
             meta.active = super::now().map_err(super::SessionError::Store)?;
         }
         s.save_meta(&self.root, &meta, cancel_delay).map_err(super::SessionError::Store)?;
@@ -587,24 +605,39 @@ impl Sessions {
         Ok((file, progress))
     }
 
-    /// Continues the Goal sessions that were running when a Core stopped; call it once `ely tasks` can reach this Core.
+    /// Continues the turns `load` marked as cut off by the last Core's end; call it once `ely tasks` can reach this Core.
     pub fn resume(self: &Arc<Self>) {
         let mut live = self.lock();
-        let ids: Vec<String> = live.values().filter(|s| s.meta.run.resume && s.meta.goal && !s.deleting).map(|s| s.meta.id.clone()).collect();
+        let mut due: Vec<&Meta> = live.values().map(|s| &s.meta).filter(|m| m.run.resume && !live[&m.id].deleting).collect();
+        // Goal first: only one session of a folder runs, and only Goal goes on without the user.
+        due.sort_by_key(|m| !m.goal);
+        let ids: Vec<String> = due.into_iter().map(|m| m.id.clone()).collect();
         for id in ids {
-            let Some(((messages, origin), retry_at)) = live.get(&id).map(|s| (s.again(), s.meta.run.resume_at)) else { continue };
-            let delay = Duration::from_millis(retry_at.unwrap_or(0).saturating_sub(Timestamp::now().as_millisecond().max(0) as u64));
+            let Some(s) = live.get(&id) else { continue };
+            let (messages, origin) = s.again();
+            let delay = s.meta.wait_left().unwrap_or_else(|e| {
+                error!(session = %id, error = %format!("{e:#}"), "cannot read the clock for a wait; it ends now");
+                Duration::ZERO
+            });
             match self.start(&mut live, &id, messages, delay, origin, &[]) {
-                Ok(()) => info!(session = %id, wait_s = delay.as_secs(), "Goal session resumed after a Core restart"),
+                Ok(()) => info!(session = %id, wait_s = delay.as_secs(), "session resumed after a Core restart"),
                 Err(e) => {
-                    error!(session = %id, error = %e, "cannot resume the Goal session");
-                    if let Some(s) = live.get_mut(&id).filter(|s| s.meta.run.turns == u64::MAX) {
+                    error!(session = %id, error = %e, "cannot resume the session");
+                    let Some(s) = live.get_mut(&id) else { continue };
+                    if s.meta.run.turns == u64::MAX {
                         s.note(e.to_string(), None);
                         s.meta.run.resume = false;
                         s.meta.attention = Some(Attention::Failed);
                         if let Err(e) = s.set_status(&self.root, Status::Stuck) {
-                            error!(session = %id, error = %format!("{e:#}"), "cannot save that the Goal session has no turn number left");
+                            error!(session = %id, error = %format!("{e:#}"), "cannot save that the session has no turn number left");
                         }
+                    } else if !s.meta.goal {
+                        s.meta.run.resume = false;
+                        s.meta.attention = Some(Attention::Input);
+                        if let Err(e) = s.save_meta(&self.root, &s.meta, false) {
+                            error!(session = %id, error = %format!("{e:#}"), "cannot save that the session waits for the user");
+                        }
+                        s.publish_meta();
                     }
                 }
             }

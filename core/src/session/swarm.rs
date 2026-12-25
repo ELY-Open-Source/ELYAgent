@@ -68,12 +68,23 @@ pub(super) struct Seat {
     /// Consults in the order asked; one runner task takes them one by one while `running`.
     pending: VecDeque<Pending>,
     pub(super) running: bool,
+    /// Its idle agent is ending; the role's next consult waits until that is gone.
+    leaving: bool,
+    /// The consult taken holds a slot, so its Worker is at work.
+    active: bool,
 }
 
 impl Seat {
     /// Whether a consult runs or waits.
     pub(super) fn busy(&self) -> bool {
         self.running || !self.pending.is_empty()
+    }
+
+    fn state(&self) -> Option<WorkerState> {
+        match self.active {
+            true => Some(WorkerState::Running),
+            false => self.busy().then_some(WorkerState::Waiting),
+        }
     }
 }
 
@@ -156,7 +167,7 @@ pub(super) fn seats<'a>(home: &Path, roles: impl IntoIterator<Item = &'a Role>) 
             thread.append(Kind::Status { status: Status::Waiting, turn: None })?;
             info!(home = %home.display(), %role, "Worker thread running in the last Core marked waiting");
         }
-        seats.insert(role, Seat { thread, agent: None, pending: VecDeque::new(), running: false });
+        seats.insert(role, Seat { thread, agent: None, pending: VecDeque::new(), running: false, leaving: false, active: false });
     }
     Ok(seats)
 }
@@ -190,6 +201,29 @@ impl Live {
             self.notes.send(Note::Event { session: self.meta.id.clone(), thread: role.to_owned(), event: Box::new(event) }).ok();
         }
         Ok(())
+    }
+
+    /// Pushes the session's metadata if what the role's Worker does changed.
+    fn show_seat(&mut self, role: &str) {
+        let state = self.seats.get(role).and_then(Seat::state);
+        if let Some(worker) = self.meta.workers.iter_mut().find(|w| w.role.name == role && w.state != state) {
+            worker.state = state;
+            self.publish_meta();
+        }
+    }
+
+    /// Takes the Worker agents unused for long, each seat marked as left until `end_seat`.
+    pub(super) fn rested_seats(&mut self) -> Vec<(String, Arc<Agent>)> {
+        let mut rested = Vec::new();
+        for (role, seat) in &mut self.seats {
+            if !seat.busy()
+                && let Some(agent) = seat.agent.take_if(|a| a.rested())
+            {
+                seat.leaving = true;
+                rested.push((role.clone(), agent));
+            }
+        }
+        rested
     }
 
     /// Stops every Worker agent and hands them back to be closed outside the lock.
@@ -230,10 +264,11 @@ impl Sessions {
         }
         tickets.insert(ticket.to_owned(), Ticket { session: id.clone(), role: role.to_owned(), done: rx });
         seat.pending.push_back(Pending { message, asked: Instant::now(), done });
-        if !seat.running {
+        if !seat.running && !seat.leaving {
             seat.running = true;
             tokio::spawn(self.clone().runner(id.clone(), role.to_owned()));
         }
+        s.show_seat(role);
         info!(session = %id, role, %ticket, "Worker consulted");
         Ok(())
     }
@@ -267,10 +302,24 @@ impl Sessions {
         }
     }
 
+    /// Ends a Worker agent `rested_seats` took, then lets the role's consults go on.
+    pub(super) async fn end_seat(self: Arc<Self>, id: String, role: String, agent: Arc<Agent>) {
+        close(&agent).await;
+        info!(session = %id, %role, "idle Worker agent ended");
+        if let Some(s) = self.lock().get_mut(&id) {
+            if let Some(seat) = s.seats.get_mut(&role) {
+                seat.leaving = false;
+            }
+            if !s.deleting {
+                self.resume_runners(&id, s);
+            }
+        }
+    }
+
     /// Starts a runner for every Worker with queued consults and none running, as after a delete is abandoned.
     pub(super) fn resume_runners(self: &Arc<Self>, id: &str, s: &mut Live) {
         for (role, seat) in &mut s.seats {
-            if !seat.running && !seat.pending.is_empty() {
+            if !seat.running && !seat.leaving && !seat.pending.is_empty() {
                 seat.running = true;
                 tokio::spawn(self.clone().runner(id.to_owned(), role.clone()));
                 info!(session = %id, %role, "Worker queue resumed");
@@ -290,9 +339,14 @@ impl Sessions {
                 let deleting = s.deleting;
                 let Some(seat) = s.seats.get_mut(&role) else { return };
                 match seat.pending.front().is_some() && !deleting {
-                    true => seat.pending.pop_front().expect("queue checked non-empty under the lock"),
+                    true => {
+                        let next = seat.pending.pop_front().expect("queue checked non-empty under the lock");
+                        s.show_seat(&role);
+                        next
+                    }
                     false => {
                         seat.running = false;
+                        s.show_seat(&role);
                         return;
                     }
                 }
@@ -333,6 +387,27 @@ impl Sessions {
     async fn consulted(&self, id: &str, role: &str, message: String) -> anyhow::Result<String> {
         let slots = self.lock().get(id).map(|s| s.slots.clone()).with_context(|| format!("session {id} removed"))?;
         let _slot = slots.acquire_owned().await.context("Worker slots closed")?;
+        self.work_seat(id, role, true);
+        let reply = self.slotted(id, role, message).await;
+        self.work_seat(id, role, false);
+        reply
+    }
+
+    fn work_seat(&self, id: &str, role: &str, active: bool) {
+        if let Some(s) = self.lock().get_mut(id) {
+            if let Some(seat) = s.seats.get_mut(role) {
+                seat.active = active;
+                if let Some(agent) = seat.agent.as_ref().filter(|_| !active) {
+                    agent.touch();
+                }
+            }
+            if active {
+                s.show_seat(role);
+            }
+        }
+    }
+
+    async fn slotted(&self, id: &str, role: &str, message: String) -> anyhow::Result<String> {
         self.seat_record(id, role, vec![Kind::User { text: message.clone(), files: Vec::new(), turn: None, joined: false, item: None }, Kind::Status { status: Status::Running, turn: None }])?;
         let reply = self.worker_turn(id, role, &message).await;
         let status = match &reply {

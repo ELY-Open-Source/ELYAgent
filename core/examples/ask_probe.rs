@@ -74,7 +74,8 @@ async fn main() -> anyhow::Result<()> {
     let (text, permission) = match what.as_str() {
         "ask" => ("Before anything else, use your tool for asking the user a question (AskUserQuestion or request_user_input) once: \"Which color?\" with the options Red and Blue. Then reply with only the color I picked.", Permission::Plan),
         "steer" if cfg!(windows) => ("Run the shell command `ping -n 25 127.0.0.1` in the foreground and wait for it. Then reply with only DONE.", Permission::Auto),
-        "steer" => ("Run the shell command `sleep 25` in the foreground and wait for it. Then reply with only DONE.", Permission::Auto),
+        // Claude Code refuses a plain `sleep` in the foreground.
+        "steer" => ("Run the shell command `ping -c 25 127.0.0.1` in the foreground and wait for it. Then reply with only DONE.", Permission::Auto),
         _ => bail!(USAGE),
     };
     let level = (level != "-").then(|| level.clone());

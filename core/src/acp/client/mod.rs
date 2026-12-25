@@ -16,6 +16,7 @@ use tracing::{debug, info, warn};
 
 use crate::lock;
 use super::event::{self, AcpError, Auth, Caps, Choice, Event, Part, QuestionAnswer, Terminal};
+use super::cover::Cover;
 use super::form::Form;
 
 mod launch;
@@ -29,6 +30,7 @@ mod tests;
 pub use launch::{SESSION_ENV, spawn};
 use launch::{Launch, spawn_for};
 use routing::{ask, form, notify, usable, watch};
+pub use routing::SESSION;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
@@ -143,7 +145,8 @@ type Answer = Box<dyn FnOnce(RequestPermissionResponse) -> Result<(), agent_clie
 type FormAnswer = Box<dyn FnOnce(Result<CreateElicitationResponse, agent_client_protocol::Error>) -> Result<(), agent_client_protocol::Error> + Send>;
 
 enum Reply {
-    Permit(Answer),
+    /// With the allow-once option `SESSION` stands for and what it then covers, when the request offers it.
+    Permit(Answer, Option<(String, Cover)>),
     Form(Form, FormAnswer),
 }
 
@@ -160,6 +163,8 @@ type Asks = Arc<Mutex<HashMap<String, Pending>>>;
 struct Route {
     epoch: u64,
     policy: Policy,
+    /// What the user allowed for the rest of the session.
+    allowed: Vec<Cover>,
     stage: Stage,
     /// The folder the session works in, once it is open.
     dir: Option<std::path::PathBuf>,
@@ -206,7 +211,7 @@ impl Claim {
             return None;
         }
         let epoch = ROUTE_EPOCH.fetch_add(1, Ordering::Relaxed);
-        map.insert(id.to_owned(), Route { epoch, policy, stage, dir: None, worker: None, left_plan: false });
+        map.insert(id.to_owned(), Route { epoch, policy, allowed: Vec::new(), stage, dir: None, worker: None, left_plan: false });
         Some(Self { routes: routes.clone(), id: id.to_owned(), epoch, armed: true })
     }
 
@@ -521,17 +526,23 @@ impl Connection {
 
     /// Sends one of the options of a forwarded request of `session`, a form's with `answers`, then runs `record` with the answers to keep, both while the request is held so a closing connection cannot clear it in between; an answer the connection cannot take is not recorded.
     pub fn permit<E>(&self, session: &str, id: &str, option: &str, answers: &[QuestionAnswer], record: impl FnOnce(Vec<QuestionAnswer>) -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
-        routing::permit(&self.asks, session, id, option, answers, record)
+        routing::permit(&self.routes, &self.asks, session, id, option, answers, record)
     }
 
-    /// Changes how the session's later permission requests are answered.
-    pub fn set_policy(&self, session: &str, policy: Policy) {
+    /// What the user has allowed for the rest of `session`.
+    pub fn allowed(&self, session: &str) -> Vec<Cover> {
+        lock(&self.routes).get(session).map(|r| r.allowed.clone()).unwrap_or_default()
+    }
+
+    /// Changes how the session's later permission requests are answered, what `allowed` covers without asking.
+    pub fn set_policy(&self, session: &str, policy: Policy, allowed: &[Cover]) {
         match lock(&self.routes).get_mut(session) {
-            Some(r) if r.policy != policy => {
-                info!(%session, from = ?r.policy, to = ?policy, "permission policy set");
-                r.policy = policy;
+            Some(r) => {
+                if r.policy != policy {
+                    info!(%session, from = ?r.policy, to = ?policy, "permission policy set");
+                }
+                (r.policy, r.allowed) = (policy, allowed.to_vec());
             }
-            Some(_) => {}
             None => warn!(%session, ?policy, "permission policy for an unrouted session"),
         }
     }

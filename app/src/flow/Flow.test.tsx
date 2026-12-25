@@ -488,6 +488,28 @@ test("a Goal waiting to retry shows when it tries next under the live retry rule
   expect(app.shows("id:retry-wait")).toBe(false);
 });
 
+test("a wait for a usage limit tells the time left, which goes down as it passes and never under a minute", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, clock: {}, storage: { scenario: "limit-wait" } });
+  await app.waitFor("id:retry-wait");
+  const line = () => app.texts().filter((x) => /Limit reached|Waiting to retry/.test(x));
+  expect(line()).toEqual(["Limit reached, resuming in 2h"]);
+  await app.clock!.fastForward(61 * 60_000);
+  await app.waitFor("text:Limit reached, resuming in 59m");
+  await app.clock!.fastForward(80 * 60_000);
+  await app.waitFor("text:Limit reached, resuming in 1m");
+  expect(line()).toHaveLength(1);
+  await app.press("id:finish");
+  await app.waitFor("text:Shipped.");
+  expect(app.shows("id:retry-wait")).toBe(false);
+});
+
+test("a wait Core says is not for a usage limit keeps the retry line", async () => {
+  const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "limit-wait-false" } });
+  await app.waitFor("id:retry-wait");
+  expect(app.texts().filter((x) => /Limit reached/.test(x))).toEqual([]);
+  expect(app.texts().filter((x) => /^Waiting to retry at \d\d:\d\d$/.test(x))).toHaveLength(1);
+});
+
 test("a running turn reads no changes until it ends", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "timeline-running" } });
   await app.waitFor("id:plan:2");

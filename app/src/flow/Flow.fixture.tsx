@@ -250,6 +250,7 @@ function Fixture() {
   const events = signal<readonly ThreadEvent[]>([]);
   const status = signal<Status | null>(null);
   const retryAt = signal<number | null>(null);
+  const limitWait = signal<boolean | undefined>(undefined);
   const opened = signal("none");
   const continued = signal(0);
   const older = signal(0);
@@ -289,6 +290,11 @@ function Fixture() {
       events.set(RETRY.slice(0, 5));
       status.set("running");
       retryAt.set(new Date(2026, 11, 17, 14, 30).getTime());
+    } else if (v === "limit-wait" || v === "limit-wait-false") {
+      events.set(RETRY.slice(0, 5));
+      status.set("running");
+      limitWait.set(v === "limit-wait");
+      retryAt.set(Date.now() + 2 * 3_600_000);
     } else if (v === "retry-early" || v === "retry-slow") {
       early = true;
       slow = v === "retry-slow";
@@ -367,7 +373,7 @@ function Fixture() {
   return (
     <View class="flex-1 flex-row bg-background">
       <View class="flex-1">
-        <Flow events={events} status={status} retryAt={retryAt} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} head={() => head} onTrim={trim}
+        <Flow events={events} status={status} retryAt={retryAt} limitWait={limitWait} onOpen={(role) => opened.set(role)} online={online} onContinue={() => continued.set(continued() + 1)} onOlder={loadOlder} more={more} head={() => head} onTrim={trim}
           turnDiff={turnDiff}
           onQuote={(text) => did.set([...did(), `quote ${text}`])}
           onEdit={(text) => did.set([...did(), `edit ${text}`])}

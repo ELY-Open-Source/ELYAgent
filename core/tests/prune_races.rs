@@ -59,7 +59,7 @@ fn open(root: &Path) -> Arc<Sessions> {
 }
 
 async fn run(sessions: &Arc<Sessions>, dir: &Path, automation: &str) -> String {
-    let new = New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".into(), model: None, level: None, text: "go".into(), swarm: None, goal: false, permission: Permission::Auto, automation: Some(automation.to_owned()), remote: false };
+    let new = New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".into(), model: None, level: None, text: "go".into(), swarm: None, goal: false, permission: Permission::Auto, automation: Some((automation.to_owned(), None)), remote: false };
     let id = sessions.create(new).unwrap().id;
     let start = Instant::now();
     while sessions.meta(&id).unwrap().status == Status::Running {

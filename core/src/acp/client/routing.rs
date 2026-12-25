@@ -8,8 +8,8 @@ use tokio::sync::oneshot;
 use tracing::{debug, error, info, warn};
 
 use super::{Answer, Asks, Form, FormAnswer, Pending, Policy, Reply, Routes, Sink, Sinks, Stage, Worker, lock};
-use crate::acp::event::{self, AcpError, Ask, Event, Permit, QuestionAnswer};
-use crate::acp::permission;
+use crate::acp::event::{self, AcpError, Ask, Event, Permit, QuestionAnswer, Scope};
+use crate::acp::{cover, permission};
 
 pub(super) fn route(routes: &Routes, n: &SessionNotification) -> bool {
     let sid = n.session_id.to_string();
@@ -98,6 +98,8 @@ pub(super) fn hold(routes: &Routes, id: &str, epoch: u64, worker: Worker) {
     }
 }
 
+/// The option Ely adds to a permission request: what it covers is allowed for the rest of the session, and the agent hears "once".
+pub const SESSION: &str = "ely:session";
 /// The options a form takes in `session.permit`.
 const ACCEPT: &str = "accept";
 const DECLINE: &str = "decline";
@@ -165,7 +167,7 @@ pub(super) fn form(sinks: &Sinks, asks: &Asks, request: &CreateElicitationReques
     // An app that knows no questions shows the message with a way to decline.
     let call = scope.tool_call_id.as_ref().map(ToString::to_string).unwrap_or_default();
     let tool = event::tool_update(ToolCallUpdate::new(call, ToolCallUpdateFields::new().title(request.message.clone())));
-    let options = vec![Permit { id: DECLINE.to_owned(), name: "Skip".to_owned(), kind: PermissionOptionKind::RejectOnce, scope: None }];
+    let options = vec![Permit { id: DECLINE.to_owned(), name: "Skip".to_owned(), kind: PermissionOptionKind::RejectOnce, scope: None, covers: Vec::new() }];
     sink.send(&sid, Event::Permission(Ask { id: open.id.clone(), tool, options, questions }));
     Ok(Some(open))
 }
@@ -173,11 +175,22 @@ pub(super) fn form(sinks: &Sinks, asks: &Asks, request: &CreateElicitationReques
 /// Forwards the request of a Ready `Ask` session to its receiver, or to the shared channel until `adopt` sets one; other requests are answered by rules.
 pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(String, Event)>, asks: &Asks, request: &RequestPermissionRequest, reply: Answer) -> Result<Option<Open>, agent_client_protocol::Error> {
     let sid = request.session_id.to_string();
-    if lock(routes).get(&sid).map(|r| (r.policy, r.stage)) != Some((Policy::Ask, Stage::Ready)) {
+    let Some((allowed, dir)) = lock(routes).get(&sid).filter(|r| (r.policy, r.stage) == (Policy::Ask, Stage::Ready)).map(|r| (r.allowed.clone(), r.dir.clone())) else {
         return reply(answer(routes, request)).map(|()| None);
+    };
+    let session = cover::repeatable(request, dir.as_deref(), &allowed);
+    if let Some((once, cover)) = session.as_ref().filter(|(_, cover)| cover.within(&allowed)) {
+        info!(session = %sid, tool = %request.tool_call.tool_call_id, ?cover, "allowed for the session; not asked");
+        return reply(selected(once.clone())).map(|()| None);
     }
-    let options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind, scope: None }).collect();
-    let open = match open(asks, &sid, options.iter().map(|o| o.id.clone()).collect(), Reply::Permit(reply)) {
+    let mut options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind, scope: None, covers: Vec::new() }).collect();
+    if let Some((once, cover)) = &session
+        && let Some(at) = options.iter().position(|o| o.id == *once)
+    {
+        let name = if cover.items.is_empty() { "Allow for session".to_owned() } else { format!("Allow {} for session", cover.items.join(", ")) };
+        options.insert(at + 1, Permit { id: SESSION.to_owned(), name, kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: cover.items.clone() });
+    }
+    let open = match open(asks, &sid, options.iter().map(|o| o.id.clone()).collect(), Reply::Permit(reply, session)) {
         Ok(open) => open,
         Err(reply) => return reply.cancel().map(|()| None),
     };
@@ -193,7 +206,7 @@ pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(Stri
 }
 
 /// Sends one of the options of a forwarded request of `session`, a form's with `answers`, then runs `record` with the answers to keep, both under the asks lock; an answer the connection cannot take is not recorded, and one the form does not take leaves it waiting.
-pub(super) fn permit<E>(asks: &Asks, session: &str, id: &str, option: &str, answers: &[QuestionAnswer], record: impl FnOnce(Vec<QuestionAnswer>) -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
+pub(super) fn permit<E>(routes: &Routes, asks: &Asks, session: &str, id: &str, option: &str, answers: &[QuestionAnswer], record: impl FnOnce(Vec<QuestionAnswer>) -> Result<(), E>) -> Result<Result<(), E>, AcpError> {
     let mut asks = lock(asks);
     let Some(waiting) = asks.get(id).filter(|p| p.session == session && p.options.iter().any(|o| o == option)) else {
         return Err(AcpError::NoPermit(format!("{id} with option {option}")));
@@ -207,7 +220,14 @@ pub(super) fn permit<E>(asks: &Asks, session: &str, id: &str, option: &str, answ
     };
     let pending = asks.remove(id).ok_or_else(|| AcpError::NoPermit(id.to_owned()))?;
     let sent = match pending.reply {
-        Reply::Permit(send) => send(RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.to_owned())))),
+        Reply::Permit(send, Some((once, cover))) if option == SESSION => {
+            let sent = send(selected(once));
+            if let Some(r) = lock(routes).get_mut(session).filter(|_| sent.is_ok()) {
+                cover.join(&mut r.allowed);
+            }
+            sent
+        }
+        Reply::Permit(send, _) => send(selected(option.to_owned())),
         Reply::Form(_, send) => send(Ok(CreateElicitationResponse::new(action))),
     };
     if let Err(e) = sent {
@@ -218,10 +238,14 @@ pub(super) fn permit<E>(asks: &Asks, session: &str, id: &str, option: &str, answ
     Ok(record(kept))
 }
 
+fn selected(option: String) -> RequestPermissionResponse {
+    RequestPermissionResponse::new(RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option)))
+}
+
 impl Reply {
     pub(super) fn cancel(self) -> Result<(), agent_client_protocol::Error> {
         match self {
-            Self::Permit(send) => send(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)),
+            Self::Permit(send, _) => send(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)),
             Self::Form(_, send) => send(Ok(CreateElicitationResponse::new(ElicitationAction::Cancel))),
         }
     }

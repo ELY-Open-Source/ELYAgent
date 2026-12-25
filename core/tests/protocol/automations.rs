@@ -286,3 +286,57 @@ async fn t153_an_unrecorded_failed_run_pauses_and_keeps_its_error() {
     let (_, e, _, at) = unrecorded("protocol-automations-halt-failed", true).await;
     assert!(e["next"].as_u64() > Some(at + 60_000) && e["error"].as_str().is_some_and(|m| m.contains("gone")), "the failed run is recorded with its error: {e}");
 }
+
+/// A one-time run whose session the last Core opened but did not record goes on as that session; it is recorded, not opened a second time, though the clock was set back before the session was made. A run the user asked for stands for no scheduled one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_the_last_core_opened_but_did_not_record_is_not_opened_again() {
+    let root = workdir("protocol-automations-reopened");
+    let (before, after, project, state) = (root.join("before"), root.join("after"), root.join("project"), root.join("state"));
+    let (asked, other, by_hand) = ("c".repeat(32), "d".repeat(32), root.join("by-hand"));
+    let home = after.join("data").join("sessions").join(A);
+    let asked_home = after.join("data").join("sessions").join(&asked);
+    for d in [&project, &state, &home, &by_hand, &asked_home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let mut client = Client::connect(start(&before).await).await;
+    let decl = json!({"id": "runner", "name": "Runner", "detect": STUB, "command": [STUB, "--load", state, "--touch"]});
+    client.ok("agents.update", json!({"op": "add", "decl": decl})).await;
+    checked(&mut client, "runner").await;
+    client.ok("agents.update", json!({"op": "enable", "id": "runner", "on": true})).await;
+    drop(client);
+    fs::copy(before.join("data").join("agents.json"), after.join("data").join("agents.json")).unwrap();
+    let at = now();
+    let past = jiff::ZonedDateTime::now().checked_sub(jiff::SignedDuration::from_mins(2)).unwrap().strftime("%Y-%m-%dT%H:%M").to_string();
+    let rule = record(B, &project, "once", json!({"kind": "once", "at": past}), at - 10 * 60_000);
+    let due = jiff::tz::TimeZone::system().to_ambiguous_timestamp(past.parse().unwrap()).compatible().unwrap().as_millisecond() as u64;
+    let second = record(&other, &by_hand, "by hand", json!({"kind": "once", "at": past}), at - 10 * 60_000);
+    fs::write(after.join("data").join("automations.json"), json!({"automations": [rule, second]}).to_string()).unwrap();
+    let ended = vec![ely::store::Kind::User { text: "by hand".into(), files: Vec::new(), turn: Some(1), joined: false, item: None }, ely::store::Kind::Status { status: ely::store::Status::Running, turn: Some(1) }, ely::store::Kind::Status { status: ely::store::Status::Waiting, turn: None }];
+    ely::store::Thread::open(&asked_home.join("main.jsonl")).unwrap().append_all(ended).unwrap();
+    let by_user = json!({"id": asked, "dir": by_hand, "agent": "runner", "title": "t", "titled": true, "status": "waiting", "created": due + 5_000, "active": due + 5_000, "turns": 1, "automation": other});
+    fs::write(asked_home.join("session.json"), by_user.to_string()).unwrap();
+    let kinds = vec![ely::store::Kind::User { text: "once".into(), files: Vec::new(), turn: Some(1), joined: false, item: None }, ely::store::Kind::Status { status: ely::store::Status::Running, turn: Some(1) }];
+    ely::store::Thread::open(&home.join("main.jsonl")).unwrap().append_all(kinds).unwrap();
+    let meta = json!({"id": A, "dir": project, "agent": "runner", "title": "t", "status": "running", "created": due - 40_000, "active": at - 30_000, "turns": 1, "pending": ["once"], "automation": B, "due": due});
+    fs::write(home.join("session.json"), meta.to_string()).unwrap();
+
+    let mut client = Client::connect(start(&after).await).await;
+    sessions_until(&mut client, |l| l.iter().any(|m| m["id"] == A && m["status"] != "running")).await;
+    let start = Instant::now();
+    let entry = loop {
+        let list = client.ok("automations.list", Value::Null).await;
+        let entry = list.as_array().unwrap().iter().find(|e| e["automation"]["id"] == B).unwrap().clone();
+        if list.as_array().unwrap().iter().all(|e| e["automation"]["enabled"] == false) || start.elapsed() > WAIT {
+            break entry;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let list = sessions_until(&mut client, |l| l.iter().all(|m| m["status"] != "running")).await;
+    let events = crate::thread(&mut client, A, "main").await;
+    drop(client);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!((runs(&list, B).len(), runs(&list, &other).len()), (1, 2), "{list:?}");
+    assert_eq!(entry["automation"]["enabled"], false, "the run is recorded: {entry}");
+    assert_eq!(events.iter().filter(|e| e["type"] == "text").count(), 1, "the session the last Core opened went on: {events:?}");
+}

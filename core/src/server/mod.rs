@@ -262,6 +262,7 @@ impl Core {
         let file = home::write_core_file(dir, addr.port(), &self.token)?;
         info!(%addr, file = %file.display(), "listening");
         self.sessions.resume();
+        tokio::spawn(Sessions::rest(Arc::downgrade(&self.sessions)));
         Ok(listener)
     }
 

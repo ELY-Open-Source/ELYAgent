@@ -57,10 +57,14 @@ pub struct Permit {
     pub name: String,
     #[ts(type = "\"allow_once\" | \"allow_always\" | \"reject_once\" | \"reject_always\"")]
     pub kind: PermissionOptionKind,
-    /// Set on the option Ely adds: it allows this kind of request for the rest of the session and tells the agent only this once.
+    /// Set on the option Ely adds: it allows what `covers` names, or files in the session's folder, for the rest of the session and tells the agent only this once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub scope: Option<Scope>,
+    /// With `scope`, what it covers: the programs of a command or the host of a page; absent for files in the session's folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub covers: Vec<String>,
 }
 
 /// How far an option Ely adds reaches.

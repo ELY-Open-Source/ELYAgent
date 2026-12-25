@@ -50,6 +50,7 @@
     }
   },
   "retry_at": 18446744073709551615,
+  "limit_wait": true,
   "permission": "ask",
   "permits": [
     "p"
@@ -98,6 +99,14 @@
   "failures": 4294967295,
   "limited": 18446744073709551615,
   "resume_at": 18446744073709551615,
+  "allowed": [
+    {
+      "kind": "execute",
+      "items": [
+        "ls"
+      ]
+    }
+  ],
   "away": [
     {
       "mode": "m",
@@ -131,6 +140,10 @@
   ],
   "pending_seq": 18446744073709551615,
   "resume": true,
+  "resumes": 4294967295,
+  "cut_at": 18446744073709551615,
+  "due": 18446744073709551615,
+  "own": true,
   "turns": 18446744073709551615,
   "git_dir": "g",
   "old_git_dirs": [

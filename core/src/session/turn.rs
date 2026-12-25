@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -53,13 +54,39 @@ struct TurnEnd {
     plan_ready: bool,
 }
 
-/// A start that failed after session.json took its messages and could not be put back; their attachments stay for the restart.
+/// A start or a queued message that failed after session.json took it and could not be put back; their attachments stay for the restart.
 #[derive(Debug)]
 struct Unrestored;
 
 impl std::fmt::Display for Unrestored {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("session.json still lists the message; its attachments are kept")
+    }
+}
+
+/// The error of a save or an append that failed with `e`, once `restored` has put session.json back: a save can fail after the new file is in place.
+pub(super) fn restore(id: &str, restored: anyhow::Result<()>, e: anyhow::Error) -> anyhow::Error {
+    let Err(r) = restored else { return e };
+    error!(session = %id, error = %format!("{r:#}"), "cannot restore session.json after a failure");
+    e.context(Unrestored)
+}
+
+impl Live {
+    /// Ends the wait of a delayed turn; a restart before its first event counts from now.
+    pub(super) fn wake(&mut self, root: &Path) {
+        self.delayed = false;
+        if self.meta.retry_at.is_none() {
+            return;
+        }
+        (self.meta.retry_at, self.meta.limit_wait) = (None, false);
+        let saved = now().and_then(|at| {
+            self.meta.active = at;
+            save(root, &self.meta)
+        });
+        if let Err(e) = saved {
+            error!(session = %self.meta.id, error = %format!("{e:#}"), "cannot save retry wakeup");
+        }
+        self.publish_meta();
     }
 }
 
@@ -83,7 +110,7 @@ impl Sessions {
             self.start(&mut live, id, vec![message.clone()], Duration::ZERO, Origin::User, &[])
         })();
         match &result {
-            Err(SessionError::Store(e)) if e.downcast_ref::<Unrestored>().is_some() => warn!(session = %id, "attachments of a failed start kept: session.json still lists them"),
+            Err(SessionError::Store(e)) if e.downcast_ref::<Unrestored>().is_some() => warn!(session = %id, "attachments of a failed send kept: session.json may still list them"),
             Err(_) => attach::discard(&self.root.join(id), &[message]),
             Ok(()) => {}
         }
@@ -104,8 +131,15 @@ impl Sessions {
         let before = session.meta.clone();
         let active = now().map_err(SessionError::Store)?;
         let retry_at = (!delay.is_zero()).then(|| active.saturating_add(delay.as_millis() as u64));
-        let mut meta = Meta { status: Status::Running, retry_at, active, ..before.clone() };
-        (meta.run.pending, meta.run.resume, meta.run.resume_at) = (messages.clone(), false, None);
+        let limit_wait = retry_at.is_some() && origin != Origin::User && before.run.limited.is_some();
+        let mut meta = Meta { status: Status::Running, retry_at, limit_wait, active, ..before.clone() };
+        meta.run.pending = messages.clone();
+        meta.run.own = match origin {
+            Origin::User => false,
+            Origin::Goal => true,
+            Origin::Retry => before.run.own,
+        };
+        meta.begin(&before, origin);
         meta.queue.retain(|q| !take.contains(&q.id));
         meta.attention = None;
         meta.run.stopped = false;
@@ -123,7 +157,9 @@ impl Sessions {
         if origin != Origin::Goal {
             meta.run.remote = messages.iter().any(|m| m.remote);
         }
-        save(&self.root, &meta).map_err(SessionError::Store)?;
+        if let Err(e) = save(&self.root, &meta) {
+            return Err(SessionError::Store(restore(id, save(&self.root, &before), e)));
+        }
         let raw_text = messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
         let files: Vec<Attached> = messages.iter().flat_map(|m| m.files.iter().cloned()).collect();
         let turn_prompt = TurnPrompt {
@@ -143,13 +179,7 @@ impl Sessions {
         kinds.push(Kind::Status { status: Status::Running, turn: Some(number) });
         let events = match session.thread.append_all(kinds) {
             Ok(events) => events,
-            Err(e) => {
-                if let Err(r) = save(&self.root, &before) {
-                    error!(session = %id, error = %format!("{r:#}"), "cannot restore session.json after a failed start");
-                    return Err(SessionError::Store(e.context(Unrestored)));
-                }
-                return Err(SessionError::Store(e));
-            }
+            Err(e) => return Err(SessionError::Store(restore(id, save(&self.root, &before), e))),
         };
         session.meta = meta;
         session.sent.extend(take.iter().filter(|t| session.sending.contains(*t)).cloned());
@@ -162,21 +192,14 @@ impl Sessions {
         let (sessions, owned) = (self.clone(), id.to_owned());
         let inner = tokio::spawn(async move {
             if let Some(at) = retry_at {
-                wait_until(&owned, at).await;
+                wait_until(&owned, at, delay).await;
                 let mut live = sessions.lock();
                 if let Some(s) = live.get_mut(&owned)
                     && !s.stopping
                     && !s.deleting
                     && s.turn.as_ref().map(|(m, _)| *m) == Some(n)
                 {
-                    s.delayed = false;
-                    if s.meta.retry_at.is_some() {
-                        s.meta.retry_at = None;
-                        if let Err(e) = save(&sessions.root, &s.meta) {
-                            error!(session = %owned, error = %format!("{e:#}"), "cannot save retry wakeup");
-                        }
-                        s.publish_meta();
-                    }
+                    s.wake(&sessions.root);
                 }
             }
             sessions.turn(owned, n, raw_text, files, turn_prompt).await
@@ -339,6 +362,9 @@ impl Sessions {
             return;
         }
         session.turn = None;
+        if let Some(agent) = &session.agent {
+            agent.touch();
+        }
         session.delayed = false;
         if let Err(e) = session.close_asks(Resolution::Cancelled) {
             error!(session = %id, turn = n, error = %format!("{e:#}"), "cannot record unanswered permission requests");
@@ -488,7 +514,7 @@ impl Sessions {
                 s.save_meta(&self.root, &meta, false)?;
                 s.meta = meta;
             }
-            agent.conn.set_policy(&agent.session, s.meta.permission.policy());
+            agent.conn.set_policy(&agent.session, s.meta.permission.policy(), &s.meta.run.allowed);
             let (brief, brief_gen) = (s.meta.run.brief, s.brief_gen);
             let notes: Vec<String> = brief.text().map(str::to_owned).into_iter().chain(prompt_meta.rewound.map(Rewound::text)).collect();
             let text = match prompt_meta.retry {
@@ -815,19 +841,20 @@ fn compose_prompt(preface: Option<&str>, text: &str, notes: &[String]) -> String
     out
 }
 
-/// Sleeps until the wall clock reaches `at` (Unix ms), waking each minute so time the machine spent suspended counts.
-async fn wait_until(id: &str, at: u64) {
+/// Sleeps until the wall clock reaches `at` (Unix ms), waking each minute so time the machine spent suspended counts, but no longer than `delay` when that clock is set back.
+pub(super) async fn wait_until(id: &str, at: u64, delay: Duration) {
+    let began = Instant::now();
     loop {
         let left = match now() {
-            Ok(now) => at.saturating_sub(now),
+            Ok(now) => Duration::from_millis(at.saturating_sub(now)).min(delay.saturating_sub(began.elapsed())),
             Err(e) => {
                 error!(session = %id, error = %format!("{e:#}"), "cannot read the clock for a delayed turn; starting it now");
                 return;
             }
         };
-        if left == 0 {
+        if left.is_zero() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(left).min(Duration::from_secs(60))).await;
+        tokio::time::sleep(left.min(Duration::from_secs(60))).await;
     }
 }

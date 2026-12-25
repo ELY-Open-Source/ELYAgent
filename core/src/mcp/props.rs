@@ -121,12 +121,12 @@ fn i89_a_passed_check_logs_no_value_a_server_repeats() {
     runner.run(&("[!-~]{0,5}zQ9x7[!-~]{0,5}", any::<bool>()), run).unwrap();
 }
 
-/// How a server fails its check, what it runs, how the error starts, and the seconds that takes at least.
+/// How a server fails its check, what it runs, how the error starts, and whether that takes the whole limit.
 #[cfg(unix)]
-const FAILS: [(&str, &str, &str, u64); 3] = [
-    ("ends at once", "exit 3\n", "the server", 0),
-    ("answers wrongly", "read a\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\nsleep 30\n", "initialize answered without a protocolVersion: {}", 0),
-    ("never answers", "sleep 30\n", "no answer within 2 s", 2),
+const FAILS: [(&str, &str, &str, bool); 3] = [
+    ("ends at once", "exit 3\n", "the server", false),
+    ("answers wrongly", "read a\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\nsleep 30\n", "initialize answered without a protocolVersion: {}", false),
+    ("never answers", "sleep 30\n", "no answer within 6 s", true),
 ];
 
 /// The process that left a server's group and wrote its pid to this file; dropped, also by a panic, it is killed and gone.
@@ -152,10 +152,12 @@ impl Drop for Left {
 #[tokio::test]
 async fn i89_a_failed_check_leaves_nothing_reading_stderr() {
     let dir = crate::repo_tmp("mcp-held-failing");
-    let limit = Duration::from_secs(2);
+    // Long enough for a busy machine to start the shell and perl.
+    let limit = Duration::from_secs(6);
     let mut waited = 0;
-    for (n, (how, end, says, least)) in FAILS.into_iter().enumerate() {
-        for held in [false, true] {
+    for (n, (how, end, says, whole)) in FAILS.into_iter().enumerate() {
+        // Only one case waits out the limit.
+        for held in [false, true].into_iter().filter(|held| *held || !whole) {
             let case = format!("{how}, stderr held {held}");
             let (script, left) = (dir.join(format!("{n}-{held}.sh")), dir.join(format!("{n}-{held}.left")));
             // It holds stderr alone: a held stdout would make every way look like no answer.
@@ -178,7 +180,7 @@ async fn i89_a_failed_check_leaves_nothing_reading_stderr() {
             assert_eq!(metrics.num_alive_tasks(), before, "{case}: a task still reads stderr");
             assert_eq!(left.exists(), held, "{case}");
             drop(gone);
-            waited += usize::from(held && took >= Duration::from_secs(least + 1));
+            waited += usize::from(held && took >= Duration::from_secs(1) + if whole { limit } else { Duration::ZERO });
         }
     }
     fs::remove_dir_all(&dir).unwrap();

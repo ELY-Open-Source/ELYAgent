@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -9,11 +10,14 @@ use tracing::{debug, error, info, warn};
 use ts_rs::TS;
 
 use super::disk::{META, save};
-use super::{Live, Meta, Note, SessionError, Sessions, TITLE_MAX, Working, close};
+use super::{Agent, Live, Meta, Note, SessionError, Sessions, TITLE_MAX, Working, close};
 use crate::acp::{AcpError, OPEN};
 use crate::protocol::{Followup, Pr, Update};
 use crate::store::Status;
 
+/// How long an agent nobody uses is kept, and how often that is looked at.
+pub(super) const REST_AFTER: Duration = Duration::from_secs(30 * 60);
+const REST_LOOK: Duration = Duration::from_secs(60);
 /// Runs of one automation kept; older ended, unpinned runs are deleted.
 const RUNS: usize = 20;
 /// What the read-only fork is asked after the first turn.
@@ -50,10 +54,51 @@ pub(super) fn after_restart(status: Status, meta: &Meta) -> Option<Attention> {
     }
 }
 
+impl Live {
+    /// The main agent when nothing uses it and nothing has for long.
+    fn idle_agent(&self) -> Option<Arc<Agent>> {
+        let agent = self.agent.as_ref()?;
+        if self.turn.is_some() || self.asking || !self.asks.is_empty() || !self.offers.is_empty() || self.deleting {
+            return None;
+        }
+        agent.rested().then(|| agent.clone())
+    }
+}
+
 impl Sessions {
     /// The session's metadata.
     pub fn meta(&self, id: &str) -> Result<Meta, SessionError> {
         self.lock().get(id).filter(|s| !s.deleting).map(|s| s.meta.clone()).ok_or_else(|| SessionError::NotFound(id.to_owned()))
+    }
+
+    /// Ends agents nobody has used for REST_AFTER, looking every minute until the sessions are gone; the next message resumes the session in a new one.
+    pub async fn rest(sessions: Weak<Self>) {
+        loop {
+            tokio::time::sleep(REST_LOOK).await;
+            let Some(this) = sessions.upgrade() else { return };
+            let ids: Vec<String> = this.lock().keys().cloned().collect();
+            for id in ids {
+                this.rest_one(&id).await;
+            }
+        }
+    }
+
+    async fn rest_one(self: &Arc<Self>, id: &str) {
+        let (link, seats) = {
+            let mut live = self.lock();
+            let Some(s) = live.get_mut(id).filter(|s| !s.deleting) else { return };
+            (s.idle_agent().map(|_| s.link.clone()), s.rested_seats())
+        };
+        for (role, agent) in seats {
+            tokio::spawn(self.clone().end_seat(id.to_owned(), role, agent));
+        }
+        // Held by an agent starting or closing: the next look comes in a minute.
+        let Some(_held) = link.as_ref().and_then(|l| l.try_lock().ok()) else { return };
+        let agent = self.lock().get(id).and_then(Live::idle_agent);
+        if let Some(agent) = agent {
+            self.end_agent(id, &agent).await;
+            info!(session = %id, "idle agent ended; the next message resumes the session");
+        }
     }
 
     /// Once a run of a still saved automation has neither a turn nor a follow-up: ends its agent process, then deletes the automation's idle, unpinned runs beyond the newest RUNS, rank and saved automation checked as each deletion begins; a deleted automation's runs are left as plain sessions.

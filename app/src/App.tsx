@@ -367,6 +367,7 @@ function App(props: { prefs: PrefsStore }) {
         events={current.events}
         status={() => session()?.status ?? null}
         retryAt={() => session()?.retry_at ?? null}
+        limitWait={() => session()?.limit_wait}
         onOpen={(role) => openConsult(sel, role)}
         turnDiff={(turn) => changed.read(sel, turn).then((r) => r.text)}
         online={online}

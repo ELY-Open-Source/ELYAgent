@@ -6,6 +6,10 @@ import type { PermitScope } from "./PermitScope";
  */
 export type Permit = { id: string, name: string, kind: "allow_once" | "allow_always" | "reject_once" | "reject_always", 
 /**
- * Set on the option Ely adds: it allows this kind of request for the rest of the session and tells the agent only this once.
+ * Set on the option Ely adds: it allows what `covers` names, or files in the session's folder, for the rest of the session and tells the agent only this once.
  */
-scope?: PermitScope, };
+scope?: PermitScope, 
+/**
+ * With `scope`, what it covers: the programs of a command or the host of a page; absent for files in the session's folder.
+ */
+covers?: Array<string>, };

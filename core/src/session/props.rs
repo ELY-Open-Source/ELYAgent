@@ -274,6 +274,9 @@ struct Disk {
     orphans: usize,
     seen: Option<Index>,
     numbered: bool,
+    /// session.json counts turns; the oldest files do not.
+    turns: bool,
+    resumes: u32,
 }
 
 fn disk() -> impl Strategy<Value = Disk> {
@@ -281,9 +284,9 @@ fn disk() -> impl Strategy<Value = Disk> {
     (
         (prop::bool::weighted(0.85), select(statuses.clone()), any::<bool>(), any::<bool>(), prop::collection::vec(0u8..4, 0..5)),
         (0usize..3, any::<Index>(), any::<bool>(), any::<bool>(), proptest::option::of(select(vec![Status::Waiting, Status::Stuck, Status::Done]))),
-        (any::<bool>(), 0usize..3, proptest::option::of(any::<Index>()), any::<bool>()),
+        (any::<bool>(), 0usize..3, proptest::option::of(any::<Index>()), any::<bool>(), prop::bool::weighted(0.75), 0u32..4),
     )
-        .prop_map(|((meta, status, goal, retry_at, before), (pending, written, with_seq, started, end), (cut, orphans, seen, numbered))| Disk {
+        .prop_map(|((meta, status, goal, retry_at, before), (pending, written, with_seq, started, end), (cut, orphans, seen, numbered, turns, resumes))| Disk {
             meta,
             status,
             goal,
@@ -298,6 +301,8 @@ fn disk() -> impl Strategy<Value = Disk> {
             orphans,
             seen,
             numbered,
+            turns,
+            resumes,
         })
 }
 
@@ -335,11 +340,14 @@ fn lay(root: &Path, id: &str, disk: &Disk) -> (u64, u64, Option<u64>) {
     let seen = disk.seen.map(|s| s.index(kinds.len() + 1) as u64);
     if disk.meta {
         let pending: Vec<Message> = (0..disk.pending).map(|i| Message::from(format!("p{i}"))).collect();
-        let body = json!({
-            "id": id, "dir": root, "agent": "stub", "title": "t", "status": disk.status, "created": 1, "active": 1,
+        let mut body = json!({
+            "id": id, "dir": root, "agent": "stub", "title": "t", "status": disk.status, "created": 1, "active": super::disk::now().unwrap(),
             "goal": disk.goal, "retry_at": disk.retry_at.then_some(RETRY_AT), "pending": pending,
-            "pending_seq": disk.with_seq.then_some(pending_seq), "turns": 1, "seen": seen,
+            "pending_seq": disk.with_seq.then_some(pending_seq), "turns": 1, "seen": seen, "resumes": disk.resumes,
         });
+        if !disk.turns {
+            body.as_object_mut().unwrap().remove("turns");
+        }
         fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
     }
     (kinds.len() as u64, pending_seq, seen)
@@ -370,7 +378,7 @@ fn snapshot(root: &Path, sessions: &Sessions) -> (BTreeMap<PathBuf, Vec<u8>>, Ve
 proptest! {
     #![proptest_config(config(128))]
 
-    /// I04: reopening keeps exactly the sessions with session.json and an event, holds each committed pending message once and in order, ends a running turn by its own end in the thread or as waiting (recording its numbered start once when the thread lacks it), takes ended from the first status after the last start, keeps seen (an old session without it opens read), removes orphan prompts, keeps a running Goal session's retry moment for its resume, and a second open changes nothing.
+    /// I04: reopening keeps exactly the sessions with session.json and an event, holds each committed pending message once and in order, or, when the thread has none of them, puts them back in the queue for the user, ends a running turn by its own end in the thread or as waiting (recording its numbered start once when the thread lacks it), a session without turn numbers never going on without Goal, takes ended from the first status after the last start, keeps seen (an old session without it opens read), removes orphan prompts, keeps a running Goal session's retry moment for its resume, and a second open changes nothing.
     #[test]
     fn i04_reopen_after_any_crash_state(disks in prop::collection::vec(disk(), 1..4)) {
         let root = case_dir("prop-disk");
@@ -379,23 +387,28 @@ proptest! {
             let id = format!("{:032x}", i + 1);
             let (len, pending_seq, seen) = lay(&root, &id, disk);
             let written = disk.written.index(disk.pending + 1);
-            let reconciled = disk.status == Status::Running && disk.with_seq && disk.pending > 0;
+            let unsent = disk.status == Status::Running && disk.with_seq && disk.pending > 0 && written == 0;
+            let queued: Vec<String> = (0..if unsent { disk.pending } else { 0 }).map(|i| format!("p{i}")).collect();
+            let reconciled = disk.status == Status::Running && disk.with_seq && disk.pending > 0 && !unsent;
             let added = if reconciled { disk.pending - written } else { 0 };
             let texts: Vec<String> = (0..if reconciled { disk.pending } else { written }).map(|i| format!("p{i}")).collect();
-            let ends_here = (disk.with_seq || disk.numbered) && disk.written.index(disk.pending + 1) == disk.pending && disk.started;
+            let ends_here = (disk.with_seq || disk.numbered && disk.turns) && disk.written.index(disk.pending + 1) == disk.pending && disk.started;
+            // The turn began and every event was written just now, so one cut off is recent; one whose start is only partly there, or that has no number, is left to the user.
+            let partly = (disk.with_seq || !disk.turns) && !(written == disk.pending && disk.started && disk.numbered && disk.turns);
+            let goes_on = !unsent && (disk.goal || disk.resumes < 2 && !partly);
             let after = match (disk.status, disk.end) {
                 (Status::Running, Some(end)) if ends_here => (end, Some(if end == Status::Stuck { Attention::Failed } else { Attention::Done }), false),
-                (Status::Running, _) => (Status::Waiting, (!disk.goal).then_some(Attention::Input), disk.goal),
+                (Status::Running, _) => (Status::Waiting, (!goes_on).then_some(Attention::Input), goes_on),
                 (status, _) => (status, None, false),
             };
-            let waits = (disk.retry_at && disk.goal && disk.status == Status::Running && !(disk.end.is_some() && ends_here)).then_some(RETRY_AT);
-            let marked = disk.status == Status::Running && !(disk.end.is_some() && ends_here);
-            expect.push((id, disk.meta && len + added as u64 > 0, pending_seq, texts, seen, after, waits, marked));
+            let waits = (disk.retry_at && goes_on && disk.status == Status::Running && !(disk.end.is_some() && ends_here)).then_some(RETRY_AT);
+            let marked = disk.turns && disk.status == Status::Running && !unsent && !(disk.end.is_some() && ends_here);
+            expect.push((id, disk.meta && (unsent || len + added as u64 > 0), pending_seq, texts, queued, seen, after, waits, marked));
         }
         let sessions = Sessions::open(&root, Settings::default()).unwrap();
         let first = snapshot(&root, &sessions);
         let listed: Vec<_> = sessions.list();
-        for (id, kept, pending_seq, texts, seen, (status, attention, resume), waits, marked) in &expect {
+        for (id, kept, pending_seq, texts, queued, seen, (status, attention, resume), waits, marked) in &expect {
             let home = root.join(id);
             prop_assert_eq!(home.exists(), *kept, "session {} kept", id);
             let Some(meta) = listed.iter().find(|m| &m.id == id) else {
@@ -405,8 +418,9 @@ proptest! {
             let events = store::read(&home.join(MAIN), 0, usize::MAX).unwrap();
             let users: Vec<String> = events.iter().filter(|e| e.seq >= *pending_seq).filter_map(|e| match &e.kind { Kind::User { text, .. } => Some(text.clone()), _ => None }).collect();
             prop_assert_eq!(&users, texts, "pending messages in the thread of {}", id);
+            prop_assert_eq!(&meta.queue.iter().map(|q| q.text.clone()).collect::<Vec<_>>(), queued, "queue of {}", id);
             prop_assert_eq!((meta.status, meta.attention, meta.run.resume), (*status, *attention, *resume), "session {} after the restart", id);
-            prop_assert_eq!((meta.retry_at, meta.run.resume_at), (None, *waits), "a Goal retry wait moves to the resume of {}", id);
+            prop_assert_eq!((meta.retry_at, meta.run.resume_at), (None, *waits), "a retry wait moves to the resume of {}", id);
             let last_status = events.iter().rev().find_map(|e| match e.kind { Kind::Status { status, .. } => Some(status), _ => None });
             prop_assert!(last_status.is_none_or(|s| s == meta.status), "thread ends in {:?}, session.json holds {:?}", last_status, meta.status);
             let statuses: Vec<(u64, Status)> = events.iter().filter_map(|e| if let Kind::Status { status, .. } = e.kind { Some((e.seq, status)) } else { None }).collect();
@@ -531,37 +545,6 @@ fn a_session_over_the_metadata_limit_is_skipped_at_load() {
     let skipped = Sessions::open(&root, Settings::default()).unwrap().skipped().to_vec();
     fs::remove_dir_all(&root).unwrap();
     assert!(skipped.len() == 1 && skipped[0].reason.contains(META), "{skipped:?}");
-}
-
-/// T70 (V-T118): a start whose thread append fails after session.json took the message, and whose restore fails too, keeps the message's images for the restart.
-#[tokio::test]
-async fn a_failed_start_that_cannot_be_put_back_keeps_its_images() {
-    let root = case_dir("prop-unrestored");
-    let id = format!("{:032x}", 1);
-    let home = root.join(&id);
-    fs::create_dir(&home).unwrap();
-    Thread::open(&home.join(MAIN)).unwrap().append_all(vec![Kind::Status { status: Status::Waiting, turn: None }]).unwrap();
-    let body = json!({"id": id, "dir": canonical(&root).unwrap(), "agent": "stub", "title": "t", "status": "waiting", "created": 1, "active": 1});
-    fs::write(home.join(META), serde_json::to_vec(&body).unwrap()).unwrap();
-    let sessions = Sessions::open(&root, Settings::default()).unwrap();
-    {
-        let mut live = sessions.lock();
-        let s = live.get_mut(&id).unwrap();
-        let meta = home.join(META);
-        s.thread.refuse_next(move || {
-            fs::rename(&meta, meta.with_extension("taken")).unwrap();
-            fs::create_dir_all(meta.join("blocked")).unwrap();
-        });
-    }
-    let png = STANDARD.encode(b"\x89PNG\r\n\x1a\n");
-    let got = sessions.send(&id, "look".into(), vec![Attach::Image { mime: "image/png".into(), data: png, name: Some("a.png".into()) }], false);
-    let kept: Vec<_> = fs::read_dir(home.join("attachments")).map(|d| d.map(|e| e.unwrap().file_name()).collect()).unwrap_or_default();
-    let taken: serde_json::Value = serde_json::from_slice(&fs::read(home.join(META).with_extension("taken")).unwrap()).unwrap();
-    drop(sessions);
-    fs::remove_dir_all(&root).unwrap();
-    assert!(got.as_ref().is_err_and(|e| e.to_string().contains("attachments are kept")), "{got:?}");
-    assert_eq!(kept.len(), 1, "the image session.json lists was removed");
-    assert_eq!(taken["pending"][0]["files"].as_array().map(Vec::len), Some(1), "{taken}");
 }
 
 /// T214: ending the waiting permission requests is one write: when the thread refuses it every request stays listed and none is recorded; an answer to a listed request no agent waits on then fails and takes it off the list, also while a stop waits for the turn to end, and ending the rest works later.

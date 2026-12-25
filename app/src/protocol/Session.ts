@@ -58,7 +58,11 @@ context?: Window | null,
 /**
  * Unix milliseconds when Goal's next try starts, while status is Running only to wait out a retry delay or a usage limit.
  */
-retry_at?: number, permission?: Permission, 
+retry_at?: number, 
+/**
+ * `retry_at` is when the agent's usage limit ends, not a retry of a failure.
+ */
+limit_wait?: boolean, permission?: Permission, 
 /**
  * Ids of forwarded permission requests waiting for `session.permit`.
  */

@@ -240,7 +240,11 @@ async fn a_restart_ends_a_retry_by_its_number_and_skips_goal_switch_statuses() {
         m.remove("pending_seq");
         m.remove("ended");
     });
-    let next = lines(&home(&unstarted.id).join("main.jsonl")).len() as u64 + 1;
+    // Its message reached the thread, its start did not.
+    let mut thread = lines(&home(&unstarted.id).join("main.jsonl"));
+    let next = thread.len() as u64 + 1;
+    thread.push(serde_json::json!({"seq": next, "at": thread[0]["at"], "type": "user", "text": "again", "turn": 2}));
+    rewrite(&home(&unstarted.id).join("main.jsonl"), &thread);
     edit_meta(&home(&unstarted.id), |m| {
         m.insert("status".into(), "running".into());
         m.insert("pending".into(), serde_json::json!(["again"]));
@@ -444,9 +448,9 @@ async fn a_plan_mode_option_that_resets_the_model_does_not_loop() {
     assert!(thread.contains("stub: hi `leave to build` [cfg: m2/medium] [mode: plan]") && thread.contains("stub: again [cfg: m2/medium] [mode: plan]"), "{thread}");
 }
 
-/// T67: a new agent process clears the old one's commands and context and pushes that at once, while its first turn still runs.
+/// A new agent process that resumes the session leaves the commands and context shown until it reports its own.
 #[tokio::test]
-async fn a_new_agent_pushes_its_cleared_commands_while_the_turn_runs() {
+async fn a_resumed_session_never_shows_its_commands_gone() {
     let root = workdir("life-keep-push");
     let project = root.join("project");
     let load = root.join("load");
@@ -465,7 +469,7 @@ async fn a_new_agent_pushes_its_cleared_commands_while_the_turn_runs() {
     let mut notes = sessions.subscribe();
     sessions.send(&meta.id, "again".into(), Vec::new(), false).unwrap();
     settled(&sessions, &meta.id).await;
-    let mut cleared = false;
+    let (mut cleared, mut seen) = (false, 0);
     loop {
         let note = match notes.try_recv() {
             Ok(note) => note,
@@ -473,13 +477,14 @@ async fn a_new_agent_pushes_its_cleared_commands_while_the_turn_runs() {
             Err(_) => break,
         };
         if let ely::session::Note::Session { id, meta: Some(m) } = note {
-            cleared |= id == meta.id && m.status == Status::Running && m.commands.is_empty() && m.context.is_none();
+            seen += usize::from(id == meta.id);
+            cleared |= id == meta.id && (m.commands.is_empty() || m.context.is_none());
         }
     }
     sessions.delete(&meta.id).await.unwrap();
     idle(&sessions).await;
     std::fs::remove_dir_all(&root).unwrap();
-    assert!(cleared, "no running session note showed the old agent's commands cleared");
+    assert!(!cleared && seen > 1, "{seen} notes");
 }
 
 /// T144: an agent that exits between turns is resumed in a new process by the next message, which the old connection would fail with "send failed because receiver is gone".

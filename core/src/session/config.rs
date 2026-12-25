@@ -244,7 +244,7 @@ pub(super) async fn open_session(
     servers: Vec<McpServer>,
 ) -> (Result<Opened, AcpError>, Option<Vec<SessionConfigOption>>) {
     let session = match acp {
-        Some(acp) => conn.load_session(acp, dir, policy, modes, servers).await,
+        Some(id) => acp::within(acp::OPEN, "session/load", conn.load_session(id, dir, policy, modes, servers)).await,
         None => conn.new_session(dir, policy, modes, servers).await,
     };
     let session = match session {
@@ -547,11 +547,14 @@ impl Sessions {
             let current = s.meta.level.clone();
             return Err(SessionError::Agent(AcpError::ConfigRejected { id: "thought_level".to_owned(), value: "default".to_owned(), current }.into()));
         }
-        let meta = Meta { model, level, permission, ..s.meta.clone() };
+        let mut meta = Meta { model, level, permission, ..s.meta.clone() };
+        if permission != s.meta.permission {
+            meta.run.allowed.clear();
+        }
         s.save_meta(&self.root, &meta, false).map_err(SessionError::Store)?;
         s.meta = meta;
         if let Some(agent) = &s.agent {
-            agent.conn.set_policy(&agent.session, permission.policy());
+            agent.conn.set_policy(&agent.session, permission.policy(), &s.meta.run.allowed);
         }
         s.publish_meta();
         info!(session = %id, model = ?s.meta.model, level = ?s.meta.level, ?permission, rev = ?s.meta.rev, "session config updated");
@@ -580,6 +583,9 @@ impl Sessions {
         let recorded = agent.conn.permit(&agent.session, ask, option, answers, |kept| s.record(chosen(kept))).map_err(|e| SessionError::Agent(e.into()))?;
         let mut meta = s.meta.clone();
         meta.permits.retain(|p| p != ask);
+        if option == acp::SESSION {
+            meta.run.allowed = agent.conn.allowed(&agent.session);
+        }
         if recorded.is_err() {
             meta.run.chosen.insert(ask.to_owned(), option.to_owned());
         }
@@ -727,19 +733,23 @@ impl Sessions {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).usable(&meta.agent, meta.model.as_deref())
     }
 
-    /// Stores the agent and its ACP session id and clears the previous agent's commands and context; false when the session is gone or startup was cancelled. The agent is installed only after the save succeeds.
+    /// Stores the agent and its ACP session id; the commands and context of the last process stay until this one reports its own, unless it holds another ACP session; false when the session is gone or startup was cancelled. The agent is installed only after the save succeeds.
     fn keep(&self, id: &str, epoch: u64, agent: &Arc<Agent>) -> anyhow::Result<bool> {
         let mut live = self.lock();
         let Some(s) = live.get_mut(id).filter(|s| !s.deleting && !s.stopping && *s.cancel_connect.borrow() == epoch) else { return Ok(false) };
-        let stale = !s.meta.commands.is_empty() || s.meta.context.is_some() || !s.meta.permits.is_empty();
+        let moved = s.meta.acp.as_deref() != Some(agent.session.as_str());
+        let stale = !s.meta.permits.is_empty() || moved && (!s.meta.commands.is_empty() || s.meta.context.is_some());
         s.close_asks(Resolution::Cancelled).context("close the previous agent's permission requests")?;
-        agent.conn.set_policy(&agent.session, s.meta.permission.policy());
+        agent.conn.set_policy(&agent.session, s.meta.permission.policy(), &s.meta.run.allowed);
         let (default_model, defaults) = {
             let applied = agent.applied.lock().unwrap_or_else(|e| e.into_inner());
             (applied.default_model.clone(), applied.default_levels.clone())
         };
-        if stale || s.meta.acp.as_deref() != Some(agent.session.as_str()) || s.meta.run.default_levels != defaults || s.meta.run.default_model != default_model || s.meta.run.away != agent.home.away {
-            let mut meta = Meta { acp: Some(agent.session.clone()), commands: Vec::new(), context: None, ..s.meta.clone() };
+        if stale || moved || s.meta.run.default_levels != defaults || s.meta.run.default_model != default_model || s.meta.run.away != agent.home.away {
+            let mut meta = Meta { acp: Some(agent.session.clone()), ..s.meta.clone() };
+            if moved {
+                (meta.commands, meta.context) = (Vec::new(), None);
+            }
             meta.run.default_levels = defaults;
             meta.run.default_model = default_model;
             meta.run.away = agent.home.away.clone();

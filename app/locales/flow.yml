@@ -299,12 +299,12 @@ flow.idle.other:
 composer.context.compact:
   en: "Compact context"
   zh-CN: "压缩上下文"
-composer.permit.session:
-  en: "Allow for session"
-  zh-CN: "本会话始终允许"
-flow.resumed:
-  en: "Resumed after restart"
-  zh-CN: "重启后已继续"
+composer.permit.session.covers:
+  en: "Allow for session: %{what}"
+  zh-CN: "本会话始终允许：%{what}"
+composer.permit.session.files:
+  en: "Allow for session in this folder"
+  zh-CN: "本会话在此文件夹内始终允许"
 flow.limit.waiting:
   en: "Limit reached, resuming in %{t}"
   zh-CN: "额度已用完，%{t} 后继续"

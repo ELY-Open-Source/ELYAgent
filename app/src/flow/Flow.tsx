@@ -58,8 +58,10 @@ export type FlowProps = {
   partly?: () => boolean;
   /** Undoes the last rewind. */
   onUndo?: () => Promise<void>;
-  /** Unix milliseconds of Goal's next try while it waits out a retry delay or a usage limit; shown under the live retry divider. */
+  /** Unix milliseconds of the next try while the session waits out a retry delay or a usage limit; shown under the live retry divider. */
   retryAt?: () => number | null;
+  /** That wait is for a usage limit; a Core from before it was told never says so. */
+  limitWait?: () => boolean | undefined;
   /** Reads the thread's user messages after a seq; the desktop shows a mark for each at the right edge. */
   readTurns?: (after: number) => Promise<Turns>;
   /** Brings an event into `events`, starting them there when it is not held; false when it could not, and null calls off one on its way. */
@@ -659,7 +661,7 @@ export function Flow(props: FlowProps) {
               {kind() === "calls" ? <CallsBlock line={block as () => Calls} onToggle={() => void hold(block().key, () => toggles.toggleLine(block() as Calls, (block() as Calls).calls.flatMap((c) => subs(inside(), c))))} /> : null}
               {kind() === "worked" ? <WorkedRow line={block as () => Worked} toggles={toggles} onToggle={() => void hold(block().key, () => (toggles.open().has(block().key) ? toggles.set("open", block().key, false) : toggles.opened(block().key)))} /> : null}
               {kind() === "retry" && index() > 0 ? <View testID={block().key} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: 1, backgroundColor: token("border") }} /> : null}
-              {kind() === "retry" && inLive(index()) && props.retryAt?.() != null ? <RetryWait at={props.retryAt!()!} /> : null}
+              {kind() === "retry" && inLive(index()) && props.retryAt?.() != null ? <RetryWait at={() => props.retryAt!() ?? 0} limit={() => props.limitWait?.() === true} /> : null}
               {kind() === "plan" ? <PlanCard block={block as BlockOf<"plan">} live={() => inLive(index())} /> : null}
               {kind() === "done" ? <NoteRow testID={block().key} glyph="check" title={t("flow.status.done")} detail={null} /> : null}
               {kind() === "asked" ? <AskedRow block={block as BlockOf<"asked">} /> : null}

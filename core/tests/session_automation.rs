@@ -36,7 +36,7 @@ fn saved(root: &Path, dir: &Path) -> String {
 }
 
 fn new(dir: &Path, text: &str, automation: Option<&str>) -> New {
-    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: automation.map(str::to_owned), remote: false }
+    New { attach: Vec::new(), dir: dir.to_owned(), agent: "stub".to_owned(), model: None, level: None, text: text.to_owned(), swarm: None, goal: false, permission: Permission::Auto, automation: automation.map(|a| (a.to_owned(), None)), remote: false }
 }
 
 async fn settled(sessions: &Sessions, id: &str) -> Meta {

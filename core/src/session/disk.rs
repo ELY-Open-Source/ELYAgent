@@ -110,6 +110,7 @@ pub fn meta_bytes(meta: &Meta) -> serde_json::Result<usize> {
     let sized = Meta {
         status: Status::Waiting,
         retry_at: None,
+        limit_wait: false,
         attention: None,
         ended: None,
         seen: None,
@@ -140,10 +141,23 @@ pub(super) fn fits(meta: &Meta) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How the next saves of this thread fail: after the new file is in place, or before.
+    pub(super) static FAULTS: std::cell::RefCell<std::collections::VecDeque<bool>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
 pub(super) fn save(root: &Path, meta: &Meta) -> anyhow::Result<()> {
     let path = root.join(&meta.id).join(META);
     fits(meta)?;
     let body = serde_json::to_vec_pretty(&Stored { meta, run: meta.run.clone() }).context("encode session")?;
+    #[cfg(test)]
+    if let Some(landed) = FAULTS.with_borrow_mut(std::collections::VecDeque::pop_front) {
+        if landed {
+            home::write_file(&path, &body)?;
+        }
+        anyhow::bail!("save refused by the test");
+    }
     home::write_file(&path, &body).with_context(|| format!("write {}", path.display()))?;
     debug!(session = %meta.id, bytes = body.len(), "session saved");
     Ok(())
@@ -264,6 +278,7 @@ mod tests {
             title: "t".into(),
             status,
             retry_at: None,
+            limit_wait: false,
             commands: Vec::new(),
             offers: None,
             context: None,

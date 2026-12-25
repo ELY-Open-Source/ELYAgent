@@ -3,8 +3,8 @@ import { rowHover } from "../settings/controls";
 import { press, tactile } from "../ui/motion";
 import { radius, row, space, type } from "../ui/tokens";
 
-/** One option of a request or a question as a full-width row: its number, its mark, its label, which wraps so that options differing only at the end read in full, and what it means. `aim`: takes the focus whenever it becomes so. */
-export function OptionRow(props: { testID: string; role: "button" | "checkbox" | "radio"; label: string; about?: string; number: number | null; mark?: JSX.Element; checked?: boolean; aim?: boolean; off: boolean; onFocus?: () => void; onPressDown?: (e: PressEvent) => void; onPressUp?: () => void; onPress: (e: PressEvent) => void }) {
+/** One option of a request or a question as a full-width row: its number, its mark, its label, which wraps so that options differing only at the end read in full, and what it means. `words`: the label as drawn, when parts of it differ in font. `aim`: takes the focus whenever it becomes so. */
+export function OptionRow(props: { testID: string; role: "button" | "checkbox" | "radio"; label: string; words?: JSX.Element; about?: string; number: number | null; mark?: JSX.Element; checked?: boolean; aim?: boolean; off: boolean; onFocus?: () => void; onPressDown?: (e: PressEvent) => void; onPressUp?: () => void; onPress: (e: PressEvent) => void }) {
   const over = signal(false);
   let ref: ViewRef | undefined;
   effect(() => {
@@ -49,7 +49,7 @@ export function OptionRow(props: { testID: string; role: "button" | "checkbox" |
       {props.mark}
       <View style={{ flexShrink: 1, minWidth: 0 }}>
         <Text class={props.off ? "text-muted-foreground" : "text-foreground"} style={{ fontSize: type.body.size, lineHeight: type.body.line }}>
-          {props.label}
+          {props.words ?? props.label}
         </Text>
         {props.about ? (
           <Text class="text-muted-foreground" style={{ fontSize: type.small.size, lineHeight: type.small.line }}>

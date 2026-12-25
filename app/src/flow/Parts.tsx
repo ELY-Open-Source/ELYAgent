@@ -58,8 +58,20 @@ export const clock = (at: number): string => {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-/** The live line while Goal waits to try a turn again. */
-export function RetryWait(props: { at: number }) {
+/** `ms` in hours and minutes, rounded up, at least a minute. */
+const left = (ms: number): string => {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  const [h, m] = [Math.floor(minutes / 60), minutes % 60];
+  return [h ? t("time.ago.hours", { n: h }) : null, m ? t("time.ago.minutes", { n: m }) : null].filter(Boolean).join(" ");
+};
+
+/** The live line while a turn waits to be tried again: when, or with a usage limit used up how long until then. */
+export function RetryWait(props: { at: () => number; limit: () => boolean }) {
+  const now = signal(Date.now());
+  const timer = setInterval(() => now.set(Date.now()), 1000);
+  cleanup(() => clearInterval(timer));
+  // Computed, so that the row is drawn again only when the minute changes.
+  const line = computed(() => (props.limit() ? t("flow.limit.waiting", { t: left(props.at() - now()) }) : t("flow.retry.waiting", { time: clock(props.at()) })));
   return (
     <View testID="retry-wait" style={{ flexDirection: "row", alignItems: "center", gap: space(2), minHeight: ROW_HEIGHT, paddingTop: PART_GAP }}>
       <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center" }}>
@@ -67,7 +79,7 @@ export function RetryWait(props: { at: number }) {
       </View>
       <Shimmer testID="retry-wait-line">
         <Text class="text-muted-foreground" style={{ flex: 1, minWidth: 0, fontSize: type.small.size, lineHeight: type.small.line, fontWeight: type.smallStrong.weight }}>
-          {t("flow.retry.waiting", { time: clock(props.at) })}
+          {line()}
         </Text>
       </Shimmer>
     </View>

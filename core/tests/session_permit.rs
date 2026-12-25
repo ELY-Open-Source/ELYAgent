@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::PermissionOptionKind;
-use ely::acp::Permit;
+use ely::acp::{Permit, SESSION, Scope};
 use ely::agents::{Decl, Found, Params, Settings};
 use ely::session::{Meta, New, Permission, SessionError, Sessions};
 use ely::store::{self, Kind, Resolution, Status};
@@ -103,8 +103,9 @@ async fn ask_mode_forwards_requests_and_the_users_choice_decides() {
     sessions.delete(&meta.id).await.unwrap();
     fs::remove_dir_all(&root).unwrap();
     let options = vec![
-        Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce, scope: None },
-        Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce, scope: None },
+        Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce, scope: None, covers: Vec::new() },
+        Permit { id: SESSION.into(), name: "Allow touch for session".into(), kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: vec!["touch".into()] },
+        Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce, scope: None, covers: Vec::new() },
     ];
     assert!(
         matches!(asked.last(), Some(Kind::Permission { id, tool: Some(tool), options: o, outcome: None, .. }) if *id == ask && tool.id == "touch" && *o == options),

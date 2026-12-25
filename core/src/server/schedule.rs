@@ -108,13 +108,19 @@ impl Core {
         let settings = self.settings.lock().await;
         let entry = self.entries().await.map_err(Halt::Read)?.into_iter().find(|e| e.automation.id == id);
         let at = now().map_err(|e| Halt::Read(failure(ErrorKind::Io, e.to_string())))?;
-        let Some(a) = entry.filter(|e| e.automation.enabled && e.next.is_some_and(|n| n <= at)).map(|e| e.automation) else {
+        let Some((a, due)) = entry.filter(|e| e.automation.enabled).and_then(|e| Some((e.automation, e.next.filter(|n| *n <= at)?))) else {
             info!(automation = %id, "automation changed before its run opened; not run");
             return Ok(false);
         };
         let (dir, owned) = (self.dir.clone(), id.to_owned());
         let version = blocking("automations.version", move || Ok(automations::version(&dir, &owned)?)).await.map_err(Halt::Read)?;
-        let (error, created) = match self.open_run(&settings, a).await {
+        // One opened for this moment by a Core that ended before it recorded it goes on by itself.
+        let opened = self.sessions.list().into_iter().find(|m| m.automation.as_deref() == Some(id) && m.run.due == Some(due));
+        let run = match opened {
+            Some(meta) => Ok(meta),
+            None => self.open_run(&settings, a, Some(due)).await,
+        };
+        let (error, created) = match run {
             Ok(meta) => {
                 info!(automation = %id, session = %meta.id, "automation run opened");
                 (None, meta.created)
@@ -193,9 +199,9 @@ impl Core {
     }
 
     /// Opens a session in the automation's folder with its prompt as the first message, if its agent and model are usable now.
-    async fn open_run(&self, settings: &Settings, a: Automation) -> Result<Meta, Failure> {
+    async fn open_run(&self, settings: &Settings, a: Automation, due: Option<u64>) -> Result<Meta, Failure> {
         settings.usable(&a.agent, a.model.as_deref())?;
-        let new = New { dir: a.dir, agent: a.agent, model: a.model, level: a.level, text: a.prompt, attach: Vec::new(), swarm: None, goal: a.goal, permission: a.permission, automation: Some(a.id), remote: false };
+        let new = New { dir: a.dir, agent: a.agent, model: a.model, level: a.level, text: a.prompt, attach: Vec::new(), swarm: None, goal: a.goal, permission: a.permission, automation: Some((a.id, due)), remote: false };
         let sessions = self.sessions.clone();
         blocking("automation run", move || sessions.create(new).map_err(Failure::from)).await
     }
@@ -204,7 +210,7 @@ impl Core {
     pub(super) async fn run_now(&self, id: &str) -> Result<Meta, Failure> {
         let settings = self.settings.lock().await;
         let a = self.entries().await?.into_iter().map(|e| e.automation).find(|a| a.id == id).ok_or_else(|| Failure::from(AutomationError::NotFound(id.to_owned())))?;
-        let meta = self.open_run(&settings, a).await?;
+        let meta = self.open_run(&settings, a, None).await?;
         info!(automation = %id, session = %meta.id, "automation run now opened");
         Ok(meta)
     }

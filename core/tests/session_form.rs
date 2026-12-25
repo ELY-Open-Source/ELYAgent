@@ -201,7 +201,7 @@ async fn a_restart_ends_a_waiting_form() {
 #[tokio::test]
 async fn an_automation_run_declines_forms_until_the_user_joins_it() {
     let (root, project, sessions) = setup("form-automation");
-    let meta = sessions.create(New { automation: Some("a".into()), ..new(&project, &form(), Permission::Auto) }).unwrap();
+    let meta = sessions.create(New { automation: Some(("a".into(), None)), ..new(&project, &form(), Permission::Auto) }).unwrap();
     ended(&sessions, &meta.id).await;
     let (alone, quiet) = (said(&sessions, &meta.id), outcomes(&sessions, &meta.id));
     sessions.send(&meta.id, form(), Vec::new(), false).unwrap();
@@ -236,7 +236,7 @@ async fn a_follow_up_declines_forms_and_one_ely_cannot_show_is_refused() {
 #[tokio::test]
 async fn a_message_an_automation_run_refuses_does_not_join_it() {
     let (root, project, sessions) = setup("form-unjoined");
-    let meta = sessions.create(New { automation: Some("a".into()), ..new(&project, &form(), Permission::Auto) }).unwrap();
+    let meta = sessions.create(New { automation: Some(("a".into(), None)), ..new(&project, &form(), Permission::Auto) }).unwrap();
     let refused = sessions.send(&meta.id, "x".repeat(70 << 10), Vec::new(), false);
     ended(&sessions, &meta.id).await;
     let (replied, said) = (sessions.list()[0].run.replied, said(&sessions, &meta.id));
