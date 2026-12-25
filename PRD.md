@@ -32,7 +32,7 @@ Ely Agent Desktop 由三部分组成：每台机器上常驻的 Rust 守护进�
 - 分支、合并、暂存等 git 操作界面。只做每轮检查点、本轮改动卡片、提交、推送与建 PR。
 - 手机推送通知。轮次结束和需要处理时先做桌面通知。
 - 账号系统、多用户、团队协作。
-- Web 端、应用商店上架、后台静默更新。应用内更新由用户在设置页按下：Windows 与 macOS 下载并安装，Android 打开 APK 下载链接，Linux 打开发布页，iOS 不做（iOS 每次发版经 TestFlight 分发，不上架 App Store）。
+- Web 端、App Store 以外的应用商店、后台静默更新。应用内更新由用户在设置页按下：Windows 与 macOS 下载并安装，Android 打开 APK 下载链接，Linux 打开发布页，iOS 不做（iOS 每次发版经 TestFlight 分发；0.1.10 起上架 App Store，用户 2026-12-25 定）。
 - 前端离线缓存。机器离线时它的会话显示为不可用。
 
 ## 架构

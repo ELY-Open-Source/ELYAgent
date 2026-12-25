@@ -1,0 +1,16 @@
+ELY Agent is a remote control client for coding agent sessions running on the user's own computer (macOS, Windows, or Linux). The mobile app does not download or execute code, and does not run agents locally.
+
+Account & Demo Access
+ELY Agent has no user account system and no developer-operated servers, so there is no demo account to provide. Tailscale sign-in inside the app is a third-party networking service used to connect to the user's own private network, not an account for ELY Agent.
+
+Demo Video
+We have attached a demo video recorded on the iOS Simulator connected to a test computer running a scripted agent, showing live sessions, messaging, approvals, per-turn diffs, and remote controls.
+
+Steps to Test End-to-End
+1. Install the Ely desktop app on a Mac from GitHub Releases (https://github.com/ELY-Open-Source/ELYAgent/releases/latest).
+2. Install and sign in to one supported coding agent CLI on that Mac (for example, Claude Code or Codex).
+3. Open Ely on the Mac, go to Settings > Connection, choose Tailscale, and sign in.
+4. Open ELY Agent on iPhone or iPad, choose Tailscale, and sign in with the same Tailscale account.
+5. Once connected, the Mac and its sessions appear in the app; you can start a session, send messages, approve requests, inspect per-turn diffs, and commit or push changes.
+
+If you need any further assistance during review, please reach out via the contact details we provided.

@@ -58,7 +58,7 @@
 
 ## 发布
 
-推 `v*` 标签触发流水线：macOS、Windows、Linux 与 iOS（TestFlight）。桌面任务建发布时带 `--latest=false`，`manifest` 任务签好并上传 `latest.json` 后才标为 latest，应用只从 latest 查更新。`manifest` 在 Mac 签名机上跑；Windows 或 Linux 的 runner 离线时，在本机与 WSL 用 `packaging/` 的脚本打好包，经 `publish.sh assets` 上传，再手动触发流水线并勾 `packaged`，它只签清单。只给 iPhone 换包时，在 main 上手动触发并勾 `iphone`，`tag` 填现有版本：用 main 的代码出下一个构建号传 TestFlight，发布页与清单不动。已带清单的版本，重跑不会替换桌面附件，要换包就出新版本（A112）。Android 的 APK 在本机打包上传，之后重跑 `manifest`。更新说明在 `packaging/notes/`。改了 `app/ext/ely-tailscale/go/` 后，打包时会重建手机端的 Tailscale 库（`package.ps1` 只报错提示）。签名密钥只在 runner 与 GitHub secrets，不入库、不打印。
+推 `v*` 标签触发流水线：macOS、Windows、Linux 与 iOS（TestFlight）。桌面任务建发布时带 `--latest=false`，`manifest` 任务签好并上传 `latest.json` 后才标为 latest，应用只从 latest 查更新。`manifest` 在 Mac 签名机上跑；Windows 或 Linux 的 runner 离线时，在本机与 WSL 用 `packaging/` 的脚本打好包，经 `publish.sh assets` 上传，再手动触发流水线并勾 `packaged`，它只签清单。只给 iPhone 换包时，在 main 上手动触发并勾 `iphone`，`tag` 填现有版本：用 main 的代码出下一个构建号传 TestFlight，发布页与清单不动。已带清单的版本，重跑不会替换桌面附件，要换包就出新版本（A112）。Android 的 APK 在本机打包上传，之后重跑 `manifest`。更新说明在 `packaging/notes/`。App Store 的文案在 `packaging/ios/metadata/`（`asc metadata push` 的格式），审核备注在旁边的 `review-notes.txt`；隐私政策与支持页是根目录的 `PRIVACY*.md`、`SUPPORT*.md`，手机端存什么、发给谁有变时同改，并重填 App 隐私问卷。改了 `app/ext/ely-tailscale/go/` 后，打包时会重建手机端的 Tailscale 库（`package.ps1` 只报错提示）。签名密钥只在 runner 与 GitHub secrets，不入库、不打印。
 
 ## 规则
 

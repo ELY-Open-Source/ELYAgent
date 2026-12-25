@@ -1,0 +1,7 @@
+{
+  "description": "ELY Agent（iPhone 与 iPad 版）是你自己电脑上编码 agent 会话的遥控端。本应用不在手机或 iPad 本地运行 agent，也不执行代码。使用前，请先在你的 macOS、Windows 或 Linux 电脑上安装 Ely 桌面应用（可在 GitHub Releases 获取），并安装、登录至少一个支持的 agent CLI。\n\n在手机和 iPad 上可以做的事\n• 查看所有电脑上的会话与运行状态\n• 新建会话、发送消息，并从相册附上图片\n• 审批操作请求、回答 agent 的提问\n• 在任务进行中把排队消息中途发给 agent\n• 查看本轮文件改动与目录文件\n• 发起只读追问，不写入主会话\n• 提交与推送改动、查看 Worker 状态、回退轮次\n\n导出会话、配置 MCP 与修改 agent 设置仅在桌面端进行。\n\n两种连接方式，二选一\n没有 Ely 账号，开发者也不运营服务器：\n• 在你自己的 Cloudflare 账号上部署一个 Worker（只转发，不保存对话）\n• 在应用内直接登录 Tailscale\n\n支持的 agent CLI\n经 ACP 兼容运行在你电脑上的 Claude Code、Codex、Antigravity、OpenCode、pi、omp、Devin、Grok Build、Factory 与 Kimi Code，使用你已有的账号和额度。\n\n通知说明\n应用在运行时会通过本地通知提醒审批与本轮完成；本应用没有远程推送服务，应用未运行时不会发送通知。\n\n以上提及的 Claude Code、Codex、Antigravity、OpenCode、pi、omp、Devin、Grok Build、Factory、Kimi Code、Cloudflare 与 Tailscale 等名称均属于各自所有者，与本应用无隶属关系。",
+  "keywords": "编程,编码,命令行,遥控,远程,开发者,代码,审查,提交,推送,差异,工作流,桌面,git,cli,acp",
+  "marketingUrl": "https://elynsh.elydora.com",
+  "promotionalText": "遥控运行在自己电脑上的编码 agent 会话。在 iPhone 或 iPad 上随时审批操作、回答提问、查看改动并提交推送。",
+  "supportUrl": "https://github.com/ELY-Open-Source/ELYAgent/blob/main/SUPPORT.zh-CN.md"
+}
