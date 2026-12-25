@@ -307,7 +307,7 @@ composer.permit.session.files:
   zh-CN: "本会话在此文件夹内始终允许"
 flow.limit.waiting:
   en: "Limit reached, resuming in %{t}"
-  zh-CN: "额度已用完，%{t} 后继续"
+  zh-CN: "额度已用完，%{t}后继续"
 panel.worker.running:
   en: "Running"
   zh-CN: "运行中"
