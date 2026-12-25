@@ -393,7 +393,7 @@ export type InlineInputProps = {
   onSubmit?: () => void;
 };
 
-/** Clean recessed input (single-line or multiline) without forced ALL-CAPS header labels. */
+/** Clean recessed input (single-line or multiline) without forced ALL-CAPS header labels; a mono one holds an address or code, which the keyboard leaves as typed. */
 export function InlineInput(props: InlineInputProps) {
   const focused = signal(false);
   const off = () => Boolean(props.disabled);
@@ -416,6 +416,7 @@ export function InlineInput(props: InlineInputProps) {
       <Input
         testID={props.testID}
         multiline={multi}
+        autoCapitalize={props.mono ? "none" : "sentences"}
         accessibilityLabel={props.accessibilityLabel}
         placeholder={props.placeholder}
         value={props.value()}

@@ -205,7 +205,7 @@ fn every_text_input_turns_off_the_systems_corrections_on_desktop() {
     let (mut own, mut others) = (0, Vec::new());
     for (file, source) in sources() {
         if file == "ui/Input.tsx" {
-            own = source.matches("<Plain {...props} autoCorrect={!platform.desktop} />").count();
+            own = source.matches("<Plain {...props} autoCorrect={!platform.desktop && props.autoCapitalize !== \"none\"} />").count();
             continue;
         }
         let base = source.lines().any(|l| l.contains("from \"nsh/base\"") && names(l).any(|n| n == "Input"));

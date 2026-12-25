@@ -22,9 +22,9 @@ export type LinkErrorDisplay = {
   raw: string | null;
 };
 
-/** Validates an https hub base URL (http only for loopback; no credentials, query, or fragment) and strips trailing slashes. */
+/** Validates an https hub base URL (http only for loopback; no credentials, query, or fragment) and strips trailing slashes; the scheme may be typed in any case. */
 export function normalizeHubUrl(raw: string): string | null {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/^https?(?=:)/i, (scheme) => scheme.toLowerCase());
   const match = URL_RE.exec(trimmed);
   if (!match) return null;
   const authority = match[2];
