@@ -1,6 +1,9 @@
 //! The app's crate: links `ely-ui` / `ely-tailscale`, auto-starts bundled Core on desktop, and exposes `ely-base` theme swatches via `ely/app`.
 mod fonts;
 mod core_launcher;
+mod export_file;
+
+use std::path::PathBuf;
 
 use nsh_core::prelude::*;
 pub use ely_tailscale;
@@ -118,11 +121,45 @@ impl DesktopCore {
     }
 }
 
+/// A file written piece by piece, in place only once whole.
+#[module]
+pub struct ExportFile;
+
+#[module]
+impl ExportFile {
+    /// Makes the unfinished file for `path` beside it and returns its own path, which the others take.
+    pub async fn begin(path: String) -> Result<String, String> {
+        let part = blocking(move || export_file::begin(&PathBuf::from(path))).await.map_err(|e| e.to_string())??;
+        part.into_os_string().into_string().map_err(|p| format!("{} is not UTF-8", p.display()))
+    }
+
+    /// The Markdown `text` with a line that closes the code fence or HTML it leaves open, when it does.
+    pub async fn closed(text: String) -> Result<String, String> {
+        blocking(move || export_file::closed(&text)).await.map_err(|e| e.to_string())?
+    }
+
+    /// Adds text at the unfinished file's end.
+    pub async fn append(part: String, text: String) -> Result<(), String> {
+        blocking(move || export_file::append(&PathBuf::from(part), &text)).await.map_err(|e| e.to_string())?
+    }
+
+    /// Moves the file to `path`, over one there.
+    pub async fn finish(part: String, path: String) -> Result<(), String> {
+        blocking(move || export_file::finish(&PathBuf::from(part), &PathBuf::from(path))).await.map_err(|e| e.to_string())?
+    }
+
+    /// Removes the unfinished file.
+    pub async fn cancel(part: String) -> Result<(), String> {
+        blocking(move || export_file::cancel(&PathBuf::from(part))).await.map_err(|e| e.to_string())?
+    }
+}
+
 #[native_module("ely/app")]
 fn native(registry: &mut Registry) {
     fonts::register(registry);
     registry.module::<AppThemes>();
     registry.module::<DesktopCore>();
+    registry.module::<ExportFile>();
 }
 
 #[cfg(test)]

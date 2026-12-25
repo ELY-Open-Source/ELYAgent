@@ -358,6 +358,7 @@ dependencies = [
  "ely-nsh-base",
  "ely-nsh-ui",
  "ely-tailscale",
+ "markdown",
  "nsh-core",
  "serde_json",
 ]

@@ -31,6 +31,10 @@ export type AppCommandDeps = {
   palette: Signal<boolean>;
   recent: Pick<Recent, "others" | "step">;
   history: History;
+  /** Saves a session as Markdown; absent where the system has no way to. */
+  exportSession?: (target: { machine: string; session: Session }) => void;
+  /** An export runs, and only one does at a time. */
+  exporting?: () => boolean;
   /** Folds the sidebar away or brings it back. */
   toggleSidebar?: () => void;
 };
@@ -80,6 +84,7 @@ export function appCommands(d: AppCommandDeps): Commands {
       can: () => current() !== null && !d.settings.wanted(),
       run: () => d.tree()?.update(at(), { archived: !current()!.session.archived }),
     },
+    export: { label: () => t("session.export"), can: () => d.exportSession !== undefined && !d.exporting?.() && current() !== null && !d.settings.wanted(), run: () => d.exportSession?.(current()!) },
     delete: { label: () => t("session.delete"), can: () => current() !== null, run: () => d.deleteTarget.set(current()) },
     "page:connection": page("connection"),
     "page:agents": page("agents"),

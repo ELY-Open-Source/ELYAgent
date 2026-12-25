@@ -5,6 +5,7 @@ import type { ConnState } from "../net/core";
 import type { MobileConnState } from "../net/mobile";
 import type { Machine } from "../protocol/Machine";
 import type { SkippedSession } from "../protocol/SkippedSession";
+import type { ExportState } from "../session/export";
 import { ActionKey, StatusLabel } from "../settings/controls";
 import { Icon, Spinner } from "../ui/kit";
 import { tactile } from "../ui/motion";
@@ -85,6 +86,20 @@ export function renderConnNotice(props: NoticeProps): JSX.Element | null {
     );
   }
   return <StatusLabel testID="conn" label={t(WAITING[state as keyof typeof WAITING])} variant="busy" />;
+}
+
+/** How the last export goes: under way, done, or why it failed until it is pressed. */
+export function renderExportNotice(props: { state: () => ExportState | null; dismiss: () => void }): JSX.Element | null {
+  const state = props.state();
+  if (state?.at !== "failed") return state && <StatusLabel testID="export" label={t(state.at === "busy" ? "session.export" : "session.export.done")} variant={state.at === "busy" ? "busy" : "online"} />;
+  const text = `${t("session.export.failed")}: ${state.reason}`;
+  return (
+    <View testID="export" role="button" focusable accessibilityLabel={text} onPress={props.dismiss}>
+      <Text class="text-destructive" style={{ fontSize: type.small.size, lineHeight: type.small.line, numberOfLines: 3 }}>
+        {text}
+      </Text>
+    </View>
+  );
 }
 
 /** The sessions a machine's Core could not open, and how many more it did not name. */

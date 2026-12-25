@@ -13,5 +13,6 @@ path = "src/lib.rs"
 ely-base = { package = "ely-nsh-base", version = "=0.3.4" }
 ely-tailscale = { path = "../ely-tailscale" }
 ely-ui = { package = "ely-nsh-ui", version = "=0.3.4" }
+markdown = "=1.0.0"
 serde_json = "1"
 nsh-core = "=0.10.1"

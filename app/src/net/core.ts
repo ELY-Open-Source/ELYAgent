@@ -342,6 +342,8 @@ export class Core {
   /** Links dropped, and the waker of each live pump, so a pump ends whether or not its close settles. */
   private dropped = new WeakSet<Link>();
   private wakes = new WeakMap<Link, () => void>();
+  /** What ends with this Core beside its own link. */
+  readonly closing = new Set<() => void>();
 
   constructor(
     readonly dial: Dial,
@@ -433,6 +435,7 @@ export class Core {
     this.wakePause = null;
     wake?.();
     if (this.link) this.drop(this.link);
+    for (const end of this.closing) end();
   }
 
   /** The thread's view, made on first use; only `watch` reads into it. */

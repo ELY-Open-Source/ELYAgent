@@ -11,6 +11,7 @@ import { WINDOW_BAR_H } from "./chrome/WindowBar";
 import type { Attach } from "./protocol/Attach";
 import { caret } from "./composer/Composer";
 import { createComposerState } from "./composer/state";
+import { modelName } from "./composer/model";
 import { createSessionComposer } from "./composer/SessionComposer";
 import { Flow } from "./flow/Flow";
 import { quoted } from "./flow/model";
@@ -34,6 +35,7 @@ import type { LinkChoice } from "./protocol/LinkChoice";
 import type { Session } from "./protocol/Session";
 import { createContinue, createMachineRpc, createSessionActions, listAgentsOf } from "./session/actions";
 import { newDraft, nextDraft } from "./session/draft";
+import { createExport } from "./session/export";
 import { createFirstRun } from "./session/firstRun";
 import { dropGone } from "./session/gone";
 import { DeleteDialog, type DeleteTarget } from "./session/DeleteDialog";
@@ -56,7 +58,7 @@ import { SkillsPage } from "./settings/SkillsPage";
 import { WorkflowsPage } from "./settings/WorkflowsPage";
 import { showTray } from "./tray/icon";
 import { canCreate, fallbackSelection, isSelected, openSession, selectionExists, unread, type ThreadSelection } from "./tree/model";
-import { renderConnNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
+import { renderConnNotice, renderExportNotice, renderMobileBoot, renderMobileEmptyState } from "./tree/Notice";
 import { MachineCard } from "./tree/MachineCard";
 import { markSeen } from "./tree/seen";
 import { SessionTree, type TreeControls } from "./tree/SessionTree";
@@ -76,7 +78,7 @@ function App(props: { prefs: PrefsStore }) {
   const desktop = platform.desktop;
   const followups = new FollowupStore();
   const composerState = createComposerState({ store: Storage, machine: () => draft.machine()?.id ?? null });
-  if (desktopAvailable) cleanup(Application.on("quit", () => composerState.flushAll()));
+  if (desktopAvailable) cleanup(Application.on("quit", () => Promise.all([composerState.flushAll(), exporter?.stop()]).then(() => {})));
   effect(() => {
     if (lifecycle() !== "active") void composerState.flushAll();
   });
@@ -470,7 +472,19 @@ function App(props: { prefs: PrefsStore }) {
   });
   const { canContinue, resume } = createContinue({ selected, online, state: composerState, send: actions.send });
 
-  const notice = () =>
+  const exporter = createExport({
+    coreFor,
+    // The reason shows in the sidebar.
+    onFailed: () => fold.reveal(),
+    names: (machine, s) => ({
+      agent: catalogs.listedAgents(machine)?.find((a) => a.decl.id === s.agent)?.decl.name ?? s.agent,
+      model: s.model ? modelName(catalogs.agentCatalog(machine, s.agent), s.model) : null,
+    }),
+  });
+
+  /** The connection's state, which goes first, or how an export goes. */
+  const notice = () => connNotice() ?? (exporter ? renderExportNotice(exporter) : null);
+  const connNotice = () =>
     !desktop && mobileConn
       ? renderConnNotice({ desktop: false, state: mobileConn.connState(), onOpenConnection: openConnectionSettings })
       : renderConnNotice({
@@ -703,6 +717,8 @@ function App(props: { prefs: PrefsStore }) {
       onNew={startNewSession}
       onDelete={desktop ? (target) => deleteTarget.set(target) : undefined}
       onUpdate={(target, change) => rpc.update(target, change).then(() => undefined)}
+      onExport={exporter?.run}
+      exporting={exporter?.busy}
       onSettings={toggleSettings}
       settingsOpen={settings.wanted}
       settingsRef={settingsButton}
@@ -746,7 +762,7 @@ function App(props: { prefs: PrefsStore }) {
     can: (p: Place) => (p.at === "settings" ? !p.machine || machines().some((m) => m.machine.id === p.machine) : p.at !== "session" || (machineOnline(p.machine) && selectionExists(machines(), { ...p, thread: "main" }))),
     go: (p: Place) => (p.at === "settings" ? openPage(p.tab, p.machine) : p.at === "automations" ? openAutomations() : pickFromTree({ machine: p.machine, session: p.session, thread: "main" })),
   });
-  const commands = appCommands({ history, recent: { others: recent.others, step: stepping }, selected, session, online, canContinue, dockOpen, setDock: dock.set, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, openAutomations, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen, toggleSidebar: desktop ? fold.toggle : undefined });
+  const commands = appCommands({ history, recent: { others: recent.others, step: stepping }, selected, session, online, canContinue, dockOpen, setDock: dock.set, settings, toggleSettings, canCreate: () => canCreate(machines()), startNewSession, openAutomations, stopTurn, resume, deleteTarget, tree: () => tree, palette: paletteOpen, exportSession: exporter?.run, exporting: exporter?.busy, toggleSidebar: desktop ? fold.toggle : undefined });
   if (shortcuts)
     bindCommands(commands, shortcuts, (n) => {
       const to = settings.wanted() ? undefined : tree?.jumps()[n - 1];

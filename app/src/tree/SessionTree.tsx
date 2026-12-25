@@ -55,6 +55,10 @@ export type SessionTreeProps = {
   newKey?: () => string | null;
   /** Desktop session delete trigger (hover or keyboard focus); opens confirmation in the caller. */
   onDelete?: (target: DeleteTarget) => void;
+  /** Saves a session as Markdown; absent where the system has no way to. */
+  onExport?: (target: { machine: string; session: Session }) => void;
+  /** An export runs, and only one does at a time. */
+  exporting?: () => boolean;
   /** Pins, renames or archives a session; a rejection shows Core's reason over the list. */
   onUpdate?: (target: { machine: string; session: string }, change: Omit<Update, "session">) => Promise<void>;
   /** How the sessions are grouped, and the key beside the search that turns it. */
@@ -128,6 +132,8 @@ function SessionRow(
     onPick: (own: string, e: PressEvent) => boolean;
     pickedActions: () => { label: string; run: () => void }[];
     onDelete?: (target: DeleteTarget) => void;
+    onExport?: (target: { machine: string; session: Session }) => void;
+    exporting?: () => boolean;
     onUpdate?: (target: { machine: string; session: string }, change: Change) => void;
   },
 ) {
@@ -191,6 +197,7 @@ function SessionRow(
       { id: "pin", label: t(pinned ? "session.pin" : "session.unpin"), run: () => update({ pinned }) },
       { id: "rename", label: t("session.rename"), run: rename },
       { id: "archive", label: t(archived ? "session.archive" : "session.unarchive"), run: () => update({ archived }) },
+      ...(props.onExport ? [{ id: "export", label: t("session.export"), off: props.exporting?.(), run: () => props.onExport?.({ machine: machine().id, session: session() }) }] : []),
       ...(canDelete() ? [{ id: "delete", label: t("session.delete"), run: () => props.onDelete?.({ machine: machine().id, session: session() }) }] : []),
     ];
   };
@@ -227,7 +234,7 @@ function SessionRow(
         desktopAvailable
           ? (e) => {
               if (!menus()) return;
-              void Menu.popup((picked() ? props.pickedActions() : actions()).map((a) => ({ label: a.label, onSelect: a.run })), e.pagePosition);
+              void Menu.popup((picked() ? props.pickedActions() : actions()).map((a) => ({ label: a.label, disabled: "off" in a && a.off === true, onSelect: a.run })), e.pagePosition);
             }
           : undefined
       }
@@ -756,7 +763,7 @@ export function SessionTree(props: SessionTreeProps) {
                   ) : kind === "folder" ? (
                     <FolderRow row={row as () => Kind<"folder">} onToggle={toggle} onNew={create} />
                   ) : kind === "session" ? (
-                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} renaming={renaming} digit={(own) => digits()?.get(own) ?? null} swiped={swiped} picked={picked.has} onPick={(own, e) => desktopAvailable && picked.press(own, e)} pickedActions={picked.actions} onDelete={remove} onUpdate={update} />
+                    <SessionRow {...threadProps} row={row as () => Kind<"session">} now={now} renaming={renaming} digit={(own) => digits()?.get(own) ?? null} swiped={swiped} picked={picked.has} onPick={(own, e) => desktopAvailable && picked.press(own, e)} pickedActions={picked.actions} onDelete={remove} onExport={props.onExport} exporting={props.exporting} onUpdate={update} />
                   ) : (
                     <WorkerRow {...threadProps} row={row as () => Kind<"worker">} />
                   )}
